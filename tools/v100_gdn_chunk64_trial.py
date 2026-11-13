@@ -127,6 +127,8 @@ def nondefault_stream_trial(args, compiler, progress):
 
 
 def run(args, progress):
+    progress["phase"]=args.phase
+    progress["main_numerical_cases"]="unrun" if args.phase=="nondefault-stream" else "incomplete"
     from tensorfold.cuda.sm70.gdn_chunk64 import Compiler, layout, prepare
     from tensorfold.cuda.sm70.gdn_chunk64_artifact import OwnedArtifact
     owned=(OwnedArtifact(str(args.owned_tilelang_attestation),args.owned_attestation_bytes,
@@ -144,7 +146,7 @@ def run(args, progress):
     torch.cuda.set_device(args.device)
     torch.manual_seed(20261113)
     results=progress["results"]
-    for rows in (1,63,64,65,128,129):
+    for rows in ((1,63,64,65,128,129) if args.phase=="full" else ()):
         for case in ("zero", "nonzero_initial", "raw_underflow"):
             progress["current"]={"rows":rows,"case":case,"stage":"operands"}
             with torch.inference_mode():
@@ -219,8 +221,11 @@ def run(args, progress):
                 record["initial_unchanged"]=record["initial_unchanged"] and unchanged_initial(initial,original)
                 progress.pop("current_record",None)
                 progress["current"]["stage"]="complete"
+    if args.phase=="full":
+        progress["main_numerical_cases"]="completed"
     stream_result=nondefault_stream_trial(args,compiler,progress)
     return {"schema":"tensorfold.gdn-chunk64-native-numerical-trial-v1",
+            "phase":args.phase,"main_numerical_cases":progress["main_numerical_cases"],
             "quality_acceptance":False,"performance_qualified":False,
             "reason":"Errors reported without invented tolerance; frontend/model/state-cut integration unqualified",
             "compiler":compiler.inspect(),"device":torch.cuda.get_device_name(args.device),
@@ -252,6 +257,8 @@ def main(argv=None):
     p.add_argument("--cuda-home",required=True)
     p.add_argument("--nvcc-sha256",required=True)
     p.add_argument("--device",default="cuda:0")
+    p.add_argument("--phase",choices=("full","nondefault-stream"),default="full",
+                   help="full runs all18 numerical cases and both splits; nondefault-stream runs only the stream control, with main cases explicitly unrun")
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--stream-trace-output",type=Path,required=True)
     p.add_argument("--owned-tilelang-attestation",type=Path,
@@ -279,6 +286,7 @@ def main(argv=None):
         result=run(args, progress)
     except Exception as exc:
         result={"schema":"tensorfold.gdn-chunk64-native-numerical-trial-v1",
+                "phase":args.phase,"main_numerical_cases":progress.get("main_numerical_cases","unrun"),
                 "quality_acceptance":False,"performance_qualified":False,
                 "failure":{"type":type(exc).__name__,"message":str(exc)},
                 "progress":progress}
@@ -288,6 +296,16 @@ def main(argv=None):
     args.output.write_text(json.dumps(result,indent=2,allow_nan=False)+"\n")
     if not result["nondefault_stream"]["actual_single_nondefault_stream_proof"] or not result["nondefault_stream"]["producer_core_consumer_exact_zero"]:
         raise SystemExit("G3 nondefault stream proof failed; preserve report, do not adopt")
+    if args.phase=="nondefault-stream":
+        if result["results"] or result["main_numerical_cases"]!="unrun":
+            raise SystemExit("G3 stream-only report must not claim main numerical cases")
+        return
+    expected={(rows,case) for rows in (1,63,64,65,128,129)
+              for case in ("zero","nonzero_initial","raw_underflow")}
+    if (len(result["results"])!=len(expected)
+            or {(r["rows"],r["case"]) for r in result["results"]}!=expected
+            or result["main_numerical_cases"]!="completed"):
+        raise SystemExit("G3 full trial requires all18 main numerical cases")
     if any(not r["initial_unchanged"] or not r["initial_alias_refused"]
            or not r["output"]["finite"] or not r["final"]["finite"]
            or not r.get("exact_zero_output_and_final",True)

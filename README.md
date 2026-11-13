@@ -6,6 +6,9 @@ resource, cache-retention and report-publication failures. Its native V100
 execution remains a separate component gate.
 Its initial-state preservation checks compare FP32 storage bits, including
 signed zero, through the alias-refusal control.
+The numerical helper defaults to `--phase full`; `--phase nondefault-stream`
+isolates the same stream diagnostic and reports main numerical cases as unrun.
+A stream-only result does not qualify the complete component.
 
 The first matching Source35 GDN native trial stopped before GDN compilation:
 the selected TileLang API requires structured target options. The caller now

@@ -25,6 +25,14 @@ Its nondefault-stream diagnostic stopped before profiling because the symbol
 parser counted one forward declaration and definition twice. The corrected
 parser requires one unique entry; the actual stream proof remains a native gate.
 
+The helper defaults to `--phase full`, retaining all18 main cases and both
+continuations before the stream diagnostic. `--phase nondefault-stream` runs
+the same stream diagnostic alone and emits `phase: nondefault-stream`,
+`main_numerical_cases: unrun` and an empty `results` list. It claims no main
+numerical pass. Complete component evidence requires the separately retained,
+source-bound main-case and split results as well as an actual stream proof;
+a stream-only process exit cannot replace either numerical or quality gates.
+
 The private candidate in `tensorfold.cuda.sm70.gdn_chunk64` owns a minimal
 prefill component around three original FlashQLA SM70 TileLang generators.
 It has no engine hook, CLI serving flag, automatic selection or dependency
