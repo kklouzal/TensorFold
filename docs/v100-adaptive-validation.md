@@ -2631,3 +2631,35 @@ flags, and independently checked the two attention-decline predicates. All
 118 native cases collected without execution. Source hashes held in both runs;
 both bounded UID1000 containers retired and were removed. These host checks
 do not replace the fresh native gate.
+
+### Source28 prepared-router and sampling component result
+
+The separate installed Source28 component gate passed **71 tests** in 2.47s:
+58 prepared-router cases and 13 reusable sampling-scratch cases, with zero
+skips or errors. The other 47 cases were explicitly deselected for this
+independent component gate. The full 118-case gate remains failed: after the
+attention fixture repair, its legacy six-lane comparison differed in 512 of
+3,072 target vocabulary logits (maximum absolute difference
+`1.6570091247558594e-05`). Its exact assertions remain unchanged; the first
+divergence still requires diagnosis. The component result does not replace it.
+
+The component run used source `2401a6c0` and immutable image
+`sha256:6762b57bfb49bd222ba3aaa8285ef5db673e0aa3c37ae994de177c179da43764`,
+with all 848 installed application files, genuine FD owner, protected SDK and
+dependency checks held, without a package or test overlay. GPU0 was a native
+SM70 V100 under ordinary UID1000/CapEff0, with CPU and anonymous/pinned memory
+bound to NUMA0. The actual same-process routing extension exposed and warmed
+`prepared_logits`; its 403,912-byte binary had SHA256
+`bb7de1939629fb795c29ba0a7c5063bd36902ea978cc67689b59280ba49adb19`.
+The controls cover exact serial logits, routing packets, adverse inputs,
+owner bindings and changed-input graph replay, plus original-versus-scratch
+packet bits. The sampling collective fixture is synthetic; it does not
+qualify an actual eight-rank NCCL/model execution.
+
+The run exited 0 without OOM, retained source identity, retired and removed
+its container, and left all eight GPUs healthy with 48 active links and no
+new Xids or compute contexts. Raw evidence is retained in the private
+`onecat-integration-20261113-v28/prepared-router-scratch71-v1` build packet.
+This is component correctness evidence, not a full-model, accuracy, capacity,
+allocation-free or throughput qualification. Torch internal top-k and
+log-sum-exp workspaces remain outside the reusable scratch contract.

@@ -467,16 +467,18 @@ enabling the broader optimized profile; the ordinary default remains unchanged.
 The private launcher validates each worker's requested and configured router
 policy before model preparation and service publication.
 GPU component results retain a separate unresolved graph-fixture failure.
-The Source28 router gate identified a short-context fixture selecting an ineligible private attention
-candidate; its test-only reference-attention repair awaits a fresh native gate.
+The Source28 short-context fixture now selects eligible reference attention;
+its separate six-lane exact-output mismatch remains unresolved. A separate
+native component gate passed 58 prepared-router and 13 sampling-scratch checks.
 
 The private preparation selector `prepared_router: owned-serial-router-v1`
 (`v100_onecat_campaign.py inputs --prepared-router owned-serial-router-v1`)
 adds a separate resident serial-logit trial for decode and MTP with2–256 rows.
 It binds the actual model weights and role buffers before serving, retains the
 R1 serial reference and prefill path, and leaves the existing process selector,
-top-k and expert weights unchanged. A fresh native build, exact logits/routing
-oracles, full-model quality and matched performance remain pending. See the
+top-k and expert weights unchanged. The Source28 native component gate passed
+its exact logits/routing and sampling-packet checks; full-model quality,
+the separate graph failure and matched performance remain pending. See the
 [prepared router contract](docs/v100-adaptive-validation.md#prepared-per-owner-serial-router-trial).
 
 Ordinary V100 HTTP admission now binds the actual FIFO scheduler, request-limit
