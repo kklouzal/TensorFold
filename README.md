@@ -78,6 +78,11 @@ candidate uses explicit Q8_1 activation quantization; its output differences are
 measured separately from throughput. Stock MTP retains its original FP32 expert
 provider and defaults to depth4. Larger target verifier batches and optional
 candidate prefill use bounded32-row panels without reducing admitted concurrency.
+The finite teacher controller treats unused prepaid cleanup slots as successful
+statuses and preserves the original failure plus every real cleanup error.
+CPU lifetime and error controls cover this transport; model and quality
+qualification remain separate.
+
 The private closed teacher tooling now describes all 21 expert combinations and
 compares complete conditional score outputs through the guarded Host/driver
 lifecycle. Its versioned NUMA/CAP40 bridge binds the sealed policy, all 24

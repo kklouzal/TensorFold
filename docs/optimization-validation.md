@@ -20,6 +20,14 @@ change the user's selected precision or sampling policy.
 
 ## Private expert teacher CPU checks
 
+The Host/tool and installed-application cleanup transports accept nullable
+prepaid status slots. They select the first actual failure when no primary
+exists, preserve an existing primary and its native roots, and exclude only
+`None` from diagnostics/groups. Real failures remain observable after child
+retirement, cancellation and signal-handler restoration. The original C8 pilot's
+stack-policy admission failure remains a separate required fix; correcting
+cleanup transport does not authorize a model retry or relax that guard.
+
 The closed prepared-teacher component covers the incumbent plus 20 expert
 selectors in its P256/NONE region (decoder E24, expert preparation R32). CPU
 coverage validates the control protocol and complete conditional score reader;
