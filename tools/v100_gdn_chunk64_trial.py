@@ -119,7 +119,8 @@ def run(args, progress):
     from tensorfold.cuda.sm70.gdn_chunk64 import Compiler, layout, prepare
     from tensorfold.cuda.sm70.gdn_chunk64_artifact import OwnedArtifact
     owned=(OwnedArtifact(str(args.owned_tilelang_attestation),args.owned_attestation_bytes,
-                         args.owned_attestation_sha256,str(args.owned_tilelang_wheel),args.owned_hash_byte_credit)
+                         args.owned_attestation_sha256,str(args.owned_tilelang_wheel),args.owned_hash_byte_credit,
+                         str(args.owned_native_base_wheel) if args.owned_native_base_wheel is not None else None)
            if args.owned_tilelang_attestation is not None else None)
     compiler=Compiler(args.cuda_home,args.nvcc_sha256,owned)
     import tensorfold.cuda.sm70.gdn_chunk64 as component
@@ -246,12 +247,16 @@ def main(argv=None):
     p.add_argument("--owned-attestation-sha256",help="Externally selected actual attestation SHA256")
     p.add_argument("--owned-tilelang-wheel",type=Path,help="Actual retained owned wheel whose bytes must match")
     p.add_argument("--owned-hash-byte-credit",type=int,
-                   help="Byte credit per cold inspection for wheel + owned/protected-FFI installed members")
+                   help="SHA256 byte credit per inspection: wheels, installed members and v2 archive member payloads")
+    p.add_argument("--owned-native-base-wheel",type=Path,
+                   help="Retained native base wheel, required only by closed Python-derivation attestation v2")
     args=p.parse_args(argv)
     selections=(args.owned_tilelang_attestation,args.owned_attestation_bytes,args.owned_attestation_sha256,
                 args.owned_tilelang_wheel,args.owned_hash_byte_credit)
     if any(value is not None for value in selections) and any(value is None for value in selections):
         p.error("owned TileLang admission requires all five explicit artifact/credit fields")
+    if args.owned_native_base_wheel is not None and args.owned_tilelang_attestation is None:
+        p.error("a native base wheel requires the complete explicit owned artifact selection")
     if args.stream_trace_output.resolve()==args.output.resolve() or args.stream_trace_output.exists():
         p.error("stream trace requires its own unused output path")
     if args.output.exists():

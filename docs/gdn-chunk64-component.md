@@ -157,6 +157,36 @@ The closed schema `tensorfold.g3-owned-tilelang-attestation-v1` has exactly:
   TileLang-first and FFI/Torch-first receipt identities.
 - `schema` and `qualification: artifact-identity-only`.
 
+Attestation `tensorfold.g3-owned-tilelang-attestation-v2` retains those eight
+fields and adds one closed `derivation` object. Top-level `source_pins` and
+`build` continue to identify the native708bc2d/a8d1a61 build and its archive;
+`tilelang` and the audit/import `evidence` identify the resulting derived
+artifact. The derivation records the complete native base wheel inventory,
+reviewed Python07827c6/772f65b pins, the exact approved DictAttrs before/after
+member, packaging proposal/producer/tool/recipe-input/image identities and
+the embedded provenance member. It permits this one reviewed change, not an
+arbitrary Python patch or unknown source tree.
+
+V2 requires the explicit retained `--owned-native-base-wheel` in addition to
+the five existing selection flags. V1 rejects that unused extra selection.
+Both retained wheels and all declared archive member payloads are hashed;
+normalized dist-info renaming must preserve every unaffected/native member.
+METADATA may change only Version; WHEEL may change only Generator to the
+reviewed public-wheel0.48.0 derivation label. Both RECORD files must cover the
+actual complete member identities. The sole added provenance JSON must match
+the selected native/Python/packager/recipe chain exactly, excluding its own
+digest, resulting wheel hash and image so that the identity is noncircular.
+
+V2 SHA256 credit additionally covers the base wheel and both decompressed
+member inventories. Each RECORD is separately bounded metadata of at most16MiB;
+CRC work and ZIP-library IO are not claimed as SHA256 byte credit. The dedicated
+process's host-memory, wall-time and cache grants remain required. Structural
+normalization and an ordinary import report do not prove actual bundled-TVM
+origin: the consumer's existing Python/native mapping checks still run directly
+after import and before compilation. Actual attestation publication waits for
+the successful derived audit and both fresh import-order receipts; a future
+matching application image is required for v2 admission.
+
 An external SHA256 selection is administrator authority, not a signature or
 proof of numerical quality. The producer must first establish the actual
 successful build, all three postbuild outcomes, immutable sources and positive

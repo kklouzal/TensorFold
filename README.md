@@ -39,6 +39,12 @@ tuple is refused after its observed import abort. This is source-level identity
 admission; an actual owned build, matching derived application image and native
 component qualification remain pending. See the [artifact contract](docs/gdn-chunk64-component.md#owned-artifact-admission).
 
+The closed G3 attestation v2 additionally distinguishes native-build provenance
+from the reviewed Python-only DictAttrs derivation. It verifies the retained
+base/derived wheels, exact member delta, metadata/RECORD and embedded provenance
+before import. V1 remains unchanged. A matching application image and explicit
+actual artifact/native gates are required before this path can be used.
+
 The eight-V100 deployment now requires a sealed NUMA placement plan and a
 worker seccomp profile derived from the running Docker default. Each rank binds
 CPU cores and host-memory allocation to its GPU's PCI-local node before exec of
