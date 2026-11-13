@@ -211,26 +211,68 @@ def test_extended_graph_authority_refuses_outside_actual_state_row_depth_envelop
         window.validate_operation(operation)
 
 
-def test_preparation_comparison_keeps_unrelated_profile_and_retention_fields():
+@pytest.mark.parametrize('options', [('descriptor_upload',), ('row_sampling_scratch',),
+                                    ('descriptor_upload', 'row_sampling_scratch')])
+def test_preparation_comparison_keeps_actual_rank_lists_and_unrelated_retention_fields(options):
     from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
     reference, *_ = current_inputs()
     candidate = copy.deepcopy(reference)
-    candidate['prepared_execution']['descriptor_upload'] = window.TRANSPORT_OPTIONS['descriptor_upload']
+    for key in options:
+        candidate['prepared_execution'][key] = window.TRANSPORT_OPTIONS[key]
     changes = window.preparation_changes(reference, candidate)
-    assert changes['descriptor_upload']['classification'] == 'transport-contract'
-    def row(operation, host_bytes):
-        raw = {'owner_preparation':{'specification':{k:v for k,v in operation['prepared_execution'].items() if k!='trial'},
-                'allocations':{'decode':{'rows':120,'host_staging_bytes':host_bytes,'pinned_host_staging_bytes':host_bytes}},
-                'roles':{'decode':120,'mtp':120,'prefill':256}}, 'indexer_history':'gpu'}
+    assert all(value['classification'] == 'transport-contract' for value in changes.values())
+    def row(operation):
+        from types import SimpleNamespace
+
+        from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+        from tensorfold.families.qwen4_exp.cuda.row_sampling import RowSamplingScratch
+        from tensorfold.families.qwen4_exp.kv_formats import get_pair
+        from tests.test_native_owner_adapter import _weights
+
+        scratch = 'row_sampling_scratch' in operation['prepared_execution']
+        allocations, scratch_records = {}, {}
+        for role, rows in [('decode',120),('mtp',120),('prefill',256)]:
+            records = []
+            for rank in range(8):
+                owner = OwnerBuffers(_weights(rank), rows, SimpleNamespace(idw=2052), prefill=role=='prefill')
+                sample = None
+                try:
+                    owner.prepare_native(pair=get_pair('int8'), descriptor_upload_policy=
+                        operation['prepared_execution'].get('descriptor_upload'))
+                    record = owner.allocation_record()
+                    if scratch:
+                        sample = RowSamplingScratch(31040, rows, role, 'cpu')
+                        record['row_sampling_scratch'] = sample.record()
+                        scratch_records[role] = sample.record()
+                    records.append(record)
+                finally:
+                    if sample is not None:
+                        sample.close()
+                    owner.close()
+            allocations[role] = records
+        owner = {'specification':{k:v for k,v in operation['prepared_execution'].items() if k!='trial'},
+                 'allocations':allocations, 'roles':{'decode':120,'mtp':120,'prefill':256}}
+        if scratch:
+            owner['row_sampling_scratch'] = scratch_records
+        raw = {'owner_preparation':owner, 'indexer_history':'gpu'}
         return {'teacher_profile':{'numerical_trial_retention':raw,
             'teacher_execution_registration':{'binding':{'identity':{'retention':digest(raw)}}}}}
-    a, b = row(reference, 100), row(candidate, 200)
+    a, b = row(reference), row(candidate)
+    if 'descriptor_upload' in options:
+        old_record = a['teacher_profile']['numerical_trial_retention']['owner_preparation']['allocations']['decode'][0]
+        new_record = b['teacher_profile']['numerical_trial_retention']['owner_preparation']['allocations']['decode'][0]
+        assert old_record['host_metadata_bytes'] != new_record['host_metadata_bytes']
+    before = copy.deepcopy(b)
     assert window._comparison_retention(a, reference, changes) == window._comparison_retention(b, candidate, changes)
-    b = row(candidate, 200)
+    assert b == before  # The actual paid/raw lists are not rewritten by comparison.
     raw = b['teacher_profile']['numerical_trial_retention']
-    raw['owner_preparation']['allocations']['decode']['rows'] = 119
+    raw['owner_preparation']['allocations']['decode'][0]['heads'] += 1
     b['teacher_profile']['teacher_execution_registration']['binding']['identity']['retention'] = digest(raw)
     assert window._comparison_retention(a, reference, changes) != window._comparison_retention(b, candidate, changes)
+    raw['owner_preparation']['allocations']['decode'] = {'rank':0,'rows':120}
+    b['teacher_profile']['teacher_execution_registration']['binding']['identity']['retention'] = digest(raw)
+    with pytest.raises(ValueError, match='eight-rank'):
+        window._comparison_retention(b, candidate, changes)
     candidate['prepared_execution']['exact_graph_policy']['evidence_sha256'] = 'f'*64
     with pytest.raises(ValueError, match='unrelated'):
         window.preparation_changes(reference, candidate)
@@ -250,4 +292,41 @@ def test_current_preparation_contract_is_bound_to_both_actual_operation_and_clie
     window.validate_teacher_operation_plan(operation, plan, client, profile=profile)
     client.pop('preparation_contract')
     with pytest.raises(ValueError, match='contract'):
+        window.validate_teacher_operation_plan(operation, plan, client, profile=profile)
+
+
+def test_real_source30_raw_profile_requires_a_new_canonical_manifest_identity():
+    import hashlib
+
+    from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+
+    # Exact published Source30 native-gate DATA, retained as provenance only.
+    raw = (Path(__file__).parent/'fixtures/source30-ragged-profile-raw.json').read_bytes()
+    assert len(raw) == 4013
+    assert hashlib.sha256(raw).hexdigest() == '51ccd28928968520bef95c3de3cd5b5694230bd54a047a35c5b335207f86d4b6'
+    profile = json.loads(raw)
+    original = copy.deepcopy(profile)
+    assert 'row_buckets' not in profile['preparation']
+    operation, plan, client, _ = current_inputs((True, True, True))
+    operation['prepared_execution'] = profile['preparation']
+    with pytest.raises(ValueError, match='canonical manifest'):
+        window.validate_operation(operation)
+    canonical = parse_preparation(profile['preparation'])
+    assert canonical['row_buckets'] == {}
+    assert profile == original
+    profile = {**profile, 'preparation':canonical}
+    encoded = (json.dumps(profile, indent=2)+'\n').encode()
+    assert hashlib.sha256(encoded).hexdigest() != hashlib.sha256(raw).hexdigest()
+    operation['prepared_execution'] = canonical
+    operation['execution_manifest'] = {**operation['execution_manifest'], 'bytes':len(encoded),
+                                       'sha256':hashlib.sha256(encoded).hexdigest()}
+    window.validate_operation(operation)
+    actual = window._expected_preparation_numerics(operation)
+    assert actual['owned_q8_window_preparation']['policy'] == 'owned-q8-window-grid-preparation-v1'
+    plan['identity']['profile_sha256'] = operation['execution_manifest']['sha256']
+    client['prepared_execution'] = canonical
+    client['execution_manifest_sha256'] = operation['execution_manifest']['sha256']
+    window.validate_teacher_operation_plan(operation, plan, client, profile=profile)
+    client['execution_manifest_sha256'] = hashlib.sha256(raw).hexdigest()
+    with pytest.raises(ValueError, match='identity'):
         window.validate_teacher_operation_plan(operation, plan, client, profile=profile)

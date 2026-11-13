@@ -879,6 +879,8 @@ def validate_preparation(value, trial, contract=None):
     require(type(value) is dict and value.get('native_gdn_capture') is True
             and value.get('native_hc_writeback_capture') is True,
             'actual native target/MTP capture preparation required')
+    require('row_buckets' in value and 'collective_family' in value,
+            'versioned C8 preparation requires a canonical manifest with explicit owner defaults')
     extras = {'native_gdn_capture', 'native_hc_writeback_capture', 'exact_graph_policy', *TRANSPORT_OPTIONS, *NUMERICAL_OPTIONS}
     numerical.preparation_projection({k: v for k, v in value.items() if k not in extras}, trial)
     # The outer Host is deliberately Torch-absent. These finite DATA domains
@@ -1787,14 +1789,23 @@ def _comparison_retention(row, operation, changes):
         require((key in owner) == (key in selected), 'unrequested or missing C8 retained capability: '+key)
         if key in changes:
             owner.pop(key, None)
-    for allocation in owner.get('allocations', {}).values():
-        if 'row_sampling_scratch' in changes:
-            allocation.pop('row_sampling_scratch', None)
-        if 'descriptor_upload' in changes:
-            # Only the two descriptor host extents vary with the selected ring.
-            # Raw paid allocations remain in the owning startup/retention record.
-            allocation.pop('host_staging_bytes', None)
-            allocation.pop('pinned_host_staging_bytes', None)
+    allocations = owner.get('allocations')
+    require(type(allocations) is dict and set(allocations) == {'decode', 'mtp', 'prefill'},
+            'actual C8 preparation allocation roles required')
+    for records in allocations.values():
+        require(type(records) is list and len(records) == WORLD
+                and all(type(record) is dict and type(record.get('rank')) is int and record['rank'] == rank
+                        for rank, record in enumerate(records)),
+                'actual eight-rank C8 preparation allocation records required')
+        for allocation in records:
+            if 'row_sampling_scratch' in changes:
+                allocation.pop('row_sampling_scratch', None)
+            if 'descriptor_upload' in changes:
+                # Only the three descriptor host extents vary with the selected ring.
+                # Raw paid allocations remain in the owning startup/retention record.
+                allocation.pop('host_staging_bytes', None)
+                allocation.pop('pinned_host_staging_bytes', None)
+                allocation.pop('host_metadata_bytes', None)
     return normalized
 
 

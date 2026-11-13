@@ -1779,6 +1779,11 @@ prefill. Transport contract labels state the intended arithmetic contract;
 they do not certify bit identity or quality. Vendor and other numerical choices
 remain distinct numerical trials. The actual runtime owner parser and numerical
 selection must match the source-bound profile and issued registration.
+The extension requires a newly canonicalized manifest from the actual runtime
+`parse_preparation` result, including explicit owner defaults and sorted graph
+keys. Preserve any deployed raw manifest as provenance and bind the new manifest
+SHA in both plan and operation; the raw Source30 profile omits `row_buckets`
+and is not silently accepted as canonical DATA.
 
 Paired comparison preserves raw profiles, retention payloads, source identities,
 provider VMAs and paid resources in both positive owners. Only declared finite
