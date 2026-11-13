@@ -6,6 +6,13 @@ slab and attention math. It waits on a slot only when that host storage is reuse
 The default remains one slot; native/model/NUMA, output quality and matched
 performance qualification of the trial are pending.
 
+An explicit private [canonical row sampling scratch trial](docs/row-sampling-scratch.md)
+reuses a cold aligned FP32 score row and writes standard Torch top-k/ID/LSE
+outputs into the existing candidate packet. Default sampling and all codec
+status/readback checks remain unchanged. The focused193-control CPU gate passes;
+native packet, graph/model quality and matched performance qualification remain
+pending.
+
 Development is now governed by the [canonical ProviderOne implementation design](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md)
 and its unchanged companion documents in [ProviderOne Implementation Docs](ProviderOne%20Implementation%20Docs/).
 SC117/V100 is the immediate delivery priority while selected existing profiles,

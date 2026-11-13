@@ -50,6 +50,7 @@ class Buffers:
         if type(self.hc_writeback_graph_only) is not bool:
             raise ValueError('HC writeback capture policy must be an explicit boolean')
         self.owner_role = ("prefill" if prefill else "decode") if owner_role is None else owner_role
+        self.row_sampling_scratch = None
         self.hc_writeback_target_eager = w.meta.get('hc_writeback_target_eager', False)
         if type(self.hc_writeback_target_eager) is not bool:
             raise ValueError('HC target-eager policy must be an explicit boolean')
@@ -180,6 +181,12 @@ class Buffers:
             self.g_moe = torch.empty((world * rows * c.hidden,), dtype=f32, device=dev)
             self.cand = torch.empty((head_rows, 2 * CAND + 1), dtype=f32, device=dev)
             self.cand_all = torch.empty((world * head_rows * (2 * CAND + 1),), dtype=f32, device=dev)
+        sampling = getattr(w, '_private_row_sampling', None)
+        if sampling is not None:
+            if self.owner_role not in sampling or world != 8 or head_columns == 0:
+                raise ValueError('sampling scratch requires its admitted output-owning TP8 Buffer role')
+            self.row_sampling_scratch = sampling[self.owner_role]
+            self.row_sampling_scratch.bind(w, self)
         # n-gram embedding
         nrow = rows * 2 * c.heads_per_ngram
         dh = c.ple_dim // (2 * c.heads_per_ngram)

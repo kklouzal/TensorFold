@@ -677,6 +677,11 @@ def candidates(w: Weights, b: Buffers, logits: torch.Tensor, R: int, *, id_map: 
                offset: int = 0) -> None:
     """Gather each rank's top CAND values, global ids as int32 bits and log-sum-exp into b.cand_all [world, R, 2 CAND + 1] inside the step graph, avoiding a sampling collective."""
 
+    scratch = getattr(b, 'row_sampling_scratch', None)
+    if scratch is not None:
+        scratch.pack(w, b, logits, R, id_map=id_map, offset=offset)
+        w.comm.all_gather(b.cand[:R], b.cand_all[:b.world * R * (2 * CAND + 1)])
+        return
     lf = logits.float()
     kept = min(CAND, lf.shape[-1])
     c = b.cand[:R]

@@ -1685,6 +1685,8 @@ class FlashNextEngine:
             w.meta.update(history_layout="unique", attention_degree=history_placement.degree)
         if owner_preparation is not None:
             w.meta["owner_workspaces"] = owner_preparation.workspaces
+            if owner_preparation.row_sampling:
+                w._private_row_sampling = owner_preparation.row_sampling
             if owner_preparation.prepared_m32 is not None:
                 w._private_prepared_m32 = owner_preparation.prepared_m32
                 from .padded_linears import owned_numerical_identity

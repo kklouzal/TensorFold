@@ -86,7 +86,7 @@ def parse_preparation(value):
     required = {"kernel_family", "graph_family", "graph_budget_bytes", "trial"}
     if (not isinstance(value, dict) or not required <= value.keys()
             or set(value).difference(required | {"row_buckets", "collective_family", "reference_arithmetic", "rn_heads_per_block",
-                                               "aten_tiles", "flash_tiles", "dense_projections", "native_gdn_capture", "exact_graph_policy", "native_hc_writeback_capture", "native_hc_writeback_target_eager", "gdn_value8_capture", "native_family", "owned_q8_window_prepare", "owned_q8_window_dispatch", "prepared_linears", "descriptor_upload"})
+                                               "aten_tiles", "flash_tiles", "dense_projections", "native_gdn_capture", "exact_graph_policy", "native_hc_writeback_capture", "native_hc_writeback_target_eager", "gdn_value8_capture", "native_family", "owned_q8_window_prepare", "owned_q8_window_dispatch", "prepared_linears", "descriptor_upload", "row_sampling_scratch"})
             or value.get("collective_family", FULL_COLLECTIVE) not in (FULL_COLLECTIVE, HEAD_COLLECTIVE)
             or type(value["kernel_family"]) is not str or value["kernel_family"] not in NATIVE_FAMILIES
             or value["graph_family"] != UNCAPTURED and value["graph_family"] != graph_family_for(value["kernel_family"])
@@ -165,6 +165,11 @@ def parse_preparation(value):
         from .descriptor_upload import POLICY
         if descriptor_upload != POLICY or not value['trial']:
             raise ValueError('descriptor upload ring requires its explicit versioned private trial')
+    row_sampling = value.get('row_sampling_scratch')
+    if row_sampling is not None:
+        from .row_sampling import POLICY
+        if row_sampling != POLICY or not value['trial']:
+            raise ValueError('row sampling scratch requires its explicit versioned private trial')
     capture = value.get('native_gdn_capture', False)
     if type(capture) is not bool or capture and not value['trial']:
         raise ValueError('native GDN capture requires an explicit boolean unqualified trial')
@@ -185,6 +190,7 @@ def parse_preparation(value):
             **({'owned_q8_window_dispatch': 'grid-v1'} if q8_dispatch == 'grid-v1' else {}),
             **({'prepared_linears': prepared_linears} if prepared_linears is not None else {}),
             **({'descriptor_upload': descriptor_upload} if descriptor_upload is not None else {}),
+            **({'row_sampling_scratch': row_sampling} if row_sampling is not None else {}),
             **({'gdn_value8_capture': True} if value8 else {}),
             **({'native_hc_writeback_capture': True} if hc_capture else {}),
             **({'native_hc_writeback_target_eager': True} if hc_eager else {}),
@@ -223,6 +229,7 @@ class OwnerPreparation:
         self.source_foundation = None
         self.native_family = None
         self.prepared_m32 = None
+        self.row_sampling = {}
         self.phases = []
         self.before = self.after = None
         self.graph_physical_bytes = 0
@@ -313,7 +320,12 @@ class OwnerPreparation:
             def prepared_contract():
                 from tensorfold.cuda.sm70.foundation_headers import selected_identity
 
-                if self.numerical_selection is not None and (
+                if self.specification.get('row_sampling_scratch') is not None and (
+                        engine.tp != 8 or type(text.get('vocab_size')) is not int
+                        or text['vocab_size'] < 8 or text['vocab_size'] % 8):
+                    raise ValueError('row sampling scratch requires the original evenly sharded TP8 vocabulary')
+
+                if (self.numerical_selection is not None or self.specification.get('row_sampling_scratch') is not None) and (
                         getattr(engine, 'position_profile', None) is None
                         or getattr(getattr(engine, 'method_geometry', None), 'method', None) not in ('none', 'mtp')):
                     raise ValueError('new owner numerics require the bound NONE/MTP coordinate region')
@@ -335,7 +347,8 @@ class OwnerPreparation:
                         engine, '_gdn_value8_capture_enabled', False):
                     raise ValueError('Value8 capture requires the fixed private native GDN graph region')
                 if (self.specification.get('native_family') is not None
-                        or self.specification.get('prepared_linears') is not None):
+                        or self.specification.get('prepared_linears') is not None
+                        or self.specification.get('row_sampling_scratch') is not None):
                     if (not getattr(engine, '_owned_expert_requested', False)
                             or getattr(engine, '_owned_expert_admin_requested', True)
                             or getattr(engine, 'sm70_profile', None) != 'reference'
@@ -451,7 +464,14 @@ class OwnerPreparation:
                            if self.flash_artifact is not None else {}))
                     owner.configure_native_transport(self.specification["collective_family"],
                                                      self.head_comm or engine.comm)
-                    return owner.allocation_record()
+                    record = owner.allocation_record()
+                    if self.specification.get('row_sampling_scratch') is not None:
+                        from .row_sampling import RowSamplingScratch
+                        scratch = object.__new__(RowSamplingScratch)
+                        self.row_sampling[role] = scratch
+                        scratch.__init__(text['vocab_size'] // engine.tp, rows, role, device)
+                        record['row_sampling_scratch'] = scratch.record()
+                    return record
 
                 records = self._phase(engine, "allocate-" + role, allocate, may_refuse=False)
                 self.allocations[role] = records
@@ -573,6 +593,10 @@ class OwnerPreparation:
                 raise RuntimeError("serving buffers did not adopt their preallocated owner workspace")
             if getattr(buffers, 'native_family', None) is not self.native_family:
                 raise RuntimeError('serving buffers did not adopt their prepared native family capability')
+            if self.row_sampling:
+                if buffers.row_sampling_scratch is not self.row_sampling[role]:
+                    raise RuntimeError('serving role did not adopt its paid sampling scratch')
+                buffers.row_sampling_scratch.validate_bindings(weights, buffers)
             if self.prepared_m32 is not None and role in self.prepared_m32.role_rows:
                 if buffers.padded_linears is not self.prepared_m32.buffers.get(role):
                     raise RuntimeError('serving role did not adopt its paid prepared M32 buffers')
@@ -752,6 +776,8 @@ class OwnerPreparation:
                    if self.reference_arithmetic_request is not None else {}),
                 "row_buckets": {role: list(rows) for role, rows in self.buckets.items()},
                 "allocations": deepcopy(self.allocations),
+                **({'row_sampling_scratch': {role: scratch.record() for role, scratch in self.row_sampling.items()}}
+                   if self.row_sampling else {}),
                 **({'aten_operator_identity': deepcopy(self.aten_operator_identity),
                     'aten_tensor_requirements': deepcopy(self.aten_requirements)}
                    if self.aten_requirements else {}),
@@ -792,6 +818,7 @@ class OwnerPreparation:
             construction.retire_bindings(self)
         finish((graph.close for graph in (*self.graphs.values(), *self.reference_arithmetic.values())))
         finish((owner.close for owner in self.workspaces.values()))
+        finish((scratch.close for scratch in self.row_sampling.values()))
         if self.dense_owner is not None:
             self.dense_owner.close()
         if self.prepared_m32 is not None:

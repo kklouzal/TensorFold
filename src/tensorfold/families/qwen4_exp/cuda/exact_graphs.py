@@ -131,6 +131,13 @@ class ExactStateGraphs:
         if kind not in ("verify", "mtp") or not segs:
             raise ValueError("exact graph key requires a target or MTP frame")
         source = self.dec.buf if kind == "verify" else self.dec.mbuf
+        sampling = getattr(source, 'row_sampling_scratch', None)
+        if sampling is not None:
+            try:
+                sampling.validate_bindings(self.dec.w, source)
+            except BaseException as error:
+                from .input_preparation import reject_prepared
+                reject_prepared(source, error)
         if source is None:
             raise ValueError("MTP graphs require the selected MTP buffers")
         cursor = 0
