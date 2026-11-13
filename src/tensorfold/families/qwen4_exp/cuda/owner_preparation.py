@@ -142,8 +142,10 @@ def parse_preparation(value):
     prepared_linears = value.get('prepared_linears')
     if prepared_linears is not None:
         from .padded_linears import OWNED_POLICY
+        overlapping_dense = dense is not None and (dense.backend not in ('cublas', 'cublaslt', 'cutlass')
+                                                    or dense.roles != ('prefill',))
         if (prepared_linears != OWNED_POLICY or not value['trial'] or not rn
-                or value['graph_family'] != UNCAPTURED or request is not None or dense is not None):
+                or value['graph_family'] != UNCAPTURED or request is not None or overlapping_dense):
             raise ValueError('prepared M32 requires its explicit RN trial without competing dense/reference arithmetic')
     prepared_router = value.get('prepared_router')
     if prepared_router is not None:
@@ -672,6 +674,13 @@ class OwnerPreparation:
         if self.specification.get('dense_projections') is not None:
             _, selected_dense = _dense_backend(self.specification['dense_projections'])
             selected['dense_projections'] = selected_dense.numerical_identity
+            if self.specification.get('prepared_linears') is not None:
+                selected['projection_role_composition'] = {
+                    'policy': 'disjoint-vendor-prefill-prepared-m32-v1',
+                    'prefill': 'dense_projections-target-faces-only',
+                    'decode_and_mtp': 'prepared_linears;unowned-outputs-retain-incumbent',
+                    'mtp_prefill_distinct_faces': 'incumbent-provider',
+                    'reference_bit_identity': False, 'qualification': 'private-unqualified'}
         return selected or None
 
     @property
@@ -704,17 +713,52 @@ class OwnerPreparation:
         self.dense_binding_started = True
         stage = 'dense-projections-weight-binding'
         def bind():
-            owner = self.dense_owner if self.dense_owner is not None else self.prepared_m32
-            record = owner.bind_weights(weights)
-            memory = record['binding_memory']
-            for name in ('committed_delta_bytes', 'outside_active_delta_bytes'):
-                if type(memory.get(name)) is not int or memory[name] < 0:
-                    raise ValueError('dense binding residency is unproven; State admission must stop')
-            self.dense_binding_memory = deepcopy(memory)
+            # Both nonoverlapping owners bind serially, before States. Each
+            # measures from the previous settled endpoint; sum commitment once,
+            # never charge the preallocated vendor arenas as future Buffer bytes.
+            records, memories = {}, {}
+            for name, owner in (('dense_projections', self.dense_owner), ('prepared_linears', self.prepared_m32)):
+                if owner is None:
+                    continue
+                records[name] = owner.bind_weights(weights)
+                memory = records[name]['binding_memory']
+                for field in ('committed_delta_bytes', 'outside_active_delta_bytes'):
+                    if type(memory.get(field)) is not int or memory[field] < 0:
+                        raise ValueError('dense binding residency is unproven; State admission must stop')
+                memories[name] = deepcopy(memory)
             if self.outside_active_bytes is None:
                 raise ValueError('dense binding requires the original absolute-cap preparation proof')
+            if len(memories) == 1:
+                memory = next(iter(memories.values()))
+                result = next(iter(records.values()))
+            else:
+                def endpoint(name, value):
+                    fields = (('torch_allocated_bytes', 'torch_reserved_bytes', 'physical_free_bytes')
+                              if name == 'dense_projections' else ('allocated', 'reserved', 'free'))
+                    observed = tuple(value.get(field) for field in fields)
+                    if any(type(number) is not int or number < 0 for number in observed):
+                        raise ValueError('serial dense binding endpoint is unproven')
+                    return observed
+                first, last = next(iter(memories)), next(reversed(memories))
+                before = endpoint(first, memories[first]['before'])
+                after = endpoint(last, memories[last]['after'])
+                active, reserved = after[0] - before[0], after[1] - before[1]
+                outside = before[2] - after[2] - reserved
+                committed = sum(m['committed_delta_bytes'] for m in memories.values())
+                outside_sum = sum(m['outside_active_delta_bytes'] for m in memories.values())
+                if active < 0 or outside < 0 or active + outside != committed or outside != outside_sum:
+                    raise ValueError('serial dense binding aggregate footprint is unproven')
+                memory = {'owners': memories, 'before': dict(zip(('allocated','reserved','free'), before)),
+                    'after': dict(zip(('allocated','reserved','free'), after)),
+                    'committed_delta_bytes': committed, 'outside_active_delta_bytes': outside_sum,
+                    'cold_temporary_bytes': max(m.get('cold_temporary_bytes', 0) for m in memories.values()),
+                    'scope': 'serial nonoverlap owner binding;enclosing physical endpoints reconcile sums once;temporary peak is maximum'}
+                result = {'owners': records, 'binding_memory': memory}
+            # Publish only after every selected owner has a proven endpoint.
+            # A failure leaves dense_binding_memory=None and commitment unknown.
+            self.dense_binding_memory = memory
             self.outside_active_bytes += memory['outside_active_delta_bytes']
-            return record
+            return result
         self._phase(engine, stage, bind, may_refuse=False)
         self._retire_weight_binding(engine, stage)
 

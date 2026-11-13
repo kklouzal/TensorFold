@@ -1359,6 +1359,16 @@ screen was 3, measuring 50.41/53.92/54.67 decode tokens/s with two fully allocat
 two-slot DSpark run evicted; these screens do not isolate a method-only gain.
 Compose exposes method/checkpoint/depth/confidence and equal full-window counts.
 
+A prepared decode/MTP M32 trial can now compose with the existing named dense
+vendor owner for **prefill only** (`cublas`, `cublaslt` or `cutlass`). Overlapping
+decode roles and BitBLAS combinations remain refused. Both owners bind serially
+before States with each opaque commitment counted once; actual distinct MTP
+faces on prefill absorption keep their original provider. Complete aligned
+prefill M32 inputs can borrow the existing sealed plan without a staging copy;
+tails and unsupported alignments retain paid staging. This is an unqualified
+numerical combination, including fused Concat faces, with no speed/bit-identity
+claim. [Composition contract](docs/owned-prepared-m32.md#vendor-prefill-composition).
+
 A separate default-off `preparation.prepared_linears=owned-prepared-m32-v1`
 RN-owner trial extends existing prepared Dense/Concat M32 buffers through120
 logical decode/MTP rows, including an active C1 prefix on a120-row owner. Paid
