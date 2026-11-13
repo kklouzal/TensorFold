@@ -200,6 +200,17 @@ class ObservedCUDAEvent:
             raise self.host_failure
 
 
+def retire_controlled_host_failure(frame, primary):
+    """Consume only the declared identity; unexpected native errors propagate."""
+    try:
+        frame.wait_native_reuse()
+    except RuntimeError as observed:
+        if observed is not primary:
+            raise
+        return True
+    return False
+
+
 def diagnostic_state(device):
     """Use the real State allocator for two unweighted GDN-only layers.
 
@@ -398,12 +409,7 @@ def spans_state_trial(args, compiler, progress):
         primary = RuntimeError("declared host observer failure after actual CUDA completion")
         owner.event.host_failure = primary
         completions_before = owner.event.completed_synchronizations
-        try:
-            frame.wait_native_reuse()
-        except RuntimeError as observed:
-            primary_preserved = observed is primary
-        else:
-            primary_preserved = False
+        primary_preserved = retire_controlled_host_failure(frame,primary)
         host_failure = {"scope":"Host observer exception after genuine CUDA event completion; no CUDA fault injected",
             "genuine_completion_before_host_exception":owner.event.completed_synchronizations == completions_before+1,
             "primary_preserved":primary_preserved,"state_poisoned":state._history_error is primary and state._kv_error is primary,

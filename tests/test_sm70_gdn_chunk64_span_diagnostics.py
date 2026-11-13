@@ -95,3 +95,18 @@ def test_nonfinite_reference_diagnostics_remain_json_safe_without_hiding_counts(
     result = trial.boundary_errors(torch.tensor([1.]),torch.tensor([float('nan')]))
     assert result['reference_nonfinite_elements'] == 1 and result['reference_max_abs'] is None
     json.dumps(result,allow_nan=False)
+
+
+@pytest.mark.parametrize('unexpected',[False,True])
+def test_controlled_host_failure_never_masks_an_unexpected_native_error(unexpected):
+    primary = RuntimeError('declared host observer failure')
+    actual = RuntimeError('authentic unexpected native retirement failure') if unexpected else primary
+    def wait():
+        raise actual
+    frame = SimpleNamespace(wait_native_reuse=wait)
+    if unexpected:
+        with pytest.raises(RuntimeError) as caught:
+            trial.retire_controlled_host_failure(frame,primary)
+        assert caught.value is actual
+    else:
+        assert trial.retire_controlled_host_failure(frame,primary)
