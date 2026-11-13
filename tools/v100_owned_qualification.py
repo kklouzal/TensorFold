@@ -3755,6 +3755,9 @@ def _owned_q8_preparation_receipt(engine):
             and owner.owned_q8_window_preparation is not None):
         raise ValueError('owned Q8 window capability has no explicit selection')
     if preparation.specification.get('owned_q8_window_prepare', False):
+        grid = preparation.specification.get('owned_q8_window_dispatch') == 'grid-v1'
+        if grid and not callable(getattr(module, 'owned_q8_prepare_window', None)):
+            raise ValueError('owned Q8 grid entry differs from its retained module')
         for role, actual in (('decode', buffers), ('mtp', getattr(decoder, 'mbuf', None))):
             if role not in preparation.role_rows:
                 continue
@@ -3767,14 +3770,15 @@ def _owned_q8_preparation_receipt(engine):
                     or retained.native_kernel_family != family
                     or retained.owned_q8_window_preparation is not module
                     or retained.owned_q8_window_role != role
+                    or (retained.owned_q8_window_dispatch == 'grid-v1') != grid
                     or retained.native_states is None or len(retained.native_states) != len(states)
                     or any(retained.native_states.get(id(state), (None,))[0] is not state for state in states)):
                 raise ValueError('owned Q8 window capability differs from its actual prepared role')
             capability = retained.native_record().get('owned_q8_window_preparation')
             if not 1 <= retained.rows <= 256 or capability != {
-                    'policy': 'owned-q8-window-preparation-v1', 'module': name,
+                    'policy': ('owned-q8-window-grid-preparation-v1' if grid else 'owned-q8-window-preparation-v1'), 'module': name,
                     'role': role, 'max_window_rows': retained.rows,
-                    'native_rows_per_dispatch': 1, 'native_dispatches_per_window': 'rows',
+                    'native_rows_per_dispatch': ('window' if grid else 1), 'native_dispatches_per_window': (1 if grid else 'rows'),
                     'qualified': False}:
                 raise ValueError('owned Q8 window record differs from its retained capability')
             window[role] = capability
@@ -3783,7 +3787,9 @@ def _owned_q8_preparation_receipt(engine):
             'kernel_family': buffers.owner_kernel_family, 'graph_family': buffers.owner_graph_family,
             'native_module': {'name': name, 'path': path},
             **({'window_roles': window} if window else {}),
-            'scope': ('cold role-bound window selection only; one existing native dispatch per issued row; not invocation evidence'
+            'scope': (('cold role-bound grid selection only; one native dispatch per window; not invocation evidence'
+                       if preparation.specification.get('owned_q8_window_dispatch') == 'grid-v1'
+                       else 'cold role-bound window selection only; one existing native dispatch per issued row; not invocation evidence')
                       if window else 'cold prepared/selection evidence only; target decode one issued Q8 row under no-grad; not kernel invocation evidence'),
             'invocation_evidence': False, 'P3_valid': False}
 

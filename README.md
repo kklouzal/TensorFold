@@ -140,6 +140,13 @@ this requires a new owned native build. Defaults, prefill and the independent
 Torch oracle remain unchanged. Native window parity, full-model quality and
 matched performance remain pending. See the [window contract](docs/optimization-validation.md#private-q8-window-preparation).
 
+With that trial selected, `owned_q8_window_dispatch: grid-v1` requests a
+separate one-launch window candidate. It shares the leaf arithmetic and adds
+row addressing plus a guard against overlapping active physical rows. Omitting
+the selector retains `leaf-loop-v1` and its existing identity. Both candidates
+remain available; the grid requires its own native build, parity, model and
+matched performance gates before selection.
+
 See [candidate status](docs/development-checkpoint.md#additional-v100-library-candidates). The private campaign runner's
 `--diagnostic-graph-pieces` records signed startup allocations at capture-piece
 boundaries without synchronizing each piece. Those observations can include
