@@ -184,3 +184,45 @@ independent serial-state oracle. Cover63/64/65 tails, arbitrary initial state,
 raw-gate underflow, non-chunk-aligned cuts, clone/restore and continuations.
 Full model continuation/output/PPL/MTP acceptance, graph behavior and all
 required-region capacity and end-to-end performance gates precede selection.
+
+## Authored native span/State diagnostics (unrun)
+
+The maintained `tools/v100_gdn_chunk64_trial.py --phase spans-state` is a
+separate bounded native diagnostic phase. It leaves the historical18 main
+numerical cases explicitly `unrun`; existing `full` and `nondefault-stream`
+phases retain their procedures. The new phase requires a future matching
+Source39 application/GDN purpose artifact, protected Compiler/OwnedArtifact
+closure, the generic native Host enclosure and a separate Root GPU/resource
+and health authorization. Source38's installed old core wrapper does not qualify
+this phase. No GPU, profiler or build is triggered by authoring or CPU controls.
+
+The finite census is `(rows,cut)`:63/31,64/3,65/1,129/63,129/64,129/65,
+131/65. Both independent owners fund maximum capacity131 once. Two real
+`State` linear layers with per-rank Hq2/Hv6/D128 geometry, nonzero FP32 state
+and Half conv history (including signed zero), cover stored GGUF A_neg and
+HF A_log in separate layers and share one serialized nondefault
+actor stream. This uses the actual State constructor with an unweighted,
+GDN-only diagnostic descriptor, no attention or MTP caches; it is not a model
+or TP8 execution claim. Both layer frames submit before explicit retirement;
+no State exclusivity guard is bypassed.
+
+Each case has exactly one cut and two spans. The physical cut bank is therefore
+not overwritten by the final span: the snapshot is compared directly with that
+actual produced bank in bits, including signed zero. Original input banks and
+conv are legitimately updated by later spans/final publication; no permanent
+readonly assertion is made for them. Projection/weights/parameters remain
+immutable; cut/final conv tails, capacity sentinels, bank parity and storage
+ownership/refusal are exact assertions. CPU Half boundary and float64 serial
+references report raw/output/final/cut errors without an invented tolerance or
+quality acceptance. Finite-value failures remain failures.
+
+A diagnostic observer forwards to the genuine CUDA event and counts only the
+adapter's `record`/`synchronize` API calls. The report asserts no call to that
+observer's synchronize before the specified retirement; it does not infer the
+absence of all CUDA/runtime/FFI waits, timing accuracy or performance. A final
+controlled host observer exception occurs only after genuine CUDA event
+completion and checks primary preservation, State poisoning and retained
+borrowers. It is explicitly not a CUDA fault or substitute native math case.
+This phase requests no profiler, so its required reserved `--stream-trace-output`
+path is unused and no stream trace is claimed. All cases remain native unrun
+until the matching artifact and future execution receipts exist.

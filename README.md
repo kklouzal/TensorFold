@@ -81,6 +81,11 @@ The explicit component also binds funded maximum-row spans and segmented State
 cuts without a serving hook or request-time compilation. Native boundary/span/State
 verification, full-model quality and performance gates remain pending; see the [integration contract](docs/gdn-chunk64-prefill-integration.md).
 
+The maintained G3 trial also has an authored `spans-state` native diagnostic
+phase for bounded cuts, real State banks and exact copy/retirement checks. It is
+unrun and requires a future matching application/GDN artifact plus separate GPU
+authorization; it does not run or qualify the historical18 numerical cases.
+
 The GDN chunk64 compiler now requires an explicit immutable owned-TileLang
 attestation, retained wheel and cold hashing credit. It verifies the installed
 package members, protected FFI0.1.16, compiler/header identity and a dedicated
