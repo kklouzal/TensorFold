@@ -1363,6 +1363,15 @@ screen was 3, measuring 50.41/53.92/54.67 decode tokens/s with two fully allocat
 two-slot DSpark run evicted; these screens do not isolate a method-only gain.
 Compose exposes method/checkpoint/depth/confidence and equal full-window counts.
 
+An explicit private `preparation.coordinate_staging=owned-host-int64-coordinates-v1`
+trial (`v100_onecat_campaign.py inputs --coordinate-staging owned-host-int64-coordinates-v1`)
+retains paid pinned int64 text-coordinate staging per execution role and
+copies into the existing final GPU coordinate owner. CPU rewriting waits for its
+own H2D completion; mixed media and deferred MTP boundary coordinates keep their
+issued-source contracts. The trial removes fresh text GPU int32 intermediates;
+native/model, resource and matched performance gates remain pending. It requires
+one Buffers owner per role; defaults retain ordinary issuance.
+
 A prepared decode/MTP M32 trial can now compose with the existing named dense
 vendor owner for **prefill only** (`cublas`, `cublaslt` or `cutlass`). Overlapping
 decode roles and BitBLAS combinations remain refused. Both owners bind serially

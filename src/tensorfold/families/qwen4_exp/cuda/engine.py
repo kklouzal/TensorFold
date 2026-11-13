@@ -1429,9 +1429,11 @@ class FlashNextEngine:
                 total = tp * multi_static_domains(text, count, each, mtp, gdn_pointer_fields=8 if native_gdn_batch else 2)[1]
                 total += tp * status_workspace(count, tp)[1] if tp > 1 else 0
                 if self.position_profile is not None:
-                    from .history_placement import coordinate_source_host_bytes
+                    from .history_placement import coordinate_source_host_bytes, coordinate_stage_host_bytes
 
                     total += tp * coordinate_source_host_bytes(max(row_envelope(count), rows0))
+                    if owner_specification is not None and owner_specification.get('coordinate_staging') is not None:
+                        total += tp * coordinate_stage_host_bytes(row_envelope(count), rows0, mtp=mtp)
                 if dspark_plan is not None and graphs and proposal_graphs_enabled:
                     total += tp * graph_host_bytes(count, min(int(depth), dspark_plan.config.block), tp, int(max_len))
                 if dflash_plan is not None:
@@ -1605,12 +1607,14 @@ class FlashNextEngine:
                 "preparation": self._position_prepared.receipt(),
                 "effective_context_window": self.capacity_plan["context_window"],
                 "vectors": dict(position_vector_ledger)}
-            from .history_placement import coordinate_source_host_bytes
+            from .history_placement import coordinate_source_host_bytes, coordinate_stage_host_bytes
 
             coordinate_rows = max(row_envelope(streams), rows0)
             self.capacity_plan["position_profile"]["coordinate_sources"] = {
                 "rows": coordinate_rows, "host_payload_bytes_per_rank": coordinate_source_host_bytes(coordinate_rows),
-                "project_pinned_bytes": 0, "gpu_payload": "covered-by-existing-owner-prepare-envelope"}
+                "project_pinned_bytes": (coordinate_stage_host_bytes(row_envelope(streams), rows0, mtp=mtp)
+                    if owner_specification is not None and owner_specification.get('coordinate_staging') is not None else 0),
+                "gpu_payload": "covered-by-existing-owner-prepare-envelope"}
         if self.rope.rope_type != "default":
             print(f"[tensorfold] static YaRN factor {self.rope.factor:g}, rotary amplitude "
                   f"{self.rope.attention_factor:.8g}, original context {self.rope.native_context}; "
@@ -1699,6 +1703,8 @@ class FlashNextEngine:
             w.meta.update(history_layout="unique", attention_degree=history_placement.degree)
         if owner_preparation is not None:
             w.meta["owner_workspaces"] = owner_preparation.workspaces
+            if owner_preparation.specification.get('coordinate_staging') is not None:
+                w._private_coordinate_stages = owner_preparation.coordinate_stages
             if owner_preparation.row_sampling:
                 w._private_row_sampling = owner_preparation.row_sampling
             if owner_preparation.prepared_m32 is not None:
