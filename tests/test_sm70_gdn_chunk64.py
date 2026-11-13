@@ -66,3 +66,53 @@ def test_independent_serial_reference_known_one_row_and_decay_order():
     out2,final2=reference(q,k,v,g,beta,initial)
     assert torch.equal(out2,out)
     assert torch.equal(final2,final)
+
+
+@pytest.mark.parametrize("failure",[None,"cumsum","kkt","core"])
+def test_bound_nondefault_ffi_scope_restores_after_success_or_launch_failure(monkeypatch,failure):
+    """Check our binding to the supported FFI scope, without pretending GPU proof."""
+    import sys
+    import threading
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    current={"ffi":41}
+    calls=[]
+
+    @contextmanager
+    def stream_context(device,stream):
+        assert device=="ffi-cuda:0"
+        previous=current["ffi"]
+        current["ffi"]=stream
+        try:
+            yield
+        finally:
+            current["ffi"]=previous
+
+    def kernel(name):
+        def launch(*args):
+            assert current["ffi"]==17  # an admitted nondefault raw stream
+            calls.append(name)
+            if failure==name:
+                raise RuntimeError("injected launch failure")
+        return launch
+
+    fake=SimpleNamespace(
+        cuda=SimpleNamespace(current_device=lambda:0,is_current_stream_capturing=lambda:False,
+                             current_stream=lambda device:SimpleNamespace(cuda_stream=17)),
+        is_inference_mode_enabled=lambda:True,
+        autograd=SimpleNamespace(graph=SimpleNamespace(increment_version=lambda values:calls.append("versions"))))
+    monkeypatch.setitem(sys.modules,"torch",fake)
+    prepared=SimpleNamespace(device=SimpleNamespace(index=0),owner=threading.current_thread(),stream=17,
+                             stream_context=stream_context,ffi_device="ffi-cuda:0",
+                             metadata=("cu","offsets","dummy","has_initial"),layout=SimpleNamespace(chunks=2),
+                             gsum="gsum",a="A",h="h",cumsum=kernel("cumsum"),kkt=kernel("kkt"),core=kernel("core"))
+    bound=g3.Bound(prepared,tuple(range(8)))
+    if failure is None:
+        assert bound.run()==(6,7)
+        assert calls==["cumsum","kkt","core","versions"]
+    else:
+        with pytest.raises(RuntimeError,match="injected launch failure"):
+            bound.run()
+        assert "versions" not in calls
+    assert current["ffi"]==41

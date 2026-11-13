@@ -42,6 +42,78 @@ def errors(actual, expected):
             "reference_max_abs": float(e.abs().max())}
 
 
+
+def nondefault_stream_trial(args, compiler, progress):
+    """Actual producer/core/consumer ordering plus recorded CUDA stream evidence.
+
+    This diagnostic refuses to substitute profiler headers or CPU annotations
+    for actual native GPU records. It does not qualify physical clock accuracy.
+    """
+    import re
+
+    import torch
+
+    from tensorfold.cuda.sm70.gdn_chunk64 import layout, prepare
+
+    stream=torch.cuda.Stream(device=args.device)
+    default=torch.cuda.default_stream(args.device)
+    if stream.cuda_stream==default.cuda_stream:
+        raise RuntimeError("nondefault stream control did not create a distinct stream")
+    with torch.inference_mode(),torch.cuda.stream(stream):
+        rows=65
+        q=torch.full((1,rows,2,128),128**-0.5,dtype=torch.float16,device=args.device)
+        k=q.clone()
+        v=torch.ones((1,rows,6,128),dtype=torch.float16,device=args.device)
+        g=torch.zeros((1,rows,6),dtype=torch.float32,device=args.device)
+        beta=torch.ones_like(g)
+        initial=torch.zeros((1,6,128,128),dtype=torch.float32,device=args.device)
+        output=torch.full_like(v,float("nan"));final=torch.full_like(initial,float("nan"))
+        prepared=prepare(rows,args.device,workspace_budget_bytes=layout(rows).workspace_bytes,compiler=compiler)
+        bound=prepared.bind(q,k,v,g,beta,initial,output,final)
+        symbols=[]
+        pattern=r'(?:extern\s+"C"\s+)?__global__\s+void\s+(?:__launch_bounds__\([^\)]*\)\s+)?(\w+)'
+        for kernel in (prepared.cumsum,prepared.kkt,prepared.core):
+            names=re.findall(pattern,kernel.get_kernel_source())
+            if len(names)!=1:
+                raise RuntimeError("cannot bind exactly one generated CUDA entry per G3 stage")
+            symbols.extend(names)
+        torch.cuda.synchronize(args.device)
+        progress["current"]={"stage":"nondefault-stream-profile","rows":rows}
+        # CUDA must be requested by the process's FIRST Kineto initialization.
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
+                                               torch.profiler.ProfilerActivity.CUDA]) as profile:
+            with torch.profiler.record_function("g3.stream.producer"):
+                v.zero_()
+            with torch.profiler.record_function("g3.stream.component"):
+                bound.run()
+            with torch.profiler.record_function("g3.stream.consumer"):
+                checksum=output.float().square().sum()
+                done=torch.cuda.Event()
+                done.record(stream)
+            done.synchronize()
+        profile.export_chrome_trace(str(args.stream_trace_output))
+        ordering_ok=bool(checksum.item()==0 and (final==0).all() and (initial==0).all())
+    raw=args.stream_trace_output.read_bytes()
+    events=json.loads(raw)["traceEvents"]
+    kernels=[event for event in events if event.get("cat")=="kernel"]
+    native=[event for event in kernels if any(symbol in event.get("name","") for symbol in symbols)]
+    streams={event.get("args",{}).get("stream") for event in kernels}
+    devices={event.get("args",{}).get("device") for event in kernels}
+    # Producer and consumer force additional Torch GPU work; a single recorded
+    # stream for ALL kernel records ties the G3 launches to those Torch controls.
+    proof=(len(native)==3 and len(kernels)>3 and len(streams)==1 and None not in streams
+           and len(devices)==1 and None not in devices)
+    result={"torch_raw_stream":stream.cuda_stream,"torch_default_raw_stream":default.cuda_stream,
+            "generated_entry_names":symbols,"actual_kernel_count":len(kernels),
+            "actual_g3_kernel_count":len(native),"recorded_stream_ids":sorted(streams,key=str),
+            "recorded_device_ids":sorted(devices,key=str),"producer_core_consumer_exact_zero":ordering_ok,
+            "actual_single_nondefault_stream_proof":proof,
+            "trace_path":str(args.stream_trace_output),"trace_sha256":hashlib.sha256(raw).hexdigest(),
+            "scope":"Recorded native activity and exact ordering control only; no general no-loss/physical-clock claim"}
+    progress["nondefault_stream"]=result
+    return result
+
+
 def run(args, progress):
     import torch
 
@@ -127,11 +199,12 @@ def run(args, progress):
                     record["initial_alias_refused"] = False
                 progress.pop("current_record",None)
                 progress["current"]["stage"]="complete"
+    stream_result=nondefault_stream_trial(args,compiler,progress)
     return {"schema":"tensorfold.gdn-chunk64-native-numerical-trial-v1",
             "quality_acceptance":False,"performance_qualified":False,
             "reason":"Errors reported without invented tolerance; frontend/model/state-cut integration unqualified",
             "compiler":compiler.inspect(),"device":torch.cuda.get_device_name(args.device),
-            "torch":torch.__version__,"seed":20261113,"source_inputs":progress["source_inputs"],"results":results}
+            "nondefault_stream":stream_result,"torch":torch.__version__,"seed":20261113,"source_inputs":progress["source_inputs"],"results":results}
 
 
 def main():
@@ -140,7 +213,10 @@ def main():
     p.add_argument("--nvcc-sha256",required=True)
     p.add_argument("--device",default="cuda:0")
     p.add_argument("--output",type=Path,required=True)
+    p.add_argument("--stream-trace-output",type=Path,required=True)
     args=p.parse_args()
+    if args.stream_trace_output.resolve()==args.output.resolve() or args.stream_trace_output.exists():
+        p.error("stream trace requires its own unused output path")
     if args.output.exists():
         p.error("output already exists; preserve historical trials")
     progress={"results":[],"current":{"stage":"cold-import-and-admission"}}
@@ -155,6 +231,8 @@ def main():
         raise
     result["tool_sha256"]=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     args.output.write_text(json.dumps(result,indent=2,allow_nan=False)+"\n")
+    if not result["nondefault_stream"]["actual_single_nondefault_stream_proof"] or not result["nondefault_stream"]["producer_core_consumer_exact_zero"]:
+        raise SystemExit("G3 nondefault stream proof failed; preserve report, do not adopt")
     if any(not r["initial_unchanged"] or not r["initial_alias_refused"]
            or not r["output"]["finite"] or not r["final"]["finite"]
            or not r.get("exact_zero_output_and_final",True)

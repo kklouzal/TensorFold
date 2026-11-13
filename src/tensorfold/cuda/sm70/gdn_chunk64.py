@@ -170,9 +170,14 @@ class Bound:
             raise RuntimeError("G3 cannot execute on a different stream")
         q,k,v,g,b,initial,output,final = self.operands
         cu,offsets,dummy,has_initial = p.metadata
-        p.cumsum(g, p.gsum, p.layout.chunks)
-        p.kkt(k, b, p.a, p.layout.chunks)
-        p.core(q,k,v,p.a,p.gsum,b,initial,cu,offsets,dummy,cu,dummy,has_initial,output,p.h,final)
+        # TVM-FFI launches consume TVMFFIEnvGetStream. Bind that supported
+        # thread-local context explicitly; the pinned TileLang adapter's prose
+        # about a Torch stream thunk does not implement such a thunk. The FFI
+        # context restores the caller's prior stream even if a launch raises.
+        with p.stream_context(p.ffi_device, p.stream):
+            p.cumsum(g, p.gsum, p.layout.chunks)
+            p.kkt(k, b, p.a, p.layout.chunks)
+            p.core(q,k,v,p.a,p.gsum,b,initial,cu,offsets,dummy,cu,dummy,has_initial,output,p.h,final)
         torch.autograd.graph.increment_version((output, final, p.gsum, p.a))
         return output, final
 
@@ -202,6 +207,7 @@ def prepare(rows, device, *, workspace_budget_bytes, compiler, cuts=()):
     with torch.cuda.device(device):
         # This module has no import-time CUDA query or global compiler override.
         import tilelang
+        import tvm_ffi
         from tilelang.env import CUDA_HOME, CUTLASS_INCLUDE_DIR
         if (Path(CUTLASS_INCLUDE_DIR).resolve() != Path(report["cutlass_root"]).resolve()
                 or Path(CUDA_HOME).resolve() != Path(report["cuda_home"]).resolve()):
@@ -221,6 +227,8 @@ def prepare(rows, device, *, workspace_budget_bytes, compiler, cuts=()):
         p.layout, p.device, p.compiler_report = plan, device, report
         p.stream = torch.cuda.current_stream(device).cuda_stream
         p.owner = threading.current_thread()
+        p.ffi_device = tvm_ffi.device(str(device))
+        p.stream_context = tvm_ffi.use_raw_stream
         p.a = torch.empty((1,rows,6,64), dtype=torch.float16, device=device)
         p.gsum = torch.empty((1,rows,6), dtype=torch.float32, device=device)
         p.h = torch.empty((1,0,6,128,128), dtype=torch.float16, device=device)

@@ -55,8 +55,9 @@ written separately. The core does not change TF conv history, select current
 banks, preserve interior cuts or publish speculative state.
 
 `bound.run()` is inference-only, serial on the preparation CPU thread/CUDA
-stream. It enqueues three kernels with no allocations or compiler calls and
-returns the caller output/final. It updates PyTorch mutation versions, retains
+stream. It enqueues three kernels with no tensor allocations or compiler calls and
+returns the caller output/final. Its supported stream scope creates a small
+Python context object. It updates PyTorch mutation versions, retains
 all tensor/kernel owners, and does not synchronize. Caller must not resize,
 replace or mutate storage ownership until stream completion; bind again after
 replacement. On CUDA failure the run is poisoned and must be contained without
@@ -128,3 +129,34 @@ TileLang's compiler/library allocation is not bounded by the tensor-credit
 number. Retain the process's actual compile logs and failure status. Native
 trial authorization must supply those grants; this checkpoint requests none
 implicitly and has not run a compiler.
+
+## Stream assurance increment
+
+The pinned TileLang TVM-FFI adapter describes current-stream thunks in prose,
+but its actual `_convert_torch_func` comments out that thunk and calls the
+runtime executable directly. The CUDA module launches with
+`TVMFFIEnvGetStream`. Torch2.16's C-DLPack exchange API exposes its current
+stream, but that alone is not proof that this adapter installs it. The owned
+boundary explicitly enters the supported FFI0.1.16 `use_raw_stream` scope for
+the admitted Torch stream and restores the prior FFI context on every exit.
+This supports the caller's original nondefault stream; no default-only
+restriction or global compiler/runtime callback is introduced.
+
+Focused CPU scope/restoration controls are added for success and launch failure;
+they are not actual device-stream evidence. After Source24 retirement, the
+coordinator-granted CPU-only source-overlay check passed18 tests in2.06s,
+including all four scope/restoration cases; Ruff for all four affected Python
+files and syntax/whitespace checks passed. The check container retired and was
+removed. No compiler or GPU job ran. The native procedure now requires a distinct
+`--stream-trace-output`: create a nondefault Torch stream, prepare/bind there,
+enqueue a producer, G3 and a consumer there, wait its completion event and check
+the exact zero known answer. The first profiler initialization requests CPU+CUDA.
+Native generated entry names must match exactly three recorded G3 kernel events;
+additional Torch control kernels must share the same recorded GPU stream and
+device, otherwise stream coverage remains unproven. Preserve the raw closed
+trace/hash and every failure; no trace header or CPU annotation suffices.
+Actual compiler and GPU execution are still pending separate leases.
+
+The [prefill integration design](gdn-chunk64-prefill-integration.md) defines the
+raw-log/qk/beta producer, epilogue, row-capacity and prefix-cut/alternate-bank
+work still needed before an ordinary serving hook.
