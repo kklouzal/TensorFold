@@ -1911,6 +1911,12 @@ class WindowClient:
                 self.cancelled.wait(.05)
         except BaseException as error:  # noqa: BLE001 - cancel producers and drain every accepted HTTP callback
             primary = error
+            # Publish before cancellation/drain: an accepted HTTP request can
+            # still be waiting for all eight admissions at the worker barrier.
+            # The owning supervisor must observe this main-thread failure now.
+            with self.lock:
+                if self._error is None:
+                    self._error = error
             self.cancelled.set()
         drain(tasks, primary=primary)  # No resource/result publication before every HTTP callback completes.
         require(len(tasks) == ACTIVE and all(row is not None for row in results), 'all eight forced HTTP outcomes required')

@@ -2144,3 +2144,11 @@ uncaptured graph family; that field does not describe MultiDecoder step graphs.
 The corrected tool reader keeps the separate typed E120/C36 proof and validates
 every remaining service/registration predicate against portable actual captured
 HTTP fields. No app change, row truncation or missing graph check is introduced.
+
+C8 client lifecycle: the actual bounded immutable-file reader now accepts the
+cooperative control used by admission and final completion reads, checking before
+and after the bounded storage read. In-flight storage reads remain cooperative,
+not forcibly interruptible. Main admission failures become visible to the cohort
+supervisor before draining accepted HTTP callbacks. The retained Source40 r2
+admission failure remains failed; a new tool/DATA review and Root GPU authority
+are required for another model attempt.

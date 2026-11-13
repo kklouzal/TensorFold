@@ -1302,20 +1302,28 @@ def teacher_frames(case, first_logits, advance):
         yield step, token, current
 
 
-def _owned_teacher_read(path, maximum):
+def _owned_teacher_read(path, maximum, control=None):
     if __package__:
         from .gb10_io import owned_descriptor, borrowed_stream, stamp
     else:
         from gb10_io import owned_descriptor, borrowed_stream, stamp
+    if control is not None:
+        control.check()
     with owned_descriptor(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC) as fd:
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= maximum:
             raise ValueError('bounded immutable teacher input required')
         with borrowed_stream(fd) as stream:
+            if control is not None:
+                control.check()
             raw = stream.read(before.st_size)
+            if control is not None:
+                control.check()
         if (len(raw) != before.st_size or stamp(os.fstat(fd)) != stamp(before)
                 or stamp(os.stat(path, follow_symlinks=False)) != stamp(before)):
             raise ValueError('teacher input changed while reading')
+    if control is not None:
+        control.check()
     return raw
 
 

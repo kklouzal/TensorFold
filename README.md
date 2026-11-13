@@ -3188,3 +3188,8 @@ The private C8 HTTP reader distinguishes uncaptured OwnerPreparation bucket
 graphs (`graph_rows=0`) from the decoder's separately proven E120/C36 step
 graphs. Retained actual Source40 HTTP telemetry covers the full service and
 fresh-registration reader contract; app telemetry and graph execution are unchanged.
+
+The private C8 bounded file reader accepts the existing cooperative read control.
+Ordered-admission failures are published to the owning supervisor before HTTP
+cancellation and drain; accepted callbacks retain their owners until completion.
+CPU lifecycle controls do not establish a model or quality result.
