@@ -170,6 +170,10 @@ LSE head order, streams/capture and decoded codec operands. These added controls
 passed on GPU0 with the protected runtime. The ATen owner retains its Q8-only
 admission contract; decoded codec operands do not qualify an Iso4 owner.
 
+The private C8 teacher preflight requires the execution profile's complete target,
+MTP and runtime frontend size/SHA inventory to match its held asset descriptors
+before launch. Frontend preparation's `ready.json` is excluded from runtime metadata.
+
 A separate closed C8 teacher contract, `source33-aten-q8-layouts-v1`, admits a
 canonical RN12 reference and paid panel16 ATen default/native-GQA/head-row
 profiles. It binds actual runtime numerical/retention identities and protected

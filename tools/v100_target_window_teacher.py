@@ -1201,10 +1201,20 @@ def validate_teacher_operation_plan(operation, plan, client, *, profile=None, **
             and all(client[key] == operation[key] for key in
                     ('teacher_scope', 'prepared_execution', 'numerical_trial', 'selector', 'numa', 'mtp_confidence')),
             'window client/operation/plan identity differs')
-    require(type(profile.get('artifacts')) is dict and profile['artifacts'].get(
-        'draft/' + Path(operation['mtp_artifact']['path']).name) == {
-            'size': operation['mtp_artifact']['bytes'], 'sha256': operation['mtp_artifact']['sha256']},
-            'canonical manifest lacks its actual held MTP content')
+    from tensorfold.families.qwen4_exp.cuda.execution_identity import _METADATA
+
+    # Match the runtime loader's inventory using already validated held assets.
+    # ready.json belongs to frontend preparation, not runtime model metadata.
+    expected = {'target/' + Path(item['path']).name: {'size': item['bytes'], 'sha256': item['sha256']}
+                for item in operation['model_assets']}
+    expected.update({'metadata/' + Path(item['path']).name: {'size': item['bytes'], 'sha256': item['sha256']}
+                     for item in operation['frontend_assets'] if Path(item['path']).name in _METADATA})
+    item = operation['mtp_artifact']
+    expected['draft/' + Path(item['path']).name] = {'size': item['bytes'], 'sha256': item['sha256']}
+    require(type(profile['artifacts']) is dict and profile['artifacts'] == expected
+            and all(type(record) is dict and type(record.get('size')) is int
+                    for record in profile['artifacts'].values()),
+            'canonical manifest artifacts differ from actual held target/MTP/runtime frontend content')
     projected = resources(operation['teacher_plan']['bytes'], plan)
     require(operation['output_grants']['frame_bytes'] == projected['max_total_frame_file_bytes']
             and operation['output_grants']['metadata_bytes'] >= projected['metadata_output_bytes_bound']
