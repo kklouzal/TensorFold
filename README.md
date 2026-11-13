@@ -7,7 +7,10 @@ does not widen the24-Q8 C8 teacher or infer populated-history correctness,
 independent CAP40 origins, model quality or P3. The native v3 run produced all
 eight valid full32 capacity receipts, captured all40 keys and reached ordinary
 READY with zero inference requests. Its post-close SDK audit was interrupted
-during shutdown, so the overall lifecycle gate failed and remains open; see
+during shutdown, so v3 remains an overall failure. The corrected v4 run passed
+all eight capacity/READY proofs and full SDK postchecks, exited0 and retired
+with unchanged GPU health. This verifies the declared capacity/lifecycle region,
+not populated-history correctness, quality or throughput; see
 [its contract](docs/optimization-validation.md#full32-iso4-capacity-gate).
 The gate preserves the declared absolute model namespace inside its container
 so generated GGUF metadata retains its sealed target and MTP paths.
@@ -21,7 +24,7 @@ its allowance from observed worst-rank headroom after24 Q8 or32 Q4 full-context
 windows and all remaining service promises. Unused startup reserve can fund
 graphs; required workspace, snapshots, copy overlap and absolute grants remain
 protected. The Q4 v3 run supplies scoped physical-capacity/graph evidence;
-positive lifecycle closure and the Q8 reference are still pending. No new
+positive Q4 lifecycle closure is verified; the Q8 reference is still pending. No new
 throughput or numerical claim is made. See
 [admission scope](docs/optimization-validation.md#full-window-graph-headroom).
 Personal profiles use explicit24/32 ceilings. Uncapped automatic capacity still

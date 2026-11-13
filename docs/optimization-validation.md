@@ -237,6 +237,27 @@ does; it never relabels those as CAP40/VMA proof. Native full32/C40 fit, actual
 history contents, model/codec quality, teacher acceptance and matched P3 retain
 their distinct gates. CPU DTO/fault tests do not qualify hardware capacity.
 
+The actual 2026-11-13 v4 operation
+`88d142f541c3b7905873796d3141a89ea769d25641af7c55fec9f4dd97d254e0`
+completed on the installed Source37 image `119b8595...` with separately sealed
+tools source `6429243b` and UID `7a2f9450...`. All eight ranks supplied validated
+32-State receipts: logical context262,144, physical capacity262,149, ISO4
+key/value identity, all40 keys/314 pieces, and ordinary READY with zero inference
+requests. Each rank charged3,128,950,784 graph bytes within8,327,872,512 bytes.
+The retained plan preserved2,147,483,648 workspace bytes and4,138,123,264 total
+future-service bytes; rank0's sampled physical free memory was9,318,170,624 bytes.
+All24 NUMA stage receipts matched actual worker PIDs and ordinary Cap0 facts.
+
+The full worker SDK postchecks and graceful close completed. The owning CLI
+and container exited0 after601.76 seconds, with no OOM, primary or cleanup
+errors. The exact container was removed, frozen evidence remained held, and
+all eight GPUs' health and empty-context checks matched the pre-run baseline.
+The owning receipt is `Root-actual-complete-milestone-v1.json` in build-cache
+packet `full32-q4-native-DATA-20261113-v4`. Prior v3 remains failed. This closes
+the declared allocation/graph-fit/ordinary-lifecycle gate; it does not certify
+populated maximum-length histories, model/codec quality, teacher acceptance,
+prefill/decode token/s or a selected implementation winner.
+
 ## Full-window graph headroom
 
 The 2026-11-13 user authority permits otherwise unused memory to fund graphs
