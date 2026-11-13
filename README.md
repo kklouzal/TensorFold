@@ -30,7 +30,8 @@ preserves the original FlashQLA SM70 TileLang generators behind an owned,
 prefill-only API. It is a separate numerical candidate with no serving hook;
 protected-toolchain compilation, native numerical/state checks and integrated
 quality/performance qualification remain pending. It adds no default dependency
-or runtime selection.
+or runtime selection. Its fixed native trial includes128-row and129-row
+continuations split after row65; these cases still require actual device execution.
 
 The [development handoff checkpoint](docs/development-checkpoint.md) records the
 preserved V100 trials, research drafts and known unfinished comparison controls.

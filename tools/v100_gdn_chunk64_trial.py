@@ -133,7 +133,7 @@ def run(args, progress):
     torch.cuda.set_device(args.device)
     torch.manual_seed(20261113)
     results=progress["results"]
-    for rows in (1,63,64,65,129):
+    for rows in (1,63,64,65,128,129):
         for case in ("zero", "nonzero_initial", "raw_underflow"):
             progress["current"]={"rows":rows,"case":case,"stage":"operands"}
             with torch.inference_mode():
@@ -168,7 +168,7 @@ def run(args, progress):
                 if case == "zero":
                     record["exact_zero_output_and_final"] = bool((output==0).all() and (final==0).all())
                 progress["current_record"]=record
-                if rows == 129 and case == "nonzero_initial":
+                if rows in (128,129) and case == "nonzero_initial":
                     # Separate-final continuation through a non-chunk-aligned
                     # boundary. Record numerical differences, never relabel
                     # tolerance-free differences as equivalent.
@@ -176,7 +176,7 @@ def run(args, progress):
                     middle=torch.empty_like(initial)
                     second=torch.empty_like(initial)
                     parts=[]
-                    for start,end,state_in,state_out in ((0,65,initial,middle),(65,129,middle,second)):
+                    for start,end,state_in,state_out in ((0,65,initial,middle),(65,rows,middle,second)):
                         count=end-start
                         fragment=torch.empty((1,count,6,128),device=args.device,dtype=torch.float16)
                         part=prepare(count,args.device,workspace_budget_bytes=layout(count).workspace_bytes,compiler=compiler)
@@ -189,7 +189,8 @@ def run(args, progress):
                         torch.cuda.synchronize()
                         parts.append(fragment)
                     split_output=torch.cat(parts,dim=1)
-                    record["continuation"]={"boundary":65,"initial_unchanged":bool(torch.equal(initial,original)),
+                    record["continuation"]={"boundary":65,"part_rows":[65,rows-65],
+                        "initial_unchanged":bool(torch.equal(initial,original)),
                         "output_vs_serial":errors(split_output,expected),
                         "final_vs_serial":errors(second,expected_state),
                         "output_vs_unsplit":errors(split_output,output),

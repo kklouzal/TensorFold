@@ -68,6 +68,58 @@ def test_independent_serial_reference_known_one_row_and_decay_order():
     assert torch.equal(final2,final)
 
 
+def test_trial_keeps_full128_and129_cases_and_non_aligned_split_extents(monkeypatch):
+    """CPU protocol control; synthetic calls do not qualify the GPU algorithm."""
+    from types import SimpleNamespace
+
+    import torch
+
+    from tools import v100_gdn_chunk64_trial as trial
+
+    class Compiler:
+        def __init__(self, *args):
+            pass
+
+        def inspect(self):
+            return {"scope": "CPU protocol fixture only"}
+
+    class Prepared:
+        def __init__(self, rows):
+            self.rows, self.layout = rows, g3.layout(rows)
+
+        def bind(self, q, k, v, gate, beta, initial, output, final):
+            assert all(tensor.shape[1] == self.rows for tensor in (q, k, v, gate, beta, output))
+            if final is initial:
+                raise ValueError("fixture alias refusal")
+
+            def run():
+                values, state = trial.reference(q, k, v, gate, beta, initial)
+                output.copy_(values)
+                final.copy_(state)
+
+            return SimpleNamespace(run=run)
+
+    monkeypatch.setattr(g3, "Compiler", Compiler)
+    monkeypatch.setattr(g3, "prepare", lambda rows, *args, **kwargs: Prepared(rows))
+    monkeypatch.setattr(torch.cuda, "set_device", lambda *args: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *args: None)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args: "CPU fixture")
+    monkeypatch.setattr(trial, "nondefault_stream_trial",
+                        lambda *args: {"scope": "unrun in CPU protocol fixture"})
+    args = SimpleNamespace(owned_tilelang_attestation=None, cuda_home="unused", nvcc_sha256="unused",
+                           device="cpu")
+    result = trial.run(args, {"results": []})
+    records = {(row["rows"], row["case"]): row for row in result["results"]}
+    assert set(records) == {(rows, case) for rows in (1, 63, 64, 65, 128, 129)
+                            for case in ("zero", "nonzero_initial", "raw_underflow")}
+    for rows, expected in ((128, [65, 63]), (129, [65, 64])):
+        record = records[rows, "nonzero_initial"]
+        assert record["continuation"]["part_rows"] == expected
+        assert record["continuation"]["initial_unchanged"]
+        assert record["continuation"]["output_vs_serial"]["finite"]
+        assert record["continuation"]["final_vs_serial"]["finite"]
+
+
 @pytest.mark.parametrize("failure",[None,"cumsum","kkt","core"])
 def test_bound_nondefault_ffi_scope_restores_after_success_or_launch_failure(monkeypatch,failure):
     """Check our binding to the supported FFI scope, without pretending GPU proof."""

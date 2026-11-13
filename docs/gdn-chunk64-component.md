@@ -71,9 +71,10 @@ stream. There is no concurrent workspace reuse or multi-stream contract.
 The focused maintained CPU boundary checks are `tests/test_sm70_gdn_chunk64.py`.
 The explicit GPU trial `tools/v100_gdn_chunk64_trial.py` compares component
 outputs/final states with an independent CPU float64 serial delta rule at
-rows1/63/64/65/129, zero and nonzero initial states, and raw gates whose exp
+rows1/63/64/65/128/129, zero and nonzero initial states, and raw gates whose exp
 underflows. It checks immutable initial-bank ownership, alias refusal,
-finite/full outputs and exact zero known answers. Numerical errors are
+finite/full outputs and exact zero known answers. The nonzero-initial controls
+retain separate-bank continuations at128=65+63 and129=65+64. Numerical errors are
 reported without an invented tolerance; a zero process exit does not qualify
 the numerical mode. Use only a coordinator-granted GPU/resource lease and keep
 all failures. Compiler failure produces a structured failure report.
