@@ -7,6 +7,8 @@ graphs; required workspace, snapshots, copy overlap and absolute grants remain
 protected. This source policy still needs native capacity/graph verification;
 no new throughput or numerical claim is made. See
 [admission scope](docs/optimization-validation.md#full-window-graph-headroom).
+Personal profiles use explicit24/32 ceilings. Uncapped automatic capacity still
+maximizes sessions; graph fit depends on the headroom left by that selection.
 
 The standalone GDN native trial has a maintained resource/cache envelope in
 `tools/v100_gdn_native_envelope.py`. It preserves kernel failures through

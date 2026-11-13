@@ -169,6 +169,10 @@ with complete service promises charged once. It retains at least2 GiB of
 execution workspace, actual snapshot retention and replacement/copy overlap;
 fully materialized windows have zero remaining growth. Every rank validates
 its materialization and reports its allowance; the minimum governs capture.
+The personal profiles bind explicit ceilings of24 Q8 or32 Q4. With no session
+ceiling, automatic capacity retains its existing maximum-capacity semantics;
+extra resident sessions can consume headroom, so graph fit remains conditional
+on the resulting physical proof. This policy does not silently cap that API.
 
 The scoped cold capacity calculation also omits the unused floor, so it cannot
 reject the required feasible capacity before materialization. It still applies
