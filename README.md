@@ -1,5 +1,13 @@
 # TensorFold fork
 
+Automatic graph admission for the complete resident SC117 region now derives
+its allowance from observed worst-rank headroom after24 Q8 or32 Q4 full-context
+windows and all remaining service promises. Unused startup reserve can fund
+graphs; required workspace, snapshots, copy overlap and absolute grants remain
+protected. This source policy still needs native capacity/graph verification;
+no new throughput or numerical claim is made. See
+[admission scope](docs/optimization-validation.md#full-window-graph-headroom).
+
 The standalone GDN native trial has a maintained resource/cache envelope in
 `tools/v100_gdn_native_envelope.py`. It preserves kernel failures through
 resource, cache-retention and report-publication failures. Its native V100
