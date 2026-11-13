@@ -371,8 +371,9 @@ differences; selection remains held.
 The existing finite commit diagnostic also supports an explicit
 [graph-attempt histogram](docs/benchmarking.md#bounded-graph-attempt-histogram):
 role, total rows, participants, hit/miss/error reason, and replay API call/return
-counts. It binds only the selected diagnostic instance, adds no CUDA/profiler
-operations, and leaves ordinary graph dispatch unchanged. Host counters do not
+counts. A versioned binding credit keeps host/SDK grants identical and rejects
+underfunded runtime footprints before allocation. It binds only the selected
+diagnostic instance, adds no CUDA/profiler operations, and leaves ordinary graph dispatch unchanged. Host counters do not
 prove GPU completion; native diagnostic integration remains pending.
 Private [scheduler diagnostics](docs/benchmarking.md#bounded-scheduler-diagnostics)
 capture finite CPU/CUDA windows without Python stacks and report export sizes
