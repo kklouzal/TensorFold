@@ -166,13 +166,15 @@ def _installed_wheel(expected):
 
 def _verify_tool_helpers(directory,tools):
     """Fresh imports must originate in the exact authenticated frozen tool tree."""
-    paths=ordinary.helper_paths()
-    paths['v100_full32_q4_gate.py']=Path(__file__)
+    paths=list(ordinary.helper_paths().items())
+    paths.append(('v100_full32_q4_gate.py',Path(__file__)))
     for module in tuple(sys.modules.values()):
         filename=getattr(module,'__file__',None)
         if filename and ('tools/'+Path(filename).name) in tools['files']:
-            paths[Path(filename).name]=Path(filename)
-    for name,path in paths.items():
+            paths.append((Path(filename).name,Path(filename)))
+    # An alias with the same basename must never replace an active foreign
+    # helper: every observed module origin remains independently authoritative.
+    for name,path in paths:
         expected=tools['files']['tools/'+name]
         require(path.absolute()==directory/name and expected['type']=='file' and not path.is_symlink()
             and not path.stat().st_mode&0o222,'actual tool helper origin is not the sealed source: '+name)

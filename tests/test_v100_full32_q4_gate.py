@@ -261,6 +261,9 @@ def test_imported_helper_origin_is_checked_even_for_equal_bytes(tmp_path,monkeyp
     gate._verify_tool_helpers(directory,record)
     foreign=tmp_path/'helper.py';foreign.write_bytes(helper.read_bytes());foreign.chmod(0o444);paths['helper.py']=foreign
     with pytest.raises(ValueError,match='origin'):gate._verify_tool_helpers(directory,record)
+    # A later legitimate alias must not hide the active foreign helper.
+    monkeypatch.setitem(gate.sys.modules,'full32_legitimate_alias',NS(__file__=str(helper)))
+    with pytest.raises(ValueError,match='origin'):gate._verify_tool_helpers(directory,record)
     paths['helper.py']=helper;helper.chmod(0o644)
     with pytest.raises(ValueError,match='origin'):gate._verify_tool_helpers(directory,record)
 
