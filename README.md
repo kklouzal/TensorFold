@@ -9,9 +9,9 @@ performance qualification of the trial are pending.
 An explicit private [canonical row sampling scratch trial](docs/row-sampling-scratch.md)
 reuses a cold aligned FP32 score row and writes standard Torch top-k/ID/LSE
 outputs into the existing candidate packet. Default sampling and all codec
-status/readback checks remain unchanged. The focused193-control CPU gate passes;
-native packet, graph/model quality and matched performance qualification remain
-pending.
+status/readback checks remain unchanged. The focused193-control CPU gate and
+13 Source28 SM70 packet/map/changed-input graph cases pass; actual eight-rank
+collectives, model quality and matched performance qualification remain pending.
 
 Development is now governed by the [canonical ProviderOne implementation design](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md)
 and its unchanged companion documents in [ProviderOne Implementation Docs](ProviderOne%20Implementation%20Docs/).
