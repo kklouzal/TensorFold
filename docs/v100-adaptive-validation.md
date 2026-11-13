@@ -2593,3 +2593,41 @@ the container exited 0 without OOM and was removed. These controls include
 exact Weights adoption, Half-only binding, role ownership, closed-owner
 rejection and row mutation publication. They certify host controls only;
 the native/model/quality/performance gates above remain pending.
+
+## Source28 router graph fixture repair
+
+The Source28 installed native router/sampling gate stopped after 46 passes
+with one failure in the existing six-lane router graph fixture: graph replay
+returned `None`, before the new prepared-router and sampling-scratch controls
+ran. The failed log and retirement receipt remain preserved; this is not a
+numerical failure or a passing qualification.
+
+The caller enabled the private attention candidate while importing a helper
+whose own module-local autouse fixture selects reference Torch attention.
+Importing that helper does not apply its defining module's pytest fixture.
+Its nine-token histories are outside the attention candidate's minimum
+65-token boundary, and Source28's source-built Torch/CUDA identity also differs
+from the candidate's exact historical cu126 build. The bound graph planner
+therefore correctly declined before lane preparation. The default catalogue
+includes the maximum six participants; an omitted six-lane key is not the cause.
+
+The router fixture now explicitly selects reference attention, matching the
+helper's existing contract. Native router, family and prepared-linear settings,
+fixture geometry, exact logits/state comparisons and captured-hit assertion
+remain intact. No runtime, native source, attention qualification, SDK or
+installed application changes are made. A fresh full 105-router plus
+13-sampling-scratch native gate remains required; model, quality, capacity and
+matched performance qualification remain pending.
+
+With immutable Source28 image
+`sha256:6762b57bfb49bd222ba3aaa8285ef5db673e0aa3c37ae994de177c179da43764`,
+installed-first genuine FD/SDK and a read-only source overlay, the existing
+CPU attention-qualification and bound-graph controls passed 29 cases and
+24 subtests. A subsequent manual GPU-helper import failed its existing
+module-level CUDA capability query on the GPU-hidden worker; that failure is
+retained. A separate CPU probe invoked the real repaired router fixture with
+only its numerical helper substituted, confirmed all four requested provider
+flags, and independently checked the two attention-decline predicates. All
+118 native cases collected without execution. Source hashes held in both runs;
+both bounded UID1000 containers retired and were removed. These host checks
+do not replace the fresh native gate.

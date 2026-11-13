@@ -467,6 +467,8 @@ enabling the broader optimized profile; the ordinary default remains unchanged.
 The private launcher validates each worker's requested and configured router
 policy before model preparation and service publication.
 GPU component results retain a separate unresolved graph-fixture failure.
+The Source28 router gate identified a short-context fixture selecting an ineligible private attention
+candidate; its test-only reference-attention repair awaits a fresh native gate.
 
 The private preparation selector `prepared_router: owned-serial-router-v1`
 (`v100_onecat_campaign.py inputs --prepared-router owned-serial-router-v1`)
