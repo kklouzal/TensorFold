@@ -141,3 +141,45 @@ def test_full_vocabulary_metrics_pair_explicit_families_without_hiding_differenc
     assert metrics['ppl_ratio'] < 1 and metrics['exact_frames'] == 0
     with pytest.raises(ValueError, match='pairing'):
         quality._candidate_teacher_metrics(left, right, quality._teacher_read_control(30), execution_families=(old, old))
+
+
+def test_numerical_registration_uses_actual_owner_absence_not_empty_alias():
+    from tensorfold.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
+    for flags in itertools.product((False, True), repeat=3):
+        operation, *_ = inputs(flags)
+        owner = object.__new__(OwnerPreparation)
+        owner.specification = operation['prepared_execution']
+        owner.flash_validated = None
+        selected = owner.numerical_selection
+        assert selected == trial.expected_numerics(operation['numerical_trial'])
+        numbers = {'owned_expert_native': 'fixture'}
+        if selected is not None:
+            numbers['owner_preparation_numerics'] = selected
+        trial.validate_numerics(numbers, operation['numerical_trial'])
+        if selected is None:
+            for bad in (None, {}):
+                with pytest.raises(ValueError, match='absent/present'):
+                    trial.validate_numerics({**numbers, 'owner_preparation_numerics': bad}, operation['numerical_trial'])
+
+
+def test_all_off_startup_accepts_actual_absent_numerical_field_and_retention_digest():
+    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from tensorfold.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
+    from tests.test_v100_prepared_teacher_comparison import plan as expert_plan
+    operation, *_ = inputs()
+    owner = object.__new__(OwnerPreparation)
+    owner.specification, owner.flash_validated = operation['prepared_execution'], None
+    assert owner.numerical_selection is None
+    retention = {'owner_preparation': {'specification': {
+        k: v for k, v in operation['prepared_execution'].items() if k != 'trial'}}}
+    plan = expert_plan(operation['selector'])
+    profile = {'rank': 0, 'world': 8, 'target_banks': 48, 'mtp_banks': 0, 'capability': [7, 0],
+        'plan_identity': plan, 'teacher_semantics': {'prepared_execution': operation['prepared_execution'],
+            'prefill_rows': 256, 'target_rows': 24, 'context': 262144},
+        'teacher_execution_registration': {'numerics': {}, 'binding': {'identity': {'retention': digest(retention)}}},
+        'numerical_trial_retention': retention}
+    row = {'rank': 0, 'world': 8, 'plan_identity': plan, 'teacher_profile': profile}
+    trial.validate_startup(row, operation)
+    profile['teacher_execution_registration']['numerics']['owner_preparation_numerics'] = {}
+    with pytest.raises(ValueError, match='absent/present'):
+        trial.validate_startup(row, operation)

@@ -159,8 +159,8 @@ def validate_startup(row, selected):
             selected['prepared_execution'], 'all-rank actual numerical preparation differs')
     profile = row['teacher_profile']
     registration = profile.get('teacher_execution_registration', {})
-    require(registration.get('numerics', {}).get('owner_preparation_numerics') == expected_numerics(trial),
-            'actual numerical registration differs from runtime-owned identity')
+    validate_numerics(registration.get('numerics'), trial)
+    _normalized_retention(row, selected)
     projected = {**row, 'teacher_profile': {**profile, 'teacher_semantics': {
         **profile['teacher_semantics'], 'prepared_execution': preparation_projection(selected['prepared_execution'], trial)}}}
     base.validate_startup(projected, operation_projection(selected))
@@ -190,7 +190,15 @@ def expected_numerics(trial):
             'codec': 'original-floor-q8', 'native_rows_per_dispatch': 1,
             'native_dispatches_per_window': 'rows', 'maximum_window_rows': 256,
             'compact_indexer': 'reference-window-transaction', 'qualified': False}
-    return result
+    return result or None
+
+
+def validate_numerics(value, trial):
+    expected = expected_numerics(trial)
+    require(type(value) is dict and ('owner_preparation_numerics' in value) == (expected is not None)
+            and value.get('owner_preparation_numerics') == expected,
+            'actual numerical registration differs from runtime-owned absent/present identity')
+    return value
 
 
 def validate_engine(engine, operation):
@@ -309,12 +317,12 @@ def compare(reference, candidate, *, control):
         lr, rr = left['registrations'][rank], right['registrations'][rank]
         for registration, operation, startup in ((lr, old, left['startups'][rank]), (rr, new, right['startups'][rank])):
             nums = registration['numerics']
-            require(nums.get('owner_preparation_numerics') == expected_numerics(operation['numerical_trial'])
-                    and nums.get('owned_expert_native') == startup['plan_identity'],
+            validate_numerics(nums, operation['numerical_trial'])
+            require(nums.get('owned_expert_native') == startup['plan_identity'],
                     'actual numerical owner/Plan identity differs')
         def numbers(registration, operation):
             result = dict(registration['numerics'])
-            result.pop('owner_preparation_numerics')
+            result.pop('owner_preparation_numerics', None)
             s = operation['selector']
             result['owned_expert_native'] = quality._candidate_plan_identity(result['owned_expert_native'],
                 None if s['gu'] == 'incumbent' else s['gu'], s['down'], s['iq2_source'], s['prefill_method'], teacher_scope=SCOPE)
