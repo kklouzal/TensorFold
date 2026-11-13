@@ -79,7 +79,8 @@ def test_foreign_full_profile_is_refused_before_frame_or_text_writes(monkeypatch
 @pytest.mark.parametrize("route", ["target", "mtp", "compute", "mixed", "mtp_compute"])
 def test_foreign_full_profile_is_rejected_before_proofs_or_persistent_compute(monkeypatch, route):
     from tensorfold.cuda import cohort
-    from tensorfold.families.qwen4_exp.cuda import forward, mtp as method, position_coordinates as issuer
+    from tensorfold.families.qwen4_exp.cuda import forward
+    from tensorfold.families.qwen4_exp.cuda import mtp as method, position_coordinates as issuer
 
     is_mtp = route in ("mtp", "mtp_compute")
     buffers, _position, _states, windows, segments = prepared(mtp=is_mtp, context_identity="1" * 64)
@@ -384,7 +385,7 @@ def test_host_text_mixed_with_immutable_media_boundary_keeps_actual_coordinates(
 
 
 def test_host_dma_retirement_precedes_rewrite_and_record_failure_retains_sources(monkeypatch):
-    b, p, states, _, segments = prepared(host_coordinates=True)
+    b, _p, _states, _, segments = prepared(host_coordinates=True)
     stage = b.compact_indexer_stage
     host = stage._host[0]
     host.fill_(99)
@@ -409,7 +410,7 @@ def test_host_dma_retirement_precedes_rewrite_and_record_failure_retains_sources
 
 
 def test_invalid_host_recipe_stops_before_final_device_frame_write():
-    b, p, states, _, segments = prepared(host_coordinates=True)
+    b, _p, states, _, segments = prepared(host_coordinates=True)
     before = b.target_indexer_coordinate_storage._version
     states[1].rope_delta = -1000
     with pytest.raises(ValueError):
@@ -420,7 +421,7 @@ def test_invalid_host_recipe_stops_before_final_device_frame_write():
 
 def test_copy_failure_remains_primary_when_host_completion_record_also_fails(monkeypatch):
     from tensorfold.families.qwen4_exp.cuda import position_coordinates as issuer
-    b, p, states, _, segments = prepared(host_coordinates=True)
+    b, _p, _states, _, segments = prepared(host_coordinates=True)
     primary,secondary=ValueError('copy failed'),RuntimeError('event failed')
     monkeypatch.setattr(issuer,'copy_coordinate_batch',lambda *a,**k:(_ for _ in ()).throw(primary))
     stage=b.compact_indexer_stage
@@ -437,7 +438,8 @@ def test_copy_failure_remains_primary_when_host_completion_record_also_fails(mon
 
 @pytest.mark.parametrize('mtp,boundary', [(False,False),(True,False),(True,True)])
 def test_actual_target_and_mtp_host_staging_preserve_ids_and_boundary_coordinates(mtp,boundary):
-    from tensorfold.families.qwen4_exp.cuda import forward, mtp as method
+    from tensorfold.families.qwen4_exp.cuda import forward
+    from tensorfold.families.qwen4_exp.cuda import mtp as method
     b,p,states,windows,segments=prepared(mtp=mtp,host_coordinates=True)
     b.staged=NS(synchronize=lambda:None,record=lambda:None)
     b.ids_host,b.ids=torch.zeros(4,dtype=torch.int32),torch.zeros(4,dtype=torch.int32)

@@ -9,8 +9,8 @@ members; completed raw keys are never a context-growing history.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 
 import torch
 
@@ -204,12 +204,12 @@ def _stage_frame(buffers, segments, coordinates, *, mtp):
             primary = secondary = None
             try:
                 issued = copy_coordinate_batch(transfers, owner=candidate, max_rows=buffers.rows)
-            except BaseException as error:
+            except BaseException as error:  # noqa: BLE001 - retire issued DMA even on cancellation
                 primary = error
             if text:
                 try:
                     stage.host_submitted(mtp=mtp)
-                except BaseException as error:
+                except BaseException as error:  # noqa: BLE001 - preserve primary and uncertain DMA ownership
                     secondary = error
             raise_failures(primary, () if secondary is None else (secondary,))
             object.__setattr__(candidate, "issued", tuple((*record, value) for record, value in zip(metadata, issued)))
@@ -457,8 +457,7 @@ class Staging:
         Dedicated host completion protects pinned writes; stream dependencies
         on the raw/coordinate arena alone cannot authorize CPU reuse.
         """
-        from dataclasses import replace
-        from .position_coordinates import _issued, _context, _position
+        from .position_coordinates import _context, _issued, _position
 
         self.host_wait(mtp=mtp)
         host = self._host[int(mtp)]

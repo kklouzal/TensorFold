@@ -919,7 +919,7 @@ class OwnerPreparation:
         finish((graph.close for graph in (*self.graphs.values(), *self.reference_arithmetic.values())))
         finish((owner.close for owner in self.workspaces.values()))
         finish((scratch.close for scratch in self.row_sampling.values()))
-        finish((stage.close_host for stage in self.coordinate_stages.values()))
+        finish(stage.close_host for stage in self.coordinate_stages.values())
         if self.dense_owner is not None:
             self.dense_owner.close()
         if self.prepared_m32 is not None:
