@@ -1915,6 +1915,14 @@ class FlashNextEngine:
                 self.capacity_plan['native_gdn_batch']['value8_capture'] = {
                     'policy': 'value8-registered-batch-v1',
                     'scope': 'private-exact-capture-only; eager-native-batch',
+                    'participants_capacity': self.multi.round_tables.slots,
+                    'row_capacity': self.multi.buf.rows,
+                    'window_capacity': self.multi.round_tables.width,
+                    'registered_table_device_bytes': (self.multi.round_tables.i32.nbytes
+                                                       + self.multi.round_tables.i64.nbytes),
+                    'registered_table_pinned_bytes': (self.multi.round_tables.h32.nbytes
+                                                       + self.multi.round_tables.h64.nbytes),
+                    'table_accounting': 'existing native-GDN tables; no second allocation/credit',
                     'q_workspace': 'reuse-decoder-scratch-q',
                     'reused_q_bytes': self.multi.gdn.q.numel() * self.multi.gdn.q.element_size(),
                     'additional_device_bytes': 0,

@@ -30,6 +30,11 @@ throughput or numerical claim is made. See
 Personal profiles use explicit24/32 ceilings. Uncapped automatic capacity still
 maximizes sessions; graph fit depends on the headroom left by that selection.
 
+The private [Value8 registered-batch candidate](docs/value8-c32.md) now admits
+up to32 States and160 verification rows in source. It reuses the existing paid
+GDN Q workspace and retains the same per-State arithmetic. The candidate stays
+default-off; new32-State native, model/quality and performance gates are pending.
+
 The standalone GDN native trial has a maintained resource/cache envelope in
 `tools/v100_gdn_native_envelope.py`. It preserves kernel failures through
 resource, cache-retention and report-publication failures. Its native V100
