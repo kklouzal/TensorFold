@@ -29,6 +29,7 @@ def report():
         'quality_acceptance':False,'performance_qualified':False,'case_count':len(records),
         'capacity':trial.SPAN_STATE_CAPACITY,'layers':trial.SPAN_STATE_LAYERS,'results':records,
         'host_failure_control':{'genuine_completion_before_host_exception':True,
+            'single_span_bank_publication':True,'single_span_initial_bank_readonly_bits':True,
             'primary_preserved':True,'state_poisoned':True,'owners_retained':True}}
 
 
@@ -64,7 +65,7 @@ def test_event_observer_counts_only_delegated_api_and_host_failure_follows_compl
     assert event.synchronize_calls == event.completed_synchronizations == 1
 
 
-@pytest.mark.parametrize('fault',['main','quality','census','copy','finite','layers','completion'])
+@pytest.mark.parametrize('fault',['main','quality','census','copy','finite','layers','completion','bank-publication','initial-borrow'])
 def test_finite_procedure_audit_cannot_admit_missing_cases_or_quality_claims(fault):
     value = report()
     trial.validate_spans_state_result(value)
@@ -74,6 +75,8 @@ def test_finite_procedure_audit_cannot_admit_missing_cases_or_quality_claims(fau
     elif fault == 'copy':value['results'][0]['layers'][0]['actual_cut_bank_copy_bits'] = False
     elif fault == 'finite':value['results'][0]['layers'][0]['output_vs_serial']['finite'] = False
     elif fault == 'layers':value['results'][0]['layers'][1]['layer'] = 0
+    elif fault == 'bank-publication':value['host_failure_control']['single_span_bank_publication'] = False
+    elif fault == 'initial-borrow':value['host_failure_control']['single_span_initial_bank_readonly_bits'] = False
     else:value['host_failure_control']['genuine_completion_before_host_exception'] = False
     with pytest.raises(SystemExit):
         trial.validate_spans_state_result(value)

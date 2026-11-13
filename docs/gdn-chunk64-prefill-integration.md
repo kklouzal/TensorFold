@@ -222,7 +222,10 @@ observer's synchronize before the specified retirement; it does not infer the
 absence of all CUDA/runtime/FFI waits, timing accuracy or performance. A final
 controlled host observer exception occurs only after genuine CUDA event
 completion and checks primary preservation, State poisoning and retained
-borrowers. It is explicitly not a CUDA fault or substitute native math case.
+borrowers. That final single-span control also asserts the opposite-bank
+publication and readonly initial-bank bits (with signed zero), within that
+consumer borrow only; the earlier two-span cases intentionally overwrite
+their original input bank. It is explicitly not a CUDA fault or substitute native math case.
 This phase requests no profiler, so its required reserved `--stream-trace-output`
 path is unused and no stream trace is claimed. All cases remain native unrun
 until the matching artifact and future execution receipts exist.

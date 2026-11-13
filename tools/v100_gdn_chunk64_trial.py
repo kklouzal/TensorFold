@@ -404,14 +404,19 @@ def spans_state_trial(args, compiler, progress):
         progress["current"] = {"stage":"controlled-host-retirement-failure"}
         owner = owners[0]
         p,w,parameter,bias,norm = inputs[0]
+        control_bank = state.cur[0]
+        state.rec[control_bank,0,...,0,0] = -0.0
+        control_initial = state.rec[control_bank,0].clone()
         frame = owner.bind(state,0,p,w,bias,norm,1e-6,*outputs[0],a_neg=parameter)
-        frame.run()
+        frame.run()  # One span: the original bank must remain readonly in this control.
         primary = RuntimeError("declared host observer failure after actual CUDA completion")
         owner.event.host_failure = primary
         completions_before = owner.event.completed_synchronizations
         primary_preserved = retire_controlled_host_failure(frame,primary)
         host_failure = {"scope":"Host observer exception after genuine CUDA event completion; no CUDA fault injected",
             "genuine_completion_before_host_exception":owner.event.completed_synchronizations == completions_before+1,
+            "single_span_bank_publication":state.cur[0] == 1-control_bank,
+            "single_span_initial_bank_readonly_bits":same_storage_bits(state.rec[control_bank,0],control_initial),
             "primary_preserved":primary_preserved,"state_poisoned":state._history_error is primary and state._kv_error is primary,
             "owners_retained":owner.active is frame and bool(frame.retained) and not frame.retired}
         progress["host_failure_control"] = host_failure
@@ -459,7 +464,8 @@ def validate_spans_state_result(result):
                     or any(not layer[key]["finite"] or layer[key]["reference_nonfinite_elements"] for key in metrics)
                     or any(not item["finite"] or item["reference_nonfinite_elements"] for item in layer["frontend"].values())):
                 raise SystemExit("G3 native copy/storage/finite invariant failed; numerical error magnitude remains diagnostic")
-    if any(result["host_failure_control"][key] is not True for key in ("genuine_completion_before_host_exception","primary_preserved","state_poisoned","owners_retained")):
+    if any(result["host_failure_control"][key] is not True for key in ("genuine_completion_before_host_exception","single_span_bank_publication",
+                     "single_span_initial_bank_readonly_bits","primary_preserved","state_poisoned","owners_retained")):
         raise SystemExit("G3 native host-failure containment invariant failed; preserve report")
 
 
