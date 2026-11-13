@@ -169,13 +169,26 @@ def _installed_wheel(expected):
             'installed_root':str(package),'FD_source_sha256':_fd_owner._source_sha256}
 
 
-def _verify_tool_helpers(directory,tools):
+def _verify_tool_helpers(directory,tools,*,application=None):
     """Fresh imports must originate in the exact authenticated frozen tool tree."""
     paths=list(ordinary.helper_paths().items())
     paths.append(('v100_full32_q4_gate.py',Path(__file__)))
-    for module in tuple(sys.modules.values()):
+    for logical_name,module in tuple(sys.modules.items()):
         filename=getattr(module,'__file__',None)
         if filename and ('tools/'+Path(filename).name) in tools['files']:
+            if logical_name.startswith('tensorfold.'):
+                require(application is not None,'application collision lacks source authority: '+logical_name)
+                root,members=application
+                relative=logical_name.replace('.','/')+'.py'
+                path=Path(filename)
+                expected=members.get(relative)
+                require(expected is not None and path.absolute()==root.parent/relative and not path.is_symlink(),
+                    'application collision origin differs: '+logical_name)
+                raw=read(path.absolute(),8<<20)
+                require(len(raw)==expected.get('bytes',expected.get('size'))
+                    and hashlib.sha256(raw).hexdigest()==expected['sha256'],
+                    'application collision content differs: '+logical_name)
+                continue
             paths.append((Path(filename).name,Path(filename)))
     # An alias with the same basename must never replace an active foreign
     # helper: every observed module origin remains independently authoritative.
@@ -199,7 +212,12 @@ def worker(operation_path,digest,tail):
     require(tools['source_uid']==spec['tools']['source_uid'] and hashlib.sha256(json.dumps(
         tools['files'],sort_keys=True,separators=(',',':')).encode()).hexdigest()==tools['source_uid'],
         'worker tool source authority differs')
-    _verify_tool_helpers(Path('/tools'),tools)
+    wheel=object_json(read('/operator/wheel.json',16<<20))
+    import tensorfold
+    package=Path(tensorfold.__file__).resolve().parent
+    require(not package.is_relative_to(Path('/tools')),'application cannot originate in tool overlay')
+    application=(package,wheel['members'])
+    _verify_tool_helpers(Path('/tools'),tools,application=application)
     from tensorfold import cli
     from tensorfold.families.qwen4_exp.cuda.execution_identity import retention_identity_payload
     if __package__:
@@ -208,13 +226,13 @@ def worker(operation_path,digest,tail):
     else:
         import v100_target_window_teacher as shared
         import v100_owned_qualification as owned
-    _verify_tool_helpers(Path('/tools'),tools)
+    _verify_tool_helpers(Path('/tools'),tools,application=application)
     actual_tail=serve_argv(spec)
     # launch_cuda_tp appends only its fixed coordinate arguments.
     args=cli.build_parser().parse_args(['serve',*tail])
     require(tail==[*actual_tail,'--tp','8','--rank',str(args.rank),'--master','127.0.0.1',
         '--master-port',str(args.master_port)] and 0<=args.rank<8,'worker ordinary serve arguments differ')
-    wheel=object_json(read('/operator/wheel.json',16<<20));installed=_installed_wheel(wheel)
+    installed=_installed_wheel(wheel)
     preparation=profile_preparation(object_json(read('/operator/profile.json',16<<20)))
     output=Path('/evidence/qualification');output.mkdir(exist_ok=True)
     obligation=_proof_resources()
@@ -311,7 +329,8 @@ def _host_shared(tool_root,tools):
                     'host capacity validator imported a different family source')
         require(campaign.identity(Path(shared.__file__))['sha256']==tools['files']['tools/v100_target_window_teacher.py']['sha256'],
                 'host shared capacity producer/consumer source differs')
-        _verify_tool_helpers(tool_root/'source/tools',tools)
+        _verify_tool_helpers(tool_root/'source/tools',tools,application=(tool_root/'source/src/tensorfold',
+            {name.removeprefix('src/'):record for name,record in tools['files'].items() if name.startswith('src/tensorfold/')}))
         return shared
     finally:sys.path.pop(0)
 

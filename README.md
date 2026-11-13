@@ -8,6 +8,8 @@ independent CAP40 origins, model quality or P3. Native execution of this new
 gate remains pending; see [its contract](docs/optimization-validation.md#full32-iso4-capacity-gate).
 The gate preserves the declared absolute model namespace inside its container
 so generated GGUF metadata retains its sealed target and MTP paths.
+Its import-origin checks distinguish authenticated installed application modules
+from tool imports when filenames coincide.
 
 Automatic graph admission for the complete resident SC117 region now derives
 its allowance from observed worst-rank headroom after24 Q8 or32 Q4 full-context

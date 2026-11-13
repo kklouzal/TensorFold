@@ -184,6 +184,11 @@ path, and both target and MTP arguments retain it. Shortening `/models/hf/hub`
 to `/models` changes generated GGUF `config.json` path content and cannot reuse
 the original profile hash. Model roots cannot shadow runtime mounts or protected
 application paths. The original mismatched DATA packet remains blocked.
+Tool-origin checks retain every observed helper and alias. A colliding
+`tensorfold.*` module must match its logical path under the selected installed
+wheel root and that wheel's exact member content; host validation separately
+uses authenticated frozen application sources. A shared basename alone never
+grants tool or application authority. Whole-wheel/FD/SDK checks remain required.
 
 Each worker enters the installed CLI's existing typed qualification hook with
 E160. Before the ordinary listener, it records the actual32 distinct State

@@ -278,6 +278,27 @@ def test_imported_helper_origin_is_checked_even_for_equal_bytes(tmp_path,monkeyp
     with pytest.raises(ValueError,match='origin'):gate._verify_tool_helpers(directory,record)
 
 
+@pytest.mark.parametrize('alias_first',[False,True])
+def test_application_collision_requires_exact_root_member_and_does_not_hide_foreign_tool(tmp_path,monkeypatch,alias_first):
+    directory=tmp_path/'tools';directory.mkdir()
+    own=directory/'v100_full32_q4_gate.py';own.write_text('# gate\n');own.chmod(0o444)
+    helper=directory/'collision.py';helper.write_text('# tool\n');helper.chmod(0o444)
+    package=tmp_path/'installed/tensorfold';(package/'cuda').mkdir(parents=True)
+    app=package/'cuda/collision.py';app.write_text('# application\n')
+    foreign=tmp_path/'collision.py';foreign.write_bytes(helper.read_bytes());foreign.chmod(0o444)
+    monkeypatch.setattr(gate,'__file__',str(own));monkeypatch.setattr(gate.ordinary,'helper_paths',lambda:{'collision.py':helper})
+    record={'files':{'tools/'+p.name:{'type':'file',**gate.campaign.identity(p)}for p in (own,helper)}}
+    authority=(package,{'tensorfold/cuda/collision.py':gate.campaign.identity(app)})
+    monkeypatch.setitem(gate.sys.modules,'tensorfold.cuda.collision',NS(__file__=str(app)))
+    gate._verify_tool_helpers(directory,record,application=authority)
+    with pytest.raises(ValueError,match='authority'):gate._verify_tool_helpers(directory,record)
+    with pytest.raises(ValueError,match='origin'):gate._verify_tool_helpers(directory,record,application=(tmp_path/'other',authority[1]))
+    for name,path in ([('foreign_tool_alias',foreign),('legitimate_tool_alias',helper)] if not alias_first
+                      else [('legitimate_tool_alias',helper),('foreign_tool_alias',foreign)]):
+        monkeypatch.setitem(gate.sys.modules,name,NS(__file__=str(path)))
+    with pytest.raises(ValueError,match='origin'):gate._verify_tool_helpers(directory,record,application=authority)
+
+
 def test_actual_capacity_setup_callback_journals_before_notification(tmp_path):
     import ast
     tree=ast.parse(Path(gate.__file__).read_text())
