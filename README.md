@@ -1,5 +1,12 @@
 # TensorFold fork
 
+The private V100 campaign input producer accepts complete preparation DATA via
+`inputs --preparation PATH --preparation-sha256 SHA`. The installed runtime
+validates and normalizes it before model hashing; it cannot be mixed with the
+four existing preparation flags. This exposes existing opt-in candidate fields,
+not quality/performance acceptance or G3 selection. See
+[the producer contract](docs/optimization-validation.md#campaign-preparation-data).
+
 A separate maintained full32 ISO4 capacity gate uses the ordinary installed
 API and shared capacity producer. It requires32 actual native-context State
 owners per rank, MTP4/E160 and all40 graph keys, retaining the original36. It
