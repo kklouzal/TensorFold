@@ -37,6 +37,7 @@ def operands(rows, pattern, negative):
     elif pattern == "extreme-gate":
         projection[:, 2048:2054] = torch.tensor([-30., 30., -1., 1., -0., 0.], device="cuda")
         projection[:, 2054:2060] = torch.tensor([-1000., 1000., -20., 20., -1., 1.], device="cuda")
+        raw[0, 0, 0, 0] = -0.
     return projection, history, weight, parameter, bias, norm, raw
 
 
@@ -70,7 +71,7 @@ def test_native_boundaries_measure_error_preserve_inputs_and_inactive_rows(
                and item["error_elements"] == actual.numel()
                for item, actual in zip(measurements.values(), (*core[:5], output, sums)))
     assert bool((core[3] <= 0).all())
-    assert torch.equal(core[-1], raw)
+    assert torch.equal(core[-1].view(torch.uint8), raw.view(torch.uint8))
     for value, original in zip((p, history, weight, parameter, bias, norm, raw), originals):
         assert torch.equal(value.view(torch.uint8), original.view(torch.uint8))
     for value in (workspace.q, workspace.k, workspace.v, workspace.raw_gate, workspace.beta, workspace.raw_output):
