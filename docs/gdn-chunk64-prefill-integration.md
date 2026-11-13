@@ -181,8 +181,8 @@ segments using actual `pbuf.rows`, an explicit accepted-target-prefill phase,
 bounded same-stream workspace/journal ownership and existing cut-snapshot
 retention. It must not introduce per-layer completion waits or require a
 single-prompt scheduler. Compilation and all persistent storage are admitted
-before requests and graph preparation. The current MTP importer creates a
-nonlinear MTP layer; sharing `pbuf` does not authorize selecting G3 during MTP
+before requests and graph preparation. The current MTP importer sets
+`linear=False` for the MTP layer; sharing `pbuf` does not authorize selecting G3 during MTP
 staging or absorb.
 Full model continuation/output/PPL/MTP acceptance, graph behavior and all
 required-region capacity and end-to-end performance gates precede selection.
@@ -233,12 +233,12 @@ path is unused and no stream trace is claimed.
 
 ### Actual component results, 2026-11-13
 
-Source38's native run passed61 cases:42 Half-boundary diagnostics and19 existing
-Value8 compatibility controls, including capture/replay. All42 Half properties
-and16 property-emitting Value8 cases matched the actual kernel-VMA-backed ELF
+Source38's native run passed 61 cases: 42 Half-boundary diagnostics and 19 existing
+Value8 compatibility controls, including capture/replay. All 42 Half properties
+and 16 property-emitting Value8 cases matched the actual kernel-VMA-backed ELF
 paths and SHA256 identities; the remaining three Value8 cases are controls.
 The candidate and incumbent were distinct loaded modules. The completed run
-retained48 cache entries/6,725,389 bytes, retired the container and unmounted
+retained 48 cache entries/6,725,389 bytes, retired the container and unmounted
 its owned cache. All eight GPUs' health and empty-context checks matched the
 baseline. The failed, never-started first attempt with an incomplete ulimit
 declaration remains separate evidence.
@@ -248,16 +248,16 @@ exception probe using image `59d619d0...`, literal application source
 `361cb6b1`, and procedure SHA256
 `81193141cf7cd3daf7fb832c6ccf4351c29532721c2c415a3a6039d651d3636d`.
 All copy, bank, storage, refusal, reader-journal and retirement predicates
-passed. All generated CUDA sources and82 cache entries/10,868,790 bytes were
-retained and rehashed, including14 ELF artifacts. The controller and container
-exited0, the container was removed, and all eight GPUs' health/context checks
+passed. All generated CUDA sources and 82 cache entries/10,868,790 bytes were
+retained and rehashed, including 14 ELF artifacts. The controller and container
+exited 0, the container was removed, and all eight GPUs' health/context checks
 matched the pre-run baseline.
 
-The observed maxima against the CPU references were approximately1.075e-5
-for raw output,7.778e-6 for final recurrent State,2.480e-5 for cut State,
-0.001953125 for output and0.004531861 for group sums. These are measurements
+The observed maxima against the CPU references were approximately 1.075e-5
+for raw output, 7.778e-6 for final recurrent State, 2.480e-5 for cut State,
+0.001953125 for output and 0.004531861 for group sums. These are measurements
 over the declared finite cases, not accepted error bounds or model-quality
-results. Main18 cases and the stream profiler remain explicitly unrun in this
+results. Main 18 cases and the stream profiler remain explicitly unrun in this
 new phase; their historical evidence is not relabeled.
 
 Owning receipts are `Root-native61-actual-milestone-v1.json` under the Source38
