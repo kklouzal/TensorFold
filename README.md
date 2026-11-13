@@ -132,6 +132,14 @@ after graph capture; that failure is retained. The correction changes only
 cold qualification metadata validation. The subsequent Source20 run passed;
 the failed Source19 record retains its original scope.
 
+The private preparation flag `owned_q8_window_prepare: true` selects an
+unqualified, uncaptured original-Q8 decode/MTP window candidate. It dispatches
+the existing one-row kernel once per row and retains one compact-indexer
+transaction per window. The binding now admits the actual MTP layer `-1`;
+this requires a new owned native build. Defaults, prefill and the independent
+Torch oracle remain unchanged. Native window parity, full-model quality and
+matched performance remain pending. See the [window contract](docs/optimization-validation.md#private-q8-window-preparation).
+
 See [candidate status](docs/development-checkpoint.md#additional-v100-library-candidates). The private campaign runner's
 `--diagnostic-graph-pieces` records signed startup allocations at capture-piece
 boundaries without synchronizing each piece. Those observations can include
