@@ -1,5 +1,14 @@
 # Explicit GDN chunk64 numerical trial
 
+The maintained `tools/v100_gdn_native_envelope.py` runs the numerical helper
+with an explicitly hashed, bounded DATA selection. It checks the actual GPU
+UUID, SM70 capability, CPU affinity and installed component hashes, records
+resource snapshots, and retains a bounded compiler cache before process exit.
+Snapshot, retention and publication failures are transported with the original
+kernel failure. This replaces the private Source27 envelope for future trials;
+that failed historical packet is preserved. CPU envelope controls and actual
+native/component/model qualification remain distinct.
+
 The private candidate in `tensorfold.cuda.sm70.gdn_chunk64` owns a minimal
 prefill component around three original FlashQLA SM70 TileLang generators.
 It has no engine hook, CLI serving flag, automatic selection or dependency

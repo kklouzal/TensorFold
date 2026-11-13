@@ -1,5 +1,10 @@
 # TensorFold fork
 
+The standalone GDN native trial has a maintained resource/cache envelope in
+`tools/v100_gdn_native_envelope.py`. It preserves kernel failures through
+resource, cache-retention and report-publication failures. Its native V100
+execution remains a separate component gate.
+
 Token staging now retains NumPy views of its existing host ID buffers. Target
 and MTP keep their original conversions, DMA fences and buffer payloads. Focused
 CPU contracts and local host-fill comparisons pass; full-model performance
