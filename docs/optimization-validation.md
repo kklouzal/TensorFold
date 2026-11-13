@@ -158,6 +158,35 @@ without claiming a one-rank model plan or full State admission. The corrected
 tools have not yet passed a newly installed image and model-level five-window
 GPU capture; those remain separate gates.
 
+## Token staging host view reuse
+
+The target and MTP stages cache full NumPy borrowers of the existing
+`Buffers.ids_host` and `last_host` tensors. These host tensors and their storage
+must retain their original identity and extent for the Buffers lifetime; the
+owning source creates them once and does not resize or rebind them. The previous
+`staged` event still retires DMA before host writes, and the next record remains
+after the same transfers. MTP overlap snapshots and rollback ordering are
+unchanged. Flat token lists and original NumPy/int coercion remain: tested
+per-segment and all-scalar alternatives regressed required CPU shapes.
+
+On the historical owned CUDA12.9 SDK, Python3.12.3, Torch2.16 git05adb and
+NumPy2.5.4, 75 focused CPU checks pass. Fifteen randomized paired host-fill
+blocks cover C1, C8, P256,120 rows/24 segments,256 singleton segments and4096
+rows/16 segments. Cached-view median costs are below the reference in each
+tested region; this is local CPU evidence, not tokens/s or a full-model P3
+result. The containers used UID1000, two CPU credits on CPUs20–21/52–53 with
+memory-node1,4GiB, offline and GPUs hidden. This does not qualify later installed
+model images or asynchronous CUDA transfers.
+
+Each Buffers retains368 bytes of measured object-header payload:224 bytes for
+two NumPy headers and144 bytes for their two Tensor base wrappers, independent
+of the tested row count. The existing host/pinned/device backing payload is
+shared unchanged. Three roles retain1104 header bytes; Python attribute/dict
+and allocator/RSS effects remain separate fixed engine obligations, not new
+per-session history. The broader S26 factory counts are not driver allocation
+counts; its warmed trace's absence of named cudaMalloc/free events does not
+make the remaining factory/copy operations free.
+
 ## Private ATen normalized attention owner
 
 The explicit trial family `aten-cutlass-q8-normalized-lse-owner-v1` uses the

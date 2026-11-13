@@ -1,5 +1,11 @@
 # TensorFold fork
 
+Token staging now retains NumPy views of its existing host ID buffers. Target
+and MTP keep their original conversions, DMA fences and buffer payloads. Focused
+CPU contracts and local host-fill comparisons pass; full-model performance
+selection remains pending. Span-filling alternatives that regressed tested
+CPU regions were rejected. See [validation scope](docs/optimization-validation.md#token-staging-host-view-reuse).
+
 The explicit private [descriptor upload ring trial](docs/descriptor-upload-ring.md)
 adds a second cold, paid pinned host slot while retaining the same GPU descriptor
 slab and attention math. It waits on a slot only when that host storage is reused.
