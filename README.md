@@ -3210,3 +3210,8 @@ existing receipt is never replaced. Other teacher output writes are unchanged.
 The private C8 teacher permits FIFO cold prefill only after all eight requests
 are admitted. Joined decode waits for a separate complete forced-window boundary;
 scheduler readiness can reach that boundary before the window is enabled.
+
+The private C8 native-retirement observer binds the installed WindowTeacher.
+Its exact planned case set, rounds, frame count and failure state decide capture
+completion before post-close native/SDK observation; positive engine retirement
+and graph coverage remain separate required checks. Legacy teacher behavior is unchanged.
