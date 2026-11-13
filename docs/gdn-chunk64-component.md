@@ -176,8 +176,12 @@ preselect `TILELANG_CACHE_DIR` with the reported identity namespace as its leaf;
 an explicit `TILELANG_TMP_DIR` must stay inside that namespace. The key binds
 the complete attestation and actual compiler/header descriptor. Code does not
 rewrite environment variables or callbacks. Actual imported compiler/header/
-cache settings and the single mapped protected FFI core are checked again
-before compilation. Installed packages, wheel and cache ownership remain
+cache settings are checked again before compilation. Both package descendants
+and the top-level bundled TVM must have verified Python origins. TVM Python and
+library-path overrides may select only the attested trees. Existing foreign
+TileLang/TVM/FFI mappings fail before TileLang import; compilation additionally
+requires the exact mapped TileLang, TVM runtime/compiler and protected FFI
+libraries. Installed packages, wheel and cache ownership remain
 immutable/exclusive for the dedicated component lifetime.
 
 The compiler report retains the admitted identity, source/build provenance,
@@ -187,6 +191,14 @@ consumer require a matching derived image/source gate; old installed code or
 the failed upstream purpose image cannot qualify this new path. Actual owned
 artifact admission, generated SM70 code, stream/math/state and model/quality/P3
 gates remain pending.
+
+The focused source-overlay gate passed61 controlled CPU cases in0.70s on the
+genuine Source30 SDK/application image `0ad2d11d`, with its installed FD
+extension, UID1000,2CPU/4GiB, runc/VOID and no network. TileLang remained
+unimported and CUDA unavailable. Scoped Ruff and whitespace checks pass;
+source hashes held and the check containers were inspected and
+removed. These fixtures validate the identity/credit/origin/error boundaries;
+they are not an actual owned artifact or compiler/native result.
 The bundled CUTLASS4.1.0 is not adopted: the configured selected4.8.1 headers
 must compile successfully. No dependency lock or shipping image is changed.
 
@@ -229,13 +241,15 @@ The [prefill integration design](gdn-chunk64-prefill-integration.md) defines the
 raw-log/qk/beta producer, epilogue, row-capacity and prefix-cut/alternate-bank
 work still needed before an ordinary serving hook.
 
-The compiler admission explicitly requires `apache-tvm-ffi==0.1.16` before
+The earlier stream admission explicitly required `apache-tvm-ffi==0.1.16` before
 using its stream API. TileLang's broader base dependency floor establishes
 package compatibility, not a verified stream contract for every allowed FFI
 version. Other FFI versions are refused; no SDK patch or dependency install is
-performed by this guard. A focused mocked-toolkit control checks rejection of
+performed by this guard. At that checkpoint a mocked-toolkit control checked rejection of
 0.1.10/0.1.15/0.1.17/0.2.0 and progression to remaining dependency inspection
-for0.1.16; it does not claim actual compiler admission.
+for0.1.16; it did not establish actual compiler admission. The owned-artifact
+guard above now additionally requires complete explicit identity evidence
+before that dependency inspection can continue.
 
 The five new version controls passed in0.37s in the genuine Source25 SDK image
 with the isolated source overlay (UID1000,2CPU/4GiB,Node1,runc/NVIDIAvoid/netnone);

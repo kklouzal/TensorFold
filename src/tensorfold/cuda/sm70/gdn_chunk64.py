@@ -247,8 +247,8 @@ def prepare(rows, device, *, workspace_budget_bytes, compiler, cuts=()):
                 or Path(tilelang_environment.TILELANG_CACHE_DIR) != Path(report["owned_artifact"]["cache_directory"])
                 or Path(tilelang_environment.TILELANG_TMP_DIR) != Path(report["owned_artifact"]["temporary_directory"])):
             raise RuntimeError("G3 TileLang imported a different compiler/header binding")
-        from .gdn_chunk64_artifact import loaded_ffi
-        report["owned_artifact"]["loaded_ffi"] = loaded_ffi(report["owned_artifact"])
+        from .gdn_chunk64_artifact import loaded_compiler
+        report["owned_artifact"]["loaded_compiler"] = loaded_compiler(report["owned_artifact"])
         from . import gdn_chunk64_kernels as kernels
 
         def compile_kernel(generator, *args, **kwargs):

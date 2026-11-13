@@ -1,9 +1,9 @@
 """Controlled identity fixtures only; no real owned wheel, imports or GPU proof."""
 import copy
 import hashlib
-import io
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -23,9 +23,15 @@ def installed(tmp_path, monkeypatch):
     files = {
         "tilelang/__init__.py": b"# controlled owned package\n",
         "tilelang/compiler.py": b"# controlled compiler input\n",
+        "tilelang/lib/libtilelang.so": b"controlled-tilelang-not-an-ELF",
+        "tilelang/lib/libtvm_runtime.so": b"controlled-tvm-runtime-not-an-ELF",
+        "tilelang/lib/libtvm_compiler.so": b"controlled-tvm-compiler-not-an-ELF",
+        "tilelang/3rdparty/tvm/python/tvm/__init__.py": b"# controlled bundled TVM\n",
+        "tilelang/3rdparty/tvm/python/tvm/base.py": b"# controlled bundled TVM loader\n",
         "tilelang-0.1.10+fixture.dist-info/METADATA": b"Name: tilelang\nVersion: 0.1.10+fixture\n",
         "tvm_ffi/__init__.py": b"# controlled protected ffi\n",
         "tvm_ffi/lib/libtvm_ffi.so": b"controlled-not-an-ELF",
+        "tvm_ffi/lib/libtvm_ffi_testing.so": b"controlled-testing-not-an-ELF",
         "apache_tvm_ffi-0.1.16.dist-info/METADATA": b"Name: apache-tvm-ffi\nVersion: 0.1.16\n",
     }
     for name, data in files.items():
@@ -59,8 +65,14 @@ def installed(tmp_path, monkeypatch):
     monkeypatch.setattr(artifact.importlib.metadata, "distribution",
                         lambda name: NS(version=versions[name], metadata={"Name": name},
                                         locate_file=lambda member: site / member))
-    monkeypatch.setattr(artifact.importlib.util, "find_spec",
-                        lambda name: NS(origin=str(site / name / "__init__.py")))
+    monkeypatch.setattr(artifact.importlib.util, "find_spec", lambda name: NS(origin=str(
+        site / ("tilelang/3rdparty/tvm/python/tvm" if name == "tvm" else name) / "__init__.py")))
+    for name in tuple(sys.modules):
+        if name.partition(".")[0] in ("tilelang", "tvm_ffi", "tvm"):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(artifact, "_mapped_libraries", lambda: set())
+    monkeypatch.delenv("TVM_IMPORT_PYTHON_PATH", raising=False)
+    monkeypatch.delenv("TVM_LIBRARY_PATH", raising=False)
     receipt = artifact.publish(tmp_path / "attestation.json", value)
     monkeypatch.setenv("TILELANG_CACHE_DIR", str(tmp_path / receipt["cache_namespace"]))
     monkeypatch.delenv("TILELANG_TMP_DIR", raising=False)
@@ -72,7 +84,7 @@ def installed(tmp_path, monkeypatch):
 def test_complete_fixture_checks_actual_bytes_and_identity_cache_without_import(installed):
     record = installed.selected.inspect(installed.env, installed.versions)
     assert record["qualification"] == "artifact-identity-only"
-    assert record["installed_member_count"] == 6
+    assert record["installed_member_count"] == 12
     assert record["hashed_bytes"] == installed.receipt["required_hash_bytes"]
     assert record["cache_namespace"] == installed.receipt["cache_namespace"]
     assert record["wheel"] == installed.value["tilelang"]["wheel"]
@@ -153,6 +165,45 @@ def test_actual_installation_and_cache_fail_closed(installed, monkeypatch, failu
         installed.selected.inspect(installed.env, installed.versions)
 
 
+@pytest.mark.parametrize("name", ["tilelang.foreign", "tvm_ffi.foreign", "tvm.foreign"])
+def test_foreign_preloaded_compiler_descendants_refused(installed, monkeypatch, tmp_path, name):
+    foreign = tmp_path / "foreign.py"
+    foreign.write_bytes(b"# not from either verified package")
+    monkeypatch.setitem(sys.modules, name, NS(__file__=str(foreign)))
+    with pytest.raises(RuntimeError, match="unverified origin"):
+        installed.selected.inspect(installed.env, installed.versions)
+
+
+@pytest.mark.parametrize("name", ["TVM_IMPORT_PYTHON_PATH", "TVM_LIBRARY_PATH"])
+def test_foreign_tvm_path_override_refused_before_import(installed, monkeypatch, name):
+    monkeypatch.setenv(name, "/foreign/compiler")
+    with pytest.raises(RuntimeError, match="path override"):
+        installed.selected.inspect(installed.env, installed.versions)
+
+
+def test_foreign_existing_native_mapping_refused_before_import(installed, monkeypatch):
+    monkeypatch.setattr(artifact, "_mapped_libraries", lambda: {"/foreign/libtvm_runtime.so"})
+    with pytest.raises(RuntimeError, match="verified TileLang"):
+        installed.selected.inspect(installed.env, installed.versions)
+
+
+def test_foreign_discoverable_tvm_refused_before_bootstrap(installed, monkeypatch):
+    original = artifact.importlib.util.find_spec
+    monkeypatch.setattr(artifact.importlib.util, "find_spec",
+                        lambda name: NS(origin="/foreign/tvm/__init__.py") if name == "tvm" else original(name))
+    with pytest.raises(RuntimeError, match="discoverable TVM"):
+        installed.selected.inspect(installed.env, installed.versions)
+
+
+def test_owned_tvm_paths_and_preloaded_descendants_remain_admissible(installed, monkeypatch):
+    tvm_root = installed.site / "tilelang/3rdparty/tvm/python/tvm"
+    monkeypatch.setenv("TVM_IMPORT_PYTHON_PATH", str(tvm_root.parent))
+    monkeypatch.setenv("TVM_LIBRARY_PATH", str(installed.site / "tilelang/lib"))
+    monkeypatch.setitem(sys.modules, "tvm.base", NS(__file__=str(tvm_root / "base.py")))
+    monkeypatch.setitem(sys.modules, "tvm_ffi.valid", NS(__file__=str(installed.site / "tvm_ffi/__init__.py")))
+    assert installed.selected.inspect(installed.env, installed.versions)["module_roots"]["tvm"] == str(tvm_root)
+
+
 def test_metadata_read_rejects_writable_and_symlink_inputs(installed, tmp_path):
     selected = installed.selected
     Path(selected.attestation).chmod(0o644)
@@ -217,17 +268,21 @@ def test_publisher_preserves_write_plus_close_failure(installed, tmp_path, monke
 
 def test_loaded_runtime_map_must_match_preimport_protected_identity(installed, monkeypatch):
     record = installed.selected.inspect(installed.env, installed.versions)
-    original = Path.open
-    mappings = [record["ffi_core_path"]]
-    def opened(path, *args, **kwargs):
-        if str(path) == "/proc/self/maps":
-            return io.StringIO("".join("000-001 r-xp 0 0 1 " + name + "\n" for name in mappings))
-        return original(path, *args, **kwargs)
-    monkeypatch.setattr(Path, "open", opened)
-    assert artifact.loaded_ffi(record)["path"] == record["ffi_core_path"]
-    mappings.append("/foreign/libtvm_ffi.so")
+    mappings = {item["path"] for item in record["native_libraries"].values()}
+    monkeypatch.setattr(artifact, "_mapped_libraries", lambda: mappings)
+    assert {item["path"] for item in artifact.loaded_compiler(record)} == mappings
+    mappings.add("/foreign/libtvm_ffi.so")
     with pytest.raises(RuntimeError, match="exactly"):
-        artifact.loaded_ffi(record)
+        artifact.loaded_compiler(record)
+
+
+def test_missing_compiler_library_refused_before_compile(installed, monkeypatch):
+    record = installed.selected.inspect(installed.env, installed.versions)
+    mappings = {item["path"] for item in record["native_libraries"].values()}
+    mappings.remove(record["native_libraries"]["libtvm_compiler.so"]["path"])
+    monkeypatch.setattr(artifact, "_mapped_libraries", lambda: mappings)
+    with pytest.raises(RuntimeError, match="exactly"):
+        artifact.loaded_compiler(record)
 
 
 def test_mapped_runtime_scan_preserves_primary_if_retirement_fails(monkeypatch):
@@ -239,7 +294,7 @@ def test_mapped_runtime_scan_preserves_primary_if_retirement_fails(monkeypatch):
             raise secondary
     monkeypatch.setattr(Path, "open", lambda *args, **kwargs: Reader())
     with pytest.raises(OSError) as caught:
-        artifact.loaded_ffi({})
+        artifact._mapped_libraries()
     assert caught.value is primary and caught.value.__cause__ is secondary
 
 

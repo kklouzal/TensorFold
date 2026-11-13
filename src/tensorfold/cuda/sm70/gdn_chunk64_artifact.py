@@ -30,6 +30,7 @@ FFI_WHEEL_SHA256 = "30e63c6fee0028fb0458253752ffe31a7b27f123589edaabdc9132e8b6cb
 FFI_WHEEL_BYTES = 3532950
 FFI_MEMBERS_SHA256 = "f5ea15da8f845035353e2429a1adca04d4888065994bec7365199a77c6b0393a"
 FFI_CORE = {"bytes": 2871944, "sha256": "7f2f46814e4ba5e231d3cd0916a6c3e13cb9816ddcfe89b6e571b4fef5917fb4"}
+COMPILER_LIBRARIES = ("libtilelang.so", "libtvm_runtime.so", "libtvm_compiler.so")
 
 
 def _fields(value, names):
@@ -77,6 +78,20 @@ def _members(value, package, distribution):
         raise ValueError("G3 owned artifact omits its Python entrypoint")
 
 
+def _compiler_members(members):
+    """The pinned bootstrap imports bundled TVM and these three native owners."""
+    libraries = {}
+    for library in COMPILER_LIBRARIES:
+        names = [name for name in members if PurePosixPath(name).name == library]
+        if len(names) != 1:
+            raise ValueError("G3 owned wheel must identify each compiler library exactly once")
+        libraries[library] = names[0]
+    initializers = [name for name in members if name.endswith("/python/tvm/__init__.py")]
+    if len(initializers) != 1:
+        raise ValueError("G3 owned wheel must identify its bundled TVM Python tree")
+    return libraries, initializers[0]
+
+
 def validate(value):
     """Validate the one agreed schema; no installed artifact is admitted here."""
     _fields(value, ("schema", "source_pins", "build", "tilelang", "protected_ffi",
@@ -101,6 +116,7 @@ def validate(value):
             raise ValueError("G3 owned artifact requires its exact actual metadata version")
         _extent(item["wheel"])
         _members(item["installed_members"], package, distribution)
+    _compiler_members(value["tilelang"]["installed_members"])
     ffi = value["protected_ffi"]
     if value["tilelang"]["wheel"]["sha256"] == UNPATCHED_TILELANG_WHEEL_SHA256:
         raise ValueError("G3 known unpatched TileLang wheel is not admitted")
@@ -198,6 +214,27 @@ def _nonfinite(value):
     raise ValueError("G3 owned attestation has a nonfinite JSON constant")
 
 
+def _module_origins(roots):
+    for name, module in tuple(sys.modules.items()):
+        package = name.partition(".")[0]
+        if package in roots:
+            origin = getattr(module, "__file__", None)
+            if (origin is None or not Path(origin).is_file() or Path(origin).suffix == ".pyc"
+                    or not Path(origin).resolve().is_relative_to(Path(roots[package]))):
+                raise RuntimeError("G3 preloaded compiler/FFI module has an unverified origin: " + name)
+
+
+def _tvm_environment(python_directory, library_directories):
+    for name, expected in (("TVM_IMPORT_PYTHON_PATH", [python_directory]),
+                           ("TVM_LIBRARY_PATH", library_directories)):
+        configured = os.environ.get(name)
+        if configured is not None:
+            values = configured.split(os.pathsep)
+            if (not all(v and Path(v).is_absolute() and Path(v) == Path(v).resolve() for v in values)
+                    or values != expected):
+                raise RuntimeError("G3 compiler path override differs from its owned artifact: " + name)
+
+
 def read_attestation(path, metadata_bytes, sha256):
     if type(metadata_bytes) is not int or not 0 < metadata_bytes <= MAX_METADATA_BYTES:
         raise ValueError("G3 owned metadata lacks bounded explicit byte credit")
@@ -263,7 +300,7 @@ class OwnedArtifact:
                 or required > self.hash_byte_credit):
             raise ValueError("G3 owned artifact hashing lacks explicit aggregate byte credit")
         _read(self.wheel, value["tilelang"]["wheel"])
-        roots = {}
+        roots, distributions = {}, {}
         for key, distribution, package in (("tilelang", "tilelang", "tilelang"),
                                             ("protected_ffi", "apache-tvm-ffi", "tvm_ffi")):
             dist = importlib.metadata.distribution(distribution)
@@ -277,6 +314,7 @@ class OwnedArtifact:
             for name, expected in members.items():
                 _read(Path(dist.locate_file(name)).absolute(), expected)
             root = Path(dist.locate_file(package)).absolute()
+            expected_files = {name for name in members if name.startswith(package + "/")}
             actual = set()
             for path in root.rglob("*"):
                 if path.is_symlink():
@@ -284,19 +322,38 @@ class OwnedArtifact:
                 if not path.is_file() and not path.is_dir():
                     raise ValueError("G3 owned installed package contains a special file")
                 if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
-                    actual.add(package + "/" + str(path.relative_to(root)))
-            if actual != {name for name in members if name.startswith(package + "/")}:
+                    member = package + "/" + str(path.relative_to(root))
+                    if member not in expected_files:
+                        raise RuntimeError("G3 owned installed package has an extra member")
+                    actual.add(member)
+            if actual != expected_files:
                 raise RuntimeError("G3 owned installed package has extra or missing members")
             roots[package] = root
+            distributions[package] = dist
         for package in ("tilelang", "tvm_ffi"):
             spec = importlib.util.find_spec(package)
             if spec is None or spec.origin is None or Path(spec.origin).absolute() != roots[package] / "__init__.py":
                 raise RuntimeError("G3 import origin differs from its verified distribution")
-        for name, module in tuple(sys.modules.items()):
-            if name == "tilelang" or name.startswith("tilelang."):
-                origin = getattr(module, "__file__", None)
-                if origin is not None and not Path(origin).absolute().is_relative_to(roots["tilelang"]):
-                    raise RuntimeError("G3 preloaded TileLang module has a foreign origin")
+        libraries, tvm_init = _compiler_members(value["tilelang"]["installed_members"])
+        tl_dist = distributions["tilelang"]
+        roots["tvm"] = Path(tl_dist.locate_file(tvm_init)).absolute().parent
+        tvm_spec = importlib.util.find_spec("tvm")
+        if tvm_spec is not None and (tvm_spec.origin is None
+                                    or Path(tvm_spec.origin).resolve() != roots["tvm"] / "__init__.py"):
+            raise RuntimeError("G3 discoverable TVM differs from the attested bundled tree")
+        _module_origins(roots)
+        native = {name: {"path": str(Path(tl_dist.locate_file(member)).absolute()),
+                         **value["tilelang"]["installed_members"][member]}
+                  for name, member in libraries.items()}
+        native["libtvm_ffi.so"] = {"path": str(roots["tvm_ffi"] / "lib/libtvm_ffi.so"), **FFI_CORE}
+        optional = {"libtvm_ffi_testing.so": {
+            "path": str(roots["tvm_ffi"] / "lib/libtvm_ffi_testing.so"),
+            **value["protected_ffi"]["installed_members"]["tvm_ffi/lib/libtvm_ffi_testing.so"]}}
+        for item in (*native.values(), *optional.values()):
+            item["stat"] = list(_stamp(Path(item["path"]).stat()))
+        library_directories = sorted({str(Path(native[name]["path"]).parent) for name in COMPILER_LIBRARIES})
+        python_directory = str(roots["tvm"].parent)
+        _tvm_environment(python_directory, library_directories)
         namespace = cache_name(self.attestation_sha256, environment)
         configured = os.environ.get("TILELANG_CACHE_DIR")
         cache = Path(configured) if configured else None
@@ -310,7 +367,7 @@ class OwnedArtifact:
                           or not Path(temporary).is_relative_to(cache)
                           or any(p.is_symlink() for p in (Path(temporary), *Path(temporary).parents))):
             raise RuntimeError("G3 owned TileLang temporary cache must remain inside its namespace")
-        return {"schema": SCHEMA, "attestation_sha256": self.attestation_sha256,
+        report = {"schema": SCHEMA, "attestation_sha256": self.attestation_sha256,
                 "source_pins": value["source_pins"], "build": value["build"],
                 "tilelang_version": value["tilelang"]["version"], "wheel": value["tilelang"]["wheel"],
                 "protected_ffi_wheel": value["protected_ffi"]["wheel"],
@@ -318,20 +375,22 @@ class OwnedArtifact:
                 "hashed_bytes": required, "hash_byte_credit": self.hash_byte_credit,
                 "cache_directory": str(cache), "cache_namespace": namespace,
                 "temporary_directory": str(Path(temporary) if temporary else cache / "tmp"),
-                "ffi_core_path": str(roots["tvm_ffi"] / "lib/libtvm_ffi.so"),
-                "ffi_core_stat": list(_stamp((roots["tvm_ffi"] / "lib/libtvm_ffi.so").stat())),
+                "module_roots": {name: str(path) for name, path in roots.items()},
+                "native_libraries": native, "optional_native_libraries": optional,
+                "tvm_python_directory": python_directory, "tvm_library_directories": library_directories,
                 "qualification": "artifact-identity-only"}
+        report["preimport_libraries"] = _library_bindings(report, complete=False)
+        return report
 
 
-def loaded_ffi(record):
-    """Bind the actual loaded runtime after imports and before compilation."""
+def _mapped_libraries():
     paths = set()
     stream, primary, errors = None, None, []
     try:
         stream = Path("/proc/self/maps").open()  # noqa: SIM115 - preserve primary identity across failed close
         for line in stream:
             fields = line.rstrip().split(maxsplit=5)
-            if len(fields) == 6 and Path(fields[5].removesuffix(" (deleted)")).name == "libtvm_ffi.so":
+            if len(fields) == 6 and Path(fields[5].removesuffix(" (deleted)")).name.startswith(("libtvm", "libtilelang")):
                 paths.add(fields[5])
     except BaseException as error:  # noqa: BLE001 - interruptions retain the proc-file owner until close
         primary = error
@@ -341,10 +400,26 @@ def loaded_ffi(record):
         except BaseException as error:  # noqa: BLE001 - report retirement failure alongside primary
             errors.append(error)
     raise_failures(primary, errors)
-    if paths != {record["ffi_core_path"]}:
-        raise RuntimeError("G3 must load exactly its verified protected FFI runtime")
+    return paths
+
+
+def _library_bindings(record, *, complete):
+    paths = _mapped_libraries()
+    required = {item["path"] for item in record["native_libraries"].values()}
+    allowed = {item["path"]: item for item in (*record["native_libraries"].values(),
+                                               *record["optional_native_libraries"].values())}
+    if complete and not required <= paths or not paths <= set(allowed):
+        raise RuntimeError("G3 must load exactly its verified TileLang/TVM/protected FFI libraries")
     # Installed code is immutable through this dedicated process. Retain the
     # pre-import hash proof and reject any changed file before using its map.
-    if list(_stamp(Path(record["ffi_core_path"]).stat())) != record["ffi_core_stat"]:
-        raise RuntimeError("G3 protected FFI changed after artifact admission")
-    return {"path": record["ffi_core_path"], **FFI_CORE}
+    for path in paths:
+        if list(_stamp(Path(path).stat())) != allowed[path]["stat"]:
+            raise RuntimeError("G3 compiler library changed after artifact admission")
+    return [{key: allowed[path][key] for key in ("path", "bytes", "sha256")} for path in sorted(paths)]
+
+
+def loaded_compiler(record):
+    """Bind actual compiler Python/native owners after imports, before compile."""
+    _module_origins(record["module_roots"])
+    _tvm_environment(record["tvm_python_directory"], record["tvm_library_directories"])
+    return _library_bindings(record, complete=True)
