@@ -49,7 +49,19 @@ class Tests(unittest.TestCase):
                     if argv[1]=='wait':observed.append(kwargs['timeout'])
                     return docker(argv,**kwargs)
                 owner=OwnedContainer(run);bind(owner);owner.retire(wait_timeout_s=remaining)
-                self.assertEqual(observed,[remaining]);self.assertEqual(owner.exit_code(None),0)
+                self.assertEqual(len(observed),1);self.assertTrue(0<=observed[0]<=remaining)
+                self.assertEqual(owner.exit_code(None),0)
+
+    def test_remaining_wait_pays_inspect_and_stop_command_latency(self):
+        from unittest.mock import patch
+        docker=Docker();observed=[]
+        def run(argv,**kwargs):
+            if argv[1]=='wait':observed.append(kwargs['timeout'])
+            return docker(argv,**kwargs)
+        owner=OwnedContainer(run);bind(owner)
+        with patch('tools.v100_short_container.time.monotonic',side_effect=[100,105]):
+            owner.retire(wait_timeout_s=9)
+        self.assertEqual(observed,[4]);self.assertEqual(owner.exit_code(None),0)
 
     def test_invalid_retirement_wait_refuses_before_docker_effects(self):
         for remaining in (-1,True,float('nan'),float('inf')):
