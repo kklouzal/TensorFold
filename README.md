@@ -3089,3 +3089,11 @@ groups with 3, 5, 6 and 7 participants. Its closed catalogue requires all previo
 exact replay and fit checks; full-history behavior, conditional quality and
 performance remain pending. Application/kernel bytes and ordinary service
 defaults are unchanged.
+
+The private C8 teacher can request `capacity_contract=full-window-physical-headroom-v1`.
+Its versioned startup and HTTP capacity records bind the complete native windows,
+speculative tail, eight physical rank baselines, unchanged service workspace,
+all-rank graph minimum, settled private graph ownership and issued retention.
+The shared proof validator distinguishes full 24-slot Q8 and 32-slot Q4 capacity;
+the C8 teacher operation remains explicitly 24-slot Q8. Focused CPU contract controls pass;
+actual Source37 capacity, numerical quality and performance remain separate gates.

@@ -1993,3 +1993,12 @@ still declares64MiB soft/hard and pays64MiB for each of eight HTTP owners.
 This corrects an upper-bound check; it changes no model math, precision,
 forcing, vocabulary, scheduling or required output. The failed pilot remains
 failed, with no valid baseline/completion or quality result.
+
+The Source37 C8 capacity consumer increment adds an explicit versioned contract
+without changing application code, graph pools, numerical providers or precision.
+Legacy records remain legacy; an undeclared or arbitrary zero floor cannot
+become a full-window proof. The new projection retains measured rank, graph and
+private-pool fields, while paired retention comparison includes only validated
+unchanged capacity/recovery promises. Focused CPU contract and preserved legacy/reader controls pass on genuine Source37
+SDK/application origins without an application overlay. Native/model capacity and
+quality remain unrun; no physical capacity or performance result is inferred.
