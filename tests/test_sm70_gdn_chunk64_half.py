@@ -175,3 +175,20 @@ def test_epilogue_oracle_half_casts_sigmoid_output_and_group32_sums():
     raw.zero_()
     output,sums = half_epilogue_reference(raw,p,norm,1e-6)
     assert torch.count_nonzero(output) == torch.count_nonzero(sums) == 0
+
+
+@pytest.mark.parametrize('view,fault',[(0,'resize'),(5,'set'),(6,'resize'),(11,'set')])
+def test_active_and_native_view_metadata_changes_refuse_dispatch(monkeypatch,view,fault):
+    module = SimpleNamespace(chunk64_front=lambda *args: pytest.fail('changed view reached native dispatch'),
+                             chunk64_back=lambda *args: pytest.fail('changed view reached native dispatch'))
+    bound,_ = bound_cpu_control(monkeypatch,module)
+    tensor = (*bound.core_operands,*bound.native_views)[view]
+    original_full = tuple(map(half._signature,bound.tensors))
+    if fault == 'resize':
+        tensor.resize_(tensor.numel())
+    else:
+        tensor.set_(torch.empty_like(tensor))
+    assert tuple(map(half._signature,bound.tensors)) == original_full
+    for submit in (bound.front,bound.back):
+        with pytest.raises(RuntimeError,match='storage/layout'):
+            submit()

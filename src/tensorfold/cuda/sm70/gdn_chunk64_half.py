@@ -121,7 +121,7 @@ class Prepared:
                  workspace.raw_gate[:,:rows],workspace.beta[:,:rows],workspace.raw_output[:,:rows])
         native_views = tuple(tensor[0] for tensor in
                              (workspace.q,workspace.k,workspace.v,workspace.raw_gate,workspace.beta,workspace.raw_output))
-        return Bound(self, workspace, rows, tensors, tuple(map(_signature,tensors)), views, native_views, (output,sums),
+        return Bound(self, workspace, rows, tensors, tuple(map(_signature,tensors)), views, native_views, tuple(map(_signature,(*views,*native_views))), (output,sums),
                      float(eps), a_neg is not None, threading.current_thread(),
                      torch.cuda.current_stream(self.device).cuda_stream)
 
@@ -143,6 +143,7 @@ class Bound:
     signatures: tuple
     core_operands: tuple
     native_views: tuple
+    view_signatures: tuple
     output_pair: tuple
     eps: float
     negative_decay: bool
@@ -159,7 +160,8 @@ class Bound:
         if (threading.current_thread() is not self.thread
                 or torch.cuda.current_stream(self.prepared.device).cuda_stream != self.stream):
             raise RuntimeError("G3 Half binding requires its original thread and CUDA stream")
-        if tuple(map(_signature,self.tensors)) != self.signatures:
+        if (tuple(map(_signature,self.tensors)) != self.signatures
+                or tuple(map(_signature,(*self.core_operands,*self.native_views))) != self.view_signatures):
             raise RuntimeError("G3 Half bound storage/layout changed; rebind after retirement")
 
     def front(self):
