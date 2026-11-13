@@ -29,6 +29,50 @@ def reference(q, k, v, raw_log_gate, beta, initial):
     return torch.stack(outputs,dim=1),s
 
 
+def half_frontend_reference(projection, history, weight, parameter, bias, *, negative_decay):
+    """Independent CPU boundary oracle; no native equivalence/tolerance claim.
+
+    Ordered FP32 convolution and explicit Half cast points model the producer.
+    Torch transcendental/reduction implementations are diagnostic references,
+    not assumed bit-identical to CUDA intrinsics and warp reduction trees.
+    """
+    import torch
+
+    p,h,w,a,dt = [value.detach().cpu().float() for value in (projection,history,weight,parameter,bias)]
+    rows = p.shape[0]
+    source = torch.cat((h,p[:,:1280]),dim=0)
+    conv = torch.zeros((rows,1280),dtype=torch.float32)
+    for tap in range(4):
+        conv = conv + source[tap:tap+rows]*w[:,tap]
+    activated = (conv/(1+torch.exp(-conv))).half().float()
+    q = activated[:,:256].reshape(1,rows,2,128)
+    k = activated[:,256:512].reshape(1,rows,2,128)
+    q = (q/torch.sqrt(q.square().sum(-1,keepdim=True)+1e-6)).half()
+    k = (k/torch.sqrt(k.square().sum(-1,keepdim=True)+1e-6)).half()
+    v = activated[:,512:].reshape(1,rows,6,128).half()
+    shifted = p[:,2054:2060]+dt
+    softplus = torch.where(shifted>20,shifted,torch.log1p(torch.exp(shifted)))
+    rate = a if negative_decay else -torch.exp(a)
+    raw = (rate*softplus)[None]
+    beta = (1/(1+torch.exp(-p[:,2048:2054]))).half().float()[None]
+    return q,k,v,raw,beta
+
+
+def half_epilogue_reference(raw, projection, norm, eps):
+    """Independent CPU Half cast/gated-RMSNorm/group32 boundary diagnostic."""
+    import torch
+
+    y,p,n = [value.detach().cpu().float() for value in (raw,projection,norm)]
+    rows = p.shape[0]
+    y = y.reshape(rows,6,128)
+    inv = 1/torch.sqrt(y.square().mean(-1,keepdim=True)+eps)
+    normalized = ((y*inv).half().float()*n).half().float()
+    z = p[:,1280:2048].reshape(rows,6,128)
+    output = (normalized/(1+torch.exp(-z))).half().reshape(rows,768)
+    sums = output.float().reshape(rows,24,32).sum(-1)
+    return output,sums
+
+
 def unchanged_initial(initial, original):
     """Compare storage bits of the admitted contiguous FP32 state banks."""
     import torch

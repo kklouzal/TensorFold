@@ -68,6 +68,12 @@ preserved V100 trials, research drafts and known unfinished comparison controls.
 Their inclusion on `python-0.6` preserves ongoing development; combined target
 qualification remains separate from the qualified production images.
 
+The private G3 component now has explicit, default-off owned Half frontend and
+epilogue boundaries: unscaled Half q/k, direct FP32 raw gates, Half-rounded beta
+and a separately funded raw output. The incumbent GDN path remains selected.
+Native boundary math, capacity/span and segmented State integration, full-model
+quality and performance gates remain pending; see the [integration contract](docs/gdn-chunk64-prefill-integration.md).
+
 The GDN chunk64 compiler now requires an explicit immutable owned-TileLang
 attestation, retained wheel and cold hashing credit. It verifies the installed
 package members, protected FFI0.1.16, compiler/header identity and a dedicated
