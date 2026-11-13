@@ -29,6 +29,12 @@ def reference(q, k, v, raw_log_gate, beta, initial):
     return torch.stack(outputs,dim=1),s
 
 
+def unchanged_initial(initial, original):
+    """Compare storage bits of the admitted contiguous FP32 state banks."""
+    import torch
+    return bool(torch.equal(initial.view(torch.int32),original.view(torch.int32)))
+
+
 def errors(actual, expected):
     import torch
     a=actual.detach().cpu().to(torch.float64)
@@ -143,6 +149,7 @@ def run(args, progress):
                 g=-torch.nn.functional.softplus(torch.randn(1,rows,6,device=args.device))
                 b=torch.sigmoid(torch.randn_like(g))
                 initial=torch.randn(1,6,128,128,device=args.device,dtype=torch.float32)*0.125
+                initial[...,0,0]=-0.0
                 if case == "zero":
                     v.zero_();initial.zero_()
                 elif case == "raw_underflow":
@@ -163,7 +170,7 @@ def run(args, progress):
                 expected,expected_state=reference(q,k,v,g,b,initial)
                 record={"rows":rows,"case":case,"cold_prepare_and_run_seconds":elapsed,
                         "workspace_bytes":p.layout.workspace_bytes,
-                        "initial_unchanged":bool(torch.equal(initial,original)),
+                        "initial_unchanged":unchanged_initial(initial,original),
                         "output":errors(output,expected),"final":errors(final,expected_state)}
                 if case == "zero":
                     record["exact_zero_output_and_final"] = bool((output==0).all() and (final==0).all())
@@ -190,14 +197,13 @@ def run(args, progress):
                         parts.append(fragment)
                     split_output=torch.cat(parts,dim=1)
                     record["continuation"]={"boundary":65,"part_rows":[65,rows-65],
-                        "initial_unchanged":bool(torch.equal(initial,original)),
+                        "initial_unchanged":unchanged_initial(initial,original),
                         "output_vs_serial":errors(split_output,expected),
                         "final_vs_serial":errors(second,expected_state),
                         "output_vs_unsplit":errors(split_output,output),
                         "final_vs_unsplit":errors(second,final)}
                 results.append(record)
-                # Capture refusal and alias refusal both precede dispatch; no
-                # separate alternative kernel or tolerant acceptance is hidden.
+                # Alias refusal precedes dispatch; capture is unsupported.
                 progress["current"]["stage"]="alias-negative-control"
                 try:
                     p.bind(q,k,v,g,b,initial,output,initial)
@@ -205,6 +211,7 @@ def run(args, progress):
                     record["initial_alias_refused"] = True
                 else:
                     record["initial_alias_refused"] = False
+                record["initial_unchanged"]=unchanged_initial(initial,original)
                 progress.pop("current_record",None)
                 progress["current"]["stage"]="complete"
     stream_result=nondefault_stream_trial(args,compiler,progress)

@@ -4,6 +4,8 @@ The standalone GDN native trial has a maintained resource/cache envelope in
 `tools/v100_gdn_native_envelope.py`. It preserves kernel failures through
 resource, cache-retention and report-publication failures. Its native V100
 execution remains a separate component gate.
+Its initial-state preservation checks compare FP32 storage bits, including
+signed zero, through the alias-refusal control.
 
 Token staging now retains NumPy views of its existing host ID buffers. Target
 and MTP keep their original conversions, DMA fences and buffer payloads. Focused

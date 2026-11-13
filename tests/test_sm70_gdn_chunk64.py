@@ -16,6 +16,18 @@ def test_layout_exact_finite_payload(rows):
     assert plan.workspace_bytes==rows*792+21
 
 
+def test_native_initial_preservation_rejects_signed_zero_bit_changes():
+    import torch
+
+    from tools import v100_gdn_chunk64_trial as trial
+
+    initial=torch.tensor([0.0,-0.0],dtype=torch.float32)
+    changed=torch.tensor([-0.0,0.0],dtype=torch.float32)
+    assert torch.equal(initial,changed)  # Value equality cannot prove read-only storage.
+    assert not trial.unchanged_initial(initial,changed)
+    assert trial.unchanged_initial(initial,initial.clone())
+
+
 @pytest.mark.parametrize("rows",[0,-1,True,1.0,2**31])
 def test_invalid_geometry_refused_before_dependencies(rows):
     with pytest.raises(ValueError):

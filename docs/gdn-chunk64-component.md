@@ -8,6 +8,9 @@ Snapshot, retention and publication failures are transported with the original
 kernel failure. This replaces the private Source27 envelope for future trials;
 that failed historical packet is preserved. CPU envelope controls and actual
 native/component/model qualification remain distinct.
+Initial-state preservation uses FP32 storage-bit equality through both the
+continuation and alias-refusal controls; value equality alone misses signed
+zero changes. Nonzero-state cases include negative zero as an adverse input.
 
 The private candidate in `tensorfold.cuda.sm70.gdn_chunk64` owns a minimal
 prefill component around three original FlashQLA SM70 TileLang generators.
