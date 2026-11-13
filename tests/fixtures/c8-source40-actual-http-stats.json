@@ -3,8 +3,9 @@
   "provenance": {
     "app_source": "991c028294a18d5a8df625357773651b467b0203",
     "tool_source": "946110420d7795a919d2ecf6c2f2cee965e5b7da",
-    "raw_response_sha256": "117db86ec09d8543eceee19c8eebf3b1b3b366edb8842ad7b682a41e0afa77e0",
-    "scope": "Actualretiredfailedrun readonlyHTTPstats fields used byFULLvalidate_service; valuesunchanged, unrelatedtelemetry omitted. No GPU/model/qualitycompletion claim."
+    "scope": "Actualretiredfailedrun readonlyHTTPstats fields used byFULLvalidate_service; valuesunchanged, unrelatedtelemetry omitted. No GPU/model/qualitycompletion claim.",
+    "retained_result_sha256": "117db86ec09d8543eceee19c8eebf3b1b3b366edb8842ad7b682a41e0afa77e0",
+    "raw_response_sha256": "6d9658e5c1277ac01b3032158926cec925d8fa60acc605f0f8ef5539b613ad74"
   },
   "stats": {
     "object": "tensorfold.stats",
