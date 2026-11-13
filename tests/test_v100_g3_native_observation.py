@@ -143,3 +143,20 @@ def test_actual_installed_nm_reads_held_genuine_fd_elf_and_retires_descriptor(mo
     with pytest.raises(OSError) as caught:
         os.fstat(descriptors[0])
     assert caught.value.errno == errno.EBADF
+
+
+@pytest.mark.parametrize("status,code", [("output-limit", -9), ("timeout", -9), ("failed", 1)])
+def test_export_probe_rejects_incomplete_process_capture(monkeypatch, tmp_path, status, code):
+    path = tmp_path / "controlled.so"
+    path.write_bytes(b"bounded fixture")
+    calls = []
+
+    def incomplete(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return {"status": status, "exit_code": code, "output_utf8": "PyInit__fd_owner\n"}
+
+    monkeypatch.setattr(observed, "capture", incomplete)
+    with pytest.raises(RuntimeError, match=status):
+        observed._exports(str(path), driver)
+    assert len(calls) == 1 and calls[0][1]["limit"] == 65536
+    assert len(calls[0][1]["pass_fds"]) == 1

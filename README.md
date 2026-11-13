@@ -46,7 +46,7 @@ and clean retirement. Integrated model/quality and performance gates remain pend
 
 The maintained packed-group G3 native test now authors real Q8/ISO4 State,
 actor-handoff, pending-codec, cut-copy and one-slab controls against the matching
-Source41 GDN artifact. Its11 CPU fixture and8 evidence-boundary controls pass; the new CUDA test remains
+Source41 GDN artifact. Its11 CPU fixture and13 evidence-boundary controls pass; the new CUDA test remains
 unrun and does not qualify TP8 model adoption, quality or performance. The
 [finite native contract](docs/gdn-chunk64-prefill-integration.md#packed-group-native-diagnostics)
 preserves the separate standalone seven-case oracle.

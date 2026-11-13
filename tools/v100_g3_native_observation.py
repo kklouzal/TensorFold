@@ -9,10 +9,14 @@ import hashlib
 import importlib
 import os
 import re
-import subprocess
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+
+if __package__:
+    from .v100_adaptive_qualification import capture
+else:
+    from v100_adaptive_qualification import capture
 
 
 @contextmanager
@@ -32,19 +36,17 @@ def _exports(path, driver):
         before = driver._file_stat(descriptor)
         if not 0 < before["bytes"] <= 16 << 20:
             raise ValueError("G3 generated host-export ELF exceeds its finite diagnostic bound")
-        result = subprocess.run(
+        result = capture(
             ["/usr/bin/nm", "-D", "--defined-only", f"/proc/self/fd/{descriptor}"],
             pass_fds=(descriptor,),
-            capture_output=True,
-            text=True,
             timeout=15,
-            check=True,
+            limit=65536,
         )
-        if len(result.stdout) > 65536 or len(result.stderr) > 65536:
-            raise ValueError("G3 generated dynamic export metadata exceeds its finite bound")
         if driver._file_stat(descriptor) != before:
             raise ValueError("G3 generated ELF changed during dynamic-export inspection")
-    return {row.split()[-1] for row in result.stdout.splitlines() if row.split()}
+        if result["status"] != "ok" or result["exit_code"] != 0:
+            raise RuntimeError("G3 dynamic-export capture failed: " + result["status"], result)
+    return {row.split()[-1] for row in result["output_utf8"].splitlines() if row.split()}
 
 
 def provider_paths(prepared):

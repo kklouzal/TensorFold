@@ -397,3 +397,11 @@ an inherited held FD for its genuine `_fd_owner` ELF, finds `PyInit__fd_owner`,
 checks unchanged file metadata and proves descriptor closure. It passes without
 CUDA visibility. This verifies that evidence-tool boundary; generated G3 native
 DSOs remain unobserved until the separately authorized native run.
+
+The export probe uses the existing bounded `v100_adaptive_qualification.capture`
+process-group owner with an optional caller-owned `pass_fds` tuple. Its old
+empty default is unchanged. The probe bounds output while reading, rejects
+truncation, timeout and nonzero status, and retains the input FD until positive
+process-group retirement and the final metadata check. Three refusal controls,
+two actual passed-FD output/timeout controls and the affected actual installed
+`nm` control pass; earlier CPU scopes are not repeated for this repair.
