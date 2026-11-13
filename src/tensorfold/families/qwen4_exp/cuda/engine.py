@@ -1478,6 +1478,12 @@ class FlashNextEngine:
             # Dedicated diagnostic tensors persist through serving. Charge
             # before capacity admission; never borrow floor or service credit.
             numeric_capacity["device_workspace_bytes"] = numeric_capacity.get("device_workspace_bytes", 0) + self._owned_qualification_device[0]
+        content_projection_resources = None
+        if execution_profile_manifest is not None:
+            from .execution_identity import execution_content_projection_resources
+            content_projection_resources = execution_content_projection_resources(tp)
+            host_capacity['host_workspace_bytes'] = host_capacity.get('host_workspace_bytes',0) + (
+                content_projection_resources['global_host_bytes'])
         self.capacity_plan = admit(model_dir, max_len, context_explicit, torch,
                                    capacity_geometry(geometry, model_dir, vision and not media_requested, rank, workspace),
                                    weight_rule,
@@ -1491,6 +1497,8 @@ class FlashNextEngine:
                                    **({"preallocated_device_bytes": nvfp4_preallocated
                                        + (owner_preparation.committed_bytes() or 0 if owner_preparation is not None else 0)}
                                       if owner_preparation is not None or nvfp4_source else {}))
+        if content_projection_resources is not None:
+            self.capacity_plan['execution_content_projection_resources'] = content_projection_resources
         if retention_header is not None:
             self.capacity_plan["retention_header"] = retention_header.record()
             self.capacity_plan["retention_store"] = {"use_libuv": self._store_use_libuv,
@@ -2946,6 +2954,7 @@ class FlashNextEngine:
 
     def _close_resources(self, *, preserve_transport: bool = False) -> None:
         """After request drain, keep owners intact until their device fence."""
+        self.__dict__.pop('_execution_content_projection',None)
         catalog = getattr(self, "retention_catalog", None)
         if catalog is not None:
             self._withdraw_retention_catalog(catalog)

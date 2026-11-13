@@ -1694,15 +1694,8 @@ def runtime_profile(engine, operation):
             'actual ordinary Q8 target history required')
     local = engine._execution_bind_local
     binding = engine.capacity_plan.get('execution_profile_binding')
-    contents = {}
-    for authority in engine._execution_input_authorities:
-        authority._check_issued()
-        for item in authority.files:
-            if item.logical_name.startswith(('source/', 'library/')):
-                record = {'size': item.size, 'sha256': item.sha256}
-                require(item.logical_name not in contents or contents[item.logical_name] == record,
-                        'window issued content authorities disagree')
-                contents[item.logical_name] = record
+    from tensorfold.families.qwen4_exp.cuda.execution_identity import execution_source_contents
+    contents, content_projection = execution_source_contents(engine)
     require(type(binding) is dict and binding.get('content_passes') == 1
             and type(binding.get('hashes_reused_this_binding')) is int and binding['hashes_reused_this_binding'] == 0
             and binding.get('manifest_sha256') == local['manifest']
@@ -1717,7 +1710,8 @@ def runtime_profile(engine, operation):
             'window States do not share the actual immutable numerical policy')
     if _preparation_contract(operation) == ATEN_PREPARATION_CONTRACT:
         profile['attention_provider'] = _runtime_attention_provider(engine, operation, contents)
-    profile.update(teacher_execution_registration={'binding': binding, 'numerics': local['numerics'], 'contents': contents},
+    profile.update(teacher_execution_registration={'binding': binding, 'numerics': local['numerics'], 'contents': contents,
+                   'content_projection':content_projection},
                    numerical_trial_retention=retention,
                    window_teacher_semantics={'method': 'mtp', 'depth': DEPTH,
                        'mtp_confidence': engine.multi.confidence, 'proposal_policy': PROPOSAL_POLICY,
@@ -2229,6 +2223,17 @@ def validate_runtime_records(root, model, operation, *, observer_source):
         frames._prepared_expert_binding(startup, operation['selector'], mapped, rank)
         require(registration['numerics'].get('owned_expert_native') == startup['plan_identity'],
                 'actual window expert numerical Plan differs')
+        projection = registration.get('content_projection')
+        require(type(projection)is dict and projection.get('schema')=='tensorfold.shared-execution-content-projection-v1'
+                and projection.get('issuer_rank')==0 and type(projection.get('issuer_rank'))is int
+                and projection.get('local_authority_owned')is(rank==0)
+                and projection.get('cohort_content_passes')==1
+                and type(projection.get('local_payload_bytes_read_this_binding'))is int
+                and (projection['local_payload_bytes_read_this_binding']>0 if rank==0 else
+                     projection['local_payload_bytes_read_this_binding']==0)
+                and projection.get('cohort_hashes_reused_this_binding')==0
+                and projection.get('manifest_sha256')==registration['binding']['manifest_sha256'],
+                'window source content provenance is not the actual shared rank-zero pass')
         registrations.append(registration)
         startups.append(startup)
         native_rows.append(native)

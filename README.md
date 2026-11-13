@@ -3140,3 +3140,10 @@ supervisor can retire the worker. Exact graph completeness compares unique
 requested membership while retaining the real capture/accounting sequence.
 The retired Source37 attempt completed C36 capture but produced no teacher rows;
 its first setup exception was not retained, so no quality baseline is claimed.
+
+Opt-in shared execution binding retains bounded immutable source/library content
+metadata on each rank. Rank zero alone owns issued descriptor authority and
+hashes bytes; followers validate the current shared projection and their opened
+file identities. Projection retention and rebind overlap are paid before host
+admission. CPU controls pass; a fresh application image and model gates remain
+required before any new C8 reference claim.

@@ -2080,3 +2080,13 @@ requested-versus-captured ordering mismatch: membership is unordered, while
 per-key accounting remains tied to the actual capture order and byte chain.
 Duplicate/missing keys and reordered accounting remain failures. The historical
 first exception is unknown; this source correction does not authorize a retry.
+
+The shared content projection corrects the C8 consumer assumption that every
+rank owns a local issued authority. The supported same-host protocol hashes on
+rank zero, broadcasts verified content, and checks every rank's opened identities.
+The immutable projection preserves that ownership split, checks current binding
+identity/generation and input lifetime, and refuses closed or poisoned state.
+Its bounded old/new retention forecast is included in ordinary host workspace
+before admission; no new collective, hash pass or materialized memory credit is
+introduced. Actual Source37 failure journals remain unchanged; their nullable
+unused diagnostic ledger fields are not the live integer-only ledger.
