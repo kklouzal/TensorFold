@@ -2896,3 +2896,13 @@ in one resident model. Both clients retain separate logs and outcomes; use the
 same preceding checks and warmup on both arms. This workflow adds no model
 quality or performance qualification. It cannot precede a finite instrumented
 window plan.
+
+The private `tools/v100_numerical_teacher.py` v3 protocol adds explicit
+`native_family`, `prepared_linears` and `owned_q8_window_prepare` trial axes to
+the existing CAP40/NUMA full-vocabulary teacher, retaining the 21 expert
+selectors. This intermediate protocol uses C1/NONE/P256/E24 with all 24 native
+context windows allocated. It reports forced-prefix conditional KL/NLL/PPL;
+it supplies no tolerance, model-accuracy acceptance or throughput claim.
+C8/MTP4 target-window and graph execution require their own versioned capture
+and remain pending. See [optimization validation](docs/optimization-validation.md)
+for the source and CPU-control scope.

@@ -2687,9 +2687,9 @@ def _model_contract():
     return v100_owned_model_contract
 
 
-def _teacher_client_input(path, teacher, *, prepared=False, numa=False):
+def _teacher_client_input(path, teacher, *, prepared=False, numa=False, numerical=False):
     raw = _teacher_module()._owned_teacher_read(path, 8 << 20)
-    contract = _model_contract().prepared_teacher_contract(numa=numa) if prepared else _model_contract()
+    contract = _model_contract().prepared_teacher_contract(numa=numa, numerical=numerical) if prepared else _model_contract()
     spec = contract.validate_teacher_client(_teacher_module()._owned_teacher_object(raw))
     if spec['teacher_plan_sha256'] != teacher['input_sha256'] or not 1 <= teacher['data']['max_frames'] <= 64:
         raise ValueError('one planned teacher client differs from its frozen plan/MAX64 region')
@@ -2699,7 +2699,8 @@ def _teacher_client_input(path, teacher, *, prepared=False, numa=False):
 def _prepared_teacher_input(operation, teacher, plan_path):
     """Validate the new fixed operation without changing historical reference DATA."""
     numa = 'numa' in operation
-    contract = _model_contract().prepared_teacher_contract(numa=numa)
+    contract = _model_contract().prepared_teacher_contract(numa=numa, numerical=
+        'numerical_trial' in operation)
     contract.validate_operation(operation)
     if (str(plan_path.absolute()) != operation['teacher_plan']['path']
             or teacher['input_sha256'] != operation['teacher_plan']['sha256']
@@ -2774,7 +2775,7 @@ def _prepared_teacher_credit(teacher, selected):
 
 
 def _prepared_teacher_startup(row, spec):
-    return _model_contract().prepared_teacher_contract().validate_startup(row, spec)
+    return _model_contract().prepared_teacher_contract(numerical='numerical_trial' in spec).validate_startup(row, spec)
 
 
 _TEACHER_READINESS_ATTEMPTS = 3601
@@ -2836,7 +2837,7 @@ def _owned_client_service(stats, spec, instance, role, *, prepared_manifest=None
     expert = stats['capacity_plan']['expert_parallel']
     families = stats['runtime']['execution']['execution_families']
     prepared_teacher = spec.get('schema') in ('tensorfold.prepared-expert-teacher-client-v1',
-                                             'tensorfold.prepared-expert-teacher-numa-client-v2')
+                                             'tensorfold.prepared-expert-teacher-numa-client-v2', 'tensorfold.numerical-teacher-client-v3')
     expected_trial = ({key: expected[key] for key in ('kernel_family', 'graph_family')}
                       if prepared_teacher else None)
     if (effective['instance_id'] != instance or effective['model']['id'] != spec['model']
@@ -2890,7 +2891,7 @@ def _owned_client_open(owner, role, *, deadline=None):
         row = _teacher_module()._owned_teacher_object(_teacher_module()._owned_teacher_read(owner.output / f'rank-{rank}.json', 8 << 20))
         windows, expected = row.get(role + '_windows', {}), spec['expected_service']
         if spec.get('schema') in ('tensorfold.prepared-expert-teacher-client-v1',
-                                  'tensorfold.prepared-expert-teacher-numa-client-v2'):
+                                  'tensorfold.prepared-expert-teacher-numa-client-v2', 'tensorfold.numerical-teacher-client-v3'):
             _prepared_teacher_startup(row, spec)
         if (row.get('rank') != rank or row.get('mtp_banks') != 0 or windows.get('full_resident') is not True
                 or windows.get('slots') != expected['resident_capacity']
@@ -2944,10 +2945,10 @@ class _TeacherClient:
             import openai_protocol as protocol
         spec, plan = self.selected['data'], self.teacher['data']
         client, control, before, instance = _owned_client_open(self, 'teacher')
-        numa = spec.get('schema') == 'tensorfold.prepared-expert-teacher-numa-client-v2'
+        numa = spec.get('schema') in ('tensorfold.prepared-expert-teacher-numa-client-v2', 'tensorfold.numerical-teacher-client-v3')
         if numa:
             control.check()
-            contract = _model_contract().prepared_teacher_contract(numa=True)
+            contract = _model_contract().prepared_teacher_contract(numa=True, numerical='numerical_trial' in spec)
             snapshot = contract.collect(self.selected['prepared_operation'], self.output)
             _teacher_module()._owned_teacher_json(self.output/'numa-readiness.json', snapshot, 8 << 20, control)
             self.selected['numa_readiness'] = snapshot  # Read by parent only after Task.done/drain.
@@ -3134,8 +3135,9 @@ def _teacher_model_result(output, teacher, selected, observer, authority):
                 or record.get('observer', {}).get('sha256') != observer['source']['sha256']):
             raise ValueError('teacher child native record differs from its actual worker/source/contract')
         native.append(_teacher_file(paths[0], root, rank=rank))
-    numa = selected['data'].get('schema') == 'tensorfold.prepared-expert-teacher-numa-client-v2'
-    contract = _model_contract().prepared_teacher_contract(numa=True) if numa else _model_contract()
+    numa = selected['data'].get('schema') in ('tensorfold.prepared-expert-teacher-numa-client-v2', 'tensorfold.numerical-teacher-client-v3')
+    contract = _model_contract().prepared_teacher_contract(numa=True, numerical=
+        'numerical_trial' in selected['data']) if numa else _model_contract()
     result = {'schema': contract.RESULT_SCHEMA, 'teacher_plan_sha256': teacher['input_sha256'],
               'teacher_client_sha256': selected['sha256'], 'launch_exit': 0,
               'client_report': _teacher_file(Path(output) / 'teacher-client-report.json', root),
@@ -3470,6 +3472,8 @@ def prepare_owned_teacher(engine, prepared, output, *, hc_graphs=False):
                 or engine.multi.buf.rows != 24 or engine.multi.prefill_rows != 256
                 or not engine.multi.full_resident or len(engine.multi.states) != 24):
             raise ValueError('prepared teacher actual full preparation/NONE geometry differs')
+    if operation is not None and 'numerical_trial' in operation:
+        _model_contract().prepared_teacher_contract(numerical=True).validate_engine(engine, operation)
     profile = bound_receipt(engine)
     if operation is not None:
         from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
@@ -3494,6 +3498,13 @@ def prepare_owned_teacher(engine, prepared, output, *, hc_graphs=False):
             raise ValueError('prepared teacher registration differs from its issued source/native contents')
         profile['teacher_execution_registration'] = _teacher_module()._owned_teacher_object(json.dumps({
             'binding': binding, 'numerics': local['numerics'], 'contents': contents}, allow_nan=False))
+        if 'numerical_trial' in operation:
+            from tensorfold.families.qwen4_exp.cuda.execution_identity import retention_identity_payload
+            retention = retention_identity_payload(engine)
+            if binding['identity']['retention'] != digest(retention):
+                raise ValueError('numerical retention evidence differs from actual issued fingerprint')
+            profile['numerical_trial_retention'] = _teacher_module()._owned_teacher_object(
+                json.dumps(retention, allow_nan=False))
     observer.__init__(engine, prepared, Path(output) / f'teacher-rank{engine.rank}',
                       fail=_observer_failure, profile=profile, hc_graphs=hc_graphs)
     observer.setup()
@@ -4805,7 +4816,7 @@ def main(argv=None, *, _benchmark_operation=None, _prepared_teacher_operation=No
         if args.teacher_client is not None:
             selected_client = (_teacher_client_input(args.teacher_client, teacher) if prepared_teacher is None else
                                _teacher_client_input(args.teacher_client, teacher, prepared=True,
-                                   numa='numa' in _prepared_teacher_operation))
+                                   numa='numa' in _prepared_teacher_operation, numerical='numerical_trial' in _prepared_teacher_operation))
             if prepared_teacher is not None:
                 expected_client = _prepared_teacher_operation['teacher_client']
                 if (str(args.teacher_client.absolute()) != expected_client['path']

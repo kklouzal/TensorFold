@@ -1623,3 +1623,49 @@ and symmetric exact/partial-page collision containment. These native cases,
 the new owned build, installed full24/MTP4 functional/conditional quality and
 matched unprofiled end-to-end comparisons are pending. Neither fewer launches
 nor shared leaf source selects a winner or justifies dropping the loop candidate.
+
+## Private numerical teacher v3 intermediate protocol
+
+`tools/v100_numerical_teacher.py` selects exactly three boolean preparation
+axes: `native_family`, `prepared_linears`, and `owned_q8_window_prepare`. Their
+eight combinations retain the expert21 selector. Old v1/v2 expert contracts
+remain closed. The control has every numerical axis disabled and the incumbent
+expert selector. Candidate replay consumes its complete positively retired
+reference, forced tokens, raw full-vocabulary vectors, original model/frontend,
+source/image and NUMA/CAP40 closure. Each side names its own exact manifest;
+no manifest SHA or numerical identity is aliased to the control.
+
+The same Host/Driver, Engine, forced-token frame writer and F64 metric reader
+own the work. Before teacher hooks install, genuine retained native, prepared
+projection and Q8 role capabilities must match the trial. Startup receipts bind
+the actual numerical registration and raw canonical retention fingerprint input;
+closed kernel-VMA records retain native providers. Comparisons require the
+same immutable source/image, arithmetic outside the explicit selections,
+full-context retention and raw complete vectors. Capability binding is not an
+invocation counter. Raw changed resource/capability records remain evidence.
+
+The intermediate execution region is one active NONE request, P256 prefill,
+E24 target buffers, R32 expert preparation and 24 resident 262,144-row windows.
+The protocol's MAX64 frame bound is unchanged. It does **not** exercise C8
+MTP4 target verification, MTP proposals, graph replay or the generated trajectory
+of a speculative request. That required capture protocol is subsequent work.
+Synthetic repeated prompts are diagnostic inputs, not a held-out quality corpus.
+Conditional KL/NLL/PPL are measurements, without a chosen error tolerance or
+model-quality acceptance rule.
+
+CPU checks use the matching installed application/SDK and genuine FD extension,
+with the changed pure retention fingerprint helper mounted read-only when the
+image predates this source. Run in separate fresh processes as required by the
+existing teacher controls:
+
+```bash
+/opt/venv/bin/python -B -m pytest --noconftest -c /dev/null \
+  --rootdir=/source -o pythonpath=/source -p no:cacheprovider -q \
+  /source/tests/test_v100_numerical_teacher.py \
+  /source/tests/test_v100_prepared_teacher_numa.py \
+  /source/tests/test_v100_prepared_teacher_comparison.py
+```
+
+This is CPU protocol and metric validation only. Fresh matching-image CAP40
+capture/admission, full teacher execution, complete native/content/CLI retirement,
+actual capacity and numerical quality remain required before deployment claims.
