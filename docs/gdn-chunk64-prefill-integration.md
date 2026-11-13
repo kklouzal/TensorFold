@@ -172,27 +172,29 @@ This isolated component does not install a per-layer host wait or a serving
 selection policy; any future model integration must prove its scheduling,
 lifetime, capture and end-to-end resource/performance contract independently.
 
-## Finite next increments
+## Remaining integration and selection
 
-First verify the existing component on protected CUDA12.9/CUTLASS4.8.1/CCCL3.5,
-Torch2.16/FFI0.1.16/Triton3.2, including actual nondefault stream activity and
-producer-to-core-to-consumer ordering. Preserve its recorded errors, underflow
-failures and initial/final bank observations without inventing acceptance
-bounds. Then implement the guarded frontend/epilogue plus capacity/span binding,
-and compare each boundary with incumbent conv/gate/beta arithmetic and an
-independent serial-state oracle. Cover63/64/65 tails, arbitrary initial state,
-raw-gate underflow, non-chunk-aligned cuts, clone/restore and continuations.
+Component controls now cover the protected compiler/stream path, Half boundaries
+and segmented State adapter; the native receipts below retain their exact scope.
+The serving hook remains to be implemented. It must support packed State
+segments using actual `pbuf.rows`, an explicit accepted-target-prefill phase,
+bounded same-stream workspace/journal ownership and existing cut-snapshot
+retention. It must not introduce per-layer completion waits or require a
+single-prompt scheduler. Compilation and all persistent storage are admitted
+before requests and graph preparation. The current MTP importer creates a
+nonlinear MTP layer; sharing `pbuf` does not authorize selecting G3 during MTP
+staging or absorb.
 Full model continuation/output/PPL/MTP acceptance, graph behavior and all
 required-region capacity and end-to-end performance gates precede selection.
 
-## Authored native span/State diagnostics (unrun)
+## Native span/State diagnostics
 
 The maintained `tools/v100_gdn_chunk64_trial.py --phase spans-state` is a
 separate bounded native diagnostic phase. It leaves the historical18 main
 numerical cases explicitly `unrun`; existing `full` and `nondefault-stream`
-phases retain their procedures. The new phase requires a future matching
-Source39 application/GDN purpose artifact, protected Compiler/OwnedArtifact
-closure, the generic native Host enclosure and a separate Root GPU/resource
+phases retain their procedures. The phase requires a matching
+application/GDN artifact, protected Compiler/OwnedArtifact
+closure, the maintained native envelope and a separate Root GPU/resource
 and health authorization. Source38's installed old core wrapper does not qualify
 this phase. No GPU, profiler or build is triggered by authoring or CPU controls.
 
@@ -227,5 +229,39 @@ publication and readonly initial-bank bits (with signed zero), within that
 consumer borrow only; the earlier two-span cases intentionally overwrite
 their original input bank. It is explicitly not a CUDA fault or substitute native math case.
 This phase requests no profiler, so its required reserved `--stream-trace-output`
-path is unused and no stream trace is claimed. All cases remain native unrun
-until the matching artifact and future execution receipts exist.
+path is unused and no stream trace is claimed.
+
+### Actual component results, 2026-11-13
+
+Source38's native run passed61 cases:42 Half-boundary diagnostics and19 existing
+Value8 compatibility controls, including capture/replay. All42 Half properties
+and16 property-emitting Value8 cases matched the actual kernel-VMA-backed ELF
+paths and SHA256 identities; the remaining three Value8 cases are controls.
+The candidate and incumbent were distinct loaded modules. The completed run
+retained48 cache entries/6,725,389 bytes, retired the container and unmounted
+its owned cache. All eight GPUs' health and empty-context checks matched the
+baseline. The failed, never-started first attempt with an incomplete ulimit
+declaration remains separate evidence.
+
+Source39's `spans-state` run completed all seven cases and the controlled host
+exception probe using image `59d619d0...`, literal application source
+`361cb6b1`, and procedure SHA256
+`81193141cf7cd3daf7fb832c6ccf4351c29532721c2c415a3a6039d651d3636d`.
+All copy, bank, storage, refusal, reader-journal and retirement predicates
+passed. All generated CUDA sources and82 cache entries/10,868,790 bytes were
+retained and rehashed, including14 ELF artifacts. The controller and container
+exited0, the container was removed, and all eight GPUs' health/context checks
+matched the pre-run baseline.
+
+The observed maxima against the CPU references were approximately1.075e-5
+for raw output,7.778e-6 for final recurrent State,2.480e-5 for cut State,
+0.001953125 for output and0.004531861 for group sums. These are measurements
+over the declared finite cases, not accepted error bounds or model-quality
+results. Main18 cases and the stream profiler remain explicitly unrun in this
+new phase; their historical evidence is not relabeled.
+
+Owning receipts are `Root-native61-actual-milestone-v1.json` under the Source38
+`half-native61-data-v1` packet and `Root-native-spans-state-actual-v1.json`
+under Source39's `gdn-spans-state-proposal-v1` packet in the build cache.
+These component results do not select G3 or Value8 for serving and provide no
+prefill/decode token/s, full-context capacity or model/PPL acceptance claim.
