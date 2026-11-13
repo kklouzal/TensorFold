@@ -11,6 +11,11 @@ The first matching Source35 GDN native trial stopped before GDN compilation:
 the selected TileLang API requires structured target options. The caller now
 uses an explicit CUDA/SM70 dictionary; actual CPU parser and 64 controls pass.
 Native kernel, model-quality and performance qualification remain pending.
+The rebuilt Source36 component completed all 18 main native cases with finite
+outputs and preserved initial-state bits, including both split continuations.
+The subsequent stream diagnostic stopped on duplicate declarations of the same
+CUDA symbol. Its unique-name parser correction passes CPU controls; the actual
+stream proof and numerical/model/performance acceptance remain pending.
 
 Token staging now retains NumPy views of its existing host ID buffers. Target
 and MTP keep their original conversions, DMA fences and buffer payloads. Focused
