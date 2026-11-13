@@ -116,3 +116,30 @@ def test_public_retention_restores_after_exception_and_admits_before_import(monk
         assert state[0] is True
         raise RuntimeError("primary")
     assert state[0] is False and order == ["admitted", "imported"]
+
+
+def test_actual_installed_nm_reads_held_genuine_fd_elf_and_retires_descriptor(monkeypatch):
+    import errno
+    import os
+
+    import tensorfold._fd_owner as genuine
+
+    path = Path(genuine.__file__)
+    assert str(path).startswith("/opt/venv/") and path.suffix == ".so"
+    original = driver._owned_descriptor
+    descriptors = []
+
+    @contextmanager
+    def held(*args, **kwargs):
+        with original(*args, **kwargs) as descriptor:
+            descriptors.append(descriptor)
+            before = driver._file_stat(descriptor)
+            yield descriptor
+            assert driver._file_stat(descriptor) == before
+
+    monkeypatch.setattr(driver, "_owned_descriptor", held)
+    assert "PyInit__fd_owner" in observed._exports(str(path), driver)
+    assert len(descriptors) == 1
+    with pytest.raises(OSError) as caught:
+        os.fstat(descriptors[0])
+    assert caught.value.errno == errno.EBADF

@@ -391,3 +391,9 @@ complete. This prevents an uncharged two-cohort/two-baseline overlap. Retained
 Cut tensors remain owned until their exact-copy proof and positive completion.
 The seven new CPU evidence-boundary controls use explicit mock records; they
 validate refusal/protocol behavior and grant no native provider authority.
+
+An additional real installed CPU control invokes the actual image's `nm` through
+an inherited held FD for its genuine `_fd_owner` ELF, finds `PyInit__fd_owner`,
+checks unchanged file metadata and proves descriptor closure. It passes without
+CUDA visibility. This verifies that evidence-tool boundary; generated G3 native
+DSOs remain unobserved until the separately authorized native run.
