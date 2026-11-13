@@ -2944,9 +2944,16 @@ the existing CAP40/NUMA full-vocabulary teacher, retaining the 21 expert
 selectors. This intermediate protocol uses C1/NONE/P256/E24 with all 24 native
 context windows allocated. It reports forced-prefix conditional KL/NLL/PPL;
 it supplies no tolerance, model-accuracy acceptance or throughput claim.
-C8/MTP4 target-window and graph execution require their own versioned capture
-and remain pending. See [optimization validation](docs/optimization-validation.md)
-for the source and CPU-control scope.
+The separate v4 `tools/v100_target_window_teacher.py` protocol adds explicit
+C8/MTP4/P256/E120 forced target windows and proposal conditioning, using the
+production decoder and graph owners. It streams complete target-vocabulary
+rows and preserves original target/MTP samples separately from diagnostic gold
+choices and keep paths. Native matching-image execution and model quality remain
+unverified; configured depth is distinct from observed proposal/graph coverage.
+Focused source CPU controls verify gold proposal continuation under deliberately
+wrong low-confidence samples and actual eight-State MTP staging IDs/coordinates.
+See [optimization validation](docs/optimization-validation.md) for the controls,
+resource bounds and evidence limits.
 
 The private `observed-demand-v1` exact-graph policy can request bounded
 ragged row totals and participant counts absent from the original 30-key
@@ -2954,3 +2961,9 @@ catalogue. Cold preparation seeds real compact State segments; runtime State
 handoffs remain live. Default and `paid-subset-v1` catalogues are unchanged.
 Native replay, output quality, live budget fit and performance remain pending
 for the new shapes. See [demand capture](docs/observed-graph-demand.md).
+
+A controlled [native ragged replay oracle](docs/observed-graph-demand.md)
+now compares actual `ExactStateGraphs` target/MTP `(28,8)` replay against eager
+execution on the same idle TP8 decoder using ordinary State reset/restaging and
+bounded short-prefix CPU references. Its native execution is pending; this
+adds no full-window, quality or performance qualification.
