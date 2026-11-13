@@ -41,6 +41,23 @@ def bind(owner):
 
 
 class Tests(unittest.TestCase):
+    def test_explicit_remaining_wait_never_renews_an_expired_deadline(self):
+        for remaining in (0,2.5):
+            with self.subTest(remaining=remaining):
+                docker=Docker();observed=[]
+                def run(argv,**kwargs):
+                    if argv[1]=='wait':observed.append(kwargs['timeout'])
+                    return docker(argv,**kwargs)
+                owner=OwnedContainer(run);bind(owner);owner.retire(wait_timeout_s=remaining)
+                self.assertEqual(observed,[remaining]);self.assertEqual(owner.exit_code(None),0)
+
+    def test_invalid_retirement_wait_refuses_before_docker_effects(self):
+        for remaining in (-1,True,float('nan'),float('inf')):
+            with self.subTest(remaining=remaining):
+                docker=Docker();owner=OwnedContainer(docker)
+                with self.assertRaises(ValueError):owner.retire(wait_timeout_s=remaining)
+                self.assertEqual(docker.calls,[])
+
     def test_client_failed_kill_still_gets_final_wait(self):
         from unittest.mock import Mock
         process = Mock()

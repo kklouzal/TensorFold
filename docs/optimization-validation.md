@@ -214,6 +214,18 @@ be identical, while per-key accounting retains actual capture order. The final
 tool snapshot must include that corrected shared consumer; an old CPU fixture
 with both lists sorted cannot authorize native DATA.
 
+Full32 retirement includes the mandatory whole-application/FD/protected-SDK
+postcheck after ordinary resource close. The fixed supervisor receives the
+host-established operation deadline and verifies that both processes share
+the same Linux boot and kernel monotonic offset before sharing that clock. Its private
+grace is the remaining operation allowance at entry, with an absolute deadline
+failure probe; the Host's final wait uses the actual remaining allowance at
+retirement. No new full timeout is granted after expiry. Timeout preserves a
+failure and uses the existing exact-CID containment path. Other launcher and
+short-container callers retain their30/90-second defaults. A full32 run that
+reached capacity/C40 and READY but was interrupted during its postcheck remains
+an overall failure; successful allocation is only a separately named subclaim.
+
 The earlier assessment's independent kernel `map_files` origin requirement
 belongs to later CAP40 teacher acceptance. This allocation/graph-fit gate uses
 ordinary capability-zero source-bound origins, as the existing ragged transport

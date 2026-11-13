@@ -13,6 +13,8 @@ The gate preserves the declared absolute model namespace inside its container
 so generated GGUF metadata retains its sealed target and MTP paths.
 Its import-origin checks distinguish authenticated installed application modules
 from tool imports when filenames coincide.
+Full32 retirement pays the required post-close SDK audit within the existing
+operation deadline; expiry and cleanup failures remain failed outcomes.
 
 Automatic graph admission for the complete resident SC117 region now derives
 its allowance from observed worst-rank headroom after24 Q8 or32 Q4 full-context
