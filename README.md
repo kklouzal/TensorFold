@@ -1,5 +1,11 @@
 # TensorFold fork
 
+The explicit private [descriptor upload ring trial](docs/descriptor-upload-ring.md)
+adds a second cold, paid pinned host slot while retaining the same GPU descriptor
+slab and attention math. It waits on a slot only when that host storage is reused.
+The default remains one slot; native/model/NUMA, output quality and matched
+performance qualification of the trial are pending.
+
 Development is now governed by the [canonical ProviderOne implementation design](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md)
 and its unchanged companion documents in [ProviderOne Implementation Docs](ProviderOne%20Implementation%20Docs/).
 SC117/V100 is the immediate delivery priority while selected existing profiles,
