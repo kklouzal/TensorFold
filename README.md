@@ -1,5 +1,12 @@
 # TensorFold fork
 
+A separate maintained full32 ISO4 capacity gate uses the ordinary installed
+API and shared capacity producer. It requires32 actual native-context State
+owners per rank, MTP4/E160 and all40 graph keys, retaining the original36. It
+does not widen the24-Q8 C8 teacher or infer populated-history correctness,
+independent CAP40 origins, model quality or P3. Native execution of this new
+gate remains pending; see [its contract](docs/optimization-validation.md#full32-iso4-capacity-gate).
+
 Automatic graph admission for the complete resident SC117 region now derives
 its allowance from observed worst-rank headroom after24 Q8 or32 Q4 full-context
 windows and all remaining service promises. Unused startup reserve can fund
