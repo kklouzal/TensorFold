@@ -132,6 +132,13 @@ changed-KV/mask graph replay and a live-row bit-invariance fixture. TP8 owner
 transport, model/MTP, quality, capacity and performance remain pending. See
 [validation scope](docs/optimization-validation.md#private-aten-normalized-attention-owner).
 
+An optional `aten_tiles.query_layout: fixed12-head-as-query-lse-v1` private trial
+views each packed query's twelve heads as compute rows in that same ATen
+operator. It retains required LSE, the shared visible-key mask, empty/nonfinite
+publication and conservative resource credit. Other tile regimes keep native
+GQA. It is a separate numerical layout selection with native/model/quality/P3
+qualification pending; no new library or provider is introduced.
+
 The explicit private `flash-v100-q8-normalized-lse-owner-v1` trial now has typed
 preparation and sealed campaign staging. `flash_tiles` binds a panel size,
 aggregate tensor credit and exact native manifest/SHA; the campaign stages its

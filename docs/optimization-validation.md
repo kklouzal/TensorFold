@@ -194,6 +194,28 @@ decoded-tile CUDA passes qualify those integration gates.
 Outer exact graph pieces still keep owner attention as a live handoff; this
 family adds no padded State envelope or admission reduction.
 
+The optional private ATen tile selector
+`aten_tiles.query_layout: fixed12-head-as-query-lse-v1` keeps the same protected
+operator and numerical family. The default omits this field and retains native
+GQA. For checked Half `[B,1,12,256]` queries, one KV head and an explicit shared
+`[B,1,S]` selected-visible-key mask, the candidate views queries as
+`[B,12,1,256]` and the same aligned mask backing as `[B,1,12,S]` with zero row
+stride. K/V and logical batch/State/position ownership do not change. Other
+query/head/mask regimes retain the existing request; dropout remains zero,
+window/implicit causal masking remain absent, and the selected QSA mask still
+supplies actual visibility.
+
+The operator still computes LSE. Its `[B,1,32]` LSE allocation contributes only
+its first twelve query rows, remapped to `[B,12,1]`; padded entries never enter
+rank normalization. Half output views back to `[B,1,12,256]`, then the existing
+empty/nonfinite publication and ordered owner merge run unchanged. All retained
+arenas and original conservative temporary credit remain paid; no capacity or
+allocation-free claim is made. The layout binds the existing preparation and
+State numerical identity. This source candidate is not a transport toggle or
+an installation of the xFormers wheel. Native numerical/stream/capture,
+whole-model/MTP/quality, actual all-rank residency and matched P3 gates remain
+pending. The existing raw LSE mass-loss counterexample remains required.
+
 ## Private sealed Flash attention owner
 
 `flash-v100-q8-normalized-lse-owner-v1` is an explicit unqualified attention
