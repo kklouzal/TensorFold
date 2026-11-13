@@ -1316,6 +1316,16 @@ screen was 3, measuring 50.41/53.92/54.67 decode tokens/s with two fully allocat
 two-slot DSpark run evicted; these screens do not isolate a method-only gain.
 Compose exposes method/checkpoint/depth/confidence and equal full-window counts.
 
+A separate default-off `preparation.prepared_linears=owned-prepared-m32-v1`
+RN-owner trial extends existing prepared Dense/Concat M32 buffers through120
+logical decode/MTP rows, including an active C1 prefix on a120-row owner. Paid
+physical extents round up to128, with bounded panel views and original full-N
+per-part GEMMs. Generic and prefill providers stay selected outside those paid
+views. Native GDN registration validates the exact padded projection owner and
+its layer stride. This is an unqualified numerical candidate; native/model,
+MTP/graph, capacity, quality and matched throughput gates remain pending.
+[Contracts and forecast](docs/owned-prepared-m32.md).
+
 A private, default-off `preparation.native_family=owned-native-family-v1` RN-owner
 trial now binds the existing native HC, RMS, PLE, attention-output gate, MTP add,
 MoE partial and short-window shift operations per Weights/Buffers. It preserves

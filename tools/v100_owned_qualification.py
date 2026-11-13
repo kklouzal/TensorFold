@@ -3898,6 +3898,35 @@ def _publish_qualification_failure(engine, output, primary, requested_rows):
     raise_failures(primary, [error for error in errors if error is not None])
 
 
+def _prepared_m32_receipt(engine):
+    preparation = getattr(engine, '_owner_preparation', None)
+    requested = None if preparation is None else preparation.specification.get('prepared_linears')
+    actual = getattr(getattr(engine, 'w', None), '_private_prepared_m32', None)
+    if requested is None:
+        if actual is not None:
+            raise ValueError('unrequested prepared M32 capability is bound')
+        return None
+    if actual is None or actual is not preparation.prepared_m32 or not actual.bound_weights:
+        raise ValueError('prepared M32 differs from its bound pre-State owner')
+    from tensorfold.families.qwen4_exp.cuda.padded_linears import owned_numerical_identity
+    if engine.w.meta.get('private_prepared_m32_policy') != owned_numerical_identity():
+        raise ValueError('prepared M32 numerical identity differs from its bound provider')
+    roles = {}
+    for role, buffers in (('decode', engine.multi.buf), ('mtp', engine.multi.mbuf)):
+        if buffers is None:
+            continue
+        paid = actual.buffers.get(role)
+        if paid is None or buffers.padded_linears is not paid or actual.reconciled_bytes.get(role) != actual.forecast[role]:
+            raise ValueError('prepared M32 serving buffers differ from their paid role')
+        roles[role] = {'logical_rows': paid.rows, 'physical_rows': paid.physical_rows,
+                       'extra_tensor_bytes': actual.reconciled_bytes[role]}
+    if set(roles) != set(actual.role_rows):
+        raise ValueError('prepared M32 omitted a declared execution role')
+    return {'requested': requested, 'actual': actual.record(), 'roles': roles,
+            'scope': 'cold weight/buffer contract;not kernel invocation evidence',
+            'invocation_evidence': False, 'P3_valid': False}
+
+
 def _native_family_receipt(engine):
     preparation = getattr(engine, '_owner_preparation', None)
     requested = None if preparation is None else preparation.specification.get('native_family')
@@ -3929,6 +3958,9 @@ def publish_receipt(engine, output, *, dense_implementation=None, half_request=N
     try:
         from tensorfold import cli
         receipt = bound_receipt(engine)
+        prepared_m32 = _prepared_m32_receipt(engine)
+        if prepared_m32 is not None:
+            receipt['prepared_linears'] = prepared_m32
         family = _native_family_receipt(engine)
         if family is not None:
             receipt['native_family'] = family
