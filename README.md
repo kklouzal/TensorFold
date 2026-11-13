@@ -2963,6 +2963,10 @@ choices and keep paths. Native matching-image execution and model quality remain
 unverified; configured depth is distinct from observed proposal/graph coverage.
 Focused source CPU controls verify gold proposal continuation under deliberately
 wrong low-confidence samples and actual eight-State MTP staging IDs/coordinates.
+An explicit versioned RN12 preparation contract also describes the current
+observed-demand catalogue, router/sampling/coordinate/descriptor transport and
+Q8 grid/vendor numerical trials; source controls remain separate from native
+and model quality qualification.
 See [optimization validation](docs/optimization-validation.md) for the controls,
 resource bounds and evidence limits.
 

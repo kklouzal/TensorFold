@@ -132,3 +132,122 @@ def test_actual_parent_client_input_retains_legacy_max64_bound(tmp_path):
         plan['max_frames'] = frames
         with pytest.raises(ValueError, match='MAX64'):
             qualifier._teacher_client_input(path, teacher, prepared=True)
+
+
+def current_inputs(flags=(False, False, False)):
+    from tensorfold.families.qwen4_exp.cuda.exact_graph_policy import parse_policy
+    operation, plan, client, profile = inputs(flags)
+    prep = operation['prepared_execution']
+    prep['exact_graph_policy'] = parse_policy(prep['exact_graph_policy'])
+    for value in (operation, client):
+        value['preparation_contract'] = window.PREPARATION_CONTRACT
+    client['prepared_execution'] = copy.deepcopy(prep)
+    profile['preparation'] = copy.deepcopy(prep)
+    return operation, plan, client, profile
+
+
+def test_observed_32_key_profile_matches_actual_startup_catalogue_and_keeps_legacy_closed():
+    from types import SimpleNamespace
+
+    from tensorfold.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
+    operation, _, client, _ = current_inputs()
+    graph = object.__new__(ExactStateGraphs)
+    graph.dec = SimpleNamespace(depth=4, buf=SimpleNamespace(rows=120), mbuf=SimpleNamespace(rows=120))
+    graph.requested_policy = None
+    graph._catalogue(list(range(24)))
+    keys = sorted({*graph.available_keys, ('verify', 28, 8), ('mtp', 28, 8)})
+    assert len(keys) == 32
+    policy = {'policy':'observed-demand-v1', 'keys':[list(k) for k in keys], 'evidence_sha256':'a'*64}
+    operation['prepared_execution']['exact_graph_policy'] = policy
+    window.validate_operation(operation)
+    graph.requested_policy = {**policy, 'keys':tuple(tuple(key) for key in policy['keys'])}
+    graph._catalogue(list(range(24)))
+    assert set(graph.requested_keys) == set(keys)
+    with pytest.raises(ValueError):
+        window.validate_preparation(operation['prepared_execution'], operation['numerical_trial'])
+    client['preparation_contract'] = 'unknown-version'
+    with pytest.raises(ValueError, match='contract'):
+        window.validate_teacher_client(client)
+
+
+@pytest.mark.parametrize('key,value', [*window.TRANSPORT_OPTIONS.items(),
+    ('native_hc_writeback_target_eager', True), ('gdn_value8_capture', True)])
+def test_explicit_candidate_options_bind_actual_runtime_owner_numerics(key, value):
+    operation, *_ = current_inputs((False, False, key == 'owned_q8_window_dispatch'))
+    operation['prepared_execution'][key] = value
+    window.validate_operation(operation)
+    expected = window._expected_preparation_numerics(operation)
+    raw = {} if expected is None else {'owner_preparation_numerics':expected}
+    window._validate_preparation_numerics(raw, operation)
+    if expected is not None:
+        with pytest.raises(ValueError, match='numerical registration'):
+            window._validate_preparation_numerics({'owner_preparation_numerics':{}}, operation)
+    bad = copy.deepcopy(operation)
+    bad['prepared_execution'][key] = 'unsupported'
+    with pytest.raises(ValueError):
+        window.validate_operation(bad)
+
+
+@pytest.mark.parametrize('backend', ['cublas', 'cublaslt', 'cutlass'])
+def test_vendor_prefill_and_m32_compose_only_with_disjoint_actual_runtime_roles(backend):
+    operation, *_ = current_inputs((False, True, False))
+    dense = {'backend':backend,'geometry':'fixed-m32','roles':['prefill'],'panel_rows':32}
+    operation['prepared_execution']['dense_projections'] = dense
+    window.validate_operation(operation)
+    expected = window._expected_preparation_numerics(operation)
+    assert expected['dense_projections']['backend'] == backend
+    assert expected['projection_role_composition']['reference_bit_identity'] is False
+    dense['roles'] = ['decode']
+    with pytest.raises(ValueError, match='disjoint'):
+        window.validate_operation(operation)
+
+
+@pytest.mark.parametrize('key', [['verify',41,8], ['mtp',121,24], ['verify',25,25], ['mtp',True,1]])
+def test_extended_graph_authority_refuses_outside_actual_state_row_depth_envelope(key):
+    operation, *_ = current_inputs()
+    policy = operation['prepared_execution']['exact_graph_policy']
+    policy.update(policy='observed-demand-v1', keys=sorted([*policy['keys'], key]))
+    with pytest.raises(ValueError):
+        window.validate_operation(operation)
+
+
+def test_preparation_comparison_keeps_unrelated_profile_and_retention_fields():
+    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    reference, *_ = current_inputs()
+    candidate = copy.deepcopy(reference)
+    candidate['prepared_execution']['descriptor_upload'] = window.TRANSPORT_OPTIONS['descriptor_upload']
+    changes = window.preparation_changes(reference, candidate)
+    assert changes['descriptor_upload']['classification'] == 'transport-contract'
+    def row(operation, host_bytes):
+        raw = {'owner_preparation':{'specification':{k:v for k,v in operation['prepared_execution'].items() if k!='trial'},
+                'allocations':{'decode':{'rows':120,'host_staging_bytes':host_bytes,'pinned_host_staging_bytes':host_bytes}},
+                'roles':{'decode':120,'mtp':120,'prefill':256}}, 'indexer_history':'gpu'}
+        return {'teacher_profile':{'numerical_trial_retention':raw,
+            'teacher_execution_registration':{'binding':{'identity':{'retention':digest(raw)}}}}}
+    a, b = row(reference, 100), row(candidate, 200)
+    assert window._comparison_retention(a, reference, changes) == window._comparison_retention(b, candidate, changes)
+    b = row(candidate, 200)
+    raw = b['teacher_profile']['numerical_trial_retention']
+    raw['owner_preparation']['allocations']['decode']['rows'] = 119
+    b['teacher_profile']['teacher_execution_registration']['binding']['identity']['retention'] = digest(raw)
+    assert window._comparison_retention(a, reference, changes) != window._comparison_retention(b, candidate, changes)
+    candidate['prepared_execution']['exact_graph_policy']['evidence_sha256'] = 'f'*64
+    with pytest.raises(ValueError, match='unrelated'):
+        window.preparation_changes(reference, candidate)
+
+
+def test_extended_contract_is_explicit_and_does_not_admit_external_or_unknown_profiles():
+    for key, value in [('unknown_axis', True), ('flash_tiles', {}),
+                       ('dense_projections', {'backend':'bitblas-hc'}), ('reference_arithmetic', {})]:
+        operation, *_ = current_inputs()
+        operation['prepared_execution'][key] = value
+        with pytest.raises(ValueError):
+            window.validate_operation(operation)
+
+
+def test_current_preparation_contract_is_bound_to_both_actual_operation_and_client():
+    operation, plan, client, profile = current_inputs()
+    window.validate_teacher_operation_plan(operation, plan, client, profile=profile)
+    client.pop('preparation_contract')
+    with pytest.raises(ValueError, match='contract'):
+        window.validate_teacher_operation_plan(operation, plan, client, profile=profile)
