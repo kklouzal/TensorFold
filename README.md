@@ -31,6 +31,14 @@ preserved V100 trials, research drafts and known unfinished comparison controls.
 Their inclusion on `python-0.6` preserves ongoing development; combined target
 qualification remains separate from the qualified production images.
 
+The GDN chunk64 compiler now requires an explicit immutable owned-TileLang
+attestation, retained wheel and cold hashing credit. It verifies the installed
+package members, protected FFI0.1.16, compiler/header identity and a dedicated
+cache namespace before TileLang import. The unpatched public0.1.10/FFI0.1.16
+tuple is refused after its observed import abort. This is source-level identity
+admission; an actual owned build, matching derived application image and native
+component qualification remain pending. See the [artifact contract](docs/gdn-chunk64-component.md#owned-artifact-admission).
+
 The eight-V100 deployment now requires a sealed NUMA placement plan and a
 worker seccomp profile derived from the running Docker default. Each rank binds
 CPU cores and host-memory allocation to its GPU's PCI-local node before exec of
