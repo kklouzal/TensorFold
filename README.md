@@ -7,6 +7,11 @@ execution remains a separate component gate.
 Its initial-state preservation checks compare FP32 storage bits, including
 signed zero, through the alias-refusal control.
 
+The first matching Source35 GDN native trial stopped before GDN compilation:
+the selected TileLang API requires structured target options. The caller now
+uses an explicit CUDA/SM70 dictionary; actual CPU parser and 64 controls pass.
+Native kernel, model-quality and performance qualification remain pending.
+
 Token staging now retains NumPy views of its existing host ID buffers. Target
 and MTP keep their original conversions, DMA fences and buffer payloads. Focused
 CPU contracts and local host-fill comparisons pass; full-model performance

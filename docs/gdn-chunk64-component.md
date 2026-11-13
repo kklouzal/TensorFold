@@ -13,6 +13,9 @@ continuation and alias-refusal controls; value equality alone misses signed
 zero changes. Nonzero-state cases include negative zero as an adverse input.
 The serial oracle consumes the saved pre-launch initial bank. Observed
 preservation failures remain sticky through later alias-refusal checks.
+The selected TileLang0.1.10 compile API receives the explicit target dictionary
+`{'kind': 'cuda', 'arch': 'sm_70'}`. The legacy target string was rejected at the
+first native preparation before GDN compilation; that failure is retained.
 
 The private candidate in `tensorfold.cuda.sm70.gdn_chunk64` owns a minimal
 prefill component around three original FlashQLA SM70 TileLang generators.
