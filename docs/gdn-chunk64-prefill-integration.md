@@ -334,3 +334,40 @@ full24/full32 fit, closed G3 model/quality contract and all end-to-end P3 region
 remain unqualified. The single-frame API and seven-case native oracle remain
 available independently. No source implementation alone selects this mode for
 ordinary serving or provides numerical tolerance/quality acceptance.
+
+## Packed-group native diagnostics
+
+`tests/cuda/test_sm70_g3_target_group.py` is a separately authorized component
+procedure for the matching installed Source41 GDN image. It uses real Q8/ISO4
+State allocations with two GDN layers, one cold compiled kernel set and one
+P256 slab. It runs packed63/64/65 pieces and24/32-piece P256 shapes twice with
+changed frame ordering, nonzero recurrent/conv history, interior cuts and a
+real admitted actor handoff. It exercises epoch, alias, budget and actual
+codec-status failure boundaries. It does not substitute a fake TP8 communicator
+or claim actual model/policy adoption. The standalone seven-case native oracle
+and runtime algorithms remain unchanged.
+
+The diagnostic observes actual cut copies using the protected Torch dispatch
+mode: it forwards each copy once, then clones that copy's source on the same
+stream before reuse. Explicit clone/header credits and positive completion
+retain those owners. It compares cut copies and conv-tail storage bits,
+including signed zero, against the actually produced source. No CPU numerical
+approximation is used as an exact-copy oracle. CPU serial and actual incumbent
+outputs/State errors are recorded without a new acceptance tolerance.
+
+The finite fixture tensor upper bound is216,639,189 bytes at32 pieces, below
+the256MiB fixture grant. This includes diagnostic source clones and the
+serialized incumbent temporary. Allocator, compiler, native metadata and process
+RSS are separate measured envelope obligations. The proposed native envelope
+is4CPU/8GiB on Node0,1200 seconds,2GiB scratch and1GiB retained compiler cache;
+these are proposal DATA, never execution authority. An external held input
+binds the actual source UID, immutable image, compiler and owned artifact.
+Native collection/execution, TP8 full24/full32 adoption, model/quality and P3
+remain separate required gates.
+
+The CPU fixture/real redispatch controls pass11 tests on the Source41 protected
+SDK without CUDA visibility or application overlay. The new CUDA test has not
+been collected or executed. A first combined gate preserved Ruff's read-only
+cache failure after the11 passes; a subsequent static-only gate fixed that
+procedure and passed scoped Ruff. Formatting retained exact ASTs. No numerical
+or native result follows from these CPU checks.
