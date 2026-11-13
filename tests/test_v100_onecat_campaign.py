@@ -547,5 +547,18 @@ class FiniteSmokeCoverageTests(unittest.TestCase):
             self.run_client(continuation_drift=True)
 
 
+class NativeFamilyInputTests(unittest.TestCase):
+    def test_cli_passes_explicit_numerical_choice_to_manifest_generator(self):
+        argv = ['inputs', '--source', '/source', '--out', '/out', '--image', 'image',
+                '--installed-check', '/check', '--models', '/models', '--target', 'target',
+                '--mtp', 'mtp', '--cache', '/cache', '--name', 'model']
+        for requested in (None, 'owned-native-family-v1'):
+            with patch.object(campaign, 'inputs') as selected:
+                campaign.main(argv + ([] if requested is None else ['--native-family', requested]))
+                self.assertEqual(selected.call_args.kwargs['native_family'], requested)
+        with patch.object(campaign, 'inputs'), self.assertRaises(SystemExit):
+            campaign.main(argv + ['--native-family', 'optimized'])
+
+
 if __name__ == "__main__":
     unittest.main()
