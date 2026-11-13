@@ -3204,3 +3204,7 @@ CPU lifecycle controls do not establish a model or quality result.
 C8 admission receipts publish complete bounded JSON with an atomic exclusive
 hard link. The client cannot observe an in-progress final receipt, and an
 existing receipt is never replaced. Other teacher output writes are unchanged.
+
+The private C8 teacher permits FIFO cold prefill only after all eight requests
+are admitted. Joined decode waits for a separate complete forced-window boundary;
+scheduler readiness can reach that boundary before the window is enabled.

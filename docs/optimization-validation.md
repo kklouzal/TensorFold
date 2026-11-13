@@ -2198,3 +2198,11 @@ preserves primary and retirement failures. The link shares the same payload
 blocks; no second JSON payload is retained. A paused real-writer control checks
 that the client-visible final path remains absent until the record is complete.
 Historical failed model attempts and partial files remain unchanged.
+
+C8 FIFO liveness separates cold-prefill eligibility from forced-decode eligibility.
+The original decoder predicate remains authoritative for each phase. Before all
+eight admissions no prompt work runs; filling prompts then retain original FIFO
+readiness. Joined streams stay blocked while any peer fills and inside the final
+prefill transaction. Between rounds the complete cohort advertises readiness so
+the next teacher boundary can prepare all eight forced windows. Scheduler and
+MultiDecoder algorithms, graph policies and numerical contracts are unchanged.

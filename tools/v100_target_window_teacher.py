@@ -689,9 +689,18 @@ class WindowTeacher:
         return result
 
     def runnable(self, stream):
-        ready = len(self.streams) == ACTIVE and not self.decoder.filling and all(
+        if len(self.streams) != ACTIVE:
+            return False  # Keep the explicit all-eight cold admission barrier.
+        if stream.sid in self.decoder.fills:
+            return self.originals['_runnable'](stream)  # Original cold prefill can make progress.
+        ready = not self.decoder.filling and all(
             current.sid in self.decoder.streams and current.out for _, current in self.streams.values())
-        return getattr(self, 'window_enabled', False) and ready and self.originals['_runnable'](stream)
+        # Scheduler readiness runs before rounded enables the forced window.
+        # Inside a prefill round, keep newly joined decode streams gated until
+        # the next rounded boundary prepares all eight complete windows.
+        return (ready and self.round_index < len(self.prepared['data']['rounds'])
+                and (self.thread is None or getattr(self, 'window_enabled', False))
+                and self.originals['_runnable'](stream))
 
     def _first_sample(self, original, slot, logits, positions, sampling, **kwargs):
         if slot.w is not self.engine.w or id(slot.st) not in self.by_state:
