@@ -50,14 +50,23 @@ def errors(actual, expected):
 
 
 
+def cuda_entry(source):
+    """Require one unique entry; generated declarations may repeat its name."""
+    import re
+
+    pattern=r'(?:extern\s+"C"\s+)?__global__\s+void\s+(?:__launch_bounds__\([^\)]*\)\s+)?(\w+)'
+    names=set(re.findall(pattern,source))
+    if len(names)!=1:
+        raise RuntimeError("cannot bind exactly one generated CUDA entry per G3 stage")
+    return names.pop()
+
+
 def nondefault_stream_trial(args, compiler, progress):
     """Actual producer/core/consumer ordering plus recorded CUDA stream evidence.
 
     This diagnostic refuses to substitute profiler headers or CPU annotations
     for actual native GPU records. It does not qualify physical clock accuracy.
     """
-    import re
-
     import torch
 
     from tensorfold.cuda.sm70.gdn_chunk64 import layout, prepare
@@ -78,12 +87,8 @@ def nondefault_stream_trial(args, compiler, progress):
         prepared=prepare(rows,args.device,workspace_budget_bytes=layout(rows).workspace_bytes,compiler=compiler)
         bound=prepared.bind(q,k,v,g,beta,initial,output,final)
         symbols=[]
-        pattern=r'(?:extern\s+"C"\s+)?__global__\s+void\s+(?:__launch_bounds__\([^\)]*\)\s+)?(\w+)'
         for kernel in (prepared.cumsum,prepared.kkt,prepared.core):
-            names=re.findall(pattern,kernel.get_kernel_source())
-            if len(names)!=1:
-                raise RuntimeError("cannot bind exactly one generated CUDA entry per G3 stage")
-            symbols.extend(names)
+            symbols.append(cuda_entry(kernel.get_kernel_source()))
         torch.cuda.synchronize(args.device)
         progress["current"]={"stage":"nondefault-stream-profile","rows":rows}
         # CUDA must be requested by the process's FIRST Kineto initialization.

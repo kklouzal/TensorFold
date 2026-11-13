@@ -28,6 +28,21 @@ def test_native_initial_preservation_rejects_signed_zero_bit_changes():
     assert trial.unchanged_initial(initial,initial.clone())
 
 
+def test_stream_entry_accepts_generated_forward_declaration_and_definition():
+    from tools.v100_gdn_chunk64_trial import cuda_entry
+
+    # Source36 generated CUDA emits both declarations of the same entry.
+    source = '''extern "C" __global__ void tilelang_chunk_local_cumsum_kernel_kernel(float* g);
+extern "C" __global__ void __launch_bounds__(128, 1) tilelang_chunk_local_cumsum_kernel_kernel(float* g) {
+  extern __shared__ __align__(1024) unsigned char buf_dyn_shmem[];
+}'''
+    assert cuda_entry(source) == "tilelang_chunk_local_cumsum_kernel_kernel"
+    with pytest.raises(RuntimeError, match="exactly one generated CUDA entry"):
+        cuda_entry(source + '\nextern "C" __global__ void different_entry(float* g);')
+    with pytest.raises(RuntimeError, match="exactly one generated CUDA entry"):
+        cuda_entry("")
+
+
 @pytest.mark.parametrize("rows",[0,-1,True,1.0,2**31])
 def test_invalid_geometry_refused_before_dependencies(rows):
     with pytest.raises(ValueError):
