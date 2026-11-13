@@ -468,6 +468,15 @@ The private launcher validates each worker's requested and configured router
 policy before model preparation and service publication.
 GPU component results retain a separate unresolved graph-fixture failure.
 
+The private preparation selector `prepared_router: owned-serial-router-v1`
+(`v100_onecat_campaign.py inputs --prepared-router owned-serial-router-v1`)
+adds a separate resident serial-logit trial for decode and MTP with2–256 rows.
+It binds the actual model weights and role buffers before serving, retains the
+R1 serial reference and prefill path, and leaves the existing process selector,
+top-k and expert weights unchanged. A fresh native build, exact logits/routing
+oracles, full-model quality and matched performance remain pending. See the
+[prepared router contract](docs/v100-adaptive-validation.md#prepared-per-owner-serial-router-trial).
+
 Ordinary V100 HTTP admission now binds the actual FIFO scheduler, request-limit
 owner and plain ByteLevel tokenizer before using the pinned CPython payload
 projection. It separately pays completed HTTP continuations, default-cache
