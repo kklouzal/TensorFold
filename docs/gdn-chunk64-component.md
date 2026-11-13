@@ -11,6 +11,8 @@ native/component/model qualification remain distinct.
 Initial-state preservation uses FP32 storage-bit equality through both the
 continuation and alias-refusal controls; value equality alone misses signed
 zero changes. Nonzero-state cases include negative zero as an adverse input.
+The serial oracle consumes the saved pre-launch initial bank. Observed
+preservation failures remain sticky through later alias-refusal checks.
 
 The private candidate in `tensorfold.cuda.sm70.gdn_chunk64` owns a minimal
 prefill component around three original FlashQLA SM70 TileLang generators.

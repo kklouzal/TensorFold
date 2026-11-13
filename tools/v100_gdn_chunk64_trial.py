@@ -167,7 +167,7 @@ def run(args, progress):
                 torch.cuda.synchronize()
                 elapsed=time.monotonic()-before
                 progress["current"]["stage"]="reference"
-                expected,expected_state=reference(q,k,v,g,b,initial)
+                expected,expected_state=reference(q,k,v,g,b,original)
                 record={"rows":rows,"case":case,"cold_prepare_and_run_seconds":elapsed,
                         "workspace_bytes":p.layout.workspace_bytes,
                         "initial_unchanged":unchanged_initial(initial,original),
@@ -211,7 +211,7 @@ def run(args, progress):
                     record["initial_alias_refused"] = True
                 else:
                     record["initial_alias_refused"] = False
-                record["initial_unchanged"]=unchanged_initial(initial,original)
+                record["initial_unchanged"]=record["initial_unchanged"] and unchanged_initial(initial,original)
                 progress.pop("current_record",None)
                 progress["current"]["stage"]="complete"
     stream_result=nondefault_stream_trial(args,compiler,progress)
