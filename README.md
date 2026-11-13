@@ -2919,3 +2919,10 @@ it supplies no tolerance, model-accuracy acceptance or throughput claim.
 C8/MTP4 target-window and graph execution require their own versioned capture
 and remain pending. See [optimization validation](docs/optimization-validation.md)
 for the source and CPU-control scope.
+
+The private `observed-demand-v1` exact-graph policy can request bounded
+ragged row totals and participant counts absent from the original 30-key
+catalogue. Cold preparation seeds real compact State segments; runtime State
+handoffs remain live. Default and `paid-subset-v1` catalogues are unchanged.
+Native replay, output quality, live budget fit and performance remain pending
+for the new shapes. See [demand capture](docs/observed-graph-demand.md).
