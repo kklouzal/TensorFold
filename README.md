@@ -2857,3 +2857,10 @@ prefill pass and its decode before publishing FIFO admission. Its temporary
 prompt/order owners retire before that policy transition; warmup errors stop
 startup instead of publishing an unwarmed slot. Actual model output and
 performance qualification remain pending.
+
+The private comparison controller accepts `model --smoke-before-matrix` to run
+the existing finite serial/MTP checks and then the ordinary throughput matrix
+in one resident model. Both clients retain separate logs and outcomes; use the
+same preceding checks and warmup on both arms. This workflow adds no model
+quality or performance qualification. It cannot precede a finite instrumented
+window plan.
