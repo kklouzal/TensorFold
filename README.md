@@ -3120,3 +3120,9 @@ separate sealed-plan authority and rejects these competing fields. These masks
 restrict CPU and memory-node eligibility; they do not prove per-allocation NUMA
 residency or qualify a native GPU workload. The immediate required region is the
 owned SM70 component gate; other host topologies require actual resource admission.
+
+Private C8 setup failures publish the bounded qualification journal before the
+supervisor can retire the worker. Exact graph completeness compares unique
+requested membership while retaining the real capture/accounting sequence.
+The retired Source37 attempt completed C36 capture but produced no teacher rows;
+its first setup exception was not retained, so no quality baseline is claimed.

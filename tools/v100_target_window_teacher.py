@@ -314,13 +314,17 @@ def _validate_capacity_plan(cap, *, slots, bits, local_rank=0):
             'graph reservation differs from refined serving envelope')
     catalogue = graph.get('exact_graph_catalogue', {})
     require(type(catalogue) is dict and type(catalogue.get('requested_keys')) is list
-            and catalogue['requested_keys'] and catalogue.get('captured_keys') == catalogue['requested_keys']
+            and catalogue['requested_keys'] and type(catalogue.get('captured_keys')) is list
             and catalogue.get('declined_keys') == [], 'complete requested graph catalogue required')
     keys = catalogue['requested_keys']
     require(all(type(key) is list and len(key) == 3 and key[0] in ('verify','mtp')
             and type(key[1]) is int and type(key[2]) is int and 0 < key[2] <= slots
-            and key[2] <= key[1] <= slots*(DEPTH+1) for key in keys)
+            and key[2] <= key[1] <= slots*(DEPTH+1) for key in [*keys,*catalogue['captured_keys']])
             and len({tuple(key) for key in keys}) == len(keys), 'invalid/duplicate full-window graph key')
+    captured = catalogue['captured_keys']
+    require(len(captured) == len(keys) and len({tuple(key) for key in captured}) == len(captured)
+            and {tuple(key) for key in captured} == {tuple(key) for key in keys},
+            'complete unique requested graph catalogue required')
     measured = graph.get('keys')
     require(type(measured) is list and len(measured) == len(keys), 'every requested key needs its actual capture accounting')
     charged, pieces = 0, 0

@@ -2015,3 +2015,10 @@ CPU/node IDs; this software contract does not claim arbitrary hardware support
 or per-tensor placement. Source controls cover malformed masks, command binding,
 inspect mismatches and unchanged default/model behavior. Actual component GPU
 execution remains a separate gate with its own immutable image and authorization.
+
+The teacher setup failure path now uses the existing atomic diagnostic publisher
+before fatal TP notification. A retained Source37 C36 fixture reproduces the
+requested-versus-captured ordering mismatch: membership is unordered, while
+per-key accounting remains tied to the actual capture order and byte chain.
+Duplicate/missing keys and reordered accounting remain failures. The historical
+first exception is unknown; this source correction does not authorize a retry.
