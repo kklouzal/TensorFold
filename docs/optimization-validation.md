@@ -2115,3 +2115,11 @@ unused diagnostic ledger fields are not the live integer-only ledger.
 A tool-only shared-content reader correction rejects boolean-as-integer
 provenance and validates the complete producer registration shape. The reviewed
 application source is unchanged; this guard does not require another image.
+
+Source40 reached all eight typed full-window/shared-content setups, C36 capture,
+NUMA ready and the listening server, then failed before POST on a reader
+assumption. OwnerPreparation reports zero bucket-graph rows for its explicitly
+uncaptured graph family; that field does not describe MultiDecoder step graphs.
+The corrected tool reader keeps the separate typed E120/C36 proof and validates
+every remaining service/registration predicate against portable actual captured
+HTTP fields. No app change, row truncation or missing graph check is introduced.

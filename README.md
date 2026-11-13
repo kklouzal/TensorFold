@@ -3167,3 +3167,8 @@ required before any new C8 reference claim.
 The private shared-content reader requires plain integer pass, reuse, byte and
 retention counters; JSON booleans cannot satisfy those fields. Its closed
 registration includes the advertised content and selected capacity projections.
+
+The private C8 HTTP reader distinguishes uncaptured OwnerPreparation bucket
+graphs (`graph_rows=0`) from the decoder's separately proven E120/C36 step
+graphs. Retained actual Source40 HTTP telemetry covers the full service and
+fresh-registration reader contract; app telemetry and graph execution are unchanged.
