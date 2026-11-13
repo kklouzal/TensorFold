@@ -31,8 +31,10 @@ its allowance from observed worst-rank headroom after24 Q8 or32 Q4 full-context
 windows and all remaining service promises. Unused startup reserve can fund
 graphs; required workspace, snapshots, copy overlap and absolute grants remain
 protected. The Q4 v3 run supplies scoped physical-capacity/graph evidence;
-positive Q4 lifecycle closure is verified; the Q8 reference is still pending. No new
-throughput or numerical claim is made. See
+positive Q4 lifecycle closure is verified. The Source40 Q8 forced-prefix pair
+also completed: all528 target-logit vectors matched bitwise, while recorded MTP
+probabilities differed. Unforced MTP quality and matched performance remain
+pending. See
 [admission scope](docs/optimization-validation.md#full-window-graph-headroom).
 Personal profiles use explicit24/32 ceilings. Uncapped automatic capacity still
 maximizes sessions; graph fit depends on the headroom left by that selection.
