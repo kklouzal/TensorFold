@@ -157,6 +157,13 @@ LSE head order, streams/capture and decoded codec operands. These added controls
 passed on GPU0 with the protected runtime. The ATen owner retains its Q8-only
 admission contract; decoded codec operands do not qualify an Iso4 owner.
 
+A separate closed C8 teacher contract, `source33-aten-q8-layouts-v1`, admits a
+canonical RN12 reference and paid panel16 ATen default/native-GQA/head-row
+profiles. It binds actual runtime numerical/retention identities and protected
+Torch provider VMAs; it does not turn attention into a transport boolean.
+Existing RN12 teacher versions remain strict. All-eight-rank ATen model/quality,
+capacity and matched performance qualification remain pending.
+
 The explicit private `flash-v100-q8-normalized-lse-owner-v1` trial now has typed
 preparation and sealed campaign staging. `flash_tiles` binds a panel size,
 aggregate tensor credit and exact native manifest/SHA; the campaign stages its

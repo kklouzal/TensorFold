@@ -282,6 +282,34 @@ single-GPU component controls only. TP8 owner transport, full model/MTP,
 capacity, conditional quality, Iso4-owner support and matched P3 still need
 their own evidence. Ordinary service defaults remain unchanged.
 
+The independent C8 preparation contract `source33-aten-q8-layouts-v1` uses
+teacher scope `aten-q8-p256-e120-c8-mtp4-layouts-v1`. It accepts only a canonical
+RN12 attention reference or the ATen Q8 family with panel16 and explicit tensor
+credit; absent layout, explicit `native-gqa-v1` and
+`fixed12-head-as-query-lse-v1` retain their actual distinct profile identities.
+The existing three numerical axes stay off in this attention-only version;
+legacy RN12 versions retain their three axes and all 21 expert selectors.
+No Flash/BitBLAS bundle or unrelated preparation option is admitted by a flag.
+
+Both arms retain the original C8/MTP4/full24/context262144/P256/E120 corpus,
+raw full-vocabulary logits, coordinates, keep schedule, proposal samples,
+output grants and all-rank source/NUMA/FD closure. Runtime owner parsing must
+match the exact manifest, and actual paid tile records, operator identity and
+numerical selection must match the declaration. Family and layout changes are
+explicit numerical variables. Comparison removes only those declared fields
+and verified family-specific packing charges from copied comparison views;
+raw profiles, rank allocation lists, issued retention hashes and unknown fields
+remain intact and available for review. Other graph/credit/context changes fail.
+
+The existing bounded child observer additionally requires the genuine loaded
+Torch `_C` and `libtorch_cuda.so` VMA/held-FD identities for this version. Their
+source33 sizes fit its unchanged ELF/host reserve; no library is force-loaded
+and no new observer budget is granted. SDK/provider facts must match the
+actual issued library inventory. This contract implementation does not supply
+an ATen model result, numerical tolerance, accuracy acceptance or P3 result.
+The separately captured RN12 pilot DATA and its immutable authorities are not
+converted into an ATen reference by this extension.
+
 ## Private sealed Flash attention owner
 
 `flash-v100-q8-normalized-lse-owner-v1` is an explicit unqualified attention
