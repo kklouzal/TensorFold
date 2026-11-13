@@ -6,6 +6,13 @@ SC117/V100 is the immediate delivery priority while selected existing profiles,
 including GB10, retain their scoped contracts. The [source-to-contract status map](docs/providerone/implementation-status.md)
 separates requested, source-implemented, qualified and effective behavior.
 
+An explicit [GDN chunk64 component trial](docs/gdn-chunk64-component.md) now
+preserves the original FlashQLA SM70 TileLang generators behind an owned,
+prefill-only API. It is a separate numerical candidate with no serving hook;
+protected-toolchain compilation, native numerical/state checks and integrated
+quality/performance qualification remain pending. It adds no default dependency
+or runtime selection.
+
 The [development handoff checkpoint](docs/development-checkpoint.md) records the
 preserved V100 trials, research drafts and known unfinished comparison controls.
 Their inclusion on `python-0.6` preserves ongoing development; combined target
