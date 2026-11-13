@@ -130,9 +130,40 @@ def test_supervisor_deadline_is_not_renewed_and_clock_epoch_is_required(operatio
         '--operation-deadline-monotonic',str(deadline),'--operation-boot-id',Path('/proc/sys/kernel/random/boot_id').read_text().strip(),'--operation-clock-offset-ns']
     with pytest.raises(ValueError,match='monotonic offset'):gate.main([*args,str(gate._monotonic_offset_ns()+1),'--','model'])
     assert not calls
-    gate.main([*args,str(gate._monotonic_offset_ns()),'--','model'])
-    assert (calls[0]['_retirement_grace']==0) is expired
-    assert calls[0]['_failure_probe']() is expired
+    if expired:
+        with pytest.raises(ValueError,match='expired before rank acquisition'):
+            gate.main([*args,str(gate._monotonic_offset_ns()),'--','model'])
+        assert not calls
+    else:
+        gate.main([*args,str(gate._monotonic_offset_ns()),'--','model'])
+        assert calls[0]['_retirement_grace']>0
+        assert calls[0]['_failure_probe']() is False
+        assert calls[0]['_shutdown_probe'](False) is False
+        assert calls[0]['_shutdown_probe'](True) is True
+
+
+def test_deadline_during_real_acquisition_stops_before_next_child_and_retires_first(operation,tmp_path,monkeypatch):
+    from tools import launch_cuda_tp
+    from tensorfold.cuda import expert_launch
+    raw=json.dumps(operation).encode();path=tmp_path/'operation.json';path.write_bytes(raw)
+    digest=hashlib.sha256(raw).hexdigest();clock=[time.monotonic()];deadline=clock[0]+1
+    monkeypatch.setattr(gate,'time',NS(monotonic=lambda:clock[0]))
+    children=[];popen=expert_launch.subprocess.Popen;main=launch_cuda_tp.main
+    def acquire(*args,**kwargs):
+        child=popen(*args,**kwargs);children.append(child);clock[0]=deadline
+        return child
+    def launch(tail,**kwargs):
+        # Exercise the real supervisor with harmless CPU children. The first
+        # acquisition deterministically consumes the remaining grant.
+        kwargs['_command_prefix']=[sys.executable,'-B','-c','import time;time.sleep(5)']
+        return main(['--gpus','0,1','--','model'],**kwargs)
+    monkeypatch.setattr(expert_launch.subprocess,'Popen',acquire)
+    monkeypatch.setattr(launch_cuda_tp,'main',launch)
+    with pytest.raises(RuntimeError,match='startup cancelled before cohort acquisition'):
+        gate.main(['--supervise','--operation',str(path),'--operation-sha256',digest,
+            '--operation-deadline-monotonic',str(deadline),'--operation-clock-offset-ns',str(gate._monotonic_offset_ns()),
+            '--operation-boot-id',Path('/proc/sys/kernel/random/boot_id').read_text().strip(),'--','model'])
+    assert len(children)==1 and children[0].returncode is not None
 
 
 @pytest.mark.parametrize('outcome',['positive','postcheck_failure','deadline'])

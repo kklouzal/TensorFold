@@ -221,7 +221,11 @@ the same Linux boot and kernel monotonic offset before sharing that clock. Its p
 grace is the remaining operation allowance at entry, with an absolute deadline
 failure probe; the Host's final wait uses the actual remaining allowance at
 retirement. No new full timeout is granted after expiry. Timeout preserves a
-failure and uses the existing exact-CID containment path. Other launcher and
+failure and uses the existing exact-CID containment path.
+An expired operation is refused before entering the launcher; the existing
+acquisition stop probe also prevents further rank acquisition if it expires
+during startup. Acquired ranks still retire through the original supervisor.
+Other launcher and
 short-container callers retain their30/90-second defaults. A full32 run that
 reached capacity/C40 and READY but was interrupted during its postcheck remains
 an overall failure; successful allocation is only a separately named subclaim.

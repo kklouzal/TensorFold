@@ -501,13 +501,16 @@ def main(argv=None):
         require(args.operation_clock_offset_ns==_monotonic_offset_ns()
             and args.operation_boot_id==Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
             'host and container operation clocks must share the declared boot and monotonic offset')
+        require(time.monotonic()<deadline,'operation deadline expired before rank acquisition')
         if __package__:from . import launch_cuda_tp
         else:import launch_cuda_tp
         prefix=[sys.executable,'-B',str(Path(__file__)),'--worker','--operation',str(args.operation),
             '--operation-sha256',args.operation_sha256,'--']
         tail=args.tail[1:] if args.tail[:1]==['--'] else args.tail
         return launch_cuda_tp.main(tail,_command_prefix=prefix,
-            _retirement_grace=max(0,deadline-time.monotonic()),_failure_probe=lambda:time.monotonic()>=deadline)
+            _retirement_grace=max(0,deadline-time.monotonic()),
+            _shutdown_probe=lambda stopping:stopping or time.monotonic()>=deadline,
+            _failure_probe=lambda:time.monotonic()>=deadline)
     validate_operation(spec)
     if args.validate:print(json.dumps({'validated':True,'schema':SCHEMA,'operation_sha256':args.operation_sha256}));return 0
     require(args.root_go is not None,'run requires separate sealed Root GO')
