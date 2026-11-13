@@ -88,16 +88,16 @@ It prepares kernels once, binds outside requests and performs no device
 allocation/compilation during submission. Independent CPU boundary diagnostics
 retain cast points and direct-gate underflow cases without a tolerance or CUDA
 bit-equivalence claim. Actual native frontend/epilogue/call ordering, full model
-continuation/output/PPL/MTP, fit and end-to-end P3 gates remain required. The
-missing core span API and segmented State adapter below still block serving.
+continuation/output/PPL/MTP, fit and end-to-end P3 gates remain required. A separate explicit segmented adapter described below is implemented without
+serving dispatch; its native and model gates still block selection.
 
 ## Prefix cuts and alternate banks
 
 `_prefill_chain` currently splits the accepted prompt at every retained cut,
 passes a shifted conv clone per span, alternates two recurrent banks, copies
-cut states and advances the convolution tail. G3 standalone refuses all interior
-cuts before allocation/mutation. The engine hook must either keep that explicit
-refusal before mutating State or implement the complete segmented adapter:
+cut states and advances the convolution tail. The core keeps interior
+cut policy outside its primitive API; `gdn_chunk64_prefill` now binds a
+segmented candidate explicitly, with no engine hook. Its contract is:
 
 1. Validate all cut rows (strictly ascending, strictly inside the prompt) and
    funded cut-rec/conv destinations before any frontend/core writes. Prepare
@@ -124,11 +124,53 @@ Row/cut variation must not compile new kernels on a request. The original
 TileLang generators have dynamic row dimensions; extend the owned component
 with a funded maximum-row span binding that supplies workspace views and
 logical chunk counts for actual spans. Validate `0<R<=capacity` and aliases at
-the owning binding boundary. The current fixed-row standalone API has not yet
-implemented that extension, and is not ready for an ordinary serving hook.
+the owning binding boundary. The maximum-row owner now implements that binding with active scratch views,
+positive logical spans and per-span chunk counts. The three original generators
+remain unchanged. Native validation is still required before a serving hook.
 All per-span operands/workspace/kernel owners must survive completion. Initial
 integration remains outside graphs until an explicit capture and replay/version
 contract is verified; retain graph execution paths in the incumbent policy.
+
+## Explicit segmented component owner
+
+`families.qwen4_exp.cuda.gdn_chunk64_prefill.prepare` requires complete device
+payload credit4936 bytes/capacity-row+21, the protected G3 compiler and an
+already prepared same-device native-family shift helper. This resolves no
+helper or compiler during submission. The single completion event is also
+resolved cold; runtime/compiler retention remains separately accountable.
+`bind` borrows an actual Half `State`, one linear layer, its original conv
+history, a complete projection piece and independently funded output/sums.
+Every cut must already own full-layer FP32 recurrence and Half conv snapshot
+destinations. Their explicit additional grant is400896 bytes*layers*cuts;
+no lazy cut allocation or incomplete snapshot publication occurs in this owner.
+`Cut.at` must match the declared prompt-buffer origin.
+
+All storage/view signatures, State bank/slot generation and owner identities,
+cut rows/destinations and prepared workspace/helper/event identities are sealed
+before any frontend write. Frontend generation runs once for the whole prompt.
+Each core binding borrows contiguous full-prompt slices, active scratch views
+and distinct current/alternate banks; live rows and chunk counts are shape/scalar
+arguments, so arbitrary non-chunk-aligned spans compile no new variants. The
+nonvarlen/non-CP/nonindexed generator configuration does not consume cu/offset
+values: capacity metadata remains immutable, avoiding per-span H2D rewrites.
+The pinned FFI host wrappers ignore the singleton batch stride; row strides
+remain contiguous. Owned Half row strides preserve the generated 16-byte copy
+alignment across cuts. Retained view mutations and prepared tensor replacement
+are rejected before dispatch.
+
+The adapter copies each prefix recurrence and conv tail from original history,
+then consumes the complete raw output, enqueues the complete final conv tail,
+records completion and publishes the final bank index. It does not update
+accepted token positions or publish all-layer cut snapshots: existing accepted
+prefill/commit/snapshot ownership still does that. State clone/restore methods
+are unchanged. One active borrower journal is registered in the existing State
+native-reader set. Submission does not wait for GPU completion. Reuse is an
+explicit actor retirement action through the captured event; an event-record
+failure requires positive owning-stream retirement. Primary/cleanup errors are
+preserved, the State is poisoned and borrower ownership is retained on failure.
+This isolated component does not install a per-layer host wait or a serving
+selection policy; any future model integration must prove its scheduling,
+lifetime, capture and end-to-end resource/performance contract independently.
 
 ## Finite next increments
 
