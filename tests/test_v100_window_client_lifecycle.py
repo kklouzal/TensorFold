@@ -106,7 +106,7 @@ def client_fixture(monkeypatch, tmp_path, *, malformed=False):
                 record = {'schema': 'tensorfold.target-window-teacher-admission-v1',
                           'index': -1 if malformed else index, 'rank': 0,
                           'case_id': case['case_id'], 'input_sha256': teacher['input_sha256']}
-                frames._owned_teacher_json(directory/f'admission-{index}.json', record, 1 << 20)
+                frames._owned_teacher_publish(directory/f'admission-{index}.json', record, 1 << 20)
                 if len(entered) == 8:
                     release.set()
             assert release.wait(5), 'test releases every accepted HTTP callback'
@@ -162,3 +162,72 @@ def test_main_failure_visible_before_blocked_callback_drain(monkeypatch, tmp_pat
         assert task.done.wait(3)
         task.thread.join()
     assert task.error is primary and client.result is None
+
+
+def test_atomic_admission_absent_until_actual_writer_finishes(monkeypatch, tmp_path):
+    target = tmp_path/'admission-0.json'
+    partial, release = threading.Event(), threading.Event()
+    original = json.JSONEncoder.iterencode
+    def paused(encoder, value):
+        pieces = iter(original(encoder, value))
+        yield next(pieces)
+        partial.set()
+        assert release.wait(3)
+        yield from pieces
+    monkeypatch.setattr(json.JSONEncoder, 'iterencode', paused)
+    task = worker_lifetime.Task(lambda: frames._owned_teacher_publish(target, {'index': 0}, 1024))
+    task.start()
+    try:
+        assert partial.wait(3)
+        assert not target.is_file()  # The production client uses this predicate.
+        assert (tmp_path/'.admission-0.json.pending/payload.json').is_file()
+    finally:
+        release.set()
+        assert task.done.wait(3)
+        task.thread.join()
+    assert task.error is None
+    assert frames._owned_teacher_object(frames._owned_teacher_read(target, 1024)) == {'index': 0}
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize('fault', ['existing', 'size', 'control'])
+def test_atomic_admission_no_clobber_and_owned_failure_cleanup(tmp_path, fault):
+    target = tmp_path/'admission-0.json'
+    failure = RuntimeError('cancel before publication')
+    class Control:
+        def check(self):
+            raise failure
+    if fault == 'existing':
+        target.write_bytes(b'original')
+        with pytest.raises(FileExistsError):
+            frames._owned_teacher_publish(target, {'index': 0}, 1024)
+        assert target.read_bytes() == b'original'
+    elif fault == 'size':
+        with pytest.raises(ValueError, match='prepaid schema bound'):
+            frames._owned_teacher_publish(target, {'index': 0}, 1)
+    else:
+        with pytest.raises(RuntimeError) as caught:
+            frames._owned_teacher_publish(target, {'index': 0}, 1024, Control())
+        assert caught.value is failure
+    assert not (tmp_path/'.admission-0.json.pending').exists()
+    if fault != 'existing':
+        assert not target.exists()
+
+
+def test_atomic_admission_primary_retains_cleanup_failures(monkeypatch, tmp_path):
+    from pathlib import Path
+    target = tmp_path/'admission-0.json'
+    original = Path.unlink
+    def fail_cleanup(path, *, missing_ok=False):
+        if path.name == 'payload.json':
+            raise OSError('retained cleanup failure')
+        return original(path, missing_ok=missing_ok)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, 'unlink', fail_cleanup)
+        with pytest.raises(ValueError, match='prepaid schema bound') as caught:
+            frames._owned_teacher_publish(target, {'index': 0}, 1)
+    assert any('cleanup' in note for note in caught.value.__notes__)
+    assert not target.exists()
+    staging = tmp_path/'.admission-0.json.pending'
+    (staging/'payload.json').unlink()
+    staging.rmdir()

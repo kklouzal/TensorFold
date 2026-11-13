@@ -2190,3 +2190,11 @@ not forcibly interruptible. Main admission failures become visible to the cohort
 supervisor before draining accepted HTTP callbacks. The retained Source40 r2
 admission failure remains failed; a new tool/DATA review and Root GPU authority
 are required for another model attempt.
+
+C8 admission publication uses the existing bounded JSON writer in an exclusively
+owned staging directory, closes and syncs that payload, then links it atomically
+to the final receipt without replacement and syncs the parent directory. Cleanup
+preserves primary and retirement failures. The link shares the same payload
+blocks; no second JSON payload is retained. A paused real-writer control checks
+that the client-visible final path remains absent until the record is complete.
+Historical failed model attempts and partial files remain unchanged.

@@ -682,7 +682,7 @@ class WindowTeacher:
                 'forced windows require unique fresh States with no prefix reuse')
         self.streams[stream.sid] = (case, stream)
         self.by_state[id(stream.st)] = stream
-        frames._owned_teacher_json(self.directory/f'admission-{index}.json', {
+        frames._owned_teacher_publish(self.directory/f'admission-{index}.json', {
             'schema': 'tensorfold.target-window-teacher-admission-v1', 'index': index,
             'case_id': case['case_id'], 'worker_PID': frames.os.getpid(), 'rank': self.engine.rank,
             'input_sha256': self.prepared['input_sha256'], 'state': self._snapshot(stream)}, 1 << 20)

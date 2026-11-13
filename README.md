@@ -3200,3 +3200,7 @@ The private C8 bounded file reader accepts the existing cooperative read control
 Ordered-admission failures are published to the owning supervisor before HTTP
 cancellation and drain; accepted callbacks retain their owners until completion.
 CPU lifecycle controls do not establish a model or quality result.
+
+C8 admission receipts publish complete bounded JSON with an atomic exclusive
+hard link. The client cannot observe an in-progress final receipt, and an
+existing receipt is never replaced. Other teacher output writes are unchanged.
