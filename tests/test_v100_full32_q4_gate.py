@@ -36,7 +36,7 @@ def operation(tmp_path):
             'terminal':write_asset(checked/'container-result.json',{})},
         'wheel':write_asset(tmp_path/'wheel.json',wheel),'profile':write_asset(tmp_path/'profile.json',profile()),
         'model':{'gpus':[f'GPU-{i:08x}-0000-0000-0000-000000000000'for i in range(8)],
-            'models_root':str(tmp_path/'models'),'target':'target/model.gguf','mtp':'mtp/model.gguf',
+            'models_root':'/models/hf/hub','target':'target/model.gguf','mtp':'mtp/model.gguf',
             'cache':str(tmp_path/'cache'),'max_waiting_input_bytes':226493088},
         'numa':{'plan':str(tmp_path/'numa-plan.json'),'plan_sha256':'3'*64,'seccomp_directory':str(tmp_path/'numa'),
             'seccomp_manifest_sha256':'4'*64},'resources':{'cpus':64,'memory':'340g','startup_timeout_s':900,'operation_timeout_s':7200},
@@ -51,6 +51,8 @@ def test_closed_full32_operation_is_separate_from_existing_teacher_and_keeps_all
     from tools.v100_owned_model_contract import SERVICE
     assert SERVICE['resident_capacity']==24 and SERVICE['kv_dtype']=='int8'
     argv=gate.serve_argv(operation)
+    assert argv[0]=='/models/hf/hub/target/model.gguf'
+    assert argv[argv.index('--drafter')+1]=='/models/hf/hub/mtp/model.gguf'
     for name,value in (('--parallel','32'),('--kv-full-windows','32'),('--context','262144'),
             ('--kv-dtype',gate.CODEC),('--mtp-drafts','4'),('--expert-tensor-parallel-size','4')):
         assert argv[argv.index(name)+1]==value
@@ -89,6 +91,14 @@ def test_ordinary_container_retains_existing_numapassthrough_and_explicit_worker
     assert '/tools/v100_full32_q4_gate.py' in argv and '--supervise' in argv
     assert '/operator/operation.json' in argv and '--operation-sha256' in argv
     assert any(str(tmp_path/'operator') in arg and arg.endswith(':/operator:ro')for arg in argv)
+    assert '/models/hf/hub:/models/hf/hub:ro' in argv
+    assert '/models/hf/hub:/models:ro' not in argv
+
+
+@pytest.mark.parametrize('root',['/','/tools','/tools/nested','/operator','/opt','/cache','/tmp/models','/models/../tools','/models:other'])
+def test_model_namespace_cannot_shadow_runtime_or_other_mounts(operation,root):
+    operation['model']['models_root']=root
+    with pytest.raises(ValueError,match='namespace|absolute DATA path'):gate.validate_operation(operation)
 
 
 def test_supervisor_keeps_actual_child_owner_and_failurechannel(operation,tmp_path,monkeypatch):

@@ -179,6 +179,11 @@ Source37 application image can remain unchanged. `--validate` checks DATA only.
 operation SHA, image, both source identities and current boot. Internal worker
 and supervisor modes are fixed launcher boundaries, not alternate execution
 plans or arbitrary Python entrypoints.
+The declared `models_root` is mounted read-only at that same absolute container
+path, and both target and MTP arguments retain it. Shortening `/models/hf/hub`
+to `/models` changes generated GGUF `config.json` path content and cannot reuse
+the original profile hash. Model roots cannot shadow runtime mounts or protected
+application paths. The original mismatched DATA packet remains blocked.
 
 Each worker enters the installed CLI's existing typed qualification hook with
 E160. Before the ordinary listener, it records the actual32 distinct State

@@ -84,6 +84,11 @@ def validate_operation(value):
     require(type(model['gpus']) is list and len(model['gpus'])==len(set(model['gpus']))==8
         and all(type(g) is str and re.fullmatch('GPU-[0-9a-f-]{36}',g) for g in model['gpus']), 'eight exact ordered GPU UUIDs required')
     for name in ('models_root','cache'):absolute(model[name])
+    model_root=Path(model['models_root'])
+    require(':' not in str(model_root) and '..' not in model_root.parts and all(
+        not model_root.is_relative_to(reserved) and not Path(reserved).is_relative_to(model_root)
+        for reserved in ('/tools','/operator','/evidence','/cache','/tmp','/opt','/proc','/sys','/dev','/usr','/etc')),
+        'model namespace overlaps a runtime mount or protected application path')
     for name in ('target','mtp'):
         require(type(model[name]) is str and not Path(model[name]).is_absolute()
             and '..' not in Path(model[name]).parts and model[name].endswith('.gguf'), 'relative exact GGUF model required')
@@ -113,9 +118,9 @@ def authorize(go,spec,digest,boot):
 
 def serve_argv(spec):
     model=spec['model']
-    return ['/models/'+model['target'],'--backend','cuda','--context','262144','--parallel','32',
+    return [str(Path(model['models_root'])/model['target']),'--backend','cuda','--context','262144','--parallel','32',
         '--kv-full-windows','32','--kv-dtype',CODEC,'--indexer-history','gpu','--expert-tensor-parallel-size','4',
-        '--draft-method','mtp','--drafter','/models/'+model['mtp'],'--mtp-drafts','4','--mtp-confidence','0.7',
+        '--draft-method','mtp','--drafter',str(Path(model['models_root'])/model['mtp']),'--mtp-drafts','4','--mtp-confidence','0.7',
         '--no-prefill-fp8','--no-thinking','--no-update-check','--host','127.0.0.1','--port','8000',
         '--name','providerone-full32-q4-capacity','--max-pending-requests','32','--max-http-connections','33',
         '--max-waiting-input-bytes',str(model['max_waiting_input_bytes']),
@@ -273,6 +278,12 @@ def container_argv(spec,bundle,operator,output,operation_sha):
     # replacing only the fixed supervised worker prefix and declared profile.
     adapter={'model':spec['model'],'resources':spec['resources'],'numa':spec['numa'],'image':spec['image']}
     argv=ordinary.container_argv(adapter,absolute(spec['tools']['root']),bundle,operator,output)
+    # Ancillary GGUF metadata embeds absolute model paths. Preserve the declared
+    # host namespace inside the container for both target and MTP; shortening it
+    # would change config.json and invalidate the sealed execution profile.
+    root=spec['model']['models_root'];old_mount=root+':/models:ro'
+    require(argv.count(old_mount)==1,'ordinary model mount authority differs')
+    argv[argv.index(old_mount)]=root+':'+root+':ro'
     marker=argv.index('--entrypoint')
     supervisor=['/opt/venv/bin/python','-B','/tools/launch_cuda_tp.py','--gpus',','.join(spec['model']['gpus']),
         '--numa-plan','/operator/numa/plan.json','--numa-plan-sha256',spec['numa']['plan_sha256'],'--',*serve_argv(spec)]

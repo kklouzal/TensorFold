@@ -6,6 +6,8 @@ owners per rank, MTP4/E160 and all40 graph keys, retaining the original36. It
 does not widen the24-Q8 C8 teacher or infer populated-history correctness,
 independent CAP40 origins, model quality or P3. Native execution of this new
 gate remains pending; see [its contract](docs/optimization-validation.md#full32-iso4-capacity-gate).
+The gate preserves the declared absolute model namespace inside its container
+so generated GGUF metadata retains its sealed target and MTP paths.
 
 Automatic graph admission for the complete resident SC117 region now derives
 its allowance from observed worst-rank headroom after24 Q8 or32 Q4 full-context
