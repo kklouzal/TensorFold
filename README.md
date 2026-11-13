@@ -2983,6 +2983,10 @@ choices and keep paths. Native matching-image execution and model quality remain
 unverified; configured depth is distinct from observed proposal/graph coverage.
 Focused source CPU controls verify gold proposal continuation under deliberately
 wrong low-confidence samples and actual eight-State MTP staging IDs/coordinates.
+The first actual reference pilot stopped before POST at an exact stack-limit
+guard; the verified CAP40 runtime uses8MiB soft/64MiB hard. The correction
+accepts finite positive soft limits within the unchanged64MiB funded bound;
+actual quality capture remains pending.
 An explicit versioned RN12 preparation contract also describes the current
 observed-demand catalogue, router/sampling/coordinate/descriptor transport and
 Q8 grid/vendor numerical trials; source controls remain separate from native
