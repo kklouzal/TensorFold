@@ -150,6 +150,7 @@ def test_numerical_registration_uses_actual_owner_absence_not_empty_alias():
         owner = object.__new__(OwnerPreparation)
         owner.specification = operation['prepared_execution']
         owner.flash_validated = None
+        owner.role_rows = {'decode': 24, 'prefill': 256}
         selected = owner.numerical_selection
         assert selected == trial.expected_numerics(operation['numerical_trial'])
         numbers = {'owned_expert_native': 'fixture'}
