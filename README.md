@@ -3149,3 +3149,7 @@ hashes bytes; followers validate the current shared projection and their opened
 file identities. Projection retention and rebind overlap are paid before host
 admission. CPU controls pass; a fresh application image and model gates remain
 required before any new C8 reference claim.
+
+The private shared-content reader requires plain integer pass, reuse, byte and
+retention counters; JSON booleans cannot satisfy those fields. Its closed
+registration includes the advertised content and selected capacity projections.

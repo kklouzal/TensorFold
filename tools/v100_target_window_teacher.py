@@ -2162,6 +2162,32 @@ def _json_ref(root, ref, *, maximum=8 << 20):
     return frames._owned_comparison_file(Path(root), ref, control, maximum=maximum)
 
 
+def _validate_content_projection(registration, operation, rank):
+    fields = {'binding','numerics','contents','content_projection'}
+    if _capacity_contract(operation) is not None:
+        fields.add('capacity_projection')
+    require(type(registration) is dict and set(registration) == fields,
+            'window actual source/numerical/projection registration missing')
+    binding, projection = registration['binding'], registration['content_projection']
+    require(type(binding) is dict and type(projection) is dict
+            and set(projection) == {'schema','issuer_rank','local_authority_owned','cohort_content_passes',
+                'local_payload_bytes_read_this_binding','cohort_hashes_reused_this_binding',
+                'manifest_sha256','retained_host_bytes'}
+            and projection['schema'] == 'tensorfold.shared-execution-content-projection-v1'
+            and type(projection['issuer_rank']) is int and projection['issuer_rank'] == 0
+            and projection['local_authority_owned'] is (rank == 0)
+            and type(projection['cohort_content_passes']) is int and projection['cohort_content_passes'] == 1
+            and type(projection['cohort_hashes_reused_this_binding']) is int
+            and projection['cohort_hashes_reused_this_binding'] == 0
+            and type(projection['local_payload_bytes_read_this_binding']) is int
+            and type(binding.get('bytes_read_this_binding')) is int and binding['bytes_read_this_binding'] > 0
+            and projection['local_payload_bytes_read_this_binding'] == (binding['bytes_read_this_binding'] if rank == 0 else 0)
+            and type(projection['retained_host_bytes']) is int and projection['retained_host_bytes'] > 0
+            and legacy.sha(projection['manifest_sha256'])
+            and projection['manifest_sha256'] == binding.get('manifest_sha256'),
+            'window source content provenance is not the actual shared rank-zero pass')
+
+
 def validate_runtime_records(root, model, operation, *, observer_source):
     """Bind all raw numerical registrations to closed genuine provider VMAs."""
     from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
@@ -2192,8 +2218,7 @@ def validate_runtime_records(root, model, operation, *, observer_source):
                 and any(item['name'].startswith('tf_gguf_') for item in mapped),
                 'complete unique window native provider set required')
         registration = startup['teacher_profile'].get('teacher_execution_registration')
-        require(type(registration) is dict and set(registration) == {'binding', 'numerics', 'contents'},
-                'window actual source/numerical registration missing')
+        _validate_content_projection(registration, operation, rank)
         binding, contents = registration['binding'], registration['contents']
         require(type(binding) is dict and type(binding.get('identity')) is dict
                 and type(contents) is dict and contents and type(registration['numerics']) is dict
@@ -2223,17 +2248,6 @@ def validate_runtime_records(root, model, operation, *, observer_source):
         frames._prepared_expert_binding(startup, operation['selector'], mapped, rank)
         require(registration['numerics'].get('owned_expert_native') == startup['plan_identity'],
                 'actual window expert numerical Plan differs')
-        projection = registration.get('content_projection')
-        require(type(projection)is dict and projection.get('schema')=='tensorfold.shared-execution-content-projection-v1'
-                and projection.get('issuer_rank')==0 and type(projection.get('issuer_rank'))is int
-                and projection.get('local_authority_owned')is(rank==0)
-                and projection.get('cohort_content_passes')==1
-                and type(projection.get('local_payload_bytes_read_this_binding'))is int
-                and (projection['local_payload_bytes_read_this_binding']>0 if rank==0 else
-                     projection['local_payload_bytes_read_this_binding']==0)
-                and projection.get('cohort_hashes_reused_this_binding')==0
-                and projection.get('manifest_sha256')==registration['binding']['manifest_sha256'],
-                'window source content provenance is not the actual shared rank-zero pass')
         registrations.append(registration)
         startups.append(startup)
         native_rows.append(native)

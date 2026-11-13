@@ -313,3 +313,30 @@ def test_actual_source37_requested_membership_is_not_capture_sequence():
         elif fault=='captured_reorder':cat['captured_keys'][0],cat['captured_keys'][1] = cat['captured_keys'][1],cat['captured_keys'][0]
         else:record['keys'][1]['accounting']['prior_bytes'] += 1
         with pytest.raises(ValueError):window.validate_capacity_proof(changed,retention=retention)
+
+
+@pytest.mark.parametrize('rank',[0,7])
+@pytest.mark.parametrize('capacity',[False,True])
+def test_shared_content_reader_uses_actual_producer_registration_shape(rank,capacity):
+    operation = {'capacity_contract':window.CAPACITY_CONTRACT} if capacity else {}
+    binding = {'manifest_sha256':'a'*64,'bytes_read_this_binding':4096}
+    projection = {'schema':'tensorfold.shared-execution-content-projection-v1','issuer_rank':0,
+        'local_authority_owned':rank==0,'cohort_content_passes':1,
+        'local_payload_bytes_read_this_binding':4096 if rank==0 else 0,
+        'cohort_hashes_reused_this_binding':0,'manifest_sha256':'a'*64,'retained_host_bytes':512}
+    registration = {'binding':binding,'numerics':{},'contents':{},'content_projection':projection}
+    if capacity:registration['capacity_projection']={}
+    window._validate_content_projection(registration,operation,rank)
+    for key,values in {'cohort_content_passes':[True,False,1.0,None],
+                      'cohort_hashes_reused_this_binding':[False,True,0.0,None],
+                      'retained_host_bytes':[True,False,0,-1,512.0,None],
+                      'local_payload_bytes_read_this_binding':[False,True,0.0,None],
+                      'issuer_rank':[False,True,0.0,None]}.items():
+        for invalid in values:
+            altered=copy.deepcopy(registration);altered['content_projection'][key]=invalid
+            with pytest.raises(ValueError):window._validate_content_projection(altered,operation,rank)
+    for key in ('content_projection', 'capacity_projection' if capacity else 'numerics'):
+        altered=copy.deepcopy(registration);altered.pop(key)
+        with pytest.raises(ValueError):window._validate_content_projection(altered,operation,rank)
+    altered=copy.deepcopy(registration);altered['unknown_projection']={}
+    with pytest.raises(ValueError):window._validate_content_projection(altered,operation,rank)

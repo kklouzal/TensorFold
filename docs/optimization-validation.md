@@ -2095,3 +2095,7 @@ Its bounded old/new retention forecast is included in ordinary host workspace
 before admission; no new collective, hash pass or materialized memory credit is
 introduced. Actual Source37 failure journals remain unchanged; their nullable
 unused diagnostic ledger fields are not the live integer-only ledger.
+
+A tool-only shared-content reader correction rejects boolean-as-integer
+provenance and validates the complete producer registration shape. The reviewed
+application source is unchanged; this guard does not require another image.
