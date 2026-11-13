@@ -190,31 +190,18 @@ staging or absorb.
 Full model continuation/output/PPL/MTP acceptance, graph behavior and all
 required-region capacity and end-to-end performance gates precede selection.
 
-<<<<<<< HEAD
-## Native span/State diagnostics
-=======
 ## Standalone native span/State diagnostics
->>>>>>> ad37ac69 (Integrate default-off funded G3 accepted-target prefill groups)
 
 The maintained `tools/v100_gdn_chunk64_trial.py --phase spans-state` is a
 separate bounded native diagnostic phase. It leaves the historical18 main
 numerical cases explicitly `unrun`; existing `full` and `nondefault-stream`
-<<<<<<< HEAD
 phases retain their procedures. The phase requires a matching
 application/GDN artifact, protected Compiler/OwnedArtifact
 closure, the maintained native envelope and a separate Root GPU/resource
 and health authorization. Source38's installed old core wrapper does not qualify
 this phase. No GPU, profiler or build is triggered by authoring or CPU controls.
-=======
-phases retain their procedures. The phase ran on Source39 commit361cb6b1, source UID
-3e69e36b7269ffb2a9d5919623d8d0845d8df7fa0e3675995b8a1f041771492b,
-image59d619d03387e6ac5bf4985cdbcbd71c117f4346a087a5354e2fc5ce6f5c6299.
-All seven cases and exact ownership/copy/retirement controls passed; its holder
-was removed and post-run health/lease closure retained. The actual milestone
-is `onecat-integration-20261113-v39/gdn-spans-state-proposal-v1/Root-native-spans-state-actual-v1.json`
-under the host build cache. The new group path still needs its own matching
-artifact, generic Host enclosure and separate Root GPU/resource/health grant. No GPU, profiler or build is triggered by authoring or CPU controls.
->>>>>>> ad37ac69 (Integrate default-off funded G3 accepted-target prefill groups)
+The new group path requires its own matching artifact, native group controls
+and separate GPU/resource authorization; the standalone result does not qualify it.
 
 The finite census is `(rows,cut)`:63/31,64/3,65/1,129/63,129/64,129/65,
 131/65. Both independent owners fund maximum capacity131 once. Two real
@@ -247,7 +234,6 @@ publication and readonly initial-bank bits (with signed zero), within that
 consumer borrow only; the earlier two-span cases intentionally overwrite
 their original input bank. It is explicitly not a CUDA fault or substitute native math case.
 This phase requests no profiler, so its required reserved `--stream-trace-output`
-<<<<<<< HEAD
 path is unused and no stream trace is claimed.
 
 ### Actual component results, 2026-11-13
@@ -284,10 +270,6 @@ Owning receipts are `Root-native61-actual-milestone-v1.json` under the Source38
 under Source39's `gdn-spans-state-proposal-v1` packet in the build cache.
 These component results do not select G3 or Value8 for serving and provide no
 prefill/decode token/s, full-context capacity or model/PPL acceptance claim.
-=======
-path is unused and no stream trace is claimed. Source39 measured nonzero
-output/State errors against the CPU reference; no acceptance tolerance, model
-quality, full-context capacity or P3 qualification follows from the controls.
 
 ## Private accepted-target group integration (implemented, unqualified)
 
@@ -352,4 +334,3 @@ full24/full32 fit, closed G3 model/quality contract and all end-to-end P3 region
 remain unqualified. The single-frame API and seven-case native oracle remain
 available independently. No source implementation alone selects this mode for
 ordinary serving or provides numerical tolerance/quality acceptance.
->>>>>>> ad37ac69 (Integrate default-off funded G3 accepted-target prefill groups)
