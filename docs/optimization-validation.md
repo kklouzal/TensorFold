@@ -2002,3 +2002,16 @@ private-pool fields, while paired retention comparison includes only validated
 unchanged capacity/recovery promises. Focused CPU contract and preserved legacy/reader controls pass on genuine Source37
 SDK/application origins without an application overlay. Native/model capacity and
 quality remain unrun; no physical capacity or performance result is inferred.
+
+## Generic native Host CPU and memory-node allowance
+
+The existing `tensorfold.native-contract-host-v1` resources may include both
+`cpuset_cpus` and `cpuset_mems`, using sorted distinct integer ID lists (1–4,096
+IDs each, nonnegative signed-64-bit range). The pair is optional; a partial pair,
+invalid values, or an attempt to override the prepared model's sealed `numa`
+plan fails before Docker effects. The same Host create/inspect admission owns
+these masks for generic CPU and CUDA routes. Docker must admit the actual host
+CPU/node IDs; this software contract does not claim arbitrary hardware support
+or per-tensor placement. Source controls cover malformed masks, command binding,
+inspect mismatches and unchanged default/model behavior. Actual component GPU
+execution remains a separate gate with its own immutable image and authorization.

@@ -3110,3 +3110,13 @@ all-rank graph minimum, settled private graph ownership and issued retention.
 The shared proof validator distinguishes full 24-slot Q8 and 32-slot Q4 capacity;
 the C8 teacher operation remains explicitly 24-slot Q8. Focused CPU contract controls pass;
 actual Source37 capacity, numerical quality and performance remain separate gates.
+
+The private generic native-contract Host accepts optional paired resource fields
+`cpuset_cpus` and `cpuset_mems`: nonempty sorted distinct nonnegative integer ID
+lists, bounded to 4,096 entries each. It passes both masks to Docker before worker
+start and checks the inspected CPU/memory cgroup allowance. Omitted fields keep
+the existing quota-only behavior. The prepared model NUMA route retains its
+separate sealed-plan authority and rejects these competing fields. These masks
+restrict CPU and memory-node eligibility; they do not prove per-allocation NUMA
+residency or qualify a native GPU workload. The immediate required region is the
+owned SM70 component gate; other host topologies require actual resource admission.
