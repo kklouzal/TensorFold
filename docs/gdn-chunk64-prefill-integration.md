@@ -371,3 +371,23 @@ been collected or executed. A first combined gate preserved Ruff's read-only
 cache failure after the11 passes; a subsequent static-only gate fixed that
 procedure and passed scoped Ruff. Formatting retained exact ASTs. No numerical
 or native result follows from these CPU checks.
+
+The component observation additionally binds the three retained actual TVM
+callee modules with `get_function(..., query_imports=False)` and their unique
+`__tvm_ffi_` dynamic exports to the existing VMA-backed FD observer. It checks
+compiler-library bytes/SHA against the owned admission report. The pinned public
+`TempDirectory.set_keep_for_debug()` context keeps actual generated libraries
+pathname-backed through that proof and restores its prior flag in `finally`.
+Owned compiler inspection precedes the TileLang/TVM import; the extra cold hash
+pass is diagnostic overhead. There is no SDK patch or deleted-path relaxation.
+The proposal sets ordinary `TMPDIR=/cache`, retaining the debug objects and
+actual generated DSOs inside the same paid1GiB compiler cache before unmount;
+`/tmp` remains a separate2GiB process scratch grant.
+
+Every completed State cohort, its final chosen-order borrower, projections and
+parameters are released before the next allocation RHS. Each independent
+incumbent State/cut owner is likewise released after its CPU diagnostic copies
+complete. This prevents an uncharged two-cohort/two-baseline overlap. Retained
+Cut tensors remain owned until their exact-copy proof and positive completion.
+The seven new CPU evidence-boundary controls use explicit mock records; they
+validate refusal/protocol behavior and grant no native provider authority.

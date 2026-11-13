@@ -32,6 +32,8 @@ from tests.g3_packed_native_support import (
     observed_event,
     payload_bound,
 )
+from tools.v100_g3_native_observation import observe as observe_compiler
+from tools.v100_g3_native_observation import retained_jit_files
 from tools.v100_gdn_chunk64_trial import boundary_errors, half_epilogue_reference, reference, same_storage_bits
 from tools.worker_lifetime import Task, drain
 
@@ -110,6 +112,9 @@ def incumbent(states, before, projections, layers, lengths, family, device):
                 sums[:rows].cpu(),
                 baseline.rec[baseline.cur[index], index : index + 1].cpu(),
             )
+        # Each CPU diagnostic copy positively completed this baseline. Release
+        # its State/cut owners before allocating the next independent clone.
+        del baseline, points
         start += rows
     return results
 
@@ -254,133 +259,157 @@ def test_source41_real_packed_group_status_handoff_refusals_and_diagnostics(reco
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0):
         pytest.fail("this native gate requires the separately authorized actual SM70 GPU")
     data = load_input()
-    assert max(payload_bound(len(lengths))["total"] for lengths in SHAPES.values()) <= data["fixture_budget_bytes"]
-    device = torch.device("cuda", torch.cuda.current_device())
-    stream = torch.cuda.Stream(device=device)
-    with torch.cuda.stream(stream):
-        family = prepare_family(device)
-        prepared = adapter.prepare(
-            CAPACITY, device, workspace_budget_bytes=4936 * CAPACITY + 21, compiler=compiler(data), family=family
-        )
-        prepared.configure_groups(LAYERS, 32, host_budget_bytes=data["journal_host_budget_bytes"])
-        event = observed_event(prepared)
-    # Use the real existing handoff implementation on a genuinely compiled
-    # component. This is explicitly NOT bind_weights/adopt/world8 authority.
-    request = policy.Request.parse(
-        {
-            "policy": policy.POLICY,
-            "tensor_budget_bytes": 4936 * CAPACITY + 21,
-            "journal_host_budget_bytes": data["journal_host_budget_bytes"],
-            "cold_host_budget_bytes": 1,
-            "warmup_device_budget_bytes": 5752 * CAPACITY + 804656,
-            "cuda_home": data["cuda_home"],
-            "nvcc_sha256": data["nvcc_sha256"],
-            "artifact": data["artifact"],
-        }
-    )
-    capability = policy.Owner(request, {"scope": "component handoff only"})
-    capability.prepared = prepared
-    records = []
-
-    def actor():
-        torch.cuda.set_device(device)
-        with torch.inference_mode(), torch.cuda.stream(stream):
-            capability.handoff_to_current_thread()
-            assert prepared.core.owner is threading.current_thread()
-            for codec in ("int8", ISO_NAME):
-                for name, lengths in SHAPES.items():
-                    generator = torch.Generator(device=device).manual_seed(20261113 + len(lengths))
-                    states = [make_state(device, codec, index, generator) for index in range(len(lengths))]
-                    layers = source_layers(device, generator)
-                    projections = (
-                        torch.randn(LAYERS, CAPACITY, 2060, device=device, dtype=torch.float16, generator=generator)
-                        * 0.125
-                    )
-                    for iteration in range(2):
-                        chosen = states if iteration == 0 else list(reversed(states))
-                        sizes = lengths if iteration == 0 else tuple(reversed(lengths))
-                        one_frame(
-                            prepared, chosen, sizes, layers, projections, event, iteration, codec, name, records, data
-                        )
-            # Real epoch transition retires an unsubmitted group, making its
-            # old frame unusable; no counter is manually reset backwards.
-            states = states[:2]
-            segs, cuts = pack(states, (2, 3))
-            stale = prepared.begin_group(segs, cuts, cut_budget_bytes=adapter.cut_bytes(LAYERS, len(cuts)))
-            states[0].begin_sequence_generation()
-            with pytest.raises(RuntimeError, match="not live"):
-                stale.authorize(states[0], 0, 0, 2, stale.cuts[0])
-            segs, cuts = pack(states, (2, 3))
-            with pytest.raises(MemoryError):
-                prepared.begin_group(segs, cuts, cut_budget_bytes=0)
-            cuts[0].rec, cuts[0].conv = states[1].rec[0], states[1].conv
-            with pytest.raises(ValueError, match="disjoint"):
-                prepared.begin_group(segs, cuts, cut_budget_bytes=adapter.cut_bytes(LAYERS, len(cuts)))
-            assert prepared.active is None
-            # Controlled real codec status failure; the original checker owns
-            # its latch/pending transition, not the diagnostic observer.
-            segs, cuts = pack(states, (2, 3))
-            failed = prepared.begin_group(segs, cuts, cut_budget_bytes=adapter.cut_bytes(LAYERS, len(cuts)))
-            failed.target_started()
-            for state, _, _ in segs:
-                state.kv_begin()
-            waits = event.synchronize_calls
-            for layer, g in enumerate(layers):
-                for state, start, end in segs:
-                    failed.submit(
-                        state,
-                        layer,
-                        projections[layer, start:end],
-                        g.conv,
-                        g.dt_bias,
-                        g.norm,
-                        1e-6,
-                        torch.empty(end - start, 768, device=device, dtype=torch.float16),
-                        torch.empty(end - start, 24, device=device),
-                        a_log=g.a_log,
-                        a_neg=g.a_neg,
-                        at=start,
-                    )
-            failed.seal()
-            states[0].kv_status[0].fill_(1)
-            try:
-                forward._kv_check(segs, comm=None)
-            except KVNumericError as primary:
-                failed.fail(primary)
-                assert event.synchronize_calls == waits
-                assert all(state._history_error is state._kv_error is primary for state in states)
-                assert prepared.active is failed and not failed.validated and not failed.retired
-                with pytest.raises(KVNumericError) as caught:
-                    failed.wait_native_reuse()
-                assert caught.value is primary and prepared.active is failed
-            else:
-                pytest.fail("actual codec checker ignored the controlled numeric status")
-
-    task = Task(actor, name="g3-native-group-actor")
-    primary = None
-    try:
-        task.start()
-    except BaseException as error:  # noqa: BLE001 - drain the owned task before propagating startup failure.
-        primary = error
-    drain([task], primary=primary)
-    assert len(records) == 12
-    record_property(
-        "g3_packed_native",
-        json.dumps(
+    selected_compiler = compiler(data)
+    with retained_jit_files(selected_compiler):
+        assert max(payload_bound(len(lengths))["total"] for lengths in SHAPES.values()) <= data["fixture_budget_bytes"]
+        device = torch.device("cuda", torch.cuda.current_device())
+        stream = torch.cuda.Stream(device=device)
+        with torch.cuda.stream(stream):
+            family = prepare_family(device)
+            prepared = adapter.prepare(
+                CAPACITY, device, workspace_budget_bytes=4936 * CAPACITY + 21, compiler=selected_compiler, family=family
+            )
+            prepared.configure_groups(LAYERS, 32, host_budget_bytes=data["journal_host_budget_bytes"])
+            event = observed_event(prepared)
+        # Use the real existing handoff implementation on a genuinely compiled
+        # component. This is explicitly NOT bind_weights/adopt/world8 authority.
+        request = policy.Request.parse(
             {
-                "cases": records,
-                "fixture_bound": payload_bound(32),
-                "image": data["image_id"],
-                "source_uid": data["source_uid"],
-                "native_half_elf": str(Path(prepared.frontend.module.__file__)),
-                "native_half_sha256": hashlib.sha256(Path(prepared.frontend.module.__file__).read_bytes()).hexdigest(),
-                "native_incumbent_elf": str(Path(gdn_native.extension().__file__)),
-                "native_incumbent_sha256": hashlib.sha256(
-                    Path(gdn_native.extension().__file__).read_bytes()
-                ).hexdigest(),
-                "quality_acceptance": False,
-                "performance_qualified": False,
-                "actual_policy_adoption": "NOT EXERCISED; separate realTP8 HTTP/owned-launcher gate required",
+                "policy": policy.POLICY,
+                "tensor_budget_bytes": 4936 * CAPACITY + 21,
+                "journal_host_budget_bytes": data["journal_host_budget_bytes"],
+                "cold_host_budget_bytes": 1,
+                "warmup_device_budget_bytes": 5752 * CAPACITY + 804656,
+                "cuda_home": data["cuda_home"],
+                "nvcc_sha256": data["nvcc_sha256"],
+                "artifact": data["artifact"],
             }
-        ),
-    )
+        )
+        capability = policy.Owner(request, {"scope": "component handoff only"})
+        capability.prepared = prepared
+        records = []
+
+        def actor():
+            torch.cuda.set_device(device)
+            with torch.inference_mode(), torch.cuda.stream(stream):
+                capability.handoff_to_current_thread()
+                assert prepared.core.owner is threading.current_thread()
+                for codec in ("int8", ISO_NAME):
+                    for name, lengths in SHAPES.items():
+                        generator = torch.Generator(device=device).manual_seed(20261113 + len(lengths))
+                        states = [make_state(device, codec, index, generator) for index in range(len(lengths))]
+                        layers = source_layers(device, generator)
+                        projections = (
+                            torch.randn(LAYERS, CAPACITY, 2060, device=device, dtype=torch.float16, generator=generator)
+                            * 0.125
+                        )
+                        for iteration in range(2):
+                            chosen = states if iteration == 0 else list(reversed(states))
+                            sizes = lengths if iteration == 0 else tuple(reversed(lengths))
+                            one_frame(
+                                prepared,
+                                chosen,
+                                sizes,
+                                layers,
+                                projections,
+                                event,
+                                iteration,
+                                codec,
+                                name,
+                                records,
+                                data,
+                            )
+                        # one_frame completed the real event/status retirement and
+                        # every CPU diagnostic transfer. Drop all cohort borrowers
+                        # BEFORE the next allocation RHS, avoiding two paid cohorts.
+                        del chosen, states, layers, projections
+                generator = torch.Generator(device=device).manual_seed(20261114)
+                states = [make_state(device, ISO_NAME, index, generator) for index in range(2)]
+                layers = source_layers(device, generator)
+                projections = (
+                    torch.randn(LAYERS, CAPACITY, 2060, device=device, dtype=torch.float16, generator=generator) * 0.125
+                )
+                # Real epoch transition retires an unsubmitted group, making its
+                # old frame unusable; no counter is manually reset backwards.
+                segs, cuts = pack(states, (2, 3))
+                stale = prepared.begin_group(segs, cuts, cut_budget_bytes=adapter.cut_bytes(LAYERS, len(cuts)))
+                states[0].begin_sequence_generation()
+                with pytest.raises(RuntimeError, match="not live"):
+                    stale.authorize(states[0], 0, 0, 2, stale.cuts[0])
+                segs, cuts = pack(states, (2, 3))
+                with pytest.raises(MemoryError):
+                    prepared.begin_group(segs, cuts, cut_budget_bytes=0)
+                cuts[0].rec, cuts[0].conv = states[1].rec[0], states[1].conv
+                with pytest.raises(ValueError, match="disjoint"):
+                    prepared.begin_group(segs, cuts, cut_budget_bytes=adapter.cut_bytes(LAYERS, len(cuts)))
+                assert prepared.active is None
+                # Controlled real codec status failure; the original checker owns
+                # its latch/pending transition, not the diagnostic observer.
+                segs, cuts = pack(states, (2, 3))
+                failed = prepared.begin_group(segs, cuts, cut_budget_bytes=adapter.cut_bytes(LAYERS, len(cuts)))
+                failed.target_started()
+                for state, _, _ in segs:
+                    state.kv_begin()
+                waits = event.synchronize_calls
+                for layer, g in enumerate(layers):
+                    for state, start, end in segs:
+                        failed.submit(
+                            state,
+                            layer,
+                            projections[layer, start:end],
+                            g.conv,
+                            g.dt_bias,
+                            g.norm,
+                            1e-6,
+                            torch.empty(end - start, 768, device=device, dtype=torch.float16),
+                            torch.empty(end - start, 24, device=device),
+                            a_log=g.a_log,
+                            a_neg=g.a_neg,
+                            at=start,
+                        )
+                failed.seal()
+                states[0].kv_status[0].fill_(1)
+                try:
+                    forward._kv_check(segs, comm=None)
+                except KVNumericError as primary:
+                    failed.fail(primary)
+                    assert event.synchronize_calls == waits
+                    assert all(state._history_error is state._kv_error is primary for state in states)
+                    assert prepared.active is failed and not failed.validated and not failed.retired
+                    with pytest.raises(KVNumericError) as caught:
+                        failed.wait_native_reuse()
+                    assert caught.value is primary and prepared.active is failed
+                else:
+                    pytest.fail("actual codec checker ignored the controlled numeric status")
+
+        task = Task(actor, name="g3-native-group-actor")
+        primary = None
+        try:
+            task.start()
+        except BaseException as error:  # noqa: BLE001 - drain the owned task before propagating startup failure.
+            primary = error
+        drain([task], primary=primary)
+        assert len(records) == 12
+        record_property("g3_actual_compiler_VMA_FDs", json.dumps(observe_compiler(prepared)))
+        record_property(
+            "g3_packed_native",
+            json.dumps(
+                {
+                    "cases": records,
+                    "fixture_bound": payload_bound(32),
+                    "image": data["image_id"],
+                    "source_uid": data["source_uid"],
+                    "native_half_elf": str(Path(prepared.frontend.module.__file__)),
+                    "native_half_sha256": hashlib.sha256(
+                        Path(prepared.frontend.module.__file__).read_bytes()
+                    ).hexdigest(),
+                    "native_incumbent_elf": str(Path(gdn_native.extension().__file__)),
+                    "native_incumbent_sha256": hashlib.sha256(
+                        Path(gdn_native.extension().__file__).read_bytes()
+                    ).hexdigest(),
+                    "quality_acceptance": False,
+                    "performance_qualified": False,
+                    "actual_policy_adoption": "NOT EXERCISED; separate realTP8 HTTP/owned-launcher gate required",
+                }
+            ),
+        )
