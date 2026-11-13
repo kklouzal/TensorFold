@@ -136,3 +136,16 @@ def test_native_owner_configuration_passes_only_explicit_aten_layout(monkeypatch
     owner.configure_native_family(preparation.ATEN_KERNEL_FAMILY, aten_panel_rows=2, **options)
     assert captured == [(4,2,'cpu',{} if query_layout is None else {'query_layout':query_layout})]
     assert owner.native_kernel_family == preparation.ATEN_KERNEL_FAMILY and owner._native_family_configured
+
+
+def test_head_row_selector_does_not_admit_iso4_to_q8_owner(monkeypatch):
+    from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+    monkeypatch.setattr(backend, 'OwnerTiles', lambda *a, **k:pytest.fail('Iso4 entered a Q8 tile owner'))
+    owner = object.__new__(OwnerBuffers)
+    owner._native_family_configured, owner.native_states, owner._native_pending = False, None, False
+    owner.rows, owner.heads, owner.head_dim, owner.prefill, owner.device = 4, 3, 256, True, 'cpu'
+    owner.native_pair = NS(key=NS(bits=4,codec=10),value=NS(bits=4,codec=10))
+    with pytest.raises(ValueError, match='homogeneous original Q8'):
+        owner.configure_native_family(preparation.ATEN_KERNEL_FAMILY, aten_panel_rows=2,
+            aten_query_layout=backend.HEAD_QUERY_LAYOUT)
+    assert not owner._native_family_configured

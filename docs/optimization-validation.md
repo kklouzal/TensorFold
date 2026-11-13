@@ -216,6 +216,20 @@ an installation of the xFormers wheel. Native numerical/stream/capture,
 whole-model/MTP/quality, actual all-rank residency and matched P3 gates remain
 pending. The existing raw LSE mass-loss counterexample remains required.
 
+The maintained native gates in `tests/cuda/test_sm70_attention_backends.py` and
+`tests/cuda/test_sm70_aten_owner_attention.py` now include the original and
+fixed12 layouts. They retain the existing exact integer/uniform-value oracle
+and within-layout live-row bit contract, add singleton LSE head-order and
+future-poison QSA visibility checks, and record cross-layout random differences
+without a fitted tolerance. Capture/nondefault-stream and output storage checks
+remain component gates. Registered Q8 and codec10 decoded working operands are
+covered at the primitive boundary; this does not widen the Q8-only ATen owner
+to Iso4. The source/control preparation is unrun on GPU and requires a matching
+Source33 image plus the independently cleared G3 application admission contract.
+Run it through the existing closed `v100_native_contract_host.py` and driver
+with actual image/source/SDK/FD/native identities after a separate resource
+lease; historical component passes do not qualify these added cases.
+
 ## Private sealed Flash attention owner
 
 `flash-v100-q8-normalized-lse-owner-v1` is an explicit unqualified attention

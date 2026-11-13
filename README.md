@@ -146,6 +146,9 @@ operator. It retains required LSE, the shared visible-key mask, empty/nonfinite
 publication and conservative resource credit. Other tile regimes keep native
 GQA. It is a separate numerical layout selection with native/model/quality/P3
 qualification pending; no new library or provider is introduced.
+Its maintained native controls now cover both layouts, shared QSA visibility,
+LSE head order, streams/capture and decoded codec operands. These added controls
+remain unrun on GPU; the ATen owner retains its Q8-only admission contract.
 
 The explicit private `flash-v100-q8-normalized-lse-owner-v1` trial now has typed
 preparation and sealed campaign staging. `flash_tiles` binds a panel size,
