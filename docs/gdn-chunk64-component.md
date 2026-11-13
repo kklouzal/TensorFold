@@ -166,6 +166,8 @@ reviewed Python07827c6/772f65b pins, the exact approved DictAttrs before/after
 member, packaging proposal/producer/tool/recipe-input/image identities and
 the embedded provenance member. It permits this one reviewed change, not an
 arbitrary Python patch or unknown source tree.
+The registered derived-provenance member cannot be admitted under v1 by
+dropping the derivation field; valid single-build v1 selections remain unchanged.
 
 V2 requires the explicit retained `--owned-native-base-wheel` in addition to
 the five existing selection flags. V1 rejects that unused extra selection.

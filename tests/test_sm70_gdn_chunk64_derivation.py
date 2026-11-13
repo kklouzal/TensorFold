@@ -157,6 +157,9 @@ def test_v1_rejects_derivation_fields_and_v2_requires_retained_base(derived, mon
     value["schema"] = artifact.SCHEMA
     with pytest.raises(ValueError):
         artifact.validate(value)
+    value.pop("derivation")
+    with pytest.raises(ValueError, match="explicit v2"):
+        artifact.validate(value)
     selected = selection(derived, monkeypatch)
     missing = artifact.OwnedArtifact(selected.attestation, selected.attestation_bytes,
                                     selected.attestation_sha256, selected.wheel, selected.hash_byte_credit)

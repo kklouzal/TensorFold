@@ -231,6 +231,8 @@ def validate(value):
         _extent(value["evidence"][name])
     if value["schema"] == DERIVED_SCHEMA:
         _validate_derivation(value)
+    elif PROVENANCE_MEMBER in value["tilelang"]["installed_members"]:
+        raise ValueError("G3 Python-derived wheel requires its explicit v2 provenance chain")
     return value
 
 
