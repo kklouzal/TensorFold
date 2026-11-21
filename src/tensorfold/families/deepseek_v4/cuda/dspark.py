@@ -33,8 +33,10 @@ from .round_sampling import compact_packet
 from .target import Step
 
 MAX_DEPTH = 5
-# Depth by batch bucket (upper bound of streams -> drafted tokens a round): ds41-dspark3 sweep (see the recipe).
-DEPTH_TABLE = ((1, 3), (4, 3), (8, 2), (16, 2), (32, 1))
+# Depth by batch bucket (upper bound of streams -> drafted tokens a round), from the ds41-dspark3 sweep (4K screen,
+# 180 W): C1 decode 63 -> 85 / 112 / 132 tok/s at D1 / D2 / D3; C8 28 -> 26 / 29 / 31; C16 18 -> 15 / 17 / 17;
+# C32 11 -> 8.5 / 9.6 / 12 with prefill -33..-40% under load. Buckets past 8 streams verify no drafts (depth 0).
+DEPTH_TABLE = ((8, 3), (32, 0))
 
 
 def depth_for(bucket: int, fixed: int | None) -> int:
@@ -159,6 +161,17 @@ class Drafter:
         self.graphs = False
         self.capture_seconds = 0.0
         self.graph_bytes = 0
+
+    @staticmethod
+    def state_bytes(slots: int, layers: int, c2_layers: int) -> int:
+        """Device bytes ``attach`` allocates (bounded above): the draft window ring and the verify state."""
+        from .dspark_head import RING
+        from .speculation import MAX_ROWS
+        from . import dspark_weights as dw
+        j = MAX_ROWS + 2
+        ring = slots * dw.STAGES * RING * 512 * 2
+        spec = layers * slots * MAX_ROWS * 512 * 2 + c2_layers * slots * j * (2 * 512 * 4 + 8) + slots * (j * 32 + 16)
+        return ring + spec + (16 << 20)
 
     def attach(self, target) -> None:
         from .dspark_head import DSparkHead

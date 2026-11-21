@@ -155,7 +155,11 @@ class DS41Engine:
         index_context = self.context + (MAX_ROWS if self.drafter is not None else 0)
         # (DSpark round graphs measured 1732 MiB for 48 shapes, f1: inside the same per-graph bound)
         graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(shape_keys(slots, index_context)) if capture else 0
-        pages = max(1, (int(every.min()) - RESERVE - graph_bytes - ring_bytes) // page_bytes)
+        drafter_bytes = 0
+        if self.drafter is not None:          # the head's ring and the verify state, allocated after the pool
+            c2_layers = sum(1 for l in g.kv_sources if g.compress_ratios[l] == 2)
+            drafter_bytes = self.drafter.state_bytes(self.slots, g.layers, c2_layers)
+        pages = max(1, (int(every.min()) - RESERVE - graph_bytes - ring_bytes - drafter_bytes) // page_bytes)
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=max_tokens,
                              context=index_context, engram=self.engram, device=device, lattice=lattice)
         if self.drafter is not None:
