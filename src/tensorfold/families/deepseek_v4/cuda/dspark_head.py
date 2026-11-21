@@ -1,0 +1,250 @@
+"""DeepSeek-V4.1-Flash-1017 DSpark head (3 stages, block 5) on one SM70 rank of the TP8 x (ETP4 x EP2) lane.
+
+Port of 1Cat-vLLM 4d57473d ``vllm/models/deepseek_v41/dspark.py`` (V41DraftModel / V41DraftAttention /
+V41DraftMoE / DSparkDeepseekV41ForCausalLM), ``markov_fused.py`` and the DSpark parts of
+``vllm/v1/spec_decode/{dspark,dflash}.py`` + ``utils.copy_and_expand_dflash_inputs_kernel`` (SAMPLE_FROM_ANCHOR).
+Kernels are the vendored 1Cat Triton kernels (``.kernels``: mHC, RoPE/QDQ, router, sink softmax, SwiGLU, Markov)
+and the TensorFold MXFP4 expert op (``tensorfold.cuda.sm70.mxfp4_ds41``).
+
+Equations (upstream):
+- context rows (target-verified tokens at positions t): ``states = main_norm(main_proj(taps))`` with
+  ``taps = cat(mean_hc(h_37), mean_hc(h_38), mean_hc(h_39)) * 2^-6`` in FP16, h_i the FP32 HC residual entering
+  target layer i (pre-block, ``DeepseekV41TextConfig.eagle_aux_hidden_state_layer_ids == dspark_target_layer_ids``);
+  per stage ``kv = qdq(rope(kv_norm(wkv(states)), t))`` is stored in that stage's window at t. The context rows are
+  NOT run through the draft stages.
+- proposal for anchor a (the target's newly sampled token) at position p: query ids [a, noise x4] at p..p+4,
+  embedded with the TARGET embedding, HC-expanded (4 FP32 streams, pre=[1,0,0,0]); each stage is V41Block's
+  unfused order (attention collapse uses the previous sub-layer's pre-mix); attention is non-causal over the 128
+  window rows p-128..p-1 plus the 5 query KVs (own sinks, MQA latent 512, scale 512^-0.5); MoE = 128 experts top-3
+  (sqrtsoftplus, scale 1.5) + shared expert, partials summed in FP32. Output ``h = collapse_hc(hidden, pre)``
+  (FP32, unnormalized); logits = TARGET head(fp16(norm(h))); all 5 rows are sampled: row j proposes the token at
+  p+1+j. Markov: ``logits_j + W_head @ embed(prev_j)`` with prev_0 = a, prev_j = draft_{j-1}; greedy = argmax
+  (lowest index on ties). Confidence logit_j = ``w_conf . cat(h_j, embed(prev_j))``.
+TensorFold changes, recorded:
+- TP8 dense/attention (8 heads, 1 output group per rank) and ETP4 x EP2 experts instead of TP4; every cross-rank sum
+  in FP32 rounded once (``Comm.sum``). Upstream's routed and shared partials meet in one FP32 all-reduce (kept).
+- Window: a per-slot ring [slots, 3, 256, 512] FP16 indexed by position mod 256 instead of the paged draft cache
+  (same rows; reads p-128..p-1 only). Rows of rejected positions may stay in the ring: they lie at >= p and are
+  never read before being overwritten. Positions past 16K rotate on the fly (upstream VLLM_V41_PACKED_KV=1 mode).
+- Requests are batched: B requests x 5 rows in one pass; row-sensitive reductions (RMS norms, mHC and gate FP32
+  projections) run per request (<= 5 rows) so every row has upstream's M<=6 reduction boundaries.
+- Markov embedding in its exact BF16 (upstream rounds it to FP16: 1 flushed, ~350 rounded values, see the audit).
+- MXFP4 experts: exact weight decode, FP32 accumulation (see mxfp4_ds41; the dp4a Q8 mode is an A/B option).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+
+from . import dspark_weights as dw
+
+RING = 256
+WINDOW = 128
+TAP_SCALE = 2.0 ** -6
+EPS = 1e-20
+
+
+class LocalComm:
+    """world == 1: the FP32 'sum' is the identity (the partial is already the total)."""
+
+    def sum(self, partial, dtype=None):
+        return partial.float().to(dtype or partial.dtype)
+
+
+@dataclass
+class Proposal:
+    tokens: torch.Tensor         # int64 [B, 5] drafts (positions p+1 .. p+5)
+    logits: torch.Tensor         # FP32 [B, 5, V] Markov-corrected logits (None on the fused greedy path)
+    confidence: torch.Tensor     # FP32 [B, 5] confidence logits (sigmoid = conditional acceptance estimate)
+    hidden: torch.Tensor         # FP32 [B, 5, 5120] collapsed draft hidden (diagnostics/tests)
+
+
+class DSparkHead:
+    def __init__(self, w: dw.DSparkWeights, *, slots: int, comm=None, device="cuda", q8_experts=False):
+        from .kernels import quant_rope
+        from .kernels.markov_fused import MarkovGreedy
+        self.w, self.comm = w, comm or LocalComm()
+        if w.layout.world > 1 and comm is None:
+            raise ValueError("a TP8 DSpark head needs the lane's 8-rank FP32 communicator")
+        self.device = torch.device(device)
+        self.q8 = bool(q8_experts)
+        self.rope = quant_rope.rope_table(device=self.device)
+        self.ring = torch.zeros(slots, dw.STAGES, RING, 512, dtype=torch.float16, device=self.device)
+        self.markov = MarkovGreedy(w.markov_head, w.markov_embed, steps=dw.BLOCK)
+        self.first = w.first_expert
+        self.local = len(w.layout.experts)
+
+    # ------------------------------------------------------------------ small pieces (upstream V41Norm etc.)
+    @staticmethod
+    def _rows(fn, rows, *args, chunk=dw.BLOCK):
+        """fn over row chunks of <= 5 rows (one request): ``rows`` is a tensor or a tuple of row-aligned tensors,
+        ``args`` are shared; tuple results are concatenated per component."""
+        rows = rows if isinstance(rows, tuple) else (rows,)
+        n = rows[0].shape[0]
+        if n <= chunk:
+            return fn(*rows, *args)
+        parts = [fn(*(r[a:a + chunk].contiguous() for r in rows), *args) for a in range(0, n, chunk)]
+        if isinstance(parts[0], tuple):
+            return tuple(torch.cat(p) for p in zip(*parts))
+        return torch.cat(parts)
+
+    @staticmethod
+    def _norm1(x, weight):
+        from .kernels.norm import short_rms_norm
+        if (x.dtype == torch.float16 and x.ndim == 2 and 1 <= x.shape[0] <= 6 and x.shape[1] in (128, 512, 1280, 5120)
+                and x.is_contiguous()):
+            return short_rms_norm(x, weight, EPS)
+        values = x.float()
+        return (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + EPS) * weight).to(x.dtype)
+
+    def _norm(self, x, weight):
+        return self._rows(self._norm1, x.contiguous(), weight)
+
+    @staticmethod
+    def _linear(x, weight):
+        return torch.matmul(x, weight.t())
+
+    # ------------------------------------------------------------------ context (precompute_and_store_context_kv)
+    def combine(self, taps):
+        """FP16 [T, 15360] pre-scaled taps (2^-6) -> FP16 [T, 5120] draft context states."""
+        if taps.dtype != torch.float16 or taps.ndim != 2 or taps.shape[1] != 3 * dw.HIDDEN:
+            raise ValueError("DSpark taps are FP16 [T, 3 * 5120] (layers 37, 38, 39 HC means times 2^-6)")
+        # all rows at once, as upstream (V41Norm's short kernel for <= 6 rows, FP32 torch otherwise)
+        return self._norm1(self._linear(taps.contiguous(), self.w.main_proj), self.w.main_norm)
+
+    def context_kv(self, states, positions):
+        """Per stage FP16 [T, 512] window rows for context states at positions."""
+        from .kernels import quant_rope as qr
+        return [qr.attention_qdq(qr.apply_rope(self._norm1(self._linear(states, s.wkv), s.kv_norm), positions,
+                                               self.rope)) for s in self.w.stages]
+
+    def insert_context(self, slots, taps, positions):
+        """Store context rows: slots int64 [T] (one slot per row), FP16 taps [T, 15360], positions int64 [T]."""
+        if not (slots.shape == positions.shape == (taps.shape[0],)):
+            raise ValueError("DSpark context rows need one slot and position per tap row")
+        rows = self.context_kv(self.combine(taps), positions)
+        at = positions % RING
+        for i, kv in enumerate(rows):
+            self.ring[slots, i, at] = kv
+
+    def reset_slot(self, slot):
+        self.ring[slot].zero_()
+
+    # ------------------------------------------------------------------ one stage
+    def _attention(self, s, x, positions, slots, anchor_pos):
+        from .kernels import quant_rope as qr
+        from .kernels.attention_ops import _attend_fused
+        n = x.shape[0]
+        heads = s.sink.shape[0]
+        qrow = self._norm(self._linear(x, s.wq_a), s.q_norm)
+        q = qr.apply_rope(self._linear(qrow, s.wq_b).view(n, heads, 512).contiguous(), positions, self.rope)
+        kv = qr.attention_qdq(qr.apply_rope(self._norm(self._linear(x, s.wkv), s.kv_norm), positions, self.rope))
+        b = slots.shape[0]
+        at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=x.device)        # [B, 128]
+        window = self.ring[slots[:, None], s.index, at % RING]                            # [B, 128, 512]
+        window = torch.where((at >= 0)[..., None], window, torch.zeros((), dtype=window.dtype, device=x.device))
+        queries = kv.view(b, dw.BLOCK, 512)
+        keys = torch.cat((window, queries), 1)                                            # [B, 133, 512]
+        keys = keys[:, None].expand(b, dw.BLOCK, WINDOW + dw.BLOCK, 512).reshape(n, WINDOW + dw.BLOCK, 512)
+        unused = (at < 0)[:, None].expand(b, dw.BLOCK, WINDOW)
+        unused = torch.cat((unused, torch.zeros(b, dw.BLOCK, dw.BLOCK, dtype=torch.bool, device=x.device)), -1)
+        unused = unused.reshape(n, WINDOW + dw.BLOCK).contiguous()
+        scores = torch.empty(n, heads, WINDOW + dw.BLOCK, dtype=torch.float32, device=x.device)
+        out = torch.empty_like(q)
+        _attend_fused(q, keys.contiguous(), unused, 512 ** -0.5, s.sink, out, scores)
+        out = qr.apply_rope(out, positions, self.rope, inverse=True)
+        out = qr.attention_qdq(out.reshape(n, s.wo_a.shape[0], -1).contiguous())
+        projected = torch.bmm(out.transpose(0, 1), s.wo_a.transpose(1, 2)).transpose(0, 1).reshape(n, -1)
+        return self.comm.sum(self._linear(projected, s.wo_b))
+
+    def _moe(self, s, x):
+        from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
+        from .kernels.activations import swiglu
+        from .kernels.mhc import fp32_projection
+        from .kernels.router import route_topk
+        logits = self._rows(fp32_projection, x.contiguous(), s.gate)
+        probs, ids = route_topk(logits, s.gate_bias, dw.TOP_K, 1.5)
+        local = ids - self.first
+        mine = (local >= 0) & (local < self.local)
+        local = torch.where(mine, local, torch.full_like(local, -1)).to(torch.int32).contiguous()
+        routed = mx.experts(x.contiguous(), local, probs.contiguous(), s.exp_gate, s.exp_gate_scale, s.exp_up,
+                            s.exp_up_scale, s.exp_down, s.exp_down_scale, q8=self.q8)
+        shared = self._linear(swiglu(self._linear(x, s.sh_gate), self._linear(x, s.sh_up)), s.sh_down)
+        return self.comm.sum(routed.float() + shared.float())
+
+    def _stage(self, s, hidden, positions, previous_pre, slots, anchor_pos):
+        from .kernels.mhc import collapse_hc, expand_hc
+        hc = s.hc
+        pre, post, comb = self._rows(self._mixes, hidden, hc["attn_fn"], hc["attn_scale"], hc["attn_base"])
+        inputs = self._rows(collapse_hc, (hidden, previous_pre), s.attn_norm)
+        hidden = expand_hc(self._attention(s, inputs, positions, slots, anchor_pos), hidden, post, comb)
+        next_pre, post, comb = self._rows(self._mixes, hidden, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"])
+        inputs = self._rows(collapse_hc, (hidden, pre), s.ffn_norm)
+        return expand_hc(self._moe(s, inputs), hidden, post, comb), next_pre
+
+    @staticmethod
+    def _mixes(hidden, fn, scale, base):
+        from .kernels.mhc import hc_mixes
+        return hc_mixes(hidden, fn, scale, base)
+
+    # ------------------------------------------------------------------ proposal
+    def forward(self, anchors, anchor_pos, slots, embed):
+        """Draft hidden for B requests: anchors int64 [B], anchor positions int64 [B] (the anchor's own position),
+        slots int64 [B]; ``embed(ids [B*5]) -> FP16 [B*5, 5120]`` is the target embedding."""
+        from .kernels.mhc import collapse_hc
+        b = anchors.shape[0]
+        ids = torch.full((b, dw.BLOCK), dw.NOISE, dtype=torch.int64, device=self.device)
+        ids[:, 0] = anchors
+        positions = (anchor_pos[:, None] + torch.arange(dw.BLOCK, device=self.device)).reshape(-1)
+        x = embed(ids.reshape(-1))
+        if x.dtype != torch.float16 or x.shape != (b * dw.BLOCK, dw.HIDDEN):
+            raise ValueError("the target embedding callback returns FP16 [B*5, 5120]")
+        hidden = x.float()[:, None].expand(-1, 4, -1).contiguous()
+        pre = torch.zeros(b * dw.BLOCK, 4, dtype=torch.float32, device=self.device)
+        pre[:, 0] = 1
+        for s in self.w.stages:
+            hidden, pre = self._stage(s, hidden, positions, pre, slots, anchor_pos)
+        return self._rows(collapse_hc, (hidden, pre))            # FP32 [B*5, 5120], unnormalized
+
+    def head_input(self, h):
+        """fp16(norm(h)): the target head's input (upstream compute_logits)."""
+        return self._norm(h, self.w.norm).half()
+
+    def propose(self, anchors, anchor_pos, slots, embed, head, *, sampler=None):
+        """Draft 5 tokens per request. ``head(fp16 [N, 5120]) -> FP32 [N, V]`` full-vocabulary target logits.
+        ``sampler(logits FP32 [B, V], step) -> int64 [B]`` (None: greedy, upstream MarkovGreedy)."""
+        b = anchors.shape[0]
+        h = self.forward(anchors, anchor_pos, slots, embed)
+        base = head(self.head_input(h))
+        if base.shape != (b * dw.BLOCK, dw.VOCAB):
+            raise ValueError("the target head callback returns full-vocabulary logits [B*5, V]")
+        base = base.float().view(b, dw.BLOCK, dw.VOCAB)
+        tokens = torch.empty(b, dw.BLOCK, dtype=torch.int64, device=self.device)
+        corrected = None
+        if sampler is None:
+            for r in range(b):
+                tokens[r] = self.markov(base[r], anchors[r:r + 1])
+        else:
+            from .kernels.markov_fused import markov_bias
+            corrected = torch.empty_like(base)
+            prev = anchors
+            for step in range(dw.BLOCK):
+                row = self.w.markov_embed[prev.clamp(0, dw.VOCAB - 1)]
+                corrected[:, step] = base[:, step] + markov_bias(self.markov, row)
+                prev = sampler(corrected[:, step], step)
+                tokens[:, step] = prev
+        previous = torch.cat((anchors[:, None], tokens[:, :-1]), 1)
+        embeds = self.w.markov_embed[previous].float()
+        hidden = h.view(b, dw.BLOCK, dw.HIDDEN)
+        confidence = (torch.cat((hidden, embeds), -1) @ self.w.confidence.t()).squeeze(-1)
+        return Proposal(tokens, corrected, confidence, hidden)
+
+
+def greedy_accept(drafts, target_argmax):
+    """Exact greedy verification. drafts int64 [B, 5] (positions p+1..p+5); target_argmax int64 [B, 6] = the
+    target's argmax over its verify rows [anchor, d1..d5] at positions p..p+5. Returns accepted counts [B] (0..5):
+    the request emits d_1..d_k then target_argmax[:, k] (the bonus / next anchor)."""
+    match = (drafts == target_argmax[:, :-1]).to(torch.int64)
+    return match.cumprod(1).sum(1)
