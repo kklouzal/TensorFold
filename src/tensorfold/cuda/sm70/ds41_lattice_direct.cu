@@ -28,17 +28,17 @@ template <int Type>
 struct Fmt;
 template <>
 struct Fmt<16> {  // IQ2_XXS
-  static constexpr int kBlock = 66, kGroup = 32;
+  static constexpr int kBlock = 66, kGroup = 32, kGrid = 2048;
   __device__ static const uint8_t* grid() { return turbomind::gemm::lattice_grid_16; }
 };
 template <>
 struct Fmt<17> {  // IQ2_XS
-  static constexpr int kBlock = 74, kGroup = 16;
+  static constexpr int kBlock = 74, kGroup = 16, kGrid = 4096;
   __device__ static const uint8_t* grid() { return turbomind::gemm::lattice_grid_17; }
 };
 template <>
 struct Fmt<29> {  // IQ1_M (the IQ1_S/IQ1_M grid)
-  static constexpr int kBlock = 56, kGroup = 16;
+  static constexpr int kBlock = 56, kGroup = 16, kGrid = 16384;
   __device__ static const uint8_t* grid() { return turbomind::gemm::lattice_grid_19; }
 };
 
@@ -47,8 +47,9 @@ __device__ __forceinline__ uint32_t u16(const uint8_t* p) { return *reinterpret_
 // Eight decoded weights (four half2) of one octet: Transform_HMMA_SM70_Lattice<Type, G, 1, true>::apply's body for
 // one packet. `signs` (8 bits) for the IQ2 grids, `minus` (IQ1_M delta sign) otherwise.
 template <int Type>
-__device__ __forceinline__ void octet(int index, uint32_t signs, half2 factor, half2 scale, uint32_t (&f)[4]) {
-  const uint2 raw = __ldg(reinterpret_cast<const uint2*>(Fmt<Type>::grid() + index * 8));
+__device__ __forceinline__ void octet(const uint8_t* grid, int index, uint32_t signs, half2 factor, half2 scale,
+                                      uint32_t (&f)[4]) {
+  const uint2 raw = *reinterpret_cast<const uint2*>(grid + index * 8);
   const uint64_t table = uint64_t(raw.x) | (uint64_t(raw.y) << 32);
 #pragma unroll
   for (int i = 0; i < 8; i += 2) {
@@ -75,7 +76,8 @@ __device__ __forceinline__ uint32_t with_parity(uint32_t signs7) { return signs7
 // One group (kGroup columns starting at source column `col` of a staged row) -> kGroup / 8 octets, as the exact
 // transcode (GroupExact) + lattice decode compose: packets, sub-scale and d read from the original block.
 template <int Type>
-__device__ __forceinline__ void group(const uint8_t* row, int col, uint32_t (&f)[Fmt<Type>::kGroup / 8][4]) {
+__device__ __forceinline__ void group(const uint8_t* grid, const uint8_t* row, int col,
+                                      uint32_t (&f)[Fmt<Type>::kGroup / 8][4]) {
   const uint8_t* b = row + (col / 256) * Fmt<Type>::kBlock;
   const int sub = (col % 256) / Fmt<Type>::kGroup;
   if constexpr (Type == 16) {
@@ -87,7 +89,7 @@ __device__ __forceinline__ void group(const uint8_t* row, int col, uint32_t (&f)
     const half2 scale = reinterpret_cast<const half2&>(s2);
 #pragma unroll
     for (int q = 0; q < 4; ++q)
-      octet<16>((indices >> (8 * q)) & 255, with_parity((meta >> (7 * q)) & 127), factor, scale, f[q]);
+      octet<16>(grid, (indices >> (8 * q)) & 255, with_parity((meta >> (7 * q)) & 127), factor, scale, f[q]);
   } else if constexpr (Type == 17) {
     const int nib = (b[66 + sub / 2] >> (4 * (sub % 2))) & 15;
     const half2 factor = __float2half2_rn(float(2 * nib + 1) * 0.125f);
@@ -97,7 +99,7 @@ __device__ __forceinline__ void group(const uint8_t* row, int col, uint32_t (&f)
 #pragma unroll
     for (int q = 0; q < 2; ++q) {
       const uint32_t code = u16(b + 2 + (2 * sub + q) * 2);
-      octet<17>(code & 511, with_parity(code >> 9), factor, scale, f[q]);
+      octet<17>(grid, code & 511, with_parity(code >> 9), factor, scale, f[q]);
     }
   } else {
     const uint32_t d = (u16(b + 48) >> 12) | ((u16(b + 50) >> 8) & 0x00f0) | ((u16(b + 52) >> 4) & 0x0f00) |
@@ -110,9 +112,16 @@ __device__ __forceinline__ void group(const uint8_t* row, int col, uint32_t (&f)
     for (int q = 0; q < 2; ++q) {
       const int t = sub * 2 + q;
       const int high = (b[32 + t / 2] >> (4 * (t % 2))) & 15;
-      octet<29>(b[t] | ((high & 7) << 8), high >> 3, factor, scale, f[q]);
+      octet<29>(grid, b[t] | ((high & 7) << 8), high >> 3, factor, scale, f[q]);
     }
   }
+}
+
+// The grid (biased bytes, TurboMind's lattice codebook) in shared memory, as the lattice main loop keeps it.
+template <int Type>
+__device__ __forceinline__ void load_grid(uint8_t* grid) {
+  const auto* src = reinterpret_cast<const uint4*>(Fmt<Type>::grid());
+  for (int i = threadIdx.x; i < Fmt<Type>::kGrid / 16; i += kThreads) reinterpret_cast<uint4*>(grid)[i] = src[i];
 }
 
 __device__ __forceinline__ void mma(float (&d)[8], uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1) {
@@ -133,26 +142,40 @@ struct Lane {
   __device__ int c_col(int nn) const { return (lane & 2) + 8 * qp + 4 * nn; }
 };
 
-// Runs one staged K range for up to kPass rows: acc[t] += A rows (8 t + fr) x B column (staged row `row`).
-template <int Type>
-__device__ __forceinline__ void run(float (&acc)[kPass / 8][8], const uint8_t* row, int col0, int cols,
-                                    const half* const (&a)[kPass / 8], int a_col0, int tiles) {
+// Runs one staged K range for T row tiles: acc[t] += A rows (8 t + fr) x B column (staged row `row`). Every A
+// pointer is a valid row (rows past the pass's count repeat a valid one; their C rows are discarded: MMA rows are
+// independent), so the loads are unconditional and a group's A fragments are fetched before its decode.
+template <int Type, int T>
+__device__ __forceinline__ void run_tiles(float (&acc)[kPass / 8][8], const uint8_t* grid, const uint8_t* row,
+                                          int col0, int cols, const half* const (&a)[kPass / 8], int a_col0) {
   constexpr int G = Fmt<Type>::kGroup, O = G / 8;
   for (int c = 0; c < cols; c += G) {
+    uint4 x[O][T];
+#pragma unroll
+    for (int q = 0; q < O; ++q)
+#pragma unroll
+      for (int t = 0; t < T; ++t) x[q][t] = __ldg(reinterpret_cast<const uint4*>(a[t] + a_col0 + c + 8 * q));
     uint32_t f[O][4];
-    group<Type>(row, col0 + c, f);
+    group<Type>(grid, row, col0 + c, f);
 #pragma unroll
     for (int q = 0; q < O; ++q) {
 #pragma unroll
-      for (int t = 0; t < kPass / 8; ++t) {
-        if (t < tiles) {
-          uint4 x = make_uint4(0, 0, 0, 0);
-          if (a[t]) x = __ldg(reinterpret_cast<const uint4*>(a[t] + a_col0 + c + 8 * q));
-          mma(acc[t], x.x, x.y, f[q][0], f[q][1]);
-          mma(acc[t], x.z, x.w, f[q][2], f[q][3]);
-        }
+      for (int t = 0; t < T; ++t) {
+        mma(acc[t], x[q][t].x, x[q][t].y, f[q][0], f[q][1]);
+        mma(acc[t], x[q][t].z, x[q][t].w, f[q][2], f[q][3]);
       }
     }
+  }
+}
+
+template <int Type>
+__device__ __forceinline__ void run(float (&acc)[kPass / 8][8], const uint8_t* grid, const uint8_t* row, int col0,
+                                    int cols, const half* const (&a)[kPass / 8], int a_col0, int tiles) {
+  switch (tiles) {
+    case 1: run_tiles<Type, 1>(acc, grid, row, col0, cols, a, a_col0); break;
+    case 2: run_tiles<Type, 2>(acc, grid, row, col0, cols, a, a_col0); break;
+    case 3: run_tiles<Type, 3>(acc, grid, row, col0, cols, a, a_col0); break;
+    default: run_tiles<Type, 4>(acc, grid, row, col0, cols, a, a_col0); break;
   }
 }
 
@@ -169,9 +192,11 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const half* __restric
   constexpr int B = Fmt<Type>::kBlock, SEG = 2 * B, PITCH = SEG % 8 ? SEG : SEG + 4, WORDS = SEG / 4;
   constexpr int RB = kHidden / 256 * B;
   __shared__ __align__(16) uint8_t stage[kCols * PITCH];
+  __shared__ __align__(16) uint8_t grid[Fmt<Type>::kGrid];
   const int e = blockIdx.y;
   const int begin = offsets[e], count = offsets[e + 1] - begin;
   if (count <= 0) return;
+  load_grid<Type>(grid);   // ordered before use by the staging barrier
   const Lane L;
   const int bc = 8 * L.qp + L.fr;                            // B column within the warp's 32
   const uint8_t* srow = stage + ((bc & 1) * 64 + 16 * L.warp + bc / 2) * PITCH;
@@ -182,7 +207,7 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const half* __restric
 #pragma unroll
     for (int t = 0; t < kPass / 8; ++t) {
       const int r = 8 * t + L.fr;
-      a[t] = r < n ? x + int64_t(rows[begin + pass + r]) * kHidden : nullptr;
+      a[t] = x + int64_t(rows[begin + pass + (r < n ? r : 0)]) * kHidden;
     }
     float acc[kPass / 8][8];
 #pragma unroll
@@ -197,7 +222,7 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const half* __restric
         reinterpret_cast<uint32_t*>(stage + rr * PITCH)[wi] = __ldg(reinterpret_cast<const uint32_t*>(src) + wi);
       }
       __syncthreads();
-      run<Type>(acc, srow, 0, 512, a, chunk * 512, tiles);
+      run<Type>(acc, grid, srow, 0, 512, a, chunk * 512, tiles);
     }
 #pragma unroll
     for (int t = 0; t < kPass / 8; ++t) {
@@ -223,8 +248,9 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const half* __restric
   }
 }
 
-// down: grid (5120 / 128, E); the CTA's 128 source rows (3 blocks each, contiguous) staged once; K window
-// [left, left + 576) of the 768 source columns.
+// down: grid (5120 / 128 / kDownTiles, E); per 128-column tile the CTA's 128 source rows (3 blocks each,
+// contiguous) are staged once; K window [left, left + 576) of the 768 source columns.
+constexpr int kDownTiles = 4;
 template <int Type>
 __global__ void __launch_bounds__(kThreads) down_kernel(const half* __restrict__ hidden,
                                                         const int32_t* __restrict__ offsets,
@@ -232,39 +258,44 @@ __global__ void __launch_bounds__(kThreads) down_kernel(const half* __restrict__
                                                         half* __restrict__ out) {
   constexpr int B = Fmt<Type>::kBlock, RB = 3 * B, WORDS = kCols * RB / 4;
   __shared__ __align__(16) uint8_t stage[kCols * RB];
+  __shared__ __align__(16) uint8_t grid[Fmt<Type>::kGrid];
   const int e = blockIdx.y;
   const int begin = offsets[e], count = offsets[e + 1] - begin;
   if (count <= 0) return;
+  load_grid<Type>(grid);
   const Lane L;
-  const auto* src = reinterpret_cast<const uint32_t*>(down + (int64_t(e) * kHidden + kCols * blockIdx.x) * RB);
-  for (int w = threadIdx.x; w < WORDS; w += kThreads) reinterpret_cast<uint32_t*>(stage)[w] = __ldg(src + w);
-  __syncthreads();
   const uint8_t* srow = stage + (32 * L.warp + 8 * L.qp + L.fr) * RB;
-  for (int pass = 0; pass < count; pass += kPass) {
-    const int n = min(kPass, count - pass), tiles = (n + 7) / 8;
-    const half* a[kPass / 8];
+  for (int tile = blockIdx.x * kDownTiles; tile < (blockIdx.x + 1) * kDownTiles; ++tile) {
+    const auto* src = reinterpret_cast<const uint32_t*>(down + (int64_t(e) * kHidden + kCols * tile) * RB);
+    __syncthreads();
+    for (int w = threadIdx.x; w < WORDS; w += kThreads) reinterpret_cast<uint32_t*>(stage)[w] = __ldg(src + w);
+    __syncthreads();
+    for (int pass = 0; pass < count; pass += kPass) {
+      const int n = min(kPass, count - pass), tiles = (n + 7) / 8;
+      const half* a[kPass / 8];
 #pragma unroll
-    for (int t = 0; t < kPass / 8; ++t) {
-      const int r = 8 * t + L.fr;
-      a[t] = r < n ? hidden + int64_t(begin + pass + r) * kInter : nullptr;
-    }
-    float acc[kPass / 8][8];
+      for (int t = 0; t < kPass / 8; ++t) {
+        const int r = 8 * t + L.fr;
+        a[t] = hidden + int64_t(begin + pass + (r < n ? r : 0)) * kInter;
+      }
+      float acc[kPass / 8][8];
 #pragma unroll
-    for (int t = 0; t < kPass / 8; ++t)
+      for (int t = 0; t < kPass / 8; ++t)
 #pragma unroll
-      for (int i = 0; i < 8; ++i) acc[t][i] = 0.f;
-    run<Type>(acc, srow, left, kInter, a, 0, tiles);
+        for (int i = 0; i < 8; ++i) acc[t][i] = 0.f;
+      run<Type>(acc, grid, srow, left, kInter, a, 0, tiles);
 #pragma unroll
-    for (int t = 0; t < kPass / 8; ++t) {
+      for (int t = 0; t < kPass / 8; ++t) {
 #pragma unroll
-      for (int mm = 0; mm < 2; ++mm) {
-        const int r = 8 * t + L.c_row(mm);
-        if (t >= tiles || r >= n) continue;
-        half* o = out + int64_t(begin + pass + r) * kHidden + kCols * blockIdx.x + 32 * L.warp;
+        for (int mm = 0; mm < 2; ++mm) {
+          const int r = 8 * t + L.c_row(mm);
+          if (t >= tiles || r >= n) continue;
+          half* o = out + int64_t(begin + pass + r) * kHidden + kCols * tile + 32 * L.warp;
 #pragma unroll
-        for (int nn = 0; nn < 2; ++nn)
-          *reinterpret_cast<half2*>(o + L.c_col(nn)) =
-              __floats2half2_rn(acc[t][(nn * 2 + mm) * 2], acc[t][(nn * 2 + mm) * 2 + 1]);
+          for (int nn = 0; nn < 2; ++nn)
+            *reinterpret_cast<half2*>(o + L.c_col(nn)) =
+                __floats2half2_rn(acc[t][(nn * 2 + mm) * 2], acc[t][(nn * 2 + mm) * 2 + 1]);
+        }
       }
     }
   }
@@ -341,7 +372,7 @@ void ds41_lattice_direct_down(const torch::Tensor& hidden, const torch::Tensor& 
               "ds41 lattice direct down: geometry");
   if (!hidden.size(0)) return;
   const c10::cuda::CUDAGuard guard(hidden.device());
-  const dim3 grid(kHidden / kCols, unsigned(experts));
+  const dim3 grid(kHidden / kCols / kDownTiles, unsigned(experts));
   const auto stream = at::cuda::getCurrentCUDAStream();
   auto* hp = reinterpret_cast<const half*>(hidden.data_ptr<at::Half>());
   auto* op = reinterpret_cast<half*>(out.data_ptr<at::Half>());
