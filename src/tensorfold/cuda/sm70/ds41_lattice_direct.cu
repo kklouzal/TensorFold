@@ -186,6 +186,7 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const half* __restric
                                                            const int64_t* __restrict__ order,
                                                            const float* __restrict__ weights,
                                                            const int32_t* __restrict__ offsets,
+                                                           const int32_t* __restrict__ items,
                                                            const uint8_t* __restrict__ gate,
                                                            const uint8_t* __restrict__ up, half* __restrict__ hidden,
                                                            float limit) {
@@ -193,15 +194,16 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const half* __restric
   constexpr int RB = kHidden / 256 * B;
   __shared__ __align__(16) uint8_t stage[kCols * PITCH];
   __shared__ __align__(16) uint8_t grid[Fmt<Type>::kGrid];
-  const int e = blockIdx.y;
-  const int begin = offsets[e], count = offsets[e + 1] - begin;
-  if (count <= 0) return;
+  const int item = items[blockIdx.y];
+  if (item < 0) return;
+  const int e = item >> 16, first = (item & 65535) * kPass;
+  const int begin = offsets[e], count = min(offsets[e + 1] - begin, first + kPass);
   load_grid<Type>(grid);   // ordered before use by the staging barrier
   const Lane L;
   const int bc = 8 * L.qp + L.fr;                            // B column within the warp's 32
   const uint8_t* srow = stage + ((bc & 1) * 64 + 16 * L.warp + bc / 2) * PITCH;
   const int64_t ebase = int64_t(e) * kInter * RB;
-  for (int pass = 0; pass < count; pass += kPass) {
+  for (int pass = first; pass < count; pass += kPass) {  // this item's one pass
     const int n = min(kPass, count - pass), tiles = (n + 7) / 8;
     const half* a[kPass / 8];
 #pragma unroll
@@ -254,14 +256,16 @@ constexpr int kDownTiles = 4;
 template <int Type>
 __global__ void __launch_bounds__(kThreads) down_kernel(const half* __restrict__ hidden,
                                                         const int32_t* __restrict__ offsets,
+                                                        const int32_t* __restrict__ items,
                                                         const uint8_t* __restrict__ down, int left,
                                                         half* __restrict__ out) {
   constexpr int B = Fmt<Type>::kBlock, RB = 3 * B, WORDS = kCols * RB / 4;
   __shared__ __align__(16) uint8_t stage[kCols * RB];
   __shared__ __align__(16) uint8_t grid[Fmt<Type>::kGrid];
-  const int e = blockIdx.y;
-  const int begin = offsets[e], count = offsets[e + 1] - begin;
-  if (count <= 0) return;
+  const int item = items[blockIdx.y];
+  if (item < 0) return;
+  const int e = item >> 16, first = (item & 65535) * kPass;
+  const int begin = offsets[e], count = min(offsets[e + 1] - begin, first + kPass);
   load_grid<Type>(grid);
   const Lane L;
   const uint8_t* srow = stage + (32 * L.warp + 8 * L.qp + L.fr) * RB;
@@ -270,7 +274,7 @@ __global__ void __launch_bounds__(kThreads) down_kernel(const half* __restrict__
     __syncthreads();
     for (int w = threadIdx.x; w < WORDS; w += kThreads) reinterpret_cast<uint32_t*>(stage)[w] = __ldg(src + w);
     __syncthreads();
-    for (int pass = 0; pass < count; pass += kPass) {
+    for (int pass = first; pass < count; pass += kPass) {  // this item's one pass
       const int n = min(kPass, count - pass), tiles = (n + 7) / 8;
       const half* a[kPass / 8];
 #pragma unroll
@@ -301,6 +305,24 @@ __global__ void __launch_bounds__(kThreads) down_kernel(const half* __restrict__
   }
 }
 
+// Work items (expert << 16 | pass) for every kPass-route pass of every expert, ascending; -1 fills the rest of
+// `items` (capacity >= sum ceil(count_e / kPass), at most E + routes / kPass). One CTA, serial scan over E.
+__global__ void items_kernel(const int32_t* offsets, int experts, int32_t* items, int capacity) {
+  __shared__ int start[1025];
+  if (threadIdx.x == 0) {
+    int total = 0;
+    for (int e = 0; e < experts; ++e) {
+      start[e] = total;
+      total += (offsets[e + 1] - offsets[e] + kPass - 1) / kPass;
+    }
+    start[experts] = total;
+  }
+  __syncthreads();
+  for (int e = threadIdx.x; e < experts; e += blockDim.x)
+    for (int k = start[e]; k < start[e + 1]; ++k) items[k] = (e << 16) | (k - start[e]);
+  for (int k = start[experts] + threadIdx.x; k < capacity; k += blockDim.x) items[k] = -1;
+}
+
 void check(const torch::Tensor& t, const torch::Tensor& like, at::ScalarType type, const char* what) {
   TORCH_CHECK(t.is_cuda() && t.device() == like.device() && t.scalar_type() == type && t.is_contiguous(),
               "ds41 lattice direct: ", what, " must be a contiguous CUDA tensor of the expected dtype");
@@ -317,10 +339,24 @@ int block_bytes(int64_t type) {
 
 }  // namespace
 
+void ds41_lattice_direct_items(const torch::Tensor& offsets, torch::Tensor items) {
+  check(offsets, offsets, torch::kInt, "offsets");
+  check(items, offsets, torch::kInt, "items");
+  const int64_t experts = offsets.numel() - 1;
+  TORCH_CHECK(experts > 0 && experts <= 1024 && items.numel() > 0 && items.numel() <= 65535,
+              "ds41 lattice direct items: geometry");
+  const c10::cuda::CUDAGuard guard(offsets.device());
+  items_kernel<<<1, 256, 0, at::cuda::getCurrentCUDAStream()>>>(offsets.data_ptr<int32_t>(), int(experts),
+                                                                 items.data_ptr<int32_t>(), int(items.numel()));
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
 // hidden[p] = clamped SwiGLU of the exact lattice gate|up for sorted route p < offsets[E] (others untouched).
 void ds41_lattice_direct_gate_up(const torch::Tensor& x, const torch::Tensor& rows, const torch::Tensor& order,
-                                 const torch::Tensor& weights, const torch::Tensor& offsets, const torch::Tensor& gate,
-                                 const torch::Tensor& up, int64_t type, torch::Tensor hidden, double limit) {
+                                 const torch::Tensor& weights, const torch::Tensor& offsets, const torch::Tensor& items,
+                                 const torch::Tensor& gate, const torch::Tensor& up, int64_t type, torch::Tensor hidden,
+                                 double limit) {
+  check(items, x, torch::kInt, "items");
   check(x, x, torch::kHalf, "x");
   check(rows, x, torch::kInt, "rows");
   check(order, x, torch::kLong, "order");
@@ -332,21 +368,22 @@ void ds41_lattice_direct_gate_up(const torch::Tensor& x, const torch::Tensor& ro
   const int bb = block_bytes(type);
   const int64_t experts = gate.size(0);
   TORCH_CHECK(x.dim() == 2 && x.size(1) == kHidden && gate.dim() == 3 && gate.sizes() == up.sizes() &&
-                  gate.size(1) == kInter && gate.size(2) == kHidden / 256 * bb && offsets.numel() == experts + 1 &&
+                  gate.size(1) == kInter && gate.size(2) == kHidden / 256 * bb && offsets.numel() == experts + 1 && items.numel() <= 65535 &&
                   hidden.dim() == 2 && hidden.size(1) == kInter && hidden.size(0) == rows.numel() &&
                   order.numel() == rows.numel() && weights.numel() == rows.numel() &&
                   gate.data_ptr<uint8_t>() != nullptr && reinterpret_cast<uintptr_t>(gate.data_ptr()) % 4 == 0 &&
-                  reinterpret_cast<uintptr_t>(up.data_ptr()) % 4 == 0 && experts > 0 && experts <= 65535,
+                  reinterpret_cast<uintptr_t>(up.data_ptr()) % 4 == 0 && experts > 0 && experts <= 32767,
               "ds41 lattice direct gate|up: geometry");
   if (!rows.numel()) return;
   const c10::cuda::CUDAGuard guard(x.device());
-  const dim3 grid(2 * kInter / kCols, unsigned(experts));
+  const dim3 grid(2 * kInter / kCols, unsigned(items.numel()));
   const auto stream = at::cuda::getCurrentCUDAStream();
   auto* xp = reinterpret_cast<const half*>(x.data_ptr<at::Half>());
   auto* hp = reinterpret_cast<half*>(hidden.data_ptr<at::Half>());
 #define LAUNCH(T)                                                                                                   \
   gate_up_kernel<T><<<grid, kThreads, 0, stream>>>(xp, rows.data_ptr<int32_t>(), order.data_ptr<int64_t>(),        \
                                                    weights.data_ptr<float>(), offsets.data_ptr<int32_t>(),         \
+                                                   items.data_ptr<int32_t>(),                                      \
                                                    gate.data_ptr<uint8_t>(), up.data_ptr<uint8_t>(), hp, float(limit))
   if (type == 16) LAUNCH(16);
   else if (type == 17) LAUNCH(17);
@@ -356,8 +393,9 @@ void ds41_lattice_direct_gate_up(const torch::Tensor& x, const torch::Tensor& ro
 }
 
 // out[p] = FP16 exact lattice down row of sorted route p < offsets[E] (others untouched).
-void ds41_lattice_direct_down(const torch::Tensor& hidden, const torch::Tensor& offsets, const torch::Tensor& down,
-                              int64_t type, int64_t left, torch::Tensor out) {
+void ds41_lattice_direct_down(const torch::Tensor& hidden, const torch::Tensor& offsets, const torch::Tensor& items,
+                              const torch::Tensor& down, int64_t type, int64_t left, torch::Tensor out) {
+  check(items, hidden, torch::kInt, "items");
   check(hidden, hidden, torch::kHalf, "hidden");
   check(offsets, hidden, torch::kInt, "offsets");
   check(down, hidden, torch::kByte, "down");
@@ -365,19 +403,19 @@ void ds41_lattice_direct_down(const torch::Tensor& hidden, const torch::Tensor& 
   const int bb = block_bytes(type);
   const int64_t experts = down.size(0);
   TORCH_CHECK(hidden.dim() == 2 && hidden.size(1) == kInter && down.dim() == 3 && down.size(1) == kHidden &&
-                  down.size(2) == 3 * bb && offsets.numel() == experts + 1 && out.dim() == 2 &&
+                  down.size(2) == 3 * bb && offsets.numel() == experts + 1 && items.numel() <= 65535 && out.dim() == 2 &&
                   out.size(1) == kHidden && out.size(0) == hidden.size(0) && left >= 0 && left % 64 == 0 &&
                   left + kInter <= 3 * 256 && reinterpret_cast<uintptr_t>(down.data_ptr()) % 4 == 0 &&
-                  experts > 0 && experts <= 65535,
+                  experts > 0 && experts <= 32767,
               "ds41 lattice direct down: geometry");
   if (!hidden.size(0)) return;
   const c10::cuda::CUDAGuard guard(hidden.device());
-  const dim3 grid(kHidden / kCols / kDownTiles, unsigned(experts));
+  const dim3 grid(kHidden / kCols / kDownTiles, unsigned(items.numel()));
   const auto stream = at::cuda::getCurrentCUDAStream();
   auto* hp = reinterpret_cast<const half*>(hidden.data_ptr<at::Half>());
   auto* op = reinterpret_cast<half*>(out.data_ptr<at::Half>());
-  if (type == 16) down_kernel<16><<<grid, kThreads, 0, stream>>>(hp, offsets.data_ptr<int32_t>(), down.data_ptr<uint8_t>(), int(left), op);
-  else if (type == 17) down_kernel<17><<<grid, kThreads, 0, stream>>>(hp, offsets.data_ptr<int32_t>(), down.data_ptr<uint8_t>(), int(left), op);
-  else down_kernel<29><<<grid, kThreads, 0, stream>>>(hp, offsets.data_ptr<int32_t>(), down.data_ptr<uint8_t>(), int(left), op);
+  if (type == 16) down_kernel<16><<<grid, kThreads, 0, stream>>>(hp, offsets.data_ptr<int32_t>(), items.data_ptr<int32_t>(), down.data_ptr<uint8_t>(), int(left), op);
+  else if (type == 17) down_kernel<17><<<grid, kThreads, 0, stream>>>(hp, offsets.data_ptr<int32_t>(), items.data_ptr<int32_t>(), down.data_ptr<uint8_t>(), int(left), op);
+  else down_kernel<29><<<grid, kThreads, 0, stream>>>(hp, offsets.data_ptr<int32_t>(), items.data_ptr<int32_t>(), down.data_ptr<uint8_t>(), int(left), op);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }

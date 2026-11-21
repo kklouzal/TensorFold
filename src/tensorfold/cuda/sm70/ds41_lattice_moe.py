@@ -49,6 +49,7 @@ MIN_TOKENS = 128
 # Most routes per call (token rows x 6) for the direct path (ds41_lattice_direct.cu: the same arithmetic without the
 # per-call transcode; bitwise equal to the canonical-bank path). K38b crossover: TBD.
 DIRECT_MAX_ROUTES = 3072
+DIRECT_PASS = 32    # routes per direct-path work item (ds41_lattice_direct.cu kPass)
 # Patch 340 rule measured by the friend on his V100s (misc/ds41-knobs/kern340-rule.json, "enabled": 1 in his
 # production runtime): (decoder, n, k) -> [(max routes per call, variant, swizzle)]. Routes per call are the
 # chunk's token rows x 6 (his TP4 ranks route every token to their 384 experts; an EP2 rank sees half the routes on
@@ -185,11 +186,14 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     if direct is None:
         direct = routes <= DIRECT_MAX_ROUTES
     if direct:   # few routes per expert: decode the original rows in the GEMM (ds41_lattice_direct.cu), same bits
+        # one CTA row per DIRECT_PASS-route pass of an expert (hot experts' passes run in parallel)
+        items = torch.empty(experts_n + -(-routes // DIRECT_PASS), dtype=torch.int32, device=device)
+        ext.direct_items(offsets[:experts_n + 1], items)
         hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
-        ext.direct_gate_up(x.contiguous(), rows, order, probabilities.reshape(-1).contiguous(), offsets, gate, up,
-                           gate_type, hidden, LIMIT)
+        ext.direct_gate_up(x.contiguous(), rows, order, probabilities.reshape(-1).contiguous(), offsets, items, gate,
+                           up, gate_type, hidden, LIMIT)
         down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
-        ext.direct_down(hidden, offsets, down, down_type, int(left), down_rows)
+        ext.direct_down(hidden, offsets, items, down, down_type, int(left), down_rows)
         ext.combine(down_rows, inverse, valid, out, TOP)
         return out
     tile = workspace.tile
