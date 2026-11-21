@@ -19,7 +19,8 @@ their ``model.safetensors.index.json`` and hold the same 2,401 ``mtp.*`` tensors
 
 Layout (TP8 attention/dense like ``weights.py``): rank r holds 8 query heads (wq_b rows [4096 r, +4096), sinks
 [8 r, +8)), output group r (wo_a rows [1024 r, +1024)), wo_b input columns [1024 r, +1024), shared-expert rows
-[288 r, +288); wq_a, wkv, main_proj, norms, gate, HC and the Markov/confidence heads are replicated. Experts are
+[288 r, +288), main_proj output rows [640 r, +640) and Markov head vocabulary rows [16160 r, +16160) (the target
+head's vocabulary shard); wq_a, wkv, norms, gate, HC, the Markov embedding and the confidence head are replicated. Experts are
 ETP4 x EP2: group g = r // ETP holds experts [64 g, +64), slice t = r % ETP holds gate/up rows [576 t, +576) and
 down input columns [576 t, +576). ``world == 1`` (rank 0) holds everything (unit tests, single-GPU checks).
 """
@@ -261,11 +262,11 @@ class Stage:
 class DSparkWeights:
     layout: Layout
     identity: str
-    main_proj: torch.Tensor     # FP16 [5120, 15360]
+    main_proj: torch.Tensor     # FP16 [5120 / world, 15360] (this rank's output rows)
     main_norm: torch.Tensor     # FP32 [5120]
     norm: torch.Tensor          # FP32 [5120]
     markov_embed: torch.Tensor  # BF16 [129280, 256] (exact; upstream rounds to FP16, see load)
-    markov_head: torch.Tensor   # BF16 [129280, 256]
+    markov_head: torch.Tensor   # BF16 [129280 / world, 256] (this rank's vocabulary rows)
     confidence: torch.Tensor    # FP32 [1, 5376]
     stages: list
     first_expert: int
@@ -389,7 +390,7 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
             exp_up=expert.get("up"), exp_up_scale=expert.get("up_scale"),
             exp_down=expert.get("down"), exp_down_scale=expert.get("down_scale"))
         stages.append(stage)
-    main_proj = put(dense("mtp.0.main_proj"))
+    main_proj = put(dense("mtp.0.main_proj", rows=lay.rows(HIDDEN)))
     main_norm = put(fp32("mtp.0.main_norm.weight"))
     norm = put(fp32("mtp.2.norm.weight"))
     # Upstream loads this BF16 table into an FP16 nn.Embedding; the audit shows that rounding flushes/overflows
@@ -401,7 +402,7 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
     audit.add(a)
     embed = torch.from_numpy(np.array(embed_bits).view(np.int16)).view(torch.bfloat16)
     head_bits = ck.array("mtp.2.markov_head.head.weight")
-    head = torch.from_numpy(np.array(head_bits).view(np.int16)).view(torch.bfloat16)
+    head = torch.from_numpy(np.array(head_bits[lay.rows(VOCAB)]).view(np.int16)).view(torch.bfloat16)
     confidence = fp32("mtp.2.confidence_head.proj.weight")
     if audit_only:
         return audit

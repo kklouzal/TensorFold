@@ -29,6 +29,10 @@ TensorFold changes, recorded:
 - Requests are batched: B requests x 5 rows in one pass; row-sensitive reductions (RMS norms, mHC and gate FP32
   projections) run per request (<= 5 rows) so every row has upstream's M<=6 reduction boundaries.
 - Markov embedding in its exact BF16 (upstream rounds it to FP16: 1 flushed, ~350 rounded values, see the audit).
+- TP8 vocabulary: the target head is vocabulary-sharded (rank r: rows [V/8 r, +V/8)), so the Markov head is too;
+  each greedy step takes every rank's local maximum (lowest index on ties) and one small all-gather picks the
+  first rank holding the global maximum: exactly upstream's argmax over the concatenated row. ``main_proj`` is
+  row-sharded (640 output features per rank, all-gathered): 137 MiB less replicated memory per rank.
 - MXFP4 experts: exact weight decode, FP32 accumulation (see mxfp4_ds41; the dp4a Q8 mode is an A/B option).
 """
 
@@ -47,10 +51,13 @@ EPS = 1e-20
 
 
 class LocalComm:
-    """world == 1: the FP32 'sum' is the identity (the partial is already the total)."""
+    """world == 1: the FP32 'sum' is the identity (the partial is already the total), the gather a copy."""
 
     def sum(self, partial, dtype=None):
         return partial.float().to(dtype or partial.dtype)
+
+    def gather(self, part):
+        return part.contiguous()
 
 
 @dataclass
@@ -62,7 +69,13 @@ class Proposal:
 
 
 class DSparkHead:
-    def __init__(self, w: dw.DSparkWeights, *, slots: int, comm=None, device="cuda", q8_experts=False):
+    """One rank's DSpark head: the per-slot draft window ring and the batched proposal forward.
+
+    ``comm``: the lane's ``Collectives`` (FP32 sums rounded once, rank-order gathers) for TP8, ``LocalComm`` for
+    world 1. ``vocab_first``: this rank's first vocabulary row (the target head's shard)."""
+
+    def __init__(self, w: dw.DSparkWeights, *, slots: int, comm=None, device="cuda", q8_experts=False,
+                 vocab_first: int = 0):
         from .kernels import quant_rope
         from .kernels.markov_fused import MarkovGreedy
         self.w, self.comm = w, comm or LocalComm()
@@ -72,7 +85,10 @@ class DSparkHead:
         self.q8 = bool(q8_experts)
         self.rope = quant_rope.rope_table(device=self.device)
         self.ring = torch.zeros(slots, dw.STAGES, RING, 512, dtype=torch.float16, device=self.device)
-        self.markov = MarkovGreedy(w.markov_head, w.markov_embed, steps=dw.BLOCK)
+        self.vocab_first = vocab_first
+        self.local_vocab = w.markov_head.shape[0]
+        self.markov = MarkovGreedy(w.markov_head, w.markov_embed, steps=dw.BLOCK) if w.layout.world == 1 else None
+        self.markov_weight = w.markov_head.contiguous().view(torch.int16)
         self.first = w.first_expert
         self.local = len(w.layout.experts)
 
@@ -111,8 +127,10 @@ class DSparkHead:
         """FP16 [T, 15360] pre-scaled taps (2^-6) -> FP16 [T, 5120] draft context states."""
         if taps.dtype != torch.float16 or taps.ndim != 2 or taps.shape[1] != 3 * dw.HIDDEN:
             raise ValueError("DSpark taps are FP16 [T, 3 * 5120] (layers 37, 38, 39 HC means times 2^-6)")
+        # this rank's output rows, gathered in rank order (each element is one rank's dot product)
+        states = self.comm.gather(self._linear(taps.contiguous(), self.w.main_proj))
         # all rows at once, as upstream (V41Norm's short kernel for <= 6 rows, FP32 torch otherwise)
-        return self._norm1(self._linear(taps.contiguous(), self.w.main_proj), self.w.main_norm)
+        return self._norm1(states, self.w.main_norm)
 
     def context_kv(self, states, positions):
         """Per stage FP16 [T, 512] window rows for context states at positions."""
@@ -121,9 +139,14 @@ class DSparkHead:
                                                self.rope)) for s in self.w.stages]
 
     def insert_context(self, slots, taps, positions):
-        """Store context rows: slots int64 [T] (one slot per row), FP16 taps [T, 15360], positions int64 [T]."""
+        """Store context rows: slots int64 [T] (one slot per row), FP16 taps [T, 15360], positions int64 [T].
+        Contract: the rows of one slot hold at most RING distinct positions (a verify block <= 6 rows, a prompt
+        chunk's last WINDOW rows), so no two rows of a slot land on one ring row (the scatter's order is unspecified
+        for duplicate indices). Graph-capturable."""
         if not (slots.shape == positions.shape == (taps.shape[0],)):
             raise ValueError("DSpark context rows need one slot and position per tap row")
+        if taps.shape[0] == 0:
+            return
         rows = self.context_kv(self.combine(taps), positions)
         at = positions % RING
         for i, kv in enumerate(rows):
@@ -212,8 +235,29 @@ class DSparkHead:
         """fp16(norm(h)): the target head's input (upstream compute_logits)."""
         return self._norm(h, self.w.norm).half()
 
+    def _sharded(self):
+        from .dspark_markov import ShardedMarkov
+        if getattr(self, "_markov_sharded", None) is None:
+            self._markov_sharded = ShardedMarkov(self.w.markov_head, self.w.markov_embed, self.vocab_first,
+                                                 self.comm.gather, self.w.layout.world)
+        return self._markov_sharded
+
+    def draft(self, anchors, anchor_pos, slots, embed, head):
+        """Greedy drafts int64 [B, 5] (positions p+1 .. p+5) on every rank, graph-capturable. ``head(fp16 [N,
+        5120]) -> FP32 [N, V_local]`` is this rank's vocabulary shard of the target head."""
+        b = anchors.shape[0]
+        h = self.forward(anchors, anchor_pos, slots, embed)
+        base = head(self.head_input(h)).view(b, dw.BLOCK, -1)
+        markov = self._sharded()
+        tokens = torch.empty(b, dw.BLOCK, dtype=torch.int64, device=self.device)
+        prev = anchors
+        for step in range(dw.BLOCK):
+            prev = markov.step(base[:, step], prev)
+            tokens[:, step] = prev
+        return tokens
+
     def propose(self, anchors, anchor_pos, slots, embed, head, *, sampler=None):
-        """Draft 5 tokens per request. ``head(fp16 [N, 5120]) -> FP32 [N, V]`` full-vocabulary target logits.
+        """Draft 5 tokens per request (world 1: full-vocabulary ``head``; tests and single-GPU checks).
         ``sampler(logits FP32 [B, V], step) -> int64 [B]`` (None: greedy, upstream MarkovGreedy)."""
         b = anchors.shape[0]
         h = self.forward(anchors, anchor_pos, slots, embed)
@@ -227,12 +271,11 @@ class DSparkHead:
             for r in range(b):
                 tokens[r] = self.markov(base[r], anchors[r:r + 1])
         else:
-            from .kernels.markov_fused import markov_bias
             corrected = torch.empty_like(base)
             prev = anchors
+            markov = self._sharded()
             for step in range(dw.BLOCK):
-                row = self.w.markov_embed[prev.clamp(0, dw.VOCAB - 1)]
-                corrected[:, step] = base[:, step] + markov_bias(self.markov, row)
+                corrected[:, step] = base[:, step] + markov.bias(prev.clamp(0, dw.VOCAB - 1))
                 prev = sampler(corrected[:, step], step)
                 tokens[:, step] = prev
         previous = torch.cat((anchors[:, None], tokens[:, :-1]), 1)

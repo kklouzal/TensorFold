@@ -110,8 +110,11 @@ def test_head_forward_vs_reference(variant):
     for slot, length in lengths.items():
         taps = (torch.randn(length, 3 * dw.HIDDEN, generator=gen) * 0.05).half().to(dev)
         pos = torch.arange(length, device=dev)
-        # prefill contract: only the last 128 rows are needed; insert all to exercise the ring
-        head_state.insert_context(torch.full((length,), slot, device=dev), taps, pos)
+        # insert contract: <= RING distinct positions per slot and call; two calls exercise the ring's wrap
+        # (positions 256..299 overwrite 0..43)
+        cut = max(0, length - dh.WINDOW)
+        for a, b in ((0, cut), (cut, length)):
+            head_state.insert_context(torch.full((b - a,), slot, device=dev), taps[a:b], pos[a:b])
         if slot == 0:
             rows = ref.context_rows(w, taps[-dh.WINDOW:], pos[-dh.WINDOW:])
             for i in range(dw.STAGES):
@@ -148,5 +151,19 @@ def test_head_forward_vs_reference(variant):
                 value = logits_ref[j] + w.markov_head.float() @ w.markov_embed[prev].float()
                 top2 = value.topk(2).values
                 assert float(top2[0] - top2[1]) < 0.05 * float(top2[0].abs()), "draft differs away from a tie"
+        # the serving path: batched sharded Markov greedy (world 1) equals the per-request MarkovGreedy drafts
+        drafts = head_state.draft(anchors, anchor_pos, slots, embed, head)
+        print(f"{variant} q8={q8}: draft() {drafts.tolist()} propose() {prop.tokens.tolist()}")
+        assert torch.equal(drafts, prop.tokens)
+        # the TP8 merge: eight contiguous vocabulary shards' packets merged = the full-vocabulary argmax
+        from tensorfold.families.deepseek_v4.cuda.dspark_markov import ShardedMarkov
+        logits = head(head_state.head_input(prop.hidden.reshape(-1, dw.HIDDEN))).view(2, dw.BLOCK, -1)[:, 0]
+        part = dw.VOCAB // 8
+        packets = [ShardedMarkov(w.markov_head[k * part:(k + 1) * part], w.markov_embed, k * part, None, 1)
+                   .local_packet(logits[:, k * part:(k + 1) * part], anchors) for k in range(8)]
+        merged = ShardedMarkov.merge(torch.cat(packets, -1), 8)
+        full = torch.stack([head_state.markov(torch.cat((logits[r:r + 1], logits[r:r + 1].expand(4, -1))),
+                                              anchors[r:r + 1])[0] for r in range(2)])
+        assert torch.equal(merged, full), (merged.tolist(), full.tolist())
     accepted = dh.greedy_accept(prop.tokens, torch.cat((prop.tokens, prop.tokens[:, :1]), 1))
     assert accepted.tolist() == [5, 5]

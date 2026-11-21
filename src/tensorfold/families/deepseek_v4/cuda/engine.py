@@ -34,6 +34,8 @@ PIPE_TIMEOUT = 600.0
 F_SCORE, F_LAST = 1 << 20, 1 << 21  # OP_STEP d flags (low bits: the stop layer): score every row; and the last row
 # graph decode flags: return the compact greedy packet (``round_sampling``); and also gather the full rows
 F_COMPACT, F_FULL = 1 << 22, 1 << 23
+OP_SPEC = 20               # a DSpark draft + verify round (``dspark.Drafter.run``)
+DRAFT_WINDOW = 128         # prompt rows whose draft taps a chunk keeps (the DSpark window)
 SCORE_TOP = 20
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
 MAX_STREAMS = 32
@@ -53,7 +55,8 @@ class DS41Engine:
     def __init__(self, model_dir: Path, *, rank: int, tp: int, master: str = "", master_port: int = 29551,
                  context: int | None = None, slots: int = 4, max_tokens: int = MAX_TOKENS, parallel: int | None = None,
                  serve: bool = False, queue_timeout_s: float | None = None, graphs: bool = True,
-                 keep_slots: int | None = None, prefix_host_bytes: int | None = None, **_options) -> None:
+                 keep_slots: int | None = None, prefix_host_bytes: int | None = None, drafter: str = "",
+                 mtp_drafts: int | None = None, **_options) -> None:
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -123,6 +126,15 @@ class DS41Engine:
         # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
         lattice = ds41_lattice_moe.Workspace(device)
+        # DSpark drafting (``dspark.py``): the head's weights load before the KV pool is sized, so they come out of it
+        self.drafter = None
+        if drafter:
+            from .dspark import Drafter
+            self.drafter = Drafter(self, drafter, fixed_depth=mtp_drafts)
+            if rank == 0:
+                print(f"[tensorfold] DeepSeek-V4.1 SM70: DSpark head {drafter} loaded in {self.drafter.seconds:.0f} s, "
+                      f"{self.drafter.w.nbytes() / 2**30:.2f} GiB/rank (audit problems "
+                      f"{[(a.name, a.flushed, a.inexact) for a in self.drafter.w.audit.problems()]})", flush=True)
         torch.cuda.synchronize()
         free = torch.cuda.mem_get_info()[0]
         mine = torch.tensor([free], dtype=torch.int64, device=device)
@@ -138,10 +150,16 @@ class DS41Engine:
         # 606 MiB for 18 buckets on one capture stream).
         from .graphs import shape_keys
         capture = graphs and not os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
-        graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(shape_keys(slots, self.context)) if capture else 0
+        # verify rounds index up to DRAFT_ROWS positions past the admitted context (the last reply token's block)
+        from .speculation import MAX_ROWS
+        index_context = self.context + (MAX_ROWS if self.drafter is not None else 0)
+        graph_bytes = (GRAPH_BYTES + GRAPH_EACH_BYTES * (2 if self.drafter is not None else 1)
+                       * len(shape_keys(slots, index_context))) if capture else 0
         pages = max(1, (int(every.min()) - RESERVE - graph_bytes - ring_bytes) // page_bytes)
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=max_tokens,
-                             context=self.context, engram=self.engram, device=device, lattice=lattice)
+                             context=index_context, engram=self.engram, device=device, lattice=lattice)
+        if self.drafter is not None:
+            self.drafter.attach(self.target)
         self.layer_count = len(self.w.layers)
         self.units = self.target.units      # pause points of a prompt forward (attention, experts per layer)
         from .prefix import SlotState
@@ -162,7 +180,17 @@ class DS41Engine:
         # Decode forwards replay startup CUDA graphs (every rank, same order, no control frames; never lazily).
         # The Engram lookup trace (rank 0) reads ids on the host every forward, so tracing keeps the eager decode;
         # every rank decides from the same environment (all ranks capture, or none).
-        if capture:
+        if capture and self.drafter is not None:
+            # drafting: every decode round is a verify round (depth 0 for buckets that do not draft)
+            self.drafter.build(slots, True)
+            spare = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            if self.drafter.graph_bytes > graph_bytes or spare < RESERVE:
+                raise RuntimeError(f"DeepSeek-V4.1 SM70 rank {rank}: DSpark round graphs took "
+                                   f"{self.drafter.graph_bytes >> 20} MiB (sized {graph_bytes >> 20} MiB); "
+                                   f"{spare >> 20} MiB left for prompt transients, {RESERVE >> 20} MiB required")
+        elif self.drafter is not None:
+            self.drafter.build(slots, False)
+        elif capture:
             self.graphs = DecodeGraphs(self, slots)
             spare = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
             if self.graphs.bytes > graph_bytes or spare < RESERVE:
@@ -189,6 +217,12 @@ class DS41Engine:
         self.decoder = self.scheduler = None
         self._closed = False
         if rank == 0:
+            if self.drafter is not None:
+                d = self.drafter
+                print(f"[tensorfold] DeepSeek-V4.1 SM70: DSpark rounds for batches {sorted({b for b, _, _ in d.shapes})} "
+                      f"(depth {'fixed ' + str(d.fixed) if d.fixed is not None else 'by bucket'}; {len(d.shapes)} "
+                      f"shapes{', captured in %.1f s, %d MiB' % (d.capture_seconds, d.graph_bytes >> 20) if d.graphs else ', eager'})"
+                      f"; drafter state {d.bytes / 2**30:.2f} GiB/rank", flush=True)
             if self.graphs is not None:
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: decode graphs for batches {list(self.graphs.sizes)} "
                       f"(index classes {self.graphs.classes[self.graphs.sizes[-1]]}; {len(self.graphs.keys)} graphs) "
@@ -299,12 +333,19 @@ class DS41Engine:
                 inside.update(range(s0, s1))
             rest = [i for i in range(qsl[-1]) if i not in inside]
             decode_index = t(rest, torch.long) if rest else torch.empty(0, dtype=torch.long, device=device)
+        tap_rows = tap_slots = None
+        if self.drafter is not None:          # each request's last DRAFT_WINDOW rows become draft context rows
+            rows_of = [i for r, (slot, _, count) in enumerate(entries)
+                       for i in range(qsl[r] + max(0, count - DRAFT_WINDOW), qsl[r + 1])]
+            tap_rows = t(rows_of, torch.long)
+            tap_slots = t([entries[token_req[i]][0] for i in rows_of], torch.long)
         step = Step(ids=t(ids, torch.long), positions=t(positions, torch.long),
                     valid=torch.ones(len(ids), dtype=torch.bool, device=device), token_req=t(token_req, torch.int32),
                     qsl=t(qsl, torch.int32), qsl_cpu=qsl, num_reqs=len(entries), req_slot=t(req_slot, torch.int32),
-                    block_table=t(table, torch.int32), prefill=prefill, decode_index=decode_index)
+                    block_table=t(table, torch.int32), prefill=prefill, decode_index=decode_index, tap_rows=tap_rows)
         del rows
         state = self.target.begin(step)
+        state["tap_slots"] = tap_slots
         if flags & F_SCORE:                # logits_rows carries each row's next token: score all rows
             rows = (logits_rows, bool(flags & F_LAST))
         else:
@@ -334,6 +375,10 @@ class DS41Engine:
 
     def _end(self, state, rows):
         import torch
+        if state.get("taps"):                         # a prompt forward's draft context rows (every rank)
+            step = state["step"]
+            self.drafter.head.insert_context(state["tap_slots"], torch.cat(state["taps"], 1),
+                                             step.positions.index_select(0, step.tap_rows))
         if isinstance(rows, tuple):                 # F_SCORE: (targets, last)
             targets, last = rows
             local = self.target.end(state, torch.arange(len(targets), device=self.target.device))
@@ -386,6 +431,9 @@ class DS41Engine:
             return self._step(entries, tokens, rows, d)
         if op == OP_LAYERS:
             return self._layers(a)
+        if op == OP_SPEC:                       # a entries (slot, position, token, commit), then c full-row indices
+            n = 4 * a
+            return self.drafter.run([tuple(ids[i:i + 4]) for i in range(0, n, 4)], ids[n:n + c])
         if op in PREFIX_OPS:
             out = self.prefix.run(op, a, b, c, d, ids)
             if op == OP_GROW:                   # the slot gained pages: the graphs' device page table follows
@@ -415,6 +463,11 @@ class DS41Engine:
                 self._run(op, a, b, c, d, list(payload))
 
     # ---------------------------------------------------------------------------------------- leader
+    def spec_round(self, entries, full):
+        """A DSpark round over entries [(slot, anchor position, anchor, commit count)]; ``full``: verify rows whose
+        full-vocabulary logits rank 0 needs."""
+        return self.announce(OP_SPEC, len(entries), 0, len(full), 0, [v for e in entries for v in e] + list(full))
+
     def step(self, entries, ids, logits_rows, stop=0):
         payload = [v for e in entries for v in e] + list(ids) + list(logits_rows)
         return self.announce(OP_STEP, len(entries), len(ids), len(logits_rows), stop, payload)
@@ -531,6 +584,8 @@ class DS41Engine:
                     self.pipes.send(_HEAD.pack(OP_STOP, 0, 0, 0, 0))
         finally:
             self.graphs = None              # graphs read the mapped Engram table: release them first
+            if self.drafter is not None:
+                self.drafter.shapes = {}
             if self.engram is not None:
                 self.engram.close()
 
@@ -569,6 +624,8 @@ class Decoder(PrefixOwner):
         self.timed = None                            # (rows, marks) of the last chunk, until its events complete
         self.bucket = 0                              # the batch bucket of the decode round in flight
         self.started, self.done = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        self.spec_stats = {}                          # DSpark: (bucket, depth) -> [stream rounds, tokens, draft matches]
+        self.spec_rounds = 0
         self._init_prefix(engine, engine.points)
 
     @property
@@ -600,7 +657,8 @@ class Decoder(PrefixOwner):
         return {"kv": {"budget_bytes": budget, "held_bytes": self.held, "active_bytes": active,
                        "usage_ratio": round(active / budget, 6) if budget else None, "bytes_per_token": per_token,
                        "free_tokens_estimate": max(0, budget - active) // per_token},
-                "prefix_cache": self.prefix_usage()}
+                "prefix_cache": self.prefix_usage(),
+                **({"dspark": self.spec_usage()} if self.e.drafter is not None else {})}
 
     def _check(self):
         if self._broken is not None:
@@ -620,7 +678,9 @@ class Decoder(PrefixOwner):
             raise ValueError("DeepSeek-V4.1 SM70 does not serve image input yet")
         if len(s.prompt) + s.count > e.context:
             raise ValueError(f"prompt and reply exceed the {e.context}-token admitted context")
-        capacity = self._cap(len(s.prompt) + s.count)
+        # a verify block reaches up to MAX_ROWS - 1 rows past the reply's last position
+        from .speculation import MAX_ROWS
+        capacity = self._cap(len(s.prompt) + s.count + (MAX_ROWS if e.drafter is not None else 0))
         if e.slot_bytes(capacity) > e.budget:
             raise ValueError(f"a {len(s.prompt)}-token prompt with {s.count} reply tokens needs "
                              f"{-(-capacity // 64)} KV pages per GPU; {e.pages} exist")
@@ -639,6 +699,11 @@ class Decoder(PrefixOwner):
         s.sid, self.next_id = self.next_id, self.next_id + 1
         s.history = History(s.penalties, s.prompt) if s.penalties is not None and s.penalties.active else None
         s.forced = getattr(s.probabilities, "forced", None)
+        # DSpark: greedy and sampled requests draft (each verify row is the target's own choice at its position, a
+        # draft survives only if it equals it); grammar, penalties, probabilities sinks and forced replies take
+        # one row a round (their per-token state advances between rows)
+        s.drafts = bool(s.draft and e.drafter is not None and s.constraint is None and s.history is None
+                        and s.probabilities is None and s.forced is None)
         self.filling.append(s)
 
     def cancel(self, gone) -> list:
@@ -832,6 +897,8 @@ class Decoder(PrefixOwner):
 
     def _bucket(self, count) -> int:
         """The decode batch a round over ``count`` streams runs as (its graph bucket; eager: ``count``)."""
+        if self.e.drafter is not None:
+            return self.e.drafter.bucket(count)
         graphs = self.e.graphs
         if graphs is None or count > graphs.sizes[-1]:
             return count
@@ -844,6 +911,8 @@ class Decoder(PrefixOwner):
         (``_collect``) covers every stream."""
         from .round_sampling import RowSampling, needs_row
         e = self.e
+        if e.drafter is not None:
+            return self._launch_spec(live, pending)
         entries, ids = [], []
         for s in live:
             extra = pending.get(id(s), ())
@@ -866,6 +935,8 @@ class Decoder(PrefixOwner):
     def _collect(self):
         """Wait for the batch in flight; decide each stream's token: [(stream, [token] | None)]."""
         from .round_sampling import greedy_tokens
+        if self.e.drafter is not None:
+            return self._collect_spec()
         live, positions, compact, rows, sampled, t0 = self.inflight
         self.inflight = None
         self.done.synchronize()
@@ -900,6 +971,114 @@ class Decoder(PrefixOwner):
                 continue
             decided.append((s, [token]))
         return decided
+
+    # ------------------------------------------------------------------------------------------ DSpark rounds
+    def _launch_spec(self, live, pending):
+        """One draft + verify round over ``live``: each stream's anchor (its last decided token), the commit count of
+        its previous verify (the tokens it decided there: anchor + accepted drafts; -1 after a prompt) and, for the
+        streams that need them, the full rows (drafting sampled streams: every verify row; others: the first)."""
+        from .dspark import depth_for
+        from .round_sampling import needs_row
+        e = self.e
+        d = e.drafter
+        bucket = d.bucket(len(live))
+        depth = depth_for(bucket, d.fixed)
+        n = depth + 1
+        entries, full, need = [], [], []
+        for g, s in enumerate(live):
+            extra = pending.get(id(s), ())
+            token = extra[-1] if extra else s.out[-1]
+            entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, token, len(extra) if extra else -1))
+            if needs_row(s):
+                need.append(g)
+                full += list(range(g * n, g * n + (n if s.drafts else 1)))
+        self.started.record()
+        t0 = time.perf_counter()
+        shape, compact, drafts, rows = e.spec_round(entries, full)
+        self.bucket = bucket
+        sampled = None
+        if need:
+            from .round_sampling import RowSampling
+            virtual, positions = [], []
+            for g in need:
+                s = live[g]
+                for j in range(n if s.drafts else 1):
+                    virtual.append(s)
+                    positions.append(entries[g][1] + 1 + j)
+            sampled = RowSampling(virtual, positions, rows, list(range(len(virtual))))
+        self.done.record()                  # after the sampling packets' copies: the one host wait covers them
+        self.inflight = (live, entries, depth, compact, drafts, need, sampled, t0)
+
+    def _collect_spec(self):
+        """Wait for the round; each stream's tokens: the target's choice at each verify row while the drafts match
+        (``accepted_prefix``)."""
+        from tensorfold.engine.draft_acceptance import accepted_prefix
+        from .round_sampling import greedy_tokens
+        live, entries, depth, compact, drafts, need, sampled, t0 = self.inflight
+        self.inflight = None
+        self.done.synchronize()
+        self.rounds.add(self.bucket, self.started.elapsed_time(self.done))
+        n = depth + 1
+        greedy = greedy_tokens(compact, len(live) * n)
+        proposed = drafts.numpy()[:len(live), :depth].tolist() if depth else [[] for _ in live]
+        chosen_rows = sampled.choose() if sampled is not None else {}
+        at = {}
+        v = 0
+        for g in need:
+            at[g] = v
+            v += n if live[g].drafts else 1
+        decided = []
+        stats = self.spec_stats
+        for g, s in enumerate(live):
+            if s.done or self.streams.get(s.sid) is not s:
+                continue
+            k = n if s.drafts else 1
+            try:
+                if s.forced is not None:
+                    tokens = [s.forced[len(s.out)]]
+                elif g in at:
+                    tokens = []
+                    for j in range(k):
+                        token = chosen_rows[at[g] + j]
+                        if isinstance(token, Exception):
+                            raise token
+                        tokens.append(token)
+                else:
+                    tokens = []
+                    for j in range(k):
+                        token, error = greedy[g * n + j]
+                        if error is not None:
+                            raise error
+                        tokens.append(token)
+                inputs = [entries[g][2]] + (proposed[g] if s.drafts else [])
+                chosen = accepted_prefix(tokens, inputs, s.count - len(s.out), self._ends(s))
+                if s.probabilities is not None:
+                    self._score(s, sampled.scored[at[g]], entries[g][1], chosen[0])
+                if s.constraint is not None:
+                    s.constraint.advance(chosen)
+                if s.history is not None:
+                    s.history.extend(chosen)
+                s.counted(k)
+            except Exception as error:          # noqa: BLE001  (this request fails alone)
+                s.error, s.done, s.finished = error, True, time.perf_counter()
+                decided.append((s, None))
+                continue
+            if s.drafts and depth:
+                key = (self.bucket, depth)
+                row = stats.setdefault(key, [0, 0, 0])
+                row[0] += 1
+                row[1] += len(chosen)
+                row[2] += sum(1 for a, b in zip(inputs[1:], tokens) if a == b)
+            decided.append((s, chosen))
+        self.spec_rounds += 1
+        if self.spec_rounds % 500 == 0:
+            print("[tensorfold] DSpark tokens/stream-round by (bucket, depth): " + ", ".join(
+                f"{key}: {row[1] / row[0]:.2f} ({row[0]})" for key, row in sorted(stats.items())), flush=True)
+        return decided
+
+    def spec_usage(self) -> dict:
+        return {f"{b}x{d}": {"stream_rounds": r[0], "tokens": r[1], "tokens_per_round": round(r[1] / r[0], 4)}
+                for (b, d), r in sorted(self.spec_stats.items()) if r[0]}
 
     def _choose(self, s, row, position, emitted=0) -> int:
         """Sample (or force) the token at ``position`` from one full-vocabulary row; advance grammar/penalties."""

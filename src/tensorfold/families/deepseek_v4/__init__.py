@@ -15,6 +15,8 @@ CUDA_TP8 = True              # DeepSeek-V4.1 GGUF: TP8 attention/dense + ETP4 x 
 MODELS = ("mlx-community/DeepSeek-V4-Flash-4bit",)
 # DeepSeek's DSpark blocks converted (MIT); TensorFold/DeepSeek-V4-Flash-MTP-MLX holds the MTP layer the same way
 DRAFTER = "TensorFold/DeepSeek-V4-Flash-DSpark-MLX"
+# CUDA (DeepSeek-V4.1 on eight V100s): no automatic drafter; --drafter names the V4.1-1017 DSpark head directory
+CUDA_DRAFTER = ""
 KERNEL_PACKAGE = "tensorfold.kernels.deepseek.v4"
 KERNEL_VERSION = "v1"
 # the shared GLM-5.3 pieces this engine runs (hyper-connections, row linears), hashed into snapshot keys
@@ -137,5 +139,7 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
         raise ValueError("the CUDA engine serves DeepSeek-V4.1-Flash GGUF (model_type deepseek_v41)")
     from .cuda.engine import DS41Engine
 
+    # DSpark drafting: --drafter names the DeepSeek-V4.1-Flash-1017 DSpark head (the official release's mtp.* shards,
+    # or the drop-in fine-tune beside it); --mtp-drafts fixes the drafted tokens a round (default: by batch bucket)
     return DS41Engine(Path(model_dir), rank=rank, tp=tp, master=master, master_port=master_port, context=context,
-                      serve=True, **options)
+                      serve=True, drafter="" if no_drafts else drafter, **options)

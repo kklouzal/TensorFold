@@ -50,6 +50,10 @@ class Step:
     block_table: torch.Tensor    # [R, pages] int32 page ids of each request row
     prefill: list                # [(r, s0, s1)]: requests with > DECODE_MAX tokens
     decode_index: torch.Tensor | None   # token rows of the other requests (None: all rows)
+    # DSpark: a verify forward's ``speculation.Speculation`` (snapshot, not commit, the per-slot state; None: commit)
+    spec: object = None
+    # DSpark: token rows whose draft taps (layers 37-39) the forward collects (None: none)
+    tap_rows: torch.Tensor | None = None
 
 
 class Pool:
@@ -62,8 +66,9 @@ class Pool:
         self.layout = PackedLayout(sources, BLOCK)
         self.pages = pages
         self.cache = torch.zeros(pages, self.layout.page_bytes, dtype=torch.uint8, device=device)
-        self.rings = [torch.zeros(slots, RING, 512, dtype=torch.float16, device=device)
-                      for _ in range(geometry.layers)]
+        # one bank [layers, slots, 128, 512]; each layer's ring is a view (DSpark restores rows of every layer at once)
+        self.ring_bank = torch.zeros(geometry.layers, slots, RING, 512, dtype=torch.float16, device=device)
+        self.rings = list(self.ring_bank.unbind(0))
         self.free = list(range(pages - 1, -1, -1))    # lowest page first (pop from the end)
         self.owned: dict[int, list[int]] = {}
 
@@ -115,6 +120,10 @@ class Target:
             if layer.owns_kv and layer.ratio == 2:
                 self.c2[layer.index] = mu_state.MuC2State(layer.comp_norm, slots=slots - 1, trap=True)
         self.local = range(w.group * (g.experts // EP), (w.group + 1) * (g.experts // EP))
+        # DSpark tap layers (dspark_target_layer_ids 37-39; a development smoke's last three loaded layers)
+        from .dspark_weights import TAPS
+        loaded = [ly.index for ly in w.layers]
+        self.tap_layers = TAPS if all(t in loaded for t in TAPS) else tuple((loaded * 3)[-3:])
         self.engram_rows = torch.empty(max_tokens, 24 * 256, dtype=torch.float16, device=device)
         from tensorfold.cuda.sm70 import ds41_decode_moe
         self.decode_moe = ds41_decode_moe.Workspace(device)   # routed experts below the grouped-prefill threshold
@@ -127,10 +136,15 @@ class Target:
         import os
         trace = os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE") if w.rank == 0 else None
         self.engram_trace = open(trace, "ab") if trace else None
+        # other per-slot state [slots, ...] kept with the slot (reset with it, copied into prefix snapshots): the
+        # DSpark draft window ring when drafting
+        self.extra_state: list = []
 
     # ---- slot lifecycle (every rank, same order)
     def reset_slot(self, slot: int) -> None:
         self.pool.reset_ring(slot)
+        for extra in self.extra_state:
+            extra[slot].zero_()
         self.hash_state.reset_slot(slot)
         for state in self.c2.values():
             state.reset_slot(slot)
@@ -186,6 +200,8 @@ class Target:
             extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                          topk=shared["topk"])
         output = self._attend(query, step, pool.rings[ly.index], window, ly.sink, **extra)
+        if step.spec is not None:
+            step.spec.backup_ring(ly.index, step)
         pk.insert_ring(pool.rings[ly.index], window, positions, step.valid, step.token_req, step.qsl, step.req_slot)
         output = qr_ops.apply_rope(output, positions, table, inverse=True)
         output = qr_ops.attention_qdq(output.reshape(tokens, 1, -1))      # TP8: one output group per rank
@@ -199,7 +215,10 @@ class Target:
         values, scores = self._linear(xf, ly.comp_wkv), self._linear(xf, ly.comp_wgate)
         state = self.c2[ly.index]
         latent, _ = state(values, scores, step.positions, step.token_req, step.qsl, step.req_slot)
-        state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
+        if step.spec is not None:
+            step.spec.snapshot_c2(ly.index, values, scores, step)
+        else:
+            state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
         return latent
 
     def _select(self, ly, x, qr, step, table):
@@ -280,8 +299,11 @@ class Target:
         g = self.g
         tokens = step.ids.shape[0]
         hashes = self.hash_state(step.ids, step.positions, step.valid, step.token_req, step.qsl, step.req_slot)
-        self.hash_state.commit_all(step.ids, step.positions, step.valid, step.qsl, step.req_slot, step.num_reqs,
-                                   step.token_req)
+        if step.spec is not None:
+            step.spec.snapshot_hash(step)
+        else:
+            self.hash_state.commit_all(step.ids, step.positions, step.valid, step.qsl, step.req_slot, step.num_reqs,
+                                       step.token_req)
         if self.engram_trace is not None:
             self.engram_trace.write(hashes[step.valid].cpu().numpy().tobytes())
         hidden = self.embed(step.ids)
@@ -290,7 +312,8 @@ class Target:
         pre = torch.zeros(tokens, g.hc, device=hidden.device, dtype=torch.float32)
         pre[:, 0] = 1
         return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": {"topk": None},
-                "mix": None, "half": None, "next": 0, "result": None}
+                "mix": None, "half": None, "next": 0, "result": None,
+                "taps": [] if step.tap_rows is not None else None}
 
     @property
     def units(self) -> int:
@@ -317,6 +340,11 @@ class Target:
             i, second = divmod(u, 2)
             ly = layers[i]
             if not second:
+                if st["taps"] is not None and i in self.tap_layers:
+                    # the DSpark taps: the FP32 HC residual entering the layer, stream mean, 2^-6, FP16 (upstream
+                    # ``aux_hidden_state_layers``: ``hidden.mean(1).mul_(2.0**-6).half()``)
+                    tap = hidden.index_select(0, step.tap_rows).mean(1).mul_(2.0 ** -6).half()
+                    st["taps"] += [tap] * self.tap_layers.count(i)
                 if ly.engram_wkv is not None:
                     hidden = self.engram_layer(ly, hidden, hashes, step)
                     state = None

@@ -174,7 +174,8 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.host_tier = HostTier(self, engine.host_per_rank) if engine.host_per_rank else None
 
     def _cap(self, rows: int) -> int:
-        return min(self.e.context, -(-rows // BLOCK) * BLOCK)
+        # the target's context: the admitted context, plus the verify rows past it when drafting
+        return min(self.e.target.context, -(-rows // BLOCK) * BLOCK)
 
     def place(self, s, capacity: int, reuse: bool) -> None:
         super().place(s, capacity, reuse)
@@ -319,7 +320,8 @@ class SlotState:
 
     def __init__(self, target, slab=None) -> None:
         self.target, self.pool, self.slab = target, target.pool, slab
-        self.raw = snapshot_bytes(len(self.pool.rings), len(target.c2))
+        self.raw = snapshot_bytes(len(self.pool.rings), len(target.c2)) + sum(
+            x[0].numel() * x.element_size() for x in target.extra_state)
         self.pages = -(-self.raw // self.pool.layout.page_bytes)     # pool pages per snapshot
         self.snaps: dict[int, int] = {}                              # sid -> position
         self.host_layout: dict[int, list] = {}                       # entry id -> [(slab offset, position)]
@@ -353,6 +355,7 @@ class SlotState:
         for layer in sorted(t.c2):
             parts += [t.c2[layer].partial[slot], t.c2[layer].committed[slot]]
         parts.append(t.hash_state.history[slot])
+        parts += [x[slot] for x in t.extra_state]               # the DSpark draft window ring (drafting only)
         return [p.reshape(-1).view(torch.uint8) for p in parts]      # views of the live tensors
 
     def _index(self, pages) -> torch.Tensor:
