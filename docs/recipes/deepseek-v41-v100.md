@@ -33,6 +33,9 @@ about 520 s.
 | `--prefix-host-bytes B` | Pinned host tier for evicted prefix points, shared across ranks (Gemma 4 SM70 sizing; `0` disables). |
 | `--queue-timeout-s S` | Bounds the queue wait (503 after). |
 | `--no-graphs` | Eager decode, for A/B checks only. |
+| `--drafter DIR` | DSpark drafting with the DeepSeek-V4.1-Flash-1017 DSpark head: the official release's `mtp.*` shards 44-46 with its `config.json` and index (or the drop-in fine-tune directory next to an `official/` directory). No drafter is chosen automatically. |
+| `--mtp-drafts N` | With `--drafter`: draft N tokens a round (0-5) for every batch size. Default: by batch bucket (see DSpark below). |
+| `"draft": false` (request) | That request takes one row a round and no prompt reuse (the serial reference). |
 
 ## What runs
 
@@ -50,6 +53,30 @@ about 520 s.
 - Prefix cache: points are kept only at V4.1 message boundaries; 8192-token chunk ends are not kept. The newest
   conversation's last-message point is protected. Evicted points spill to the host tier and are restored
   byte-exactly. On a 13-turn agent session, total time was 16.3 s cached against 81.0 s cold.
+
+## DSpark drafting
+
+With `--drafter`, every decode round is one draft + verify round over all decoding streams, replayed from startup
+CUDA graphs (one per batch bucket, depth and index class; captured at startup on every rank, never lazily):
+
+1. The previous round's verify keeps only its accepted rows: the window-ring rows the rejected rows overwrote are
+   written back, and the Engram n-gram history and ratio-2 compressor partials take the snapshot of the kept count
+   (the friend's patch-85 candidate kernels).
+2. The DSpark head (3 stages, block 5) drafts from the stream's last token over its 128-row window of
+   target-verified context rows (taps of target layers 37-39). It runs TP8 like the target (experts ETP4 x EP2,
+   MXFP4 weights decoded exactly, FP32 accumulation, dense FP8 weights decoded once to FP16 after an exactness audit,
+   the Markov embedding in its exact BF16). Its greedy Markov steps take the argmax over the vocabulary-sharded target
+   head.
+3. The target verifies the anchor and the first D drafts of every stream in one batched forward (merged verify
+   rows). The same forward's taps become the draft context rows.
+
+A stream emits the target's own choice at each verify row while the drafts match it. Greedy streams take the argmax;
+sampled streams take the request's position-keyed sampler, so a sampled reply is the serial sampler's reply and its
+distribution is exact. Requests with grammar, penalties, probability output or forced replies take one row a round.
+Decode during prefill keeps the 175 ms layer-group policy, which uses the measured cost of the verify rounds.
+
+Memory: the head's weights (about 1.2 GiB per GPU) come out of the KV pool. The capacity change is in the
+measurements below.
 
 ## Measurements
 
@@ -91,5 +118,5 @@ smoke test, known answers scored 9/10 with thinking off and 10/10 with thinking 
 
 ## Not yet
 
-DSpark drafting and vision (the image tower has a parity port) are not merged into the serving lane. Startup time and
+Vision (the image tower has a parity port) is not merged into the serving lane. Startup time and
 the C1 16K prefill gap are open optimization items.
