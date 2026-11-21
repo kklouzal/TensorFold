@@ -10,6 +10,7 @@ skew/arrival wait; the minimum approximates the transfer itself)."""
 from __future__ import annotations
 
 import collections
+import difflib
 import glob
 import json
 import os
@@ -168,9 +169,25 @@ def summarize_case(run, case, ranks):
                 names_major[name][cat] += 1
             forwards = []
             mismatched = 0
+            graph_only = collections.Counter()
+            twin_names = [t[1] for t in tw]
             for g in reps:
-                if len(g) == len(tw) and all(k["name"] == t[1] for k, t in zip(g, tw)):
-                    forwards.append([(t[0], k["name"], k["ts"], k["dur"]) for k, t in zip(g, tw)])
+                names = [k["name"] for k in g]
+                matcher = difflib.SequenceMatcher(None, twin_names, names, autojunk=False)
+                mapped = [None] * len(g)
+                for a, b, size in matcher.get_matching_blocks():
+                    for i in range(size):
+                        mapped[b + i] = tw[a + i][0]
+                extra = sum(m is None for m in mapped)
+                if tw and extra <= max(8, len(g) // 10):
+                    # graph-only nodes (captured D2D copies become memcpy kernels): the preceding kernel's category
+                    last = "misc"
+                    for i, m in enumerate(mapped):
+                        if m is None:
+                            mapped[i] = last
+                            graph_only[(last, short(names[i]))] += 1
+                        last = mapped[i]
+                    forwards.append([(m, k["name"], k["ts"], k["dur"]) for m, k in zip(mapped, g)])
                 else:
                     mismatched += 1
                     forwards.append([((names_major[k["name"]].most_common(1)[0][0] if names_major[k["name"]] else
@@ -178,6 +195,9 @@ def summarize_case(run, case, ranks):
             if mismatched:
                 res["notes"].append(f"rank {r}: {mismatched}/{len(reps)} replays mapped by name "
                                     f"(replay kernels {[len(g) for g in reps]}, twin {len(tw)})")
+            if graph_only and r == 0:
+                res["notes"].append("graph-only kernels (per 1 forward), given the preceding kernel's category: " +
+                                    ", ".join(f"{c}/{k} x{n // max(1, len(reps))}" for (c, k), n in graph_only.items()))
             gaps = [(reps[i + 1][0]["ts"] - (reps[i][-1]["ts"] + reps[i][-1]["dur"])) / 1e3
                     for i in range(len(reps) - 1)]
             if r == 0:

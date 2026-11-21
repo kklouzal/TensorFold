@@ -309,7 +309,10 @@ def drive(e, out, spec, phases):
             def twin():
                 entries = [(s, pos[s], 1) for s in range(streams)]
                 payload = [v for x in entries for v in x] + list(tokens)
-                return e.announce(OP_TWIN, bucket, 0, streams, 0, payload)
+                out = e.announce(OP_TWIN, bucket, 0, streams, 0, payload)
+                for g in range(streams):        # the twin committed this position (Engram/C2 trap invariant)
+                    pos[g] += 1
+                return out
             profiled(name + "-eager", True, twin)
             torch.cuda.synchronize()
             t0 = time.perf_counter()
