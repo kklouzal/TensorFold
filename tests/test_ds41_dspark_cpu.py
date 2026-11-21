@@ -3,6 +3,7 @@
 import json
 import math
 import struct
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -84,3 +85,32 @@ def test_greedy_accept():
     drafts = torch.tensor([[1, 2, 3, 4, 5], [1, 9, 3, 4, 5], [7, 2, 3, 4, 5]])
     target = torch.tensor([[1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6]])
     assert greedy_accept(drafts, target).tolist() == [5, 1, 0]
+
+
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("counts", [(-1, -1), (2, -1)])
+def test_draft_to_serial_commits_only_with_pending_drafts(captured, counts):
+    from tensorfold.families.deepseek_v4.cuda.dspark import SpecShape
+
+    shape = object.__new__(SpecShape)
+    shape.count, shape.depth, shape.scratch = 3, 0, 9
+    shape.e = SimpleNamespace(geometry=SimpleNamespace(bos=1))
+    shape.host = np.zeros((4, shape.count), dtype=np.int64)
+    shape.staged = torch.empty((4, shape.count), dtype=torch.int64)
+    shape.req_slot = torch.zeros(shape.count, dtype=torch.int32)
+    calls = []
+
+    def commit(slots, counts):
+        calls.append((slots.tolist(), counts.tolist()))
+
+    def forward():
+        calls.append("forward")
+        return "result"
+
+    shape.d = SimpleNamespace(spec=SimpleNamespace(commit=commit))
+    shape.out = "result"
+    shape.graph = SimpleNamespace(replay=forward) if captured else None
+    shape.body = forward
+    assert shape.run([(4, 17, 30, counts[0]), (5, 21, 35, counts[1])]) == "result"
+    expected = [([4, 5], [2, -1])] if counts[0] >= 0 else []
+    assert calls == expected + ["forward"]

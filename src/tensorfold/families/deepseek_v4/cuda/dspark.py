@@ -101,8 +101,8 @@ class SpecShape:
         step, rows = self.step, self.depth + 1
         anchors, pos, slots = self.staged[0], self.staged[1], self.staged[2]
         self.req_slot[:self.count].copy_(slots)
-        d.spec.commit(self.req_slot[:self.count], self.staged[3])
         if self.depth:
+            d.spec.commit(self.req_slot[:self.count], self.staged[3])
             drafts = d.head.draft(anchors, pos, slots, t.embed, d.head_logits)[:, :self.depth]
             ids = torch.cat((anchors[:, None], drafts), 1)
         else:
@@ -125,7 +125,15 @@ class SpecShape:
         e.comm.all_gather(packed, recv)
         return recv, drafts
 
-    def run(self):
+    def run(self, entries):
+        self.stage(entries)
+        # Every rank gets the same commit counts in the round frame. Outside the graph, settle any earlier
+        # draft when switching to serial, in stream order before the serial replay will read slot state.
+        if not self.depth and any(count >= 0 for _, _, _, count in entries):
+            n = len(entries)
+            slots = self.req_slot[:n]
+            slots.copy_(self.staged[2, :n])
+            self.d.spec.commit(slots, self.staged[3, :n])
         if self.graph is not None:
             self.graph.replay()
             return self.out
@@ -245,8 +253,7 @@ class Drafter:
         (gathered after the round, every rank). Rank 0 gets (shape, pinned compact packet [world, n, 3], pinned
         drafts [B, max(D, 1)], full rows or None), landed once a later event completes; other ranks None."""
         shape = self.shape(entries, depth)
-        shape.stage(entries)
-        packet, drafts = shape.run()
+        packet, drafts = shape.run(entries)
         rows = None
         if full:
             index = torch.tensor(full, dtype=torch.long).to(shape.local.device, non_blocking=True)
