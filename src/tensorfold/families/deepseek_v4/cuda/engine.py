@@ -153,8 +153,8 @@ class DS41Engine:
         # verify rounds index up to DRAFT_ROWS positions past the admitted context (the last reply token's block)
         from .speculation import MAX_ROWS
         index_context = self.context + (MAX_ROWS if self.drafter is not None else 0)
-        graph_bytes = (GRAPH_BYTES + GRAPH_EACH_BYTES * (2 if self.drafter is not None else 1)
-                       * len(shape_keys(slots, index_context))) if capture else 0
+        # (DSpark round graphs measured 1732 MiB for 48 shapes, f1: inside the same per-graph bound)
+        graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(shape_keys(slots, index_context)) if capture else 0
         pages = max(1, (int(every.min()) - RESERVE - graph_bytes - ring_bytes) // page_bytes)
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=max_tokens,
                              context=index_context, engram=self.engram, device=device, lattice=lattice)
