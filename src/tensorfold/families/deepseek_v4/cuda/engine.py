@@ -1075,9 +1075,10 @@ class Decoder(PrefixOwner):
                 row[2] += sum(1 for a, b in zip(inputs[1:], tokens) if a == b)
             decided.append((s, chosen))
         self.spec_rounds += 1
+        stats.setdefault((self.bucket, depth), [0, 0, 0])
         if self.spec_rounds % 500 == 0:
             print("[tensorfold] DSpark tokens/stream-round by (bucket, depth): " + ", ".join(
-                f"{key}: {row[1] / row[0]:.2f} ({row[0]}, round {self.rounds.ms.get(key[0], 0):.1f} ms)"
+                f"{key}: {row[1] / max(row[0], 1):.2f} ({row[0]}, round {self.rounds.ms.get(key[0], 0):.1f} ms)"
                 for key, row in sorted(stats.items())), flush=True)
         return decided
 
