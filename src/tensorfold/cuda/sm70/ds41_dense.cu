@@ -9,18 +9,17 @@
 // per weight pass, every row bit-identical to its 8-row dmv13 piece).
 //
 // TensorFold changes, recorded:
-//   * pack_planes: the plane layout of gguf_dmv13_dense.pack() built on the GPU
+//   * pack_planes: dmv13 code and high planes built on the GPU
 //     straight from the original Q8_0 / Q5_K row bytes, for any 32-column-
 //     aligned column window (TP8 RowParallel slices such as the shared-expert
-//     down's 288 columns start inside a Q5_K super-block).
+//     down's 288 columns start inside a Q5_K super-block). The Q5_K scale
+//     plane stores exact coefficients for both dense_rows and restore_planes.
 //   * dense_rows: patch 112's kernel with MT in {1, 2, 4} (MT 1 is dmv13's
 //     dense_mv order) and a K bound on the activation loads, so K % 128 != 0
 //     (K = 288) reads zero activations against zero padded planes instead of
 //     requiring DMV_FULLK's K % 128 == 0.
-//   * restore_planes: planes -> FP16 [rows, K] for the prefill GEMMs: Q8_0 with
-//     dmv13's own decode (exactly the ggml FP16 decode), Q5_K with the exact
-//     FP32 sub-block coefficients of the kept super-block headers (exactly the
-//     ggml decode; dmv13's FP16-rounded scale/min moved prefill NLL +0.015).
+//   * restore_planes: planes -> FP16 [rows, K] for the prefill GEMMs,
+//     decoding with the same ggml FP16 weights as dense_rows.
 //   * q5k_rows: vocabulary-shard embedding lookup: Q5_K rows of the ids this
 //     rank owns decoded with ggml-quants.c's FP32 product rounded once to FP16;
 //     rows of foreign ids are +0.
@@ -50,10 +49,6 @@ __device__ __forceinline__ float f16_bits(const uint8_t* p) {
   return __half2float(__ushort_as_half(b));
 }
 
-__device__ __forceinline__ unsigned short to_f16_bits(float v) {
-  return __half_as_ushort(__float2half_rn(v));
-}
-
 // Q5_K sub-block j's 6-bit scale and min (ggml get_scale_min_k4).
 __device__ __forceinline__ void k_scale_min(const uint8_t* q, int j, int& sc, int& mn) {
   if (j < 4) {
@@ -63,6 +58,32 @@ __device__ __forceinline__ void k_scale_min(const uint8_t* q, int j, int& sc, in
     sc = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4);
     mn = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
   }
+}
+
+__device__ __forceinline__ uint32_t q5k_bases(const uint8_t* block) {
+  return uint32_t(block[0]) | (uint32_t(block[1]) << 8) |
+         (uint32_t(block[2]) << 16) | (uint32_t(block[3]) << 24);
+}
+
+// Four column steps can touch two GGUF super-blocks after TP slicing.
+// Keep both pairs of base half bits, the four integer scales and mins,
+// and the first step that uses the second pair. Padding coefficients are zero.
+__device__ __forceinline__ uint4 pack_q5k_scales(const uint8_t* row, int first, int steps) {
+  const uint8_t* block = row + static_cast<long long>(first / 8) * 176;
+  const int boundary = min(4, 8 - first % 8);
+  uint4 packed = make_uint4(q5k_bases(block), 0, uint32_t(boundary) << 24, 0);
+  if (steps > boundary) packed.y = q5k_bases(block + 176);
+#pragma unroll
+  for (int step = 0; step < 4; ++step) {
+    if (step < steps) {
+      const uint8_t* header = block + (step < boundary ? 0 : 176);
+      int sc, mn;
+      k_scale_min(header + 4, (first + step) % 8, sc, mn);
+      packed.z |= uint32_t(sc) << (step * 6);
+      packed.w |= uint32_t(mn) << (step * 6);
+    }
+  }
+  return packed;
 }
 
 // One thread per (tile, step, lane): codes of 32 weights of one row, plus the
@@ -81,7 +102,7 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
     const int row = t * 32 + rowmap(lane);
     const bool live = row < rows && sidx < S;
     uint8_t q[32];
-    unsigned short s16 = 0, m16 = 0;
+    unsigned short s16 = 0;
 #pragma unroll
     for (int i = 0; i < 32; ++i) q[i] = 0;
     if (live) {
@@ -95,11 +116,6 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
       } else {
         const uint8_t* b = r + static_cast<long long>(gs / 8) * 176;
         const int j = gs % 8, pair = j / 2, upper = j % 2;
-        const float d = f16_bits(b), dmin = f16_bits(b + 2);
-        int sc, mn;
-        k_scale_min(b + 4, j, sc, mn);
-        s16 = to_f16_bits(d * static_cast<float>(sc));
-        m16 = to_f16_bits(-(dmin * static_cast<float>(mn)));
         const uint8_t* qh = b + 16;
         const uint8_t* qs = b + 48 + 32 * pair;
 #pragma unroll
@@ -135,7 +151,14 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
         codes[((static_cast<long long>(t) * Sp + sidx) * 32 + lane) * 4 + c] = w;
       }
       high[sw] = h;
-      scale[sw] = static_cast<uint32_t>(s16) | (static_cast<uint32_t>(m16) << 16);
+      if (st == 0) {
+        uint4 scales = make_uint4(0, 0, 0, 0);
+        if (live) {
+          const uint8_t* r = raw + static_cast<long long>(row) * row_bytes;
+          scales = pack_q5k_scales(r, first_step + sidx, min(4, S - sidx));
+        }
+        reinterpret_cast<uint4*>(scale)[sw / 4] = scales;
+      }
     }
   }
 }
@@ -143,33 +166,42 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
 // Q5_K step st of a loaded group with exact FP32 coefficients s = d * sc, m = dmin * mn (ggml
 // dequantize_row_q5_K: y = s * q - m in FP32, q * s exact, rounded once to FP16); same bit layout and
 // k order as decode<Q5K>, which instead multiplies FP16-rounded s and -m.
-__device__ __forceinline__ void decode_q5k_exact(const Ld<Q5K>& L, int st, float s, float m,
-                                                 uint32_t (&hw)[16]) {
-  const uint32_t MAGIC = 0x64006400u;
+__device__ __forceinline__ void decode_q5k_exact(const Ld<Q5K>& L, int st, uint32_t (&hw)[16]) {
+  const uint32_t bases = uint32_t(st) < (L.sc.z >> 24) ? L.sc.x : L.sc.y;
+  const float d = __half2float(__ushort_as_half(static_cast<unsigned short>(bases)));
+  const float dmin = __half2float(__ushort_as_half(static_cast<unsigned short>(bases >> 16)));
+  const float s = d * float((L.sc.z >> (6 * st)) & 63u);
+  const float m = dmin * float((L.sc.w >> (6 * st)) & 63u);
   const uint32_t hb = word(L.hi[0], st);
-  const uint32_t cr[4] = {L.c[st][0].x, L.c[st][0].y, L.c[st][0].z, L.c[st][0].w};
 #pragma unroll
   for (int c = 0; c < 4; ++c) {
+    const uint32_t codes = word(L.c[st][0], c);
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-      const int sft = 4 * c + j - 4;
-      const uint32_t sh = sft >= 0 ? (hb >> (sft >= 0 ? sft : 0)) : (hb << (sft < 0 ? -sft : 0));
-      const uint32_t h = lop_or(cr[c] >> (4 * j), 0x000f000fu, lop_or(sh, 0x00100010u, MAGIC));
-      const float2 q = __half22float2(h2(h));  // 1024 + q, exact
-      hw[4 * c + j] = u32(__floats2half2_rn(fmaf(q.x - 1024.0f, s, -m), fmaf(q.y - 1024.0f, s, -m)));
+      const int high_bit = 4 * c + j;
+      const uint32_t q0 = ((codes >> (4 * j)) & 15u) | (((hb >> high_bit) & 1u) << 4);
+      const uint32_t q1 = ((codes >> (4 * j + 16)) & 15u) | (((hb >> (high_bit + 16)) & 1u) << 4);
+      hw[high_bit] = u32(__floats2half2_rn(fmaf(float(q0), s, -m), fmaf(float(q1), s, -m)));
     }
   }
 }
 
+template <int FMT>
+__device__ __forceinline__ void decode_dense(const Ld<FMT>& words, int step, uint32_t (&weights)[16],
+                                            const half2* lut) {
+  if constexpr (FMT == Q5K)
+    decode_q5k_exact(words, step, weights);
+  else
+    decode<FMT>(words, step, weights, lut);
+}
+
 // One warp per (tile, group): dmv13's load + decode of 4 steps (lane L holds row rowmap(L)), transposed
-// through shared memory so each store instruction writes two contiguous 256-byte row segments. Q5_K
-// decodes with the exact coefficients of the original super-block headers (``head``: 16 bytes d, dmin,
-// scales per row and super-block of the window, SB per row, the first at step first_step / 8 * 8).
+// through shared memory so each store instruction writes two contiguous 256-byte row segments.
 constexpr int RESTORE_WARPS = 4;
 template <int FMT>
 __global__ void __launch_bounds__(32 * RESTORE_WARPS)
-    restore_kernel(Seg sg, const uint8_t* __restrict__ head, int first_step, int SB, int tile0,
-                   int tiles, int rows, int K, int S, int G, half* __restrict__ out, long long ld) {
+    restore_kernel(Seg sg, int tile0, int tiles, int rows, int K, int S, int G,
+                   half* __restrict__ out, long long ld) {
   __shared__ uint4 buf[RESTORE_WARPS][32][17];  // 32 rows x 128 halves, padded against bank conflicts
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   const long long items = static_cast<long long>(tiles) * G;
@@ -183,22 +215,7 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
 #pragma unroll
     for (int st = 0; st < 4; ++st) {
       uint32_t hw[16];
-      if constexpr (FMT == Q5K) {
-        const int row = t * 32 + r, sidx = g * 4 + st;
-        float s = 0.0f, m = 0.0f;
-        if (row < rows && sidx < S) {
-          const int gs = first_step + sidx;
-          const uint8_t* hb =
-              head + (static_cast<long long>(row) * SB + gs / 8 - first_step / 8) * 16;
-          int sc, mn;
-          k_scale_min(hb + 4, gs % 8, sc, mn);
-          s = f16_bits(hb) * static_cast<float>(sc);
-          m = f16_bits(hb + 2) * static_cast<float>(mn);
-        }
-        decode_q5k_exact(A, st, s, m, hw);
-      } else {
-        decode<FMT>(A, st, hw, nullptr);
-      }
+      decode_dense<FMT>(A, st, hw, nullptr);
 #pragma unroll
       for (int i = 0; i < 4; ++i)
         buf[warp][r][st * 4 + i] = make_uint4(hw[4 * i], hw[4 * i + 1], hw[4 * i + 2], hw[4 * i + 3]);
@@ -281,7 +298,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
           for (int j = 0; j < 4; ++j) xa[mt][j] = xp[j * 8];
         }
         uint32_t hw[16];
-        decode<FMT>(A, st, hw, lut);
+        decode_dense<FMT>(A, st, hw, lut);
 #pragma unroll
         for (int j = 0; j < 4; ++j)
 #pragma unroll
@@ -448,8 +465,7 @@ void ds41_pack_planes(torch::Tensor raw, int64_t gtype, int64_t first_step, int6
 
 // Planes rows [32 tile0, 32 tile0 + out.size(0)) -> FP16 out [count, K] (row stride out.stride(0)).
 void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor scale,
-                         torch::Tensor head, int64_t fmt, int64_t n, int64_t K, int64_t first_step,
-                         int64_t tile0, torch::Tensor out) {
+                         int64_t fmt, int64_t n, int64_t K, int64_t tile0, torch::Tensor out) {
   const c10::cuda::CUDAGuard guard(codes.device());
   TORCH_CHECK(fmt_ok(fmt), "ds41_dense: restore admits Q5_K / Q8_0 planes");
   TORCH_CHECK(out.is_cuda() && out.scalar_type() == torch::kFloat16 && out.dim() == 2 &&
@@ -463,18 +479,12 @@ void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor 
                   scale.numel() == plane_bytes(fmt, tiles_all, G, 2) &&
                   high.numel() == plane_bytes(fmt, tiles_all, G, 1),
               "ds41_dense: plane sizes");
-  const int64_t SB = (first_step + S + 7) / 8 - first_step / 8;
-  if (fmt == Q5K)
-    TORCH_CHECK(head.is_cuda() && head.scalar_type() == torch::kUInt8 && head.is_contiguous() &&
-                    first_step >= 0 && head.numel() == n * SB * 16,
-                "ds41_dense: Q5_K restore needs the [n, super-blocks, 16] header plane");
   Seg sg{};
   sg.codes = reinterpret_cast<const uint4*>(codes.data_ptr());
   sg.high = high.numel() ? reinterpret_cast<const uint4*>(high.data_ptr()) : nullptr;
   sg.scale = reinterpret_cast<const uint4*>(scale.data_ptr());
   sg.n = static_cast<int>(n);
   sg.fmt = static_cast<int>(fmt);
-  const uint8_t* hp = fmt == Q5K ? head.data_ptr<uint8_t>() : nullptr;
   const int64_t tiles = (count + 31) / 32;
   const int rows = static_cast<int>(32 * tile0 + count);
   const long long items = tiles * G;
@@ -484,13 +494,11 @@ void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor 
   auto st = at::cuda::getCurrentCUDAStream();
   half* o = reinterpret_cast<half*>(out.data_ptr());
   if (fmt == Q8)
-    restore_kernel<Q8><<<blocks, threads, 0, st>>>(sg, hp, int(first_step), int(SB), int(tile0),
-                                                  int(tiles), rows, int(K), int(S), int(G), o,
-                                                  out.stride(0));
+    restore_kernel<Q8><<<blocks, threads, 0, st>>>(sg, int(tile0), int(tiles), rows, int(K), int(S),
+                                                  int(G), o, out.stride(0));
   else
-    restore_kernel<Q5K><<<blocks, threads, 0, st>>>(sg, hp, int(first_step), int(SB), int(tile0),
-                                                   int(tiles), rows, int(K), int(S), int(G), o,
-                                                   out.stride(0));
+    restore_kernel<Q5K><<<blocks, threads, 0, st>>>(sg, int(tile0), int(tiles), rows, int(K), int(S),
+                                                   int(G), o, out.stride(0));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

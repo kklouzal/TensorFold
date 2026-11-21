@@ -53,21 +53,6 @@ def _q5k_fields(raw, k):
     return d, dmin, sc, mn, q
 
 
-def dmv13_weights(raw, gtype, k):
-    """The FP16 weights 1Cat's dmv13 multiplies (gguf_dmv13_dense.reconstruct; FMA evaluated exactly)."""
-    n = raw.shape[0]
-    if gtype == 8:
-        b = raw.reshape(n, k // 32, 34)
-        d = b[..., :2].copy().view(np.float16).astype(np.float64)
-        q = b[..., 2:].copy().view(np.int8).astype(np.float64)
-        return (q * d).astype(np.float16).reshape(n, k)
-    d, dmin, sc, mn, q = _q5k_fields(raw, k)
-    s16 = (d[..., None] * sc).astype(np.float32).astype(np.float16).astype(np.float64)
-    m16 = (-(dmin[..., None] * mn)).astype(np.float32).astype(np.float16).astype(np.float64)
-    w = q.reshape(n, k // 256, 8, 32) * s16[..., None] + m16[..., None]
-    return w.astype(np.float16).reshape(n, k)
-
-
 def ggml_fp32(raw, gtype, k):
     """ggml-quants.c FP32 dequantization (the exact model value of each weight)."""
     n = raw.shape[0]
@@ -98,7 +83,7 @@ def test_pack_restore_exact(gtype, n, k, first):
     raw = (_q8_rows if gtype == 8 else _q5k_rows)(rng, n, total)
     planes = _planes(raw, gtype, k, first)
     got = planes.restore(torch.empty(n, k, dtype=torch.float16, device="cuda")).cpu().numpy()
-    # the restore is exactly the ggml FP16 decode (Q5_K: FP32 coefficients from the kept super-block headers)
+    # The restore is exactly the ggml FP16 decode.
     expect = ggml_fp32(raw, gtype, total).astype(np.float16)[:, first * 32:first * 32 + k]
     assert np.array_equal(got.view(np.uint16), expect.view(np.uint16))
     ref = native.dequantize(torch.from_numpy(raw).cuda(), gtype, total)[:, first * 32:first * 32 + k]
@@ -107,28 +92,28 @@ def test_pack_restore_exact(gtype, n, k, first):
     if n > 32:
         part = planes.restore(torch.empty(n - 32, k, dtype=torch.float16, device="cuda"), tile0=1)
         assert np.array_equal(part.cpu().numpy().view(np.uint16), expect[32:].view(np.uint16))
-    blocks = 0 if gtype == 8 else (first + k // 32 + 7) // 8 - first // 8
-    assert planes.nbytes == sum(dense.plane_bytes(planes.fmt, n, k)) + n * 16 * blocks
+    assert planes.nbytes == sum(dense.plane_bytes(planes.fmt, n, k))
 
 
-def _group(specs, seed):
+def _group(specs, seed, first=0):
     from tensorfold.cuda.sm70 import ds41_dense as dense
     rng = np.random.default_rng(seed)
     scratch = dense.Scratch("cuda", restore_bytes=8 << 20)
-    members, weights, exact = [], [], []
+    members, weights = [], []
+    start = first * 32
     for gtype, n, k in specs:
-        total = (k + 255) // 256 * 256
+        total = (start + k + 255) // 256 * 256
         raw = (_q8_rows if gtype == 8 else _q5k_rows)(rng, n, total)
-        members.append(_planes(raw, gtype, k))
-        weights.append(torch.from_numpy(dmv13_weights(raw, gtype, total)[:, :k]).cuda())
-        exact.append(torch.from_numpy(ggml_fp32(raw, gtype, total).astype(np.float16)[:, :k]).cuda())
-    return dense.Group(members, scratch), weights, exact
+        members.append(_planes(raw, gtype, k, first))
+        values = ggml_fp32(raw, gtype, total).astype(np.float16)
+        weights.append(torch.from_numpy(values[:, start:start + k]).cuda())
+    return dense.Group(members, scratch), weights
 
 
 @pytest.mark.parametrize("specs", [[(8, 1280, 5120), (8, 512, 5120)], [(13, 4096, 1280)], [(13, 5120, 288)],
                                    [(13, 288, 5120), (13, 288, 5120)], [(13, 1024, 4096)], [(13, 512, 5120), (8, 96, 5120)]])
 def test_rows_band(specs):
-    group, weights, _ = _group(specs, len(specs) + specs[0][1])
+    group, weights = _group(specs, len(specs) + specs[0][1])
     k = specs[0][2]
     torch.manual_seed(0)
     x32 = torch.randn(64, k, dtype=torch.float16, device="cuda")
@@ -145,16 +130,21 @@ def test_rows_band(specs):
 
 
 def test_rows_k_bound_ignores_columns_past_k():
-    group, _, _ = _group([(13, 5120, 288)], 7)
+    # A TP slice starts inside a Q5_K super-block and crosses a boundary within a four-step group.
+    group, weights = _group([(13, 5120, 288)], 7, first=27)
     wide = torch.full((8, 384), float("nan"), dtype=torch.float16, device="cuda")
     wide[:, :288] = torch.randn(8, 288, dtype=torch.float16, device="cuda")
     got = group(wide[:, :288])[0]
     assert bool(torch.isfinite(got).all())
     assert torch.equal(got, group(wide[:, :288].contiguous())[0])
+    x, w = wide[:, :288].double(), weights[0].double()
+    reference = x @ w.t()
+    bound = reference.abs() * 2 ** -10 + 288 * 2 ** -22 * (x.abs() @ w.abs().t())
+    assert bool(((got.double() - reference).abs() <= bound + 1e-6).all())
 
 
 def test_gemm_band_matches_restored_weights():
-    group, _, weights = _group([(13, 3200, 6144)], 11)    # 3200 x 6144 > 8 MiB restore chunk: two chunks
+    group, weights = _group([(13, 3200, 6144)], 11)    # 3200 x 6144 > 8 MiB restore chunk: two chunks
     x = torch.randn(80, 6144, dtype=torch.float16, device="cuda")
     got = group(x)[0]
     ref = torch.matmul(x, weights[0].t())        # cuBLAS may pick other kernels per chunk width: tolerance

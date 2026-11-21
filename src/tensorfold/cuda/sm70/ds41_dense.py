@@ -6,12 +6,10 @@ launch, split-K choice), ``quantization/gguf_dmv13_dense.py`` (plane layout and 
 112 (9..32 rows in one weight pass, 2 or 4 8-row tiles; each row bit-identical to its 8-row dmv13 piece) and
 patch 184 (large M: dequantize + cuBLAS HGEMM). Kernels: ``ds41_dense.cu``.
 
-One resident copy per projection: the planes (Q8_0 9 bits/weight incl. the duplicated FP16 scale word, Q5_K
-6 bits/weight plus its 16-byte super-block headers, 0.5 bit/weight). dense_rows multiplies what the 1Cat route
-multiplies: Q8_0 ``fp16(q * d)`` (identical to the ggml FP16 decode), Q5_K ``fp16(q * fp16(d * sc) + fp16(-dmin
-* m))`` (one FP16 FMA over FP16-rounded coefficients). The restore (prefill GEMMs) decodes the ggml FP16 weights
-exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the FP16-rounded coefficients cost
-+0.015 nats/token prefill NLL on the DS41 corpus).
+One resident copy per projection: the planes (Q8_0 9 bits/weight including the duplicated FP16 scale word, Q5_K
+6 bits/weight before tile padding). The small-row and restore kernels both use the ggml FP16 weights:
+Q8_0 ``fp16(q * d)`` and Q5_K ``fp16(d * sc * q - dmin * m)``. The Q5_K scale plane packs the original
+FP16 base coefficients and 6-bit multipliers without intermediate coefficient rounding.
 
 * ``rows <= ROWS_BAND``: ``dense_rows`` (mma.m8n8k4, FP32 accumulation, deterministic split-K in-launch) in
   passes of up to ``MAX_ROWS`` rows; every row's value is independent of the row count.
@@ -68,7 +66,7 @@ def prepare():
 
 
 def plane_bytes(fmt: int, n: int, k: int) -> tuple[int, int, int]:
-    """(codes, high, scale) bytes of an [n, k] projection (gguf_dmv13_dense.pack layout)."""
+    """(codes, high, scale) bytes of an [n, k] projection."""
     tiles, groups = -(-n // 32), -(-(k // 32) // 4)
     codes = tiles * groups * 4 * 32 * 16 * (2 if fmt == Q8 else 1)
     high = tiles * groups * 32 * 16 if fmt == Q5K else 0
@@ -85,10 +83,7 @@ class Planes:
         sizes = plane_bytes(fmt, n, k)
         self.codes, self.high, self.scale = (torch.empty(s, dtype=torch.uint8, device=device) for s in sizes)
         self.tiles = -(-n // 32)
-        # Q5_K: the original 16-byte super-block headers (d, dmin, 6-bit scales/mins) of the column window, so the
-        # restore decodes with the exact FP32 coefficients (the scale plane holds them rounded to FP16 for dmv13)
         self.first_step = None
-        self.head = torch.empty(0, dtype=torch.uint8, device=device)   # allocated by the first pack
 
     @property
     def shape(self):
@@ -96,12 +91,7 @@ class Planes:
 
     @property
     def nbytes(self) -> int:
-        return self.codes.numel() + self.high.numel() + self.scale.numel() + self.head.numel()
-
-    def _blocks(self, first_step: int) -> tuple[int, int]:
-        """(first, count) Q5_K super-blocks covering column steps [first_step, +k / 32)."""
-        first = first_step // 8
-        return first, (first_step + self.k // 32 + 7) // 8 - first
+        return self.codes.numel() + self.high.numel() + self.scale.numel()
 
     def pack(self, raw: torch.Tensor, ggml_type: int, first_step: int, tile0: int = 0) -> None:
         """Planes of rows [32 tile0, +raw rows) from original GGUF row bytes ``raw`` (CUDA uint8 [rows, bytes],
@@ -114,6 +104,8 @@ class Planes:
         end = tile0 + -(-rows // 32)
         if end > self.tiles:
             raise ValueError("pack rows beyond the projection")
+        if self.fmt == Q5K and self.first_step is not None and self.first_step != first_step:
+            raise ValueError("every pack chunk of a projection takes the same column window")
 
         def part(t):
             if t.numel() == 0:
@@ -123,23 +115,13 @@ class Planes:
         extension().pack_planes(raw, int(ggml_type), int(first_step), self.k // 32, part(self.codes),
                                 part(self.high), part(self.scale))
         if self.fmt == Q5K:
-            if self.first_step is None:
-                self.first_step = int(first_step)
-                self.head = torch.empty(self.n * 16 * self._blocks(first_step)[1], dtype=torch.uint8,
-                                        device=self.codes.device)
-            elif self.first_step != first_step:
-                raise ValueError("every pack chunk of a projection takes the same column window")
-            b0, nb = self._blocks(first_step)
-            heads = raw[:, 176 * b0:176 * (b0 + nb)].reshape(rows, nb, 176)[:, :, :16]
-            self.head.view(self.n, nb, 16)[32 * tile0:32 * tile0 + rows].copy_(heads)
+            self.first_step = int(first_step)
 
     def restore(self, out: torch.Tensor, tile0: int = 0) -> torch.Tensor:
-        """FP16 rows [32 tile0, +out rows) into ``out`` [count, k]: the ggml FP16 decode (Q8_0: also what
-        dense_rows multiplies; Q5_K: dense_rows multiplies FP16-rounded sub-block coefficients)."""
+        """Restore the ggml FP16 weights from [32 tile0, +out rows) into ``out`` [count, k]."""
         if self.fmt == Q5K and self.first_step is None:
             raise ValueError("restore of unpacked Q5_K planes")
-        extension().restore_planes(self.codes, self.high, self.scale, self.head, self.fmt, self.n, self.k,
-                                   int(self.first_step or 0), int(tile0), out)
+        extension().restore_planes(self.codes, self.high, self.scale, self.fmt, self.n, self.k, int(tile0), out)
         return out
 
 
