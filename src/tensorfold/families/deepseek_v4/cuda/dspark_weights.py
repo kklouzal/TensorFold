@@ -304,7 +304,11 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
     device = torch.device(device)
 
     def put(t):
-        return None if audit_only else t.contiguous().to(device)
+        if audit_only:
+            return None
+        t = t.contiguous().to(device)
+        # a rank's slice of a bank decoded whole on the GPU is a view: copy it out, so the whole bank is freed
+        return t.clone() if t.untyped_storage().nbytes() > t.numel() * t.element_size() else t
 
     def fp32(name):
         kind = ck.kind(name)

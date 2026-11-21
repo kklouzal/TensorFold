@@ -39,6 +39,10 @@ MAX_DEPTH = 5
 # (winner 3). Buckets past 8 streams verify no drafts (depth 0). Buckets 2-7 are interpolated from the rounds' GPU
 # time per token (B2: D3 = D4, B4: D4 best, B5-7: D3 = D4), not measured as matrix cells.
 DEPTH_TABLE = ((1, 5), (4, 4), (8, 3), (32, 0))
+# Rounds while a prompt fills verify no drafts (depth 0): a drafting round takes about twice a serial round's GPU
+# time, so under the 175 ms decode-gap policy it took the filling prompt's share (ab-ds-1 C8: decode +11..16%,
+# prefill -15..-21%, output -1..-4%).
+FILL_SERIAL = True
 
 
 def depth_for(bucket: int, fixed: int | None) -> int:
@@ -192,8 +196,13 @@ class Drafter:
         return t._linear(x, t.w.head).float()
 
     def keys(self, streams: int, context: int):
+        """Each bucket's drafting depth, and depth 0 for buckets that draft (rounds while a prompt fills)."""
         from .graphs import shape_keys
-        return [(b, depth_for(b, self.fixed), c) for b, c in shape_keys(streams, context)]
+        out = []
+        for b, c in shape_keys(streams, context):
+            d = depth_for(b, self.fixed)
+            out += [(b, d, c)] + ([(b, 0, c)] if d and FILL_SERIAL else [])
+        return out
 
     def build(self, streams: int, capture: bool) -> None:
         """Every (bucket, depth, class) shape; with ``capture`` their startup graphs, largest first (every rank)."""
@@ -223,18 +232,17 @@ class Drafter:
     def bucket(self, n: int) -> int:
         return next(b for b in sorted({b for b, _, _ in self.shapes}) if b >= n)
 
-    def shape(self, entries) -> SpecShape:
+    def shape(self, entries, depth) -> SpecShape:
         b = self.bucket(len(entries))
-        depth = depth_for(b, self.fixed)
         need = max(pos for _, pos, _, _ in entries) + depth + 1
         c = min(c for (bb, dd, c) in self.shapes if bb == b and c >= need)
         return self.shapes[(b, depth, c)]
 
-    def run(self, entries, full):
+    def run(self, entries, full, depth):
         """One round (every rank, same order). ``full``: row indices whose full-vocabulary rows rank 0 needs
         (gathered after the round, every rank). Rank 0 gets (shape, pinned compact packet [world, n, 3], pinned
         drafts [B, max(D, 1)], full rows or None), landed once a later event completes; other ranks None."""
-        shape = self.shape(entries)
+        shape = self.shape(entries, depth)
         shape.stage(entries)
         packet, drafts = shape.run()
         rows = None

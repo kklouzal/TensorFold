@@ -154,7 +154,9 @@ class DS41Engine:
         from .speculation import MAX_ROWS
         index_context = self.context + (MAX_ROWS if self.drafter is not None else 0)
         # (DSpark round graphs measured 1732 MiB for 48 shapes, f1: inside the same per-graph bound)
-        graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(shape_keys(slots, index_context)) if capture else 0
+        shapes = len(self.drafter.keys(slots, index_context)) if self.drafter is not None else len(
+            shape_keys(slots, index_context))
+        graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * shapes if capture else 0
         drafter_bytes = 0
         if self.drafter is not None:          # the head's ring and the verify state, allocated after the pool
             c2_layers = sum(1 for l in g.kv_sources if g.compress_ratios[l] == 2)
@@ -437,7 +439,7 @@ class DS41Engine:
             return self._layers(a)
         if op == OP_SPEC:                       # a entries (slot, position, token, commit), then c full-row indices
             n = 4 * a
-            return self.drafter.run([tuple(ids[i:i + 4]) for i in range(0, n, 4)], ids[n:n + c])
+            return self.drafter.run([tuple(ids[i:i + 4]) for i in range(0, n, 4)], ids[n:n + c], b)
         if op in PREFIX_OPS:
             out = self.prefix.run(op, a, b, c, d, ids)
             if op == OP_GROW:                   # the slot gained pages: the graphs' device page table follows
@@ -467,10 +469,10 @@ class DS41Engine:
                 self._run(op, a, b, c, d, list(payload))
 
     # ---------------------------------------------------------------------------------------- leader
-    def spec_round(self, entries, full):
-        """A DSpark round over entries [(slot, anchor position, anchor, commit count)]; ``full``: verify rows whose
-        full-vocabulary logits rank 0 needs."""
-        return self.announce(OP_SPEC, len(entries), 0, len(full), 0, [v for e in entries for v in e] + list(full))
+    def spec_round(self, entries, full, depth):
+        """A DSpark round over entries [(slot, anchor position, anchor, commit count)] drafting ``depth`` tokens;
+        ``full``: verify rows whose full-vocabulary logits rank 0 needs."""
+        return self.announce(OP_SPEC, len(entries), depth, len(full), 0, [v for e in entries for v in e] + list(full))
 
     def step(self, entries, ids, logits_rows, stop=0):
         payload = [v for e in entries for v in e] + list(ids) + list(logits_rows)
@@ -981,12 +983,14 @@ class Decoder(PrefixOwner):
         """One draft + verify round over ``live``: each stream's anchor (its last decided token), the commit count of
         its previous verify (the tokens it decided there: anchor + accepted drafts; -1 after a prompt) and, for the
         streams that need them, the full rows (drafting sampled streams: every verify row; others: the first)."""
-        from .dspark import depth_for
+        from .dspark import FILL_SERIAL, depth_for
         from .round_sampling import needs_row
         e = self.e
         d = e.drafter
         bucket = d.bucket(len(live))
         depth = depth_for(bucket, d.fixed)
+        if FILL_SERIAL and (self.filling or self.split is not None):
+            depth = 0                       # a prompt is filling: keep its share of the decode gap
         n = depth + 1
         entries, full, need = [], [], []
         for g, s in enumerate(live):
@@ -998,7 +1002,7 @@ class Decoder(PrefixOwner):
                 full += list(range(g * n, g * n + (n if s.drafts else 1)))
         self.started.record()
         t0 = time.perf_counter()
-        shape, compact, drafts, rows = e.spec_round(entries, full)
+        shape, compact, drafts, rows = e.spec_round(entries, full, depth)
         self.bucket = bucket
         sampled = None
         if need:
