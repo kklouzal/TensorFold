@@ -137,7 +137,7 @@ def graph_replays(path):
 
 
 def short(name, n=70):
-    name = re.sub(r"\(.*", "", name)
+    name = re.sub(r"\(.*", "", name.replace("(anonymous namespace)", "anon"))
     return name if len(name) <= n else name[:n - 3] + "..."
 
 

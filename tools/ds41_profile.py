@@ -11,8 +11,9 @@ Phases (rank 0 ``summary.json`` records each one's wall time):
   1. warm prefill: one unprofiled 8192-row chunk on slot 1 (allocator / cuBLAS first-use costs);
   2. prefill profiles (eager, annotated): slot 0 chunk [0, 8192) ("pf8k") then [8192, 16384) ("pf16k", the second
      chunk of a 16K prompt, last row's logits gathered) of real corpus text;
-  3. slots 1..31 take copies of slot 0's KV pages and window rings (same tokens; hash / C2 history fill during
-     the warm rounds);
+  3. slots 1..31 take copies of slot 0's KV pages and window rings (same tokens); before each decode case every
+     stream's Engram n-gram history / C2 partial is slot 0's and its committed position the case's start
+     (the trap-checked continuation invariant);
   4. per decode case (context x streams): 3 warm rounds, 10 timed rounds (no profiler), 5 profiled rounds of the
      startup graph replays, then one profiled eager twin (``Shape.body`` of the same bucket: the captured code,
      annotated) and one timed unannotated eager twin. A round is the Decoder's: replay, wait, per-stream greedy
@@ -31,7 +32,7 @@ import subprocess
 import sys
 import time
 
-OP_PROF_START, OP_PROF_STOP, OP_CLONE, OP_TWIN = 900, 901, 902, 903
+OP_PROF_START, OP_PROF_STOP, OP_CLONE, OP_TWIN, OP_SETPOS = 900, 901, 902, 903, 904
 
 ANNOTATE = [False]          # wrappers annotate (record_function + collective log) only inside annotated profiles
 STACK: list[str] = []
@@ -156,6 +157,16 @@ class Prof:
             for ring in pool.rings:
                 ring[b].copy_(ring[a])
             return None
+        if op == OP_SETPOS:                 # slots [0, a) continue at position b: Engram n-gram history and C2
+            t = e.target                    # partials copied from slot 0, committed positions set to b
+            hist = t.hash_state.history
+            for slot in range(a):
+                hist[slot, :3] = hist[0, :3]
+                hist[slot, 3] = b
+                for state in t.c2.values():
+                    state.partial[slot].copy_(state.partial[0])
+                    state.committed[slot] = b
+            return None
         if op == OP_TWIN:                   # eager Shape.body of bucket a for entries/ids in the payload
             n = 3 * c
             entries = [tuple(ids[i:i + 3]) for i in range(0, n, 3)]
@@ -264,6 +275,7 @@ def drive(e, out, spec, phases):
         for ctx, streams in spec:
             name = f"d{ctx // 1024}k-c{streams}"
             pos = [ctx] * streams
+            e.announce(OP_SETPOS, streams, ctx)
             tokens = [first] * streams
 
             def one_round():
