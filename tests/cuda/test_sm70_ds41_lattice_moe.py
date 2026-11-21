@@ -5,7 +5,7 @@ The oracle is an FP32 product of the NumPy-dequantized FP16 weights (test_sm70_o
 order), with FP32 gate/up and the reference's FP16 SwiGLU output boundary. The prefill op is compared with it,
 alongside the decode op (v41_experts per 6 rows, Q8_1 activations) and an emulation of the 1Cat prefill rounding
 points (FP16 gate/up and FP16 per-route down rows). Asserted: the exact path's error is no larger than the decode op's
-or the emulation's, outputs are deterministic, dropped (probability 0) routes have no effect, no transcode overflow.
+or the emulation's, its direct (no-transcode) variant is bitwise equal, outputs are deterministic, dropped (probability 0) routes have no effect, no transcode overflow.
 Timing (printed, not asserted) runs real 192-expert rank banks at 512..16384 rows and the exact path against the
 decode loop at the MIN_TOKENS crossover.
 """
@@ -85,10 +85,13 @@ def test_lattice_experts_against_fp32(ops, kind):
             ids, p = routes(m, LOCAL, generator)
             expected = oracle(x, ids, p, weights)
             emulated = error(oracle(x, ids, p, weights, half_projections=True).half(), expected)
-            out = lat.experts(x, ids, p, *banks, kind, kind, left, ws)
+            out = lat.experts(x, ids, p, *banks, kind, kind, left, ws, direct=False)
             assert torch.isfinite(out).all()
-            again = lat.experts(x, ids, p, *banks, kind, kind, left, ws)
+            again = lat.experts(x, ids, p, *banks, kind, kind, left, ws, direct=False)
             assert torch.equal(out.view(torch.int16), again.view(torch.int16))
+            # the direct (no-transcode) path: the same bits, here also over many 32-route passes per expert
+            direct = lat.experts(x, ids, p, *banks, kind, kind, left, ws, direct=True)
+            assert torch.equal(out.view(torch.int16), direct.view(torch.int16))
             got = error(out, expected)
             worst = max(worst, got[0])
             line = (f"type {kind} rank {r} left {left} M{m}: lattice exact rel_l2 {got[0]:.4g} max_abs {got[1]:.3g} | "

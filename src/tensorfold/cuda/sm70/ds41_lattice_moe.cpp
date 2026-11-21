@@ -17,6 +17,11 @@ void ds41_lattice_tile_lists(const torch::Tensor&, torch::Tensor, torch::Tensor,
 void ds41_lattice_swiglu(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&,
                          torch::Tensor, double);
 void ds41_lattice_combine(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, torch::Tensor, int64_t);
+void ds41_lattice_direct_gate_up(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&,
+                                 const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, int64_t, torch::Tensor,
+                                 double);
+void ds41_lattice_direct_down(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, int64_t, int64_t,
+                              torch::Tensor);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("lattice_gemm", &ds41kern::lattice_gemm_op);
@@ -26,4 +31,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("tile_lists", &ds41_lattice_tile_lists);
   m.def("swiglu", &ds41_lattice_swiglu);
   m.def("combine", &ds41_lattice_combine);
+  m.def("direct_gate_up", &ds41_lattice_direct_gate_up);
+  m.def("direct_down", &ds41_lattice_direct_down);
 }

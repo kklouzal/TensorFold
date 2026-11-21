@@ -46,6 +46,9 @@ CTAS = 640          # transcode CTAs (patch 140 default)
 # and the corpus prefill NLL moved d +0.016 (CI [-0.003, +0.041], short-s1): less accurate, so the lattice keeps
 # every chunk from 128 rows. Below 128 the lattice is 2.4-3.5x slower than EM3 (no gain to buy with accuracy).
 MIN_TOKENS = 128
+# Most routes per call (token rows x 6) for the direct path (ds41_lattice_direct.cu: the same arithmetic without the
+# per-call transcode; bitwise equal to the canonical-bank path). K38b crossover: TBD.
+DIRECT_MAX_ROUTES = 3072
 # Patch 340 rule measured by the friend on his V100s (misc/ds41-knobs/kern340-rule.json, "enabled": 1 in his
 # production runtime): (decoder, n, k) -> [(max routes per call, variant, swizzle)]. Routes per call are the
 # chunk's token rows x 6 (his TP4 ranks route every token to their 384 experts; an EP2 rank sees half the routes on
@@ -70,7 +73,7 @@ def extension():
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 lattice prefill experts require a Volta-enabled PyTorch build and SM70")
-    sources = [_HERE / "ds41_lattice_moe.cpp", _HERE / "ds41_lattice_moe.cu",
+    sources = [_HERE / "ds41_lattice_moe.cpp", _HERE / "ds41_lattice_moe.cu", _HERE / "ds41_lattice_direct.cu",
                *(_VENDOR / n for n in ("ds41kern_op.cu", "ds41kern_t16.cu", "ds41kern_t17.cu", "ds41kern_t29.cu",
                                        "gguf_prefill_transcode_sm70.cu")),
                _VENDOR / "turbomind" / "kernels" / "gemm" / "kernel.cu"]
@@ -157,7 +160,7 @@ def _addresses(bank):
     return bank.data_ptr() + torch.arange(bank.shape[0], dtype=torch.int64, device=bank.device) * bank.stride(0)
 
 
-def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *, out=None):
+def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *, out=None, direct=None):
     """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (numerics: see the
     module docstring)."""
     if gate_type not in LATTICE or down_type not in LATTICE:
@@ -177,6 +180,18 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     rows = torch.empty(routes, dtype=torch.int32, device=device)
     inverse = torch.empty(routes, dtype=torch.int32, device=device)
     ext.rows(order, rows, inverse, TOP)
+    if out is None:
+        out = torch.empty_like(x)
+    if direct is None:
+        direct = routes <= DIRECT_MAX_ROUTES
+    if direct:   # few routes per expert: decode the original rows in the GEMM (ds41_lattice_direct.cu), same bits
+        hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
+        ext.direct_gate_up(x.contiguous(), rows, order, probabilities.reshape(-1).contiguous(), offsets, gate, up,
+                           gate_type, hidden, LIMIT)
+        down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
+        ext.direct_down(hidden, offsets, down, down_type, int(left), down_rows)
+        ext.combine(down_rows, inverse, valid, out, TOP)
+        return out
     tile = workspace.tile
     plan = [(first, min(tile, experts_n - first)) for first in range(0, experts_n, tile)]
     lists = torch.empty(len(plan) * tile, dtype=torch.int32, device=device)
@@ -205,7 +220,5 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
     projection("dn", down_type, HIDDEN, inter, int(left), _addresses(down), None, down.stride(1), hidden, None,
                down_rows)
-    if out is None:
-        out = torch.empty_like(x)
     ext.combine(down_rows, inverse, valid, out, TOP)
     return out
