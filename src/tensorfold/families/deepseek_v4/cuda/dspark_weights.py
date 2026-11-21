@@ -115,17 +115,18 @@ def bf16_to_fp32(bits: np.ndarray) -> torch.Tensor:
     return torch.from_numpy((bits.astype(np.uint32) << 16).view(np.float32).copy())
 
 
-def fp8_block_decode(codes: np.ndarray, scales: np.ndarray) -> torch.Tensor:
-    """FP8 E4M3FN [N, K] x E8M0 [N/32, K/32] -> exact FP32 values (2^(s-127); fp8 NaN codes are refused)."""
+def fp8_block_decode(codes: np.ndarray, scales: np.ndarray, device="cpu") -> torch.Tensor:
+    """FP8 E4M3FN [N, K] x E8M0 [N/32, K/32] -> exact FP32 values (2^(s-127); fp8 NaN codes are refused), computed
+    on ``device`` (the same exact operations on any device; the loader decodes on the GPU)."""
     n, k = codes.shape
     if scales.shape != (-(-n // 32), -(-k // 32)):
         raise ValueError("FP8 block scales do not cover the weight in 32x32 blocks")
-    c = torch.from_numpy(np.array(codes))
+    c = torch.from_numpy(np.array(codes)).to(device)
     if bool(((c & 0x7F) == 0x7F).any()):
         raise ValueError("FP8 weight holds NaN codes")
     values = c.view(torch.float8_e4m3fn).float()
-    exponent = torch.from_numpy(np.array(scales)).to(torch.int32)
-    scale = torch.ldexp(torch.ones((), dtype=torch.float64), exponent.double() - 127).float()
+    exponent = torch.from_numpy(np.array(scales)).to(device).to(torch.int32)
+    scale = torch.ldexp(torch.ones((), dtype=torch.float64, device=exponent.device), exponent.double() - 127).float()
     scale = scale.repeat_interleave(32, 0)[:n].repeat_interleave(32, 1)[:, :k]
     return values * scale                       # power-of-two scaling: exact in FP32 (2^-127 is FP32 subnormal)
 
@@ -323,7 +324,7 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
         if ck.kind(name + ".weight") != "F8_E4M3" or ck.kind(name + ".scale") != "F8_E8M0":
             raise ValueError(f"{name}: expected FP8 E4M3 weight with E8M0 block scales")
         # audit the whole tensor once (every rank sees the same bytes); keep this rank's slice
-        half, a = audit_fp16(name, "F8_E4M3", fp8_block_decode(codes, scales))
+        half, a = audit_fp16(name, "F8_E4M3", fp8_block_decode(codes, scales, "cpu" if audit_only else device))
         audit.add(a)
         if a.overflow:
             raise ValueError(f"{name}: {a.overflow} values overflow FP16 (max {a.max_abs}); FP16 bank refused")
