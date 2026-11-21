@@ -77,7 +77,9 @@ class SpecShape:
                          qsl=(torch.arange(count + 1, dtype=torch.int32, device=dev) * rows),
                          qsl_cpu=[r * rows for r in range(count + 1)], num_reqs=count, req_slot=req_slot,
                          block_table=torch.full((count, e.slot_pages.width), -1, dtype=torch.int32, device=dev),
-                         prefill=[], decode_index=None, spec=drafter.spec, tap_rows=self.rows)
+                         prefill=[], decode_index=None, tap_rows=self.rows,
+                         # depth 0 keeps every row: the forward commits the slot state (no snapshot / ring backup)
+                         spec=drafter.spec if depth else None)
         self.graph = None
         self.out = None
         self.local = None

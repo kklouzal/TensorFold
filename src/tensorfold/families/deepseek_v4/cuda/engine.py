@@ -626,6 +626,7 @@ class Decoder(PrefixOwner):
         self.split = None                            # (stream, chunk, next unit) of a paused chunk
         self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
+        self.draft_rounds = RoundCosts()             # DSpark: the drafting rounds' (``rounds``: serial / depth 0)
         self.timing = None                           # (rows, per-group marks) of the chunk in flight
         self.timed = None                            # (rows, marks) of the last chunk, until its events complete
         self.bucket = 0                              # the batch bucket of the decode round in flight
@@ -996,7 +997,9 @@ class Decoder(PrefixOwner):
         for g, s in enumerate(live):
             extra = pending.get(id(s), ())
             token = extra[-1] if extra else s.out[-1]
-            entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, token, len(extra) if extra else -1))
+            # the previous round's commit count: a drafting round snapshotted the slot state (depth 0 committed it)
+            commit = len(extra) if extra and getattr(s, "spec_commit", False) else -1
+            entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, token, commit))
             if needs_row(s):
                 need.append(g)
                 full += list(range(g * n, g * n + (n if s.drafts else 1)))
@@ -1025,7 +1028,8 @@ class Decoder(PrefixOwner):
         live, entries, depth, compact, drafts, need, sampled, t0 = self.inflight
         self.inflight = None
         self.done.synchronize()
-        self.rounds.add(self.bucket, self.started.elapsed_time(self.done))
+        # the prompt-group plan (``_stop``) estimates the rounds a filling prompt shares the gap with: serial ones
+        (self.draft_rounds if depth else self.rounds).add(self.bucket, self.started.elapsed_time(self.done))
         n = depth + 1
         greedy = greedy_tokens(compact, len(live) * n)
         proposed = drafts.numpy()[:len(live), :depth].tolist() if depth else [[] for _ in live]
@@ -1077,12 +1081,14 @@ class Decoder(PrefixOwner):
                 row[0] += 1
                 row[1] += len(chosen)
                 row[2] += sum(1 for a, b in zip(inputs[1:], tokens) if a == b)
+            s.spec_commit = depth > 0
             decided.append((s, chosen))
         self.spec_rounds += 1
         stats.setdefault((self.bucket, depth), [0, 0, 0])
         if self.spec_rounds % 500 == 0:
             print("[tensorfold] DSpark tokens/stream-round by (bucket, depth): " + ", ".join(
-                f"{key}: {row[1] / max(row[0], 1):.2f} ({row[0]}, round {self.rounds.ms.get(key[0], 0):.1f} ms)"
+                f"{key}: {row[1] / max(row[0], 1):.2f} ({row[0]}, round "
+                f"{(self.draft_rounds if key[1] else self.rounds).ms.get(key[0], 0):.1f} ms)"
                 for key, row in sorted(stats.items())), flush=True)
         return decided
 
