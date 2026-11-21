@@ -478,23 +478,16 @@ class VisionTower:
         own += [t for b in self.blocks for t in b.values()]
         return sum(t.numel() * t.element_size() for t in own)
 
-    # FP16: operand and output rounding points of cuBLAS FP16 GEMMs with FP32 accumulation
-    def _linear(self, x, weight, bias=None):
-        F = self.torch.nn.functional
-        y = F.linear(x.to(self.compute), weight)
-        if bias is not None:
-            y = (y.float() + bias).to(self.compute)
-        return y
-
-    def _row_parallel(self, x, weight, bias=None):
-        """sum over the ranks of x @ weight.T (this rank's input columns) + bias: FP32 GEMM output (FP16 operands,
-        FP32 accumulation: cuBLAS GemmEx with an FP32 C), FP32 sum, FP32 bias; [rows, out] FP32 on every rank."""
+    def _linear(self, x, weight, bias=None, reduce=False):
+        """x @ weight.T (+ bias) as FP32 [rows, out]: FP16 operands with FP32 accumulation and an FP32 result (cuBLAS
+        GemmEx with an FP32 C; compute FP32: all FP32). ``reduce``: a row-parallel GEMM (this rank's input
+        columns): the FP32 partials are summed over the ranks before the bias."""
         torch = self.torch
         if self.compute == torch.float16:
             y = torch.mm(x.to(torch.float16), weight.t(), out_dtype=torch.float32)
         else:
             y = torch.nn.functional.linear(x.float(), weight)
-        if self.world > 1:
+        if reduce and self.world > 1:
             y = self.comm.sum(y, torch.float32)
         if bias is not None:
             y += bias
@@ -542,9 +535,9 @@ class VisionTower:
             q, k, v = (t.reshape(n, self.heads, hd) for t in h.chunk(3, dim=-1))
             q, k = self._rotary(q, cos, sin), self._rotary(k, cos, sin)
             o = self._attention(q.transpose(0, 1), k.transpose(0, 1), v.transpose(0, 1))
-            x = x + self._row_parallel(o.transpose(0, 1).reshape(n, self.heads * hd), b["wo"], b["wo_b"])
-            gate, up = self._linear(self._rms(x, b["ln2"]), b["gate_up"]).float().chunk(2, dim=-1)
-            x = x + self._row_parallel((F.silu(gate) * up).to(self.compute), b["down"], None)
+            x = x + self._linear(o.transpose(0, 1).reshape(n, self.heads * hd), b["wo"], b["wo_b"], True)
+            gate, up = self._linear(self._rms(x, b["ln2"]), b["gate_up"]).chunk(2, dim=-1)
+            x = x + self._linear(F.silu(gate) * up, b["down"], None, True)
         st["x"], st["next"] = x, max(st["next"], stop)
 
     def aligner(self, st: dict):
@@ -557,9 +550,7 @@ class VisionTower:
         x = self._rms(st["x"], self.post_ln).view(n_h, n_w, DIM).permute(2, 0, 1)
         x = F.pad(x, (0, -n_w % MERGE, 0, -n_h % MERGE))
         x = F.unfold(x.unsqueeze(0), MERGE, stride=MERGE).squeeze(0).transpose(0, 1)
-        y = self._linear(x, self.mm1, self.mm1_b)
-        y = F.gelu(y.float()).to(self.compute)
-        return self._row_parallel(y, self.mm2, self.mm2_b)
+        return self._linear(F.gelu(self._linear(x, self.mm1, self.mm1_b)), self.mm2, self.mm2_b, True)
 
     def grid(self, patches, n_h: int, n_w: int):
         """ViT + aligner: [ceil(n_h/3) * ceil(n_w/3), 5120] FP32 in reading order."""
