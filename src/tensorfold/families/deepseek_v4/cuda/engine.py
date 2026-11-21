@@ -1073,7 +1073,8 @@ class Decoder(PrefixOwner):
         self.spec_rounds += 1
         if self.spec_rounds % 500 == 0:
             print("[tensorfold] DSpark tokens/stream-round by (bucket, depth): " + ", ".join(
-                f"{key}: {row[1] / row[0]:.2f} ({row[0]})" for key, row in sorted(stats.items())), flush=True)
+                f"{key}: {row[1] / row[0]:.2f} ({row[0]}, round {self.rounds.ms.get(key[0], 0):.1f} ms)"
+                for key, row in sorted(stats.items())), flush=True)
         return decided
 
     def spec_usage(self) -> dict:

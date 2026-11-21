@@ -27,7 +27,8 @@ TensorFold changes, recorded:
   (same rows; reads p-128..p-1 only). Rows of rejected positions may stay in the ring: they lie at >= p and are
   never read before being overwritten. Positions past 16K rotate on the fly (upstream VLLM_V41_PACKED_KV=1 mode).
 - Requests are batched: B requests x 5 rows in one pass; row-sensitive reductions (RMS norms, mHC and gate FP32
-  projections) run per request (<= 5 rows) so every row has upstream's M<=6 reduction boundaries.
+  projections) launch upstream's M<=6 row kernels over all rows, so every row has upstream's M<=6 reduction
+  boundaries (dense GEMMs over B x 5 rows are cuBLAS's choice, as in any batched pass).
 - Markov embedding in its exact BF16 (upstream rounds it to FP16: 1 flushed, ~350 rounded values, see the audit).
 - TP8 vocabulary: the target head is vocabulary-sharded (rank r: rows [V/8 r, +V/8)), so the Markov head is too;
   each greedy step takes every rank's local maximum (lowest index on ties) and one small all-gather picks the
@@ -93,30 +94,55 @@ class DSparkHead:
         self.local = len(w.layout.experts)
 
     # ------------------------------------------------------------------ small pieces (upstream V41Norm etc.)
-    @staticmethod
-    def _rows(fn, rows, *args, chunk=dw.BLOCK):
-        """fn over row chunks of <= 5 rows (one request): ``rows`` is a tensor or a tuple of row-aligned tensors,
-        ``args`` are shared; tuple results are concatenated per component."""
-        rows = rows if isinstance(rows, tuple) else (rows,)
-        n = rows[0].shape[0]
-        if n <= chunk:
-            return fn(*rows, *args)
-        parts = [fn(*(r[a:a + chunk].contiguous() for r in rows), *args) for a in range(0, n, chunk)]
-        if isinstance(parts[0], tuple):
-            return tuple(torch.cat(p) for p in zip(*parts))
-        return torch.cat(parts)
-
+    # Row-sensitive reductions (RMS norms, the mHC and gate FP32 projections) launch the upstream M <= 6 row kernels
+    # over every row of the batch at once: each program reduces one row with fixed boundaries, so a row's bits are
+    # those of a one-request (5-row) launch, with one launch for all B requests.
     @staticmethod
     def _norm1(x, weight):
-        from .kernels.norm import short_rms_norm
-        if (x.dtype == torch.float16 and x.ndim == 2 and 1 <= x.shape[0] <= 6 and x.shape[1] in (128, 512, 1280, 5120)
-                and x.is_contiguous()):
-            return short_rms_norm(x, weight, EPS)
+        from .kernels.norm import _short_rms
+        from .kernels.triton_utils import triton
+        if (x.dtype == torch.float16 and x.ndim == 2 and x.shape[0] >= 1 and x.shape[1] in (128, 512, 1280, 5120)
+                and x.is_contiguous() and x.is_cuda):
+            out = torch.empty_like(x)
+            _short_rms[(x.shape[0],)](x, weight, out, H=x.shape[1], EPS=EPS, BLOCK=triton.next_power_of_2(x.shape[1]),
+                                      num_warps=4, enable_fp_fusion=False)
+            return out
         values = x.float()
         return (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + EPS) * weight).to(x.dtype)
 
     def _norm(self, x, weight):
-        return self._rows(self._norm1, x.contiguous(), weight)
+        return self._norm1(x.contiguous(), weight)
+
+    @staticmethod
+    def _projection(x, weight, normalized=False, eps=1e-20):
+        """``fp32_projection``'s M <= 6 kernels for any M (row programs)."""
+        from .kernels.mhc import _hc_projection_finish, _hc_projection_parts, _row_projection
+        from .kernels.triton_utils import triton
+        m = x.shape[0]
+        result = torch.empty(m, weight.shape[0], dtype=torch.float32, device=x.device)
+        if normalized and weight.shape == (24, 20480):
+            dots = torch.empty(20, m, 24, dtype=torch.float32, device=x.device)
+            squares = torch.empty_like(dots)
+            _hc_projection_parts[(m, 24, 8)](x, weight, dots, squares, m, 8, num_warps=4, enable_fp_fusion=False)
+            _hc_projection_finish[(triton.cdiv(result.numel(), 128),)](dots, squares, result, result.numel(), eps,
+                                                                       num_warps=4, enable_fp_fusion=False)
+            return result
+        bits = weight.dtype == torch.bfloat16
+        _row_projection[(m, weight.shape[0])](x, weight.view(torch.int16) if bits else weight, result, K=x.shape[1],
+                                              N=weight.shape[0], NORMALIZE=normalized, EPS=eps, BLOCK=1024,
+                                              BF16_BITS=bits, enable_fp_fusion=False)
+        return result
+
+    @classmethod
+    def _mixes(cls, hidden, fn, scale, base, hc_eps=1e-6, iters=20):
+        """``hc_mixes`` with the row-kernel projection."""
+        from .kernels.mhc import _split_sinkhorn
+        m = hidden.shape[0]
+        mixes = cls._projection(hidden.flatten(1), fn, normalized=True)
+        pre = torch.empty(m, 4, device=hidden.device, dtype=torch.float32)
+        post, comb = torch.empty_like(pre), torch.empty(m, 4, 4, device=hidden.device, dtype=torch.float32)
+        _split_sinkhorn[(m,)](mixes, scale, base, pre, post, comb, EPS=hc_eps, ITERS=iters, enable_fp_fusion=False)
+        return pre, post, comb
 
     @staticmethod
     def _linear(x, weight):
@@ -129,7 +155,7 @@ class DSparkHead:
             raise ValueError("DSpark taps are FP16 [T, 3 * 5120] (layers 37, 38, 39 HC means times 2^-6)")
         # this rank's output rows, gathered in rank order (each element is one rank's dot product)
         states = self.comm.gather(self._linear(taps.contiguous(), self.w.main_proj))
-        # all rows at once, as upstream (V41Norm's short kernel for <= 6 rows, FP32 torch otherwise)
+        # FP32 RMS per row (the row kernel for every row count; upstream: FP32 torch above 6 rows)
         return self._norm1(states, self.w.main_norm)
 
     def context_kv(self, states, positions):
@@ -185,9 +211,8 @@ class DSparkHead:
     def _moe(self, s, x):
         from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
         from .kernels.activations import swiglu
-        from .kernels.mhc import fp32_projection
         from .kernels.router import route_topk
-        logits = self._rows(fp32_projection, x.contiguous(), s.gate)
+        logits = self._projection(x.contiguous(), s.gate)
         probs, ids = route_topk(logits, s.gate_bias, dw.TOP_K, 1.5)
         local = ids - self.first
         mine = (local >= 0) & (local < self.local)
@@ -200,17 +225,12 @@ class DSparkHead:
     def _stage(self, s, hidden, positions, previous_pre, slots, anchor_pos):
         from .kernels.mhc import collapse_hc, expand_hc
         hc = s.hc
-        pre, post, comb = self._rows(self._mixes, hidden, hc["attn_fn"], hc["attn_scale"], hc["attn_base"])
-        inputs = self._rows(collapse_hc, (hidden, previous_pre), s.attn_norm)
+        pre, post, comb = self._mixes(hidden, hc["attn_fn"], hc["attn_scale"], hc["attn_base"])
+        inputs = collapse_hc(hidden, previous_pre, s.attn_norm)
         hidden = expand_hc(self._attention(s, inputs, positions, slots, anchor_pos), hidden, post, comb)
-        next_pre, post, comb = self._rows(self._mixes, hidden, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"])
-        inputs = self._rows(collapse_hc, (hidden, pre), s.ffn_norm)
+        next_pre, post, comb = self._mixes(hidden, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"])
+        inputs = collapse_hc(hidden, pre, s.ffn_norm)
         return expand_hc(self._moe(s, inputs), hidden, post, comb), next_pre
-
-    @staticmethod
-    def _mixes(hidden, fn, scale, base):
-        from .kernels.mhc import hc_mixes
-        return hc_mixes(hidden, fn, scale, base)
 
     # ------------------------------------------------------------------ proposal
     def forward(self, anchors, anchor_pos, slots, embed):
@@ -229,7 +249,7 @@ class DSparkHead:
         pre[:, 0] = 1
         for s in self.w.stages:
             hidden, pre = self._stage(s, hidden, positions, pre, slots, anchor_pos)
-        return self._rows(collapse_hc, (hidden, pre))            # FP32 [B*5, 5120], unnormalized
+        return collapse_hc(hidden, pre)                           # FP32 [B*5, 5120], unnormalized
 
     def head_input(self, h):
         """fp16(norm(h)): the target head's input (upstream compute_logits)."""
