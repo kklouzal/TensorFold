@@ -99,10 +99,15 @@ messages and tool results. The model directory's `config.json` names the mmproj 
   (upstream's resize plan, Pillow `ImageOps.pad` with grey 127). Unlike the friend's server, EXIF orientation is
   applied before the plan. `--vision-max-images` (default 4) and `--vision-image-tokens` (default 4096) bound a
   request.
-- Tower: the mmproj ViT (32 x 1024) and 3 x 3 aligner on GPU 0 of rank 0, the friend's patch-150 numerics (BF16
-  weights widened exactly to FP16, FP16 GEMMs with FP32 accumulation, FP32 residual, norms and RoPE). It is loaded
-  before the KV pool is sized and warmed at startup on the plan's largest image. Rank 0 encodes and broadcasts
-  each prompt chunk's image rows to the other ranks. While other streams decode, an encode runs in groups of
+- Tower: the mmproj ViT (32 x 1024) and 3 x 3 aligner, tensor parallel over all eight ranks (TP8, Megatron
+  layout). Each rank holds 2 of the 16 attention heads, 1/8 of the MLP and 1/8 of the aligner, 0.116 GiB per GPU
+  instead of 0.91 GiB on GPU 0. Each rank reads only its part of the mmproj. Numerics follow the friend's patch 150:
+  BF16 weights widened exactly to FP16, FP16 GEMMs with FP32 accumulation, and an FP32 residual, norms and RoPE.
+  The row-parallel GEMMs (attention output, MLP down, aligner output) write FP32 partials, which an FP32 NCCL
+  all-reduce sums before the bias. His tower rounds those outputs to FP16, so this tower is not bitwise his. Rank 0
+  broadcasts each image's uint8 patches, and every rank then runs the same tower steps. Every rank ends with the
+  same span, so prompt chunks need no feature broadcast. The tower loads before the KV pool is sized, and every
+  rank warms it at startup on the plan's largest image. While other streams decode, an encode runs in groups of
   tower blocks under the 175 ms policy, as prompt chunks do.
 - Backbone: image rows replace the image token's embedding. They route their experts with the vision bias
   (`exp_probs_b_vl`), and they are dead Engram n-gram members (`valid & ~image`), as upstream does. Text-only
@@ -111,24 +116,35 @@ messages and tool results. The model directory's `config.json` names the mmproj 
   reused only by a prompt with the same images. Points stay at message boundaries. Prompt scoring
   (`/v1/tensorfold/score`) stays text only.
 
-Measured on SC117 (180 W, image `67b43e682057`, `--parallel 32 --context 65536 --prefix-host-bytes 16G --vision`,
-source ds41-vision2 1921ae48):
+Measured on SC117 (180 W, image `67b43e682057`, `--parallel 32 --context 65536 --prefix-host-bytes 16G --vision`).
+The TP8 tower is source ds41-k39 d0dcffbc. It is compared on the same hold against the rank-0 tower it replaced
+(ds41-int5 5a12f56c):
 
-- Tower parity (one V100, real mmproj, 7 images including tall/wide/largest): the FP16 tower is bitwise equal to the
-  friend's patch-150 tower, and the FP32 oracle is within relative L2 1e-4 of upstream's FP32 math. Group-wise
-  encodes are bitwise equal to whole ones.
+- Tower parity (8 V100s, real mmproj, the 7 images of `tests/cuda/deepseek_v41/test_ds41_vision_tower.py`;
+  `ds41_vision_tp_check.py`). Against the one-device FP32 oracle, TP8 relative L2 is 0.0023 to 0.0198 and the old
+  tower's is 0.0034 to 0.0221, so TP8 is lower on all 7 images. Mean token cosine is higher on all 7. The worst token
+  over the set has cosine 0.960 for TP8 and 0.950 for the old tower. For a single image the worst token can move
+  either way: on number448 it is 0.9963 for TP8 and 0.9978 for the old tower. TP8 against the old tower: relative L2
+  0.003 to 0.017, per-token cosine at least 0.982, mean at least 0.99985. All eight ranks' spans are bitwise equal,
+  and the delimiters are exact. The FP32 oracle stays within relative L2 1e-4 of upstream's FP32 math. Group-wise
+  encodes are bitwise equal to whole ones. A variant that also kept the column-parallel outputs in FP32 was less
+  accurate on 5 of 7 images and was not adopted.
+- Tower time (warm, alone): 0.18 s instead of 0.66 s for the 994-token image, and 0.04 to 0.07 s instead of 0.07 to
+  0.20 s for the others. The FP32 all-reduces alone take 0.04 s for the 994-token image (65 sums).
 - Answers (greedy, thinking off): two photos described correctly, OCR of a rendered "TENSORFOLD 2026", counts of 5
-  and 3 circles, and a two-image question: 7/7. An exact repeat reused all 456 prompt tokens (TTFT 1.49 s cold,
-  0.05 s cached). The other photo at the same size reused none and was described as itself.
-- TTFT: about 1.14 s for one 994-token image (the tower takes about 0.63 s of it). For four such images (3,989
-  prompt tokens) it is 4.25 s, about 940 prompt tok/s, against about 2,960 tok/s for a 4K text prompt.
-- Cost: the tower takes 0.91 GiB on rank 0, and the KV pool is sized by the smallest rank, so the pool drops from
-  7,780,032 to 6,681,984 tokens. The warm-up's transient peak (577 MiB) fits in the 3 GiB prompt reserve. Startup
-  takes about 20 s longer.
-- Text requests: with `--vision`, the 20 greedy known-answer replies (thinking off and on) were identical to the
-  base build's, and the C1/C8 4K/16K matrix cells matched within 0.3% on the same hold.
-- Decoding streams: while a four-image prompt encoded and filled, the largest gap in a decoding stream was 0.26 s.
-  A text prompt of the same size gave 0.27 to 0.40 s (the existing prompt-group policy).
+  and 3 circles, and a two-image question: 7/7, the same as the rank-0 tower. An exact repeat reused all 456
+  prompt tokens. The other photo at the same size reused none and was described as itself.
+- TTFT: 0.70 s for one 994-token image, against 1.17 s with the rank-0 tower. For four such images (3,989 prompt
+  tokens) it is 2.39 s against 4.31 s, about 1,670 prompt tok/s against 930. Against a decoding text stream, the
+  four-image prompt took 2.8 s against 10.8 s.
+- Cost: the KV pool is 7,702,272 tokens with `--vision`, against 6,681,984 with the rank-0 tower and 7,780,032 without
+  vision (-1.0%). The warm-up's transient peak is 179 MiB per rank (577 MiB before).
+- Text requests: the 30 greedy replies of the bitwise client (known answers with thinking off and on, plus top-5
+  logprobs) were identical with `--vision` on and off, and identical to the base build's.
+- Decoding streams: while a four-image prompt encoded and filled, the largest gap in a decoding stream was 0.30 s.
+  A text prompt of the same size gives 0.27 to 0.40 s under the existing prompt-group policy. The rank-0 tower's
+  run is not comparable here: its text stream ended before that image finished prefilling.
+- Text matrix (C1/C8 4K/16K, one rep): prefill within 0.4% of the rank-0 tower build; C8 decode equal; C1 decode 61.0 vs 62.9 (4K) and 59.8 vs 61.2 (16K) tok/s, an A B B A repeat is pending.
 
 ## Diagnostics (never for serving or benchmarks)
 

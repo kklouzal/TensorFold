@@ -1671,9 +1671,12 @@ at C32 16K), because every admitted user streams at once; it is higher at C1. Th
 and diagnostics are in the [recipe](docs/recipes/deepseek-v41-v100.md). DSpark drafts are pending.
 
 Image input (`--vision`, the mmproj named in `config.json`) is served through OpenAI `image_url` parts. The tower
-runs the friend's numerics, bitwise equal to his tower, on GPU 0 (0.91 GiB, which takes 1.1M tokens from the KV
-pool). The prompt cache keys image spans by their pixels. On SC117 it answered 7/7 describe/OCR/count checks.
-TTFT was about 1.1 s for one 994-token image and 4.25 s for four. Text matrix cells were unchanged within 0.3%.
+is tensor parallel over the eight GPUs (TP8, 0.116 GiB each), with the friend's FP16 numerics and FP32 all-reduced
+row-parallel outputs. Against the FP32 oracle it is closer than his tower on all 7 parity images. The KV pool with
+`--vision` is 7.70M tokens, 1.0% below the pool without vision (the earlier GPU-0 tower cost 14%). The prompt cache
+keys image spans by their pixels. On SC117 it answered 7/7 describe/OCR/count checks, and text replies were
+bitwise unchanged. TTFT was 0.70 s for one 994-token image and 2.39 s for four, against 1.17 s and 4.31 s with the
+GPU-0 tower. Details are in the [recipe](docs/recipes/deepseek-v41-v100.md#image-input---vision).
 
 #### Gemma 4 on eight V100s: prompt reuse, sampled drafts, `--parallel` (2026-11-19)
 
