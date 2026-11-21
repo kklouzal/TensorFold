@@ -35,8 +35,10 @@ from .target import Step
 MAX_DEPTH = 5
 # Depth by batch bucket (upper bound of streams -> drafted tokens a round), from the ds41-dspark3 sweep (4K screen,
 # 180 W): C1 decode 63 -> 85 / 112 / 132 tok/s at D1 / D2 / D3; C8 28 -> 26 / 29 / 31; C16 18 -> 15 / 17 / 17;
-# C32 11 -> 8.5 / 9.6 / 12 with prefill -33..-40% under load. Buckets past 8 streams verify no drafts (depth 0).
-DEPTH_TABLE = ((8, 3), (32, 0))
+# C32 11 -> 8.5 / 9.6 / 12 with prefill -33..-40% under load; then C1 D4 / D5 144 / 149 (winner 5), C8 D4 / D5 29 / 29
+# (winner 3). Buckets past 8 streams verify no drafts (depth 0). Buckets 2-7 are interpolated from the rounds' GPU
+# time per token (B2: D3 = D4, B4: D4 best, B5-7: D3 = D4), not measured as matrix cells.
+DEPTH_TABLE = ((1, 5), (4, 4), (8, 3), (32, 0))
 
 
 def depth_for(bucket: int, fixed: int | None) -> int:
@@ -155,6 +157,9 @@ class Drafter:
         self.e = engine
         self.w = dw.load(directory, layout=dw.Layout(engine.rank, engine.world, 4), device="cuda",
                          config_dir=config)
+        # the GPU decode's temporaries return to the device before the KV pool is sized from free memory
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
         self.fixed = fixed_depth
         self.seconds = time.perf_counter() - started
         self.shapes = {}
