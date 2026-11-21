@@ -802,6 +802,7 @@ class Decoder(PrefixOwner):
                 cost = [c * spent / planned for c in cost]
         round_ms = self.rounds.estimate(self._bucket(len(self.streams)))
         stop = at + layer_groups(cost[at:], group_target(self.GAP_MS, round_ms))[0]
+        stop = min(e.units, stop + (stop & 1))      # A/B arm only: cuts on whole layers (no half-layer pauses)
         if TRACE:
             print(f"[ds41 sched] rows {rows} units {at}-{stop} predicted {sum(cost[at:stop]):.1f} ms round "
                   f"{round_ms:.1f} ms streams {len(self.streams)}", flush=True)
