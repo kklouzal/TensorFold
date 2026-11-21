@@ -162,8 +162,7 @@ def test_head_forward_vs_reference(variant):
         packets = [ShardedMarkov(w.markov_head[k * part:(k + 1) * part], w.markov_embed, k * part, None, 1)
                    .local_packet(logits[:, k * part:(k + 1) * part], anchors) for k in range(8)]
         merged = ShardedMarkov.merge(torch.cat(packets, -1), 8)
-        full = torch.stack([head_state.markov(torch.cat((logits[r:r + 1], logits[r:r + 1].expand(4, -1))),
-                                              anchors[r:r + 1])[0] for r in range(2)])
+        full = (logits + w.markov_embed[anchors].float() @ w.markov_head.float().t()).argmax(-1)
         assert torch.equal(merged, full), (merged.tolist(), full.tolist())
     accepted = dh.greedy_accept(prop.tokens, torch.cat((prop.tokens, prop.tokens[:, :1]), 1))
     assert accepted.tolist() == [5, 5]

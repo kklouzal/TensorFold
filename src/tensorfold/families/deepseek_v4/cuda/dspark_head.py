@@ -78,7 +78,6 @@ class DSparkHead:
     def __init__(self, w: dw.DSparkWeights, *, slots: int, comm=None, device="cuda", q8_experts=False,
                  vocab_first: int = 0):
         from .kernels import quant_rope
-        from .kernels.markov_fused import MarkovGreedy
         self.w, self.comm = w, comm or LocalComm()
         if w.layout.world > 1 and comm is None:
             raise ValueError("a TP8 DSpark head needs the lane's 8-rank FP32 communicator")
@@ -88,8 +87,6 @@ class DSparkHead:
         self.ring = torch.zeros(slots, dw.STAGES, RING, 512, dtype=torch.float16, device=self.device)
         self.vocab_first = vocab_first
         self.local_vocab = w.markov_head.shape[0]
-        self.markov = MarkovGreedy(w.markov_head, w.markov_embed, steps=dw.BLOCK) if w.layout.world == 1 else None
-        self.markov_weight = w.markov_head.contiguous().view(torch.int16)
         self.first = w.first_expert
         self.local = len(w.layout.experts)
 
@@ -288,8 +285,11 @@ class DSparkHead:
         tokens = torch.empty(b, dw.BLOCK, dtype=torch.int64, device=self.device)
         corrected = None
         if sampler is None:
-            for r in range(b):
-                tokens[r] = self.markov(base[r], anchors[r:r + 1])
+            markov = self._sharded()
+            prev = anchors
+            for step in range(dw.BLOCK):
+                prev = markov.step(base[:, step].contiguous(), prev)
+                tokens[:, step] = prev
         else:
             corrected = torch.empty_like(base)
             prev = anchors

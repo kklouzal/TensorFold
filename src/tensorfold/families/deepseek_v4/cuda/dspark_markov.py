@@ -26,7 +26,7 @@ def _markov_rows(weight, embed_rows, logits, stride, best_val, best_idx, V: tl.c
     valid = v < V
     raw = tl.load(weight + v[:, None] * K + k[None, :], valid[:, None], 0)
     w = (raw.to(tl.int32) << 16).to(tl.float32, bitcast=True)
-    e = tl.load(embed_rows + b * K + k).to(tl.float32)
+    e = (tl.load(embed_rows + b * K + k).to(tl.int32) << 16).to(tl.float32, bitcast=True)   # BF16 bits (SM70)
     bias = tl.sum(w * e[None, :], 1)
     value = tl.where(valid, tl.load(logits + b * stride + v, valid, float("-inf")) + bias, float("-inf"))
     m = tl.max(value, 0)
@@ -54,7 +54,8 @@ class ShardedMarkov:
 
     def __init__(self, weight_bf16, embed_bf16, first: int, gather, world: int):
         self.weight = weight_bf16.contiguous().view(torch.int16)
-        self.embed = embed_bf16.contiguous()
+        # BF16 bits as int16: SM70 PTX has no BF16 conversion, so kernels widen by a 16-bit shift (exact)
+        self.embed = embed_bf16.contiguous().view(torch.int16)
         self.vocab, self.rank = self.weight.shape
         self.first, self.gather, self.world = first, gather, world
         self.blocks = triton.cdiv(self.vocab, ROWS)
@@ -92,10 +93,22 @@ class ShardedMarkov:
 
     def bias(self, prev):
         """FP32 [B, V_local] Markov bias rows of prev int64 [B] (the sampling path)."""
-        from .kernels.markov_fused import _markov_bias
         rows = torch.index_select(self.embed, 0, prev).contiguous()
         out = torch.empty(rows.shape[0], self.vocab, dtype=torch.float32, device=rows.device)
         if rows.shape[0]:
-            _markov_bias[(self.blocks, rows.shape[0])](self.weight, rows, out, V=self.vocab, K=self.rank, ROWS=ROWS,
-                                                       num_warps=4)
+            _markov_bias_bits[(self.blocks, rows.shape[0])](self.weight, rows, out, V=self.vocab, K=self.rank,
+                                                            ROWS=ROWS, num_warps=4)
         return out
+
+
+@jit
+def _markov_bias_bits(weight, embed_rows, out, V: tl.constexpr, K: tl.constexpr, ROWS: tl.constexpr):
+    """upstream ``_markov_bias`` with BF16-bit embedding rows."""
+    pid, n = tl.program_id(0), tl.program_id(1)
+    v = pid * ROWS + tl.arange(0, ROWS)
+    k = tl.arange(0, K)
+    valid = v < V
+    raw = tl.load(weight + v[:, None] * K + k[None, :], valid[:, None], 0)
+    w = (raw.to(tl.int32) << 16).to(tl.float32, bitcast=True)
+    e = (tl.load(embed_rows + n * K + k).to(tl.int32) << 16).to(tl.float32, bitcast=True)
+    tl.store(out + n * V + v, tl.sum(w * e[None, :], 1), valid)
