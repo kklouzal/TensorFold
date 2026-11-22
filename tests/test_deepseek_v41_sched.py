@@ -84,8 +84,8 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
         log.append(("collapse", norm))
         return torch.tanh((hidden * pre[..., None]).sum(1) * norm)
 
-    def hc_transition(hidden, y, post, comb, pre, norm, fn=None, scale=None, base=None):
-        log.append(("transition", norm, fn))
+    def hc_transition(hidden, y, post, comb, pre, norm, fn=None, scale=None, base=None, *, packed_mixes=False):
+        log.append(("transition", norm, fn, packed_mixes))
         hidden.copy_(torch.tanh(hidden + y[:, None] * post[..., None] + comb[..., None]))   # in place, as the kernel
         inputs = torch.tanh((hidden * pre[..., None]).sum(1) * norm)
         if fn is None:
@@ -115,12 +115,13 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
     return t, log
 
 
-def _run(t, stops):
+def _run(t, stops, *, graph=False):
     g = torch.Generator().manual_seed(3)
     hidden = torch.randn(6, 4, 8, generator=g, dtype=torch.float64)
     pre = torch.zeros(6, 4, dtype=torch.float64)
     pre[:, 0] = 1
-    st = {"step": None, "hashes": None, "hidden": hidden, "pre": pre, "shared": {"topk": None}, "mix": None,
+    st = {"step": SimpleNamespace(single_token_slots=graph), "hashes": None, "hidden": hidden,
+          "pre": pre, "shared": {"topk": None}, "mix": None,
           "half": None, "next": 0, "result": None,
           "valid": None, "image": None, "shard": None}
     for stop in stops:
@@ -142,6 +143,16 @@ def test_paused_forward_runs_the_same_operations_on_the_same_values(monkeypatch,
     assert torch.equal(got, want) and torch.equal(got_hidden, want_hidden)
 
 
+@pytest.mark.parametrize("graph", [False, True])
+def test_only_graph_mix_transitions_use_packed_coefficients(monkeypatch, graph):
+    t, log = _fake_target(monkeypatch)
+    _run(t, [t.units], graph=graph)
+    transitions = [entry[2:] for entry in log if entry[0] == "transition"]
+    assert any(fn is not None for fn, _ in transitions)
+    assert transitions[-1] == (None, False)
+    assert all(packed is (graph and fn is not None) for fn, packed in transitions)
+
+
 def test_marks_time_each_unit(monkeypatch):
     t, _ = _fake_target(monkeypatch, layers=2, engram=())
 
@@ -153,7 +164,8 @@ def test_marks_time_each_unit(monkeypatch):
             pass
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
-    st = {"step": None, "hashes": None, "hidden": torch.ones(2, 4, 8), "pre": torch.ones(2, 4), "shared": {},
+    st = {"step": SimpleNamespace(single_token_slots=False), "hashes": None, "hidden": torch.ones(2, 4, 8),
+          "pre": torch.ones(2, 4), "shared": {},
           "mix": None, "half": None, "next": 0, "result": None,
           "valid": None, "image": None, "shard": None}
     marks = []
