@@ -87,6 +87,7 @@ class Step:
     image: torch.Tensor | None = None          # [T] bool
     image_rows: torch.Tensor | None = None     # [V] int64, ascending
     features: torch.Tensor | None = None       # [V, 5120] FP16
+    contiguous_prompt: bool = False  # one eager prefill request, every row live and positions consecutive
 
 
 class Pool:
@@ -283,7 +284,8 @@ class Target:
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
-                         block_table=block_table, layout=layout, source=layer, topk=topk)
+                         block_table=block_table, layout=layout, source=layer, topk=topk,
+                         window_views=cache is None and query.shape[0] >= 1024 and step.contiguous_prompt)
 
     # ---- MoE
     def moe(self, ly, x, image=None, shard=None, x_rows=None):

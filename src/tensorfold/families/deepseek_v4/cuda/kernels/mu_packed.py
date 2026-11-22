@@ -605,26 +605,38 @@ def select_positions(
 
 def attend(
     query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-    layout=None, source=None, topk=None, tokens_per_pass=64,
+    layout=None, source=None, topk=None, tokens_per_pass=64, window_views=False,
 ):
     """Patch 87's _attend without its vLLM glue: sparse attention output [T, heads, 512] FP16.
 
     Per pass of tokens_per_pass tokens: gather_attention (window keys from `window` / the slot ring,
     compressed keys unpacked from the token's own pages), then attention_ops._attend_fused (scale 512**-0.5,
-    attn_sink; VLLM_V41_ATTN_FUSED=1, the production default)."""
+    attn_sink; VLLM_V41_ATTN_FUSED=1, the production default).
+
+    Window views require a single live request with consecutive nonnegative positions.
+    Only windows wholly in the current chunk borrow the FP16 values as read-only BMM inputs.
+    """
     result = torch.empty_like(query)
     count = topk.shape[1] if cache is not None else 0
     width = WINDOW + count
+    use_views = (window_views and cache is None and window.shape == (query.shape[0], 512)
+                 and window.dtype == torch.float16 and window.is_contiguous())
+    valid_windows = torch.zeros(tokens_per_pass, WINDOW, dtype=torch.bool, device=query.device) if use_views else None
     for first in range(0, query.shape[0], tokens_per_pass):
         last = min(first + tokens_per_pass, query.shape[0])
         n, heads = last - first, query.shape[1]
-        keys = torch.empty(n, width, 512, dtype=torch.float16, device=query.device)
-        unused = torch.empty(n, width, dtype=torch.bool, device=query.device)
-        gather_attention(
-            keys, unused, first, last, positions, step.valid, step.token_req,
-            step.qsl, req_slot, window_ring, window, cache=cache,
-            block_table=block_table, layout=layout, layer=source, topk=topk,
-        )
+        if use_views and first >= WINDOW - 1:
+            at = window.storage_offset() + (first - WINDOW + 1) * 512
+            keys = window.as_strided((n, WINDOW, 512), (512, 512, 1), at)
+            unused = valid_windows[:n]
+        else:
+            keys = torch.empty(n, width, 512, dtype=torch.float16, device=query.device)
+            unused = torch.empty(n, width, dtype=torch.bool, device=query.device)
+            gather_attention(
+                keys, unused, first, last, positions, step.valid, step.token_req,
+                step.qsl, req_slot, window_ring, window, cache=cache,
+                block_table=block_table, layout=layout, layer=source, topk=topk,
+            )
         scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
         _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)
     return result
