@@ -2,6 +2,7 @@
 (snapshots in pool pages, forks, host row extents) and the owner's placement rules on a recording engine."""
 
 from types import SimpleNamespace
+import random
 
 import pytest
 
@@ -22,6 +23,33 @@ def _target(slots=4, pages=64, layers=3):
           for layer in (2, 8, 14)}
     history = torch.full((slots, 4), -1, dtype=torch.int64)
     return SimpleNamespace(pool=pool, c2=c2, hash_state=SimpleNamespace(history=history))
+
+
+def test_pool_preserves_lowest_available_page_after_fragmented_returns():
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    pool = _target(pages=96).pool
+    owned = {}
+    free = set(range(96))
+    rng = random.Random(9874)
+    for _ in range(240):
+        slot = rng.randrange(16)
+        if rng.randrange(3) == 0:
+            saved = tuple(pool.owned.get(slot, ()))
+            previous = pool.owned.get(slot)
+            free.update(owned.pop(slot, []))
+            pool.detach(slot)
+            if previous is not None:
+                assert tuple(previous) == saved
+        else:
+            have = owned.setdefault(slot, [])
+            need = len(have) + min(len(free), rng.randrange(7))
+            pages = sorted(free)[:need - len(have)]
+            have.extend(pages)
+            free.difference_update(pages)
+            assert pool.attach(slot, need * BLOCK) == have
+        assert pool.free == sorted(free, reverse=True)
+        assert pool.owned == owned
 
 
 def _fill(target, slot, seed):

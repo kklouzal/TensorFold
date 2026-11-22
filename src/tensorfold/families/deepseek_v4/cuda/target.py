@@ -17,7 +17,9 @@ patch 112 for <= 32 rows, bounded restore + cuBLAS above); the embedding is voca
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
+from operator import neg
 
 import torch
 
@@ -117,9 +119,20 @@ class Pool:
         return have
 
     def detach(self, slot: int) -> None:
-        for page in reversed(self.owned.pop(slot, [])):
-            self.free.append(page)
-        self.free.sort(reverse=True)
+        released = self.owned.pop(slot, None)
+        if not released:
+            return
+        returned = sorted(released, reverse=True)
+        free = self.free
+        if not free or returned[0] < free[-1]:
+            free.extend(returned)
+            return
+        # Only the free pages between the returned endpoints can change their relative position.
+        first = bisect_left(free, -returned[0], key=neg)
+        end = bisect_left(free, -returned[-1], lo=first, key=neg)
+        returned.extend(free[first:end])
+        returned.sort(reverse=True)
+        free[first:end] = returned
 
     def reset_ring(self, slot: int) -> None:
         for ring in self.rings:
