@@ -247,3 +247,38 @@ def bench_decode_graphs(out_path):
 
 if __name__ == "__main__":
     (bench_decode_graphs if sys.argv[1:2] == ["--graphs"] else bench)(sys.argv[-1])
+
+
+@pytest.mark.parametrize("first,rows", [(0, 129), (97, 263), (723, 1025)])
+def test_legacy_window_views_preserve_contiguous_prefill(first, rows):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    args, kw = build([(first, rows)], source=2, compressed=False)
+    query, pos, step, slots, ring, window, sink = args
+    backing = torch.empty(rows + 17, 512, dtype=window.dtype, device=window.device)
+    offset = backing[17:]
+    offset.copy_(window)
+    args = (query, pos, step, slots, ring, offset, sink)
+    step.valid.fill_(True)
+    step.positions, step.req_slot, step.contiguous_prompt = pos, slots, True
+    before = pk.attend(*args, **kw)
+    if rows >= 1024:
+        after = Target._attend(None, query, step, ring, offset, sink)
+    else:
+        after = pk.attend(*args, **kw, window_views=True)
+    torch.cuda.synchronize()
+    assert torch.equal(before.view(torch.int16), after.view(torch.int16))
+
+
+def test_legacy_window_views_leave_mixed_request_masks_on_gather_path():
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    args, kw = build([(7, 883), (32, 157)], source=2, compressed=False)
+    query, pos, step, slots, ring, window, sink = args
+    step.positions, step.req_slot, step.contiguous_prompt = pos, slots, False
+    before = pk.attend(*args, **kw)
+    after = Target._attend(None, query, step, ring, window, sink)
+    torch.cuda.synchronize()
+    assert torch.equal(before.view(torch.int16), after.view(torch.int16))
