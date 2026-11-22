@@ -978,7 +978,7 @@ void launch_prep(const Views& v, const torch::Tensor& x, const torch::Tensor& id
         v.xq(), v.xd(), reinterpret_cast<const half*>(x.data_ptr()), ids.data_ptr<int32_t>(),
         probabilities.data_ptr<float>(), routes, int(experts), int(chunk), v.units(), v.count(), v.order());
   };
-  constexpr int NarrowThreads = 128;
+  constexpr int NarrowThreads = 256;
   // The planner uses one thread for each route and two expert slots per thread.
   if (routes <= NarrowThreads && experts <= 2 * NarrowThreads)
     launch(std::integral_constant<int, NarrowThreads>{});
