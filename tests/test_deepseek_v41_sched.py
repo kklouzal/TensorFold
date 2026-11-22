@@ -2,11 +2,69 @@
 forward runs the same operations on the same values as an unpaused one), the cost estimates the Decoder cuts
 groups from (``schedule``) and its per-round cut."""
 
+from itertools import accumulate
 from types import SimpleNamespace
 
 import pytest
 
 torch = pytest.importorskip("torch")
+
+
+@pytest.mark.parametrize("counts,with_image", [
+    ((1, 8), False), ((9, 17), False), ((8, 9, 1, 17, 2), False), ((8192,), False), ((9,), True),
+])
+def test_step_keeps_prefill_and_decode_row_partitions(counts, with_image):
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_IMAGE
+    from tensorfold.families.deepseek_v4.cuda.target import DECODE_MAX
+
+    entries = [(2 * r, 63 + r, count) for r, count in enumerate(counts)]
+    owned = {slot: list(range(1, 1 + (start + count + 63) // 64)) for slot, start, count in entries}
+    engine = object.__new__(DS41Engine)
+    engine.target = SimpleNamespace(device=torch.device("cpu"), pool=SimpleNamespace(owned=owned),
+                                    begin=lambda step: step, layers=lambda *_: None)
+    engine.graphs = engine.layer_marks = None
+    engine.slots, engine.units = 32, 2
+    engine.part = None
+    engine._end = lambda step, _: step
+    ids = list(range(1000, 1000 + sum(counts)))
+    expected_ids = ids.copy()
+    if with_image:
+        from tensorfold.families.deepseek_v4.cuda.vision import IMAGE_TOKEN_ID, OUT_DIM
+
+        engine.vocab = 129280
+        ids[1] = engine.vocab
+        expected_ids[1] = IMAGE_TOKEN_ID
+        features = torch.zeros((1, OUT_DIM), dtype=torch.float16)
+        engine.image_features = features
+        assert engine._step(entries, ids, [], F_IMAGE | 1) is None
+        paused_step, _ = engine.part
+        step = engine._layers(engine.units)
+        assert step is paused_step and engine.part is None
+        assert engine.image_features is None and step.features is features
+        assert step.image_rows.tolist() == [1]
+        assert step.image.tolist() == [i == 1 for i in range(len(ids))]
+        assert ids[1] == engine.vocab
+    else:
+        step = engine._step(entries, ids, [])
+
+    token_rows = [(r, position) for r, (_, start, count) in enumerate(entries)
+                  for position in range(start, start + count)]
+    assert step.ids.dtype == step.positions.dtype == torch.long
+    assert step.ids.is_contiguous() and step.positions.is_contiguous()
+    assert step.ids.tolist() == expected_ids
+    assert step.positions.tolist() == [position for _, position in token_rows]
+    assert step.token_req.tolist() == [r for r, _ in token_rows]
+    offsets = [0, *accumulate(counts)]
+    assert step.qsl.tolist() == step.qsl_cpu == offsets
+    assert step.prefill == [(r, offsets[r], offsets[r + 1], start + count - 1)
+                            for r, (_, start, count) in enumerate(entries) if count > DECODE_MAX]
+    if step.prefill:
+        assert step.ids.untyped_storage().data_ptr() == step.positions.untyped_storage().data_ptr()
+        assert step.positions.data_ptr() - step.ids.data_ptr() == len(ids) * step.ids.element_size()
+        assert step.decode_index.dtype == torch.long
+        assert step.decode_index.tolist() == [i for i, (r, _) in enumerate(token_rows) if counts[r] <= DECODE_MAX]
+    else:
+        assert step.decode_index is None
 
 
 # ----------------------------------------------------------------------------------------------- schedule
