@@ -247,3 +247,41 @@ def bench_decode_graphs(out_path):
 
 if __name__ == "__main__":
     (bench_decode_graphs if sys.argv[1:2] == ["--graphs"] else bench)(sys.argv[-1])
+
+
+@pytest.mark.parametrize("source,first,rows,whole", [(2, 0, 65, True), (20, 95, 129, True), (8, 1000, 65, False)])
+def test_decoded_prefix_preserves_legacy_attention(source, first, rows, whole):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+
+    args, kw = build([(first, rows)], source=source, compressed=True)
+    region = kw["layout"].regions[source]
+    count = (first + rows) // region[0]
+    # A negative page remains masked even when its entries fall inside the decoded extent.
+    kw["block_table"][0, 0] = -1
+    old = pk.attend(*args, **kw)
+    prefix = pk.decode_key_prefix(kw["cache"], kw["block_table"], kw["layout"], source,
+                                  count if whole else count // 2)
+    got = pk.attend(*args, **kw, decoded=prefix)
+    torch.cuda.synchronize()
+    assert torch.equal(got.view(torch.int16), old.view(torch.int16))
+
+
+def test_target_legacy_prefill_reuses_one_decoded_prefix():
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    rows, start, source = 1025, 63, 2
+    args, kw = build([(start, rows)], source=source, compressed=True)
+    query, positions, step, req_slot, ring, window, sink = args
+    step.positions, step.req_slot, step.num_reqs = positions, req_slot, 1
+    step.prefill = [(0, 0, rows, start + rows - 1)]
+    shared = {}
+    kw = {key: val for key, val in kw.items() if key != "source"}
+    expected = pk.attend(*args, **kw, source=source)
+    actual = Target._attend(None, query, step, ring, window, sink, **kw, layer=source, shared=shared)
+    decoded = shared["decoded_keys"]
+    assert decoded.shape == ((start + rows) // SOURCES[source], 512)
+    actual_next = Target._attend(None, query, step, ring, window, sink, **kw, layer=source, shared=shared)
+    assert shared["decoded_keys"] is decoded
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+    assert torch.equal(actual_next.view(torch.int16), expected.view(torch.int16))
