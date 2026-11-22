@@ -94,12 +94,14 @@ test used greedy one-token completions over cold token-ID prompts and over promp
 cached prefix. At 128, 256, 512, 768, 1,023 and 1,024 uncached rows, equal weighting of cold and resumed cases
 gave 12.04% lower time to first token (95% session interval 11.66–12.41% lower). All 360 short responses matched
 by output hash. Seven independent native operator tests and 25 eight-rank full-logit comparisons passed, with
-bitwise logits in the covered forward cases.
+bitwise logits in the covered forward cases. The 96-row cold control and 1,025-row resumed control had higher
+TTFT point estimates of 3.41% and 0.33%, respectively. Their familywise intervals included no change.
 
 The same sessions ran all 10 greedy 4K/16K serving cells. C1 4K median decode went from 71.106 to 70.893 tok/s,
 a 0.30% loss (familywise interval 0.17–0.43% lower) accepted for the short-prefill gain. C1 16K's point estimate
-was 0.32% lower and its familywise interval included no change. The aggregate prefill and decode intervals
-also included no change. The largest cell p99 token gap on the candidate was 177.7 ms, and the reported
+was 0.32% lower and its familywise interval included no change. The largest other decode point decrease was
+1.77% at C16 16K, also within an interval that included no change. The aggregate prefill and decode intervals
+included no change. The largest cell p99 token gap on the candidate was 177.7 ms, and the reported
 text KV pool held 7,775,360 tokens in every session. A warm-extension candidate was ready in 50 s, compared with
 55–56 s for the ordered reference sessions. The other candidate session took 150 s, including a 98.1 s build
 of the unchanged small-gather extension. These measurements cover the stated greedy workloads and configuration.
