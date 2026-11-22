@@ -5,7 +5,7 @@ The oracle is an FP32 product of the NumPy-dequantized FP16 weights (test_sm70_o
 order), with FP32 gate/up and the reference's FP16 SwiGLU output boundary. The prefill op is compared with it,
 alongside the decode op (v41_experts per 6 rows, Q8_1 activations) and an emulation of the 1Cat prefill rounding
 points (FP16 gate/up and FP16 per-route down rows). Asserted: the exact path's error is no larger than the decode op's
-or the emulation's, outputs are deterministic, dropped (probability 0) routes have no effect, no transcode overflow.
+or the emulation's, its direct (no-transcode) variant is bitwise equal, outputs are deterministic, dropped (probability 0) routes have no effect, no transcode overflow.
 Timing (printed, not asserted) runs real 192-expert rank banks at 512..16384 rows and the exact path against the
 decode loop at the MIN_TOKENS crossover.
 """
@@ -85,10 +85,13 @@ def test_lattice_experts_against_fp32(ops, kind):
             ids, p = routes(m, LOCAL, generator)
             expected = oracle(x, ids, p, weights)
             emulated = error(oracle(x, ids, p, weights, half_projections=True).half(), expected)
-            out = lat.experts(x, ids, p, *banks, kind, kind, left, ws)
+            out = lat.experts(x, ids, p, *banks, kind, kind, left, ws, direct=False)
             assert torch.isfinite(out).all()
-            again = lat.experts(x, ids, p, *banks, kind, kind, left, ws)
+            again = lat.experts(x, ids, p, *banks, kind, kind, left, ws, direct=False)
             assert torch.equal(out.view(torch.int16), again.view(torch.int16))
+            # the direct (no-transcode) path: the same bits, here also over many 32-route passes per expert
+            direct = lat.experts(x, ids, p, *banks, kind, kind, left, ws, direct=True)
+            assert torch.equal(out.view(torch.int16), direct.view(torch.int16))
             got = error(out, expected)
             worst = max(worst, got[0])
             line = (f"type {kind} rank {r} left {left} M{m}: lattice exact rel_l2 {got[0]:.4g} max_abs {got[1]:.3g} | "
@@ -116,6 +119,43 @@ def test_lattice_dropped_routes(ops, kind):
                        lat.experts(x, moved, p, *banks, kind, kind, left, ws).view(torch.int16))
     none = lat.experts(x, ids, torch.zeros_like(p), *banks, kind, kind, left, ws)
     assert not none.view(torch.int16).any()
+
+
+def test_lattice_direct_binding_geometry(ops):
+    lat, _, _ = ops
+    ext = lat.extension()
+    device = "cuda"
+    rows = torch.zeros(1, dtype=torch.int32, device=device)
+    order = torch.zeros(1, dtype=torch.int64, device=device)
+    weights = torch.ones(1, dtype=torch.float32, device=device)
+    offsets = torch.arange(2, dtype=torch.int32, device=device)
+    items = torch.zeros(1, dtype=torch.int32, device=device)
+    gate = torch.zeros(1, 576, 20 * 66, dtype=torch.uint8, device=device)
+    down = torch.zeros(1, 5120, 3 * 66, dtype=torch.uint8, device=device)
+    hidden = torch.zeros(1, 576, dtype=torch.float16, device=device)
+    out = torch.empty(1, 5120, dtype=torch.float16, device=device)
+    unaligned_x = torch.zeros(5121, dtype=torch.float16, device=device)[1:].view(1, 5120)
+    unaligned_hidden = torch.zeros(577, dtype=torch.float16, device=device)[1:].view(1, 576)
+    with pytest.raises(RuntimeError, match="gate\\|up: geometry"):
+        ext.direct_gate_up(unaligned_x, rows, order, weights, offsets, items, gate, gate, 16, hidden, 10.0)
+    with pytest.raises(RuntimeError, match="direct down: geometry"):
+        ext.direct_down(unaligned_hidden, offsets, items, down, 16, 0, out)
+    with pytest.raises(RuntimeError, match="direct down: geometry"):
+        ext.direct_down(hidden, offsets, items, down, 16, (1 << 63) - 64, out)
+    with pytest.raises(RuntimeError, match="direct down: geometry"):
+        ext.direct_down(hidden, offsets, items[:0], down, 16, 0, out)
+
+
+def test_lattice_direct_worklist_adverse_skew(ops):
+    lat, _, _ = ops
+    experts = 192
+    routes = lat.DIRECT_MAX_ROWS * lat.TOP
+    passes = -(-routes // lat.DIRECT_PASS)
+    offsets = torch.zeros(experts + 1, dtype=torch.int32, device="cuda")
+    offsets[-1] = routes
+    worklist = torch.empty(experts + passes, dtype=torch.int32, device="cuda")
+    lat.extension().direct_items(offsets, worklist)
+    assert worklist.cpu().tolist() == [((experts - 1) << 16) | p for p in range(passes)] + [-1] * experts
 
 
 def rank_banks(layer_prefix=None):

@@ -206,7 +206,7 @@ class DS41Engine:
         # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
         with clock.phase("lattice-ws"):
-            lattice = ds41_lattice_moe.Workspace(device)
+            lattice = ds41_lattice_moe.Workspace(device, direct_max_rows=0)
             torch.cuda.synchronize()
         free = torch.cuda.mem_get_info()[0]
         mine = torch.tensor([free], dtype=torch.int64, device=device)
@@ -269,6 +269,10 @@ class DS41Engine:
         elif rank == 0:
             print("[tensorfold] DeepSeek-V4.1 SM70: eager decode (" +
                   ("graphs disabled)" if not graphs else "TENSORFOLD_DS41_ENGRAM_TRACE set)"), flush=True)
+        # Preserve the canonical-only work and allocation order up to decode graph capture. Prepare the newly
+        # enabled direct path on the scratch slot before startup admits any requests.
+        lattice.direct_max_rows = ds41_lattice_moe.DIRECT_MAX_ROWS
+        self._warm_direct_prefill()
         with clock.phase("pipes"):
             self.pipes = ControlPipes(self.comm.store, rank, tp, timeout_s=PIPE_TIMEOUT)
         if rank == 0 and sorted(self.pipes.piped()) != list(range(1, tp)):
@@ -309,9 +313,8 @@ class DS41Engine:
                 raise
 
     def _warm(self):
-        """Startup, every rank, no control frames: build the native extensions and compile the forward's Triton
-        kernels on slot 0 (a prompt chunk past the grouped-experts and prefill-indexer thresholds, then one decode
-        row), so the first request builds nothing. Slot 0 is reset by its next attach.
+        """Startup, every rank, no control frames. Warm canonical grouped experts, the remaining prompt kernels
+        and one decode row before graph capture. Slot 0 is reset by its next attach.
 
         The Decoder's first per-unit cost sample is timed on a second identical chunk: the first one's units carry
         the process's first-use host stalls (kernel loads and compiles, library handles, allocator growth; seconds
@@ -345,6 +348,26 @@ class DS41Engine:
                 self._warm_tower()
         torch.cuda.synchronize()
         clock.add("warm-forward", warm_started, time.perf_counter() - warm_started)
+
+    def _warm_direct_prefill(self):
+        """Prime direct and sequence-sharded canonical prefill after decode graph addresses are fixed."""
+        import torch
+        from tensorfold.cuda.sm70 import ds41_lattice_moe
+
+        bound = min(self.prompt_rows, self.context - 1)
+        if bound < ds41_lattice_moe.MIN_TOKENS:
+            return
+        rows = [min(ds41_lattice_moe.MIN_TOKENS * 2, bound)]
+        canonical = ds41_lattice_moe.DIRECT_MAX_ROWS + 1
+        if canonical <= bound:
+            rows.append(canonical)
+        with self.timeline.phase("warm-prefill-paths"), torch.inference_mode():
+            for count in rows:
+                self._attach(0, count)
+                self._step([(0, 0, count)], [self.geometry.bos] * count, [])
+                self._detach(0)
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
 
     def _warm_tower(self):
         """Every rank warms the tower at the supported patch-count bound through the full serving path.

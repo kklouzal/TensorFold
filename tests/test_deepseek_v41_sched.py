@@ -493,3 +493,34 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     e._warm()
     assert prompts[0] is False and prompts.count(True) == 1
     assert e.warm_unit_ms[1] == [2, 2]
+
+
+@pytest.mark.parametrize(("context", "prompt_rows", "expected"), [
+    (128, 8192, []),
+    (1025, 8192, [256]),
+    (65536, 128, [128]),
+    (65536, 8192, [256, 1025]),
+])
+def test_after_capture_prefill_warms_reachable_paths(monkeypatch, context, prompt_rows, expected):
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from tensorfold.families.deepseek_v4.cuda.startup import Timeline
+
+    e = object.__new__(DS41Engine)
+    e.context, e.prompt_rows = context, prompt_rows
+    e.geometry, e.timeline = SimpleNamespace(bos=0), Timeline(0)
+    calls = []
+
+    def step(entries, ids, logits):
+        (slot, start, count), = entries
+        assert slot == start == 0 and len(ids) == count and not logits
+        calls.append(("forward", count))
+
+    e._step = step
+    e._attach = lambda slot, count: calls.append(("attach", count))
+    e._detach = lambda slot: calls.append(("detach", slot))
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: calls.append(("sync", None)))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append(("release", None)))
+    e._warm_direct_prefill()
+    work = [(kind, value) for rows in expected
+            for kind, value in (("attach", rows), ("forward", rows), ("detach", 0))]
+    assert calls == (work + [("sync", None), ("release", None)] if work else [])
