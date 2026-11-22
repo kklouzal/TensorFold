@@ -265,7 +265,7 @@ def _unpack_prefill_index(received, q, w, LOCAL_ROWS):
     tl.store(w + (row * 8 + source) * 4 + heads, tl.load(packet + 512 + heads))
 
 
-def _exchange_prefill_index(q, weights, rank, groups, exchange):
+def _exchange_prefill_index(q, weights, groups, all_to_all):
     """TP8/4-head FP16 packets for this rank's rows, with source-rank head order preserved."""
     count = groups * _ROW_GROUP
     send = torch.empty(8, count, 520, dtype=torch.float16, device=q.device)
@@ -274,12 +274,7 @@ def _exchange_prefill_index(q, weights, rank, groups, exchange):
         q.contiguous().view(torch.int16), weights.contiguous().view(torch.int16), send.view(torch.int16),
         q.shape[0], count, num_warps=4,
     )
-    received[rank].copy_(send[rank])
-    # Each distance is a symmetric, non-conflicting matching, so both peers
-    # submit this round before either can wait for a different peer.
-    for distance in range(1, 8):
-        peer = rank ^ distance
-        exchange([send[peer]], [received[peer]], peer)
+    all_to_all(send, received)
     mine_q = torch.empty(count, 32, 128, dtype=torch.float16, device=q.device)
     mine_w = torch.empty(count, 32, dtype=torch.float16, device=q.device)
     _unpack_prefill_index[(count, 8)](
@@ -324,7 +319,7 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
         return mine.permute(order).reshape(groups * _ROW_GROUP, world * heads, *x.shape[2:])
 
     if query_exchange is not None and world == 8 and heads == 4 and weights.dtype == torch.float16:
-        mine_q, mine_w = _exchange_prefill_index(q, weights, rank, groups, query_exchange)
+        mine_q, mine_w = _exchange_prefill_index(q, weights, groups, query_exchange)
     else:
         mine_q, mine_w = exchange(q), exchange(weights).contiguous()
     rows = [g * unit + rank * _ROW_GROUP + i for g in range(groups) for i in range(_ROW_GROUP)]

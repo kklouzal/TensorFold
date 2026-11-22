@@ -75,7 +75,7 @@ def test_prefill_index_packets_preserve_fp16_words(tokens, rank):
     w = torch.arange(tokens * 32, dtype=torch.int32, device=DEVICE).mul(29).to(torch.int16).view(tokens, 32)
     groups = (tokens + 255) // 256
     count = groups * 32
-    peers = []
+    calls = []
 
     def for_rank(owner):
         return [(g * 8 + owner) * 32 + offset for g in range(groups) for offset in range(32)]
@@ -89,17 +89,16 @@ def test_prefill_index_packets_preserve_fp16_words(tokens, rank):
         packet[live, 512:516] = w[source, src * 4:src * 4 + 4]
         return packet
 
-    def exchange(send, recv, peer):
-        peers.append(peer)
-        assert len(send) == len(recv) == 1
-        assert torch.equal(send[0].view(torch.int16), packet(rank, peer))
-        recv[0].view(torch.int16).copy_(packet(peer, rank))
+    def exchange(send, recv):
+        calls.append(tuple(send.shape))
+        assert torch.equal(send.view(torch.int16), torch.stack([packet(rank, peer) for peer in range(WORLD)]))
+        recv.view(torch.int16).copy_(torch.stack([packet(peer, rank) for peer in range(WORLD)]))
 
     query, weights = ops._exchange_prefill_index(
         q[:, rank * 4:rank * 4 + 4].view(torch.float16), w[:, rank * 4:rank * 4 + 4].view(torch.float16),
-        rank, groups, exchange,
+        groups, exchange,
     )
     expected = torch.stack([packet(src, rank) for src in range(WORLD)], dim=1)
-    assert peers == [rank ^ distance for distance in range(1, 8)]
+    assert calls == [(8, count, 520)]
     assert torch.equal(query.view(torch.int16), expected[..., :512].reshape(count, 32, 128))
     assert torch.equal(weights.view(torch.int16), expected[..., 512:516].reshape(count, 32))

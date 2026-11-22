@@ -102,7 +102,7 @@ class DS41Engine:
         prebuild.wait(small_gather.__name__)
         with clock.phase("comm"):
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
-        self.coll = Collectives(self.comm)
+        self.coll = Collectives(self.comm, negotiate_index_exchange=True)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
         if keep_slots is None:

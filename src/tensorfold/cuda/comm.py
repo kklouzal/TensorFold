@@ -413,6 +413,10 @@ class NCCL:
             lib.ncclCommInitRank.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, _UniqueId, ctypes.c_int]
             lib.ncclAllGather.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p,
                                           ctypes.c_void_p]
+            self._nccl_all_to_all = getattr(lib, "ncclAlltoAll", None)
+            if self._nccl_all_to_all is not None:
+                self._nccl_all_to_all.argtypes = list(lib.ncclAllGather.argtypes)
+                self._nccl_all_to_all.restype = ctypes.c_int
             for function in (lib.ncclCommDestroy, lib.ncclCommAbort):
                 function.argtypes = [ctypes.c_void_p]
                 function.restype = ctypes.c_int
@@ -641,6 +645,31 @@ class NCCL:
             return
         self._check(self.lib.ncclAllGather(source, destination, count, _DTYPES[dtype],
                                            self.comm, stream))
+
+    @property
+    def supports_all_to_all(self) -> bool:
+        return self._nccl_all_to_all is not None
+
+    def all_to_all(self, send: torch.Tensor, recv: torch.Tensor) -> None:
+        """Exchange equal contiguous peer blocks, borrowing storage through stream completion."""
+        with self._close_lock:
+            self._buffer(send)
+            self._buffer(recv)
+            function = self._nccl_all_to_all
+            if function is None:
+                raise RuntimeError("the selected NCCL library has no all-to-all collective")
+            size = send.numel()
+            if size % self.world or recv.numel() != size or recv.dtype != send.dtype:
+                raise ValueError("all-to-all requires equally sized peer blocks and matching buffers")
+            if not size:
+                return
+            source, destination = send.data_ptr(), recv.data_ptr()
+            extent = size * send.element_size()
+            if source < destination + extent and destination < source + extent:
+                raise ValueError("all-to-all send and receive storage must not overlap")
+            stream = torch._C._cuda_getCurrentRawStream(self.device.index)
+            self._check(function(source, destination, size // self.world, _DTYPES[send.dtype],
+                                 self.comm, stream))
 
     def close(self, *, abort: bool = False) -> None:
         """Retire this owned communicator after its borrowers are quiescent.
