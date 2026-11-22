@@ -36,7 +36,7 @@ HIDDEN, ROWS, TOP = 5120, 576, 6
 LIMIT = 10.0
 # GGUF type -> (canonical group, stats bytes per group and column) (patch 140 LATTICE).
 LATTICE = {16: (32, 4), 17: (16, 4), 29: (16, 2)}
-TILE = 128          # experts per canonical tile (the friend's production VLLM_LOCAL_DS41_PF_MOE_TILE)
+TILE = 192          # one canonical tile for the entire EP2 rank
 CTAS = 640          # transcode CTAs (patch 140 default)
 # Fewest chunk rows for the lattice (below: Target.moe's EM3 decode experts): the friend's production
 # VLLM_LOCAL_DS41_PF_MOE_MIN. K38 (ds41-short, tests/cuda/bench_ds41_moe_crossover.py on real 192-expert rank banks,
@@ -118,30 +118,33 @@ def pick(decoder, n, k, routes):
 
 
 class Workspace:
-    """One rank's canonical gate|up and down banks for ``tile`` experts (the largest formats; allocated at
-    construction so the KV pool can be sized after it), their TurboMind (pointer, ld) tables and the transcode
-    error word. Owned by its Target; one forward at a time (current stream)."""
+    """One rank's canonical scratch bank for ``tile`` experts, allocated before KV pool sizing.
+
+    The gate|up and down projections use the same backing storage. The single forward stream orders the last
+    gate|up GEMM before any down transcode can overwrite the bank. Pointer tables keep each projection's layout.
+    At ETP4 the largest gate|up layout is twice the largest down layout, so this full 192-expert tile consumes
+    the same bank bytes as the former separate 128-expert banks.
+    """
 
     def __init__(self, device, tile=TILE, *, direct_max_rows=DIRECT_MAX_ROWS):
         self.tile = tile
         self.direct_max_rows = direct_max_rows
         gu = max(canonical(t, 2 * ROWS, HIDDEN)[1] + canonical(t, 2 * ROWS, HIDDEN)[2] for t in LATTICE)
         dn = max(canonical(t, HIDDEN, ROWS)[1] + canonical(t, HIDDEN, ROWS)[2] for t in LATTICE)
-        self.banks = {"gu": torch.empty(tile * gu, dtype=torch.uint8, device=device),
-                      "dn": torch.empty(tile * dn, dtype=torch.uint8, device=device)}
+        self.bank = torch.empty(tile * max(gu, dn), dtype=torch.uint8, device=device)
         self.error = torch.zeros(1, dtype=torch.int32, device=device)
         self.tables = {}
         self.slots = torch.arange(tile, dtype=torch.int64, device=device)
 
     @property
     def nbytes(self):
-        return sum(b.numel() for b in self.banks.values())
+        return self.bank.numel()
 
     def table(self, key, kind, n, k):
         found = self.tables.get((key, kind))
         if found is None:
             _, wbytes, sbytes = canonical(kind, n, k)
-            buffer = self.banks[key]
+            buffer = self.bank
             weights, stats = buffer[:self.tile * wbytes], buffer[self.tile * wbytes:self.tile * (wbytes + sbytes)]
             pair = []
             for base, stride, ld in ((weights, wbytes, 32 * k), (stats, sbytes, n)):
