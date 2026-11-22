@@ -631,7 +631,7 @@ class Decoder(PrefixOwner):
         self.timed = None                            # (rows, marks) of the last chunk, until its events complete
         self.bucket = 0                              # the batch bucket of the decode round in flight
         self.started, self.done = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        self.spec_stats = {}                          # DSpark: (bucket, depth) -> [stream rounds, tokens, draft matches]
+        self.spec_stats = {}                          # DSpark: (bucket, depth) -> [stream rounds, tokens, accepted drafts]
         self.spec_rounds = 0
         self._init_prefix(engine, engine.points)
 
@@ -1041,29 +1041,26 @@ class Decoder(PrefixOwner):
             v += n if live[g].drafts else 1
         decided = []
         stats = self.spec_stats
+
+        def reachable_tokens(results):
+            for result in results:
+                if isinstance(result, Exception):
+                    raise result
+                yield result
+
         for g, s in enumerate(live):
             if s.done or self.streams.get(s.sid) is not s:
                 continue
             k = n if s.drafts else 1
             try:
                 if s.forced is not None:
-                    tokens = [s.forced[len(s.out)]]
+                    results = (s.forced[len(s.out)],)
                 elif g in at:
-                    tokens = []
-                    for j in range(k):
-                        token = chosen_rows[at[g] + j]
-                        if isinstance(token, Exception):
-                            raise token
-                        tokens.append(token)
+                    results = (chosen_rows[at[g] + j] for j in range(k))
                 else:
-                    tokens = []
-                    for j in range(k):
-                        token, error = greedy[g * n + j]
-                        if error is not None:
-                            raise error
-                        tokens.append(token)
+                    results = (error if error is not None else token for token, error in greedy[g * n:g * n + k])
                 inputs = [entries[g][2]] + (proposed[g] if s.drafts else [])
-                chosen = accepted_prefix(tokens, inputs, s.count - len(s.out), self._ends(s))
+                chosen = accepted_prefix(reachable_tokens(results), inputs, s.count - len(s.out), self._ends(s))
                 if s.probabilities is not None:
                     self._score(s, sampled.scored[at[g]], entries[g][1], chosen[0])
                 if s.constraint is not None:
@@ -1080,7 +1077,7 @@ class Decoder(PrefixOwner):
                 row = stats.setdefault(key, [0, 0, 0])
                 row[0] += 1
                 row[1] += len(chosen)
-                row[2] += sum(1 for a, b in zip(inputs[1:], tokens) if a == b)
+                row[2] += sum(1 for a, b in zip(inputs[1:], chosen) if a == b)
             s.spec_commit = depth > 0
             decided.append((s, chosen))
         self.spec_rounds += 1

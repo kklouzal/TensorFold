@@ -161,17 +161,21 @@ class DSparkHead:
         return [qr.attention_qdq(qr.apply_rope(self._norm1(self._linear(states, s.wkv), s.kv_norm), positions,
                                                self.rope)) for s in self.w.stages]
 
-    def insert_context(self, slots, taps, positions):
+    def insert_context(self, slots, taps, positions, *, padding=None):
         """Store context rows: slots int64 [T] (one slot per row), FP16 taps [T, 15360], positions int64 [T].
         Contract: the rows of one slot hold at most RING distinct positions (a verify block <= 6 rows, a prompt
         chunk's last WINDOW rows), so no two rows of a slot land on one ring row (the scatter's order is unspecified
-        for duplicate indices). Graph-capturable."""
+        for duplicate indices). A graph may supply (scratch slot, distinct scratch rows) for the padded
+        lanes. Those destinations do not change the rotary positions. Graph-capturable."""
         if not (slots.shape == positions.shape == (taps.shape[0],)):
             raise ValueError("DSpark context rows need one slot and position per tap row")
         if taps.shape[0] == 0:
             return
         rows = self.context_kv(self.combine(taps), positions)
         at = positions % RING
+        if padding is not None:
+            slot, scratch_rows = padding
+            at = torch.where(slots == slot, scratch_rows, at)
         for i, kv in enumerate(rows):
             self.ring[slots, i, at] = kv
 

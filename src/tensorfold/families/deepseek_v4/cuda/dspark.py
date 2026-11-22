@@ -31,6 +31,7 @@ import torch
 
 from .round_sampling import compact_packet
 from .target import Step
+from .dspark_head import RING
 
 MAX_DEPTH = 5
 # Depth by batch bucket (upper bound of streams -> drafted tokens a round), from the ds41-dspark3 sweep (4K screen,
@@ -62,6 +63,8 @@ class SpecShape:
         self.count, self.depth, self.index_context = count, depth, index_context
         rows = depth + 1
         n = count * rows
+        if n > RING:
+            raise ValueError("DSpark graph padding needs one distinct scratch-ring row per verify row")
         self.n = n
         self.scratch = e.slots - 1
         self.host = np.zeros((4, count), dtype=np.int64)
@@ -119,7 +122,8 @@ class SpecShape:
             t.index_context = t.context
         local = t.end(state, self.rows)
         self.local = local
-        d.head.insert_context(slots.repeat_interleave(rows), torch.cat(state["taps"], 1), self.positions)
+        d.head.insert_context(slots.repeat_interleave(rows), torch.cat(state["taps"], 1), self.positions,
+                              padding=(self.scratch, self.rows))
         packed = compact_packet(local, e.rank)
         recv = torch.empty((e.world,) + tuple(packed.shape), dtype=torch.float32, device=local.device)
         e.comm.all_gather(packed, recv)
@@ -184,7 +188,6 @@ class Drafter:
     @staticmethod
     def state_bytes(slots: int, layers: int, c2_layers: int) -> int:
         """Device bytes ``attach`` allocates (bounded above): the draft window ring and the verify state."""
-        from .dspark_head import RING
         from .speculation import MAX_ROWS
         from . import dspark_weights as dw
         j = MAX_ROWS + 2
