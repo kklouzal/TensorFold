@@ -549,7 +549,7 @@ def gather_attention(
 # ---------------------------------------------------------------- attention
 def select_positions(
     query, weights, positions, step, cache, block_table, *, layout, source, ratio, width,
-    all_reduce, score_dtype=torch.float16, row_split=None,
+    all_reduce, score_dtype=torch.float16, row_split=None, graph_histogram=False,
 ):
     """Patch 87's _select without its vLLM glue: top-512 compressed positions [T, 512] int32 (-1 padded).
 
@@ -576,7 +576,7 @@ def select_positions(
         )
         scores = all_reduce(scores).to(torch.float16)
         if rows is None:
-            _topk(result, scores, positions, step.valid, ratio, 512)
+            _topk(result, scores, positions, step.valid, ratio, 512, graph_histogram=graph_histogram)
         else:
             picked = torch.empty(q_d.shape[0], 512, dtype=torch.int32, device=query.device)
             _topk(picked, scores, pos_d, valid_d, ratio, 512)

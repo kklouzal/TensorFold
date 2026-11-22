@@ -269,11 +269,12 @@ class Target:
             return index_shard.select_decode(query, weights, step.positions, step.valid, step.token_req,
                                              self.pool.cache, step.block_table, layout=self.pool.layout,
                                              source=ly.source, ratio=ly.ratio, width=width, rank=self.w.rank,
-                                             comm=self.c.world)
+                                             comm=self.c.world, graph_histogram=step.single_token_slots)
         return pk.select_positions(query, weights, step.positions, step, self.pool.cache, step.block_table,
                                    layout=self.pool.layout, source=ly.source, ratio=ly.ratio,
                                    width=self.index_context // ly.ratio, all_reduce=self._sum_half,
-                                   score_dtype=torch.float32, row_split=(self.w.rank, 8, self.c.world.all_gather))
+                                   score_dtype=torch.float32, row_split=(self.w.rank, 8, self.c.world.all_gather),
+                                   graph_histogram=step.single_token_slots)
 
     def _sum_half(self, scores):
         """The indexer's TP sum: FP32 (decode) or FP16 (prefill tiles) per-rank scores, one FP16 rounding."""

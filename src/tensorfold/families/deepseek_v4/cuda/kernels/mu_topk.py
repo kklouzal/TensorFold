@@ -25,7 +25,7 @@ from .index_topk import index_topk, index_topk_parallel
 SEG_MIN = 16384
 
 
-def topk(out, scores, positions, valid, ratio, k=512):
+def topk(out, scores, positions, valid, ratio, k=512, *, graph_histogram=False):
     if scores.shape[1] > SEG_MIN:
-        return index_topk_parallel(out, scores, positions, valid, ratio, k)
+        return index_topk_parallel(out, scores, positions, valid, ratio, k, graph_histogram=graph_histogram)
     return index_topk(out, scores, positions, valid, ratio, k)

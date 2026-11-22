@@ -67,6 +67,8 @@ def test_sharded_indexer(lengths, width, RATIO):
             BLOCK_SIZE=BLOCK, RATIO=RATIO, OFFSET=layout.regions[0][3], H=32, BN_=ish.BN, BLOCKS=4, WORLD_=8,
             num_warps=8)
     got = ish.select_gathered(shards, pos, valid, RATIO)
+    graph_histogram = ish.select_gathered(shards, pos, valid, RATIO, graph_histogram=True)
+    assert torch.equal(graph_histogram, got)
     # the sharded scores in global order
     flat = shards.view(8, rows, blocks, ish.BN).permute(1, 2, 0, 3).reshape(rows, width)
     n = torch.clamp((pos + 1) // RATIO, max=width)
