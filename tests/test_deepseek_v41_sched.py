@@ -216,6 +216,50 @@ def test_bucket():
     assert d._bucket(9) == 9
 
 
+def test_head_projection_configures_only_internal_logit_dtype():
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    target = object.__new__(Target)
+    target.w = SimpleNamespace(layers=[], head=object())
+    target._linear = lambda inputs, _head: inputs
+    data = torch.tensor([[-0.0, 2 ** -24], [1.5, -0.25]], dtype=torch.float16)
+    state = {"next": 0, "result": data, "shard": None}
+    rows = torch.tensor([1, 0])
+    narrow = target.end(state, rows, keep_half=True)
+    old = target.end(state, rows)
+    assert narrow.dtype == torch.float16 and old.dtype == torch.float32
+    assert torch.equal(narrow.float().view(torch.int32), old.view(torch.int32))
+
+
+@pytest.mark.parametrize("rank", [0, 7])
+@pytest.mark.parametrize("full", [True, False])
+def test_decode_graph_gathers_half_only_when_requested_and_widens_at_lead(rank, full):
+    from tensorfold.families.deepseek_v4.cuda.graphs import DecodeGraphs
+
+    graphs = object.__new__(DecodeGraphs)
+    local = torch.tensor([[-0.0, 2 ** -24], [1.1, -3.0]], dtype=torch.float16)
+    calls = []
+
+    def gather(tensor):
+        assert tensor.dtype == torch.float16
+        calls.append(tensor.shape[0])
+        return torch.cat((tensor, tensor), 1)
+
+    graphs.e = SimpleNamespace(rank=rank, coll=SimpleNamespace(gather=gather))
+    graphs.bucket = lambda count: count
+    graphs.index_class = lambda bucket, entries: 8192
+    shape = SimpleNamespace(stage=lambda entries, ids: None, run=lambda: None, local=local)
+    graphs.shapes = {(2, 8192): shape}
+    result = graphs.run([(0, 0, 1), (1, 0, 1)], [1, 2], full=full)
+    assert calls == ([2] if full else [])
+    if rank == 0 and full:
+        expect = torch.cat((local, local), 1).float()
+        assert result.dtype == torch.float32
+        assert torch.equal(result.view(torch.int32), expect.view(torch.int32))
+    else:
+        assert result is None
+
+
 @pytest.mark.parametrize("tokens", [57, 64, 1024, 1031, 4100, 8192])
 def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     from tensorfold.families.deepseek_v4.cuda.target import Shard
