@@ -111,6 +111,43 @@ def test_pack_restore_exact(gtype, n, k, first):
     assert planes.nbytes == sum(dense.plane_bytes(planes.fmt, n, k)) + n * 16 * blocks
 
 
+def test_q8_compact_scales_cover_chunked_rows_and_odd_column_window():
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+
+    n, k, first, total = 69, 160, 3, 256
+    raw = _q8_rows(np.random.default_rng(4917), n, total)
+    source_scales = raw.reshape(n, total // 32, 34)[..., :2]
+    source_scales[0, first:first + 4] = np.array([0, 0x8000, 1, 0x8001], np.uint16).view(np.uint8).reshape(4, 2)
+    parts = dense.Planes(dense.Q8, n, k, "cuda")
+    source = torch.from_numpy(raw).cuda()
+    for start in range(0, n, 32):
+        parts.pack(source[start:start + 32], 8, first, start // 32)
+
+    expected_words = np.zeros((3, 2, 32, 4), np.uint16)
+    padded = np.zeros((n, 8), np.uint16)
+    padded[:, :5] = source_scales[:, first:first + 5].copy().view(np.uint16).reshape(n, 5)
+    for tile in range(3):
+        for lane in range(32):
+            row = tile * 32 + ((lane >> 2) & 3) * 8 + (lane & 3) + 4 * (lane // 16)
+            if row < n:
+                expected_words[tile, :, lane, :] = padded[row].reshape(2, 4)
+    assert parts.scale.numel() == expected_words.nbytes
+    assert np.array_equal(parts.scale.cpu().numpy().view(np.uint16).reshape(expected_words.shape), expected_words)
+
+    expected = ggml_fp32(raw, 8, total).astype(np.float16)[:, first * 32:first * 32 + k]
+    restored = parts.restore(torch.empty(n, k, dtype=torch.float16, device="cuda")).cpu().numpy()
+    assert np.array_equal(restored.view(np.uint16), expected.view(np.uint16))
+
+    group = dense.Group([parts], dense.Scratch("cuda", restore_bytes=1 << 20))
+    activations = torch.full((8, total), float("nan"), dtype=torch.float16, device="cuda")
+    active = activations[:, :k]
+    active.copy_(torch.randn_like(active))
+    (got,) = group(active)
+    (want,) = group(active.contiguous())
+    assert torch.isfinite(got).all()
+    assert torch.equal(got.view(torch.int16), want.view(torch.int16))
+
+
 def _group(specs, seed):
     from tensorfold.cuda.sm70 import ds41_dense as dense
     rng = np.random.default_rng(seed)
@@ -180,18 +217,24 @@ def test_q5k_rows_vocab_shard():
 @pytest.mark.skipif(not MODEL.exists(), reason="DeepSeek-V4.1 lane model absent")
 def test_real_projections_against_fp16_decode():
     import json
+    from tensorfold.families.deepseek_v4.cuda.staging import Staging
     from tensorfold.families.deepseek_v4.cuda.weights import Loader, Shards
     config = json.loads(MODEL.read_text())
     shards = Shards(Path(config["gguf_file"]), Path(config["engram_file"]))
-    loader = Loader(shards, 3, torch.device("cuda"))
-    for name, kind in (("blk.0.attn_q_a.weight", None), ("blk.0.attn_kv.weight", None),
-                       ("blk.0.ffn_down_shexp.weight", "row"), ("blk.0.attn_q_b.weight", "column"),
-                       ("blk.3.attn_output_b.weight", "row"), ("blk.3.ffn_up_shexp.weight", "column")):
-        planes = (loader.planes(name) if kind is None else loader.row_planes(name) if kind == "row"
-                  else loader.column_planes(name))
-        fp16 = loader.dense(name) if kind is None else loader.row(name) if kind == "row" else loader.column(name)
-        got = planes.restore(torch.empty(planes.n, planes.k, dtype=torch.float16, device="cuda"))
-        assert torch.equal(got, fp16)   # the prefill weights are the ggml FP16 decode (Q5_K: exact coefficients)
+    staging = Staging()
+    try:
+        loader = Loader(shards, 3, torch.device("cuda"), staging)
+        for name, kind in (("blk.0.attn_q_a.weight", None), ("blk.0.attn_kv.weight", None),
+                           ("blk.0.ffn_down_shexp.weight", "row"), ("blk.0.attn_q_b.weight", "column"),
+                           ("blk.3.attn_output_b.weight", "row"), ("blk.3.ffn_up_shexp.weight", "column")):
+            planes = (loader.planes(name) if kind is None else loader.row_planes(name) if kind == "row"
+                      else loader.column_planes(name))
+            fp16 = loader.dense(name) if kind is None else loader.row(name) if kind == "row" else loader.column(name)
+            got = planes.restore(torch.empty(planes.n, planes.k, dtype=torch.float16, device="cuda"))
+            assert torch.equal(got.view(torch.int16), fp16.view(torch.int16)), name
+    finally:
+        staging.close()
+        shards.close()
 
 
 def test_router_gate_bf16_matches_fp32():
