@@ -234,6 +234,44 @@ def test_sharded_feature_gather_preserves_row_and_rank_order(tokens, rank):
     assert got.is_contiguous() and torch.equal(got.view(torch.int16), expected.view(torch.int16))
 
 
+@pytest.mark.parametrize("tokens,available", [(1024, True), (1025, True), (1025, False)])
+def test_directed_features_keep_rank_order_and_zero_transmitted_padding(tokens, available):
+    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+    from tensorfold.families.deepseek_v4.cuda.target import Shard
+
+    shard = Shard.of(tokens, 7, 8)
+    parts = torch.arange(8 * tokens * 3, dtype=torch.int32).to(torch.int16).view(torch.float16).reshape(8, tokens, 3)
+    calls = []
+
+    def gather(send, recv):
+        if send.ndim == 1:
+            assert send.tolist() == [int(available)]
+            recv.fill_(1)
+            if not available:
+                recv[7] = 0
+        else:
+            calls.append("gather")
+            assert torch.equal(send.view(torch.int16), parts[7].view(torch.int16))
+            recv.copy_(parts)
+
+    def all_to_all(send, recv):
+        calls.append("all_to_all")
+        assert torch.equal(send[:tokens].view(torch.int16), parts[7].view(torch.int16))
+        assert send.shape == (8 * shard.size, 3)
+        assert not bool(send[tokens:].view(torch.int16).any())
+        recv.fill_(float("nan"))
+        recv[:, :shard.rows].copy_(parts[:, shard.first:shard.first + shard.rows])
+
+    comm = SimpleNamespace(world=8, device=torch.device("cpu"), supports_all_to_all=available,
+                           all_gather=gather, all_to_all=all_to_all)
+    collective = Collectives(comm, negotiate_sharded_features=True)
+    expected = torch.cat(list(parts.unbind(0)), dim=-1)
+    got = collective.gather(parts[7], shard=shard)
+    assert torch.equal(got.view(torch.int16), shard.take(expected).view(torch.int16))
+    assert calls == ["all_to_all" if available else "gather"]
+    assert torch.equal(collective.gather(parts[7]).view(torch.int16), expected.view(torch.int16))
+
+
 @pytest.mark.parametrize("tokens", [57, 64, 1024, 1031, 4100, 8192])
 def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     from tensorfold.families.deepseek_v4.cuda.target import Shard

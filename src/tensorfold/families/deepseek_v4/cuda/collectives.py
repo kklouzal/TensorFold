@@ -58,7 +58,7 @@ LL_MAX = 11 * 5120         # elements per rank
 class Collectives:
     """FP32 sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP4 x EP2 experts)."""
 
-    def __init__(self, world):
+    def __init__(self, world, *, negotiate_sharded_features=False):
         self.world = world
         from tensorfold.cuda import comm
         self.small = getattr(world, "small_gather", None) is not None
@@ -71,6 +71,14 @@ class Collectives:
                            ctypes.c_void_p, ctypes.c_void_p]
             fn.restype = ctypes.c_int
             self._nccl_all_reduce = fn
+        self.feature_all_to_all = None
+        if negotiate_sharded_features:
+            supported = bool(getattr(world, "supports_all_to_all", False))
+            local = torch.tensor([supported], dtype=torch.int32, device=world.device)
+            cohort = torch.empty(world.world, dtype=local.dtype, device=world.device)
+            world.all_gather(local, cohort)
+            if bool(cohort.all()):
+                self.feature_all_to_all = world.all_to_all
 
     def _all_reduce(self, tensor):
         """In-place NCCL sum of an FP32 or FP16 tensor."""
@@ -155,8 +163,21 @@ class Collectives:
         part = part.contiguous()
         if shard is not None and (part.ndim != 2 or part.shape[0] != shard.tokens):
             raise ValueError("sharded feature gather requires one projection row per token")
-        recv = torch.empty((WORLD,) + tuple(part.shape), dtype=part.dtype, device=part.device)
-        self.world.all_gather(part, recv)
-        if shard is not None:
-            recv = recv[:, shard.first:shard.first + shard.rows]
+        if shard is not None and self.feature_all_to_all is not None:
+            # Send each row range only to its owner. Trailing padding belongs to
+            # the last blocks and is initialized before it crosses the device boundary.
+            end = WORLD * shard.size
+            if end > shard.tokens:
+                padded = part.new_empty((end, part.shape[1]))
+                padded[:shard.tokens].copy_(part)
+                padded[shard.tokens:].zero_()
+                part = padded
+            recv = torch.empty((WORLD, shard.size, part.shape[1]), dtype=part.dtype, device=part.device)
+            self.feature_all_to_all(part, recv)
+            recv = recv[:, :shard.rows]
+        else:
+            recv = torch.empty((WORLD,) + tuple(part.shape), dtype=part.dtype, device=part.device)
+            self.world.all_gather(part, recv)
+            if shard is not None:
+                recv = recv[:, shard.first:shard.first + shard.rows]
         return torch.cat(list(recv.unbind(0)), dim=-1)
