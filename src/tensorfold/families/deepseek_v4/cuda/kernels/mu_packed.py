@@ -567,8 +567,14 @@ def select_positions(
     decode_rows = tokens - sum(s1 - s0 for _, s0, s1, _ in prefill)
     # The selector writes every row of its partition, including each -1 padding entry.
     # A single covering prefill partition can return its own output directly.
+    # Keep the existing allocation and initialization for decode-only graphs.
     whole_prefill = len(prefill) == 1 and prefill[0][1:3] == (0, tokens)
-    result = None if whole_prefill else torch.empty((tokens, 512), dtype=torch.int32, device=query.device)
+    if whole_prefill:
+        result = None
+    elif prefill:
+        result = torch.empty((tokens, 512), dtype=torch.int32, device=query.device)
+    else:
+        result = torch.full((tokens, 512), -1, dtype=torch.int32, device=query.device)
     if decode_rows > 0:
         rows = step.decode_index
         pick = (lambda t: t) if rows is None else (lambda t: t.index_select(0, rows))
@@ -608,6 +614,7 @@ def select_positions(
         if result is None:
             return selected
         result[s0:s1] = selected
+        del selected  # release this partition's storage before the next selector runs
     return result
 
 
