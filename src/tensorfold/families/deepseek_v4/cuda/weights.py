@@ -463,7 +463,7 @@ def _embedding_shard(shards: Shards, rank: int, geometry: Geometry, device):
     import torch
     t, data = shards.rows("token_embd.weight")
     if (t.ggml_type != 13 or t.shape != (geometry.vocab, geometry.hidden)
-            or geometry.vocab % TP):
+            or geometry.vocab <= 0 or geometry.vocab % TP):
         raise ValueError("token_embd must be a Q5_K table matching the configured TP8 vocabulary and hidden width")
     count = geometry.vocab // TP
     first = rank * count

@@ -216,6 +216,16 @@ def test_bucket():
     assert d._bucket(9) == 9
 
 
+def test_embedding_loader_rejects_the_wrong_global_shard_shape():
+    from tensorfold.families.deepseek_v4.cuda.weights import Geometry, _embedding_shard
+
+    config = Geometry()
+    table = SimpleNamespace(ggml_type=13, shape=(config.vocab - 8, config.hidden))
+    repo = SimpleNamespace(rows=lambda _: (table, None))
+    with pytest.raises(ValueError, match="matching the configured TP8 vocabulary"):
+        _embedding_shard(repo, 0, config, "cpu")
+
+
 @pytest.mark.parametrize("tokens", [57, 64, 1024, 1031, 4100, 8192])
 def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     from tensorfold.families.deepseek_v4.cuda.target import Shard
