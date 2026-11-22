@@ -164,6 +164,8 @@ class Collectives:
         if shard is not None and (part.ndim != 2 or part.shape[0] != shard.tokens):
             raise ValueError("sharded feature gather requires one projection row per token")
         if shard is not None and self.feature_all_to_all is not None:
+            if shard.first != self.world.rank * shard.size:
+                raise ValueError("directed feature gather requires this rank's row shard")
             # Send each row range only to its owner. Trailing padding belongs to
             # the last blocks and is initialized before it crosses the device boundary.
             end = WORLD * shard.size

@@ -234,8 +234,8 @@ def test_sharded_feature_gather_preserves_row_and_rank_order(tokens, rank):
     assert got.is_contiguous() and torch.equal(got.view(torch.int16), expected.view(torch.int16))
 
 
-@pytest.mark.parametrize("tokens,available", [(1024, True), (1025, True), (1025, False)])
-def test_directed_features_keep_rank_order_and_zero_transmitted_padding(tokens, available):
+@pytest.mark.parametrize("tokens,missing_rank", [(1024, None), (1025, None), (1025, 7), (1025, 0)])
+def test_directed_features_keep_rank_order_and_zero_transmitted_padding(tokens, missing_rank):
     from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
     from tensorfold.families.deepseek_v4.cuda.target import Shard
 
@@ -245,10 +245,10 @@ def test_directed_features_keep_rank_order_and_zero_transmitted_padding(tokens, 
 
     def gather(send, recv):
         if send.ndim == 1:
-            assert send.tolist() == [int(available)]
+            assert send.tolist() == [int(missing_rank != 7)]
             recv.fill_(1)
-            if not available:
-                recv[7] = 0
+            if missing_rank is not None:
+                recv[missing_rank] = 0
         else:
             calls.append("gather")
             assert torch.equal(send.view(torch.int16), parts[7].view(torch.int16))
@@ -262,13 +262,13 @@ def test_directed_features_keep_rank_order_and_zero_transmitted_padding(tokens, 
         recv.fill_(float("nan"))
         recv[:, :shard.rows].copy_(parts[:, shard.first:shard.first + shard.rows])
 
-    comm = SimpleNamespace(world=8, device=torch.device("cpu"), supports_all_to_all=available,
+    comm = SimpleNamespace(world=8, rank=7, device=torch.device("cpu"), supports_all_to_all=missing_rank != 7,
                            all_gather=gather, all_to_all=all_to_all)
     collective = Collectives(comm, negotiate_sharded_features=True)
     expected = torch.cat(list(parts.unbind(0)), dim=-1)
     got = collective.gather(parts[7], shard=shard)
     assert torch.equal(got.view(torch.int16), shard.take(expected).view(torch.int16))
-    assert calls == ["all_to_all" if available else "gather"]
+    assert calls == ["all_to_all" if missing_rank is None else "gather"]
     assert torch.equal(collective.gather(parts[7]).view(torch.int16), expected.view(torch.int16))
 
 
