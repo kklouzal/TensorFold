@@ -76,7 +76,9 @@ def test_row_sampling_matches_sample_rows(seed):
     positions = [1000 + 7 * g for g in range(16)]
     live = [SimpleNamespace(forced=None, constraint=None, history=None, probabilities=None, sampling=p)
             for p in policies]
-    got = RowSampling(live, positions, rows, list(range(16))).choose()
+    queued = RowSampling(live, positions, rows, list(range(16)))
+    torch.cuda.current_stream().synchronize()
+    got = queued.choose()
     for g, p in enumerate(policies):
         try:
             want = sample_rows(rows[g:g + 1], [positions[g]], p)[0]
