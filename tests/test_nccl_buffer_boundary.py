@@ -1,6 +1,7 @@
 """NCCL raw-pointer admission with standard-library provider doubles only."""
 import ast
 import ctypes
+import os
 from pathlib import Path
 import sys
 import threading
@@ -42,20 +43,30 @@ class Provider:
         return 0
 
 
-def source(raw=b"x" * 128):
+class Device(str):
+    @property
+    def index(self):
+        return int(self.rsplit(":", 1)[1])
+
+
+def source(raw=b"x" * 128, *, all_to_all=False):
     path = Path(comm.__file__)
     tree = ast.parse(path.read_bytes())
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name in ("_UniqueId", "NCCL")]
     lib = SimpleNamespace(**{name: Provider(name) for name in
                              ("ncclGetErrorString", "ncclGetUniqueId", "ncclCommInitRank", "ncclAllGather",
                               "ncclCommDestroy", "ncclCommAbort", "ncclSend", "ncclRecv", "ncclGroupStart", "ncclGroupEnd")})
+    if all_to_all:
+        lib.ncclAlltoAll = Provider("ncclAlltoAll")
     streams = []
-    runtime = SimpleNamespace(Tensor=Tensor, device=lambda kind, index: f"{kind}:{index}",
+    runtime = SimpleNamespace(Tensor=Tensor, device=lambda kind, index: Device(f"{kind}:{index}"),
                               cuda=SimpleNamespace(current_device=lambda: 0,
                               synchronize=lambda device: None,
-                              current_stream=lambda device: (streams.append(device) or SimpleNamespace(cuda_stream=123))))
+                              current_stream=lambda device: (streams.append(device) or SimpleNamespace(cuda_stream=123))),
+                              _C=SimpleNamespace(_cuda_getCurrentRawStream=lambda index: (streams.append(f"cuda:{index}") or 123)))
     namespace = {"torch": runtime, "ctypes": ctypes, "_library": lambda: lib, "_DTYPES": {"F32": 7},
-                 "threading": threading, "rollback": rollback, "raise_failures": raise_failures}
+                 "threading": threading, "rollback": rollback, "raise_failures": raise_failures,
+                 "__name__": comm.__name__, "__package__": comm.__package__}
     body = [ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), *classes]
     exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), str(path), "exec"), namespace)
     distributed = ModuleType("torch.distributed")
@@ -64,6 +75,9 @@ def source(raw=b"x" * 128):
 
 
 class BufferBoundary(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"TF_SMALL_GATHER_BYTES": "0"}))
+
     def test_older_nccl_opens_without_exposing_all_to_all(self):
         cls, lib, _, distributed = source()
         owner = cls()
@@ -73,6 +87,24 @@ class BufferBoundary(unittest.TestCase):
         self.assertFalse(owner.supports_all_to_all)
         self.assertEqual(len(lib.ncclCommInitRank.calls), 1)
         owner.close()
+
+    def test_all_to_all_validates_buffers_and_submits_the_per_rank_count(self):
+        cls, lib, streams, distributed = source(all_to_all=True)
+        owner = cls()
+        with patch.dict(sys.modules, {distributed.__name__: distributed}):
+            owner.open(1, 2, "fixture", 1234)
+        self.assertTrue(owner.supports_all_to_all)
+        for send, recv in ((Tensor(3, 400), Tensor(3, 1000)), (Tensor(6, 400), Tensor(4, 1000)),
+                           (Tensor(6, 400), Tensor(6, 404))):
+            with self.assertRaises(ValueError):
+                owner.all_to_all(send, recv)
+        self.assertFalse(lib.ncclAlltoAll.calls)
+        owner.all_to_all(Tensor(6, 400), Tensor(6, 1000))
+        self.assertEqual(lib.ncclAlltoAll.calls[0][:4], (400, 1000, 3, 7))
+        self.assertEqual(lib.ncclAlltoAll.calls[0][-1], 123)
+        self.assertEqual(streams, ["cuda:0"])
+        owner.close()
+        self.assertFalse(owner.supports_all_to_all)
 
     def test_uid_length_and_type_refuse_before_memmove_or_native_init(self):
         for raw in (b"", b"x", b"x" * 127, b"x" * 129, "x" * 128, bytearray(128)):
