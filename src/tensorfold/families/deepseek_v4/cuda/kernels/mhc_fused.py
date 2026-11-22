@@ -428,15 +428,20 @@ def _transition_finish3(
             for c in tl.static_range(CHUNKS):
                 sq += tl.load(squares + t * CHUNKS + c)
             rs = tl.rsqrt(sq / (4 * H) + NORM_EPS)
-            p = tl.zeros((4,), tl.float32)
-            q = tl.zeros((4,), tl.float32)
-            location = i[:, None] * 4 + i[None, :]
-            m = tl.zeros((4, 4), tl.float32)
+            cols = tl.arange(0, 8)
+            # Accumulate each Sinkhorn row beside its pre and post coefficients.
+            # Keep the original left-to-right FP32 summation across chunks.
+            offsets = tl.where(cols[None, :] < 4,
+                               8 + i[:, None] * 4 + cols[None, :],
+                               (cols[None, :] - 4) * 4 + i[:, None])
+            mixes = tl.zeros((4, 8), tl.float32)
             for c in tl.static_range(CHUNKS):
                 row = dots + (t * CHUNKS + c) * 24
-                p += tl.load(row + i)
-                q += tl.load(row + 4 + i)
-                m += tl.load(row + 8 + location)
+                mixes += tl.load(row + offsets, cols[None, :] < 6, 0.0)
+            m, side = tl.split(tl.trans(tl.reshape(mixes, (4, 2, 4)), (0, 2, 1)))
+            pair, _ = tl.split(tl.trans(tl.reshape(side, (4, 2, 2)), (0, 2, 1)))
+            p, q = tl.split(pair)
+            location = i[:, None] * 4 + i[None, :]
             p = p * rs * tl.load(scale) + tl.load(base + i)
             q = q * rs * tl.load(scale + 1) + tl.load(base + 4 + i)
             tl.store(pre + t * 4 + i, tl.sigmoid(p) + HC_EPS)
