@@ -4,11 +4,11 @@ A ``Shape`` (bucket B) owns static device inputs: one staged int64 [3, B] upload
 slots), constant token_req / qsl / valid, and the batch's block table gathered inside the graph from ``SlotPages``
 (every slot's KV pages at the fixed width of the admitted context, -1 past its pages). The graph body is the eager
 forward (``Target.begin/layers/end``) plus the logits all-gather, so a replay issues exactly the eager kernels and
-collectives. The graph's output is the compact greedy packet (per rank and row: shard maximum, its global column, a
-NaN/+inf flag; all-gathered, 8 x [B, 3] FP32: ``round_sampling``); the full-vocabulary rows are gathered eagerly after
+collectives. It all-gathers the compact greedy packet (per rank and row: shard maximum, its global column, a
+NaN/+inf flag; 8 x [B, 3] FP32) and returns one decision word per row. The full-vocabulary rows are gathered eagerly after
 the replay only when a caller needs them (every rank alike: the OP_STEP flags). Every rank also derives each row's
-greedy token from the gathered packet on the device (``Shape.next_ids``: the first rank holding the row maximum,
-its column; the same rule as ``round_sampling.greedy_tokens`` on the host), so a run-ahead round (``run(ahead=True)``)
+argmax token on the device (``Shape.next_ids``) independently of its host error word, so a run-ahead round
+(``run(ahead=True)``)
 takes its token ids from the previous replay without a host round trip (``engine.Decoder``). Captured identically on every rank at startup (bodies contain NCCL calls), largest bucket first, in
 one shared memory pool; never lazily.
 
@@ -34,7 +34,7 @@ import time
 import numpy as np
 import torch
 
-from .round_sampling import compact_packet
+from .round_sampling import compact_packet, finish_compact_packet
 from .target import Step
 
 BUCKETS = tuple(range(1, 17)) + (24, 32)
@@ -94,8 +94,8 @@ class Shape:
         self.out = None
         self.local = None               # this rank's FP32 logits shard [count, vocab / 8] (graph-owned)
         self.next_ids = None            # int64 [count]: each row's greedy token from the packet (graph-owned)
-        # rank 0: the compact packet's landing buffers, alternating (two decode batches in flight: run-ahead)
-        self.host_compact = [torch.empty((engine.world, count, 3), dtype=torch.float32, pin_memory=True)
+        # Rank zero lands decision words in alternating buffers (up to two decode batches in flight).
+        self.host_compact = [torch.empty(count, dtype=torch.int64, pin_memory=True)
                              for _ in range(2)] if engine.rank == 0 else None
         self.flip = 0
 
@@ -125,13 +125,11 @@ class Shape:
         packed = compact_packet(local, e.rank)
         recv = torch.empty((e.world,) + tuple(packed.shape), dtype=torch.float32, device=local.device)
         e.comm.all_gather(packed, recv)
-        # greedy_tokens' rule on the device: torch.argmax takes the first (lowest) rank among equal maxima
-        choice = recv[:, :, 0].argmax(0)
-        self.next_ids = recv[:, :, 1].gather(0, choice[None])[0].long()
-        return recv
+        self.next_ids, decisions = finish_compact_packet(recv)
+        return decisions
 
     def run(self):
-        """The staged batch's compact packet [world, count, 3] (graph-owned: valid until the next run)."""
+        """The staged batch's decision words (graph-owned: valid until the next run)."""
         if self.graph is not None:
             self.graph.replay()
             return self.out
@@ -196,7 +194,7 @@ class DecodeGraphs:
     def run(self, entries, ids, compact=False, full=True, ahead=False):
         """Replay the smallest bucket holding ``entries``. ``full``: the real rows' full-vocabulary FP32 logits are
         gathered after the replay (every rank). Rank 0 gets those rows (``compact`` False), or (the compact packet's
-        pinned host buffer [world, bucket, 3], copied behind the replay, landed once the caller's later event
+        pinned host buffer [bucket], copied behind the replay, landed once the caller's later event
         completes; the rows or None); other ranks get None. ``ahead``: the rows' token ids are the previous replay's
         device greedy tokens (``ids`` ignored): the same rows in the same order, one position on, stream-ordered
         behind that replay. A packet buffer stays valid until the second later run."""

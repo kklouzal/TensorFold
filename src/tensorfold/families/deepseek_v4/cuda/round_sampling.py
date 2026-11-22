@@ -2,9 +2,8 @@
 
 Plain greedy streams (no sampling, grammar, penalties, probabilities or forced reply) choose from the decode graph's
 compact packet: per rank and row the shard maximum, its first column (global ID) and a NaN/+inf flag, all-gathered in
-the graph (8 x [rows, 3] FP32) and copied to pinned host memory behind it (``graphs.Shape``). The first rank holding
-the global maximum gives its first column: exactly ``argmax`` of the concatenated full row (the vocabulary shards are
-contiguous in rank order, every value is the same FP32 word), with ``sample_rows``' greedy errors.
+the graph (8 x [rows, 3] FP32). The first rank holding the global maximum gives its first column. The graph copies
+the resulting token or sampling error code to pinned host memory behind it (``graphs.Shape``).
 
 Every other stream needs its full-vocabulary row (the round's eager gather after the graph): its grammar mask and
 penalties are applied when the round launches (their state already holds every decided token), then the rows'
@@ -22,6 +21,9 @@ import torch
 
 from tensorfold.cuda.sampling import (MARGIN, MASS, NUCLEUS, _draw_support, _group_choose, _group_packet, _shares,
                                       _support, one_rank, score_flags, validate_rows)
+
+from .kernels.triton_utils import jit, on_triton_device, tl, triton
+from .weights import WORLD
 
 GREEDY, TOPK, NUCLEUS_KIND, FORCED = "greedy", "topk", "nucleus", "forced"
 
@@ -46,22 +48,51 @@ def compact_packet(local: torch.Tensor, rank: int) -> torch.Tensor:
     return torch.stack([values, (index + rank * local.shape[1]).float(), bad.float()], -1).contiguous()
 
 
+@jit
+def _finish_compact(packet, ids, decisions, ROWS: tl.constexpr, RANKS: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64) * 4 + tl.arange(0, 4)
+    rank = tl.arange(0, RANKS)
+    live = row < ROWS
+    base = (rank[None, :].to(tl.int64) * ROWS + row[:, None]) * 3
+    value = tl.load(packet + base, live[:, None], float("-inf"))
+    flag = tl.load(packet + base + 2, live[:, None], 0.0)
+    nan = value != value
+    has_nan = tl.sum(nan.to(tl.int32), 1) > 0
+    best = tl.max(tl.where(nan, float("-inf"), value), 1)
+    win = tl.where(has_nan[:, None], nan, value == best[:, None])
+    owner = tl.min(tl.where(win, rank[None, :], RANKS), 1)
+    token = tl.load(packet + (owner.to(tl.int64) * ROWS + row) * 3 + 1, live, 0.0).to(tl.int64)
+    bad = tl.sum((flag != 0.0).to(tl.int32), 1) > 0
+    finite = ~has_nan & (best > float("-inf")) & (best < float("inf"))
+    # Run-ahead can execute before the host retires an errored row. Keep the
+    # original argmax token in its device input, with errors only in the host word.
+    choice = tl.where(bad, -1, tl.where(finite, token, -2))
+    tl.store(ids + row, token, live)
+    tl.store(decisions + row, choice, live)
+
+
+def finish_compact_packet(packet: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """The all-gathered contiguous FP32 packet, in rank order, gives device IDs and host decision words."""
+    if (packet.ndim != 3 or packet.shape[0] != WORLD or not packet.shape[1] or packet.shape[2] != 3
+            or packet.dtype != torch.float32 or not packet.is_contiguous() or not on_triton_device(packet)):
+        raise ValueError("DeepSeek greedy decisions require a contiguous FP32 [world, rows, 3] packet")
+    rows = packet.shape[1]
+    words = torch.empty((2, rows), dtype=torch.int64, device=packet.device)
+    ids, decisions = words.unbind(0)
+    _finish_compact[(triton.cdiv(rows, 4),)](packet, ids, decisions, ROWS=rows, RANKS=WORLD, num_warps=1)
+    return ids, decisions
+
+
 def greedy_tokens(host: torch.Tensor, n: int):
-    """The compact packet [world, bucket, 3] (pinned, landed) -> per real row (token, error or None)."""
-    best = host.numpy()[:, :n]
-    choice = best[:, :, 0].argmax(axis=0)                  # first (lowest) rank among equal maxima
-    rows = np.arange(n)
-    tokens = best[choice, rows, 1].astype(np.int64)
-    maxima = best[choice, rows, 0]
-    bad = best[:, :, 2].any(axis=0)
+    """Decode the landed host word for each real row."""
     out = []
-    for r in range(n):
-        if bad[r]:
+    for word in host[:n].tolist():
+        if word == -1:
             out.append((None, ValueError("sampling scores contain NaN or positive infinity")))
-        elif not np.isfinite(maxima[r]):
+        elif word == -2:
             out.append((None, ValueError("a complete vocabulary row needs at least one finite score")))
         else:
-            out.append((int(tokens[r]), None))
+            out.append((word, None))
     return out
 
 

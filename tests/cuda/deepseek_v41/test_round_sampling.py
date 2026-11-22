@@ -10,7 +10,9 @@ import torch
 
 from tensorfold.cuda.sampling import sample_rows
 from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.deepseek_v4.cuda.round_sampling import RowSampling, _Nucleus, compact_packet, greedy_tokens
+from tensorfold.families.deepseek_v4.cuda.round_sampling import (
+    RowSampling, _Nucleus, compact_packet, finish_compact_packet, greedy_tokens,
+)
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 WORLD, SHARD = 8, 16160            # DS41: 129280 = 8 x 16160
@@ -31,8 +33,12 @@ def _rows(n, seed=0):
 
 def _compact(rows):
     parts = [compact_packet(rows[:, r * SHARD:(r + 1) * SHARD].contiguous(), r) for r in range(WORLD)]
-    host = torch.empty((WORLD,) + tuple(parts[0].shape), dtype=torch.float32, pin_memory=True)
-    host.copy_(torch.stack(parts))
+    packet = torch.stack(parts)
+    ids, decisions = finish_compact_packet(packet)
+    owner = packet[:, :, 0].argmax(0)
+    assert torch.equal(ids, packet[:, :, 1].gather(0, owner[None])[0].long())
+    host = torch.empty(decisions.shape, dtype=decisions.dtype, pin_memory=True)
+    host.copy_(decisions)
     return host
 
 
@@ -58,6 +64,49 @@ def test_compact_greedy_matches_full_row_argmax():
         assert (token if error is None else str(error)) == ref, g
     assert want[1] == 100 and want[2] == 2 * SHARD + 7 and want[4] == 0
     assert isinstance(want[6], str) and isinstance(want[7], str) and isinstance(want[8], str)
+
+
+@pytest.mark.parametrize("n", [1, 3, 32])
+def test_compact_device_ids_and_host_decisions_replay(n):
+    packet = torch.zeros(WORLD, n, 3, dtype=torch.float32, device="cuda")
+    if n == 1:
+        invalid = (packet[:WORLD - 1], packet[:, :, :2], packet.half(),
+                   torch.empty(WORLD, n, 6, device="cuda")[:, :, ::2])
+        for item in invalid:
+            with pytest.raises(ValueError, match="contiguous FP32"):
+                finish_compact_packet(item)
+    packet[:, :, 1] = torch.arange(WORLD, device="cuda")[:, None] * SHARD + torch.arange(n, device="cuda")[None]
+    graph = torch.cuda.CUDAGraph()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        finish_compact_packet(packet)
+    stream.synchronize()
+    with torch.cuda.graph(graph, stream=stream):
+        ids, decisions = finish_compact_packet(packet)
+
+    for value, rank, flag, code in ((5.0, 5, 0.0, None), (float("nan"), 3, 1.0, -1),
+                                    (float("inf"), 1, 1.0, -1), (float("-inf"), 7, 0.0, -2),
+                                    (-0.0, 4, 0.0, None)):
+        packet[:, :, 0] = float("-inf") if code == -2 else 0.0
+        packet[:, :, 2].zero_()
+        packet[rank, :, 0] = value
+        packet[rank, :, 2] = flag
+        if flag:
+            packet[6, :, 0] = value
+            packet[6, :, 2] = flag
+        graph.replay()
+        owner = packet[:, :, 0].argmax(0)
+        expect = packet[:, :, 1].gather(0, owner[None])[0].long()
+        assert torch.equal(ids, expect)
+        assert torch.equal(decisions, expect if code is None else torch.full_like(expect, code))
+
+    packet[:, :, 0].zero_()
+    packet[1, :, 0] = 5.0
+    packet[7, :, 2] = 1.0
+    graph.replay()
+    assert torch.equal(ids, packet[1, :, 1].long())
+    assert torch.equal(decisions, torch.full_like(decisions, -1))
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
