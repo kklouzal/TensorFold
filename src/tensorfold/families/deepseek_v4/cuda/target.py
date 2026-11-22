@@ -130,9 +130,14 @@ class Pool:
         # Only the free pages between the returned endpoints can change their relative position.
         first = bisect_left(free, -returned[0], key=neg)
         end = bisect_left(free, -returned[-1], lo=first, key=neg)
-        returned.extend(free[first:end])
-        returned.sort(reverse=True)
-        free[first:end] = returned
+        if end - first > len(returned):
+            # Widely separated returns would materialize more free pages than were released.
+            free.extend(returned)
+            free.sort(reverse=True)
+        else:
+            returned.extend(free[first:end])
+            returned.sort(reverse=True)
+            free[first:end] = returned
 
     def reset_ring(self, slot: int) -> None:
         for ring in self.rings:

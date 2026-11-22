@@ -1,8 +1,8 @@
 """DeepSeek-V4.1 prompt-prefix reuse (families/deepseek_v4/cuda/prefix.py) on CPU: the rank-local slot-state copies
 (snapshots in pool pages, forks, host row extents) and the owner's placement rules on a recording engine."""
 
-from types import SimpleNamespace
 import random
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,6 +50,18 @@ def test_pool_preserves_lowest_available_page_after_fragmented_returns():
             assert pool.attach(slot, need * BLOCK) == have
         assert pool.free == sorted(free, reverse=True)
         assert pool.owned == owned
+
+
+def test_pool_returns_pages_at_distant_ends_of_the_free_list():
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    pool = _target(pages=96).pool
+    pool.attach(0, BLOCK)
+    pool.attach(1, 90 * BLOCK)
+    assert pool.attach(0, 2 * BLOCK) == [0, 91]
+    pool.detach(1)
+    pool.detach(0)
+    assert pool.free == list(range(95, -1, -1))
 
 
 def _fill(target, slot, seed):
