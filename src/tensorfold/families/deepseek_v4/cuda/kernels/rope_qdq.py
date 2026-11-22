@@ -13,16 +13,25 @@ import torch
 
 from .quant_rope import _ceil_power_two, _fp4_value
 from .fp8_software import fp8_e4m3fn_bits_to_fp32_bitcast, fp32_to_fp8_e4m3fn_bits
+from .norm import BAND_ROWS
 from .triton_utils import jit, on_triton_device, tl
 
 
 @jit
-def _rope_qdq(x, positions, table, out, LENGTH, HEADS: tl.constexpr, D: tl.constexpr, INVERSE: tl.constexpr,
-              GROUP: tl.constexpr, FP4: tl.constexpr, E4M3_SCALE: tl.constexpr):
+def _rope_qdq(x, positions, table, out, rms_weight, LENGTH, HEADS: tl.constexpr, D: tl.constexpr, INVERSE: tl.constexpr,
+              GROUP: tl.constexpr, FP4: tl.constexpr, E4M3_SCALE: tl.constexpr, RMS_EPS: tl.constexpr):
     token, head = tl.program_id(0), tl.program_id(1)
     base = (token * HEADS + head) * D
     col = tl.arange(0, D)
     value = tl.load(x + base + col)
+    if RMS_EPS is not None:
+        # Match short_rms_norm's full-row FP32 reduction and its FP16 output boundary before RoPE.
+        real = value.to(tl.float32)
+        variance = tl.sum(real * real, 0) / D
+        value = (real * tl.rsqrt(variance + RMS_EPS) * tl.load(rms_weight + col)).to(tl.float16)
+        partner = tl.gather(value, col ^ 1, 0).to(tl.float32)
+    else:
+        partner = tl.load(x + base + (col ^ 1)).to(tl.float32)
     rotary = col >= D - 64
     pair = tl.where(rotary, (col - (D - 64)) // 2, 0)
     position = tl.load(positions + token).to(tl.int64)
@@ -35,7 +44,6 @@ def _rope_qdq(x, positions, table, out, LENGTH, HEADS: tl.constexpr, D: tl.const
     if INVERSE:
         s = -s
     odd = (col % 2) == 1
-    partner = tl.load(x + base + (col ^ 1)).to(tl.float32)
     own = value.to(tl.float32)
     a = tl.where(odd, partner, own)
     b = tl.where(odd, own, partner)
@@ -59,9 +67,11 @@ def _rope_qdq(x, positions, table, out, LENGTH, HEADS: tl.constexpr, D: tl.const
     tl.store(out + base + col, result.to(tl.float16))
 
 
-def rope_qdq(x, positions, table, *, inverse=False, fp4=False, group=128, e4m3_scale=False):
+def rope_qdq(x, positions, table, *, inverse=False, fp4=False, group=128, e4m3_scale=False, rms_weight=None,
+             rms_eps=None):
     """attention_qdq(apply_rope(x, positions, table, inverse=inverse), fp4=fp4, group=group, e4m3_scale=...)
-    for FP16 x [T, D] or [T, H, D] (D 128 / 512), in one launch; returns x's shape."""
+    for FP16 x [T, D] or [T, H, D] (D 128 / 512), in one launch; returns x's shape. Optional short-row RMS is
+    applied before rotation for a [T, 512] window key."""
     shape = x.shape
     if x.ndim == 2:
         x = x.unsqueeze(1)
@@ -77,11 +87,17 @@ def rope_qdq(x, positions, table, *, inverse=False, fp4=False, group=128, e4m3_s
         or table.ndim != 2 or table.shape[1] != 64 or table.dtype != torch.float32
         or (fp4 and (group, e4m3_scale) not in ((16, True), (32, False)))
         or (not fp4 and (group != 128 or e4m3_scale))
+        or ((rms_weight is None) != (rms_eps is None))
+        or (rms_weight is not None and (
+            len(shape) != 2 or shape[1] != 512 or not 1 <= shape[0] <= BAND_ROWS or inverse or fp4
+            or rms_weight.shape != (512,) or rms_weight.dtype != torch.float32
+            or rms_weight.device != x.device or not rms_weight.is_contiguous()
+        ))
     ):
         raise ValueError("Unsupported V4.1 fused RoPE + QDQ geometry")
     out = torch.empty_like(x)
     if x.shape[0]:
         _rope_qdq[(x.shape[0], x.shape[1])](
-            x, positions, table, out, table.shape[0] - 1, HEADS=x.shape[1], D=x.shape[-1], INVERSE=inverse,
-            GROUP=group, FP4=fp4, E4M3_SCALE=e4m3_scale, num_warps=4, enable_fp_fusion=False)
+            x, positions, table, out, rms_weight, table.shape[0] - 1, HEADS=x.shape[1], D=x.shape[-1], INVERSE=inverse,
+            GROUP=group, FP4=fp4, E4M3_SCALE=e4m3_scale, RMS_EPS=rms_eps, num_warps=4, enable_fp_fusion=False)
     return out.view(shape)

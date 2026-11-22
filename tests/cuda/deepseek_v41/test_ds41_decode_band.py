@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from tensorfold.families.deepseek_v4.cuda.kernels import band, quant_rope as q, router
+from tensorfold.families.deepseek_v4.cuda.kernels.norm import short_rms_norm
 from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
 from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 
@@ -28,6 +29,24 @@ def test_rope_qdq_is_the_composition(d, heads, group, fp4, inverse, compressed):
     positions = torch.tensor([0, 1, 7, 100, 4095, 16383, 16384, 40000, 65535], dtype=torch.int64, device=DEVICE)
     expected = q.attention_qdq(q.apply_rope(x, positions, table, inverse=inverse), fp4=fp4, group=group)
     assert torch.equal(bits(rope_qdq(x, positions, table, inverse=inverse, fp4=fp4, group=group)), bits(expected))
+
+
+@pytest.mark.parametrize("rows", [1, 8, 32, 64])
+@pytest.mark.parametrize("compressed", [False, True])
+def test_window_key_rms_rope_qdq_is_the_composition(rows, compressed):
+    torch.manual_seed(rows + compressed)
+    table = q.rope_table(16384, compressed=compressed, device=DEVICE)
+    x = torch.randn(rows, 512, device=DEVICE).half()
+    x[0, :128] = 0
+    x[0, 128:256] *= 2 ** -18
+    x[0, 256:384] *= 2 ** 12
+    positions = torch.tensor([0, 16383, 16384, 65535], dtype=torch.int64, device=DEVICE)
+    positions = positions.repeat(-(-rows // len(positions)))[:rows]
+    weight = torch.randn(512, device=DEVICE, dtype=torch.float32)
+    eps = 1e-6
+    reference = rope_qdq(short_rms_norm(x, weight, eps), positions, table)
+    candidate = rope_qdq(x, positions, table, rms_weight=weight, rms_eps=eps)
+    assert torch.equal(bits(reference), bits(candidate))
 
 
 @pytest.mark.parametrize("rows", [1, 7, 32, 300])

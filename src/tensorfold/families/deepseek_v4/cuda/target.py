@@ -201,13 +201,17 @@ class Target:
     def attention(self, ly, x, step: Step, table, shared, shard=None):
         from .kernels import quant_rope as qr_ops
         from .kernels import mu_packed as pk
+        from .kernels.norm import BAND_ROWS
         from .kernels.rope_qdq import rope_qdq
         tokens = x.shape[0]
         positions = step.positions
         q_low, kv_low = ly.qa_kv(x)
         qr = self._norm(q_low, ly.q_norm)
         query = qr_ops.apply_rope(self._linear(qr, ly.wq_b).view(tokens, -1, 512), positions, table)
-        window = rope_qdq(self._norm(kv_low, ly.kv_norm), positions, table)     # qdq(rope(.)) in one launch
+        if 1 <= tokens <= BAND_ROWS:
+            window = rope_qdq(kv_low, positions, table, rms_weight=ly.kv_norm, rms_eps=self.g.eps)
+        else:
+            window = rope_qdq(self._norm(kv_low, ly.kv_norm), positions, table)
         pool = self.pool
         extra = {}
         if ly.ratio:
