@@ -40,7 +40,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None):
     image_bias[[191, 383]] = torch.tensor([6.0, 5.0], device=device)
     shard = target.Shard.of(tokens, rank, 8)
     first, count = rank // 4 * (experts // 2), experts // 2
-    layer = SimpleNamespace(index=0, gate=None, gate_bias=text_bias, exp_gate=None, exp_up=None,
+    layer = SimpleNamespace(index=0, gate=None, gate_inverse_scale=None, gate_bias=text_bias, exp_gate=None, exp_up=None,
                             exp_down=None, gate_up_type=16, down_type=16, down_left=0, sh_down=None,
                             sh_gu=lambda y: (y, y))
 
@@ -51,7 +51,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None):
     if comm is None:
         patch.setattr(router, "route_topk", _route)
         patch.setattr(band, "route_local", local_router)
-    patch.setattr(mhc, "fp32_projection", lambda rows, gate: shard.take(logits))
+    patch.setattr(mhc, "fp32_projection", lambda rows, gate, *, inverse_scale: shard.take(logits))
     patch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
 
     def invoke(image):

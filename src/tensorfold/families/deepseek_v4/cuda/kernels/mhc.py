@@ -27,7 +27,6 @@ import torch.nn.functional as F
 from .band import GATE_ROWS
 from .triton_utils import jit, on_triton_device, tl, triton
 
-
 @jit
 def _row_projection(
     x,
@@ -39,6 +38,9 @@ def _row_projection(
     EPS: tl.constexpr,
     BLOCK: tl.constexpr,
     BF16_BITS: tl.constexpr = False,
+    expert_scales=None,
+    INVERSE_SCALE: tl.constexpr = 1.0,
+    EXPERT_SCALE: tl.constexpr = False,
 ):
     row, col = tl.program_id(0), tl.program_id(1)
     index = tl.arange(0, BLOCK)
@@ -58,6 +60,13 @@ def _row_projection(
             squares += tl.sum(a * a, 0)
     if NORMALIZE:
         dot *= tl.rsqrt(squares / K + EPS)
+    # The loader bounds the scaled and unscaled sums away from FP32
+    # underflow and overflow. The exact power-of-two scale commutes with
+    # the original reductions, including their rounding order.
+    if EXPERT_SCALE:
+        dot *= tl.load(expert_scales + col)
+    elif INVERSE_SCALE != 1.0:
+        dot *= INVERSE_SCALE
     tl.store(out + row * N + col, dot)
 
 
@@ -94,18 +103,20 @@ def _hc_projection_finish(
     tl.store(out + at, dot, at < ELEMENTS)
 
 
-def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
-    """FP32 gate/mHC projection; fixed per-row reductions for M1..6 (mHC) / M1..GATE_ROWS (gate)."""
+def fp32_projection(x, weight, *, normalized=False, eps=1e-20, inverse_scale=None):
+    """FP32 output with fixed per-row reductions for small batches and a wide gate GEMM."""
     if x.ndim != 2 or weight.ndim != 2 or x.shape[1] != weight.shape[1]:
         raise ValueError("V4.1 FP32 projection shapes do not match")
-    if (
-        weight.dtype not in (torch.float32, torch.bfloat16)
-        or not x.is_contiguous()
-        or not weight.is_contiguous()
-    ):
+    scaled = inverse_scale is not None
+    if scaled and (normalized or weight.dtype != torch.float16 or x.dtype != torch.float16):
+        raise ValueError("V4.1 scaled router projection needs FP16 activations and coefficients")
+    if ((not scaled and weight.dtype not in (torch.float32, torch.bfloat16))
+            or not x.is_contiguous() or not weight.is_contiguous()):
         raise ValueError("V4.1 coefficients must be contiguous FP32")
     if x.device != weight.device:
         raise ValueError("V4.1 activations and coefficients must share a device")
+    if scaled and x.is_cuda and x.shape[0] > GATE_ROWS:
+        return torch.mm(x, weight.t(), out_dtype=torch.float32).mul_(inverse_scale)
     if on_triton_device(x) and x.shape[0] <= (6 if normalized else GATE_ROWS):
         result = torch.empty(
             x.shape[0], weight.shape[0], dtype=torch.float32, device=x.device
@@ -136,6 +147,7 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
             )
             return result
         bits = weight.dtype == torch.bfloat16
+        expert_scale = isinstance(inverse_scale, torch.Tensor)
         _row_projection[(x.shape[0], weight.shape[0])](
             x,
             weight.view(torch.int16) if bits else weight,
@@ -146,10 +158,16 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
             EPS=eps,
             BLOCK=1024,
             BF16_BITS=bits,
+            expert_scales=inverse_scale if expert_scale else None,
+            INVERSE_SCALE=1.0 if not scaled or expert_scale else inverse_scale,
+            EXPERT_SCALE=expert_scale,
             enable_fp_fusion=False,
         )
         return result
-    result = F.linear(x.float(), weight.float())
+    expanded = weight.float()
+    if scaled:
+        expanded.mul_(inverse_scale[:, None] if isinstance(inverse_scale, torch.Tensor) else inverse_scale)
+    result = F.linear(x.float(), expanded)
     if normalized:
         # Row windows keep the FP32 square temporary bounded for long chunks.
         for a in range(0, x.shape[0], 2048):

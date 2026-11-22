@@ -293,7 +293,7 @@ class Target:
         from .kernels.band import add_halves, route_local
         from .kernels.mhc import fp32_projection
         g = self.g
-        logits = fp32_projection(x if shard is None else x_rows, ly.gate)
+        logits = fp32_projection(x if shard is None else x_rows, ly.gate, inverse_scale=ly.gate_inverse_scale)
         mask = image if image is None or shard is None else shard.take(image)
         if mask is None and shard is None:
             # the router epilogue and this rank's EP2 mapping in one launch (local id, weight 0 for the other group)

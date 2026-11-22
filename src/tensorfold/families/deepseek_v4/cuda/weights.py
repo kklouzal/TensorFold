@@ -36,6 +36,47 @@ ENGRAM_TABLE = "per_layer_token_embd.weight"
 ENGRAM_ROW_BYTES = 144                   # 256 IQ4_NL values
 
 
+def _pack_router_gate(value):
+    """Try one reversible FP16 representation of this gate, with an exact inverse scale."""
+    import torch
+
+    source = value.float()
+    halves = torch.finfo(torch.float16)
+
+    def pack(scale, inverse):
+        packed = (source * scale).half()
+        restored = packed.float() * inverse
+        bad = (packed != 0) & (packed.abs() < halves.tiny)
+        if not bool(bad.any()) and torch.equal(restored.view(torch.int32), source.view(torch.int32)):
+            return packed
+        return None
+
+    peak = float(source.abs().max())
+    if not math.isfinite(peak):
+        return value, None
+    fraction, power = math.frexp(peak)
+    shift = 16 - power - (fraction > halves.max / 65536.0) if peak else 0
+    # With shifts bounded by 32 and normal packed coefficients, all products
+    # and reduction intermediates for FP16 inputs stay in the normal FP32
+    # range (or zero), before and after applying the power-of-two scale.
+    if -32 <= shift <= 32:
+        inverse = 2.0 ** -shift
+        packed = pack(2.0 ** shift, inverse)
+        if packed is not None:
+            return packed, inverse
+
+    peaks = source.abs().amax(dim=1, keepdim=True)
+    fractions, powers = torch.frexp(peaks)
+    shifts = torch.where(peaks == 0, 0, 16 - powers - (fractions > halves.max / 65536.0).int())
+    if int(shifts.abs().max()) <= 32:
+        one = torch.ones_like(peaks)
+        inverse = torch.ldexp(one, -shifts)
+        packed = pack(torch.ldexp(one, shifts), inverse)
+        if packed is not None:
+            return packed, inverse.flatten()
+    return value, None
+
+
 @dataclass(frozen=True)
 class Geometry:
     """The checkpoint geometry the ported kernels admit (upstream contract.py and the adapter's checks)."""
@@ -335,7 +376,8 @@ class Layer:
     idx_proj: object = None        # [4, 5120]
     idx_wk: object = None          # [128, 512]
     idx_k_norm: object = None
-    gate: object = None            # [384, 5120] fp32
+    gate: object = None            # [384, 5120], original or reversibly scaled FP16
+    gate_inverse_scale: object = None  # None, one power of two, or one per expert
     gate_bias: object = None
     gate_up_type: int = 0
     down_type: int = 0
@@ -427,7 +469,7 @@ def _load(L, shards, geometry, rank, device, layers):
         if ly.has_indexer:
             ly.idx_wq_b = L.column(p + "indexer.attn_q_b.weight")
             ly.idx_proj = L.column(p + "indexer.proj.weight")
-        ly.gate = L.router_gate(p + "ffn_gate_inp.weight")
+        ly.gate, ly.gate_inverse_scale = _pack_router_gate(L.router_gate(p + "ffn_gate_inp.weight"))
         ly.gate_bias = L.floating(p + "exp_probs_b.bias", f32)
         ly.exp_gate, ly.gate_up_type, _ = L.expert_bank(p + "ffn_gate_exps.weight", down=False)
         ly.exp_up, up_type, _ = L.expert_bank(p + "ffn_up_exps.weight", down=False)
