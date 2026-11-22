@@ -211,6 +211,57 @@ class PrefixOwner(_gemma.PrefixOwner):
         marks = set(s.message_points)
         return [b for b in s.bounds if b in marks]
 
+    def publish_fanout_prefix(self, donor, point, waiting) -> None:
+        """Publish a completed first point before rotation if queued cold prompts can reuse it."""
+        if not donor.stops or donor.stops[0] != point:
+            return
+        pending = [s for s in waiting if s.prefill_prefix == point and s.pos < point and s.pending_prefix is None]
+        if not pending:
+            return
+        ids = donor.prompt[:point]
+        receivers = [s for s in pending if s.prompt[:point] == ids]
+        if not receivers:
+            return
+        sid = self.keep_before(donor, point)
+        if sid is None or sid not in self.snap_ids:
+            # Early publication can run out of ledger room before the normal one would.
+            donor.stops.insert(0, point)
+            return
+        for s in receivers:
+            s.pending_prefix = (sid, point)
+
+    def restore_fanout_prefix(self, s) -> None:
+        """Restore a still-kept point into this request's existing slot between its chunks."""
+        sid, point = s.pending_prefix
+        s.pending_prefix = None
+        if s.pos >= point:
+            return
+        self.prefix_counters["lookups"] += 1
+        # Prefix ids were matched when the scheduler recorded the monotonically
+        # allocated snapshot ID. An eviction can remove the point before use.
+        entry = next((entry for entry in self.kept if entry[2]["sid"] == sid), None)
+        if entry is None:
+            return
+        ids, source, snap, _ = entry
+        if len(ids) != point or state_at(snap) != point or not s.stops or s.stops[0] != point:
+            raise RuntimeError("a queued DeepSeek prefix no longer matches its restore boundary")
+        if self.host_tier is not None:
+            from tensorfold.families.qwen4_exp.cuda.prefix_host import await_spill
+
+            await_spill(s.st)
+        s.st.copy_prefix(source, point, point)
+        self.e.announce(OP_RESTORE, s.slot, sid)
+        if self.host_tier is not None:
+            self.host_tier.hold(s.st, self.host_tier.held(source), point)
+        skipped = point - s.pos
+        prefixes._use(self, source)
+        prefixes._count(self, "fork", skipped)
+        s.stops.pop(0)
+        s.cached += skipped
+        s.pos = point
+        if s.on_fill is not None:
+            s.on_fill(point)
+
     # ---- retention hooks (``prefixes``)
     def _snapshot(self, st, pos: int):
         sid = super()._snapshot(st, pos)

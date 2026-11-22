@@ -891,6 +891,11 @@ class Decoder(PrefixOwner):
         s.history = (History(s.penalties, list(s.prompt if s.vision is None else s.vision.token_ids))
                      if s.penalties is not None and s.penalties.active else None)
         s.forced = getattr(s.probabilities, "forced", None)
+        # Only cold text with the same first kept boundary shares the same
+        # chunk partition through that point. Prompt scoring needs every row.
+        s.prefill_prefix = (s.stops[0] if s.stops and not s.cached and s.vision is None
+                            and not hasattr(s.probabilities, "add_prompt") else 0)
+        s.pending_prefix = None
         self.filling.append(s)
 
     def cancel(self, gone) -> list:
@@ -1007,6 +1012,8 @@ class Decoder(PrefixOwner):
             return []
         foreground = [x for x in self.filling if not x.background]
         s = (foreground or self.filling)[0]
+        if s.pending_prefix is not None:
+            self.restore_fanout_prefix(s)
         n, start = len(s.prompt), s.pos
         if s.head is not None:                     # an exact repeat: the kept prompt end's own last-row logits
             logits, s.head = s.head, None
@@ -1060,6 +1067,8 @@ class Decoder(PrefixOwner):
         if last and computed and s.keep_end:
             self.keep_end(s, logits)
         s.pos = stop
+        if not last and stop == s.prefill_prefix and len(self.filling) > 1:
+            self.publish_fanout_prefix(s, stop, self.filling)
         self.filling.remove(s)
         if s.on_fill is not None:
             s.on_fill(stop)

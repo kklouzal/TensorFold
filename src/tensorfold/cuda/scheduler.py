@@ -654,7 +654,7 @@ class Scheduler:
             stream.output_capacity = box.production_capacity
         stream.emit = lambda new: (box.put(("tokens", new)), cancel.is_set())[1]
         if progress is not None:
-            stream.on_fill = lambda rows: box.put(("filled", rows))
+            stream.on_fill = lambda rows: box.put(("filled", (len(stream.prompt), stream.cached, rows)))
         try:
             # Publication can succeed before an interrupt is delivered. Own
             # cancellation before entering the acceptance scope, so accepted
@@ -737,7 +737,8 @@ class Scheduler:
                     finally:
                         box.complete_delivery(value)
                 elif kind == "filled":
-                    if not cancel.is_set() and progress(len(stream.prompt), stream.cached, value,
+                    total, cached, rows = value
+                    if not cancel.is_set() and progress(total, cached, rows,
                                                          (time.perf_counter() - stream.admitted) * 1000.0):
                         self._request_cancel(cancel)
                 elif kind == "error":

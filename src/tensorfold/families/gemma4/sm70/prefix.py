@@ -226,8 +226,8 @@ class PrefixOwner:
         bounds = {p // rows * rows for p in (*found, prefixes.entry_end(s.prompt))}
         return sorted(b for b in bounds if s.cached < b < len(s.prompt))
 
-    def keep_before(self, s, start: int) -> None:
-        """Before the prompt chunk at ``start``: keep the state there when it is one of the stream's stops."""
+    def keep_before(self, s, start: int) -> int | None:
+        """Keep a designated prompt boundary and return its new snapshot ID."""
         while s.stops and s.stops[0] < start:
             s.stops.pop(0)
         if not s.stops or s.stops[0] != start:
@@ -237,6 +237,7 @@ class PrefixOwner:
         if sid is not None:
             prefixes.remember(self, list(s.prompt[:start]), s.st, {"sid": sid, "pos": start, "mtp_len": start}, None)
             self._sweep()
+        return sid
 
     def keep_end(self, s, logits) -> None:
         """After the prompt's last chunk: keep its exact end (state and last-row logits) for exact repeats, as the

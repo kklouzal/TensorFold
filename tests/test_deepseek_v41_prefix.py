@@ -233,6 +233,65 @@ def test_owner_no_reuse_keeps_nothing():
     assert _serve(o, p)[0] == 0
 
 
+def _fanout_requests(owner):
+    point = 15_155
+    system = list(range(point))
+    owner.e.context, owner.e.budget, owner.keep = 65_536, 10**8, 64
+    owner.points = lambda ids: [point]
+    built = []
+    for i in range(3):
+        prompt = system + [20_000 + i]
+        if i == 2:
+            prompt[8192] = 30_000
+        request = SimpleNamespace(prompt=prompt, count=4, pending_prefix=None, on_fill=None)
+        owner.place(request, owner._cap(len(prompt) + 4), True)
+        assert request.stops == [point] and request.cached == 0
+        request.prefill_prefix = request.stops[0]
+        owner.filling.append(request)
+        built.append(request)
+    donor, recipient, other = built
+    donor.pos, recipient.pos, other.pos = point, 8192, 8192
+    return point, donor, recipient, other
+
+
+def test_fanout_restores_live_point_and_accounts_only_uncomputed_rows():
+    from tensorfold.families.deepseek_v4.cuda import prefix
+
+    owner = _owner(rows=8192)
+    point, donor, recipient, other = _fanout_requests(owner)
+    initial_slot, initial_bounds = recipient.st, recipient.bounds[:]
+    published = []
+    recipient.on_fill = lambda rows: published.append((rows, recipient.cached))
+    owner.publish_fanout_prefix(donor, point, owner.filling)
+    assert donor.stops == [] and recipient.pending_prefix is not None and other.pending_prefix is None
+    sid, boundary = recipient.pending_prefix
+    assert boundary == point and owner.e.snaps[sid] == point
+    held, n = owner.held, len(owner.e.ops)
+    owner.restore_fanout_prefix(recipient)
+    assert [op[:3] for op in owner.e.ops[n:]] == [(prefix.OP_COPY, donor.slot, recipient.slot),
+                                                (prefix.OP_RESTORE, recipient.slot, sid)]
+    assert owner.held == held and recipient.st is initial_slot and recipient.bounds == initial_bounds
+    assert (recipient.pos, recipient.cached, recipient.stops) == (point, point - 8192, [])
+    assert published == [(point, point - 8192)]
+    assert owner.prefix_counters["fork_hits"] == 1 and owner.prefix_counters["fork_tokens"] == point - 8192
+
+
+def test_fanout_failed_publication_and_evicted_snapshot_continue_cold(monkeypatch):
+    owner = _owner(rows=8192)
+    point, donor, recipient, _ = _fanout_requests(owner)
+    with monkeypatch.context() as denied:
+        denied.setattr(owner, "_snapshot", lambda slot, pos: None)
+        owner.publish_fanout_prefix(donor, point, owner.filling)
+        assert donor.stops == [point] and recipient.pending_prefix is None
+    owner.publish_fanout_prefix(donor, point, owner.filling)
+    assert recipient.pending_prefix is not None
+    owner._drop_kept(donor.st)
+    n = len(owner.e.ops)
+    owner.restore_fanout_prefix(recipient)
+    assert len(owner.e.ops) == n and recipient.pos == 8192 and recipient.cached == 0
+    assert recipient.stops == [point] and recipient.pending_prefix is None
+
+
 def test_chunk_splits_rules():
     from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end, chunk_splits
     assert chunk_splits([], 0, 100, 64) == [64]

@@ -554,10 +554,23 @@ def test_an_engine_without_progress_sends_no_progress_frames(tmp_path):
     assert "prompt_progress" not in text and frames(text)[-1]["choices"][0]["finish_reason"] == "stop"
 
 
-@pytest.mark.parametrize("slow", [False, True], ids=["normal-consumer", "stalled-consumer"])
-def test_the_scheduler_reports_admission_and_each_reported_pass(slow):
+@pytest.mark.parametrize(("slow", "borrow"), [(False, False), (True, False), (True, True)],
+                         ids=["normal-consumer", "stalled-consumer", "stalled-before-prefix-restore"])
+def test_the_scheduler_reports_admission_and_each_reported_pass(slow, borrow, monkeypatch):
     from tensorfold.cleanup import finish
-    from tensorfold.cuda.scheduler import Scheduler
+    from tensorfold.cuda.scheduler import OutputMailbox, Scheduler
+
+    cache_advanced = threading.Event()
+    if borrow:
+        get = OutputMailbox.get
+
+        def delayed_progress(box, *args, **kwargs):
+            item = get(box, *args, **kwargs)
+            if item[0] == "filled":
+                assert cache_advanced.wait(5)
+            return item
+
+        monkeypatch.setattr(OutputMailbox, "get", delayed_progress)
 
     class Passes:
         """Fills a prompt 3 rows a round, reporting each pass, then decodes one token."""
@@ -583,6 +596,9 @@ def test_the_scheduler_reports_admission_and_each_reported_pass(slow):
             done = []
             for s in list(self.filling):
                 if slow and s.rows == 1:
+                    if borrow:
+                        s.cached = 3
+                        cache_advanced.set()
                     if not self.first_heard.wait(5):
                         raise AssertionError("admission status was not consumed before later publications")
                 s.rows = min(len(s.prompt), s.rows + 3)
@@ -623,13 +639,14 @@ def test_the_scheduler_reports_admission_and_each_reported_pass(slow):
         stats_ = scheduler.submit(list(range(8)), 4, None, True, emit, progress=progress)
     finally:
         finish([scheduler.close])
-    published = [(8, 1, 1), (8, 1, 4), (8, 1, 7), (8, 1, 8)]
+    later_cache = 3 if borrow else 1
+    published = [(8, 1, 1), (8, later_cache, 4), (8, later_cache, 7), (8, later_cache, 8)]
     assert decoder.published == published
     observed = [(total, cached, rows) for total, cached, rows, _ in heard]
     assert observed and observed[-1] == published[-1]
     assert all(value in published for value in observed)
     assert all(after[2] >= before[2] and after[3] >= before[3] for before, after in zip(heard, heard[1:]))
-    assert all(total == 8 and cache == 1 and cache <= rows <= total and ms >= 0 for total, cache, rows, ms in heard)
+    assert all(total == 8 and cache <= rows <= total and ms >= 0 for total, cache, rows, ms in heard)
     assert delivery[-1] == ("tokens", (7,)) and delivery[-2] == ("progress", 8)
     if slow:
         assert observed == [published[0], published[-1]]

@@ -366,6 +366,7 @@ class _Stream:
     def __init__(self, sid, rows, count, clock):
         self.sid, self.slot, self.prompt, self.count, self.bounds, self.clock = sid, sid, [1] * rows, count, [], clock
         self.pos, self.head, self.vision, self.background, self.probabilities = 0, None, None, False, None
+        self.prefill_prefix, self.pending_prefix = 0, None
         self.prefill_s, self.keep_end, self.on_fill, self.forced = 0.0, False, None, None
         self.constraint = self.history = self.sampling = None
         self.done, self.stop_eos, self.out, self.times = False, False, [], []
@@ -384,6 +385,21 @@ def _serve(d, streams):
     while d.live():
         for s in d.round():
             d.streams.pop(s.sid, None)
+
+
+def test_prefix_publication_failure_keeps_donor_visible_to_retirement(monkeypatch):
+    d, clock = _timeline_decoder(monkeypatch, lambda rows: 1.0)
+    donor, other = (_Stream(i, 10, 2, clock) for i in range(2))
+    donor.prefill_prefix = 5
+    d.filling.extend((donor, other))
+
+    def fail(*args):
+        raise RuntimeError("snapshot failure")
+
+    d.publish_fanout_prefix = fail
+    with pytest.raises(RuntimeError, match="snapshot failure"):
+        d._filled(donor, (0, 5, False, None, True), None)
+    assert d.drop() == [donor, other]
 
 
 def test_a_cancelled_one_row_prompt_does_not_supply_run_ahead_tokens(monkeypatch):
