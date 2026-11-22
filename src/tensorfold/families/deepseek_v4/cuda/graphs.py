@@ -60,15 +60,22 @@ class SlotPages:
         self.width = width
         self.table = torch.full((slots, width), -1, dtype=torch.int32, device=device)
         self._row = np.full(width, -1, dtype=np.int32)
+        # The untouched suffix of every device row stays -1. Track only the extent that can need clearing.
+        self._written = [0] * slots
 
     def set(self, slot: int, pages) -> None:
-        if len(pages) > self.width:
-            raise ValueError(f"slot {slot}: {len(pages)} KV pages exceed the {self.width}-page admitted context")
-        row = self._row
-        row.fill(-1)
-        row[:len(pages)] = pages
+        count = len(pages)
+        if count > self.width:
+            raise ValueError(f"slot {slot}: {count} KV pages exceed the {self.width}-page admitted context")
+        span = max(count, self._written[slot])
+        if not span:
+            return
+        row = self._row[:span]
+        row[:count] = pages
+        row[count:].fill(-1)
         # pageable source: staged at once by the copy, so the host row may be rewritten immediately
-        self.table[slot].copy_(torch.from_numpy(row), non_blocking=True)
+        self.table[slot, :span].copy_(torch.from_numpy(row), non_blocking=True)
+        self._written[slot] = count
 
 
 class Shape:
