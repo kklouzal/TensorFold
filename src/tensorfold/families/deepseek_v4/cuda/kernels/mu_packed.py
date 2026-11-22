@@ -555,15 +555,20 @@ def select_positions(
 
     query [T, H, 128] FP16 is the indexer query after RoPE and the FP4 (group 32) QDQ; weights [T, H] FP16 is
     weights_proj(x) * (1 / 64); width = max_model_len // ratio; all_reduce is the TP sum (identity at TP1).
-    Decode rows (step.decode_index, or every row when None) share one index_scores launch, then the
+    Step's prefill spans are disjoint and decode_index lists their exact complement (None when every row decodes).
+    Decode rows share one index_scores launch, then the
     segmented top-k (VLLM_LOCAL_DS41_MU_TOPK_SEG=1); each step.prefill request (r, s0, s1, end) unpacks its live
     index keys once and runs select_compressed_positions. VLLM_LOCAL_DS41_MU_INDEX=paged (the production
     mode), so the overlay's "loop" A/B branch is not vendored. score_dtype=torch.float32 (TP8) keeps the
     rank-local decode scores unrounded through all_reduce and rounds the sum to FP16 once; the FP16 default
     is the overlay's arithmetic."""
     tokens = query.shape[0]
-    result = torch.full((tokens, 512), -1, dtype=torch.int32, device=query.device)
-    decode_rows = tokens - sum(s1 - s0 for _, s0, s1, _ in step.prefill)
+    prefill = step.prefill
+    decode_rows = tokens - sum(s1 - s0 for _, s0, s1, _ in prefill)
+    # The selector writes every row of its partition, including each -1 padding entry.
+    # A single covering prefill partition can return its own output directly.
+    whole_prefill = len(prefill) == 1 and prefill[0][1:3] == (0, tokens)
+    result = None if whole_prefill else torch.empty((tokens, 512), dtype=torch.int32, device=query.device)
     if decode_rows > 0:
         rows = step.decode_index
         pick = (lambda t: t) if rows is None else (lambda t: t.index_select(0, rows))
@@ -581,7 +586,7 @@ def select_positions(
             picked = torch.empty(q_d.shape[0], 512, dtype=torch.int32, device=query.device)
             _topk(picked, scores, pos_d, valid_d, ratio, 512)
             result.index_copy_(0, rows, picked)
-    for r, s0, s1, last in step.prefill:
+    for r, s0, s1, last in prefill:
         # Single-sequence packed prefill: unpack the live keys once, then the
         # reference cuBLAS path (select_packed_positions' prefill branch). ``last`` is the request's last position
         # (positions[s1 - 1]) from the host (TensorFold: no device read, no host sync per indexer layer).
@@ -591,15 +596,18 @@ def select_positions(
         )
         if row_split is not None and s1 - s0 >= ROW_SPLIT_MIN:
             rank, world, gather = row_split        # patch 180: rows split over the ranks, all heads per row
-            result[s0:s1] = select_rows_split(
+            selected = select_rows_split(
                 query[s0:s1], weights[s0:s1], keys, positions[s0:s1], step.valid[s0:s1], ratio,
                 first_position=last - (s1 - s0 - 1), rank=rank, world=world, all_gather=gather,
             )
-            continue
-        result[s0:s1] = select_compressed_positions(
-            query[s0:s1], weights[s0:s1], keys, positions[s0:s1], step.valid[s0:s1],
-            ratio, all_reduce,
-        )
+        else:
+            selected = select_compressed_positions(
+                query[s0:s1], weights[s0:s1], keys, positions[s0:s1], step.valid[s0:s1],
+                ratio, all_reduce,
+            )
+        if result is None:
+            return selected
+        result[s0:s1] = selected
     return result
 
 
