@@ -1,11 +1,13 @@
 """Native checks for the lossless gate storage and small-batch projection."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
 from tensorfold.families.deepseek_v4.cuda.kernels.band import GATE_ROWS
 from tensorfold.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
-from tensorfold.families.deepseek_v4.cuda.weights import _pack_router_gate
+from tensorfold.families.deepseek_v4.cuda.weights import Loader, _pack_router_gate
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
@@ -24,6 +26,16 @@ def test_small_router_batches_keep_original_bits(per_expert):
     assert isinstance(inverse, torch.Tensor if per_expert else float)
     scale = inverse[:, None] if per_expert else inverse
     assert torch.equal((packed.float() * scale).view(torch.int32), weight.float().view(torch.int32))
+    metadata = SimpleNamespace(shape=tuple(weight.shape), ggml_type=30)
+    raw = weight.cpu().view(torch.int16).numpy().tobytes()
+    shards = SimpleNamespace(tensors={"gate": metadata}, raw=lambda name: (metadata, raw))
+    host_packed, host_inverse = Loader(shards, 0, weight.device, None).prepared_router_gate("gate")
+    assert host_packed.device == weight.device
+    assert torch.equal(host_packed.view(torch.int16), packed.view(torch.int16))
+    if per_expert:
+        assert torch.equal(host_inverse, inverse)
+    else:
+        assert host_inverse == inverse
 
     x = torch.randn(GATE_ROWS, 5120, generator=generator, dtype=torch.float16, device="cuda")
     x[:, :6] = torch.tensor([65504, -65504, 2 ** -24, -(2 ** -24), 0.0, -0.0], device="cuda")

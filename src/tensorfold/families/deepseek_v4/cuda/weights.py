@@ -225,7 +225,7 @@ class Loader:
         return self.staging.copy(t.path, [t.row_span(first, count)], out)
 
     # --- primitives
-    def floating(self, name, dtype):
+    def floating(self, name, dtype, *, device=None):
         torch = self.torch
         t, data = self.s.raw(name)
         if t.ggml_type == 0:
@@ -236,7 +236,7 @@ class Loader:
             value = torch.from_numpy(np.frombuffer(data, dtype=np.float16).copy()).float()
         else:
             raise ValueError(f"{name}: expected a floating tensor, found {FORMATS[t.ggml_type][0]}")
-        value = value.reshape(t.shape).to(self.device)
+        value = value.reshape(t.shape).to(self.device if device is None else device)
         if dtype == torch.float16:
             _check_finite(name, value)
         return value.to(dtype).contiguous()
@@ -302,15 +302,24 @@ class Loader:
         n = t.shape[-1] // parts
         return self.planes(name, cols=(self.t * n, n))
 
-    def router_gate(self, name):
+    def router_gate(self, name, *, device=None):
         """The router gate in BF16 when that is exact (the GGUF stores it as BF16, so FP32 values widen from
         it); otherwise FP32. fp32_projection widens BF16 to the same FP32 operands."""
         torch = self.torch
-        value = self.floating(name, torch.float32)
+        value = self.floating(name, torch.float32, device=device)
         narrow = value.to(torch.bfloat16)
         if self.s.tensors[name].ggml_type == 30 or torch.equal(narrow.float(), value):
             return narrow.contiguous()
         return value
+
+    def prepared_router_gate(self, name):
+        """Upload an admitted representation without allocating its conversion buffers on the device."""
+        packed, inverse = _pack_router_gate(self.router_gate(name, device="cpu"))
+        if inverse is None:
+            return self.router_gate(name), None
+        if isinstance(inverse, self.torch.Tensor):
+            inverse = inverse.to(self.device)
+        return packed.to(self.device), inverse
 
     def column(self, name, parts=TP):
         """This rank's ColumnParallel rows (output features)."""
@@ -472,7 +481,7 @@ def _load(L, shards, geometry, rank, device, layers):
         if ly.has_indexer:
             ly.idx_wq_b = L.column(p + "indexer.attn_q_b.weight")
             ly.idx_proj = L.column(p + "indexer.proj.weight")
-        ly.gate, ly.gate_inverse_scale = _pack_router_gate(L.router_gate(p + "ffn_gate_inp.weight"))
+        ly.gate, ly.gate_inverse_scale = L.prepared_router_gate(p + "ffn_gate_inp.weight")
         ly.gate_bias = L.floating(p + "exp_probs_b.bias", f32)
         ly.exp_gate, ly.gate_up_type, _ = L.expert_bank(p + "ffn_gate_exps.weight", down=False)
         ly.exp_up, up_type, _ = L.expert_bank(p + "ffn_up_exps.weight", down=False)
