@@ -39,13 +39,14 @@ def _row_projection(
     EPS: tl.constexpr,
     BLOCK: tl.constexpr,
     BF16_BITS: tl.constexpr = False,
+    UNROLL: tl.constexpr = 1,
 ):
     row, col = tl.program_id(0), tl.program_id(1)
     index = tl.arange(0, BLOCK)
     dot, squares = tl.full((), 0, tl.float32), tl.full((), 0, tl.float32)
     # Each row has identical FP32 reduction boundaries for M1 and M6, so
     # speculative verification cannot change a route just by changing M.
-    for first in range(triton.cdiv(K, BLOCK)):
+    for first in tl.range(triton.cdiv(K, BLOCK), loop_unroll_factor=UNROLL):
         k = first * BLOCK + index
         a = tl.load(x + row * K + k, k < K, 0).to(tl.float32)
         # BF16 storage of BF16-exact coefficients widens to the same FP32.
@@ -136,6 +137,11 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
             )
             return result
         bits = weight.dtype == torch.bfloat16
+        # The router has five full 1024-element chunks. Keep the ordered
+        # reduction while unrolling them. Factor 1 leaves other loops intact.
+        gate_unroll = 1
+        if bits and not normalized and weight.shape == (384, 5120) and x.dtype == torch.float16:
+            gate_unroll = 5
         _row_projection[(x.shape[0], weight.shape[0])](
             x,
             weight.view(torch.int16) if bits else weight,
@@ -146,6 +152,7 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
             EPS=eps,
             BLOCK=1024,
             BF16_BITS=bits,
+            UNROLL=gate_unroll,
             enable_fp_fusion=False,
         )
         return result

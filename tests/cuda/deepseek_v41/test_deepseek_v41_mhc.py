@@ -20,6 +20,34 @@ from tensorfold.families.deepseek_v4.cuda.kernels.mhc import (
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
+@pytest.mark.parametrize("tokens", [1, 4, 8, 12])
+def test_gate_loop_unroll_retains_original_fp32_bits_on_replay(tokens):
+    generator = torch.Generator(device="cuda").manual_seed(15843 + tokens)
+    x = torch.randn(tokens, 5120, generator=generator, device="cuda", dtype=torch.float16)
+    weight = torch.randn(384, 5120, generator=generator, device="cuda").to(torch.bfloat16)
+    x[:, ::19] *= 2.0**-12
+    weight[1].copy_(weight[0])
+    expected = torch.empty(tokens, 384, dtype=torch.float32, device="cuda")
+
+    def compare(actual):
+        _row_projection[(tokens, 384)](
+            x, weight.view(torch.int16), expected, K=5120, N=384, NORMALIZE=False,
+            EPS=1e-20, BLOCK=1024, BF16_BITS=True, num_warps=4, enable_fp_fusion=False,
+        )
+        assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+
+    before = fp32_projection(x, weight)
+    compare(before)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        actual = fp32_projection(x, weight)
+    for gain in (-0.75, 0.5):
+        x.mul_(gain)
+        graph.replay()
+        compare(actual)
+        assert not torch.equal(actual.view(torch.int32), before.view(torch.int32))
+
+
 @pytest.mark.parametrize("tokens", [1, 2, 3, 4, 5, 6])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
 def test_hc_k_parallelism_is_bitwise_original_order_after_graph_updates(tokens, dtype):
