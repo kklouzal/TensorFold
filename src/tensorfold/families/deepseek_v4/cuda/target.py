@@ -444,11 +444,16 @@ class Target:
                 events[-1].record()
         st.update(hidden=hidden, pre=pre, mix=state, half=half, next=max(st["next"], stop))
 
-    def end(self, st: dict, logits_rows: torch.Tensor | None):
+    def end(self, st: dict, logits_rows: torch.Tensor | int | None):
         if st["next"] != self.units:
             raise RuntimeError("a DeepSeek-V4.1 forward ended before its last layer")
         if logits_rows is None:
             return None
-        result = st["result"] if st["shard"] is None else self.c.gather_rows(st["result"], st["shard"])
-        rows = result.index_select(0, logits_rows)
+        result, shard = st["result"], st["shard"]
+        if isinstance(logits_rows, int):
+            rows = self.c.gather_row(result, shard, logits_rows)
+        else:
+            if shard is not None:
+                result = self.c.gather_rows(result, shard)
+            rows = result.index_select(0, logits_rows)
         return self._linear(rows, self.w.head).float()

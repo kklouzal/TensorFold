@@ -504,6 +504,8 @@ class DS41Engine:
         state = self.target.begin(step)
         if flags & F_SCORE:                # logits_rows carries each row's next token: score all rows
             rows = (logits_rows, bool(flags & F_LAST))
+        elif len(logits_rows) == 1 and state["shard"] is not None:
+            rows = logits_rows[0]
         else:
             rows = t(logits_rows, torch.long) if logits_rows else None
         marks = self.layer_marks if qsl[-1] > len(entries) else None     # prompt chunks only, never decode rows
@@ -539,7 +541,9 @@ class DS41Engine:
                 return scores
             # the last row's logits as an unscored chunk computes them (a one-row head GEMM), so a scored request
             # and a prefix-cached repeat of an unscored one start their replies from the same bits
-            last_row = torch.tensor([len(targets) - 1], dtype=torch.long, device=self.target.device)
+            last_row = len(targets) - 1
+            if state["shard"] is None:
+                last_row = torch.tensor([last_row], dtype=torch.long, device=self.target.device)
             full = self.coll.gather(self.target.end(state, last_row))
             return (scores, full) if self.rank == 0 else None
         local = self.target.end(state, rows)

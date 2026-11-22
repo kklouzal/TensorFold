@@ -150,6 +150,18 @@ class Collectives:
         self.world.all_gather(part, recv)
         return recv[:shard.tokens]
 
+    def gather_row(self, part: torch.Tensor, shard, row: int) -> torch.Tensor:
+        """Fetch a host-selected row from its sequence owner, preserving every FP16 bit."""
+        if not 0 <= row < shard.tokens or not shard.rows:
+            raise ValueError("V4.1 requested logit row is outside the forward")
+        owner, offset = divmod(row, shard.size)
+        # The shortened tail shard can contribute any in-bounds row when it is not the owner.
+        offset = min(offset, shard.rows - 1)
+        send = part[offset:offset + 1]
+        recv = torch.empty((WORLD, part.shape[-1]), dtype=part.dtype, device=part.device)
+        self.world.all_gather(send, recv)
+        return recv[owner:owner + 1]
+
     def gather(self, part: torch.Tensor) -> torch.Tensor:
         """Concatenate the eight ranks' parts along the last dimension, rank order."""
         part = part.contiguous()

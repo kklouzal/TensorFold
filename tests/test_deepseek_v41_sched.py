@@ -493,3 +493,26 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     e._warm()
     assert prompts[0] is False and prompts.count(True) == 1
     assert e.warm_unit_ms[1] == [2, 2]
+
+
+@pytest.mark.parametrize("rows", [1024, 1025, 8192])
+def test_sharded_head_gathers_only_the_requested_row(rows):
+    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+    from tensorfold.families.deepseek_v4.cuda.target import Shard
+
+    whole = torch.arange(rows * 4, dtype=torch.int32).to(torch.int16).reshape(-1, 4).view(torch.float16)
+    for rank in (0, 7):
+        shard = Shard.of(rows, rank, 8)
+        for index in (0, shard.size - 1, shard.size, rows - 1):
+            offset = index % shard.size
+
+            def all_gather(send, recv):
+                for sender in range(8):
+                    source = Shard.of(rows, sender, 8)
+                    recv[sender] = source.take(whole)[min(offset, source.rows - 1)]
+                assert torch.equal(send.view(torch.int16), recv[rank:rank + 1].view(torch.int16))
+
+            collective = Collectives(SimpleNamespace(all_gather=all_gather))
+            wanted = whole[index:index + 1].view(torch.int16)
+            actual = collective.gather_row(shard.take(whole), shard, index)
+            assert torch.equal(actual.view(torch.int16), wanted)
