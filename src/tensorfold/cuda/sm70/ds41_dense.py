@@ -156,6 +156,7 @@ class Scratch:
         self.cnt = torch.zeros(0, dtype=torch.int32, device=device)
         self.restore = torch.empty(restore_bytes // 2, dtype=torch.float16, device=device)
         self.restore_pipeline = None
+        self.restore_poisoned = False
 
     def reserve(self, floats: int, tiles: int) -> None:
         if floats > self.ws.numel():
@@ -252,14 +253,20 @@ class Group:
             first = torch.matmul(x, left_weight.t())
         except BaseException as error:
             try:
-                join.record(other)
-                current.wait_event(join)
+                self._join_restore(current, other, join)
             except BaseException as join_error:
                 raise error from join_error
             raise
-        join.record(other)
-        current.wait_event(join)
+        self._join_restore(current, other, join)
         return [first, torch.matmul(x, right_weight.t())]
+
+    def _join_restore(self, current, other, join):
+        try:
+            join.record(other)
+            current.wait_event(join)
+        except BaseException:
+            self.scratch.restore_poisoned = True
+            raise
 
     def __call__(self, x, outs=None, *, max_rows: int = ROWS_BAND):
         if x.dtype != torch.float16 or x.ndim != 2 or x.shape[1] != self.k or x.device != self.scratch.device:
@@ -274,8 +281,12 @@ class Group:
             return outs
         if outs is not None:
             raise ValueError("caller-owned outputs are admitted for the dense_rows band only")
-        if self._pair_split is not None and x.is_cuda and not torch.cuda.is_current_stream_capturing():
-            return self._gemm_pair(x)
+        if self.scratch.restore_poisoned:
+            raise RuntimeError("dense prefill scratch is unavailable after a failed restore join")
+        if self._pair_split is not None and x.is_cuda:
+            with torch.cuda.device(self.scratch.device):
+                if not torch.cuda.is_current_stream_capturing():
+                    return self._gemm_pair(x)
         return [self._gemm(x, m) for m in self.members]
 
 

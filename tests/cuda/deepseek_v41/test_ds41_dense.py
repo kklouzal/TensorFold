@@ -176,6 +176,29 @@ def test_prefill_pair_restore_preserves_each_gemm_and_scratch_reuse(specs, rows)
             assert torch.equal(got.view(torch.int16), want.view(torch.int16))
 
 
+def test_failed_restore_join_refuses_later_prefill_scratch_reuse():
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+
+    pair, _, _ = _group([(8, 32, 512), (13, 32, 512)], 4202)
+    scratch = pair.scratch
+
+    class FailedJoin:
+        def record(self, stream):
+            raise RuntimeError("join failed")
+
+    stream = torch.cuda.Stream()
+    scratch.restore.record_stream(stream)
+    scratch.restore_pipeline = (stream, torch.cuda.Event(), FailedJoin())
+    x = torch.zeros(65, 512, dtype=torch.float16, device="cuda")
+    try:
+        with pytest.raises(RuntimeError, match="join failed"):
+            pair(x)
+        with pytest.raises(RuntimeError, match="unavailable after a failed restore join"):
+            dense.Group(pair.members[:1], scratch)(x)
+    finally:
+        torch.cuda.synchronize()
+
+
 def test_gemm_band_matches_restored_weights():
     group, _, weights = _group([(13, 3200, 6144)], 11)    # 3200 x 6144 > 8 MiB restore chunk: two chunks
     x = torch.randn(80, 6144, dtype=torch.float16, device="cuda")
