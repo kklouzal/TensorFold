@@ -60,6 +60,60 @@ def test_compact_greedy_matches_full_row_argmax():
     assert isinstance(want[6], str) and isinstance(want[7], str) and isinstance(want[8], str)
 
 
+def _torch_compact(local, rank):
+    local = local.float()
+    value, index = local.max(dim=-1)
+    bad = (torch.isnan(local) | torch.isposinf(local)).any(dim=-1)
+    return torch.stack((value, (index + rank * local.shape[1]).float(), bad.float()), -1)
+
+
+def _special_shard(dtype):
+    g = torch.Generator(device="cuda").manual_seed(123)
+    local = torch.randn((8, SHARD), dtype=dtype, device="cuda", generator=g)
+    local[0].fill_(float("-inf"))
+    local[0, 1], local[0, 1024] = -0.0, 0.0
+    local[1].fill_(float("-inf"))
+    local[2, 1023] = local[2, 1024] = 20.0
+    local[3, 1001] = local[3, 1025] = float("inf")
+    local[4, 3] = float("inf")
+    local[4, 1028] = local[4, -1] = float("nan")
+    local[5, -1] = float("nan")
+    if dtype == torch.float16:
+        local[6, 5:7].view(torch.int16).copy_(torch.tensor([0x7e11, 0x7e18], device="cuda", dtype=torch.int16))
+    else:
+        local[6, 5:7].view(torch.int32).copy_(torch.tensor([0x7fc01234, 0x7fc05678], device="cuda", dtype=torch.int32))
+    local[7].fill_(float("-inf"))
+    local[7, -2], local[7, -1] = 2 ** -24, 2 ** -23
+    return local
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("tile", [1024, 16384])
+def test_compact_tiles_preserve_first_values_and_exception_flags(dtype, tile):
+    from tensorfold.families.deepseek_v4.cuda.round_sampling import _compact_packet_tiled
+
+    local = _special_shard(dtype)
+    got = _compact_packet_tiled(local, WORLD - 1, tile)
+    want = _torch_compact(local, WORLD - 1)
+    assert torch.equal(got.view(torch.int32), want.view(torch.int32))
+
+
+def test_compact_tiled_packet_reads_changed_graph_logits():
+    local = _special_shard(torch.float16)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        compact_packet(local, 3)
+    stream.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        packet = compact_packet(local, 3)
+    for shift in (23, 1125):
+        local.copy_(local.roll(shift, dims=1))
+        graph.replay()
+        assert torch.equal(packet.view(torch.int32), _torch_compact(local, 3).view(torch.int32))
+
+
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_row_sampling_matches_sample_rows(seed):
     rows = _rows(16, seed)
