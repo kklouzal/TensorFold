@@ -88,6 +88,98 @@ def test_greedy_accept():
 
 
 @pytest.mark.parametrize("captured", [False, True])
+def test_padded_dspark_context_rows_write_disjoint_ring_destinations(captured):
+    from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead, RING
+
+    if captured and not torch.cuda.is_available():
+        pytest.skip("CUDA graph required")
+    device = "cuda" if captured else "cpu"
+    verify_rows, count, scratch = 6, 32, 2
+    n = verify_rows * count
+    indices = torch.arange(n, device=device)
+    slots = torch.full((n,), scratch, dtype=torch.int64, device=device)
+    positions = indices % verify_rows
+    taps = torch.empty(n, 0, device=device)
+    values = indices[:, None].repeat(1, 512).to(torch.float16)
+    head = object.__new__(DSparkHead)
+    head.ring = torch.empty(3, 3, RING, 512, device=device, dtype=torch.float16)
+    head.combine = lambda rows: rows
+
+    def context(_, positions_for_rotation):
+        assert positions_for_rotation is positions
+        return values, values + 256, values + 512
+
+    head.context_kv = context
+
+    def forward():
+        head.insert_context(slots, taps, positions, padding=(scratch, indices))
+
+    forward()
+    if captured:
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            forward()
+        run = graph.replay
+    else:
+        run = forward
+    # Different live graph lanes must use their real modulo positions on replay.
+    for first in (0, verify_rows * 3):
+        slots.fill_(scratch)
+        slots[first:first + verify_rows].fill_(1)
+        positions[first:first + verify_rows] = indices[:verify_rows] + RING - 2
+        head.ring.fill_(-1)
+        run()
+        expected = torch.full_like(head.ring, -1)
+        live = range(first, first + verify_rows)
+        padding = [i for i in range(n) if i not in live]
+        for stage, rows in enumerate(context(None, positions)):
+            expected[scratch, stage, padding] = rows[padding]
+            expected[1, stage, (indices[:verify_rows] + RING - 2) % RING] = rows[first:first + verify_rows]
+        assert torch.equal(head.ring.view(torch.int16), expected.view(torch.int16))
+
+
+@pytest.mark.parametrize("sampled", [False, True])
+@pytest.mark.parametrize("case", ["mismatch", "limit", "eos", "reachable_failure", "all_match"])
+def test_only_reachable_dspark_verify_rows_can_fail(monkeypatch, sampled, case):
+    from tensorfold.families.deepseek_v4.cuda import round_sampling
+    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
+
+    error = ValueError("bad speculative logits")
+    choices = {
+        "mismatch": [50, error, error], "limit": [10, error, error],
+        "eos": [10, error, error], "reachable_failure": [10, error, 30],
+        "all_match": [10, 20, 30],
+    }[case]
+    expected = {
+        "mismatch": [50], "limit": [10], "eos": [10], "reachable_failure": None, "all_match": [10, 20, 30]
+    }[case]
+    work = []
+    stream = SimpleNamespace(sid=7, done=False, out=[9], forced=None, drafts=True,
+                             count=2 if case == "limit" else 6, stop_eos=case == "eos",
+                             probabilities=None, constraint=None, history=None, counted=work.append)
+    decoder = object.__new__(Decoder)
+    decoder.streams = {7: stream}
+    decoder.eos = (10,)
+    decoder.done = SimpleNamespace(synchronize=lambda: None)
+    decoder.started = SimpleNamespace(elapsed_time=lambda _: 1)
+    decoder.draft_rounds = SimpleNamespace(add=lambda *args: None)
+    decoder.spec_rounds, decoder.spec_stats, decoder.bucket = 0, {}, 1
+    sampled_rows = SimpleNamespace(choose=lambda: dict(enumerate(choices))) if sampled else None
+    compact = [(None, t) if isinstance(t, Exception) else (t, None) for t in choices]
+    monkeypatch.setattr(round_sampling, "greedy_tokens", lambda *args: compact)
+    decoder.inflight = ([stream], [(0, 42, 9, -1)], 2, None, torch.tensor([[10, 20]]),
+                        [0] if sampled else [], sampled_rows, 0)
+    assert decoder._collect_spec() == [(stream, expected)]
+    if expected is None:
+        assert stream.done and stream.error is error and not work
+    else:
+        matches = {"mismatch": 0, "limit": 1, "eos": 1, "all_match": 2}[case]
+        assert not stream.done and stream.spec_commit and work == [3]
+        assert decoder.spec_stats[1, 2] == [1, len(expected), matches]
+
+
+@pytest.mark.parametrize("captured", [False, True])
 @pytest.mark.parametrize("counts", [(-1, -1), (2, -1)])
 def test_draft_to_serial_commits_only_with_pending_drafts(captured, counts):
     from tensorfold.families.deepseek_v4.cuda.dspark import SpecShape
