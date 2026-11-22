@@ -64,6 +64,7 @@
 #include <c10/cuda/CUDAException.h>
 #include <cuda_fp16.h>
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 #include "onecat_ds41_dp4a.cuh"
 
@@ -254,18 +255,24 @@ __device__ __forceinline__ float v41_swiglu(float gate, float up, float probabil
 // routes (<= chunk); count[0] = number of units. Experts ascend; the order of
 // routes inside an expert is irrelevant to the results (per-route arithmetic).
 // Routes with probability 0 get no unit (TensorFold: see the header).
+template <int Threads>
 __device__ void plan_block(const int32_t* ids, const float* probabilities, int routes, int experts,
                            int chunk, int32_t* units, int32_t* count, int32_t* order) {
-  __shared__ int cnt[kMaxExperts], estart[kMaxExperts];
-  __shared__ int warp_a[16], warp_b[16];
+  constexpr int ExpertSlots = 2 * Threads;
+  __shared__ int cnt[ExpertSlots], estart[ExpertSlots];
+  __shared__ int warp_a[Threads / 32], warp_b[Threads / 32];
   const int t = threadIdx.x, lane = t % 32, warp = t / 32;
-  for (int e = t; e < kMaxExperts; e += blockDim.x) cnt[e] = 0;
+  cnt[t] = cnt[t + Threads] = 0;
   __syncthreads();
   int e = -1, slot = 0;
   if (t < routes && probabilities[t] != 0.f) {
     e = ids[t];
-    if (e < 0 || e >= experts) asm volatile("trap;");
-    slot = atomicAdd(&cnt[e], 1);
+    if (e < 0 || e >= experts) {
+      asm volatile("trap;");
+      e = -1;
+    } else {
+      slot = atomicAdd(&cnt[e], 1);
+    }
   }
   __syncthreads();
   const int e0 = 2 * t, e1 = 2 * t + 1;
@@ -295,7 +302,7 @@ __device__ void plan_block(const int32_t* ids, const float* probabilities, int r
     units[kMaxRoutes + eb + u0 + k] = ea + n0 + k * chunk;
     units[2 * kMaxRoutes + eb + u0 + k] = min(chunk, n1 - k * chunk);
   }
-  if (t == blockDim.x - 1) count[0] = pb + b;
+  if (t == Threads - 1) count[0] = pb + b;
   __syncthreads();
   if (e >= 0) order[estart[e] + slot] = t;
 }
@@ -304,31 +311,32 @@ __device__ __forceinline__ int act_offset(int group, int byte) {
   return (group >> 4) * 512 + (byte >> 4) * 256 + (group & 15) * 16 + (byte & 15);
 }
 
-__global__ __launch_bounds__(512) void prep_kernel(
+template <int Threads>
+__global__ __launch_bounds__(Threads) void prep_kernel(
     int4* __restrict__ xq, float* __restrict__ xd, const half* __restrict__ x,
     const int32_t* __restrict__ ids, const float* __restrict__ probabilities, int routes,
     int experts, int chunk, int32_t* units, int32_t* count, int32_t* order) {
   if (blockIdx.x == 0) {
-    plan_block(ids, probabilities, routes, experts, chunk, units, count, order);
+    plan_block<Threads>(ids, probabilities, routes, experts, chunk, units, count, order);
     return;
   }
-  const int b = blockIdx.x - 1, row = b / 10, lane = threadIdx.x % 32;
-  const int col = (b % 10) * 512 + threadIdx.x, group = col / 32;
-  // quantize_q8 + quantize_q8_1_warp (onecat_ds41_dp4a.cuh), the bytes relaid out.
+  static_assert(Threads % 32 == 0 && 5120 % Threads == 0);
+  constexpr int BlocksPerRow = 5120 / Threads;
+  const int b = blockIdx.x - 1, row = b / BlocksPerRow, lane = threadIdx.x % 32;
+  const int col = (b % BlocksPerRow) * Threads + threadIdx.x, group = col / 32;
+  // EM3 uses only the FP16-rounded Q8_1 scale and its codes. Each warp
+  // still owns the same 32 consecutive input values.
   const float value = __half2float(x[int64_t(row) * 5120 + col]);
-  float maximum = fabsf(value), sum = value;
+  float maximum = fabsf(value);
 #pragma unroll
-  for (int offset = 16; offset; offset >>= 1) {
+  for (int offset = 16; offset; offset >>= 1)
     maximum = fmaxf(maximum, __shfl_xor_sync(0xffffffff, maximum, offset));
-    sum += __shfl_xor_sync(0xffffffff, sum, offset);
-  }
   const float d = maximum / 127.f;
   const int8_t q = maximum == 0.f ? 0 : int8_t(roundf(value / d));
-  const float scale = __low2float(__floats2half2_rn(d, sum));
   // Window layout: per 16 groups, the low 16 bytes of each group (256 B) then the
   // high 16 bytes: a warp's LDG.128 of 16 consecutive groups reads 2 full lines.
   reinterpret_cast<int8_t*>(xq)[int64_t(row) * 5120 + act_offset(group, lane)] = q;
-  if (!lane) xd[row * 160 + group] = __fmul_rn(scale, 0.125f);
+  if (!lane) xd[row * 160 + group] = __fmul_rn(__half2float(__float2half_rn(d)), 0.125f);
 }
 
 // Compact global tables -> this CTA's shared copies. IQ2: entry e of copy c at
@@ -954,7 +962,7 @@ void check_experts(const torch::Tensor& gate, const torch::Tensor& up, const tor
 }
 
 void launch_prep(const Views& v, const torch::Tensor& x, const torch::Tensor& ids,
-                 const torch::Tensor& probabilities, int experts, int chunk, cudaStream_t stream) {
+                 const torch::Tensor& probabilities, int64_t experts, int64_t chunk, cudaStream_t stream) {
   const int m = rows_of(probabilities);
   require(x.is_cuda() && x.scalar_type() == torch::kFloat16 && x.is_contiguous() && x.dim() == 2 &&
               x.size(0) == m && x.size(1) == 5120 && aligned(x, 2),
@@ -963,9 +971,19 @@ void launch_prep(const Views& v, const torch::Tensor& x, const torch::Tensor& id
               ids.sizes() == probabilities.sizes() && probabilities.device() == x.device(),
           "ids must be int32 [M, 6] like probabilities");
   require(experts >= 1 && experts <= kMaxExperts && chunk >= 1 && chunk <= 16, "experts/chunk");
-  prep_kernel<<<1 + m * 10, 512, 0, stream>>>(v.xq(), v.xd(), reinterpret_cast<const half*>(x.data_ptr()),
-                                              ids.data_ptr<int32_t>(), probabilities.data_ptr<float>(),
-                                              m * kTopK, experts, chunk, v.units(), v.count(), v.order());
+  const int routes = m * kTopK;
+  auto launch = [&](auto width) {
+    constexpr int Threads = decltype(width)::value;
+    prep_kernel<Threads><<<1 + m * (5120 / Threads), Threads, 0, stream>>>(
+        v.xq(), v.xd(), reinterpret_cast<const half*>(x.data_ptr()), ids.data_ptr<int32_t>(),
+        probabilities.data_ptr<float>(), routes, int(experts), int(chunk), v.units(), v.count(), v.order());
+  };
+  constexpr int NarrowThreads = 128;
+  // The planner uses one thread for each route and two expert slots per thread.
+  if (routes <= NarrowThreads && experts <= 2 * NarrowThreads)
+    launch(std::integral_constant<int, NarrowThreads>{});
+  else
+    launch(std::integral_constant<int, 512>{});
 }
 
 void launch_gate_up_any(const Views& v, const torch::Tensor& probabilities, const torch::Tensor& gate,
@@ -1052,7 +1070,7 @@ void ds41_decode_moe_experts(torch::Tensor ws, torch::Tensor out, const torch::T
   check_variants(gate_up_variant_, down_variant_);
   const c10::cuda::CUDAGuard guard(x.device());
   const auto stream = at::cuda::getCurrentCUDAStream();
-  launch_prep(v, x, ids, probabilities, int(gate.size(0)), chunk_of(int(gate_up_variant_), int(down_variant_)),
+  launch_prep(v, x, ids, probabilities, gate.size(0), chunk_of(int(gate_up_variant_), int(down_variant_)),
               stream);
   launch_gate_up_any(v, probabilities, gate, up, int(gate_type), int(gate_up_variant_), stream);
   launch_down_any(v, probabilities, down, int(down_type), int(left), int(down_variant_), stream);
@@ -1067,7 +1085,7 @@ void ds41_decode_moe_prep(torch::Tensor ws, const torch::Tensor& x, const torch:
                           const torch::Tensor& probabilities, int64_t experts, int64_t chunk) {
   const Views v = workspace_of(ws, x);
   const c10::cuda::CUDAGuard guard(x.device());
-  launch_prep(v, x, ids, probabilities, int(experts), int(chunk), at::cuda::getCurrentCUDAStream());
+  launch_prep(v, x, ids, probabilities, experts, chunk, at::cuda::getCurrentCUDAStream());
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

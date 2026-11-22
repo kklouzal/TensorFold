@@ -54,7 +54,7 @@ def test_schedule_bit_exact_against_pieces(ops, kind):
     generator = torch.Generator().manual_seed(700 + kind)
     for r in range(4):
         banks, weights, left = carriers.rank(r)
-        for m in (*range(1, 34), 40, 48, 64, 65, 100, 130):
+        for m in (*range(1, 34), 40, 42, 43, 48, 64, 65, 100, 130):
             x = torch.randn(m, 5120, generator=generator).half().cuda()
             ids, p = routing(m, generator, hot=m % 3 == 0)
             expected = pieces(dec, x, ids, p, banks, kind, left)
@@ -97,32 +97,79 @@ def test_dropped_routes_and_all_dropped(ops):
     base = ws.experts(x, ids, p, *banks, 29, 29, left)
     moved = torch.where(p == 0, (ids + 3) % LOCAL, ids).to(torch.int32)
     assert bits_equal(base, ws.experts(x, moved, p, *banks, 29, 29, left))
-    none = ws.experts(x, ids, torch.zeros_like(p), *banks, 29, 29, left)
+    none = ws.experts(x, torch.full_like(ids, -1), torch.zeros_like(p), *banks, 29, 29, left)
     assert not none.view(torch.int16).any()  # +0 everywhere, like the 6-row path's
     assert bits_equal(none, pieces(dec, x, ids, torch.zeros_like(p), banks, 29, left))
+
+
+def test_prep_expert_and_chunk_bounds(ops):
+    em, ws, _ = ops
+    ext = em.extension()
+    x = torch.zeros((2, 5120), dtype=torch.float16, device="cuda")
+    weights = [[1.0, 1.0, 1.0, -0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0, 1.0, 1.0]]
+    p = torch.tensor(weights, dtype=torch.float32, device="cuda")
+    # Byte layout of the staged native workspace. Each region begins at a
+    # 256-byte boundary; the count owns one quantum before the route order.
+    max_rows, routes_per_row = 64, 6
+    capacity = max_rows * routes_per_row
+    units_at = max_rows * (5120 + 160 * 4)
+    count_at = units_at + 3 * capacity * 4
+    order_at = count_at + 256
+    units = ws.buffer[units_at:count_at].view(torch.int32).view(3, capacity)
+    count = ws.buffer[count_at:count_at + 4].view(torch.int32)
+    order = ws.buffer[order_at:order_at + capacity * 4].view(torch.int32)
+    chunk = 2
+    for experts in (256, 257, 512, 513, 1024):
+        last = experts - 1
+        selected = [[last, last, 0, -1, last, last - 1], [0, last, -1, last, last - 1, last]]
+        ids = torch.tensor(selected, dtype=torch.int32, device="cuda")
+        ext.prep(ws.buffer, x, ids, p, experts, chunk)
+
+        planned = {}
+        for row, (row_ids, row_weights) in enumerate(zip(selected, weights, strict=True)):
+            for lane, (expert, weight) in enumerate(zip(row_ids, row_weights, strict=True)):
+                if weight != 0.0:
+                    planned.setdefault(expert, []).append(row * routes_per_row + lane)
+        n = int(count.item())
+        assert n == sum((len(routes) + chunk - 1) // chunk for routes in planned.values())
+        unit_experts, starts, sizes = units[:, :n].tolist()
+        assert unit_experts == sorted(unit_experts)
+        position = 0
+        got = {}
+        for expert, start, size in zip(unit_experts, starts, sizes, strict=True):
+            assert start == position and 1 <= size <= chunk
+            got.setdefault(expert, []).extend(order[start:start + size].tolist())
+            position += size
+        assert {expert: sorted(routes) for expert, routes in got.items()} == planned
+
+    for experts, chunk in ((0, 1), (1025, 1), (2**32 + 192, 1), (192, 0), (192, 17), (192, 2**32 + 1)):
+        with pytest.raises(RuntimeError, match="experts/chunk"):
+            ext.prep(ws.buffer, x, ids, p, experts, chunk)
 
 
 def test_graph_replay_with_new_routing(ops):
     em, ws, dec = ops
     banks, _, left = Carriers(16).rank(0)
     generator = torch.Generator().manual_seed(16)
-    m = 24
-    x = torch.randn(m, 5120, generator=generator).half().cuda()
-    ids, p = routing(m, generator)
-    out = torch.empty_like(x)
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(stream):
-        ws.experts(x, ids, p, *banks, 16, 16, left, out=out)  # warm (persistent grids query occupancy once)
-    torch.cuda.current_stream().wait_stream(stream)
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        ws.experts(x, ids, p, *banks, 16, 16, left, out=out)
-    for hot in (False, True, False):
-        new_ids, new_p = routing(m, generator, hot=hot)
-        x.copy_(torch.randn(m, 5120, generator=generator).half())
-        ids.copy_(new_ids)
-        p.copy_(new_p)
-        graph.replay()
-        torch.cuda.synchronize()
-        assert bits_equal(out, pieces(dec, x, ids, p, banks, 16, left))
+    for m in (1, 21, 22, 24, 42, 43):
+        x = torch.randn(m, 5120, generator=generator).half().cuda()
+        ids, p = routing(m, generator)
+        out = torch.empty_like(x)
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            ws.experts(x, ids, p, *banks, 16, 16, left, out=out)  # warm the persistent launch geometry
+        stream.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            ws.experts(x, ids, p, *banks, 16, 16, left, out=out)
+        for hot in (False, True, False):
+            new_ids, new_p = routing(m, generator, hot=hot)
+            x.copy_(torch.randn(m, 5120, generator=generator).half())
+            x[0, :32].fill_(-0.0)
+            x[0, 32:64].mul_(2.0 ** -18)
+            ids.copy_(new_ids)
+            p.copy_(new_p)
+            graph.replay()
+            torch.cuda.synchronize()
+            assert bits_equal(out, pieces(dec, x, ids, p, banks, 16, left)), m
