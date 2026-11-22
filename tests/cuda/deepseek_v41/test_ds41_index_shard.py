@@ -23,14 +23,29 @@ BLOCK = 64
 
 
 def test_query_packet_bits():
-    data = torch.arange(-32768, -32768 + 32 * 516, dtype=torch.int32, device=DEVICE).to(torch.int16)
-    data = data.reshape(32, 516)
-    queries = data[:, :512].contiguous().view(torch.float16).reshape(32, 4, 128)
+    data = torch.arange(128 * 516, dtype=torch.int32, device=DEVICE).to(torch.int16).reshape(128, 516)
+    queries = data[:, :512].contiguous().view(torch.float16).reshape(128, 4, 128)
     weights = data[:, 512:].contiguous().view(torch.float16)
     packet = ish.pack_queries(queries, weights).view(torch.int16)
-    assert packet.shape == (32, ish.QUERY_PACKET)
+    assert packet.shape == (128, ish.QUERY_PACKET)
     assert torch.equal(packet[:, :516], data)
     assert not torch.any(packet[:, 516:])
+
+
+def test_query_packet_skips_inactive_and_unbacked_requests():
+    rows = 2
+    packet = torch.zeros((8, rows, ish.QUERY_PACKET), dtype=torch.float16, device=DEVICE)
+    cache = torch.zeros((1, 256), dtype=torch.uint8, device=DEVICE)
+    table = torch.full((1, 1), -1, dtype=torch.int32, device=DEVICE)
+    pos = torch.tensor([64, 64], device=DEVICE)
+    valid = torch.tensor([False, True], device=DEVICE)
+    req = torch.tensor([0, -1], dtype=torch.int32, device=DEVICE)
+    scores = torch.full((rows, ish.BN), 3.0, dtype=torch.float16, device=DEVICE)
+    ish._shard_scores[(rows, 1)](
+        packet, None, cache, table, pos, valid, req, scores, ish.BN, table.stride(0), 0, PAGE=256,
+        BLOCK_SIZE=BLOCK, RATIO=4, OFFSET=0, H=32, BN_=ish.BN, BLOCKS=4, WORLD_=8,
+        Q_STRIDE=ish.QUERY_PACKET, num_warps=8)
+    assert torch.equal(scores, torch.full_like(scores, 3.0))
 
 
 def build(lengths, width, seed, RATIO=4):
