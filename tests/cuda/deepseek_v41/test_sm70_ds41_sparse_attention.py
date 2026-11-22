@@ -247,3 +247,47 @@ def bench_decode_graphs(out_path):
 
 if __name__ == "__main__":
     (bench_decode_graphs if sys.argv[1:2] == ["--graphs"] else bench)(sys.argv[-1])
+
+
+@pytest.mark.parametrize("source,compressed", [(2, True), (20, True), (2, False)])
+def test_legacy_gather_overlap_is_bitwise_exact_on_another_compute_stream(source, compressed):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+
+    consumer = torch.cuda.Stream()
+    producer = torch.cuda.Stream()
+    with torch.cuda.stream(consumer):
+        args, kw = build([(0, 131), (387, 67)], source=source, compressed=compressed)
+        expected = pk.attend(*args, **kw)
+        actual = pk.attend_pipelined(*args, gather_stream=producer, **kw)
+        # Reuse the producer immediately while the prior call is still queued.
+        actual_again = pk.attend_pipelined(*args, gather_stream=producer, **kw)
+    consumer.synchronize()
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+    assert torch.equal(actual_again.view(torch.int16), expected.view(torch.int16))
+
+
+def test_legacy_gather_overlap_propagates_an_interrupted_pass(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+
+    producer = torch.cuda.Stream()
+    args, kw = build([(7, 137)], source=2, compressed=True)
+    expected = pk.attend(*args, **kw)
+    error = RuntimeError("test interrupted attention consumer")
+    original = pk._attend_fused
+    calls = 0
+
+    def interrupt(*values):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise error
+        return original(*values)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pk, "_attend_fused", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted attention") as result:
+            pk.attend_pipelined(*args, gather_stream=producer, **kw)
+        assert result.value is error
+    actual = pk.attend_pipelined(*args, gather_stream=producer, **kw)
+    torch.cuda.synchronize()
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
