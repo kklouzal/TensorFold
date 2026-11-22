@@ -328,11 +328,11 @@ class Target:
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left)
         hidden = native.shared_swiglu(*ly.sh_gu(x))
+        shared = self._linear(hidden, ly.sh_down)
         if shard is not None:
-            total = shard.padded(out)
-            total[:shard.tokens] += self._linear(hidden, ly.sh_down)
+            total = add_halves(out, shared, padded_rows=shard.size * 8)
             return self.c.scatter_sum(total, shard)
-        return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
+        return self.c.sum(add_halves(out, shared), torch.float16)
 
     # ---- Engram
     def engram_layer(self, ly, hidden, hashes, valid, shard=None):

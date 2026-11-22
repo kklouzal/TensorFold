@@ -75,20 +75,25 @@ def route_local(logits, bias, top_k, scale, first, count):
 
 
 @jit
-def _add_halves(a, b, out, n, BLOCK: tl.constexpr):
+def _add_halves(a, b, out, n, padded, BLOCK: tl.constexpr, PAD: tl.constexpr):
     at = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = at < n
     x = tl.load(a + at, mask, 0.0).to(tl.float32)
     y = tl.load(b + at, mask, 0.0).to(tl.float32)
-    tl.store(out + at, x + y, mask)
+    tl.store(out + at, x + y, at < padded if PAD else mask)
 
 
-def add_halves(a, b):
-    """FP32 a.float() + b.float() of two contiguous FP16 tensors of one shape."""
+def add_halves(a, b, *, padded_rows=None):
+    """Sum two contiguous FP16 tensors in FP32, optionally zero-padding rows for reduce-scatter."""
     if a.shape != b.shape or a.dtype != torch.float16 or b.dtype != torch.float16 or not (
             a.is_contiguous() and b.is_contiguous()):
         raise ValueError("add_halves requires two contiguous FP16 tensors of one shape")
-    out = torch.empty(a.shape, dtype=torch.float32, device=a.device)
+    padding = padded_rows is not None and padded_rows != a.shape[0]
+    if padding and (a.ndim != 2 or padded_rows < a.shape[0]):
+        raise ValueError("V4.1 padded FP32 sum needs a matrix and enough output rows")
+    out = torch.empty((padded_rows, a.shape[1]) if padding else a.shape, dtype=torch.float32, device=a.device)
     n = a.numel()
-    _add_halves[(triton.cdiv(n, 1024),)](a, b, out, n, BLOCK=1024, num_warps=4)
+    padded = out.numel()
+    if padded:
+        _add_halves[(triton.cdiv(padded, 1024),)](a, b, out, n, padded, BLOCK=1024, PAD=padding, num_warps=4)
     return out

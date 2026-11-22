@@ -49,3 +49,19 @@ def test_route_local_is_route_topk_plus_the_ep_mapping(rows, first):
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))
+
+
+@pytest.mark.parametrize("rows", [1024, 1025, 8192])
+def test_add_halves_matches_padded_reduce_scatter_input(rows):
+    from tensorfold.families.deepseek_v4.cuda.target import Shard
+
+    torch.manual_seed(rows)
+    shape = (rows, 5120)
+    a, b = [torch.randn(shape, device=DEVICE).half() for _ in range(2)]
+    a[0, :2] = torch.tensor([-0.0, float("inf")], dtype=torch.float16, device=DEVICE)
+    b[0, :2] = torch.tensor([-0.0, float("inf")], dtype=torch.float16, device=DEVICE)
+    shard = Shard.of(rows, 0, 8)
+    reference = shard.padded(a)
+    reference[:rows] += b
+    actual = band.add_halves(a, b, padded_rows=shard.size * 8)
+    assert torch.equal(bits(actual), bits(reference))
