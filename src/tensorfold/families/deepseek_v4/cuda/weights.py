@@ -259,9 +259,16 @@ class Loader:
         return self.planes(name, cols=(self.t * n, n))
 
     def router_gate(self, name):
-        """The router gate in BF16 when that is exact (the GGUF stores it as BF16, so FP32 values widen from
-        it); otherwise FP32. fp32_projection widens BF16 to the same FP32 operands."""
+        """Load the router's exact BF16 representation when available, otherwise FP32."""
         torch = self.torch
+        if self.s.tensors[name].ggml_type == 30:
+            tensor, raw = self.s.raw(name)
+            words = np.frombuffer(raw, dtype=np.uint16)
+            # Finite BF16 values survive the previous widen/narrow conversion.
+            # Preserve its device conversion behavior for exceptional values.
+            if not np.any((words & 0x7F80) == 0x7F80):
+                host = torch.from_numpy(words.view(np.int16).copy()).view(torch.bfloat16)
+                return host.reshape(tensor.shape).to(self.device)
         value = self.floating(name, torch.float32)
         narrow = value.to(torch.bfloat16)
         if self.s.tensors[name].ggml_type == 30 or torch.equal(narrow.float(), value):
