@@ -315,6 +315,7 @@ class NCCL:
         self._native_release_started = self._native_retired = False
         self._release_error = None
         self._opened = False
+        self._nccl_all_to_all = None
         self.native_state_slots_highwater = 0
         self.native_nofile_hard_limit = None
         self.small_gather = None  # Opt-in native path for small all-gathers (small_gather.py).
@@ -648,7 +649,7 @@ class NCCL:
 
     @property
     def supports_all_to_all(self) -> bool:
-        return self._nccl_all_to_all is not None
+        return self._opened and not self.closed and self._nccl_all_to_all is not None
 
     def all_to_all(self, send: torch.Tensor, recv: torch.Tensor) -> None:
         """Exchange equal contiguous peer blocks, borrowing storage through stream completion."""
