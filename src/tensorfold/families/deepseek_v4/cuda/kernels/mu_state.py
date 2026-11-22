@@ -411,6 +411,8 @@ def _mu_pool_c2(
     err,
     S: tl.constexpr,
     D: tl.constexpr,
+    KV_STRIDE: tl.constexpr,
+    SCORE_STRIDE: tl.constexpr,
     EPS: tl.constexpr,
     BLOCK: tl.constexpr,
     TRAP: tl.constexpr,
@@ -427,11 +429,11 @@ def _mu_pool_c2(
     slot = tl.where(mine & (slot >= 0) & (slot <= S), slot, S)
     local = tl.where(mine, t - s0, 0)
     position = tl.load(positions + t).to(tl.int64)
-    current = tl.load(kv + t * D + d, valid, 0)
-    current_score = tl.load(score + t * D + d, valid, 0)
+    current = tl.load(kv + t * KV_STRIDE + d, valid, 0)
+    current_score = tl.load(score + t * SCORE_STRIDE + d, valid, 0)
     inner = mine & (local > 0)
-    previous = tl.load(kv + (t - 1) * D + d, inner & valid, 0)
-    previous_score = tl.load(score + (t - 1) * D + d, inner & valid, 0)
+    previous = tl.load(kv + (t - 1) * KV_STRIDE + d, inner & valid, 0)
+    previous_score = tl.load(score + (t - 1) * SCORE_STRIDE + d, inner & valid, 0)
     previous = tl.where(inner, previous, tl.load(partial + slot * 2 * D + d, valid, 0))
     previous_score = tl.where(
         inner, previous_score, tl.load(partial + (slot * 2 + 1) * D + d, valid, 0)
@@ -468,6 +470,8 @@ def _mu_commit_c2(
     committed,
     S: tl.constexpr,
     D: tl.constexpr,
+    KV_STRIDE: tl.constexpr,
+    SCORE_STRIDE: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
     r = tl.program_id(0)
@@ -481,8 +485,8 @@ def _mu_commit_c2(
         done = (position + 1) % 2 == 0
         d = tl.arange(0, BLOCK)
         valid = d < D
-        value = tl.load(kv + last * D + d, valid, 0)
-        value_score = tl.load(score + last * D + d, valid, 0)
+        value = tl.load(kv + last * KV_STRIDE + d, valid, 0)
+        value_score = tl.load(score + last * SCORE_STRIDE + d, valid, 0)
         tl.store(partial + slot * 2 * D + d, tl.where(done, 0, value), valid)
         tl.store(partial + (slot * 2 + 1) * D + d, tl.where(done, 0, value_score), valid)
         tl.store(committed + slot, position + 1)
@@ -522,12 +526,14 @@ class MuC2State(torch.nn.Module):
             or positions.shape != (n,)
         ):
             raise ValueError("LOCAL-PATCH 85: C2 requires FP32 projections")
-        result = torch.empty_like(kv, dtype=torch.float16)
+        result = kv.new_empty(kv.shape, dtype=torch.float16)
         complete = torch.empty(n, dtype=torch.bool, device=kv.device)
         if n:
+            kv = kv if kv.stride(1) == 1 else kv.contiguous()
+            score = score if score.stride(1) == 1 else score.contiguous()
             _mu_pool_c2[(n,)](
-                kv.contiguous(),
-                score.contiguous(),
+                kv,
+                score,
                 positions,
                 token_req,
                 qsl,
@@ -540,6 +546,8 @@ class MuC2State(torch.nn.Module):
                 self.err,
                 S=self.slots,
                 D=512,
+                KV_STRIDE=kv.stride(0),
+                SCORE_STRIDE=score.stride(0),
                 EPS=self.eps,
                 BLOCK=512,
                 TRAP=self.trap,
@@ -549,9 +557,11 @@ class MuC2State(torch.nn.Module):
 
     def commit_all(self, kv, score, positions, qsl, req_slot, num_reqs, token_req):
         if num_reqs:
+            kv = kv if kv.stride(1) == 1 else kv.contiguous()
+            score = score if score.stride(1) == 1 else score.contiguous()
             _mu_commit_c2[(num_reqs,)](
-                kv.contiguous(),
-                score.contiguous(),
+                kv,
+                score,
                 positions,
                 qsl,
                 req_slot,
@@ -560,6 +570,8 @@ class MuC2State(torch.nn.Module):
                 self.committed,
                 S=self.slots,
                 D=512,
+                KV_STRIDE=kv.stride(0),
+                SCORE_STRIDE=score.stride(0),
                 BLOCK=512,
             )
 

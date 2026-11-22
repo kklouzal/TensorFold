@@ -236,8 +236,8 @@ class Target:
     def _compress(self, ly, x, step):
         if ly.ratio == 1:
             return self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm)
-        xf = x.float()
-        values, scores = self._linear(xf, ly.comp_wkv), self._linear(xf, ly.comp_wgate)
+        # C2 kernel loads honor row strides, so splitting the paired GEMM has no device copy.
+        values, scores = self._linear(x.float(), ly.comp_wkv).split(512, dim=1)
         state = self.c2[ly.index]
         latent, _ = state(values, scores, step.positions, step.token_req, step.qsl, step.req_slot)
         state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)

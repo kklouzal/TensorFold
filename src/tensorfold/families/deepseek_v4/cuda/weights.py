@@ -328,8 +328,7 @@ class Layer:
     wo_a: object = None            # [1 group, 1024, 4096]
     wo_b: object = None            # [5120, 1024]
     sink: object = None            # [8] fp32
-    comp_wkv: object = None        # ratio 2: fp32 [512, 5120]; ratio 1: fp16
-    comp_wgate: object = None
+    comp_wkv: object = None        # ratio 2: FP32 [values; scores]; ratio 1: FP16 values
     comp_norm: object = None
     idx_wq_b: object = None        # [512, 1280]
     idx_proj: object = None        # [4, 5120]
@@ -420,7 +419,11 @@ def _load(L, shards, geometry, rank, device, layers):
             wdt = f32 if ly.ratio == 2 else torch.float16
             ly.comp_wkv = L.dense(p + "attn_compressor_kv.weight", dtype=wdt)
             if ly.ratio == 2:
-                ly.comp_wgate = L.dense(p + "attn_compressor_gate.weight", dtype=wdt)
+                gate = L.dense(p + "attn_compressor_gate.weight", dtype=wdt)
+                if ly.comp_wkv.shape != (512, g.hidden) or gate.shape != ly.comp_wkv.shape:
+                    raise ValueError(f"{p}: C2 requires matching 512-row value and gate projections")
+                ly.comp_wkv = torch.cat((ly.comp_wkv, gate))
+                del gate
             ly.comp_norm = L.floating(p + "attn_compressor_norm.weight", f32)
             ly.idx_wk = L.dense(p + "indexer.attn_k.weight")
             ly.idx_k_norm = L.floating(p + "indexer.k_norm.weight", f32)
