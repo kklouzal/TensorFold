@@ -132,10 +132,11 @@ def test_decode_window_ring_store_matches_post_attention_commit(requests, compre
 
 @pytest.mark.parametrize("rows,compressed,eps",
     [(1, False, 1e-20), (8, True, 1e-20), (32, True, 1e-20), (64, False, 1e-6)])
-def test_decode_window_rms_matches_separate_launch(rows, compressed, eps):
+@pytest.mark.parametrize("prepared", [False, True])
+def test_decode_window_rms_matches_separate_launch(rows, compressed, eps, prepared):
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import RING
     from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
-    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import prepare_decode_phases, rope_table
     from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
 
     device = "cuda"
@@ -144,6 +145,8 @@ def test_decode_window_rms_matches_separate_launch(rows, compressed, eps):
     value = torch.empty((rows, 512), device=device, dtype=torch.float16)
     weight = torch.rand(512, device=device, dtype=torch.float32, generator=rng).add_(0.5)
     positions = torch.tensor([127, 128, 4095, 16383, 16384], device=device).repeat((rows + 4) // 5)[:rows]
+    if prepared and rows == 1:
+        positions.fill_(16383)
     slots = torch.arange(rows, device=device, dtype=torch.int32)
     valid = torch.ones(rows, device=device, dtype=torch.bool)
     if rows > 1:
@@ -152,11 +155,16 @@ def test_decode_window_rms_matches_separate_launch(rows, compressed, eps):
         positions[-1] = 0
     live_rows = rows if rows == 1 else rows - 1
     table = rope_table(compressed=compressed)
+    if prepared:
+        other_table = rope_table(compressed=not compressed)
+        tables = (other_table, table) if compressed else (table, other_table)
     initial = torch.randn((rows + 1, RING, 512), device=device, generator=rng).half()
     old_ring, new_ring = initial.clone(), initial.clone()
 
     def combined():
-        return rope_qdq(value, positions, table, decode_ring=(new_ring, slots, valid), decode_norm=(weight, eps))
+        phase = prepare_decode_phases(positions, *tables)[int(compressed)] if prepared else None
+        return rope_qdq(value, positions, table, decode_ring=(new_ring, slots, valid),
+                        decode_norm=(weight, eps), phase=phase)
 
     value.zero_()
     stream = torch.cuda.Stream()

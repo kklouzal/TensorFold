@@ -114,7 +114,7 @@ class Shape:
         step = self.step
         self.req_slot[:self.count].copy_(self.staged[2])
         torch.index_select(e.slot_pages.table, 0, self.req_slot[:self.count], out=step.block_table)
-        state = t.begin(step)
+        state = t.begin(step, prepare_rope=self.index_context > t.window_rope.shape[0] - 1)
         t.index_context = self.index_context
         try:
             t.layers(state, t.units)
