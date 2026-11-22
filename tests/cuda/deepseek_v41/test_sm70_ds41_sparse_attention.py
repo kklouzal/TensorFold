@@ -247,3 +247,18 @@ def bench_decode_graphs(out_path):
 
 if __name__ == "__main__":
     (bench_decode_graphs if sys.argv[1:2] == ["--graphs"] else bench)(sys.argv[-1])
+
+
+@pytest.mark.parametrize("source,qscale", [(2, 0.5), (2, 4.0), (20, 0.5), (20, 4.0)])
+def test_packed_legacy_softmax_matches_gather_and_bmm(source, qscale):
+    args, kw = build([(97, 131), (819, 131)], source=source, compressed=True, qscale=qscale, seed=5120)
+    old = reference(args, kw)
+    new = fused(args, kw, legacy_softmax=True)
+    torch.cuda.synchronize()
+    assert torch.equal(old.view(torch.int16), new.view(torch.int16))
+
+
+def test_packed_legacy_softmax_rejects_window_only_geometry():
+    args, kw = build([(11, 8)], source=2, compressed=False)
+    with pytest.raises(RuntimeError, match="legacy softmax currently requires packed keys"):
+        fused(args, kw, legacy_softmax=True)
