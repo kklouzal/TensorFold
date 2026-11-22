@@ -229,6 +229,35 @@ def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     assert torch.equal(padded[:tokens], x.float()) and not padded[tokens:].any()
 
 
+@pytest.mark.parametrize("index,owner", [(0, 0), (129, 1), (1024, 7)])
+def test_single_sharded_head_row_uses_its_owner_and_preserves_bits(index, owner):
+    from tensorfold.families.deepseek_v4.cuda.target import Shard, Target
+
+    full = torch.arange(1025, dtype=torch.float16)[:, None].repeat(1, 2)
+    full[:, 0] = -0.0
+    reference = full[index:index + 1].float().view(torch.int32)
+    for rank in range(8):
+        shard = Shard.of(len(full), rank, 8)
+        result = shard.take(full)
+
+        def broadcast(rows, *, root):
+            assert root == owner and rows.shape == (1, 2)
+            if rank == root:
+                assert rows.view(torch.int16).tolist() == full[index:index + 1].view(torch.int16).tolist()
+                assert rows.untyped_storage().data_ptr() != result.untyped_storage().data_ptr()
+            rows.copy_(full[index:index + 1])
+
+        target = object.__new__(Target)
+        target.w = SimpleNamespace(layers=[], head=None, rank=rank)
+        target.c = SimpleNamespace(world=SimpleNamespace(broadcast=broadcast))
+        target._linear = lambda rows, _head: rows
+        state = {"next": 0, "result": result, "shard": shard}
+        logits = target.end(state, index)
+        assert torch.equal(logits.view(torch.int32), reference)
+        with pytest.raises(ValueError, match="requires a live sequence-parallel row"):
+            target.end(state, len(full))
+
+
 def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch):
     """K15: the column-sharded Engram projection needs every row on every rank; the gate takes the shard's rows."""
     from tensorfold.families.deepseek_v4.cuda import target as T
