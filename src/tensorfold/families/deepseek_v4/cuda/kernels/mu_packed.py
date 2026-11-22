@@ -92,6 +92,7 @@ RING = 128
 WINDOW = 128
 # VLLM_LOCAL_DS41_MU_PACKED_BLOCKS at its production value (unset: "4").
 DECODE_BLOCKS = 4
+ATTEND_PASS_ROWS = 64
 
 
 class PackedLayout:
@@ -605,26 +606,31 @@ def select_positions(
 
 def attend(
     query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-    layout=None, source=None, topk=None, tokens_per_pass=64,
+    layout=None, source=None, topk=None, tokens_per_pass=ATTEND_PASS_ROWS, first=0, out=None,
 ):
     """Patch 87's _attend without its vLLM glue: sparse attention output [T, heads, 512] FP16.
 
     Per pass of tokens_per_pass tokens: gather_attention (window keys from `window` / the slot ring,
     compressed keys unpacked from the token's own pages), then attention_ops._attend_fused (scale 512**-0.5,
-    attn_sink; VLLM_V41_ATTN_FUSED=1, the production default)."""
-    result = torch.empty_like(query)
+    attn_sink; VLLM_V41_ATTN_FUSED=1, the production default).
+
+    Starting at a later pass preserves preceding rows in the supplied output.
+    """
+    if not 0 <= first <= query.shape[0] or (first and (out is None or first % tokens_per_pass)):
+        raise ValueError("partial packed attention requires an output buffer and a valid pass boundary")
+    result = torch.empty_like(query) if out is None else out
     count = topk.shape[1] if cache is not None else 0
     width = WINDOW + count
-    for first in range(0, query.shape[0], tokens_per_pass):
-        last = min(first + tokens_per_pass, query.shape[0])
-        n, heads = last - first, query.shape[1]
+    for start in range(first, query.shape[0], tokens_per_pass):
+        last = min(start + tokens_per_pass, query.shape[0])
+        n, heads = last - start, query.shape[1]
         keys = torch.empty(n, width, 512, dtype=torch.float16, device=query.device)
         unused = torch.empty(n, width, dtype=torch.bool, device=query.device)
         gather_attention(
-            keys, unused, first, last, positions, step.valid, step.token_req,
+            keys, unused, start, last, positions, step.valid, step.token_req,
             step.qsl, req_slot, window_ring, window, cache=cache,
             block_table=block_table, layout=layout, layer=source, topk=topk,
         )
         scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
-        _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)
+        _attend_fused(query[start:last], keys, unused, 512**-0.5, sink, result[start:last], scores)
     return result

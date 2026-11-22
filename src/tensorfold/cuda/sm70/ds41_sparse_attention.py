@@ -63,7 +63,19 @@ def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache
         ratio, c_offset, block_size = 1, 0, 1
     ext = extension()
     impl = ext.attend_legacy_softmax if legacy_softmax else ext.attend
+    last = query.shape[0]
+    if legacy_softmax:
+        from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
+
+        # A singleton tail can use a different cuBLAS accumulation order.
+        # Preserve its legacy pass and its original KV metadata.
+        if last % mu_packed.ATTEND_PASS_ROWS == 1:
+            last -= 1
     impl(out, query, window_ring, window, step.qsl, req_slot, cache if compressed else None,
          block_table if compressed else None, positions, step.valid, step.token_req,
-         topk if compressed else None, sink, SCALE, block_size, ratio, c_offset, 0, query.shape[0])
+         topk if compressed else None, sink, SCALE, block_size, ratio, c_offset, 0, last)
+    if last != query.shape[0]:
+        mu_packed.attend(query, positions, step, req_slot, window_ring, window, sink, cache=cache,
+                         block_table=block_table, layout=layout, source=source, topk=topk,
+                         first=last, out=out)
     return out

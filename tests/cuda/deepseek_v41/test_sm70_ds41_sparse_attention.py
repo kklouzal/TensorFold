@@ -264,10 +264,14 @@ def test_packed_legacy_softmax_rejects_window_only_geometry():
         fused(args, kw, legacy_softmax=True)
 
 
-def test_packed_legacy_softmax_preserves_resumed_long_prefill():
+@pytest.mark.parametrize("source,rows,reduced_precision", [
+    (2, 1025, True), (2, 1025, False), (2, 1024, False), (2, 1026, False), (20, 1025, False),
+])
+def test_packed_legacy_softmax_preserves_resumed_long_prefill(monkeypatch, source, rows, reduced_precision):
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
-    args, kw = build([(4096, 1025)], source=2, compressed=True, seed=580)
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction", reduced_precision)
+    args, kw = build([(4096, rows)], source=source, compressed=True, seed=580)
     q, positions, step, slots, ring, window, sink = args
     step.positions, step.req_slot = positions, slots
     old = reference(args, kw)
