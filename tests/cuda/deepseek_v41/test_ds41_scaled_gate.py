@@ -34,8 +34,9 @@ def test_small_router_batches_keep_original_bits(per_expert):
         assert torch.equal(got.view(torch.int32), expected.view(torch.int32))
 
 
-def test_router_continues_to_use_original_storage_when_scaling_cannot_preserve_it():
-    weight = torch.tensor([[1, 2 ** -30], [1, 0]], device="cuda", dtype=torch.bfloat16)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_router_keeps_unsupported_storage(dtype):
+    weight = torch.tensor([[1, 2 ** -30], [1, 0]], device="cuda", dtype=dtype)
     packed, inverse = _pack_router_gate(weight)
     assert packed is weight
     assert inverse is None

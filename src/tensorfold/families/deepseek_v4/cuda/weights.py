@@ -37,9 +37,12 @@ ENGRAM_ROW_BYTES = 144                   # 256 IQ4_NL values
 
 
 def _pack_router_gate(value):
-    """Try one reversible FP16 representation of this gate, with an exact inverse scale."""
+    """Try a reversible two-byte format for an exact BF16 gate bank."""
     import torch
 
+    # Keep the original 32-bit storage and load geometry for wider coefficients.
+    if value.dtype != torch.bfloat16:
+        return value, None
     source = value.float()
     halves = torch.finfo(torch.float16)
 
