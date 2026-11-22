@@ -135,13 +135,15 @@ def _rotate(
     HEADS: tl.constexpr,
     D: tl.constexpr,
     INVERSE: tl.constexpr,
+    INPLACE: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
     token, head = tl.program_id(0), tl.program_id(1)
-    col = tl.arange(0, BLOCK)
     base = (token * HEADS + head) * D
-    nonrotary = col < D - 64
-    tl.store(out + base + col, tl.load(x + base + col, nonrotary, 0), nonrotary)
+    if not INPLACE:
+        col = tl.arange(0, BLOCK)
+        nonrotary = col < D - 64
+        tl.store(out + base + col, tl.load(x + base + col, nonrotary, 0), nonrotary)
     i = tl.arange(0, 32)
     position = tl.load(positions + token).to(tl.int64)
     if position < LENGTH:
@@ -189,8 +191,9 @@ def apply_rope(x, positions, table, *, inverse=False, inplace=False):
         HEADS=x.shape[1],
         D=x.shape[-1],
         INVERSE=inverse,
+        INPLACE=inplace,
         BLOCK=triton.next_power_of_2(x.shape[-1]),
-        num_warps=4,
+        num_warps=1 if inplace else 4,
         enable_fp_fusion=False,
     )
     return result.view(original_shape)
