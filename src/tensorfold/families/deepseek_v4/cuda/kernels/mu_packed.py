@@ -20,7 +20,7 @@
 #   without the FP16 rounding, so the cross-rank sum is FP32 and the caller rounds once; an FP16 `out` keeps
 #   the overlay's store bit for bit (store dtype = out element type). Index heads 4 (TP8) already fit: the
 #   head rows are padded to HB = max(16, next_pow2(H)) masked rows for tl.dot (overlay code, unchanged).
-# - The overlay's private copy of attention_ops._e2m1_bits (identical body) is imported instead.
+# - Decode scoring uses a shared exact packed FP16 expansion for the unscaled E2M1 pair.
 # - Lint-only source edits: range(0, n) -> range(n) for the 0/1-trip loops (identical Triton loop).
 # - Triton 3.2: no rewrite was needed.
 # - select_positions (ds41-short, K36): a prefill request's live length comes from the host (step.prefill's 4th
@@ -73,7 +73,7 @@ Imports the vendored kv_pack and attention_ops (TensorFold package) at module lo
 
 import torch
 
-from .attention_ops import (ROW_SPLIT_MIN, _attend_fused, _e2m1_bits, _unpack_i_block, select_compressed_positions,
+from .attention_ops import (ROW_SPLIT_MIN, _attend_fused, _unpack_i_block, select_compressed_positions,
                             select_rows_split)
 from .kv_pack import (
     C_ROW,
@@ -81,6 +81,7 @@ from .kv_pack import (
     pack_c_group,
     pack_i_group,
     unpack_c_row,
+    unpack_index_pair,
 )
 from .mu_topk import topk as _topk
 from .triton_utils import fma_dot, jit, tl, triton
@@ -264,13 +265,8 @@ def _pk_index_scores(
                 qv = qv0 if g == 0 else (qv1 if g == 1 else (qv2 if g == 2 else qv3))
                 byte = tl.load(
                     base[:, None] + g * 16 + b16[None, :], inside[:, None], 0
-                ).to(tl.int32)
-                lo = _e2m1_bits(byte & 7) | (((byte >> 3) & 1).to(tl.uint32) << 31)
-                hi = _e2m1_bits((byte >> 4) & 7) | (((byte >> 7) & 1).to(tl.uint32) << 31)
-                pair = tl.join(
-                    lo.to(tl.float32, bitcast=True), hi.to(tl.float32, bitcast=True)
                 )
-                kv = tl.reshape(pair, (BN, 32)).to(tl.float16)  # unscaled E2M1, exact
+                kv = tl.reshape(unpack_index_pair(byte), (BN, 32))
                 piece = fma_dot(qv, tl.trans(kv))
                 exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
                 acc += piece * (exponent << 23).to(tl.float32, bitcast=True)[None, :]
