@@ -44,10 +44,14 @@ def build(lengths, width, seed, RATIO=4):
 
 
 @pytest.mark.parametrize("lengths,width,RATIO", [((16384, 9000, 2049, 300, 64), 8192, 4), ((4096, 4093, 2052), 2048, 4),
-                                                ((16384, 12000, 600), 32768, 1), ((16384, 16000), 16384, 2)])
+                                                ((16384, 12000, 600), 32768, 1), ((16384, 16000), 16384, 2),
+                                                ((31, 32, 33, 63, 64, 65, 479, 480, 481, 1023, 1024), 1024, 1)])
 def test_sharded_indexer(lengths, width, RATIO):
     layout, cache, table, q, w, pos, valid, req = build(lengths, width, len(lengths), RATIO)
     rows = len(lengths)
+    sentinel = -73.5 if width == 1024 else 0.0
+    if width == 1024:
+        valid[1] = False
     partial = torch.zeros(rows, width, dtype=torch.float32, device=DEVICE)
     for r in range(8):
         part = torch.zeros(rows, width, dtype=torch.float32, device=DEVICE)
@@ -59,18 +63,26 @@ def test_sharded_indexer(lengths, width, RATIO):
     index_topk(ref, ref_scores, pos, valid, RATIO, 512)
 
     part = width // 8
-    shards = torch.zeros(8, rows, part, dtype=torch.float16, device=DEVICE)
+    shards = torch.full((8, rows, part), sentinel, dtype=torch.float16, device=DEVICE)
+    tiled = torch.full_like(shards, sentinel)
     blocks = part // ish.BN
     for r in range(8):
         ish._shard_scores[(rows, triton.cdiv(blocks, 4))](
             q, w, cache, table, pos, valid, req, shards[r], part, table.stride(0), r, PAGE=layout.page_bytes,
             BLOCK_SIZE=BLOCK, RATIO=RATIO, OFFSET=layout.regions[0][3], H=32, BN_=ish.BN, BLOCKS=4, WORLD_=8,
             num_warps=8)
-    got = ish.select_gathered(shards, pos, valid, RATIO)
+        ish._shard_scores[(rows, triton.cdiv(part // ish.SCORE_TILE, ish.TILES_PER_CTA))](
+            q, w, cache, table, pos, valid, req, tiled[r], part, table.stride(0), r, PAGE=layout.page_bytes,
+            BLOCK_SIZE=BLOCK, RATIO=RATIO, OFFSET=layout.regions[0][3], H=32, BN_=ish.BN, BLOCKS=ish.TILES_PER_CTA,
+            WORLD_=8, SCORE_TILE_=ish.SCORE_TILE, num_warps=8)
+    assert torch.equal(tiled.view(torch.int16), shards.view(torch.int16))
+    if width == 1024:
+        assert bool((tiled[:, 1] == sentinel).all())
+    got = ish.select_gathered(tiled, pos, valid, RATIO)
     # the sharded scores in global order
     flat = shards.view(8, rows, blocks, ish.BN).permute(1, 2, 0, 3).reshape(rows, width)
     n = torch.clamp((pos + 1) // RATIO, max=width)
-    live = torch.arange(width, device=DEVICE)[None, :] < n[:, None]
+    live = valid[:, None] & (torch.arange(width, device=DEVICE)[None, :] < n[:, None])
     differ = live & (flat.view(torch.int16) != ref_scores.view(torch.int16))
     ulps = (flat.float().view(torch.int32) - ref_scores.float().view(torch.int32)).abs()
     assert int(differ.sum()) <= max(1, int(live.sum()) // 100), "head-sum reorder changes more than 1% of scores"
