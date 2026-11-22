@@ -6,7 +6,8 @@ each, and the FP32 gate projection for 7..64 rows.
 biased top-k, renormalized) plus ``Target.moe``'s EP2 mapping in the same program: global expert id -> this rank's
 local id (``id - first``), rows routed elsewhere -> local id 0 with weight 0.0. It replaces route_topk and nine
 elementwise launches (int64 -> int32, subtract, two compares, and, two selects, contiguous, FP32 copy) with the
-same bits: the probabilities are the same FP32 expression, the mapping is integer compare/select.
+same bits: a lexicographic reduction returns the largest key, lowest tied index and its unbiased score.
+The probability expression and the integer EP mapping remain the same.
 
 ``add_halves``: FP32 ``a.float() + b.float()`` of two FP16 [rows, cols] tensors (the routed + shared expert sum
 before the cross-rank sum): one launch for two converting copies and an add, the same FP32 add.
@@ -32,6 +33,13 @@ HC_ROWS = 16
 
 
 @jit
+def _select_route(a_key, a_index, a_score, b_key, b_index, b_score):
+    take_a = (a_key > b_key) | ((a_key == b_key) & (a_index < b_index))
+    return (tl.where(take_a, a_key, b_key), tl.where(take_a, a_index, b_index),
+            tl.where(take_a, a_score, b_score))
+
+
+@jit
 def _route_local(logits, bias, local, weights, first, count, E: tl.constexpr, K: tl.constexpr,
                  SCALE: tl.constexpr, BLOCK: tl.constexpr):
     t = tl.program_id(0)
@@ -42,13 +50,17 @@ def _route_local(logits, bias, local, weights, first, count, E: tl.constexpr, K:
     soft = tl.where(g > 20.0, g, tl.log(1.0 + tl.exp(tl.minimum(g, 20.0))))
     score = tl.sqrt(soft)
     key = tl.where(valid, score + tl.load(bias + e, valid, 0.0), float("-inf"))
+    # FP32 maximum ignores NaN keys. If no lane equals the maximum, the old index
+    # reduction chose BLOCK and the masked score sum was +0.
+    ordered = key == key
+    index_by_lane = tl.where(ordered, e, BLOCK)
+    raw_score = tl.where(ordered, score, 0.0)
+    key = tl.where(ordered, key, float("-inf"))
     k = tl.arange(0, 8)
     chosen = tl.zeros((8,), tl.int32)
     values = tl.zeros((8,), tl.float32)
     for j in tl.static_range(K):
-        best = tl.max(key, 0)
-        index = tl.min(tl.where(key == best, e, BLOCK), 0)
-        value = tl.sum(tl.where(e == index, score, 0.0), 0)
+        _, index, value = tl.reduce((key, index_by_lane, raw_score), 0, _select_route)
         chosen = tl.where(k == j, index, chosen)
         values = tl.where(k == j, value, values)
         key = tl.where(e == index, float("-inf"), key)
