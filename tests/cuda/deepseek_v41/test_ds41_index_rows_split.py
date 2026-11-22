@@ -95,7 +95,7 @@ def test_prefill_index_packets_preserve_fp16_words(tokens, rank):
         assert torch.equal(send[0].view(torch.int16), packet(rank, peer))
         recv[0].view(torch.int16).copy_(packet(peer, rank))
 
-    query, weights = ops.exchange_prefill_index(
+    query, weights = ops._exchange_prefill_index(
         q[:, rank * 4:rank * 4 + 4].view(torch.float16), w[:, rank * 4:rank * 4 + 4].view(torch.float16),
         rank, groups, exchange,
     )

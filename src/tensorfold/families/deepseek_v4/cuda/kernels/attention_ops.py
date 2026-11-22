@@ -265,8 +265,8 @@ def _unpack_prefill_index(received, q, w, LOCAL_ROWS):
     tl.store(w + (row * 8 + source) * 4 + heads, tl.load(packet + 512 + heads))
 
 
-def exchange_prefill_index(q, weights, rank, groups, exchange):
-    """Rank-major head packets for this rank's interleaved rows. No arithmetic or rank reorder."""
+def _exchange_prefill_index(q, weights, rank, groups, exchange):
+    """TP8/4-head FP16 packets for this rank's rows, with source-rank head order preserved."""
     count = groups * _ROW_GROUP
     send = torch.empty(8, count, 520, dtype=torch.float16, device=q.device)
     received = torch.empty_like(send)
@@ -291,8 +291,9 @@ def exchange_prefill_index(q, weights, rank, groups, exchange):
 def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_position, rank, world, all_gather,
                       top_k=512, query_exchange=None):
     """select_compressed_positions for one prefill request with its rows split over the ``world`` ranks instead
-    of its heads (patch 180): each rank receives every rank's 4 index heads for its rows (one all-gather of the
-    [rows, 4, 128] queries and [rows, 4] weights), scores all 32 heads for its rows only, trimmed to each tile's
+    of its heads (patch 180): each rank receives every rank's four index heads for its rows. Query and weight
+    inputs use a row-directed exchange when admitted, otherwise the original gather/reorder. It scores all
+    32 heads for its rows only, trimmed to each tile's
     longest causal row, combines them in one pass (``_pf_combine``) and takes the same index_topk; the [rows,
     512] selections are all-gathered. No [rows, keys] score all-reduce. Rows are interleaved over the ranks in
     groups of 32. The positions of the request's rows are ``first_position + i`` (a prompt chunk).
@@ -323,7 +324,7 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
         return mine.permute(order).reshape(groups * _ROW_GROUP, world * heads, *x.shape[2:])
 
     if query_exchange is not None and world == 8 and heads == 4 and weights.dtype == torch.float16:
-        mine_q, mine_w = exchange_prefill_index(q, weights, rank, groups, query_exchange)
+        mine_q, mine_w = _exchange_prefill_index(q, weights, rank, groups, query_exchange)
     else:
         mine_q, mine_w = exchange(q), exchange(weights).contiguous()
     rows = [g * unit + rank * _ROW_GROUP + i for g in range(groups) for i in range(_ROW_GROUP)]
