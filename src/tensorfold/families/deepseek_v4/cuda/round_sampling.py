@@ -23,7 +23,11 @@ import torch
 from tensorfold.cuda.sampling import (MARGIN, MASS, NUCLEUS, _draw_support, _group_choose, _group_packet, _shares,
                                       _support, one_rank, score_flags, validate_rows)
 
+from .kernels.triton_utils import jit, on_triton_device, tl, triton
+from .weights import Geometry, WORLD
+
 GREEDY, TOPK, NUCLEUS_KIND, FORCED = "greedy", "topk", "nucleus", "forced"
+SHARD_VOCAB = Geometry.vocab // WORLD
 
 
 def plain(s) -> bool:
@@ -37,10 +41,73 @@ def needs_row(s) -> bool:
     return not plain(s) and not (s.forced is not None and s.probabilities is None)
 
 
+@jit
+def _first_max(a, ai, b, bi):
+    # Match the value-and-index reduction: first NaN, otherwise first numerical maximum.
+    a_nan = a != a
+    b_nan = b != b
+    take_a = tl.where(a_nan, ~b_nan | (ai < bi), (a > b) | ((a == b) & (ai < bi)))
+    return tl.where(take_a, a, b), tl.where(take_a, ai, bi)
+
+
+@jit
+def _store_compact(packet, row, value, index, vocab_base):
+    tl.store(packet + row * 3, value)
+    tl.store(packet + row * 3 + 1, (index + vocab_base).to(tl.float32))
+    tl.store(packet + row * 3 + 2, ((value != value) | (value == float("inf"))).to(tl.float32))
+
+
+@jit
+def _compact_tiles(
+    local, partial_values, partial_indices, packet, vocab_base,
+    WIDTH: tl.constexpr, TILE: tl.constexpr, COUNT: tl.constexpr,
+):
+    row, tile = tl.program_id(0), tl.program_id(1)
+    index = tile * TILE + tl.arange(0, TILE)
+    values = tl.load(local + row * WIDTH + index, index < WIDTH, float("-inf")).to(tl.float32)
+    value, winner = tl.reduce((values, index), 0, _first_max)
+    if COUNT == 1:
+        _store_compact(packet, row, value, winner, vocab_base)
+    else:
+        tl.store(partial_values + row * COUNT + tile, value)
+        tl.store(partial_indices + row * COUNT + tile, winner)
+
+
+@jit
+def _compact_merge(values, indices, packet, vocab_base, COUNT: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    col = tl.arange(0, BLOCK)
+    score = tl.load(values + row * COUNT + col, col < COUNT, float("-inf"))
+    index = tl.load(indices + row * COUNT + col, col < COUNT, 0x7fffffff)
+    best, winner = tl.reduce((score, index), 0, _first_max)
+    _store_compact(packet, row, best, winner, vocab_base)
+
+
+def _compact_packet_tiled(local, rank, tile=1024):
+    rows, width = local.shape
+    count = triton.cdiv(width, tile)
+    packet = torch.empty((rows, 3), dtype=torch.float32, device=local.device)
+    if count == 1:
+        values = indices = packet
+    else:
+        values = torch.empty((rows, count), dtype=torch.float32, device=local.device)
+        indices = torch.empty((rows, count), dtype=torch.int32, device=local.device)
+    _compact_tiles[(rows, count)](local, values, indices, packet, rank * width,
+                                  WIDTH=width, TILE=tile, COUNT=count, num_warps=4 if count > 1 else 8)
+    if count > 1:
+        _compact_merge[(rows,)](values, indices, packet, rank * width,
+                                COUNT=count, BLOCK=triton.next_power_of_2(count), num_warps=1)
+    return packet
+
+
 def compact_packet(local: torch.Tensor, rank: int) -> torch.Tensor:
     """This rank's [rows, 3] FP32 packet of its contiguous vocabulary shard ``local`` [rows, vocab / world]: the
     maximum, its first column as a global ID (torch.max's documented first-maximum rule; IDs < 2**24 are exact
     in FP32) and a NaN/+inf flag."""
+    if (local.ndim == 2 and local.shape[0] and local.shape[1] == SHARD_VOCAB and type(rank) is int
+            and 0 <= rank < WORLD and local.dtype in (torch.float16, torch.float32)
+            and local.is_contiguous() and on_triton_device(local)):
+        return _compact_packet_tiled(local, rank)
     values, index = local.max(dim=-1)
     bad = (torch.isnan(local) | torch.isposinf(local)).any(dim=-1)
     return torch.stack([values, (index + rank * local.shape[1]).float(), bad.float()], -1).contiguous()
