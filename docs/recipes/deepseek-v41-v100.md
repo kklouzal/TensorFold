@@ -49,11 +49,11 @@ registered Engram table.
   all-gathers and an LL row all-reduce for small sums, a compact device greedy argmax with batched round sampling
   (one host wait per round), and expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row
   op) below 128 rows.
-- Prefill: the friend's TurboMind lattice grouped GEMMs for routed experts at 128 or more rows. EM3 is faster up to
-  about 320 rows, but its Q8_1 activations are less accurate, so the lattice keeps those chunks. They use TensorFold's
-  exact weight decode with FP32 gate/up, which is bitwise equal to the earlier grouped op. The friend's FP16 lattice
-  arithmetic was removed because it had 2.6x the operator error. Prefill also uses fused sparse attention (the
-  friend's patch 181 at 8 heads per rank) and dmv13 dense GEMMs with exact FP32 Q5_K restore coefficients.
+- Prefill: each routed-expert forward with 128–1,024 rows reads the original GGUF expert weights directly, using
+  the same exact arithmetic as the TurboMind lattice. Larger forwards retain the canonical lattice path.
+  Both exact paths keep FP32 gate and up projection results before SwiGLU. The Q8_1 activation path remains
+  selected below 128 rows. Prefill also uses fused sparse attention (the friend's patch 181 at 8 heads per rank)
+  and dmv13 dense GEMMs with exact FP32 Q5_K restore coefficients.
 - Scheduling: decode runs during prefill in automatic layer groups under the 175 ms policy, with half-layer prompt
   units.
 - Prefix cache: points are kept only at V4.1 message boundaries; 8192-token chunk ends are not kept. The newest
@@ -85,6 +85,33 @@ uncertainty unresolved.
 
 All admitted TensorFold replies streamed concurrently. Whole-run output rose in all ten cells, while median
 per-user decode was lower in seven. The largest observed TensorFold token gap was 260.8 ms at C24 4K.
+
+### Direct routed prefill experts
+
+On SC117 at 180 W, image `67b43e682057`, `--parallel 32 --context 65536 --prefix-host-bytes 16G`, four
+independent processes compared the published `1c093114` build with `2394c8a7` in A/B/B/A order. The short HTTP
+test used greedy one-token completions over cold token-ID prompts and over prompts with a verified 4,096-token
+cached prefix. At 128, 256, 512, 768, 1,023 and 1,024 uncached rows, equal weighting of cold and resumed cases
+gave 12.04% lower time to first token (95% session interval 11.66–12.41% lower). All 360 short responses matched
+by output hash. Seven independent native operator tests and 25 eight-rank full-logit comparisons passed, with
+bitwise logits in the covered forward cases.
+
+The same sessions ran all 10 greedy 4K/16K serving cells. C1 4K median decode went from 71.106 to 70.893 tok/s,
+a 0.30% loss (familywise interval 0.17–0.43% lower) accepted for the short-prefill gain. C1 16K's point estimate
+was 0.32% lower and its familywise interval included no change. The aggregate prefill and decode intervals
+also included no change. The largest cell p99 token gap on the candidate was 177.7 ms, and the reported
+text KV pool held 7,775,360 tokens in every session. A warm-extension candidate was ready in 50 s, compared with
+55–56 s for the ordered reference sessions. The other candidate session took 150 s, including a 98.1 s build
+of the unchanged small-gather extension. These measurements cover the stated greedy workloads and configuration.
+
+In a separate `--vision` A/B pair, the first 16K prompt started while 23 other requests were decoding. The
+background p99 token gap was 189.8 ms on the control and 183.7 ms on the candidate. Three subsequent mixes of eight
+128–1,024-row prompts with one live decoder measured 15.77% higher aggregate prefill and 16.38% lower
+per-request TTFT (geometric means). The observed maximum token gap within those prefill windows was
+196.1/164.2/164.8 ms for the control and 193.6/192.7/193.8 ms for the candidate. With fewer than 100 gaps per
+window and one server process per arm, these samples describe pacing in those workloads. Both builds passed
+all seven image checks, served both extreme 1,024-token image orientations, and reported the same
+6,677,248-token vision KV pool.
 
 ## Quality gate
 

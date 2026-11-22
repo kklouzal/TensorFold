@@ -18,6 +18,13 @@ the numerical contract before comparing speed. Quantization options have their
 own explicit quality tradeoffs; changing an optimization must not silently
 change the user's selected precision or sampling policy.
 
+## DeepSeek V4.1 direct prefill experts
+
+The [DeepSeek V4.1 recipe](recipes/deepseek-v41-v100.md#direct-routed-prefill-experts) records short and prefix-resumed
+HTTP measurements and the 10-cell decode comparison on eight V100s. The tested configuration used the GSQ-RCO
+IQ2_XXS backbone and host-mapped IQ4_NL Engram, image `67b43e682057`, and greedy sampling at 65,536 tokens and
+32 streams. Source `2394c8a7` is the measured direct-prefill implementation and `1c093114` is its control.
+
 ## Gemma 4 five-row SM70 decode
 
 The [2026-11-15 Gemma checkpoint](gemma4-sm70-throughput-20261115.md#five-row-decode-follow-up)
