@@ -459,8 +459,7 @@ def test_a_chunk_measurement_unread_when_the_next_chunk_starts_is_kept(monkeypat
     assert all(ms == pytest.approx([10.0] * 8, abs=0.5) for _, ms in read)
 
 
-@pytest.mark.parametrize("context", [1025, 65536])
-def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch, context):
+def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     """The first prompt forward of the process carries first-use host stalls on its first units (kernel loads and
     compiles, library handles, allocator growth). Timed as the Decoder's first cost sample (the small anchor that
     4096-row chunks were planned from in a session without short prompts), it cut unit 0 and unit 1 alone and then,
@@ -473,7 +472,6 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch, co
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     e = object.__new__(E.DS41Engine)
     e.rank, e.tower, e.geometry, e.layer_marks = 0, None, SimpleNamespace(bos=0), None
-    e.context, e.prompt_rows = context, 8192
     from tensorfold.families.deepseek_v4.cuda.startup import Timeline
     e.timeline = Timeline(0)                # the startup phase clock _warm reports into (ds41-start)
     prompts = []
@@ -486,14 +484,43 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch, co
             return other.at - self.at
 
     def step(entries, ids, rows, stop=0):
-        count = entries[0][2]
-        if count > 1:
-            first = not any(n == count for n, _ in prompts)
-            prompts.append((count, e.layer_marks is not None))
+        if entries[0][2] > 1:
+            first = not prompts
+            prompts.append(e.layer_marks is not None)
             if e.layer_marks is not None:            # first-use stalls inflate the first forward's first units
                 e.layer_marks.append((0, [Event(t) for t in ([0, 900, 1800] if first else [0, 2, 4])]))
     e._step, e._attach, e._detach = step, lambda slot, tokens: None, lambda slot: None
     e._warm()
-    sizes = [256] if context == 1025 else [256, 1025]
-    assert prompts == [(size, timed) for size in sizes for timed in (False, True)]
-    assert e.warm_unit_samples == [(size, [2, 2]) for size in sizes]
+    assert prompts[0] is False and prompts.count(True) == 1
+    assert e.warm_unit_ms[1] == [2, 2]
+
+
+@pytest.mark.parametrize(("context", "prompt_rows", "expected"), [
+    (128, 8192, []),
+    (1025, 8192, [256]),
+    (65536, 128, [128]),
+    (65536, 8192, [256, 1025]),
+])
+def test_after_capture_prefill_warms_reachable_paths(monkeypatch, context, prompt_rows, expected):
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from tensorfold.families.deepseek_v4.cuda.startup import Timeline
+
+    e = object.__new__(DS41Engine)
+    e.context, e.prompt_rows = context, prompt_rows
+    e.geometry, e.timeline = SimpleNamespace(bos=0), Timeline(0)
+    calls = []
+
+    def step(entries, ids, logits):
+        (slot, start, count), = entries
+        assert slot == start == 0 and len(ids) == count and not logits
+        calls.append(("forward", count))
+
+    e._step = step
+    e._attach = lambda slot, count: calls.append(("attach", count))
+    e._detach = lambda slot: calls.append(("detach", slot))
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: calls.append(("sync", None)))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append(("release", None)))
+    e._warm_direct_prefill()
+    work = [(kind, value) for rows in expected
+            for kind, value in (("attach", rows), ("forward", rows), ("detach", 0))]
+    assert calls == (work + [("sync", None), ("release", None)] if work else [])

@@ -186,7 +186,7 @@ class DS41Engine:
         # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
         with clock.phase("lattice-ws"):
-            lattice = ds41_lattice_moe.Workspace(device)
+            lattice = ds41_lattice_moe.Workspace(device, direct_max_rows=0)
             torch.cuda.synchronize()
         free = torch.cuda.mem_get_info()[0]
         mine = torch.tensor([free], dtype=torch.int64, device=device)
@@ -249,6 +249,10 @@ class DS41Engine:
         elif rank == 0:
             print("[tensorfold] DeepSeek-V4.1 SM70: eager decode (" +
                   ("graphs disabled)" if not graphs else "TENSORFOLD_DS41_ENGRAM_TRACE set)"), flush=True)
+        # Preserve the canonical-only work and allocation order up to decode graph capture. Prepare the newly
+        # enabled direct path on the scratch slot before startup admits any requests.
+        lattice.direct_max_rows = ds41_lattice_moe.DIRECT_MAX_ROWS
+        self._warm_direct_prefill()
         with clock.phase("pipes"):
             self.pipes = ControlPipes(self.comm.store, rank, tp, timeout_s=PIPE_TIMEOUT)
         if rank == 0 and sorted(self.pipes.piped()) != list(range(1, tp)):
@@ -289,10 +293,8 @@ class DS41Engine:
                 raise
 
     def _warm(self):
-        """Startup, every rank, no control frames: build the native extensions and compile the forward's Triton
-        kernels on slot 0. Exercise each reachable grouped-experts path before serving so the first large prompt
-        does not pay for canonical transcode and workspace setup between live decode rounds. Slot 0 is reset by
-        its next attach.
+        """Startup, every rank, no control frames. Warm canonical grouped experts, the remaining prompt kernels
+        and one decode row before graph capture. Slot 0 is reset by its next attach.
 
         The Decoder's first per-unit cost sample is timed on a second identical chunk: the first one's units carry
         the process's first-use host stalls (kernel loads and compiles, library handles, allocator growth; seconds
@@ -308,31 +310,44 @@ class DS41Engine:
             ds41_sparse_attention.prepare()
             onecat_ds41.prepare()
         warm_started = time.perf_counter()
-        small_rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
-        canonical_rows = ds41_lattice_moe.DIRECT_MAX_ROWS + 1
-        warm_rows = [small_rows]
-        if canonical_rows <= min(self.prompt_rows, self.context - 1):
-            warm_rows.append(canonical_rows)
-        self.warm_unit_samples = []
+        rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
         with torch.inference_mode():
-            for rows in warm_rows:
-                self._attach(0, rows + 1)
-                self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
-                self._attach(0, rows + 1)
-                self.layer_marks = [] if self.rank == 0 else None
-                self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
-                if self.layer_marks is not None:
-                    torch.cuda.synchronize()
-                    (_, events), = self.layer_marks
-                    self.warm_unit_samples.append(
-                        (rows, [before.elapsed_time(after) for before, after in zip(events, events[1:])]))
-                self.layer_marks = None
+            self._attach(0, rows + 1)
+            self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
+            self._attach(0, rows + 1)
+            self.layer_marks = [] if self.rank == 0 else None
+            self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
+            if self.rank == 0:          # the Decoder's first per-unit prompt cost sample (ms at ``rows`` rows)
+                torch.cuda.synchronize()
+                (_, events), = self.layer_marks
+                self.warm_unit_ms = (rows, [events[j - 1].elapsed_time(events[j]) for j in range(1, len(events))])
+            self.layer_marks = None
             self._step([(0, rows, 1)], [self.geometry.bos], [0])
             self._detach(0)
             if self.tower is not None:
                 self._warm_tower()
         torch.cuda.synchronize()
         clock.add("warm-forward", warm_started, time.perf_counter() - warm_started)
+
+    def _warm_direct_prefill(self):
+        """Prime direct and sequence-sharded canonical prefill after decode graph addresses are fixed."""
+        import torch
+        from tensorfold.cuda.sm70 import ds41_lattice_moe
+
+        bound = min(self.prompt_rows, self.context - 1)
+        if bound < ds41_lattice_moe.MIN_TOKENS:
+            return
+        rows = [min(ds41_lattice_moe.MIN_TOKENS * 2, bound)]
+        canonical = ds41_lattice_moe.DIRECT_MAX_ROWS + 1
+        if canonical <= bound:
+            rows.append(canonical)
+        with self.timeline.phase("warm-prefill-paths"), torch.inference_mode():
+            for count in rows:
+                self._attach(0, count)
+                self._step([(0, 0, count)], [self.geometry.bos] * count, [])
+                self._detach(0)
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
 
     def _warm_tower(self):
         """Rank 0 warms the tower at the supported patch-count bound and measures the block cost used by the
@@ -725,10 +740,7 @@ class Decoder(PrefixOwner):
         self.split = None                            # (stream, chunk, next unit) of a paused chunk
         self.finishing = None                        # (stream, chunk, result) of a chunk whose last unit was launched
                                                      # (None, None, None) keeps only that round's launch ordering
-        small, *larger = engine.warm_unit_samples
-        self.costs = UnitCosts(*small)
-        for sample in larger:
-            self.costs.add(*sample)
+        self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
         self.timing = None                           # (rows, per-group marks) of the chunk in flight
         self.timed = []                              # [(rows, marks)] of finished chunks, oldest first, until read

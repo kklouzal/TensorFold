@@ -122,8 +122,9 @@ class Workspace:
     construction so the KV pool can be sized after it), their TurboMind (pointer, ld) tables and the transcode
     error word. Owned by its Target; one forward at a time (current stream)."""
 
-    def __init__(self, device, tile=TILE):
+    def __init__(self, device, tile=TILE, *, direct_max_rows=DIRECT_MAX_ROWS):
         self.tile = tile
+        self.direct_max_rows = direct_max_rows
         gu = max(canonical(t, 2 * ROWS, HIDDEN)[1] + canonical(t, 2 * ROWS, HIDDEN)[2] for t in LATTICE)
         dn = max(canonical(t, HIDDEN, ROWS)[1] + canonical(t, HIDDEN, ROWS)[2] for t in LATTICE)
         self.banks = {"gu": torch.empty(tile * gu, dtype=torch.uint8, device=device),
@@ -181,10 +182,8 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     rows = torch.empty(routes, dtype=torch.int32, device=device)
     inverse = torch.empty(routes, dtype=torch.int32, device=device)
     ext.rows(order, rows, inverse, TOP)
-    if out is None:
-        out = torch.empty_like(x)
     if direct is None:
-        direct = tokens <= DIRECT_MAX_ROWS
+        direct = tokens <= workspace.direct_max_rows
     if direct:   # few routes per expert: decode the original rows in the GEMM (ds41_lattice_direct.cu), same bits
         # The worklist has one item per nonempty expert pass. Sum(ceil(count / DIRECT_PASS)) is bounded by
         # experts_n + ceil(routes / DIRECT_PASS), at most 384 items for the 192-expert serving ranks.
@@ -195,35 +194,36 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
                            up, gate_type, hidden, LIMIT)
         down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
         ext.direct_down(hidden, offsets, items, down, down_type, int(left), down_rows)
-        ext.combine(down_rows, inverse, valid, out, TOP)
-        return out
-    tile = workspace.tile
-    plan = [(first, min(tile, experts_n - first)) for first in range(0, experts_n, tile)]
-    lists = torch.empty(len(plan) * tile, dtype=torch.int32, device=device)
-    counts = torch.empty(len(plan), dtype=torch.int32, device=device)
-    ext.tile_lists(offsets, lists, counts, experts_n, tile)
-    lists = lists.view(len(plan), tile)
-    weights = probabilities.reshape(-1).contiguous()
+    else:
+        tile = workspace.tile
+        plan = [(first, min(tile, experts_n - first)) for first in range(0, experts_n, tile)]
+        lists = torch.empty(len(plan) * tile, dtype=torch.int32, device=device)
+        counts = torch.empty(len(plan), dtype=torch.int32, device=device)
+        ext.tile_lists(offsets, lists, counts, experts_n, tile)
+        lists = lists.view(len(plan), tile)
+        weights = probabilities.reshape(-1).contiguous()
 
-    def projection(key, kind, n, k, k_offset, src0, src1, stride, source, indices, result):
-        group = LATTICE[kind][0]
-        bank_w, bank_s, wbytes, sbytes, wt, st = workspace.table(key, kind, n, k)
-        variant, swizzle = pick(kind, n, k, routes)
-        for index, (first, count) in enumerate(plan):
-            ext.transcode(bank_w, bank_s, wbytes, sbytes, src0[first:first + count],
-                          None if src1 is None else src1[first:first + count], lists[index],
-                          counts[index:index + 1], CTAS, kind, n, k, k_offset, stride, workspace.error)
-            ext.lattice_gemm(result, source, offsets[first:first + count + 1], wt[:count * 16], st[:count * 16],
-                             kind, n, count, group, indices, variant, swizzle)
+        def projection(key, kind, n, k, k_offset, src0, src1, stride, source, indices, result):
+            group = LATTICE[kind][0]
+            bank_w, bank_s, wbytes, sbytes, wt, st = workspace.table(key, kind, n, k)
+            variant, swizzle = pick(kind, n, k, routes)
+            for index, (first, count) in enumerate(plan):
+                ext.transcode(bank_w, bank_s, wbytes, sbytes, src0[first:first + count],
+                              None if src1 is None else src1[first:first + count], lists[index],
+                              counts[index:index + 1], CTAS, kind, n, k, k_offset, stride, workspace.error)
+                ext.lattice_gemm(result, source, offsets[first:first + count + 1], wt[:count * 16], st[:count * 16],
+                                 kind, n, count, group, indices, variant, swizzle)
 
-    proj = torch.empty(routes, 2 * inter, dtype=torch.float32, device=device)
-    projection("gu", gate_type, 2 * inter, HIDDEN, 0, _addresses(gate), _addresses(up), gate.stride(1),
-               x.contiguous(), rows, proj)
-    hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
-    ext.swiglu(proj, weights, order, valid, hidden, LIMIT)
-    del proj
-    down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
-    projection("dn", down_type, HIDDEN, inter, int(left), _addresses(down), None, down.stride(1), hidden, None,
-               down_rows)
+        proj = torch.empty(routes, 2 * inter, dtype=torch.float32, device=device)
+        projection("gu", gate_type, 2 * inter, HIDDEN, 0, _addresses(gate), _addresses(up), gate.stride(1),
+                   x.contiguous(), rows, proj)
+        hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
+        ext.swiglu(proj, weights, order, valid, hidden, LIMIT)
+        del proj
+        down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
+        projection("dn", down_type, HIDDEN, inter, int(left), _addresses(down), None, down.stride(1), hidden, None,
+                   down_rows)
+    if out is None:
+        out = torch.empty_like(x)
     ext.combine(down_rows, inverse, valid, out, TOP)
     return out
