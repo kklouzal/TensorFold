@@ -189,7 +189,8 @@ def _pk_rotate_insert(
     latents, keys, positions, valid_tokens, token_req, block_table, table, cache, table_stride, length,
     PAGE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RATIO: tl.constexpr,
     C_OFFSET: tl.constexpr, I_OFFSET: tl.constexpr,
-    CD: tl.constexpr, CG: tl.constexpr, CR: tl.constexpr, ID: tl.constexpr, IG: tl.constexpr, IR: tl.constexpr,
+    C_DIM: tl.constexpr, C_GROUP: tl.constexpr, C_ROW: tl.constexpr,
+    I_DIM: tl.constexpr, I_GROUP: tl.constexpr, I_ROW: tl.constexpr,
 ):
     token, group = tl.program_id(0).to(tl.int64), tl.program_id(1)
     position, page = _page_for_insert(
@@ -200,13 +201,13 @@ def _pk_rotate_insert(
         start = position - (RATIO - 1)
         row = (position % BLOCK_SIZE) // RATIO
         base = cache + page * PAGE
-        if group < CD // CG:
-            value = _rotary_group(latents + token * CD, group, table, start, length, CD, CG)
-            store_c_group(value, base + C_OFFSET + row * CR, group)
+        if group < C_DIM // C_GROUP:
+            value = _rotary_group(latents + token * C_DIM, group, table, start, length, C_DIM, C_GROUP)
+            store_c_group(value, base + C_OFFSET + row * C_ROW, group)
         else:
-            g = group - CD // CG
-            value = _rotary_group(keys + token * ID, g, table, start, length, ID, IG)
-            store_i_group(value, base + I_OFFSET + row * IR, g)
+            index_group = group - C_DIM // C_GROUP
+            value = _rotary_group(keys + token * I_DIM, index_group, table, start, length, I_DIM, I_GROUP)
+            store_i_group(value, base + I_OFFSET + row * I_ROW, index_group)
 
 
 def _check(cache, block_table, page_bytes, ndim=2):
@@ -286,7 +287,8 @@ def rotate_insert_rows(cache, latents, keys, positions, valid_tokens, token_req,
             latents.contiguous(), keys.contiguous(), positions, valid_tokens, token_req, block_table,
             table, cache, block_table.stride(0), table.shape[0] - 1,
             PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio, C_OFFSET=c_offset, I_OFFSET=i_offset,
-            CD=C_DIM, CG=C_GROUP, CR=C_ROW, ID=I_DIM, IG=I_GROUP, IR=I_ROW, enable_fp_fusion=False,
+            C_DIM=C_DIM, C_GROUP=C_GROUP, C_ROW=C_ROW, I_DIM=I_DIM, I_GROUP=I_GROUP, I_ROW=I_ROW,
+            enable_fp_fusion=False,
         )
 
 
