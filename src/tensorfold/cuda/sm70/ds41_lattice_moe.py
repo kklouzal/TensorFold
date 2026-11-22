@@ -116,7 +116,8 @@ def pick(decoder, n, k, routes):
 class Workspace:
     """One rank's canonical gate|up and down banks for ``tile`` experts (the largest formats; allocated at
     construction so the KV pool can be sized after it), their TurboMind (pointer, ld) tables and the transcode
-    error word. Owned by its Target; one forward at a time (current stream)."""
+    error word. Owned by its Target; one forward at a time. The eager down-bank prefetch rejoins the current
+    stream before the bank is consumed or the call returns."""
 
     def __init__(self, device, tile=TILE):
         self.tile = tile
@@ -127,6 +128,7 @@ class Workspace:
         self.error = torch.zeros(1, dtype=torch.int32, device=device)
         self.tables = {}
         self.slots = torch.arange(tile, dtype=torch.int64, device=device)
+        self.down_prefetch = None
 
     @property
     def nbytes(self):
@@ -185,26 +187,72 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     lists = lists.view(len(plan), tile)
     weights = probabilities.reshape(-1).contiguous()
 
-    def projection(key, kind, n, k, k_offset, src0, src1, stride, source, indices, result):
+    def transcode(bank, index, first, count, kind, n, k, k_offset, src0, src1, stride):
+        bank_w, bank_s, wbytes, sbytes, _, _ = bank
+        ext.transcode(bank_w, bank_s, wbytes, sbytes, src0[first:first + count],
+                      None if src1 is None else src1[first:first + count], lists[index],
+                      counts[index:index + 1], CTAS, kind, n, k, k_offset, stride, workspace.error)
+
+    def projection(key, kind, n, k, k_offset, src0, src1, stride, source, indices, result, first_ready=False):
         group = LATTICE[kind][0]
-        bank_w, bank_s, wbytes, sbytes, wt, st = workspace.table(key, kind, n, k)
+        bank = workspace.table(key, kind, n, k)
+        _, _, _, _, wt, st = bank
         variant, swizzle = pick(kind, n, k, routes)
         for index, (first, count) in enumerate(plan):
-            ext.transcode(bank_w, bank_s, wbytes, sbytes, src0[first:first + count],
-                          None if src1 is None else src1[first:first + count], lists[index],
-                          counts[index:index + 1], CTAS, kind, n, k, k_offset, stride, workspace.error)
+            if index or not first_ready:
+                transcode(bank, index, first, count, kind, n, k, k_offset, src0, src1, stride)
             ext.lattice_gemm(result, source, offsets[first:first + count + 1], wt[:count * 16], st[:count * 16],
                              kind, n, count, group, indices, variant, swizzle)
 
+    prefetch = (tokens == 8192 and experts_n == 192 and tile == TILE
+                and torch.cuda.current_device() == device.index
+                and not torch.cuda.is_current_stream_capturing())
+    down_source = None
     proj = torch.empty(routes, 2 * inter, dtype=torch.float32, device=device)
-    projection("gu", gate_type, 2 * inter, HIDDEN, 0, _addresses(gate), _addresses(up), gate.stride(1),
-               x.contiguous(), rows, proj)
+    if prefetch:
+        if workspace.down_prefetch is None:
+            workspace.down_prefetch = (torch.cuda.Stream(device), torch.cuda.Event(), torch.cuda.Event())
+        down_stream, ready, finished = workspace.down_prefetch
+        stream = torch.cuda.current_stream(device)
+        down_bank = workspace.table("dn", down_type, HIDDEN, inter)
+        down_source = _addresses(down)
+        # This event also orders reuse of the down bank from the previous layer.
+        ready.record(stream)
+        down_stream.wait_event(ready)
+    primary = None
+    try:
+        if prefetch:
+            with torch.cuda.stream(down_stream):
+                first, count = plan[0]
+                transcode(down_bank, 0, first, count, down_type, HIDDEN, inter, int(left),
+                          down_source, None, down.stride(1))
+        projection("gu", gate_type, 2 * inter, HIDDEN, 0, _addresses(gate), _addresses(up), gate.stride(1),
+                   x.contiguous(), rows, proj)
+    except BaseException as error:
+        primary = error
+        raise
+    finally:
+        if prefetch:
+            try:
+                finished.record(down_stream)
+                stream.wait_event(finished)
+            except BaseException as error:
+                from tensorfold.cleanup import raise_failures, rollback
+
+                try:
+                    rollback((workspace, down, lists, counts, down_source), error, down_stream.synchronize)
+                except BaseException as cleanup:
+                    if primary is None:
+                        raise
+                    raise_failures(primary, [cleanup])
     hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
     ext.swiglu(proj, weights, order, valid, hidden, LIMIT)
     del proj
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
-    projection("dn", down_type, HIDDEN, inter, int(left), _addresses(down), None, down.stride(1), hidden, None,
-               down_rows)
+    if down_source is None:
+        down_source = _addresses(down)
+    projection("dn", down_type, HIDDEN, inter, int(left), down_source, None, down.stride(1), hidden, None,
+               down_rows, first_ready=prefetch)
     if out is None:
         out = torch.empty_like(x)
     ext.combine(down_rows, inverse, valid, out, TOP)
