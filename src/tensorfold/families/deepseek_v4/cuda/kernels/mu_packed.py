@@ -202,12 +202,12 @@ def _pk_rotate_insert(
         row = (position % BLOCK_SIZE) // RATIO
         base = cache + page * PAGE
         if group < C_DIM // C_GROUP:
-            value = _rotary_group(latents + token * C_DIM, group, table, start, length, C_DIM, C_GROUP)
-            store_c_group(value, base + C_OFFSET + row * C_ROW, group)
+            latent_values = _rotary_group(latents + token * C_DIM, group, table, start, length, C_DIM, C_GROUP)
+            store_c_group(latent_values, base + C_OFFSET + row * C_ROW, group)
         else:
             index_group = group - C_DIM // C_GROUP
-            value = _rotary_group(keys + token * I_DIM, index_group, table, start, length, I_DIM, I_GROUP)
-            store_i_group(value, base + I_OFFSET + row * I_ROW, index_group)
+            index_values = _rotary_group(keys + token * I_DIM, index_group, table, start, length, I_DIM, I_GROUP)
+            store_i_group(index_values, base + I_OFFSET + row * I_ROW, index_group)
 
 
 def _check(cache, block_table, page_bytes, ndim=2):
