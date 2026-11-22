@@ -47,6 +47,8 @@ struct Args {
   const int32_t* topk;    // [N, 512] or null
   const float* sink;      // [8]
   half* out;              // [N, 8, 512]
+  float* trace_scores;    // optional [last - first, 8, W] before scaling and masking
+  float* trace_probs;     // optional same shape, FP16 probabilities widened exactly to FP32
   int64_t table_stride, page_bytes;
   int block_size, ratio, offset, topk_count, slots, first;
   float scale;
@@ -264,7 +266,7 @@ __device__ __forceinline__ void store_out(const Args& a, int64_t t, const float 
           __floats2half2_rn(o[j][e], o[j][e + 1]);
 }
 
-template <int W>
+template <int W, bool Trace>
 __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   using G = Geo<W>;
   extern __shared__ __align__(16) unsigned char smem[];
@@ -299,6 +301,9 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
 #pragma unroll
     for (int e = 0; e < 8; ++e) {
       const int col = tile * 32 + cbase + (e & 4) + (e & 1);
+      if constexpr (Trace) {
+        a.trace_scores[(int64_t(blockIdx.x) * kHeads + crow + (e & 2)) * W + col] = sc[i][e];
+      }
       const float v = desc[col] != 0 ? __fmul_rn(sc[i][e], a.scale) : -INFINITY;
       sc[i][e] = v;
       mx[slot_of(e)] = fmaxf(mx[slot_of(e)], v);
@@ -360,7 +365,13 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
       const int col = tile * 32 + cbase + (e & 4);
       const __half2 p = __halves2half2(__float2half_rn(div_full(sc[i][e], den[slot_of(e)])),
                                        __float2half_rn(div_full(sc[i][e + 1], den[slot_of(e)])));
-      *reinterpret_cast<__half2*>(&ps[heads2[slot_of(e)] * G::kPLd + col]) = p;
+      const int h = heads2[slot_of(e)];
+      if constexpr (Trace) {
+        const int64_t at = (int64_t(blockIdx.x) * kHeads + h) * W + col;
+        a.trace_probs[at] = __low2float(p);
+        a.trace_probs[at + 1] = __high2float(p);
+      }
+      *reinterpret_cast<__half2*>(&ps[h * G::kPLd + col]) = p;
     }
   }
   __syncthreads();
@@ -379,22 +390,27 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   store_out(a, k.t, o);
 }
 
-template <int W>
+template <int W, bool Trace>
 void launch_w(const Args& a, int tokens, cudaStream_t stream) {
   static bool carved = false;
   if (!carved) {
     // Prefer the 96 KiB shared configuration (6 CTAs x ~16 KB per SM); a hint only.
-    (void)cudaFuncSetAttribute(attend_kernel<W>, cudaFuncAttributePreferredSharedMemoryCarveout,
+    (void)cudaFuncSetAttribute(attend_kernel<W, Trace>, cudaFuncAttributePreferredSharedMemoryCarveout,
                                int(cudaSharedmemCarveoutMaxShared));
     (void)cudaGetLastError();
     carved = true;
   }
-  attend_kernel<W><<<tokens, kThreads, Geo<W>::kShared, stream>>>(a);
+  attend_kernel<W, Trace><<<tokens, kThreads, Geo<W>::kShared, stream>>>(a);
 }
 
 void launch(const Args& a, int tokens, cudaStream_t stream) {
-  if (a.topk) launch_w<kWindow + 512>(a, tokens, stream);
-  else launch_w<kWindow>(a, tokens, stream);
+  if (a.trace_scores) {
+    if (a.topk) launch_w<kWindow + 512, true>(a, tokens, stream);
+    else launch_w<kWindow, true>(a, tokens, stream);
+  } else {
+    if (a.topk) launch_w<kWindow + 512, false>(a, tokens, stream);
+    else launch_w<kWindow, false>(a, tokens, stream);
+  }
 }
 
 void require(bool ok, const char* what) { TORCH_CHECK(ok, "ds41_sparse_attention: ", what); }
@@ -404,7 +420,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
             std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
             torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
             double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-            int64_t last) {
+            int64_t last, std::optional<torch::Tensor> trace = std::nullopt) {
   require(query.scalar_type() == torch::kFloat16 && query.is_contiguous() && query.dim() == 3 &&
               query.size(1) == kHeads && query.size(2) == kDim,
           "query must be FP16 [N, 8, 512]");
@@ -473,6 +489,17 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
     a.topk = topk->data_ptr<int32_t>();
     a.topk_count = 512;
   }
+  if (trace.has_value()) {
+    const int width = a.topk ? kWindow + 512 : kWindow;
+    require(trace->is_contiguous() && trace->scalar_type() == torch::kFloat32 && trace->device() == device &&
+                trace->dim() == 4 && trace->size(0) == 2 && trace->size(1) == last - first &&
+                trace->size(2) == kHeads && trace->size(3) == width,
+            "trace must be contiguous FP32 [2, last - first, 8, keys]");
+    if (last != first) {
+      a.trace_scores = trace->data_ptr<float>();
+      a.trace_probs = a.trace_scores + (last - first) * kHeads * width;
+    }
+  }
   if (last == first) return;
   const c10::cuda::CUDAGuard guard(device);
   const int tokens = int(last - first);
@@ -491,4 +518,15 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         int64_t last) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                 topk, sink, scale, block_size, ratio, offset, first, last);
+}
+
+
+void ds41_sparse_attend_trace(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::Tensor values,
+                              torch::Tensor qsl, torch::Tensor req_slot, std::optional<torch::Tensor> cache,
+                              std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
+                              torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
+                              double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
+                              int64_t last, torch::Tensor trace) {
+  ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
+                                topk, sink, scale, block_size, ratio, offset, first, last, trace);
 }
