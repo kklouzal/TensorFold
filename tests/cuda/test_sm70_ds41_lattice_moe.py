@@ -121,6 +121,43 @@ def test_lattice_dropped_routes(ops, kind):
     assert not none.view(torch.int16).any()
 
 
+def test_lattice_direct_binding_geometry(ops):
+    lat, _, _ = ops
+    ext = lat.extension()
+    device = "cuda"
+    rows = torch.zeros(1, dtype=torch.int32, device=device)
+    order = torch.zeros(1, dtype=torch.int64, device=device)
+    weights = torch.ones(1, dtype=torch.float32, device=device)
+    offsets = torch.arange(2, dtype=torch.int32, device=device)
+    items = torch.zeros(1, dtype=torch.int32, device=device)
+    gate = torch.zeros(1, 576, 20 * 66, dtype=torch.uint8, device=device)
+    down = torch.zeros(1, 5120, 3 * 66, dtype=torch.uint8, device=device)
+    hidden = torch.zeros(1, 576, dtype=torch.float16, device=device)
+    out = torch.empty(1, 5120, dtype=torch.float16, device=device)
+    unaligned_x = torch.zeros(5121, dtype=torch.float16, device=device)[1:].view(1, 5120)
+    unaligned_hidden = torch.zeros(577, dtype=torch.float16, device=device)[1:].view(1, 576)
+    with pytest.raises(RuntimeError, match="gate\\|up: geometry"):
+        ext.direct_gate_up(unaligned_x, rows, order, weights, offsets, items, gate, gate, 16, hidden, 10.0)
+    with pytest.raises(RuntimeError, match="direct down: geometry"):
+        ext.direct_down(unaligned_hidden, offsets, items, down, 16, 0, out)
+    with pytest.raises(RuntimeError, match="direct down: geometry"):
+        ext.direct_down(hidden, offsets, items, down, 16, (1 << 63) - 64, out)
+    with pytest.raises(RuntimeError, match="direct down: geometry"):
+        ext.direct_down(hidden, offsets, items[:0], down, 16, 0, out)
+
+
+def test_lattice_direct_worklist_adverse_skew(ops):
+    lat, _, _ = ops
+    experts = 192
+    routes = lat.DIRECT_MAX_ROWS * lat.TOP
+    passes = -(-routes // lat.DIRECT_PASS)
+    offsets = torch.zeros(experts + 1, dtype=torch.int32, device="cuda")
+    offsets[-1] = routes
+    worklist = torch.empty(experts + passes, dtype=torch.int32, device="cuda")
+    lat.extension().direct_items(offsets, worklist)
+    assert worklist.cpu().tolist() == [((experts - 1) << 16) | p for p in range(passes)] + [-1] * experts
+
+
 def rank_banks(layer_prefix=None):
     """One real layer's 192-expert rank-1 banks (second EP2 half, ETP slice 1)."""
     from test_sm70_onecat_ds41 import checkpoint

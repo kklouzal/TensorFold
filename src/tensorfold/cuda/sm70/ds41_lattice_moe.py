@@ -189,7 +189,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
         # The worklist has one item per nonempty expert pass. Sum(ceil(count / DIRECT_PASS)) is bounded by
         # experts_n + ceil(routes / DIRECT_PASS), at most 384 items for the 192-expert serving ranks.
         items = torch.empty(experts_n + -(-routes // DIRECT_PASS), dtype=torch.int32, device=device)
-        ext.direct_items(offsets[:experts_n + 1], items)
+        ext.direct_items(offsets, items)
         hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
         ext.direct_gate_up(x.contiguous(), rows, order, probabilities.reshape(-1).contiguous(), offsets, items, gate,
                            up, gate_type, hidden, LIMIT)
