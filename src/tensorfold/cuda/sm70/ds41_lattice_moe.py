@@ -46,9 +46,9 @@ CTAS = 640          # transcode CTAs (patch 140 default)
 # and the corpus prefill NLL moved d +0.016 (CI [-0.003, +0.041], short-s1): less accurate, so the lattice keeps
 # every chunk from 128 rows. Below 128 the lattice is 2.4-3.5x slower than EM3 (no gain to buy with accuracy).
 MIN_TOKENS = 128
-# Most routes per call (token rows x 6) for the direct path (ds41_lattice_direct.cu: the same arithmetic without the
-# per-call transcode; bitwise equal to the canonical-bank path). K38b crossover: TBD.
-DIRECT_MAX_ROUTES = 3072
+# Screen the exact direct path through the largest measured V100 shape, 1024 rows. Each of the 16 sampled layer/EP
+# banks at that shape was faster than its canonical-bank control. Larger shapes keep the canonical-bank path.
+DIRECT_MAX_ROUTES = 1024 * TOP
 DIRECT_PASS = 32    # routes per direct-path work item (ds41_lattice_direct.cu kPass)
 # Patch 340 rule measured by the friend on his V100s (misc/ds41-knobs/kern340-rule.json, "enabled": 1 in his
 # production runtime): (decoder, n, k) -> [(max routes per call, variant, swizzle)]. Routes per call are the
@@ -186,7 +186,8 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     if direct is None:
         direct = routes <= DIRECT_MAX_ROUTES
     if direct:   # few routes per expert: decode the original rows in the GEMM (ds41_lattice_direct.cu), same bits
-        # one CTA row per DIRECT_PASS-route pass of an expert (hot experts' passes run in parallel)
+        # The worklist has one item per nonempty expert pass. Sum(ceil(count / DIRECT_PASS)) is bounded by
+        # experts_n + ceil(routes / DIRECT_PASS), at most 384 items for the 192-expert serving ranks.
         items = torch.empty(experts_n + -(-routes // DIRECT_PASS), dtype=torch.int32, device=device)
         ext.direct_items(offsets[:experts_n + 1], items)
         hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
