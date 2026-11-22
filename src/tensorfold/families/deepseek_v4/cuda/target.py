@@ -18,11 +18,12 @@ patch 112 for <= 32 rows, bounded restore + cuBLAS above); the embedding is voca
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 
 from .collectives import Collectives
-from .weights import EP, Geometry, Weights
+from .weights import EP, WORLD, Geometry, Weights
 
 DECODE_MAX = 8                 # patch 85: requests with more tokens take the single-request prefill indexer
 BLOCK = 64                     # KV page: tokens per page (the friend's production --block-size 64)
@@ -388,6 +389,18 @@ class Target:
         """Pause points of a forward: two units per layer (attention, then experts)."""
         return 2 * len(self.w.layers)
 
+    def _gather_transition(self, shard, residual, *operands):
+        from .kernels.mhc_fused import hc_transition
+
+        recv = residual.new_empty((WORLD * shard.size, residual.shape[-1]), dtype=torch.float16)
+        send = recv[shard.first:shard.first + shard.size]
+        _, mix = hc_transition(residual, *operands, out=send[:shard.rows])
+        if shard.rows < shard.size:
+            send[shard.rows:].zero_()
+        # This exact rank slice is the communicator's in-place all-gather input.
+        self.c.world.all_gather(send, recv)
+        return recv[:shard.tokens], mix
+
     def layers(self, st: dict, stop: int, marks: list | None = None) -> None:
         """Advance ``st`` through units [st["next"], stop): unit 2i is layer i's attention (with its Engram and
         HC transition), unit 2i+1 its experts (with the transition into layer i+1). A pause at either changes no
@@ -398,8 +411,8 @@ class Target:
         w = self.w
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
-        # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
-        full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
+        # With a shard, each transition writes its local rows into the next sublayer's gather buffer.
+        transition = hc_transition if shard is None else partial(self._gather_transition, shard)
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
         events = None
         if marks is not None:
@@ -415,14 +428,17 @@ class Target:
                     state = None
                 if state is None:
                     attn_mix = hc_mixes(hidden, ly.hc["attn_fn"], ly.hc["attn_scale"], ly.hc["attn_base"])
-                    inputs = full(collapse_hc(hidden, pre, ly.attn_norm))
+                    inputs = collapse_hc(hidden, pre, ly.attn_norm)
+                    if shard is not None:
+                        inputs = self.c.gather_rows(inputs, shard)
                 else:
                     inputs, attn_mix = state
                 table = self.compressed_rope if ly.ratio else self.window_rope
                 y = self.attention(ly, inputs, step, table, shared, shard)
-                rows, ffn_mix = hc_transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
-                                              ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
-                half = (full(rows), ffn_mix, rows)
+                inputs, ffn_mix = transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
+                                             ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
+                rows = inputs if shard is None else shard.take(inputs)
+                half = (inputs, ffn_mix, rows)
             else:
                 inputs, ffn_mix, rows = half
                 half = None
@@ -430,10 +446,8 @@ class Target:
                 pre = ffn_mix[0]
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
-                    inputs, mix = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, following.attn_norm,
-                                                following.hc["attn_fn"], following.hc["attn_scale"],
-                                                following.hc["attn_base"])
-                    state = (full(inputs), mix)
+                    state = transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, following.attn_norm,
+                                       following.hc["attn_fn"], following.hc["attn_scale"], following.hc["attn_base"])
                 elif following is not None:
                     hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
                     state = None

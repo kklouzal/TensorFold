@@ -196,11 +196,15 @@ def hc_transition(
     scale=None,
     base=None,
     *,
+    out=None,
     norm_eps=1e-20,
     hc_eps=1e-6,
     iters=20,
 ):
-    """In-place expand; returns (inputs_fp16, (pre, post, comb) or None)."""
+    """Expand in place and return the normalized rows and optional mixes.
+
+    The caller may supply a contiguous FP16 destination disjoint from the inputs.
+    """
     tokens = residual.shape[0]
     if (
         residual.shape != (tokens, 4, H)
@@ -212,6 +216,11 @@ def hc_transition(
         raise ValueError("V4.1 fused HC transition requires FP32 [T, 4, 5120]")
     mix = fn is not None
     device = residual.device
+    if out is not None and (
+        out.shape != (tokens, H) or out.dtype != torch.float16 or out.device != device
+        or not out.is_contiguous()
+    ):
+        raise ValueError("V4.1 HC transition needs a contiguous FP16 [T, 5120] destination")
     if 0 < tokens <= HC_ROWS:
         return _hc_transition3(
             residual,
@@ -226,6 +235,7 @@ def hc_transition(
             norm_eps,
             hc_eps,
             iters,
+            out=out,
         )
     # Per-token kernels: process bounded windows so the FP32 collapse buffer
     # does not scale with the prefill chunk.
@@ -240,7 +250,8 @@ def hc_transition(
         comb_n = torch.empty(tokens, 4, 4, dtype=torch.float32, device=device)
     else:
         dots = sq = csq
-    out = torch.empty(tokens, H, dtype=torch.float16, device=device)
+    if out is None:
+        out = torch.empty(tokens, H, dtype=torch.float16, device=device)
     for a in range(0, tokens, window):
         b = min(a + window, tokens)
         n = b - a
@@ -469,6 +480,8 @@ def _hc_transition3(
     norm_eps,
     hc_eps,
     iters,
+    *,
+    out=None,
 ):
     tokens = residual.shape[0]
     mix = fn is not None
@@ -483,7 +496,8 @@ def _hc_transition3(
         comb_n = torch.empty(tokens, 4, 4, dtype=torch.float32, device=device)
     else:
         dots = sq = pre = post_n = comb_n = csq
-    out = torch.empty(tokens, H, dtype=torch.float16, device=device)
+    if out is None:
+        out = torch.empty(tokens, H, dtype=torch.float16, device=device)
     groups = _V3_GROUPS if mix else 1
     _transition_parts3[(tokens, CHUNKS, groups)](
         residual,
