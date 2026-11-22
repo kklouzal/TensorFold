@@ -29,7 +29,8 @@ def _rope_qdq(x, positions, table, out, rms_weight, LENGTH, HEADS: tl.constexpr,
         real = value.to(tl.float32)
         variance = tl.sum(real * real, 0) / D
         value = (real * tl.rsqrt(variance + RMS_EPS) * tl.load(rms_weight + col)).to(tl.float16)
-        partner = tl.gather(value, col ^ 1, 0).to(tl.float32)
+        even, odd = tl.split(tl.reshape(value, (D // 2, 2)))
+        partner = tl.reshape(tl.join(odd, even), (D,)).to(tl.float32)
     else:
         partner = tl.load(x + base + (col ^ 1)).to(tl.float32)
     rotary = col >= D - 64
