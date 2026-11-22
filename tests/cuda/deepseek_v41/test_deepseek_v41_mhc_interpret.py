@@ -140,6 +140,25 @@ def _windowed(v, window):
         mhc_fused._WINDOW = previous
 
 
+@pytest.mark.parametrize("tokens,mix", [(2, True), (17, False)])
+def test_hc_transition_writes_exact_rows_to_offset_destination(tokens, mix):
+    values = _transition_inputs(tokens, mix)
+    saved = values["residual"].clone()
+    expected, expected_mix = mhc_fused.hc_transition(**values)
+    container = torch.full((tokens + 4, mhc_fused.H), 4.0, dtype=torch.float16)
+    out = container[2:tokens + 2]
+    actual, actual_mix = mhc_fused.hc_transition(**dict(values, residual=saved), out=out)
+    assert actual.data_ptr() == out.data_ptr()
+    assert torch.equal(out.view(torch.int16), expected.view(torch.int16))
+    assert torch.equal(saved.view(torch.int32), values["residual"].view(torch.int32))
+    assert (container[:2] == 4).all() and (container[-2:] == 4).all()
+    if mix:
+        assert all(torch.equal(a.view(torch.int32), b.view(torch.int32))
+                   for a, b in zip(expected_mix, actual_mix, strict=True))
+    else:
+        assert expected_mix is actual_mix is None
+
+
 @pytest.mark.parametrize("mix", [True, False])
 def test_hc_transition_v3_equals_windowed_path_and_unfused_composition(mix):
     v = _transition_inputs(9, mix)

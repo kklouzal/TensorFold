@@ -229,6 +229,36 @@ def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     assert torch.equal(padded[:tokens], x.float()) and not padded[tokens:].any()
 
 
+@pytest.mark.parametrize("tokens,rank", [(1024, 0), (1024, 3), (1025, 7)])
+def test_hc_transition_writes_to_its_all_gather_slot(monkeypatch, tokens, rank):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mhc_fused
+    from tensorfold.families.deepseek_v4.cuda.target import Shard, Target
+
+    shard = Shard.of(tokens, rank, 8)
+    full = torch.arange(tokens, dtype=torch.float16)[:, None].repeat(1, 2)
+    mix = object()
+    supplied = []
+
+    def transition(residual, *, out):
+        assert out.shape == (shard.rows, 2)
+        out.copy_(shard.take(full))
+        supplied.append(out)
+        return out, mix
+
+    def all_gather(send, recv):
+        assert recv.shape == (8 * shard.size, 2)
+        assert send.data_ptr() == recv[shard.first:].data_ptr() == supplied[0].data_ptr()
+        assert torch.equal(send[:shard.rows], shard.take(full))
+        assert not send[shard.rows:].any()
+        recv[:tokens].copy_(full)
+
+    monkeypatch.setattr(mhc_fused, "hc_transition", transition)
+    target = object.__new__(Target)
+    target.c = SimpleNamespace(world=SimpleNamespace(all_gather=all_gather))
+    result, returned = target._gather_transition(shard, torch.empty(shard.rows, 4, 2))
+    assert torch.equal(result, full) and returned is mix
+
+
 def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch):
     """K15: the column-sharded Engram projection needs every row on every rank; the gate takes the shard's rows."""
     from tensorfold.families.deepseek_v4.cuda import target as T
