@@ -186,6 +186,7 @@ def _decoder(units=8, streams=1):
     d.rounds = RoundCosts()
     d.rounds.add(1, 75.0)                              # target 100 ms: four units per group
     d.timing = (100, [])
+    d.timed = []
     return d
 
 
@@ -207,6 +208,30 @@ def test_cut_follows_the_gap_and_this_chunks_measured_progress():
     d.timing[1].clear()
     d.streams = {i: object() for i in range(20)}
     assert d._stop(100, 0) == 1                        # 25 ms units under a 43.75 ms target
+
+
+def test_late_prior_sample_prevents_extrapolating_a_fast_prefix_over_the_rest():
+    d = _decoder()
+    previous = [_Event(25.0 * k, done=k < 8) for k in range(9)]
+    d.timed = [(8192, [(0, previous)])]
+    d.timing = (8192, [])
+    assert d._stop(8192, 0) == 1
+    assert d.costs.large is None
+
+    previous[-1].done = True
+    d.timing[1].append((0, [_Event(0.0), _Event(4.0), _Event(10.0)]))
+    assert d._stop(8192, 2) == 5   # the measured 25 ms/unit anchor still applies to later units
+    assert d.costs.large == (8192, [25.0] * 8)
+    assert not d.timed
+
+
+def test_faster_observations_still_update_extrapolated_costs_and_slower_ones_raise_the_anchor():
+    d = _decoder()
+    d.timing[1].append((0, [_Event(0.0), _Event(4.0), _Event(10.0)]))
+    assert d._stop(100, 2) == 8
+    d.costs.add(8192, [25.0] * 8)
+    d.timing = (8192, [(0, [_Event(0.0), _Event(50.0), _Event(100.0)])])
+    assert d._stop(8192, 2) == 4
 
 
 def test_bucket():

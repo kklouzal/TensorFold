@@ -1166,14 +1166,11 @@ class Decoder(PrefixOwner):
         if done:                                    # this chunk so far: measured / predicted (context, load)
             spent = sum(events[0].elapsed_time(events[-1]) for _, events in done)
             planned = sum(sum(cost[first:first + len(events) - 1]) for first, events in done)
-            if planned > 0:
-                scale = spent / planned
-                prior = self.costs.large
-                # A completed chunk of this width already measured every unit.
-                # Cheap early units are weak evidence for making later units cheaper.
-                if prior is not None and prior[0] == rows:
-                    scale = max(1.0, scale)
-                cost = [c * scale for c in cost]
+            prior = self.costs.large
+            # A completed chunk of this width already measured every unit.
+            # Cheap early units are weak evidence for making later units cheaper.
+            if planned > 0 and (spent >= planned or prior is None or prior[0] != rows):
+                cost = [c * spent / planned for c in cost]
         round_ms = self.rounds.estimate(self._bucket(len(self.streams)))
         stop = at + layer_groups(cost[at:], group_target(self.GAP_MS, round_ms))[0]
         if TRACE:
