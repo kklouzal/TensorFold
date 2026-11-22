@@ -88,7 +88,10 @@ def route_topk(logits, bias, top_k=6, scale=1.5):
 def route_packet(logits, bias, top_k, scale, *, image=None, vision_bias=None):
     """Pack each global expert ID with the exact FP32 weight bits for one integer all-gather."""
     tokens, experts = logits.shape
-    if logits.dtype != torch.float32 or bias.dtype != torch.float32 or not 1 <= top_k <= min(experts, 8):
+    if (
+        logits.dtype != torch.float32 or bias.dtype != torch.float32 or not 1 <= top_k <= min(experts, 8)
+        or bias.shape != (experts,) or bias.device != logits.device or not bias.is_contiguous()
+    ):
         raise ValueError("V4.1 routing needs FP32 logits/bias and up to eight valid routes")
     if image is not None and (
         image.shape != (tokens,) or image.dtype != torch.bool or not image.is_contiguous()
