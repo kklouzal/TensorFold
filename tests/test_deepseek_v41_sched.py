@@ -493,3 +493,19 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     e._warm()
     assert prompts[0] is False and prompts.count(True) == 1
     assert e.warm_unit_ms[1] == [2, 2]
+
+
+def test_slot_pages_preserve_sentinels_through_resize_and_reuse():
+    from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
+
+    pages = SlotPages(4, 1024, torch.device('cpu'))
+    expected = torch.full_like(pages.table, -1)
+    for slot, ids in [(2, ()), (0, list(range(17))), (1, [9, 4]), (0, list(range(100, 240))),
+                      (0, [6, 3, 1]), (1, ()), (1, [18, 17, 16, 12]), (0, ()), (0, ())]:
+        pages.set(slot, ids)
+        expected[slot].fill_(-1)
+        expected[slot, :len(ids)] = torch.tensor(ids, dtype=torch.int32)
+        assert torch.equal(pages.table, expected)
+    with pytest.raises(ValueError, match='exceed'):
+        pages.set(1, list(range(1025)))
+    assert torch.equal(pages.table, expected)
