@@ -283,15 +283,20 @@ def test_packed_legacy_softmax_rejects_invalid_partial_output():
 @pytest.mark.parametrize("source,rows,reduced_precision", [
     (2, 1025, True), (2, 1025, False), (2, 1024, False), (2, 1026, False), (20, 1025, False),
 ])
-def test_packed_legacy_softmax_preserves_resumed_long_prefill(monkeypatch, source, rows, reduced_precision):
+def test_packed_legacy_softmax_preserves_resumed_long_prefill(source, rows, reduced_precision):
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction", reduced_precision)
-    args, kw = build([(4096, rows)], source=source, compressed=True, seed=580)
-    q, positions, step, slots, ring, window, sink = args
-    step.positions, step.req_slot = positions, slots
-    old = reference(args, kw)
-    options = {("layer" if k == "source" else k): v for k, v in kw.items()}
-    new = Target._attend(None, q, step, ring, window, sink, **options)
-    torch.cuda.synchronize()
+    backend = torch.backends.cuda.matmul
+    previous = backend.allow_fp16_reduced_precision_reduction
+    try:
+        backend.allow_fp16_reduced_precision_reduction = reduced_precision
+        args, kw = build([(4096, rows)], source=source, compressed=True, seed=580)
+        q, positions, step, slots, ring, window, sink = args
+        step.positions, step.req_slot = positions, slots
+        old = reference(args, kw)
+        options = {("layer" if k == "source" else k): v for k, v in kw.items()}
+        new = Target._attend(None, q, step, ring, window, sink, **options)
+        torch.cuda.synchronize()
+    finally:
+        backend.allow_fp16_reduced_precision_reduction = previous
     assert torch.equal(old.view(torch.int16), new.view(torch.int16))
