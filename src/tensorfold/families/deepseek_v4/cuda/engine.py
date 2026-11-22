@@ -1045,7 +1045,6 @@ class Decoder(PrefixOwner):
                 return []
             image = F_IMAGE if any(a < stop and b > start for a, b in s.vision.blocks) else 0
         self.keep_before(s, start)
-        self._absorb()
         self.timing = (stop - start, [])
         e.layer_marks = self.timing[1]
         unit = self._stop(stop - start, 0)
@@ -1157,6 +1156,9 @@ class Decoder(PrefixOwner):
         chunk's measured progress and the batch now decoding. The pause changes no kernel, so it may follow load."""
         from tensorfold.cuda.geometry import group_target, layer_groups
         e = self.e
+        if self.timed:
+            # A previous chunk can finish after this chunk's first group was planned.
+            self._absorb()
         if not self.streams:
             return e.units
         cost = self.costs.predict(rows)
@@ -1165,7 +1167,13 @@ class Decoder(PrefixOwner):
             spent = sum(events[0].elapsed_time(events[-1]) for _, events in done)
             planned = sum(sum(cost[first:first + len(events) - 1]) for first, events in done)
             if planned > 0:
-                cost = [c * spent / planned for c in cost]
+                scale = spent / planned
+                prior = self.costs.large
+                # A completed chunk of this width already measured every unit.
+                # Cheap early units are weak evidence for making later units cheaper.
+                if prior is not None and prior[0] == rows:
+                    scale = max(1.0, scale)
+                cost = [c * scale for c in cost]
         round_ms = self.rounds.estimate(self._bucket(len(self.streams)))
         stop = at + layer_groups(cost[at:], group_target(self.GAP_MS, round_ms))[0]
         if TRACE:
