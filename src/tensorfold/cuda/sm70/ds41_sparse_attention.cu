@@ -286,7 +286,6 @@ template <int W, bool LegacyReduce>
 __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   using G = Geo<W>;
   static_assert(!LegacyReduce || W == 640, "legacy reduction is qualified for the packed-key layout");
-  static_assert(G::kBuf >= (W / 8) * kHeads * int(sizeof(float)), "legacy partial sums fit the shared buffer");
   extern __shared__ __align__(16) unsigned char smem[];
   half* qs = reinterpret_cast<half*>(smem);   // [8][kQLd]   (phase 1)
   half* ps = reinterpret_cast<half*>(smem);   // [8][kPLd]   (phases 2-3, same bytes)
@@ -357,6 +356,10 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
     // A lane pair owns consecutive keys 0,1,4,5 and 2,3,6,7.
     // Scratch is the dead Q buffer, before the FP16 probabilities overwrite it.
     constexpr int kGroups = W / 8;
+    // Each tile writes four contiguous groups per head. Stride 84 puts the eight head starts in
+    // distinct four-bank groups, while the warp reduction still reads each head contiguously.
+    constexpr int kGroupStride = kGroups + 4;
+    static_assert(G::kBuf >= kGroupStride * kHeads * int(sizeof(float)), "legacy partial sums fit the shared buffer");
     float* partial = reinterpret_cast<float*>(smem);
 #pragma unroll
     for (int i = 0; i < G::kTilesPerWarp; ++i) {
@@ -365,7 +368,7 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
       for (int j = 0; j < 2; ++j) {
         const int e = j * 2;
         const float value = legacy_sum8(sc[i][e], sc[i][e + 1], sc[i][e + 4], sc[i][e + 5]);
-        if ((lane & 2) == 0) partial[heads2[j] * kGroups + column_group] = value;
+        if ((lane & 2) == 0) partial[heads2[j] * kGroupStride + column_group] = value;
       }
     }
     __syncthreads();
@@ -375,7 +378,7 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
 #pragma unroll
       for (int w = 0; w < 4; ++w) {
         const int i = w * 32 + lane;
-        parts[w] = legacy_warp_sum(i < kGroups ? partial[h * kGroups + i] : 0.f);
+        parts[w] = legacy_warp_sum(i < kGroups ? partial[h * kGroupStride + i] : 0.f);
       }
       if (lane == 0) red2[h] = (parts[0] + parts[2]) + (parts[1] + parts[3]);
     }
