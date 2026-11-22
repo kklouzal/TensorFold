@@ -46,6 +46,8 @@ struct Args {
   const int32_t* token_req;
   const int32_t* topk;    // [N, 512] or null
   const float* sink;      // [8]
+  const float* query_rope;  // optional contiguous FP32 [rope_rows, 64] lookup rows
+  int64_t rope_rows;
   half* out;              // [N, 8, 512]
   int64_t table_stride, page_bytes;
   int block_size, ratio, offset, topk_count, slots, first;
@@ -233,11 +235,30 @@ __device__ __forceinline__ Token token_of(const Args& a, int64_t t) {
   return k;
 }
 
-__device__ __forceinline__ void load_query(const Args& a, int64_t t, half* qs) {
+template <bool RotateQ>
+__device__ __forceinline__ void load_query(const Args& a, const Token& k, half* qs) {
   for (int i = threadIdx.x; i < kHeads * kDim / 8; i += kThreads) {
     const int h = i / (kDim / 8), c = (i % (kDim / 8)) * 8;
-    *reinterpret_cast<uint4*>(&qs[h * kQLd + c]) =
-        __ldg(reinterpret_cast<const uint4*>(a.query + (t * kHeads + h) * kDim + c));
+    const half* source = a.query + (k.t * kHeads + h) * kDim + c;
+    half* dest = qs + h * kQLd + c;
+    if constexpr (RotateQ) {
+      if (c >= kDim - 64) {
+        const float* phase = a.query_rope + k.position * 64 + (c - (kDim - 64)) / 2;
+        const auto* packed = reinterpret_cast<const half2*>(source);
+        auto* rotated = reinterpret_cast<half2*>(dest);
+#pragma unroll
+        for (int pair = 0; pair < 4; ++pair) {
+          const half2 v = packed[pair];
+          const float x = __low2float(v), y = __high2float(v);
+          const float cos = phase[pair], sin = phase[32 + pair];
+          // Match _rotate's separate FP32 multiplications and add/subtract, then FP16.
+          rotated[pair] = __floats2half2_rn(__fsub_rn(__fmul_rn(x, cos), __fmul_rn(y, sin)),
+                                            __fadd_rn(__fmul_rn(x, sin), __fmul_rn(y, cos)));
+        }
+        continue;
+      }
+    }
+    *reinterpret_cast<uint4*>(dest) = __ldg(reinterpret_cast<const uint4*>(source));
   }
 }
 
@@ -264,7 +285,7 @@ __device__ __forceinline__ void store_out(const Args& a, int64_t t, const float 
           __floats2half2_rn(o[j][e], o[j][e + 1]);
 }
 
-template <int W>
+template <int W, bool RotateQ>
 __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   using G = Geo<W>;
   extern __shared__ __align__(16) unsigned char smem[];
@@ -274,7 +295,13 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   uint64_t* desc = reinterpret_cast<uint64_t*>(smem + G::kBuf + G::kRed);  // [W]
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
   const Token k = token_of(a, a.first + blockIdx.x);
-  load_query(a, k.t, qs);
+  if constexpr (RotateQ) {
+    if (k.position < 0 || k.position >= a.rope_rows) {
+      asm volatile("trap;");
+      return;
+    }
+  }
+  load_query<RotateQ>(a, k, qs);
   for (int i = threadIdx.x; i < W; i += kThreads)
     desc[i] = describe(a, i, k.t, k.r, k.position, k.live, k.s0, k.start, k.slot);
   __syncthreads();
@@ -379,22 +406,27 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   store_out(a, k.t, o);
 }
 
-template <int W>
+template <int W, bool RotateQ = false>
 void launch_w(const Args& a, int tokens, cudaStream_t stream) {
   static bool carved = false;
   if (!carved) {
     // Prefer the 96 KiB shared configuration (6 CTAs x ~16 KB per SM); a hint only.
-    (void)cudaFuncSetAttribute(attend_kernel<W>, cudaFuncAttributePreferredSharedMemoryCarveout,
+    (void)cudaFuncSetAttribute(attend_kernel<W, RotateQ>, cudaFuncAttributePreferredSharedMemoryCarveout,
                                int(cudaSharedmemCarveoutMaxShared));
     (void)cudaGetLastError();
     carved = true;
   }
-  attend_kernel<W><<<tokens, kThreads, Geo<W>::kShared, stream>>>(a);
+  attend_kernel<W, RotateQ><<<tokens, kThreads, Geo<W>::kShared, stream>>>(a);
 }
 
 void launch(const Args& a, int tokens, cudaStream_t stream) {
-  if (a.topk) launch_w<kWindow + 512>(a, tokens, stream);
-  else launch_w<kWindow>(a, tokens, stream);
+  if (a.query_rope) {
+    if (a.topk) launch_w<kWindow + 512, true>(a, tokens, stream);
+    else launch_w<kWindow, true>(a, tokens, stream);
+  } else {
+    if (a.topk) launch_w<kWindow + 512>(a, tokens, stream);
+    else launch_w<kWindow>(a, tokens, stream);
+  }
 }
 
 void require(bool ok, const char* what) { TORCH_CHECK(ok, "ds41_sparse_attention: ", what); }
@@ -404,7 +436,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
             std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
             torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
             double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-            int64_t last) {
+            int64_t last, std::optional<torch::Tensor> query_rope = std::nullopt) {
   require(query.scalar_type() == torch::kFloat16 && query.is_contiguous() && query.dim() == 3 &&
               query.size(1) == kHeads && query.size(2) == kDim,
           "query must be FP16 [N, 8, 512]");
@@ -473,6 +505,14 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
     a.topk = topk->data_ptr<int32_t>();
     a.topk_count = 512;
   }
+  if (query_rope.has_value()) {
+    require(query_rope->scalar_type() == torch::kFloat32 && query_rope->is_contiguous() &&
+                query_rope->dim() == 2 && query_rope->size(0) > 1 && query_rope->size(1) == 64 &&
+                query_rope->device() == device,
+            "query RoPE needs a contiguous FP32 lookup table and its frequency row");
+    a.query_rope = query_rope->data_ptr<float>();
+    a.rope_rows = query_rope->size(0) - 1;
+  }
   if (last == first) return;
   const c10::cuda::CUDAGuard guard(device);
   const int tokens = int(last - first);
@@ -491,4 +531,16 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         int64_t last) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                 topk, sink, scale, block_size, ratio, offset, first, last);
+}
+
+
+void ds41_sparse_attend_query_rope(
+    torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::Tensor values,
+    torch::Tensor qsl, torch::Tensor req_slot, std::optional<torch::Tensor> cache,
+    std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
+    torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
+    double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first, int64_t last,
+    torch::Tensor query_rope) {
+  ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
+                                topk, sink, scale, block_size, ratio, offset, first, last, query_rope);
 }

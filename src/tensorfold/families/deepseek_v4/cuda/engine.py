@@ -476,12 +476,15 @@ class DS41Engine:
         prefill = [(r, qsl[r], qsl[r + 1], entries[r][1] + entries[r][2] - 1) for r in range(len(entries))
                    if qsl[r + 1] - qsl[r] > DECODE_MAX]
         decode_index = None
+        prefill_max_position = None
         if prefill:
             inside = set()
             for _, s0, s1, _ in prefill:
                 inside.update(range(s0, s1))
             rest = [i for i in range(qsl[-1]) if i not in inside]
             decode_index = t(rest, torch.long) if rest else torch.empty(0, dtype=torch.long, device=device)
+            if not rest:
+                prefill_max_position = max(last for _, _, _, last in prefill)
         image = image_rows = features = None
         if flags & F_IMAGE:          # image rows carry prompt-cache ids >= vocab (``vision.prefix_ids``)
             from .vision import IMAGE_TOKEN_ID, OUT_DIM
@@ -499,7 +502,7 @@ class DS41Engine:
                     valid=torch.ones(len(ids), dtype=torch.bool, device=device), token_req=t(token_req, torch.int32),
                     qsl=t(qsl, torch.int32), qsl_cpu=qsl, num_reqs=len(entries), req_slot=t(req_slot, torch.int32),
                     block_table=t(table, torch.int32), prefill=prefill, decode_index=decode_index,
-                    image=image, image_rows=image_rows, features=features)
+                    image=image, image_rows=image_rows, features=features, prefill_max_position=prefill_max_position)
         del rows
         state = self.target.begin(step)
         if flags & F_SCORE:                # logits_rows carries each row's next token: score all rows

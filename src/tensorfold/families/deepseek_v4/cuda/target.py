@@ -87,6 +87,7 @@ class Step:
     image: torch.Tensor | None = None          # [T] bool
     image_rows: torch.Tensor | None = None     # [V] int64, ascending
     features: torch.Tensor | None = None       # [V, 5120] FP16
+    prefill_max_position: int | None = None    # host maximum for eager steps containing only prompt rows
 
 
 class Pool:
@@ -206,7 +207,14 @@ class Target:
         positions = step.positions
         q_low, kv_low = ly.qa_kv(x)
         qr = self._norm(q_low, ly.q_norm)
-        query = qr_ops.apply_rope(self._linear(qr, ly.wq_b).view(tokens, -1, 512), positions, table)
+        query = self._linear(qr, ly.wq_b).view(tokens, -1, 512)
+        max_pos = step.prefill_max_position
+        query_rope = None
+        if (max_pos is not None and max_pos < table.shape[0] - 1
+                and tokens >= (FUSED_MIN_COMPRESSED if ly.ratio else FUSED_MIN_WINDOW)):
+            query_rope = table
+        else:
+            query = qr_ops.apply_rope(query, positions, table)
         window = rope_qdq(self._norm(kv_low, ly.kv_norm), positions, table)     # qdq(rope(.)) in one launch
         pool = self.pool
         extra = {}
@@ -224,7 +232,7 @@ class Target:
                 shared["topk"] = self._select(ly, x, qr, step, table)
             extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                          topk=shared["topk"])
-        output = self._attend(query, step, pool.rings[ly.index], window, ly.sink, **extra)
+        output = self._attend(query, step, pool.rings[ly.index], window, ly.sink, query_rope=query_rope, **extra)
         pk.insert_ring(pool.rings[ly.index], window, positions, step.valid, step.token_req, step.qsl, step.req_slot)
         output = rope_qdq(output, positions, table, inverse=True)   # TP8: one output group per rank; qdq(rope^-1)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
@@ -272,14 +280,15 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None):
+                topk=None, query_rope=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
         if query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
-                                sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk)
+                                sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
+                                query_rope=query_rope)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)
