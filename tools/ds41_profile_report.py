@@ -42,6 +42,8 @@ def classify(stack, name):
                 return sub
         return "engram.proj" if "linear" in s else "engram.other"
     if "indexer" in s:
+        if "_shard_scores" in name:
+            return "idx.scores"
         for sub in ("idx.scores", "idx.topk", "idx.prefill"):
             if sub in s:
                 return sub
