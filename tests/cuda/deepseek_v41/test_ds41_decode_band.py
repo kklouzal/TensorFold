@@ -11,7 +11,7 @@ from tensorfold.families.deepseek_v4.cuda.kernels.fp8_software import (
     fp32_to_fp8_e4m3fn_bits,
     round_fp32_to_e4m3fn_value,
 )
-from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
+from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import _normalize_fp8_group, rope_qdq
 from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET, jit, tl
 
 DEVICE = "cpu" if INTERPRET else "cuda"
@@ -36,12 +36,20 @@ def test_rope_qdq_is_the_composition(d, heads, group, fp4, inverse, compressed):
 
 
 @jit
-def _compare_fp8_widened_values(halves, scales, old, new, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
+def _compare_fp8_widened_values(halves, scales, old, new, exact, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
     col = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     row = tl.program_id(1)
-    normalized = tl.div_rn(tl.load(halves + col).to(tl.float32), tl.load(scales + row))
+    value = tl.load(halves + col).to(tl.float32)
+    scale = tl.load(scales + row)
+    normalized = tl.div_rn(value, scale)
+    reciprocal_normalized = _normalize_fp8_group(value, scale)
+    # Check finite-source division bits before rounding can hide differences.
+    # Exceptional sources are compared below through the actual quantizer.
+    finite = (value.to(tl.uint32, bitcast=True) & 0x7FFFFFFF) < 0x7F800000
+    same = normalized.to(tl.uint32, bitcast=True) == reciprocal_normalized.to(tl.uint32, bitcast=True)
+    tl.store(exact + row * WIDTH + col, (~finite) | same)
     tl.store(old + row * WIDTH + col, fp8_e4m3fn_bits_to_fp32_bitcast(fp32_to_fp8_e4m3fn_bits(normalized)))
-    tl.store(new + row * WIDTH + col, round_fp32_to_e4m3fn_value(normalized))
+    tl.store(new + row * WIDTH + col, round_fp32_to_e4m3fn_value(reciprocal_normalized))
 
 
 @pytest.mark.skipif(INTERPRET, reason="Native exhaustive FP16 input and exceptional-word comparison")
@@ -53,8 +61,10 @@ def test_fp8_widened_rounding_matches_all_scaled_half_words():
     scales = torch.tensor([2.0**e for e in range(-22, 9)] + [float("inf")], device=DEVICE, dtype=torch.float32)
     old = torch.empty((scales.numel(), width), device=DEVICE, dtype=torch.float32)
     new = torch.empty_like(old)
+    exact = torch.empty_like(old, dtype=torch.bool)
     _compare_fp8_widened_values[(width // block, scales.numel())](
-        words, scales, old, new, WIDTH=width, BLOCK=block, num_warps=4, enable_fp_fusion=False)
+        words, scales, old, new, exact, WIDTH=width, BLOCK=block, num_warps=4, enable_fp_fusion=False)
+    assert exact.all().item()
     assert torch.equal(bits(old), bits(new))
 
 
