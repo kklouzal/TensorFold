@@ -27,6 +27,7 @@ import torch.nn.functional as F
 from .band import GATE_ROWS
 from .triton_utils import jit, on_triton_device, tl, triton
 
+
 @jit
 def _row_projection(
     x,
