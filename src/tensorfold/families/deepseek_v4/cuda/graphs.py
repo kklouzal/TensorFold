@@ -92,7 +92,7 @@ class Shape:
                          prefill=[], decode_index=None)
         self.graph = None
         self.out = None
-        self.local = None               # this rank's FP32 logits shard [count, vocab / 8] (graph-owned)
+        self.local = None               # this rank's FP16 logits shard [count, vocab / 8] (graph-owned)
         self.next_ids = None            # int64 [count]: each row's greedy token from the packet (graph-owned)
         # rank 0: the compact packet's landing buffers, alternating (two decode batches in flight: run-ahead)
         self.host_compact = [torch.empty((engine.world, count, 3), dtype=torch.float32, pin_memory=True)
@@ -120,7 +120,7 @@ class Shape:
             t.layers(state, t.units)
         finally:
             t.index_context = t.context
-        local = t.end(state, self.rows)
+        local = t.end(state, self.rows, keep_half=True)
         self.local = local
         packed = compact_packet(local, e.rank)
         recv = torch.empty((e.world,) + tuple(packed.shape), dtype=torch.float32, device=local.device)
@@ -216,6 +216,8 @@ class DecodeGraphs:
         rows = self.e.coll.gather(shape.local[:n]) if full else None
         if self.e.rank != 0:
             return None
+        if rows is not None:
+            rows = rows.float()
         if not compact:
             return rows
         host = shape.host_compact[shape.flip]

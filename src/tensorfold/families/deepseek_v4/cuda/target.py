@@ -444,11 +444,13 @@ class Target:
                 events[-1].record()
         st.update(hidden=hidden, pre=pre, mix=state, half=half, next=max(st["next"], stop))
 
-    def end(self, st: dict, logits_rows: torch.Tensor | None):
+    def end(self, st: dict, logits_rows: torch.Tensor | None, *, keep_half=False):
+        """Project the chosen rows. Decode graphs can retain the projection's FP16 output."""
         if st["next"] != self.units:
             raise RuntimeError("a DeepSeek-V4.1 forward ended before its last layer")
         if logits_rows is None:
             return None
         result = st["result"] if st["shard"] is None else self.c.gather_rows(st["result"], st["shard"])
         rows = result.index_select(0, logits_rows)
-        return self._linear(rows, self.w.head).float()
+        logits = self._linear(rows, self.w.head)
+        return logits if keep_half else logits.float()
