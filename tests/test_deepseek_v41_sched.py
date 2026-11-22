@@ -229,6 +229,53 @@ def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     assert torch.equal(padded[:tokens], x.float()) and not padded[tokens:].any()
 
 
+@pytest.mark.parametrize("tokens", [32, 33])
+def test_compressed_decode_workspace_refreshes_at_each_new_selector(monkeypatch, tokens):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed, quant_rope, rope_qdq
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from tensorfold.families.deepseek_v4.cuda.weights import Geometry
+
+    geometry = Geometry()
+    x = torch.ones(tokens, 512, dtype=torch.float16)
+    step = SimpleNamespace(positions=torch.arange(tokens), valid=None, token_req=None,
+                           block_table=None, qsl=None, req_slot=None)
+    target = object.__new__(Target)
+    target.w = SimpleNamespace(layers=range(geometry.layers))
+    target.pool = SimpleNamespace(cache=None, layout=None, rings=(None,) * geometry.layers)
+    target.c = SimpleNamespace(sum=lambda a: a)
+    target._norm = target._linear = lambda values, _: values
+    target._compress = lambda ly, x, step: x
+    target._select = lambda *args: torch.full((tokens, 512), 0, dtype=torch.int32)
+    monkeypatch.setattr(quant_rope, "apply_rope", lambda values, *args: values)
+    monkeypatch.setattr(rope_qdq, "rope_qdq", lambda values, *args, **kw: values)
+    monkeypatch.setattr(mu_packed, "insert_rows", lambda *args, **kw: None)
+    monkeypatch.setattr(mu_packed, "insert_ring", lambda *args: None)
+    observed, shared = [], {"topk": None}
+
+    def attend(query, *args, **kw):
+        buffer = kw.get("decode_keys")
+        observed.append(None if buffer is None else (buffer, buffer.compressed_ready))
+        if buffer is not None:
+            buffer.compressed_ready = True
+        return query
+
+    target._attend = attend
+    for i in range(geometry.layers):
+        ly = SimpleNamespace(index=i, ratio=int(i >= 2), owns_kv=i in geometry.kv_sources,
+                             has_indexer=i in geometry.index_sources, source=geometry.source_of(i),
+                             qa_kv=lambda values: (values, values), q_norm=None, wq_b=None, kv_norm=None,
+                             idx_wk=None, idx_k_norm=None, sink=None, wo_a=None, wo_b=None)
+        target.attention(ly, x, step, None, shared)
+
+    assert "decode_keys" not in shared
+    if tokens == 33:
+        assert observed == [None] * geometry.layers
+    else:
+        assert observed[:2] == [None, None]
+        assert len({id(buffer) for buffer, _ in observed[2:]}) == 1
+        assert [i for i in range(2, geometry.layers) if not observed[i][1]] == list(geometry.index_sources)
+
+
 def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch):
     """K15: the column-sharded Engram projection needs every row on every rank; the gate takes the shard's rows."""
     from tensorfold.families.deepseek_v4.cuda import target as T

@@ -197,10 +197,13 @@ def test_decode_key_workspace_repopulates_on_each_graph_replay():
         return (pk.attend(*args, **kw, decode_keys=scratch),
                 pk.attend(*second, **kw, decode_keys=scratch))
 
-    attention_pair()
-    torch.cuda.synchronize()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        attention_pair()
+    stream.synchronize()
     graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
+    with torch.cuda.graph(graph, stream=stream):
         outputs = attention_pair()
     for tokens in (511, 23):
         before = kw["topk"].clone()
