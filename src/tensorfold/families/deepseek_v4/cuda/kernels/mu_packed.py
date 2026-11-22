@@ -621,6 +621,9 @@ def attend(
     width = WINDOW + count
     use_views = (window_views and cache is None and window.shape == (query.shape[0], 512)
                  and window.dtype == torch.float16 and window.is_contiguous())
+    if use_views and query.is_cuda:
+        # The overlapping input layout is verified against the cuBLAS batch contract.
+        use_views = torch.backends.cuda.preferred_blas_library() != torch._C._BlasBackend.Cublaslt
     valid_windows = torch.zeros(tokens_per_pass, WINDOW, dtype=torch.bool, device=query.device) if use_views else None
     for first in range(0, query.shape[0], tokens_per_pass):
         last = min(first + tokens_per_pass, query.shape[0])
