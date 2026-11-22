@@ -247,3 +247,25 @@ def bench_decode_graphs(out_path):
 
 if __name__ == "__main__":
     (bench_decode_graphs if sys.argv[1:2] == ["--graphs"] else bench)(sys.argv[-1])
+
+
+@pytest.mark.parametrize("source,first,rows,compressed", [
+    (2, 0, 131, True), (20, 164, 187, True), (2, 19, 130, False), (2, 15359, 1025, False),
+])
+def test_query_rope_in_shared_memory_preserves_fused_attention(source, first, rows, compressed):
+    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, rope_table
+
+    args, kw = build([(first, rows)], source=source, compressed=compressed, seed=326)
+    table = rope_table(first + rows, compressed=compressed)
+    query = apply_rope(args[0], args[1], table)
+    expected = fused((query, *args[1:]), kw)
+    actual = fused(args, kw, query_rope=table)
+    torch.cuda.synchronize()
+    assert torch.equal(expected.view(torch.int16), actual.view(torch.int16))
+
+
+def test_fused_query_rope_rejects_incorrect_table_dtype():
+    args, kw = build([(0, 37)], source=2)
+    invalid = torch.zeros(39, 64, dtype=torch.float16, device="cuda")
+    with pytest.raises(RuntimeError, match="query RoPE needs a contiguous FP32 lookup table"):
+        fused(args, kw, query_rope=invalid)
