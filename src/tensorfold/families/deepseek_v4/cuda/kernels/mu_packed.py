@@ -498,7 +498,10 @@ def _pk_ring_insert(
 
 
 def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot, *, single_consecutive=False):
-    """Publish the window tail. A single consecutive run has request zero in every input row."""
+    """Publish the window tail.
+
+    A single consecutive run has request zero in every row and qsl [0, T].
+    """
     if values.shape != (positions.numel(), 512) or ring.shape[1:] != (RING, 512):
         raise ValueError(f"{LOG}: window ring shapes")
     if values.shape[0]:

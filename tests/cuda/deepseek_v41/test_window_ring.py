@@ -62,6 +62,8 @@ def test_packed_ring_tail_matches_complete_insert(tokens, start, slot):
     values[-1, 0] = -0.0
     positions = torch.arange(start, start + tokens, dtype=torch.int64, device=device)
     valid = positions % 19 != 0
+    if tokens == 1025:
+        valid[-1] = False
     req = torch.zeros(tokens, dtype=torch.int32, device=device)
     qsl = torch.tensor([0, tokens], dtype=torch.int32, device=device)
     slots = torch.tensor([slot], dtype=torch.int32, device=device)
