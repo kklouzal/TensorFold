@@ -20,25 +20,31 @@ from .fp8_software import (
 from .triton_utils import INTERPRET, jit, on_triton_device, tl
 
 
-@jit
-def _normalize_fp8_group(value, scale):
-    if INTERPRET:
+if INTERPRET:
+
+    @jit
+    def _normalize_fp8_group(value, scale):
         return tl.div_rn(value, scale)
-    # The same reciprocal serves all 128 values. With finite FP16 inputs and
-    # a positive power-of-two scale, the FP32 product is exact. The reciprocal
-    # exponent is 254 minus the biased scale exponent (105..135). Exponent
-    # 255 (+inf) instead yields +0, preserving the division's signed zero.
-    exponent = (scale.to(tl.uint32, bitcast=True) >> 23).to(tl.int32)
-    reciprocal = (tl.maximum(254 - exponent, 0) << 23).to(tl.float32, bitcast=True)
-    return tl.inline_asm_elementwise(
-        """{
-            .reg .pred finite;
-            testp.finite.f32 finite, $1;
-            @finite mul.rn.f32 $0, $1, $3;
-            @!finite div.rn.f32 $0, $1, $2;
-        }""",
-        constraints="=f,f,f,f", args=[value, scale, reciprocal], dtype=tl.float32, is_pure=True, pack=1,
-    )
+
+else:
+
+    @jit
+    def _normalize_fp8_group(value, scale):
+        # The same reciprocal serves all 128 values. With finite FP16 inputs and
+        # a positive power-of-two scale, the FP32 product is exact. The reciprocal
+        # exponent is 254 minus the biased scale exponent (105..135). Exponent
+        # 255 (+inf) instead yields +0, preserving the division's signed zero.
+        exponent = (scale.to(tl.uint32, bitcast=True) >> 23).to(tl.int32)
+        reciprocal = (tl.maximum(254 - exponent, 0) << 23).to(tl.float32, bitcast=True)
+        return tl.inline_asm_elementwise(
+            """{
+                .reg .pred finite;
+                testp.finite.f32 finite, $1;
+                @finite mul.rn.f32 $0, $1, $3;
+                @!finite div.rn.f32 $0, $1, $2;
+            }""",
+            constraints="=f,f,f,f", args=[value, scale, reciprocal], dtype=tl.float32, is_pure=True, pack=1,
+        )
 
 
 @jit
