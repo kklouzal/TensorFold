@@ -443,6 +443,7 @@ class Target:
                 inputs, ffn_mix, rows = half
                 half = None
                 y = self.moe(ly, inputs, st["image"], shard, rows)
+                del rows  # A local view must not keep the full gathered input alive past its consume.
                 pre = ffn_mix[0]
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
