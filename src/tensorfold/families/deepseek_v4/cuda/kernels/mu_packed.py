@@ -474,14 +474,20 @@ def _pk_gather_attention(
 @jit
 def _pk_ring_insert(
     values, positions, valid_tokens, token_req, qsl, req_slot, ring,
-    S: tl.constexpr, RING_ROWS: tl.constexpr,
+    S: tl.constexpr, RING_ROWS: tl.constexpr, SINGLE_TAIL: tl.constexpr,
 ):
     """After attention: each request's last RING_ROWS positions into its slot."""
     t = tl.program_id(0)
-    r = tl.load(token_req + t).to(tl.int64)
-    rr = tl.where(r >= 0, r, 0)
-    live = (tl.load(valid_tokens + t) != 0) & (r >= 0)
-    s1 = tl.load(qsl + rr + 1).to(tl.int64)
+    if SINGLE_TAIL:
+        rr = tl.full((), 0, tl.int64)
+        s1 = tl.load(qsl + 1).to(tl.int64)
+        t = t.to(tl.int64) + s1 - RING_ROWS
+        live = tl.load(valid_tokens + t) != 0
+    else:
+        r = tl.load(token_req + t).to(tl.int64)
+        rr = tl.where(r >= 0, r, 0)
+        live = (tl.load(valid_tokens + t) != 0) & (r >= 0)
+        s1 = tl.load(qsl + rr + 1).to(tl.int64)
     last = tl.load(positions + s1 - 1, live, 0).to(tl.int64)
     position = tl.load(positions + t).to(tl.int64)
     slot = tl.load(req_slot + rr, live, S).to(tl.int64)
@@ -491,13 +497,15 @@ def _pk_ring_insert(
     tl.store(ring + (slot * RING_ROWS + position % RING_ROWS) * 512 + col, data, ok)
 
 
-def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot):
+def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot, *, single_consecutive=False):
+    """Publish the window tail. A single consecutive run has request zero in every input row."""
     if values.shape != (positions.numel(), 512) or ring.shape[1:] != (RING, 512):
         raise ValueError(f"{LOG}: window ring shapes")
     if values.shape[0]:
-        _pk_ring_insert[(values.shape[0],)](
+        only_tail = single_consecutive and values.shape[0] > RING
+        _pk_ring_insert[(RING if only_tail else values.shape[0],)](
             values.contiguous(), positions, valid_tokens, token_req, qsl, req_slot,
-            ring, S=ring.shape[0] - 1, RING_ROWS=RING,
+            ring, S=ring.shape[0] - 1, RING_ROWS=RING, SINGLE_TAIL=only_tail,
         )
 
 

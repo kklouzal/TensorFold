@@ -44,3 +44,31 @@ def test_window_ring_matches_paged_window():
         print(f"chunk T={T} start={start} equal={same} maxdiff={(old.float() - new.float()).abs().max().item():.3g}")
         start += T
     assert ok
+
+
+@pytest.mark.parametrize("tokens,start,slot", [
+    (128, 37, 0), (129, 61, 1), (1025, 32846, 1), (8192, 17191, 1), (1025, 8, 2),
+])
+def test_packed_ring_tail_matches_complete_insert(tokens, start, slot):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
+
+    device = "cuda"
+    generator = torch.Generator(device=device).manual_seed(21104)
+    ring = torch.randn((3, WINDOW_RING, 512), dtype=torch.float16, device=device, generator=generator)
+    original = ring.clone()
+    expected = ring.clone()
+    values = torch.randn(tokens, 512, dtype=torch.float16, device=device, generator=generator)
+    values[-1, 0] = -0.0
+    positions = torch.arange(start, start + tokens, dtype=torch.int64, device=device)
+    valid = positions % 19 != 0
+    req = torch.zeros(tokens, dtype=torch.int32, device=device)
+    qsl = torch.tensor([0, tokens], dtype=torch.int32, device=device)
+    slots = torch.tensor([slot], dtype=torch.int32, device=device)
+    live = valid & (positions > positions[-1] - WINDOW_RING)
+    if slot < ring.shape[0] - 1:
+        expected[slot].index_copy_(0, positions[live] % WINDOW_RING, values[live])
+
+    mu_packed.insert_ring(original, values, positions, valid, req, qsl, slots)
+    mu_packed.insert_ring(ring, values, positions, valid, req, qsl, slots, single_consecutive=True)
+    assert torch.equal(original.view(torch.int16), expected.view(torch.int16))
+    assert torch.equal(ring.view(torch.int16), expected.view(torch.int16))

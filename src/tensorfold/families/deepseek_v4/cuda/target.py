@@ -69,7 +69,7 @@ class Shard:
 # --------------------------------------------------------------------------------------------- batch view
 @dataclass
 class Step:
-    """One forward's batch: requests in row order, each a contiguous run of tokens (patch 85's MuStep)."""
+    """Requests in row order, each an eager run of consecutive positions or one captured decode row."""
 
     ids: torch.Tensor            # [T] int64
     positions: torch.Tensor      # [T] int64
@@ -225,7 +225,8 @@ class Target:
             extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                          topk=shared["topk"])
         output = self._attend(query, step, pool.rings[ly.index], window, ly.sink, **extra)
-        pk.insert_ring(pool.rings[ly.index], window, positions, step.valid, step.token_req, step.qsl, step.req_slot)
+        pk.insert_ring(pool.rings[ly.index], window, positions, step.valid, step.token_req, step.qsl, step.req_slot,
+                       single_consecutive=step.num_reqs == 1 and bool(step.prefill))
         output = rope_qdq(output, positions, table, inverse=True)   # TP8: one output group per rank; qdq(rope^-1)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
         partial = self._linear(projected, ly.wo_b)
