@@ -90,6 +90,7 @@ LOG = "LOCAL-PATCH 87"
 # p-127..start-1 come from the ring (<= 127 rows), the rest from this forward.
 RING = 128
 WINDOW = 128
+ATTENTION_PASS_ROWS = 64
 # VLLM_LOCAL_DS41_MU_PACKED_BLOCKS at its production value (unset: "4").
 DECODE_BLOCKS = 4
 
@@ -531,17 +532,15 @@ def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot)
 def gather_attention(
     keys, unused, first, last, positions, valid_tokens, token_req, qsl, req_slot,
     ring, values, *, cache=None, block_table=None, layout=None, layer=None,
-    topk=None, decoded=None,
+    topk=None, _decoded=None,
 ):
     """keys [n, 128 + k, 512] FP16 / unused [n, 128 + k] for tokens [first, last).
 
     topk, positions, valid_tokens, token_req and values are the whole batch's.
-    Decoded keys, when provided, are a prefix of the sole request in table order."""
+    The internal _decoded prefix is validated by attend and indexed in the sole request's table order."""
     compressed = cache is not None
     count = topk.shape[1] if compressed else 0
     n = last - first
-    if decoded is not None and (not compressed or block_table.shape[0] != 1):
-        raise ValueError(f"{LOG}: decoded keys need a single request's compressed pages")
     if keys.shape != (n, WINDOW + count, 512) or unused.shape != (n, WINDOW + count):
         raise ValueError(f"{LOG}: gather output shapes")
     if compressed:
@@ -561,13 +560,13 @@ def gather_attention(
             valid_tokens,
             token_req,
             topk if compressed else positions,
-            decoded if decoded is not None else values,
+            _decoded if _decoded is not None else values,
             keys,
             unused,
             first,
             block_table.stride(0) if compressed else 0,
-            decoded.shape[0] if decoded is not None else 0,
-            DECODED=decoded is not None,
+            _decoded.shape[0] if _decoded is not None else 0,
+            DECODED=_decoded is not None,
             PAGE=layout.page_bytes if compressed else 0,
             BLOCK_SIZE=layout.block_size if compressed else 1,
             RATIO=ratio,
@@ -638,14 +637,23 @@ def select_positions(
 
 def attend(
     query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-    layout=None, source=None, topk=None, tokens_per_pass=64, decoded=None,
+    layout=None, source=None, topk=None, tokens_per_pass=ATTENTION_PASS_ROWS, decoded=None,
 ):
     """Patch 87's _attend without its vLLM glue: sparse attention output [T, heads, 512] FP16.
 
     Per pass of tokens_per_pass tokens: gather_attention (window keys from `window` / the slot ring,
     compressed keys unpacked from the token's own pages), then attention_ops._attend_fused (scale 512**-0.5,
-    attn_sink; VLLM_V41_ATTN_FUSED=1, the production default)."""
+    attn_sink; VLLM_V41_ATTN_FUSED=1, the production default).
+
+    The optional decoded prefix must come from the same cache, source and single request row
+    after its current insert. It remains read-only for the duration of this call."""
+
     result = torch.empty_like(query)
+    if decoded is not None and (
+        cache is None or block_table.shape[0] != 1 or decoded.ndim != 2 or decoded.shape[1] != 512
+        or decoded.dtype != torch.float16 or decoded.device != cache.device or not decoded.is_contiguous()
+    ):
+        raise ValueError(f"{LOG}: decoded prefix needs contiguous FP16 keys for one request")
     count = topk.shape[1] if cache is not None else 0
     width = WINDOW + count
     for first in range(0, query.shape[0], tokens_per_pass):
@@ -656,7 +664,7 @@ def attend(
         gather_attention(
             keys, unused, first, last, positions, step.valid, step.token_req,
             step.qsl, req_slot, window_ring, window, cache=cache,
-            block_table=block_table, layout=layout, layer=source, topk=topk, decoded=decoded,
+            block_table=block_table, layout=layout, layer=source, topk=topk, _decoded=decoded,
         )
         scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
         _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)

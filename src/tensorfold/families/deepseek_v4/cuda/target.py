@@ -294,7 +294,7 @@ class Target:
                 # Bound this extra live buffer to the compressed keys in one existing gather pass.
                 shared["decoded_keys"] = (
                     pk.decode_key_prefix(cache, block_table, layout, layer, count)
-                    if 0 < count <= 64 * topk.shape[1] else None
+                    if 0 < count <= pk.ATTENTION_PASS_ROWS * topk.shape[1] else None
                 )
             decoded = shared["decoded_keys"]
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
