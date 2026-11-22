@@ -64,6 +64,16 @@ def source(raw=b"x" * 128):
 
 
 class BufferBoundary(unittest.TestCase):
+    def test_older_nccl_remains_available_for_gather_without_all_to_all(self):
+        cls, lib, _, distributed = source()
+        owner = cls()
+        self.assertFalse(owner.supports_all_to_all)
+        with patch.dict(sys.modules, {distributed.__name__: distributed}):
+            owner.open(1, 2, "fixture", 1234)
+        self.assertFalse(owner.supports_all_to_all)
+        self.assertEqual(len(lib.ncclCommInitRank.calls), 1)
+        owner.close()
+
     def test_uid_length_and_type_refuse_before_memmove_or_native_init(self):
         for raw in (b"", b"x", b"x" * 127, b"x" * 129, "x" * 128, bytearray(128)):
             cls, lib, _, distributed = source(raw)
