@@ -428,15 +428,20 @@ def _transition_finish3(
             for c in tl.static_range(CHUNKS):
                 sq += tl.load(squares + t * CHUNKS + c)
             rs = tl.rsqrt(sq / (4 * H) + NORM_EPS)
-            p = tl.zeros((4,), tl.float32)
-            q = tl.zeros((4,), tl.float32)
-            location = i[:, None] * 4 + i[None, :]
-            m = tl.zeros((4, 4), tl.float32)
+            components = tl.arange(0, 32)
+            mix = tl.zeros((32,), tl.float32)
+            # The 24 dots are adjacent within each chunk. Accumulate them in
+            # one load per chunk, retaining the left-to-right FP32 sum.
             for c in tl.static_range(CHUNKS):
                 row = dots + (t * CHUNKS + c) * 24
-                p += tl.load(row + i)
-                q += tl.load(row + 4 + i)
-                m += tl.load(row + 8 + location)
+                mix += tl.load(row + components, components < 24, 0.0)
+            # Split contiguous halves by moving the size-two axis to the end.
+            lo, hi = tl.split(tl.trans(tl.reshape(mix, (2, 16))))
+            pq, m_low = tl.split(tl.trans(tl.reshape(lo, (2, 8))))
+            m_high, _pad = tl.split(tl.trans(tl.reshape(hi, (2, 8))))
+            p, q = tl.split(tl.trans(tl.reshape(pq, (2, 4))))
+            m = tl.reshape(tl.trans(tl.join(m_low, m_high)), (4, 4))
+            location = i[:, None] * 4 + i[None, :]
             p = p * rs * tl.load(scale) + tl.load(base + i)
             q = q * rs * tl.load(scale + 1) + tl.load(base + 4 + i)
             tl.store(pre + t * 4 + i, tl.sigmoid(p) + HC_EPS)
