@@ -459,7 +459,8 @@ def test_a_chunk_measurement_unread_when_the_next_chunk_starts_is_kept(monkeypat
     assert all(ms == pytest.approx([10.0] * 8, abs=0.5) for _, ms in read)
 
 
-def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
+@pytest.mark.parametrize("context", [1025, 65536])
+def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch, context):
     """The first prompt forward of the process carries first-use host stalls on its first units (kernel loads and
     compiles, library handles, allocator growth). Timed as the Decoder's first cost sample (the small anchor that
     4096-row chunks were planned from in a session without short prompts), it cut unit 0 and unit 1 alone and then,
@@ -472,6 +473,7 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     e = object.__new__(E.DS41Engine)
     e.rank, e.tower, e.geometry, e.layer_marks = 0, None, SimpleNamespace(bos=0), None
+    e.context, e.prompt_rows = context, 8192
     from tensorfold.families.deepseek_v4.cuda.startup import Timeline
     e.timeline = Timeline(0)                # the startup phase clock _warm reports into (ds41-start)
     prompts = []
@@ -484,12 +486,14 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
             return other.at - self.at
 
     def step(entries, ids, rows, stop=0):
-        if entries[0][2] > 1:
-            first = not prompts
-            prompts.append(e.layer_marks is not None)
+        count = entries[0][2]
+        if count > 1:
+            first = not any(n == count for n, _ in prompts)
+            prompts.append((count, e.layer_marks is not None))
             if e.layer_marks is not None:            # first-use stalls inflate the first forward's first units
                 e.layer_marks.append((0, [Event(t) for t in ([0, 900, 1800] if first else [0, 2, 4])]))
     e._step, e._attach, e._detach = step, lambda slot, tokens: None, lambda slot: None
     e._warm()
-    assert prompts[0] is False and prompts.count(True) == 1
-    assert e.warm_unit_ms[1] == [2, 2]
+    sizes = [256] if context == 1025 else [256, 1025]
+    assert prompts == [(size, timed) for size in sizes for timed in (False, True)]
+    assert e.warm_unit_samples == [(size, [2, 2]) for size in sizes]

@@ -290,8 +290,9 @@ class DS41Engine:
 
     def _warm(self):
         """Startup, every rank, no control frames: build the native extensions and compile the forward's Triton
-        kernels on slot 0 (a prompt chunk past the grouped-experts and prefill-indexer thresholds, then one decode
-        row), so the first request builds nothing. Slot 0 is reset by its next attach.
+        kernels on slot 0. Exercise each reachable grouped-experts path before serving so the first large prompt
+        does not pay for canonical transcode and workspace setup between live decode rounds. Slot 0 is reset by
+        its next attach.
 
         The Decoder's first per-unit cost sample is timed on a second identical chunk: the first one's units carry
         the process's first-use host stalls (kernel loads and compiles, library handles, allocator growth; seconds
@@ -307,18 +308,25 @@ class DS41Engine:
             ds41_sparse_attention.prepare()
             onecat_ds41.prepare()
         warm_started = time.perf_counter()
-        rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
+        small_rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
+        canonical_rows = ds41_lattice_moe.DIRECT_MAX_ROWS + 1
+        warm_rows = [small_rows]
+        if canonical_rows <= min(self.prompt_rows, self.context - 1):
+            warm_rows.append(canonical_rows)
+        self.warm_unit_samples = []
         with torch.inference_mode():
-            self._attach(0, rows + 1)
-            self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
-            self._attach(0, rows + 1)
-            self.layer_marks = [] if self.rank == 0 else None
-            self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
-            if self.rank == 0:          # the Decoder's first per-unit prompt cost sample (ms at ``rows`` rows)
-                torch.cuda.synchronize()
-                (_, events), = self.layer_marks
-                self.warm_unit_ms = (rows, [events[j - 1].elapsed_time(events[j]) for j in range(1, len(events))])
-            self.layer_marks = None
+            for rows in warm_rows:
+                self._attach(0, rows + 1)
+                self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
+                self._attach(0, rows + 1)
+                self.layer_marks = [] if self.rank == 0 else None
+                self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
+                if self.layer_marks is not None:
+                    torch.cuda.synchronize()
+                    (_, events), = self.layer_marks
+                    self.warm_unit_samples.append(
+                        (rows, [before.elapsed_time(after) for before, after in zip(events, events[1:])]))
+                self.layer_marks = None
             self._step([(0, rows, 1)], [self.geometry.bos], [0])
             self._detach(0)
             if self.tower is not None:
@@ -717,7 +725,10 @@ class Decoder(PrefixOwner):
         self.split = None                            # (stream, chunk, next unit) of a paused chunk
         self.finishing = None                        # (stream, chunk, result) of a chunk whose last unit was launched
                                                      # (None, None, None) keeps only that round's launch ordering
-        self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
+        small, *larger = engine.warm_unit_samples
+        self.costs = UnitCosts(*small)
+        for sample in larger:
+            self.costs.add(*sample)
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
         self.timing = None                           # (rows, per-group marks) of the chunk in flight
         self.timed = []                              # [(rows, marks)] of finished chunks, oldest first, until read

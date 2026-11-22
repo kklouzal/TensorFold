@@ -48,7 +48,7 @@ CTAS = 640          # transcode CTAs (patch 140 default)
 MIN_TOKENS = 128
 # Screen the exact direct path through the largest measured V100 shape, 1024 rows. Each of the 16 sampled layer/EP
 # banks at that shape was faster than its canonical-bank control. Larger shapes keep the canonical-bank path.
-DIRECT_MAX_ROUTES = 1024 * TOP
+DIRECT_MAX_ROWS = 1024
 DIRECT_PASS = 32    # routes per direct-path work item (ds41_lattice_direct.cu kPass)
 # Patch 340 rule measured by the friend on his V100s (misc/ds41-knobs/kern340-rule.json, "enabled": 1 in his
 # production runtime): (decoder, n, k) -> [(max routes per call, variant, swizzle)]. Routes per call are the
@@ -184,7 +184,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     if out is None:
         out = torch.empty_like(x)
     if direct is None:
-        direct = routes <= DIRECT_MAX_ROUTES
+        direct = tokens <= DIRECT_MAX_ROWS
     if direct:   # few routes per expert: decode the original rows in the GEMM (ds41_lattice_direct.cu), same bits
         # The worklist has one item per nonempty expert pass. Sum(ceil(count / DIRECT_PASS)) is bounded by
         # experts_n + ceil(routes / DIRECT_PASS), at most 384 items for the 192-expert serving ranks.
