@@ -177,6 +177,21 @@ def test_q5k_rows_vocab_shard():
             assert bool((out[i] == 0).all()) and not bool(torch.signbit(out[i]).any())
 
 
+def test_q5k_rows_can_retain_the_sum_paths_positive_zero():
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+
+    raw = _q5k_rows(np.random.default_rng(11), 3, 5120).reshape(3, 20, 176)
+    # A finite zero scale of negative sign and positive-zero min produce signed-zero weights.
+    raw[0, :, 0:4] = [0, 128, 0, 0]
+    table = torch.from_numpy(raw.reshape(3, -1)).cuda()
+    ids = torch.tensor([0, 1, 2, -1], dtype=torch.int64, device="cuda")
+    old = dense.q5k_rows(table, ids, 0, torch.empty((4, 5120), dtype=torch.float16, device="cuda"))
+    got = dense.q5k_rows(table, ids, 0, torch.empty_like(old), positive_zero=True)
+    assert (old[0] == 0).all() and torch.signbit(old[0]).any()
+    expected = torch.where(old == 0, 0.0, old)
+    assert torch.equal(got.view(torch.int16), expected.view(torch.int16))
+
+
 @pytest.mark.skipif(not MODEL.exists(), reason="DeepSeek-V4.1 lane model absent")
 def test_real_projections_against_fp16_decode():
     import json

@@ -137,6 +137,11 @@ class Collectives:
         """One row's Q5_K carrier on the small gather path, decoded locally from its owner."""
         from tensorfold.cuda.sm70.ds41_dense import q5k_rows
 
+        if (table.ndim != 2 or not table.numel() or table.dtype != torch.uint8 or not table.is_contiguous()
+                or ids.shape != (1,) or ids.dtype != torch.int64 or not ids.is_contiguous()
+                or ids.device != table.device or first != self.world.rank * table.shape[0]
+                or columns <= 0 or columns % 256 or table.shape[1] != columns // 256 * 176):
+            raise ValueError("packed embedding requires one vocabulary ID and its rank's contiguous Q5_K shard")
         shard, width = table.shape
         send = torch.empty(width, dtype=torch.uint8, device=table.device)
         selected = torch.empty_like(ids)

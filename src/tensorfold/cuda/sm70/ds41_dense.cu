@@ -625,6 +625,8 @@ void ds41_q5k_rows(torch::Tensor table, torch::Tensor ids, int64_t first, torch:
                   out.is_contiguous() && out.size(0) == ids.size(0) && out.size(1) % 256 == 0 &&
                   table.size(1) == out.size(1) / 256 * 176,
               "ds41_dense: out must be contiguous FP16 [T, cols] matching the table rows");
+  TORCH_CHECK(ids.device() == table.device() && out.device() == table.device(),
+              "ds41_dense: embedding operands must use one CUDA device");
   const int T = static_cast<int>(ids.size(0));
   if (T == 0) return;
   TORCH_CHECK(T <= 65535, "ds41_dense: at most 65535 tokens per lookup");
