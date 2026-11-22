@@ -22,6 +22,7 @@ import torch
 
 from tensorfold.cuda.sampling import (MARGIN, MASS, NUCLEUS, _draw_support, _group_choose, _group_packet, _shares,
                                       _support, one_rank, score_flags, validate_rows)
+from tensorfold.engine.exact_sampling import Sampling, choose_rows
 
 GREEDY, TOPK, NUCLEUS_KIND, FORCED = "greedy", "topk", "nucleus", "forced"
 
@@ -65,20 +66,50 @@ def greedy_tokens(host: torch.Tensor, n: int):
     return out
 
 
+def _scale_rows(rows: torch.Tensor, temperatures):
+    scores = rows.float().double()
+    top = scores.max(dim=-1, keepdim=True).values
+    # CUDA's Python-scalar divide uses the FP64 reciprocal. Keep those exact boundaries.
+    inverse = torch.tensor([1.0 / max(float(t), 1e-6) for t in temperatures], dtype=torch.float64).to(
+        rows.device, non_blocking=True)[:, None]
+    header = torch.cat([top.view(torch.int64), score_flags(scores).to(torch.int64)[:, None]], dim=1)
+    return (scores - top) * inverse, header
+
+
+def _check_row(width, header):
+    if header[1]:
+        raise ValueError("a rank's sampling scores contain NaN or positive infinity")
+    if width * int(MASS) > np.iinfo(np.int64).max:
+        raise ValueError("fixed-point vocabulary mass exceeds signed64")
+    if not np.isfinite(header[:1].view(np.float64)[0]):
+        raise ValueError("a complete vocabulary row needs at least one finite score")
+
+
+class _Unfiltered:
+    """An unfiltered draw needs every scaled score and its implicit contiguous token ID."""
+
+    def __init__(self, rows: torch.Tensor, temperatures):
+        scaled, header = _scale_rows(rows, temperatures)
+        self.values = scaled.to("cpu", non_blocking=True)
+        self.header = header.to("cpu", non_blocking=True)
+        self.ids = np.arange(rows.shape[1], dtype=np.int64)[None, :]
+
+    def choose(self, r: int, position: int, sampling) -> int:
+        _check_row(self.ids.shape[1], self.header.numpy()[r])
+        # A finite maximum contributes MASS, so the validated full row has positive support. The
+        # fixed-point masses affect neither support nor the chosen ID when all filters are off.
+        # The shared keyed draw sorts by the same (descending scaled score, ascending ID) order.
+        return choose_rows(self.values.numpy()[r:r + 1], self.ids, [position],
+                           Sampling(sampling.seed, temperature=1.0, top_k=0, top_p=1.0))[0]
+
+
 class _Nucleus:
-    """``nucleus_rows`` (one rank, no ID map) over rows of several policies: the device part queued at once."""
+    """``nucleus_rows`` (one rank, no ID map) over filtered rows: the device part queued at once."""
 
     def __init__(self, rows: torch.Tensor, temperatures):
         width = rows.shape[1]
         self.width = width
-        scores = rows.float().double()
-        top = scores.max(dim=-1, keepdim=True).values
-        # ``nucleus_rows`` divides by a Python scalar, which CUDA computes as a multiply by its FP64 reciprocal
-        # (div_true's CPU-scalar path): the same reciprocal per row keeps those bits
-        inverse = torch.tensor([1.0 / max(float(t), 1e-6) for t in temperatures], dtype=torch.float64).to(
-            rows.device, non_blocking=True)[:, None]
-        header = torch.cat([top.view(torch.int64), score_flags(scores).to(torch.int64)[:, None]], dim=1)
-        self.scaled = (scores - top) * inverse
+        self.scaled, header = _scale_rows(rows, temperatures)
         self.mass = torch.floor(torch.exp(self.scaled) * MASS).to(torch.int64)
         count = min(NUCLEUS, width)
         vals, cols = torch.topk(self.scaled, count, dim=-1)
@@ -91,12 +122,7 @@ class _Nucleus:
 
     def choose(self, r: int, position: int, sampling) -> int:
         words = self.host.numpy()[r:r + 1]
-        if words[:, 1].any():
-            raise ValueError("a rank's sampling scores contain NaN or positive infinity")
-        if self.width * int(MASS) > np.iinfo(np.int64).max:
-            raise ValueError("fixed-point vocabulary mass exceeds signed64")
-        if not np.isfinite(np.ascontiguousarray(words[:, 0]).view(np.float64)).all():
-            raise ValueError("a complete vocabulary row needs at least one finite score")
+        _check_row(self.width, words[0])
         c, p = self.count, words[None, :, 2:]                  # [world 1, row, ...] as _shares returns
         got = (np.ascontiguousarray(p[:, :, :c]).view(np.float64), p[:, :, c:2 * c], p[:, :, 2 * c:3 * c],
                p[:, :, 3 * c], p[:, :, 3 * c + 1])
@@ -114,7 +140,7 @@ class RowSampling:
     def __init__(self, live, positions, rows: torch.Tensor, members):
         self.rows, self.errors, self.scored = {}, {}, {}
         self.kind, self.local = {}, {}
-        greedy, topk, nucleus = [], {}, []
+        greedy, topk, nucleus, unfiltered = [], {}, [], []
         width = rows.shape[1]
         for g in members:
             s = live[g]
@@ -135,7 +161,10 @@ class RowSampling:
                         greedy.append(g)
                     elif not sampling.top_k:
                         self.kind[g] = NUCLEUS_KIND
-                        nucleus.append(g)
+                        if sampling.top_p in (0.0, 1.0) and sampling.min_p == 0.0:
+                            unfiltered.append(g)
+                        else:
+                            nucleus.append(g)
                     else:
                         self.kind[g] = TOPK
                         topk.setdefault(min(width, int(sampling.top_k) + MARGIN), []).append(g)
@@ -148,10 +177,9 @@ class RowSampling:
             starts = list(range(len(group) + 1))
             count, _, scores, packet, kept = _group_packet(stacked, starts, count, list(range(len(group))))
             self.groups.append((count, group, scores, packet.to("cpu", non_blocking=True), kept))
-        self.nucleus = None
-        if nucleus:
-            self.nucleus = (nucleus, _Nucleus(torch.cat([self.scored[g] for g in nucleus]),
-                                              [live[g].sampling.temperature for g in nucleus]))
+        self.nuclei = [(group, sampler(torch.cat([self.scored[g] for g in group]),
+                                      [live[g].sampling.temperature for g in group]))
+                       for group, sampler in ((nucleus, _Nucleus), (unfiltered, _Unfiltered)) if group]
         self.live, self.positions = live, positions
 
     def choose(self) -> dict:
@@ -167,8 +195,7 @@ class RowSampling:
                     out[g] = got[0][0]
                 except Exception as error:      # noqa: BLE001
                     out[g] = error
-        if self.nucleus is not None:
-            group, nucleus = self.nucleus
+        for group, nucleus in self.nuclei:
             for i, g in enumerate(group):
                 try:
                     out[g] = nucleus.choose(i, self.positions[g], self.live[g].sampling)
