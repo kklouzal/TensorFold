@@ -464,6 +464,8 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
           "query must be FP16 [N, 8, 512]");
   require(out.sizes() == query.sizes() && out.scalar_type() == torch::kFloat16 && out.is_contiguous(),
           "out must match query");
+  require(reinterpret_cast<uintptr_t>(out.data_ptr()) % alignof(half2) == 0,
+          "out must support aligned half2 writes");
   require(ring.scalar_type() == torch::kFloat16 && ring.is_contiguous() && ring.dim() == 3 &&
               ring.size(1) == kRing && ring.size(2) == kDim,
           "ring must be FP16 [S + 1, 128, 512]");

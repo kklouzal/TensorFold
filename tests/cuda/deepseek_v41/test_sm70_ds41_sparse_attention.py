@@ -274,6 +274,10 @@ def test_packed_legacy_softmax_rejects_invalid_partial_output():
         mu_packed.attend(*args, **kw, first=65, out=torch.empty_like(args[0]))
     with pytest.raises(ValueError, match="output must match"):
         mu_packed.attend(*args, **kw, first=64, out=torch.empty_like(args[0][:1]))
+    query = args[0]
+    unaligned = torch.empty(query.numel() + 1, dtype=query.dtype, device=query.device)[1:].view_as(query)
+    with pytest.raises(RuntimeError, match="aligned half2"):
+        fused(args, kw, legacy_softmax=True, out=unaligned)
 
 
 @pytest.mark.parametrize("source,rows,reduced_precision", [
