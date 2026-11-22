@@ -114,11 +114,14 @@ def test_padded_dspark_context_rows_write_disjoint_ring_destinations(captured):
     def forward():
         head.insert_context(slots, taps, positions, padding=(scratch, indices))
 
-    forward()
     if captured:
-        torch.cuda.synchronize()
+        side = torch.cuda.Stream()
+        side.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(side):
+            forward()
+        side.synchronize()
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph):
+        with torch.cuda.graph(graph, stream=side):
             forward()
         run = graph.replay
     else:
@@ -174,9 +177,8 @@ def test_only_reachable_dspark_verify_rows_can_fail(monkeypatch, sampled, case):
     if expected is None:
         assert stream.done and stream.error is error and not work
     else:
-        matches = {"mismatch": 0, "limit": 1, "eos": 1, "all_match": 2}[case]
         assert not stream.done and stream.spec_commit and work == [3]
-        assert decoder.spec_stats[1, 2] == [1, len(expected), matches]
+        assert decoder.spec_stats[1, 2] == [1, len(expected)]
 
 
 @pytest.mark.parametrize("captured", [False, True])

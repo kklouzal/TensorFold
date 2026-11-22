@@ -631,7 +631,7 @@ class Decoder(PrefixOwner):
         self.timed = None                            # (rows, marks) of the last chunk, until its events complete
         self.bucket = 0                              # the batch bucket of the decode round in flight
         self.started, self.done = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        self.spec_stats = {}                          # DSpark: (bucket, depth) -> [stream rounds, tokens, accepted drafts]
+        self.spec_stats = {}                          # DSpark: (bucket, depth) -> [stream rounds, tokens]
         self.spec_rounds = 0
         self._init_prefix(engine, engine.points)
 
@@ -1074,14 +1074,13 @@ class Decoder(PrefixOwner):
                 continue
             if s.drafts and depth:
                 key = (self.bucket, depth)
-                row = stats.setdefault(key, [0, 0, 0])
+                row = stats.setdefault(key, [0, 0])
                 row[0] += 1
                 row[1] += len(chosen)
-                row[2] += sum(1 for a, b in zip(inputs[1:], chosen) if a == b)
             s.spec_commit = depth > 0
             decided.append((s, chosen))
         self.spec_rounds += 1
-        stats.setdefault((self.bucket, depth), [0, 0, 0])
+        stats.setdefault((self.bucket, depth), [0, 0])
         if self.spec_rounds % 500 == 0:
             print("[tensorfold] DSpark tokens/stream-round by (bucket, depth): " + ", ".join(
                 f"{key}: {row[1] / max(row[0], 1):.2f} ({row[0]}, round "

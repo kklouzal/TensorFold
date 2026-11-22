@@ -163,10 +163,9 @@ class DSparkHead:
 
     def insert_context(self, slots, taps, positions, *, padding=None):
         """Store context rows: slots int64 [T] (one slot per row), FP16 taps [T, 15360], positions int64 [T].
-        Contract: the rows of one slot hold at most RING distinct positions (a verify block <= 6 rows, a prompt
-        chunk's last WINDOW rows), so no two rows of a slot land on one ring row (the scatter's order is unspecified
-        for duplicate indices). A graph may supply (scratch slot, distinct scratch rows) for the padded
-        lanes. Those destinations do not change the rotary positions. Graph-capturable."""
+        The positions for each live slot must be distinct modulo RING. Verify blocks and the final WINDOW
+        prompt positions have this property. A graph may supply (scratch slot, distinct scratch rows) for the
+        padded lanes. Those destinations do not change the rotary positions. Graph-capturable."""
         if not (slots.shape == positions.shape == (taps.shape[0],)):
             raise ValueError("DSpark context rows need one slot and position per tap row")
         if taps.shape[0] == 0:
