@@ -6,7 +6,8 @@ each, and the FP32 gate projection for 7..64 rows.
 biased top-k, renormalized) plus ``Target.moe``'s EP2 mapping in the same program: global expert id -> this rank's
 local id (``id - first``), rows routed elsewhere -> local id 0 with weight 0.0. It replaces route_topk and nine
 elementwise launches (int64 -> int32, subtract, two compares, and, two selects, contiguous, FP32 copy) with the
-same bits: the probabilities are the same FP32 expression, the mapping is integer compare/select.
+same bits: rank by a packed (ordered IEEE key, inverse expert id) word and evaluate the winning scores with
+the same FP32 expression. The mapping is integer compare/select.
 
 ``add_halves``: FP32 ``a.float() + b.float()`` of two FP16 [rows, cols] tensors (the routed + shared expert sum
 before the cross-rank sum): one launch for two converting copies and an add, the same FP32 add.
@@ -31,26 +32,40 @@ HC_ROWS = 16
 
 
 @jit
+def _unbiased_route_score(logit):
+    soft = tl.where(logit > 20.0, logit, tl.log(1.0 + tl.exp(tl.minimum(logit, 20.0))))
+    return tl.sqrt(soft)
+
+
+@jit
 def _route_local(logits, bias, local, weights, first, count, E: tl.constexpr, K: tl.constexpr,
                  SCALE: tl.constexpr, BLOCK: tl.constexpr):
     t = tl.program_id(0)
     e = tl.arange(0, BLOCK)
     valid = e < E
     g = tl.load(logits + t * E + e, valid, 0.0)
-    # router._route verbatim: softplus as in torch (threshold 20), then sqrt.
-    soft = tl.where(g > 20.0, g, tl.log(1.0 + tl.exp(tl.minimum(g, 20.0))))
-    score = tl.sqrt(soft)
-    key = tl.where(valid, score + tl.load(bias + e, valid, 0.0), float("-inf"))
+    key = tl.where(valid, _unbiased_route_score(g) + tl.load(bias + e, valid, 0.0), float("-inf"))
+    # Match FP32 comparisons, including equal signed zeros and ignored NaN keys.
+    word = tl.where(key == 0.0, 0, key.to(tl.uint32, bitcast=True))
+    order = tl.where((word & 0x80000000) != 0, ~word, word ^ 0x80000000)
+    tie_break = (~e.to(tl.uint32)).to(tl.uint64)
+    ranked = tl.where(key == key, (order.to(tl.uint64) << 32) | tie_break, 0)
+    # Ordered -infinity is ~0xff800000. Retain the lane id for legacy -inf ties.
+    negative_inf = (tl.full((), 0x007FFFFF, tl.uint64) << 32) | tie_break
     k = tl.arange(0, 8)
     chosen = tl.zeros((8,), tl.int32)
-    values = tl.zeros((8,), tl.float32)
     for j in tl.static_range(K):
-        best = tl.max(key, 0)
-        index = tl.min(tl.where(key == best, e, BLOCK), 0)
-        value = tl.sum(tl.where(e == index, score, 0.0), 0)
+        best = tl.max(ranked, 0)
+        index = tl.where(best != 0, (~best.to(tl.uint32)).to(tl.int32), BLOCK)
         chosen = tl.where(k == j, index, chosen)
-        values = tl.where(k == j, value, values)
-        key = tl.where(e == index, float("-inf"), key)
+        ranked = tl.where(e == index, negative_inf, ranked)
+    selected = tl.load(logits + t * E + chosen, (k < K) & (chosen < E), 0.0)
+    score = _unbiased_route_score(selected)
+    if BLOCK > 1:
+        # The previous masked sum added positive zeros to the selected value.
+        score = tl.where(score == 0.0, 0.0, score)
+    # Padded lanes used logit zero. Only a missing index (BLOCK) had score zero.
+    values = tl.where((k < K) & (chosen < BLOCK), score, 0.0)
     total = tl.sum(tl.where(k < K, values, 0.0), 0)
     out = values / (total + 1e-20) * SCALE
     # Target.moe's EP mapping (torch ops before): local id, or 0 with weight 0 for another group's expert
