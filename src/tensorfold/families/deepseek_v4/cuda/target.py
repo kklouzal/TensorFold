@@ -372,7 +372,7 @@ class Target:
             if self.bias_vl is None:
                 raise RuntimeError("an image step on an engine without the vision router bias")
             hidden.index_copy_(0, step.image_rows, step.features)
-        shard = Shard.of(tokens, self.w.rank, 8) if tokens >= SP_MIN else None
+        shard = None  # Isolated perplexity ablation of sequence parallelism.
         if shard is not None:       # this rank's rows of the HC residual
             hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
