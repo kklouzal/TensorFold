@@ -493,3 +493,41 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     e._warm()
     assert prompts[0] is False and prompts.count(True) == 1
     assert e.warm_unit_ms[1] == [2, 2]
+
+
+@pytest.mark.parametrize("index_context", [8192, 32768, 65025])
+def test_graph_reads_live_pages_at_class_boundary_and_after_reuse(monkeypatch, index_context):
+    from tensorfold.families.deepseek_v4.cuda import graphs
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    pages = graphs.SlotPages(4, 1024, "cpu")
+    actual = []
+
+    def begin(step):
+        rows = torch.arange(step.num_reqs)
+        actual.append(step.block_table[rows, step.positions // BLOCK].tolist())
+        return step
+
+    def layers(step, units):
+        assert target.index_context == index_context
+
+    target = SimpleNamespace(device="cpu", context=65025, units=1, begin=begin, layers=layers,
+                             end=lambda step, rows: torch.zeros((len(rows), 2)))
+    comm = SimpleNamespace(all_gather=lambda send, recv: recv.copy_(send))
+    engine = SimpleNamespace(target=target, slot_pages=pages, slots=4, geometry=SimpleNamespace(bos=0),
+                             world=8, rank=1, comm=comm)
+    monkeypatch.setattr(graphs, "compact_packet", lambda local, rank: torch.zeros((len(local), 3)))
+    shape = graphs.Shape(engine, 4, index_context)
+    width = (index_context + BLOCK - 1) // BLOCK
+    assert shape.step.block_table.shape == (4, width)
+    entries = [(2, index_context - 1, 1), (0, BLOCK - 1, 1)]
+    pages.set(2, list(range(width, 2 * width)))
+    pages.set(0, [47])
+    shape.stage(entries, [1, 2])
+    shape.body()
+    assert target.index_context == target.context
+    pages.set(2, [])
+    pages.set(2, list(range(1, width + 1)))
+    shape.stage(entries, [1, 2])
+    shape.body()
+    assert actual == [[2 * width - 1, 47, -1, -1], [width, 47, -1, -1]]
