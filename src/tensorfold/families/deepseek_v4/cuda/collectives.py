@@ -52,10 +52,12 @@ def rank_sum(parts: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
 
 
 @jit(do_not_specialize=["ROWS"])
-def _assemble_logits(parts, output, ROWS, WIDTH: tl.constexpr, RANKS: tl.constexpr, BLOCK: tl.constexpr):
-    row = tl.program_id(0).to(tl.int64)
+def _assemble_logits(parts, output, ROWS, WIDTH: tl.constexpr, RANKS: tl.constexpr, BLOCK: tl.constexpr,
+                     TILES: tl.constexpr):
+    tile = tl.program_id(0).to(tl.int64)
+    row = tile // TILES
     rank = tl.program_id(1).to(tl.int64)
-    column = tl.program_id(2) * BLOCK + tl.arange(0, BLOCK)
+    column = (tile % TILES) * BLOCK + tl.arange(0, BLOCK)
     live = column < WIDTH
     value = tl.load(parts + (rank * ROWS + row) * WIDTH + column, live, 0)
     tl.store(output + (row * RANKS + rank) * WIDTH + column, value.to(tl.float32), live)
@@ -180,6 +182,7 @@ class Collectives:
         rows, width = part.shape
         full = torch.empty((rows, WORLD * width), dtype=torch.float32, device=part.device)
         block = 1024
-        _assemble_logits[(rows, WORLD, triton.cdiv(width, block))](
-            parts, full, rows, WIDTH=width, RANKS=WORLD, BLOCK=block, num_warps=4)
+        tiles = triton.cdiv(width, block)
+        _assemble_logits[(rows * tiles, WORLD)](
+            parts, full, rows, WIDTH=width, RANKS=WORLD, BLOCK=block, TILES=tiles, num_warps=4)
         return full

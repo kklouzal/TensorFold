@@ -194,8 +194,8 @@ class DecodeGraphs:
         return next(c for c in self.classes[bucket] if c >= need)
 
     def run(self, entries, ids, compact=False, full=True, ahead=False):
-        """Replay the smallest bucket holding ``entries``. ``full``: the real rows' full-vocabulary FP32 logits are
-        gathered after the replay (every rank). Rank 0 gets those rows (``compact`` False), or (the compact packet's
+        """Replay the smallest bucket holding ``entries``. ``full``: gather the real rows' FP16 shards after replay
+        on every rank and assemble FP32 rows on rank 0. Rank 0 gets those rows (``compact`` False), or (the packet's
         pinned host buffer [world, bucket, 3], copied behind the replay, landed once the caller's later event
         completes; the rows or None); other ranks get None. ``ahead``: the rows' token ids are the previous replay's
         device greedy tokens (``ids`` ignored): the same rows in the same order, one position on, stream-ordered
