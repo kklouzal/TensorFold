@@ -251,9 +251,50 @@ __device__ __forceinline__ float v41_swiglu(float gate, float up, float probabil
 
 // ---- prep: plan (block 0) + Q8_1 of x (blocks 1..) ---------------------------
 // units[0][u] = expert, units[1][u] = first index into order, units[2][u] =
-// routes (<= chunk); count[0] = number of units. Experts ascend; the order of
-// routes inside an expert is irrelevant to the results (per-route arithmetic).
+// routes (<= chunk); count[0] = number of units. The order of experts and routes
+// in this plan is irrelevant to the result (one independent output per route).
 // Routes with probability 0 get no unit (TensorFold: see the header).
+__device__ void plan_warp(const int32_t* ids, const float* probabilities, int routes, int experts,
+                          int chunk, int32_t* units, int32_t* count, int32_t* order) {
+  const int lane = threadIdx.x;
+  if (lane >= 32) return;
+  constexpr unsigned full = 0xffffffffU;
+  const bool keep = lane < routes && probabilities[lane] != 0.f;
+  const unsigned active = __ballot_sync(full, keep);
+  int expert = -1, leader = 0, group_size = 0;
+  unsigned peers = 0;
+  if (keep) {
+    expert = ids[lane];
+    if (expert < 0 || expert >= experts) asm volatile("trap;");
+    peers = __match_any_sync(active, expert);
+    leader = __ffs(peers) - 1;
+    group_size = __popc(peers);
+  }
+  const int rows_here = lane == leader ? group_size : 0;
+  const int units_here = rows_here ? (rows_here - 1) / chunk + 1 : 0;
+  int rows_through = rows_here, units_through = units_here;
+#pragma unroll
+  for (int offset = 1; offset < 32; offset <<= 1) {
+    const int rows = __shfl_up_sync(full, rows_through, offset);
+    const int blocks = __shfl_up_sync(full, units_through, offset);
+    if (lane >= offset) {
+      rows_through += rows;
+      units_through += blocks;
+    }
+  }
+  const int row_start = rows_through - rows_here;
+  const int leader_start = __shfl_sync(full, row_start, leader);
+  if (keep)
+    order[leader_start + __popc(peers & ((1U << lane) - 1))] = lane;
+  for (int k = 0; k < units_here; ++k) {
+    const int unit = units_through - units_here + k;
+    units[unit] = expert;
+    units[kMaxRoutes + unit] = row_start + k * chunk;
+    units[2 * kMaxRoutes + unit] = min(chunk, rows_here - k * chunk);
+  }
+  if (lane == 31) count[0] = units_through;
+}
+
 __device__ void plan_block(const int32_t* ids, const float* probabilities, int routes, int experts,
                            int chunk, int32_t* units, int32_t* count, int32_t* order) {
   __shared__ int cnt[kMaxExperts], estart[kMaxExperts];
@@ -309,7 +350,10 @@ __global__ __launch_bounds__(512) void prep_kernel(
     const int32_t* __restrict__ ids, const float* __restrict__ probabilities, int routes,
     int experts, int chunk, int32_t* units, int32_t* count, int32_t* order) {
   if (blockIdx.x == 0) {
-    plan_block(ids, probabilities, routes, experts, chunk, units, count, order);
+    if (routes <= 32)
+      plan_warp(ids, probabilities, routes, experts, chunk, units, count, order);
+    else
+      plan_block(ids, probabilities, routes, experts, chunk, units, count, order);
     return;
   }
   const int b = blockIdx.x - 1, row = b / 10, lane = threadIdx.x % 32;
