@@ -64,12 +64,12 @@ def source(raw=b"x" * 128):
 
 
 class BufferBoundary(unittest.TestCase):
-    def test_older_nccl_remains_available_for_gather_without_all_to_all(self):
+    def test_older_nccl_opens_without_exposing_all_to_all(self):
         cls, lib, _, distributed = source()
         owner = cls()
         self.assertFalse(owner.supports_all_to_all)
         with patch.dict(sys.modules, {distributed.__name__: distributed}):
-            owner.open(1, 2, "fixture", 1234)
+            owner.open(0, 1, "fixture", 1234)
         self.assertFalse(owner.supports_all_to_all)
         self.assertEqual(len(lib.ncclCommInitRank.calls), 1)
         owner.close()
