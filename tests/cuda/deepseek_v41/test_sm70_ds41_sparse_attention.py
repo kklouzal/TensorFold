@@ -262,3 +262,16 @@ def test_packed_legacy_softmax_rejects_window_only_geometry():
     args, kw = build([(11, 8)], source=2, compressed=False)
     with pytest.raises(RuntimeError, match="legacy softmax currently requires packed keys"):
         fused(args, kw, legacy_softmax=True)
+
+
+def test_packed_legacy_softmax_preserves_resumed_long_prefill():
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    args, kw = build([(4096, 1025)], source=2, compressed=True, seed=580)
+    q, positions, step, slots, ring, window, sink = args
+    step.positions, step.req_slot = positions, slots
+    old = reference(args, kw)
+    options = {("layer" if k == "source" else k): v for k, v in kw.items()}
+    new = Target._attend(None, q, step, ring, window, sink, **options)
+    torch.cuda.synchronize()
+    assert torch.equal(old.view(torch.int16), new.view(torch.int16))
