@@ -42,6 +42,8 @@ def classify(stack, name):
                 return sub
         return "engram.proj" if "linear" in s else "engram.other"
     if "indexer" in s:
+        if "_shard_scores" in name:
+            return "idx.scores"
         for sub in ("idx.scores", "idx.topk", "idx.prefill"):
             if sub in s:
                 return sub
@@ -225,6 +227,7 @@ def summarize_case(run, case, ranks):
             nccl.append(seq)
         nccl_by_rank[r] = nccl
         res["ranks"][r] = {"cats": dict(cats), "span_ms": sum(spans) / n, "busy_ms": sum(busys) / n,
+                           "forwards": n,
                            "kernels_per_forward": len(forwards[0]), "inter_round_gap_ms": gaps,
                            "top": sorted(([c, k, ms, kcount[(c, k)]] for (c, k), ms in kern.items()),
                                          key=lambda x: -x[2])[:25]}
@@ -304,7 +307,11 @@ def main():
         print("# phases", json.dumps({k: v for k, v in s.items() if k != "rounds"}))
         for name, r in s.get("rounds", {}).items():
             print(f"# {name}: median round {r['median_round_ms']:.2f} ms, {r['decode_tok_s']:.1f} tok/s, "
-                  f"eager twin {r['eager_twin_s'] * 1e3:.1f} ms")
+                  f"direct graph body {r['eager_twin_s'] * 1e3:.1f} ms")
+            if "profiled_index_contexts" in r:
+                contexts = set(r["profiled_index_contexts"]) | {r["twin_index_context"]}
+                if len(contexts) > 1:
+                    print(f"# {name}: traced replays and direct graph body span index classes {sorted(contexts)}")
     for res in results:
         print(table(res))
     if "--json" in sys.argv:

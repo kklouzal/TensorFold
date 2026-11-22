@@ -11,9 +11,8 @@ Phases (rank 0 ``summary.json`` records each one's wall time):
   1. warm prefill: one unprofiled 8192-row chunk on slot 1 (allocator / cuBLAS first-use costs);
   2. prefill profiles (eager, annotated): slot 0 chunk [0, 8192) ("pf8k") then [8192, 16384) ("pf16k", the second
      chunk of a 16K prompt, last row's logits gathered) of real corpus text;
-  3. slots 1..31 take copies of slot 0's KV pages and window rings (same tokens); before each decode case every
-     stream's Engram n-gram history / C2 partial is slot 0's and its committed position the case's start
-     (the trap-checked continuation invariant);
+  3. each decode case prefills distinct corpus slices from position zero into its active slots. This keeps the
+     KV window, C2 and Engram history consistent with the live decode positions and lets routing diverge by stream;
   4. per decode case (context x streams): 3 warm rounds, 10 timed rounds (no profiler), 5 profiled rounds of the
      startup graph replays, then one profiled eager twin (``Shape.body`` of the same bucket: the captured code,
      annotated) and one timed unannotated eager twin. A round is the Decoder's greedy round: replay with the
@@ -24,15 +23,18 @@ annotated phases: label stack, kind, dtype, elements). tools/ds41_profile_report
 
 from __future__ import annotations
 
-import contextlib
+import argparse
 import functools
+from hashlib import sha256
 import json
 import os
-import subprocess
+from pathlib import Path
+from statistics import median
 import sys
 import time
 
-OP_PROF_START, OP_PROF_STOP, OP_CLONE, OP_TWIN, OP_SETPOS = 900, 901, 902, 903, 904
+OP_PROF_START, OP_PROF_STOP, OP_TWIN, OP_EXPORT_FENCE = 900, 901, 903, 904
+HOST_PREFIX_BYTES = 16 << 30
 
 ANNOTATE = [False]          # wrappers annotate (record_function + collective log) only inside annotated profiles
 STACK: list[str] = []
@@ -80,8 +82,8 @@ def _comm_logger(kind, fn):
 
 def install_wrappers():
     from tensorfold.families.deepseek_v4.cuda import target as T, engram as E
-    from tensorfold.families.deepseek_v4.cuda.kernels import (mu_packed, quant_rope, mhc, mhc_fused, router,
-                                                              mu_state, norm, engram as kengram, attention_ops)
+    from tensorfold.families.deepseek_v4.cuda.kernels import (band, mu_packed, quant_rope, mhc, mhc_fused, router,
+                                                              mu_state, norm, rope_qdq, engram as kengram)
     from tensorfold.cuda.sm70 import onecat_ds41, ds41_dense, ds41_decode_moe, ds41_lattice_moe
     for name, label in [("begin", "begin"), ("end", "head"), ("attention", "attn"), ("_compress", "compress"),
                         ("_select", "indexer"), ("_attend", "attn.core"), ("moe", "moe"),
@@ -94,12 +96,14 @@ def install_wrappers():
         _wrap(mu_packed, name, label)
     _wrap(quant_rope, "apply_rope", "rope")
     _wrap(quant_rope, "attention_qdq", "qdq")
+    _wrap(rope_qdq, "rope_qdq", "qdq")
     for name in ("hc_mixes", "collapse_hc", "expand_hc"):
         _wrap(mhc, name, "hc")
     _wrap(mhc, "fp32_projection", "router.proj")
     _wrap(mhc_fused, "hc_transition", "hc")
     _wrap(router, "route_topk", "router.topk")
-    _wrap(norm, "short_rms_norm", "norm")
+    _wrap(band, "route_local", "router.topk")
+    _wrap(norm, "rms_norm", "norm")
     _wrap(onecat_ds41, "v41_experts", "routed")
     _wrap(onecat_ds41, "shared_swiglu", "shared.act")
     _wrap(ds41_decode_moe.Workspace, "experts", "routed")
@@ -113,6 +117,7 @@ def install_wrappers():
     _wrap(mu_state.MuC2State, "commit_all", "c2")
     _wrap(T.Collectives, "_all_reduce", "AR")
     _wrap(T.Collectives, "_reduce_half", "comm")
+    _wrap(T.Collectives, "scatter_sum", "comm")
     _wrap(T.Collectives, "gather", "AGcat")
     original = T.Collectives._all_reduce
 
@@ -122,7 +127,6 @@ def install_wrappers():
                          "numel": tensor.numel(), "bytes": tensor.numel() * tensor.element_size()})
         return original(self, tensor)
     T.Collectives._all_reduce = logged
-    del attention_ops
 
 
 class Prof:
@@ -146,51 +150,56 @@ class Prof:
             self.p.stop()
             ANNOTATE[0] = False
             self.p.export_chrome_trace(os.path.join(self.out, f"trace-{self.case}-r{e.rank}.json"))
-            json.dump(COMM, open(os.path.join(self.out, f"comm-{self.case}-r{e.rank}.json"), "w"))
+            Path(self.out, f"comm-{self.case}-r{e.rank}.json").write_text(json.dumps(COMM))
             COMM.clear()
             self.p = None
             return None
-        if op == OP_CLONE:                  # slot a's first c tokens of KV pages and every window ring -> slot b
-            pool = e.target.pool
-            n = -(-c // 64)
-            src = torch.tensor(pool.owned[a][:n], dtype=torch.long, device=e.target.device)
-            dst = torch.tensor(pool.owned[b][:n], dtype=torch.long, device=e.target.device)
-            pool.cache.index_copy_(0, dst, pool.cache.index_select(0, src))
-            for ring in pool.rings:
-                ring[b].copy_(ring[a])
-            return None
-        if op == OP_SETPOS:                 # slots [0, a) continue at position b: Engram n-gram history and C2
-            t = e.target                    # partials copied from slot 0, committed positions set to b
-            hist = t.hash_state.history
-            for slot in range(a):
-                hist[slot, :3] = hist[0, :3]
-                hist[slot, 3] = b
-                for state in t.c2.values():
-                    state.partial[slot].copy_(state.partial[0])
-                    state.committed[slot] = b
+        if op == OP_EXPORT_FENCE:
+            e._barrier()
             return None
         if op == OP_TWIN:                   # eager Shape.body of bucket a for entries/ids in the payload
             n = 3 * c
             entries = [tuple(ids[i:i + 3]) for i in range(0, n, 3)]
             shape = e.graphs.shapes[(a, e.graphs.index_class(a, entries))]
             shape.stage(entries, ids[n:n + c])
-            out = shape.body()
-            return out[:c].clone() if e.rank == 0 else None
+            local, next_ids = shape.local, shape.next_ids
+            try:
+                packet = shape.body()
+                return packet if e.rank == 0 else None
+            finally:
+                shape.local, shape.next_ids = local, next_ids
         raise RuntimeError(f"unknown profile op {op}")
 
 
 CASES_BY_ID = {}
 
 
+def decode_name(ctx, streams):
+    length = f"{ctx // 1024}k" if ctx % 1024 == 0 else str(ctx)
+    return f"d{length}-c{streams}"
+
+
+def parse_cases(cases):
+    spec = [tuple(int(v) for v in item.split("x")) for item in cases.split(",") if item]
+    for ctx, streams in spec:
+        if not 1 <= ctx <= 65536 - 64 or not 1 <= streams <= 32:
+            raise ValueError(f"invalid profile decode case {ctx}x{streams}")
+        if ctx == 1 and streams > 1:
+            raise ValueError("a one-token BOS prompt cannot provide distinct histories for multiple rows")
+    if len(set(spec)) != len(spec):
+        raise ValueError("duplicate profile decode case")
+    return spec
+
+
 def case_names(spec):
     names = ["pf8k", "pf16k"]
-    for item in spec:
-        ctx, streams = item
-        names += [f"d{ctx // 1024}k-c{streams}", f"d{ctx // 1024}k-c{streams}-eager"]
+    for ctx, streams in spec:
+        name = decode_name(ctx, streams)
+        names += [name, name + "-eager"]
     return names
 
 
-def rank_main(rank, model, out, port, spec):
+def rank_main(rank, model, out, master, port, spec):
     import torch
     from tensorfold.families.deepseek_v4.cuda import engine as EN
     install_wrappers()
@@ -205,22 +214,26 @@ def rank_main(rank, model, out, port, spec):
         return original_run(self, op, a, b, c, d, ids)
     EN.DS41Engine._run = run
     t_start = time.perf_counter()
-    e = EN.DS41Engine(model, rank=rank, tp=8, master="127.0.0.1", master_port=port, context=65536, parallel=32,
-                      serve=False, prefix_host_bytes=0)
+    e = EN.DS41Engine(model, rank=rank, tp=8, master=master, master_port=port, context=65536, parallel=32,
+                      serve=False, prefix_host_bytes=HOST_PREFIX_BYTES)
     holder["prof"] = Prof(e, out)
     e.comm.all_gather = _comm_logger("all_gather", e.comm.all_gather)   # Collectives.world is this object
     if rank:
         e.follow()
         e.close()
         return
+    assert e.graphs is not None and len(e.graphs.keys) == 48 and e.layer_count == e.geometry.layers
+    assert e.streams == 32 and e.context == 65536
+    assert e.host_slab is not None and e.host_per_rank * e.world == HOST_PREFIX_BYTES
     phases = {"engine_init_s": time.perf_counter() - t_start, "load_seconds": e.load_seconds,
-              "graph_capture_s": e.graphs.seconds if e.graphs else None,
-              "graph_bytes": e.graphs.bytes if e.graphs else None}
+              "graph_capture_s": e.graphs.seconds, "graph_bytes": e.graphs.bytes, "graph_count": len(e.graphs.keys),
+              "context": e.context, "lanes": e.streams, "prefix_host_bytes": e.host_per_rank * e.world,
+              "kv_tokens": e.target.pool.pages * 64}
     print(f"[prof] engine up in {phases['engine_init_s']:.1f} s", flush=True)
     try:
         drive(e, out, spec, phases)
     finally:
-        json.dump(phases, open(os.path.join(out, "summary.json"), "w"), indent=1)
+        Path(out, "summary.json").write_text(json.dumps(phases, indent=1))
         e.close()
 
 
@@ -229,12 +242,9 @@ def drive(e, out, spec, phases):
     from tensorfold.families.deepseek_v4.cuda.engine import F_COMPACT
     from tensorfold.families.deepseek_v4.cuda.round_sampling import greedy_tokens
     from tensorfold.families.gemma4.sm70.ops import OP_ATTACH
-    ids_all = json.load(open(os.path.join(out, "prompt-ids.json")))
+    ids_all = json.loads(Path(out, "prompt-ids.json").read_text())
     names = {v: k for k, v in CASES_BY_ID.items()}
-    max_ctx = max(c for c, _ in spec) if spec else 16384
-    max_streams = max(s for _, s in spec) if spec else 1
-    span = max(max_ctx, 16384) + 64
-    prompt = ids_all[:16384]
+    prompt = [e.geometry.bos, *ids_all[:16383]]
 
     def timed(label, fn):
         torch.cuda.synchronize()
@@ -255,6 +265,8 @@ def drive(e, out, spec, phases):
             phases[f"{name}_profiled_s"] = time.perf_counter() - t0
             t1 = time.perf_counter()
             e.announce(OP_PROF_STOP)
+            # A peer can still be exporting its trace after rank zero has returned.
+            e.announce(OP_EXPORT_FENCE)
             phases[f"{name}_export_s"] = time.perf_counter() - t1
 
     with torch.inference_mode():
@@ -262,36 +274,47 @@ def drive(e, out, spec, phases):
         e.announce(OP_ATTACH, 1, 8192 + 64)
         timed("warm_pf8k_s", lambda: e.step([(1, 0, 8192)], prompt[:8192], []))
         # 2. prefill profiles on slot 0
-        e.announce(OP_ATTACH, 0, span)
+        e.announce(OP_ATTACH, 0, 16384 + 64)
         profiled("pf8k", True, lambda: e.step([(0, 0, 8192)], prompt[:8192], []))
-        logits = profiled("pf16k", True, lambda: e.step([(0, 8192, 8192)], prompt[8192:16384], [8191]))
-        first = int(logits[-1].argmax())
-        # 3. KV copies
-        t0 = time.perf_counter()
-        for slot in range(1, max_streams):
-            e.announce(OP_ATTACH, slot, span)
-            e.announce(OP_CLONE, 0, slot, 16384)
-        torch.cuda.synchronize()
-        phases["clone_s"] = time.perf_counter() - t0
-        # 4. decode cases
+        profiled("pf16k", True, lambda: e.step([(0, 8192, 8192)], prompt[8192:16384], [8191]))
+
+        def histories(ctx, streams):
+            tokens, tape_hashes = [], []
+            for slot in range(streams):
+                e.announce(OP_ATTACH, slot, ctx + 64)
+                prompt_start = slot * ctx
+                tape = [e.geometry.bos, *ids_all[prompt_start:prompt_start + ctx - 1]]
+                assert len(tape) == ctx
+                tape_hashes.append(sha256(json.dumps(tape, separators=(",", ":")).encode()).hexdigest())
+                for start in range(0, ctx, 8192):
+                    stop = min(start + 8192, ctx)
+                    rows = [stop - start - 1] if stop == ctx else []
+                    logits = e.step([(slot, start, stop - start)], tape[start:stop], rows)
+                tokens.append(int(logits[-1].argmax()))
+            assert len(set(tape_hashes)) == streams
+            return tokens, tape_hashes
+
+        # 3–4. Build each case's actual history, then record its decode rounds.
         rounds = {}
         for ctx, streams in spec:
-            name = f"d{ctx // 1024}k-c{streams}"
+            name = decode_name(ctx, streams)
             pos = [ctx] * streams
-            e.announce(OP_SETPOS, streams, ctx)
-            tokens = [first] * streams
+            tokens, tape_hashes = timed(f"{name}_history_s", lambda: histories(ctx, streams))
+            landed = torch.cuda.Event()
 
-            def one_round():                # the Decoder's greedy round (K9): compact packet, one host wait
-                entries = [(s, pos[s], 1) for s in range(streams)]
-                compact, _ = e.step(entries, tokens, list(range(streams)), F_COMPACT)
-                done = torch.cuda.Event()
-                done.record()
-                done.synchronize()
-                for g, (token, error) in enumerate(greedy_tokens(compact, streams)):
+            def choose(packet):
+                for g, (token, error) in enumerate(greedy_tokens(packet, streams)):
                     if error is not None:
                         raise error
                     tokens[g] = token
                     pos[g] += 1
+
+            def one_round():                # the Decoder's greedy round (K9): compact packet, one host wait
+                entries = [(s, pos[s], 1) for s in range(streams)]
+                compact, _ = e.step(entries, tokens, list(range(streams)), F_COMPACT)
+                landed.record()
+                landed.synchronize()
+                choose(compact)
 
             for _ in range(3):
                 one_round()
@@ -302,31 +325,37 @@ def drive(e, out, spec, phases):
                 walls.append(time.perf_counter() - t0)
 
             def prof_rounds():
-                w = []
+                w, contexts = [], []
                 for _ in range(5):
                     t0 = time.perf_counter()
                     one_round()
                     w.append(time.perf_counter() - t0)
-                return w
-            pwalls = profiled(name, False, prof_rounds)
+                    contexts.append(e.graphs.last[0].index_context)
+                return w, contexts
+            pwalls, profiled_contexts = profiled(name, False, prof_rounds)
             bucket = e.graphs.bucket(streams)
+            shape, active = e.graphs.last
+            assert (shape.count, active) == (bucket, streams)
+            twin_context = e.graphs.index_class(bucket, [(slot, pos[slot], 1) for slot in range(streams)])
 
             def twin():
                 entries = [(s, pos[s], 1) for s in range(streams)]
                 payload = [v for x in entries for v in x] + list(tokens)
-                out = e.announce(OP_TWIN, bucket, 0, streams, 0, payload)
-                for g in range(streams):        # the twin committed this position (Engram/C2 trap invariant)
-                    pos[g] += 1
-                return out
-            profiled(name + "-eager", True, twin)
+                return e.announce(OP_TWIN, bucket, 0, streams, 0, payload)
+
+            choose(profiled(name + "-eager", True, twin).cpu())
             torch.cuda.synchronize()
             t0 = time.perf_counter()
-            twin()
+            packet = twin()
             torch.cuda.synchronize()
+            twin_s = time.perf_counter() - t0
+            choose(packet.cpu())
+            typical = median(walls)
             rounds[name] = {"ctx": ctx, "streams": streams, "bucket": bucket, "round_wall_s": walls,
-                            "profiled_round_wall_s": pwalls, "eager_twin_s": time.perf_counter() - t0,
-                            "median_round_ms": sorted(walls)[len(walls) // 2] * 1e3,
-                            "decode_tok_s": streams / (sorted(walls)[len(walls) // 2])}
+                            "profiled_index_contexts": profiled_contexts, "twin_index_context": twin_context,
+                            "tape_sha256s": tape_hashes,
+                            "profiled_round_wall_s": pwalls, "eager_twin_s": twin_s,
+                            "median_round_ms": typical * 1e3, "decode_tok_s": streams / typical}
             print(f"[prof] {name}: median round {rounds[name]['median_round_ms']:.2f} ms "
                   f"({rounds[name]['decode_tok_s']:.1f} tok/s), eager twin {rounds[name]['eager_twin_s']*1e3:.1f} ms",
                   flush=True)
@@ -336,47 +365,55 @@ def drive(e, out, spec, phases):
 def tokenize(model, corpus, count):
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(os.path.join(model, "tokenizer.json"))
-    text = open(corpus, encoding="utf-8").read(400_000)
+    with open(corpus, encoding="utf-8") as stream:
+        text = stream.read()
     ids = tok.encode(text, add_special_tokens=False).ids
     if len(ids) < count:
         raise ValueError("corpus slice too short")
     return ids[:count]
 
 
+def worker():
+    import torch
+    from tensorfold.cuda.cohort import notify_failure
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("model")
+    parser.add_argument("out")
+    parser.add_argument("cases", type=parse_cases)
+    parser.add_argument("--rank", type=int, required=True)
+    parser.add_argument("--tp", type=int, required=True)
+    parser.add_argument("--master", required=True)
+    parser.add_argument("--master-port", type=int, required=True)
+    args = parser.parse_args(sys.argv[2:])
+    try:
+        assert args.tp == 8 and torch.cuda.get_device_capability() == (7, 0)
+        rank_main(args.rank, args.model, args.out, args.master, args.master_port, args.cases)
+    except BaseException:
+        notify_failure()
+        raise
+    return 0
+
+
+def main():
+    if sys.argv[1:2] == ["worker"]:
+        return worker()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model")
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--cases", default="16384x32,16384x8,16384x1,4096x32,4096x8,4096x1")
+    parser.add_argument("--corpus", default="/home/kklouzal/build-cache/matrix-ds41/corpus-0913d721-ds41.txt")
+    parser.add_argument("--master-port", type=int, default=29700)
+    args = parser.parse_args()
+    spec = parse_cases(args.cases)
+    args.out.mkdir(parents=True, exist_ok=True)
+    count = max([16384, *(ctx * streams for ctx, streams in spec)])
+    (args.out / "prompt-ids.json").write_text(json.dumps(tokenize(args.model, args.corpus, count)))
+    from launch_cuda_tp import main as launch
+
+    return launch(["--gpus", "0,1,2,3,4,5,6,7", "--master-port", str(args.master_port), "--",
+                   args.model, str(args.out), args.cases], _command_prefix=[sys.executable, __file__, "worker"])
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "--rank":
-        spec = [tuple(int(v) for v in x.split("x")) for x in sys.argv[6].split(",") if x]
-        rank_main(int(sys.argv[2]), sys.argv[3], sys.argv[4], int(sys.argv[5]), spec)
-        sys.exit(0)
-    model, out = sys.argv[1], sys.argv[2]
-    args = sys.argv[3:]
-    cases = "16384x32,16384x8,16384x1,4096x32,4096x8,4096x1"
-    corpus = "/home/kklouzal/build-cache/matrix-ds41/corpus-0913d721-ds41.txt"
-    if "--cases" in args:
-        cases = args[args.index("--cases") + 1]
-    if "--corpus" in args:
-        corpus = args[args.index("--corpus") + 1]
-    os.makedirs(out, exist_ok=True)
-    json.dump(tokenize(model, corpus, 16384), open(os.path.join(out, "prompt-ids.json"), "w"))
-    port = 29700
-    procs = []
-    t0 = time.perf_counter()
-    for r in range(8):
-        env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(r))
-        cmd = [sys.executable, __file__, "--rank", str(r), model, out, str(port), cases]
-        node = "0" if r < 4 else "1"
-        if subprocess.run(["which", "numactl"], capture_output=True).returncode == 0:
-            cmd = (["numactl", f"--cpunodebind={node}", f"--membind={node}"] if r else
-                   ["numactl", f"--cpunodebind={node}"]) + cmd
-        procs.append(subprocess.Popen(cmd, env=env))
-    while any(p.poll() is None for p in procs):
-        if any(p.returncode not in (None, 0) for p in procs):
-            time.sleep(20)
-            for p in procs:
-                if p.poll() is None:
-                    p.kill()
-            break
-        time.sleep(2)
-    codes = [p.wait() for p in procs]
-    print(f"[prof] exit codes {codes}, wall {time.perf_counter() - t0:.1f} s", flush=True)
-    sys.exit(max(codes))
+    raise SystemExit(main())
