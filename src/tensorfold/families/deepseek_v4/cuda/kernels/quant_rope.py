@@ -126,6 +126,23 @@ def rope_table(max_length=16384, *, compressed=False, device="cuda"):
 
 
 @jit
+def rotate_pairs(x, table, position, pairs, length, INVERSE: tl.constexpr):
+    if position < length:
+        c, s = (
+            tl.load(table + position * 64 + pairs),
+            tl.load(table + position * 64 + 32 + pairs),
+        )
+    else:
+        angle = position.to(tl.float32) * tl.load(table + length * 64 + pairs)
+        c, s = tl.cos(angle), tl.sin(angle)
+    if INVERSE:
+        s = -s
+    a = tl.load(x + 2 * pairs).to(tl.float32)
+    b = tl.load(x + 2 * pairs + 1).to(tl.float32)
+    return a * c - b * s, a * s + b * c
+
+
+@jit
 def _rotate(
     x,
     positions,
@@ -144,20 +161,9 @@ def _rotate(
     tl.store(out + base + col, tl.load(x + base + col, nonrotary, 0), nonrotary)
     i = tl.arange(0, 32)
     position = tl.load(positions + token).to(tl.int64)
-    if position < LENGTH:
-        c, s = (
-            tl.load(table + position * 64 + i),
-            tl.load(table + position * 64 + 32 + i),
-        )
-    else:
-        angle = position.to(tl.float32) * tl.load(table + LENGTH * 64 + i)
-        c, s = tl.cos(angle), tl.sin(angle)
-    if INVERSE:
-        s = -s
-    a = tl.load(x + base + D - 64 + 2 * i).to(tl.float32)
-    b = tl.load(x + base + D - 64 + 2 * i + 1).to(tl.float32)
-    tl.store(out + base + D - 64 + 2 * i, a * c - b * s)
-    tl.store(out + base + D - 64 + 2 * i + 1, a * s + b * c)
+    even, odd = rotate_pairs(x + base + D - 64, table, position, i, LENGTH, INVERSE)
+    tl.store(out + base + D - 64 + 2 * i, even)
+    tl.store(out + base + D - 64 + 2 * i + 1, odd)
 
 
 def apply_rope(x, positions, table, *, inverse=False, inplace=False):

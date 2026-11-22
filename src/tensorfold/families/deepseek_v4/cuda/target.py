@@ -220,12 +220,8 @@ class Target:
             if ly.owns_kv:
                 latent = self._compress(ly, x, step)
                 key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
-                key = qr_ops.apply_rope(key, (positions - (ly.ratio - 1)).clamp_min(0), table)
-                pk.insert_rows(pool.cache, key, positions, step.valid, step.token_req, step.block_table,
-                               layout=pool.layout, layer=ly.index, compressed=False)
-                compact = qr_ops.apply_rope(latent, (positions - ly.ratio + 1).clamp_min(0), table)
-                pk.insert_rows(pool.cache, compact, positions, step.valid, step.token_req, step.block_table,
-                               layout=pool.layout, layer=ly.index, compressed=True)
+                pk.rotate_insert_rows(pool.cache, latent, key, positions, step.valid, step.token_req, step.block_table,
+                                      table, layout=pool.layout, layer=ly.index)
             if ly.has_indexer:
                 shared["topk"] = self._select(ly, x, qr, step, table)
             extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
