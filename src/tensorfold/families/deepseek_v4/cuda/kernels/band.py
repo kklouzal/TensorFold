@@ -46,9 +46,10 @@ def _route_local(logits, bias, local, weights, first, count, E: tl.constexpr, K:
     g = tl.load(logits + t * E + e, valid, 0.0)
     key = tl.where(valid, _unbiased_route_score(g) + tl.load(bias + e, valid, 0.0), float("-inf"))
     # Match FP32 comparisons, including equal signed zeros and ignored NaN keys.
+    all_bits = tl.full((), 0xFFFFFFFF, tl.uint32)
     word = tl.where(key == 0.0, 0, key.to(tl.uint32, bitcast=True))
-    order = tl.where((word & 0x80000000) != 0, ~word, word ^ 0x80000000)
-    tie_break = (~e.to(tl.uint32)).to(tl.uint64)
+    order = tl.where((word & 0x80000000) != 0, word ^ all_bits, word ^ 0x80000000)
+    tie_break = (e.to(tl.uint32) ^ all_bits).to(tl.uint64)
     ranked = tl.where(key == key, (order.to(tl.uint64) << 32) | tie_break, 0)
     # Ordered -infinity is ~0xff800000. Retain the lane id for legacy -inf ties.
     negative_inf = (tl.full((), 0x007FFFFF, tl.uint64) << 32) | tie_break
@@ -56,7 +57,7 @@ def _route_local(logits, bias, local, weights, first, count, E: tl.constexpr, K:
     chosen = tl.zeros((8,), tl.int32)
     for j in tl.static_range(K):
         best = tl.max(ranked, 0)
-        index = tl.where(best != 0, (~best.to(tl.uint32)).to(tl.int32), BLOCK)
+        index = tl.where(best != 0, (best.to(tl.uint32) ^ all_bits).to(tl.int32), BLOCK)
         chosen = tl.where(k == j, index, chosen)
         ranked = tl.where(e == index, negative_inf, ranked)
     selected = tl.load(logits + t * E + chosen, (k < K) & (chosen < E), 0.0)
