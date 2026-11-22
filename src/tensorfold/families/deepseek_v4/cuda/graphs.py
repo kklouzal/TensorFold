@@ -25,6 +25,8 @@ Index classes: buckets of at least ``CLASS_MIN`` streams are also captured with 
 holding every row's position + 1, so the indexer's per-rank FP32 scores, their 8-rank sum and the top-512 read
 cover the live lengths, not the context (every row's top-512 reads only its own (position + 1) // ratio scores
 either way). The cross-rank sum's collective follows the narrower size (``Collectives.path``).
+The 32-stream, 65536-position text profile exercises two smaller single-stream captures inside its existing graph
+reservation. Startup checks the actual graph allocation and the original prompt transient reserve on every rank.
 """
 
 from __future__ import annotations
@@ -46,10 +48,11 @@ def buckets(streams: int) -> tuple[int, ...]:
     return tuple(sorted({b for b in BUCKETS if b < streams} | {streams}))
 
 
-def shape_keys(streams: int, context: int) -> list[tuple[int, int]]:
-    """Every captured (bucket, index context) pair."""
+def shape_keys(streams: int, context: int, *, small_single: bool = False) -> list[tuple[int, int]]:
+    """The reservation's graph shapes, with optional shorter single-stream captures."""
     classes = [c for c in INDEX_CLASSES if c < context]
-    return [(b, c) for b in buckets(streams) for c in ([*classes, context] if b >= CLASS_MIN else [context])]
+    return [(b, c) for b in buckets(streams)
+            for c in ([*classes, context] if b >= CLASS_MIN or (small_single and b == 1) else [context])]
 
 
 class SlotPages:
@@ -159,7 +162,8 @@ class DecodeGraphs:
         self.e = engine
         self.sizes = buckets(streams)
         context = engine.target.context
-        self.keys = shape_keys(streams, context)
+        small_single = (streams, context) == (32, 65536) and engine.bias_vl is None
+        self.keys = shape_keys(streams, context, small_single=small_single)
         self.classes = {b: sorted(c for k, c in self.keys if k == b) for b in self.sizes}
         self.last = None                        # (Shape, rows) of the last replay (run-ahead token source)
         self.shapes = {key: Shape(engine, *key) for key in self.keys}

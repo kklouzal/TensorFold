@@ -11,6 +11,22 @@ torch = pytest.importorskip("torch")
 
 # ----------------------------------------------------------------------------------------------- schedule
 
+def test_single_stream_index_classes_keep_full_context_and_cohort_shape_order():
+    from tensorfold.families.deepseek_v4.cuda.graphs import DecodeGraphs, shape_keys
+
+    assert shape_keys(1, 8192) == [(1, 8192)]
+    assert shape_keys(1, 9001) == [(1, 9001)]
+    original = shape_keys(32, 65536)
+    keys = shape_keys(32, 65536, small_single=True)
+    assert len(keys) == len(set(keys)) == 50 and keys == sorted(keys)
+    assert len(original) == 48 and set(keys) - set(original) == {(1, 8192), (1, 32768)}
+    classes = {b: [context for bucket, context in keys if bucket == b] for b in (1, 2, 3, 4)}
+    assert classes == {1: [8192, 32768, 65536], 2: [65536], 3: [65536], 4: [8192, 32768, 65536]}
+    selector = SimpleNamespace(classes=classes)
+    for position, wanted in ((8191, 8192), (8192, 32768), (32767, 32768), (32768, 65536), (65535, 65536)):
+        assert DecodeGraphs.index_class(selector, 1, [(3, position, 1)]) == wanted
+
+
 def test_unit_costs_interpolate_inside_and_bound_outside_the_anchors():
     from tensorfold.families.deepseek_v4.cuda.schedule import UnitCosts
     c = UnitCosts(256, [10.0, 20.0])
