@@ -156,3 +156,19 @@ def test_interleaved_rope_fp16_boundary_and_replay(dim, inverse):
     torch.testing.assert_close(
         output[..., :-64].cpu(), expected[..., :-64], rtol=0, atol=0
     )
+
+
+@pytest.mark.parametrize("dim", [128, 512])
+@pytest.mark.parametrize("inverse", [False, True])
+def test_suffix_only_inplace_rope_matches_out_of_place(dim, inverse):
+    table = rope_table(compressed=True)
+    positions = torch.tensor([0, 1, 16382, 16383, 16384, 1048575], device="cuda")
+    g = torch.Generator().manual_seed(167)
+    x = torch.randn(6, 8, dim, generator=g).half()
+    x[0, :, -64::2] = -0.0
+    x[0, :, -63::2] = 0.0
+    x = x.cuda()
+    expected = apply_rope(x, positions, table, inverse=inverse)
+    actual = apply_rope(x, positions, table, inverse=inverse, inplace=True)
+    assert actual.data_ptr() == x.data_ptr()
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
