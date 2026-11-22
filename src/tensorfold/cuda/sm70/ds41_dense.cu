@@ -30,6 +30,7 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <cuda_fp16.h>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -547,8 +548,9 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   AddHalf add{};
   if (addend.has_value()) {
     const auto& a = *addend;
-    TORCH_CHECK(segs.nseg == 1 && split == 1 && warps == 4 && tp == 1,
-                "ds41_dense: FP16 addend requires one unsplit four-warp projection");
+    TORCH_CHECK(segs.nseg == 1 && split == 1 && warps == 4 && tp == 1 &&
+                    K == 288 && n[0] == 5120 && x.stride(0) <= std::numeric_limits<int>::max(),
+                "ds41_dense: FP16 addend requires the unsplit four-warp shared-down projection");
     TORCH_CHECK(a.device() == x.device() && a.scalar_type() == torch::kFloat16 &&
                     a.is_contiguous() && a.dim() == 2 && a.size(0) == M && a.size(1) == n[0] &&
                     out[0].device() == x.device() && out[0].scalar_type() == torch::kFloat32 &&

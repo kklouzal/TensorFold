@@ -233,8 +233,9 @@ class Group:
         """FP32 addend.float() + FP16(dmv13(x)).float() for the shared down projection."""
         x = self._input(x)
         if (not 1 <= x.shape[0] <= ROWS_BAND or len(self.members) != 1
+                or self.k != 288 or self.widths[0] != 5120
                 or (self.split, self.warps, self.tp) != (1, 4, 1)):
-            raise ValueError("dmv13 addend requires one unsplit four-warp projection in the dense rows band")
+            raise ValueError("dmv13 addend requires the unsplit four-warp shared-down projection")
         if (addend.shape != (x.shape[0], self.widths[0]) or addend.dtype != torch.float16
                 or addend.device != x.device or not addend.is_contiguous()):
             raise ValueError("dmv13 addend must be contiguous FP16 [rows, projection width]")
