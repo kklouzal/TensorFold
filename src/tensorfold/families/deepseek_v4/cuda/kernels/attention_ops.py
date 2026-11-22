@@ -243,8 +243,48 @@ def _pf_combine(scores, weights, out, L, OUT_STRIDE, GROUPS: tl.constexpr, BLOCK
     tl.store(out + r * OUT_STRIDE + c, total.to(tl.float16), mask=m)
 
 
+@jit(do_not_specialize=["TOKENS", "LOCAL_ROWS"])
+def _pack_prefill_index(q, w, send, TOKENS, LOCAL_ROWS):
+    packet = tl.program_id(0).to(tl.int64)
+    destination = packet // LOCAL_ROWS
+    local = packet % LOCAL_ROWS
+    row = (local // 32 * 8 + destination) * 32 + local % 32
+    col = tl.arange(0, 1024)
+    query = tl.load(q + row * 512 + col, (row < TOKENS) & (col < 512), 0)
+    weight = tl.load(w + row * 4 + col - 512, (row < TOKENS) & (col >= 512) & (col < 516), 0)
+    tl.store(send + packet * 520 + col, tl.where(col < 512, query, weight), col < 520)
+
+
+@jit(do_not_specialize=["LOCAL_ROWS"])
+def _unpack_prefill_index(received, q, w, LOCAL_ROWS):
+    row, source = tl.program_id(0).to(tl.int64), tl.program_id(1)
+    packet = received + (source * LOCAL_ROWS + row) * 520
+    col = tl.arange(0, 512)
+    heads = tl.arange(0, 4)
+    tl.store(q + (row * 8 + source) * 512 + col, tl.load(packet + col))
+    tl.store(w + (row * 8 + source) * 4 + heads, tl.load(packet + 512 + heads))
+
+
+def exchange_prefill_index(q, weights, rank, groups, exchange):
+    """Rank-major head packets for this rank's interleaved rows. No arithmetic or rank reorder."""
+    count = groups * _ROW_GROUP
+    send = torch.empty(8, count, 520, dtype=torch.float16, device=q.device)
+    received = torch.empty_like(send)
+    _pack_prefill_index[(8 * count,)](q.contiguous(), weights.contiguous(), send, q.shape[0], count, num_warps=4)
+    received[rank].copy_(send[rank])
+    # Each distance is a symmetric, non-conflicting matching, so both peers
+    # submit this round before either can wait for a different peer.
+    for distance in range(1, 8):
+        peer = rank ^ distance
+        exchange([send[peer]], [received[peer]], peer)
+    mine_q = torch.empty(count, 32, 128, dtype=torch.float16, device=q.device)
+    mine_w = torch.empty(count, 32, dtype=torch.float16, device=q.device)
+    _unpack_prefill_index[(count, 8)](received, mine_q, mine_w, count, num_warps=4)
+    return mine_q, mine_w
+
+
 def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_position, rank, world, all_gather,
-                      top_k=512):
+                      top_k=512, query_exchange=None):
     """select_compressed_positions for one prefill request with its rows split over the ``world`` ranks instead
     of its heads (patch 180): each rank receives every rank's 4 index heads for its rows (one all-gather of the
     [rows, 4, 128] queries and [rows, 4] weights), scores all 32 heads for its rows only, trimmed to each tile's
@@ -277,7 +317,10 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
         order = (1, 2, 0) + tuple(range(3, mine.ndim))
         return mine.permute(order).reshape(groups * _ROW_GROUP, world * heads, *x.shape[2:])
 
-    mine_q, mine_w = exchange(q), exchange(weights).contiguous()
+    if query_exchange is not None and world == 8 and heads == 4:
+        mine_q, mine_w = exchange_prefill_index(q, weights, rank, groups, query_exchange)
+    else:
+        mine_q, mine_w = exchange(q), exchange(weights).contiguous()
     rows = [g * unit + rank * _ROW_GROUP + i for g in range(groups) for i in range(_ROW_GROUP)]
     index = torch.tensor(rows, dtype=torch.long).to(q.device, non_blocking=True)
     pos_mine = torch.cat([positions, positions.new_zeros(pad)]).index_select(0, index)
