@@ -28,7 +28,6 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <ATen/cuda/CUDAContext.h>
-#include <ATen/MemoryOverlap.h>
 #include <cuda_fp16.h>
 #include <cstdint>
 #include <optional>
@@ -515,6 +514,14 @@ void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor 
 }
 
 // out[i][:M] = x[:M] @ W_i.T for 1..4 same-input segments, M <= 8 * mt (mt 1, 2, 4).
+static void require_separate(const torch::Tensor& out, const torch::Tensor& input, size_t input_bytes) {
+  if (!input_bytes) return;
+  const auto a = reinterpret_cast<uintptr_t>(out.data_ptr());
+  const auto b = reinterpret_cast<uintptr_t>(input.data_ptr());
+  TORCH_CHECK(a < b ? b - a >= out.nbytes() : a - b >= input_bytes,
+              "ds41_dense: FP32 sum and inputs must have disjoint storage spans");
+}
+
 void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                      std::vector<torch::Tensor> high, std::vector<torch::Tensor> scale,
                      std::vector<torch::Tensor> out, std::vector<int64_t> fmt,
@@ -523,8 +530,9 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                      std::optional<torch::Tensor> addend) {
   const c10::cuda::CUDAGuard guard(x.device());
   TORCH_CHECK(mt == 1 || mt == 2 || mt == 4, "ds41_dense: tiles must be 1, 2 or 4");
+  TORCH_CHECK(x.dim() == 2 && x.size(0) >= 1 && x.size(0) <= 8 * mt,
+              "ds41_dense: M must fit the tiles");
   const int M = static_cast<int>(x.size(0));
-  TORCH_CHECK(x.dim() == 2 && M >= 1 && M <= 8 * mt, "ds41_dense: M must fit the tiles");
   TORCH_CHECK(x.is_cuda() && x.scalar_type() == torch::kFloat16 && x.stride(1) == 1 &&
                   x.size(1) == K && x.stride(0) % 8 == 0 &&
                   reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
@@ -546,11 +554,13 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                     out[0].device() == x.device() && out[0].scalar_type() == torch::kFloat32 &&
                     out[0].is_contiguous() && out[0].sizes() == a.sizes(),
                 "ds41_dense: expected contiguous FP16 addend and FP32 sum [M, n]");
-    at::assert_no_overlap(out[0], a);
-    at::assert_no_overlap(out[0], x);
-    at::assert_no_overlap(out[0], codes[0]);
-    at::assert_no_overlap(out[0], high[0]);
-    at::assert_no_overlap(out[0], scale[0]);
+    require_separate(out[0], a, a.nbytes());
+    require_separate(out[0], x, ((M - 1) * x.stride(0) + K) * x.element_size());
+    for (const auto* plane : {&codes[0], &high[0], &scale[0]}) {
+      TORCH_CHECK(plane->device() == x.device() && plane->is_contiguous(),
+                  "ds41_dense: addend path requires contiguous same-device planes");
+      require_separate(out[0], *plane, plane->nbytes());
+    }
     add = {reinterpret_cast<const half*>(a.data_ptr<at::Half>()), out[0].data_ptr<float>()};
   }
   const int S = static_cast<int>(K / 32);

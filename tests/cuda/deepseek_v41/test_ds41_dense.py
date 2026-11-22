@@ -178,7 +178,7 @@ def test_dense_fp32_sum_rejects_an_overlapping_addend():
     x = torch.zeros(1, 288, dtype=torch.float16, device="cuda")
     out = torch.empty(1, 5120, dtype=torch.float32, device="cuda")
     addend = out.view(torch.float16)[:, :5120]
-    with pytest.raises(RuntimeError, match="single memory location"):
+    with pytest.raises(RuntimeError, match="disjoint storage spans"):
         dense.extension().dense_rows(
             x, group._codes, group._high, group._scale, [out], group._fmts, group.widths, group.k,
             group.split, group.warps, group.scratch.ws, group.scratch.cnt, group.tp, 1, addend)
