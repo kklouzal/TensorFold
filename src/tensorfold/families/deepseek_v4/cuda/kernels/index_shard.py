@@ -25,7 +25,7 @@ WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
 SCORE_TILE = 32
-TILES_PER_CTA = 8
+TILES_PER_CTA = 4
 
 
 @jit(do_not_specialize=["N_OUT", "TABLE_STRIDE"])
