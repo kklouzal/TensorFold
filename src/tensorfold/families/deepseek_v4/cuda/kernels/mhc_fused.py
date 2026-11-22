@@ -294,7 +294,7 @@ def hc_transition(
 
 
 _V3_GROUPS = 8
-_V3_GRAPH_GROUPS = 6
+_V3_GRAPH_GROUPS = 3
 
 
 @jit
