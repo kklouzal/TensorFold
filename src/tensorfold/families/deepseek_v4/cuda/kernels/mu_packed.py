@@ -430,6 +430,7 @@ def _pk_gather_attention(
     RING_ROWS: tl.constexpr,
     WINDOW_KEYS: tl.constexpr,
     TOPK: tl.constexpr,
+    WINDOW_ONLY: tl.constexpr,
 ):
     """Window keys from this forward / the slot ring (attention_ops.
     _gather_attention_ring per request), compressed keys unpacked from the
@@ -440,7 +441,7 @@ def _pk_gather_attention(
     position = tl.load(positions + token).to(tl.int64)
     valid = (tl.load(valid_tokens + token) != 0) & (r >= 0)
     col = tl.arange(0, 512)
-    if key < WINDOW_KEYS:
+    if WINDOW_ONLY or key < WINDOW_KEYS:
         rr = tl.where(r >= 0, r, 0)
         s0 = tl.load(qsl + rr).to(tl.int64)
         start = tl.load(positions + s0).to(tl.int64)
@@ -504,11 +505,12 @@ def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot)
 def gather_attention(
     keys, unused, first, last, positions, valid_tokens, token_req, qsl, req_slot,
     ring, values, *, cache=None, block_table=None, layout=None, layer=None,
-    topk=None,
+    topk=None, window_only=False,
 ):
     """keys [n, 128 + k, 512] FP16 / unused [n, 128 + k] for tokens [first, last).
 
-    topk, positions, valid_tokens, token_req and values are the whole batch's."""
+    topk, positions, valid_tokens, token_req and values are the whole batch's.
+    A window-only refresh leaves the previously gathered compressed suffix intact."""
     compressed = cache is not None
     count = topk.shape[1] if compressed else 0
     n = last - first
@@ -520,7 +522,7 @@ def gather_attention(
     else:
         ratio, c_offset = 1, 0
     if n:
-        _pk_gather_attention[(n, WINDOW + count)](
+        _pk_gather_attention[(n, WINDOW if window_only else WINDOW + count)](
             ring,
             values.contiguous(),
             qsl,
@@ -543,6 +545,7 @@ def gather_attention(
             RING_ROWS=RING,
             WINDOW_KEYS=WINDOW,
             TOPK=count,
+            WINDOW_ONLY=window_only,
         )
 
 
@@ -603,9 +606,22 @@ def select_positions(
     return result
 
 
+class DecodeKeyWorkspace:
+    """One legacy decode forward's BMM keys and mask, shared across its layers on the serving stream.
+
+    The owner invalidates the compressed suffix before changing the cache source or selected rows.
+    """
+
+    def __init__(self, query, topk):
+        rows, width = query.shape[0], WINDOW + topk.shape[1]
+        self.keys = query.new_empty((rows, width, 512), dtype=torch.float16)
+        self.unused = query.new_empty((rows, width), dtype=torch.bool)
+        self.compressed_ready = False
+
+
 def attend(
     query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-    layout=None, source=None, topk=None, tokens_per_pass=64,
+    layout=None, source=None, topk=None, tokens_per_pass=64, decode_keys=None,
 ):
     """Patch 87's _attend without its vLLM glue: sparse attention output [T, heads, 512] FP16.
 
@@ -615,16 +631,24 @@ def attend(
     result = torch.empty_like(query)
     count = topk.shape[1] if cache is not None else 0
     width = WINDOW + count
+    if decode_keys is not None and (cache is None or query.shape[0] > tokens_per_pass):
+        raise ValueError(f"{LOG}: reusable decode keys require one compressed pass")
     for first in range(0, query.shape[0], tokens_per_pass):
         last = min(first + tokens_per_pass, query.shape[0])
         n, heads = last - first, query.shape[1]
-        keys = torch.empty(n, width, 512, dtype=torch.float16, device=query.device)
-        unused = torch.empty(n, width, dtype=torch.bool, device=query.device)
+        if decode_keys is None:
+            keys = torch.empty(n, width, 512, dtype=torch.float16, device=query.device)
+            unused = torch.empty(n, width, dtype=torch.bool, device=query.device)
+        else:
+            keys, unused = decode_keys.keys, decode_keys.unused
         gather_attention(
             keys, unused, first, last, positions, step.valid, step.token_req,
             step.qsl, req_slot, window_ring, window, cache=cache,
             block_table=block_table, layout=layout, layer=source, topk=topk,
+            window_only=decode_keys is not None and decode_keys.compressed_ready,
         )
         scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
         _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)
+        if decode_keys is not None:
+            decode_keys.compressed_ready = True
     return result

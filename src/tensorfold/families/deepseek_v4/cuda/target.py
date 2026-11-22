@@ -211,6 +211,9 @@ class Target:
         pool = self.pool
         extra = {}
         if ly.ratio:
+            decode_keys = shared.get("decode_keys") if tokens < FUSED_MIN_COMPRESSED else None
+            if decode_keys is not None and (ly.owns_kv or ly.has_indexer):
+                decode_keys.compressed_ready = False
             if ly.owns_kv:
                 latent = self._compress(ly, x, step)
                 key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
@@ -224,7 +227,13 @@ class Target:
                 shared["topk"] = self._select(ly, x, qr, step, table)
             extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                          topk=shared["topk"])
+            if tokens < FUSED_MIN_COMPRESSED:
+                if decode_keys is None:
+                    decode_keys = shared["decode_keys"] = pk.DecodeKeyWorkspace(query, shared["topk"])
+                extra["decode_keys"] = decode_keys
         output = self._attend(query, step, pool.rings[ly.index], window, ly.sink, **extra)
+        if ly.ratio and decode_keys is not None and ly.index == len(self.w.layers) - 1:
+            del shared["decode_keys"], extra["decode_keys"], decode_keys
         pk.insert_ring(pool.rings[ly.index], window, positions, step.valid, step.token_req, step.qsl, step.req_slot)
         output = rope_qdq(output, positions, table, inverse=True)   # TP8: one output group per rank; qdq(rope^-1)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
@@ -272,7 +281,7 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None):
+                topk=None, decode_keys=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
@@ -282,7 +291,7 @@ class Target:
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
-                         block_table=block_table, layout=layout, source=layer, topk=topk)
+                         block_table=block_table, layout=layout, source=layer, topk=topk, decode_keys=decode_keys)
 
     # ---- MoE
     def moe(self, ly, x, image=None, shard=None, x_rows=None):
