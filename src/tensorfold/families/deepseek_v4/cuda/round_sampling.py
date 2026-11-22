@@ -62,7 +62,7 @@ def _compact_tiles(
     local, partial_values, partial_indices, packet, vocab_base,
     WIDTH: tl.constexpr, TILE: tl.constexpr, COUNT: tl.constexpr,
 ):
-    row, tile = tl.program_id(0), tl.program_id(1)
+    row, tile = tl.program_id(0).to(tl.int64), tl.program_id(1)
     index = tile * TILE + tl.arange(0, TILE)
     values = tl.load(local + row * WIDTH + index, index < WIDTH, float("-inf")).to(tl.float32)
     value, winner = tl.reduce((values, index), 0, _first_max)
@@ -75,7 +75,7 @@ def _compact_tiles(
 
 @jit
 def _compact_merge(values, indices, packet, vocab_base, COUNT: tl.constexpr, BLOCK: tl.constexpr):
-    row = tl.program_id(0)
+    row = tl.program_id(0).to(tl.int64)
     col = tl.arange(0, BLOCK)
     score = tl.load(values + row * COUNT + col, col < COUNT, float("-inf"))
     index = tl.load(indices + row * COUNT + col, col < COUNT, 0x7fffffff)
