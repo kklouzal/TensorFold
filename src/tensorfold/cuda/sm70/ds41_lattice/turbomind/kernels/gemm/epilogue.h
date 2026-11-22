@@ -198,6 +198,7 @@ struct EpilogueParam {
 
     bool tile_allreduce;
     TileAllReduceParam tile_allreduce_param;
+    Ds41ExactSwiGLUParam exact_swiglu;
 };
 
 template<class Tc_,
@@ -313,6 +314,40 @@ struct Epilogue_ {
             }
             ptr -= dc * C;
             ptr += ds;
+        }
+    }
+
+    template<class VecC, class Pred>
+    __device__ void StoreDs41ExactSwiGLU(const VecC& vec_C,
+                                         int2 cs0,
+                                         int group_id,
+                                         Pred& pred,
+                                         const Ds41ExactSwiGLUParam& param)
+    {
+        static_assert(std::is_same_v<Tc, float> && kOrder == kRowMajor && kAccess % 2 == 0);
+        const int base_row = __ldg(param.offsets + group_id);
+        PRAGMA_UNROLL
+        for (int s = 0; s < S; ++s) {
+            const int row = base_row + cs0.y + s * Map::kDeltaS;
+            PRAGMA_UNROLL
+            for (int c = 0; c < C; ++c) {
+                if (pred(s, c)) {
+                    const float weight = __ldg(param.weights + param.order[row]);
+                    const int column = (cs0.x + c * Map::kDeltaC) / 2;
+                    Array<half_t, kAccess / 2> result;
+                    PRAGMA_UNROLL
+                    for (int i = 0; i < kAccess; i += 2) {
+                        float gate = vec_C[s][c][i];
+                        float up = vec_C[s][c][i + 1];
+                        gate = gate > param.limit ? param.limit : gate;
+                        up = up < -param.limit ? -param.limit : up;
+                        up = up > param.limit ? param.limit : up;
+                        const float silu = __fdiv_rn(gate, __fadd_rn(1.f, expf(-gate)));
+                        result[i / 2] = __float2half_rn(__fmul_rn(__fmul_rn(silu, up), weight));
+                    }
+                    Store(param.hidden + int64_t(row) * param.stride + column, result);
+                }
+            }
         }
     }
 
@@ -688,6 +723,12 @@ struct Epilogue_ {
 
         param.combine_mat((Tc*)0, constant<kMode>{}, tmp_C, cs0, tile_offset.w, delta_cs, pred);
 
+        if constexpr (std::is_same_v<Tc, float> && kOrder == kRowMajor) {
+            if (param.exact_swiglu.hidden) {
+                StoreDs41ExactSwiGLU(tmp_C, cs0, tile_offset.w, pred, param.exact_swiglu);
+                return;
+            }
+        }
         const MatrixData c = resolve<Tc, kMode>(param.c, tile_offset.w);
 
         bool publish_tile_allreduce = false;
@@ -810,6 +851,12 @@ struct EpilogueLane0Wait : Base {
 
         param.combine_mat((Tc*)0, constant<kMode>{}, tmp_C, cs0, tile_offset.w, delta_cs, pred);
 
+        if constexpr (std::is_same_v<Tc, float> && kOrder == kRowMajor) {
+            if (param.exact_swiglu.hidden) {
+                this->StoreDs41ExactSwiGLU(tmp_C, cs0, tile_offset.w, pred, param.exact_swiglu);
+                return;
+            }
+        }
         const MatrixData c = resolve<Tc, kMode>(param.c, tile_offset.w);
 
         bool publish_tile_allreduce = false;

@@ -6,7 +6,8 @@
 
 namespace ds41kern {
 void lattice_gemm_op(torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, int64_t, int64_t,
-                     int64_t, int64_t, std::optional<torch::Tensor>, int64_t, int64_t);
+                     int64_t, int64_t, std::optional<torch::Tensor>, int64_t, int64_t,
+                     std::optional<torch::Tensor>, std::optional<torch::Tensor>, double);
 std::string variant_name_op(int64_t, int64_t);
 }  // namespace ds41kern
 void gguf_prefill_transcode_sm70(torch::Tensor, torch::Tensor, int64_t, int64_t, torch::Tensor,
@@ -14,8 +15,6 @@ void gguf_prefill_transcode_sm70(torch::Tensor, torch::Tensor, int64_t, int64_t,
                                  int64_t, int64_t, int64_t, int64_t, torch::Tensor);
 void ds41_lattice_rows(const torch::Tensor&, torch::Tensor, torch::Tensor, int64_t);
 void ds41_lattice_tile_lists(const torch::Tensor&, torch::Tensor, torch::Tensor, int64_t, int64_t);
-void ds41_lattice_swiglu(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&,
-                         torch::Tensor, double);
 void ds41_lattice_combine(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, torch::Tensor, int64_t);
 void ds41_lattice_direct_items(const torch::Tensor&, torch::Tensor);
 void ds41_lattice_direct_gate_up(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&,
@@ -30,7 +29,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("transcode", &gguf_prefill_transcode_sm70);
   m.def("rows", &ds41_lattice_rows);
   m.def("tile_lists", &ds41_lattice_tile_lists);
-  m.def("swiglu", &ds41_lattice_swiglu);
   m.def("combine", &ds41_lattice_combine);
   m.def("direct_items", &ds41_lattice_direct_items);
   m.def("direct_gate_up", &ds41_lattice_direct_gate_up);

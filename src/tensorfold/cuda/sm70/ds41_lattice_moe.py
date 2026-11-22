@@ -1,7 +1,7 @@
 """DeepSeek-V4.1 routed-expert prefill on the friend's TurboMind lattice tensor-core GEMMs (SM70).
 
 Vendored from the friend's 1Cat-vLLM production path (base 4d57473d, overlay patches 140 ds41_pf_moe + 340
-ds41_kern340 with its measured rule; provenance and licenses in ds41_lattice/PROVENANCE and THIRD_PARTY_NOTICES):
+ds41_kern340 with its measured rule; provenance and licenses in ds41_lattice/NOTICE.txt and THIRD_PARTY_NOTICES):
 per call the routes are sorted on the device; per tile of experts the routed experts' original IQ2_XXS / IQ2_XS /
 IQ1_M rows are transcoded into a canonical lattice bank (``gguf_prefill_transcode_sm70``) and ONE TurboMind sm70
 HMMA grouped GEMM (lattice decode in the main loop, FP32 accumulation, FP16 out; tile variant + swizzle per patch
@@ -207,19 +207,17 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
             group = LATTICE[kind][0]
             bank_w, bank_s, wbytes, sbytes, wt, st = workspace.table(key, kind, n, k)
             variant, swizzle = pick(kind, n, k, routes)
+            epilogue = (order, weights, LIMIT) if indices is not None else (None, None, 0.0)
             for index, (first, count) in enumerate(plan):
                 ext.transcode(bank_w, bank_s, wbytes, sbytes, src0[first:first + count],
                               None if src1 is None else src1[first:first + count], lists[index],
                               counts[index:index + 1], CTAS, kind, n, k, k_offset, stride, workspace.error)
                 ext.lattice_gemm(result, source, offsets[first:first + count + 1], wt[:count * 16], st[:count * 16],
-                                 kind, n, count, group, indices, variant, swizzle)
+                                 kind, n, count, group, indices, variant, swizzle, *epilogue)
 
-        proj = torch.empty(routes, 2 * inter, dtype=torch.float32, device=device)
-        projection("gu", gate_type, 2 * inter, HIDDEN, 0, _addresses(gate), _addresses(up), gate.stride(1),
-                   x.contiguous(), rows, proj)
         hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
-        ext.swiglu(proj, weights, order, valid, hidden, LIMIT)
-        del proj
+        projection("gu", gate_type, 2 * inter, HIDDEN, 0, _addresses(gate), _addresses(up), gate.stride(1),
+                   x.contiguous(), rows, hidden)
         down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
         projection("dn", down_type, HIDDEN, inter, int(left), _addresses(down), None, down.stride(1), hidden, None,
                    down_rows)

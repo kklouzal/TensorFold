@@ -139,6 +139,7 @@ enum class Epilogue : int {
   kGatedSilu = 0x2,
   kMoeWeightedReduce = 0x4,
   kTileAllReduce = 0x8,
+  kDs41ExactSwiGLU = 0x10,
 };
 
 struct QuantDesc {
@@ -209,6 +210,16 @@ struct MoeWeightedReduceParam {
   void* out;
   const float* sorted_weights;
   const int* offsets;
+};
+
+// Gate/up accumulators are FP32, but this epilogue publishes only FP16 hidden.
+struct Ds41ExactSwiGLUParam {
+    half_t*        hidden;
+    const int64_t* order;
+    const float*   weights;
+    const int*     offsets;
+    int            stride;
+    float          limit;
 };
 
 struct TileAllReduceParam {

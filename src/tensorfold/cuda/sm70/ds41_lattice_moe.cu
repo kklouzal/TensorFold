@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // DeepSeek-V4.1 routed-expert prefill on the friend's TurboMind lattice path (1Cat-vLLM patch 140 + 340), the
-// glue kernels. Ported from patch 140's Triton kernels (local_ds41_pf_moe.py: _pf_rows, _pf_tile_lists,
-// _pf_swiglu, _pf_combine) with the same expressions and rounding points; TensorFold changes for the EP2 x ETP4
+// glue kernels. Ported from patch 140's Triton kernels (local_ds41_pf_moe.py: _pf_rows, _pf_tile_lists and
+// _pf_combine) with the same expressions and rounding points. TensorFold's EP2 x ETP4
 // layout: routes outside this rank's expert half (probability 0) are sorted behind a sentinel expert E, so
-// offsets[E] = valid routes; the SwiGLU skips rows >= offsets[E] and the combine skips their positions (they
+// offsets[E] = valid routes. The grouped projections process only those rows, and combine skips the others (they
 // contribute exactly +/-0 in the reference). No host synchronization.
 #include <torch/all.h>
 #include <ATen/cuda/CUDAContext.h>
@@ -36,26 +36,6 @@ __global__ void tile_lists_kernel(const int32_t* offsets, int32_t* lists, int32_
     if (offsets[e + 1] > offsets[e]) lists[t * tile + used++] = local;
   }
   counts[t] = used;
-}
-
-// hidden[p] = fp16((silu(min(g, L)) * clamp(u, -L, L)) * w[order[p]]) for p < offsets[E]; proj rows are gate|up
-// interleaved (column 2c gate, 2c + 1 up). silu(g) = g / (1 + expf(-g)) with IEEE division; no FMA contraction
-// (patch 140 _pf_swiglu, enable_fp_fusion=False, libdevice expf).
-// TensorFold: proj is FP32 (the exact path: gate/up unrounded into the SwiGLU).
-__global__ void swiglu_kernel(const float* proj, const float* weights, const int64_t* order, const int32_t* valid,
-                              half* hidden, int width, float limit) {
-  const int64_t p = blockIdx.x;
-  if (p >= *valid) return;
-  const float w = weights[order[p]];
-  for (int c = blockIdx.y * blockDim.x + threadIdx.x; c < width; c += gridDim.y * blockDim.x) {
-    float g = proj[p * 2 * width + 2 * c];
-    float u = proj[p * 2 * width + 2 * c + 1];
-    g = g > limit ? limit : g;
-    u = u < -limit ? -limit : u;
-    u = u > limit ? limit : u;
-    const float s = __fdiv_rn(g, __fadd_rn(1.0f, expf(-g)));
-    hidden[p * width + c] = __float2half_rn(__fmul_rn(__fmul_rn(s, u), w));
-  }
 }
 
 // out[t] = fp16(sum_j fp32(down[inverse[t * top + j]])), j ascending, positions >= offsets[E] skipped
@@ -117,28 +97,6 @@ void ds41_lattice_tile_lists(const torch::Tensor& offsets, torch::Tensor lists, 
   const c10::cuda::CUDAGuard guard(offsets.device());
   tile_lists_kernel<<<unsigned(tiles), 32, 0, at::cuda::getCurrentCUDAStream()>>>(
       offsets.data_ptr<int32_t>(), lists.data_ptr<int32_t>(), counts.data_ptr<int32_t>(), int(experts), int(tile));
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
-}
-
-void ds41_lattice_swiglu(const torch::Tensor& proj, const torch::Tensor& weights, const torch::Tensor& order,
-                         const torch::Tensor& valid, torch::Tensor hidden, double limit) {
-  for (const torch::Tensor* t : std::initializer_list<const torch::Tensor*>{&weights, &order, &valid, &hidden})
-    same_device(proj, *t);
-  const int64_t routes = proj.size(0), width = hidden.size(1);
-  TORCH_CHECK(proj.scalar_type() == torch::kFloat && hidden.scalar_type() == torch::kHalf &&
-                  weights.scalar_type() == torch::kFloat && order.scalar_type() == torch::kLong &&
-                  valid.scalar_type() == torch::kInt && proj.is_contiguous() && hidden.is_contiguous() &&
-                  weights.is_contiguous() && order.numel() == routes && weights.numel() == routes &&
-                  hidden.size(0) == routes && proj.size(1) == 2 * width,
-              "ds41 lattice MoE SwiGLU: FP32 [R, 2W] -> FP16 [R, W], FP32 weights, int64 order");
-  if (!routes) return;
-  const c10::cuda::CUDAGuard guard(proj.device());
-  const dim3 grid(unsigned(routes), unsigned((width + 255) / 256));
-  const auto stream = at::cuda::getCurrentCUDAStream();
-  half* out = reinterpret_cast<half*>(hidden.data_ptr<at::Half>());
-  swiglu_kernel<<<grid, 256, 0, stream>>>(proj.data_ptr<float>(), weights.data_ptr<float>(),
-                                          order.data_ptr<int64_t>(), valid.data_ptr<int32_t>(), out, int(width),
-                                          float(limit));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

@@ -201,8 +201,10 @@ public:
             ((int)operation.epilogue & (int)Epilogue::kMoeWeightedReduce);
         const bool tile_allreduce =
             ((int)operation.epilogue & (int)Epilogue::kTileAllReduce);
-        const auto* moe_reduce =
-            static_cast<const MoeWeightedReduceParam*>(operation.reserved);
+        const auto* moe_reduce = moe_weighted_reduce
+            ? static_cast<const MoeWeightedReduceParam*>(operation.reserved) : nullptr;
+        const auto* exact_swiglu = ((int)operation.epilogue & (int)Epilogue::kDs41ExactSwiGLU)
+            ? static_cast<const Ds41ExactSwiGLUParam*>(operation.reserved) : nullptr;
         const auto* tile_reduce =
             static_cast<const TileAllReduceParam*>(operation.tile_allreduce);
 
@@ -221,7 +223,8 @@ public:
                                moe_reduce ? moe_reduce->sorted_weights : nullptr,
                                moe_reduce ? moe_reduce->offsets : nullptr,
                                tile_allreduce,
-                               tile_reduce ? *tile_reduce : TileAllReduceParam{}};
+                               tile_reduce ? *tile_reduce : TileAllReduceParam{},
+                               exact_swiglu ? *exact_swiglu : Ds41ExactSwiGLUParam{}};
 
         // std::cout << Adesc.offsets << " " << Adesc.idxs << "\n";
 

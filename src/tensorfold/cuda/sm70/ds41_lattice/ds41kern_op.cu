@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // ds41kern (agent G, patch 340): torch ops around the TurboMind lattice grouped-GEMM variants.
 //
-//   torch.ops.ds41kern.lattice_gemm(out, input, offsets, weight_ptrs, stats_ptrs, decoder, n,
-//                                   num_experts, group_size, a_indices, variant, swizzle)
-//     Same contract as torch.ops._C.gguf_grouped_prefill_gemm_sm70_out(family 0, gated False)
-//     (csrc/sm70_turbomind/ops/awq_sm70_gemm.cu:3229): out[m, n] FP16, rows = routes in expert
-//     order (input rows, or input[a_indices]), canonical lattice banks given as per-expert
-//     (pointer, ld) tables. Instead of TurboMind's dispatcher it launches ONE fixed kernel
-//     (variant) with a fixed swizzle and splits = 1 (never split-K: keeps the K order).
+// The exact lattice operation takes expert-ordered routes, with optional input row indices, and canonical
+// banks as per-expert (pointer, ld) tables. A fixed template, swizzle and one K split preserve the dot order.
+// Gate/up variants write weighted FP16 hidden [m, n / 2] directly from FP32 accumulators. Down writes FP16 [m, n].
 //   torch.ops.ds41kern.variant_name(decoder, variant) -> str  (TurboMind kernel name + smem/occupancy)
 //   torch.ops.ds41kern.max_swizzle(decoder, variant, m, n, k, num_experts) -> int
 //   torch.ops.ds41kern.num_variants() -> int
@@ -16,6 +12,7 @@
 #include <c10/cuda/CUDAGuard.h>
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -96,15 +93,16 @@ std::array<MatrixLayout, 2> lattice_layouts(int n, int k, int64_t decoder, int g
 void lattice_gemm(torch::Tensor out, torch::Tensor input, torch::Tensor offsets,
                   torch::Tensor weight_ptrs, torch::Tensor stats_ptrs, int64_t decoder, int64_t n,
                   int64_t num_experts, int64_t group_size, std::optional<torch::Tensor> a_indices,
-                  int64_t variant, int64_t swizzle) {
+                  int64_t variant, int64_t swizzle, std::optional<torch::Tensor> route_order,
+                  std::optional<torch::Tensor> weights, double limit) {
   TORCH_CHECK(input.is_cuda() && out.device() == input.device() &&
                   offsets.device() == input.device() && weight_ptrs.device() == input.device() &&
                   stats_ptrs.device() == input.device(),
               "ds41kern: tensors must share a CUDA device");
-  // TensorFold: variants 0/1 (exact decode gate|up, FP32 C) write FP32; 2..4 (down) FP16.
-  const bool float_out = variant == 0 || variant == 1;
+  // Variants 0/1 use the FP32 epilogue's rearrangement, then publish only the exact FP16 hidden.
+  const bool gate_up = variant == 0 || variant == 1;
   TORCH_CHECK(input.scalar_type() == torch::kFloat16 &&
-                  out.scalar_type() == (float_out ? torch::kFloat32 : torch::kFloat16) &&
+                  out.scalar_type() == torch::kFloat16 &&
                   offsets.scalar_type() == torch::kInt32 &&
                   weight_ptrs.scalar_type() == torch::kUInt8 &&
                   stats_ptrs.scalar_type() == torch::kUInt8 && input.dim() == 2 &&
@@ -120,9 +118,17 @@ void lattice_gemm(torch::Tensor out, torch::Tensor input, torch::Tensor offsets,
               "ds41kern: a_indices must be contiguous int32 CUDA");
   const int64_t m = indexed ? a_indices->numel() : input.size(0);
   const int64_t k = input.size(1);
+  TORCH_CHECK(gate_up == route_order.has_value() && gate_up == weights.has_value(),
+              "ds41kern: route order and weights are required only for the gate/up epilogue");
+  TORCH_CHECK(!gate_up || (indexed && route_order->device() == input.device() && weights->device() == input.device() &&
+                  route_order->scalar_type() == torch::kLong && weights->scalar_type() == torch::kFloat &&
+                  route_order->is_contiguous() && weights->is_contiguous() && route_order->numel() == m &&
+                  weights->numel() == m && out.is_contiguous() &&
+                  reinterpret_cast<uintptr_t>(out.data_ptr()) % 16 == 0),
+              "ds41kern: gate/up requires contiguous FP16 hidden and matching route indices and probabilities");
   TORCH_CHECK(num_experts > 0 && num_experts <= INT_MAX && m <= INT_MAX && n > 0 && n <= INT_MAX &&
                   k > 0 && k <= INT_MAX && n % 32 == 0 && k % group_size == 0 &&
-                  out.size(0) == m && out.size(1) == n && offsets.numel() == num_experts + 1 &&
+                  out.size(0) == m && out.size(1) == (gate_up ? n / 2 : n) && offsets.numel() == num_experts + 1 &&
                   weight_ptrs.numel() == num_experts * 16 && stats_ptrs.numel() == num_experts * 16,
               "ds41kern: descriptor shape mismatch");
   TORCH_CHECK(swizzle >= 0 && swizzle <= 7, "ds41kern: swizzle");
@@ -137,22 +143,33 @@ void lattice_gemm(torch::Tensor out, torch::Tensor input, torch::Tensor offsets,
     layout.num = (int)num_experts;
   }
   MatrixLayout a{kHalf, kRowMajor, (int)m, (int)k, (int)input.stride(0)};
-  MatrixLayout d{float_out ? kFloat : kHalf, kRowMajor, (int)m, (int)n, (int)out.stride(0)};
+  // The fused path needs the full logical accumulator width for scheduling only. Its separate descriptor
+  // carries the physical FP16 hidden destination. Neither the ordinary store nor beta reads C/D there.
+  MatrixLayout d{gate_up ? kFloat : kHalf, kRowMajor, (int)m, (int)n, gate_up ? (int)n : (int)out.stride(0)};
   a.num = d.num = (int)num_experts;
   a.offsets = d.offsets = offsets.data_ptr<int>();
   a.idxs = indexed ? a_indices->data_ptr<int>() : nullptr;
 
   Operation operation{};
   operation.quant_b = {static_cast<QuantType>(8 + lattice_type_index(decoder)), (int)group_size};
-  operation.epilogue = Epilogue::kNone;
+  Ds41ExactSwiGLUParam exact_swiglu{};
+  if (gate_up) {
+    exact_swiglu = {reinterpret_cast<half_t*>(out.data_ptr<at::Half>()), route_order->data_ptr<int64_t>(),
+                    weights->data_ptr<float>(), offsets.data_ptr<int>(), (int)out.stride(0), float(limit)};
+    operation.epilogue = Epilogue::kDs41ExactSwiGLU;
+    operation.reserved = &exact_swiglu;
+  } else {
+    operation.epilogue = Epilogue::kNone;
+  }
   operation.quant_a = {QuantType::kNone, 0};
   operation.batch_dim = 0;
 
   Workspace workspace{};  // no partials / barriers: GetMaxSplits() == 1, never split-K
   const int max_swizzle = kernel->GetMaxSwizzle({(int)m, (int)n, (int)k, (int)num_experts});
+  void* destination = gate_up ? nullptr : out.data_ptr();
   const int result = kernel->Launch(operation, 1.f, input.data_ptr(), a, nullptr, {},
                                     weight_ptrs.data_ptr(), layouts[0], stats_ptrs.data_ptr(),
-                                    layouts[1], 0.f, out.data_ptr(), d, out.data_ptr(), d,
+                                    layouts[1], 0.f, destination, d, destination, d,
                                     std::min<int>((int)swizzle, max_swizzle), 1, workspace, stream);
   TORCH_CHECK(result == 0, "ds41kern: TurboMind launch failed");
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -186,9 +203,10 @@ int64_t num_variants() { return ds41kern::kVariants; }
 namespace ds41kern {
 void lattice_gemm_op(torch::Tensor out, torch::Tensor input, torch::Tensor offsets, torch::Tensor weight_ptrs,
                      torch::Tensor stats_ptrs, int64_t decoder, int64_t n, int64_t num_experts, int64_t group_size,
-                     std::optional<torch::Tensor> a_indices, int64_t variant, int64_t swizzle) {
+                     std::optional<torch::Tensor> a_indices, int64_t variant, int64_t swizzle,
+                     std::optional<torch::Tensor> route_order, std::optional<torch::Tensor> weights, double limit) {
   lattice_gemm(out, input, offsets, weight_ptrs, stats_ptrs, decoder, n, num_experts, group_size, a_indices, variant,
-               swizzle);
+               swizzle, route_order, weights, limit);
 }
 std::string variant_name_op(int64_t decoder, int64_t variant) { return variant_name(decoder, variant); }
 }  // namespace ds41kern

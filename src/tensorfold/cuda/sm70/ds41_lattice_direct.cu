@@ -238,7 +238,7 @@ __global__ void __launch_bounds__(kThreads) gate_up_kernel(const half* __restric
       const float w = weights[order[p]];
 #pragma unroll
       for (int nn = 0; nn < 2; ++nn) {
-        // ds41_lattice_moe.cu swiglu_kernel's expression (gate column 2c, up 2c + 1).
+        // The exact lattice SwiGLU expression (gate column 2c, up 2c + 1).
         float g = acc[t][(nn * 2 + mm) * 2], u = acc[t][(nn * 2 + mm) * 2 + 1];
         g = g > limit ? limit : g;
         u = u < -limit ? -limit : u;
