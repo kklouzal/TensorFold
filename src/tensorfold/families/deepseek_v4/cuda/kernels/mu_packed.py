@@ -406,7 +406,28 @@ def gather_request_rows(cache, block_table_row, length, *, layout, layer, compre
     return out
 
 
-@jit(do_not_specialize=["FIRST", "TABLE_STRIDE"])
+@jit
+def _pk_decode_key_prefix(cache, table, out, PAGE: tl.constexpr, ROWS: tl.constexpr, OFFSET: tl.constexpr):
+    at = tl.program_id(0).to(tl.int64)
+    page = tl.load(table + at // ROWS).to(tl.int64)
+    live = page >= 0
+    row = cache + tl.where(live, page, 0) * PAGE + OFFSET + at % ROWS * C_ROW
+    values = tl.where(live, unpack_c_row(row), 0.0).to(tl.float16)
+    tl.store(out + at * 512 + tl.arange(0, 512), values)
+
+
+def decode_key_prefix(cache, block_table, layout, layer, count):
+    """Decode one request's materialized compressed prefix on the current stream."""
+    _check(cache, block_table, layout.page_bytes)
+    _, rows, offset, _ = layout.regions[layer]
+    if block_table.shape[0] != 1 or not 0 < count <= block_table.shape[1] * rows:
+        raise ValueError(f"{LOG}: invalid compressed-key prefix extent")
+    decoded = torch.empty(count, 512, dtype=torch.float16, device=cache.device)
+    _pk_decode_key_prefix[(count,)](cache, block_table, decoded, PAGE=layout.page_bytes, ROWS=rows, OFFSET=offset)
+    return decoded
+
+
+@jit(do_not_specialize=["FIRST", "TABLE_STRIDE", "DECODED_ROWS"])
 def _pk_gather_attention(
     ring,
     values,
@@ -418,10 +439,13 @@ def _pk_gather_attention(
     valid_tokens,
     token_req,
     topk,
+    decoded,
     keys,
     unused,
     FIRST,
     TABLE_STRIDE,
+    DECODED_ROWS,
+    DECODED: tl.constexpr,
     PAGE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
     RATIO: tl.constexpr,
@@ -462,11 +486,14 @@ def _pk_gather_attention(
             block_table + r * TABLE_STRIDE + index // ROWS, valid, -1
         ).to(tl.int64)
         valid &= page >= 0
-        # unpack_c_row loads unconditionally: keep the address in bounds.
-        page = tl.where(valid, page, 0)
         safe = tl.where(valid, index, 0)
-        row = cache + page * PAGE + OFFSET + (safe % ROWS) * 288
-        value = tl.where(valid, unpack_c_row(row), 0.0).to(tl.float16)
+        if DECODED and safe < DECODED_ROWS:
+            value = tl.load(decoded + safe * 512 + col, valid, 0)
+        else:
+            # unpack_c_row loads unconditionally: keep the address in bounds.
+            page = tl.where(valid, page, 0)
+            row = cache + page * PAGE + OFFSET + (safe % ROWS) * C_ROW
+            value = tl.where(valid, unpack_c_row(row), 0.0).to(tl.float16)
     tl.store(keys + (local * (WINDOW_KEYS + TOPK) + key) * 512 + col, value)
     tl.store(unused + local * (WINDOW_KEYS + TOPK) + key, ~valid)
 
@@ -504,14 +531,17 @@ def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot)
 def gather_attention(
     keys, unused, first, last, positions, valid_tokens, token_req, qsl, req_slot,
     ring, values, *, cache=None, block_table=None, layout=None, layer=None,
-    topk=None,
+    topk=None, decoded=None,
 ):
     """keys [n, 128 + k, 512] FP16 / unused [n, 128 + k] for tokens [first, last).
 
-    topk, positions, valid_tokens, token_req and values are the whole batch's."""
+    topk, positions, valid_tokens, token_req and values are the whole batch's.
+    Decoded keys, when provided, are a prefix of the sole request in table order."""
     compressed = cache is not None
     count = topk.shape[1] if compressed else 0
     n = last - first
+    if decoded is not None and (not compressed or block_table.shape[0] != 1):
+        raise ValueError(f"{LOG}: decoded keys need a single request's compressed pages")
     if keys.shape != (n, WINDOW + count, 512) or unused.shape != (n, WINDOW + count):
         raise ValueError(f"{LOG}: gather output shapes")
     if compressed:
@@ -531,10 +561,13 @@ def gather_attention(
             valid_tokens,
             token_req,
             topk if compressed else positions,
+            decoded if decoded is not None else values,
             keys,
             unused,
             first,
             block_table.stride(0) if compressed else 0,
+            decoded.shape[0] if decoded is not None else 0,
+            DECODED=decoded is not None,
             PAGE=layout.page_bytes if compressed else 0,
             BLOCK_SIZE=layout.block_size if compressed else 1,
             RATIO=ratio,
@@ -605,7 +638,7 @@ def select_positions(
 
 def attend(
     query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-    layout=None, source=None, topk=None, tokens_per_pass=64,
+    layout=None, source=None, topk=None, tokens_per_pass=64, decoded=None,
 ):
     """Patch 87's _attend without its vLLM glue: sparse attention output [T, heads, 512] FP16.
 
@@ -623,7 +656,7 @@ def attend(
         gather_attention(
             keys, unused, first, last, positions, step.valid, step.token_req,
             step.qsl, req_slot, window_ring, window, cache=cache,
-            block_table=block_table, layout=layout, layer=source, topk=topk,
+            block_table=block_table, layout=layout, layer=source, topk=topk, decoded=decoded,
         )
         scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
         _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)

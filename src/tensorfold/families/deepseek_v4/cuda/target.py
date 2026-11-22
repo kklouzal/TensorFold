@@ -210,6 +210,8 @@ class Target:
         window = rope_qdq(self._norm(kv_low, ly.kv_norm), positions, table)     # qdq(rope(.)) in one launch
         pool = self.pool
         extra = {}
+        if ly.owns_kv or not ly.ratio:
+            shared.pop("decoded_keys", None)
         if ly.ratio:
             if ly.owns_kv:
                 latent = self._compress(ly, x, step)
@@ -224,7 +226,7 @@ class Target:
                 shared["topk"] = self._select(ly, x, qr, step, table)
             extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                          topk=shared["topk"])
-        output = self._attend(query, step, pool.rings[ly.index], window, ly.sink, **extra)
+        output = self._attend(query, step, pool.rings[ly.index], window, ly.sink, shared=shared, **extra)
         pk.insert_ring(pool.rings[ly.index], window, positions, step.valid, step.token_req, step.qsl, step.req_slot)
         output = rope_qdq(output, positions, table, inverse=True)   # TP8: one output group per rank; qdq(rope^-1)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
@@ -272,7 +274,7 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None):
+                topk=None, shared=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
@@ -282,8 +284,21 @@ class Target:
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk)
         from .kernels import mu_packed as pk
+        decoded = None
+        if (shared is not None and cache is not None and query.shape[0] >= 1024
+                and step.num_reqs == 1 and step.prefill):
+            if "decoded_keys" not in shared:
+                _, _, _, last = step.prefill[0]
+                ratio = layout.regions[layer][0]
+                count = (last + 1) // ratio
+                # Bound this extra live buffer to the compressed keys in one existing gather pass.
+                shared["decoded_keys"] = (
+                    pk.decode_key_prefix(cache, block_table, layout, layer, count)
+                    if 0 < count <= 64 * topk.shape[1] else None
+                )
+            decoded = shared["decoded_keys"]
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
-                         block_table=block_table, layout=layout, source=layer, topk=topk)
+                         block_table=block_table, layout=layout, source=layer, topk=topk, decoded=decoded)
 
     # ---- MoE
     def moe(self, ly, x, image=None, shard=None, x_rows=None):
