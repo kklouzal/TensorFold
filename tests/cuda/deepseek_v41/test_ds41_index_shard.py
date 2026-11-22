@@ -22,6 +22,17 @@ pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(),
 BLOCK = 64
 
 
+def test_query_packet_bits():
+    data = torch.arange(-32768, -32768 + 32 * 516, dtype=torch.int32, device=DEVICE).to(torch.int16)
+    data = data.reshape(32, 516)
+    queries = data[:, :512].contiguous().view(torch.float16).reshape(32, 4, 128)
+    weights = data[:, 512:].contiguous().view(torch.float16)
+    packet = ish.pack_queries(queries, weights).view(torch.int16)
+    assert packet.shape == (32, ish.QUERY_PACKET)
+    assert torch.equal(packet[:, :516], data)
+    assert not torch.any(packet[:, 516:])
+
+
 def build(lengths, width, seed, RATIO=4):
     torch.manual_seed(seed)
     layout = pk.PackedLayout({0: RATIO}, BLOCK)
