@@ -54,7 +54,8 @@ def test_packed_ring_tail_matches_complete_insert(tokens, start, slot):
 
     device = "cuda"
     generator = torch.Generator(device=device).manual_seed(21104)
-    ring = torch.randn((3, WINDOW_RING, 512), dtype=torch.float16, device=device, generator=generator)
+    ring_rows = mu_packed.RING
+    ring = torch.randn((3, ring_rows, 512), dtype=torch.float16, device=device, generator=generator)
     original = ring.clone()
     expected = ring.clone()
     values = torch.randn(tokens, 512, dtype=torch.float16, device=device, generator=generator)
@@ -64,9 +65,9 @@ def test_packed_ring_tail_matches_complete_insert(tokens, start, slot):
     req = torch.zeros(tokens, dtype=torch.int32, device=device)
     qsl = torch.tensor([0, tokens], dtype=torch.int32, device=device)
     slots = torch.tensor([slot], dtype=torch.int32, device=device)
-    live = valid & (positions > positions[-1] - WINDOW_RING)
+    live = valid & (positions > positions[-1] - ring_rows)
     if slot < ring.shape[0] - 1:
-        expected[slot].index_copy_(0, positions[live] % WINDOW_RING, values[live])
+        expected[slot].index_copy_(0, positions[live] % ring_rows, values[live])
 
     mu_packed.insert_ring(original, values, positions, valid, req, qsl, slots)
     mu_packed.insert_ring(ring, values, positions, valid, req, qsl, slots, single_consecutive=True)
