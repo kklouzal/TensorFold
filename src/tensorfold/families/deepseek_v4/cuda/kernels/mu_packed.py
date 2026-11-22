@@ -408,11 +408,12 @@ def gather_request_rows(cache, block_table_row, length, *, layout, layer, compre
 
 
 @jit
-def _pk_decode_key_prefix(cache, table, out, PAGE: tl.constexpr, ROWS: tl.constexpr, OFFSET: tl.constexpr):
+def _pk_decode_key_prefix(cache, table, out, PAGE: tl.constexpr, ROWS: tl.constexpr, OFFSET: tl.constexpr,
+                          ROW_BYTES: tl.constexpr):
     at = tl.program_id(0).to(tl.int64)
     page = tl.load(table + at // ROWS).to(tl.int64)
     live = page >= 0
-    row = cache + tl.where(live, page, 0) * PAGE + OFFSET + at % ROWS * C_ROW
+    row = cache + tl.where(live, page, 0) * PAGE + OFFSET + at % ROWS * ROW_BYTES
     values = tl.where(live, unpack_c_row(row), 0.0).to(tl.float16)
     tl.store(out + at * 512 + tl.arange(0, 512), values)
 
@@ -424,7 +425,8 @@ def decode_key_prefix(cache, block_table, layout, layer, count):
     if block_table.shape[0] != 1 or not 0 < count <= block_table.shape[1] * rows:
         raise ValueError(f"{LOG}: invalid compressed-key prefix extent")
     decoded = torch.empty(count, 512, dtype=torch.float16, device=cache.device)
-    _pk_decode_key_prefix[(count,)](cache, block_table, decoded, PAGE=layout.page_bytes, ROWS=rows, OFFSET=offset)
+    _pk_decode_key_prefix[(count,)](cache, block_table, decoded, PAGE=layout.page_bytes,
+                                    ROWS=rows, OFFSET=offset, ROW_BYTES=C_ROW)
     return decoded
 
 
@@ -451,6 +453,7 @@ def _pk_gather_attention(
     BLOCK_SIZE: tl.constexpr,
     RATIO: tl.constexpr,
     OFFSET: tl.constexpr,
+    ROW_BYTES: tl.constexpr,
     S: tl.constexpr,
     RING_ROWS: tl.constexpr,
     WINDOW_KEYS: tl.constexpr,
@@ -493,7 +496,7 @@ def _pk_gather_attention(
         else:
             # unpack_c_row loads unconditionally: keep the address in bounds.
             page = tl.where(valid, page, 0)
-            row = cache + page * PAGE + OFFSET + (safe % ROWS) * C_ROW
+            row = cache + page * PAGE + OFFSET + (safe % ROWS) * ROW_BYTES
             value = tl.where(valid, unpack_c_row(row), 0.0).to(tl.float16)
     tl.store(keys + (local * (WINDOW_KEYS + TOPK) + key) * 512 + col, value)
     tl.store(unused + local * (WINDOW_KEYS + TOPK) + key, ~valid)
@@ -571,6 +574,7 @@ def gather_attention(
             BLOCK_SIZE=layout.block_size if compressed else 1,
             RATIO=ratio,
             OFFSET=c_offset,
+            ROW_BYTES=C_ROW,
             S=ring.shape[0] - 1,
             RING_ROWS=RING,
             WINDOW_KEYS=WINDOW,
