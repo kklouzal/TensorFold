@@ -159,6 +159,59 @@ def test_invalid_rows_and_rejections():
         fused(args, bad)
 
 
+@pytest.mark.parametrize("source,rows", [(2, 1), (2, 8), (20, 32)])
+def test_decode_key_workspace_matches_fresh_gather(source, rows):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+
+    # Include position zero and invalid rows as well as mature histories.
+    args, kw = build([(0 if i == 0 else 1025 + i * 3, 1) for i in range(rows)], source=source, seed=109)
+    query, positions, step, req_slot, ring, window, sink = args
+    scratch = pk.DecodeKeyWorkspace(query, kw["topk"])
+
+    def compare(arguments, keywords):
+        expected = reference(arguments, keywords)
+        actual = pk.attend(*arguments, **keywords, decode_keys=scratch)
+        assert torch.equal(expected.view(torch.int16), actual.view(torch.int16))
+
+    compare(args, kw)
+    packed = scratch.keys[:, pk.WINDOW:].clone()
+    packed_mask = scratch.unused[:, pk.WINDOW:].clone()
+    changed = (query.neg(), positions, step, req_slot, ring.neg(), window.neg(), sink.neg())
+    compare(changed, kw)
+    assert torch.equal(packed.view(torch.int16), scratch.keys[:, pk.WINDOW:].view(torch.int16))
+    assert torch.equal(packed_mask, scratch.unused[:, pk.WINDOW:])
+    scratch.compressed_ready = False
+    compare(changed, dict(kw, topk=torch.full_like(kw["topk"], -1)))
+    assert scratch.unused[:, pk.WINDOW:].all()
+
+
+def test_decode_key_workspace_repopulates_on_each_graph_replay():
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+
+    args, kw = build([(1133, 1), (1911, 1)], source=2, seed=90)
+    query, positions, step, req_slot, ring, window, sink = args
+    second = (query.neg(), positions, step, req_slot, ring.neg(), window.neg(), sink.neg())
+
+    def attention_pair():
+        scratch = pk.DecodeKeyWorkspace(query, kw["topk"])
+        return (pk.attend(*args, **kw, decode_keys=scratch),
+                pk.attend(*second, **kw, decode_keys=scratch))
+
+    attention_pair()
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = attention_pair()
+    for tokens in (511, 23):
+        before = kw["topk"].clone()
+        kw["topk"][:, :tokens].fill_(-1)
+        graph.replay()
+        for actual, arguments in zip(outputs, (args, second), strict=True):
+            expected = reference(arguments, kw)
+            assert torch.equal(expected.view(torch.int16), actual.view(torch.int16))
+        kw["topk"].copy_(before)
+
+
 def _time(fn, reps):
     for _ in range(3):
         fn()
