@@ -153,6 +153,29 @@ def test_rows_k_bound_ignores_columns_past_k():
     assert torch.equal(got, group(wide[:, :288].contiguous())[0])
 
 
+@pytest.mark.parametrize("specs,rows", [
+    ([(8, 1280, 5120), (8, 512, 5120)], 65),
+    ([(13, 288, 5120), (13, 288, 5120)], 257),
+    ([(13, 512, 5120), (8, 96, 5120)], 1025),
+])
+def test_prefill_pair_restore_preserves_each_gemm_and_scratch_reuse(specs, rows):
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+
+    packed, _, _ = _group(specs, 1803 + rows)
+    scratch = dense.Scratch("cuda")
+    pair = dense.Group(packed.members, scratch)
+    singles = [dense.Group([member], scratch) for member in packed.members]
+    generator = torch.Generator(device="cuda").manual_seed(4197)
+    first = torch.randn(rows, pair.k, generator=generator, device="cuda", dtype=torch.float16)
+    second = first * -0.75
+    actual = [pair(first), pair(second)]
+    assert scratch.restore_stream is not None
+    expected = [[project(x)[0] for project in singles] for x in (first, second)]
+    for paired, single in zip(actual, expected, strict=True):
+        for got, want in zip(paired, single, strict=True):
+            assert torch.equal(got.view(torch.int16), want.view(torch.int16))
+
+
 def test_gemm_band_matches_restored_weights():
     group, _, weights = _group([(13, 3200, 6144)], 11)    # 3200 x 6144 > 8 MiB restore chunk: two chunks
     x = torch.randn(80, 6144, dtype=torch.float16, device="cuda")

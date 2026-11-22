@@ -20,7 +20,8 @@ exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the
 
 Contracts. ``Scratch`` is shared by every ``Group`` of one device and serves calls issued in one stream order
 (split-K counters start zero and every completed launch leaves them zero; the restore buffer is reused by the
-next call). Calls are graph-capturable for ``rows <= ROWS_BAND`` (no allocation besides the outputs, which the
+next call). A large two-projection call may restore its second matrix on a separate stream and joins that work
+before the caller reuses the buffer. Calls are graph-capturable for ``rows <= ROWS_BAND`` (no allocation besides the outputs, which the
 caller may pass). The caller retains inputs and outputs until current-stream completion.
 """
 
@@ -154,6 +155,7 @@ class Scratch:
         self.ws = torch.zeros(0, dtype=torch.float32, device=device)
         self.cnt = torch.zeros(0, dtype=torch.int32, device=device)
         self.restore = torch.empty(restore_bytes // 2, dtype=torch.float16, device=device)
+        self.restore_stream = None
 
     def reserve(self, floats: int, tiles: int) -> None:
         if floats > self.ws.numel():
@@ -190,6 +192,12 @@ class Group:
         self._high = [m.high for m in members]
         self._scale = [m.scale for m in members]
         self._fmts = [m.fmt for m in members]
+        self._pair_split = None
+        if len(members) == 2:
+            # Each GEMM gets the same base alignment as the single restore.
+            split = -(-(members[0].n * self.k) // 128) * 128
+            if split + members[1].n * self.k <= scratch.restore.numel():
+                self._pair_split = split
 
     @property
     def nbytes(self) -> int:
@@ -221,6 +229,33 @@ class Group:
             parts.append(torch.matmul(x, weight.t()))
         return torch.cat(parts, dim=-1)
 
+    def _gemm_pair(self, x):
+        left, right = self.members
+        buffer = self.scratch.restore
+        split = self._pair_split
+        left_weight = buffer[:left.n * self.k].view(left.n, self.k)
+        right_weight = buffer[split:split + right.n * self.k].view(right.n, self.k)
+        current = torch.cuda.current_stream(self.scratch.device)
+        other = self.scratch.restore_stream
+        if other is None:
+            other = torch.cuda.Stream(device=self.scratch.device)
+            self.scratch.restore_stream = other
+        # Previous callers may still consume the same backing storage.
+        other.wait_stream(current)
+        try:
+            with torch.cuda.stream(other):
+                right.restore(right_weight)
+            left.restore(left_weight)
+            first = torch.matmul(x, left_weight.t())
+        except BaseException as error:
+            try:
+                current.wait_stream(other)
+            except BaseException as join_error:
+                raise error from join_error
+            raise
+        current.wait_stream(other)
+        return [first, torch.matmul(x, right_weight.t())]
+
     def __call__(self, x, outs=None, *, max_rows: int = ROWS_BAND):
         if x.dtype != torch.float16 or x.ndim != 2 or x.shape[1] != self.k or x.device != self.scratch.device:
             raise ValueError(f"dmv13 group expects FP16 [rows, {self.k}] on {self.scratch.device}")
@@ -234,6 +269,8 @@ class Group:
             return outs
         if outs is not None:
             raise ValueError("caller-owned outputs are admitted for the dense_rows band only")
+        if self._pair_split is not None and x.is_cuda and not torch.cuda.is_current_stream_capturing():
+            return self._gemm_pair(x)
         return [self._gemm(x, m) for m in self.members]
 
 
