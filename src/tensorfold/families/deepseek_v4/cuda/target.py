@@ -277,10 +277,12 @@ class Target:
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
         threshold = FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW
-        if threshold <= query.shape[0] < 1024:  # Isolated long-prefill attention ablation.
+        legacy_softmax = query.shape[0] >= 1024 and cache is not None
+        if threshold <= query.shape[0] < 1024 or legacy_softmax:
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
-                                sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk)
+                                sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
+                                legacy_softmax=legacy_softmax)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)

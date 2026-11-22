@@ -245,6 +245,24 @@ __device__ __forceinline__ void load_query(const Args& a, int64_t t, half* qs) {
 __device__ __forceinline__ int slot_of(int e) { return (e >> 1) & 1; }
 constexpr float kLog2e = 1.44269502162933349609375f;  // 0x3FB8AA3B, Triton's tl.exp
 
+// The SM70 Triton legacy WIDTH=640 softmax uses BLOCK=1024 with eight
+// consecutive keys per lane. Recreate the serial additions within that
+// lane, the XOR 16/8/4/2/1 warp reduction, then the XOR 2/1 warp merge.
+__device__ __forceinline__ float legacy_sum8(float a, float b, float e, float f) {
+  const float c = __shfl_xor_sync(0xffffffffu, a, 2);
+  const float d = __shfl_xor_sync(0xffffffffu, b, 2);
+  const float g = __shfl_xor_sync(0xffffffffu, e, 2);
+  const float h = __shfl_xor_sync(0xffffffffu, f, 2);
+  return ((((((a + b) + c) + d) + e) + f) + g) + h;
+}
+
+__device__ __forceinline__ float legacy_warp_sum(float value) {
+#pragma unroll
+  for (int distance = 16; distance > 0; distance /= 2)
+    value += __shfl_xor_sync(0xffffffffu, value, distance);
+  return value;
+}
+
 // C element (head, dim) of P.K accumulator o[j][e] for this lane.
 __device__ __forceinline__ int out_head(int lane, int e) { return (lane & 1) + ((lane >> 4) << 2) + (e & 2); }
 __device__ __forceinline__ int out_dim(int lane, int warp, int j, int e) {
@@ -264,9 +282,11 @@ __device__ __forceinline__ void store_out(const Args& a, int64_t t, const float 
           __floats2half2_rn(o[j][e], o[j][e + 1]);
 }
 
-template <int W>
+template <int W, bool LegacyReduce>
 __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   using G = Geo<W>;
+  static_assert(!LegacyReduce || W == 640, "legacy reduction is qualified for the packed-key layout");
+  static_assert(G::kBuf >= (W / 8) * kHeads * int(sizeof(float)), "legacy partial sums fit the shared buffer");
   extern __shared__ __align__(16) unsigned char smem[];
   half* qs = reinterpret_cast<half*>(smem);   // [8][kQLd]   (phase 1)
   half* ps = reinterpret_cast<half*>(smem);   // [8][kPLd]   (phases 2-3, same bytes)
@@ -329,27 +349,60 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
     for (int e = 0; e < 8; ++e) {
       const float x = ex2_approx(__fmul_rn(__fsub_rn(sc[i][e], m[slot_of(e)]), kLog2e));
       sc[i][e] = x;
-      sum[slot_of(e)] += x;
+      if constexpr (!LegacyReduce) sum[slot_of(e)] += x;
     }
   }
-#pragma unroll
-  for (int j = 0; j < 2; ++j) {
-    sum[j] += __shfl_xor_sync(0xffffffffu, sum[j], 2);
-    sum[j] += __shfl_xor_sync(0xffffffffu, sum[j], 4);
-    sum[j] += __shfl_xor_sync(0xffffffffu, sum[j], 8);
-  }
   float* red2 = red + kWarps * kHeads;
-  if ((lane & 14) == 0) {
+  if constexpr (LegacyReduce) {
+    // A lane pair owns consecutive keys 0,1,4,5 and 2,3,6,7.
+    // Scratch is the dead Q buffer, before the FP16 probabilities overwrite it.
+    constexpr int kGroups = W / 8;
+    float* partial = reinterpret_cast<float*>(smem);
 #pragma unroll
-    for (int j = 0; j < 2; ++j) red2[warp * kHeads + heads2[j]] = sum[j];
+    for (int i = 0; i < G::kTilesPerWarp; ++i) {
+      const int column_group = (warp + i * kWarps) * 4 + cbase / 8;
+#pragma unroll
+      for (int j = 0; j < 2; ++j) {
+        const int e = j * 2;
+        const float value = legacy_sum8(sc[i][e], sc[i][e + 1], sc[i][e + 4], sc[i][e + 5]);
+        if ((lane & 2) == 0) partial[heads2[j] * kGroups + column_group] = value;
+      }
+    }
+    __syncthreads();
+#pragma unroll
+    for (int h = warp; h < kHeads; h += kWarps) {
+      float parts[4];
+#pragma unroll
+      for (int w = 0; w < 4; ++w) {
+        const int i = w * 32 + lane;
+        parts[w] = legacy_warp_sum(i < kGroups ? partial[h * kGroups + i] : 0.f);
+      }
+      if (lane == 0) red2[h] = (parts[0] + parts[2]) + (parts[1] + parts[3]);
+    }
+  } else {
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+      sum[j] += __shfl_xor_sync(0xffffffffu, sum[j], 2);
+      sum[j] += __shfl_xor_sync(0xffffffffu, sum[j], 4);
+      sum[j] += __shfl_xor_sync(0xffffffffu, sum[j], 8);
+    }
+    if ((lane & 14) == 0) {
+#pragma unroll
+      for (int j = 0; j < 2; ++j) red2[warp * kHeads + heads2[j]] = sum[j];
+    }
   }
   __syncthreads();
   float den[2];
 #pragma unroll
   for (int j = 0; j < 2; ++j) {
-    float s = 0.f;
+    float s;
+    if constexpr (LegacyReduce) {
+      s = red2[heads2[j]];
+    } else {
+      s = 0.f;
 #pragma unroll
-    for (int w = 0; w < kWarps; ++w) s += red2[w * kHeads + heads2[j]];
+      for (int w = 0; w < kWarps; ++w) s += red2[w * kHeads + heads2[j]];
+    }
     den[j] = __fadd_rn(s, ex2_approx(__fmul_rn(__fsub_rn(a.sink[heads2[j]], m[j]), kLog2e)));
   }
 #pragma unroll
@@ -379,21 +432,22 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   store_out(a, k.t, o);
 }
 
-template <int W>
+template <int W, bool LegacyReduce = false>
 void launch_w(const Args& a, int tokens, cudaStream_t stream) {
   static bool carved = false;
   if (!carved) {
     // Prefer the 96 KiB shared configuration (6 CTAs x ~16 KB per SM); a hint only.
-    (void)cudaFuncSetAttribute(attend_kernel<W>, cudaFuncAttributePreferredSharedMemoryCarveout,
+    (void)cudaFuncSetAttribute(attend_kernel<W, LegacyReduce>, cudaFuncAttributePreferredSharedMemoryCarveout,
                                int(cudaSharedmemCarveoutMaxShared));
     (void)cudaGetLastError();
     carved = true;
   }
-  attend_kernel<W><<<tokens, kThreads, Geo<W>::kShared, stream>>>(a);
+  attend_kernel<W, LegacyReduce><<<tokens, kThreads, Geo<W>::kShared, stream>>>(a);
 }
 
-void launch(const Args& a, int tokens, cudaStream_t stream) {
-  if (a.topk) launch_w<kWindow + 512>(a, tokens, stream);
+void launch(const Args& a, int tokens, cudaStream_t stream, bool legacy_softmax) {
+  if (legacy_softmax) launch_w<kWindow + 512, true>(a, tokens, stream);
+  else if (a.topk) launch_w<kWindow + 512>(a, tokens, stream);
   else launch_w<kWindow>(a, tokens, stream);
 }
 
@@ -404,7 +458,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
             std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
             torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
             double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-            int64_t last) {
+            int64_t last, bool legacy_softmax = false) {
   require(query.scalar_type() == torch::kFloat16 && query.is_contiguous() && query.dim() == 3 &&
               query.size(1) == kHeads && query.size(2) == kDim,
           "query must be FP16 [N, 8, 512]");
@@ -473,11 +527,12 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
     a.topk = topk->data_ptr<int32_t>();
     a.topk_count = 512;
   }
+  require(!legacy_softmax || a.topk, "legacy softmax currently requires packed keys");
   if (last == first) return;
   const c10::cuda::CUDAGuard guard(device);
   const int tokens = int(last - first);
   const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-  launch(a, tokens, stream);
+  launch(a, tokens, stream, legacy_softmax);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -491,4 +546,15 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         int64_t last) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                 topk, sink, scale, block_size, ratio, offset, first, last);
+}
+
+
+void ds41_sparse_attend_legacy_softmax(
+    torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::Tensor values,
+    torch::Tensor qsl, torch::Tensor req_slot, std::optional<torch::Tensor> cache,
+    std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
+    torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
+    double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first, int64_t last) {
+  ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
+                                topk, sink, scale, block_size, ratio, offset, first, last, true);
 }
