@@ -76,13 +76,20 @@ import torch
 from .attention_ops import (ROW_SPLIT_MIN, _attend_fused, _e2m1_bits, _unpack_i_block, select_compressed_positions,
                             select_rows_split)
 from .kv_pack import (
+    C_DIM,
+    C_GROUP,
     C_ROW,
+    I_DIM,
+    I_GROUP,
     I_ROW,
     pack_c_group,
     pack_i_group,
+    store_c_group,
+    store_i_group,
     unpack_c_row,
 )
 from .mu_topk import topk as _topk
+from .quant_rope import rotate_pairs
 from .triton_utils import fma_dot, jit, tl, triton
 
 LOG = "LOCAL-PATCH 87"
@@ -121,6 +128,21 @@ class PackedLayout:
 
 # ------------------------------------------------------------------ kernels
 @jit
+def _page_for_insert(token, positions, valid_tokens, token_req, block_table, table_stride,
+                     BLOCK_SIZE: tl.constexpr, RATIO: tl.constexpr):
+    r = tl.load(token_req + token).to(tl.int64)
+    position = tl.load(positions + token).to(tl.int64)
+    valid = (
+        (tl.load(valid_tokens + token) != 0)
+        & (r >= 0)
+        & (position >= 0)
+        & ((position + 1) % RATIO == 0)
+    )
+    page = tl.load(block_table + r * table_stride + position // BLOCK_SIZE, valid, -1).to(tl.int64)
+    return position, page
+
+
+@jit
 def _pk_insert(
     values,
     positions,
@@ -139,23 +161,53 @@ def _pk_insert(
 ):
     """attention_ops._insert_packed with the token's own block-table row."""
     token, group = tl.program_id(0), tl.program_id(1)
-    r = tl.load(token_req + token).to(tl.int64)
-    position = tl.load(positions + token).to(tl.int64)
-    valid = (
-        (tl.load(valid_tokens + token) != 0)
-        & (r >= 0)
-        & (position >= 0)
-        & ((position + 1) % RATIO == 0)
+    position, page = _page_for_insert(
+        token, positions, valid_tokens, token_req, block_table, TABLE_STRIDE, BLOCK_SIZE, RATIO,
     )
-    page = tl.load(
-        block_table + r * TABLE_STRIDE + position // BLOCK_SIZE, valid, -1
-    ).to(tl.int64)
-    if valid & (page >= 0):
+    if page >= 0:
         row = cache + page * PAGE + OFFSET + ((position % BLOCK_SIZE) // RATIO) * ROW
         if COMPRESSED:
             pack_c_group(values + token.to(tl.int64) * DIM, row, group)
         else:
             pack_i_group(values + token.to(tl.int64) * DIM, row, group)
+
+
+@jit
+def _rotary_group(x, group, table, position, length, DIM: tl.constexpr, GROUP: tl.constexpr):
+    if group >= (DIM - 64) // GROUP:
+        pairs = (group * GROUP - (DIM - 64)) // 2 + tl.arange(0, GROUP // 2)
+        even, odd = rotate_pairs(x + DIM - 64, table, position, pairs, length, False)
+        # Pack the values the separate RoPE kernel would have stored.
+        value = tl.interleave(even, odd).to(tl.float16).to(tl.float32)
+    else:
+        value = tl.load(x + group * GROUP + tl.arange(0, GROUP)).to(tl.float32)
+    return value
+
+
+@jit
+def _pk_rotate_insert(
+    latents, keys, positions, valid_tokens, token_req, block_table, table, cache, table_stride, length,
+    PAGE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RATIO: tl.constexpr,
+    C_OFFSET: tl.constexpr, I_OFFSET: tl.constexpr,
+    C_DIM: tl.constexpr, C_GROUP: tl.constexpr, C_ROW: tl.constexpr,
+    I_DIM: tl.constexpr, I_GROUP: tl.constexpr, I_ROW: tl.constexpr,
+):
+    token, group = tl.program_id(0).to(tl.int64), tl.program_id(1)
+    position, page = _page_for_insert(
+        token, positions, valid_tokens, token_req, block_table, table_stride, BLOCK_SIZE, RATIO,
+    )
+    if page >= 0:
+        # An admitted completion has position >= RATIO - 1.
+        start = position - (RATIO - 1)
+        row = (position % BLOCK_SIZE) // RATIO
+        base = cache + page * PAGE
+        if group < C_DIM // C_GROUP:
+            latent_values = _rotary_group(latents + token * C_DIM, group, table, start, length, C_DIM, C_GROUP)
+            store_c_group(latent_values, base + C_OFFSET + row * C_ROW, group)
+        else:
+            index_group = group - C_DIM // C_GROUP
+            index_values = _rotary_group(keys + token * I_DIM, index_group, table, start, length, I_DIM, I_GROUP)
+            store_i_group(index_values, base + I_OFFSET + row * I_ROW, index_group)
 
 
 def _check(cache, block_table, page_bytes, ndim=2):
@@ -202,6 +254,41 @@ def insert_rows(
             DIM=dim,
             ROW=size,
             COMPRESSED=compressed,
+        )
+
+
+def rotate_insert_rows(cache, latents, keys, positions, valid_tokens, token_req, block_table, table, *,
+                       layout, layer):
+    """Rotate this source's completed rows and publish both existing packed KV carriers."""
+    _check(cache, block_table, layout.page_bytes)
+    ratio, _rows, c_offset, i_offset = layout.regions[layer]
+    n = positions.numel()
+    if (
+        latents.dtype != torch.float16
+        or latents.shape != (n, C_DIM)
+        or keys.dtype != torch.float16
+        or keys.shape != (n, I_DIM)
+        or positions.ndim != 1
+        or positions.dtype not in (torch.int32, torch.int64)
+        or valid_tokens.shape != (n,)
+        or token_req.ndim != 1
+        or token_req.numel() < n
+        or not all(value.is_contiguous() for value in (positions, valid_tokens, token_req))
+        or table.ndim != 2
+        or table.shape[0] < 1
+        or table.shape[1] != 64
+        or table.dtype != torch.float32
+        or not table.is_contiguous()
+        or any(value.device != cache.device for value in (latents, keys, positions, valid_tokens, token_req, table))
+    ):
+        raise ValueError(f"{LOG}: packed rotary insertion shapes")
+    if n:
+        _pk_rotate_insert[(n, C_DIM // C_GROUP + I_DIM // I_GROUP)](
+            latents.contiguous(), keys.contiguous(), positions, valid_tokens, token_req, block_table,
+            table, cache, block_table.stride(0), table.shape[0] - 1,
+            PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio, C_OFFSET=c_offset, I_OFFSET=i_offset,
+            C_DIM=C_DIM, C_GROUP=C_GROUP, C_ROW=C_ROW, I_DIM=I_DIM, I_GROUP=I_GROUP, I_ROW=I_ROW,
+            num_warps=1, enable_fp_fusion=False,
         )
 
 

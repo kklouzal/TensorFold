@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import torch
 
 from .collectives import Collectives
-from .weights import EP, Geometry, Weights
+from .weights import EP, WORLD, Geometry, Weights
 
 DECODE_MAX = 8                 # patch 85: requests with more tokens take the single-request prefill indexer
 BLOCK = 64                     # KV page: tokens per page (the friend's production --block-size 64)
@@ -185,13 +185,19 @@ class Target:
             return weight(x)[0]
         return torch.matmul(x, weight.t())
 
-    def embed(self, ids):
+    def embed(self, ids, *, shard=None):
         """Vocabulary-shard lookup: this rank decodes the rows of the ids it owns (others +0), one exact FP16 sum
         over the 8 ranks (exactly one rank contributes each row)."""
         from tensorfold.cuda.sm70 import ds41_dense as dense
-        rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float16, device=ids.device)
-        dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
-        return self.c.exact_sum_half(rows)
+        n = ids.shape[0]
+        padded = n if shard is None else shard.size * WORLD
+        rows = torch.empty(padded, self.g.hidden, dtype=torch.float16, device=ids.device)
+        dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows if padded == n else rows[:n])
+        if shard is None:
+            return self.c.exact_sum_half(rows)
+        if padded > n:
+            rows[n:].zero_()
+        return self.c.scatter_sum(rows, shard, exact_half=True)
 
     # ---- attention (patch 87 attention_forward)
     def attention(self, ly, x, step: Step, table, shared, shard=None):
@@ -210,12 +216,8 @@ class Target:
             if ly.owns_kv:
                 latent = self._compress(ly, x, step)
                 key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
-                key = qr_ops.apply_rope(key, (positions - (ly.ratio - 1)).clamp_min(0), table)
-                pk.insert_rows(pool.cache, key, positions, step.valid, step.token_req, step.block_table,
-                               layout=pool.layout, layer=ly.index, compressed=False)
-                compact = qr_ops.apply_rope(latent, (positions - ly.ratio + 1).clamp_min(0), table)
-                pk.insert_rows(pool.cache, compact, positions, step.valid, step.token_req, step.block_table,
-                               layout=pool.layout, layer=ly.index, compressed=True)
+                pk.rotate_insert_rows(pool.cache, latent, key, positions, step.valid, step.token_req, step.block_table,
+                                      table, layout=pool.layout, layer=ly.index)
             if ly.has_indexer:
                 shared["topk"] = self._select(ly, x, qr, step, table)
             extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
@@ -363,14 +365,16 @@ class Target:
                                    step.token_req)
         if self.engram_trace is not None:
             self.engram_trace.write(hashes[valid].cpu().numpy().tobytes())
-        hidden = self.embed(step.ids)
-        if step.image is not None:        # the tower's FP16 span rows replace the image token's embedding
+        shard = Shard.of(tokens, self.w.rank, WORLD) if tokens >= SP_MIN else None
+        if step.image is None:
+            hidden = self.embed(step.ids, shard=shard)
+        else:        # the tower's FP16 span rows replace the image token's embedding
+            hidden = self.embed(step.ids)
             if self.bias_vl is None:
                 raise RuntimeError("an image step on an engine without the vision router bias")
             hidden.index_copy_(0, step.image_rows, step.features)
-        shard = Shard.of(tokens, self.w.rank, 8) if tokens >= SP_MIN else None
-        if shard is not None:       # this rank's rows of the HC residual
-            hidden = shard.take(hidden)
+            if shard is not None:
+                hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
         hidden = hidden.float()[:, None].expand(-1, g.hc, -1).contiguous()
         pre = torch.zeros(hidden.shape[0], g.hc, device=hidden.device, dtype=torch.float32)

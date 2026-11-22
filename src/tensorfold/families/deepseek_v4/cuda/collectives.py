@@ -121,21 +121,25 @@ class Collectives:
         return rows
 
     # ---- sequence-parallel prompt rows (target.Shard): rank r owns rows [r * S, min((r + 1) * S, T))
-    def scatter_sum(self, padded: torch.Tensor, shard) -> torch.Tensor:
-        """FP32 NCCL reduce-scatter of [W * S, dims] FP32 partials (rows >= T zero): this rank's FP32 row sums
-        [rows, dims] of its shard, rounded once to FP16 (the FP32 sum ``sum`` rounds, on 1 / W of the rows)."""
+    def scatter_sum(self, padded: torch.Tensor, shard, *, exact_half=False) -> torch.Tensor:
+        """Sum the padded rows by shard and return this rank's portion in FP16.
+
+        Embedding partials can use FP16 because each row has a single owner.
+        Other partials accumulate in FP32 and round once after reduction.
+        """
         import ctypes
         rows, dims = padded.shape
-        if padded.dtype != torch.float32 or not padded.is_contiguous() or rows != WORLD * shard.size:
-            raise ValueError("scatter_sum needs contiguous FP32 [world x shard size, dims] partials")
-        out = torch.empty(shard.size, dims, dtype=torch.float32, device=padded.device)
+        dtype = torch.float16 if exact_half else torch.float32
+        if padded.dtype != dtype or not padded.is_contiguous() or rows != WORLD * shard.size:
+            raise ValueError(f"scatter_sum needs contiguous {dtype} [world x shard size, dims] partials")
+        out = torch.empty(shard.size, dims, dtype=dtype, device=padded.device)
         comm = self.world
         fn = comm.lib.ncclReduceScatter
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
                        ctypes.c_void_p, ctypes.c_void_p]
         fn.restype = ctypes.c_int
         stream = torch.cuda.current_stream().cuda_stream
-        comm._check(fn(padded.data_ptr(), out.data_ptr(), out.numel(), _NCCL_TYPES[torch.float32], _NCCL_SUM,
+        comm._check(fn(padded.data_ptr(), out.data_ptr(), out.numel(), _NCCL_TYPES[dtype], _NCCL_SUM,
                        comm.comm, stream))
         return out[:shard.rows].to(torch.float16)
 
