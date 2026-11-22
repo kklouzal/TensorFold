@@ -280,7 +280,8 @@ class Target:
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
-                                legacy_softmax=cache is not None and query.shape[0] >= SP_MIN)
+                                legacy_softmax=(cache is not None and query.shape[0] >= SP_MIN
+                                                and layout.regions[layer][0] == 2))
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)
