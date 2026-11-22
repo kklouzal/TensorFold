@@ -436,19 +436,19 @@ def _transition_finish3(
             rs = tl.rsqrt(sq / (4 * H) + NORM_EPS)
             location = i[:, None] * 4 + i[None, :]
             if PACKED:
-                components = tl.arange(0, 32)
-                mix = tl.zeros((32,), tl.float32)
-                # The 24 dots are adjacent within each chunk. Accumulate them in
-                # one load per chunk, retaining the left-to-right FP32 sum.
+                cols = tl.arange(0, 8)
+                # Accumulate each Sinkhorn row beside its pre and post coefficients.
+                # Keep the original left-to-right FP32 summation across chunks.
+                offsets = tl.where(cols[None, :] < 4,
+                                   8 + i[:, None] * 4 + cols[None, :],
+                                   (cols[None, :] - 4) * 4 + i[:, None])
+                mixes = tl.zeros((4, 8), tl.float32)
                 for c in tl.static_range(CHUNKS):
                     row = dots + (t * CHUNKS + c) * 24
-                    mix += tl.load(row + components, components < 24, 0.0)
-                # Split contiguous halves by moving the size-two axis to the end.
-                lo, hi = tl.split(tl.trans(tl.reshape(mix, (2, 16))))
-                pq, m_low = tl.split(tl.trans(tl.reshape(lo, (2, 8))))
-                m_high, _pad = tl.split(tl.trans(tl.reshape(hi, (2, 8))))
-                p, q = tl.split(tl.trans(tl.reshape(pq, (2, 4))))
-                m = tl.reshape(tl.trans(tl.join(m_low, m_high)), (4, 4))
+                    mixes += tl.load(row + offsets, cols[None, :] < 6, 0.0)
+                m, side = tl.split(tl.trans(tl.reshape(mixes, (4, 2, 4)), 0, 2, 1))
+                pair, _ = tl.split(tl.trans(tl.reshape(side, (4, 2, 2)), 0, 2, 1))
+                p, q = tl.split(pair)
             else:
                 p = tl.zeros((4,), tl.float32)
                 q = tl.zeros((4,), tl.float32)
