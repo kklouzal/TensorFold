@@ -109,7 +109,8 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
         SimpleNamespace(index=i, engram_wkv=object() if i in engram else None, ratio=i % 2, hc=hc(i),
                         attn_norm=1 + i / 10, ffn_norm=1 - i / 20) for i in range(layers)])
     t.compressed_rope, t.window_rope = "compressed", "window"
-    t.attention = lambda ly, x, step, table, shared, shard: (log.append(("attention", ly.index, table)), x * (1 + ly.index / 9) + 1)[1]
+    t.attention = lambda ly, x, step, table, shared, shard, phase=None: (
+        log.append(("attention", ly.index, table)), x * (1 + ly.index / 9) + 1)[1]
     t.moe = lambda ly, x, image, shard, rows: (log.append(("moe", ly.index)), x * 0.5 - ly.index / 3)[1]
     t.engram_layer = lambda ly, hidden, hashes, valid, shard: (log.append(("engram", ly.index)), hidden * 1.01 + 0.5)[1]
     return t, log
