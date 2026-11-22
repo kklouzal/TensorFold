@@ -270,7 +270,10 @@ def exchange_prefill_index(q, weights, rank, groups, exchange):
     count = groups * _ROW_GROUP
     send = torch.empty(8, count, 520, dtype=torch.float16, device=q.device)
     received = torch.empty_like(send)
-    _pack_prefill_index[(8 * count,)](q.contiguous(), weights.contiguous(), send, q.shape[0], count, num_warps=4)
+    _pack_prefill_index[(8 * count,)](
+        q.contiguous().view(torch.int16), weights.contiguous().view(torch.int16), send.view(torch.int16),
+        q.shape[0], count, num_warps=4,
+    )
     received[rank].copy_(send[rank])
     # Each distance is a symmetric, non-conflicting matching, so both peers
     # submit this round before either can wait for a different peer.
@@ -279,7 +282,9 @@ def exchange_prefill_index(q, weights, rank, groups, exchange):
         exchange([send[peer]], [received[peer]], peer)
     mine_q = torch.empty(count, 32, 128, dtype=torch.float16, device=q.device)
     mine_w = torch.empty(count, 32, dtype=torch.float16, device=q.device)
-    _unpack_prefill_index[(count, 8)](received, mine_q, mine_w, count, num_warps=4)
+    _unpack_prefill_index[(count, 8)](
+        received.view(torch.int16), mine_q.view(torch.int16), mine_w.view(torch.int16), count, num_warps=4,
+    )
     return mine_q, mine_w
 
 
@@ -317,7 +322,7 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
         order = (1, 2, 0) + tuple(range(3, mine.ndim))
         return mine.permute(order).reshape(groups * _ROW_GROUP, world * heads, *x.shape[2:])
 
-    if query_exchange is not None and world == 8 and heads == 4:
+    if query_exchange is not None and world == 8 and heads == 4 and weights.dtype == torch.float16:
         mine_q, mine_w = exchange_prefill_index(q, weights, rank, groups, query_exchange)
     else:
         mine_q, mine_w = exchange(q), exchange(weights).contiguous()
