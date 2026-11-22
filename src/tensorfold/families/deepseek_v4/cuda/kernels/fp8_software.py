@@ -9,6 +9,7 @@
 # - Triton-interpreter (CPU test) form of _round_nearest_even_i32 only: inline PTX is unsupported there, so
 #   (x + 1.5 * 2**23) - 1.5 * 2**23 in FP32 rounds to nearest even, exact for |x| < 2**22. Every caller passes
 #   |x| <= 448 * 512 or a mantissa * 8 <= 16. Compiled runs keep the verbatim cvt.rni PTX.
+# - TensorFold's value-only rounding helper below avoids materializing an FP8 code for fused attention.
 
 """Software E4M3FN conversion helpers for GPUs without FP8 instructions."""
 
@@ -92,3 +93,19 @@ def fp32_to_fp8_e4m3fn_bits(x):
     magnitude_bits = tl.where(value < (2.0**-6), subnormal_mantissa, normal_bits)
     magnitude_bits = tl.where(value == 0.0, 0, magnitude_bits)
     return (sign_bit | magnitude_bits).to(tl.uint8)
+
+
+@jit
+def round_fp32_to_e4m3fn_value(x):
+    """Saturated E4M3FN RNE followed by its exact widening to FP32."""
+    # Match the encoder's native nonpropagating minimum, including NaN
+    # saturation and the sign bit taken from the unclamped input.
+    value = tl.minimum(tl.abs(x), 448.0)
+    bits = value.to(tl.uint32, bitcast=True)
+    # Normal values retain three fraction bits. Adding half minus one plus
+    # the retained low bit rounds ties to even, including the exponent carry.
+    normal = (bits + 0x7FFFF + ((bits >> 20) & 1)) & 0xFFF00000
+    subnormal = _round_nearest_even_i32(value * 512.0).to(tl.float32) * (2.0**-9)
+    rounded = tl.where(value < (2.0**-6), subnormal.to(tl.uint32, bitcast=True), normal)
+    sign = x.to(tl.uint32, bitcast=True) & 0x80000000
+    return (rounded | sign).to(tl.float32, bitcast=True)

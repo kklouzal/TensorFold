@@ -6,8 +6,13 @@ import pytest
 import torch
 
 from tensorfold.families.deepseek_v4.cuda.kernels import band, quant_rope as q, router
+from tensorfold.families.deepseek_v4.cuda.kernels.fp8_software import (
+    fp8_e4m3fn_bits_to_fp32_bitcast,
+    fp32_to_fp8_e4m3fn_bits,
+    round_fp32_to_e4m3fn_value,
+)
 from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
+from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET, jit, tl
 
 DEVICE = "cpu" if INTERPRET else "cuda"
 pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(), reason="CUDA or TRITON_INTERPRET")
@@ -28,6 +33,52 @@ def test_rope_qdq_is_the_composition(d, heads, group, fp4, inverse, compressed):
     positions = torch.tensor([0, 1, 7, 100, 4095, 16383, 16384, 40000, 65535], dtype=torch.int64, device=DEVICE)
     expected = q.attention_qdq(q.apply_rope(x, positions, table, inverse=inverse), fp4=fp4, group=group)
     assert torch.equal(bits(rope_qdq(x, positions, table, inverse=inverse, fp4=fp4, group=group)), bits(expected))
+
+
+@jit
+def _compare_fp8_widened_values(halves, scales, old, new, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
+    col = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    row = tl.program_id(1)
+    normalized = tl.div_rn(tl.load(halves + col).to(tl.float32), tl.load(scales + row))
+    tl.store(old + row * WIDTH + col, fp8_e4m3fn_bits_to_fp32_bitcast(fp32_to_fp8_e4m3fn_bits(normalized)))
+    tl.store(new + row * WIDTH + col, round_fp32_to_e4m3fn_value(normalized))
+
+
+@pytest.mark.skipif(INTERPRET, reason="Native exhaustive FP16 input and exceptional-word comparison")
+def test_fp8_widened_rounding_matches_all_scaled_half_words():
+    width, block = 65536, 256
+    words = torch.arange(-width // 2, width // 2, device=DEVICE, dtype=torch.int32).to(torch.int16).view(torch.float16)
+    # Finite group maxima produce exponents in [-22, 8]. Include the scale
+    # produced when an exceptional input reaches the group maximum.
+    scales = torch.tensor([2.0**e for e in range(-22, 9)] + [float("inf")], device=DEVICE, dtype=torch.float32)
+    old = torch.empty((scales.numel(), width), device=DEVICE, dtype=torch.float32)
+    new = torch.empty_like(old)
+    _compare_fp8_widened_values[(width // block, scales.numel())](
+        words, scales, old, new, WIDTH=width, BLOCK=block, num_warps=4, enable_fp_fusion=False)
+    assert torch.equal(bits(old), bits(new))
+
+
+@pytest.mark.skipif(INTERPRET, reason="CUDA graph replay required")
+@pytest.mark.parametrize("rows,heads,inverse,compressed", [
+    (1, 8, True, False), (8, 1, False, True), (32, 8, True, True), (128, 1, False, False)])
+def test_rope_fp8_direct_rounding_matches_composition_over_replay(rows, heads, inverse, compressed):
+    rng = torch.Generator(device=DEVICE).manual_seed(6070 + rows)
+    x = torch.randn((rows, heads, 512), device=DEVICE, generator=rng).half()
+    x[..., 128:256].mul_(2.0**-15)
+    x[..., 256:384].mul_(128.0)
+    x[0, 0, :7] = torch.tensor([0.0, -0.0, 2.0**-24, -2.0**-24, 65504.0, -448.0, 448.0], device=DEVICE)
+    table = q.rope_table(compressed=compressed, device=DEVICE)
+    positions = 16383 - torch.arange(rows, dtype=torch.int64, device=DEVICE)
+    rope_qdq(x, positions, table, inverse=inverse)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        actual = rope_qdq(x, positions, table, inverse=inverse)
+    for _ in range(3):
+        graph.replay()
+        expected = q.attention_qdq(q.apply_rope(x, positions, table, inverse=inverse))
+        assert torch.equal(bits(actual), bits(expected))
+        positions.add_(1)
+        x.neg_()
 
 
 @pytest.mark.parametrize("rows", [1, 7, 32, 300])

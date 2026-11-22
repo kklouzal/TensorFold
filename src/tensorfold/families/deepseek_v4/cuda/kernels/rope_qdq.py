@@ -12,7 +12,11 @@ never cross a row (D % GROUP == 0), so the row grid equals ``_qdq``'s flattened 
 import torch
 
 from .quant_rope import _ceil_power_two, _fp4_value
-from .fp8_software import fp8_e4m3fn_bits_to_fp32_bitcast, fp32_to_fp8_e4m3fn_bits
+from .fp8_software import (
+    fp8_e4m3fn_bits_to_fp32_bitcast,
+    fp32_to_fp8_e4m3fn_bits,
+    round_fp32_to_e4m3fn_value,
+)
 from .triton_utils import jit, on_triton_device, tl
 
 
@@ -54,7 +58,7 @@ def _rope_qdq(x, positions, table, out, LENGTH, HEADS: tl.constexpr, D: tl.const
     else:
         amax = tl.maximum(amax, 1e-4)
         scale = _ceil_power_two(amax * (1.0 / 448.0))
-        quant = fp8_e4m3fn_bits_to_fp32_bitcast(fp32_to_fp8_e4m3fn_bits(tl.div_rn(groups, scale[:, None])))
+        quant = round_fp32_to_e4m3fn_value(tl.div_rn(groups, scale[:, None]))
     result = tl.reshape(quant * scale[:, None], (D,))
     tl.store(out + base + col, result.to(tl.float16))
 
