@@ -37,13 +37,47 @@ def test_route_local_is_route_topk_plus_the_ep_mapping(rows, first):
     logits = torch.randn(rows, 384, device=DEVICE) * 3
     logits[0, :9] = logits[0, 0]                               # ties pick the lowest expert id
     bias = torch.randn(384, device=DEVICE) * 0.1
-    p, ids = router.route_topk(logits, bias, 6, 1.5)
+    assert_local_routes(logits, bias, 6, first)
+
+
+def assert_local_routes(logits, bias, top_k, first):
+    count = logits.shape[1] // 2
+    p, ids = router.route_topk(logits, bias, top_k, 1.5)
     local = ids.to(torch.int32) - first
-    mine = (local >= 0) & (local < 192)
+    mine = (local >= 0) & (local < count)
     want_ids = torch.where(mine, local, torch.zeros_like(local))
-    want_w = torch.where(mine, p.float(), torch.zeros_like(p, dtype=torch.float32))
-    got_ids, got_w = band.route_local(logits, bias, 6, 1.5, first, 192)
+    want_w = torch.where(mine, p, torch.zeros_like(p))
+    got_ids, got_w = band.route_local(logits, bias, top_k, 1.5, first, count)
     assert torch.equal(got_ids, want_ids) and torch.equal(bits(got_w), bits(want_w))
+
+
+@pytest.mark.parametrize("top_k", [1, 6, 8])
+def test_route_local_ties_cross_warps_and_expert_groups(top_k):
+    boundary = 192
+    logits = torch.full((4, 2 * boundary), -32.0, device=DEVICE)
+    logits[0, boundary - 4:boundary + 5] = 20.0
+    logits[1, [3, 31, 32, 63, 64, 160, 191, 192, 255, 256, 383]] = 21.0
+    logits[2].zero_()
+    logits[3].fill_(-128.0)  # softplus rounds to zero
+    bias = torch.zeros(2 * boundary, device=DEVICE)
+    for first in (0, boundary):
+        assert_local_routes(logits, bias, top_k, first)
+
+
+@pytest.mark.skipif(INTERPRET, reason="Triton 3.2 interpreter uses NumPy NaN-propagating maximum")
+@pytest.mark.parametrize("experts", [384, 512])
+def test_route_local_preserves_native_nonfinite_selection(experts):
+    logits = torch.zeros((4, experts), device=DEVICE)
+    logits[0, 3:15] = float('inf')
+    logits[1, 23:31] = float('nan')
+    logits[2].fill_(float('-inf'))
+    logits[3, :8] = 32.0
+    bias = torch.zeros(experts, device=DEVICE)
+    bias[1:7] = float('nan')
+    bias[7:12] = float('-inf')
+    for first in (0, experts // 2):
+        assert_local_routes(logits, bias, 6, first)
+        assert_local_routes(logits, torch.full_like(bias, float('nan')), 6, first)
 
 
 def test_add_halves_is_the_fp32_sum():
