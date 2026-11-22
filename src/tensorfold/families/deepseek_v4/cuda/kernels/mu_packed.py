@@ -288,7 +288,7 @@ def rotate_insert_rows(cache, latents, keys, positions, valid_tokens, token_req,
             table, cache, block_table.stride(0), table.shape[0] - 1,
             PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio, C_OFFSET=c_offset, I_OFFSET=i_offset,
             C_DIM=C_DIM, C_GROUP=C_GROUP, C_ROW=C_ROW, I_DIM=I_DIM, I_GROUP=I_GROUP, I_ROW=I_ROW,
-            enable_fp_fusion=False,
+            num_warps=1, enable_fp_fusion=False,
         )
 
 
