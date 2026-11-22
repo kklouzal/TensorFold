@@ -25,8 +25,9 @@
 //  * one host op runs a whole layer on a caller-owned fixed workspace (workspace_bytes for 64 rows): no
 //    allocation, no host synchronization, launch grids fixed by M (units are counted on the device) ->
 //    capturable in CUDA graphs; the persistent grids query the occupancy once per process (one device type);
-//  * Q8_1 / quantize_q8_1_warp / sign_mask / the codebooks come from onecat_ds41_dp4a.cuh (the same
-//    upstream text); the non-fused gate/up variants use v41_swiglu_q8's arithmetic over all M x 6 routes.
+//  * sign_mask and the codebooks come from onecat_ds41_dp4a.cuh. The down activation stores the
+//    Q8_1 bytes in aligned groups and the half-rounded, folded scales in a separate plane. Fused and
+//    non-fused gate/up use the same arithmetic; down no longer expands an interleaved 36-byte record.
 //
 // His notes (patch 240):
 // EM2 runs at ~1.9x the DRAM byte floor on the V100 without reading extra
@@ -68,13 +69,31 @@
 #include "onecat_ds41_dp4a.cuh"
 
 namespace tensorfold::ds41_decode_moe {
-using tensorfold::onecat_ds41::Q8_1;
-using tensorfold::onecat_ds41::quantize_q8_1_warp;
 using tensorfold::onecat_ds41::sign_mask;
 
 constexpr int kTopK = 6;
 constexpr int kMaxRoutes = 64 * kTopK;  // 384
 constexpr int kMaxExperts = 1024;
+constexpr int kDownGroups = 576 / 32;
+
+// A route/group carries the same 32 Q8_1 bytes and the same half-rounded scale. Keep the
+// activation words aligned and fold the scale once at their producer; the sum is unused.
+struct DownActivations {
+  int4* words;
+  float* scales;
+};
+
+__device__ __forceinline__ void quantize_down_group(DownActivations out, int group, float value) {
+  const int lane = threadIdx.x % 32;
+  float maximum = fabsf(value);
+#pragma unroll
+  for (int offset = 16; offset; offset >>= 1)
+    maximum = fmaxf(maximum, __shfl_xor_sync(0xffffffff, maximum, offset));
+  const float d = maximum / 127.f;
+  const int8_t q = maximum == 0.f ? 0 : int8_t(roundf(value / d));
+  reinterpret_cast<unsigned char*>(out.words)[group * 32 + lane] = static_cast<unsigned char>(q);
+  if (!lane) out.scales[group] = __fmul_rn(__half2float(__float2half_rn(d)), 0.125f);
+}
 
 template <int Type>
 constexpr int block_bytes() {
@@ -210,11 +229,6 @@ struct Group {
     }
   }
 
-  // EM2's finish (packaged Q8_1 down input: scale xd, 0.125 at the end).
-  __device__ __forceinline__ float finish(int s0, int s1, float xd) const {
-    const float scale = __fmul_rn(d, xd);
-    return __fmul_rn(__fmul_rn(scale, float(s0 * m0 + s1 * m1)), 0.125f);
-  }
   // Aligned activation with the folded scale xs = xd / 8 (S in the header).
   __device__ __forceinline__ float apply(const int4& lo, const int4& hi, float xs) const {
     int s0 = 0, s1 = 0;
@@ -227,16 +241,6 @@ struct Group {
     s1 = __dp4a(int(w[6]), hi.z, s1);
     s1 = __dp4a(int(w[7]), hi.w, s1);
     return __fmul_rn(__fmul_rn(d, xs), float(s0 * m0 + s1 * m1));
-  }
-  // Packaged Q8_1 (36 B).
-  __device__ __forceinline__ float apply(const Q8_1& x) const {
-    const int* a = reinterpret_cast<const int*>(x.qs);
-    int s0 = 0, s1 = 0;
-#pragma unroll
-    for (int i = 0; i < 4; ++i) s0 = __dp4a(int(w[i]), a[i], s0);
-#pragma unroll
-    for (int i = 4; i < 8; ++i) s1 = __dp4a(int(w[i]), a[i], s1);
-    return finish(s0, s1, __low2float(x.ds));
   }
 };
 
@@ -374,7 +378,7 @@ __device__ __forceinline__ const uint2* lane_view(const uint2* table) {
 template <int Type, int L, int WARPS, int C, int RG, int SR, int F>
 __device__ __forceinline__ void gate_up_body(
     int u, int bx, const uint2* lbook, const uint2* lsigns, half* sg, half* su, int* s_route,
-    Q8_1* __restrict__ down_in, half* __restrict__ projection, const int4* __restrict__ xq,
+    DownActivations down_in, half* __restrict__ projection, const int4* __restrict__ xq,
     const float* __restrict__ xd, const float* __restrict__ probabilities,
     const int32_t* __restrict__ units, const int32_t* __restrict__ order,
     const uint8_t* __restrict__ gate, const uint8_t* __restrict__ up, int stride, int fused) {
@@ -455,14 +459,14 @@ __device__ __forceinline__ void gate_up_body(
       const int route = s_route[j];
       const float value = __half2float(__float2half_rn(v41_swiglu(
           __half2float(sg[j * ROWS + r]), __half2float(su[j * ROWS + r]), __ldg(probabilities + route))));
-      quantize_q8_1_warp(down_in + int64_t(route) * 18 + (bx * ROWS + b * 32) / 32, value);
+      quantize_down_group(down_in, route * kDownGroups + (bx * ROWS + b * 32) / 32, value);
     }
   }
 }
 
 template <int Type, int L, int WARPS, int C, int RG, int SR, int F, int PERSIST>
 __global__ __launch_bounds__(WARPS * 32) void gate_up_kernel(
-    Q8_1* __restrict__ down_in, half* __restrict__ projection, const int4* __restrict__ xq,
+    DownActivations down_in, half* __restrict__ projection, const int4* __restrict__ xq,
     const float* __restrict__ xd, const float* __restrict__ probabilities,
     const int32_t* __restrict__ units, const int32_t* __restrict__ count,
     const int32_t* __restrict__ order, const uint8_t* __restrict__ gate,
@@ -499,12 +503,12 @@ __global__ __launch_bounds__(WARPS * 32) void gate_up_kernel(
 // CTA = WARPS warps x 8 columns (4 lanes per column) x TILES column tiles (EM2).
 template <int Type, int WARPS, int TILES, int C, int RG, int SR, int F>
 __device__ __forceinline__ void down_body(int u, int bx, const uint2* lbook, const uint2* lsigns,
-                                          half* __restrict__ partial, const Q8_1* __restrict__ input,
+                                          half* __restrict__ partial, DownActivations input,
                                           const int32_t* __restrict__ units,
                                           const int32_t* __restrict__ order,
                                           const uint8_t* __restrict__ weights, int row_stride,
                                           int left_groups) {
-  constexpr int kGroups = 18, COLS = WARPS * 8;
+  constexpr int kGroups = kDownGroups, COLS = WARPS * 8;
   const int expert = __ldg(units + u), first = __ldg(units + kMaxRoutes + u);
   const int n = __ldg(units + 2 * kMaxRoutes + u);
   int route[C];
@@ -528,7 +532,12 @@ __device__ __forceinline__ void down_body(int u, int bx, const uint2* lbook, con
 #pragma unroll
       for (int j = 0; j < C; ++j) {
         if (j >= n) break;  // uniform
-        const float value = group < kGroups ? dg.apply(input[route[j] * kGroups + group]) : 0.f;
+        float value = 0.f;
+        if (group < kGroups) {
+          const int at = route[j] * kGroups + group;
+          value = dg.apply(__ldg(input.words + 2 * at), __ldg(input.words + 2 * at + 1),
+                           __ldg(input.scales + at));
+        }
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
           const float ordered = __shfl_sync(0xffffffffU, value, (lane & ~3) + i);
@@ -550,21 +559,20 @@ template <int Type, int WARPS, int TILES, int C, int RG, int SR, int F>
 __device__ __forceinline__ void down_staged_body(
     int u, int bx, const uint2* lbook, const uint2* lsigns, int4 (*xq)[18][2], float (*xd)[18],
     float (*vals)[C][8][19], int* s_route, half* __restrict__ partial,
-    const Q8_1* __restrict__ input, const int32_t* __restrict__ units,
+    DownActivations input, const int32_t* __restrict__ units,
     const int32_t* __restrict__ order, const uint8_t* __restrict__ weights, int row_stride,
     int left_groups) {
-  constexpr int kGroups = 18, COLS = WARPS * 8;
+  constexpr int kGroups = kDownGroups, COLS = WARPS * 8;
   const int expert = __ldg(units + u), first = __ldg(units + kMaxRoutes + u);
   const int n = __ldg(units + 2 * kMaxRoutes + u);
   if (threadIdx.x < C) s_route[threadIdx.x] = __ldg(order + first + min(int(threadIdx.x), n - 1));
   __syncthreads();
   for (int i = threadIdx.x; i < n * kGroups; i += blockDim.x) {
     const int j = i / kGroups, g = i % kGroups;
-    const Q8_1& q = input[s_route[j] * kGroups + g];
-    const int* a = reinterpret_cast<const int*>(q.qs);
-    xq[j][g][0] = make_int4(a[0], a[1], a[2], a[3]);
-    xq[j][g][1] = make_int4(a[4], a[5], a[6], a[7]);
-    xd[j][g] = __fmul_rn(__low2float(q.ds), 0.125f);  // folded (S)
+    const int at = s_route[j] * kGroups + g;
+    xq[j][g][0] = __ldg(input.words + 2 * at);
+    xq[j][g][1] = __ldg(input.words + 2 * at + 1);
+    xd[j][g] = __ldg(input.scales + at);
   }
   __syncthreads();
   const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, q = lane & 3, c = lane / 4;
@@ -598,7 +606,7 @@ __device__ __forceinline__ void down_staged_body(
 
 template <int Type, int WARPS, int TILES, int C, int RG, int SR, int F, int STAGED, int PERSIST>
 __global__ __launch_bounds__(WARPS * 32) void down_kernel(
-    half* __restrict__ partial, const Q8_1* __restrict__ input,
+    half* __restrict__ partial, DownActivations input,
     const int32_t* __restrict__ units, const int32_t* __restrict__ count,
     const int32_t* __restrict__ order, const uint8_t* __restrict__ weights,
     int row_stride, int left_groups, const uint2* __restrict__ gbook,
@@ -657,14 +665,14 @@ __global__ void combine_kernel(half* out, const half* partial, const float* prob
 
 // Non-fused gate/up variants: onecat_ds41.cu v41_swiglu_q8 over every kept route (grid 1 x M * 6, 576
 // threads: 18 full Q8_1 warps). Dropped routes are skipped (down never reads them).
-__global__ void swiglu_q8_kernel(Q8_1* out, const half* projection, const float* probabilities) {
+__global__ void swiglu_q8_kernel(DownActivations out, const half* projection, const float* probabilities) {
   const int col = threadIdx.x, route = blockIdx.y;
   const float probability = probabilities[route];
   if (probability == 0.f) return;  // uniform over the CTA
   const float gate = __half2float(projection[int64_t(route) * 1152 + col]);
   const float up = __half2float(projection[int64_t(route) * 1152 + 576 + col]);
   const float value = __half2float(__float2half_rn(v41_swiglu(gate, up, probability)));
-  quantize_q8_1_warp(out + route * 18 + col / 32, value);
+  quantize_down_group(out, route * kDownGroups + col / 32, value);
 }
 
 // ---- variants and launch helpers (shared by the torch ops and the standalone harness) ----
@@ -705,7 +713,7 @@ __host__ __device__ constexpr DownShape down_shape(int shape) {
                        : DownShape{0, 0, 0};
 }
 // Variant -> (shape, mode). Modes: 0 = R L S; 1 = L S (one table copy); 2 = R L S F;
-// 3 = R L S F P (see the header). Down variants carry no L (packaged Q8_1 input).
+// 3 = R L S F P (see the header). Down variants use the aligned per-group input above.
 struct Variant {
   int shape, mode;
 };
@@ -778,7 +786,7 @@ inline int persistent_grid(K kernel, int threads, int max_items) {
 }
 
 template <int Type, int V>
-void launch_gate_up_v(cudaStream_t stream, int routes, Q8_1* down_in, half* projection,
+void launch_gate_up_v(cudaStream_t stream, int routes, DownActivations down_in, half* projection,
                       const int4* xq, const float* xd, const float* prob, const int32_t* units,
                       const int32_t* count, const int32_t* order, const uint8_t* gate,
                       const uint8_t* up, int stride, const uint2* book, const uint2* signs,
@@ -801,7 +809,7 @@ void launch_gate_up_v(cudaStream_t stream, int routes, Q8_1* down_in, half* proj
 }
 
 template <int Type, int V>
-void launch_down_v(cudaStream_t stream, int routes, half* partial, const Q8_1* input,
+void launch_down_v(cudaStream_t stream, int routes, half* partial, DownActivations input,
                    const int32_t* units, const int32_t* count, const int32_t* order,
                    const uint8_t* weights, int row_stride, int left_groups, const uint2* book,
                    const uint2* signs) {
@@ -827,7 +835,7 @@ void launch_down_v(cudaStream_t stream, int routes, half* partial, const Q8_1* i
 
 #define DS41MU_EM3_CASES4(F, B) F(B + 0); F(B + 1); F(B + 2); F(B + 3)
 template <int Type>
-void launch_gate_up(int variant, cudaStream_t stream, int routes, Q8_1* down_in,
+void launch_gate_up(int variant, cudaStream_t stream, int routes, DownActivations down_in,
                     half* projection, const int4* xq, const float* xd, const float* prob,
                     const int32_t* units, const int32_t* count, const int32_t* order,
                     const uint8_t* gate, const uint8_t* up, int stride, const uint2* book,
@@ -852,7 +860,7 @@ void launch_gate_up(int variant, cudaStream_t stream, int routes, Q8_1* down_in,
 }
 
 template <int Type>
-void launch_down(int variant, cudaStream_t stream, int routes, half* partial, const Q8_1* input,
+void launch_down(int variant, cudaStream_t stream, int routes, half* partial, DownActivations input,
                  const int32_t* units, const int32_t* count, const int32_t* order,
                  const uint8_t* weights, int row_stride, int left_groups, const uint2* book,
                  const uint2* signs) {
@@ -892,7 +900,9 @@ constexpr int64_t kUnits = kXd + align256(64 * 160 * 4);
 constexpr int64_t kCount = kUnits + align256(3 * kMaxRoutes * 4);
 constexpr int64_t kOrder = kCount + 256;
 constexpr int64_t kDownIn = kOrder + align256(kMaxRoutes * 4);
-constexpr int64_t kProjection = kDownIn + align256(int64_t(kMaxRoutes) * 18 * 36);
+constexpr int64_t kDownScale = kDownIn + align256(int64_t(kMaxRoutes) * kDownGroups * 32);
+constexpr int64_t kProjection = kDownScale + align256(int64_t(kMaxRoutes) * kDownGroups * sizeof(float));
+static_assert(kProjection - kDownIn == align256(int64_t(kMaxRoutes) * kDownGroups * 36));
 constexpr int64_t kPartial = kProjection + align256(int64_t(kMaxRoutes) * 1152 * 2);
 constexpr int64_t kBook16 = kPartial + align256(int64_t(kMaxRoutes) * 5120 * 2);
 constexpr int64_t kBook17 = kBook16 + align256(book_entries<16>() * 8);
@@ -907,7 +917,9 @@ struct Views {
   int32_t* units() const { return reinterpret_cast<int32_t*>(base + kUnits); }
   int32_t* count() const { return reinterpret_cast<int32_t*>(base + kCount); }
   int32_t* order() const { return reinterpret_cast<int32_t*>(base + kOrder); }
-  Q8_1* down_in() const { return reinterpret_cast<Q8_1*>(base + kDownIn); }
+  DownActivations down_in() const {
+    return {reinterpret_cast<int4*>(base + kDownIn), reinterpret_cast<float*>(base + kDownScale)};
+  }
   half* projection() const { return reinterpret_cast<half*>(base + kProjection); }
   half* partial() const { return reinterpret_cast<half*>(base + kPartial); }
   const uint2* book(int type) const {
