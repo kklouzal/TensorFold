@@ -48,17 +48,23 @@ def test_prefill_rms_preserves_other_layouts_and_dtypes():
         torch.testing.assert_close(rms_norm(values, w, 1e-20), expected, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("hidden", [128, 512, 1280])
-def test_prefill_rms_fp64_reference_and_batch_invariance(hidden):
+@pytest.mark.parametrize("rows,hidden", [
+    (65, 128), (65, 512), (65, 1280), (65, 5120),
+    (257, 128), (257, 512), (257, 1280),
+    (8192, 128), (8192, 512), (8192, 1280),
+])
+def test_prefill_rms_preserves_torch_rounding(rows, hidden):
     generator = torch.Generator(device="cuda").manual_seed(4210 + hidden)
-    x = torch.randn(8192, hidden, generator=generator, dtype=torch.float16, device="cuda")
+    x = torch.randn(rows, hidden, generator=generator, dtype=torch.float16, device="cuda")
     x[0].zero_()
     x[64].mul_(2.0 ** -19)
     x[-1, :4] = torch.tensor([-65504, 65504, 2.0 ** -24, -0.0], device="cuda")
     weight = torch.rand(hidden, generator=generator, device="cuda") + 0.5
     actual = rms_norm(x, weight, 1e-20)
+    source = x.float()
+    expected_torch = (source * torch.rsqrt(source.square().mean(-1, keepdim=True) + 1e-20) * weight).half()
+    assert torch.equal(actual.view(torch.int16), expected_torch.view(torch.int16))
     for current in (slice(0, 6), slice(64, 67), slice(-5, None)):
         values = x[current].double()
         expected = (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + 1e-20) * weight).half()
         torch.testing.assert_close(actual[current], expected, rtol=0.001, atol=2e-6)
-        assert torch.equal(rms_norm(x[current], weight, 1e-20).view(torch.int16), actual[current].view(torch.int16))
