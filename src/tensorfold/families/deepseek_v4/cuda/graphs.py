@@ -1,7 +1,7 @@
 """Startup CUDA graphs for DeepSeek-V4.1 SM70 decode forwards (one row per stream, B streams).
 
-A ``Shape`` (bucket B) owns static device inputs: one staged int64 [3, B] upload per round (token ids, positions,
-slots), constant token_req / qsl / valid, and the batch's block table gathered inside the graph from ``SlotPages``
+A ``Shape`` (bucket B) owns static device inputs: a staged int64 [3, B] frame (token ids, positions, slots),
+constant token_req / qsl / valid, and the batch's block table gathered inside the graph from ``SlotPages``
 (every slot's KV pages at the fixed width of the admitted context, -1 past its pages). The graph body is the eager
 forward (``Target.begin/layers/end``) plus the logits all-gather, so a replay issues exactly the eager kernels and
 collectives. The graph's output is the compact greedy packet (per rank and row: shard maximum, its global column, a
@@ -34,12 +34,23 @@ import time
 import numpy as np
 import torch
 
+from .kernels.triton_utils import jit, tl, triton
 from .round_sampling import compact_packet
 from .target import Step
 
 BUCKETS = tuple(range(1, 17)) + (24, 32)
 INDEX_CLASSES = (8192, 32768)
 CLASS_MIN = 4
+
+
+@jit(do_not_specialize=["rows", "stride"])
+def _advance_frame(frame, next_ids, rows, stride, BLOCK: tl.constexpr):
+    lane = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    live = lane < rows
+    position = tl.load(frame + stride + lane, live, 0)
+    token = tl.load(next_ids + lane, live, 0)
+    tl.store(frame + lane, token, live)
+    tl.store(frame + stride + lane, position + 1, live)
 
 
 def buckets(streams: int) -> tuple[int, ...]:
@@ -109,6 +120,13 @@ class Shape:
         h[0, n:], h[1, n:], h[2, n:] = self.pad_id, 0, self.scratch
         self.staged.copy_(torch.from_numpy(h), non_blocking=True)
 
+    def advance(self, rows: int) -> None:
+        """The preceding replay has the same slots and positions exactly one behind, on this stream."""
+        block = 32
+        _advance_frame[(triton.cdiv(self.count, block),)](
+            self.staged, self.next_ids, rows, self.count, BLOCK=block, num_warps=1,
+        )
+
     def body(self):
         e, t = self.e, self.e.target
         step = self.step
@@ -142,6 +160,7 @@ class Shape:
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             self.body()                 # compile/grow every kernel and scratch outside capture (one run does it)
+            self.advance(0)             # compile the run-ahead update without changing the capture's input frame
         torch.cuda.current_stream().wait_stream(stream)
         stream.synchronize()            # (startup timeline: the warm-up runs' share of the capture time)
         self.warm_seconds = time.perf_counter() - t0
@@ -161,7 +180,7 @@ class DecodeGraphs:
         context = engine.target.context
         self.keys = shape_keys(streams, context)
         self.classes = {b: sorted(c for k, c in self.keys if k == b) for b in self.sizes}
-        self.last = None                        # (Shape, rows) of the last replay (run-ahead token source)
+        self.last = None                        # (Shape, entries) of the last replay (run-ahead token source)
         self.shapes = {key: Shape(engine, *key) for key in self.keys}
         torch.cuda.synchronize()
         before = torch.cuda.mem_get_info()[0]
@@ -201,18 +220,27 @@ class DecodeGraphs:
         device greedy tokens (``ids`` ignored): the same rows in the same order, one position on, stream-ordered
         behind that replay. A packet buffer stays valid until the second later run."""
         n = len(entries)
+        if ahead:
+            last = self.last
+            if last is None or len(last[1]) != n:
+                raise RuntimeError("a run-ahead decode round needs the previous replay of the same slots and rows")
+            previous, old_entries = last
+            if not all(slot == old_slot and pos == old_pos + 1 and count == old_count == 1
+                       for (slot, pos, count), (old_slot, old_pos, old_count)
+                       in zip(entries, old_entries, strict=True)):
+                raise RuntimeError("a run-ahead decode round needs the previous replay of the same slots and rows")
         bucket = self.bucket(n)
         shape = self.shapes[(bucket, self.index_class(bucket, entries))]
         if ahead:
-            last = self.last
-            if last is None or last[1] != n:
-                raise RuntimeError("a run-ahead decode round needs the previous replay of the same rows")
-            shape.stage(entries, [shape.pad_id] * n)
-            shape.staged[0, :n].copy_(last[0].next_ids[:n])
+            if shape is previous:
+                shape.advance(n)
+            else:
+                shape.stage(entries, [shape.pad_id] * n)
+                shape.staged[0, :n].copy_(previous.next_ids[:n])
         else:
             shape.stage(entries, ids)
         packet = shape.run()
-        self.last = (shape, n)
+        self.last = (shape, tuple(entries))
         rows = self.e.coll.gather(shape.local[:n]) if full else None
         if self.e.rank != 0:
             return None
