@@ -288,6 +288,7 @@ def test_packed_legacy_softmax_preserves_resumed_long_prefill(source, rows, redu
 
     backend = torch.backends.cuda.matmul
     previous = backend.allow_fp16_reduced_precision_reduction
+    split_k = getattr(backend, "allow_fp16_reduced_precision_reduction_split_k", None)
     try:
         backend.allow_fp16_reduced_precision_reduction = reduced_precision
         args, kw = build([(4096, rows)], source=source, compressed=True, seed=580)
@@ -298,5 +299,5 @@ def test_packed_legacy_softmax_preserves_resumed_long_prefill(source, rows, redu
         new = Target._attend(None, q, step, ring, window, sink, **options)
         torch.cuda.synchronize()
     finally:
-        backend.allow_fp16_reduced_precision_reduction = previous
+        backend.allow_fp16_reduced_precision_reduction = previous if split_k is None else (previous, split_k)
     assert torch.equal(old.view(torch.int16), new.view(torch.int16))
