@@ -51,6 +51,8 @@ def _exercise_sp_routes(patch, rank, device, comm=None):
     if comm is None:
         patch.setattr(router, "route_topk", _route)
         patch.setattr(band, "route_local", local_router)
+        patch.setattr(band, "add_halves", lambda a, b, *, padded_rows: torch.nn.functional.pad(
+            a.float() + b.float(), (0, 0, 0, padded_rows - a.shape[0])))
     patch.setattr(mhc, "fp32_projection", lambda rows, gate: shard.take(logits))
     patch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
 
