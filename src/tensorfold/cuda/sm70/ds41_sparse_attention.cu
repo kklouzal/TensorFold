@@ -282,11 +282,25 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   // ---------------- phase 1: scores, 8 heads x 32 keys per tile, in registers
   const int arow = (lane & 3) + ((lane >> 4) << 2);                      // A row = head
   const int bkey = ((lane & 12) << 1) + (lane & 3) + ((lane >> 4) << 2);  // B column = key in tile
+  // Only vote where history is too short to fill every compressed key slot,
+  // or where an inactive token has no descriptors at all.
+  const bool incomplete_history = !k.live || k.position < (W - kWindow) * int64_t(a.ratio) - 1;
   float sc[G::kTilesPerWarp][8];
 #pragma unroll
   for (int i = 0; i < G::kTilesPerWarp; ++i) {
     const int tile = warp + i * kWarps;
-    tile_scores(tile * 32 < kWindow, desc[tile * 32 + bkey], qs + arow * kQLd, sc[i]);
+    const bool window = tile * 32 < kWindow;
+    const uint64_t d = desc[tile * 32 + bkey];
+    if constexpr (W > kWindow) {
+      // One descriptor per lane, with the same decision in the entire warp.
+      // Phase 2 replaces every value of an empty tile with -infinity.
+      if (!window && incomplete_history && !__any_sync(0xffffffffu, d != 0)) {
+#pragma unroll
+        for (int e = 0; e < 8; ++e) sc[i][e] = 0.f;
+        continue;
+      }
+    }
+    tile_scores(window, d, qs + arow * kQLd, sc[i]);
   }
 
   // ---------------- phase 2: _sink_softmax
