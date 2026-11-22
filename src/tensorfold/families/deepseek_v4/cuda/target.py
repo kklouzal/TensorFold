@@ -193,6 +193,8 @@ class Target:
         """Vocabulary-shard lookup: this rank decodes the rows of the ids it owns (others +0), one exact FP16 sum
         over the 8 ranks (exactly one rank contributes each row)."""
         from tensorfold.cuda.sm70 import ds41_dense as dense
+        if ids.numel() == 1 and self.c.path(self.g.hidden, self.g.hidden) == "gather":
+            return self.c.gather_packed_embedding(self.w.embed, ids, self.w.embed_first, self.g.hidden)
         rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float16, device=ids.device)
         dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
         return self.c.exact_sum_half(rows)

@@ -51,6 +51,19 @@ def rank_sum(parts: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
     return out
 
 
+@jit
+def _pack_embedding_shard(table, ids, send, selected, FIRST: tl.constexpr,
+                          SHARD: tl.constexpr, WORLD_: tl.constexpr, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
+    token = tl.load(ids)
+    valid = (token >= 0) & (token < SHARD * WORLD_)
+    local = tl.where(valid, token, 0) - FIRST
+    own = valid & (local >= 0) & (local < SHARD)
+    cols = tl.arange(0, BLOCK)
+    row = tl.load(table + tl.where(own, local, 0) * WIDTH + cols, own & (cols < WIDTH), 0)
+    tl.store(send + cols, row, cols < WIDTH)
+    tl.store(selected, tl.where(valid, token // SHARD, -1))
+
+
 GATHER_MAX = 5120          # elements per rank (one hidden row)
 LL_MAX = 11 * 5120         # elements per rank
 
@@ -119,6 +132,22 @@ class Collectives:
             return self.sum(rows, torch.float16)
         self._all_reduce(rows)
         return rows
+
+    def gather_packed_embedding(self, table, ids, first, columns):
+        """One row's Q5_K carrier on the small gather path, decoded locally from its owner."""
+        from tensorfold.cuda.sm70.ds41_dense import q5k_rows
+
+        shard, width = table.shape
+        send = torch.empty(width, dtype=torch.uint8, device=table.device)
+        selected = torch.empty_like(ids)
+        _pack_embedding_shard[(1,)](table, ids, send, selected, FIRST=first,
+                                    SHARD=shard, WORLD_=WORLD, WIDTH=width,
+                                    BLOCK=triton.next_power_of_2(width), num_warps=4)
+        recv = torch.empty((WORLD, width), dtype=torch.uint8, device=table.device)
+        self.world.all_gather(send, recv)
+        out = torch.empty((1, columns), dtype=torch.float16, device=table.device)
+        # The old ordered sum adds seven positive-zero partials to the decoded row.
+        return q5k_rows(recv, selected, 0, out, positive_zero=True)
 
     # ---- sequence-parallel prompt rows (target.Shard): rank r owns rows [r * S, min((r + 1) * S, T))
     def scatter_sum(self, padded: torch.Tensor, shard) -> torch.Tensor:
