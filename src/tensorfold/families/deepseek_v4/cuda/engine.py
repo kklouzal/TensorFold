@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
-from .schedule import RoundCosts, UnitCosts
+from .schedule import RoundCosts, UnitCosts, rescale_prefill_sections
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
@@ -805,6 +805,8 @@ class Decoder(PrefixOwner):
         self.finishing = None                        # (stream, chunk, result) of a chunk whose last unit was launched
                                                      # (None, None, None) keeps only that round's launch ordering
         self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
+        ratios = engine.geometry.compress_ratios
+        self.compressed_start = 2 * next((layer for layer, ratio in enumerate(ratios) if ratio), len(ratios))
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
         self.timing = None                           # (rows, per-group marks) of the chunk in flight
         self.timed = []                              # [(rows, marks)] of finished chunks, oldest first, until read
@@ -1138,11 +1140,8 @@ class Decoder(PrefixOwner):
             return e.units
         cost = self.costs.predict(rows)
         done = [(first, events) for first, events in self.timing[1] if events[-1].query()]
-        if done:                                    # this chunk so far: measured / predicted (context, load)
-            spent = sum(events[0].elapsed_time(events[-1]) for _, events in done)
-            planned = sum(sum(cost[first:first + len(events) - 1]) for first, events in done)
-            if planned > 0:
-                cost = [c * spent / planned for c in cost]
+        if done:
+            rescale_prefill_sections(cost, done, self.compressed_start)
         round_ms = self.rounds.estimate(self._bucket(len(self.streams)))
         stop = at + layer_groups(cost[at:], group_target(self.GAP_MS, round_ms))[0]
         if TRACE:

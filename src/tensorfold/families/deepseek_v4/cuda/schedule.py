@@ -9,6 +9,25 @@ from __future__ import annotations
 DEFAULT_ROUND_MS = 50.0     # a decode round's GPU time before any round of a comparable batch was measured
 
 
+def rescale_prefill_sections(cost, ready_groups, compressed_start):
+    """Apply ready wall-independent CUDA timing to comparable units in this chunk.
+
+    The first window-only layers do different cache work from the compressed
+    layers. Their relative speed only updates their own section. Groups may
+    cross the boundary, so use that group's unit event at the split.
+    """
+    for begin, end in ((0, compressed_start), (compressed_start, len(cost))):
+        observed = planned = 0.0
+        for first, events in ready_groups:
+            start, stop = max(first, begin), min(first + len(events) - 1, end)
+            if start < stop:
+                observed += events[start - first].elapsed_time(events[stop - first])
+                planned += sum(cost[start:stop])
+        if planned > 0:
+            scale = observed / planned
+            cost[begin:end] = [value * scale for value in cost[begin:end]]
+
+
 class UnitCosts:
     """Per-unit GPU time (ms) of a prompt chunk as a function of its rows, from two measured anchors: a small chunk
     (first the startup warm-up) and a large one, at least twice its rows. Between them, linear; beyond them, the

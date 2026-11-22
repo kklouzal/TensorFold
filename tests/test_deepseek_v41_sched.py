@@ -186,6 +186,7 @@ def _decoder(units=8, streams=1):
     d.rounds = RoundCosts()
     d.rounds.add(1, 75.0)                              # target 100 ms: four units per group
     d.timing = (100, [])
+    d.compressed_start = 0
     return d
 
 
@@ -207,6 +208,24 @@ def test_cut_follows_the_gap_and_this_chunks_measured_progress():
     d.timing[1].clear()
     d.streams = {i: object() for i in range(20)}
     assert d._stop(100, 0) == 1                        # 25 ms units under a 43.75 ms target
+
+
+def test_quick_window_layers_do_not_shrink_compressed_group_estimates():
+    d = _decoder(units=12)
+    d.compressed_start = 4
+    d.timing[1].append((0, [_Event(5.0 * k) for k in range(5)]))
+    assert d._stop(100, 4) == 8
+    d.timing[1].append((4, [_Event(20.0 + 50.0 * k) for k in range(5)]))
+    assert d._stop(100, 8) == 10
+
+
+def test_feedback_splits_a_measured_group_at_the_first_compressed_layer():
+    from tensorfold.families.deepseek_v4.cuda.schedule import rescale_prefill_sections
+
+    cost = [25.0] * 12
+    straddling = (2, [_Event(x) for x in (0.0, 10.0, 20.0, 65.0, 110.0)])
+    rescale_prefill_sections(cost, [straddling], 4)
+    assert cost == [10.0] * 4 + [45.0] * 8
 
 
 def test_bucket():
