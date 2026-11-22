@@ -53,6 +53,30 @@ class _Comm:
     small_gather_bytes = 5120 * 4
 
 
+@pytest.mark.parametrize("unavailable", [None, 0, 7])
+def test_prefill_index_transport_is_the_same_on_every_rank(unavailable):
+    class World:
+        device = torch.device("cpu")
+        world = 8
+
+        def __init__(self, rank):
+            self.rank = rank
+            self.supports_all_to_all = rank != unavailable
+
+        def all_gather(self, source, peers):
+            assert bool(source[0]) == self.supports_all_to_all
+            peers.copy_(torch.tensor([rank != unavailable for rank in range(self.world)], dtype=peers.dtype))
+
+        def all_to_all(self, source, peers):
+            raise AssertionError("Capability agreement must not run a packet exchange")
+
+    for rank in range(8):
+        world = World(rank)
+        assert C.Collectives(world, negotiate_index_exchange=True).index_all_to_all == (
+            world.all_to_all if unavailable is None else None
+        )
+
+
 def test_path_selection_by_elements_and_admission():
     c = C.Collectives(_Comm())
     shapes = [(1, 5120), (2, 5120), (8, 5120), (9, 5120), (11, 5120), (12, 5120), (1, 32768), (1, 65536), (2, 2560)]

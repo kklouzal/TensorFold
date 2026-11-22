@@ -58,7 +58,7 @@ LL_MAX = 11 * 5120         # elements per rank
 class Collectives:
     """FP32 sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP4 x EP2 experts)."""
 
-    def __init__(self, world):
+    def __init__(self, world, *, negotiate_index_exchange=False):
         self.world = world
         from tensorfold.cuda import comm
         self.small = getattr(world, "small_gather", None) is not None
@@ -71,6 +71,15 @@ class Collectives:
                            ctypes.c_void_p, ctypes.c_void_p]
             fn.restype = ctypes.c_int
             self._nccl_all_reduce = fn
+        self.index_all_to_all = None
+        if negotiate_index_exchange:
+            # All ranks must make the same decision even with a configured NCCL override.
+            available = bool(getattr(world, "supports_all_to_all", False))
+            mine = torch.tensor([available], dtype=torch.int32, device=world.device)
+            cohort = torch.empty(world.world, dtype=mine.dtype, device=world.device)
+            world.all_gather(mine, cohort)
+            if bool(cohort.all()):
+                self.index_all_to_all = world.all_to_all
 
     def _all_reduce(self, tensor):
         """In-place NCCL sum of an FP32 or FP16 tensor."""

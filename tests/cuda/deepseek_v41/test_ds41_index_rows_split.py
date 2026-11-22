@@ -65,3 +65,40 @@ def test_row_split_selections_equal_the_tp8_reference(tokens, first, ratio):
     for rank in range(WORLD):
         got = run(rank, 1)
         assert torch.equal(got, want), rank
+
+
+@pytest.mark.parametrize("tokens,rank", [(127, 0), (257, 7), (1025, 4)])
+def test_prefill_index_packets_preserve_fp16_words(tokens, rank):
+    # Raw words intentionally include both signs of zero and nonfinite operands.
+    q = torch.arange(tokens * 32 * 128, dtype=torch.int32, device=DEVICE).mul(3).to(torch.int16)
+    q = q.view(tokens, 32, 128)
+    w = torch.arange(tokens * 32, dtype=torch.int32, device=DEVICE).mul(29).to(torch.int16).view(tokens, 32)
+    groups = (tokens + 255) // 256
+    count = groups * 32
+    calls = []
+
+    def for_rank(owner):
+        return [(g * 8 + owner) * 32 + offset for g in range(groups) for offset in range(32)]
+
+    def packet(src, owner):
+        rows = for_rank(owner)
+        live = [i for i, row in enumerate(rows) if row < tokens]
+        source = [rows[i] for i in live]
+        packet = torch.zeros(count, 520, dtype=torch.int16, device=DEVICE)
+        packet[live, :512] = q[source, src * 4:src * 4 + 4].reshape(len(live), 512)
+        packet[live, 512:516] = w[source, src * 4:src * 4 + 4]
+        return packet
+
+    def exchange(send, recv):
+        calls.append(tuple(send.shape))
+        assert torch.equal(send.view(torch.int16), torch.stack([packet(rank, peer) for peer in range(WORLD)]))
+        recv.view(torch.int16).copy_(torch.stack([packet(peer, rank) for peer in range(WORLD)]))
+
+    query, weights = ops._exchange_prefill_index(
+        q[:, rank * 4:rank * 4 + 4].view(torch.float16), w[:, rank * 4:rank * 4 + 4].view(torch.float16),
+        groups, exchange,
+    )
+    expected = torch.stack([packet(src, rank) for src in range(WORLD)], dim=1)
+    assert calls == [(8, count, 520)]
+    assert torch.equal(query.view(torch.int16), expected[..., :512].reshape(count, 32, 128))
+    assert torch.equal(weights.view(torch.int16), expected[..., 512:516].reshape(count, 32))
