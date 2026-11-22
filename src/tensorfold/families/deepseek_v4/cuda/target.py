@@ -288,6 +288,7 @@ class Target:
     def moe(self, ly, x, image=None, shard=None, x_rows=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
+        from tensorfold.cuda.sm70.ds41_dense import Group, ROWS_BAND
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from tensorfold.cuda.sm70 import onecat_ds41 as native
         from .kernels.band import add_halves, route_local
@@ -332,6 +333,8 @@ class Target:
             total = shard.padded(out)
             total[:shard.tokens] += self._linear(hidden, ly.sh_down)
             return self.c.scatter_sum(total, shard)
+        if x.shape[0] <= ROWS_BAND and isinstance(ly.sh_down, Group):
+            return self.c.sum(ly.sh_down.add_rounded(hidden, out), torch.float16)
         return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
 
     # ---- Engram
