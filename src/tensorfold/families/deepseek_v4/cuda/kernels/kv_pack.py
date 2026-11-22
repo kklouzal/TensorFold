@@ -68,6 +68,11 @@ def pack_c_group(x_ptr, row_ptr, group):
     """Pack group `group` (16 values from x_ptr) into a 288-byte row."""
     i = tl.arange(0, 16)
     value = tl.load(x_ptr + group * 16 + i).to(tl.float32)
+    store_c_group(value, row_ptr, group)
+
+
+@jit
+def store_c_group(value, row_ptr, group):
     amax = tl.maximum(tl.max(tl.abs(value), 0), 6.0 * (2.0**-9))
     scale_bits = fp32_to_fp8_e4m3fn_bits(tl.div_rn(amax, 6.0))
     scale = fp8_e4m3fn_bits_to_fp32_bitcast(scale_bits)
@@ -92,6 +97,11 @@ def unpack_c_row(row_ptr):
 def pack_i_group(x_ptr, row_ptr, group):
     i = tl.arange(0, 32)
     value = tl.load(x_ptr + group * 32 + i).to(tl.float32)
+    store_i_group(value, row_ptr, group)
+
+
+@jit
+def store_i_group(value, row_ptr, group):
     amax = tl.maximum(tl.max(tl.abs(value), 0), 6.0 * (2.0**-126))
     exponent = _ceil_power_two_bits(amax * (1.0 / 6.0))
     scale = (exponent << 23).to(tl.float32, bitcast=True)
