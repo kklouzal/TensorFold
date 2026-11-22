@@ -628,3 +628,57 @@ def attend(
         scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
         _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)
     return result
+
+
+def attend_pipelined(
+    query, positions, step, req_slot, window_ring, window, sink, *, gather_stream,
+    cache=None, block_table=None, layout=None, source=None, topk=None, tokens_per_pass=64,
+):
+    """Legacy attention with a two-slot gather producer for eager prefill."""
+    device = query.device
+    compute_stream = torch.cuda.current_stream(device)
+    result = torch.empty_like(query)
+    count = topk.shape[1] if cache is not None else 0
+    width = WINDOW + count
+    heads = query.shape[1]
+    pass_rows = min(tokens_per_pass, query.shape[0])
+    window = window.contiguous()
+    keys = [torch.empty(pass_rows, width, 512, dtype=torch.float16, device=device) for _ in range(2)]
+    unused = [torch.empty(pass_rows, width, dtype=torch.bool, device=device) for _ in range(2)]
+    scores = torch.empty(pass_rows, heads, width, dtype=torch.float32, device=device)
+    ready = [torch.cuda.Event() for _ in range(2)]
+    used = [torch.cuda.Event() for _ in range(2)]
+
+    # The caller owns input writes on the serving stream. Track the side stream
+    # with the allocator for inputs supplied from other streams or dropped on failure.
+    borrowed = (positions, step.valid, step.token_req, step.qsl, req_slot,
+                window_ring, window, cache, block_table, topk, *keys, *unused)
+    for tensor in borrowed:
+        if tensor is not None:
+            tensor.record_stream(gather_stream)
+    gather_stream.wait_stream(compute_stream)
+    try:
+        for tile, first in enumerate(range(0, query.shape[0], tokens_per_pass)):
+            last = min(first + tokens_per_pass, query.shape[0])
+            n, slot = last - first, tile % 2
+            key, mask = keys[slot][:n], unused[slot][:n]
+            with torch.cuda.stream(gather_stream):
+                if tile >= 2:
+                    gather_stream.wait_event(used[slot])
+                gather_attention(
+                    key, mask, first, last, positions, step.valid, step.token_req, step.qsl,
+                    req_slot, window_ring, window, cache=cache, block_table=block_table,
+                    layout=layout, layer=source, topk=topk,
+                )
+                ready[slot].record(gather_stream)
+            compute_stream.wait_event(ready[slot])
+            _attend_fused(query[first:last], key, mask, 512**-0.5, sink, result[first:last], scores[:n])
+            used[slot].record(compute_stream)
+    except BaseException as primary:
+        # A premature exit may lack the final ready-event dependency.
+        try:
+            compute_stream.wait_stream(gather_stream)
+        except BaseException as cleanup:
+            raise primary from cleanup
+        raise
+    return result

@@ -133,6 +133,10 @@ class Target:
         from .kernels import quant_rope, mu_state
         self.w, self.c, self.g = w, comm, w.geometry
         self.device = device
+        self._legacy_gather_stream = (
+            torch.cuda.Stream(device=device)
+            if torch.device(device).type == "cuda" and min(context, max_tokens) >= 1024 else None
+        )
         self.slots = slots                    # the last slot is scratch (padding rows)
         self.context = context
         # positions the decode indexer's score rows cover (its FP32 cross-rank sum and top-512 read width //
@@ -282,6 +286,12 @@ class Target:
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk)
         from .kernels import mu_packed as pk
+        if query.shape[0] >= 1024 and self._legacy_gather_stream is not None:
+            return pk.attend_pipelined(
+                query, step.positions, step, step.req_slot, ring, window, sink,
+                gather_stream=self._legacy_gather_stream, cache=cache, block_table=block_table,
+                layout=layout, source=layer, topk=topk,
+            )
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk)
 
