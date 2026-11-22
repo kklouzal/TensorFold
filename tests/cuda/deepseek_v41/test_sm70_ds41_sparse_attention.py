@@ -247,3 +247,51 @@ def bench_decode_graphs(out_path):
 
 if __name__ == "__main__":
     (bench_decode_graphs if sys.argv[1:2] == ["--graphs"] else bench)(sys.argv[-1])
+
+
+@pytest.mark.parametrize("source,qscale", [(2, 0.5), (2, 4.0), (20, 0.5), (20, 4.0)])
+def test_packed_legacy_softmax_matches_gather_and_bmm(source, qscale):
+    args, kw = build([(97, 131), (819, 131)], source=source, compressed=True, qscale=qscale, seed=5120)
+    old = reference(args, kw)
+    new = fused(args, kw, legacy_softmax=True)
+    torch.cuda.synchronize()
+    assert torch.equal(old.view(torch.int16), new.view(torch.int16))
+
+
+def test_packed_legacy_softmax_rejects_window_only_geometry():
+    args, kw = build([(11, 8)], source=2, compressed=False)
+    with pytest.raises(RuntimeError, match="legacy softmax currently requires packed keys"):
+        fused(args, kw, legacy_softmax=True)
+
+
+def test_packed_legacy_softmax_rejects_invalid_partial_output():
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
+
+    args, kw = build([(0, 65)], source=2, compressed=True)
+    with pytest.raises(ValueError, match="positive integer"):
+        mu_packed.attend(*args, **kw, tokens_per_pass=0)
+    with pytest.raises(ValueError, match="valid pass boundary"):
+        mu_packed.attend(*args, **kw, first=65, out=torch.empty_like(args[0]))
+    with pytest.raises(ValueError, match="output must match"):
+        mu_packed.attend(*args, **kw, first=64, out=torch.empty_like(args[0][:1]))
+    query = args[0]
+    unaligned = torch.empty(query.numel() + 1, dtype=query.dtype, device=query.device)[1:].view_as(query)
+    with pytest.raises(RuntimeError, match="aligned half2"):
+        fused(args, kw, legacy_softmax=True, out=unaligned)
+
+
+@pytest.mark.parametrize("source,rows,reduced_precision", [
+    (2, 1025, True), (2, 1025, False), (2, 1024, False), (2, 1026, False), (20, 1025, False),
+])
+def test_packed_legacy_softmax_preserves_resumed_long_prefill(monkeypatch, source, rows, reduced_precision):
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction", reduced_precision)
+    args, kw = build([(4096, rows)], source=source, compressed=True, seed=580)
+    q, positions, step, slots, ring, window, sink = args
+    step.positions, step.req_slot = positions, slots
+    old = reference(args, kw)
+    options = {("layer" if k == "source" else k): v for k, v in kw.items()}
+    new = Target._attend(None, q, step, ring, window, sink, **options)
+    torch.cuda.synchronize()
+    assert torch.equal(old.view(torch.int16), new.view(torch.int16))
