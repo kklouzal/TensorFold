@@ -107,6 +107,13 @@ EXACT = {1152: {6: 0, 7: 1}, 5120: {3: 2, 6: 3, 7: 4}}
 
 
 def pick(decoder, n, k, routes):
+    # The native grouped-GEMM screen favored the K=64 down tile with swizzle 3
+    # at these exact EP2/ETP4 chunk sizes.
+    if n == HIDDEN and k == ROWS and (
+        (routes == 4096 * TOP and decoder in (16, 17))
+        or (routes == 8192 * TOP and decoder in (17, 29))
+    ):
+        return 4, 3
     for max_routes, variant, swizzle in RULE[(decoder, n, k)]:
         if routes <= max_routes:
             return EXACT[n][variant], swizzle
