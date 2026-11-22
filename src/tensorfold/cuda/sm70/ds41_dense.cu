@@ -28,6 +28,7 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <ATen/cuda/CUDAContext.h>
+#include <ATen/MemoryOverlap.h>
 #include <cuda_fp16.h>
 #include <cstdint>
 #include <optional>
@@ -545,6 +546,11 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                     out[0].device() == x.device() && out[0].scalar_type() == torch::kFloat32 &&
                     out[0].is_contiguous() && out[0].sizes() == a.sizes(),
                 "ds41_dense: expected contiguous FP16 addend and FP32 sum [M, n]");
+    at::assert_no_overlap(out[0], a);
+    at::assert_no_overlap(out[0], x);
+    at::assert_no_overlap(out[0], codes[0]);
+    at::assert_no_overlap(out[0], high[0]);
+    at::assert_no_overlap(out[0], scale[0]);
     add = {reinterpret_cast<const half*>(a.data_ptr<at::Half>()), out[0].data_ptr<float>()};
   }
   const int S = static_cast<int>(K / 32);
