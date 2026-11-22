@@ -418,6 +418,7 @@ def _mu_pool_c2(
     TRAP: tl.constexpr,
 ):
     t = tl.program_id(0)
+    row = t.to(tl.int64)  # a unit-column-stride view can have a large row pitch
     d = tl.arange(0, BLOCK)
     valid = d < D
     r = tl.load(token_req + t)
@@ -429,11 +430,11 @@ def _mu_pool_c2(
     slot = tl.where(mine & (slot >= 0) & (slot <= S), slot, S)
     local = tl.where(mine, t - s0, 0)
     position = tl.load(positions + t).to(tl.int64)
-    current = tl.load(kv + t * KV_STRIDE + d, valid, 0)
-    current_score = tl.load(score + t * SCORE_STRIDE + d, valid, 0)
+    current = tl.load(kv + row * KV_STRIDE + d, valid, 0)
+    current_score = tl.load(score + row * SCORE_STRIDE + d, valid, 0)
     inner = mine & (local > 0)
-    previous = tl.load(kv + (t - 1) * KV_STRIDE + d, inner & valid, 0)
-    previous_score = tl.load(score + (t - 1) * SCORE_STRIDE + d, inner & valid, 0)
+    previous = tl.load(kv + (row - 1) * KV_STRIDE + d, inner & valid, 0)
+    previous_score = tl.load(score + (row - 1) * SCORE_STRIDE + d, inner & valid, 0)
     previous = tl.where(inner, previous, tl.load(partial + slot * 2 * D + d, valid, 0))
     previous_score = tl.where(
         inner, previous_score, tl.load(partial + (slot * 2 + 1) * D + d, valid, 0)
