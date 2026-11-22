@@ -300,27 +300,15 @@ class Target:
             local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
                                          len(self.local))
         else:
-            if mask is None:
-                from .kernels.router import route_topk
+            from .kernels.router import localize_packet, route_packet
 
-                probabilities, ids = route_topk(logits, ly.gate_bias, g.top_k, g.routed_scale)
-            else:       # image rows route with the vision bias (upstream Gate.bias_vl; weights stay unbiased)
-                from .vision import route_with_vision
-
-                probabilities, ids = route_with_vision(logits, ly.gate_bias, self.bias_vl[ly.index], mask,
-                                                       g.top_k, g.routed_scale)
-            ids = ids.to(torch.int32)
+            bias_vl = self.bias_vl[ly.index] if mask is not None else None
+            packet = route_packet(logits, ly.gate_bias, g.top_k, g.routed_scale, image=mask, vision_bias=bias_vl)
             if shard is not None:
                 # The row owner can belong to either EP group. Share global routes before applying the
                 # receiving rank's local expert mapping, which discards routes owned by the other group.
-                ids = self.c.gather_rows(ids, shard)
-                probabilities = self.c.gather_rows(probabilities, shard)
-            first = self.local.start
-            local = ids - first
-            mine = (local >= 0) & (local < len(self.local))
-            local = torch.where(mine, local, torch.zeros_like(local)).contiguous()
-            weights = torch.where(mine, probabilities.float(),
-                                  torch.zeros_like(probabilities, dtype=torch.float32)).contiguous()
+                packet = self.c.gather_rows(packet, shard)
+            local, weights = localize_packet(packet, self.local.start, len(self.local))
         if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice)

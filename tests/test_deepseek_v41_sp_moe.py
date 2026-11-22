@@ -49,8 +49,15 @@ def _exercise_sp_routes(patch, rank, device, comm=None):
         return _local_bank(ids, weights, start, n)
 
     if comm is None:
+        def route_packet(logits, bias, top_k, scale, *, image, vision_bias):
+            p, ids = vision.route_with_vision(logits, bias, vision_bias, image, top_k, scale)
+            return torch.stack((ids.int(), p.view(torch.int32)), dim=-1)
+
         patch.setattr(router, "route_topk", _route)
         patch.setattr(band, "route_local", local_router)
+        patch.setattr(router, "route_packet", route_packet)
+        patch.setattr(router, "localize_packet", lambda packet, start, n: _local_bank(
+            packet[..., 0], packet[..., 1].contiguous().view(torch.float32), start, n))
     patch.setattr(mhc, "fp32_projection", lambda rows, gate: shard.take(logits))
     patch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
 
@@ -76,7 +83,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None):
             def gather_rows(part, sh):
                 # Other senders deliver their global routes. Preserve the actual
                 # sender under test so a premature EP filter changes its shard.
-                received = (p if part.dtype.is_floating_point else ids).to(part.dtype).clone()
+                received = torch.stack((ids.int(), p.view(torch.int32)), dim=-1)
                 sh.take(received).copy_(part)
                 return received
 

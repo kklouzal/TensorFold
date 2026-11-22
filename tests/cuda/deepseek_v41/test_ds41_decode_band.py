@@ -49,3 +49,24 @@ def test_route_local_is_route_topk_plus_the_ep_mapping(rows, first):
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))
+
+
+@pytest.mark.parametrize("rows", [1, 127, 1025])
+def test_route_packet_preserves_global_routes_and_local_weights(rows):
+    from tensorfold.families.deepseek_v4.cuda.vision import route_with_vision
+
+    torch.manual_seed(rows)
+    logits = torch.randn(rows, 384, device=DEVICE)
+    logits[0].zero_()
+    bias = torch.zeros(384, device=DEVICE)
+    vision_bias = torch.randn_like(bias)
+    for image in (None, torch.arange(rows, device=DEVICE) % 2 == 0):
+        p, ids = route_with_vision(logits, bias, vision_bias, image, 6, 1.5)
+        packet = router.route_packet(logits, bias, 6, 1.5, image=image, vision_bias=vision_bias)
+        assert torch.equal(packet[..., 0], ids.int())
+        assert torch.equal(packet[..., 1], p.view(torch.int32))
+        for first in (0, 192):
+            local, weights = router.localize_packet(packet, first, 192)
+            keep = (first <= ids) & (ids < first + 192)
+            assert torch.equal(local, torch.where(keep, ids - first, 0).int())
+            assert torch.equal(bits(weights), bits(torch.where(keep, p, 0.0)))
