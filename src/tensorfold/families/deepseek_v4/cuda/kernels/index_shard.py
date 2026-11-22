@@ -17,8 +17,8 @@ own selection (``mu_topk.topk``: index_topk / index_topk_parallel) picks the top
 
 import torch
 
-from .attention_ops import _e2m1_bits
 from . import mu_topk
+from .kv_pack import unpack_index_pair
 from .triton_utils import fma_dot, jit, tl, triton
 
 WORLD = 8
@@ -67,11 +67,8 @@ def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, 
                 acc = tl.zeros((H, TILE), tl.float32)
                 for g in tl.static_range(4):
                     qv = qv0 if g == 0 else (qv1 if g == 1 else (qv2 if g == 2 else qv3))
-                    byte = tl.load(base[:, None] + g * 16 + b16[None, :], inside[:, None], 0).to(tl.int32)
-                    lo = _e2m1_bits(byte & 7) | (((byte >> 3) & 1).to(tl.uint32) << 31)
-                    hi = _e2m1_bits((byte >> 4) & 7) | (((byte >> 7) & 1).to(tl.uint32) << 31)
-                    pair = tl.join(lo.to(tl.float32, bitcast=True), hi.to(tl.float32, bitcast=True))
-                    kv = tl.reshape(pair, (TILE, 32)).to(tl.float16)  # unscaled E2M1, exact
+                    byte = tl.load(base[:, None] + g * 16 + b16[None, :], inside[:, None], 0)
+                    kv = tl.reshape(unpack_index_pair(byte), (TILE, 32))
                     piece = fma_dot(qv, tl.trans(kv))
                     exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
                     acc += piece * (exponent << 23).to(tl.float32, bitcast=True)[None, :]

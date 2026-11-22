@@ -20,10 +20,42 @@ values bit for bit at a fraction of the bytes:
 import torch
 
 from .fp8_software import fp8_e4m3fn_bits_to_fp32_bitcast, fp32_to_fp8_e4m3fn_bits
-from .triton_utils import jit, tl
+from .triton_utils import INTERPRET, jit, tl
 
 C_DIM, C_GROUP, C_ROW = 512, 16, 288
 I_DIM, I_GROUP, I_ROW = 128, 32, 68
+
+
+if INTERPRET:
+    @jit
+    def _half_magnitude(code):
+        normal = (((code >> 1) + 14) << 10) | ((code & 1) << 9)
+        return tl.where(code >= 2, normal, tl.where(code == 1, 0x3800, 0)).to(tl.uint32)
+
+    @jit
+    def _index_pair_magnitudes(byte):
+        return _half_magnitude(byte & 7) | (_half_magnitude((byte >> 4) & 7) << 16)
+else:
+    @jit
+    def _index_pair_magnitudes(byte):
+        # The eight FP16 magnitudes have zero low bytes. Select their high
+        # bytes into positions one and three; positions zero and two select 0.
+        selector = ((byte & 7) << 4) | ((byte & 0x70) << 8)
+        return tl.inline_asm_elementwise(
+            "prmt.b32 $0, 0x3e3c3800, 0x46444240, $1;",
+            constraints="=r,r", args=[selector], dtype=tl.uint32, is_pure=True, pack=1,
+        )
+
+
+@jit
+def unpack_index_pair(byte):
+    """Expand each byte to its two unscaled signed FP16 E2M1 values."""
+    value = byte.to(tl.uint32)
+    signs = ((value & 8) << 12) | ((value & 0x80) << 24)
+    halves = _index_pair_magnitudes(value) | signs
+    lo = halves.to(tl.uint16).to(tl.float16, bitcast=True)
+    hi = (halves >> 16).to(tl.uint16).to(tl.float16, bitcast=True)
+    return tl.join(lo, hi)
 
 
 @jit

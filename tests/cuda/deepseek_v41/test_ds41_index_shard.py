@@ -13,13 +13,33 @@ import torch
 
 from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
 from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import unpack_index_pair
 from tensorfold.families.deepseek_v4.cuda.kernels.mu_topk import topk as index_topk
 from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET, triton
+from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET, jit, tl, triton
 
 DEVICE = "cpu" if INTERPRET else "cuda"
 pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(), reason="CUDA or TRITON_INTERPRET")
 BLOCK = 64
+
+
+@jit
+def _unpack_pairs(source, answer):
+    at = tl.arange(0, 256)
+    pair = unpack_index_pair(tl.load(source + at))
+    tl.store(answer + tl.reshape(at[:, None] * 2 + tl.arange(0, 2)[None, :], (512,)), tl.reshape(pair, (512,)))
+
+
+def test_decode_fp4_index_expands_every_pair_bitwise():
+    encoded = torch.arange(256, dtype=torch.int32, device=DEVICE)
+    packed = encoded.to(torch.uint8)
+    pair = torch.stack((encoded & 15, encoded >> 4), dim=1)
+    magnitude = torch.tensor([0, 0x3800, 0x3c00, 0x3e00, 0x4000, 0x4200, 0x4400, 0x4600],
+                             device=DEVICE, dtype=torch.int32)
+    expected = (magnitude[pair & 7] | ((pair & 8) << 12)).to(torch.int16)
+    decoded = torch.empty(256, 2, dtype=torch.float16, device=DEVICE)
+    _unpack_pairs[(1,)](packed, decoded)
+    assert torch.equal(decoded.view(torch.int16), expected)
 
 
 def build(lengths, width, seed, RATIO=4):
