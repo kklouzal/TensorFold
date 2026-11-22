@@ -224,6 +224,11 @@ class DS41Engine:
         capture = graphs and not os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
         graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(shape_keys(slots, self.context)) if capture else 0
         pages = max(1, (int(every.min()) - RESERVE - graph_bytes - ring_bytes) // page_bytes)
+        if capture and slots == MAX_STREAMS and self.context == 65536:
+            # Keep the same pool sizing basis. The post-capture check below
+            # measures spare memory with the replica and all graph allocations live.
+            with clock.phase("embedding-replica"):
+                W.replicate_embedding(shards, self.w, device)
         target_started = time.perf_counter()
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=max_tokens,
                              context=self.context, engram=self.engram, device=device, lattice=lattice,

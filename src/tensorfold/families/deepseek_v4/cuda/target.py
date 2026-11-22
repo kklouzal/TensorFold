@@ -133,6 +133,7 @@ class Target:
                  engram, device, lattice, bias_vl=None):
         from .kernels import quant_rope, mu_state
         self.w, self.c, self.g = w, comm, w.geometry
+        self.replicated_embedding = w.embed.shape[0] == self.g.vocab
         self.device = device
         self.slots = slots                    # the last slot is scratch (padding rows)
         self.context = context
@@ -187,12 +188,11 @@ class Target:
         return torch.matmul(x, weight.t())
 
     def embed(self, ids):
-        """Vocabulary-shard lookup: this rank decodes the rows of the ids it owns (others +0), one exact FP16 sum
-        over the 8 ranks (exactly one rank contributes each row)."""
+        """Look up packed vocabulary rows on the local device."""
         from tensorfold.cuda.sm70 import ds41_dense as dense
         rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float16, device=ids.device)
-        dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
-        return self.c.exact_sum_half(rows)
+        dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows, positive_zero=self.replicated_embedding)
+        return rows if self.replicated_embedding else self.c.exact_sum_half(rows)
 
     # ---- attention (patch 87 attention_forward)
     def attention(self, ly, x, step: Step, table, shared, shard=None):
@@ -379,13 +379,14 @@ class Target:
                                        step.token_req)
         if self.engram_trace is not None:
             self.engram_trace.write(hashes[valid].cpu().numpy().tobytes())
-        hidden = self.embed(step.ids)
+        shard = Shard.of(tokens, self.w.rank, 8) if tokens >= SP_MIN else None
+        local_embedding = self.replicated_embedding and shard is not None and step.image is None
+        hidden = self.embed(shard.take(step.ids) if local_embedding else step.ids)
         if step.image is not None:        # the tower's FP16 span rows replace the image token's embedding
             if self.bias_vl is None:
                 raise RuntimeError("an image step on an engine without the vision router bias")
             hidden.index_copy_(0, step.image_rows, step.features)
-        shard = Shard.of(tokens, self.w.rank, 8) if tokens >= SP_MIN else None
-        if shard is not None:       # this rank's rows of the HC residual
+        if shard is not None and not local_embedding:       # this rank's rows of the HC residual
             hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
         hidden = hidden.float()[:, None].expand(-1, g.hc, -1).contiguous()

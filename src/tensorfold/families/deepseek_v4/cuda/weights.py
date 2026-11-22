@@ -362,7 +362,7 @@ class Weights:
     geometry: Geometry
     rank: int
     layers: list
-    embed: object                  # Q5_K bytes of this rank's vocabulary rows [vocab / 8, row_bytes]
+    embed: object                  # Q5_K vocabulary rows, replicated for graph execution
     embed_type: int
     embed_first: int               # first vocabulary row of ``embed``
     head: object                   # dmv13 group of the head's [vocab / 8, 5120] rows
@@ -465,6 +465,24 @@ def _embedding_shard(shards: Shards, first: int, count: int, device):
     if t.ggml_type != 13 or t.rows % TP:
         raise ValueError("token_embd must be a Q5_K table whose rows divide over the 8 ranks")
     return torch.from_numpy(np.array(data[first:first + count])).to(device), t.ggml_type
+
+
+def replicate_embedding(shards: Shards, weights: Weights, device) -> None:
+    """Replace the sizing shard with the packed vocabulary using bounded pinned staging."""
+    import torch
+
+    from .staging import Staging
+
+    t = shards.tensors["token_embd.weight"]
+    if t.ggml_type != 13 or t.shape != (weights.geometry.vocab, weights.geometry.hidden):
+        raise ValueError("token_embd must match the DeepSeek vocabulary and hidden width in Q5_K")
+    packed = torch.empty((t.rows, t.row_bytes), dtype=torch.uint8, device=device)
+    staging = Staging()
+    try:
+        staging.copy(t.path, [t.row_span(0, t.rows)], packed)
+    finally:
+        staging.close()
+    weights.embed, weights.embed_first = packed, 0
 
 
 def engram_split(shards: Shards, geometry: Geometry) -> tuple[int, int]:

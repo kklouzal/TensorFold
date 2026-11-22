@@ -177,6 +177,23 @@ def test_q5k_rows_vocab_shard():
             assert bool((out[i] == 0).all()) and not bool(torch.signbit(out[i]).any())
 
 
+def test_q5k_replica_uses_the_sum_identity_for_zero_words():
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+
+    raw = _q5k_rows(np.random.default_rng(6), 3, 256)
+    raw[0].fill(0)
+    raw[0, 1] = 128
+    table = torch.from_numpy(raw).cuda()
+    ids = torch.tensor([0, 1, 2, -1, 3], device="cuda")
+    local = torch.empty((5, 256), dtype=torch.float16, device="cuda")
+    replica = torch.empty_like(local)
+    dense.q5k_rows(table, ids, 0, local)
+    dense.q5k_rows(table, ids, 0, replica, positive_zero=True)
+    words = local.view(torch.int16)
+    assert bool((words[0] == -32768).all())
+    assert torch.equal(replica.view(torch.int16), torch.where(words == -32768, 0, words))
+
+
 @pytest.mark.skipif(not MODEL.exists(), reason="DeepSeek-V4.1 lane model absent")
 def test_real_projections_against_fp16_decode():
     import json

@@ -237,7 +237,8 @@ class Group:
         return [self._gemm(x, m) for m in self.members]
 
 
-def q5k_rows(table: torch.Tensor, ids: torch.Tensor, first: int, out: torch.Tensor) -> torch.Tensor:
-    """out[i] = FP16 decode of Q5_K row ``ids[i] - first`` of ``table`` when 0 <= ids[i] - first < rows, else +0."""
-    extension().q5k_rows(table, ids, int(first), out)
+def q5k_rows(table: torch.Tensor, ids: torch.Tensor, first: int, out: torch.Tensor,
+             *, positive_zero: bool = False) -> torch.Tensor:
+    """Decode owned Q5_K rows to FP16 and fill other rows with +0."""
+    extension().q5k_rows(table, ids, int(first), out, positive_zero)
     return out

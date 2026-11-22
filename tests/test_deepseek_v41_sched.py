@@ -70,6 +70,48 @@ def test_round_costs_bounds_for_unmeasured_buckets():
 
 # ----------------------------------------------------------------------------------------------- unit pauses
 
+@pytest.mark.parametrize(("replicated", "vision"), [(False, False), (True, False), (True, True)])
+def test_sequence_parallel_embedding_lookups_preserve_row_ownership(replicated, vision):
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    class HashState:
+        def __call__(self, ids, *args):
+            return ids
+
+        def commit_all(self, *args):
+            pass
+
+    target = object.__new__(Target)
+    target.g, target.w = SimpleNamespace(hc=4), SimpleNamespace(rank=7)
+    target.hash_state = HashState()
+    target.engram_trace = None
+    target.bias_vl = object()
+    target.replicated_embedding = replicated
+    lookups = []
+
+    def lookup(ids):
+        lookups.append(ids)
+        return ids[:, None].expand(-1, 4).half()
+
+    target.embed = lookup
+    ids = torch.arange(1025)
+    image_rows = torch.tensor([0, 1024])
+    mask = torch.zeros_like(ids, dtype=torch.bool)
+    if vision:
+        mask[image_rows] = True
+    view = SimpleNamespace(ids=ids, valid=torch.ones_like(mask), image=mask if vision else None,
+                           image_rows=image_rows, features=torch.full((2, 4), 3, dtype=torch.float16),
+                           single_token_slots=False, positions=None, token_req=None, qsl=None, req_slot=None,
+                           num_reqs=1)
+    result = target.begin(view)
+    expected = ids[:, None].expand(-1, 4).float().clone()
+    if vision:
+        expected[image_rows] = 3
+    assert torch.equal(result["hidden"][:, 0], result["shard"].take(expected))
+    expected_ids = result["shard"].take(ids) if replicated and not vision else ids
+    assert len(lookups) == 1 and torch.equal(lookups[0], expected_ids)
+
+
 def _fake_target(monkeypatch, layers=5, engram=(2,)):
     from tensorfold.families.deepseek_v4.cuda import target as T
     from tensorfold.families.deepseek_v4.cuda.kernels import mhc, mhc_fused

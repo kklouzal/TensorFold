@@ -575,6 +575,7 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
 }
 
 // Vocabulary-shard Q5_K lookup: out[i] = decode(table[ids[i] - first]) if owned, else +0.
+template <bool POSITIVE_ZERO>
 __global__ void q5k_rows_kernel(const uint8_t* __restrict__ table, long long row_bytes, int rows,
                                 const int64_t* __restrict__ ids, long long first, int cols,
                                 half* __restrict__ out) {
@@ -602,11 +603,18 @@ __global__ void q5k_rows_kernel(const uint8_t* __restrict__ table, long long row
       const int q = ((j & 1) ? (qs[l + e] >> 4) : (qs[l + e] & 0xF)) | (((qh[l + e] >> j) & 1) << 4);
       v[e] = d1 * static_cast<float>(q) - m1;  // ggml dequantize_row_q5_K
     }
-    o[p] = __floats2half2_rn(v[0], v[1]);
+    half2 decoded = __floats2half2_rn(v[0], v[1]);
+    if constexpr (POSITIVE_ZERO) {
+      // The sharded path adds each owned value to the other ranks' positive zeros.
+      const half lo = __low2half(decoded), hi = __high2half(decoded);
+      decoded = __halves2half2(__half_as_ushort(lo) == 0x8000 ? __ushort_as_half(0) : lo,
+                              __half_as_ushort(hi) == 0x8000 ? __ushort_as_half(0) : hi);
+    }
+    o[p] = decoded;
   }
 }
 
-void ds41_q5k_rows(torch::Tensor table, torch::Tensor ids, int64_t first, torch::Tensor out) {
+void ds41_q5k_rows(torch::Tensor table, torch::Tensor ids, int64_t first, torch::Tensor out, bool positive_zero) {
   const c10::cuda::CUDAGuard guard(table.device());
   TORCH_CHECK(table.is_cuda() && table.scalar_type() == torch::kUInt8 && table.dim() == 2 &&
                   table.is_contiguous(),
@@ -624,8 +632,15 @@ void ds41_q5k_rows(torch::Tensor table, torch::Tensor ids, int64_t first, torch:
   const int cols = static_cast<int>(out.size(1));
   const int threads = 256;
   const dim3 grid((cols / 2 + threads - 1) / threads, T);
-  q5k_rows_kernel<<<grid, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
-      table.data_ptr<uint8_t>(), table.size(1), static_cast<int>(table.size(0)),
-      ids.data_ptr<int64_t>(), first, cols, reinterpret_cast<half*>(out.data_ptr()));
+  const auto stream = at::cuda::getCurrentCUDAStream();
+  if (positive_zero) {
+    q5k_rows_kernel<true><<<grid, threads, 0, stream>>>(
+        table.data_ptr<uint8_t>(), table.size(1), static_cast<int>(table.size(0)),
+        ids.data_ptr<int64_t>(), first, cols, reinterpret_cast<half*>(out.data_ptr()));
+  } else {
+    q5k_rows_kernel<false><<<grid, threads, 0, stream>>>(
+        table.data_ptr<uint8_t>(), table.size(1), static_cast<int>(table.size(0)),
+        ids.data_ptr<int64_t>(), first, cols, reinterpret_cast<half*>(out.data_ptr()));
+  }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
