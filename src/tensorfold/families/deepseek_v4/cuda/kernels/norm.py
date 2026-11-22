@@ -15,7 +15,8 @@ import torch
 from .triton_utils import jit, on_triton_device, tl, triton
 
 RMS_WIDTHS = (128, 512, 1280, 5120)
-RMS_MAX_ELEMENTS = 1 << 31
+# Leave room for the masked tail of the largest row tile in 32-bit offsets.
+RMS_MAX_ELEMENTS = (1 << 31) - 8192
 
 
 @jit
@@ -30,27 +31,28 @@ def _short_rms(x, weight, out, H: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.con
 
 def rms_norm(x, weight, eps):
     if (
-        x.ndim != 2
-        or not on_triton_device(x)
-        or x.dtype != torch.float16
-        or not 1 <= x.numel() <= RMS_MAX_ELEMENTS
-        or x.shape[1] not in RMS_WIDTHS
-        or not x.is_contiguous()
-        or weight.shape != (x.shape[1],)
-        or weight.dtype != torch.float32
-        or weight.device != x.device
-        or not weight.is_contiguous()
+        x.ndim == 2
+        and x.dtype == torch.float16
+        and x.shape[1] in RMS_WIDTHS
+        and 1 <= x.numel() <= RMS_MAX_ELEMENTS
+        and x.is_contiguous()
+        and weight.shape == (x.shape[1],)
+        and weight.dtype == torch.float32
+        and weight.device == x.device
+        and weight.is_contiguous()
+        and on_triton_device(x)
     ):
-        raise ValueError("V4.1 fused RMS requires contiguous FP16 rows and FP32 weights")
-    output = torch.empty_like(x)
-    _short_rms[(x.shape[0],)](
-        x,
-        weight,
-        output,
-        H=x.shape[1],
-        EPS=eps,
-        BLOCK=triton.next_power_of_2(x.shape[1]),
-        num_warps=4,
-        enable_fp_fusion=False,
-    )
-    return output
+        output = torch.empty_like(x)
+        _short_rms[(x.shape[0],)](
+            x,
+            weight,
+            output,
+            H=x.shape[1],
+            EPS=eps,
+            BLOCK=triton.next_power_of_2(x.shape[1]),
+            num_warps=4,
+            enable_fp_fusion=False,
+        )
+        return output
+    values = x.float()
+    return (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + eps) * weight).to(x.dtype)

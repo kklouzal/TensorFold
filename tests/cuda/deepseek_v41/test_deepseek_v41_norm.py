@@ -37,16 +37,15 @@ def test_short_rms_fp32_reference_row_invariance_and_graph(hidden, magnitude):
             torch.testing.assert_close(partial, output[:rows], rtol=0, atol=0)
 
 
-def test_rms_rejects_bad_layout_or_dtype():
+def test_prefill_rms_preserves_other_layouts_and_dtypes():
     weight = torch.ones(512, dtype=torch.float32, device="cuda")
-    for x in (
-        torch.ones(0, 512, dtype=torch.float16, device="cuda"),
-        torch.ones(6, 256, dtype=torch.float16, device="cuda"),
-        torch.ones(6, 512, dtype=torch.float32, device="cuda"),
-        torch.ones(6, 1024, dtype=torch.float16, device="cuda")[:, ::2],
-    ):
-        with pytest.raises(ValueError, match="contiguous FP16 rows"):
-            rms_norm(x, weight, 1e-20)
+    x = torch.arange(1024, dtype=torch.float16, device="cuda").repeat((65, 1))
+    for values, w in ((x[:, ::2], weight), (x[:, :512].float(), weight),
+                      (x[:, :512].contiguous(), weight.half()),
+                      (x[:, :512].contiguous(), weight[:1]), (x[:0, :512], weight)):
+        source = values.float()
+        expected = (source * torch.rsqrt(source.square().mean(-1, keepdim=True) + 1e-20) * w).to(values.dtype)
+        torch.testing.assert_close(rms_norm(values, w, 1e-20), expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("hidden", [128, 512, 1280])
@@ -62,4 +61,4 @@ def test_prefill_rms_fp64_reference_and_batch_invariance(hidden):
         values = x[current].double()
         expected = (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + 1e-20) * weight).half()
         torch.testing.assert_close(actual[current], expected, rtol=0.001, atol=2e-6)
-        torch.testing.assert_close(rms_norm(x[current], weight, 1e-20), actual[current], rtol=0, atol=0)
+        assert torch.equal(rms_norm(x[current], weight, 1e-20).view(torch.int16), actual[current].view(torch.int16))

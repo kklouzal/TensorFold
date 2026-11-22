@@ -175,13 +175,8 @@ class Target:
 
     # ---- small pieces
     def _norm(self, x, weight):
-        from .kernels.norm import RMS_MAX_ELEMENTS, RMS_WIDTHS, rms_norm
-        if (x.dtype == torch.float16 and x.ndim == 2 and x.shape[1] in RMS_WIDTHS
-                and 1 <= x.numel() <= RMS_MAX_ELEMENTS
-                and x.is_contiguous()):
-            return rms_norm(x, weight, self.g.eps)
-        values = x.float()
-        return (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + self.g.eps) * weight).to(x.dtype)
+        from .kernels.norm import rms_norm
+        return rms_norm(x, weight, self.g.eps)
 
     @staticmethod
     def _linear(x, weight):
