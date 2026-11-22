@@ -51,7 +51,13 @@ def _exercise_sp_routes(patch, rank, device, comm=None):
     if comm is None:
         patch.setattr(router, "route_topk", _route)
         patch.setattr(band, "route_local", local_router)
-    patch.setattr(mhc, "fp32_projection", lambda rows, gate: shard.take(logits))
+    projected = []
+
+    def projection(values, gate):
+        projected.append(values)
+        return logits if values is x else shard.take(logits)
+
+    patch.setattr(mhc, "fp32_projection", projection)
     patch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
 
     def invoke(image):
@@ -86,7 +92,11 @@ def _exercise_sp_routes(patch, rank, device, comm=None):
             collectives = comm
         owner = SimpleNamespace(c=collectives, g=geometry, local=range(first, first + count),
                                 lattice=None, bias_vl=image_bias[None], _linear=lambda y, w: torch.zeros_like(y))
-        actual = target.Target.moe(owner, layer, x, image=image, shard=shard, x_rows=shard.take(x))
+        local_x = shard.take(x)
+        actual = target.Target.moe(owner, layer, x, image=image, shard=shard, x_rows=local_x)
+        (projection_input,) = projected
+        assert projection_input is (x if image is None else local_x)
+        projected.clear()
         (local, weights), = calls
         assert torch.equal(local, expected_ids), f"incorrect local expert IDs on rank {rank}"
         assert torch.equal(weights, expected_p), f"incorrect local route weights on rank {rank}"
