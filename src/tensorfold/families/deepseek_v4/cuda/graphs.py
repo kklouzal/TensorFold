@@ -2,9 +2,8 @@
 
 A ``Shape`` (bucket B) owns static device inputs: one staged int64 [3, B] upload per round (token ids, positions,
 slots), constant token_req / qsl / valid, and the batch's block table gathered inside the graph from ``SlotPages``
-(every slot's KV pages at the fixed width of the admitted context, -1 past its pages). The graph body is the eager
-forward (``Target.begin/layers/end``) plus the logits all-gather, so a replay issues exactly the eager kernels and
-collectives. The graph's output is the compact greedy packet (per rank and row: shard maximum, its global column, a
+(every slot's KV pages at the fixed width of the admitted context, -1 past its pages). The graph body uses the shared
+forward (``Target.begin/layers/end``) plus the logits all-gather. Decode-only kernels may use the graph-owned row and slot invariants. The graph's output is the compact greedy packet (per rank and row: shard maximum, its global column, a
 NaN/+inf flag; all-gathered, 8 x [B, 3] FP32: ``round_sampling``); the full-vocabulary rows are gathered eagerly after
 the replay only when a caller needs them (every rank alike: the OP_STEP flags). Every rank also derives each row's
 greedy token from the gathered packet on the device (``Shape.next_ids``: the first rank holding the row maximum,
