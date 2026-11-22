@@ -35,7 +35,7 @@ import numpy as np
 import torch
 
 from .round_sampling import compact_packet
-from .target import Step
+from .target import BLOCK, Step
 
 BUCKETS = tuple(range(1, 17)) + (24, 32)
 INDEX_CLASSES = (8192, 32768)
@@ -83,12 +83,16 @@ class Shape:
         req_slot = torch.full((count + 8,), self.scratch, dtype=torch.int32, device=dev)
         self.req_slot = req_slot
         self.rows = torch.arange(count, dtype=torch.long, device=dev)
+        # Replay selects a class covering its largest live position, and padding rows use position 0.
+        # The compressed causal page reads cannot reach the suffix past that class.
+        page_width = -(-index_context // BLOCK)
+        self.page_source = engine.slot_pages.table[:, :page_width]
         self.step = Step(ids=self.staged[0], positions=self.staged[1],
                          valid=torch.ones(count, dtype=torch.bool, device=dev),
                          token_req=torch.arange(count, dtype=torch.int32, device=dev),
                          qsl=torch.arange(count + 1, dtype=torch.int32, device=dev), qsl_cpu=list(range(count + 1)),
                          num_reqs=count, req_slot=req_slot,
-                         block_table=torch.full((count, engine.slot_pages.width), -1, dtype=torch.int32, device=dev),
+                         block_table=torch.full((count, page_width), -1, dtype=torch.int32, device=dev),
                          prefill=[], decode_index=None)
         self.graph = None
         self.out = None
@@ -113,7 +117,7 @@ class Shape:
         e, t = self.e, self.e.target
         step = self.step
         self.req_slot[:self.count].copy_(self.staged[2])
-        torch.index_select(e.slot_pages.table, 0, self.req_slot[:self.count], out=step.block_table)
+        torch.index_select(self.page_source, 0, self.req_slot[:self.count], out=step.block_table)
         state = t.begin(step)
         t.index_context = self.index_context
         try:
