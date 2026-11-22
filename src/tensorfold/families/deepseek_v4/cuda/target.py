@@ -444,11 +444,25 @@ class Target:
                 events[-1].record()
         st.update(hidden=hidden, pre=pre, mix=state, half=half, next=max(st["next"], stop))
 
-    def end(self, st: dict, logits_rows: torch.Tensor | None):
+    def end(self, st: dict, logits_rows: torch.Tensor | int | None):
+        """A host row index selects a single projection row of a sequence-parallel forward."""
         if st["next"] != self.units:
             raise RuntimeError("a DeepSeek-V4.1 forward ended before its last layer")
         if logits_rows is None:
             return None
-        result = st["result"] if st["shard"] is None else self.c.gather_rows(st["result"], st["shard"])
-        rows = result.index_select(0, logits_rows)
+        result, shard = st["result"], st["shard"]
+        if isinstance(logits_rows, int):
+            # The engine sends the same row index to every rank. Only its owner reads the row.
+            if shard is None or not 0 <= logits_rows < shard.tokens:
+                raise ValueError("DeepSeek-V4.1 single-row head requires a live sequence-parallel row")
+            owner, offset = divmod(logits_rows, shard.size)
+            if self.w.rank == owner:
+                rows = result[offset:offset + 1].clone()
+            else:
+                rows = result.new_empty((1, result.shape[1]))
+            self.c.world.broadcast(rows, root=owner)
+        else:
+            if shard is not None:
+                result = self.c.gather_rows(result, shard)
+            rows = result.index_select(0, logits_rows)
         return self._linear(rows, self.w.head).float()
