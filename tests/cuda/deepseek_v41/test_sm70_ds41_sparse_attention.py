@@ -264,6 +264,18 @@ def test_packed_legacy_softmax_rejects_window_only_geometry():
         fused(args, kw, legacy_softmax=True)
 
 
+def test_packed_legacy_softmax_rejects_invalid_partial_output():
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
+
+    args, kw = build([(0, 65)], source=2, compressed=True)
+    with pytest.raises(ValueError, match="positive integer"):
+        mu_packed.attend(*args, **kw, tokens_per_pass=0)
+    with pytest.raises(ValueError, match="valid pass boundary"):
+        mu_packed.attend(*args, **kw, first=65, out=torch.empty_like(args[0]))
+    with pytest.raises(ValueError, match="output must match"):
+        mu_packed.attend(*args, **kw, first=64, out=torch.empty_like(args[0][:1]))
+
+
 @pytest.mark.parametrize("source,rows,reduced_precision", [
     (2, 1025, True), (2, 1025, False), (2, 1024, False), (2, 1026, False), (20, 1025, False),
 ])

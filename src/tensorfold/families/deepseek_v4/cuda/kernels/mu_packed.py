@@ -616,8 +616,14 @@ def attend(
 
     Starting at a later pass preserves preceding rows in the supplied output.
     """
-    if not 0 <= first <= query.shape[0] or (first and (out is None or first % tokens_per_pass)):
+    if type(tokens_per_pass) is not int or tokens_per_pass <= 0:
+        raise ValueError("packed attention pass size must be a positive integer")
+    if (type(first) is not int or not 0 <= first <= query.shape[0]
+            or (first and (out is None or first % tokens_per_pass))):
         raise ValueError("partial packed attention requires an output buffer and a valid pass boundary")
+    if out is not None and (not isinstance(out, torch.Tensor) or out.shape != query.shape
+                            or out.dtype != query.dtype or out.device != query.device or not out.is_contiguous()):
+        raise ValueError("packed attention output must match the contiguous query layout")
     result = torch.empty_like(query) if out is None else out
     count = topk.shape[1] if cache is not None else 0
     width = WINDOW + count
