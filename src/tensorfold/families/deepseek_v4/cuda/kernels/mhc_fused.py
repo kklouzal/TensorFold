@@ -199,8 +199,9 @@ def hc_transition(
     norm_eps=1e-20,
     hc_eps=1e-6,
     iters=20,
+    decode_graph=False,
 ):
-    """In-place expand; returns (inputs_fp16, (pre, post, comb) or None)."""
+    """Expand the residual in place and return the FP16 inputs and optional mixes."""
     tokens = residual.shape[0]
     if (
         residual.shape != (tokens, 4, H)
@@ -226,6 +227,7 @@ def hc_transition(
             norm_eps,
             hc_eps,
             iters,
+            decode_graph,
         )
     # Per-token kernels: process bounded windows so the FP32 collapse buffer
     # does not scale with the prefill chunk.
@@ -292,6 +294,7 @@ def hc_transition(
 
 
 _V3_GROUPS = 8
+_V3_GRAPH_GROUPS = 6
 
 
 @jit
@@ -469,6 +472,7 @@ def _hc_transition3(
     norm_eps,
     hc_eps,
     iters,
+    decode_graph,
 ):
     tokens = residual.shape[0]
     mix = fn is not None
@@ -481,10 +485,13 @@ def _hc_transition3(
         pre = torch.empty(tokens, 4, dtype=torch.float32, device=device)
         post_n = torch.empty_like(pre)
         comb_n = torch.empty(tokens, 4, 4, dtype=torch.float32, device=device)
+        # Each group owns a disjoint subset of the 24 projections. Changing
+        # group count keeps each projection's reduction intact.
+        groups = _V3_GRAPH_GROUPS if decode_graph else _V3_GROUPS
     else:
         dots = sq = pre = post_n = comb_n = csq
+        groups = 1
     out = torch.empty(tokens, H, dtype=torch.float16, device=device)
-    groups = _V3_GROUPS if mix else 1
     _transition_parts3[(tokens, CHUNKS, groups)](
         residual,
         y,

@@ -3,7 +3,7 @@
 Runs only with TRITON_INTERPRET=1 (CPU tensors reach the Triton kernels through ``on_triton_device``). Oracles and
 tolerances are the ported upstream tests' (test_deepseek_v41_mhc/_compression/_engram); CUDA-graph replays are
 CUDA-only and stay in those files. hc_transition has no upstream oracle test: its two production paths (V3 for
-1..8 tokens, windowed per-token kernels otherwise) are documented as the same per-token arithmetic, so they are
+1..16 tokens, windowed per-token kernels otherwise) are documented as the same per-token arithmetic, so they are
 compared bitwise, and both against the unfused expand/mixes/collapse composition at the mHC tolerances.
 """
 
@@ -130,29 +130,27 @@ def _transition_inputs(tokens, mix, seed=0):
     return values
 
 
-def _windowed(v, window):
-    previous = mhc_fused._WINDOW
-    mhc_fused._WINDOW = window
-    try:
-        # A 9-token call cannot select V3; this is the >8-token production path.
+def _windowed(v, window, monkeypatch):
+    with monkeypatch.context() as dispatch:
+        dispatch.setattr(mhc_fused, "HC_ROWS", 0)
+        dispatch.setattr(mhc_fused, "_WINDOW", window)
         return mhc_fused.hc_transition(**v)
-    finally:
-        mhc_fused._WINDOW = previous
 
 
 @pytest.mark.parametrize("mix", [True, False])
-def test_hc_transition_v3_equals_windowed_path_and_unfused_composition(mix):
+@pytest.mark.parametrize("decode_graph", [False, True])
+def test_hc_transition_v3_equals_windowed_path_and_unfused_composition(mix, decode_graph, monkeypatch):
     v = _transition_inputs(9, mix)
     windowed = dict(v, residual=v["residual"].clone())
-    out_w, mixes_w = _windowed(windowed, 4)  # three windows, one partial
+    out_w, mixes_w = _windowed(windowed, 4, monkeypatch)  # three windows, one partial
     full = dict(v, residual=v["residual"].clone())
-    out_f, mixes_f = _windowed(full, 2048)
+    out_f, mixes_f = _windowed(full, 2048, monkeypatch)
     torch.testing.assert_close(windowed["residual"], full["residual"], rtol=0, atol=0)
     torch.testing.assert_close(out_w, out_f, rtol=0, atol=0)
     for t in range(0, 9, 4):  # V3 on 1..4-token slices, same per-token arithmetic
         part = {k: (x[t : t + 4].clone() if k not in ("norm_weight", "fn", "scale", "base") else x)
                 for k, x in v.items()}
-        out_3, mixes_3 = mhc_fused.hc_transition(**part)
+        out_3, mixes_3 = mhc_fused.hc_transition(**part, decode_graph=decode_graph)
         torch.testing.assert_close(part["residual"], full["residual"][t : t + 4], rtol=0, atol=0)
         torch.testing.assert_close(out_3, out_f[t : t + 4], rtol=0, atol=0)
         if mix:
