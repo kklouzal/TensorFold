@@ -2,6 +2,7 @@
 forward runs the same operations on the same values as an unpaused one), the cost estimates the Decoder cuts
 groups from (``schedule``) and its per-round cut."""
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -111,22 +112,71 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
     t.compressed_rope, t.window_rope = "compressed", "window"
     t.attention = lambda ly, x, step, table, shared, shard: (log.append(("attention", ly.index, table)), x * (1 + ly.index / 9) + 1)[1]
     t.moe = lambda ly, x, image, shard, rows: (log.append(("moe", ly.index)), x * 0.5 - ly.index / 3)[1]
-    t.engram_layer = lambda ly, hidden, hashes, valid, shard: (log.append(("engram", ly.index)), hidden * 1.01 + 0.5)[1]
+    t.engram_layer = lambda ly, hidden, hashes, valid, shard, **_: (log.append(("engram", ly.index)), hidden * 1.01 + 0.5)[1]
     return t, log
 
 
-def _run(t, stops):
+def _run(t, stops, *, shard=None, hashes=None):
     g = torch.Generator().manual_seed(3)
     hidden = torch.randn(6, 4, 8, generator=g, dtype=torch.float64)
     pre = torch.zeros(6, 4, dtype=torch.float64)
     pre[:, 0] = 1
-    st = {"step": None, "hashes": None, "hidden": hidden, "pre": pre, "shared": {"topk": None}, "mix": None,
+    st = {"step": None, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": {"topk": None}, "mix": None,
           "half": None, "next": 0, "result": None,
-          "valid": None, "image": None, "shard": None}
+          "valid": None, "image": None, "shard": shard}
     for stop in stops:
         t.layers(st, stop)
     assert st["next"] == t.units
     return st["result"], st["hidden"]
+
+
+def test_engram_lookahead_orders_the_read_and_stays_inside_the_group(monkeypatch):
+    t, log = _fake_target(monkeypatch)
+    t.c = SimpleNamespace(gather_rows=lambda rows, _: rows)
+    t.device, t.engram_stream = torch.device("cuda:0"), None
+    owner = SimpleNamespace(wait_stream=lambda stream: log.append(("join", stream is t.engram_stream)))
+    worker = SimpleNamespace(wait_stream=lambda stream: log.append(("wait", stream is owner)))
+    t.engram_rows = SimpleNamespace(record_stream=lambda stream: log.append(("scratch", stream is worker)))
+    monkeypatch.setattr(torch.cuda, "Stream", lambda **_: worker)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _: owner)
+    monkeypatch.setattr(torch.cuda, "stream", lambda _: nullcontext())
+    hashes = SimpleNamespace(record_stream=lambda stream: log.append(("retain", stream is worker)))
+    t._lookup_engram = lambda ly, _: log.append(("lookup", ly.index)) or ly.index
+    gate = t.engram_layer
+
+    def engram(ly, hidden, hashes, valid, shard, *, rows):
+        log.append(("gate rows", rows))
+        return gate(ly, hidden, hashes, valid, shard)
+
+    t.engram_layer = engram
+    split = _run(t, [4, t.units], shard=object(), hashes=hashes)
+    assert ("gate rows", None) in log
+    assert not any(entry[0] == "lookup" for entry in log)
+    log.clear()
+    contiguous = _run(t, [t.units], shard=object(), hashes=hashes)
+    assert ("scratch", True) in log
+    expected = [("wait", True), ("retain", True), ("lookup", 2), ("moe", 1), ("join", True)]
+    start = log.index(expected[0])
+    assert log[start:start + len(expected)] == expected
+    assert ("gate rows", 2) in log[start + len(expected):]
+    assert all(torch.equal(a, b) for a, b in zip(split, contiguous, strict=True))
+
+    def failing_lookup(*_):
+        raise RuntimeError("injected lookup launch failure")
+
+    t._lookup_engram = failing_lookup
+    with pytest.raises(RuntimeError, match="injected lookup launch failure"):
+        _run(t, [t.units], shard=object(), hashes=hashes)
+    assert log[-1] == ("join", True)
+    assert log.count(("scratch", True)) == 1
+
+    def failing_join(_):
+        raise RuntimeError("injected stream join failure")
+
+    owner.wait_stream = failing_join
+    with pytest.raises(RuntimeError, match="injected lookup launch failure") as caught:
+        _run(t, [t.units], shard=object(), hashes=hashes)
+    assert str(caught.value.__cause__) == "injected stream join failure"
 
 
 @pytest.mark.parametrize("stops", [[1], [2, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9], [3, 4, 7], [5, 6, 9]])

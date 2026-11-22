@@ -153,6 +153,7 @@ class Target:
                 self.c2[layer.index] = mu_state.MuC2State(layer.comp_norm, slots=slots - 1, trap=True)
         self.local = range(w.group * (g.experts // EP), (w.group + 1) * (g.experts // EP))
         self.engram_rows = torch.empty(max_tokens, 24 * 256, dtype=torch.float16, device=device)
+        self.engram_stream = None
         from tensorfold.cuda.sm70 import ds41_decode_moe
         self.decode_moe = ds41_decode_moe.Workspace(device)   # routed experts below the grouped-prefill threshold
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
@@ -335,11 +336,14 @@ class Target:
         return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
 
     # ---- Engram
-    def engram_layer(self, ly, hidden, hashes, valid, shard=None):
-        from .kernels.engram import apply_engram_gate
-        tokens = hashes.shape[0]        # every row of the step (with a shard, hidden holds only this rank's)
+    def _lookup_engram(self, ly, hashes):
         channel = self.g.engram_layers.index(ly.index)
-        rows = self.engram.lookup(hashes, channel, self.engram_rows[:tokens])
+        return self.engram.lookup(hashes, channel, self.engram_rows[:hashes.shape[0]])
+
+    def engram_layer(self, ly, hidden, hashes, valid, shard=None, *, rows=None):
+        from .kernels.engram import apply_engram_gate
+        if rows is None:
+            rows = self._lookup_engram(ly, hashes)
         projected = self.c.gather(self._linear(rows, ly.engram_wkv))
         if shard is not None:       # every rank projects all rows (column-sharded weight); gates its own rows
             projected, valid = shard.take(projected), shard.take(valid)
@@ -401,6 +405,7 @@ class Target:
         # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
+        engram_rows = None
         events = None
         if marks is not None:
             events = [torch.cuda.Event(enable_timing=True)]
@@ -411,7 +416,8 @@ class Target:
             ly = layers[i]
             if not second:
                 if ly.engram_wkv is not None:
-                    hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard)
+                    hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard, rows=engram_rows)
+                    engram_rows = None
                     state = None
                 if state is None:
                     attn_mix = hc_mixes(hidden, ly.hc["attn_fn"], ly.hc["attn_scale"], ly.hc["attn_base"])
@@ -426,9 +432,36 @@ class Target:
             else:
                 inputs, ffn_mix, rows = half
                 half = None
-                y = self.moe(ly, inputs, st["image"], shard, rows)
-                pre = ffn_mix[0]
                 following = layers[i + 1] if i + 1 < len(layers) else None
+                if (shard is not None and following is not None and following.engram_wkv is not None
+                        and u + 1 < stop):
+                    # Both units run in this call. Let the mapped read overlap the preceding MoE, then order
+                    # projection and every later use of the shared Engram scratch behind the read.
+                    stream = self.engram_stream
+                    if stream is None:
+                        stream = torch.cuda.Stream(device=self.device)
+                        self.engram_rows.record_stream(stream)
+                        self.engram_stream = stream
+                    owner = torch.cuda.current_stream(self.device)
+                    stream.wait_stream(owner)
+                    hashes.record_stream(stream)
+                    try:
+                        with torch.cuda.stream(stream):
+                            engram_rows = self._lookup_engram(following, hashes)
+                        y = self.moe(ly, inputs, st["image"], shard, rows)
+                    except BaseException as error:
+                        try:
+                            owner.wait_stream(stream)
+                        except BaseException as join_error:
+                            from tensorfold.cleanup import raise_failures
+
+                            raise_failures(error, [join_error])
+                        raise
+                    else:
+                        owner.wait_stream(stream)
+                else:
+                    y = self.moe(ly, inputs, st["image"], shard, rows)
+                pre = ffn_mix[0]
                 if following is not None and following.engram_wkv is None:
                     inputs, mix = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, following.attn_norm,
                                                 following.hc["attn_fn"], following.hc["attn_scale"],
