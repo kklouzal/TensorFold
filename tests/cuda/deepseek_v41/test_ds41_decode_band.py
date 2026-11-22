@@ -26,8 +26,46 @@ def test_rope_qdq_is_the_composition(d, heads, group, fp4, inverse, compressed):
     x = (torch.randn(9, heads, d, device=DEVICE) * 3).half()
     x[0] = 0                                                   # all-zero groups keep their minimum scale
     positions = torch.tensor([0, 1, 7, 100, 4095, 16383, 16384, 40000, 65535], dtype=torch.int64, device=DEVICE)
-    expected = q.attention_qdq(q.apply_rope(x, positions, table, inverse=inverse), fp4=fp4, group=group)
+    rotated = q.apply_rope(x, positions, table, inverse=inverse)
+    expected = q.attention_qdq(rotated, fp4=fp4, group=group)
     assert torch.equal(bits(rope_qdq(x, positions, table, inverse=inverse, fp4=fp4, group=group)), bits(expected))
+    other = q.rope_table(16384, compressed=not compressed, device=DEVICE)
+    window, packed = (other, table) if compressed else (table, other)
+    phase = q.prepare_decode_phases(positions, window, packed)[int(compressed)]
+    inside = positions < table.shape[0] - 1
+    assert torch.equal(phase[inside].view(torch.int32),
+                       table.index_select(0, positions[inside]).view(torch.int32))
+    assert torch.equal(bits(q.apply_rope(x, positions, table, inverse=inverse, phase=phase)), bits(rotated))
+    assert torch.equal(bits(rope_qdq(x, positions, table, inverse=inverse, fp4=fp4, group=group, phase=phase)),
+                       bits(expected))
+
+
+@pytest.mark.skipif(INTERPRET, reason="CUDA graph required")
+def test_prepare_decode_phases_replays_with_changed_positions():
+    torch.manual_seed(512)
+    window = q.rope_table(device=DEVICE)
+    packed = q.rope_table(compressed=True, device=DEVICE)
+    positions = torch.arange(5, dtype=torch.int64, device=DEVICE)
+    values = torch.randn(5, 8, 512, device=DEVICE).half()
+
+    def forward():
+        phase = q.prepare_decode_phases(positions, window, packed)
+        return (q.apply_rope(values, positions, window, phase=phase[0]),
+                rope_qdq(values, positions, packed, inverse=True, phase=phase[1]))
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        forward()
+    stream.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        captured = forward()
+    for pos in ([0, 4095, 16383, 16384, 65535], [1048575, 32768, 11, 0, 16384]):
+        positions.copy_(torch.tensor(pos, dtype=torch.int64, device=DEVICE))
+        graph.replay()
+        want = (q.apply_rope(values, positions, window), rope_qdq(values, positions, packed, inverse=True))
+        assert all(torch.equal(bits(a), bits(b)) for a, b in zip(captured, want, strict=True))
 
 
 @pytest.mark.parametrize("rows", [1, 7, 32, 300])

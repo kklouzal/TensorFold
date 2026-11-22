@@ -18,20 +18,24 @@ from .triton_utils import jit, on_triton_device, tl
 
 @jit
 def _rope_qdq(x, positions, table, out, LENGTH, HEADS: tl.constexpr, D: tl.constexpr, INVERSE: tl.constexpr,
-              GROUP: tl.constexpr, FP4: tl.constexpr, E4M3_SCALE: tl.constexpr):
+              GROUP: tl.constexpr, FP4: tl.constexpr, E4M3_SCALE: tl.constexpr, PREPARED: tl.constexpr):
     token, head = tl.program_id(0), tl.program_id(1)
     base = (token * HEADS + head) * D
     col = tl.arange(0, D)
     value = tl.load(x + base + col)
     rotary = col >= D - 64
     pair = tl.where(rotary, (col - (D - 64)) // 2, 0)
-    position = tl.load(positions + token).to(tl.int64)
-    if position < LENGTH:
-        c = tl.load(table + position * 64 + pair)
-        s = tl.load(table + position * 64 + 32 + pair)
+    if PREPARED:
+        c = tl.load(table + token * 64 + pair)
+        s = tl.load(table + token * 64 + 32 + pair)
     else:
-        angle = position.to(tl.float32) * tl.load(table + LENGTH * 64 + pair)
-        c, s = tl.cos(angle), tl.sin(angle)
+        position = tl.load(positions + token).to(tl.int64)
+        if position < LENGTH:
+            c = tl.load(table + position * 64 + pair)
+            s = tl.load(table + position * 64 + 32 + pair)
+        else:
+            angle = position.to(tl.float32) * tl.load(table + LENGTH * 64 + pair)
+            c, s = tl.cos(angle), tl.sin(angle)
     if INVERSE:
         s = -s
     odd = (col % 2) == 1
@@ -59,7 +63,7 @@ def _rope_qdq(x, positions, table, out, LENGTH, HEADS: tl.constexpr, D: tl.const
     tl.store(out + base + col, result.to(tl.float16))
 
 
-def rope_qdq(x, positions, table, *, inverse=False, fp4=False, group=128, e4m3_scale=False):
+def rope_qdq(x, positions, table, *, inverse=False, fp4=False, group=128, e4m3_scale=False, phase=None):
     """attention_qdq(apply_rope(x, positions, table, inverse=inverse), fp4=fp4, group=group, e4m3_scale=...)
     for FP16 x [T, D] or [T, H, D] (D 128 / 512), in one launch; returns x's shape."""
     shape = x.shape
@@ -79,9 +83,13 @@ def rope_qdq(x, positions, table, *, inverse=False, fp4=False, group=128, e4m3_s
         or (not fp4 and (group != 128 or e4m3_scale))
     ):
         raise ValueError("Unsupported V4.1 fused RoPE + QDQ geometry")
+    if phase is not None and (phase.shape != (x.shape[0], 64) or phase.dtype != torch.float32
+                              or phase.device != x.device or not phase.is_contiguous()):
+        raise ValueError("V4.1 fused RoPE + QDQ requires contiguous FP32 decode phases")
     out = torch.empty_like(x)
     if x.shape[0]:
         _rope_qdq[(x.shape[0], x.shape[1])](
-            x, positions, table, out, table.shape[0] - 1, HEADS=x.shape[1], D=x.shape[-1], INVERSE=inverse,
-            GROUP=group, FP4=fp4, E4M3_SCALE=e4m3_scale, num_warps=4, enable_fp_fusion=False)
+            x, positions, table if phase is None else phase, out, table.shape[0] - 1,
+            HEADS=x.shape[1], D=x.shape[-1], INVERSE=inverse, GROUP=group, FP4=fp4,
+            E4M3_SCALE=e4m3_scale, PREPARED=phase is not None, num_warps=4, enable_fp_fusion=False)
     return out.view(shape)

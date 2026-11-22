@@ -194,7 +194,7 @@ class Target:
         return self.c.exact_sum_half(rows)
 
     # ---- attention (patch 87 attention_forward)
-    def attention(self, ly, x, step: Step, table, shared, shard=None):
+    def attention(self, ly, x, step: Step, table, shared, shard=None, *, phase=None):
         from .kernels import quant_rope as qr_ops
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import rope_qdq
@@ -202,8 +202,8 @@ class Target:
         positions = step.positions
         q_low, kv_low = ly.qa_kv(x)
         qr = self._norm(q_low, ly.q_norm)
-        query = qr_ops.apply_rope(self._linear(qr, ly.wq_b).view(tokens, -1, 512), positions, table)
-        window = rope_qdq(self._norm(kv_low, ly.kv_norm), positions, table)     # qdq(rope(.)) in one launch
+        query = qr_ops.apply_rope(self._linear(qr, ly.wq_b).view(tokens, -1, 512), positions, table, phase=phase)
+        window = rope_qdq(self._norm(kv_low, ly.kv_norm), positions, table, phase=phase)
         pool = self.pool
         extra = {}
         if ly.ratio:
@@ -217,12 +217,12 @@ class Target:
                 pk.insert_rows(pool.cache, compact, positions, step.valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=True)
             if ly.has_indexer:
-                shared["topk"] = self._select(ly, x, qr, step, table)
+                shared["topk"] = self._select(ly, x, qr, step, table, phase=phase)
             extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                          topk=shared["topk"])
         output = self._attend(query, step, pool.rings[ly.index], window, ly.sink, **extra)
         pk.insert_ring(pool.rings[ly.index], window, positions, step.valid, step.token_req, step.qsl, step.req_slot)
-        output = rope_qdq(output, positions, table, inverse=True)   # TP8: one output group per rank; qdq(rope^-1)
+        output = rope_qdq(output, positions, table, inverse=True, phase=phase)   # TP8: one output group per rank
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
         partial = self._linear(projected, ly.wo_b)
         if shard is not None:
@@ -239,7 +239,7 @@ class Target:
         state.commit_all(values, scores, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
         return latent
 
-    def _select(self, ly, x, qr, step, table):
+    def _select(self, ly, x, qr, step, table, *, phase=None):
         """top-512 compressed positions per token (patch 87 ``_select``: Full layers, segmented top-k)."""
         from .kernels import index_shard
         from .kernels import mu_packed as pk
@@ -247,7 +247,7 @@ class Target:
         from .weights import WORLD
         tokens = x.shape[0]
         query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
-        query = rope_qdq(query, step.positions, table, fp4=True, group=32)
+        query = rope_qdq(query, step.positions, table, fp4=True, group=32, phase=phase)
         weights = self._linear(x, ly.idx_proj) * (1.0 / 64.0)
         width = self.index_context // ly.ratio
         if (tokens > 1 and not step.prefill and step.decode_index is None
@@ -349,7 +349,7 @@ class Target:
         self.layers(state, self.units)
         return self.end(state, logits_rows)
 
-    def begin(self, step: Step) -> dict:
+    def begin(self, step: Step, *, prepare_rope=False) -> dict:
         """Hash and embed ``step``'s tokens; the returned state runs through ``layers`` then ``end``. A paused
         state holds only its own tensors: per-slot KV, rings, Engram history and C2 partials are written in layer
         order, so other forwards may run between its layers (they touch other slots)."""
@@ -375,9 +375,14 @@ class Target:
         hidden = hidden.float()[:, None].expand(-1, g.hc, -1).contiguous()
         pre = torch.zeros(hidden.shape[0], g.hc, device=hidden.device, dtype=torch.float32)
         pre[:, 0] = 1
+        rope_phases = None
+        if prepare_rope:
+            from .kernels.quant_rope import prepare_decode_phases
+
+            rope_phases = prepare_decode_phases(step.positions, self.window_rope, self.compressed_rope)
         return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": {"topk": None},
                 "mix": None, "half": None, "next": 0, "result": None, "valid": valid,
-                "image": step.image, "shard": shard}
+                "image": step.image, "shard": shard, "rope_phases": rope_phases}
 
     @property
     def units(self) -> int:
@@ -394,6 +399,7 @@ class Target:
         w = self.w
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
+        phases = st.get("rope_phases")
         # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
@@ -415,7 +421,8 @@ class Target:
                 else:
                     inputs, attn_mix = state
                 table = self.compressed_rope if ly.ratio else self.window_rope
-                y = self.attention(ly, inputs, step, table, shared, shard)
+                phase = phases[int(bool(ly.ratio))] if phases is not None else None
+                y = self.attention(ly, inputs, step, table, shared, shard, phase=phase)
                 rows, ffn_mix = hc_transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
                                               ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
                 half = (full(rows), ffn_mix, rows)

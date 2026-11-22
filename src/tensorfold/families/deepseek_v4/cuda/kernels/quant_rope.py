@@ -126,6 +126,41 @@ def rope_table(max_length=16384, *, compressed=False, device="cuda"):
 
 
 @jit
+def _decode_phases(positions, window, compressed, out, ROWS: tl.constexpr, LENGTH: tl.constexpr):
+    row, kind = tl.program_id(0).to(tl.int64), tl.program_id(1)
+    col = tl.arange(0, 32)
+    table = tl.where(kind == 0, window, compressed)
+    position = tl.load(positions + row).to(tl.int64)
+    if position < LENGTH:
+        c = tl.load(table + position * 64 + col)
+        s = tl.load(table + position * 64 + 32 + col)
+    else:
+        angle = position.to(tl.float32) * tl.load(table + LENGTH * 64 + col)
+        c, s = tl.cos(angle), tl.sin(angle)
+    dst = out + (kind * ROWS + row) * 64 + col
+    tl.store(dst, c)
+    tl.store(dst + 32, s)
+
+
+def prepare_decode_phases(positions, window, compressed):
+    """Materialize both FP32 phase sets for one replay's admitted, nonnegative positions."""
+    if (
+        positions.ndim != 1 or positions.dtype not in (torch.int32, torch.int64) or not positions.is_contiguous()
+        or not on_triton_device(positions)
+        or window.shape != compressed.shape or window.ndim != 2 or not window.shape[0] or window.shape[1] != 64
+        or any(t.dtype != torch.float32 or t.device != positions.device or not t.is_contiguous()
+               for t in (window, compressed))
+    ):
+        raise ValueError("V4.1 decode phases require contiguous positions and paired FP32 tables")
+    rows = positions.numel()
+    phase = torch.empty((2, rows, 64), dtype=torch.float32, device=positions.device)
+    if rows:
+        _decode_phases[(rows, 2)](positions, window, compressed, phase, ROWS=rows, LENGTH=window.shape[0] - 1,
+                                 num_warps=1, enable_fp_fusion=False)
+    return phase
+
+
+@jit
 def _rotate(
     x,
     positions,
@@ -136,6 +171,7 @@ def _rotate(
     D: tl.constexpr,
     INVERSE: tl.constexpr,
     BLOCK: tl.constexpr,
+    PREPARED: tl.constexpr,
 ):
     token, head = tl.program_id(0), tl.program_id(1)
     col = tl.arange(0, BLOCK)
@@ -143,15 +179,16 @@ def _rotate(
     nonrotary = col < D - 64
     tl.store(out + base + col, tl.load(x + base + col, nonrotary, 0), nonrotary)
     i = tl.arange(0, 32)
-    position = tl.load(positions + token).to(tl.int64)
-    if position < LENGTH:
-        c, s = (
-            tl.load(table + position * 64 + i),
-            tl.load(table + position * 64 + 32 + i),
-        )
+    if PREPARED:
+        c = tl.load(table + token * 64 + i)
+        s = tl.load(table + token * 64 + 32 + i)
     else:
-        angle = position.to(tl.float32) * tl.load(table + LENGTH * 64 + i)
-        c, s = tl.cos(angle), tl.sin(angle)
+        position = tl.load(positions + token).to(tl.int64)
+        if position < LENGTH:
+            c, s = tl.load(table + position * 64 + i), tl.load(table + position * 64 + 32 + i)
+        else:
+            angle = position.to(tl.float32) * tl.load(table + LENGTH * 64 + i)
+            c, s = tl.cos(angle), tl.sin(angle)
     if INVERSE:
         s = -s
     a = tl.load(x + base + D - 64 + 2 * i).to(tl.float32)
@@ -160,7 +197,8 @@ def _rotate(
     tl.store(out + base + D - 64 + 2 * i + 1, a * s + b * c)
 
 
-def apply_rope(x, positions, table, *, inverse=False, inplace=False):
+def apply_rope(x, positions, table, *, inverse=False, inplace=False, phase=None):
+    """Rotate x, optionally with FP32 phases already prepared for these positions and this table."""
     original_shape = x.shape
     if x.ndim == 2:
         x = x.unsqueeze(1)
@@ -179,16 +217,20 @@ def apply_rope(x, positions, table, *, inverse=False, inplace=False):
         or table.dtype != torch.float32
     ):
         raise ValueError("V4.1 RoPE requires FP16 values and the FP32 64-dim table")
+    if phase is not None and (phase.shape != (x.shape[0], 64) or phase.dtype != torch.float32
+                              or phase.device != x.device or not phase.is_contiguous()):
+        raise ValueError("V4.1 RoPE requires contiguous FP32 decode phases")
     result = x if inplace else torch.empty_like(x)
     _rotate[(x.shape[0], x.shape[1])](
         x,
         positions,
-        table,
+        table if phase is None else phase,
         result,
         table.shape[0] - 1,
         HEADS=x.shape[1],
         D=x.shape[-1],
         INVERSE=inverse,
+        PREPARED=phase is not None,
         BLOCK=triton.next_power_of_2(x.shape[-1]),
         num_warps=4,
         enable_fp_fusion=False,
