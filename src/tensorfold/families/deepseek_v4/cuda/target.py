@@ -276,7 +276,9 @@ class Target:
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
-        if query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
+        threshold = FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW
+        # Paired long-prefill ablation for compressed attention.
+        if query.shape[0] >= threshold and (query.shape[0] < 1024 or cache is None):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk)
