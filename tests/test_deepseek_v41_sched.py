@@ -216,6 +216,47 @@ def test_bucket():
     assert d._bucket(9) == 9
 
 
+@pytest.mark.parametrize("tokens,with_image", [(1023, False), (1024, False), (1025, False), (1025, True)])
+def test_begin_uses_local_embedding_only_for_sharded_text(tokens, with_image):
+    from tensorfold.families.deepseek_v4.cuda.target import Shard, Target
+
+    rank = 7
+    full = torch.arange(tokens * 4, dtype=torch.float16).reshape(tokens, 4)
+    calls = []
+
+    def embed(ids, *, shard=None):
+        calls.append(shard)
+        return full.clone() if shard is None else shard.take(full).clone()
+
+    class HashState:
+        def __call__(self, *args):
+            return None
+
+        def commit_all(self, *args):
+            pass
+
+    owner = SimpleNamespace(g=SimpleNamespace(hc=4), w=SimpleNamespace(rank=rank), hash_state=HashState(),
+                            engram_trace=None, embed=embed, bias_vl=object())
+    image = torch.zeros(tokens, dtype=torch.bool) if with_image else None
+    image_rows = torch.tensor([tokens - 2]) if with_image else None
+    features = torch.full((1, 4), -100.0, dtype=torch.float16) if with_image else None
+    if image is not None:
+        image[image_rows] = True
+    step = SimpleNamespace(ids=torch.arange(tokens), positions=None, valid=torch.ones(tokens, dtype=torch.bool),
+                           token_req=None, qsl=None, req_slot=None, num_reqs=1,
+                           image=image, image_rows=image_rows, features=features)
+    state = Target.begin(owner, step)
+    shard = Shard.of(tokens, rank, 8) if tokens >= 1024 else None
+    assert state["shard"] == shard
+    assert calls == [None if with_image else shard]
+    expected = full.clone()
+    if image is not None:
+        expected.index_copy_(0, image_rows, features)
+    if shard is not None:
+        expected = shard.take(expected)
+    assert torch.equal(state["hidden"], expected.float()[:, None].expand(-1, 4, -1))
+
+
 @pytest.mark.parametrize("tokens", [57, 64, 1024, 1031, 4100, 8192])
 def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     from tensorfold.families.deepseek_v4.cuda.target import Shard
