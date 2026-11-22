@@ -82,3 +82,22 @@ def test_sharded_indexer(lengths, width, RATIO):
         assert torch.equal(got, ref)
     print("differing scores", int(differ.sum()), "of", int(live.sum()),
           "selection equal to reference:", bool(torch.equal(got, ref)))
+
+
+@pytest.mark.parametrize("width,ratio", [(4096, 1), (16384, 2), (32768, 2), (65536, 1)])
+def test_rank_layout_scan_matches_logical_scan(width, ratio):
+    torch.manual_seed(width)
+    bits = torch.randint(0, 65536, (ish.WORLD, 5, width // ish.WORLD),
+                         dtype=torch.int32, device=DEVICE).to(torch.int16)
+    scores = bits.view(torch.float16)
+    scores[:, 1].fill_(0.0)
+    scores[::2, 1].fill_(-0.0)
+    scores[:, 2].fill_(float("nan"))
+    valid = torch.tensor([True, True, True, True, False], device=DEVICE)
+    length = torch.tensor([127, 971, width // 2 + 129, width, width], device=DEVICE)
+    positions = length * ratio - 1
+    logical = scores.reshape(ish.WORLD, 5, -1, ish.BN).permute(1, 2, 0, 3).reshape(5, width)
+    out = torch.empty((5, 512), dtype=torch.int32, device=DEVICE)
+    expected = index_topk(out, logical, positions, valid, ratio)
+    actual = ish.select_gathered(scores, positions, valid, ratio)
+    assert torch.equal(actual, expected)

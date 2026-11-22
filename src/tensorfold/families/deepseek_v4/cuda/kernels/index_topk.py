@@ -29,6 +29,19 @@ def _orderable(x):
     return tl.where(bits >= 0x8000, 0xFFFF - bits, bits | 0x8000)
 
 
+@jit
+def _read_score(scores, row, idx, valid, stride, RANK_BLOCK: tl.constexpr):
+    if RANK_BLOCK:
+        # K4 gathers interleaved logical blocks into eight rank-major score shards.
+        block = idx // RANK_BLOCK
+        rank = block % 8
+        local = block // 8 * RANK_BLOCK + idx % RANK_BLOCK
+        off = (rank.to(tl.int64) * tl.num_programs(0) + row) * stride + local
+    else:
+        off = row.to(tl.int64) * stride + idx
+    return tl.load(scores + off, mask=valid, other=0.0)
+
+
 @jit(do_not_specialize=["width"])
 def _index_topk(
     scores,
@@ -41,6 +54,7 @@ def _index_topk(
     RATIO: tl.constexpr,
     K: tl.constexpr,
     BLOCK: tl.constexpr,
+    RANK_BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0)
     pos = tl.load(positions + row).to(tl.int32)
@@ -51,14 +65,13 @@ def _index_topk(
     if n <= K:
         tl.store(dst + lanes, tl.where(lanes < n, lanes, -1))
     else:
-        src = scores + row.to(tl.int64) * stride
         bins = tl.arange(0, 256)
         # pass 1: high byte
         hist = tl.zeros((256,), dtype=tl.int32)
         for start in range(0, n, BLOCK):
             idx = start + tl.arange(0, BLOCK)
             m = idx < n
-            u = _orderable(tl.load(src + idx, mask=m, other=0.0))
+            u = _orderable(_read_score(scores, row, idx, m, stride, RANK_BLOCK))
             hist += _masked_histogram(u >> 8, m, 256)
         total = tl.sum(hist, 0)
         suffix = total - (tl.cumsum(hist, 0) - hist)
@@ -69,7 +82,7 @@ def _index_topk(
         for start in range(0, n, BLOCK):
             idx = start + tl.arange(0, BLOCK)
             m = idx < n
-            u = _orderable(tl.load(src + idx, mask=m, other=0.0))
+            u = _orderable(_read_score(scores, row, idx, m, stride, RANK_BLOCK))
             hist += _masked_histogram(u & 255, m & ((u >> 8) == hi), 256)
         total = tl.sum(hist, 0)
         suffix = total - (tl.cumsum(hist, 0) - hist)
@@ -81,7 +94,7 @@ def _index_topk(
         for start in range(0, n, BLOCK):
             idx = start + tl.arange(0, BLOCK)
             m = idx < n
-            u = _orderable(tl.load(src + idx, mask=m, other=0.0))
+            u = _orderable(_read_score(scores, row, idx, m, stride, RANK_BLOCK))
             gt = (m & (u > threshold)).to(tl.int32)
             eq = (m & (u == threshold)).to(tl.int32)
             rank = ties + tl.cumsum(eq, 0) - eq
@@ -92,21 +105,36 @@ def _index_topk(
             ties += tl.sum(eq, 0)
 
 
-def index_topk(out, scores, positions, valid, ratio, k=512):
+def _score_layout(scores, out, k, rank_block):
+    if rank_block:
+        assert scores.ndim == 3 and scores.shape[0] == 8 and scores.is_contiguous()
+        ranks, rows, part = scores.shape
+        assert part % rank_block == 0
+        width, stride = ranks * part, part
+    else:
+        rows, width = scores.shape
+        assert scores.stride(1) == 1
+        stride = scores.stride(0)
+    assert scores.dtype == torch.float16 and out.shape == (rows, k)
+    return rows, width, stride
+
+
+def index_topk(out, scores, positions, valid, ratio, k=512, *, rank_block=0):
     """out[r] = ascending indices of the top-k of scores[r, :n_r], -1 padded,
     n_r = (positions[r] + 1) // ratio (0 for invalid rows)."""
-    assert scores.dtype == torch.float16 and scores.stride(1) == 1 and out.shape[1] == k
-    _index_topk[(scores.shape[0],)](
+    rows, width, stride = _score_layout(scores, out, k, rank_block)
+    _index_topk[(rows,)](
         scores,
         out,
         positions,
         valid,
-        scores.shape[1],
-        scores.stride(0),
+        width,
+        stride,
         out.stride(0),
         RATIO=ratio,
         K=k,
         BLOCK=1024,
+        RANK_BLOCK=rank_block,
         num_warps=8,
     )
     return out
@@ -136,18 +164,18 @@ def _seg_hist(
     K: tl.constexpr,
     SEGMENT: tl.constexpr,
     BLOCK: tl.constexpr,
+    RANK_BLOCK: tl.constexpr,
 ):
     row, seg = tl.program_id(0), tl.program_id(1)
     n = _row_length(positions, valid, width, row, RATIO)
     first = seg * SEGMENT
     if (n > K) & (first < n):
-        src = scores + row.to(tl.int64) * stride
         hi = tl.load(meta + row * 4)
         acc = tl.zeros((256,), dtype=tl.int32)
         for start in range(first, tl.minimum(first + SEGMENT, n), BLOCK):
             idx = start + tl.arange(0, BLOCK)
             m = idx < tl.minimum(first + SEGMENT, n)
-            u = _orderable(tl.load(src + idx, mask=m, other=0.0))
+            u = _orderable(_read_score(scores, row, idx, m, stride, RANK_BLOCK))
             if PASS == 1:
                 acc += _masked_histogram(u >> 8, m, 256)
             else:
@@ -204,6 +232,7 @@ def _seg_count(
     K: tl.constexpr,
     SEGMENT: tl.constexpr,
     BLOCK: tl.constexpr,
+    RANK_BLOCK: tl.constexpr,
 ):
     row, seg = tl.program_id(0), tl.program_id(1)
     n = _row_length(positions, valid, width, row, RATIO)
@@ -211,13 +240,12 @@ def _seg_count(
     gt = 0
     eq = 0
     if (n > K) & (first < n):
-        src = scores + row.to(tl.int64) * stride
         threshold = tl.load(meta + row * 4 + 2)
         stop = tl.minimum(first + SEGMENT, n)
         for start in range(first, stop, BLOCK):
             idx = start + tl.arange(0, BLOCK)
             m = idx < stop
-            u = _orderable(tl.load(src + idx, mask=m, other=0.0))
+            u = _orderable(_read_score(scores, row, idx, m, stride, RANK_BLOCK))
             gt += tl.sum((m & (u > threshold)).to(tl.int32), 0)
             eq += tl.sum((m & (u == threshold)).to(tl.int32), 0)
     tl.store(counts + (row * NSEG + seg) * 2, gt)
@@ -241,6 +269,7 @@ def _seg_write(
     SEGMENT: tl.constexpr,
     BLOCK: tl.constexpr,
     SEGS: tl.constexpr,
+    RANK_BLOCK: tl.constexpr,
 ):
     row, seg = tl.program_id(0), tl.program_id(1)
     n = _row_length(positions, valid, width, row, RATIO)
@@ -259,13 +288,12 @@ def _seg_write(
         )
         threshold = tl.load(meta + row * 4 + 2)
         want = tl.load(meta + row * 4 + 3)
-        src = scores + row.to(tl.int64) * stride
         dst = out + row * out_stride
         stop = tl.minimum(first + SEGMENT, n)
         for start in range(first, stop, BLOCK):
             idx = start + tl.arange(0, BLOCK)
             m = idx < stop
-            u = _orderable(tl.load(src + idx, mask=m, other=0.0))
+            u = _orderable(_read_score(scores, row, idx, m, stride, RANK_BLOCK))
             g = (m & (u > threshold)).to(tl.int32)
             e = (m & (u == threshold)).to(tl.int32)
             ge = gt_before + tl.cumsum(g, 0) - g
@@ -279,10 +307,9 @@ def _seg_write(
 _SEG_WORK = {}
 
 
-def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
+def index_topk_parallel(out, scores, positions, valid, ratio, k=512, *, rank_block=0):
     """Same output as index_topk; segments of SEG scores run in parallel (few rows)."""
-    assert scores.dtype == torch.float16 and scores.stride(1) == 1 and out.shape[1] == k
-    rows, width = scores.shape
+    rows, width, stride = _score_layout(scores, out, k, rank_block)
     nseg = triton.cdiv(width, SEG)
     key = (scores.device, rows, nseg)
     if key not in _SEG_WORK:
@@ -300,12 +327,13 @@ def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
         positions,
         valid,
         width,
-        scores.stride(0),
+        stride,
         hist[0],
         meta,
         PASS=1,
         SEGMENT=SEG,
         BLOCK=1024,
+        RANK_BLOCK=rank_block,
         **common,
     )
     _seg_select[(rows,)](
@@ -316,12 +344,13 @@ def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
         positions,
         valid,
         width,
-        scores.stride(0),
+        stride,
         hist[1],
         meta,
         PASS=2,
         SEGMENT=SEG,
         BLOCK=1024,
+        RANK_BLOCK=rank_block,
         **common,
     )
     _seg_select[(rows,)](
@@ -332,12 +361,13 @@ def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
         positions,
         valid,
         width,
-        scores.stride(0),
+        stride,
         meta,
         counts,
         nseg,
         SEGMENT=SEG,
         BLOCK=1024,
+        RANK_BLOCK=rank_block,
         **common,
     )
     _seg_write[grid](
@@ -346,13 +376,14 @@ def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
         positions,
         valid,
         width,
-        scores.stride(0),
+        stride,
         out.stride(0),
         meta,
         counts,
         nseg,
         SEGMENT=SEG,
         BLOCK=1024,
+        RANK_BLOCK=rank_block,
         SEGS=triton.next_power_of_2(nseg),
         **common,
     )

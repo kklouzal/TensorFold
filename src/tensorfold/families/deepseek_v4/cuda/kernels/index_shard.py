@@ -11,8 +11,8 @@ arithmetic per key block and head: unscaled E2M1 keys, one FP32 dot per 32-wide 
 round, ReLU, x weight, FP16 round), sums the 32 heads in FP32 and rounds once to FP16 (the head-sharded path sums
 4 heads per rank, then the 8 rank partials, in FP32, and rounds once: the same values, summed in another order).
 An FP16 all-gather of the [rows, width / 8] shards (a quarter of the FP32 all-reduce's bytes per rank) gives
-every rank the whole row in rank-major block order; one copy restores position order and the head-sharded path's
-own selection (``mu_topk.topk``: index_topk / index_topk_parallel) picks the top k. Each rank unpacks 1/8 of the keys and runs 4x fewer head dots than the padded head-sharded kernel.
+every rank the whole row in rank-major block order. The shared top-k kernels read that layout directly while
+retaining their original logical position order and tie rule. Each rank unpacks 1/8 of the keys and runs 4x fewer head dots than the padded head-sharded kernel.
 """
 
 import torch
@@ -102,7 +102,7 @@ def select_decode(query, weights, positions, valid, token_req, cache, block_tabl
         q_all, w_all, cache, block_table, positions, valid, token_req, shard, shard.stride(0),
         block_table.stride(0), rank, PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio_,
         OFFSET=i_offset, H=HEADS, BN_=BN, BLOCKS=per, WORLD_=WORLD, num_warps=8)
-    # 3. every rank: the whole rows (rank-major blocks -> position order), then the head-sharded path's selection
+    # 3. every rank selects from the whole rows in their gathered block layout
     rows = torch.empty((WORLD, tokens, part), dtype=torch.float16, device=device)
     comm.all_gather(shard, rows)
     return select_gathered(rows, positions, valid, ratio, out=out, k=k)
@@ -110,7 +110,6 @@ def select_decode(query, weights, positions, valid, token_req, cache, block_tabl
 
 def select_gathered(rows, positions, valid, ratio, *, out=None, k=512):
     """Top-k [T, k] of the all-gathered shards rows [WORLD, T, width / WORLD] (rank-major key blocks)."""
-    _, tokens, part = rows.shape
-    scores = rows.view(WORLD, tokens, part // BN, BN).permute(1, 2, 0, 3).reshape(tokens, WORLD * part)
+    _, tokens, _ = rows.shape
     result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=rows.device)
-    return mu_topk.topk(result, scores, positions, valid, ratio, k)
+    return mu_topk.topk(result, rows, positions, valid, ratio, k, rank_block=BN)

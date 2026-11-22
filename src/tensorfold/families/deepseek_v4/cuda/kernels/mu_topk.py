@@ -25,7 +25,7 @@ from .index_topk import index_topk, index_topk_parallel
 SEG_MIN = 16384
 
 
-def topk(out, scores, positions, valid, ratio, k=512):
-    if scores.shape[1] > SEG_MIN:
-        return index_topk_parallel(out, scores, positions, valid, ratio, k)
-    return index_topk(out, scores, positions, valid, ratio, k)
+def topk(out, scores, positions, valid, ratio, k=512, *, rank_block=0):
+    width = scores.shape[0] * scores.shape[2] if rank_block else scores.shape[1]
+    select = index_topk_parallel if width > SEG_MIN else index_topk
+    return select(out, scores, positions, valid, ratio, k, rank_block=rank_block)
