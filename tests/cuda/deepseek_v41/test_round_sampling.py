@@ -96,3 +96,24 @@ def test_nucleus_scaling_bits_match_nucleus_rows():
         top = scores.max(dim=-1).values
         want = (scores - top[:, None]) / max(float(t), 1e-6)
         assert torch.equal(batch.scaled[g:g + 1].view(torch.int64), want.view(torch.int64)), t
+
+
+@pytest.mark.parametrize("top_p", [0.0, 1.0])
+def test_unfiltered_draw_matches_full_vocabulary_oracle(top_p):
+    rows = _rows(10, 13)
+    rows[0, 7] = float("nan")
+    rows[6, 101] = float("inf")
+    rows[7].fill_(float("-inf"))
+    rows[8].fill_(-0.0)
+    rows[9, ::2] = -1e30
+    positions = [0, 1, 16, 1024, 2**63, 2**64 - 1, 4, 8, 12, 64]
+    temps = [0.7, 1e-9, 1e308, 2.0, 1.0, 0.5, 0.7, 1.3, 2.0, 1e-9]
+    policies = [Sampling(i - 3, t, 0, top_p) for i, t in enumerate(temps)]
+    live = [SimpleNamespace(forced=None, constraint=None, history=None, probabilities=None, sampling=p)
+            for p in policies]
+    queued = RowSampling(live, positions, rows, list(range(len(rows))))
+    torch.cuda.current_stream().synchronize()
+    got = queued.choose()
+    for row, (position, policy) in enumerate(zip(positions, policies, strict=True)):
+        expected = _reference(rows[row:row + 1], [position], policy)[0]
+        assert (str(got[row]) if isinstance(got[row], ValueError) else got[row]) == expected
