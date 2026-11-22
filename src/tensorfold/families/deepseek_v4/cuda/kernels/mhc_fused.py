@@ -438,8 +438,8 @@ def _transition_finish3(
             for c in tl.static_range(CHUNKS):
                 row = dots + (t * CHUNKS + c) * 24
                 mixes += tl.load(row + offsets, cols[None, :] < 6, 0.0)
-            m, side = tl.split(tl.trans(tl.reshape(mixes, (4, 2, 4)), (0, 2, 1)))
-            pair, _ = tl.split(tl.trans(tl.reshape(side, (4, 2, 2)), (0, 2, 1)))
+            m, side = tl.split(tl.trans(tl.reshape(mixes, (4, 2, 4)), 0, 2, 1))
+            pair, _ = tl.split(tl.trans(tl.reshape(side, (4, 2, 2)), 0, 2, 1))
             p, q = tl.split(pair)
             location = i[:, None] * 4 + i[None, :]
             p = p * rs * tl.load(scale) + tl.load(base + i)
