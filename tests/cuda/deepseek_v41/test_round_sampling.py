@@ -114,6 +114,31 @@ def test_compact_tiled_packet_reads_changed_graph_logits():
         assert torch.equal(packet.view(torch.int32), _torch_compact(local, 3).view(torch.int32))
 
 
+def test_lead_assembly_preserves_rank_order_and_half_widening():
+    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+
+    g = torch.Generator(device="cuda").manual_seed(39)
+    parts = torch.randn((WORLD, 9, SHARD), dtype=torch.float16, device="cuda", generator=g)
+    parts[:, 4, -3] = -0.0
+    parts[:, 4, -2] = 2 ** -24
+    parts[:, 4, -1] = float("-inf")
+    parts[WORLD - 1, -1, -1:].view(torch.int16)[0] = 0x7e11
+    calls = []
+
+    def gather(send, recv):
+        assert send.data_ptr() == parts[3].data_ptr()
+        calls.append(send.dtype)
+        recv.copy_(parts)
+
+    coll = object.__new__(Collectives)
+    coll.world = SimpleNamespace(all_gather=gather)
+    assert coll.gather_logits(parts[3], lead=False) is None
+    expected = torch.cat(list(parts.unbind(0)), dim=-1).float()
+    actual = coll.gather_logits(parts[3], lead=True)
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+    assert calls == [torch.float16, torch.float16]
+
+
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_row_sampling_matches_sample_rows(seed):
     rows = _rows(16, seed)

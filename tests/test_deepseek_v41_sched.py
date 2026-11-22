@@ -240,12 +240,13 @@ def test_decode_graph_gathers_half_only_when_requested_and_widens_at_lead(rank, 
     local = torch.tensor([[-0.0, 2 ** -24], [1.1, -3.0]], dtype=torch.float16)
     calls = []
 
-    def gather(tensor):
+    def gather_logits(tensor, *, lead):
         assert tensor.dtype == torch.float16
         calls.append(tensor.shape[0])
-        return torch.cat((tensor, tensor), 1)
+        assert lead is (rank == 0)
+        return torch.cat((tensor, tensor), 1).float() if lead else None
 
-    graphs.e = SimpleNamespace(rank=rank, coll=SimpleNamespace(gather=gather))
+    graphs.e = SimpleNamespace(rank=rank, coll=SimpleNamespace(gather_logits=gather_logits))
     graphs.bucket = lambda count: count
     graphs.index_class = lambda bucket, entries: 8192
     shape = SimpleNamespace(stage=lambda entries, ids: None, run=lambda: None, local=local)
