@@ -54,6 +54,9 @@ def _route_local(logits, bias, local, weights, first, count, E: tl.constexpr, K:
     # reduction chose BLOCK and the masked score sum was +0.
     ordered = key == key
     index_by_lane = tl.where(ordered, e, BLOCK)
+    if BLOCK > 1:
+        # The original sum added at least one +0 to the selected score.
+        score = tl.where(score == 0.0, 0.0, score)
     raw_score = tl.where(ordered, score, 0.0)
     key = tl.where(ordered, key, float("-inf"))
     k = tl.arange(0, 8)
