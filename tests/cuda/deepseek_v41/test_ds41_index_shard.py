@@ -10,6 +10,7 @@ selection except where its scores differ."""
 
 import pytest
 import torch
+from types import SimpleNamespace
 
 from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
 from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
@@ -82,3 +83,47 @@ def test_sharded_indexer(lengths, width, RATIO):
         assert torch.equal(got, ref)
     print("differing scores", int(differ.sum()), "of", int(live.sum()),
           "selection equal to reference:", bool(torch.equal(got, ref)))
+
+
+@pytest.mark.parametrize("width,ratio", [(4096, 1), (32768, 2), (65536, 1), (131072, 4)])
+def test_selected_score_exchange_matches_full_score_topk(width, ratio):
+    torch.manual_seed(width)
+    valid = torch.tensor([True, True, True, True, True, False], device=DEVICE)
+    lengths = torch.tensor([1, 512, 513, width // 2 + 129, width, width], device=DEVICE)
+    positions = lengths * ratio - 1
+    bits = torch.randint(0, 65536, (ish.WORLD, len(valid), width // ish.WORLD),
+                         dtype=torch.int32, device=DEVICE).to(torch.int16)
+    scores = bits.view(torch.float16)
+    scores[:, 3, :512] = -0.0
+    scores[:, 4].fill_(float("nan"))
+    expected = ish.select_gathered(scores, positions, valid, ratio)
+
+    def collect(_, received):
+        for rank in range(ish.WORLD):
+            destination = received[rank]
+            positions_shard = (torch.arange(destination.shape[1], device=DEVICE) // ish.BN * ish.WORLD
+                               + rank) * ish.BN + torch.arange(destination.shape[1], device=DEVICE) % ish.BN
+            # Independent stable descending ordering of raw FP16 bits, then ascending position.
+            raw = bits[rank].int() & 65535
+            ordering = torch.where(raw >= 32768, 65535 - raw, raw | 32768)
+            logical = torch.arange(scores.shape[-1], device=DEVICE)
+            logical = (logical // ish.BN * ish.WORLD + rank) * ish.BN + logical % ish.BN
+            logical = logical.expand(len(valid), -1)
+            present = valid[:, None] & (logical < lengths[:, None])
+            ordering = torch.where(present, ordering, -1)
+            selected = torch.argsort(ordering, descending=True, stable=True)[:, :512]
+            live = torch.gather(present, 1, selected)
+            values = torch.gather(ordering, 1, selected).long()
+            indices = torch.gather(logical, 1, selected)
+            destination.copy_(torch.where(live, (1 << 48) | (values << 32) | (ish.INDEX_MASK - indices), 0))
+            assert positions_shard.numel() == 512
+
+    def gather(sent, received):
+        collect(sent, received)
+        assert torch.equal(torch.sort(sent).values, torch.sort(received[7]).values)
+
+    out = torch.empty_like(expected)
+    got = ish.select_candidates(scores[7], positions, valid, ratio, 7,
+                                SimpleNamespace(all_gather=gather), out=out)
+    assert got is out
+    assert torch.equal(got, expected)

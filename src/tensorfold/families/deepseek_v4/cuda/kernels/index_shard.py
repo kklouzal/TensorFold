@@ -19,11 +19,13 @@ import torch
 
 from .attention_ops import _e2m1_bits
 from . import mu_topk
+from .index_topk import _orderable
 from .triton_utils import fma_dot, jit, tl, triton
 
 WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
+INDEX_MASK = (1 << 32) - 1
 
 
 @jit(do_not_specialize=["N_OUT", "TABLE_STRIDE"])
@@ -102,6 +104,8 @@ def select_decode(query, weights, positions, valid, token_req, cache, block_tabl
         q_all, w_all, cache, block_table, positions, valid, token_req, shard, shard.stride(0),
         block_table.stride(0), rank, PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio_,
         OFFSET=i_offset, H=HEADS, BN_=BN, BLOCKS=per, WORLD_=WORLD, num_warps=8)
+    if part > 4 * k:
+        return select_candidates(shard, positions, valid, ratio, rank, comm, out=out, k=k)
     # 3. every rank: the whole rows (rank-major blocks -> position order), then the head-sharded path's selection
     rows = torch.empty((WORLD, tokens, part), dtype=torch.float16, device=device)
     comm.all_gather(shard, rows)
@@ -114,3 +118,37 @@ def select_gathered(rows, positions, valid, ratio, *, out=None, k=512):
     scores = rows.view(WORLD, tokens, part // BN, BN).permute(1, 2, 0, 3).reshape(tokens, WORLD * part)
     result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=rows.device)
     return mu_topk.topk(result, scores, positions, valid, ratio, k)
+
+
+@jit(do_not_specialize=["part"])
+def _candidate_keys(scores, positions, valid, keys, part, rank, RATIO: tl.constexpr,
+                    BN_: tl.constexpr, WORLD_: tl.constexpr, BLOCK: tl.constexpr):
+    row, tile = tl.program_id(0), tl.program_id(1)
+    local = tile * BLOCK + tl.arange(0, BLOCK)
+    global_key = (local // BN_ * WORLD_ + rank) * BN_ + local % BN_
+    end = (tl.load(positions + row).to(tl.int64) + 1) // RATIO
+    present = (tl.load(valid + row) != 0) & (global_key < end) & (local < part)
+    offset = row.to(tl.int64) * part + local
+    score = _orderable(tl.load(scores + offset, present, 0.0)).to(tl.int64)
+    # The valid bit separates every real score (including NaNs and signed zeros) from padding. For
+    # equal scores the smaller logical position wins, as in index_topk's ascending prefix scan.
+    key = (1 << 48) | (score << 32) | ((1 << 32) - 1 - global_key.to(tl.int64))
+    tl.store(keys + offset, tl.where(present, key, 0), local < part)
+
+
+def select_candidates(shard, positions, valid, ratio, rank, comm, *, out=None, k=512):
+    """Exact top-k from per-rank candidates. A score outside its local top-k cannot win globally."""
+    tokens, part = shard.shape
+    keys = torch.empty((tokens, part), dtype=torch.int64, device=shard.device)
+    _candidate_keys[(tokens, triton.cdiv(part, 1024))](
+        shard, positions, valid, keys, part, rank, RATIO=ratio, BN_=BN, WORLD_=WORLD, BLOCK=1024, num_warps=4)
+    candidates = torch.topk(keys, k, dim=1, sorted=False).values
+    gathered = torch.empty((WORLD, tokens, k), dtype=torch.int64, device=shard.device)
+    comm.all_gather(candidates, gathered)
+    chosen = torch.topk(gathered.transpose(0, 1).reshape(tokens, WORLD * k), k, dim=1, sorted=False).values
+    # Padding decodes to UINT32_MAX, strictly above every legal model position.
+    logical = INDEX_MASK - (chosen & INDEX_MASK)
+    result = torch.sort(logical, dim=1).values.to(torch.int32)
+    if out is not None:
+        return out.copy_(result)
+    return result
