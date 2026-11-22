@@ -269,6 +269,10 @@ def test_directed_features_keep_rank_order_and_zero_transmitted_padding(tokens, 
     got = collective.gather(parts[7], shard=shard)
     assert torch.equal(got.view(torch.int16), shard.take(expected).view(torch.int16))
     assert calls == ["all_to_all" if missing_rank is None else "gather"]
+    if missing_rank is None:
+        with pytest.raises(ValueError, match="this rank's row shard"):
+            collective.gather(parts[7], shard=Shard.of(tokens, 6, 8))
+        assert calls == ["all_to_all"]
     assert torch.equal(collective.gather(parts[7]).view(torch.int16), expected.view(torch.int16))
 
 
