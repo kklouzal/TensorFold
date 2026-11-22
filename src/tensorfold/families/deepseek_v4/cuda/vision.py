@@ -559,12 +559,15 @@ class VisionTower:
         out_dtype = torch.float16 if out_dtype is None else out_dtype
         n_llm_h, n_llm_w = -(-st["n_h"] // MERGE), -(-st["n_w"] // MERGE)
         rows = self.aligner(st).view(n_llm_h, n_llm_w, OUT_DIM)
-        newline = self.newline.view(1, 1, OUT_DIM).expand(n_llm_h, 1, OUT_DIM)
-        body = torch.cat([rows, newline], dim=1).reshape(-1, OUT_DIM)
-        span = torch.cat([self.start.view(1, -1), body, self.end.view(1, -1)], dim=0)
-        if span.shape[0] != num_image_tokens(n_llm_h, n_llm_w):
-            raise AssertionError("DeepSeek-V4.1 span length differs from its plan")
-        return span.to(out_dtype)
+        # Materialize the final layout and dtype once. The FP32 delimiter vectors only need to round at their
+        # own positions, without widening all of the projected FP16 image rows before the final conversion.
+        span = torch.empty((num_image_tokens(n_llm_h, n_llm_w), OUT_DIM), dtype=out_dtype, device=rows.device)
+        body = span[1:-1].view(n_llm_h, n_llm_w + 1, OUT_DIM)
+        body[:, :-1].copy_(rows)
+        body[:, -1].copy_(self.newline)
+        span[0].copy_(self.start)
+        span[-1].copy_(self.end)
+        return span
 
     def start_frame(self, frame: ImageFrame) -> dict:
         """``begin`` for a frame's patches (pinned host copy, so the upload does not wait on the host)."""
@@ -593,5 +596,6 @@ def pinned_patches(frame: ImageFrame, pin: bool = True):
     """The frame's uint8 patches as an owned (pinned with ``pin``) CPU tensor [n, 3, 14, 14]."""
     import torch
 
-    patches = torch.from_numpy(np.array(frame.patches))
-    return patches.pin_memory() if pin else patches
+    patches = torch.empty(frame.patches.shape, dtype=torch.uint8, device="cpu", pin_memory=pin)
+    np.copyto(patches.numpy(), frame.patches)
+    return patches

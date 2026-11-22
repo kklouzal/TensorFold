@@ -412,7 +412,9 @@ class DS41Engine:
                 rows.append(self.tower_spans[h][first:end])
                 if release:
                     del self.tower_spans[h]
-            self.image_features = torch.cat(rows).contiguous()
+            # A single row slice already has the target layout. Its view owns the backing storage through the
+            # next F_IMAGE step, including when the completed span was retired from tower_spans above.
+            self.image_features = rows[0] if len(rows) == 1 else torch.cat(rows)
         elif kind == T_FREE:
             for h in ids:
                 self.tower_states.pop(h, None)

@@ -263,6 +263,53 @@ def test_engine_reuses_a_retired_tower_handle(monkeypatch):
     assert [engine._HEAD.unpack(packet)[2] for packet in sent] == [2, 1]
 
 
+def test_engine_can_stage_a_single_slice_of_a_retired_tower_span():
+    import torch
+
+    from tensorfold.families.deepseek_v4.cuda import engine
+
+    e = object.__new__(engine.DS41Engine)
+    span = torch.arange(4 * V.OUT_DIM, dtype=torch.float16).view(4, -1)
+    expected = span[1:3].clone()
+    pointer = span[1:].data_ptr()
+    e.tower_spans = {12: span}
+    del span
+    e._tower(engine.T_STAGE, 0, ids=[12, 1, 3, 1])
+    assert not e.tower_spans
+    assert e.image_features.is_contiguous() and e.image_features.data_ptr() == pointer
+    assert torch.equal(e.image_features, expected)
+
+
+def test_span_materializes_the_same_bytes_in_the_requested_dtype():
+    import torch
+
+    gen = torch.Generator().manual_seed(19)
+    tower = object.__new__(V.VisionTower)
+    tower.torch = torch
+    tower.start, tower.end, tower.newline = [torch.randn(V.OUT_DIM, generator=gen) for _ in range(3)]
+    st = {"n_h": 6, "n_w": 8, "next": V.LAYERS}
+    for compute in (torch.float16, torch.float32):
+        image = torch.randn(2, 3, V.OUT_DIM, generator=gen, dtype=compute)
+        tower.aligner = lambda st: image.view(-1, V.OUT_DIM)
+        body = torch.cat((image, tower.newline.view(1, 1, -1).expand(2, 1, -1)), dim=1).reshape(-1, V.OUT_DIM)
+        expected = torch.cat((tower.start[None], body, tower.end[None]), dim=0)
+        for dtype in (torch.float16, torch.float32):
+            actual = tower.span(st, dtype)
+            storage = torch.int16 if dtype == torch.float16 else torch.int32
+            assert actual.dtype == dtype and actual.is_contiguous()
+            assert torch.equal(actual.view(storage), expected.to(dtype).view(storage))
+
+
+def test_patch_upload_owns_the_original_uint8_pixels():
+    import torch
+
+    frame = _frame(3, 3, "a")
+    copy = V.pinned_patches(frame, pin=False)
+    assert copy.dtype == torch.uint8 and np.array_equal(copy.numpy(), frame.patches)
+    copy[0, 0, 0, 0] ^= 255
+    assert not np.array_equal(copy.numpy(), frame.patches)
+
+
 def _random_tower(gen, layers):
     """Full-size mmproj tensors (torch order, FP32) with ``layers`` blocks, the read_mmproj names."""
     import torch
