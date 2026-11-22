@@ -127,6 +127,7 @@ def rope_table(max_length=16384, *, compressed=False, device="cuda"):
 
 @jit
 def rotate_pairs(x, table, position, pairs, length, INVERSE: tl.constexpr):
+    length = tl.cast(length, tl.int64)
     if position < length:
         c, s = (
             tl.load(table + position * 64 + pairs),
