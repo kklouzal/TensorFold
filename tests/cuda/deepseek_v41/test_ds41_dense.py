@@ -169,7 +169,7 @@ def test_prefill_pair_restore_preserves_each_gemm_and_scratch_reuse(specs, rows)
     first = torch.randn(rows, pair.k, generator=generator, device="cuda", dtype=torch.float16)
     second = first * -0.75
     actual = [pair(first), pair(second)]
-    assert scratch.restore_stream is not None
+    assert scratch.restore_pipeline is not None
     expected = [[project(x)[0] for project in singles] for x in (first, second)]
     for paired, single in zip(actual, expected, strict=True):
         for got, want in zip(paired, single, strict=True):

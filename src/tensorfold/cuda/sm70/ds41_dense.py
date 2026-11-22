@@ -21,8 +21,8 @@ exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the
 Contracts. ``Scratch`` is shared by every ``Group`` of one device and serves calls issued in one stream order
 (split-K counters start zero and every completed launch leaves them zero; the restore buffer is reused by the
 next call). A large two-projection call may restore its second matrix on a separate stream and joins that work
-before the caller reuses the buffer. Calls are graph-capturable for ``rows <= ROWS_BAND`` (no allocation besides the outputs, which the
-caller may pass). The caller retains inputs and outputs until current-stream completion.
+before the caller reuses the buffer. Calls are graph-capturable for ``rows <= ROWS_BAND`` (no allocation besides
+the outputs, which the caller may pass). The caller retains inputs and outputs until current-stream completion.
 """
 
 from __future__ import annotations
@@ -155,7 +155,7 @@ class Scratch:
         self.ws = torch.zeros(0, dtype=torch.float32, device=device)
         self.cnt = torch.zeros(0, dtype=torch.int32, device=device)
         self.restore = torch.empty(restore_bytes // 2, dtype=torch.float16, device=device)
-        self.restore_stream = None
+        self.restore_pipeline = None
 
     def reserve(self, floats: int, tiles: int) -> None:
         if floats > self.ws.numel():
@@ -236,12 +236,15 @@ class Group:
         left_weight = buffer[:left.n * self.k].view(left.n, self.k)
         right_weight = buffer[split:split + right.n * self.k].view(right.n, self.k)
         current = torch.cuda.current_stream(self.scratch.device)
-        other = self.scratch.restore_stream
-        if other is None:
+        if self.scratch.restore_pipeline is None:
             other = torch.cuda.Stream(device=self.scratch.device)
-            self.scratch.restore_stream = other
+            buffer.record_stream(other)
+            self.scratch.restore_pipeline = (other, torch.cuda.Event(), torch.cuda.Event())
+        other, fork, join = self.scratch.restore_pipeline
         # Previous callers may still consume the same backing storage.
-        other.wait_stream(current)
+        # CUDA stream waits bind the event record current at submission.
+        fork.record(current)
+        other.wait_event(fork)
         try:
             with torch.cuda.stream(other):
                 right.restore(right_weight)
@@ -249,11 +252,13 @@ class Group:
             first = torch.matmul(x, left_weight.t())
         except BaseException as error:
             try:
-                current.wait_stream(other)
+                join.record(other)
+                current.wait_event(join)
             except BaseException as join_error:
                 raise error from join_error
             raise
-        current.wait_stream(other)
+        join.record(other)
+        current.wait_event(join)
         return [first, torch.matmul(x, right_weight.t())]
 
     def __call__(self, x, outs=None, *, max_rows: int = ROWS_BAND):
