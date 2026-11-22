@@ -369,6 +369,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
     d.inflight = d.ahead = d.split = d.finishing = d.timing = None
     d.timed = []
     d.costs = UnitCosts(warm_rows, [unit_ms(warm_rows)] * units)
+    d.compressed_start = 4
     d.rounds = RoundCosts()
     d.events = [(Event(), Event()) for _ in range(2)]
     d.flip = 0
