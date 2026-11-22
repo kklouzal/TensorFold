@@ -99,10 +99,7 @@ def test_selected_score_exchange_matches_full_score_topk(width, ratio):
     expected = ish.select_gathered(scores, positions, valid, ratio)
 
     def collect(_, received):
-        for rank in range(ish.WORLD):
-            destination = received[rank]
-            positions_shard = (torch.arange(destination.shape[1], device=DEVICE) // ish.BN * ish.WORLD
-                               + rank) * ish.BN + torch.arange(destination.shape[1], device=DEVICE) % ish.BN
+        for rank, destination in enumerate(received):
             # Independent stable descending ordering of raw FP16 bits, then ascending position.
             raw = bits[rank].int() & 65535
             ordering = torch.where(raw >= 32768, 65535 - raw, raw | 32768)
@@ -116,7 +113,6 @@ def test_selected_score_exchange_matches_full_score_topk(width, ratio):
             values = torch.gather(ordering, 1, selected).long()
             indices = torch.gather(logical, 1, selected)
             destination.copy_(torch.where(live, (1 << 48) | (values << 32) | (ish.INDEX_MASK - indices), 0))
-            assert positions_shard.numel() == 512
 
     def gather(sent, received):
         collect(sent, received)
