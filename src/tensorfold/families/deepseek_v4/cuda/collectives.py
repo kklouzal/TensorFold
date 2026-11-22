@@ -51,6 +51,16 @@ def rank_sum(parts: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
     return out
 
 
+@jit(do_not_specialize=["ROWS"])
+def _assemble_logits(parts, output, ROWS, WIDTH: tl.constexpr, RANKS: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64)
+    rank = tl.program_id(1).to(tl.int64)
+    column = tl.program_id(2) * BLOCK + tl.arange(0, BLOCK)
+    live = column < WIDTH
+    value = tl.load(parts + (rank * ROWS + row) * WIDTH + column, live, 0)
+    tl.store(output + (row * RANKS + rank) * WIDTH + column, value.to(tl.float32), live)
+
+
 GATHER_MAX = 5120          # elements per rank (one hidden row)
 LL_MAX = 11 * 5120         # elements per rank
 
@@ -150,9 +160,26 @@ class Collectives:
         self.world.all_gather(part, recv)
         return recv[:shard.tokens]
 
-    def gather(self, part: torch.Tensor) -> torch.Tensor:
-        """Concatenate the eight ranks' parts along the last dimension, rank order."""
+    def _gather_parts(self, part: torch.Tensor) -> torch.Tensor:
         part = part.contiguous()
         recv = torch.empty((WORLD,) + tuple(part.shape), dtype=part.dtype, device=part.device)
         self.world.all_gather(part, recv)
-        return torch.cat(list(recv.unbind(0)), dim=-1)
+        return recv
+
+    def gather(self, part: torch.Tensor) -> torch.Tensor:
+        """Concatenate the eight ranks' parts along the last dimension, rank order."""
+        return torch.cat(list(self._gather_parts(part).unbind(0)), dim=-1)
+
+    def gather_logits(self, part: torch.Tensor, *, lead: bool) -> torch.Tensor | None:
+        """Gather the decode vocabulary shards and assemble FP32 rows on the consuming rank."""
+        if part.ndim != 2 or not part.numel() or part.dtype != torch.float16:
+            raise ValueError("decode logit gather requires nonempty FP16 [rows, shard width]")
+        parts = self._gather_parts(part)
+        if not lead:
+            return None
+        rows, width = part.shape
+        full = torch.empty((rows, WORLD * width), dtype=torch.float32, device=part.device)
+        block = 1024
+        _assemble_logits[(rows, WORLD, triton.cdiv(width, block))](
+            parts, full, rows, WIDTH=width, RANKS=WORLD, BLOCK=block, num_warps=4)
+        return full

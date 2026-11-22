@@ -213,11 +213,9 @@ class DecodeGraphs:
             shape.stage(entries, ids)
         packet = shape.run()
         self.last = (shape, n)
-        rows = self.e.coll.gather(shape.local[:n]) if full else None
+        rows = self.e.coll.gather_logits(shape.local[:n], lead=self.e.rank == 0) if full else None
         if self.e.rank != 0:
             return None
-        if rows is not None:
-            rows = rows.float()
         if not compact:
             return rows
         host = shape.host_compact[shape.flip]
