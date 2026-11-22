@@ -60,12 +60,26 @@ def test_sharded_indexer(lengths, width, RATIO):
 
     part = width // 8
     shards = torch.zeros(8, rows, part, dtype=torch.float16, device=DEVICE)
+    packets = torch.stack([ish.pack_queries(q[:, 4*r:4*r+4].contiguous(), w[:, 4*r:4*r+4].contiguous())
+                           for r in range(8)])
+    assert torch.equal(packets[:, :, :512].view(torch.int16),
+                       q.reshape(rows, 8, 512).transpose(0, 1).view(torch.int16))
+    assert torch.equal(packets[:, :, 512:516].view(torch.int16),
+                       w.reshape(rows, 8, 4).transpose(0, 1).view(torch.int16))
+    assert not torch.any(packets[:, :, 516:].view(torch.int16))
+    packed_scores = torch.zeros_like(shards[0])
     blocks = part // ish.BN
     for r in range(8):
         ish._shard_scores[(rows, triton.cdiv(blocks, 4))](
             q, w, cache, table, pos, valid, req, shards[r], part, table.stride(0), r, PAGE=layout.page_bytes,
             BLOCK_SIZE=BLOCK, RATIO=RATIO, OFFSET=layout.regions[0][3], H=32, BN_=ish.BN, BLOCKS=4, WORLD_=8,
             num_warps=8)
+        _score = ish._shard_scores[(rows, triton.cdiv(blocks, 4))]
+        _score(packets, None, cache, table, pos, valid, req, packed_scores, part, table.stride(0), r,
+               PAGE=layout.page_bytes, BLOCK_SIZE=BLOCK, RATIO=RATIO, OFFSET=layout.regions[0][3], H=32,
+               BN_=ish.BN, BLOCKS=4, WORLD_=8, Q_STRIDE=ish.QUERY_PACKET, num_warps=8)
+        assert torch.equal(shards[r].view(torch.int16), packed_scores.view(torch.int16))
+        packed_scores.zero_()
     got = ish.select_gathered(shards, pos, valid, RATIO)
     # the sharded scores in global order
     flat = shards.view(8, rows, blocks, ish.BN).permute(1, 2, 0, 3).reshape(rows, width)

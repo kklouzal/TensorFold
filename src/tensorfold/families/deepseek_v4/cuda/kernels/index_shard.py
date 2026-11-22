@@ -5,7 +5,8 @@ indexer heads over every 8th key block instead of its 4 heads over every key.
 The TP8 layout gives each rank 4 of the 32 indexer heads (``idx_wq_b`` / ``idx_proj`` column shards). The
 head-sharded decode scores (``mu_packed.index_scores``: 4 heads padded to a 16-head tile) unpack every packed
 FP4 key on every rank and sum the per-rank partials with an FP32 all-reduce of [rows, width]. Here the ranks first
-all-gather the rows' queries and head weights (FP16, 8 x [rows, 4 x 128 + 4]); rank r then scores the key blocks
+all-gather the rows' queries and head weights (FP16, 8 x [rows, 520] including alignment padding), used in place
+without materializing a separate query/weight layout. Rank r then scores the key blocks
 b (BN = 64 compressed positions) with b % 8 == r for all 32 heads (``_shard_scores``: ``_pk_index_scores``'
 arithmetic per key block and head: unscaled E2M1 keys, one FP32 dot per 32-wide group, power-of-two scaling, FP16
 round, ReLU, x weight, FP16 round), sums the 32 heads in FP32 and rounds once to FP16 (the head-sharded path sums
@@ -24,12 +25,36 @@ from .triton_utils import fma_dot, jit, tl, triton
 WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
+QUERY_COLUMNS = 4 * 128
+QUERY_PACKET = 520       # four FP16 weights plus padding for 16-byte rank/row alignment
+
+
+@jit
+def _pack_queries(query, weights, out, COLUMNS: tl.constexpr, STRIDE: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    col = tl.arange(0, BLOCK)
+    query_value = tl.load(query + row * COLUMNS + col, col < COLUMNS, 0.0)
+    weight_value = tl.load(weights + row * 4 + col - COLUMNS, (col >= COLUMNS) & (col < COLUMNS + 4), 0.0)
+    tl.store(out + row * STRIDE + col, tl.where(col < COLUMNS, query_value, weight_value), col < STRIDE)
+
+
+def pack_queries(query, weights):
+    if (query.ndim != 3 or query.shape[1:] != (4, 128) or query.dtype != torch.float16
+            or weights.shape != (query.shape[0], 4) or weights.dtype != torch.float16
+            or weights.device != query.device or not query.is_contiguous() or not weights.is_contiguous()):
+        raise ValueError("V4.1 sharded indexer requires contiguous FP16 queries and weights for four heads")
+    packet = torch.empty((query.shape[0], QUERY_PACKET), dtype=torch.float16, device=query.device)
+    if query.shape[0]:
+        _pack_queries[(query.shape[0],)](query, weights, packet, COLUMNS=QUERY_COLUMNS, STRIDE=QUERY_PACKET,
+                                       BLOCK=1024, num_warps=4)
+    return packet
 
 
 @jit(do_not_specialize=["N_OUT", "TABLE_STRIDE"])
 def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, out, N_OUT, TABLE_STRIDE, RANK,
                   PAGE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RATIO: tl.constexpr, OFFSET: tl.constexpr,
-                  H: tl.constexpr, BN_: tl.constexpr, BLOCKS: tl.constexpr, WORLD_: tl.constexpr):
+                  H: tl.constexpr, BN_: tl.constexpr, BLOCKS: tl.constexpr, WORLD_: tl.constexpr,
+                  Q_STRIDE: tl.constexpr = 0):
     """Scores of token t over its request's key blocks RANK, RANK + WORLD, ... into out[t, j * BN + i] (block j of
     this rank); _pk_index_scores' per-block arithmetic over H heads."""
     t, part = tl.program_id(0), tl.program_id(1)
@@ -42,12 +67,18 @@ def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, 
     for _ in range(((first_j * WORLD_ + RANK) * BN_ < end).to(tl.int32)):
         h = tl.arange(0, H)
         d = tl.arange(0, 32)
-        row = (t * H + h)[:, None] * 128
+        if Q_STRIDE:
+            # Four consecutive heads belong to one rank; keep the gather's physical rank order.
+            rank_row = ((h // 4) * tl.num_programs(0) + t) * Q_STRIDE
+            row = (rank_row + (h % 4) * 128)[:, None]
+            wv = tl.load(q + rank_row + 4 * 128 + h % 4).to(tl.float32)
+        else:
+            row = (t * H + h)[:, None] * 128
+            wv = tl.load(w + t * H + h).to(tl.float32)
         qv0 = tl.load(q + row + d[None, :])
         qv1 = tl.load(q + row + 32 + d[None, :])
         qv2 = tl.load(q + row + 64 + d[None, :])
         qv3 = tl.load(q + row + 96 + d[None, :])
-        wv = tl.load(w + t * H + h).to(tl.float32)
         for j in range(first_j, first_j + BLOCKS):
             n0 = (j * WORLD_ + RANK) * BN_
             for _live in range((n0 < end).to(tl.int32)):      # 0/1-trip loop around the dots (sm70 codegen, as upstream)
@@ -83,15 +114,12 @@ def select_decode(query, weights, positions, valid, token_req, cache, block_tabl
     """Top-k compressed positions [T, k] int32 (ascending, -1 padded) of decode rows from this rank's indexer
     heads query [T, 4, 128] FP16 (after RoPE + FP4 QDQ) and weights [T, 4] FP16; ``comm.all_gather`` is the
     8-rank gather (every rank calls this with the same shapes)."""
-    tokens, heads = query.shape[0], query.shape[1]
+    tokens = query.shape[0]
     device = query.device
     # 1. queries and head weights of all 32 heads (global head 4 r + i), one FP16 gather
-    packed = torch.cat([query.reshape(tokens, heads * 128), weights.reshape(tokens, heads)], 1).contiguous()
+    packed = pack_queries(query, weights)
     gathered = torch.empty((WORLD,) + tuple(packed.shape), dtype=torch.float16, device=device)
     comm.all_gather(packed, gathered)
-    q_all = gathered[:, :, :heads * 128].reshape(WORLD, tokens, heads, 128).permute(1, 0, 2, 3).reshape(
-        tokens, HEADS, 128).contiguous()
-    w_all = gathered[:, :, heads * 128:].permute(1, 0, 2).reshape(tokens, HEADS).contiguous()
     # 2. this rank's key blocks, all heads
     part = width // WORLD
     shard = torch.empty(tokens, part, dtype=torch.float16, device=device)
@@ -99,9 +127,9 @@ def select_decode(query, weights, positions, valid, token_req, cache, block_tabl
     blocks = part // BN
     per = 4
     _shard_scores[(tokens, triton.cdiv(blocks, per))](
-        q_all, w_all, cache, block_table, positions, valid, token_req, shard, shard.stride(0),
+        gathered, None, cache, block_table, positions, valid, token_req, shard, shard.stride(0),
         block_table.stride(0), rank, PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio_,
-        OFFSET=i_offset, H=HEADS, BN_=BN, BLOCKS=per, WORLD_=WORLD, num_warps=8)
+        OFFSET=i_offset, H=HEADS, BN_=BN, BLOCKS=per, WORLD_=WORLD, Q_STRIDE=QUERY_PACKET, num_warps=8)
     # 3. every rank: the whole rows (rank-major blocks -> position order), then the head-sharded path's selection
     rows = torch.empty((WORLD, tokens, part), dtype=torch.float16, device=device)
     comm.all_gather(shard, rows)
