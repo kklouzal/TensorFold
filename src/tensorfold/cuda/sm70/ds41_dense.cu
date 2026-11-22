@@ -330,6 +330,7 @@ template <int KW, int TN, int FA, int FB, int MT, bool ADD>
 __global__ void __launch_bounds__(32 * KW * TN)
     dense_rows(Segs segs, const half* __restrict__ x, int ldx, int M, int K, int S, int G, int split,
                float* ws, int* cnt, AddHalf add) {
+  if constexpr (ADD) split = 1;
   constexpr int W = KW * TN;
   extern __shared__ uint4 smem[];
   __shared__ int last;
@@ -556,11 +557,13 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                     out[0].device() == x.device() && out[0].scalar_type() == torch::kFloat32 &&
                     out[0].is_contiguous() && out[0].sizes() == a.sizes(),
                 "ds41_dense: expected contiguous FP16 addend and FP32 sum [M, n]");
+    const auto span = (M - 1) * x.stride(0) + K;
+    TORCH_CHECK(span - 1 <= std::numeric_limits<int>::max(), "ds41_dense: input row offsets overflow");
     require_separate(out[0], a, a.nbytes());
-    require_separate(out[0], x, ((M - 1) * x.stride(0) + K) * x.element_size());
+    require_separate(out[0], x, span * x.element_size());
     for (const auto* plane : {&codes[0], &high[0], &scale[0]}) {
-      TORCH_CHECK(plane->device() == x.device() && plane->is_contiguous(),
-                  "ds41_dense: addend path requires contiguous same-device planes");
+      TORCH_CHECK(plane->device() == x.device(), "ds41_dense: addend path requires same-device planes");
+      check_plane(*plane, "addend path plane");
       require_separate(out[0], *plane, plane->nbytes());
     }
     add = {reinterpret_cast<const half*>(a.data_ptr<at::Half>()), out[0].data_ptr<float>()};

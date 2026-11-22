@@ -171,17 +171,23 @@ def test_add_rounded_matches_fp16_projection_and_fp32_sum(gtype):
         assert torch.equal(got.view(torch.int32), expected.view(torch.int32)), (gtype, m)
 
 
-def test_dense_fp32_sum_rejects_an_overlapping_addend():
+def test_dense_fp32_sum_rejects_unsafe_raw_buffers():
     from tensorfold.cuda.sm70 import ds41_dense as dense
 
     group, _, _ = _group([(8, 5120, 288)], 19)
     x = torch.zeros(1, 288, dtype=torch.float16, device="cuda")
     out = torch.empty(1, 5120, dtype=torch.float32, device="cuda")
     addend = out.view(torch.float16)[:, :5120]
-    with pytest.raises(RuntimeError, match="disjoint storage spans"):
+    def invoke(codes, value):
         dense.extension().dense_rows(
-            x, group._codes, group._high, group._scale, [out], group._fmts, group.widths, group.k,
-            group.split, group.warps, group.scratch.ws, group.scratch.cnt, group.tp, 1, addend)
+            x, codes, group._high, group._scale, [out], group._fmts, group.widths, group.k,
+            group.split, group.warps, group.scratch.ws, group.scratch.cnt, group.tp, 1, value)
+
+    with pytest.raises(RuntimeError, match="disjoint storage spans"):
+        invoke(group._codes, addend)
+    shifted = torch.empty(group._codes[0].numel() + 1, dtype=torch.uint8, device="cuda")[1:]
+    with pytest.raises(RuntimeError, match="16-byte aligned"):
+        invoke([shifted], torch.zeros_like(addend))
 
 
 def test_gemm_band_matches_restored_weights():
