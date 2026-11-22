@@ -447,7 +447,7 @@ def _load(L, shards, geometry, rank, device, layers):
         out.append(ly)
         torch.cuda.empty_cache()
     vocab = g.vocab // TP
-    embed, embed_type = _embedding_shard(shards, L.t * vocab, vocab, device)
+    embed, embed_type = _embedding_shard(shards, L.t, g, device)
     head = group(L.planes("output.weight", rows=(L.t * vocab, vocab)))
     return Weights(geometry=g, rank=rank, layers=out, embed=embed, embed_type=embed_type,
                    embed_first=L.t * vocab, head=head, dense_scratch=scratch,
@@ -458,12 +458,15 @@ def _load(L, shards, geometry, rank, device, layers):
                    engram_multipliers=L.integers("engram_multipliers.weight", torch.int64))
 
 
-def _embedding_shard(shards: Shards, first: int, count: int, device):
-    """Q5_K bytes of vocabulary rows [first, first + count) (the TP8 vocabulary shard of the embedding)."""
+def _embedding_shard(shards: Shards, rank: int, geometry: Geometry, device):
+    """Q5_K bytes of this rank's contiguous TP8 vocabulary shard."""
     import torch
     t, data = shards.rows("token_embd.weight")
-    if t.ggml_type != 13 or t.rows % TP:
-        raise ValueError("token_embd must be a Q5_K table whose rows divide over the 8 ranks")
+    if (t.ggml_type != 13 or t.shape != (geometry.vocab, geometry.hidden)
+            or geometry.vocab % TP):
+        raise ValueError("token_embd must be a Q5_K table matching the configured TP8 vocabulary and hidden width")
+    count = geometry.vocab // TP
+    first = rank * count
     return torch.from_numpy(np.array(data[first:first + count])).to(device), t.ggml_type
 
 
