@@ -118,18 +118,31 @@ class HostEngram:
 
     device_bytes = 0          # Engram table bytes resident in VRAM: none, by construction (verified in __init__)
 
-    def lookup(self, hashes: torch.Tensor, channel: int, out: torch.Tensor) -> torch.Tensor:
+    def lookup(self, hashes: torch.Tensor, channel: int, out: torch.Tensor, *, comm=None) -> torch.Tensor:
         """Decoded rows [T, 24 * 256] FP16 of table ``channel`` for ``hashes`` [T, 2, 24] (table-local ids;
-        negative ids, i.e. padding tokens, decode as zeros)."""
+        negative ids, i.e. padding tokens, decode as zeros). During sequence-parallel prefill, a rank reads
+        only its contiguous token shard. The ranks exchange current-step packed byte records, then each
+        decodes all rows for its column-sharded projection. The temporary follows the current stream."""
         tokens = hashes.shape[0]
         if (hashes.ndim != 3 or hashes.shape[1:] != (2, HEADS) or hashes.dtype != torch.int64
                 or not hashes.is_contiguous() or out.shape != (tokens, HEADS * ROW_VALUES)
-                or out.dtype != torch.float16 or not out.is_contiguous() or channel not in (0, 1)):
+                or out.dtype != torch.float16 or not out.is_contiguous() or hashes.device != out.device
+                or channel not in (0, 1)):
             raise ValueError("Engram lookup needs contiguous int64 hashes [T, 2, 24] and FP16 rows [T, 6144]")
         if tokens:
             base = 0 if channel == 0 else self.rows[0]
-            _gather_iq4nl[(tokens * HEADS,)](hashes, self.pointer, out, channel, base, self.rows[channel],
-                                            HEADS=HEADS)
+            if comm is None:
+                _gather_iq4nl[(tokens * HEADS,)](hashes, self.pointer, out, channel, base, self.rows[channel],
+                                                HEADS=HEADS)
+            else:
+                size = -(-tokens // comm.world)
+                packed = torch.empty((comm.world, size, HEADS, ROW_BYTES), dtype=torch.uint8, device=out.device)
+                send = packed[comm.rank]
+                _fetch_iq4nl[(size * HEADS,)](hashes, self.pointer, send, tokens, comm.rank * size, channel, base,
+                                             self.rows[channel], HEADS=HEADS, ROW_BYTES=ROW_BYTES)
+                comm.all_gather(send, packed)
+                _decode_iq4nl[(tokens * HEADS,)](hashes, packed, out, channel, self.rows[channel],
+                                                HEADS=HEADS, ROW_BYTES=ROW_BYTES)
         return out
 
     def close(self):
@@ -191,15 +204,8 @@ def _populate(address, total, threads):
         list(pool.map(populate, range(0, total, _CHUNK)))
 
 
-@jit                    # the SM70 Triton 3.2 profile's launch options (ptx_version 83 for CUDA 12.9)
-def _gather_iq4nl(hashes, table, out, CHANNEL, BASE, ROWS, HEADS: tl.constexpr):
-    pid = tl.program_id(0)
-    token = pid // HEADS
-    head = pid % HEADS
-    row = tl.load(hashes + token * (2 * HEADS) + CHANNEL * HEADS + head)
-    ok = (row >= 0) & (row < ROWS)
-    src = table + (BASE + tl.where(ok, row, 0)).to(tl.int64) * 144
-    offs = tl.arange(0, 256)
+@jit
+def _iq4nl_value(src, ok, offs):
     block = offs // 32
     within = offs % 32
     byte = tl.load(src + block * 18 + 2 + (within % 16), mask=ok, other=0).to(tl.int32)
@@ -212,5 +218,39 @@ def _gather_iq4nl(hashes, table, out, CHANNEL, BASE, ROWS, HEADS: tl.constexpr):
                            tl.where(q < 6, tl.where(q == 4, -49.0, -35.0), tl.where(q == 6, -22.0, -10.0))),
                   tl.where(q < 12, tl.where(q < 10, tl.where(q == 8, 1.0, 13.0), tl.where(q == 10, 25.0, 38.0)),
                            tl.where(q < 14, tl.where(q == 12, 53.0, 69.0), tl.where(q == 14, 89.0, 113.0))))
-    value = tl.where(ok, d * kv, 0.0).to(tl.float16)
-    tl.store(out + token.to(tl.int64) * (HEADS * 256) + head * 256 + offs, value)
+    return tl.where(ok, d * kv, 0.0).to(tl.float16)
+
+
+@jit
+def _gather_iq4nl(hashes, table, out, CHANNEL, BASE, ROWS, HEADS: tl.constexpr):
+    pid = tl.program_id(0)
+    token, head = pid // HEADS, pid % HEADS
+    row = tl.load(hashes + token * (2 * HEADS) + CHANNEL * HEADS + head)
+    ok = (row >= 0) & (row < ROWS)
+    src = table + (BASE + tl.where(ok, row, 0)).to(tl.int64) * 144
+    offs = tl.arange(0, 256)
+    tl.store(out + pid.to(tl.int64) * 256 + offs, _iq4nl_value(src, ok, offs))
+
+
+@jit
+def _fetch_iq4nl(hashes, table, send, tokens, first, CHANNEL, BASE, ROWS, HEADS: tl.constexpr,
+                  ROW_BYTES: tl.constexpr):
+    index = tl.program_id(0)
+    token, head = first + index // HEADS, index % HEADS
+    row = tl.load(hashes + token * (2 * HEADS) + CHANNEL * HEADS + head, token < tokens, -1)
+    ok = (row >= 0) & (row < ROWS)
+    col = tl.arange(0, 256)
+    src = table + (BASE + tl.where(ok, row, 0)).to(tl.int64) * ROW_BYTES
+    value = tl.load(src + col, ok & (col < ROW_BYTES), 0)
+    tl.store(send + index.to(tl.int64) * ROW_BYTES + col, value, col < ROW_BYTES)
+
+
+@jit
+def _decode_iq4nl(hashes, packed, out, CHANNEL, ROWS, HEADS: tl.constexpr, ROW_BYTES: tl.constexpr):
+    pid = tl.program_id(0)
+    token, head = pid // HEADS, pid % HEADS
+    row = tl.load(hashes + token * (2 * HEADS) + CHANNEL * HEADS + head)
+    ok = (row >= 0) & (row < ROWS)
+    offs = tl.arange(0, 256)
+    src = packed + pid.to(tl.int64) * ROW_BYTES
+    tl.store(out + pid.to(tl.int64) * 256 + offs, _iq4nl_value(src, ok, offs))
