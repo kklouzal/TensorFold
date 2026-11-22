@@ -216,6 +216,24 @@ def test_bucket():
     assert d._bucket(9) == 9
 
 
+@pytest.mark.parametrize("tokens,rank", [(1024, 0), (1025, 7)])
+def test_sharded_feature_gather_preserves_row_and_rank_order(tokens, rank):
+    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+    from tensorfold.families.deepseek_v4.cuda.target import Shard
+
+    parts = torch.arange(8 * tokens * 7, dtype=torch.int32).to(torch.int16).view(torch.float16).reshape(8, tokens, 7)
+
+    def all_gather(send, recv):
+        assert torch.equal(send.view(torch.int16), parts[rank].view(torch.int16))
+        recv.copy_(parts)
+
+    collective = Collectives(SimpleNamespace(all_gather=all_gather))
+    shard = Shard.of(tokens, rank, 8)
+    expected = shard.take(torch.cat(list(parts.unbind(0)), dim=-1))
+    got = collective.gather(parts[rank], shard=shard)
+    assert got.is_contiguous() and torch.equal(got.view(torch.int16), expected.view(torch.int16))
+
+
 @pytest.mark.parametrize("tokens", [57, 64, 1024, 1031, 4100, 8192])
 def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     from tensorfold.families.deepseek_v4.cuda.target import Shard

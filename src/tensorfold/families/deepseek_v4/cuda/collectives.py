@@ -150,9 +150,13 @@ class Collectives:
         self.world.all_gather(part, recv)
         return recv[:shard.tokens]
 
-    def gather(self, part: torch.Tensor) -> torch.Tensor:
-        """Concatenate the eight ranks' parts along the last dimension, rank order."""
+    def gather(self, part: torch.Tensor, *, shard=None) -> torch.Tensor:
+        """Concatenate rank-ordered feature parts for the requested rows."""
         part = part.contiguous()
+        if shard is not None and (part.ndim != 2 or part.shape[0] != shard.tokens):
+            raise ValueError("sharded feature gather requires one projection row per token")
         recv = torch.empty((WORLD,) + tuple(part.shape), dtype=part.dtype, device=part.device)
         self.world.all_gather(part, recv)
+        if shard is not None:
+            recv = recv[:, shard.first:shard.first + shard.rows]
         return torch.cat(list(recv.unbind(0)), dim=-1)
