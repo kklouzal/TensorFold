@@ -340,8 +340,11 @@ class Target:
         tokens = hashes.shape[0]        # every row of the step (with a shard, hidden holds only this rank's)
         channel = self.g.engram_layers.index(ly.index)
         rows = self.engram.lookup(hashes, channel, self.engram_rows[:tokens])
-        projected = self.c.gather(self._linear(rows, ly.engram_wkv), shard=shard)
-        if shard is not None:       # every rank projects all rows (column-sharded weight); gates its own rows
+        local = self._linear(rows, ly.engram_wkv)
+        if shard is None:
+            projected = self.c.gather(local)
+        else:       # every rank projects all rows (column-sharded weight); gates its own rows
+            projected = self.c.gather(local, shard=shard)
             valid = shard.take(valid)
         return apply_engram_gate(hidden, projected, ly.engram_q, ly.engram_k, valid, inplace=True)
 
