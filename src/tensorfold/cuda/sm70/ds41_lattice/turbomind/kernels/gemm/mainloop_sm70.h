@@ -328,7 +328,9 @@ struct MainloopSm70 {
         if constexpr (GmemLookahead == 2) {
             // Keep the next K tile in registers while the current tile is
             // consumed from shared memory.
-            fetch_stage(rmem);
+            if (tile_iter > 1) {
+                fetch_stage(rmem);
+            }
         }
 
         advance_and_wait_smem_stage();
@@ -378,23 +380,24 @@ struct MainloopSm70 {
             }
         }
         else if constexpr (GmemLookahead == 2) {
-            auto compute_stage = [&](auto& store_rmem, auto& fetch_rmem) {
+            auto compute_stage = [&]<int Remaining>(auto& store_rmem, auto& fetch_rmem) {
                 PRAGMA_UNROLL
                 for (int k = 0; k < ITER_K; ++k) {
-                    if (k == 0) {
+                    if (Remaining > 2 && k == 0) {
                         fetch_stage(fetch_rmem);
                     }
 
-                    // The last iter, store prefetched fragments to smem
-                    if (k == ITER_K - 1) {
+                    if (Remaining > 1 && k == ITER_K - 1) {
                         Store(gmem_iters, store_rmem);
                         advance_and_wait_smem_stage();  // swap rw
                         smem_group_iter_U.Advance();
                         smem_group_iter_V.Advance();
                     }
 
-                    // Preload for next iter, smem -> data_[A,B,U,V]
-                    preload((k + 1) % ITER_K);
+                    const bool has_next = Remaining > 1 || k + 1 < ITER_K;
+                    if (has_next) {
+                        preload((k + 1) % ITER_K);
+                    }
 
                     PRAGMA_UNROLL
                     for (int m = 0; m < MMA::kMmaIterM; ++m) {
@@ -405,17 +408,31 @@ struct MainloopSm70 {
                         }
                     }
 
-                    TransformA::apply(frag_A, (k + 1) % ITER_K, data_A, data_U, UU);
-                    TransformWeights(frag_B, (k + 1) % ITER_K, data_B, data_V, VV, storage);
+                    if (has_next) {
+                        TransformA::apply(frag_A, (k + 1) % ITER_K, data_A, data_U, UU);
+                        TransformWeights(frag_B, (k + 1) % ITER_K, data_B, data_V, VV, storage);
+                    }
                 }
             };
 
             PRAGMA_NO_UNROLL
-            for (; tile_iter > 0; tile_iter -= 2) {
-                compute_stage(rmem, rmem2);
-                if (tile_iter > 1) {
-                    compute_stage(rmem2, rmem);
-                }
+            for (; tile_iter > 3; tile_iter -= 2) {
+                compute_stage.template operator()<3>(rmem, rmem2);
+                compute_stage.template operator()<3>(rmem2, rmem);
+            }
+            // Masked Fetch leaves its destination unchanged. Drain without
+            // fetching or publishing a fragment beyond the final K tile.
+            if (tile_iter == 3) {
+                compute_stage.template operator()<3>(rmem, rmem2);
+                compute_stage.template operator()<2>(rmem2, rmem);
+                compute_stage.template operator()<1>(rmem, rmem2);
+            }
+            else if (tile_iter == 2) {
+                compute_stage.template operator()<2>(rmem, rmem2);
+                compute_stage.template operator()<1>(rmem2, rmem);
+            }
+            else if (tile_iter == 1) {
+                compute_stage.template operator()<1>(rmem, rmem2);
             }
         }
         __syncthreads();

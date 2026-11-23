@@ -38,33 +38,39 @@ struct Padded<Sm70_s884<A, TA, U, B, TB, V, oc, Tc, ro, ga>> {
 constexpr int kVariants = 5;
 
 template <int Type, int Group>
-Kernel* make_variant(int v);
+Kernel* make_variant(int v, bool lookahead);
 
-#define DS41KERN_DEFINE_VARIANTS(TYPE, GROUP)                                            \
-  template <>                                                                            \
-  Kernel* make_variant<TYPE, GROUP>(int v) {                                             \
-    using D = cache_policy::Default;                                                     \
-    using S = cache_policy::Stream;                                                      \
-    using EF = typename Padded<Config_GgufLattice<TYPE, GROUP, kColMajor, 0, true, float>>::type; \
-    using EH = typename Padded<Config_GgufLattice<TYPE, GROUP, kColMajor, 0, true, half>>::type;  \
-    switch (v) {                                                                         \
-      case 0: /* padded A, 16x128 */                                                     \
-        return new KernelImpl<typename EF::template Type<16, 128, 32, 1, 4, 1, D, S, 2, \
-                                                         true, 1, GROUP>::Kernel>();    \
-      case 1: /* padded A, CTA_K 64 */                                                   \
-        return new KernelImpl<typename EF::template Type<32, 128, 64, 1, 4, 1, D, S, 2, \
-                                                         true, 1, GROUP>::Kernel>();    \
-      case 2: /* padded A, 32x256 CTA, 1x4 warps */                                      \
-        return new KernelImpl<typename EH::template Type<32, 256, 32, 1, 4, 1, D, S, 2, \
-                                                         true, 1, GROUP>::Kernel>();    \
-      case 3: /* padded A, 16x128 */                                                     \
-        return new KernelImpl<typename EH::template Type<16, 128, 32, 1, 4, 1, D, S, 2, \
-                                                         true, 1, GROUP>::Kernel>();    \
-      case 4: /* padded A, CTA_K 64 */                                                   \
-        return new KernelImpl<typename EH::template Type<32, 128, 64, 1, 4, 1, D, S, 2, \
-                                                         true, 1, GROUP>::Kernel>();    \
-    }                                                                                    \
-    return nullptr;                                                                      \
+template <int Type, int Group, int Lookahead>
+Kernel* make_lattice_variant(int v) {
+  using D = cache_policy::Default;
+  using S = cache_policy::Stream;
+  using EF = typename Padded<Config_GgufLattice<Type, Group, kColMajor, 0, true, float>>::type;
+  using EH = typename Padded<Config_GgufLattice<Type, Group, kColMajor, 0, true, half>>::type;
+  switch (v) {
+    case 0:  // padded A, 16x128
+      return new KernelImpl<typename EF::template Type<16, 128, 32, 1, 4, 1, D, S, 2,
+                                                        true, 1, Group, -1, -1, Lookahead>::Kernel>();
+    case 1:  // padded A, CTA_K 64
+      return new KernelImpl<typename EF::template Type<32, 128, 64, 1, 4, 1, D, S, 2,
+                                                        true, 1, Group, -1, -1, Lookahead>::Kernel>();
+    case 2:  // padded A, 32x256 CTA, 1x4 warps
+      return new KernelImpl<typename EH::template Type<32, 256, 32, 1, 4, 1, D, S, 2,
+                                                        true, 1, Group, -1, -1, Lookahead>::Kernel>();
+    case 3:  // padded A, 16x128
+      return new KernelImpl<typename EH::template Type<16, 128, 32, 1, 4, 1, D, S, 2,
+                                                        true, 1, Group, -1, -1, Lookahead>::Kernel>();
+    case 4:  // padded A, CTA_K 64
+      return new KernelImpl<typename EH::template Type<32, 128, 64, 1, 4, 1, D, S, 2,
+                                                        true, 1, Group, -1, -1, Lookahead>::Kernel>();
+  }
+  return nullptr;
+}
+
+#define DS41KERN_DEFINE_VARIANTS(TYPE, GROUP)                                      \
+  template <>                                                                      \
+  Kernel* make_variant<TYPE, GROUP>(int v, bool lookahead) {                       \
+    return lookahead ? make_lattice_variant<TYPE, GROUP, 2>(v)                     \
+                     : make_lattice_variant<TYPE, GROUP, 1>(v);                    \
   }
 
 }  // namespace ds41kern
