@@ -21,6 +21,8 @@ TensorFold changes to the vendored files ("modified" rows below):
   (Group<Type>::decode<Exact>, transcode_kernel<Type, Exact>) and checks the maximum weight once. The TurboMind
   lattice transform adds an Exact decode and ds41kern_variants.cuh builds the exact instantiations
   (FP32-output gate|up, FP16 down) of the rule's tilings;
+- exact transcode skips evaluating the maximum-weight expression when the original half magnitude
+  is below an overflow-safe format-specific bound. Larger finite magnitudes keep the same check;
 - the friend's FP16 lattice arithmetic is removed (R2, 2.6x the operator error): ds41kern_variants.cuh builds only
   the five exact variants (kVariants 5), ds41kern_op.cu selects FP32 output for variants 0/1, and
   gguf_prefill_transcode_sm70.cu launches only the exact encoding of IQ2_XXS / IQ2_XS / IQ1_M (no `exact` argument).

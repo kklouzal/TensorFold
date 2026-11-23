@@ -92,12 +92,19 @@ __device__ __forceinline__ uint16_t to_f16(float value, int* error) {
   return __half_as_ushort(h);
 }
 
-// The exact transform stores the source half and sub-scale, without rounding
-// a scale word. Its max weight is finite whenever the source half is finite
-// and is at least as large in magnitude as the rounded path's scale input.
-// 65520 is the RN-even midpoint between the largest finite half and overflow.
-__device__ __forceinline__ void flag_exact_overflow(uint16_t bits, float max_weight, int* error) {
-  if ((bits & 0x7c00u) != 0x7c00u && fabsf(max_weight) >= 65520.f) atomicOr(error, 1);
+// The exact transform retains the source half and sub-scale. For finite
+// magnitudes below 256 (IQ2) or 2048 (IQ1_M), the maximum weight is below
+// the RN-even overflow midpoint 65520 even at the largest sub-scale.
+template <int Type>
+__device__ __forceinline__ void flag_exact_overflow(uint16_t bits, int sub_scale, int* error) {
+  static_assert(Type == 16 || Type == 17 || Type == 29);
+  constexpr unsigned safe_below = Type == 29 ? 0x6800u : 0x5c00u;
+  const unsigned magnitude = bits & 0x7fffu;
+  if (magnitude < safe_below || magnitude >= 0x7c00u) return;
+  const float d = __half2float(__ushort_as_half(uint16_t(magnitude)));
+  const float max_weight = Type == 29 ? d * float(2 * sub_scale + 1) * 1.125f
+                                      : d * (0.5f + float(sub_scale)) * 0.25f * 43.f;
+  if (max_weight >= 65520.f) atomicOr(error, 1);
 }
 
 // Decodes one group (kGroup values) of one row: writes the packets of the
@@ -141,11 +148,11 @@ struct Group<16> {
           iq2_packet((indices >> (8 * q)) & 255, (meta >> (7 * q)) & 127);
     const uint32_t s = meta >> 28;
     const uint16_t bits = u16(b);
-    const float scale = __half2float(__ushort_as_half(bits)) * (0.5f + float(s)) * 0.25f;
     if constexpr (Exact) {
-      flag_exact_overflow(bits, scale * 43.f, error);
+      flag_exact_overflow<16>(bits, int(s), error);
       return uint32_t(bits) | (s << 24);
     } else {
+      const float scale = __half2float(__ushort_as_half(bits)) * (0.5f + float(s)) * 0.25f;
       return to_f16(scale, error);
     }
   }
@@ -167,11 +174,11 @@ struct Group<17> {
     }
     const uint32_t s = (b[66 + sub / 2] >> (4 * (sub % 2))) & 15;
     const uint16_t bits = u16(b);
-    const float scale = __half2float(__ushort_as_half(bits)) * (0.5f + float(s)) * 0.25f;
     if constexpr (Exact) {
-      flag_exact_overflow(bits, scale * 43.f, error);
+      flag_exact_overflow<17>(bits, int(s), error);
       return uint32_t(bits) | (high << 16) | (s << 24);
     } else {
+      const float scale = __half2float(__ushort_as_half(bits)) * (0.5f + float(s)) * 0.25f;
       return uint32_t(to_f16(scale, error)) | (high << 16);
     }
   }
@@ -195,12 +202,11 @@ struct Group<29> {
       packets[q] = uint16_t(b[t] | ((high & 7) << 8) | ((high >> 3) << 15));
       if constexpr (Exact) packets[q] |= uint16_t(local << 11);
     }
-    const float scale =
-        __half2float(__ushort_as_half(bits)) * float(2 * local + 1);
     if constexpr (Exact) {
-      flag_exact_overflow(bits, scale * 1.125f, error);
+      flag_exact_overflow<29>(bits, local, error);
       return bits;
     } else {
+      const float scale = __half2float(__ushort_as_half(bits)) * float(2 * local + 1);
       return to_f16(scale, error);
     }
   }

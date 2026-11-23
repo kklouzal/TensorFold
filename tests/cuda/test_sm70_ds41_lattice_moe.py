@@ -183,8 +183,12 @@ def test_exact_transcode_packets_and_weight_overflow(kind):
     cases = [(int(v.view(np.uint16)) | sign, 0) for v in (low, nearest, high) for sign in (0, 0x8000)]
     # Neither raw non-finite half raises the finite-overflow flag. Preserve its bits.
     cases += [(bits, 3) for bits in (0x0001, 0x8000, 0x7C00, 0xFC00, 0x7E01, 0xFD00)]
-    # Largest source half also exercises overflow of the old rounded scale.
-    cases += [(0x7BFF | sign, 7 if kind == 29 else 15) for sign in (0, 0x8000)]
+    max_local = 7 if kind == 29 else 15
+    safe_cut, overflow_cut = (0x6800, 0x6B96) if kind == 29 else (0x5C00, 0x5E25)
+    # Cover both sides of the prefix guard and of the first max-local overflow.
+    # The largest finite half also overflows the old rounded scale.
+    cases += [(bits | sign, max_local) for bits in (safe_cut - 1, safe_cut, overflow_cut - 1, overflow_cut, 0x7BFF)
+              for sign in (0, 0x8000)]
     for bits, local in cases:
         raw, packets, stats = _exact_transcode_row(kind, bits, local)
         source = torch.tensor(list(raw), dtype=torch.uint8, device="cuda").repeat(n, 1)
