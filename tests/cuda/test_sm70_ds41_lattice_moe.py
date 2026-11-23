@@ -10,6 +10,7 @@ Timing (printed, not asserted) runs real 192-expert rank banks at 512..16384 row
 decode loop at the MIN_TOKENS crossover.
 """
 
+from bisect import bisect_left
 import time
 
 import numpy as np
@@ -116,6 +117,41 @@ def test_lattice_dropped_routes(ops, kind):
                        lat.experts(x, moved, p, *banks, kind, kind, left, ws).view(torch.int16))
     none = lat.experts(x, ids, torch.zeros_like(p), *banks, kind, kind, left, ws)
     assert not none.view(torch.int16).any()
+
+
+@pytest.mark.parametrize("experts,tile,keys", [
+    pytest.param(192, 128, (), id="empty"),
+    pytest.param(192, 128, (192,) * 17, id="all-dropped"),
+    pytest.param(192, 128, (*range(192), 192, 192), id="full"),
+    pytest.param(192, 128, (0, 31, 31, 32, 64, 95, 96, 127, 128, 159, 160, 191, 192), id="warp-and-tile-edges"),
+    pytest.param(192, 67, (0, 32, 66, 67, 69, 133, 134, 134, 190, 192), id="odd-tile"),
+    pytest.param(385, 257, (0, 127, 128, 128, 200, 255, 256, 257, 300, 384, 385), id="multiple-block-chunks"),
+])
+def test_prepare_tiles(experts, tile, keys):
+    from tensorfold.cuda.sm70 import ds41_lattice_moe
+
+    tiles = (experts + tile - 1) // tile
+    ordered = torch.tensor(keys, dtype=torch.int32, device="cuda")
+    offsets = torch.full((experts + 1,), -1, dtype=torch.int32, device="cuda")
+    counts = torch.full((tiles,), -1, dtype=torch.int32, device="cuda")
+    lists = torch.full((tiles * tile,), -1, dtype=torch.int32, device="cuda")
+    ds41_lattice_moe.extension().prepare_tiles(ordered, offsets, lists, counts, experts, tile)
+
+    active = set(keys)
+    expected_lists = [[e - first for e in range(first, min(first + tile, experts)) if e in active]
+                      for first in range(0, experts, tile)]
+    assert offsets.tolist() == [bisect_left(keys, e) for e in range(experts + 1)]
+    assert counts.tolist() == [len(row) for row in expected_lists]
+    assert lists.view(tiles, tile).tolist() == [row + [-1] * (tile - len(row)) for row in expected_lists]
+
+
+def test_prepare_tiles_rejects_zero_tile():
+    from tensorfold.cuda.sm70 import ds41_lattice_moe
+
+    ordered = torch.empty(0, dtype=torch.int32, device="cuda")
+    offsets = torch.empty(2, dtype=torch.int32, device="cuda")
+    with pytest.raises(RuntimeError, match="prepare tiles: geometry"):
+        ds41_lattice_moe.extension().prepare_tiles(ordered, offsets, ordered, ordered, 1, 0)
 
 
 def rank_banks(layer_prefix=None):
