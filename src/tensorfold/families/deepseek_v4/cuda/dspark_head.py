@@ -209,7 +209,12 @@ class DSparkHead:
         out = qr.apply_rope(out, positions, self.rope, inverse=True)
         out = qr.attention_qdq(out.reshape(n, s.wo_a.shape[0], -1).contiguous())
         projected = torch.bmm(out.transpose(0, 1), s.wo_a.transpose(1, 2)).transpose(0, 1).reshape(n, -1)
-        return self.comm.sum(self._linear(projected, s.wo_b))
+        if self.w.layout.world == 1:
+            return self.comm.sum(self._linear(projected, s.wo_b))
+        # The collective already transports FP32. Preserve each projection
+        # partial until the sum reaches the stage's existing FP16 boundary.
+        partial = torch.mm(projected, s.wo_b.t(), out_dtype=torch.float32)
+        return self.comm.sum(partial, torch.float16)
 
     def _moe(self, s, x):
         from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
