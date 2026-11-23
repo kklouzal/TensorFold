@@ -193,11 +193,6 @@ def _decoder(units=8, streams=1):
     return d
 
 
-def test_cut_is_every_unit_without_decoding_streams():
-    d = _decoder(streams=0)
-    assert d._stop(100, 0) == 8
-
-
 def test_cut_follows_the_gap_and_this_chunks_measured_progress():
     d = _decoder()
     assert d._stop(100, 0) == 4                        # 8 x 25 ms in groups of at most 100 ms
@@ -386,6 +381,24 @@ class _Stream:
 
     def counted(self, rows):
         pass
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_fill_runs_every_remaining_unit_without_decoders(monkeypatch, paused):
+    d, clock = _timeline_decoder(monkeypatch, lambda rows: 60.0)
+    d.filling.append(_Stream(0, 4096, 1, clock))
+    if paused:
+        d.streams[1] = _Stream(1, 64, 10, clock)
+        assert not d._fill() and 0 < d.e.at < d.e.units
+        assert d.split is not None
+        d.streams.clear()
+
+    def unexpected(*args):
+        pytest.fail("unpaced prefill called the pause planner")
+
+    d._stop = unexpected
+    assert not d._fill()
+    assert d.e.at == d.e.units and d.split is None and d.finishing is not None
 
 
 def _serve(d, streams):

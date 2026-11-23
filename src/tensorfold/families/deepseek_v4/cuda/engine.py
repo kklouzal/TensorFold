@@ -994,7 +994,7 @@ class Decoder(PrefixOwner):
         e = self.e
         if self.split is not None:                  # the paused chunk continues first (one paused forward at most)
             s, chunk, at, measured = self.split
-            stop = self._stop(chunk[1] - chunk[0], at)
+            stop = self._stop(chunk[1] - chunk[0], at) if self.streams else e.units
             t0 = time.perf_counter()
             out = e.announce(OP_LAYERS, stop)
             s.prefill_s += time.perf_counter() - t0
@@ -1025,7 +1025,7 @@ class Decoder(PrefixOwner):
         self._absorb()
         self.timing = (stop - start, [])
         e.layer_marks = self.timing[1]
-        unit = self._stop(stop - start, 0)
+        unit = self._stop(stop - start, 0) if self.streams else e.units
         sink = s.probabilities if hasattr(s.probabilities, "add_prompt") else None
         layer = unit if unit < e.units else 0
         t0 = time.perf_counter()
@@ -1128,14 +1128,12 @@ class Decoder(PrefixOwner):
         s.encoded, s.encoding = {}, None
 
     def _stop(self, rows, at) -> int:
-        """The unit after which the prompt chunk of ``rows`` rows, now at unit ``at``, pauses next: every remaining
-        unit with no stream decoding; otherwise the first of equal-cost groups of the rest, each at most a gap
-        less the next decode round (``layer_groups``), planned again every round from the measured costs, this
-        chunk's measured progress and the batch now decoding. The pause changes no kernel, so it may follow load."""
+        """Pick the next chunk pause while streams decode.
+
+        Account for the next decode round, this chunk's measured progress and the current decode batch.
+        The pause changes no kernel, so it may follow load. With no decoders, the caller runs all units.
+        """
         from tensorfold.cuda.geometry import group_target, layer_groups
-        e = self.e
-        if not self.streams:
-            return e.units
         cost = self.costs.predict(rows)
         if at:                                      # the first group has no measurements yet
             _, marks = self.timing
