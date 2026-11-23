@@ -25,6 +25,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import os
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -91,11 +92,18 @@ def mailbox_bytes(world: int, capacity: int) -> int:
 
 @lru_cache(maxsize=1)
 def extension():
+    import torch
     from tensorfold.cuda import build
 
     source = Path(__file__).with_name("small_gather.cu")
-    digest = hashlib.sha256(source.read_bytes()).hexdigest()[:20]
-    module = build.load("tf_small_gather_" + digest, [str(source)], need=(7, 0), extra_cuda_cflags=["-O3"],
+    sources = [str(source)]
+    if sys.platform == "linux" and torch.cuda.get_device_capability() == (7, 0):
+        from .sm70.source_cache import stage_sources
+
+        # Repacked installations can give identical CUDA input a newer mtime.
+        sources = stage_sources([source])
+    digest = hashlib.sha256(Path(sources[0]).read_bytes()).hexdigest()[:20]
+    module = build.load("tf_small_gather_" + digest, sources, need=(7, 0), extra_cuda_cflags=["-O3"],
                         extra_cflags=["-O3"])
     if module.SmallGather.max_capacity != MAX_CAPACITY or module.SmallGather.max_bulk != MAX_BULK:
         raise RuntimeError("small all-gather native capacity ceiling differs from its Python contract")
