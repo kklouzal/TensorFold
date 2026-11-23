@@ -13,7 +13,7 @@ void gguf_prefill_transcode_sm70(torch::Tensor, torch::Tensor, int64_t, int64_t,
                                  std::optional<torch::Tensor>, torch::Tensor, torch::Tensor, int64_t, int64_t,
                                  int64_t, int64_t, int64_t, int64_t, torch::Tensor);
 void ds41_lattice_rows(const torch::Tensor&, torch::Tensor, torch::Tensor, int64_t);
-void ds41_lattice_tile_lists(const torch::Tensor&, torch::Tensor, torch::Tensor, int64_t, int64_t);
+void ds41_lattice_prepare_tiles(const torch::Tensor&, torch::Tensor, torch::Tensor, torch::Tensor, int64_t, int64_t);
 void ds41_lattice_swiglu(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&,
                          torch::Tensor, double);
 void ds41_lattice_combine(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, torch::Tensor, int64_t);
@@ -23,7 +23,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("variant_name", &ds41kern::variant_name_op);
   m.def("transcode", &gguf_prefill_transcode_sm70);
   m.def("rows", &ds41_lattice_rows);
-  m.def("tile_lists", &ds41_lattice_tile_lists);
+  m.def("prepare_tiles", &ds41_lattice_prepare_tiles);
   m.def("swiglu", &ds41_lattice_swiglu);
   m.def("combine", &ds41_lattice_combine);
 }

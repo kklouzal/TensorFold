@@ -171,17 +171,16 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     device = x.device
     flat = torch.where(probabilities.reshape(-1) != 0, ids.reshape(-1), experts_n).to(torch.int32)
     ordered, order = torch.sort(flat, stable=True)
-    offsets = torch.searchsorted(ordered, torch.arange(experts_n + 1, dtype=torch.int32, device=device),
-                                 out_int32=True)
-    valid = offsets[experts_n:]
     rows = torch.empty(routes, dtype=torch.int32, device=device)
     inverse = torch.empty(routes, dtype=torch.int32, device=device)
     ext.rows(order, rows, inverse, TOP)
     tile = workspace.tile
     plan = [(first, min(tile, experts_n - first)) for first in range(0, experts_n, tile)]
+    offsets = torch.empty(experts_n + 1, dtype=torch.int32, device=device)
     lists = torch.empty(len(plan) * tile, dtype=torch.int32, device=device)
     counts = torch.empty(len(plan), dtype=torch.int32, device=device)
-    ext.tile_lists(offsets, lists, counts, experts_n, tile)
+    ext.prepare_tiles(ordered, offsets, lists, counts, experts_n, tile)
+    valid = offsets[experts_n:]
     lists = lists.view(len(plan), tile)
     weights = probabilities.reshape(-1).contiguous()
 

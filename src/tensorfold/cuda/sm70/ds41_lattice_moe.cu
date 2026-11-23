@@ -12,6 +12,7 @@
 #include <cuda_fp16.h>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 
 namespace {
 
@@ -24,18 +25,60 @@ __global__ void rows_kernel(const int64_t* order, int32_t* rows, int32_t* invers
   inverse[o] = int32_t(p);
 }
 
-// Per tile of `tile` experts: the local indices of its experts that have routes, ascending (patch 140
-// _pf_tile_lists). One warp-sized sequential scan per tile (<= 384 experts).
-__global__ void tile_lists_kernel(const int32_t* offsets, int32_t* lists, int32_t* counts, int experts, int tile) {
-  const int t = blockIdx.x;
-  if (threadIdx.x != 0) return;
-  int used = 0;
-  for (int local = 0; local < tile; ++local) {
-    const int e = t * tile + local;
-    if (e >= experts) break;
-    if (offsets[e + 1] > offsets[e]) lists[t * tile + used++] = local;
+__device__ __forceinline__ int first_route(const int32_t* ordered, int routes, int expert) {
+  int low = 0, high = routes;
+  while (low < high) {
+    const int mid = low + (high - low) / 2;
+    if (ordered[mid] < expert)
+      low = mid + 1;
+    else
+      high = mid;
   }
-  counts[t] = used;
+  return low;
+}
+
+constexpr int kTileWarps = 4, kTileThreads = 32 * kTileWarps;
+
+// One CTA owns each tile's offsets and compact ascending list. Presence can
+// be tested at the first route, so no CTA needs another CTA's offsets.
+__global__ void prepare_tiles_kernel(const int32_t* ordered, int routes, int32_t* offsets, int32_t* lists,
+                                      int32_t* counts, int experts, int tile) {
+  const int first = int(blockIdx.x) * tile;
+  const int span = min(tile, experts - first);
+  const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+  __shared__ int warp_counts[kTileWarps];
+  int used = 0;
+  for (int base = 0; base < span;) {
+    const int chunk = min(kTileThreads, span - base);
+    bool active = false;
+    if (int(threadIdx.x) < chunk) {
+      const int expert = first + base + int(threadIdx.x);
+      const int position = first_route(ordered, routes, expert);
+      offsets[expert] = position;
+      active = position < routes && ordered[position] == expert;
+    }
+    const unsigned mask = __ballot_sync(0xffffffffU, active);
+    if (!lane) warp_counts[warp] = __popc(mask);
+    __syncthreads();
+    int earlier = 0, total = 0;
+#pragma unroll
+    for (int w = 0; w < kTileWarps; ++w) {
+      const int count = warp_counts[w];
+      if (w < warp) earlier += count;
+      total += count;
+    }
+    if (active) {
+      const int before_lane = __popc(mask & ((1U << lane) - 1));
+      lists[first + used + earlier + before_lane] = base + int(threadIdx.x);
+    }
+    used += total;
+    base += chunk;
+    if (base < span) __syncthreads();
+  }
+  if (threadIdx.x == 0) {
+    counts[blockIdx.x] = used;
+    if (blockIdx.x + 1 == gridDim.x) offsets[experts] = first_route(ordered, routes, experts);
+  }
 }
 
 // hidden[p] = fp16((silu(min(g, L)) * clamp(u, -L, L)) * w[order[p]]) for p < offsets[E]; proj rows are gate|up
@@ -105,18 +148,23 @@ void ds41_lattice_rows(const torch::Tensor& order, torch::Tensor rows, torch::Te
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-void ds41_lattice_tile_lists(const torch::Tensor& offsets, torch::Tensor lists, torch::Tensor counts, int64_t experts,
-                             int64_t tile) {
-  same_device(offsets, lists);
-  same_device(offsets, counts);
-  const int64_t tiles = (experts + tile - 1) / tile;
-  TORCH_CHECK(offsets.scalar_type() == torch::kInt && lists.scalar_type() == torch::kInt &&
-                  counts.scalar_type() == torch::kInt && offsets.numel() >= experts + 1 &&
-                  lists.numel() == tiles * tile && counts.numel() == tiles && tile > 0,
-              "ds41 lattice MoE tile lists: geometry");
-  const c10::cuda::CUDAGuard guard(offsets.device());
-  tile_lists_kernel<<<unsigned(tiles), 32, 0, at::cuda::getCurrentCUDAStream()>>>(
-      offsets.data_ptr<int32_t>(), lists.data_ptr<int32_t>(), counts.data_ptr<int32_t>(), int(experts), int(tile));
+void ds41_lattice_prepare_tiles(const torch::Tensor& ordered, torch::Tensor offsets, torch::Tensor lists,
+                                torch::Tensor counts, int64_t experts, int64_t tile) {
+  constexpr int max_index = std::numeric_limits<int>::max();
+  TORCH_CHECK(experts > 0 && experts <= max_index && tile > 0 && tile <= max_index && ordered.numel() <= max_index,
+              "ds41 lattice MoE prepare tiles: geometry");
+  const int64_t tiles = 1 + (experts - 1) / tile;
+  for (const torch::Tensor* tensor : std::initializer_list<const torch::Tensor*>{&ordered, &offsets, &lists, &counts}) {
+    same_device(ordered, *tensor);
+    TORCH_CHECK(tensor->scalar_type() == torch::kInt && tensor->is_contiguous(),
+                "ds41 lattice MoE prepare tiles: contiguous int32 tensors");
+  }
+  TORCH_CHECK(offsets.numel() == experts + 1 && lists.numel() == tiles * tile && counts.numel() == tiles,
+              "ds41 lattice MoE prepare tiles: output sizes");
+  const c10::cuda::CUDAGuard guard(ordered.device());
+  prepare_tiles_kernel<<<unsigned(tiles), kTileThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+      ordered.data_ptr<int32_t>(), int(ordered.numel()), offsets.data_ptr<int32_t>(), lists.data_ptr<int32_t>(),
+      counts.data_ptr<int32_t>(), int(experts), int(tile));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
