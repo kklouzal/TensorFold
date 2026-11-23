@@ -60,3 +60,29 @@ def test_rotorquant_row_adapter_keeps_masked_codec_and_basis_replay():
         assert torch.equal(turned.view(torch.int16), want_turned.view(torch.int16))
         assert torch.equal(original.view(torch.int16), want_original.view(torch.int16))
         assert cache.status.tolist() == [0, -2]
+
+
+def test_gathered_attention_retains_pv_bits_until_inverse_rotation():
+    from tensorfold.families.deepseek_v4.cuda.kernels.attention_ops import _attend_fused
+
+    query = torch.zeros(1, 1, 512, dtype=torch.float16, device="cuda")
+    keys = torch.zeros(1, 128, 512, dtype=torch.float16, device="cuda")
+    keys[0, -2] = 1
+    keys[0, -1] = 0.5
+    unused = torch.ones(1, 128, dtype=torch.bool, device="cuda")
+    unused[0, -2:] = False
+    sink = torch.zeros(1, dtype=torch.float32, device="cuda")
+    scores = torch.empty(1, 1, 128, dtype=torch.float32, device="cuda")
+    legacy, rotated = torch.empty_like(query), torch.empty_like(query, dtype=torch.float32)
+    for output in (legacy, rotated):
+        _attend_fused(query, keys, unused, 512**-0.5, sink, output, scores)
+    probability = torch.tensor(1 / 3, dtype=torch.float16).item()
+    assert torch.equal(rotated, torch.full_like(rotated, probability * 1.5))
+    assert torch.equal(legacy, rotated.half())
+    assert not torch.equal(legacy.float(), rotated)
+
+    cache = RotorCache("cuda")
+    result = cache.rotate(rotated, torch.ones(1, dtype=torch.bool, device="cuda"), 3, inverse=True)
+    expected = torch.empty_like(query)
+    native.rotate(rotated, expected, codec=5, inverse=True)
+    assert result.dtype == torch.float16 and torch.equal(result.view(torch.int16), expected.view(torch.int16))

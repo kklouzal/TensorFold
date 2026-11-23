@@ -5,7 +5,7 @@ key buffer) + cuBLAS Q.K^T + ``_sink_softmax`` + cuBLAS P.K: one token per CTA s
 forward's latents or the slot ring) and its 512 selected packed rows straight into m8n8k4 fragments; scores and
 outputs stay in registers. Legacy compressed rows decode exactly as ``kv_pack.unpack_c_row``. RotorQuant
 signed64-norm4 windows and compressed rows decode together in their stored basis. In that mode the caller supplies
-rotated queries and receives rotated output.
+rotated FP16 queries and receives rotated FP32 output.
 
 Numerics: FP16 keys and the FP16 probability boundary are patch 87's; the score dot, the softmax sum and P.K
 accumulate in FP32 in a different order than cuBLAS (the reference's P.K accumulation is cuBLAS's), so outputs
@@ -54,16 +54,16 @@ def prepare():
 
 def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
            layout=None, source=None, topk=None, out=None):
-    """Sparse attention output [T, 8, 512] FP16 (``mu_packed.attend``'s contract and operands)."""
+    """Sparse attention output [T, 8, 512], FP32 in the RotorQuant basis or legacy FP16."""
+    rotor = window_ring.dtype == torch.uint8
     if out is None:
-        out = torch.empty_like(query)
+        out = torch.empty_like(query, dtype=torch.float32) if rotor else torch.empty_like(query)
     compressed = cache is not None
     if compressed != (block_table is not None) or compressed != (topk is not None):
         raise ValueError("compressed sparse attention needs cache, block table and top-512 positions together")
     if compressed:
         ratio, _rows, c_offset, _i = layout.regions[source]
         block_size = layout.block_size
-        rotor = window_ring.dtype == torch.uint8
         if layout.rotorquant != rotor:
             raise ValueError("compressed row format must match the window-ring mode")
         compressed_row_bytes = layout.compressed_row_bytes

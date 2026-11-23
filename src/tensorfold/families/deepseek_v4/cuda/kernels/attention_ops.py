@@ -1038,7 +1038,10 @@ def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
         BLOCK=triton.next_power_of_2(width),
         num_warps=4,
     )
-    torch.bmm(probs, keys, out=output)
+    if output.dtype == torch.float32:
+        torch.bmm(probs, keys, out=output, out_dtype=torch.float32)
+    else:
+        torch.bmm(probs, keys, out=output)
 
 
 def attend_paged_latents(

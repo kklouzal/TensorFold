@@ -36,7 +36,8 @@ class RotorCache:
 
     def rotate(self, values, valid, layer, *, inverse=False):
         source = torch.where(valid[:, None, None], values, 0)
-        output = torch.empty_like(source)
+        # The attention result keeps its FP32 PV accumulation until inverse rotation.
+        output = torch.empty_like(source, dtype=torch.float16 if inverse else values.dtype)
         native.rotate(source, output, codec=FORMAT.codec, inverse=inverse, status=self.status, layer=layer,
                       trap_on_error=True)
         return output

@@ -120,7 +120,8 @@ def test_fused_rotor_window_matches_explicit_decode_on_replay():
         packed_window.copy_(window_bytes)
         want = fused((query, positions, step, req_slot, ring_half, window_half, sink), kw)
         graph.replay()
-        assert torch.equal(actual.view(torch.int16), want.view(torch.int16))
+        assert actual.dtype == torch.float32
+        assert torch.equal(actual.half().view(torch.int16), want.view(torch.int16))
 
     with pytest.raises(RuntimeError, match="values must match the window-ring format"):
         fused((query, positions, step, req_slot, packed_ring, window, sink), kw)
@@ -141,8 +142,9 @@ def test_fused_rotor_signed64_scale_word_spans_128_coordinates():
     centroid = torch.tensor([0x402EE2BF], dtype=torch.int32, device=query.device).view(torch.float32)
     decoded = (centroid * scales).half().repeat_interleave(128)
     # There is one active key with score zero and one equally weighted sink.
-    expected = (decoded * 0.5).expand_as(actual)
-    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+    expected = (decoded.float() * 0.5).expand_as(actual)
+    assert actual.dtype == torch.float32
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
 
 
 @pytest.mark.parametrize("source", [2, 20])
@@ -171,7 +173,9 @@ def test_fused_rotor_paged_latent_matches_single_selected_key(source):
     topk[:, 0] = newest.int()
     topk[:, 1] = newest.int() + 1  # a causally future key must be masked
     kw = dict(cache=cache, block_table=table, layout=layout, source=source, topk=topk)
-    actual = fused((query, positions, step, req_slot, packed_ring, packed_window, sink), kw)
+    out = torch.full_like(query, float("nan"), dtype=torch.float32)
+    actual = fused((query, positions, step, req_slot, packed_ring, packed_window, sink), kw, out=out)
+    assert actual is out
 
     expected = torch.zeros_like(actual)
     requests = step.token_req.tolist()
@@ -183,13 +187,43 @@ def test_fused_rotor_paged_latent_matches_single_selected_key(source):
         page = page_ids[req][index // per]
         if page >= 0:
             probability = torch.tensor(1 / (min(pos + 1, 128) + 2), device=query.device).half()
-            expected[row] = (decoded[page, index % per].float() * probability.float()).half()
-    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+            expected[row] = decoded[page, index % per].float() * probability.float()
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
 
     with pytest.raises(ValueError, match="compressed row format must match"):
         fused((query, positions, step, req_slot, packed_ring, packed_window, sink), legacy)
     with pytest.raises(ValueError, match="compressed row format must match"):
         fused(args, kw)
+
+
+def test_fused_rotor_pv_retains_fp32_cancellation_residual():
+    args, kw = build([(0, 3)], compressed=False, seed=99)
+    query, positions, step, req_slot, ring, window, sink = args
+    query.zero_()
+    sink.zero_()
+    step.valid[-1] = False
+
+    packed_ring = torch.full((*ring.shape[:-1], 272), 255, dtype=torch.uint8, device=query.device)
+    packed = torch.full((len(window), 272), 255, dtype=torch.uint8, device=query.device)
+    # All coordinates in the first two rows use opposite extremal centroids.
+    # The two exact scales make the reconstructed FP16 values 2.732421875 and -2.7265625.
+    packed[1, :256].zero_()
+    scales = packed[:, 256:].view(torch.float32)
+    scales[0].fill_(1.0)
+    scales[1].fill_(1.0 - 2.0**-9)
+    operands = (query, positions, step, req_slot, packed_ring, packed, sink)
+    with pytest.raises(RuntimeError, match="be FP32 for RotorQuant"):
+        fused(operands, kw, out=torch.empty_like(query))
+    with pytest.raises(RuntimeError, match="FP16 for legacy"):
+        fused(args, kw, out=torch.empty_like(query, dtype=torch.float32))
+
+    actual = fused(operands, kw)
+    expected = torch.zeros_like(actual)
+    probability = torch.tensor(1 / 3, dtype=torch.float16, device=query.device).float()
+    expected[0].fill_(2.732421875 * 0.5)
+    expected[1] = (2.732421875 - 2.7265625) * probability
+    assert not torch.equal(expected[1], expected[1].half().float())
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
 
 
 @pytest.mark.parametrize("requests,compressed", [([(127, 1)], True),

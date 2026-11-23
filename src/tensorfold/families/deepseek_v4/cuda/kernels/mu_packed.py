@@ -656,12 +656,13 @@ def attend(
     query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
     layout=None, source=None, topk=None, tokens_per_pass=64,
 ):
-    """Patch 87's _attend without its vLLM glue: sparse attention output [T, heads, 512] FP16.
+    """Sparse attention with FP16 legacy output or FP32 RotorQuant output before inverse rotation.
 
     Per pass of tokens_per_pass tokens: gather_attention (window keys from `window` / the slot ring,
     compressed keys unpacked from the token's own pages), then attention_ops._attend_fused (scale 512**-0.5,
     attn_sink; VLLM_V41_ATTN_FUSED=1, the production default)."""
-    result = torch.empty_like(query)
+    dtype = torch.float32 if window_ring.dtype == torch.uint8 else query.dtype
+    result = torch.empty_like(query, dtype=dtype)
     count = topk.shape[1] if cache is not None else 0
     width = WINDOW + count
     for first in range(0, query.shape[0], tokens_per_pass):
