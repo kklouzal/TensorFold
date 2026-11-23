@@ -48,15 +48,15 @@ def test_rotorquant_row_adapter_keeps_masked_codec_and_basis_replay():
         source = source.unsqueeze(1)
         codes = torch.empty(count, 1, 256, dtype=torch.uint8, device="cuda")
         scale = torch.empty(count, 1, 4, dtype=torch.float32, device="cuda")
-        native.encode(source, codes, scale, codec=5)
+        native.encode(source, codes, scale, codec=3)
         assert packed.shape == (count, 272)
         assert torch.equal(packed[:, :256], codes[:, 0])
         assert torch.equal(packed[:, 256:], scale[:, 0].view(torch.uint8))
         query = queries.clone()
         query[~valid] = 0
         want_turned, want_original = torch.empty_like(query), torch.empty_like(query)
-        native.rotate(query, want_turned, codec=5)
-        native.rotate(want_turned, want_original, codec=5, inverse=True)
+        native.rotate(query, want_turned, codec=3)
+        native.rotate(want_turned, want_original, codec=3, inverse=True)
         assert torch.equal(turned.view(torch.int16), want_turned.view(torch.int16))
         assert torch.equal(original.view(torch.int16), want_original.view(torch.int16))
         assert cache.status.tolist() == [0, -2]

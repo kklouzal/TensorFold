@@ -67,10 +67,10 @@ def test_deepseek_q4_and_yarn_flags_are_family_bound(tmp_path, monkeypatch):
     family = families.detect(tmp_path)
     monkeypatch.setattr(Geometry, "from_config", classmethod(lambda cls, raw: cls()))
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--backend", "cuda", "--tp", "8",
-                                          "--master", "127.0.0.1", "--kv-dtype", "rotorquant-signed64-norm4", "--yarn-factor", "2"])
+                                          "--master", "127.0.0.1", "--kv-dtype", "rotorquant-iso64-norm4", "--yarn-factor", "2"])
     cli._check_serve_options(args, family, "cuda", tmp_path)
     rope = deepseek_v4.rope_parameters(tmp_path, args.yarn_factor)
-    assert (args.kv_dtype, rope.factor, rope.context_limit) == ("rotorquant-signed64-norm4", 2, 131_072)
+    assert (args.kv_dtype, rope.factor, rope.context_limit) == ("rotorquant-iso64-norm4", 2, 131_072)
     assert deepseek_v4.rope_parameters(tmp_path).factor == 16
     for invalid in (0.5, float("inf"), float("nan")):
         args.yarn_factor = invalid
@@ -107,9 +107,9 @@ def test_deepseek_gguf_keeps_its_native_default_and_accepts_q4_yarn2(tmp_path, m
                "--no-update-check"]
     parser = cli.build_parser()
     assert cli.cmd_serve(parser.parse_args(command)) == 0
-    assert cli.cmd_serve(parser.parse_args([*command, "--kv-dtype", "rotorquant-signed64-norm4", "--yarn-factor", "2",
+    assert cli.cmd_serve(parser.parse_args([*command, "--kv-dtype", "rotorquant-iso64-norm4", "--yarn-factor", "2",
                                            "--context", "65536"])) == 0
-    assert supplied == [("bf16", None, 1_048_576), ("rotorquant-signed64-norm4", 2.0, 65_536)]
+    assert supplied == [("bf16", None, 1_048_576), ("rotorquant-iso64-norm4", 2.0, 65_536)]
 
 
 @pytest.mark.parametrize("fault", [False, True])

@@ -90,9 +90,9 @@ def encode_rotor_rows(rows):
     n = matrix.shape[0]
     codes = torch.empty(n, 1, 256, dtype=torch.uint8, device=rows.device)
     scales = torch.empty(n, 1, 4, dtype=torch.float32, device=rows.device)
-    codec.encode(matrix, codes, scales, codec=5)
+    codec.encode(matrix, codes, scales, codec=3)
     decoded = torch.empty_like(matrix)
-    codec.decode(codes, scales, decoded, codec=5)
+    codec.decode(codes, scales, decoded, codec=3)
     wire = torch.cat((codes.view(n, 256), scales.view(torch.uint8).view(n, 16)), dim=1)
     return wire.reshape(*rows.shape[:-1], 272), decoded.view_as(rows)
 
@@ -126,7 +126,7 @@ def test_fused_rotor_window_matches_explicit_decode_on_replay():
         fused((query, positions, step, req_slot, packed_ring, window, sink), kw)
 
 
-def test_fused_rotor_signed64_scale_word_spans_128_coordinates():
+def test_fused_rotor_iso64_scale_word_spans_128_coordinates():
     args, kw = build([(0, 1)], compressed=False, seed=58)
     query, positions, step, req_slot, ring, window, sink = args
     query.zero_()

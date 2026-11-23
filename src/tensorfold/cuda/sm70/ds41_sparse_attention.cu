@@ -20,7 +20,7 @@
 //   position in this step) or the request's slot ring; compressed keys are the packed rows decoded exactly as
 //   kv_pack.unpack_c_row (E2M1 x E4M3 products are exact in FP16). The FP16 key values and the FP16
 //   probability boundary are the reference's; FP32 summation orders differ (dot, softmax sum, P.K).
-//   With RotorQuant signed64-norm4, both caches contain codec 5 rows. Q and the result are in the
+//   With RotorQuant iso64-norm4, both caches contain codec 3 rows. Q and the result are in the
 //   same rotated basis; the FP16 QK and PV key fragments are centroid * scale rounded once.
 //   One token per CTA (row-wise, batch invariant), deterministic.
 #include <cuda_fp16.h>
@@ -38,7 +38,7 @@ namespace ds41_sparse_attention {
 constexpr int kHeads = 8, kDim = 512, kWindow = 128, kRing = 128, kWarps = 4, kThreads = 128;
 constexpr int kQLd = kDim + 8;  // halves per shared query row
 constexpr int kCodeBytes = kDim / 2, kLegacyRow = kCodeBytes + kDim / 16;
-constexpr int kRotorCodec = 5, kRotorGroup = 128, kRotorTable = 16;
+constexpr int kRotorCodec = 3, kRotorGroup = 128, kRotorTable = 16;
 constexpr int kRotorRow = kCodeBytes + sizeof(uint32_t) * (kDim / kRotorGroup);
 static_assert(kRotorRow == 272 && kRotorRow % 16 == 0 && kLegacyRow == 288 && kLegacyRow % 16 == 0);
 

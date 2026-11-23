@@ -367,7 +367,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                            "fp32 scale per 128 values (all quantized formats change output; Flash Next CUDA). "
                            "Gemma 4 on eight V100s (--tp 8): bf16 (FP16 caches), rotorquant8-norm or "
                            "rotorquant-iso64-norm4-h64 for its target full-attention caches; its sliding rings stay FP16. "
-                           "DeepSeek-V4.1 on eight V100s supports rotorquant-signed64-norm4 for shared window and "
+                           "DeepSeek-V4.1 on eight V100s supports rotorquant-iso64-norm4 for shared window and "
                            "compressed attention KV. "
                            "GGUF/SM70 supports fp16, int8, rotorquant-signed128-4, rotorquant-signed64-norm4, "
                            "rotorquant8(-norm), rotorquant-planar4/iso4/iso64-norm4(-h64) and the compact "

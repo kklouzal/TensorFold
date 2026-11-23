@@ -16,7 +16,7 @@ values bit for bit at a fraction of the bytes:
   compressed row (512): 256 B nibbles + 32 B E4M3 scales  = 288 B
   index row      (128):  64 B nibbles +  4 B scale exponents = 68 B
 
-The optional SM70 RotorQuant window and compressed latents share codec 5's
+The optional SM70 RotorQuant window and compressed latents share codec 3's
 layout (256 B nibbles + four FP32 scales), in its rotated basis.
 """
 
@@ -98,7 +98,7 @@ def unpack_c_row(row_ptr):
 
 @jit
 def unpack_rotor_row(row_ptr, valid):
-    """Codec 5 decoded to FP16 in its rotated basis."""
+    """Codec 3 decoded to FP16 in its rotated basis."""
     j = tl.arange(0, ROTOR_DIM)
     byte = tl.load(row_ptr + j // 2, valid, 0).to(tl.int32)
     code = (byte >> (4 * (j % 2))) & 15
