@@ -27,6 +27,8 @@
 //    capturable in CUDA graphs; the persistent grids query the occupancy once per process (one device type);
 //  * Q8_1 / quantize_q8_1_warp / sign_mask / the codebooks come from onecat_ds41_dp4a.cuh (the same
 //    upstream text); the non-fused gate/up variants use v41_swiglu_q8's arithmetic over all M x 6 routes.
+//    Fused and non-fused SwiGLU write the same Q8 codes and rounded scale. EM3 down reads only those
+//    fields, so it uses +0 for the unused high half of ds.
 //
 // His notes (patch 240):
 // EM2 runs at ~1.9x the DRAM byte floor on the V100 without reading extra
@@ -455,7 +457,7 @@ __device__ __forceinline__ void gate_up_body(
       const int route = s_route[j];
       const float value = __half2float(__float2half_rn(v41_swiglu(
           __half2float(sg[j * ROWS + r]), __half2float(su[j * ROWS + r]), __ldg(probabilities + route))));
-      quantize_q8_1_warp(down_in + int64_t(route) * 18 + (bx * ROWS + b * 32) / 32, value);
+      quantize_q8_1_warp<false>(down_in + int64_t(route) * 18 + (bx * ROWS + b * 32) / 32, value);
     }
   }
 }
@@ -664,7 +666,7 @@ __global__ void swiglu_q8_kernel(Q8_1* out, const half* projection, const float*
   const float gate = __half2float(projection[int64_t(route) * 1152 + col]);
   const float up = __half2float(projection[int64_t(route) * 1152 + 576 + col]);
   const float value = __half2float(__float2half_rn(v41_swiglu(gate, up, probability)));
-  quantize_q8_1_warp(out + route * 18 + col / 32, value);
+  quantize_q8_1_warp<false>(out + route * 18 + col / 32, value);
 }
 
 // ---- variants and launch helpers (shared by the torch ops and the standalone harness) ----

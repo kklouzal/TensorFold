@@ -5,7 +5,7 @@
 // follow ggml-org/llama.cpp ggml-cuda/vecdotq.cuh and quantize.cu (MIT).
 // Changes: only the DeepSeek-V4.1 IQ2_XXS(16)/IQ2_XS(17)/IQ1_M(29) readers
 // are kept (LatticeDot<22>::sign_mask became the free sign_mask); namespace
-// renamed. Every arithmetic expression is unchanged.
+// renamed. The default quantizer and integer dots retain the original math.
 #pragma once
 #include <cuda_fp16.h>
 #include <cstdint>
@@ -19,17 +19,19 @@ struct Q8_1 {
 static_assert(sizeof(Q8_1) == 36);
 
 // One full warp quantizes one 32-value group (all 32 lanes participate).
+// Consumers that read only qs and the low scale may store +0 in the high half.
+template <bool WithSum = true>
 __device__ __forceinline__ void quantize_q8_1_warp(Q8_1* out, float value) {
   const int lane = threadIdx.x % 32;
   float maximum = fabsf(value), sum = value;
 #pragma unroll
   for (int offset = 16; offset; offset >>= 1) {
     maximum = fmaxf(maximum, __shfl_xor_sync(0xffffffff, maximum, offset));
-    sum += __shfl_xor_sync(0xffffffff, sum, offset);
+    if constexpr (WithSum) sum += __shfl_xor_sync(0xffffffff, sum, offset);
   }
   const float d = maximum / 127.f;
   out->qs[lane] = maximum == 0.f ? 0 : int8_t(roundf(value / d));
-  if (!lane) out->ds = __floats2half2_rn(d, sum);
+  if (!lane) out->ds = __floats2half2_rn(d, WithSum ? sum : 0.f);
 }
 
 // Requires 2-byte alignment (original GGUF blocks are even-sized).
