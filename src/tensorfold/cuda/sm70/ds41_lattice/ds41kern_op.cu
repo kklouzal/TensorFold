@@ -27,10 +27,10 @@ namespace ds41kern {
 using turbomind::gemm::Kernel;
 constexpr int kVariants = 5;
 template <int Type, int Group>
-Kernel* make_variant(int v);
-template <> Kernel* make_variant<16, 32>(int v);
-template <> Kernel* make_variant<17, 16>(int v);
-template <> Kernel* make_variant<29, 16>(int v);
+Kernel* make_variant(int v, bool lookahead);
+template <> Kernel* make_variant<16, 32>(int v, bool lookahead);
+template <> Kernel* make_variant<17, 16>(int v, bool lookahead);
+template <> Kernel* make_variant<29, 16>(int v, bool lookahead);
 }  // namespace ds41kern
 
 namespace {
@@ -57,21 +57,29 @@ int lattice_type_index(int64_t decoder) { return decoder == 16 ? 0 : decoder == 
 DataType stat_type(int64_t decoder) { return decoder == 29 ? kUint16 : kUint32; }
 
 std::mutex g_mutex;
-std::array<std::array<std::array<std::unique_ptr<Kernel>, ds41kern::kVariants>, kTypes>, kMaxDevices>
-    g_kernels;
+using KernelCache =
+    std::array<std::array<std::array<std::unique_ptr<Kernel>, ds41kern::kVariants>, kTypes>, kMaxDevices>;
+KernelCache g_kernels;
+KernelCache g_lookahead_kernels;
 
-Kernel* get_kernel(int device, int64_t decoder, int64_t variant) {
+bool production_lookahead(int64_t variant, int64_t n, int64_t k) {
+  // The production gate/up and down widths are full K tiles for every
+  // registered geometry. Retain the original pipeline for generic shapes.
+  return variant < 2 ? n == 1152 && k == 5120 : n == 5120 && k == 576;
+}
+
+Kernel* get_kernel(int device, int64_t decoder, int64_t variant, bool lookahead = false) {
   TORCH_CHECK(device >= 0 && device < kMaxDevices, "ds41kern: device index");
   TORCH_CHECK(variant >= 0 && variant < ds41kern::kVariants, "ds41kern: variant ", variant,
               " out of range [0, ", ds41kern::kVariants, ")");
   const int t = type_slot(decoder);
   std::lock_guard<std::mutex> lock(g_mutex);
-  auto& slot = g_kernels[device][t][variant];
+  auto& slot = (lookahead ? g_lookahead_kernels : g_kernels)[device][t][variant];
   if (!slot) {
     // KernelImpl's constructor queries / sets function attributes on the current device.
-    Kernel* k = t == 0 ? ds41kern::make_variant<16, 32>(variant)
-              : t == 1 ? ds41kern::make_variant<17, 16>(variant)
-                       : ds41kern::make_variant<29, 16>(variant);
+    Kernel* k = t == 0 ? ds41kern::make_variant<16, 32>(variant, lookahead)
+              : t == 1 ? ds41kern::make_variant<17, 16>(variant, lookahead)
+                       : ds41kern::make_variant<29, 16>(variant, lookahead);
     TORCH_CHECK(k != nullptr, "ds41kern: variant ", variant, " not built");
     slot.reset(k);
   }
@@ -129,7 +137,7 @@ void lattice_gemm(torch::Tensor out, torch::Tensor input, torch::Tensor offsets,
   if (m == 0) return;
   const at::cuda::OptionalCUDAGuard device_guard(device_of(input));
   const auto stream = at::cuda::getCurrentCUDAStream();
-  Kernel* kernel = get_kernel(input.get_device(), decoder, variant);
+  Kernel* kernel = get_kernel(input.get_device(), decoder, variant, production_lookahead(variant, n, k));
 
   auto layouts = lattice_layouts((int)n, (int)k, decoder, (int)group_size);
   for (auto& layout : layouts) {
@@ -173,7 +181,7 @@ std::string variant_name(int64_t decoder, int64_t variant) {
 int64_t max_swizzle(int64_t decoder, int64_t variant, int64_t m, int64_t n, int64_t k,
                     int64_t num_experts) {
   const int device = c10::cuda::current_device();
-  return get_kernel(device, decoder, variant)
+  return get_kernel(device, decoder, variant, production_lookahead(variant, n, k))
       ->GetMaxSwizzle({(int)m, (int)n, (int)k, (int)num_experts});
 }
 
