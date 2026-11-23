@@ -246,7 +246,7 @@ class DS41Engine:
         from .graphs import DecodeGraphs, SlotPages
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
-        self._warm()
+        small_warm_rows = self._warm()
         with clock.phase("slab-join"):
             self.host_per_rank, self.host_slab = slab.finish()
         clock.add("slab", slab_started, time.perf_counter() - slab_started)
@@ -269,6 +269,9 @@ class DS41Engine:
         elif rank == 0:
             print("[tensorfold] DeepSeek-V4.1 SM70: eager decode (" +
                   ("graphs disabled)" if not graphs else "TENSORFOLD_DS41_ENGRAM_TRACE set)"), flush=True)
+        self.warm_large_unit_ms = None
+        if serve and slots > 1 and layers is None and capture:
+            self._warm_large(small_warm_rows)
         with clock.phase("pipes"):
             self.pipes = ControlPipes(self.comm.store, rank, tp, timeout_s=PIPE_TIMEOUT)
         if rank == 0 and sorted(self.pipes.piped()) != list(range(1, tp)):
@@ -308,7 +311,7 @@ class DS41Engine:
                     raise primary from cleanup
                 raise
 
-    def _warm(self):
+    def _warm(self) -> int:
         """Startup, every rank, no control frames: build the native extensions and compile the forward's Triton
         kernels on slot 0 (a prompt chunk past the grouped-experts and prefill-indexer thresholds, then one decode
         row), so the first request builds nothing. Slot 0 is reset by its next attach.
@@ -345,6 +348,52 @@ class DS41Engine:
                 self._warm_tower()
         torch.cuda.synchronize()
         clock.add("warm-forward", warm_started, time.perf_counter() - warm_started)
+        return rows
+
+    def _warm_large(self, small_rows: int) -> None:
+        """Sample one full prompt chunk for the concurrent decoder, before admission."""
+        import torch
+        from .target import BLOCK
+
+        rows = self.prompt_rows
+        if not 2 * small_rows <= rows <= MAX_TOKENS or rows >= self.context:
+            return
+        # Every rank starts with the same pool size and slot 0 was detached
+        # by the warm-up. Graph capture uses the unowned scratch slot.
+        if -(-(rows + 1) // BLOCK) > len(self.target.pool.free):
+            return
+        with self.timeline.phase("warm-large-anchor") as note, torch.inference_mode():
+            note[0] = f"{rows} rows"
+            self._attach(0, rows)
+            self.layer_marks = [] if self.rank == 0 else None
+            try:
+                self._step([(0, 0, rows)], [self.geometry.bos] * rows, [])
+            except BaseException as primary:
+                try:
+                    self._detach(0)
+                except BaseException as cleanup:
+                    from tensorfold.cleanup import raise_failures
+                    raise_failures(primary, (cleanup,))
+                raise
+            else:
+                self._detach(0)
+            finally:
+                marks, self.layer_marks = self.layer_marks, None
+            torch.cuda.synchronize()
+            if self.rank == 0:
+                (first, events), = marks
+                if first != 0 or len(events) != self.units + 1:
+                    raise RuntimeError("DeepSeek-V4.1 large prompt warm-up must time every unit")
+                self.warm_large_unit_ms = (rows, [a.elapsed_time(b) for a, b in zip(events, events[1:])])
+            # Leave the calibration's temporary allocations available to
+            # other CUDA users once its stream and slot-table writes retire.
+            torch.cuda.empty_cache()
+
+    def _new_unit_costs(self) -> UnitCosts:
+        costs = UnitCosts(*self.warm_unit_ms)
+        if self.warm_large_unit_ms is not None:
+            costs.add(*self.warm_large_unit_ms)
+        return costs
 
     def _warm_tower(self):
         """Every rank warms the tower at the supported patch-count bound through the full serving path.
@@ -804,7 +853,7 @@ class Decoder(PrefixOwner):
         self.split = None                            # (stream, chunk, next unit) of a paused chunk
         self.finishing = None                        # (stream, chunk, result) of a chunk whose last unit was launched
                                                      # (None, None, None) keeps only that round's launch ordering
-        self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
+        self.costs = engine._new_unit_costs()         # per-unit prompt cost model (CUDA events of past chunks)
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
         self.timing = None                           # (rows, per-group marks) of the chunk in flight
         self.timed = []                              # [(rows, marks)] of finished chunks, oldest first, until read

@@ -493,3 +493,61 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     e._warm()
     assert prompts[0] is False and prompts.count(True) == 1
     assert e.warm_unit_ms[1] == [2, 2]
+
+
+@pytest.mark.parametrize("rank,rows,context,pages,measure", [
+    (0, 8192, 65536, 129, True),
+    (7, 8192, 65536, 129, True),
+    (0, 511, 65536, 129, False),  # less than twice the small warm-up
+    (0, 8192, 8192, 129, False),  # no context room for a reply
+    (0, 8192, 65536, 128, False),  # no physical page for a reply
+    (0, 8193, 65536, 129, False),  # outside the bounded startup sample
+])
+def test_large_startup_cost_anchor_is_scoped_and_retires_its_slot(monkeypatch, rank, rows, context, pages, measure):
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from tensorfold.families.deepseek_v4.cuda.startup import Timeline
+
+    e = object.__new__(DS41Engine)
+    e.rank, e.geometry, e.units = rank, SimpleNamespace(bos=10), 2
+    e.prompt_rows, e.context = rows, context
+    e.target = SimpleNamespace(pool=SimpleNamespace(free=list(range(pages))))
+    e.timeline, e.layer_marks = Timeline(rank), None
+    e.warm_unit_ms, e.warm_large_unit_ms = (256, [2.0, 3.0]), None
+    calls = []
+
+    class Event:
+        def __init__(self, ms):
+            self.ms = ms
+
+        def elapsed_time(self, other):
+            assert "sync" in calls
+            return other.ms - self.ms
+
+    def step(entries, ids, logits):
+        assert entries == [(0, 0, rows)] and ids == [10] * rows and not logits
+        calls.append("step")
+        if rank == 0:
+            e.layer_marks.append((0, [Event(t) for t in (0.0, 32.0, 48.0)]))
+        else:
+            assert e.layer_marks is None
+
+    e._attach = lambda slot, count: calls.append(("attach", slot, count))
+    e._step = step
+    e._detach = lambda slot: calls.append(("detach", slot))
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: calls.append("sync"))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append("empty_cache"))
+
+    e._warm_large(256)
+    assert e.layer_marks is None
+    assert calls == ([("attach", 0, rows), "step", ("detach", 0), "sync", "empty_cache"] if measure else [])
+    assert bool(e.timeline.rows) is measure
+    if measure:
+        assert e.timeline.rows[0][0] == f"warm-large-anchor ({rows} rows)"
+    costs = e._new_unit_costs()
+    assert costs.small == e.warm_unit_ms
+    if measure and rank == 0:
+        assert costs.large == (rows, [32.0, 16.0])
+        assert costs.predict(rows) == [32.0, 16.0]
+        assert e._new_unit_costs() is not costs
+    else:
+        assert costs.large is None
