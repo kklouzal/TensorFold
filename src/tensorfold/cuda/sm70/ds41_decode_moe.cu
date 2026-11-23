@@ -331,6 +331,21 @@ __global__ __launch_bounds__(512) void prep_kernel(
   if (!lane) xd[row * 160 + group] = __fmul_rn(scale, 0.125f);
 }
 
+// IQ2 replicated tables repeat each entry at least twice. Each thread publishes
+// two adjacent copies from one compact entry; callers align the shared base to
+// 16 bytes and retain their existing CTA publication barrier.
+template <int Entries, int Copies>
+__device__ __forceinline__ void stage_replicated_table(uint2* table, const uint2* compact) {
+  static_assert(Copies >= 2 && Copies % 2 == 0 && sizeof(uint2) == 8);
+  constexpr int Pairs = Copies / 2;
+  for (int i = threadIdx.x; i < Entries * Pairs; i += blockDim.x) {
+    const uint2 entry = __ldg(compact + i / Pairs);
+    const auto address = uint32_t(__cvta_generic_to_shared(table + 2 * i));
+    asm volatile("st.shared.v4.b32 [%0], {%1, %2, %1, %2};" :: "r"(address), "r"(entry.x), "r"(entry.y)
+                 : "memory");
+  }
+}
+
 // Compact global tables -> this CTA's shared copies. IQ2: entry e of copy c at
 // e * RG + c (signs e * SR + c). IQ1_M with F: entry i (i = qs byte | qh nibble
 // << 8) = EM2's ((book[i & 2047] + bias(i >> 11)) ^ 0x80808080) words.
@@ -348,10 +363,15 @@ __device__ __forceinline__ void stage_tables(uint2* book, uint2* signs, const ui
     for (int i = threadIdx.x; i < BOOK / 2; i += blockDim.x)
       reinterpret_cast<uint4*>(book)[i] = __ldg(reinterpret_cast<const uint4*>(gbook) + i);
   } else {
-    for (int i = threadIdx.x; i < BOOK * RG; i += blockDim.x) book[i] = __ldg(gbook + i / RG);
+    stage_replicated_table<BOOK, RG>(book, gbook);
   }
-  if constexpr (Type != 29)
-    for (int i = threadIdx.x; i < 128 * SR; i += blockDim.x) signs[i] = __ldg(gsigns + i / SR);
+  if constexpr (Type != 29) {
+    if constexpr (SR == 1) {
+      for (int i = threadIdx.x; i < 128; i += blockDim.x) signs[i] = __ldg(gsigns + i);
+    } else {
+      stage_replicated_table<128, SR>(signs, gsigns);
+    }
+  }
 }
 template <int Type, int RG, int F>
 constexpr int table_entries() {
