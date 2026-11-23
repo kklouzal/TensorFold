@@ -146,7 +146,9 @@ def test_yarn_factor_two_changes_compressed_low_frequencies_only():
     assert torch.equal(prior[:, [0, 32]], actual[:, [0, 32]])
     assert actual[-1, 31] == prior[-1, 31] * 8
     angle = 16 * actual[-1, 31]
-    torch.testing.assert_close(actual[16, [31, 63]], torch.stack((angle.cos(), angle.sin())), rtol=0, atol=0)
+    expected = torch.tensor([math.cos(angle.item()), math.sin(angle.item())], dtype=torch.float32)
+    # The CPU polar kernel and scalar libm may round the FP32 phase one bit apart.
+    torch.testing.assert_close(actual[16, [31, 63]], expected, rtol=torch.finfo(torch.float32).eps, atol=0)
 
 
 @pytest.mark.parametrize("dim", [128, 512])
