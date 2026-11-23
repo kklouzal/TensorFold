@@ -640,6 +640,10 @@ This requests a 2× RoPE limit and admission window. It is **not a fit guarantee
 
 Qwen3.8 dense (MLX, EXL3 and NVFP4 checkpoints, one rank or two) and Qwen3.6 (CT NVFP4 and MLX) on CUDA read the same static YaRN policy: `--yarn-factor 4` takes the native 262,144 positions to 1,048,576 (the upstream cards' 1,000,000- and 1,010,000-token reach), and a checkpoint that declares YaRN brings its own factor. A default-RoPE checkpoint keeps native RoPE at 262,144 tokens when the flag is omitted. Qwen3.6 refuses an admitted window beyond a separate drafter's declared position limit; extended serial serving requires `--drafter none`. Only the policy, wiring and synthetic kernel checks have run; a full-model run at the extended window is **pending**. See the [27B](docs/recipes/qwen3.8-27b.md#context-and-yarn) and [Qwen3.6](docs/recipes/qwen3.6-moe.md#context-and-yarn) recipes.
 
+DeepSeek-V4.1-Flash-1017 supplies YaRN factor 16 and a model context limit of 1,048,576 tokens. The V100
+recipe follows these checkpoint settings and configures a 65,536-token admission window. See the
+[DeepSeek-V4.1 V100 recipe](docs/recipes/deepseek-v41-v100.md).
+
 CUDA omitted/0 context targets affordable native capacity. GLM's default target is a dense 2,051-token window; Nemotron's is 16,384; admission may lower them. MLX omitted context fits the metadata window to startup estimates, while 0 removes only the metadata cap. Use the **reported effective context** for client compaction.
 
 A slot includes engine-specific growth and draft rows: the observed 2,048-token Flash Next/MTP-4 setup had 2,053 cache slots, not exactly 2,048 allocated rows. Shared weights do not remove those per-slot costs.

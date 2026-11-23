@@ -47,9 +47,10 @@ registered Engram table.
 | `--no-graphs` | Eager decode, for A/B checks only. |
 | `--vision` | Image input (needs `mmproj_file` and `vision_bias_file` in `config.json`; see "Image input"). |
 
-The RotorQuant Q4 profile uses `--kv-dtype rotorquant-iso64-norm4-h64 --yarn-factor 2 --context 65536`.
-`/v1/stats` reports the effective `model.kv_dtype` and `model.yarn_factor`. Full-model quality and throughput
-for this profile are pending.
+The RotorQuant Q4 qualification uses `--kv-dtype rotorquant-iso64-norm4-h64 --context 65536` and follows
+the DeepSeek-V4.1-Flash-1017 checkpoint's positional settings. Its YaRN factor is 16 and its model context
+limit is 1,048,576 tokens. The serving profile admits 65,536 tokens per stream. `/v1/stats` reports the
+effective `model.kv_dtype` and `model.yarn_factor`. Full-model quality and throughput for this profile are pending.
 
 ## What runs
 
