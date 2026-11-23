@@ -19,6 +19,7 @@ import torch
 
 from .attention_ops import _e2m1_bits
 from . import mu_topk
+from .kv_pack import _index_exponent_word, index_exponents_aligned
 from .triton_utils import fma_dot, jit, tl, triton
 
 WORLD = 8
@@ -29,7 +30,8 @@ HEADS = 32
 @jit(do_not_specialize=["N_OUT", "TABLE_STRIDE"])
 def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, out, N_OUT, TABLE_STRIDE, RANK,
                   PAGE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RATIO: tl.constexpr, OFFSET: tl.constexpr,
-                  H: tl.constexpr, BN_: tl.constexpr, BLOCKS: tl.constexpr, WORLD_: tl.constexpr):
+                  H: tl.constexpr, BN_: tl.constexpr, BLOCKS: tl.constexpr, WORLD_: tl.constexpr,
+                  WORD_EXPONENTS: tl.constexpr = False):
     """Scores of token t over its request's key blocks RANK, RANK + WORLD, ... into out[t, j * BN + i] (block j of
     this rank); _pk_index_scores' per-block arithmetic over H heads."""
     t, part = tl.program_id(0), tl.program_id(1)
@@ -58,6 +60,8 @@ def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, 
                 base = cache + page * PAGE + OFFSET + (n % ROWS).to(tl.int64) * 68
                 b16 = tl.arange(0, 16)
                 acc = tl.zeros((H, BN_), tl.float32)
+                if WORD_EXPONENTS:
+                    exponents = _index_exponent_word(base, inside)
                 for g in tl.static_range(4):
                     qv = qv0 if g == 0 else (qv1 if g == 1 else (qv2 if g == 2 else qv3))
                     byte = tl.load(base[:, None] + g * 16 + b16[None, :], inside[:, None], 0).to(tl.int32)
@@ -66,7 +70,10 @@ def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, 
                     pair = tl.join(lo.to(tl.float32, bitcast=True), hi.to(tl.float32, bitcast=True))
                     kv = tl.reshape(pair, (BN_, 32)).to(tl.float16)  # unscaled E2M1, exact
                     piece = fma_dot(qv, tl.trans(kv))
-                    exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
+                    if WORD_EXPONENTS:
+                        exponent = ((exponents >> (8 * g)) & 255).to(tl.int32)
+                    else:
+                        exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
                     acc += piece * (exponent << 23).to(tl.float32, bitcast=True)[None, :]
                 score = tl.maximum(acc.to(tl.float16).to(tl.float32), 0.0)
                 score = (score * wv[:, None]).to(tl.float16).to(tl.float32)
@@ -101,7 +108,8 @@ def select_decode(query, weights, positions, valid, token_req, cache, block_tabl
     _shard_scores[(tokens, triton.cdiv(blocks, per))](
         q_all, w_all, cache, block_table, positions, valid, token_req, shard, shard.stride(0),
         block_table.stride(0), rank, PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio_,
-        OFFSET=i_offset, H=HEADS, BN_=BN, BLOCKS=per, WORLD_=WORLD, num_warps=8)
+        OFFSET=i_offset, H=HEADS, BN_=BN, BLOCKS=per, WORLD_=WORLD,
+        WORD_EXPONENTS=index_exponents_aligned(cache, layout.page_bytes, i_offset), num_warps=8)
     # 3. every rank: the whole rows (rank-major blocks -> position order), then the head-sharded path's selection
     rows = torch.empty((WORLD, tokens, part), dtype=torch.float16, device=device)
     comm.all_gather(shard, rows)

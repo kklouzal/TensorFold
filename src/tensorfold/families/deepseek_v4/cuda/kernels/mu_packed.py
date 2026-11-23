@@ -78,6 +78,8 @@ from .attention_ops import (ROW_SPLIT_MIN, _attend_fused, _e2m1_bits, _unpack_i_
 from .kv_pack import (
     C_ROW,
     I_ROW,
+    _index_exponent_word,
+    index_exponents_aligned,
     pack_c_group,
     pack_i_group,
     unpack_c_row,
@@ -225,6 +227,7 @@ def _pk_index_scores(
     HB: tl.constexpr,
     BN: tl.constexpr,
     BLOCKS: tl.constexpr,
+    WORD_EXPONENTS: tl.constexpr = False,
 ):
     """Decode indexer scores of token t over its own request's packed keys.
 
@@ -260,6 +263,8 @@ def _pk_index_scores(
             base = cache + page * PAGE + OFFSET + (n % ROWS).to(tl.int64) * 68
             b16 = tl.arange(0, 16)
             acc = tl.zeros((HB, BN), tl.float32)
+            if WORD_EXPONENTS:
+                exponents = _index_exponent_word(base, inside)
             for g in tl.static_range(4):
                 qv = qv0 if g == 0 else (qv1 if g == 1 else (qv2 if g == 2 else qv3))
                 byte = tl.load(
@@ -272,7 +277,10 @@ def _pk_index_scores(
                 )
                 kv = tl.reshape(pair, (BN, 32)).to(tl.float16)  # unscaled E2M1, exact
                 piece = fma_dot(qv, tl.trans(kv))
-                exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
+                if WORD_EXPONENTS:
+                    exponent = ((exponents >> (8 * g)) & 255).to(tl.int32)
+                else:
+                    exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
                 acc += piece * (exponent << 23).to(tl.float32, bitcast=True)[None, :]
             score = tl.maximum(acc.to(tl.float16).to(tl.float32), 0.0)
             score = (score * wv[:, None]).to(tl.float16).to(tl.float32)
@@ -322,6 +330,7 @@ def index_scores(
             HB=max(16, triton.next_power_of_2(heads)),
             BN=bn,
             BLOCKS=DECODE_BLOCKS,
+            WORD_EXPONENTS=index_exponents_aligned(cache, layout.page_bytes, i_offset),
             num_warps=8,  # sm_70: 128 registers (4 warps: 255)
         )
     return out

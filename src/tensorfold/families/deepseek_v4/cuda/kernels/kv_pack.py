@@ -26,6 +26,16 @@ C_DIM, C_GROUP, C_ROW = 512, 16, 288
 I_DIM, I_GROUP, I_ROW = 128, 32, 68
 
 
+def index_exponents_aligned(cache, page_bytes, offset):
+    # Index rows are 68 bytes, with their four exponents starting at byte 64.
+    return (((cache.data_ptr() + offset) | page_bytes) & 3) == 0
+
+
+@jit
+def _index_exponent_word(base, inside):
+    return tl.load((base + 64).to(tl.pointer_type(tl.uint32)), inside, 0x7f7f7f7f)
+
+
 @jit
 def _ceil_power_two_bits(x):
     """Biased exponent of the smallest power of two >= x (x > 0, normal)."""

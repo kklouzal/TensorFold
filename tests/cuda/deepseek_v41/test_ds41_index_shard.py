@@ -12,6 +12,7 @@ import pytest
 import torch
 
 from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
+from tensorfold.families.deepseek_v4.cuda.kernels import kv_pack
 from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
 from tensorfold.families.deepseek_v4.cuda.kernels.mu_topk import topk as index_topk
 from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
@@ -82,3 +83,47 @@ def test_sharded_indexer(lengths, width, RATIO):
         assert torch.equal(got, ref)
     print("differing scores", int(differ.sum()), "of", int(live.sum()),
           "selection equal to reference:", bool(torch.equal(got, ref)))
+
+
+def test_word_exponents_match_byte_scoring():
+    width, ratio = 1024, 4
+    layout, cache, table, q, w, pos, valid, req = build((2049, 1029, 63, 128), width, 83, ratio)
+    page, offset = layout.page_bytes, layout.regions[0][3]
+    cache[0, offset + 64:offset + 68] = torch.tensor([0, 1, 254, 255], dtype=torch.uint8, device=DEVICE)
+    table[0, 1] = -1
+    valid[1] = False
+    req[2] = -1
+    rows, part = q.shape[0], width // 8
+    q4, w4 = q[:, :4].contiguous(), w[:, :4].contiguous()
+    args = dict(PAGE=page, BLOCK_SIZE=BLOCK, RATIO=ratio, OFFSET=offset)
+
+    def rank_scores(data, rank, word):
+        out = torch.full((rows, part), -7.5, dtype=torch.float16, device=DEVICE)
+        ish._shard_scores[(rows, triton.cdiv(part, ish.BN * 4))](
+            q, w, data, table, pos, valid, req, out, part, table.stride(0), rank, **args,
+            H=32, BN_=ish.BN, BLOCKS=4, WORLD_=8, WORD_EXPONENTS=word, num_warps=8)
+        return out.view(torch.int16)
+
+    byte_scores = {rank: rank_scores(cache, rank, False) for rank in (0, 7)}
+    head_scores = {}
+    for dtype in (torch.float16, torch.float32):
+        out = torch.full((rows, width), -7.5, dtype=dtype, device=DEVICE)
+        pk._pk_index_scores[(rows, triton.cdiv(width, 64 * pk.DECODE_BLOCKS))](
+            q4, w4, cache, table, pos, valid, req, out, width, table.stride(0), **args,
+            H=4, HB=16, BN=64, BLOCKS=pk.DECODE_BLOCKS, WORD_EXPONENTS=False, num_warps=8)
+        head_scores[dtype] = out
+
+    for shift in range(4):
+        data = cache
+        if shift:
+            data = torch.empty(cache.numel() + shift, dtype=cache.dtype, device=DEVICE)[shift:].view_as(cache)
+            data.copy_(cache)
+        word = kv_pack.index_exponents_aligned(data, page, offset)
+        assert word == (shift == 0)
+        for rank, expected in byte_scores.items():
+            assert torch.equal(rank_scores(data, rank, word), expected)
+        for dtype, expected in head_scores.items():
+            out = torch.full_like(expected, -7.5)
+            pk.index_scores(q4, w4, data, table, pos, valid, req, layout=layout, layer=0, out=out)
+            words = torch.int16 if dtype == torch.float16 else torch.int32
+            assert torch.equal(out.view(words), expected.view(words))
