@@ -16,7 +16,8 @@
 //   * dense_rows: patch 112's kernel with MT in {1, 2, 4} (MT 1 is dmv13's
 //     dense_mv order) and a K bound on the activation loads, so K % 128 != 0
 //     (K = 288) reads zero activations against zero padded planes instead of
-//     requiring DMV_FULLK's K % 128 == 0.
+//     requiring DMV_FULLK's K % 128 == 0. The single-row specialization loads
+//     its activation fragments directly and supplies the same padded zeros.
 //   * restore_planes: planes -> FP16 [rows, K] for the prefill GEMMs: Q8_0 with
 //     dmv13's own decode (exactly the ggml FP16 decode), Q5_K with the exact
 //     FP32 sub-block coefficients of the kept super-block headers (exactly the
@@ -217,11 +218,12 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
 }
 
 // ---------------------------------------------------------------- dense_rows (patch 112 + K bound)
-template <int FMT, int KW, int TN, int MT>
+template <int FMT, int KW, int TN, int MT, bool DirectX>
 __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int kslot, int pid, int g0,
                                           int g1, int S, int G, const half* __restrict__ x, int ldx,
                                           int M, int K, uint4* xs, half2* lut,
                                           float (&acc)[MT][8]) {
+  static_assert(!DirectX || (TN == 1 && MT == 1 && (KW == 4 || KW == 8)));
   constexpr int PARTS = 4 / TN;
   const int lane = threadIdx.x % 32;
   const int r = (lane & 3) + ((lane & 16) ? 4 : 0);
@@ -255,12 +257,14 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
   };
   if (g < g1) {
     if (on) load<FMT>(A, sg, t, g, S, G, lane);
-    xload(g);
+    if constexpr (!DirectX) xload(g);
   }
   __syncthreads();
   if (g >= g1) return;
-  xstore(0);
-  xsync();
+  if constexpr (!DirectX) {
+    xstore(0);
+    xsync();
+  }
   int cur = 0;
   while (true) {
     Ld<FMT> B;
@@ -268,17 +272,28 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
     const bool more = gn < g1;
     if (more) {
       if (on) load<FMT>(B, sg, t, gn, S, G, lane);
-      xload(gn);
+      if constexpr (!DirectX) xload(gn);
     }
     if (on) {
 #pragma unroll
       for (int st = 0; st < 4; ++st) {
         uint4 xa[MT][4];
+        if constexpr (DirectX) {
+          // xstore maps sector c and row r to slot 8*c+r. The shared
+          // reader uses c=4*st+j; only r=0 exists in a single-row launch.
 #pragma unroll
-        for (int mt = 0; mt < MT; ++mt) {
-          const uint4* xp = xs + (mt * KW + kslot) * 256 + cur * 128 + (st * 4) * 8 + r;
+          for (int j = 0; j < 4; ++j) {
+            const long long col = static_cast<long long>(g) * 128 + 8 * (4 * st + j);
+            xa[0][j] = r == 0 && col < K ? __ldg(reinterpret_cast<const uint4*>(x + col))
+                                         : make_uint4(0, 0, 0, 0);
+          }
+        } else {
 #pragma unroll
-          for (int j = 0; j < 4; ++j) xa[mt][j] = xp[j * 8];
+          for (int mt = 0; mt < MT; ++mt) {
+            const uint4* xp = xs + (mt * KW + kslot) * 256 + cur * 128 + (st * 4) * 8 + r;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) xa[mt][j] = xp[j * 8];
+          }
         }
         uint32_t hw[16];
         decode<FMT>(A, st, hw, lut);
@@ -292,9 +307,11 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
       }
     }
     if (!more) break;
-    cur ^= 1;
-    xstore(cur);
-    xsync();
+    if constexpr (!DirectX) {
+      cur ^= 1;
+      xstore(cur);
+      xsync();
+    }
     A = B;
     g = gn;
   }
@@ -306,7 +323,7 @@ __device__ __forceinline__ void write_tile(const Seg& sg, int mt, int t, int v, 
   write_out(s, t, v, val, M - 8 * mt);
 }
 
-template <int KW, int TN, int FA, int FB, int MT>
+template <int KW, int TN, int FA, int FB, int MT, bool DirectX>
 __global__ void __launch_bounds__(32 * KW * TN)
     dense_rows(Segs segs, const half* __restrict__ x, int ldx, int M, int K, int S, int G, int split,
                float* ws, int* cnt) {
@@ -329,9 +346,9 @@ __global__ void __launch_bounds__(32 * KW * TN)
   half2* lut = reinterpret_cast<half2*>(smem + MT * KW * 256);
   float acc[MT][8] = {};
   if (FA == FB || sg.fmt == FA)
-    body_rows<FA, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
+    body_rows<FA, KW, TN, MT, DirectX>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
   else
-    body_rows<FB, KW, TN, MT>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
+    body_rows<FB, KW, TN, MT, DirectX>(sg, t, on, kslot, tin, g0, g1, S, G, x, ldx, M, K, xs, lut, acc);
   __syncthreads();
   float* red = reinterpret_cast<float*>(smem);
 #pragma unroll
@@ -375,21 +392,31 @@ __global__ void __launch_bounds__(32 * KW * TN)
   if (threadIdx.x == 0) cnt[tg] = 0;
 }
 
-template <int KW, int TN, int FA, int FB, int MT>
-void launch_rows(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
-                 float* ws, int* cnt, int tiles, cudaStream_t st) {
+template <int KW, int TN, int FA, int FB, int MT, bool DirectX>
+void launch_dense_rows(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
+                       float* ws, int* cnt, int tiles, cudaStream_t st) {
   constexpr int W = KW * TN;
   constexpr size_t xs_bytes = static_cast<size_t>(MT) * KW * 256 * 16 + TAB_VECS * 16;
   constexpr size_t red_bytes = static_cast<size_t>(MT) * W * 256 * 4;
   constexpr size_t smem = xs_bytes > red_bytes ? xs_bytes : red_bytes;
   static_assert(smem + 64 <= 96 * 1024, "dense_rows shared memory");
   static const cudaError_t attribute = cudaFuncSetAttribute(
-      dense_rows<KW, TN, FA, FB, MT>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
+      dense_rows<KW, TN, FA, FB, MT, DirectX>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
   TORCH_CHECK(attribute == cudaSuccess, "ds41_dense: shared memory attribute: ",
               cudaGetErrorString(attribute));
-  dense_rows<KW, TN, FA, FB, MT><<<dim3(tiles, split), 32 * W, smem, st>>>(segs, x, ldx, M, K, S,
-                                                                           G, split, ws, cnt);
+  dense_rows<KW, TN, FA, FB, MT, DirectX><<<dim3(tiles, split), 32 * W, smem, st>>>(
+      segs, x, ldx, M, K, S, G, split, ws, cnt);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+template <int KW, int TN, int FA, int FB, int MT>
+void launch_rows(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
+                 float* ws, int* cnt, int tiles, cudaStream_t st) {
+  if constexpr (TN == 1 && MT == 1 && (KW == 4 || KW == 8)) {
+    if (M == 1)
+      return launch_dense_rows<KW, TN, FA, FB, MT, true>(segs, x, ldx, M, K, S, G, split, ws, cnt, tiles, st);
+  }
+  launch_dense_rows<KW, TN, FA, FB, MT, false>(segs, x, ldx, M, K, S, G, split, ws, cnt, tiles, st);
 }
 
 bool fmt_ok(int64_t f) { return f == Q5K || f == Q8; }
