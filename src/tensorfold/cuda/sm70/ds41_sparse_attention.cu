@@ -22,6 +22,7 @@
 //   probability boundary are the reference's; FP32 summation orders differ (dot, softmax sum, P.K).
 //   With RotorQuant ISO64 H64, both caches contain codec 11 rows. Q and the result are in the
 //   same rotated basis; the FP16 QK and PV key fragments are centroid * scale rounded once.
+//   Return the FP32 PV accumulator in this basis so the caller rounds after inverse rotation.
 //   One token per CTA (row-wise, batch invariant), deterministic.
 #include <cuda_fp16.h>
 #include <cstdint>
@@ -55,7 +56,7 @@ struct Args {
   const int32_t* token_req;
   const int32_t* topk;    // [N, 512] or null
   const float* sink;      // [8]
-  half* out;              // [N, 8, 512]
+  void* out;              // [N, 8, 512], FP32 for RotorQuant, FP16 for legacy
   int64_t table_stride, page_bytes, pages, table_columns, requests;
   int block_size, ratio, offset, topk_count, slots, first;
   float scale;
@@ -357,15 +358,24 @@ __device__ __forceinline__ int out_dim(int lane, int warp, int j, int e) {
   return 128 * warp + 16 * (2 * ((lane >> 2) & 3) + ((e & 4) >> 2)) + 4 * j + (lane & 2);
 }
 
+template <bool Rotor>
 __device__ __forceinline__ void store_out(const Args& a, int64_t t, const float (&o)[4][8]) {
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-  half* out = a.out + t * kHeads * kDim;
+  const int64_t row = t * kHeads * kDim;
 #pragma unroll
   for (int j = 0; j < 4; ++j)
 #pragma unroll
-    for (int e = 0; e < 8; e += 2)
-      *reinterpret_cast<__half2*>(out + out_head(lane, e) * kDim + out_dim(lane, warp, j, e)) =
-          __floats2half2_rn(o[j][e], o[j][e + 1]);
+    for (int e = 0; e < 8; e += 2) {
+      const int64_t i = row + out_head(lane, e) * kDim + out_dim(lane, warp, j, e);
+      if constexpr (Rotor) {
+        float* out = static_cast<float*>(a.out) + i;
+        out[0] = o[j][e];
+        out[1] = o[j][e + 1];
+      } else {
+        half* out = static_cast<half*>(a.out) + i;
+        *reinterpret_cast<__half2*>(out) = __floats2half2_rn(o[j][e], o[j][e + 1]);
+      }
+    }
 }
 
 template <int W, bool Rotor>
@@ -486,7 +496,7 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   const half* pa = ps + arow * G::kPLd;
   pv_steps<Rotor>(desc, 0, pa, 0, 0, kWindow / 4, dbase, kr, centroids, o);
   pv_steps<Rotor>(desc, 0, pa, 0, kWindow / 4, W / 4, dbase, kr, centroids, o);
-  store_out(a, k.t, o);
+  store_out<Rotor>(a, k.t, o);
 }
 
 template <int W, bool Rotor>
@@ -520,9 +530,10 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
   require(query.scalar_type() == torch::kFloat16 && query.is_contiguous() && query.dim() == 3 &&
               query.size(1) == kHeads && query.size(2) == kDim,
           "query must be FP16 [N, 8, 512]");
-  require(out.sizes() == query.sizes() && out.scalar_type() == torch::kFloat16 && out.is_contiguous(),
-          "out must match query");
   const bool rotor = ring.scalar_type() == torch::kUInt8;
+  require(out.sizes() == query.sizes() && out.scalar_type() == (rotor ? torch::kFloat32 : torch::kFloat16) &&
+              out.is_contiguous(),
+          "out must match the query shape and be FP32 for RotorQuant or FP16 for legacy");
   const int window_width = rotor ? kRotorRow : kDim;
   require((rotor || ring.scalar_type() == torch::kFloat16) && ring.is_contiguous() && ring.dim() == 3 &&
               ring.size(0) > 0 && ring.size(0) <= std::numeric_limits<int>::max() &&
@@ -565,7 +576,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
   a.valid = reinterpret_cast<const uint8_t*>(valid.data_ptr());
   a.token_req = token_req.data_ptr<int32_t>();
   a.sink = sink.data_ptr<float>();
-  a.out = reinterpret_cast<half*>(out.data_ptr());
+  a.out = out.data_ptr();
   a.slots = int(ring.size(0) - 1);
   a.first = int(first);
   a.scale = float(scale);
