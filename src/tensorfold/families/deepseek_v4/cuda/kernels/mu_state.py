@@ -323,6 +323,8 @@ class MuEngramHashState(torch.nn.Module):
         history = torch.full((slots + 1, 4), -1, dtype=torch.int64, device=device)
         history[:, 3] = 0
         self.register_buffer("history", history, persistent=False)
+        # Keep a separate seed on the history device so slot reuse needs only a same-stream copy.
+        self.register_buffer("_reset_history", history[0].clone(), persistent=False)
         self.register_buffer(
             "err", torch.zeros(1, dtype=torch.int32, device=device), persistent=False
         )
@@ -384,9 +386,7 @@ class MuEngramHashState(torch.nn.Module):
             )
 
     def reset_slot(self, slot):
-        self.history[slot].copy_(
-            torch.tensor([-1, -1, -1, 0], dtype=torch.int64, device=self.history.device)
-        )
+        self.history[slot].copy_(self._reset_history)
 
 
 def hash_reference(
