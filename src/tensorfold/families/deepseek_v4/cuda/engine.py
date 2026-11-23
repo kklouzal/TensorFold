@@ -895,6 +895,7 @@ class Decoder(PrefixOwner):
         # chunk partition through that point. Prompt scoring needs every row.
         s.prefill_prefix = (s.stops[0] if s.stops and not s.cached and s.vision is None
                             and not hasattr(s.probabilities, "add_prompt") else 0)
+        s.prefill_prefix_hash = None
         s.pending_prefix = None
         self.filling.append(s)
 

@@ -233,13 +233,13 @@ def test_owner_no_reuse_keeps_nothing():
     assert _serve(o, p)[0] == 0
 
 
-def _fanout_requests(owner):
+def _fanout_requests(owner, width=3):
     point = 15_155
     system = list(range(point))
     owner.e.context, owner.e.budget, owner.keep = 65_536, 10**8, 64
     owner.points = lambda ids: [point]
     built = []
-    for i in range(3):
+    for i in range(width):
         prompt = system + [20_000 + i]
         if i == 2:
             prompt[8192] = 30_000
@@ -247,10 +247,12 @@ def _fanout_requests(owner):
         owner.place(request, owner._cap(len(prompt) + 4), True)
         assert request.stops == [point] and request.cached == 0
         request.prefill_prefix = request.stops[0]
+        request.prefill_prefix_hash = None
+        request.pos = 8192
         owner.filling.append(request)
         built.append(request)
-    donor, recipient, other = built
-    donor.pos, recipient.pos, other.pos = point, 8192, 8192
+    donor, recipient, other = built[:3]
+    donor.pos = point
     return point, donor, recipient, other
 
 
@@ -290,6 +292,44 @@ def test_fanout_failed_publication_and_evicted_snapshot_continue_cold(monkeypatc
     owner.restore_fanout_prefix(recipient)
     assert len(owner.e.ops) == n and recipient.pos == 8192 and recipient.cached == 0
     assert recipient.stops == [point] and recipient.pending_prefix is None
+
+
+def test_fanout_caches_unmatched_boundary_hashes_for_later_donors():
+    owner = _owner(rows=8192)
+    point, donor, recipient, other = _fanout_requests(owner, width=8)
+    other.pos, donor.pos = point, 8192
+    owner.publish_fanout_prefix(other, point, owner.filling)
+    assert other.stops == [point]
+    assert donor.pending_prefix is None and recipient.pending_prefix is None
+    assert donor.prefill_prefix_hash == recipient.prefill_prefix_hash == hash(tuple(donor.prompt[:point]))
+
+    donor.pos = point
+    owner.publish_fanout_prefix(donor, point, owner.filling)
+    assert recipient.pending_prefix is not None
+
+
+def test_fanout_hash_collision_still_requires_exact_tokens():
+    owner = _owner(rows=8192)
+    point, donor, recipient, other = _fanout_requests(owner)
+    for s in (donor, recipient, other):
+        s.prefill_prefix_hash = 12
+    owner.publish_fanout_prefix(donor, point, owner.filling)
+    assert recipient.pending_prefix is not None and other.pending_prefix is None
+
+
+def test_fanout_skips_token_slice_for_a_different_cached_hash():
+    class SliceForbidden(list):
+        def __getitem__(self, key):
+            assert not isinstance(key, slice)
+            return super().__getitem__(key)
+
+    owner = _owner(rows=8192)
+    point, donor, recipient, other = _fanout_requests(owner)
+    donor.prefill_prefix_hash = recipient.prefill_prefix_hash = 12
+    other.prefill_prefix_hash = 24
+    other.prompt = SliceForbidden(other.prompt)
+    owner.publish_fanout_prefix(donor, point, owner.filling)
+    assert recipient.pending_prefix is not None and other.pending_prefix is None
 
 
 def test_chunk_splits_rules():

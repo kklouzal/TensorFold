@@ -215,12 +215,23 @@ class PrefixOwner(_gemma.PrefixOwner):
         """Publish a completed first point before rotation if queued cold prompts can reuse it."""
         if not donor.stops or donor.stops[0] != point:
             return
-        pending = [s for s in waiting if s.prefill_prefix == point and s.pos < point and s.pending_prefix is None]
+        prefix_hash = donor.prefill_prefix_hash
+        pending = [s for s in waiting if s.prefill_prefix == point and s.pos < point and s.pending_prefix is None
+                   and (prefix_hash is None or s.prefill_prefix_hash in (None, prefix_hash))]
         if not pending:
             return
         ids = donor.prompt[:point]
         receivers = [s for s in pending if s.prompt[:point] == ids]
         if not receivers:
+            # Admit owns the text token tape until prefill finishes. After an
+            # unmatched point, cache hashes for future comparisons among the
+            # remaining requests. A matching hash still requires token equality.
+            # Eight active requests were the smallest tested cohort that
+            # recovered the hashing cost for both early and late differences.
+            if len(pending) >= 7:
+                for s in pending:
+                    if s.prefill_prefix_hash is None:
+                        s.prefill_prefix_hash = hash(tuple(s.prompt[:point]))
             return
         sid = self.keep_before(donor, point)
         if sid is None or sid not in self.snap_ids:
