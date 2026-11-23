@@ -546,10 +546,13 @@ __device__ __forceinline__ void down_body(int u, int bx, const uint2* lbook, con
 // Down, staged (EM2 pass 2): the unit's Q8_1 inputs staged in the aligned layout
 // (scale folded), per-lane group values in shared memory, one lane per (route,
 // column) adds the 18 values in ascending order from 0.f.
+// The eight columns are contiguous within each group. A warp writes four
+// groups of eight columns, and the padded route stride rotates consecutive
+// routes across all four eight-bank sets when the warp reads a fixed group.
 template <int Type, int WARPS, int TILES, int C, int RG, int SR, int F>
 __device__ __forceinline__ void down_staged_body(
     int u, int bx, const uint2* lbook, const uint2* lsigns, int4 (*xq)[18][2], float (*xd)[18],
-    float (*vals)[C][8][19], int* s_route, half* __restrict__ partial,
+    float (*vals)[C][19][8], int* s_route, half* __restrict__ partial,
     const Q8_1* __restrict__ input, const int32_t* __restrict__ units,
     const int32_t* __restrict__ order, const uint8_t* __restrict__ weights, int row_stride,
     int left_groups) {
@@ -579,7 +582,7 @@ __device__ __forceinline__ void down_staged_body(
         const Group<Type, RG, SR, F> dg(row, group + left_groups, lbook, lsigns);
 #pragma unroll
         for (int j = 0; j < C; ++j)
-          if (j < n) vals[warp][j][c][group] = dg.apply(xq[j][group][0], xq[j][group][1], xd[j][group]);
+          if (j < n) vals[warp][j][group][c] = dg.apply(xq[j][group][0], xq[j][group][1], xd[j][group]);
       }
     }
     __syncwarp();
@@ -588,7 +591,7 @@ __device__ __forceinline__ void down_staged_body(
       if (j < n) {
         float dot = 0.f;
 #pragma unroll
-        for (int g = 0; g < kGroups; ++g) dot = __fadd_rn(dot, vals[warp][j][cc][g]);
+        for (int g = 0; g < kGroups; ++g) dot = __fadd_rn(dot, vals[warp][j][g][cc]);
         partial[int64_t(s_route[j]) * 5120 + col0 + cc] = __float2half_rn(dot);
       }
     }
@@ -608,7 +611,7 @@ __global__ __launch_bounds__(WARPS * 32) void down_kernel(
   __shared__ __align__(16) uint2 signs[sign_entries<Type, SR>()];
   __shared__ __align__(16) int4 xq[STAGED ? C : 1][18][2];
   __shared__ float xd[STAGED ? C : 1][18];
-  __shared__ float vals[STAGED ? WARPS : 1][C][8][19];
+  __shared__ float vals[STAGED ? WARPS : 1][C][19][8];
   __shared__ int s_route[C];
   if constexpr (!PERSIST)
     if (blockIdx.y >= __ldg(count)) return;
