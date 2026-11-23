@@ -55,14 +55,19 @@ __device__ __forceinline__ unsigned short to_f16_bits(float v) {
 }
 
 // Q5_K sub-block j's 6-bit scale and min (ggml get_scale_min_k4).
-__device__ __forceinline__ void k_scale_min(const uint8_t* q, int j, int& sc, int& mn) {
+template <class Byte>
+__device__ __forceinline__ void k_scale_min_fields(Byte q, int j, int& sc, int& mn) {
   if (j < 4) {
-    sc = q[j] & 63;
-    mn = q[j + 4] & 63;
+    sc = q(j) & 63;
+    mn = q(j + 4) & 63;
   } else {
-    sc = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4);
-    mn = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+    sc = (q(j + 4) & 0xF) | ((q(j - 4) >> 6) << 4);
+    mn = (q(j + 4) >> 4) | ((q(j) >> 6) << 4);
   }
+}
+
+__device__ __forceinline__ void k_scale_min(const uint8_t* q, int j, int& sc, int& mn) {
+  k_scale_min_fields([q](int i) { return q[i]; }, j, sc, mn);
 }
 
 // One thread per (tile, step, lane): codes of 32 weights of one row, plus the
@@ -166,7 +171,29 @@ __device__ __forceinline__ void decode_q5k_exact(const Ld<Q5K>& L, int st, float
 // decodes with the exact coefficients of the original super-block headers (``head``: 16 bytes d, dmin,
 // scales per row and super-block of the window, SB per row, the first at step first_step / 8 * 8).
 constexpr int RESTORE_WARPS = 4;
-template <int FMT>
+struct Q5KRestoreHeader {
+  float d, dmin;
+  uint32_t scale_lo, scale_mid, scale_hi;
+
+  __device__ __forceinline__ int operator()(int byte) const {
+    const uint32_t word = byte < 4 ? scale_lo : byte < 8 ? scale_mid : scale_hi;
+    return (word >> ((byte & 3) * 8)) & 0xff;
+  }
+};
+
+__device__ __forceinline__ Q5KRestoreHeader load_q5k_restore_header(const uint8_t* head) {
+  // The dispatch admits only a 16-byte aligned base and every record is 16
+  // bytes. Load the byte storage directly, without a typed C++ alias.
+  uint4 words;
+  asm volatile("ld.global.nc.v4.u32 {%0, %1, %2, %3}, [%4];"
+               : "=r"(words.x), "=r"(words.y), "=r"(words.z), "=r"(words.w)
+               : "l"(__cvta_generic_to_global(head)) : "memory");
+  return {__half2float(__ushort_as_half(static_cast<unsigned short>(words.x))),
+          __half2float(__ushort_as_half(static_cast<unsigned short>(words.x >> 16))),
+          words.y, words.z, words.w};
+}
+
+template <int FMT, bool ReuseHead = false>
 __global__ void __launch_bounds__(32 * RESTORE_WARPS)
     restore_kernel(Seg sg, const uint8_t* __restrict__ head, int first_step, int SB, int tile0,
                    int tiles, int rows, int K, int S, int G, half* __restrict__ out, long long ld) {
@@ -180,20 +207,42 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
     Ld<FMT> A;
     load<FMT>(A, sg, t, g, S, G, lane);
     const int r = rowmap(lane);
+    const int row = t * 32 + r, group_step = g * 4;
+    Q5KRestoreHeader first{}, second{};
+    int step_in_header = 0;
+    if constexpr (ReuseHead) {
+      static_assert(FMT == Q5K);
+      if (row < rows && group_step < S) {
+        const int64_t gs = static_cast<int64_t>(first_step) + group_step;
+        step_in_header = gs % 8;
+        const uint8_t* hb = head + (static_cast<int64_t>(row) * SB + gs / 8 - first_step / 8) * 16;
+        first = load_q5k_restore_header(hb);
+        if (step_in_header + min(4, S - group_step) > 8)
+          second = load_q5k_restore_header(hb + 16);
+      }
+    }
 #pragma unroll
     for (int st = 0; st < 4; ++st) {
       uint32_t hw[16];
       if constexpr (FMT == Q5K) {
-        const int row = t * 32 + r, sidx = g * 4 + st;
+        const int sidx = group_step + st;
         float s = 0.0f, m = 0.0f;
         if (row < rows && sidx < S) {
-          const int gs = first_step + sidx;
-          const uint8_t* hb =
-              head + (static_cast<long long>(row) * SB + gs / 8 - first_step / 8) * 16;
           int sc, mn;
-          k_scale_min(hb + 4, gs % 8, sc, mn);
-          s = f16_bits(hb) * static_cast<float>(sc);
-          m = f16_bits(hb + 2) * static_cast<float>(mn);
+          if constexpr (ReuseHead) {
+            const int j = step_in_header + st;
+            const Q5KRestoreHeader record = j < 8 ? first : second;
+            k_scale_min_fields(record, j & 7, sc, mn);
+            s = record.d * static_cast<float>(sc);
+            m = record.dmin * static_cast<float>(mn);
+          } else {
+            const int gs = first_step + sidx;
+            const uint8_t* hb =
+                head + (static_cast<long long>(row) * SB + gs / 8 - first_step / 8) * 16;
+            k_scale_min(hb + 4, gs % 8, sc, mn);
+            s = f16_bits(hb) * static_cast<float>(sc);
+            m = f16_bits(hb + 2) * static_cast<float>(mn);
+          }
         }
         decode_q5k_exact(A, st, s, m, hw);
       } else {
@@ -487,6 +536,10 @@ void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor 
     restore_kernel<Q8><<<blocks, threads, 0, st>>>(sg, hp, int(first_step), int(SB), int(tile0),
                                                   int(tiles), rows, int(K), int(S), int(G), o,
                                                   out.stride(0));
+  else if (reinterpret_cast<uintptr_t>(hp) % 16 == 0)
+    restore_kernel<Q5K, true><<<blocks, threads, 0, st>>>(sg, hp, int(first_step), int(SB), int(tile0),
+                                                       int(tiles), rows, int(K), int(S), int(G), o,
+                                                       out.stride(0));
   else
     restore_kernel<Q5K><<<blocks, threads, 0, st>>>(sg, hp, int(first_step), int(SB), int(tile0),
                                                    int(tiles), rows, int(K), int(S), int(G), o,

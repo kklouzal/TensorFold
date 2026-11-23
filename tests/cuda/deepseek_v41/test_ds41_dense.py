@@ -111,6 +111,29 @@ def test_pack_restore_exact(gtype, n, k, first):
     assert planes.nbytes == sum(dense.plane_bytes(planes.fmt, n, k)) + n * 16 * blocks
 
 
+def test_q5k_restore_aligned_header_matches_the_byte_path():
+    # Step 31 crosses a superblock in the first four-step group. The
+    # nine-step window then ends with one step and no following header.
+    n, k, first, total = 35, 288, 31, 1280
+    raw = _q5k_rows(np.random.default_rng(71), n, total)
+    planes = _planes(raw, 13, k, first)
+    head = planes.head
+    assert head.data_ptr() % 16 == 0
+    result = torch.empty_strided((n, k), (k + 8, 1), dtype=torch.float16, device="cuda")
+    aligned = planes.restore(result).cpu().numpy().view(np.uint16).copy()
+    expected = ggml_fp32(raw, 13, total).astype(np.float16)[:, 32 * first:32 * first + k]
+    assert np.array_equal(aligned, expected.view(np.uint16))
+
+    unaligned = torch.empty(head.numel() + 1, dtype=head.dtype, device=head.device)[1:]
+    assert unaligned.is_contiguous() and unaligned.data_ptr() % 16 != 0
+    unaligned.copy_(head)
+    planes.head = unaligned
+    restored = planes.restore(result).cpu().numpy().view(np.uint16)
+    assert np.array_equal(restored, aligned)
+    part = planes.restore(result[32:], tile0=1).cpu().numpy().view(np.uint16)
+    assert np.array_equal(part, aligned[32:])
+
+
 def _group(specs, seed):
     from tensorfold.cuda.sm70 import ds41_dense as dense
     rng = np.random.default_rng(seed)
