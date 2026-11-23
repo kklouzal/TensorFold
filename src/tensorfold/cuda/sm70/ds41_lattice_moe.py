@@ -193,7 +193,8 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
                       None if src1 is None else src1[first:first + count], lists[index],
                       counts[index:index + 1], CTAS, kind, n, k, k_offset, stride, workspace.error)
 
-    def projection(key, kind, n, k, k_offset, src0, src1, stride, source, indices, result, first_ready=False):
+    def projection(key, kind, n, k, k_offset, src0, src1, stride, source, indices, result,
+                   first_ready=False, prefetch_down=False):
         group = LATTICE[kind][0]
         bank = workspace.table(key, kind, n, k)
         _, _, _, _, wt, st = bank
@@ -201,8 +202,18 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
         for index, (first, count) in enumerate(plan):
             if index or not first_ready:
                 transcode(bank, index, first, count, kind, n, k, k_offset, src0, src1, stride)
+            start_prefetch = prefetch_down and index == 0
+            if start_prefetch:
+                # Order the side stream after the first gate conversion.
+                ready.record(stream)
             ext.lattice_gemm(result, source, offsets[first:first + count + 1], wt[:count * 16], st[:count * 16],
                              kind, n, count, group, indices, variant, swizzle)
+            if start_prefetch:
+                # Enqueue the primary GEMM before submitting the side work.
+                down_stream.wait_event(ready)
+                with torch.cuda.stream(down_stream):
+                    transcode(down_bank, 0, first, count, down_type, HIDDEN, inter, int(left),
+                              down_source, None, down.stride(1))
 
     prefetch = (tokens == 8192 and experts_n == 192 and tile == TILE
                 and torch.cuda.current_device() == device.index
@@ -216,18 +227,10 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
         stream = torch.cuda.current_stream(device)
         down_bank = workspace.table("dn", down_type, HIDDEN, inter)
         down_source = _addresses(down)
-        # This event also orders reuse of the down bank from the previous layer.
-        ready.record(stream)
-        down_stream.wait_event(ready)
     primary = None
     try:
-        if prefetch:
-            with torch.cuda.stream(down_stream):
-                first, count = plan[0]
-                transcode(down_bank, 0, first, count, down_type, HIDDEN, inter, int(left),
-                          down_source, None, down.stride(1))
         projection("gu", gate_type, 2 * inter, HIDDEN, 0, _addresses(gate), _addresses(up), gate.stride(1),
-                   x.contiguous(), rows, proj)
+                   x.contiguous(), rows, proj, prefetch_down=prefetch)
     except BaseException as error:
         primary = error
         raise
