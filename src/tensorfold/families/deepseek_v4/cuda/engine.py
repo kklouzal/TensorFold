@@ -806,7 +806,7 @@ class Decoder(PrefixOwner):
                                                      # (None, None, None) keeps only that round's launch ordering
         self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
-        self.timing = None                           # (rows, per-group marks) of the chunk in flight
+        self.timing = None                           # (rows, per-group marks, observed group times) in flight
         self.timed = []                              # [(rows, marks)] of finished chunks, oldest first, until read
         # round timing events, alternating (two decode batches in flight under run-ahead)
         self.events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(2)]
@@ -1023,7 +1023,7 @@ class Decoder(PrefixOwner):
             image = F_IMAGE if any(a < stop and b > start for a, b in s.vision.blocks) else 0
         self.keep_before(s, start)
         self._absorb()
-        self.timing = (stop - start, [])
+        self.timing = (stop - start, [], {})
         e.layer_marks = self.timing[1]
         unit = self._stop(stop - start, 0)
         sink = s.probabilities if hasattr(s.probabilities, "add_prompt") else None
@@ -1137,9 +1137,15 @@ class Decoder(PrefixOwner):
         if not self.streams:
             return e.units
         cost = self.costs.predict(rows)
-        done = [(first, events) for first, events in self.timing[1] if events[-1].query()]
+        _, marks, measured = self.timing
+        # A group starts at a unique unit in this chunk and its CUDA events are
+        # recorded once. Keep observing unfinished groups in their launch order.
+        done = [(first, events) for first, events in marks if first in measured or events[-1].query()]
         if done:                                    # this chunk so far: measured / predicted (context, load)
-            spent = sum(events[0].elapsed_time(events[-1]) for _, events in done)
+            for first, events in done:
+                if first not in measured:
+                    measured[first] = events[0].elapsed_time(events[-1])
+            spent = sum(measured[first] for first, _ in done)
             planned = sum(sum(cost[first:first + len(events) - 1]) for first, events in done)
             if planned > 0:
                 cost = [c * spent / planned for c in cost]
@@ -1155,7 +1161,8 @@ class Decoder(PrefixOwner):
         behind any earlier chunk's still unread ones. The queue holds at most the chunks launched since the host
         last waited on the GPU: a round's decode wait or a last chunk's result read completes every earlier one, so
         only a prompt's own chunks filling with no stream decoding (at most context / MAX_TOKENS) stay unread."""
-        self.timed.append(self.timing)
+        rows, marks, _ = self.timing
+        self.timed.append((rows, marks))
         self.timing = self.e.layer_marks = None
 
     def _absorb(self) -> None:

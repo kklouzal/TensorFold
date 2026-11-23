@@ -167,11 +167,14 @@ def test_marks_time_each_unit(monkeypatch):
 class _Event:
     def __init__(self, at, done=True):
         self.at, self.done = at, done
+        self.queries = self.elapsed_reads = 0
 
     def query(self):
+        self.queries += 1
         return self.done
 
     def elapsed_time(self, other):
+        self.elapsed_reads += 1
         return other.at - self.at
 
 
@@ -185,7 +188,7 @@ def _decoder(units=8, streams=1):
     d.costs = UnitCosts(100, [25.0] * units)           # 100 rows: 25 ms per unit
     d.rounds = RoundCosts()
     d.rounds.add(1, 75.0)                              # target 100 ms: four units per group
-    d.timing = (100, [])
+    d.timing = (100, [], {})
     return d
 
 
@@ -197,14 +200,17 @@ def test_cut_is_every_unit_without_decoding_streams():
 def test_cut_follows_the_gap_and_this_chunks_measured_progress():
     d = _decoder()
     assert d._stop(100, 0) == 4                        # 8 x 25 ms in groups of at most 100 ms
+    marks = [_Event(50.0 * k, done=k < 4) for k in range(5)]
+    d.timing[1].append((0, marks))
+    assert d._stop(100, 4) == 8                        # an unfinished group is not read
+    assert marks[-1].queries == 1 and marks[0].elapsed_reads == 0
     # the first group took twice its prediction (a later chunk of a long prompt): the rest is cut finer
-    d.timing[1].append((0, [_Event(0.0)] + [_Event(50.0 * k) for k in range(1, 5)]))
+    marks[-1].done = True
     assert d._stop(100, 4) == 6
-    # an unfinished group is not read (never waits)
-    d.timing[1][0] = (0, [_Event(0.0)] + [_Event(50.0 * k, done=k < 4) for k in range(1, 5)])
-    assert d._stop(100, 4) == 8
+    assert d._stop(100, 4) == 6
+    assert marks[-1].queries == 2 and marks[0].elapsed_reads == 1
     # a wider decode batch (bucket 24, never measured: bounded by bucket 1 x 24) leaves the floor, a quarter gap
-    d.timing[1].clear()
+    d.timing = (100, [], {})
     d.streams = {i: object() for i in range(20)}
     assert d._stop(100, 0) == 1                        # 25 ms units under a 43.75 ms target
 
@@ -446,7 +452,7 @@ def test_a_chunk_measurement_unread_when_the_next_chunk_starts_is_kept(monkeypat
     add = d.costs.add
     d.costs.add = lambda rows, ms: (read.append((rows, ms)), add(rows, ms))
     for rows in (4096, 8192):
-        d.timing = (rows, [])
+        d.timing = (rows, [], {})
         d.e.layer_marks = d.timing[1]
         d.e.rows, d.e.at = rows, 0
         d.e._units(d.e.units)
