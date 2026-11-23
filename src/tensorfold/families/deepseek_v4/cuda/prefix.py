@@ -218,8 +218,16 @@ class PrefixOwner(_gemma.PrefixOwner):
         pending = [s for s in waiting if s.prefill_prefix == point and s.pos < point and s.pending_prefix is None]
         if not pending:
             return
-        ids = donor.prompt[:point]
-        receivers = [s for s in pending if s.prompt[:point] == ids]
+        # Reject differences near either boundary before slicing the long
+        # middle. The three slices still compare every token up to the point.
+        first = min(BLOCK, point)
+        last = max(first, point - BLOCK)
+        head, tail = donor.prompt[:first], donor.prompt[last:point]
+        pending = [s for s in pending if s.prompt[:first] == head and s.prompt[last:point] == tail]
+        if not pending:
+            return
+        middle = donor.prompt[first:last]
+        receivers = [s for s in pending if s.prompt[first:last] == middle]
         if not receivers:
             return
         sid = self.keep_before(donor, point)

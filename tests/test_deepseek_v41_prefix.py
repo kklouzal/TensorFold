@@ -292,6 +292,23 @@ def test_fanout_failed_publication_and_evicted_snapshot_continue_cold(monkeypatc
     assert recipient.stops == [point] and recipient.pending_prefix is None
 
 
+def test_fanout_boundary_difference_skips_the_middle_slice():
+    class BoundarySlicesOnly(list):
+        def __getitem__(self, key):
+            if isinstance(key, slice):
+                start, stop, step = key.indices(len(self))
+                assert step == 1 and stop - start <= 64
+            return super().__getitem__(key)
+
+    for at_end in (False, True):
+        owner = _owner(rows=8192)
+        point, donor, recipient, other = _fanout_requests(owner)
+        other.prompt = BoundarySlicesOnly(donor.prompt)
+        other.prompt[point - 1 if at_end else 0] += 1
+        owner.publish_fanout_prefix(donor, point, owner.filling)
+        assert recipient.pending_prefix is not None and other.pending_prefix is None
+
+
 def test_chunk_splits_rules():
     from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end, chunk_splits
     assert chunk_splits([], 0, 100, 64) == [64]
