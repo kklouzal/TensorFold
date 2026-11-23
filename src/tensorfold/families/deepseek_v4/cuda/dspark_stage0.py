@@ -17,9 +17,9 @@ def _rms(x, weight):
     return (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + EPS) * weight).to(x.dtype)
 
 
-def _linears(rows, weight):
+def _linears(rows, weight, *, output_dtype=torch.float16):
     matrix = weight.float().t()
-    return [(row.float() @ matrix).half() for row in rows]
+    return [(row.float() @ matrix).to(output_dtype) for row in rows]
 
 
 def frequencies(device):
@@ -82,7 +82,7 @@ def _attention_rows(q, kv, window, live, sink):
 
 
 def attention_partials(stage, inputs, positions, windows, live, freqs):
-    """Stage-zero attention per request, before the head's one FP16 partial reduction."""
+    """Stage-zero attention per request, keeping the output projection partials in FP32."""
     query_low = [_rms(q, stage.q_norm) for q in _linears(inputs, stage.wq_a)]
     query = _linears(query_low, stage.wq_b)
     kv = _linears(inputs, stage.wkv)
@@ -102,4 +102,4 @@ def attention_partials(stage, inputs, positions, windows, live, freqs):
         for out in values
     ]
     del wo_a
-    return torch.cat(_linears(projected, stage.wo_b))
+    return torch.cat(_linears(projected, stage.wo_b, output_dtype=torch.float32))

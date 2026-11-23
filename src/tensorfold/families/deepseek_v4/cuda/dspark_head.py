@@ -237,7 +237,7 @@ class DSparkHead:
         windows = self.ring[slots[:, None], s.index, at % RING]
         partial = stage0.attention_partials(s, inputs, positions.split(dw.BLOCK), windows,
                                             at >= 0, self.stage0_frequencies)
-        outputs = self.comm.sum(partial).split(dw.BLOCK)
+        outputs = self.comm.sum(partial, torch.float16).split(dw.BLOCK)
         after_attention = [
             stage0.expand(out, block, mix, matrix)
             for out, block, mix, matrix in zip(outputs, blocks, post, comb, strict=True)
