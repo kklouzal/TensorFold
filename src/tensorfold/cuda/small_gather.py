@@ -25,6 +25,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import os
+import stat
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -104,7 +105,10 @@ def extension():
 
         # Keep staged inputs and their Ninja graph under Torch's active cache root.
         # Legacy starts build the same module name from a different source path.
-        staged_build = Path(cpp_extension._get_build_directory("_sm70_staged", verbose=False)).resolve()
+        directory = Path(cpp_extension._get_build_directory("_sm70_staged", verbose=False))
+        staged_build = directory.parent.resolve() / directory.name
+        if not stat.S_ISDIR(staged_build.lstat().st_mode):
+            raise ValueError(f"SM70 staged build cache requires an owned directory: {staged_build}")
         sources = stage_sources([source], cache_root=staged_build.parent)
         options["build_directory"] = staged_build
     digest = hashlib.sha256(Path(sources[0]).read_bytes()).hexdigest()[:20]

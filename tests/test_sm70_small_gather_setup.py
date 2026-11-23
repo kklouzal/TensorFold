@@ -71,6 +71,23 @@ def test_small_gather_uses_stable_source_only_for_linux_sm70(monkeypatch, tmp_pa
         assert not roots and source == original and directory is None
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux small-gather cache integration")
+def test_small_gather_rejects_a_staged_build_link_to_the_legacy_root(monkeypatch, tmp_path):
+    torch = pytest.importorskip("torch")
+    from tensorfold.cuda import build
+
+    (tmp_path / "_sm70_staged").symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: (7, 0))
+    monkeypatch.setattr(build, "load", lambda *args, **kwargs: pytest.fail("staged build must remain isolated"))
+    small_gather.extension.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="requires an owned directory"):
+            small_gather.extension()
+    finally:
+        small_gather.extension.cache_clear()
+
+
 @pytest.mark.parametrize("raw,expected", [("", 0), ("  ", 0), ("0", 0), ("8", 8), ("131072", 131072),
                                           (str(small_gather.MAX_CAPACITY), small_gather.MAX_CAPACITY)])
 def test_capacity_accepts_zero_and_multiples_of_eight_up_to_the_ceiling(monkeypatch, raw, expected):
