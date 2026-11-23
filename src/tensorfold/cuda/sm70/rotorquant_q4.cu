@@ -117,7 +117,10 @@ __global__ void rotate_kernel(const Input* source, Output* target, int* status, 
     float value = read(source, int64_t(row) * source_stride + int64_t(head) * dim + group * 128 + col);
     const bool bad_source = __syncthreads_or(!isfinite(value));
     if (bad_source) value = 0.0f;
-    value = tf_rq4::rotate_component<CODEC, INVERSE>(value, col, shared);
+    // Both the row exit and this finite vote are CTA-uniform. Every full
+    // warp therefore supplies all four values at each shuffle stage.
+    if constexpr (CODEC == 11) value = tf_rq4::rotate_h64_warp<INVERSE>(value, col, shared);
+    else value = tf_rq4::rotate_component<CODEC, INVERSE>(value, col, shared);
     const bool bad_output = __syncthreads_or(!representable<Output>(value));
     if (col == 0 && (bad_source || bad_output)) report_error<TRAP_ON_ERROR>(status, error, layer);
     if constexpr (TRAP_ON_ERROR) {

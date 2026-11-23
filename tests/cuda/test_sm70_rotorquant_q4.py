@@ -54,6 +54,51 @@ def test_rotation_has_only_the_declared_half_boundary(source_dtype, output_dtype
     torch.testing.assert_close(out, ref.rotate_ref(x, "signed-iso128").to(output_dtype), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("inverse", [False, True])
+@pytest.mark.parametrize("source_dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("output_dtype", [torch.float16, torch.float32])
+def test_h64_standalone_rotation_matches_shared_iso64_replay(inverse, source_dtype, output_dtype):
+    # Codec 3 retains the shared-memory Iso64 stages used by old standalone H64.
+    rows, heads, dim = 4, 3, 512
+    storage = torch.empty(rows, heads * dim + 128, dtype=source_dtype, device="cuda")
+    source = storage[:, 64:64 + heads * dim].view(rows, heads, dim)
+    out = torch.full((rows + 2, heads, dim), 1.25, dtype=output_dtype, device="cuda")
+    oracle = torch.full_like(out, 1.25)
+    live = torch.empty(1, dtype=torch.int32, device="cuda")
+    candidate_status, oracle_status = status(), status()
+    generator = torch.Generator(device="cuda").manual_seed(856)
+    bits = torch.int16 if output_dtype == torch.float16 else torch.int32
+
+    def prepare(count):
+        live.fill_(count)
+        source.normal_(generator=generator)
+        source[:count, :, :128].zero_()
+        source[:count, :, :128:3] = -0.0
+        source[:count, 0, 191] = -torch.finfo(source_dtype).tiny
+        source[:count, 1, 257] = torch.finfo(source_dtype).tiny
+        source[count:].fill_(float("nan"))
+
+    def actual():
+        native.rotate(source, out, codec=11, inverse=inverse, status=candidate_status, valid_rows=live,
+                      trap_on_error=True, layer=14)
+
+    prepare(1)
+    actual()
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        actual()
+    for count in (1, 3):
+        prepare(count)
+        graph.replay()
+        native.rotate(source, oracle, codec=3, inverse=inverse, status=oracle_status, valid_rows=live,
+                      trap_on_error=True, layer=14)
+        assert torch.equal(out.view(bits), oracle.view(bits))
+        assert not torch.count_nonzero(out[count:rows].view(bits))
+        assert torch.equal(out[rows:], torch.full_like(out[rows:], 1.25))
+        assert candidate_status.tolist() == oracle_status.tolist() == [0, -2]
+
+
 @pytest.mark.parametrize("codec,variant", VARIANTS)
 def test_encoding_satisfies_independent_index_and_metadata_envelopes(codec, variant):
     torch.manual_seed(213)

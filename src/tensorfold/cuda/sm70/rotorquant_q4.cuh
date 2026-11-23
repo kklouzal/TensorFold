@@ -56,14 +56,25 @@ __device__ __forceinline__ bool valid_metadata(float word) {
     return isfinite(scale) && scale >= 0.0f;
 }
 
-template<int LOW, bool INVERSE>
+template<int LOW, bool INVERSE, bool SHUFFLE = false>
 __device__ __forceinline__ float quaternion(float value, int col, float* shared) {
-    shared[col] = value;
-    __syncthreads();
-    const int low = col % LOW, base = col / (4 * LOW) * (4 * LOW);
+    const int low = col % LOW;
     const int component = col / LOW % 4;
-    const float a = shared[base + low], b = shared[base + LOW + low];
-    const float c = shared[base + 2 * LOW + low], d = shared[base + 3 * LOW + low];
+    float a, b, c, d;
+    if constexpr (SHUFFLE) {
+        static_assert(LOW == 1 || LOW == 4);
+        constexpr int width = 4 * LOW;
+        a = __shfl_sync(0xffffffffu, value, low, width);
+        b = __shfl_sync(0xffffffffu, value, LOW + low, width);
+        c = __shfl_sync(0xffffffffu, value, 2 * LOW + low, width);
+        d = __shfl_sync(0xffffffffu, value, 3 * LOW + low, width);
+    } else {
+        shared[col] = value;
+        __syncthreads();
+        const int base = col / (4 * LOW) * (4 * LOW);
+        a = shared[base + low]; b = shared[base + LOW + low];
+        c = shared[base + 2 * LOW + low]; d = shared[base + 3 * LOW + low];
+    }
     float result;
     if constexpr (INVERSE) {
         if (component == 0) result = __fadd_rn(__fadd_rn(__fadd_rn(a, b), c), d);
@@ -76,8 +87,24 @@ __device__ __forceinline__ float quaternion(float value, int col, float* shared)
         else if (component == 2) result = __fsub_rn(__fadd_rn(__fadd_rn(a, b), c), d);
         else result = __fadd_rn(__fadd_rn(__fsub_rn(a, b), c), d);
     }
-    __syncthreads();  // No producer may overwrite a value another component still reads.
+    if constexpr (!SHUFFLE)
+        __syncthreads();  // No producer may overwrite a value another component still reads.
     return __fmul_rn(result, 0.5f);
+}
+
+// Standalone H64 rotation reaches this with all 128 lanes participating.
+// Widths 4 and 16 divide a warp. The width-64 stage still uses CTA shared memory.
+template<bool INVERSE>
+__device__ __forceinline__ float rotate_h64_warp(float value, int col, float* shared) {
+    if constexpr (INVERSE) {
+        value = quaternion<16, true>(value, col, shared);
+        value = quaternion<4, true, true>(value, col, shared);
+        return quaternion<1, true, true>(value, col, shared);
+    } else {
+        value = quaternion<1, false, true>(value, col, shared);
+        value = quaternion<4, false, true>(value, col, shared);
+        return quaternion<16, false>(value, col, shared);
+    }
 }
 
 template<bool INVERSE>
