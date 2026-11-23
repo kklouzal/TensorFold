@@ -218,15 +218,22 @@ struct MainloopSm70 {
         g.v.Advance();
     }
 
+    template<bool OmitPaddedM = false>
     __device__ void operator()(GmemIterA&     gmem_A,
                                GmemIterB&     gmem_B,
                                GmemIterU&     gmem_U,
                                GmemIterV&     gmem_V,
                                FragC&         frag_C,
                                int            tile_iter,
-                               SharedStorage& storage)
+                               SharedStorage& storage,
+                               int            live_m = MMA::kMmaIterM)
     {
         static_assert(MMA::kAtomK == 1);
+        if constexpr (OmitPaddedM) {
+            static_assert(GmemLookahead == 1 && MMA_Map::kGroupM == 1 && MMA_Map::kGroupK == 1 &&
+                          MMA_Map::TileM == MMA_Atom::M && MMA_Map::kDeltaM == MMA_Atom::M &&
+                          CTA_M == MMA::kMmaIterM * MMA_Atom::M);
+        }
         if constexpr (kCodebookBytes > 0) TransformB::initialize(storage.codebook);
 
         static constexpr int UU = 1;  // ceil_div(GroupSizeU_, MMA_Map::TileK);
@@ -365,10 +372,12 @@ struct MainloopSm70 {
 
                     PRAGMA_UNROLL
                     for (int m = 0; m < MMA::kMmaIterM; ++m) {
-                        PRAGMA_UNROLL
-                        for (int n = 0; n < MMA::kMmaIterN; ++n) {
-                            int nn = m % 2 ? MMA::kMmaIterN - n - 1 : n;
-                            MMA_Atom::fma(frag_C[m][nn], frag_A[k][m], frag_B[k][nn], frag_C[m][nn]);
+                        if (!OmitPaddedM || m < live_m) {
+                            PRAGMA_UNROLL
+                            for (int n = 0; n < MMA::kMmaIterN; ++n) {
+                                int nn = m % 2 ? MMA::kMmaIterN - n - 1 : n;
+                                MMA_Atom::fma(frag_C[m][nn], frag_A[k][m], frag_B[k][nn], frag_C[m][nn]);
+                            }
                         }
                     }
 

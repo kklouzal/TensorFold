@@ -32,7 +32,7 @@ __inline__ __device__ MatrixData resolve_op(const MatrixParam& param, int gemm_i
     return resolve<typename Op::Dtype, Op::GmemIter::kMode>(param, gemm_id);
 }
 
-template<class Arch_, class Mainloop, class Epilogue_, class Scheduler_>
+template<class Arch_, class Mainloop, class Epilogue_, class Scheduler_, bool OmitPaddedM = false>
 struct GemmUniversal {
 
     // using Impl = typename Mainloop::Impl;
@@ -140,7 +140,23 @@ struct GemmUniversal {
         typename OperandV::GmemIter gmem_V{mat_V, offset_V, extent_V};
 
         Mainloop mainloop{};
-        mainloop(gmem_A, gmem_B, gmem_U, gmem_V, frag_C, tile_iter, storage.mainloop);
+        if constexpr (OmitPaddedM) {
+            using Atom = typename Mainloop::MMA_Atom;
+            // Every warp owns the same M rows for these grouped lattice kernels.
+            // The original epilogue still consumes initialized fragments and masks
+            // stores beyond the expert extent.
+            if (extent_m <= CTA_M - Atom::M) {
+                const int live_m = cdiv(extent_m, Atom::M);
+                mainloop.template operator()<true>(
+                    gmem_A, gmem_B, gmem_U, gmem_V, frag_C, tile_iter, storage.mainloop, live_m);
+            }
+            else {
+                mainloop(gmem_A, gmem_B, gmem_U, gmem_V, frag_C, tile_iter, storage.mainloop);
+            }
+        }
+        else {
+            mainloop(gmem_A, gmem_B, gmem_U, gmem_V, frag_C, tile_iter, storage.mainloop);
+        }
 
         {
             sched.init(tile, storage.sched, std::true_type{});

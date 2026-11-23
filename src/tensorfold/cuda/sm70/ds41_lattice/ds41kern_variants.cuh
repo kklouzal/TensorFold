@@ -37,6 +37,17 @@ struct Padded<Sm70_s884<A, TA, U, B, TB, V, oc, Tc, ro, ga>> {
 // the operator error, <= 7% faster MoE; ds41-lattice2).
 constexpr int kVariants = 5;
 
+template <class Kernel>
+struct OmitPaddedRows;
+
+template <class Arch, class Mainloop, class Epilogue, class Scheduler>
+struct OmitPaddedRows<GemmUniversal<Arch, Mainloop, Epilogue, Scheduler>> {
+  using type = GemmUniversal<Arch, Mainloop, Epilogue, Scheduler, true>;
+};
+
+template <class Kernel>
+using ExactTailKernel = KernelImpl<typename OmitPaddedRows<Kernel>::type>;
+
 template <int Type, int Group>
 Kernel* make_variant(int v);
 
@@ -49,19 +60,19 @@ Kernel* make_variant(int v);
     using EH = typename Padded<Config_GgufLattice<TYPE, GROUP, kColMajor, 0, true, half>>::type;  \
     switch (v) {                                                                         \
       case 0: /* padded A, 16x128 */                                                     \
-        return new KernelImpl<typename EF::template Type<16, 128, 32, 1, 4, 1, D, S, 2, \
+        return new ExactTailKernel<typename EF::template Type<16, 128, 32, 1, 4, 1, D, S, 2, \
                                                          true, 1, GROUP>::Kernel>();    \
       case 1: /* padded A, CTA_K 64 */                                                   \
-        return new KernelImpl<typename EF::template Type<32, 128, 64, 1, 4, 1, D, S, 2, \
+        return new ExactTailKernel<typename EF::template Type<32, 128, 64, 1, 4, 1, D, S, 2, \
                                                          true, 1, GROUP>::Kernel>();    \
       case 2: /* padded A, 32x256 CTA, 1x4 warps */                                      \
-        return new KernelImpl<typename EH::template Type<32, 256, 32, 1, 4, 1, D, S, 2, \
+        return new ExactTailKernel<typename EH::template Type<32, 256, 32, 1, 4, 1, D, S, 2, \
                                                          true, 1, GROUP>::Kernel>();    \
       case 3: /* padded A, 16x128 */                                                     \
-        return new KernelImpl<typename EH::template Type<16, 128, 32, 1, 4, 1, D, S, 2, \
+        return new ExactTailKernel<typename EH::template Type<16, 128, 32, 1, 4, 1, D, S, 2, \
                                                          true, 1, GROUP>::Kernel>();    \
       case 4: /* padded A, CTA_K 64 */                                                   \
-        return new KernelImpl<typename EH::template Type<32, 128, 64, 1, 4, 1, D, S, 2, \
+        return new ExactTailKernel<typename EH::template Type<32, 128, 64, 1, 4, 1, D, S, 2, \
                                                          true, 1, GROUP>::Kernel>();    \
     }                                                                                    \
     return nullptr;                                                                      \
