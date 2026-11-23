@@ -118,7 +118,10 @@ class Pool:
         return have
 
     def detach(self, slot: int) -> None:
-        for page in reversed(self.owned.pop(slot, [])):
+        pages = self.owned.pop(slot, None)
+        if not pages:              # With nothing returned, the free list is already in descending order.
+            return
+        for page in reversed(pages):
             self.free.append(page)
         self.free.sort(reverse=True)
 
