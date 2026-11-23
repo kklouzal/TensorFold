@@ -134,6 +134,41 @@ Four separate vision sessions passed all seven image checks, cached image reuse,
 inputs. All four retained 7,697,600 usable KV tokens and a maximum rank warm tower peak of 235 MiB. The two
 mixed-load prefill results and their p99 gap comparisons remain inconclusive.
 
+### KV slot retirement
+
+Source `5ef7a837` separates vision handle cleanup from the inherited KV slot release method.
+On SC117 with the GSQ-RCO backbone and IQ4_NL Engram, image `67b43e682057`, a 180 W cap per GPU,
+32 lanes, 65,536 context and a 16 GiB host prefix tier, eight uncached request waves completed
+136 requests. Four waves used the repair alone. Four also skipped empty detach. After each
+wave every rank recovered all 121,490 KV pages and held zero KV bytes.
+Warm serving retained its expected prefix entries, with a 7,775,360-token KV pool.
+The subsequent SC117 deployment verified the same capacity, context and lane count, and
+matched the archived nine-token chat fixture through the ordinary tokenize endpoint.
+
+One ordinary serving session completed all eight measured cells, 90 short probes and the warm
+overlap workload, for 272 completions with zero failures or cancellations. All 90 short
+fingerprints matched the two earlier `1759436a` sessions. The table reports aggregate prefill
+and median per-request decode in tokens per second for fixed `5ef7a837`, with 512 generated
+tokens per matrix request.
+
+| Concurrent requests | 4K prefill | 4K decode | 16K prefill | 16K decode |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4,173.33 | 72.13 | 4,593.39 | 69.24 |
+| 8 | 3,794.27 | 37.07 | 4,374.36 | 30.24 |
+| 16 | 3,615.64 | 22.74 | 4,241.51 | 18.92 |
+| 32 | 3,283.48 | 13.59 | 4,039.35 | 10.93 |
+
+Four fresh C32/16K sessions ran in reference, candidate, candidate, reference order.
+Geometric candidate/reference changes and simultaneous 95% intervals were −0.26%
+[−1.45%, +0.94%] for aggregate prefill, −2.18% [−18.22%, +17.01%] for wire decode,
+−2.17% [−17.99%, +16.69%] for server decode and −0.17% [−0.61%, +0.28%] for whole-output
+throughput. Each comparison is inconclusive. Measured p99 visible token gaps were
+174.57–176.07 ms across the four sessions.
+
+The 268-document capped and 32-document uncapped quality runs matched all 394,298 raw
+score rows and all twelve perplexity checks against `1759436a`. Canonical capped
+perplexity was 5.733684 for prefill and 3.872701 for decode in both builds.
+
 ## Quality gate
 
 Two `tools/quality_eval` repeats on `corpus-v1.ds41` were bitwise identical to each other and to the earlier

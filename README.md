@@ -1678,14 +1678,21 @@ gives the intervals and measurement scope. DSpark drafts are pending.
 
 The normal CUDA server exposes exact chat token counts, renderer capabilities and request
 statistics to [Harness and other API clients](docs/recipes/deepseek-v41-v100.md#launch).
-Development source also accepts strict function tool schemas in the native DSML format through
-the standard CUDA API. Full-checkpoint serving verification is pending.
+The standard CUDA API accepts supported strict function tool schemas in the native DSML format.
+On SC117, the full-checkpoint smoke at `1759436a` completed forced strict calls in both
+streaming and nonstreaming modes and returned timing statistics for ordinary text generation.
 [Strict function tools](docs/api.md#strict-function-tools)
 
 On the same eight-V100 setup, fixed-order prefill RMS raised geometric mean prefill throughput **1.21%** across
 the ten text cells against `aef6e42a`. Target log probabilities matched bit for bit across all twelve scoring
 checks. The accepted C1/16K median decode tradeoff was **0.13% slower** over eight matched sessions. The C32/16K decode
 comparison remains inconclusive. [Fixed-order RMS measurements](docs/recipes/deepseek-v41-v100.md#fixed-order-prefill-rms)
+
+The KV slot retirement repair at `5ef7a837` released all pages after each of eight uncached
+request waves and preserved normal warm prefix retention. The eight-cell text matrix completed
+all 272 ordinary requests, and all 394,298 teacher-forced score rows matched `1759436a` exactly.
+The fresh C32/16K timing comparison remains inconclusive.
+[KV slot retirement results](docs/recipes/deepseek-v41-v100.md#kv-slot-retirement)
 
 Image input (`--vision`, the mmproj named in `config.json`) is served through OpenAI `image_url` parts. The TP8
 tower gathers FP16 features so each projection accumulates over its full input dimension in FP32. In repeated
