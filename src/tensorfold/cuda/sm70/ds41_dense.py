@@ -7,11 +7,11 @@ launch, split-K choice), ``quantization/gguf_dmv13_dense.py`` (plane layout and 
 patch 184 (large M: dequantize + cuBLAS HGEMM). Kernels: ``ds41_dense.cu``.
 
 One resident copy per projection: the planes (Q8_0 9 bits/weight incl. the duplicated FP16 scale word, Q5_K
-6 bits/weight plus its 16-byte super-block headers, 0.5 bit/weight). dense_rows multiplies what the 1Cat route
-multiplies: Q8_0 ``fp16(q * d)`` (identical to the ggml FP16 decode), Q5_K ``fp16(q * fp16(d * sc) + fp16(-dmin
-* m))`` (one FP16 FMA over FP16-rounded coefficients). The restore (prefill GEMMs) decodes the ggml FP16 weights
-exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the FP16-rounded coefficients cost
-+0.015 nats/token prefill NLL on the DS41 corpus).
+6 bits/weight plus its 16-byte super-block headers, 0.5 bit/weight). Q8_0 ``dense_rows`` multiplies
+``fp16(q * d)``, the ggml FP16 decode. Q5_K uses one FP16 FMA over a packed pair of half coefficients.
+The stock pack rounds the GGUF coefficients independently. The DeepSeek loader can instead select nearby
+coefficients by exact squared error against the ggml FP16 restore. The restore for prefill GEMMs always
+uses ``fp16(d * sc * q - dmin * m)`` in FP32 from the original headers.
 
 * ``rows <= ROWS_BAND``: ``dense_rows`` (mma.m8n8k4, FP32 accumulation, deterministic split-K in-launch) in
   passes of up to ``MAX_ROWS`` rows; every row's value is independent of the row count.
@@ -86,7 +86,7 @@ class Planes:
         self.codes, self.high, self.scale = (torch.empty(s, dtype=torch.uint8, device=device) for s in sizes)
         self.tiles = -(-n // 32)
         # Q5_K: the original 16-byte super-block headers (d, dmin, 6-bit scales/mins) of the column window, so the
-        # restore decodes with the exact FP32 coefficients (the scale plane holds them rounded to FP16 for dmv13)
+        # restore decodes with the exact FP32 coefficients (the scale plane holds the dmv13 half coefficients)
         self.first_step = None
         self.head = torch.empty(0, dtype=torch.uint8, device=device)   # allocated by the first pack
 
@@ -103,11 +103,14 @@ class Planes:
         first = first_step // 8
         return first, (first_step + self.k // 32 + 7) // 8 - first
 
-    def pack(self, raw: torch.Tensor, ggml_type: int, first_step: int, tile0: int = 0) -> None:
+    def pack(self, raw: torch.Tensor, ggml_type: int, first_step: int, tile0: int = 0, *,
+             calibrate_q5k: bool = False) -> None:
         """Planes of rows [32 tile0, +raw rows) from original GGUF row bytes ``raw`` (CUDA uint8 [rows, bytes],
         unit column stride), columns [32 first_step, +k)."""
         if FORMAT.get(ggml_type) != self.fmt:
             raise ValueError("GGUF type does not match the planes")
+        if calibrate_q5k and self.fmt != Q5K:
+            raise ValueError("coefficient calibration requires Q5_K planes")
         rows = raw.shape[0]
         if rows % 32 and 32 * tile0 + rows != self.n:
             raise ValueError("only the last pack chunk may end inside a 32-row tile")
@@ -120,8 +123,12 @@ class Planes:
                 return t
             per = t.numel() // self.tiles
             return t[tile0 * per:end * per]
-        extension().pack_planes(raw, int(ggml_type), int(first_step), self.k // 32, part(self.codes),
-                                part(self.high), part(self.scale))
+        ext = extension()
+        parts = part(self.codes), part(self.high), part(self.scale)
+        if calibrate_q5k:
+            ext.pack_q5k_calibrated(raw, int(first_step), self.k // 32, *parts)
+        else:
+            ext.pack_planes(raw, int(ggml_type), int(first_step), self.k // 32, *parts)
         if self.fmt == Q5K:
             if self.first_step is None:
                 self.first_step = int(first_step)
@@ -135,7 +142,7 @@ class Planes:
 
     def restore(self, out: torch.Tensor, tile0: int = 0) -> torch.Tensor:
         """FP16 rows [32 tile0, +out rows) into ``out`` [count, k]: the ggml FP16 decode (Q8_0: also what
-        dense_rows multiplies; Q5_K: dense_rows multiplies FP16-rounded sub-block coefficients)."""
+        dense_rows multiplies; Q5_K: dense_rows uses the packed half sub-block coefficients)."""
         if self.fmt == Q5K and self.first_step is None:
             raise ValueError("restore of unpacked Q5_K planes")
         extension().restore_planes(self.codes, self.high, self.scale, self.head, self.fmt, self.n, self.k,

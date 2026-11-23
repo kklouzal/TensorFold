@@ -111,6 +111,118 @@ def test_pack_restore_exact(gtype, n, k, first):
     assert planes.nbytes == sum(dense.plane_bytes(planes.fmt, n, k)) + n * 16 * blocks
 
 
+def _calibrated_pair(q, target, slope, bias):
+    """Independent half rounding and exact squared-error oracle for one sub-block."""
+    with np.errstate(over="ignore", invalid="ignore"):
+        stock_s, stock_b = np.float16(slope), np.float16(bias)
+        best_pair = stock_s, stock_b
+        if not np.isfinite(target).all() or not all(np.isfinite(best_pair)):
+            return best_pair
+        target_units = (target.astype(np.float64) * 2**24).astype(np.int64)
+
+        def score(s, b):
+            # A half times a five-bit integer plus a half fits exactly in
+            # binary64. Casting once gives the decoder's binary16 FMA result.
+            actual = (np.float64(s) * q + np.float64(b)).astype(np.float16)
+            if not np.isfinite(actual).all():
+                return 1 << 63
+            delta = (actual.astype(np.float64) * 2**24).astype(np.int64) - target_units
+            if np.max(np.abs(delta)) >= 1 << 29:
+                return 1 << 63
+            return int(delta @ delta)
+
+        best = score(*best_pair)
+        if best == 0 or best == 1 << 63:
+            return best_pair
+
+        def adjacent(value):
+            return (value, np.nextafter(value, np.float16(-np.inf)), np.nextafter(value, np.float16(np.inf)))
+
+        for s in adjacent(stock_s):
+            if not np.isfinite(s):
+                continue
+            center = np.float16(np.mean(target.astype(np.float64) - np.float64(s) * q))
+            for b in (stock_b, *adjacent(center)):
+                if np.isfinite(b):
+                    loss = score(s, b)
+                    if loss < best:
+                        best, best_pair = loss, (s, b)
+        return best_pair
+
+
+def test_loader_q5k_calibrates_only_the_half_coefficients():
+    from types import SimpleNamespace
+
+    from tensorfold.families.deepseek_v4.cuda.weights import Loader
+
+    n, k, first = 35, 288, 27
+    total = ((first * 32 + k + 255) // 256) * 256
+    raw = _q5k_rows(np.random.default_rng(8124), n, total)
+    raw[0].reshape(-1, 176)[:, :4] = 0  # Every pair ties on this row. Keep the stock half words.
+    device = torch.device("cuda")
+    weights = torch.from_numpy(raw).to(device)
+    tensor = SimpleNamespace(ggml_type=13, rows=n, shape=(n, total), row_bytes=raw.shape[1])
+    loader = Loader(SimpleNamespace(tensors={"w": tensor}), 0, device, staging=None)
+    loader.CHUNK_BYTES = 32 * tensor.row_bytes
+    loader._rows = lambda _, start, count: weights[start:start + count]
+    got = loader.planes("w", cols=(first * 32, k))
+    stock = _planes(raw, 13, k, first)
+    assert got.nbytes == stock.nbytes
+    for name in ("codes", "high", "head"):
+        assert torch.equal(getattr(got, name), getattr(stock, name))
+    assert not torch.equal(got.scale, stock.scale)
+
+    targets = ggml_fp32(raw, 13, total).astype(np.float16).reshape(n, -1, 32)
+    d, dmin, sc, mn, q = _q5k_fields(raw, total)
+    slopes = (d[..., None] * sc).astype(np.float32).reshape(n, -1)
+    biases = (-(dmin[..., None] * mn)).astype(np.float32).reshape(n, -1)
+    codes = q.reshape(n, -1, 32)
+    scale = got.scale.view(torch.int32).cpu().numpy().view(np.uint32).reshape(got.tiles, -1, 32, 4)
+    expected = np.zeros_like(scale)
+    for tile in range(got.tiles):
+        for lane in range(32):
+            row = 32 * tile + (lane // 4 % 4) * 8 + lane % 4 + (4 if lane & 16 else 0)
+            if row >= n:
+                continue
+            for step in range(k // 32):
+                j = first + step
+                s, b = _calibrated_pair(codes[row, j], targets[row, j], slopes[row, j], biases[row, j])
+                expected[tile, step // 4, lane, step % 4] = int(s.view(np.uint16)) | (int(b.view(np.uint16)) << 16)
+    assert np.array_equal(scale, expected)
+    restored = got.restore(torch.empty(n, k, dtype=torch.float16, device=device)).cpu().numpy()
+    exact = targets[:, first:first + k // 32].reshape(n, k)
+    assert np.array_equal(restored.view(np.uint16), exact.view(np.uint16))
+
+
+def test_q5k_pack_rejects_overflowing_window():
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+
+    raw = torch.zeros((1, 176), dtype=torch.uint8, device="cuda")
+    planes = dense.Planes(dense.Q5K, 1, 32, "cuda")
+    ext = dense.extension()
+    outputs = planes.codes, planes.high, planes.scale
+    for first, steps in ((2**63 - 1, 1), (0, 2**63 - 1), (2**31 - 1, 1)):
+        with pytest.raises(RuntimeError, match="column window exceeds the pack index range"):
+            ext.pack_planes(raw, 13, first, steps, *outputs)
+        with pytest.raises(RuntimeError, match="column window exceeds the pack index range"):
+            ext.pack_q5k_calibrated(raw, first, steps, *outputs)
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs a second CUDA device")
+def test_q5k_pack_rejects_mixed_devices():
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+
+    raw = torch.zeros((1, 176), dtype=torch.uint8, device="cuda:0")
+    plans = dense.Planes(dense.Q5K, 1, 32, "cuda:1")
+    with torch.cuda.device(0):
+        ext = dense.extension()
+        outputs = plans.codes, plans.high, plans.scale
+        with pytest.raises(RuntimeError, match="pack planes and raw rows must use the same CUDA device"):
+            ext.pack_planes(raw, 13, 0, 1, *outputs)
+        with pytest.raises(RuntimeError, match="pack planes and raw rows must use the same CUDA device"):
+            ext.pack_q5k_calibrated(raw, 0, 1, *outputs)
+
+
 def _group(specs, seed):
     from tensorfold.cuda.sm70 import ds41_dense as dense
     rng = np.random.default_rng(seed)
@@ -180,18 +292,23 @@ def test_q5k_rows_vocab_shard():
 @pytest.mark.skipif(not MODEL.exists(), reason="DeepSeek-V4.1 lane model absent")
 def test_real_projections_against_fp16_decode():
     import json
+    from tensorfold.families.deepseek_v4.cuda.staging import Staging
     from tensorfold.families.deepseek_v4.cuda.weights import Loader, Shards
     config = json.loads(MODEL.read_text())
     shards = Shards(Path(config["gguf_file"]), Path(config["engram_file"]))
-    loader = Loader(shards, 3, torch.device("cuda"))
-    for name, kind in (("blk.0.attn_q_a.weight", None), ("blk.0.attn_kv.weight", None),
-                       ("blk.0.ffn_down_shexp.weight", "row"), ("blk.0.attn_q_b.weight", "column"),
-                       ("blk.3.attn_output_b.weight", "row"), ("blk.3.ffn_up_shexp.weight", "column")):
-        planes = (loader.planes(name) if kind is None else loader.row_planes(name) if kind == "row"
-                  else loader.column_planes(name))
-        fp16 = loader.dense(name) if kind is None else loader.row(name) if kind == "row" else loader.column(name)
-        got = planes.restore(torch.empty(planes.n, planes.k, dtype=torch.float16, device="cuda"))
-        assert torch.equal(got, fp16)   # the prefill weights are the ggml FP16 decode (Q5_K: exact coefficients)
+    staging = Staging()
+    try:
+        loader = Loader(shards, 3, torch.device("cuda"), staging)
+        for name, kind in (("blk.0.attn_q_a.weight", None), ("blk.0.attn_kv.weight", None),
+                           ("blk.0.ffn_down_shexp.weight", "row"), ("blk.0.attn_q_b.weight", "column"),
+                           ("blk.3.attn_output_b.weight", "row"), ("blk.3.ffn_up_shexp.weight", "column")):
+            planes = (loader.planes(name) if kind is None else loader.row_planes(name) if kind == "row"
+                      else loader.column_planes(name))
+            fp16 = loader.dense(name) if kind is None else loader.row(name) if kind == "row" else loader.column(name)
+            got = planes.restore(torch.empty(planes.n, planes.k, dtype=torch.float16, device="cuda"))
+            assert torch.equal(got, fp16)   # the prefill weights are the ggml FP16 decode (Q5_K: exact coefficients)
+    finally:
+        staging.close()
 
 
 def test_router_gate_bf16_matches_fp32():

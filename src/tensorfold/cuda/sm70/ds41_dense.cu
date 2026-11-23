@@ -30,6 +30,7 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <cuda_fp16.h>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace dmvns {
@@ -54,6 +55,96 @@ __device__ __forceinline__ unsigned short to_f16_bits(float v) {
   return __half_as_ushort(__float2half_rn(v));
 }
 
+__device__ __forceinline__ bool finite_half(unsigned short bits) {
+  return (bits & 0x7c00u) != 0x7c00u;
+}
+
+__device__ __forceinline__ unsigned short adjacent_half(unsigned short bits, bool up) {
+  const unsigned magnitude = bits & 0x7fffu;
+  if (!magnitude) return up ? 1u : 0x8001u;
+  const bool negative = (bits & 0x8000u) != 0;
+  const int step = negative == up ? -1 : 1;
+  return magnitude == 0x7c00u && step > 0 ? bits : static_cast<unsigned short>(bits + step);
+}
+
+// A finite half is an integer in units of the smallest half subnormal (2^-24).
+__device__ __forceinline__ int64_t half_units(unsigned short bits) {
+  const unsigned exponent = (bits >> 10) & 31u;
+  const int64_t value = static_cast<int64_t>((bits & 1023u) + (exponent ? 1024u : 0u))
+                        << (exponent ? exponent - 1 : 0);
+  return (bits & 0x8000u) ? -value : value;
+}
+
+__device__ __forceinline__ uint64_t coefficient_error(const half2 (&q)[16], const int64_t (&target)[32],
+                                                       unsigned short s, unsigned short b, uint64_t limit) {
+  const half2 slope = __half2half2(__ushort_as_half(s));
+  const half2 bias = __half2half2(__ushort_as_half(b));
+  // With 32 residuals of at most 2^29 - 1 units, the exact sum fits in 63 bits.
+  constexpr int64_t MAX_RESIDUAL = (1LL << 29) - 1;
+  uint64_t total = 0;
+#pragma unroll
+  for (int i = 0; i < 16; ++i) {
+    const half2 weights = __hfma2(q[i], slope, bias);
+    const auto low = __half_as_ushort(__low2half(weights));
+    const auto high = __half_as_ushort(__high2half(weights));
+    if (!finite_half(low) || !finite_half(high)) return limit;
+    const int64_t a = half_units(low) - target[2 * i];
+    const int64_t c = half_units(high) - target[2 * i + 1];
+    if (a < -MAX_RESIDUAL || a > MAX_RESIDUAL || c < -MAX_RESIDUAL || c > MAX_RESIDUAL) return limit;
+    const uint32_t x = static_cast<uint32_t>(a < 0 ? -a : a);
+    const uint32_t y = static_cast<uint32_t>(c < 0 ? -c : c);
+    total += static_cast<uint64_t>(x) * x + static_cast<uint64_t>(y) * y;
+    if (total >= limit) return limit;
+  }
+  return total;
+}
+
+// The reference is the FP16 value restored from the original FP32 GGUF
+// coefficients. The score measures the half FMA that dmv13 actually uses.
+__device__ __forceinline__ void calibrate_q5k(const uint8_t (&q)[32], float s, float b,
+                                              unsigned short& slope, unsigned short& bias) {
+  if (!finite_half(slope) || !finite_half(bias)) return;
+  half2 codes[16];
+  int64_t target[32], sum_target = 0;
+  int sum_codes = 0;
+#pragma unroll
+  for (int i = 0; i < 16; ++i) {
+    const float low = static_cast<float>(q[2 * i]), high = static_cast<float>(q[2 * i + 1]);
+    const auto a = to_f16_bits(fmaf(low, s, b)), c = to_f16_bits(fmaf(high, s, b));
+    if (!finite_half(a) || !finite_half(c)) return;
+    codes[i] = __floats2half2_rn(low, high);
+    target[2 * i] = half_units(a);
+    target[2 * i + 1] = half_units(c);
+    sum_target += target[2 * i] + target[2 * i + 1];
+    sum_codes += q[2 * i] + q[2 * i + 1];
+  }
+  constexpr uint64_t OUTSIDE_SCORE = 1ULL << 63;
+  uint64_t best = coefficient_error(codes, target, slope, bias, OUTSIDE_SCORE);
+  if (best == OUTSIDE_SCORE || best == 0) return;
+  const unsigned short stock_bias = bias;
+  const unsigned short slopes[] = {slope, adjacent_half(slope, false), adjacent_half(slope, true)};
+  for (int i = 0; i < 3; ++i) {
+    const auto next_slope = slopes[i];
+    if (!finite_half(next_slope)) continue;
+    // The least-squares intercept is mean(target - q * slope). Both
+    // integer sums fit exactly in double before the single half rounding.
+    const double intercept = static_cast<double>(sum_target - half_units(next_slope) * sum_codes) * 0x1p-29;
+    const auto center = __half_as_ushort(__double2half(intercept));
+    const unsigned short biases[] = {stock_bias, center, adjacent_half(center, false), adjacent_half(center, true)};
+    for (int j = (i == 0 ? 1 : 0); j < 4; ++j) {
+      const auto next_bias = biases[j];
+      if (!finite_half(next_bias) || (j != 0 && next_bias == stock_bias)) continue;
+      const uint64_t error = coefficient_error(codes, target, next_slope, next_bias, best);
+      if (error < best) {
+        best = error;
+        slope = next_slope;
+        bias = next_bias;
+        if (best == 0) return;
+      }
+    }
+  }
+}
+
 // Q5_K sub-block j's 6-bit scale and min (ggml get_scale_min_k4).
 __device__ __forceinline__ void k_scale_min(const uint8_t* q, int j, int& sc, int& mn) {
   if (j < 4) {
@@ -67,6 +158,7 @@ __device__ __forceinline__ void k_scale_min(const uint8_t* q, int j, int& sc, in
 
 // One thread per (tile, step, lane): codes of 32 weights of one row, plus the
 // step's scale (and Q5_K min/high) words. Padded rows/steps are zero.
+template <bool Calibrate>
 __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes, int rows,
                             int gtype, int first_step, int S, int G, int tiles,
                             uint32_t* __restrict__ codes, uint32_t* __restrict__ high,
@@ -87,7 +179,7 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
     if (live) {
       const int gs = first_step + sidx;
       const uint8_t* r = raw + static_cast<long long>(row) * row_bytes;
-      if (gtype == T_Q8_0) {
+      if (!Calibrate && gtype == T_Q8_0) {
         const uint8_t* b = r + static_cast<long long>(gs) * 34;
         s16 = static_cast<unsigned short>(b[0] | (b[1] << 8));
 #pragma unroll
@@ -98,8 +190,9 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
         const float d = f16_bits(b), dmin = f16_bits(b + 2);
         int sc, mn;
         k_scale_min(b + 4, j, sc, mn);
-        s16 = to_f16_bits(d * static_cast<float>(sc));
-        m16 = to_f16_bits(-(dmin * static_cast<float>(mn)));
+        const float s = d * static_cast<float>(sc), bmin = -(dmin * static_cast<float>(mn));
+        s16 = to_f16_bits(s);
+        m16 = to_f16_bits(bmin);
         const uint8_t* qh = b + 16;
         const uint8_t* qs = b + 48 + 32 * pair;
 #pragma unroll
@@ -107,11 +200,12 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
           const int lo = upper ? (qs[l] >> 4) : (qs[l] & 0xF);
           q[l] = static_cast<uint8_t>(lo | (((qh[l] >> j) & 1) << 4));
         }
+        if constexpr (Calibrate) calibrate_q5k(q, s, bmin, s16, m16);
       }
     }
     const int g = sidx / 4, st = sidx % 4;
     const long long sw = ((static_cast<long long>(t) * G + g) * 32 + lane) * 4 + st;
-    if (gtype == T_Q8_0) {
+    if (!Calibrate && gtype == T_Q8_0) {
 #pragma unroll
       for (int c = 0; c < 8; ++c) {
         const uint32_t w = q[4 * c] | (q[4 * c + 1] << 8) | (q[4 * c + 2] << 16) |
@@ -413,20 +507,28 @@ int64_t plane_bytes(int64_t fmt, int64_t tiles, int64_t G, int which) {
 using namespace ds41_dense;
 
 // Original GGUF rows [rows, row_bytes] -> planes for column steps [first_step, first_step + S).
-void ds41_pack_planes(torch::Tensor raw, int64_t gtype, int64_t first_step, int64_t S,
-                      torch::Tensor codes, torch::Tensor high, torch::Tensor scale) {
-  const c10::cuda::CUDAGuard guard(raw.device());
+template <bool Calibrate>
+static void pack_planes(torch::Tensor raw, int64_t gtype, int64_t first_step, int64_t S,
+                        torch::Tensor codes, torch::Tensor high, torch::Tensor scale) {
   TORCH_CHECK(gtype == T_Q8_0 || gtype == T_Q5_K, "ds41_dense: pack admits Q8_0 / Q5_K");
   TORCH_CHECK(raw.is_cuda() && raw.scalar_type() == torch::kUInt8 && raw.dim() == 2 &&
                   raw.stride(1) == 1,
               "ds41_dense: raw rows must be CUDA uint8 [rows, bytes] with unit column stride");
   const int64_t rows = raw.size(0), row_bytes = raw.stride(0);
-  TORCH_CHECK(first_step >= 0 && S >= 1, "ds41_dense: column window");
+  constexpr int64_t MAX_INDEX = std::numeric_limits<int>::max();
+  constexpr int64_t MAX_BYTES = std::numeric_limits<int64_t>::max();
+  TORCH_CHECK(rows >= 1 && rows <= MAX_INDEX, "ds41_dense: row count exceeds the pack index range");
+  TORCH_CHECK(S >= 1 && S <= MAX_INDEX - 3 && first_step >= 0 && first_step <= MAX_INDEX - S,
+              "ds41_dense: column window exceeds the pack index range");
   // Q8_0: 34 bytes per 32-column step; Q5_K: 176 bytes per 8 steps
   const int64_t need = gtype == T_Q8_0 ? (first_step + S) * 34 : (first_step + S + 7) / 8 * 176;
   TORCH_CHECK(need <= raw.size(1), "ds41_dense: column window beyond the row bytes");
+  TORCH_CHECK(row_bytes == 0 || rows - 1 <= (MAX_BYTES - need) / row_bytes,
+              "ds41_dense: raw row offsets exceed the pack address range");
   const int64_t fmt = gtype == T_Q8_0 ? Q8 : Q5K;
   const int64_t tiles = (rows + 31) / 32, G = (S + 3) / 4;
+  const int64_t codes_per_tile = G * 4 * 32 * 16 * (fmt == Q8 ? 2 : 1);
+  TORCH_CHECK(tiles <= MAX_BYTES / codes_per_tile, "ds41_dense: pack plane bytes exceed the address range");
   check_plane(codes, "codes");
   check_plane(scale, "scale");
   TORCH_CHECK(codes.numel() == plane_bytes(fmt, tiles, G, 0) &&
@@ -434,16 +536,30 @@ void ds41_pack_planes(torch::Tensor raw, int64_t gtype, int64_t first_step, int6
                   high.numel() == plane_bytes(fmt, tiles, G, 1),
               "ds41_dense: plane sizes do not match the rows/window");
   if (fmt == Q5K) check_plane(high, "high");
+  TORCH_CHECK(codes.device() == raw.device() && scale.device() == raw.device() &&
+                  (fmt != Q5K || high.device() == raw.device()),
+              "ds41_dense: pack planes and raw rows must use the same CUDA device");
+  const c10::cuda::CUDAGuard guard(raw.device());
   const long long total = tiles * G * 4 * 32;
   const int threads = 256;
   const int blocks = static_cast<int>(std::min<long long>((total + threads - 1) / threads, 65535));
-  pack_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
+  pack_kernel<Calibrate><<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
       raw.data_ptr<uint8_t>(), row_bytes, static_cast<int>(rows), static_cast<int>(gtype),
       static_cast<int>(first_step), static_cast<int>(S), static_cast<int>(G),
       static_cast<int>(tiles), reinterpret_cast<uint32_t*>(codes.data_ptr()),
       fmt == Q5K ? reinterpret_cast<uint32_t*>(high.data_ptr()) : nullptr,
       reinterpret_cast<uint32_t*>(scale.data_ptr()));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+void ds41_pack_planes(torch::Tensor raw, int64_t gtype, int64_t first_step, int64_t S,
+                      torch::Tensor codes, torch::Tensor high, torch::Tensor scale) {
+  pack_planes<false>(raw, gtype, first_step, S, codes, high, scale);
+}
+
+void ds41_pack_q5k_calibrated(torch::Tensor raw, int64_t first_step, int64_t S,
+                              torch::Tensor codes, torch::Tensor high, torch::Tensor scale) {
+  pack_planes<true>(raw, T_Q5_K, first_step, S, codes, high, scale);
 }
 
 // Planes rows [32 tile0, 32 tile0 + out.size(0)) -> FP16 out [count, K] (row stride out.stride(0)).

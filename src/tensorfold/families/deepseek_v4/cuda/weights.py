@@ -242,10 +242,11 @@ class Loader:
         if c0 % 32 or width % 32:
             raise ValueError(f"{name}: column window must align to the 32-value quantization steps")
         out = dense.Planes(dense.FORMAT[t.ggml_type], count, width, self.device)
+        calibrate = out.fmt == dense.Q5K
         step = max(32, self.CHUNK_BYTES // t.row_bytes // 32 * 32)
         for at in range(0, count, step):
             n = min(step, count - at)
-            out.pack(self._rows(t, first + at, n), t.ggml_type, c0 // 32, tile0=at // 32)
+            out.pack(self._rows(t, first + at, n), t.ggml_type, c0 // 32, tile0=at // 32, calibrate_q5k=calibrate)
         return out
 
     def column_planes(self, name, parts=TP):
