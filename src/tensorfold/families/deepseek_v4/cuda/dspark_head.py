@@ -185,7 +185,18 @@ class DSparkHead:
         self.ring[slot].zero_()
 
     # ------------------------------------------------------------------ one stage
+    def _requestwise_attention(self, s, inputs, positions, slots, anchor_pos):
+        at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=self.device)
+        windows = self.ring[slots[:, None], s.index, at % RING]
+        partial = stage0.attention_partials(s, inputs, positions.split(dw.BLOCK), windows,
+                                            at >= 0, self.stage0_frequencies)
+        return self.comm.sum(partial, torch.float16)
+
     def _attention(self, s, x, positions, slots, anchor_pos):
+        # The TP8 trace locates the largest remaining same-input attention drift at stage 1.
+        if s.index == 1 and self.w.layout.world == 8:
+            return self._requestwise_attention(s, x.split(dw.BLOCK), positions, slots, anchor_pos)
+
         from .kernels import quant_rope as qr
         from .kernels.attention_ops import _attend_fused
         n = x.shape[0]
@@ -233,11 +244,7 @@ class DSparkHead:
         ), strict=True)
         inputs = [stage0.collapse(block, prev, s.attn_norm)
                   for block, prev in zip(blocks, previous_pre.split(dw.BLOCK), strict=True)]
-        at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=self.device)
-        windows = self.ring[slots[:, None], s.index, at % RING]
-        partial = stage0.attention_partials(s, inputs, positions.split(dw.BLOCK), windows,
-                                            at >= 0, self.stage0_frequencies)
-        outputs = self.comm.sum(partial, torch.float16).split(dw.BLOCK)
+        outputs = self._requestwise_attention(s, inputs, positions, slots, anchor_pos).split(dw.BLOCK)
         after_attention = [
             stage0.expand(out, block, mix, matrix)
             for out, block, mix, matrix in zip(outputs, blocks, post, comb, strict=True)
