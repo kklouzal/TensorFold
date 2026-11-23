@@ -1686,6 +1686,12 @@ Development source also accepts strict function tool schemas in the native DSML 
 the standard CUDA API. Full-checkpoint serving verification is pending.
 [Strict function tools](docs/api.md#strict-function-tools)
 
+The selected DeepSeek text-serving recipe uses RotorQuant Q4 and the checkpoint's native YaRN 16.
+At 32 streams and a 65,536-token window, the shared KV pool held 8.44M tokens with RotorQuant Q4 and
+7.78M with trained FP4. In four matched eight-cell sessions on SC117, Q4 prefill and decode throughput
+were 7.89% and 7.15% lower. Canonical prefill and decode perplexity met the equivalence criterion.
+[RotorQuant launch and measurements](docs/recipes/deepseek-v41-v100.md#launch)
+
 On the same eight-V100 setup, fixed-order prefill RMS raised geometric mean prefill throughput **1.21%** across
 the ten text cells against `aef6e42a`. Target log probabilities matched bit for bit across all twelve scoring
 checks. The accepted C1/16K median decode tradeoff was **0.13% slower** over eight matched sessions. The C32/16K decode

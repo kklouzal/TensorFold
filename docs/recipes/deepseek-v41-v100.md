@@ -18,7 +18,8 @@ Status: development lane, qualified on one host only (SC117: 8x V100 32 GB, 180 
 
 ```sh
 python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backend cuda \
-  --name deepseek-v4.1-flash --parallel 32 --context 65536 --prefix-host-bytes 17179869184 --port 8000
+  --name deepseek-v4.1-flash --kv-dtype rotorquant-iso64-norm4-h64 \
+  --parallel 32 --context 65536 --prefix-host-bytes 17179869184 --port 8000
 ```
 
 This launch serves exact chat counting, the active renderer's capabilities, and telemetry through
@@ -39,7 +40,7 @@ registered Engram table.
 | Flag | DeepSeek-V4.1 SM70 |
 | --- | --- |
 | `--parallel N` | 1-32 concurrent streams. Requests beyond N wait in the queue. |
-| `--context N` | Admitted context per stream (default: the model's maximum). The text-only matrix at `--context 65536 --parallel 32` reported 7,775,360 tokens in the shared KV pool. |
+| `--context N` | Admitted context per stream. At `--context 65536 --parallel 32`, the selected Q4 profile reported 8,435,648 tokens in the shared KV pool. |
 | `--prefix-host-bytes B` | Pinned host tier for evicted prefix points, shared across ranks (Gemma 4 SM70 sizing; `0` disables). |
 | `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant Q4 for both sliding-window and compressed attention latents. DeepSeek stores one 272-byte row for shared K and V. The learned index rows retain their separate format. |
 | `--yarn-factor F` | Overrides the checkpoint's static YaRN factor on compressed layers. Window-only layers retain plain RoPE. |
@@ -47,10 +48,18 @@ registered Engram table.
 | `--no-graphs` | Eager decode, for A/B checks only. |
 | `--vision` | Image input (needs `mmproj_file` and `vision_bias_file` in `config.json`; see "Image input"). |
 
-The RotorQuant Q4 qualification uses `--kv-dtype rotorquant-iso64-norm4-h64 --context 65536` and follows
-the DeepSeek-V4.1-Flash-1017 checkpoint's positional settings. Its YaRN factor is 16 and its model context
-limit is 1,048,576 tokens. The serving profile admits 65,536 tokens per stream. `/v1/stats` reports the
-effective `model.kv_dtype` and `model.yarn_factor`. Full-model quality and throughput for this profile are pending.
+The selected RotorQuant Q4 profile follows the DeepSeek-V4.1-Flash-1017 checkpoint's positional settings.
+Its YaRN factor is 16 and its model context limit is 1,048,576 tokens. The recipe admits 65,536 tokens per stream.
+`/v1/stats` reports the effective `model.kv_dtype` and `model.yarn_factor`.
+
+On SC117 with image `67b43e682057`, RotorQuant Q4 (`236cdd52`) used 850 bytes per cached token and held
+8,435,648 tokens. The trained FP4 control (`5ef7a837`) used 890 bytes per token and held 7,775,360 tokens.
+Four fresh text-serving sessions used FP4, Q4, Q4, FP4 order, 4K and 16K prompts, 512-token replies and
+concurrency 1, 8, 16 and 32. The geometric mean prefill throughput was 7.89% lower with Q4 (95% interval
+7.76–8.02% lower). Median per-request decode throughput was 7.15% lower (0.39–13.46% lower).
+The 300-request, 394,298-target quality comparison found eight equivalent and four inconclusive results.
+Canonical prefill perplexity measured 5.73368 with trained FP4 and 5.73053 with Q4. Canonical decode measured
+3.87270 and 3.87785. Both canonical comparisons met the equivalence criterion.
 
 ## What runs
 
