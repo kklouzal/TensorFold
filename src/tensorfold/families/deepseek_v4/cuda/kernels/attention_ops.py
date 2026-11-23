@@ -1005,15 +1005,16 @@ def _sink_softmax(
     HEADS: tl.constexpr,
     WIDTH: tl.constexpr,
     BLOCK: tl.constexpr,
+    TOKENS_PER_KEYSET: tl.constexpr = 1,
 ):
     # FP32 scale + unused mask + sink softmax, FP16 probabilities (the PV
     # boundary of attend_gathered_keys), in one pass per (token, head).
     row = tl.program_id(0)
-    token = row // HEADS
+    keyset = row // (HEADS * TOKENS_PER_KEYSET)
     col = tl.arange(0, BLOCK)
     inside = col < WIDTH
     s = tl.load(scores + row * WIDTH + col, mask=inside, other=0.0) * scale
-    dead = tl.load(unused + token * WIDTH + col, mask=inside, other=1) != 0
+    dead = tl.load(unused + keyset * WIDTH + col, mask=inside, other=1) != 0
     s = tl.where(dead | ~inside, float("-inf"), s)
     z = tl.load(sink + row % HEADS)
     m = tl.maximum(tl.max(s, 0), z)
@@ -1039,6 +1040,24 @@ def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
         num_warps=4,
     )
     torch.bmm(probs, keys, out=output)
+
+
+def attend_request_keys(q, keys, unused, scale, attn_sink, *, tokens_per_request):
+    """FP16 attention with one shared K=V matrix and mask per bidirectional request."""
+    tokens, heads, dimension = q.shape
+    requests, width, _ = keys.shape
+    queries_per_request = tokens_per_request * heads
+    grouped_q = q.view(requests, queries_per_request, dimension)
+    scores = torch.empty(requests, queries_per_request, width, dtype=torch.float32, device=q.device)
+    torch.bmm(grouped_q, keys.transpose(1, 2), out=scores, out_dtype=torch.float32)
+    probs = torch.empty(scores.shape, dtype=torch.float16, device=q.device)
+    _sink_softmax[(tokens * heads,)](
+        scores, unused, attn_sink, probs, scale, HEADS=heads, WIDTH=width,
+        BLOCK=triton.next_power_of_2(width), TOKENS_PER_KEYSET=tokens_per_request, num_warps=4,
+    )
+    output = torch.empty_like(q)
+    torch.bmm(probs, keys, out=output.view_as(grouped_q))
+    return output
 
 
 def attend_paged_latents(

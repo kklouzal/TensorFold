@@ -198,7 +198,7 @@ class DSparkHead:
             return self._requestwise_attention(s, x.split(dw.BLOCK), positions, slots, anchor_pos)
 
         from .kernels import quant_rope as qr
-        from .kernels.attention_ops import _attend_fused
+        from .kernels.attention_ops import _attend_fused, attend_request_keys
         n = x.shape[0]
         heads = s.sink.shape[0]
         qrow = self._norm(self._linear(x, s.wq_a), s.q_norm)
@@ -210,13 +210,17 @@ class DSparkHead:
         window = torch.where((at >= 0)[..., None], window, torch.zeros((), dtype=window.dtype, device=x.device))
         queries = kv.view(b, dw.BLOCK, 512)
         keys = torch.cat((window, queries), 1)                                            # [B, 133, 512]
-        keys = keys[:, None].expand(b, dw.BLOCK, WINDOW + dw.BLOCK, 512).reshape(n, WINDOW + dw.BLOCK, 512)
-        unused = (at < 0)[:, None].expand(b, dw.BLOCK, WINDOW)
-        unused = torch.cat((unused, torch.zeros(b, dw.BLOCK, dw.BLOCK, dtype=torch.bool, device=x.device)), -1)
-        unused = unused.reshape(n, WINDOW + dw.BLOCK).contiguous()
-        scores = torch.empty(n, heads, WINDOW + dw.BLOCK, dtype=torch.float32, device=x.device)
-        out = torch.empty_like(q)
-        _attend_fused(q, keys.contiguous(), unused, 512 ** -0.5, s.sink, out, scores)
+        if s.index == 2 and self.w.layout.world == 8:
+            unused = torch.cat((at < 0, torch.zeros(b, dw.BLOCK, dtype=torch.bool, device=x.device)), -1)
+            out = attend_request_keys(q, keys, unused, 512 ** -0.5, s.sink, tokens_per_request=dw.BLOCK)
+        else:
+            keys = keys[:, None].expand(b, dw.BLOCK, WINDOW + dw.BLOCK, 512).reshape(n, WINDOW + dw.BLOCK, 512)
+            unused = (at < 0)[:, None].expand(b, dw.BLOCK, WINDOW)
+            unused = torch.cat((unused, torch.zeros(b, dw.BLOCK, dw.BLOCK, dtype=torch.bool, device=x.device)), -1)
+            unused = unused.reshape(n, WINDOW + dw.BLOCK).contiguous()
+            scores = torch.empty(n, heads, WINDOW + dw.BLOCK, dtype=torch.float32, device=x.device)
+            out = torch.empty_like(q)
+            _attend_fused(q, keys.contiguous(), unused, 512 ** -0.5, s.sink, out, scores)
         out = qr.apply_rope(out, positions, self.rope, inverse=True)
         out = qr.attention_qdq(out.reshape(n, s.wo_a.shape[0], -1).contiguous())
         projected = torch.bmm(out.transpose(0, 1), s.wo_a.transpose(1, 2)).transpose(0, 1).reshape(n, -1)
