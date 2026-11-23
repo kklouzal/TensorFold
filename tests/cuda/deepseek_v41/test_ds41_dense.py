@@ -153,6 +153,56 @@ def test_rows_k_bound_ignores_columns_past_k():
     assert torch.equal(got, group(wide[:, :288].contiguous())[0])
 
 
+@pytest.mark.parametrize("k,warps", [(288, 4), (5120, 8)])
+def test_single_row_dense_graph_matches_batched_bits(k, warps):
+    # Both packed weight formats participate in each invocation. The KW4
+    # case has a K tail, and KW8 also exercises split-K publication on replay.
+    group, _, _ = _group([(13, 96, k), (8, 64, k)], 41 + k)
+    assert group.warps == warps and group.tp == 1
+    assert (group.split > 1) == (warps == 8)
+    rng = torch.Generator(device="cuda").manual_seed(172 + k)
+    padded = torch.full((8, k + 8), float("nan"), dtype=torch.float16, device="cuda")
+    batch = padded[:, :k]
+    aligned = batch[:1]
+    single_storage = torch.full((1, k + 8), float("nan"), dtype=torch.float16, device="cuda")
+    misaligned = single_storage[:, 1:k + 1]
+    assert aligned.data_ptr() % 16 == 0 and misaligned.data_ptr() % 16 != 0
+    assert aligned.stride(0) % 8 == misaligned.stride(0) % 8 == 0
+    outputs = [[torch.empty(1, n, dtype=torch.float16, device="cuda") for n in group.widths] for _ in range(2)]
+
+    def update():
+        batch.copy_(torch.randn(batch.shape, dtype=batch.dtype, device=batch.device, generator=rng))
+        misaligned.copy_(aligned)
+
+    def single_rows():
+        group(aligned, outputs[0])
+        group(misaligned, outputs[1])
+
+    update()
+    warmup = torch.cuda.Stream()
+    warmup.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(warmup):
+        single_rows()
+    warmup.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=warmup):
+        single_rows()
+
+    for poison in (0x7E11, 0x7E32):
+        update()
+        # Eight rows are the unchanged dmv13 path at the same K order and split.
+        expected = group(batch)
+        for group_outputs in outputs:
+            for output in group_outputs:
+                output.view(torch.int16).fill_(poison)
+        graph.replay()
+        torch.cuda.synchronize()
+        for group_outputs in outputs:
+            for actual, reference in zip(group_outputs, expected, strict=True):
+                assert bool(torch.isfinite(reference).all())
+                assert torch.equal(actual.view(torch.int16), reference[:1].view(torch.int16))
+
+
 def test_gemm_band_matches_restored_weights():
     group, _, weights = _group([(13, 3200, 6144)], 11)    # 3200 x 6144 > 8 MiB restore chunk: two chunks
     x = torch.randn(80, 6144, dtype=torch.float16, device="cuda")
