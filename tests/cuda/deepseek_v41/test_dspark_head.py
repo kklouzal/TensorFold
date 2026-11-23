@@ -91,6 +91,50 @@ def _embedding(dev):
 
 
 @cuda
+@pytest.mark.parametrize("requests", [1, 8, 16, 32])
+def test_shared_request_keys_match_individual_keys_on_graph_replay(requests):
+    from tensorfold.families.deepseek_v4.cuda.kernels.attention_ops import _attend_fused, attend_request_keys
+
+    generator = torch.Generator(device="cuda").manual_seed(42)
+    heads, rows, width, dimension = 8, 5, 133, 512
+    q = torch.randn(requests * rows, heads, dimension, generator=generator, dtype=torch.float16, device="cuda")
+    keys = torch.randn(requests, width, dimension, generator=generator, dtype=torch.float16, device="cuda")
+    sink = torch.linspace(-0.75, 0.75, heads, dtype=torch.float32, device="cuda")
+    keys_index = torch.arange(width, device="cuda")
+    offsets = torch.arange(requests, device="cuda")[:, None]
+    unused = keys_index < (offsets * 41 + 17) % 129
+    settings = torch.backends.cuda.matmul
+    previous = settings.allow_fp16_reduced_precision_reduction
+
+    def compare(output):
+        duplicate = keys.repeat_interleave(rows, dim=0)
+        masks = unused.repeat_interleave(rows, dim=0)
+        expected = torch.empty_like(q)
+        scores = torch.empty(q.shape[0], heads, width, dtype=torch.float32, device=q.device)
+        _attend_fused(q, duplicate, masks, dimension ** -0.5, sink, expected, scores)
+        assert torch.equal(output.view(torch.int16), expected.view(torch.int16))
+
+    try:
+        settings.allow_fp16_reduced_precision_reduction = False
+        keys.masked_fill_(unused[..., None], 0)
+        comparison = attend_request_keys(q, keys, unused, dimension ** -0.5, sink, tokens_per_request=rows)
+        compare(comparison)
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            output = attend_request_keys(q, keys, unused, dimension ** -0.5, sink, tokens_per_request=rows)
+        for epoch in (83, 2):
+            q.normal_(generator=generator)
+            keys.normal_(generator=generator)
+            unused.copy_(keys_index < (offsets * 31 + epoch) % 129)
+            keys.masked_fill_(unused[..., None], 0)
+            graph.replay()
+            compare(output)
+    finally:
+        settings.allow_fp16_reduced_precision_reduction = previous
+
+
+@cuda
 @model
 @pytest.mark.parametrize("variant", ["official", "ft"])
 def test_head_forward_vs_reference(variant):
