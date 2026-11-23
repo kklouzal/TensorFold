@@ -28,7 +28,8 @@ TensorFold changes, recorded:
   never read before being overwritten. Positions past 16K rotate on the fly (upstream VLLM_V41_PACKED_KV=1 mode).
 - Requests are batched: B requests x 5 rows in one pass; row-sensitive reductions (RMS norms, mHC and gate FP32
   projections) launch upstream's M<=6 row kernels over all rows, so every row has upstream's M<=6 reduction
-  boundaries (dense GEMMs over B x 5 rows are cuBLAS's choice, as in any batched pass).
+  boundaries in stages 1 and 2. Stage 0 attention and HC retain the per-request FP32 arithmetic and the
+  original FP16 cut points. All stages use the native batched MoE.
 - Markov embedding in its exact BF16 (upstream rounds it to FP16: 1 flushed, ~350 rounded values, see the audit).
 - TP8 vocabulary: the target head is vocabulary-sharded (rank r: rows [V/8 r, +V/8)), so the Markov head is too;
   each greedy step takes every rank's local maximum (lowest index on ties) and one small all-gather picks the
@@ -43,6 +44,7 @@ from dataclasses import dataclass
 
 import torch
 
+from . import dspark_stage0 as stage0
 from . import dspark_weights as dw
 
 RING = 256
@@ -84,6 +86,7 @@ class DSparkHead:
         self.device = torch.device(device)
         self.q8 = bool(q8_experts)
         self.rope = quant_rope.rope_table(device=self.device)
+        self.stage0_frequencies = stage0.frequencies(self.device)
         self.ring = torch.zeros(slots, dw.STAGES, RING, 512, dtype=torch.float16, device=self.device)
         self.vocab_first = vocab_first
         self.local_vocab = w.markov_head.shape[0]
@@ -222,7 +225,39 @@ class DSparkHead:
         shared = self._linear(swiglu(self._linear(x, s.sh_gate), self._linear(x, s.sh_up)), s.sh_down)
         return self.comm.sum(routed.float() + shared.float())
 
+    def _first_stage(self, s, hidden, positions, previous_pre, slots, anchor_pos):
+        hc = s.hc
+        blocks = hidden.split(dw.BLOCK)
+        pre, post, comb = zip(*(
+            stage0.mixes(block, hc["attn_fn"], hc["attn_scale"], hc["attn_base"]) for block in blocks
+        ), strict=True)
+        inputs = [stage0.collapse(block, prev, s.attn_norm)
+                  for block, prev in zip(blocks, previous_pre.split(dw.BLOCK), strict=True)]
+        at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=self.device)
+        windows = self.ring[slots[:, None], s.index, at % RING]
+        partial = stage0.attention_partials(s, inputs, positions.split(dw.BLOCK), windows,
+                                            at >= 0, self.stage0_frequencies)
+        outputs = self.comm.sum(partial).split(dw.BLOCK)
+        after_attention = [
+            stage0.expand(out, block, mix, matrix)
+            for out, block, mix, matrix in zip(outputs, blocks, post, comb, strict=True)
+        ]
+
+        next_pre, post, comb = zip(*(
+            stage0.mixes(block, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"]) for block in after_attention
+        ), strict=True)
+        inputs = torch.cat([stage0.collapse(block, mix, s.ffn_norm)
+                            for block, mix in zip(after_attention, pre, strict=True)])
+        outputs = self._moe(s, inputs).split(dw.BLOCK)
+        updated = [
+            stage0.expand(out, block, mix, matrix)
+            for out, block, mix, matrix in zip(outputs, after_attention, post, comb, strict=True)
+        ]
+        return torch.cat(updated), torch.cat(next_pre)
+
     def _stage(self, s, hidden, positions, previous_pre, slots, anchor_pos):
+        if s.index == 0:
+            return self._first_stage(s, hidden, positions, previous_pre, slots, anchor_pos)
         from .kernels.mhc import collapse_hc, expand_hc
         hc = s.hc
         pre, post, comb = self._mixes(hidden, hc["attn_fn"], hc["attn_scale"], hc["attn_base"])
