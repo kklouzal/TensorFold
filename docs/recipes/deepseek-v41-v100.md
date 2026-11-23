@@ -42,18 +42,14 @@ registered Engram table.
 | `--context N` | Admitted context per stream (default: the model's maximum). The text-only matrix at `--context 65536 --parallel 32` reported 7,775,360 tokens in the shared KV pool. |
 | `--prefix-host-bytes B` | Pinned host tier for evicted prefix points, shared across ranks (Gemma 4 SM70 sizing; `0` disables). |
 | `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant Q4 for both sliding-window and compressed attention latents. DeepSeek stores one 272-byte row for shared K and V. The learned index rows retain their separate format. |
-| `--kv-dtype rotorquant8-norm` | RotorQuant Q8 for both sliding-window and compressed attention latents. Each shared K/V row holds 512 byte codes and four FP32 norm-corrected scales, for 528 bytes. The indexer keeps its trained FP4 format. |
 | `--yarn-factor F` | Overrides the checkpoint's static YaRN factor on compressed layers. Window-only layers retain plain RoPE. |
 | `--queue-timeout-s S` | Bounds the queue wait (503 after). |
 | `--no-graphs` | Eager decode, for A/B checks only. |
 | `--vision` | Image input (needs `mmproj_file` and `vision_bias_file` in `config.json`; see "Image input"). |
 
-The RotorQuant qualification follows the checkpoint's positional settings and uses `--context 65536`.
-DeepSeek-V4.1-Flash-1017 supplies YaRN factor 16 and a model context limit of 1,048,576 tokens. The serving
-profile admits 65,536 tokens per stream. The packed global cache uses 890 bytes per input token with the trained
-format, 850 with RotorQuant Q4, and 1,490 with RotorQuant Q8, including the unchanged indexer keys. The sliding
-window has a separate fixed budget. `/v1/stats` reports `model.kv_dtype` and `model.yarn_factor`.
-Full-model quality and throughput for the RotorQuant formats are pending.
+The RotorQuant Q4 profile uses `--kv-dtype rotorquant-iso64-norm4-h64 --yarn-factor 2 --context 65536`.
+`/v1/stats` reports the effective `model.kv_dtype` and `model.yarn_factor`. Full-model quality and throughput
+for this profile are pending.
 
 ## What runs
 

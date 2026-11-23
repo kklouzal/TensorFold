@@ -11,8 +11,8 @@ V41 = "deepseek_v41"
 TITLE = "DeepSeek-V4-Flash"
 LANES = True
 CUDA_TP8 = True              # DeepSeek-V4.1 GGUF: TP8 attention/dense + ETP4 x EP2 experts on eight V100s
-ROTOR_KV_DTYPES = ("rotorquant-iso64-norm4-h64", "rotorquant8-norm")
-CUDA_KV_DTYPES = ("bf16", *ROTOR_KV_DTYPES)
+ROTOR_KV_DTYPE = "rotorquant-iso64-norm4-h64"
+CUDA_KV_DTYPES = ("bf16", ROTOR_KV_DTYPE)
 ROPE_BACKENDS = ("cuda",)
 # affine 4-bit groups of 64, routed experts in mxfp4 (DeepSeek's own FP4 bytes)
 MODELS = ("mlx-community/DeepSeek-V4-Flash-4bit",)

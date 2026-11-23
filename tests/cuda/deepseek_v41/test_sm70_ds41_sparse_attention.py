@@ -83,50 +83,39 @@ def fused(args, kw, **extra):
     return sa.attend(*args, **kw, **extra)
 
 
-def encode_rotor_rows(rows, rotor_codec):
+def encode_rotor_rows(rows):
     from tensorfold.cuda.sm70 import rotorquant_q4_native as codec
 
     matrix = rows.reshape(-1, 1, 512)
     n = matrix.shape[0]
-    code_bytes = 512 if rotor_codec == 8 else 256
-    codes = torch.empty(n, 1, code_bytes, dtype=torch.uint8, device=rows.device)
+    codes = torch.empty(n, 1, 256, dtype=torch.uint8, device=rows.device)
     scales = torch.empty(n, 1, 4, dtype=torch.float32, device=rows.device)
-    codec.encode(matrix, codes, scales, codec=rotor_codec)
+    codec.encode(matrix, codes, scales, codec=11)
     decoded = torch.empty_like(matrix)
-    codec.decode(codes, scales, decoded, codec=rotor_codec)
-    wire = torch.cat((codes.view(n, code_bytes), scales.view(torch.uint8).view(n, 16)), dim=1)
-    if rotor_codec == 8:
-        from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_8
-
-        centroids = torch.tensor(CENTROIDS_8, dtype=torch.float32, device=rows.device)
-        in_basis = centroids[wire[:, :512].long()].view(n, 4, 128)
-        fp32_scale = wire[:, 512:].contiguous().view(torch.float32)
-        independent = (in_basis * fp32_scale[..., None]).half().view_as(decoded)
-        assert torch.equal(decoded.view(torch.int16), independent.view(torch.int16))
-    return wire.reshape(*rows.shape[:-1], code_bytes + 16), decoded.view_as(rows)
+    codec.decode(codes, scales, decoded, codec=11)
+    wire = torch.cat((codes.view(n, 256), scales.view(torch.uint8).view(n, 16)), dim=1)
+    return wire.reshape(*rows.shape[:-1], 272), decoded.view_as(rows)
 
 
-@pytest.mark.parametrize("rotor_codec", [11, 8], ids=["h64", "norm8"])
-def test_fused_rotor_window_matches_explicit_decode_on_replay(rotor_codec):
+def test_fused_rotor_window_matches_explicit_decode_on_replay():
     args, kw = build([(129, 4), (0, 3)], compressed=False, seed=52)
     query, positions, step, req_slot, ring, window, sink = args
-    packed_ring, _ = encode_rotor_rows(ring, rotor_codec)
-    packed_window, _ = encode_rotor_rows(window, rotor_codec)
+    packed_ring, _ = encode_rotor_rows(ring)
+    packed_window, _ = encode_rotor_rows(window)
     operands = (query, positions, step, req_slot, packed_ring, packed_window, sink)
-    rotor_kw = dict(kw, rotor_codec=rotor_codec)
 
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
-        fused(operands, rotor_kw)
+        fused(operands, kw)
     stream.synchronize()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
-        actual = fused(operands, rotor_kw)
+        actual = fused(operands, kw)
 
     for scale in (1, -2):
-        ring_bytes, ring_half = encode_rotor_rows(ring * scale, rotor_codec)
-        window_bytes, window_half = encode_rotor_rows(window * scale, rotor_codec)
+        ring_bytes, ring_half = encode_rotor_rows(ring * scale)
+        window_bytes, window_half = encode_rotor_rows(window * scale)
         packed_ring.copy_(ring_bytes)
         packed_window.copy_(window_bytes)
         want = fused((query, positions, step, req_slot, ring_half, window_half, sink), kw)
@@ -134,27 +123,18 @@ def test_fused_rotor_window_matches_explicit_decode_on_replay(rotor_codec):
         assert torch.equal(actual.view(torch.int16), want.view(torch.int16))
 
     with pytest.raises(RuntimeError, match="values must match the window-ring format"):
-        fused((query, positions, step, req_slot, packed_ring, window, sink), rotor_kw)
+        fused((query, positions, step, req_slot, packed_ring, window, sink), kw)
 
 
-    with pytest.raises(RuntimeError, match="window ring shape and dtype"):
-        fused(operands, kw)
-    with pytest.raises(RuntimeError, match="window ring shape and dtype"):
-        fused(operands, kw, rotor_codec=11 if rotor_codec == 8 else 8)
-    with pytest.raises(ValueError, match="requires rotor codec"):
-        fused(operands, kw, rotor_codec=12)
-
-
-@pytest.mark.parametrize("rotor_codec", [11, 8], ids=["h64", "norm8"])
 @pytest.mark.parametrize("source", [2, 20])
-def test_fused_rotor_paged_latent_matches_single_selected_key(source, rotor_codec):
+def test_fused_rotor_paged_latent_matches_single_selected_key(source):
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
 
     args, legacy = build([(62, 4), (126, 4), (0, 2)], source=source, seed=81)
     query, positions, step, req_slot, ring, window, sink = args
     query.zero_()
     sink.zero_()
-    layout = PackedLayout(SOURCES, BLOCK, rotor_codec=rotor_codec)
+    layout = PackedLayout(SOURCES, BLOCK, rotorquant=True)
     ratio, per, offset, _ = layout.regions[source]
     table = legacy["block_table"].clone()
     table[1, 1] = -1
@@ -162,56 +142,35 @@ def test_fused_rotor_paged_latent_matches_single_selected_key(source, rotor_code
     cache = torch.full((pages, layout.page_bytes), 255, dtype=torch.uint8, device=query.device)
     rng = torch.Generator(device=query.device).manual_seed(34)
     latents = (0.7 + torch.rand((pages, per, 512), generator=rng, device=query.device)).half()
-    wire, decoded = encode_rotor_rows(latents, rotor_codec)
-    row_bytes = layout.compressed_row_bytes
-    cache[:, offset:offset + per * row_bytes].copy_(wire.flatten(1))
+    wire, decoded = encode_rotor_rows(latents)
+    cache[:, offset:offset + per * 272].copy_(wire.flatten(1))
     # A zero code and zero scale represent a zero row. Its sign has no impact on the one-term PV result.
-    packed_ring = torch.zeros((*ring.shape[:-1], row_bytes), dtype=torch.uint8, device=query.device)
-    packed_window = torch.zeros((len(window), row_bytes), dtype=torch.uint8, device=query.device)
+    packed_ring = torch.zeros((*ring.shape[:-1], 272), dtype=torch.uint8, device=query.device)
+    packed_window = torch.zeros((len(window), 272), dtype=torch.uint8, device=query.device)
     topk = torch.full_like(legacy["topk"], -1)
     newest = (positions + 1) // ratio - 1
     topk[:, 0] = newest.int()
     topk[:, 1] = newest.int() + 1  # a causally future key must be masked
-    kw = dict(cache=cache, block_table=table, layout=layout, source=source, topk=topk, rotor_codec=rotor_codec)
-    operands = (query, positions, step, req_slot, packed_ring, packed_window, sink)
-    actual = fused(operands, kw)
+    kw = dict(cache=cache, block_table=table, layout=layout, source=source, topk=topk)
+    actual = fused((query, positions, step, req_slot, packed_ring, packed_window, sink), kw)
 
+    expected = torch.zeros_like(actual)
     requests = step.token_req.tolist()
     live = step.valid.tolist()
     page_ids = table.tolist()
-    positions_host = positions.tolist()
-    newest_host = newest.tolist()
-
-    def oracle(restored):
-        expected = torch.zeros_like(actual)
-        for row, (pos, req, valid, index) in enumerate(zip(positions_host, requests, live, newest_host, strict=True)):
-            if not valid or index < 0:
-                continue
-            page = page_ids[req][index // per]
-            if page >= 0:
-                probability = torch.tensor(1 / (min(pos + 1, 128) + 2), device=query.device).half()
-                expected[row] = (restored[page, index % per].float() * probability.float()).half()
-        return expected
-
-    assert torch.equal(actual.view(torch.int16), oracle(decoded).view(torch.int16))
-    if rotor_codec == 8:
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, stream=stream):
-            replay = fused(operands, kw)
-        changed, restored = encode_rotor_rows(-2 * latents, rotor_codec)
-        cache[:, offset:offset + per * row_bytes].copy_(changed.flatten(1))
-        graph.replay()
-        assert torch.equal(replay.view(torch.int16), oracle(restored).view(torch.int16))
+    for row, (pos, req, valid, index) in enumerate(zip(positions.tolist(), requests, live, newest.tolist())):
+        if not valid or index < 0:
+            continue
+        page = page_ids[req][index // per]
+        if page >= 0:
+            probability = torch.tensor(1 / (min(pos + 1, 128) + 2), device=query.device).half()
+            expected[row] = (decoded[page, index % per].float() * probability.float()).half()
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
 
     with pytest.raises(ValueError, match="compressed row format must match"):
-        fused(operands, legacy, rotor_codec=rotor_codec)
-    with pytest.raises(RuntimeError, match="window ring shape and dtype"):
+        fused((query, positions, step, req_slot, packed_ring, packed_window, sink), legacy)
+    with pytest.raises(ValueError, match="compressed row format must match"):
         fused(args, kw)
-    if rotor_codec == 8:
-        with pytest.raises(RuntimeError, match="page geometry"):
-            fused(operands, dict(kw, cache=cache[:, :-8].contiguous()))
 
 
 @pytest.mark.parametrize("requests,compressed", [([(127, 1)], True),

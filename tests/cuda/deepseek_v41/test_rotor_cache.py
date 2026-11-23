@@ -14,9 +14,8 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_
                                 reason="SM70 CUDA required")
 
 
-@pytest.mark.parametrize("codec,code_bytes", [(11, 256), (8, 512)])
-def test_rotorquant_row_adapter_keeps_masked_codec_and_basis_replay(codec, code_bytes):
-    cache = RotorCache("cuda", codec)
+def test_rotorquant_row_adapter_keeps_masked_codec_and_basis_replay():
+    cache = RotorCache("cuda")
     count, heads, dim = 4, 8, 512
     value = torch.randn(count, dim, device="cuda", dtype=torch.float16)
     queries = torch.randn(count, heads, dim, device="cuda", dtype=torch.float16)
@@ -49,17 +48,17 @@ def test_rotorquant_row_adapter_keeps_masked_codec_and_basis_replay(codec, code_
         source = value.clone()
         source[~valid] = 0
         source = source.unsqueeze(1)
-        codes = torch.empty(count, 1, code_bytes, dtype=torch.uint8, device="cuda")
+        codes = torch.empty(count, 1, 256, dtype=torch.uint8, device="cuda")
         scale = torch.empty(count, 1, 4, dtype=torch.float32, device="cuda")
-        native.encode(source, codes, scale, codec=codec)
-        assert packed.shape == (count, code_bytes + 16)
-        assert torch.equal(packed[:, :code_bytes], codes[:, 0])
-        assert torch.equal(packed[:, code_bytes:], scale[:, 0].view(torch.uint8))
+        native.encode(source, codes, scale, codec=11)
+        assert packed.shape == (count, 272)
+        assert torch.equal(packed[:, :256], codes[:, 0])
+        assert torch.equal(packed[:, 256:], scale[:, 0].view(torch.uint8))
         query = queries.clone()
         query[~valid] = 0
         want_turned, want_original = torch.empty_like(query), torch.empty_like(query)
-        native.rotate(query, want_turned, codec=codec)
-        native.rotate(want_turned, want_original, codec=codec, inverse=True)
+        native.rotate(query, want_turned, codec=11)
+        native.rotate(want_turned, want_original, codec=11, inverse=True)
         assert torch.equal(turned.view(torch.int16), want_turned.view(torch.int16))
         assert torch.equal(original.view(torch.int16), want_original.view(torch.int16))
         assert cache.status.tolist() == [0, -2]
@@ -81,7 +80,7 @@ def _cold_fault(boundary):
                 qsl=torch.tensor([0, tokens], device="cuda", dtype=torch.int32), qsl_cpu=[0, tokens], num_reqs=1,
                 req_slot=request[:1], block_table=page_table, prefill=[(0, 0, tokens, tokens - 1)], decode_index=None)
     target = Target.__new__(Target)
-    target.rotor_cache = RotorCache("cuda", 11)
+    target.rotor_cache = RotorCache("cuda")
     target.pool = SimpleNamespace(rings=[torch.zeros((2, RING, 272), device="cuda", dtype=torch.uint8)])
     target.c = SimpleNamespace(sum=lambda value: value)
     target._norm = lambda value, _weight: value

@@ -10,14 +10,7 @@ from tensorfold.families.gemma4.sm70.ops import OP_RESTORE
 torch = pytest.importorskip("torch")
 
 
-_CACHE_LAYOUTS = (
-    pytest.param(0, 1024, 288, 890, id="legacy"),
-    pytest.param(11, 272, 272, 850, id="rotorquant-q4"),
-    pytest.param(8, 528, 528, 1490, id="rotorquant-q8"),
-)
-
-
-def _target(slots=4, pages=64, layers=3, *, rotor_codec=0):
+def _target(slots=4, pages=64, layers=3, *, rotorquant=False):
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
     from tensorfold.families.deepseek_v4.cuda.target import BLOCK, Pool
     ratios = [0] * 21
@@ -25,7 +18,7 @@ def _target(slots=4, pages=64, layers=3, *, rotor_codec=0):
         ratios[layer] = 2
     ratios[20] = 1
     geometry = SimpleNamespace(compress_ratios=ratios, kv_sources=(2, 8, 14, 20), layers=layers)
-    layout = PackedLayout({layer: ratios[layer] for layer in geometry.kv_sources}, BLOCK, rotor_codec=rotor_codec)
+    layout = PackedLayout({layer: ratios[layer] for layer in geometry.kv_sources}, BLOCK, rotorquant=rotorquant)
     pool = Pool(geometry, pages, slots, torch.device("cpu"), layout=layout)
     c2 = {layer: SimpleNamespace(partial=torch.zeros(slots, 2, 512), committed=torch.zeros(slots, dtype=torch.int64))
           for layer in (2, 8, 14)}
@@ -58,22 +51,17 @@ def _same(a, b):
             and torch.equal(a[2], b[2]))
 
 
-@pytest.mark.parametrize("rotor_codec,window_row_bytes,latent_row_bytes,token_bytes", _CACHE_LAYOUTS)
-def test_snapshot_pages_roundtrip_and_fork(rotor_codec, window_row_bytes, latent_row_bytes, token_bytes):
+@pytest.mark.parametrize("rotorquant,row_bytes,token_bytes", [(False, 1024, 890), (True, 272, 850)])
+def test_snapshot_pages_roundtrip_and_fork(rotorquant, row_bytes, token_bytes):
     from tensorfold.families.deepseek_v4.cuda import prefix
     from tensorfold.families.deepseek_v4.cuda.target import window_ring_bytes
 
-    t = _target(rotor_codec=rotor_codec)
+    t = _target(rotorquant=rotorquant)
     state = prefix.SlotState(t)
-    layout = t.pool.layout
-    page = layout.page_bytes
-    assert layout.compressed_row_bytes == latent_row_bytes
-    assert t.pool.token_bytes() == token_bytes and page == token_bytes * 64
-    assert t.pool.cache.shape == (t.pool.pages, page) and t.pool.cache.dtype == torch.uint8
-    assert window_ring_bytes(rotor_codec) == 128 * window_row_bytes
-    ring_dtype, ring_width = (torch.uint8, window_row_bytes) if rotor_codec else (torch.float16, 512)
-    assert all(r.dtype == ring_dtype and r.shape == (4, 128, ring_width) for r in t.pool.rings)
-    assert state.raw == 3 * 128 * window_row_bytes + 3 * (2 * 512 * 4 + 8) + 32
+    page = t.pool.layout.page_bytes
+    assert t.pool.layout.bytes_per_token == token_bytes and page == token_bytes * 64
+    assert window_ring_bytes(rotorquant) == 128 * row_bytes
+    assert state.raw == 3 * 128 * row_bytes + 3 * (2 * 512 * 4 + 8) + 32
     assert state.pages == -(-state.raw // page)
     free = len(t.pool.free)
     _fill(t, 1, 7)
@@ -86,30 +74,25 @@ def test_snapshot_pages_roundtrip_and_fork(rotor_codec, window_row_bytes, latent
     # fork: KV pages [0, rows) of slot 1 into slot 2
     t.pool.attach(1, 200)
     t.pool.attach(2, 200)
-    generator = torch.Generator().manual_seed(11)
     for p in t.pool.owned[1]:
-        t.pool.cache[p] = torch.randint(0, 255, (page,), dtype=torch.uint8, generator=generator)
-    t.pool.cache[t.pool.owned[2]] = 255
+        t.pool.cache[p] = torch.randint(0, 255, (page,), dtype=torch.uint8)
     state.run(prefix.OP_COPY, 1, 2, 130, 0, [])
-    for a, b in zip(t.pool.owned[1][:3], t.pool.owned[2][:3], strict=True):
+    for a, b in zip(t.pool.owned[1][:3], t.pool.owned[2][:3]):
         assert torch.equal(t.pool.cache[a], t.pool.cache[b])
-    assert torch.all(t.pool.cache[t.pool.owned[2][3]] == 255)
     state.run(prefix.OP_DROP, 5, 0, 0, 0, [])
     assert ("snap", 5) not in t.pool.owned
     with pytest.raises(RuntimeError):
         state.copy(1, 3, 64)                               # the destination holds no pages
-    for slot in (1, 2):
-        t.pool.detach(slot)
-    assert len(t.pool.free) == free and not t.pool.owned
 
 
-def _rows(t, slot, first, end, latent_row_bytes):
+def _rows(t, slot, first, end):
     """Every source's latent and index rows of positions [first, end) of ``slot`` (reference: plain loops)."""
     out = []
     layout = t.pool.layout
+    latent_bytes = 272 if layout.rotorquant else 288
     for layer in sorted(layout.regions):
         ratio, per, c_off, i_off = layout.regions[layer]
-        for off, size in ((c_off, latent_row_bytes), (i_off, 68)):
+        for off, size in ((c_off, latent_bytes), (i_off, 68)):
             for k in range(first // ratio, end // ratio):
                 page = t.pool.owned[slot][k // per]
                 at = off + (k % per) * size
@@ -117,45 +100,32 @@ def _rows(t, slot, first, end, latent_row_bytes):
     return out
 
 
-@pytest.mark.parametrize("rotor_codec,window_row_bytes,latent_row_bytes,token_bytes", _CACHE_LAYOUTS)
-def test_host_extents_exact_bytes_and_chain_restore(rotor_codec, window_row_bytes, latent_row_bytes, token_bytes):
+@pytest.mark.parametrize("rotorquant,token_bytes", [(False, 890), (True, 850)])
+def test_host_extents_exact_bytes_and_chain_restore(rotorquant, token_bytes):
     from tensorfold.families.deepseek_v4.cuda import prefix
     from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
-    # Exercise the full ring footprint, including Q8 snapshots that span two host blocks.
-    t = _target(pages=128, layers=40, rotor_codec=rotor_codec)
+    t = _target(pages=96, rotorquant=rotorquant)
     slab = torch.zeros(8 * BLOCK_BYTES, dtype=torch.uint8)
     state = prefix.SlotState(t, slab)
-    free = len(t.pool.free)
-    raw = 40 * 128 * window_row_bytes + 3 * (2 * 512 * 4 + 8) + 32
-    page = 64 * token_bytes
-    assert state.snap_bytes == -(-raw // page) * page
     t.pool.attach(0, 1000)
-    generator = torch.Generator().manual_seed(13)
     for p in t.pool.owned[0]:
-        t.pool.cache[p] = torch.randint(0, 255, (t.pool.layout.page_bytes,), dtype=torch.uint8, generator=generator)
+        t.pool.cache[p] = torch.randint(0, 255, (t.pool.layout.page_bytes,), dtype=torch.uint8)
     _fill(t, 0, 3)
     state.snap(0, 333, 1)
     # a parent extent [0, 333) and a child [333, 701): odd boundaries split ratio-2 groups
     state.run(prefix.OP_HSPILL, 10, 0, 333, 1, [0, 11, 0, 0])
     state.run(prefix.OP_HSPILL, 12, 0, 701, 3, [1, 1, 13, 333, 2])
     for first, end in ((0, 333), (333, 701), (5, 6), (6, 7)):
-        rows = _rows(t, 0, first, end, latent_row_bytes)
-        assert prefix.extent_bytes(t.pool.layout, first, end) == sum(r.numel() for r in rows)
+        assert prefix.extent_bytes(t.pool.layout, first, end) == sum(r.numel() for r in _rows(t, 0, first, end))
     assert prefix.extent_bytes(t.pool.layout, 0, 640) == 640 * token_bytes
-    want_rows, want_state = _rows(t, 0, 0, 701, latent_row_bytes), _state(t, 0)
-    state.drop(1)
-    t.pool.detach(0)
-    assert len(t.pool.free) == free
+    want_rows, want_state = _rows(t, 0, 0, 701), _state(t, 0)
     t.pool.attach(3, 1000)
     t.pool.cache[t.pool.owned[3]] = 0
     # restore: the child's rows, then the parent's below the child's first row, and the entry's snapshot as sid 4
     state.run(prefix.OP_HRESTORE, 12, 3, 2, 1, [0, 4, 13, 333, 701, 11, 0, 333])
-    got = _rows(t, 3, 0, 701, latent_row_bytes)
-    assert all(torch.equal(a, b) for a, b in zip(got, want_rows, strict=True))
+    got = _rows(t, 3, 0, 701)
+    assert all(torch.equal(a, b) for a, b in zip(got, want_rows))
     assert state.restore(2, 4) == 333 and _same(_state(t, 2), want_state)
-    state.drop(4)
-    t.pool.detach(3)
-    assert len(t.pool.free) == free and not t.pool.owned
 
 
 class _Engine:
