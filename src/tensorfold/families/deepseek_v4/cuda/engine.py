@@ -801,12 +801,12 @@ class Decoder(PrefixOwner):
         self.eos = tuple(engine.eos)
         self.inflight = None                         # the launched decode batch (``_launch``), oldest first
         self.ahead = None                            # a run-ahead batch launched behind ``inflight`` (``_launch_ahead``)
-        self.split = None                            # (stream, chunk, next unit) of a paused chunk
+        self.split = None                            # (stream, chunk, next unit, measured group times) of a paused chunk
         self.finishing = None                        # (stream, chunk, result) of a chunk whose last unit was launched
                                                      # (None, None, None) keeps only that round's launch ordering
         self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
-        self.timing = None                           # (rows, per-group marks, observed group times) in flight
+        self.timing = None                           # (rows, per-group marks) of the chunk in flight
         self.timed = []                              # [(rows, marks)] of finished chunks, oldest first, until read
         # round timing events, alternating (two decode batches in flight under run-ahead)
         self.events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(2)]
@@ -993,13 +993,13 @@ class Decoder(PrefixOwner):
     def _fill(self) -> list:
         e = self.e
         if self.split is not None:                  # the paused chunk continues first (one paused forward at most)
-            s, chunk, at = self.split
+            s, chunk, at, measured = self.split
             stop = self._stop(chunk[1] - chunk[0], at)
             t0 = time.perf_counter()
             out = e.announce(OP_LAYERS, stop)
             s.prefill_s += time.perf_counter() - t0
             if stop < e.units:
-                self.split = (s, chunk, stop)
+                self.split = (s, chunk, stop, measured)
                 return []
             self.split = None
             self._timed()
@@ -1023,7 +1023,7 @@ class Decoder(PrefixOwner):
             image = F_IMAGE if any(a < stop and b > start for a, b in s.vision.blocks) else 0
         self.keep_before(s, start)
         self._absorb()
-        self.timing = (stop - start, [], {})
+        self.timing = (stop - start, [])
         e.layer_marks = self.timing[1]
         unit = self._stop(stop - start, 0)
         sink = s.probabilities if hasattr(s.probabilities, "add_prompt") else None
@@ -1040,7 +1040,7 @@ class Decoder(PrefixOwner):
                          layer | image)
         s.prefill_s += time.perf_counter() - t0
         if unit < e.units:
-            self.split = (s, (start, stop, last, sink, True), unit)
+            self.split = (s, (start, stop, last, sink, True), unit, {})
             return []
         self._timed()
         self.finishing = (s, (start, stop, last, sink, True), out)
@@ -1137,18 +1137,20 @@ class Decoder(PrefixOwner):
         if not self.streams:
             return e.units
         cost = self.costs.predict(rows)
-        _, marks, measured = self.timing
-        # A group starts at a unique unit in this chunk and its CUDA events are
-        # recorded once. Keep observing unfinished groups in their launch order.
-        done = [(first, events) for first, events in marks if first in measured or events[-1].query()]
-        if done:                                    # this chunk so far: measured / predicted (context, load)
-            for first, events in done:
-                if first not in measured:
-                    measured[first] = events[0].elapsed_time(events[-1])
-            spent = sum(measured[first] for first, _ in done)
-            planned = sum(sum(cost[first:first + len(events) - 1]) for first, events in done)
-            if planned > 0:
-                cost = [c * spent / planned for c in cost]
+        if at:                                      # the first group has no measurements yet
+            _, marks = self.timing
+            measured = self.split[3]
+            # A group starts at a unique unit and records its CUDA events
+            # once. Observe unfinished groups in their original launch order.
+            done = [(first, events) for first, events in marks if first in measured or events[-1].query()]
+            if done:                                # this chunk so far: measured / predicted (context, load)
+                for first, events in done:
+                    if first not in measured:
+                        measured[first] = events[0].elapsed_time(events[-1])
+                spent = sum(measured[first] for first, _ in done)
+                planned = sum(sum(cost[first:first + len(events) - 1]) for first, events in done)
+                if planned > 0:
+                    cost = [c * spent / planned for c in cost]
         round_ms = self.rounds.estimate(self._bucket(len(self.streams)))
         stop = at + layer_groups(cost[at:], group_target(self.GAP_MS, round_ms))[0]
         if TRACE:
@@ -1161,8 +1163,7 @@ class Decoder(PrefixOwner):
         behind any earlier chunk's still unread ones. The queue holds at most the chunks launched since the host
         last waited on the GPU: a round's decode wait or a last chunk's result read completes every earlier one, so
         only a prompt's own chunks filling with no stream decoding (at most context / MAX_TOKENS) stay unread."""
-        rows, marks, _ = self.timing
-        self.timed.append((rows, marks))
+        self.timed.append(self.timing)
         self.timing = self.e.layer_marks = None
 
     def _absorb(self) -> None:
