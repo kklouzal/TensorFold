@@ -90,17 +90,25 @@ class Step:
     single_token_slots: bool = False           # decode graph: one row per live slot, scratch rows never commit
 
 
-class Pool:
-    """Packed KV pages (patch 87 PackedLayout: per source, B/r compressed rows of 288 B then B/r index rows of
-    68 B) and per-slot window rings [slots, 128, 512] FP16 for every layer. Identical on every rank."""
+def window_ring_bytes(pack_window: bool) -> int:
+    from .kernels.kv_pack import C_DIM, C_ROW
+    from .kernels.mu_packed import RING
 
-    def __init__(self, geometry: Geometry, pages: int, slots: int, device):
+    return RING * (C_ROW if pack_window else C_DIM * 2)
+
+
+class Pool:
+    """Packed latent/index pages and one FP16 or packed FP4 window ring per layer and slot."""
+
+    def __init__(self, geometry: Geometry, pages: int, slots: int, device, *, pack_window=False):
+        from .kernels.kv_pack import C_DIM, C_ROW
         from .kernels.mu_packed import PackedLayout, RING
         sources = {layer: geometry.compress_ratios[layer] for layer in geometry.kv_sources}
         self.layout = PackedLayout(sources, BLOCK)
         self.pages = pages
         self.cache = torch.zeros(pages, self.layout.page_bytes, dtype=torch.uint8, device=device)
-        self.rings = [torch.zeros(slots, RING, 512, dtype=torch.float16, device=device)
+        width, dtype = (C_ROW, torch.uint8) if pack_window else (C_DIM, torch.float16)
+        self.rings = [torch.zeros(slots, RING, width, dtype=dtype, device=device)
                       for _ in range(geometry.layers)]
         self.free = list(range(pages - 1, -1, -1))    # lowest page first (pop from the end)
         self.owned: dict[int, list[int]] = {}
@@ -130,7 +138,7 @@ class Pool:
 # ------------------------------------------------------------------------------------------------ the model
 class Target:
     def __init__(self, w: Weights, comm: Collectives, *, slots: int, pages: int, max_tokens: int, context: int,
-                 engram, device, lattice, bias_vl=None):
+                 engram, device, lattice, rope, bias_vl=None, pack_window=False):
         from .kernels import quant_rope, mu_state
         self.w, self.c, self.g = w, comm, w.geometry
         self.device = device
@@ -140,10 +148,11 @@ class Target:
         # ratio): the admitted context, or a smaller startup graph class (graphs.py) every row of the batch fits
         self.index_context = context
         self.max_tokens = max_tokens
-        self.pool = Pool(self.g, pages, slots, device)
+        self.pack_window = pack_window
+        self.pool = Pool(self.g, pages, slots, device, pack_window=pack_window)
         self.engram = engram
-        self.window_rope = quant_rope.rope_table().to(device)
-        self.compressed_rope = quant_rope.rope_table(compressed=True).to(device)
+        self.window_rope = quant_rope.rope_table(rope=rope, device=device)
+        self.compressed_rope = quant_rope.rope_table(compressed=True, rope=rope, device=device)
         g = self.g
         self.hash_state = mu_state.MuEngramHashState(
             w.engram_token_map, w.engram_primes, w.engram_offsets, w.engram_multipliers, slots=slots - 1,
@@ -211,9 +220,10 @@ class Target:
         decode_ring = (ring, step.req_slot, step.valid) if step.single_token_slots else None
         if decode_ring is not None and 1 <= tokens <= 64:
             window = rope_qdq(kv_low, positions, table, decode_ring=decode_ring,
-                              decode_norm=(ly.kv_norm, self.g.eps))
+                              decode_norm=(ly.kv_norm, self.g.eps), pack_window=self.pack_window)
         else:
-            window = rope_qdq(self._norm(kv_low, ly.kv_norm), positions, table, decode_ring=decode_ring)
+            window = rope_qdq(self._norm(kv_low, ly.kv_norm), positions, table, decode_ring=decode_ring,
+                              pack_window=self.pack_window)
         extra = {}
         if ly.ratio:
             if ly.owns_kv:

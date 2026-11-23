@@ -10,14 +10,14 @@ from tensorfold.families.gemma4.sm70.ops import OP_RESTORE
 torch = pytest.importorskip("torch")
 
 
-def _target(slots=4, pages=64, layers=3):
+def _target(slots=4, pages=64, layers=3, *, pack_window=False):
     from tensorfold.families.deepseek_v4.cuda.target import Pool
     ratios = [0] * 21
     for layer in (2, 8, 14):
         ratios[layer] = 2
     ratios[20] = 1
     geometry = SimpleNamespace(compress_ratios=ratios, kv_sources=(2, 8, 14, 20), layers=layers)
-    pool = Pool(geometry, pages, slots, torch.device("cpu"))
+    pool = Pool(geometry, pages, slots, torch.device("cpu"), pack_window=pack_window)
     c2 = {layer: SimpleNamespace(partial=torch.zeros(slots, 2, 512), committed=torch.zeros(slots, dtype=torch.int64))
           for layer in (2, 8, 14)}
     history = torch.full((slots, 4), -1, dtype=torch.int64)
@@ -27,7 +27,10 @@ def _target(slots=4, pages=64, layers=3):
 def _fill(target, slot, seed):
     g = torch.Generator().manual_seed(seed)
     for ring in target.pool.rings:
-        ring[slot] = torch.randn(128, 512, generator=g).half()
+        if ring.dtype == torch.uint8:
+            ring[slot] = torch.randint(0, 256, ring.shape[1:], dtype=torch.uint8, generator=g)
+        else:
+            ring[slot] = torch.randn(ring.shape[1:], generator=g).half()
     for state in target.c2.values():
         state.partial[slot] = torch.randn(2, 512, generator=g)
         state.committed[slot] = seed
@@ -46,13 +49,18 @@ def _same(a, b):
             and torch.equal(a[2], b[2]))
 
 
-def test_snapshot_pages_roundtrip_and_fork():
+@pytest.mark.parametrize("pack_window, row_bytes", [(False, 1024), (True, 288)])
+def test_snapshot_pages_roundtrip_and_fork(pack_window, row_bytes):
     from tensorfold.families.deepseek_v4.cuda import prefix
-    t = _target()
+    from tensorfold.families.deepseek_v4.cuda.target import window_ring_bytes
+
+    t = _target(pack_window=pack_window)
     state = prefix.SlotState(t)
     page = t.pool.layout.page_bytes
     assert t.pool.layout.bytes_per_token == 890
-    assert state.raw == prefix.snapshot_bytes(3, 3) and state.pages == -(-state.raw // page)
+    assert window_ring_bytes(pack_window) == 128 * row_bytes
+    assert state.raw == 3 * 128 * row_bytes + 3 * (2 * 512 * 4 + 8) + 32
+    assert state.pages == -(-state.raw // page)
     free = len(t.pool.free)
     _fill(t, 1, 7)
     want = _state(t, 1)
@@ -89,10 +97,11 @@ def _rows(t, slot, first, end):
     return out
 
 
-def test_host_extents_exact_bytes_and_chain_restore():
+@pytest.mark.parametrize("pack_window", [False, True])
+def test_host_extents_exact_bytes_and_chain_restore(pack_window):
     from tensorfold.families.deepseek_v4.cuda import prefix
     from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
-    t = _target(pages=96)
+    t = _target(pages=96, pack_window=pack_window)
     slab = torch.zeros(8 * BLOCK_BYTES, dtype=torch.uint8)
     state = prefix.SlotState(t, slab)
     t.pool.attach(0, 1000)

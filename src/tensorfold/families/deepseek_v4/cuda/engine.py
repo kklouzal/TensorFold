@@ -59,11 +59,13 @@ class DS41Engine:
                  context: int | None = None, slots: int = 4, max_tokens: int = MAX_TOKENS, parallel: int | None = None,
                  serve: bool = False, queue_timeout_s: float | None = None, graphs: bool = True,
                  keep_slots: int | None = None, prefix_host_bytes: int | None = None, vision: bool = False,
-                 vision_urls: bool = False, vision_offload: bool = False, **_options) -> None:
+                 vision_urls: bool = False, vision_offload: bool = False, yarn_factor: float | None = None,
+                 kv_dtype: str = "bf16", **_options) -> None:
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
         from tensorfold.cuda.control_pipes import ControlPipes
+        from .. import CUDA_KV_DTYPES
         from . import weights as W
         from .engram import HostEngram
         from .collectives import Collectives
@@ -80,7 +82,15 @@ class DS41Engine:
         self.streams = slots
         raw = read_config(model_dir)
         self.geometry = g = W.Geometry.from_config(raw)
-        self.context = self.context_window = min(int(context or g.max_positions), g.max_positions)
+        if kv_dtype not in CUDA_KV_DTYPES:
+            raise ValueError(f"DeepSeek-V4.1 does not support --kv-dtype {kv_dtype!r}")
+        pack_window = kv_dtype == "fp4"
+        self.model_kv_dtype = "fp4" if pack_window else "fp8-window/fp4-compressed"
+        rope = g.rope_parameters(yarn_factor)
+        self.yarn_factor = rope.factor
+        self.context = self.context_window = int(context or rope.context_limit)
+        if not 1 <= self.context <= rope.context_limit:
+            raise ValueError(f"DeepSeek-V4.1 context must be within the {rope.context_limit}-token YaRN window")
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -212,11 +222,11 @@ class DS41Engine:
         mine = torch.tensor([free], dtype=torch.int64, device=device)
         every = torch.empty(tp, dtype=torch.int64, device=device)
         self.comm.all_gather(mine, every)
-        from .target import Pool, BLOCK
+        from .target import BLOCK, window_ring_bytes
         from .kernels.mu_packed import PackedLayout
         page_bytes = PackedLayout({l: g.compress_ratios[l] for l in g.kv_sources}, BLOCK).page_bytes
         self.slots = slots + keep_slots + 1          # streams, kept chains, the scratch slot
-        ring_bytes = self.slots * g.layers * 128 * 512 * 2
+        ring_bytes = self.slots * g.layers * window_ring_bytes(pack_window)
         # The decode graphs are captured after the KV pool exists, so their memory comes out of the free memory too:
         # ~30 MiB per captured graph outside the torch pool (graph/NCCL resources) + ~40 MiB pool (ds41-graphs g2:
         # 606 MiB for 18 buckets on one capture stream).
@@ -227,7 +237,7 @@ class DS41Engine:
         target_started = time.perf_counter()
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=max_tokens,
                              context=self.context, engram=self.engram, device=device, lattice=lattice,
-                             bias_vl=self.bias_vl)
+                             bias_vl=self.bias_vl, rope=rope, pack_window=pack_window)
         clock.add("target", target_started, time.perf_counter() - target_started)
         self.image_features = None          # every rank: the next F_IMAGE step's image rows [n, 5120] FP16
         self.layer_count = len(self.w.layers)

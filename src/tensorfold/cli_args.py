@@ -178,10 +178,9 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             help="prompt plus reply window (default: model config; CUDA default/0: "
                                  "affordable native capacity; Metal 0: remove metadata cap)")
     generation.add_argument("--yarn-factor", type=float, default=None,
-                            help="Flash Next, Qwen3.8 dense and Qwen3.6 on CUDA: static YaRN text RoPE extension (2: "
-                                 "524288 tokens, 4: 1048576 for a 262144-token checkpoint); overrides the checkpoint "
-                                 "factor, requires >=1. Short-context quality may change; --context still controls "
-                                 "admission")
+                            help="Flash Next, Qwen3.8 dense, Qwen3.6 and DeepSeek-V4.1 on CUDA: static YaRN text RoPE "
+                                 "factor (at least 1), overriding the checkpoint. DeepSeek scales only compressed layers. "
+                                 "Short-context quality may change; --context still controls admission")
     generation.add_argument("--position-profile-manifest", type=Path, default=None, metavar="PATH",
                             help="Flash Next SM70 unique TP8 GPU histories: immutable target/MTP/draft positions; positive "
                                  "--context must match, default/0 uses its declared rows. Source candidates need "
@@ -362,12 +361,13 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
     cuda.add_argument("--master", default="", help="rank 0 rendezvous address; expert ranks require same-host loopback")
     cuda.add_argument("--master-port", type=int, default=29551,
                       help="rank 0 rendezvous port (1 to 65535, the same on every tensor/expert rank)")
-    cuda.add_argument("--kv-dtype", choices=FLASH_NEXT_KV_DTYPES, default="bf16", action=_KVFormat,
+    cuda.add_argument("--kv-dtype", choices=(*FLASH_NEXT_KV_DTYPES, "fp4"), default="bf16", action=_KVFormat,
                       help="KV cache: bf16 (default; fp16 for Flash Next GGUF/SM70), fp16, int8, int4, or a RotorQuant format. "
                            "INT8/INT4 use one fp16 scale per 32 values. RotorQuant uses packed Lloyd-Max codes and "
                            "fp32 scale per 128 values (all quantized formats change output; Flash Next CUDA). "
                            "Gemma 4 on eight V100s (--tp 8): bf16 (FP16 caches), rotorquant8-norm or "
                            "rotorquant-iso64-norm4-h64 for its target full-attention caches; its sliding rings stay FP16. "
+                           "DeepSeek-V4.1 on eight V100s: fp4 packs the sliding-window cache as well as the long cache. "
                            "GGUF/SM70 supports fp16, int8, rotorquant-signed128-4, rotorquant-signed64-norm4, "
                            "rotorquant8(-norm), rotorquant-planar4/iso4/iso64-norm4(-h64) and the compact "
                            "rotorquant-planar4-sm70-v1/iso4-sm70-v1 (the eight-bit and Planar/Iso formats on "

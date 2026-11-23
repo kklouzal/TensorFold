@@ -69,3 +69,41 @@ def test_packed_attention_bit_exact_vs_paged_fp16():
         maxdiff = (ref.float() - new.float()).abs().max().item()
         print(f"T={T} start={start} hot_rows={hot_rows} mode={mode} bit-exact={same} maxdiff={maxdiff:.3g}")
     assert ok
+
+
+def test_q4_window_fallback_matches_explicit_unpack():
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import C_ROW, unpack_rows
+
+    dev = "cuda"
+    g = torch.Generator(device=dev).manual_seed(17)
+    ring = torch.randn(4, pk.RING, 512, generator=g, device=dev).half()
+    current = torch.randn(8, 512, generator=g, device=dev).half()
+    packed_ring = pack_rows(ring.flatten(0, 1), compressed=True).view(4, pk.RING, C_ROW)
+    packed_current = pack_rows(current, compressed=True)
+    history = unpack_rows(packed_ring.flatten(0, 1), compressed=True).view_as(ring)
+    window = unpack_rows(packed_current, compressed=True)
+    positions = torch.tensor([126, 127, 128, 129, 0, 1, 2, -1], device=dev)
+    req_slot = torch.tensor([2, 1], dtype=torch.int32, device=dev)
+    step = SimpleNamespace(
+        valid=torch.tensor([1, 1, 0, 1, 1, 0, 1, 0], dtype=torch.bool, device=dev),
+        token_req=torch.tensor([0, 0, 0, 0, 1, 1, 1, -1], dtype=torch.int32, device=dev),
+        qsl=torch.tensor([0, 4, 7], dtype=torch.int32, device=dev),
+    )
+
+    def gather(ring, values):
+        keys = torch.empty(positions.numel(), pk.WINDOW, 512, dtype=torch.float16, device=dev)
+        unused = torch.empty(positions.numel(), pk.WINDOW, dtype=torch.bool, device=dev)
+        pk.gather_attention(keys, unused, 0, positions.numel(), positions, step.valid, step.token_req,
+                            step.qsl, req_slot, ring, values)
+        return keys.view(torch.int16), unused
+
+    expected, masked = gather(history, window)
+    actual, unused = gather(packed_ring, packed_current)
+    assert torch.equal(actual, expected) and torch.equal(unused, masked)
+    assert unused[~step.valid].all() and not unused[step.valid, -1].any()
+    query = torch.randn(8, 8, 512, generator=g, device=dev).half()
+    sink = torch.randn(8, generator=g, device=dev)
+    expected = pk.attend(query, positions, step, req_slot, history, window, sink, tokens_per_pass=3)
+    actual = pk.attend(query, positions, step, req_slot, packed_ring, packed_current, sink, tokens_per_pass=3)
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))

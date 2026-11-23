@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Provenance: 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f
 #   vllm/models/deepseek_v41/kv_pack.py (blob 6c5dca12573be09893aa90358835d47fcabab537)
-# TensorFold changes (kernel arithmetic verbatim):
+# TensorFold changes (checkpoint codec arithmetic preserved):
 # - @triton.jit -> triton_utils.jit: the same JITFunction; launches add the SM70 Triton 3.2 profile options
 #   (ptx_version=83, needed with CUDA 12.9 ptxas). Kernel arithmetic unchanged.
 # - vllm.triton_utils / fp8_software imports -> package-relative.
+# - The optional Q4 window uses the same compressed-row code from in-register RoPE values.
 """Lossless packed V4.1 KV rows (G4b).
 
 The checkpoint stores QDQ values in the caches. Compressed latents use E2M1
@@ -64,27 +65,50 @@ def _fp4_decode(code):
 
 
 @jit
+def _c_scale_bits(amax):
+    return fp32_to_fp8_e4m3fn_bits(tl.div_rn(tl.maximum(amax, 6.0 * (2.0**-9)), 6.0))
+
+
+@jit
+def _pack_nibbles(code, PAIRS: tl.constexpr):
+    lo, hi = tl.split(tl.reshape(code, (PAIRS, 2)))
+    return (lo | (hi << 4)).to(tl.uint8)
+
+
+@jit
 def pack_c_group(x_ptr, row_ptr, group):
     """Pack group `group` (16 values from x_ptr) into a 288-byte row."""
-    i = tl.arange(0, 16)
-    value = tl.load(x_ptr + group * 16 + i).to(tl.float32)
-    amax = tl.maximum(tl.max(tl.abs(value), 0), 6.0 * (2.0**-9))
-    scale_bits = fp32_to_fp8_e4m3fn_bits(tl.div_rn(amax, 6.0))
+    value = tl.load(x_ptr + group * 16 + tl.arange(0, 16)).to(tl.float32)
+    scale_bits = _c_scale_bits(tl.max(tl.abs(value), 0))
     scale = fp8_e4m3fn_bits_to_fp32_bitcast(scale_bits)
     code = _fp4_code(tl.div_rn(value, scale))
-    pair = tl.reshape(code, (8, 2))
-    lo, hi = tl.split(pair)
-    tl.store(row_ptr + group * 8 + tl.arange(0, 8), (lo | (hi << 4)).to(tl.uint8))
+    tl.store(row_ptr + group * 8 + tl.arange(0, 8), _pack_nibbles(code, 8))
     tl.store(row_ptr + 256 + group, scale_bits)
 
 
 @jit
-def unpack_c_row(row_ptr):
+def pack_c_values(value):
+    """Pack a full row of already FP16-rounded values held in registers."""
+    groups = tl.reshape(value.to(tl.float32), (32, 16))
+    scale_bits = _c_scale_bits(tl.max(tl.abs(groups), 1))
+    scale = fp8_e4m3fn_bits_to_fp32_bitcast(scale_bits)
+    code = _fp4_code(tl.div_rn(groups, scale[:, None]))
+    return _pack_nibbles(code, 256), scale_bits
+
+
+@jit
+def store_c_row(row_ptr, packed, scales, valid=True):
+    tl.store(row_ptr + tl.arange(0, 256), packed, valid)
+    tl.store(row_ptr + 256 + tl.arange(0, 32), scales, valid)
+
+
+@jit
+def unpack_c_row(row_ptr, valid=True):
     """[512] FP16 values of a packed compressed row (fp32 product -> fp16)."""
     j = tl.arange(0, 512)
-    byte = tl.load(row_ptr + j // 2).to(tl.int32)
+    byte = tl.load(row_ptr + j // 2, valid, 0).to(tl.int32)
     code = tl.where(j % 2 == 0, byte & 15, (byte >> 4) & 15)
-    scale = fp8_e4m3fn_bits_to_fp32_bitcast(tl.load(row_ptr + 256 + j // 16))
+    scale = fp8_e4m3fn_bits_to_fp32_bitcast(tl.load(row_ptr + 256 + j // 16, valid, 0))
     return (_fp4_decode(code) * scale).to(tl.float16)
 
 
@@ -96,9 +120,7 @@ def pack_i_group(x_ptr, row_ptr, group):
     exponent = _ceil_power_two_bits(amax * (1.0 / 6.0))
     scale = (exponent << 23).to(tl.float32, bitcast=True)
     code = _fp4_code(tl.div_rn(value, scale))
-    pair = tl.reshape(code, (16, 2))
-    lo, hi = tl.split(pair)
-    tl.store(row_ptr + group * 16 + tl.arange(0, 16), (lo | (hi << 4)).to(tl.uint8))
+    tl.store(row_ptr + group * 16 + tl.arange(0, 16), _pack_nibbles(code, 16))
     tl.store(row_ptr + 64 + group, exponent.to(tl.uint8))
 
 

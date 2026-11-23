@@ -41,9 +41,14 @@ registered Engram table.
 | `--parallel N` | 1-32 concurrent streams. Requests beyond N wait in the queue. |
 | `--context N` | Admitted context per stream (default: the model's maximum). The text-only matrix at `--context 65536 --parallel 32` reported 7,775,360 tokens in the shared KV pool. |
 | `--prefix-host-bytes B` | Pinned host tier for evicted prefix points, shared across ranks (Gemma 4 SM70 sizing; `0` disables). |
+| `--kv-dtype fp4` | E2M1 data with one E4M3 scale per 16 values in the sliding window, using 288 bytes per 512-value row. The compressed cache and index are already packed. The default retains FP8-quantized window values in FP16 storage. |
+| `--yarn-factor F` | Overrides the checkpoint's static YaRN factor on compressed layers. Window-only layers use their plain RoPE. Use `--yarn-factor 2 --context 65536` to set factor 2 at the existing 65,536-token serving window. |
 | `--queue-timeout-s S` | Bounds the queue wait (503 after). |
 | `--no-graphs` | Eager decode, for A/B checks only. |
 | `--vision` | Image input (needs `mmproj_file` and `vision_bias_file` in `config.json`; see "Image input"). |
+
+For the Q4 and factor-2 profile, add `--kv-dtype fp4 --yarn-factor 2` to the launch command. `/v1/stats`
+reports the effective `model.kv_dtype` and `model.yarn_factor`.
 
 ## What runs
 

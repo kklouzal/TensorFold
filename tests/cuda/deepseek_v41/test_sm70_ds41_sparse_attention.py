@@ -83,6 +83,41 @@ def fused(args, kw, **extra):
     return sa.attend(*args, **kw, **extra)
 
 
+@pytest.mark.parametrize("requests,compressed", [([(127, 1)], False), ([(129, 4), (0, 3)], True)])
+def test_fused_packed_window_matches_explicit_unpack_on_replay(requests, compressed):
+    from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import C_ROW, pack_rows, unpack_rows
+
+    args, kw = build(requests, compressed=compressed, seed=52)
+    query, positions, step, req_slot, ring, current, sink = args
+    packed_ring = pack_rows(ring.flatten(0, 1), compressed=True).view(*ring.shape[:2], C_ROW)
+    packed_current = pack_rows(current, compressed=True)
+    operands = (query, positions, step, req_slot, packed_ring, packed_current, sink)
+
+    def expected():
+        history = unpack_rows(packed_ring.flatten(0, 1), compressed=True).view_as(ring)
+        window = unpack_rows(packed_current, compressed=True)
+        return fused((query, positions, step, req_slot, history, window, sink), kw)
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        fused(operands, kw)
+    stream.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        actual = fused(operands, kw)
+
+    for scale in (1, -2):
+        packed_ring.copy_(pack_rows((ring * scale).flatten(0, 1), compressed=True).view_as(packed_ring))
+        packed_current.copy_(pack_rows(current * scale, compressed=True))
+        want = expected()
+        graph.replay()
+        assert torch.equal(actual.view(torch.int16), want.view(torch.int16))
+
+    with pytest.raises(RuntimeError, match="values must match the window-ring format"):
+        fused((query, positions, step, req_slot, packed_ring, current, sink), kw)
+
+
 @pytest.mark.parametrize("requests,compressed", [([(127, 1)], True),
     ([(127, 1), (128, 1), (16384, 1), (0, 1)], True),
     ([(127, 1), (128, 1), (16384, 1), (0, 1)], False)])

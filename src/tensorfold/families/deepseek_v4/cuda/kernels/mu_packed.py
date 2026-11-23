@@ -44,12 +44,12 @@ Layout (one KV layer per stage, MULTIUSER_DESIGN.md section 15):
     window layer left, vLLM builds exactly one KV group (no SWA groups, one
     block table, no page padding).
   * Window latents (128 keys per token) live in per-slot rings
-    [S + 1, RING, 512] FP16 per layer, like the fork's single-sequence
-    window rings: keys of this forward come from its own latents, older
-    ones from the ring, and the last RING positions of each request are
-    written back after attention. A slot is owned by one request (patch 85's
-    SlotTable), and a fresh request starts at position 0, so stale ring rows
-    are never read (at < 0 is masked).
+    [S + 1, RING, 512] FP16 or [S + 1, RING, 288] uint8 Q4 per layer.
+    Current and earlier latents use the same format. This forward's keys
+    come from its own latents and older keys from the ring. Chunked prefill
+    writes the last RING positions after attention. One-row-per-slot decode
+    can write early because its prior positions do not alias the new row.
+    A fresh request starts at position 0, so stale ring rows are not read.
 
 Numerics (bit-exactness, tests/ds41mu_interpret_check.py section "packed"):
   * inserts call kv_pack.pack_c_group / pack_i_group on the pre-QDQ values,
@@ -428,6 +428,7 @@ def _pk_gather_attention(
     OFFSET: tl.constexpr,
     S: tl.constexpr,
     RING_ROWS: tl.constexpr,
+    WINDOW_ROW: tl.constexpr,
     WINDOW_KEYS: tl.constexpr,
     TOPK: tl.constexpr,
 ):
@@ -442,18 +443,24 @@ def _pk_gather_attention(
     col = tl.arange(0, 512)
     if key < WINDOW_KEYS:
         rr = tl.where(r >= 0, r, 0)
-        s0 = tl.load(qsl + rr).to(tl.int64)
-        start = tl.load(positions + s0).to(tl.int64)
+        if WINDOW_ROW == 512:
+            s0 = tl.load(qsl + rr).to(tl.int64)
+            start = tl.load(positions + s0).to(tl.int64)
+        else:
+            s0 = tl.load(qsl + rr, valid, 0).to(tl.int64)
+            start = tl.load(positions + s0, valid, 0).to(tl.int64)
         slot = tl.load(req_slot + rr, valid, S).to(tl.int64)
         slot = tl.where((slot >= 0) & (slot <= S), slot, S)
         at = position - WINDOW_KEYS + 1 + key
         valid &= at >= 0
         inside = at >= start
-        new = tl.load(values + (s0 + at - start) * 512 + col, valid & inside, 0)
-        old = tl.load(
-            ring + (slot * RING_ROWS + at % RING_ROWS) * 512 + col, valid & ~inside, 0
-        )
-        value = tl.where(inside, new, old)
+        new = values + (s0 + at - start) * WINDOW_ROW
+        old = ring + (slot * RING_ROWS + at % RING_ROWS) * WINDOW_ROW
+        if WINDOW_ROW == 512:
+            value = tl.where(inside, tl.load(new + col, valid & inside, 0),
+                             tl.load(old + col, valid & ~inside, 0))
+        else:
+            value = unpack_c_row(tl.where(inside, new, old), valid)
     else:
         index = tl.load(topk + token * TOPK + key - WINDOW_KEYS).to(tl.int64)
         valid &= (index >= 0) & (index < (position + 1) // RATIO)
@@ -474,30 +481,42 @@ def _pk_gather_attention(
 @jit
 def _pk_ring_insert(
     values, positions, valid_tokens, token_req, qsl, req_slot, ring,
-    S: tl.constexpr, RING_ROWS: tl.constexpr,
+    S: tl.constexpr, RING_ROWS: tl.constexpr, WINDOW_ROW: tl.constexpr,
 ):
     """After attention: each request's last RING_ROWS positions into its slot."""
     t = tl.program_id(0)
     r = tl.load(token_req + t).to(tl.int64)
     rr = tl.where(r >= 0, r, 0)
     live = (tl.load(valid_tokens + t) != 0) & (r >= 0)
-    s1 = tl.load(qsl + rr + 1).to(tl.int64)
+    if WINDOW_ROW == 512:
+        s1 = tl.load(qsl + rr + 1).to(tl.int64)
+    else:
+        s1 = tl.load(qsl + rr + 1, live, 0).to(tl.int64)
     last = tl.load(positions + s1 - 1, live, 0).to(tl.int64)
     position = tl.load(positions + t).to(tl.int64)
     slot = tl.load(req_slot + rr, live, S).to(tl.int64)
     ok = live & (position >= 0) & (slot >= 0) & (slot < S) & (position > last - RING_ROWS)
     col = tl.arange(0, 512)
-    data = tl.load(values + t * 512 + col, ok, 0)
-    tl.store(ring + (slot * RING_ROWS + position % RING_ROWS) * 512 + col, data, ok)
+    mask = ok & (col < WINDOW_ROW)
+    data = tl.load(values + t * WINDOW_ROW + col, mask, 0)
+    tl.store(ring + (slot * RING_ROWS + position % RING_ROWS) * WINDOW_ROW + col, data, mask)
+
+
+def _window_row_width(ring, values, tokens):
+    width = C_ROW if ring.dtype == torch.uint8 else 512
+    if (ring.dtype not in (torch.uint8, torch.float16) or values.dtype != ring.dtype
+            or ring.ndim != 3 or ring.shape[0] < 2 or ring.shape[1:] != (RING, width)
+            or values.shape != (tokens, width) or ring.device != values.device or not ring.is_contiguous()):
+        raise ValueError(f"{LOG}: matching FP16 or Q4 window row and ring shapes required")
+    return width
 
 
 def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot):
-    if values.shape != (positions.numel(), 512) or ring.shape[1:] != (RING, 512):
-        raise ValueError(f"{LOG}: window ring shapes")
+    width = _window_row_width(ring, values, positions.numel())
     if values.shape[0]:
         _pk_ring_insert[(values.shape[0],)](
             values.contiguous(), positions, valid_tokens, token_req, qsl, req_slot,
-            ring, S=ring.shape[0] - 1, RING_ROWS=RING,
+            ring, S=ring.shape[0] - 1, RING_ROWS=RING, WINDOW_ROW=width,
         )
 
 
@@ -508,10 +527,12 @@ def gather_attention(
 ):
     """keys [n, 128 + k, 512] FP16 / unused [n, 128 + k] for tokens [first, last).
 
-    topk, positions, valid_tokens, token_req and values are the whole batch's."""
+    topk, positions, valid_tokens, token_req and values are the whole batch's.
+    Matching uint8 current/ring rows are unpacked directly into the existing FP16 gather buffer."""
     compressed = cache is not None
     count = topk.shape[1] if compressed else 0
     n = last - first
+    window_width = _window_row_width(ring, values, positions.numel())
     if keys.shape != (n, WINDOW + count, 512) or unused.shape != (n, WINDOW + count):
         raise ValueError(f"{LOG}: gather output shapes")
     if compressed:
@@ -541,6 +562,7 @@ def gather_attention(
             OFFSET=c_offset,
             S=ring.shape[0] - 1,
             RING_ROWS=RING,
+            WINDOW_ROW=window_width,
             WINDOW_KEYS=WINDOW,
             TOPK=count,
         )

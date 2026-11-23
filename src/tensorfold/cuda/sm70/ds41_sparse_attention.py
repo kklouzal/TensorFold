@@ -2,15 +2,16 @@
 
 Replaces patch 87's per-64-token passes of ``mu_packed.gather_attention`` (a materialized [64, 640, 512] FP16
 key buffer) + cuBLAS Q.K^T + ``_sink_softmax`` + cuBLAS P.K: one token per CTA streams its 128 window keys (this
-forward's FP16 latents or the slot ring) and its 512 selected packed FP4 rows (decoded in registers, exactly
+forward's latents or the slot ring) and its 512 selected packed FP4 rows (decoded in registers, exactly
 ``kv_pack.unpack_c_row``) straight into m8n8k4 fragments; scores and outputs stay in registers.
 
 Numerics: FP16 keys and the FP16 probability boundary are patch 87's; the score dot, the softmax sum and P.K
 accumulate in FP32 in a different order than cuBLAS (the reference's P.K accumulation is cuBLAS's), so outputs
 differ in the last FP16 bits (see tests/cuda/deepseek_v41/test_sm70_ds41_sparse_attention.py).
 
-Operands are ``mu_packed.attend``'s: query [T, 8, 512] FP16, the layer's ring [S + 1, 128, 512] FP16, this
-forward's window latents [T, 512] FP16, the Step's qsl / req_slot / positions / valid / token_req, the pool's
+Operands are ``mu_packed.attend``'s: query [T, 8, 512] FP16, paired ring [S + 1, 128, D] and this forward's
+window latents [T, D], with D=512 FP16 or D=288 packed uint8 (the compressed-row E2M1/E4M3 encoding).
+The other operands are the Step's qsl / req_slot / positions / valid / token_req, the pool's
 packed pages / block table / layout region and top-512 int32 positions (compressed layers), the [8] FP32 sinks.
 Graph-capturable (no host synchronization; allocates only ``out`` when not given).
 """
