@@ -464,7 +464,7 @@ class DS41Engine:
         entry, every row scored and ``stop`` 0 (a decode batch, or a one-token prompt chunk) replays the batch's
         startup graph; ``stop`` = units runs the same forward eagerly."""
         import torch
-        from .target import Step, DECODE_MAX
+        from .target import Step, DECODE_MAX, SP_MIN
         device = self.target.device
         pool = self.target.pool
         positions, token_req, qsl = [], [], [0]
@@ -515,7 +515,13 @@ class DS41Engine:
                     block_table=t(table, torch.int32), prefill=prefill, decode_index=decode_index,
                     image=image, image_rows=image_rows, features=features)
         del rows
-        state = self.target.begin(step)
+        # The entry owns a contiguous start-zero tape. The ordinary engine
+        # limit also bounds this candidate when a private caller widens its chunk size.
+        tokens = len(ids)
+        cold_text_chunk = (SP_MIN <= tokens <= min(self.max_tokens, MAX_TOKENS)
+                           and len(entries) == 1 and entries[0][1] == 0 and entries[0][2] == tokens
+                           and not flags & F_IMAGE)
+        state = self.target.begin(step, cold_text_chunk=cold_text_chunk)
         if flags & F_SCORE:                # logits_rows carries each row's next token: score all rows
             rows = (logits_rows, bool(flags & F_LAST))
         else:

@@ -72,7 +72,7 @@ def test_packed_attention_bit_exact_vs_paged_fp16():
 
 
 @pytest.mark.skipif(torch.cuda.is_available() and torch.cuda.get_device_capability() != (7, 0), reason="SM70 native")
-@pytest.mark.parametrize("tokens,ratio", [(9, 2), (137, 1), (137, 2)])
+@pytest.mark.parametrize("tokens,ratio", [(9, 2), (137, 1), (137, 2), (1024, 2), (8192, 1), (8192, 2)])
 def test_legacy_cold_working_pages_match_normal_attention(tokens, ratio):
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
     from tensorfold.families.deepseek_v4.cuda.target import Step, Target

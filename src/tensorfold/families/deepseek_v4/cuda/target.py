@@ -413,10 +413,11 @@ class Target:
         self.layers(state, self.units)
         return self.end(state, logits_rows)
 
-    def begin(self, step: Step) -> dict:
+    def begin(self, step: Step, *, cold_text_chunk: bool = False) -> dict:
         """Hash and embed ``step``'s tokens; the returned state runs through ``layers`` then ``end``. A paused
         state holds only its own tensors: per-slot KV, rings, Engram history and C2 partials are written in layer
-        order, so other forwards may run between its layers (they touch other slots)."""
+        order, so other forwards may run between its layers (they touch other slots).
+        The engine proves `cold_text_chunk` from the full host entry before long prefill."""
         g = self.g
         tokens = step.ids.shape[0]
         # Image-span rows are dead Engram n-gram members (upstream: valid & ~image into the hash state, its commit
@@ -448,7 +449,8 @@ class Target:
             from .rotor_cache import live_rows
 
             shared["rotor_valid"] = live_rows(step, self.slots - 1)
-            if (9 <= tokens < 1024 and step.image is None and step.num_reqs == 1
+            if (DECODE_MAX < tokens and (tokens < SP_MIN or cold_text_chunk)
+                    and step.image is None and step.num_reqs == 1
                     and step.prefill == [(0, 0, tokens, tokens - 1)]):
                 from .kernels.kv_pack import C_DIM
                 from .kernels.mu_packed import RING

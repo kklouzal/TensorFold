@@ -188,3 +188,84 @@ def test_engram_stays_mapped_if_device_retirement_fails(monkeypatch):
     with pytest.raises(RuntimeError, match="device progress failed"):
         e.close()
     assert e.graphs is graph
+
+
+def _cold_chunk_engine(max_tokens):
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    target = Target.__new__(Target)
+    target.device = torch.device("cpu")
+    target.g = SimpleNamespace(hc=4)
+    target.w = SimpleNamespace(rank=0)
+    target.slots = 3
+    target.rotor_cache = object()
+    target.engram_trace = None
+    target.pool = SimpleNamespace(owned={0: list(range(160)), 1: list(range(160, 320))},
+                                  layout=SimpleNamespace(block_size=64))
+
+    class HashState:
+        def __call__(self, ids, *_args, **_kwargs):
+            return ids
+
+        def commit_all(self, *_args):
+            pass
+
+    target.hash_state = HashState()
+    target.embed = lambda ids: torch.zeros((len(ids), 4), dtype=torch.float16)
+    target.layers = lambda _state, _stop, _marks: None
+    return SimpleNamespace(target=target, graphs=None, slots=target.slots, units=2, part=None, layer_marks=None,
+                           max_tokens=max_tokens, _end=lambda state, rows: state)
+
+
+@pytest.mark.parametrize(
+    "entries,token_count,max_tokens,expected",
+    [
+        ([(0, 0, 1023)], 1023, 8192, True),
+        ([(0, 0, 1024)], 1024, 8192, True),
+        ([(0, 0, 8192)], 8192, 8192, True),
+        ([(0, 0, 8193)], 8193, 8193, False),
+        ([(0, 0, 1025)], 1025, 1024, False),
+        ([(0, 1, 8192)], 8192, 8192, False),
+        ([(0, 0, 1024), (1, 0, 1)], 1025, 8192, False),
+        ([(0, 0, 8)], 8, 8192, False),
+        ([(0, 0, 1025)], 1024, 8192, False),
+    ],
+    ids=["old-short", "new-boundary", "max-chunk", "wider-private", "smaller-private",
+         "resume", "mixed", "decode", "incomplete-entry"],
+)
+def test_engine_selects_legacy_operands_for_complete_cold_text_chunks(entries, token_count, max_tokens, expected):
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+    engine = _cold_chunk_engine(max_tokens)
+    result = DS41Engine._step(engine, entries, [1] * token_count, [])
+    cold = result["shared"].get("rotor_cold_legacy")
+    assert (cold is not None) is expected
+    if cold is not None:
+        assert cold["table"].tolist() == [list(range(-(-token_count // 64)))]
+        assert cold["ring"].shape == (1, 128, 512)
+
+
+def test_engine_media_and_resumed_steps_do_not_inherit_paused_cold_scratch():
+    torch = pytest.importorskip("torch")
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_IMAGE
+    from tensorfold.families.deepseek_v4.cuda.vision import OUT_DIM
+
+    engine = _cold_chunk_engine(8192)
+    assert DS41Engine._step(engine, [(0, 0, 8192)], [1] * 8192, [], stop=1) is None
+    paused, _ = engine.part
+    cold = paused["shared"]["rotor_cold_legacy"]
+    resumed = DS41Engine._step(engine, [(1, 128, 1024)], [1] * 1024, [])
+    assert "rotor_cold_legacy" not in resumed["shared"]
+    assert engine.part[0] is paused and paused["shared"]["rotor_cold_legacy"] is cold
+    assert DS41Engine._layers(engine, -1) is None and engine.part is None
+
+    engine.vocab = 129280
+    engine.image_features = torch.zeros((1, OUT_DIM), dtype=torch.float16)
+    engine.target.bias_vl = object()
+    engine.target.embed = lambda ids: torch.zeros((len(ids), OUT_DIM), dtype=torch.float16)
+    media = DS41Engine._step(engine, [(0, 0, 1024)], [1, engine.vocab] + [1] * 1022, [], stop=F_IMAGE)
+    assert media["step"].image[1].item()
+    assert "rotor_cold_legacy" not in media["shared"]
