@@ -1687,6 +1687,14 @@ the ten text cells against `aef6e42a`. Target log probabilities matched bit for 
 checks. The accepted C1/16K median decode tradeoff was **0.13% slower** over eight matched sessions. The C32/16K decode
 comparison remains inconclusive. [Fixed-order RMS measurements](docs/recipes/deepseek-v41-v100.md#fixed-order-prefill-rms)
 
+On SC117, exact chat tokenizer reuse at `1759436a` raised geometric mean aggregate prefill throughput
+**0.682%** against `95ffd7f0` across eight text cells (95% interval +0.523% to +0.841%). The aggregate
+median decode result was inconclusive. With 16 strict-tool requests arriving during one active reply,
+the reply's p99 token gap fell from about 179 ms to 171 ms across four independent sessions. All twelve
+canonical scoring checks and 394,298 target score rows matched exactly. A full-checkpoint smoke test passed
+mixed strict-tool token counting, strict calls in streaming and nonstreaming replies, and standard timing
+statistics. [Tokenizer qualification](docs/recipes/deepseek-v41-v100.md#exact-chat-tokenizer-reuse)
+
 Image input (`--vision`, the mmproj named in `config.json`) is served through OpenAI `image_url` parts. The TP8
 tower gathers FP16 features so each projection accumulates over its full input dimension in FP32. In repeated
 SC117 sessions at 32 lanes and a 65,536-token context before the sequence-parallel routing correction, median cold image TTFT fell from about 1.15 s to 0.68 s

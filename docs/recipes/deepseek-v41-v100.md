@@ -134,6 +134,50 @@ Four separate vision sessions passed all seven image checks, cached image reuse,
 inputs. All four retained 7,697,600 usable KV tokens and a maximum rank warm tower peak of 235 MiB. The two
 mixed-load prefill results and their p99 gap comparisons remain inconclusive.
 
+### Exact chat tokenizer reuse
+
+Source `1759436a` reuses token encodings at verified chat-template boundaries on the supported DeepSeek tokenizer.
+On 2026-11-23, four independent greedy HTTP sessions compared `95ffd7f0` (A) with `1759436a` (B) in A/B/B/A
+order. The test used one SC117 host, eight V100-SXM2-32GB GPUs at 180 W each, TP8, and image `67b43e682057`.
+All sessions used 32 lanes, a 65,536-token context, a 16 GiB pinned host prefix tier and 7,775,360 usable KV tokens.
+The eight-cell matrix used C1, C8, C16 and C32 at 4K and 16K prompt targets, with 512 output tokens per request.
+All 90 short controls retained their output and cache fingerprints.
+
+| Cell | Aggregate prefill change | Median decode change per user |
+| --- | ---: | ---: |
+| C1 4K | −0.368% | +0.029% |
+| C1 16K | +0.065% | +0.003% |
+| C8 4K | +1.112% | −0.005% |
+| C8 16K | +0.851% | +0.010% |
+| C16 4K | +1.263% | +0.148% |
+| C16 16K | +0.427% | −6.619% |
+| C32 4K | +1.091% | +0.027% |
+| C32 16K | +1.027% | +0.135% |
+
+Geometric mean aggregate prefill throughput rose **0.682%** (95% interval +0.523% to +0.841%).
+The geometric mean of median per-user decode changed by **−0.810%** (95% interval −6.285% to +4.986%).
+The familywise comparison left individual prefill and decode differences uncertain. The secondary pacing comparison
+found shorter median time to first token at C16 4K and C32 4K, with reference-to-candidate latency ratios of 1.0234
+(adjusted 95% interval 1.0030 to 1.0443) and 1.0240 (1.0061 to 1.0421), respectively.
+
+After each matrix, a short request warmed the strict-tool grammar and `/v1/tokenize` primed the prompt tapes.
+Sixteen strict-tool requests with a shared prefix arrived while a 1,536-token background reply was streaming.
+Each session processed the same 242,706 foreground prompt tokens without KV reuse. The measured interval began at
+the first foreground send and ended when the last foreground request produced its first visible token.
+
+| Metric | A1 | B1 | B2 | A2 | Reference-to-candidate latency ratio (adjusted 95% interval) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Latest foreground first token (s) | 60.102 | 59.507 | 59.535 | 60.135 | 1.0100 (1.0064 to 1.0137) |
+| Background p99 token gap (ms) | 179.205 | 170.589 | 170.493 | 178.734 | 1.0494 (1.0355 to 1.0635) |
+| Largest observed background gap (ms) | 509.954 | 241.143 | 263.814 | 617.306 | 2.2245 (0.7802 to 6.3420) |
+
+The maximum-gap difference remains uncertain. Target scores matched bit for bit on **394,298** rows from the
+268-document capped and 32-document uncapped corpora, and all **12** canonical perplexity checks matched.
+The full-checkpoint native smoke passed mixed strict and non-strict tool counting, HTTP 400 for an unsupported
+strict schema, streaming and nonstreaming strict calls, and ordinary text streaming with timing statistics.
+The SC117 service selected `1759436a` on 2026-11-23 at 07:55 UTC. The standard endpoint reported the same
+32-lane profile, 65,536-token context and KV capacity after the switch, and its token counts matched the smoke test.
+
 ## Quality gate
 
 Two `tools/quality_eval` repeats on `corpus-v1.ds41` were bitwise identical to each other and to the earlier
