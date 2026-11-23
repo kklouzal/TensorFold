@@ -16,8 +16,9 @@ values bit for bit at a fraction of the bytes:
   compressed row (512): 256 B nibbles + 32 B E4M3 scales  = 288 B
   index row      (128):  64 B nibbles +  4 B scale exponents = 68 B
 
-The optional SM70 RotorQuant window and compressed latents share codec 11's
-layout (256 B nibbles + eight FP16 scales), in its rotated basis.
+The optional SM70 RotorQuant window and compressed latents share a wire
+format and basis. Codec 11 has 256 B nibbles + eight FP16 scales. Codec 8
+has 512 B codes + four FP32 scales.
 """
 
 import torch
@@ -32,6 +33,14 @@ I_DIM, I_GROUP, I_ROW = 128, 32, 68
 ROTOR_ROW = C_DIM // 2 + (C_DIM // 64) * 2
 ROTOR_DIM = tl.constexpr(C_DIM)
 ROTOR_CENTROIDS = tl.constexpr(CENTROIDS_4)
+
+
+def rotor_row_bytes(codec: int) -> int:
+    if type(codec) is int and codec == 11:
+        return ROTOR_ROW
+    if type(codec) is int and codec == 8:
+        return C_DIM + (C_DIM // 128) * 4
+    raise ValueError(f"unsupported DeepSeek RotorQuant codec {codec!r}")
 
 
 @jit
@@ -97,20 +106,29 @@ def unpack_c_row(row_ptr):
 
 
 @jit
-def unpack_rotor_row(row_ptr, valid):
-    """Codec 11 decoded to FP16 in its rotated basis (tf_rq4::half_group_scale)."""
+def unpack_rotor_row(row_ptr, valid, centroids, CODEC: tl.constexpr):
+    """FP32 centroid times stored group scale, rounded once to rotated FP16."""
     j = tl.arange(0, ROTOR_DIM)
-    byte = tl.load(row_ptr + j // 2, valid, 0).to(tl.int32)
-    code = (byte >> (4 * (j % 2))) & 15
-    half_ptr = row_ptr + ROTOR_DIM // 2 + 2 * (j // 64)
-    lo = tl.load(half_ptr, valid, 0).to(tl.uint16)
-    hi = tl.load(half_ptr + 1, valid, 0).to(tl.uint16)
-    scale = (lo | (hi << 8)).to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
-    # The pinned V100 Triton hashes every branch of a JIT dependency. Select
-    # only from the Q4 table here, without the newer DSL's eight-bit gather.
-    centroid = tl.full((ROTOR_DIM,), ROTOR_CENTROIDS.value[15], tl.float32)
-    for index in tl.static_range(15):
-        centroid = tl.where(code == index, ROTOR_CENTROIDS.value[index], centroid)
+    if CODEC == 8:
+        code = tl.load(row_ptr + j, valid, 0).to(tl.int32)
+        scale_ptr = row_ptr + ROTOR_DIM + 4 * (j // 128)
+        b0 = tl.load(scale_ptr, valid, 0).to(tl.uint32)
+        b1 = tl.load(scale_ptr + 1, valid, 0).to(tl.uint32)
+        b2 = tl.load(scale_ptr + 2, valid, 0).to(tl.uint32)
+        b3 = tl.load(scale_ptr + 3, valid, 0).to(tl.uint32)
+        scale = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)).to(tl.float32, bitcast=True)
+        # The pinned V100 Triton cannot hash the newer DSL's tl.gather.
+        centroid = tl.load(centroids + code, valid, 0)
+    else:
+        byte = tl.load(row_ptr + j // 2, valid, 0).to(tl.int32)
+        code = (byte >> (4 * (j % 2))) & 15
+        half_ptr = row_ptr + ROTOR_DIM // 2 + 2 * (j // 64)
+        lo = tl.load(half_ptr, valid, 0).to(tl.uint16)
+        hi = tl.load(half_ptr + 1, valid, 0).to(tl.uint16)
+        scale = (lo | (hi << 8)).to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+        centroid = tl.full((ROTOR_DIM,), ROTOR_CENTROIDS.value[15], tl.float32)
+        for index in tl.static_range(15):
+            centroid = tl.where(code == index, ROTOR_CENTROIDS.value[index], centroid)
     value = (centroid * scale).to(tl.float16)
     return tl.where(valid, value, tl.full((ROTOR_DIM,), 0, tl.float16))
 

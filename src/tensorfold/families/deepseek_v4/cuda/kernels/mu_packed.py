@@ -82,9 +82,9 @@ from .kv_pack import (
     I_DIM,
     I_GROUP,
     I_ROW,
-    ROTOR_ROW,
     pack_c_group,
     pack_i_group,
+    rotor_row_bytes,
     unpack_c_row,
     unpack_rotor_row,
 )
@@ -104,14 +104,17 @@ class PackedLayout:
     """Byte layout of one KV page (block_size tokens) for a stage's sources.
 
     sources: {layer: ratio}. Regions in ascending layer order:
-    [B/r compressed rows][B/r index rows of 68 B] per source."""
+    [B/r compressed rows][B/r index rows of 68 B] per source. `rotor_codec`
+    identifies both the compressed row format and the window attention basis."""
 
-    def __init__(self, sources, block_size, *, rotorquant=False):
+    def __init__(self, sources, block_size, *, rotor_codec=0):
         if not sources:
             raise ValueError(f"{LOG}: a packed V4.1 page needs at least one KV source")
+        if type(rotor_codec) is not int:
+            raise ValueError(f"{LOG}: cache codec must be an integer")
         self.block_size = block_size
-        self.rotorquant = rotorquant
-        self.compressed_row_bytes = ROTOR_ROW if rotorquant else C_ROW
+        self.compressed_row_bytes = C_ROW if rotor_codec == 0 else rotor_row_bytes(rotor_codec)
+        self.rotor_codec = rotor_codec
         self.regions = {}
         offset = 0
         for layer in sorted(sources):
@@ -125,6 +128,10 @@ class PackedLayout:
             raise ValueError(f"{LOG}: page bytes {offset} not a whole bytes-per-token")
         self.page_bytes = offset
         self.bytes_per_token = offset // block_size
+
+    @property
+    def rotorquant(self) -> bool:
+        return self.rotor_codec != 0
 
 
 # ------------------------------------------------------------------ kernels
@@ -143,6 +150,7 @@ def _pk_insert(
     OFFSET: tl.constexpr,
     DIM: tl.constexpr,
     ROW: tl.constexpr,
+    COPY_BLOCK: tl.constexpr,
     COMPRESSED: tl.constexpr,
     ROTORQUANT: tl.constexpr,
 ):
@@ -162,7 +170,7 @@ def _pk_insert(
     if valid & (page >= 0):
         row = cache + page * PAGE + OFFSET + ((position % BLOCK_SIZE) // RATIO) * ROW
         if ROTORQUANT:
-            col = tl.arange(0, 512)
+            col = tl.arange(0, COPY_BLOCK)
             data = tl.load(values + token.to(tl.int64) * ROW + col, col < ROW, 0)
             tl.store(row + col, data, col < ROW)
         elif COMPRESSED:
@@ -221,6 +229,7 @@ def insert_rows(
             OFFSET=c_offset if compressed else i_offset,
             DIM=dim,
             ROW=size,
+            COPY_BLOCK=triton.next_power_of_2(size) if rotorquant else 0,
             COMPRESSED=compressed,
             ROTORQUANT=rotorquant,
         )
@@ -439,6 +448,7 @@ def _pk_gather_attention(
     valid_tokens,
     token_req,
     topk,
+    centroids,
     keys,
     unused,
     FIRST,
@@ -451,7 +461,7 @@ def _pk_gather_attention(
     RING_ROWS: tl.constexpr,
     WINDOW_KEYS: tl.constexpr,
     TOPK: tl.constexpr,
-    ROTORQUANT: tl.constexpr,
+    ROTOR_CODEC: tl.constexpr,
     LATENT_ROW: tl.constexpr,
 ):
     """Window keys from this forward / the slot ring (attention_ops.
@@ -472,10 +482,10 @@ def _pk_gather_attention(
         at = position - WINDOW_KEYS + 1 + key
         valid &= at >= 0
         inside = at >= start
-        if ROTORQUANT:
+        if ROTOR_CODEC != 0:
             new = values + (s0 + at - start) * LATENT_ROW
             old = ring + (slot * RING_ROWS + at % RING_ROWS) * LATENT_ROW
-            value = unpack_rotor_row(tl.where(inside, new, old), valid)
+            value = unpack_rotor_row(tl.where(inside, new, old), valid, centroids, ROTOR_CODEC)
         else:
             new = tl.load(values + (s0 + at - start) * 512 + col, valid & inside, 0)
             old = tl.load(
@@ -490,9 +500,9 @@ def _pk_gather_attention(
             block_table + r * TABLE_STRIDE + index // ROWS, valid, -1
         ).to(tl.int64)
         valid &= page >= 0
-        if ROTORQUANT:
+        if ROTOR_CODEC != 0:
             row = cache + page * PAGE + OFFSET + (index % ROWS) * LATENT_ROW
-            value = unpack_rotor_row(row, valid)
+            value = unpack_rotor_row(row, valid, centroids, ROTOR_CODEC)
         else:
             # unpack_c_row loads unconditionally: keep the address in bounds.
             page = tl.where(valid, page, 0)
@@ -506,7 +516,7 @@ def _pk_gather_attention(
 @jit
 def _pk_ring_insert(
     values, positions, valid_tokens, token_req, qsl, req_slot, ring,
-    S: tl.constexpr, RING_ROWS: tl.constexpr, ROW: tl.constexpr,
+    S: tl.constexpr, RING_ROWS: tl.constexpr, ROW: tl.constexpr, COPY_BLOCK: tl.constexpr,
 ):
     """After attention: each request's last RING_ROWS positions into its slot."""
     t = tl.program_id(0)
@@ -518,14 +528,16 @@ def _pk_ring_insert(
     position = tl.load(positions + t).to(tl.int64)
     slot = tl.load(req_slot + rr, live, S).to(tl.int64)
     ok = live & (position >= 0) & (slot >= 0) & (slot < S) & (position > last - RING_ROWS)
-    col = tl.arange(0, 512)
+    col = tl.arange(0, COPY_BLOCK)
     valid = ok & (col < ROW)
     data = tl.load(values + t.to(tl.int64) * ROW + col, valid, 0)
     tl.store(ring + (slot * RING_ROWS + position % RING_ROWS) * ROW + col, data, valid)
 
 
-def _window_row_width(ring, values, tokens):
-    width, dtype = (ROTOR_ROW, torch.uint8) if ring.dtype == torch.uint8 else (C_DIM, torch.float16)
+def _window_row_width(ring, values, tokens, rotor_codec):
+    if type(rotor_codec) is not int:
+        raise ValueError(f"{LOG}: cache codec must be an integer")
+    width, dtype = (C_DIM, torch.float16) if rotor_codec == 0 else (rotor_row_bytes(rotor_codec), torch.uint8)
     if (ring.ndim != 3 or ring.shape[0] < 1 or ring.shape[1:] != (RING, width)
             or not ring.is_contiguous() or ring.dtype != dtype or values.dtype != dtype
             or values.shape != (tokens, width) or values.device != ring.device):
@@ -533,39 +545,47 @@ def _window_row_width(ring, values, tokens):
     return width
 
 
-def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot):
-    width = _window_row_width(ring, values, positions.numel())
+def insert_ring(ring, values, positions, valid_tokens, token_req, qsl, req_slot, *, rotor_codec=0):
+    width = _window_row_width(ring, values, positions.numel(), rotor_codec)
     if values.shape[0]:
         _pk_ring_insert[(values.shape[0],)](
             values.contiguous(), positions, valid_tokens, token_req, qsl, req_slot,
-            ring, S=ring.shape[0] - 1, RING_ROWS=RING, ROW=width,
+            ring, S=ring.shape[0] - 1, RING_ROWS=RING, ROW=width, COPY_BLOCK=triton.next_power_of_2(width),
         )
 
 
 def gather_attention(
     keys, unused, first, last, positions, valid_tokens, token_req, qsl, req_slot,
     ring, values, *, cache=None, block_table=None, layout=None, layer=None,
-    topk=None,
+    topk=None, rotor_codec=0, rotor_centroids=None,
 ):
     """keys [n, 128 + k, 512] FP16 / unused [n, 128 + k] for tokens [first, last).
 
     topk, positions, valid_tokens, token_req and values are the whole batch's.
-    RotorQuant keys are decoded to FP16 in their rotated basis."""
+    RotorQuant keys are decoded to FP16 in their rotated basis. Codec 8 uses
+    the forward owner's FP32 centroid table."""
     compressed = cache is not None
     count = topk.shape[1] if compressed else 0
     n = last - first
-    rotorquant = _window_row_width(ring, values, positions.numel()) == ROTOR_ROW
+    width = _window_row_width(ring, values, positions.numel(), rotor_codec)
     if keys.shape != (n, WINDOW + count, 512) or unused.shape != (n, WINDOW + count):
         raise ValueError(f"{LOG}: gather output shapes")
+    if rotor_codec == 8:
+        if (not isinstance(rotor_centroids, torch.Tensor) or rotor_centroids.shape != (256,)
+                or rotor_centroids.dtype != torch.float32 or not rotor_centroids.is_contiguous()
+                or rotor_centroids.device != ring.device):
+            raise ValueError(f"{LOG}: RotorQuant Q8 requires a contiguous FP32 centroid table on the ring device")
+    elif rotor_centroids is not None:
+        raise ValueError(f"{LOG}: a RotorQuant centroid table applies to codec 8 only")
     if compressed:
         _check(cache, block_table, layout.page_bytes)
-        if layout.rotorquant != rotorquant:
-            raise ValueError(f"{LOG}: compressed pages and window require a common attention basis")
+        if layout.rotor_codec != rotor_codec:
+            raise ValueError(f"{LOG}: compressed pages and window require a common KV codec")
         ratio, _rows, c_offset, _i = layout.regions[layer]
         latent_row = layout.compressed_row_bytes
     else:
         ratio, c_offset = 1, 0
-        latent_row = ROTOR_ROW if rotorquant else C_ROW
+        latent_row = width
     if n:
         _pk_gather_attention[(n, WINDOW + count)](
             ring,
@@ -578,6 +598,7 @@ def gather_attention(
             valid_tokens,
             token_req,
             topk if compressed else positions,
+            rotor_centroids if rotor_codec == 8 else ring,
             keys,
             unused,
             first,
@@ -590,7 +611,7 @@ def gather_attention(
             RING_ROWS=RING,
             WINDOW_KEYS=WINDOW,
             TOPK=count,
-            ROTORQUANT=rotorquant,
+            ROTOR_CODEC=rotor_codec,
             LATENT_ROW=latent_row,
         )
 
@@ -654,7 +675,7 @@ def select_positions(
 
 def attend(
     query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-    layout=None, source=None, topk=None, tokens_per_pass=64,
+    layout=None, source=None, topk=None, tokens_per_pass=64, rotor_codec=0, rotor_centroids=None,
 ):
     """Patch 87's _attend without its vLLM glue: sparse attention output [T, heads, 512] FP16.
 
@@ -673,6 +694,7 @@ def attend(
             keys, unused, first, last, positions, step.valid, step.token_req,
             step.qsl, req_slot, window_ring, window, cache=cache,
             block_table=block_table, layout=layout, layer=source, topk=topk,
+            rotor_codec=rotor_codec, rotor_centroids=rotor_centroids,
         )
         scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
         _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)

@@ -20,7 +20,7 @@
 //   position in this step) or the request's slot ring; compressed keys are the packed rows decoded exactly as
 //   kv_pack.unpack_c_row (E2M1 x E4M3 products are exact in FP16). The FP16 key values and the FP16
 //   probability boundary are the reference's; FP32 summation orders differ (dot, softmax sum, P.K).
-//   With RotorQuant ISO64 H64, both caches contain codec 11 rows. Q and the result are in the
+//   With RotorQuant, both caches share an explicit H64 Q4 or signed Iso128 Q8 codec. Q and the result are in the
 //   same rotated basis; the FP16 QK and PV key fragments are centroid * scale rounded once.
 //   One token per CTA (row-wise, batch invariant), deterministic.
 #include <cuda_fp16.h>
@@ -31,21 +31,29 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 
-#include "rotorquant_q4.cuh"
+#include "packed_kv_decode.cuh"
 
 namespace ds41_sparse_attention {
 
 constexpr int kHeads = 8, kDim = 512, kWindow = 128, kRing = 128, kWarps = 4, kThreads = 128;
 constexpr int kQLd = kDim + 8;  // halves per shared query row
 constexpr int kCodeBytes = kDim / 2, kLegacyRow = kCodeBytes + kDim / 16;
-constexpr int kRotorCodec = 11, kRotorGroup = 128, kRotorHalf = kRotorGroup / 2, kRotorTable = 16;
-constexpr int kRotorRow = kCodeBytes + sizeof(uint32_t) * (kDim / kRotorGroup);
-static_assert(kRotorRow == 272 && kRotorRow % 16 == 0 && kLegacyRow == 288 && kLegacyRow % 16 == 0);
+constexpr int kLegacy = 0, kRotorQ4 = 11, kRotorQ8 = 8, kRotorGroup = 128, kRotorHalf = kRotorGroup / 2;
+constexpr int kScaleBytes = sizeof(uint32_t) * (kDim / kRotorGroup);
+constexpr int kQ4Row = kCodeBytes + kScaleBytes, kQ8Row = kDim + kScaleBytes;
+__host__ __device__ constexpr int row_bytes(int codec) {
+  return codec == kRotorQ8 ? kQ8Row : codec == kRotorQ4 ? kQ4Row : kLegacyRow;
+}
+__host__ __device__ constexpr int centroid_count(int codec) {
+  return codec == kRotorQ8 ? 256 : codec == kRotorQ4 ? 16 : 0;
+}
+static_assert(kQ4Row == 272 && kQ8Row == 528 && kLegacyRow == 288);
+static_assert(kQ4Row % 16 == 0 && kQ8Row % 16 == 0 && kLegacyRow % 16 == 0);
 
 struct Args {
   const half* query;      // [N, 8, 512]
-  const void* ring;       // [S + 1, 128, 512] FP16 or [S + 1, 128, 272] uint8
-  const void* values;     // [N, 512] FP16 or [N, 272] uint8
+  const void* ring;       // [S + 1, 128, 512] FP16 or [S + 1, 128, 272/528] uint8
+  const void* values;     // [N, 512] FP16 or [N, 272/528] uint8
   const int32_t* qsl;     // [R + 1]
   const int32_t* req_slot;
   const uint8_t* cache;   // pages
@@ -71,7 +79,7 @@ struct Geo {
   static constexpr int kRed = 2 * kWarps * kHeads * 4;
   static constexpr int kShared = kBuf + kRed + W * 8;
 };
-static_assert(Geo<640>::kShared + kRotorTable * sizeof(float) <= 48 * 1024,
+static_assert(Geo<640>::kShared + centroid_count(kRotorQ8) * sizeof(float) <= 48 * 1024,
               "no dynamic shared-memory opt-in needed");
 static_assert(Geo<640>::kBuf % 16 == 0 && Geo<128>::kBuf % 16 == 0, "aligned reduction / descriptor areas");
 
@@ -167,8 +175,27 @@ __device__ __forceinline__ float rotor_scale(const uint8_t* row, int dim) {
   return tf_rq4::half_group_scale(__uint_as_float(word), (dim % kRotorGroup) / kRotorHalf);
 }
 
+__device__ __forceinline__ float rotor_q8_scale(const uint8_t* row, int dim) {
+  return __uint_as_float(load_scale_word(row + kDim + sizeof(uint32_t) * (dim / kRotorGroup)));
+}
+
+// A Q8 fragment starts at a 16-byte boundary and stays within one scale group.
+__device__ __forceinline__ uint4 rotor_q8_codes(const uint8_t* bytes) {
+  uint4 result;
+  asm volatile("ld.global.nc.v4.b32 {%0, %1, %2, %3}, [%4];"
+               : "=r"(result.x), "=r"(result.y), "=r"(result.z), "=r"(result.w)
+               : "l"(__cvta_generic_to_global(bytes)) : "memory");
+  return result;
+}
+
+__device__ __forceinline__ uint32_t rotor_q8_pair(uint32_t codes, float scale, const float* centroids) {
+  const half lo = tf_sm70::decoded_q8_rotor(codes & 255u, scale, centroids);
+  const half hi = tf_sm70::decoded_q8_rotor((codes >> 8) & 255u, scale, centroids);
+  return uint32_t(__half_as_ushort(lo)) | (uint32_t(__half_as_ushort(hi)) << 16);
+}
+
 // 0 = unused key; FP16 row pointer; packed row pointer | 1.
-template <bool Rotor>
+template <int Codec>
 __device__ __forceinline__ uint64_t describe(const Args& a, int key, int64_t t, int64_t r,
                                              int64_t position, bool live, int64_t s0,
                                              int64_t start, int64_t slot) {
@@ -176,9 +203,9 @@ __device__ __forceinline__ uint64_t describe(const Args& a, int key, int64_t t, 
   if (key < kWindow) {
     const int64_t at = position - kWindow + 1 + key;
     if (at < 0) return 0;
-    if constexpr (Rotor) {
-      const uint8_t* src = at >= start ? static_cast<const uint8_t*>(a.values) + (s0 + (at - start)) * kRotorRow
-                                      : static_cast<const uint8_t*>(a.ring) + (slot * kRing + at % kRing) * kRotorRow;
+    if constexpr (Codec != kLegacy) {
+      const uint8_t* src = at >= start ? static_cast<const uint8_t*>(a.values) + (s0 + (at - start)) * row_bytes(Codec)
+                                      : static_cast<const uint8_t*>(a.ring) + (slot * kRing + at % kRing) * row_bytes(Codec);
       return reinterpret_cast<uint64_t>(src) | 1ull;
     } else {
       const half* src = at >= start ? static_cast<const half*>(a.values) + (s0 + at - start) * kDim
@@ -190,26 +217,43 @@ __device__ __forceinline__ uint64_t describe(const Args& a, int key, int64_t t, 
   if (index < 0 || index >= (position + 1) / a.ratio) return 0;
   const int rows = a.block_size / a.ratio;
   const int64_t column = index / rows;
-  if constexpr (Rotor) {
+  if constexpr (Codec != kLegacy) {
     if (column >= a.table_columns) return 0;
   }
   const int64_t page = a.table[r * a.table_stride + column];
   if (page < 0) return 0;
-  if constexpr (Rotor) {
+  if constexpr (Codec != kLegacy) {
     if (page >= a.pages) return 0;
   }
-  constexpr int row_bytes = Rotor ? kRotorRow : kLegacyRow;
-  const uint8_t* row = a.cache + page * a.page_bytes + a.offset + (index % rows) * row_bytes;
+  const uint8_t* row = a.cache + page * a.page_bytes + a.offset + (index % rows) * row_bytes(Codec);
   return reinterpret_cast<uint64_t>(row) | 1ull;
 }
 
 // Scores of one 32-key tile (8 heads x 32 keys, C layout) for this lane's key d.
-template <bool Rotor>
+template <int Codec>
 __device__ __forceinline__ void tile_scores(bool window, uint64_t d, const half* qa, const float* centroids,
                                             float (&lo)[8]) {
 #pragma unroll
   for (int e = 0; e < 8; ++e) lo[e] = 0.f;
-  if constexpr (Rotor) {
+  if constexpr (Codec == kRotorQ8) {
+    const uint8_t* row = reinterpret_cast<const uint8_t*>(d & ~1ull);
+#pragma unroll 1
+    for (int start = 0; start < kDim; start += kRotorGroup) {
+      const float scale = d ? rotor_q8_scale(row, start) : 0.0f;
+#pragma unroll 2
+      for (int dim = start; dim < start + kRotorGroup; dim += 16) {
+        const uint4 v = d ? rotor_q8_codes(row + dim) : make_uint4(0, 0, 0, 0);
+        const uint32_t words[] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          const uint32_t k0 = d ? rotor_q8_pair(words[j], scale, centroids) : 0u;
+          const uint32_t k1 = d ? rotor_q8_pair(words[j] >> 16, scale, centroids) : 0u;
+          const uint2 a0 = *reinterpret_cast<const uint2*>(qa + dim + 4 * j);
+          mma_rc(lo, a0.x, a0.y, k0, k1);
+        }
+      }
+    }
+  } else if constexpr (Codec == kRotorQ4) {
     const uint8_t* row = reinterpret_cast<const uint8_t*>(d & ~1ull);
 #pragma unroll 1
     for (int start = 0; start < kDim; start += kRotorHalf) {
@@ -266,7 +310,7 @@ __device__ __forceinline__ void tile_scores(bool window, uint64_t d, const half*
 }
 
 // out[8 x 128-dim warp slice] += P[:, keys 4 ks0 .. 4 ks1) . K (P columns pcol0-based).
-template <bool Rotor>
+template <int Codec>
 __device__ __forceinline__ void pv_steps(const uint64_t* desc, int key0, const half* pa, int pcol0, int ks0,
                                          int ks1, int dbase, int kr, const float* centroids, float (&o)[4][8]) {
 #pragma unroll 2
@@ -274,7 +318,19 @@ __device__ __forceinline__ void pv_steps(const uint64_t* desc, int key0, const h
     const int key = 4 * ks + kr;
     const uint64_t d = desc[key - key0];
     uint32_t b[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    if constexpr (Rotor) {
+    if constexpr (Codec == kRotorQ8) {
+      if (d) {
+        const uint8_t* row = reinterpret_cast<const uint8_t*>(d & ~1ull);
+        const uint4 v = rotor_q8_codes(row + dbase);
+        const float scale = rotor_q8_scale(row, dbase);
+        const uint32_t words[] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          b[2 * j] = rotor_q8_pair(words[j], scale, centroids);
+          b[2 * j + 1] = rotor_q8_pair(words[j] >> 16, scale, centroids);
+        }
+      }
+    } else if constexpr (Codec == kRotorQ4) {
       if (d) {
         const uint8_t* row = reinterpret_cast<const uint8_t*>(d & ~1ull);
         const uint2 v = rotor_codes(row + dbase / 2);
@@ -309,25 +365,25 @@ struct Token {
   bool live;
 };
 
-template <bool Rotor>
+template <int Codec>
 __device__ __forceinline__ Token token_of(const Args& a, int64_t t) {
   Token k;
   k.t = t;
   k.r = a.token_req[t];
   k.position = a.positions[t];
   k.live = a.valid[t] != 0 && k.r >= 0;
-  if constexpr (Rotor) {
+  if constexpr (Codec != kLegacy) {
     if (!k.live || k.position < 0 || k.position == INT64_MAX || k.r >= a.requests)
       return {k.t, k.r, k.position, 0, 0, a.slots, false};
   }
   const int64_t rr = k.r >= 0 ? k.r : 0;
   k.s0 = a.qsl[rr];
-  if constexpr (Rotor) {
+  if constexpr (Codec != kLegacy) {
     if (k.s0 < 0 || k.s0 > t)
       return {k.t, k.r, k.position, 0, 0, a.slots, false};
   }
   k.start = a.positions[k.s0];
-  if constexpr (Rotor) {
+  if constexpr (Codec != kLegacy) {
     // The current-row offset is nonnegative and no later than this token.
     if (k.start < 0 || k.position < k.start || k.position - k.start > k.t - k.s0)
       return {k.t, k.r, k.position, 0, 0, a.slots, false};
@@ -368,7 +424,7 @@ __device__ __forceinline__ void store_out(const Args& a, int64_t t, const float 
           __floats2half2_rn(o[j][e], o[j][e + 1]);
 }
 
-template <int W, bool Rotor>
+template <int W, int Codec>
 __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   using G = Geo<W>;
   extern __shared__ __align__(16) unsigned char smem[];
@@ -377,16 +433,21 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   float* red = reinterpret_cast<float*>(smem + G::kBuf);  // [2][kWarps][8]
   uint64_t* desc = reinterpret_cast<uint64_t*>(smem + G::kBuf + G::kRed);  // [W]
   float* centroids = nullptr;
-  if constexpr (Rotor) {
+  if constexpr (Codec != kLegacy) {
     centroids = reinterpret_cast<float*>(smem + G::kShared);
     // Different lanes may read different codes; preload the constant table once per CTA.
-    if (threadIdx.x < kRotorTable) centroids[threadIdx.x] = tf_rq4::selected_centroid<kRotorCodec>(threadIdx.x);
+    if constexpr (Codec == kRotorQ8) {
+      for (int i = threadIdx.x; i < centroid_count(Codec); i += kThreads)
+        centroids[i] = tf_rq4::centroid8(i);
+    } else if (threadIdx.x < centroid_count(Codec)) {
+      centroids[threadIdx.x] = tf_rq4::selected_centroid<Codec>(threadIdx.x);
+    }
   }
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-  const Token k = token_of<Rotor>(a, a.first + blockIdx.x);
+  const Token k = token_of<Codec>(a, a.first + blockIdx.x);
   load_query(a, k.t, qs);
   for (int i = threadIdx.x; i < W; i += kThreads)
-    desc[i] = describe<Rotor>(a, i, k.t, k.r, k.position, k.live, k.s0, k.start, k.slot);
+    desc[i] = describe<Codec>(a, i, k.t, k.r, k.position, k.live, k.s0, k.start, k.slot);
   __syncthreads();
 
   // ---------------- phase 1: scores, 8 heads x 32 keys per tile, in registers
@@ -396,7 +457,7 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
 #pragma unroll
   for (int i = 0; i < G::kTilesPerWarp; ++i) {
     const int tile = warp + i * kWarps;
-    tile_scores<Rotor>(tile * 32 < kWindow, desc[tile * 32 + bkey], qs + arow * kQLd, centroids, sc[i]);
+    tile_scores<Codec>(tile * 32 < kWindow, desc[tile * 32 + bkey], qs + arow * kQLd, centroids, sc[i]);
   }
 
   // ---------------- phase 2: _sink_softmax
@@ -484,29 +545,29 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
 #pragma unroll
     for (int e = 0; e < 8; ++e) o[j][e] = 0.f;
   const half* pa = ps + arow * G::kPLd;
-  pv_steps<Rotor>(desc, 0, pa, 0, 0, kWindow / 4, dbase, kr, centroids, o);
-  pv_steps<Rotor>(desc, 0, pa, 0, kWindow / 4, W / 4, dbase, kr, centroids, o);
+  pv_steps<Codec>(desc, 0, pa, 0, 0, kWindow / 4, dbase, kr, centroids, o);
+  pv_steps<Codec>(desc, 0, pa, 0, kWindow / 4, W / 4, dbase, kr, centroids, o);
   store_out(a, k.t, o);
 }
 
-template <int W, bool Rotor>
+template <int W, int Codec>
 void launch_w(const Args& a, int tokens, cudaStream_t stream) {
   static bool carved = false;
   if (!carved) {
     // Prefer the 96 KiB shared configuration (6 CTAs x ~16 KB per SM); a hint only.
-    (void)cudaFuncSetAttribute(attend_kernel<W, Rotor>, cudaFuncAttributePreferredSharedMemoryCarveout,
+    (void)cudaFuncSetAttribute(attend_kernel<W, Codec>, cudaFuncAttributePreferredSharedMemoryCarveout,
                                int(cudaSharedmemCarveoutMaxShared));
     (void)cudaGetLastError();
     carved = true;
   }
-  constexpr int shared = Geo<W>::kShared + (Rotor ? kRotorTable * sizeof(float) : 0);
-  attend_kernel<W, Rotor><<<tokens, kThreads, shared, stream>>>(a);
+  constexpr int shared = Geo<W>::kShared + centroid_count(Codec) * sizeof(float);
+  attend_kernel<W, Codec><<<tokens, kThreads, shared, stream>>>(a);
 }
 
-template <bool Rotor>
+template <int Codec>
 void launch(const Args& a, int tokens, cudaStream_t stream) {
-  if (a.topk) launch_w<kWindow + 512, Rotor>(a, tokens, stream);
-  else launch_w<kWindow, Rotor>(a, tokens, stream);
+  if (a.topk) launch_w<kWindow + 512, Codec>(a, tokens, stream);
+  else launch_w<kWindow, Codec>(a, tokens, stream);
 }
 
 void require(bool ok, const char* what) { TORCH_CHECK(ok, "ds41_sparse_attention: ", what); }
@@ -516,18 +577,20 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
             std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
             torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
             double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-            int64_t last, int64_t compressed_row_bytes) {
+            int64_t last, int64_t compressed_row_bytes, int64_t codec) {
   require(query.scalar_type() == torch::kFloat16 && query.is_contiguous() && query.dim() == 3 &&
               query.size(1) == kHeads && query.size(2) == kDim,
           "query must be FP16 [N, 8, 512]");
   require(out.sizes() == query.sizes() && out.scalar_type() == torch::kFloat16 && out.is_contiguous(),
           "out must match query");
-  const bool rotor = ring.scalar_type() == torch::kUInt8;
-  const int window_width = rotor ? kRotorRow : kDim;
-  require((rotor || ring.scalar_type() == torch::kFloat16) && ring.is_contiguous() && ring.dim() == 3 &&
+  require(codec == kLegacy || codec == kRotorQ4 || codec == kRotorQ8, "unsupported rotor codec");
+  const bool rotor = codec != kLegacy;
+  const int window_width = rotor ? row_bytes(int(codec)) : kDim;
+  const auto row_dtype = rotor ? torch::kUInt8 : torch::kFloat16;
+  require(ring.scalar_type() == row_dtype && ring.is_contiguous() && ring.dim() == 3 &&
               ring.size(0) > 0 && ring.size(0) <= std::numeric_limits<int>::max() &&
               ring.size(1) == kRing && ring.size(2) == window_width,
-          "ring must be FP16 [S + 1, 128, 512] or RotorQuant uint8 [S + 1, 128, 272]");
+          "window ring shape and dtype must match the explicit codec");
   require(values.scalar_type() == ring.scalar_type() && values.is_contiguous() && values.dim() == 2 &&
               values.size(0) == query.size(0) && values.size(1) == window_width,
           "values must match the window-ring format");
@@ -572,7 +635,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
   a.requests = qsl.numel() - 1;
   require(cache.has_value() == topk.has_value() && table.has_value() == topk.has_value(),
           "compressed keys need cache, table and topk together");
-  require(compressed_row_bytes == (topk ? (rotor ? kRotorRow : kLegacyRow) : 0),
+  require(compressed_row_bytes == (topk ? row_bytes(int(codec)) : 0),
           "compressed row format must match the window-ring mode");
   if (topk.has_value()) {
     require(block_size > 0 && block_size <= std::numeric_limits<int>::max() && ratio > 0 &&
@@ -585,16 +648,17 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
     require(topk->scalar_type() == torch::kInt32 && topk->is_contiguous() && topk->dim() == 2 &&
                 topk->size(0) >= query.size(0) && topk->size(1) == 512 && topk->device() == device,
             "topk must be int32 [N, 512]");
+    const int alignment = codec == kRotorQ8 ? 16 : 8;
     require(cache->scalar_type() == torch::kUInt8 && cache->is_contiguous() && cache->dim() == 2 &&
-                cache->device() == device && reinterpret_cast<uintptr_t>(cache->data_ptr()) % 8 == 0 &&
-                offset % 8 == 0,
-            "cache must be 8-byte aligned uint8 pages [P, page_bytes]");
+                cache->device() == device && reinterpret_cast<uintptr_t>(cache->data_ptr()) % alignment == 0 &&
+                offset % alignment == 0,
+            "cache must be uint8 pages [P, page_bytes] aligned for the codec");
     require(table->scalar_type() == torch::kInt32 && table->dim() == 2 && table->stride(1) == 1 &&
                 table->device() == device,
             "table int32 [R, pages]");
     a.cache = cache->data_ptr<uint8_t>();
     a.page_bytes = cache->size(1);
-    require(a.page_bytes % 8 == 0 && offset + (block_size / ratio) * compressed_row_bytes <= a.page_bytes,
+    require(a.page_bytes % alignment == 0 && offset + (block_size / ratio) * compressed_row_bytes <= a.page_bytes,
             "page geometry");
     if (rotor)
       require(table->size(0) >= a.requests, "page table must cover every request");
@@ -609,8 +673,9 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
   const c10::cuda::CUDAGuard guard(device);
   const int tokens = int(last - first);
   const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-  if (rotor) launch<true>(a, tokens, stream);
-  else launch<false>(a, tokens, stream);
+  if (codec == kRotorQ8) launch<kRotorQ8>(a, tokens, stream);
+  else if (codec == kRotorQ4) launch<kRotorQ4>(a, tokens, stream);
+  else launch<kLegacy>(a, tokens, stream);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -621,7 +686,7 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
                         torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
                         double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-                        int64_t last, int64_t compressed_row_bytes) {
+                        int64_t last, int64_t compressed_row_bytes, int64_t codec) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
-                                topk, sink, scale, block_size, ratio, offset, first, last, compressed_row_bytes);
+                                topk, sink, scale, block_size, ratio, offset, first, last, compressed_row_bytes, codec);
 }

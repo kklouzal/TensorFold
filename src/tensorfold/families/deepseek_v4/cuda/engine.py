@@ -68,7 +68,8 @@ class DS41Engine:
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
         from tensorfold.cuda.control_pipes import ControlPipes
-        from .. import CUDA_KV_DTYPES, ROTOR_KV_DTYPE
+        from tensorfold.families.qwen4_exp.kv_formats import get as kv_format
+        from .. import CUDA_KV_DTYPES
         from . import weights as W
         from .engram import HostEngram
         from .collectives import Collectives
@@ -87,8 +88,8 @@ class DS41Engine:
         self.geometry = g = W.Geometry.from_config(raw)
         if kv_dtype not in CUDA_KV_DTYPES:
             raise ValueError(f"DeepSeek-V4.1 does not support --kv-dtype {kv_dtype!r}")
-        rotorquant = kv_dtype == ROTOR_KV_DTYPE
-        self.model_kv_dtype = kv_dtype if rotorquant else "fp8-window+fp4-compressed"
+        rotor_codec = kv_format(kv_dtype).codec
+        self.model_kv_dtype = kv_dtype if rotor_codec else "fp8-window+fp4-compressed"
         rope = g.rope_parameters(yarn_factor)
         self.yarn_factor = rope.factor
         self.context = self.context_window = int(context or rope.context_limit)
@@ -227,10 +228,10 @@ class DS41Engine:
         self.comm.all_gather(mine, every)
         from .target import BLOCK, window_ring_bytes
         from .kernels.mu_packed import PackedLayout
-        layout = PackedLayout({l: g.compress_ratios[l] for l in g.kv_sources}, BLOCK, rotorquant=rotorquant)
+        layout = PackedLayout({l: g.compress_ratios[l] for l in g.kv_sources}, BLOCK, rotor_codec=rotor_codec)
         page_bytes = layout.page_bytes
         self.slots = slots + keep_slots + 1          # streams, kept chains, the scratch slot
-        ring_bytes = self.slots * g.layers * window_ring_bytes(rotorquant)
+        ring_bytes = self.slots * g.layers * window_ring_bytes(rotor_codec)
         # The decode graphs are captured after the KV pool exists, so their memory comes out of the free memory too:
         # ~30 MiB per captured graph outside the torch pool (graph/NCCL resources) + ~40 MiB pool (ds41-graphs g2:
         # 606 MiB for 18 buckets on one capture stream).

@@ -90,18 +90,18 @@ class Step:
     single_token_slots: bool = False           # decode graph: one row per live slot, scratch rows never commit
 
 
-def window_ring_bytes(rotorquant: bool) -> int:
-    from .kernels.kv_pack import C_DIM, ROTOR_ROW
+def window_ring_bytes(rotor_codec: int) -> int:
+    from .kernels.kv_pack import C_DIM, rotor_row_bytes
     from .kernels.mu_packed import RING
 
-    return RING * (ROTOR_ROW if rotorquant else C_DIM * 2)
+    return RING * (rotor_row_bytes(rotor_codec) if rotor_codec else C_DIM * 2)
 
 
 class Pool:
     """Packed latent/index pages and one FP16 or RotorQuant window ring per layer and slot."""
 
     def __init__(self, geometry: Geometry, pages: int, slots: int, device, *, layout=None):
-        from .kernels.kv_pack import C_DIM, ROTOR_ROW
+        from .kernels.kv_pack import C_DIM
         from .kernels.mu_packed import PackedLayout, RING
         if layout is None:
             sources = {layer: geometry.compress_ratios[layer] for layer in geometry.kv_sources}
@@ -109,7 +109,7 @@ class Pool:
         self.layout = layout
         self.pages = pages
         self.cache = torch.zeros(pages, self.layout.page_bytes, dtype=torch.uint8, device=device)
-        width, dtype = (ROTOR_ROW, torch.uint8) if layout.rotorquant else (C_DIM, torch.float16)
+        width, dtype = (layout.compressed_row_bytes, torch.uint8) if layout.rotorquant else (C_DIM, torch.float16)
         self.rings = [torch.zeros(slots, RING, width, dtype=dtype, device=device)
                       for _ in range(geometry.layers)]
         self.free = list(range(pages - 1, -1, -1))    # lowest page first (pop from the end)
@@ -155,7 +155,7 @@ class Target:
         if layout.rotorquant:
             from .rotor_cache import RotorCache
 
-            self.rotor_cache = RotorCache(device)
+            self.rotor_cache = RotorCache(device, layout.rotor_codec)
         self.engram = engram
         self.window_rope = quant_rope.rope_table(rope=rope, device=device)
         self.compressed_rope = quant_rope.rope_table(compressed=True, rope=rope, device=device)
@@ -222,6 +222,7 @@ class Target:
         pool = self.pool
         ring = pool.rings[ly.index]
         rotor = self.rotor_cache
+        rotor_codec = rotor.format.codec if rotor is not None else 0
         cold = shared.get("rotor_cold_legacy")
         valid = step.valid
         # A one-row request reads the current value from window; the prior
@@ -273,7 +274,8 @@ class Target:
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
         if cold is None:
-            output = self._attend(query, step, ring, window, ly.sink, **extra)
+            output = self._attend(query, step, ring, window, ly.sink, rotor_codec=rotor_codec,
+                                  rotor_centroids=rotor.centroids8 if rotor is not None else None, **extra)
         else:
             # Retain the earlier FP8 window QDQ and E2M1 compact attention operand boundaries.
             window_operand = rope_qdq(normalized_window, positions, table)
@@ -281,7 +283,8 @@ class Target:
             output = self._attend(query, step, cold["ring"], window_operand, ly.sink, **extra)
             torch._assert_async(torch.isfinite(output).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention output")
         if decode_ring is None:
-            pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
+            pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot,
+                           rotor_codec=rotor_codec)
         if rotor is not None and cold is None:
             output = rotor.rotate(output, valid, ly.index, inverse=True)
         output = rope_qdq(output, positions, table, inverse=True)   # TP8: one output group per rank; qdq(rope^-1)
@@ -332,17 +335,19 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None):
+                topk=None, rotor_codec=0, rotor_centroids=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
         if query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
-                                sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk)
+                                sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
+                                rotor_codec=rotor_codec)
         from .kernels import mu_packed as pk
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
-                         block_table=block_table, layout=layout, source=layer, topk=topk)
+                         block_table=block_table, layout=layout, source=layer, topk=topk,
+                         rotor_codec=rotor_codec, rotor_centroids=rotor_centroids)
 
     # ---- MoE
     def moe(self, ly, x, image=None, shard=None, x_rows=None):

@@ -82,7 +82,7 @@ def test_deepseek_q4_and_yarn_flags_are_family_bound(tmp_path, monkeypatch):
         cli._check_serve_options(args, family, "cuda", tmp_path)
 
 
-def test_deepseek_gguf_keeps_its_native_default_and_accepts_q4_yarn2(tmp_path, monkeypatch):
+def test_deepseek_gguf_routes_native_and_rotor_cache_options(tmp_path, monkeypatch):
     import json
 
     from tensorfold import cli
@@ -109,7 +109,9 @@ def test_deepseek_gguf_keeps_its_native_default_and_accepts_q4_yarn2(tmp_path, m
     assert cli.cmd_serve(parser.parse_args(command)) == 0
     assert cli.cmd_serve(parser.parse_args([*command, "--kv-dtype", "rotorquant-iso64-norm4-h64", "--yarn-factor", "2",
                                            "--context", "65536"])) == 0
-    assert supplied == [("bf16", None, 1_048_576), ("rotorquant-iso64-norm4-h64", 2.0, 65_536)]
+    assert cli.cmd_serve(parser.parse_args([*command, "--kv-dtype", "rotorquant8-norm", "--context", "65536"])) == 0
+    assert supplied == [("bf16", None, 1_048_576), ("rotorquant-iso64-norm4-h64", 2.0, 65_536),
+                        ("rotorquant8-norm", None, 65_536)]
 
 
 @pytest.mark.parametrize("fault", [False, True])
