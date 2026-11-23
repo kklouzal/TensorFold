@@ -20,8 +20,8 @@ def e4m3fn(code):
 
 def test_fp8_block_decode_every_code_and_scale():
     valid = np.array([c for c in range(256) if (c & 0x7F) != 0x7F], dtype=np.uint8)
-    codes = np.resize(valid, (32, 64))                           # every finite code, in two 32x32 blocks
-    scales = np.array([[0, 140]], dtype=np.uint8)
+    codes = np.resize(valid, (64, 96))                           # every finite code, with distinct row and column blocks
+    scales = np.array([[0, 140, 127], [81, 130, 94]], dtype=np.uint8)
     got = dw.fp8_block_decode(codes, scales)
     for (r, c), code in np.ndenumerate(codes):
         assert float(got[r, c]) == e4m3fn(int(code)) * 2.0 ** (int(scales[r // 32, c // 32]) - 127)

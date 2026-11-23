@@ -136,6 +136,11 @@ def fp8_block_decode(codes: np.ndarray, scales: np.ndarray, device="cpu") -> tor
     values = c.view(torch.float8_e4m3fn).float()
     exponent = torch.from_numpy(np.array(scales)).to(device).to(torch.int32)
     scale = torch.ldexp(torch.ones((), dtype=torch.float64, device=exponent.device), exponent.double() - 127).float()
+    if n % 32 == 0 and k % 32 == 0:
+        # Each aligned DSpark bank uses a scalar per tile. Broadcast that
+        # scalar directly instead of materializing a weight-sized scale matrix.
+        blocks = values.view(n // 32, 32, k // 32, 32)
+        return (blocks * scale[:, None, :, None]).reshape(n, k)
     scale = scale.repeat_interleave(32, 0)[:n].repeat_interleave(32, 1)[:, :k]
     return values * scale                       # power-of-two scaling: exact in FP32 (2^-127 is FP32 subnormal)
 
