@@ -20,7 +20,7 @@
 //   position in this step) or the request's slot ring; compressed keys are the packed rows decoded exactly as
 //   kv_pack.unpack_c_row (E2M1 x E4M3 products are exact in FP16). The FP16 key values and the FP16
 //   probability boundary are the reference's; FP32 summation orders differ (dot, softmax sum, P.K).
-//   With RotorQuant ISO64 H64, both caches contain codec 11 rows. Q and the result are in the
+//   With RotorQuant signed64-norm4, both caches contain codec 5 rows. Q and the result are in the
 //   same rotated basis; the FP16 QK and PV key fragments are centroid * scale rounded once.
 //   One token per CTA (row-wise, batch invariant), deterministic.
 #include <cuda_fp16.h>
@@ -38,7 +38,7 @@ namespace ds41_sparse_attention {
 constexpr int kHeads = 8, kDim = 512, kWindow = 128, kRing = 128, kWarps = 4, kThreads = 128;
 constexpr int kQLd = kDim + 8;  // halves per shared query row
 constexpr int kCodeBytes = kDim / 2, kLegacyRow = kCodeBytes + kDim / 16;
-constexpr int kRotorCodec = 11, kRotorGroup = 128, kRotorHalf = kRotorGroup / 2, kRotorTable = 16;
+constexpr int kRotorCodec = 5, kRotorGroup = 128, kRotorTable = 16;
 constexpr int kRotorRow = kCodeBytes + sizeof(uint32_t) * (kDim / kRotorGroup);
 static_assert(kRotorRow == 272 && kRotorRow % 16 == 0 && kLegacyRow == 288 && kLegacyRow % 16 == 0);
 
@@ -162,9 +162,10 @@ __device__ __forceinline__ uint2 rotor_codes(const uint8_t* bytes) {
   return result;
 }
 
+// One FP32 corrected scale per 128 coordinates, after the packed nibbles.
 __device__ __forceinline__ float rotor_scale(const uint8_t* row, int dim) {
   const uint32_t word = load_scale_word(row + kCodeBytes + sizeof(uint32_t) * (dim / kRotorGroup));
-  return tf_rq4::half_group_scale(__uint_as_float(word), (dim % kRotorGroup) / kRotorHalf);
+  return tf_rq4::metadata_scale<kRotorCodec>(__uint_as_float(word));
 }
 
 // 0 = unused key; FP16 row pointer; packed row pointer | 1.
@@ -212,10 +213,10 @@ __device__ __forceinline__ void tile_scores(bool window, uint64_t d, const half*
   if constexpr (Rotor) {
     const uint8_t* row = reinterpret_cast<const uint8_t*>(d & ~1ull);
 #pragma unroll 1
-    for (int start = 0; start < kDim; start += kRotorHalf) {
+    for (int start = 0; start < kDim; start += kRotorGroup) {
       const float scale = d ? rotor_scale(row, start) : 0.0f;
 #pragma unroll 2
-      for (int dim = start; dim < start + kRotorHalf; dim += 16) {
+      for (int dim = start; dim < start + kRotorGroup; dim += 16) {
         const uint2 v = d ? rotor_codes(row + dim / 2) : make_uint2(0, 0);
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
@@ -278,7 +279,7 @@ __device__ __forceinline__ void pv_steps(const uint64_t* desc, int key0, const h
       if (d) {
         const uint8_t* row = reinterpret_cast<const uint8_t*>(d & ~1ull);
         const uint2 v = rotor_codes(row + dbase / 2);
-        const float scale = rotor_scale(row, dbase);  // 16 aligned coordinates fit a single 64-value half.
+        const float scale = rotor_scale(row, dbase);  // 16 aligned coordinates fit one scale group.
 #pragma unroll
         for (int j = 0; j < 8; ++j) b[j] = rotor_pair((j < 4 ? v.x : v.y) >> (8 * (j & 3)), scale, centroids);
       }

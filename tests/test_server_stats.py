@@ -946,10 +946,10 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     gemma = field_paths(stats.snapshot(serial))
     deepseek = concurrent_app(tmp_path)
     deepseek.engine.kv_pair = None
-    deepseek.engine.model_kv_dtype = "rotorquant-iso64-norm4-h64"
+    deepseek.engine.model_kv_dtype = "rotorquant-signed64-norm4"
     deepseek.engine.yarn_factor = 2.0
     deepseek_stats = stats.snapshot(deepseek)
-    assert (deepseek_stats["model"]["kv_dtype"], deepseek_stats["model"]["yarn_factor"]) == ("rotorquant-iso64-norm4-h64", 2.0)
+    assert (deepseek_stats["model"]["kv_dtype"], deepseek_stats["model"]["yarn_factor"]) == ("rotorquant-signed64-norm4", 2.0)
     documented = documented_fields()
     observed = set(cuda) | set(mac) | set(adaptive) | set(gemma) | set(field_paths(deepseek_stats))
     assert documented <= observed, documented - observed

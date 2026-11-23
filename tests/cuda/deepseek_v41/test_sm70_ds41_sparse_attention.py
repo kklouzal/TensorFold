@@ -90,9 +90,9 @@ def encode_rotor_rows(rows):
     n = matrix.shape[0]
     codes = torch.empty(n, 1, 256, dtype=torch.uint8, device=rows.device)
     scales = torch.empty(n, 1, 4, dtype=torch.float32, device=rows.device)
-    codec.encode(matrix, codes, scales, codec=11)
+    codec.encode(matrix, codes, scales, codec=5)
     decoded = torch.empty_like(matrix)
-    codec.decode(codes, scales, decoded, codec=11)
+    codec.decode(codes, scales, decoded, codec=5)
     wire = torch.cat((codes.view(n, 256), scales.view(torch.uint8).view(n, 16)), dim=1)
     return wire.reshape(*rows.shape[:-1], 272), decoded.view_as(rows)
 
@@ -124,6 +124,25 @@ def test_fused_rotor_window_matches_explicit_decode_on_replay():
 
     with pytest.raises(RuntimeError, match="values must match the window-ring format"):
         fused((query, positions, step, req_slot, packed_ring, window, sink), kw)
+
+
+def test_fused_rotor_signed64_scale_word_spans_128_coordinates():
+    args, kw = build([(0, 1)], compressed=False, seed=58)
+    query, positions, step, req_slot, ring, window, sink = args
+    query.zero_()
+    sink.zero_()
+    packed_ring = torch.zeros((*ring.shape[:-1], 272), dtype=torch.uint8, device=query.device)
+    packed = torch.full((len(window), 272), 255, dtype=torch.uint8, device=query.device)
+    scales = torch.tensor([0.125, 0.375, 0.625, 1.125], dtype=torch.float32, device=query.device)
+    packed[0, 256:] = scales.view(torch.uint8)
+
+    actual = fused((query, positions, step, req_slot, packed_ring, packed, sink), kw)
+    # Code 15 is the shared positive extremal centroid, with pinned FP32 bits 0x402ee2bf.
+    centroid = torch.tensor([0x402EE2BF], dtype=torch.int32, device=query.device).view(torch.float32)
+    decoded = (centroid * scales).half().repeat_interleave(128)
+    # There is one active key with score zero and one equally weighted sink.
+    expected = (decoded * 0.5).expand_as(actual)
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
 
 
 @pytest.mark.parametrize("source", [2, 20])

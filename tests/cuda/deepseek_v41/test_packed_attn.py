@@ -80,15 +80,17 @@ def test_rotorquant_window_and_compressed_gather_match_native_codec():
     device = "cuda"
     gen = torch.Generator(device=device).manual_seed(11)
     raw = torch.randn((136, 1, 512), generator=gen, device=device, dtype=torch.float16)
-    raw[..., 64:128] *= 11
-    raw[..., 128:192] = 0
+    raw[..., 128:256] *= 16
+    raw[..., 256:384] = 0
     codes = torch.empty((136, 1, 256), dtype=torch.uint8, device=device)
     scales = torch.empty((136, 1, 4), dtype=torch.float32, device=device)
     status = torch.tensor([0, -2], dtype=torch.int32, device=device)
-    native.encode(raw, codes, scales, codec=11, status=status)
+    native.encode(raw, codes, scales, codec=5, status=status)
     packed = torch.cat((codes, scales.view(torch.uint8)), dim=-1).squeeze(1)
-    decoded = native.decode(codes, scales, torch.empty_like(raw), codec=11, status=status).squeeze(1)
+    decoded = native.decode(codes, scales, torch.empty_like(raw), codec=5, status=status).squeeze(1)
     assert status.tolist() == [0, -2]
+    assert torch.all(scales[..., 1] > scales[..., 0] * 4).item()
+    assert torch.count_nonzero(scales[..., 2]).item() == 0
 
     layout = pk.PackedLayout({3: 2, 7: 2}, 64, rotorquant=True)
     assert layout.compressed_row_bytes == ROTOR_ROW == 272

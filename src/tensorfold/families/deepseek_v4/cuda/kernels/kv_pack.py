@@ -16,8 +16,8 @@ values bit for bit at a fraction of the bytes:
   compressed row (512): 256 B nibbles + 32 B E4M3 scales  = 288 B
   index row      (128):  64 B nibbles +  4 B scale exponents = 68 B
 
-The optional SM70 RotorQuant window and compressed latents share codec 11's
-layout (256 B nibbles + eight FP16 scales), in its rotated basis.
+The optional SM70 RotorQuant window and compressed latents share codec 5's
+layout (256 B nibbles + four FP32 scales), in its rotated basis.
 """
 
 import torch
@@ -29,7 +29,7 @@ from .triton_utils import jit, tl
 
 C_DIM, C_GROUP, C_ROW = 512, 16, 288
 I_DIM, I_GROUP, I_ROW = 128, 32, 68
-ROTOR_ROW = C_DIM // 2 + (C_DIM // 64) * 2
+ROTOR_ROW = C_DIM // 2 + (C_DIM // 128) * 4
 ROTOR_DIM = tl.constexpr(C_DIM)
 ROTOR_CENTROIDS = tl.constexpr(CENTROIDS_4)
 
@@ -98,14 +98,16 @@ def unpack_c_row(row_ptr):
 
 @jit
 def unpack_rotor_row(row_ptr, valid):
-    """Codec 11 decoded to FP16 in its rotated basis (tf_rq4::half_group_scale)."""
+    """Codec 5 decoded to FP16 in its rotated basis."""
     j = tl.arange(0, ROTOR_DIM)
     byte = tl.load(row_ptr + j // 2, valid, 0).to(tl.int32)
     code = (byte >> (4 * (j % 2))) & 15
-    half_ptr = row_ptr + ROTOR_DIM // 2 + 2 * (j // 64)
-    lo = tl.load(half_ptr, valid, 0).to(tl.uint16)
-    hi = tl.load(half_ptr + 1, valid, 0).to(tl.uint16)
-    scale = (lo | (hi << 8)).to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+    scale_ptr = row_ptr + ROTOR_DIM // 2 + 4 * (j // 128)
+    # The byte-storage contract also permits unaligned packed views.
+    scale_bits = tl.full((ROTOR_DIM,), 0, tl.uint32)
+    for octet in tl.static_range(4):
+        scale_bits |= tl.load(scale_ptr + octet, valid, 0).to(tl.uint32) << (8 * octet)
+    scale = scale_bits.to(tl.float32, bitcast=True)
     # The pinned V100 Triton hashes every branch of a JIT dependency. Select
     # only from the Q4 table here, without the newer DSL's eight-bit gather.
     centroid = tl.full((ROTOR_DIM,), ROTOR_CENTROIDS.value[15], tl.float32)

@@ -4,7 +4,7 @@ Replaces patch 87's per-64-token passes of ``mu_packed.gather_attention`` (a mat
 key buffer) + cuBLAS Q.K^T + ``_sink_softmax`` + cuBLAS P.K: one token per CTA streams its 128 window keys (this
 forward's latents or the slot ring) and its 512 selected packed rows straight into m8n8k4 fragments; scores and
 outputs stay in registers. Legacy compressed rows decode exactly as ``kv_pack.unpack_c_row``. RotorQuant
-ISO64 H64 windows and compressed rows decode together in their stored basis. In that mode the caller supplies
+signed64-norm4 windows and compressed rows decode together in their stored basis. In that mode the caller supplies
 rotated queries and receives rotated output.
 
 Numerics: FP16 keys and the FP16 probability boundary are patch 87's; the score dot, the softmax sum and P.K
@@ -12,7 +12,7 @@ accumulate in FP32 in a different order than cuBLAS (the reference's P.K accumul
 differ in the last FP16 bits (see tests/cuda/deepseek_v41/test_sm70_ds41_sparse_attention.py).
 
 Operands are ``mu_packed.attend``'s: query [T, 8, 512] FP16, the layer's ring [S + 1, 128, D], this
-forward's window latents [T, D] (FP16 D=512 or RotorQuant uint8 D=272), the Step's qsl / req_slot / positions /
+forward's window latents [T, D] (FP16 D=512 or signed64-norm4 uint8 D=272), the Step's qsl / req_slot / positions /
 valid / token_req, the pool's packed pages / block table / layout region and top-512 int32 positions (compressed
 layers), the [8] FP32 sinks.
 Graph-capturable (no host synchronization; allocates only ``out`` when not given).
