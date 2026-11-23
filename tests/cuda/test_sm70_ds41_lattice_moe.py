@@ -118,6 +118,89 @@ def test_lattice_dropped_routes(ops, kind):
     assert not none.view(torch.int16).any()
 
 
+def _exact_transcode_row(kind, bits, local):
+    """Craft one block and the exact packet and stat words for its first 32 values."""
+    raw = bytearray({16: 66, 17: 74, 29: 56}[kind])
+    indices = (0x25, 0x41, 0x63, 0x87)
+    signs = (0x03, 0x15, 0x3A, 0x77)
+
+    def store(offset, value, width=2):
+        raw[offset:offset + width] = value.to_bytes(width, "little")
+
+    def packet(index, sign):
+        return index | ((sign | ((sign.bit_count() & 1) << 7)) << 8)
+
+    if kind == 16:
+        store(0, bits)
+        raw[2:6] = bytes(indices)
+        meta = sum(s << (7 * q) for q, s in enumerate(signs)) | (local << 28)
+        store(6, meta, 4)
+        packets = [packet(i, s) for i, s in zip(indices, signs)]
+        return raw, packets, [bits | (local << 24)]
+    if kind == 17:
+        store(0, bits)
+        raw[66] = local | (local << 4)
+        high = (1, 0, 1, 1)
+        for q, (index, sign, h) in enumerate(zip(indices, signs, high)):
+            store(2 + 2 * q, index | (h << 8) | (sign << 9))
+        packets = [packet(i, s) for i, s in zip(indices, signs)]
+        return raw, packets, [bits | ((high[q] | (high[q + 1] << 2)) << 16) | (local << 24) for q in (0, 2)]
+
+    assert kind == 29
+    raw[:4] = bytes(indices)
+    high = (3, 6, 9, 12)
+    raw[32:34] = bytes((high[0] | (high[1] << 4), high[2] | (high[3] << 4)))
+    for q in range(4):
+        field = ((bits >> (4 * q)) & 15) << 12
+        if q == 0:
+            field |= local | (local << 3)
+        store(48 + 2 * q, field)
+    packets = [i | ((h & 7) << 8) | (local << 11) | ((h >> 3) << 15) for i, h in zip(indices, high)]
+    return raw, packets, [bits, bits]
+
+
+@pytest.mark.parametrize("kind", [16, 17, 29])
+def test_exact_transcode_packets_and_weight_overflow(kind):
+    from tensorfold.cuda.sm70 import ds41_lattice_moe as lat
+
+    extension = lat.extension()
+    n, k = 32, 32
+    _, wbytes, sbytes = lat.canonical(kind, n, k)
+    w, s = (torch.empty(b, dtype=torch.uint8, device="cuda") for b in (wbytes, sbytes))
+    index = torch.zeros(1, dtype=torch.int32, device="cuda")
+    count = torch.ones_like(index)
+    error = torch.empty_like(index)
+    stat_dtype = "<u2" if kind == 29 else "<u4"
+    max_factor = 1.125 if kind == 29 else 43.0
+    # Local zero: the maximum weight can overflow while the scale still fits.
+    base_factor = 1.0 if kind == 29 else 0.125
+    nearest = np.float16(65520 / (base_factor * max_factor))
+    low, high = (np.nextafter(nearest, np.float16(end)) for end in (-np.inf, np.inf))
+    assert float(low) * base_factor * max_factor < 65520 <= float(high) * base_factor * max_factor
+    assert np.isfinite(np.float16(float(high) * base_factor))
+    if kind == 29:
+        assert float(nearest) * max_factor == 65520  # Include the RN-even overflow tie.
+    cases = [(int(v.view(np.uint16)) | sign, 0) for v in (low, nearest, high) for sign in (0, 0x8000)]
+    # Neither raw non-finite half raises the finite-overflow flag. Preserve its bits.
+    cases += [(bits, 3) for bits in (0x0001, 0x8000, 0x7C00, 0xFC00, 0x7E01, 0xFD00)]
+    # Largest source half also exercises overflow of the old rounded scale.
+    cases += [(0x7BFF | sign, 7 if kind == 29 else 15) for sign in (0, 0x8000)]
+    for bits, local in cases:
+        raw, packets, stats = _exact_transcode_row(kind, bits, local)
+        source = torch.tensor(list(raw), dtype=torch.uint8, device="cuda").repeat(n, 1)
+        address = torch.tensor([source.data_ptr()], dtype=torch.int64, device="cuda")
+        error.fill_(2)
+        extension.transcode(w, s, wbytes, sbytes, address, None, index, count, 1, kind, n, k, 0,
+                            len(raw), error)
+        value = float(np.uint16(bits).view(np.float16))
+        maximum = value * base_factor * (2 * local + 1) * max_factor
+        with np.errstate(over="ignore", invalid="ignore"):
+            overflow = np.isfinite(maximum) and not np.isfinite(np.float16(maximum))
+        assert error.item() == (2 | int(overflow)), (kind, bits, local)
+        assert np.array_equal(w.cpu().numpy().view("<u2"), np.repeat(packets, n)), (kind, bits, local)
+        assert np.array_equal(s.cpu().numpy().view(stat_dtype), np.repeat(stats, n)), (kind, bits, local)
+
+
 def rank_banks(layer_prefix=None):
     """One real layer's 192-expert rank-1 banks (second EP2 half, ETP slice 1)."""
     from test_sm70_onecat_ds41 import checkpoint

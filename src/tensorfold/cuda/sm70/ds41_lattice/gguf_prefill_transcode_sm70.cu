@@ -74,7 +74,7 @@ void gguf_prefill_transcode_sm70(torch::Tensor dst_w, torch::Tensor dst_s,
     return k % 32 == 0 && k_offset >= 0 && src_stride % bytes == 0 &&
            src_stride / bytes * block >= k_offset + k;
   };
-  // TensorFold: only the exact-sub-scale stats encoding (GroupExact) is built, IQ2_XXS / IQ2_XS / IQ1_M (the
+  // TensorFold: only the exact-sub-scale encoding is built, IQ2_XXS / IQ2_XS / IQ1_M (the
   // friend's FP16-scale encodings and its other GGUF types were removed with his FP16 arithmetic).
   switch (source_type) {
 #define EXACT(TYPE, BLOCK, BYTES)                                              \

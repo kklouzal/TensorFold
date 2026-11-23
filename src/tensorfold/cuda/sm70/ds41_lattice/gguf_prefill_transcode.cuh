@@ -92,6 +92,14 @@ __device__ __forceinline__ uint16_t to_f16(float value, int* error) {
   return __half_as_ushort(h);
 }
 
+// The exact transform stores the source half and sub-scale, without rounding
+// a scale word. Its max weight is finite whenever the source half is finite
+// and is at least as large in magnitude as the rounded path's scale input.
+// 65520 is the RN-even midpoint between the largest finite half and overflow.
+__device__ __forceinline__ void flag_exact_overflow(uint16_t bits, float max_weight, int* error) {
+  if ((bits & 0x7c00u) != 0x7c00u && fabsf(max_weight) >= 65520.f) atomicOr(error, 1);
+}
+
 // Decodes one group (kGroup values) of one row: writes the packets of the
 // group's octets to `packets` and returns the stats word. `row` is the
 // row's source bytes, `k0` the group's first logical column within the
@@ -120,6 +128,7 @@ __device__ __forceinline__ uint16_t iq2_packet(int index, uint32_t signs) {
 
 template <>
 struct Group<16> {
+  template <bool Exact = false>
   __device__ static uint32_t decode(const uint8_t* row, int k0,
                                     uint16_t (&packets)[4], int* error) {
     const uint8_t* b = row + (k0 / 256) * 66;
@@ -130,13 +139,21 @@ struct Group<16> {
     for (int q = 0; q < 4; ++q)
       packets[q] =
           iq2_packet((indices >> (8 * q)) & 255, (meta >> (7 * q)) & 127);
-    const float scale = f16(b) * (0.5f + float(meta >> 28)) * 0.25f;
-    return to_f16(scale, error);
+    const uint32_t s = meta >> 28;
+    const uint16_t bits = u16(b);
+    const float scale = __half2float(__ushort_as_half(bits)) * (0.5f + float(s)) * 0.25f;
+    if constexpr (Exact) {
+      flag_exact_overflow(bits, scale * 43.f, error);
+      return uint32_t(bits) | (s << 24);
+    } else {
+      return to_f16(scale, error);
+    }
   }
 };
 
 template <>
 struct Group<17> {
+  template <bool Exact = false>
   __device__ static uint32_t decode(const uint8_t* row, int k0,
                                     uint16_t (&packets)[2], int* error) {
     const uint8_t* b = row + (k0 / 256) * 74;
@@ -148,14 +165,21 @@ struct Group<17> {
       packets[q] = iq2_packet(code & 255, code >> 9);
       high |= uint32_t((code >> 8) & 1) << (2 * q);
     }
-    const int nib = (b[66 + sub / 2] >> (4 * (sub % 2))) & 15;
-    const float scale = f16(b) * (0.5f + float(nib)) * 0.25f;
-    return uint32_t(to_f16(scale, error)) | (high << 16);
+    const uint32_t s = (b[66 + sub / 2] >> (4 * (sub % 2))) & 15;
+    const uint16_t bits = u16(b);
+    const float scale = __half2float(__ushort_as_half(bits)) * (0.5f + float(s)) * 0.25f;
+    if constexpr (Exact) {
+      flag_exact_overflow(bits, scale * 43.f, error);
+      return uint32_t(bits) | (high << 16) | (s << 24);
+    } else {
+      return uint32_t(to_f16(scale, error)) | (high << 16);
+    }
   }
 };
 
 template <>
 struct Group<29> {
+  template <bool Exact = false>
   __device__ static uint16_t decode(const uint8_t* row, int k0,
                                     uint16_t (&packets)[2], int* error) {
     const uint8_t* b = row + (k0 / 256) * 56;
@@ -169,10 +193,16 @@ struct Group<29> {
       const int t = sub * 2 + q;
       const int high = (b[32 + t / 2] >> (4 * (t % 2))) & 15;
       packets[q] = uint16_t(b[t] | ((high & 7) << 8) | ((high >> 3) << 15));
+      if constexpr (Exact) packets[q] |= uint16_t(local << 11);
     }
     const float scale =
         __half2float(__ushort_as_half(bits)) * float(2 * local + 1);
-    return to_f16(scale, error);
+    if constexpr (Exact) {
+      flag_exact_overflow(bits, scale * 1.125f, error);
+      return bits;
+    } else {
+      return to_f16(scale, error);
+    }
   }
 };
 
@@ -241,56 +271,6 @@ struct Group<22> {
     const int nib = (b[74 + sub / 2] >> (4 * (sub % 2))) & 15;
     const float scale_f = f16(b) * (0.5f + float(nib)) * 0.25f;
     return uint32_t(to_f16(scale_f, error)) | (high << 16);
-  }
-};
-
-// TensorFold exact-sub-scale encoding (Transform_HMMA_SM70_Lattice Exact): the stats keep the block's FP16 d
-// verbatim (low 16 bits) and the group's 4-bit sub-scale s at bits 24..27 (IQ1_M: the 3-bit sub-scale in bits
-// 11..13 of both packets; its stats are d alone). Packets and index bits are Group<Type>'s. The error flag is
-// raised if the group's largest decodable weight (d * (2s+1)/8 * 43, IQ1_M d * (2s+1) * 1.125) overflows FP16.
-template <int Type>
-struct GroupExact;
-
-template <>
-struct GroupExact<16> {
-  __device__ static uint32_t decode(const uint8_t* row, int k0,
-                                    uint16_t (&packets)[4], int* error) {
-    Group<16>::decode(row, k0, packets, error);  // packets (its flag is implied by ours)
-    const uint8_t* b = row + (k0 / 256) * 66;
-    const uint32_t s = u32(b + 6 + ((k0 % 256) / 32) * 8) >> 28;
-    to_f16(f16(b) * (0.5f + float(s)) * 0.25f * 43.f, error);
-    return uint32_t(u16(b)) | (s << 24);
-  }
-};
-
-template <>
-struct GroupExact<17> {
-  __device__ static uint32_t decode(const uint8_t* row, int k0,
-                                    uint16_t (&packets)[2], int* error) {
-    const uint32_t high = Group<17>::decode(row, k0, packets, error) >> 16;
-    const uint8_t* b = row + (k0 / 256) * 74;
-    const int sub = (k0 % 256) / 16;
-    const uint32_t s = (b[66 + sub / 2] >> (4 * (sub % 2))) & 15;
-    to_f16(f16(b) * (0.5f + float(s)) * 0.25f * 43.f, error);
-    return uint32_t(u16(b)) | (high << 16) | (s << 24);
-  }
-};
-
-template <>
-struct GroupExact<29> {
-  __device__ static uint16_t decode(const uint8_t* row, int k0,
-                                    uint16_t (&packets)[2], int* error) {
-    Group<29>::decode(row, k0, packets, error);
-    const uint8_t* b = row + (k0 / 256) * 56;
-    const int sub = (k0 % 256) / 16;
-    const uint16_t bits = (u16(b + 48) >> 12) | ((u16(b + 50) >> 8) & 0x00f0) |
-                          ((u16(b + 52) >> 4) & 0x0f00) |
-                          (u16(b + 54) & 0xf000);
-    const int local = (u16(b + 48 + 2 * (sub / 4)) >> (3 * (sub % 4))) & 7;
-    to_f16(__half2float(__ushort_as_half(bits)) * float(2 * local + 1) * 1.125f, error);
-#pragma unroll
-    for (int q = 0; q < 2; ++q) packets[q] |= uint16_t(local << 11);
-    return bits;
   }
 };
 
@@ -416,7 +396,7 @@ __global__ void __launch_bounds__(kThreads)
       Packet packets[octets];
       typename F::Stat stat;
       if constexpr (Exact)
-        stat = GroupExact<Type>::decode(row, k_offset + g * F::kGroup, packets, error);
+        stat = Group<Type>::template decode<true>(row, k_offset + g * F::kGroup, packets, error);
       else
         stat = Group<Type>::decode(row, k_offset + g * F::kGroup, packets, error);
 #pragma unroll

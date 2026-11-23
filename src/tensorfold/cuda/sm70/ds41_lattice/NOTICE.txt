@@ -17,9 +17,10 @@ TensorFold changes to the vendored files ("modified" rows below):
   extra include roots); applies to all files that include another vendored file;
 - ds41kern_op.cu: the TORCH_LIBRARY(ds41kern) registration and <torch/library.h> are replaced by the
   ds41kern::lattice_gemm_op / variant_name_op entry points for the pybind module.
-- exact weight decode (ds41-lattice2): gguf_prefill_transcode.cuh adds the exact-sub-scale stats encoding
-  (GroupExact, transcode_kernel<Type, Exact>), the TurboMind lattice transform an Exact decode, ds41kern_variants.cuh
-  the exact instantiations (FP32-output gate|up, FP16 down) of the rule's tilings;
+- exact weight decode (ds41-lattice2): gguf_prefill_transcode.cuh stores the original half and exact sub-scale
+  (Group<Type>::decode<Exact>, transcode_kernel<Type, Exact>) and checks the maximum weight once. The TurboMind
+  lattice transform adds an Exact decode and ds41kern_variants.cuh builds the exact instantiations
+  (FP32-output gate|up, FP16 down) of the rule's tilings;
 - the friend's FP16 lattice arithmetic is removed (R2, 2.6x the operator error): ds41kern_variants.cuh builds only
   the five exact variants (kVariants 5), ds41kern_op.cu selects FP32 output for variants 0/1, and
   gguf_prefill_transcode_sm70.cu launches only the exact encoding of IQ2_XXS / IQ2_XS / IQ1_M (no `exact` argument).
