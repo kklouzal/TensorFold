@@ -704,9 +704,9 @@ def _gather_cold_physical(
 def attend_cold_physical(query, window, sink, *, compact=None, topk=None, ratio=1):
     """Cold single-request prefill over physical FP16 latents at positions 0..T-1.
 
-    Window and optional compact rows are already inverse-rotated from their
-    cache encoding. Compact rows keep original token positions, including
-    unused rows between consecutive compression boundaries.
+    Window and optional compact rows are the current post-RoPE projections,
+    before persistent-cache encoding. Compact rows keep original token
+    positions, including unused rows between compression boundaries.
     """
     if (query.ndim != 3 or query.shape[2] != C_DIM or not 9 <= query.shape[0] < 1024
             or query.shape[1] == 0 or query.dtype != torch.float16 or not query.is_contiguous()

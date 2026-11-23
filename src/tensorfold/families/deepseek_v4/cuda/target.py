@@ -249,9 +249,12 @@ class Target:
                 compact = qr_ops.apply_rope(latent, (positions - ly.ratio + 1).clamp_min(0), table)
                 if rotor is not None:
                     live = valid if ly.ratio == 1 else valid & ((positions + 1) % ly.ratio == 0)
-                    compact = rotor.pack(compact, live, ly.index)
                     if physical is not None:
-                        physical[ly.index] = rotor.reconstruct(compact, ly.index)
+                        # A layer reads the newest compressed source. Retire the previous
+                        # transient FP16 source when this forward reaches its replacement.
+                        physical.clear()
+                        physical[ly.index] = compact
+                    compact = rotor.pack(compact, live, ly.index)
                 pk.insert_rows(pool.cache, compact, positions, valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=True)
             if ly.has_indexer:
@@ -261,7 +264,6 @@ class Target:
         if physical is None:
             output = self._attend(query, step, ring, window, ly.sink, **extra)
         else:
-            physical_window = rotor.reconstruct(window, ly.index)
             compact = physical[ly.source] if ly.ratio else None
             ratio = pool.layout.regions[ly.source][0] if ly.ratio else 1
             output = pk.attend_cold_physical(query, physical_window, ly.sink, compact=compact,
@@ -434,12 +436,14 @@ class Target:
             from .rotor_cache import live_rows
 
             shared["rotor_valid"] = live_rows(step, self.slots - 1)
-            # This diagnostic compares rounding with only newly produced keys.
-            # A resumed or multi-request step still uses the original reader.
-            if tokens < 1024 and step.num_reqs == 1 and step.prefill == [(0, 0, tokens, tokens - 1)]:
+            # This diagnostic uses the projections of a single cold chunk. The
+            # window ring and compressed pages still receive only packed KV.
+            if 9 <= tokens < 1024 and step.num_reqs == 1 and step.prefill == [(0, 0, tokens, tokens - 1)]:
                 shared["physical_rotor"] = {}
                 if self.w.rank == 0:
-                    print(f"[tensorfold] RotorQuant physical cold prefill: {tokens} rows", flush=True)
+                    print(f"[tensorfold] RotorQuant fresh cold prefill: {tokens} rows", flush=True)
+            elif self.w.rank == 0 and tokens < 1024 and step.prefill:
+                print(f"[tensorfold] RotorQuant packed prefill: {tokens} rows", flush=True)
         return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": shared,
                 "mix": None, "half": None, "next": 0, "result": None, "valid": valid,
                 "image": step.image, "shard": shard}

@@ -40,13 +40,3 @@ class RotorCache:
         native.rotate(source, output, codec=FORMAT.codec, inverse=inverse, status=self.status, layer=layer,
                       trap_on_error=True)
         return output
-
-    def reconstruct(self, packed, layer):
-        """Decode the actual wire row to physical-basis FP16, rounding after inverse rotation."""
-        code_bytes = DIM // 2
-        codes = packed[:, :code_bytes].contiguous().unsqueeze(1)
-        scales = packed[:, code_bytes:].contiguous().view(torch.float32).unsqueeze(1)
-        output = torch.empty(packed.shape[0], 1, DIM, dtype=torch.float16, device=packed.device)
-        native.decode(codes, scales, output, codec=FORMAT.codec, inverse=True, status=self.status, layer=layer)
-        torch._assert_async(self.status[:1] == 0, "Invalid physical RotorQuant reconstruction")
-        return output[:, 0]
