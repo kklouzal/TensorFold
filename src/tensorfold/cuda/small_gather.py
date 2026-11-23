@@ -97,14 +97,19 @@ def extension():
 
     source = Path(__file__).with_name("small_gather.cu")
     sources = [str(source)]
+    options = {}
     if sys.platform == "linux" and torch.cuda.get_device_capability() == (7, 0):
+        from torch.utils import cpp_extension
         from .sm70.source_cache import stage_sources
 
-        # Repacked installations can give identical CUDA input a newer mtime.
-        sources = stage_sources([source])
+        # Keep staged inputs and their Ninja graph under Torch's active cache root.
+        # Legacy starts build the same module name from a different source path.
+        staged_build = Path(cpp_extension._get_build_directory("_sm70_staged", verbose=False)).resolve()
+        sources = stage_sources([source], cache_root=staged_build.parent)
+        options["build_directory"] = staged_build
     digest = hashlib.sha256(Path(sources[0]).read_bytes()).hexdigest()[:20]
     module = build.load("tf_small_gather_" + digest, sources, need=(7, 0), extra_cuda_cflags=["-O3"],
-                        extra_cflags=["-O3"])
+                        extra_cflags=["-O3"], **options)
     if module.SmallGather.max_capacity != MAX_CAPACITY or module.SmallGather.max_bulk != MAX_BULK:
         raise RuntimeError("small all-gather native capacity ceiling differs from its Python contract")
     return module

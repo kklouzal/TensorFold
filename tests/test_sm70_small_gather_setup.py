@@ -11,25 +11,44 @@ from tensorfold.cuda import small_gather
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux small-gather cache integration")
-@pytest.mark.parametrize("capability, staged", [((7, 0), True), ((8, 0), False)])
-def test_small_gather_uses_stable_source_only_for_linux_sm70(monkeypatch, tmp_path, capability, staged):
+@pytest.mark.parametrize("platform, capability, staged", [("linux", (7, 0), True),
+                                                          ("linux", (8, 0), False),
+                                                          ("win32", (7, 0), False)])
+@pytest.mark.parametrize("configured_root", [True, False])
+def test_small_gather_uses_stable_source_only_for_linux_sm70(monkeypatch, tmp_path, platform, capability,
+                                                            staged, configured_root):
     torch = pytest.importorskip("torch")
+    from torch.utils import cpp_extension
     from tensorfold.cuda import build
 
     original = Path(small_gather.__file__).with_name("small_gather.cu")
     expected = original.read_bytes()
-    called = []
+    called, roots = [], []
     native = SimpleNamespace(max_capacity=small_gather.MAX_CAPACITY, max_bulk=small_gather.MAX_BULK)
+    original_directory = cpp_extension._get_build_directory
+
+    def mock_directory(name, *, verbose):
+        assert name == "_sm70_staged" and not verbose
+        directory = Path(original_directory(name, verbose=verbose)).resolve()
+        roots.append(directory)
+        return str(directory)
 
     def mock_load(name, sources, **options):
         assert name == "tf_small_gather_" + sha256(expected).hexdigest()[:20]
         assert options["need"] == (7, 0)
+        assert options["extra_cuda_cflags"] == options["extra_cflags"] == ["-O3"]
         [source] = map(Path, sources)
         assert source.read_bytes() == expected
-        called.append((source, source.stat().st_mtime_ns))
+        called.append((source, source.stat().st_mtime_ns, options.get("build_directory")))
         return SimpleNamespace(SmallGather=native)
 
-    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path))
+    if configured_root:
+        monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "configured"))
+    else:
+        monkeypatch.delenv("TORCH_EXTENSIONS_DIR", raising=False)
+    monkeypatch.setattr(cpp_extension, "get_default_build_root", lambda: str(tmp_path / "default"))
+    monkeypatch.setattr(cpp_extension, "_get_build_directory", mock_directory)
+    monkeypatch.setattr(small_gather.sys, "platform", platform)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: capability)
     monkeypatch.setattr(build, "load", mock_load)
     try:
@@ -39,11 +58,17 @@ def test_small_gather_uses_stable_source_only_for_linux_sm70(monkeypatch, tmp_pa
     finally:
         small_gather.extension.cache_clear()
     assert called[0] == called[1]
-    source = called[0][0]
+    source, _, directory = called[0]
     if staged:
-        assert source.is_relative_to(tmp_path / "_sm70_sources")
+        assert roots == [directory, directory] and directory.name == "_sm70_staged"
+        if configured_root:
+            assert directory.parent == tmp_path / "configured"
+        else:
+            assert directory.parent.parent == tmp_path / "default"
+            assert directory.parent.name.startswith("py")
+        assert source.is_relative_to(directory.parent / "_sm70_sources")
     else:
-        assert source == original
+        assert not roots and source == original and directory is None
 
 
 @pytest.mark.parametrize("raw,expected", [("", 0), ("  ", 0), ("0", 0), ("8", 8), ("131072", 131072),
