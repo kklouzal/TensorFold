@@ -677,3 +677,67 @@ def attend(
         scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
         _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)
     return result
+
+
+@jit(do_not_specialize=["FIRST"])
+def _gather_cold_physical(
+    window, compact, topk, keys, unused, FIRST,
+    WINDOW_KEYS: tl.constexpr, TOPK: tl.constexpr, RATIO: tl.constexpr,
+):
+    local, key = tl.program_id(0), tl.program_id(1)
+    token = FIRST + local
+    col = tl.arange(0, 512)
+    if TOPK > 0 and key >= WINDOW_KEYS:
+        index = tl.load(topk + token * TOPK + key - WINDOW_KEYS).to(tl.int64)
+        valid = (index >= 0) & (index < (token + 1) // RATIO)
+        compact_pos = (index + 1) * RATIO - 1
+        value = tl.load(compact + compact_pos * 512 + col, valid, 0)
+    else:
+        window_pos = token - WINDOW_KEYS + 1 + key
+        valid = window_pos >= 0
+        value = tl.load(window + window_pos * 512 + col, valid, 0)
+    out = local * (WINDOW_KEYS + TOPK) + key
+    tl.store(keys + out * 512 + col, value)
+    tl.store(unused + out, ~valid)
+
+
+def attend_cold_physical(query, window, sink, *, compact=None, topk=None, ratio=1):
+    """Cold single-request prefill over physical FP16 latents at positions 0..T-1.
+
+    Window and optional compact rows are already inverse-rotated from their
+    cache encoding. Compact rows keep original token positions, including
+    unused rows between consecutive compression boundaries.
+    """
+    if (query.ndim != 3 or query.shape[2] != C_DIM or not 9 <= query.shape[0] < 1024
+            or query.shape[1] == 0 or query.dtype != torch.float16 or not query.is_contiguous()
+            or sink.shape != (query.shape[1],) or sink.dtype != torch.float32
+            or sink.device != query.device or not sink.is_contiguous()):
+        raise ValueError(f"{LOG}: cold physical attention query or sink geometry")
+    tokens, heads, _ = query.shape
+    if (window.shape != (tokens, C_DIM) or window.dtype != torch.float16
+            or window.device != query.device or not window.is_contiguous()):
+        raise ValueError(f"{LOG}: cold physical attention window geometry")
+    if (compact is None) != (topk is None):
+        raise ValueError(f"{LOG}: cold physical attention needs compressed latents and positions together")
+    if compact is not None and (compact.shape != window.shape or compact.dtype != window.dtype
+                               or compact.device != query.device or not compact.is_contiguous()
+                               or topk.ndim != 2 or topk.shape[0] != tokens or not 1 <= topk.shape[1] <= 512
+                               or topk.dtype != torch.int32 or topk.device != query.device
+                               or not topk.is_contiguous() or type(ratio) is not int or not 1 <= ratio <= tokens):
+        raise ValueError(f"{LOG}: cold physical attention compressed geometry")
+    count = 0 if topk is None else topk.shape[1]
+    width = WINDOW + count
+    rows = min(64, tokens)
+    result = torch.empty_like(query)
+    keys = torch.empty((rows, width, C_DIM), dtype=torch.float16, device=query.device)
+    unused = torch.empty((rows, width), dtype=torch.bool, device=query.device)
+    scores = torch.empty((rows, heads, width), dtype=torch.float32, device=query.device)
+    for first in range(0, tokens, rows):
+        last = min(first + rows, tokens)
+        n = last - first
+        _gather_cold_physical[(n, width)](
+            window, compact if compact is not None else window, topk if topk is not None else window,
+            keys, unused, first, WINDOW_KEYS=WINDOW, TOPK=count, RATIO=ratio if count else 1,
+        )
+        _attend_fused(query[first:last], keys[:n], unused[:n], C_DIM**-0.5, sink, result[first:last], scores[:n])
+    return result

@@ -60,3 +60,20 @@ def test_rotorquant_row_adapter_keeps_masked_codec_and_basis_replay():
         assert torch.equal(turned.view(torch.int16), want_turned.view(torch.int16))
         assert torch.equal(original.view(torch.int16), want_original.view(torch.int16))
         assert cache.status.tolist() == [0, -2]
+
+
+def test_rotorquant_physical_reconstruction_keeps_the_wire_bytes():
+    cache = RotorCache("cuda")
+    value = torch.linspace(-1, 1, 3 * 512, dtype=torch.float16, device="cuda").view(3, 512)
+    packed = cache.pack(value, torch.ones(3, dtype=torch.bool, device="cuda"), 4)
+    raw = packed.clone()
+    actual = cache.reconstruct(packed, 4)
+
+    codes = torch.empty(3, 1, 256, dtype=torch.uint8, device="cuda")
+    scales = torch.empty(3, 1, 4, dtype=torch.float32, device="cuda")
+    native.encode(value.unsqueeze(1), codes, scales, codec=11)
+    expected = torch.empty(3, 1, 512, dtype=torch.float16, device="cuda")
+    native.decode(codes, scales, expected, codec=11, inverse=True)
+    assert torch.equal(actual.view(torch.int16), expected[:, 0].view(torch.int16))
+    assert torch.equal(packed, raw)
+    assert cache.status.tolist() == [0, -2]

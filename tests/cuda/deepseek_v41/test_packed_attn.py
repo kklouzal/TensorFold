@@ -133,3 +133,39 @@ def test_rotorquant_window_and_compressed_gather_match_native_codec():
     expected_unused[2, 127] = False
     assert torch.equal(unused, expected_unused)
     assert torch.equal(keys.view(torch.int16), expected.view(torch.int16))
+
+
+@pytest.mark.parametrize(("tokens", "ratio"), ((9, None), (137, 1), (137, 2)))
+def test_cold_physical_attention_matches_explicit_causal_keys(tokens, ratio):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+
+    device = "cuda"
+    heads = 8
+    gen = torch.Generator(device=device).manual_seed(32)
+    query = torch.randn((tokens, heads, 512), generator=gen, device=device, dtype=torch.float16) * 0.2
+    window = torch.randn((tokens, 512), generator=gen, device=device, dtype=torch.float16) * 0.3
+    sink = torch.randn(heads, generator=gen, device=device, dtype=torch.float32)
+    positions = torch.arange(tokens, device=device)
+    window_pos = positions[:, None] + torch.arange(1 - pk.WINDOW, 1, device=device)
+    unused = window_pos < 0
+    keys = window[window_pos.clamp_min(0)].masked_fill_(unused.unsqueeze(-1), 0)
+    if ratio is None:
+        actual = pk.attend_cold_physical(query, window, sink)
+    else:
+        compact = torch.randn(window.shape, generator=gen, device=device, dtype=torch.float16) * 0.25
+        boundaries = compact[ratio - 1::ratio]
+        available = (positions + 1) // ratio
+        topk = torch.stack((available * 0, available - 1, available, available + 1,
+                            torch.full_like(available, -1), torch.full_like(available, 2**30)), dim=1).int()
+        dead = (topk < 0) | (topk >= available[:, None])
+        selected = boundaries[topk.clamp(0, len(boundaries) - 1)].masked_fill_(dead.unsqueeze(-1), 0)
+        keys = torch.cat((keys, selected), dim=1)
+        unused = torch.cat((unused, dead), dim=1)
+        actual = pk.attend_cold_physical(query, window, sink, compact=compact, topk=topk, ratio=ratio)
+
+    expected = torch.empty_like(actual)
+    for first in range(0, tokens, 64):
+        batch = slice(first, first + 64)
+        scores = torch.empty((len(query[batch]), heads, keys.shape[1]), dtype=torch.float32, device=device)
+        ops._attend_fused(query[batch], keys[batch], unused[batch], 512**-0.5, sink, expected[batch], scores)
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))

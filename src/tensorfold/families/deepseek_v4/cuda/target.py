@@ -222,13 +222,15 @@ class Target:
         pool = self.pool
         ring = pool.rings[ly.index]
         rotor = self.rotor_cache
+        physical = shared.get("physical_rotor")
         valid = step.valid
         # A one-row request reads the current value from window; the prior
         # RING-1 positions never alias the ring row being written here.
         decode_ring = (ring, step.req_slot, step.valid) if rotor is None and step.single_token_slots else None
         if rotor is not None:
             valid = shared["rotor_valid"]
-            query = rotor.rotate(query, valid, ly.index)
+            if physical is None:
+                query = rotor.rotate(query, valid, ly.index)
             physical_window = qr_ops.apply_rope(self._norm(kv_low, ly.kv_norm), positions, table)
             window = rotor.pack(physical_window, valid, ly.index)
         elif decode_ring is not None and 1 <= tokens <= 64:
@@ -248,16 +250,25 @@ class Target:
                 if rotor is not None:
                     live = valid if ly.ratio == 1 else valid & ((positions + 1) % ly.ratio == 0)
                     compact = rotor.pack(compact, live, ly.index)
+                    if physical is not None:
+                        physical[ly.index] = rotor.reconstruct(compact, ly.index)
                 pk.insert_rows(pool.cache, compact, positions, valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=True)
             if ly.has_indexer:
                 shared["topk"] = self._select(ly, x, qr, step, table)
             extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                          topk=shared["topk"])
-        output = self._attend(query, step, ring, window, ly.sink, **extra)
+        if physical is None:
+            output = self._attend(query, step, ring, window, ly.sink, **extra)
+        else:
+            physical_window = rotor.reconstruct(window, ly.index)
+            compact = physical[ly.source] if ly.ratio else None
+            ratio = pool.layout.regions[ly.source][0] if ly.ratio else 1
+            output = pk.attend_cold_physical(query, physical_window, ly.sink, compact=compact,
+                                             topk=extra.get("topk"), ratio=ratio)
         if decode_ring is None:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
-        if rotor is not None:
+        if rotor is not None and physical is None:
             output = rotor.rotate(output, valid, ly.index, inverse=True)
         output = rope_qdq(output, positions, table, inverse=True)   # TP8: one output group per rank; qdq(rope^-1)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
@@ -423,6 +434,12 @@ class Target:
             from .rotor_cache import live_rows
 
             shared["rotor_valid"] = live_rows(step, self.slots - 1)
+            # This diagnostic compares rounding with only newly produced keys.
+            # A resumed or multi-request step still uses the original reader.
+            if tokens < 1024 and step.num_reqs == 1 and step.prefill == [(0, 0, tokens, tokens - 1)]:
+                shared["physical_rotor"] = {}
+                if self.w.rank == 0:
+                    print(f"[tensorfold] RotorQuant physical cold prefill: {tokens} rows", flush=True)
         return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": shared,
                 "mix": None, "half": None, "next": 0, "result": None, "valid": valid,
                 "image": step.image, "shard": shard}
