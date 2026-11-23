@@ -102,6 +102,10 @@ class Pool:
         self.cache = torch.zeros(pages, self.layout.page_bytes, dtype=torch.uint8, device=device)
         self.rings = [torch.zeros(slots, RING, 512, dtype=torch.float16, device=device)
                       for _ in range(geometry.layers)]
+        if self.cache.is_cuda and len(self.rings) == 40:
+            from tensorfold.cuda.sm70.ds41_sparse_attention import extension
+            # Attention graphs and the reset share these ring storages for the pool's lifetime.
+            self.reset_ring = extension().prepare_ring_reset(self.rings)
         self.free = list(range(pages - 1, -1, -1))    # lowest page first (pop from the end)
         self.owned: dict[int, list[int]] = {}
 

@@ -22,7 +22,13 @@
 //   probability boundary are the reference's; FP32 summation orders differ (dot, softmax sum, P.K).
 //   One token per CTA (row-wise, batch invariant), deterministic.
 #include <cuda_fp16.h>
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <functional>
+#include <limits>
+#include <utility>
+#include <vector>
 
 #include <torch/extension.h>
 #include <ATen/cuda/CUDAContext.h>
@@ -494,6 +500,29 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+constexpr int kRingLayers = 40;
+constexpr int kClearThreads = 128;
+constexpr int kClearTiles = 8;
+constexpr uint64_t kSlotBytes = kRing * kDim * sizeof(half);
+constexpr int kStoreBytes = 16;
+constexpr int kTileStores = kSlotBytes / kClearTiles / kStoreBytes;
+static_assert(kSlotBytes % (kClearTiles * kStoreBytes * kClearThreads) == 0);
+
+struct RingAddresses {
+  uintptr_t bases[kRingLayers];
+};
+
+__global__ void clear_ring_slot(const __grid_constant__ RingAddresses addresses, uint64_t slot_offset) {
+  const auto ring = reinterpret_cast<const void*>(addresses.bases[blockIdx.y]);
+  const uintptr_t base = __cvta_generic_to_global(ring) + slot_offset;
+  const int first = blockIdx.x * kTileStores;
+  // Write the positive zero representation without a typed alias of the FP16 storage.
+  for (int i = threadIdx.x; i < kTileStores; i += kClearThreads) {
+    const uintptr_t addr = base + (first + i) * kStoreBytes;
+    asm volatile("st.global.v4.b32 [%0], {%1, %1, %1, %1};" : : "l"(addr), "r"(0) : "memory");
+  }
+}
+
 }  // namespace ds41_sparse_attention
 
 void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::Tensor values,
@@ -504,4 +533,41 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         int64_t last) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                 topk, sink, scale, block_size, ratio, offset, first, last);
+}
+
+std::function<void(int64_t)> ds41_prepare_ring_reset(std::vector<torch::Tensor> rings) {
+  using namespace ds41_sparse_attention;
+  require(rings.size() == kRingLayers, "ring reset requires all 40 window rings");
+  require(rings.front().is_cuda() && rings.front().dim() == 3, "ring reset requires CUDA [slots, 128, 512]");
+  const auto device = rings.front().device();
+  const int64_t slots = rings.front().size(0);
+  require(slots > 0 && uint64_t(slots) <= std::numeric_limits<uintptr_t>::max() / kSlotBytes,
+          "ring reset slot count");
+  const auto bytes = uint64_t(slots) * kSlotBytes;
+  RingAddresses addresses{};
+  std::array<uintptr_t, kRingLayers> sorted{};
+  for (int i = 0; i < kRingLayers; ++i) {
+    const auto& ring = rings[i];
+    require(ring.device() == device && ring.scalar_type() == torch::kFloat16 && ring.dim() == 3 &&
+                ring.size(0) == slots && ring.size(1) == kRing && ring.size(2) == kDim && ring.is_contiguous(),
+            "ring reset needs equal contiguous FP16 window rings on one CUDA device");
+    const auto base = reinterpret_cast<uintptr_t>(ring.data_ptr());
+    require(base % kStoreBytes == 0 && base <= std::numeric_limits<uintptr_t>::max() - bytes,
+            "ring reset address range or alignment");
+    addresses.bases[i] = sorted[i] = base;
+  }
+  std::sort(sorted.begin(), sorted.end());
+  for (int i = 1; i < kRingLayers; ++i)
+    require(sorted[i] - sorted[i - 1] >= bytes, "ring reset windows must not overlap");
+
+  // Inference-only Pool storage stays at the prepared addresses until submitted work has completed.
+  return [rings = std::move(rings), addresses, device, slots](int64_t slot) {
+    (void)rings;  // Retain the allocation owners alongside their prepared addresses.
+    require(slot >= -slots && slot < slots, "ring reset slot out of range");
+    const auto offset = uint64_t(slot < 0 ? slot + slots : slot) * kSlotBytes;
+    const c10::cuda::CUDAGuard guard(device);
+    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    clear_ring_slot<<<dim3(kClearTiles, kRingLayers), kClearThreads, 0, stream>>>(addresses, offset);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+  };
 }
