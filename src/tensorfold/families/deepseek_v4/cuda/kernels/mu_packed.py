@@ -625,8 +625,10 @@ def select_positions(
     rank-local decode scores unrounded through all_reduce and rounds the sum to FP16 once; the FP16 default
     is the overlay's arithmetic."""
     tokens = query.shape[0]
-    result = torch.full((tokens, 512), -1, dtype=torch.int32, device=query.device)
-    decode_rows = tokens - sum(s1 - s0 for _, s0, s1, _ in step.prefill)
+    prefill = step.prefill
+    whole_prefill = len(prefill) == 1 and prefill[0][1:3] == (0, tokens)
+    result = None if whole_prefill else torch.full((tokens, 512), -1, dtype=torch.int32, device=query.device)
+    decode_rows = tokens - sum(s1 - s0 for _, s0, s1, _ in prefill)
     if decode_rows > 0:
         rows = step.decode_index
         pick = (lambda t: t) if rows is None else (lambda t: t.index_select(0, rows))
@@ -644,7 +646,7 @@ def select_positions(
             picked = torch.empty(q_d.shape[0], 512, dtype=torch.int32, device=query.device)
             _topk(picked, scores, pos_d, valid_d, ratio, 512)
             result.index_copy_(0, rows, picked)
-    for r, s0, s1, last in step.prefill:
+    for r, s0, s1, last in prefill:
         # Single-sequence packed prefill: unpack the live keys once, then the
         # reference cuBLAS path (select_packed_positions' prefill branch). ``last`` is the request's last position
         # (positions[s1 - 1]) from the host (TensorFold: no device read, no host sync per indexer layer).
@@ -654,15 +656,20 @@ def select_positions(
         )
         if row_split is not None and s1 - s0 >= ROW_SPLIT_MIN:
             rank, world, gather = row_split        # patch 180: rows split over the ranks, all heads per row
-            result[s0:s1] = select_rows_split(
+            selected = select_rows_split(
                 query[s0:s1], weights[s0:s1], keys, positions[s0:s1], step.valid[s0:s1], ratio,
                 first_position=last - (s1 - s0 - 1), rank=rank, world=world, all_gather=gather,
             )
-            continue
-        result[s0:s1] = select_compressed_positions(
-            query[s0:s1], weights[s0:s1], keys, positions[s0:s1], step.valid[s0:s1],
-            ratio, all_reduce,
-        )
+        else:
+            selected = select_compressed_positions(
+                query[s0:s1], weights[s0:s1], keys, positions[s0:s1], step.valid[s0:s1],
+                ratio, all_reduce,
+            )
+        if whole_prefill:
+            # Both selectors fully write their contiguous int32 result, including -1 padding.
+            return selected
+        result[s0:s1] = selected
+        del selected
     return result
 
 
