@@ -31,6 +31,37 @@ def test_cuda_family_draft_request_is_explicit(monkeypatch, tmp_path):
     assert calls[-1]["draft_root"] is calls[-1]["draft_depth"] is None
     with pytest.raises(ValueError, match="requires --drafter"):
         deepseek_v4.cuda_engine(tmp_path, draft_method="dspark")
+    for depth in (1, 2, 4):
+        with pytest.raises(ValueError, match="3 or 5"):
+            deepseek_v4.cuda_engine(tmp_path, drafter=str(tmp_path), draft_method="dspark", mtp_drafts=depth)
+
+
+@pytest.mark.parametrize("depth", (1, 2, 4))
+def test_private_scalar_depth_admission(monkeypatch, tmp_path, depth):
+    from tensorfold import checkpoint_metadata
+    from tensorfold.families.deepseek_v4.cuda import weights
+
+    class DeviceReached(Exception):
+        pass
+
+    def stop_before_device(_):
+        raise DeviceReached
+
+    monkeypatch.setenv("TENSORFOLD_DS41_SMOKE_LAYERS", "0")
+    monkeypatch.delenv("TENSORFOLD_DS41_ENGRAM_TRACE", raising=False)
+    monkeypatch.setattr(checkpoint_metadata, "read_config", lambda _: {})
+    monkeypatch.setattr(weights.Geometry, "from_config", lambda _: SimpleNamespace(
+        vocab=129280, rope_parameters=lambda _: SimpleNamespace(factor=16.0, context_limit=131072)))
+    monkeypatch.setattr(torch.cuda, "set_device", stop_before_device)
+    options = dict(rank=1, tp=8, kv_dtype=deepseek_v4.ROTOR_KV_DTYPE, serve=True, slots=32, context=131072,
+                   draft_root=tmp_path, draft_depth=depth)
+    with pytest.raises(ValueError, match="depth 3 or 5"):
+        engine.DS41Engine(tmp_path, **options)
+    with pytest.raises(DeviceReached):
+        engine.DS41Engine(tmp_path, **options, _scalar_depth_study=True)
+    for other in ({"serve": False}, {"slots": 16}, {"context": 65536}, {"draft_root": None}):
+        with pytest.raises(ValueError, match="scalar DSpark depth study"):
+            engine.DS41Engine(tmp_path, **{**options, **other}, _scalar_depth_study=True)
 
 
 @pytest.mark.parametrize("smoke_layers", ("0", "3"))

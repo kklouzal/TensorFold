@@ -68,7 +68,7 @@ class DS41Engine:
                  keep_slots: int | None = None, prefix_host_bytes: int | None = None, vision: bool = False,
                  vision_urls: bool = False, vision_offload: bool = False, yarn_factor: float | None = None,
                  kv_dtype: str = "bf16", draft_root: Path | None = None, draft_depth: int | None = None,
-                 draft_bucket: int | None = None, **_options) -> None:
+                 draft_bucket: int | None = None, _scalar_depth_study: bool = False, **_options) -> None:
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -108,6 +108,13 @@ class DS41Engine:
                     or type(draft_bucket) is not int or draft_bucket not in buckets(slots)):
                 raise ValueError("fixed DSpark diagnosis requires a supported 32-lane 128K bucket")
             draft_depths = (1, 2, 3, 4, 5)
+        if _scalar_depth_study:
+            # An isolated diagnostic keeps the real serving scheduler and
+            # one-owner replay while measuring depths outside the public CLI.
+            if (_scalar_depth_study is not True or not serve or draft_root is None or draft_bucket is not None
+                    or self.context != 131_072 or slots != MAX_STREAMS):
+                raise ValueError("scalar DSpark depth study requires the standard 32-lane 128K serving profile")
+            draft_depths = (1, 2, 4)
         if draft_root is not None and (
                 type(draft_depth) is not int or draft_depth not in draft_depths or not rotorquant or not graphs
                 or min(max_tokens, self.context) < (draft_bucket or 1) * (draft_depth + 1)
