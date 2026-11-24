@@ -70,7 +70,7 @@ class DS41Engine:
                  **_options) -> None:
         import torch
         from tensorfold.checkpoint_metadata import read_config
-        from tensorfold.cuda.comm import open_comm
+        from tensorfold.cuda.comm import BACKEND_ENV, open_comm
         from tensorfold.cuda.control_pipes import ControlPipes
         from .. import CUDA_KV_DTYPES, ROTOR_KV_DTYPE
         from . import weights as W
@@ -124,14 +124,12 @@ class DS41Engine:
         from .startup import Prebuild
         prebuild = Prebuild(clock)         # every native extension, built/loaded in parallel beside the startup
         prebuild.wait(small_gather.__name__)
+        backend = os.environ.get(BACKEND_ENV, "") if draft_root is not None else None
         with clock.phase("comm"):
-            self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
-        if draft_root is not None:
-            from tensorfold.cuda.comm import BACKEND_ENV
-
-            # open_comm already checked cohort agreement on this backend name.
-            # Other transports retain the generic all-gather contract.
-            self._draft_tap_broadcast = os.environ.get(BACKEND_ENV, "").strip().lower() in ("", "nccl")
+            self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port, backend=backend)
+        # The same backend name was checked across ranks by open_comm.
+        # Wrapped transports retain the generic all-gather contract.
+        self._draft_tap_broadcast = backend is not None and backend.strip().lower() in ("", "nccl")
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
