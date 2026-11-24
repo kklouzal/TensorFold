@@ -254,10 +254,12 @@ class Target:
                               decode_norm=(ly.kv_norm, self.g.eps))
         else:
             window = rope_qdq(self._norm(kv_low, ly.kv_norm), positions, table, decode_ring=decode_ring)
-        decode_keys = (ordinary_decode and rotor is not None and cold is None
+        single_verify = step.spec is not None and step.num_reqs == 1
+        decode_keys = ((ordinary_decode or single_verify) and rotor is not None and cold is None
                        and ly.ratio != 0 and tokens < FUSED_MIN_COMPRESSED)
         if decode_keys and (ly.owns_kv or ly.has_indexer):
-            # A source write or index selection ends the current compressed key lifetime.
+            # The compressed suffix belongs to this step's rows and selection, including during verification.
+            # A source write or index selection ends its lifetime.
             shared.pop("decode_key_selection", None)
         extra = {}
         if ly.ratio:

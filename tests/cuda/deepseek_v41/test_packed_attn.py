@@ -276,8 +276,8 @@ def test_rotorquant_window_and_compressed_gather_match_native_codec():
 
 
 @pytest.mark.skipif(torch.cuda.is_available() and torch.cuda.get_device_capability() != (7, 0), reason="SM70 codec")
-@pytest.mark.parametrize("tokens", [1, 4, 32])
-def test_rotorquant_decode_gather_reuse_is_exact_across_graph_replays(tokens):
+@pytest.mark.parametrize(("tokens", "verify"), [(1, False), (4, False), (32, False), (4, True), (6, True)])
+def test_rotorquant_decode_gather_reuse_is_exact_across_graph_replays(tokens, verify):
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
     from tensorfold.families.deepseek_v4.cuda.rotor_cache import RotorCache
     from tensorfold.families.deepseek_v4.cuda.target import Target
@@ -301,16 +301,24 @@ def test_rotorquant_decode_gather_reuse_is_exact_across_graph_replays(tokens):
     slots = ranges.clone()
     positions = (ranges.long() * 57 + 3) % 192
     table = (ranges[:, None] + torch.arange(3, device=device, dtype=torch.int32)) % pages
-    if tokens > 1:
+    requests = ranges
+    qsl = torch.arange(tokens + 1, dtype=torch.int32, device=device)
+    if verify:
+        slots = slots[:1]
+        positions = ranges.long() + 126
+        requests = torch.zeros_like(ranges)
+        table = table[:1]
+        qsl = torch.tensor([0, tokens], dtype=torch.int32, device=device)
+    elif tokens > 1:
         slots[-1] = tokens       # the graph padding row has a scratch slot and no pages
         positions[-1] = 0
         table[-1] = -1
-    qsl = torch.arange(tokens + 1, dtype=torch.int32, device=device)
     step = SimpleNamespace(positions=positions, valid=torch.ones(tokens, dtype=torch.bool, device=device),
-                           token_req=ranges, req_slot=slots, qsl=qsl, spec=None)
+                           token_req=requests, req_slot=slots, qsl=qsl,
+                           spec=object() if verify else None, num_reqs=slots.numel())
     ring = [packed(tokens + 1, pk.RING) for _ in range(2)]
     window = [packed(tokens) for _ in range(2)]
-    if tokens > 1:
+    if tokens > 1 and not verify:
         for current in window:
             current[-1].zero_()
     query = torch.randn(tokens, 8, 512, device=device, dtype=torch.float16, generator=generator)
@@ -345,9 +353,12 @@ def test_rotorquant_decode_gather_reuse_is_exact_across_graph_replays(tokens):
     check(actual, forward(False))
 
     # Change the page mapping, positions, and contents without replacing the tensors accessed by the graph.
-    active = tokens - 1 if tokens > 1 else tokens
+    active = 1 if verify or tokens == 1 else tokens - 1
     table[:active].copy_((table[:active] + 2) % pages)
-    positions[:1].fill_(133)
+    if verify:
+        positions.add_(7)
+    else:
+        positions[:1].fill_(133)
     topk[0][:, :9].fill_(-1)
     cache[:, :8].bitwise_xor_(0xFF)
     graph.replay()
