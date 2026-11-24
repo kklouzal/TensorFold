@@ -8,7 +8,9 @@ gathered partials summed in rank order and rounded to FP16 (eager and replayed
 between gathers), the bulk row all-reduce (direct calls at 5-160 rows and 64 rows inside the graph)
 against the same oracle, and the FP32-output bulk row all-reduce (direct calls at 1-73 rows of 2816/5632
 with signed zeros, NaN, infinities and subnormals, and 40 x 5632 inside the graph) against the gathered
-partials summed in rank order in FP32; once from a fresh generation sequence with the FP16-only mailbox
+partials summed in rank order in FP32. At TP8 both runs also check direct FP16 W4 input
+against the original FP32-input collective and a rank-ordered sum, covering every half
+payload from every rank across varying-data graph replays. Runs execute once from a fresh generation sequence with the FP16-only mailbox
 (FP32 sums refused) and once seeded just before the 32-bit generation wrap with the wide mailbox.
 ``TF_TEST_SMALL_GATHER_WORLD`` selects the rank count (default: all visible
 GPUs, at most 8); the visible GPUs must form a cohort with NVLink routes.
@@ -87,3 +89,4 @@ def test_small_gather_matches_nccl_bitwise_eager_and_in_graph(seed, wide):
     expected = 0 if not wide else sum(rows * dims <= 160 * 2560 for dims in (2816, 5632)
                                       for rows in (1, 2, 5, 16, 40, 72, 73) if dims % (8 * world) == 0)
     assert all(report["f32_shapes"] == expected for report in reports)
+    assert all(report["half_input_w4_replays"] == (32 if world == 8 else 0) for report in reports)

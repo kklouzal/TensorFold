@@ -27,6 +27,85 @@ def fill(out, rank, salt):
     raw.copy_((value ^ (value >> 7)).to(torch.uint8))
 
 
+def check_half_input_ll(comm, device, errors):
+    """Exercise the D3 W4 payload geometry and every FP16 word on every rank."""
+    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+
+    shape = (4, 5120)
+    rows = torch.empty(shape, device=device, dtype=torch.float16)
+    old = torch.empty_like(rows)
+    new = torch.empty_like(rows)
+    coll = Collectives(comm)
+    if not comm.small_gather.supports_half_input or not coll.reduce or coll.path(rows.numel(), shape[-1]) != "ll":
+        errors.append("SM70 TP8 W4 half-input LL path unavailable")
+        return 0
+
+    def reductions():
+        if not comm.all_reduce_rows_ll(rows.float(), old):
+            raise RuntimeError("existing W4 FP32-input LL path refused")
+        if not comm.all_reduce_rows_ll(rows, new, half_input=True):
+            raise RuntimeError("W4 FP16-input LL path refused")
+
+    # A real local projection owns its storage. Also reject aligned overlap and
+    # contiguous offset views whose addresses do not admit vector access.
+    offset = torch.empty(rows.numel() + 1, device=device, dtype=rows.dtype)[1:].view(shape)
+    for send, recv, message in (
+        (rows, rows, "overlap"),
+        (offset, new, "alignment"),
+        (rows, offset, "alignment"),
+        (rows.float(), new, "contiguous FP16"),
+    ):
+        try:
+            comm.all_reduce_rows_ll(send, recv, half_input=True)
+        except ValueError as error:
+            if message not in str(error):
+                errors.append(f"unexpected half-input validation failure: {error}")
+        else:
+            errors.append(f"half-input validation missed {message}")
+
+    generator = torch.Generator(device=device)
+    generator.manual_seed(239 + comm.rank)
+    rows.copy_(torch.randn(shape, device=device, dtype=torch.float16, generator=generator))
+    rows[:, ::11] = -0.0
+    parts = torch.empty((comm.world, *shape), device=device, dtype=torch.float32)
+    comm.all_gather(rows.float(), parts)
+    want = parts[0].clone()
+    for peer in range(1, comm.world):
+        want.add_(parts[peer])
+    want = want.half()
+    got = coll.sum(rows, half_input=True)
+    reductions()
+    if any(not torch.equal(result.view(torch.int16), want.view(torch.int16)) for result in (got, old, new)):
+        errors.append("eager W4 FP16-input LL differs from rank-ordered FP32 sum")
+
+    side = torch.cuda.Stream()
+    side.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(side):
+        reductions()
+    torch.cuda.current_stream().wait_stream(side)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=side):
+        reductions()
+
+    replays = 0
+    # Every rank supplies every half payload in its own turns, including all
+    # nonfinite encodings. The other ranks supply -0, preserving all -0 outputs
+    # and keeping each nonfinite payload as the only exceptional operand.
+    bits = torch.arange(rows.numel(), device=device, dtype=torch.int32)
+    for owner in range(comm.world):
+        for first in range(0, 1 << 16, rows.numel()):
+            rows.fill_(-0.0)
+            if owner == comm.rank:
+                words = (bits + first) & 0xffff
+                rows.view(torch.int16).copy_(torch.where(words >= 32768, words - 65536, words).view(shape))
+            graph.replay()
+            if not torch.equal(old.view(torch.int16), new.view(torch.int16)):
+                errors.append(f"captured FP16 input differs at rank {owner}, payload group {first:#06x}")
+            replays += 1
+    torch.cuda.synchronize()
+    return replays
+
+
 def main():
     rank, world, port, seed, replays, wide = (int(value) for value in sys.argv[1:7])
     torch.cuda.set_device(0)
@@ -244,6 +323,7 @@ def main():
     if int(bad):
         report["errors"].append(f"all-reduce graph: {int(bad)} mismatching replays")
     del graph
+    report["half_input_w4_replays"] = check_half_input_ll(comm, device, report["errors"]) if world == 8 else 0
     comm.close()
     print(json.dumps(report), flush=True)
 
