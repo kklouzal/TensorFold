@@ -64,6 +64,25 @@ def test_private_scalar_depth_admission(monkeypatch, tmp_path, depth):
             engine.DS41Engine(tmp_path, **{**options, **other}, _scalar_depth_study=True)
 
 
+@pytest.mark.parametrize("depth", (1, 2, 3, 4, 5))
+def test_scalar_depth_study_keeps_target_attention_dispatch(monkeypatch, depth):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    owner = Target.__new__(Target)
+    step = SimpleNamespace(spec=object(), num_reqs=1, positions=None, req_slot=None)
+    query = torch.empty(depth + 1, 8, 512, dtype=torch.float16)
+    ring = torch.empty(0, dtype=torch.uint8)
+    marker = object()
+
+    def attend(*args, requestwise_bmm, **options):
+        assert requestwise_bmm is (depth >= 3)
+        return marker
+
+    monkeypatch.setattr(mu_packed, "attend", attend)
+    assert owner._attend(query, step, ring, None, None) is marker
+
+
 @pytest.mark.parametrize("smoke_layers", ("0", "3"))
 def test_draft_startup_uses_the_effective_smoke_layer_count(monkeypatch, tmp_path, smoke_layers):
     from tensorfold import checkpoint_metadata
