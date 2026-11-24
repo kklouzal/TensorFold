@@ -20,11 +20,11 @@ stay at their reset values.
 
 Buckets: the friend's vLLM FULL_DECODE_ONLY capture sizes (1..16, 24, 32) up to --parallel, plus --parallel.
 
-Index classes: buckets of at least ``CLASS_MIN`` streams are also captured with the decode indexer sized for
-``INDEX_CLASSES`` positions below the admitted context (``Target.index_context``): a replay takes the smallest class
-holding every row's position + 1, so the indexer's per-rank FP32 scores, their 8-rank sum and the top-512 read
-cover the live lengths, not the context (every row's top-512 reads only its own (position + 1) // ratio scores
-either way). The cross-rank sum's collective follows the narrower size (``Collectives.path``).
+Index classes: buckets of at least ``CLASS_MIN`` streams also capture ``INDEX_CLASSES`` below the admitted context.
+Smaller buckets also capture ``SMALL_BUCKET_INDEX_CONTEXT`` when the context exceeds it. A replay takes the smallest
+class holding every row's position + 1. The class bounds the indexer's per-rank FP32 scores and their 8-rank sum.
+Each row's top-512 still reads only its own (position + 1) // ratio scores. The cross-rank sum's collective follows
+the class size (``Collectives.path``).
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from .target import Step
 BUCKETS = tuple(range(1, 17)) + (24, 32)
 INDEX_CLASSES = (8192, 32768)
 CLASS_MIN = 4
+SMALL_BUCKET_INDEX_CONTEXT = 65_536
 
 
 def buckets(streams: int) -> tuple[int, ...]:
@@ -48,8 +49,9 @@ def buckets(streams: int) -> tuple[int, ...]:
 
 def shape_keys(streams: int, context: int) -> list[tuple[int, int]]:
     """Every captured (bucket, index context) pair."""
-    classes = [c for c in INDEX_CLASSES if c < context]
-    return [(b, c) for b in buckets(streams) for c in ([*classes, context] if b >= CLASS_MIN else [context])]
+    classes = [c for c in INDEX_CLASSES if c < context] + [context]
+    small_classes = [SMALL_BUCKET_INDEX_CONTEXT, context] if SMALL_BUCKET_INDEX_CONTEXT < context else [context]
+    return [(b, c) for b in buckets(streams) for c in (classes if b >= CLASS_MIN else small_classes)]
 
 
 class SlotPages:

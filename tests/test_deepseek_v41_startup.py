@@ -58,6 +58,29 @@ def test_prebuild_reraises_a_build_failure():
         prebuild.wait()
 
 
+@pytest.mark.parametrize("context, small, large, count", [
+    (32_768, [32_768], [8192, 32_768], 33),
+    (65_536, [65_536], [8192, 32_768, 65_536], 48),
+    (131_072, [65_536, 131_072], [8192, 32_768, 131_072], 51),
+])
+def test_ordinary_decode_index_classes_cover_each_bucket(context, small, large, count):
+    from tensorfold.families.deepseek_v4.cuda.graphs import DecodeGraphs, shape_keys
+
+    keys = shape_keys(32, context)
+    assert len(keys) == len(set(keys)) == count
+    graphs = DecodeGraphs.__new__(DecodeGraphs)
+    graphs.classes = {bucket: [index for b, index in keys if b == bucket]
+                      for bucket in {*range(1, 17), 24, 32}}
+    assert all(graphs.classes[b] == small for b in (1, 2, 3))
+    assert all(graphs.classes[b] == large for b in (*range(4, 17), 24, 32))
+    for bucket in (1, 2, 3):
+        assert graphs.index_class(bucket, [(0, min(context, 65_536) - 1, 1)]) == small[0]
+        if context > 65_536:
+            assert graphs.index_class(bucket, [(0, 65_536, 1)]) == context
+    if context > 65_536:
+        assert graphs.index_class(2, [(0, 0, 1), (1, 65_536, 1)]) == context
+
+
 def test_deepseek_q4_and_yarn_flags_are_family_bound(tmp_path, monkeypatch):
     from tensorfold import cli, families
     from tensorfold.families import deepseek_v4
