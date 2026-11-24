@@ -128,6 +128,19 @@ def test_verify_frame_checked_prefix_commit_and_depth_zero():
     inspect(serial, output, head, [[31]], [[14]])
 
 
+
+@pytest.mark.parametrize("depth", (1, 3, 4, 5))
+def test_fixed_shape_has_two_real_requests_and_one_pad(depth):
+    engine, head, spec, events = owners(torch.device("cpu"))
+    shape = SpecShape(engine, head, spec, 3, depth, engine.context)
+    entries = (VerifyEntry(0, 65, 11), VerifyEntry(2, 14, 31))
+    output = shape.run(entries)
+    inspect(shape, output, head, [list(range(11, 12 + depth)), list(range(31, 32 + depth))],
+            [list(range(65, 66 + depth)), list(range(14, 15 + depth))])
+    assert output.drafts.shape == (3, depth)
+    assert events[0] == ("draft", depth)
+
+
 def test_verify_uses_the_installed_embedding_when_requested(monkeypatch):
     engine, head, spec, _ = owners(torch.device("cpu"))
     original = head.draft

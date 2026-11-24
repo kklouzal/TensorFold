@@ -3,13 +3,14 @@
 from threading import Event
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 
 from tensorfold.cuda.streams import Stream
 from tensorfold.families import deepseek_v4
 from tensorfold.families.deepseek_v4.cuda import engine, round_sampling
-from tensorfold.families.deepseek_v4.cuda.dspark_serving import DraftFlight, DraftOwner, decide, load_weights
+from tensorfold.families.deepseek_v4.cuda.dspark_serving import DraftFlight, DraftOwner, FixedDraftOwner, decide, load_weights
 
 
 def test_cuda_family_draft_request_is_explicit(monkeypatch, tmp_path):
@@ -308,3 +309,99 @@ def test_follower_close_discards_pending_before_releasing_graphs(monkeypatch):
     e.close()
     assert events == [("discard", 4), "fence"]
     assert e.graphs is e.drafter is None
+
+
+def _fixed_protocol_owner(events, bucket=3, depth=3):
+    owner = object.__new__(FixedDraftOwner)
+    owner.bucket, owner.depth, owner.pending, owner.next_sequence = bucket, depth, None, 0
+    owner._slot = torch.full((bucket,), 7, dtype=torch.int32)
+    owner._count = torch.full((bucket,), -1, dtype=torch.int64)
+    owner._host_slot = np.empty(bucket, dtype=np.int32)
+    owner._host_count = np.empty(bucket, dtype=np.int64)
+    owner.shape = SimpleNamespace(scratch=7, run=lambda entries: events.append(("verify", entries)))
+    owner.spec = SimpleNamespace(commit=lambda slots, counts: events.append(("commit", slots.tolist(), counts.tolist())))
+    owner.target = SimpleNamespace(hash_state=SimpleNamespace(err=torch.zeros(1)), c2={})
+    return owner
+
+
+def test_fixed_vector_rejects_stale_or_reordered_commit_and_guards_slot_retirement():
+    events = []
+    owner = _fixed_protocol_owner(events)
+    entries = ((4, 127, 9), (1, 255, 8))
+    owner.verify_batch(0, entries)
+    assert owner.pending == (0, (4, 1))
+    assert tuple((e.slot, e.position, e.anchor) for e in events[0][1]) == entries
+    assert all(e.pending is None for e in events[0][1])
+    with pytest.raises(RuntimeError, match="vector must settle"):
+        owner.discard(4)
+    owner.discard(5)
+    for sequence, decisions in ((1, ((4, 2), (1, 0))), (0, ((1, 0), (4, 2))),
+                                (0, ((4, 2),)), (0, ((4, 5), (1, 0)))):
+        with pytest.raises(RuntimeError, match="invalid fixed DSpark commit"):
+            owner.commit_batch(sequence, decisions)
+        assert owner.pending == (0, (4, 1)) and len(events) == 1
+    owner.commit_batch(0, ((4, 2), (1, 0)))
+    assert events[-1] == ("commit", [4, 1, 7], [2, 0, -1])
+    assert owner.pending is None
+    owner.discard(4)
+    with pytest.raises(RuntimeError, match="verify sequence"):
+        owner.verify_batch(0, entries)
+    owner.verify_batch(1, ((1, 46, 81),))
+    owner.commit_batch(1, ((1, 4),))
+    assert events[-1] == ("commit", [1, 7, 7], [4, -1, -1])
+
+
+@pytest.mark.parametrize("count", (0, 1, 4))
+def test_fixed_single_owner_uses_same_verify_inputs_and_commit_as_scalar(count):
+    fixed_events, scalar_events = [], []
+    fixed = _fixed_protocol_owner(fixed_events, bucket=1)
+    scalar = object.__new__(DraftOwner)
+    scalar.depth, scalar.pending = fixed.depth, None
+    scalar._slot = torch.full_like(fixed._slot, 7)
+    scalar._count = torch.full_like(fixed._count, -1)
+    scalar.shape = SimpleNamespace(run=lambda entries: scalar_events.append(("verify", entries)))
+    scalar.spec = SimpleNamespace(
+        commit=lambda slots, counts: scalar_events.append(("commit", slots.tolist(), counts.tolist())))
+    scalar.target = fixed.target
+    scalar.verify(4, 127, 9)
+    fixed.verify_batch(0, ((4, 127, 9),))
+    scalar.commit(4, count)
+    fixed.commit_batch(0, ((4, count),))
+    assert fixed_events == scalar_events
+    assert fixed.pending is scalar.pending is None
+
+
+def test_fixed_vector_acknowledges_complete_frame_after_fence(monkeypatch):
+    import array
+
+    e = object.__new__(engine.DS41Engine)
+    e.rank, e.world = 0, 8
+    events = []
+    e.drafter = _fixed_protocol_owner(events)
+    monkeypatch.setattr(torch.cuda, "current_stream",
+                        lambda: SimpleNamespace(synchronize=lambda: events.append("device-fence")))
+    verify = (4, 127, 9, 1, 256, 8)
+    decisions = (4, 3, 1, 0)
+    frame = engine._HEAD.pack(engine.OP_DRAFT_COMMIT_BATCH, 0, 2, 0, 0) + array.array("i", decisions).tobytes()
+
+    def replies():
+        events.append("join")
+        return [frame] * 7
+
+    e.pipes = SimpleNamespace(send=lambda value: events.append(("send", value)), acknowledgments=replies)
+    e.announce(engine.OP_DRAFT_VERIFY_BATCH, 0, 2, ids=verify)
+    with pytest.raises(RuntimeError, match="settle before another target command"):
+        e._run(engine.OP_DETACH, 1, 0, 0, 0, [])
+    e.announce(engine.OP_DRAFT_COMMIT_BATCH, 0, 2, ids=decisions)
+    assert events[-4:] == [("send", frame), ("commit", [4, 1, 7], [3, 0, -1]), "device-fence", "join"]
+
+    # Every follower independently fences before echoing the identical vector.
+    e.rank = 6
+    e.pipes.acknowledge = lambda value: events.append(("ack", value))
+    e._run(engine.OP_DRAFT_VERIFY_BATCH, 1, 2, 0, 0, list(verify))
+    follower_frame = engine._HEAD.pack(engine.OP_DRAFT_COMMIT_BATCH, 1, 2, 0, 0) + array.array("i", decisions).tobytes()
+    with pytest.raises(ValueError, match="invalid fixed DSpark control frame"):
+        e._run(engine.OP_DRAFT_COMMIT_BATCH, 1, 2, 0, 0, list(decisions[:-1]))
+    assert e.drafter.pending == (1, (4, 1))
+    e._run(engine.OP_DRAFT_COMMIT_BATCH, 1, 2, 0, 0, list(decisions))
+    assert events[-3:] == [("commit", [4, 1, 7], [3, 0, -1]), "device-fence", ("ack", follower_frame)]
