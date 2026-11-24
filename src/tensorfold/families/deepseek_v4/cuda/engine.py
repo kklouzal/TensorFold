@@ -126,6 +126,12 @@ class DS41Engine:
         prebuild.wait(small_gather.__name__)
         with clock.phase("comm"):
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
+        if draft_root is not None:
+            from tensorfold.cuda.comm import BACKEND_ENV
+
+            # open_comm already checked cohort agreement on this backend name.
+            # Other transports retain the generic all-gather contract.
+            self._draft_tap_broadcast = os.environ.get(BACKEND_ENV, "").strip().lower() in ("", "nccl")
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -569,7 +575,9 @@ class DS41Engine:
             tap_rows = torch.arange(tap_from, len(ids), dtype=torch.long, device=device)
             taps = torch.empty((len(ids) - tap_from, len(TAPS) * self.geometry.hidden),
                                dtype=torch.float16, device=device)
-            state["draft_context"] = (entries[0][0], tap_rows, taps)
+            shard = state["shard"]
+            tap_owner = shard.tail_owner(tap_from) if shard is not None and self._draft_tap_broadcast else None
+            state["draft_context"] = (entries[0][0], tap_rows, taps, tap_owner)
         if flags & F_SCORE:                # logits_rows carries each row's next token: score all rows
             rows = (logits_rows, bool(flags & F_LAST))
         else:
@@ -591,8 +599,8 @@ class DS41Engine:
             return
         import torch
 
-        slot, tap_rows, taps = context
-        self.target.layers_with_draft_taps(state, stop, tap_rows, taps, marks)
+        slot, tap_rows, taps, tap_owner = context
+        self.target.layers_with_draft_taps(state, stop, tap_rows, taps, marks, tap_owner=tap_owner)
         if stop == self.units:
             positions = state["step"].positions.index_select(0, tap_rows)
             self.drafter.head.insert_context(torch.full_like(positions, slot), taps, positions)
