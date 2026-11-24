@@ -725,9 +725,10 @@ class DS41Engine:
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
         header = _HEAD.pack(op, a, b, c, d)
-        frame = header + array.array("i", ids).tobytes()
+        payload = array.array("i", ids)
+        frame = header + payload.tobytes()
         self.pipes.send(frame)
-        result = self._run(op, a, b, c, d, list(ids))
+        result = self._run(op, a, b, c, d, payload.tolist())
         if op in (OP_DRAFT_COMMIT, OP_DRAFT_COMMIT_BATCH):
             # An ACK is emitted only after that rank's device has settled.
             if self.pipes.acknowledgments() != [frame] * (self.world - 1):

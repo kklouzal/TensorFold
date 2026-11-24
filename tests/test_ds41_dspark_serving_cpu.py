@@ -394,7 +394,7 @@ def test_fixed_vector_acknowledges_complete_frame_after_fence(monkeypatch):
         e._run(engine.OP_DRAFT_VERIFY_BATCH, 0, 2, 0, 0, list(verify))
     assert not events and e.drafter.pending is None
     e.part = None
-    e.announce(engine.OP_DRAFT_VERIFY_BATCH, 0, 2, ids=verify)
+    e.announce(engine.OP_DRAFT_VERIFY_BATCH, 0, 2, ids=iter(verify))
     with pytest.raises(RuntimeError, match="settle before another target command"):
         e._run(engine.OP_DETACH, 1, 0, 0, 0, [])
     e.announce(engine.OP_DRAFT_COMMIT_BATCH, 0, 2, ids=decisions)
