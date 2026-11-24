@@ -489,9 +489,12 @@ def test_fixed_serving_defers_only_for_admitted_prefill_and_retires_cancelled_pe
     d, r, s = _fixed_decoder(events)
     monkeypatch.setattr(engine.Decoder, "round", lambda self: events.append("ordinary-round") or [])
     monkeypatch.setattr(engine.Decoder, "_launch", lambda self, live, pending: events.append(("ordinary-launch", live)))
+    monkeypatch.setattr(engine.Decoder, "_can_run_ahead", lambda self: True)
     d.e.announce = lambda *args, **kwargs: pytest.fail("issued a vector while prefill or cancellation was pending")
 
+    assert d._can_run_ahead()
     d.filling.append(object())
+    assert not d._can_run_ahead()
     d._launch([r, s], {})
     assert events == [] and d.prefill_wait_rounds == 1 and r.draft_seed and s.draft_seed
     assert d.round() == [] and events == ["ordinary-round"]

@@ -1604,6 +1604,9 @@ class FixedDraftDecoder(Decoder):
     def _has_prefill(self):
         return bool(self.filling or self.split is not None or self.finishing is not None)
 
+    def _can_run_ahead(self):
+        return not self._has_prefill() and super()._can_run_ahead()
+
     def _fixed_entries(self, live):
         from .target import BLOCK
 
