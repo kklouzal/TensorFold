@@ -135,10 +135,11 @@ def test_mxfp4_experts_synthetic():
 
 
 @cuda
-def test_mxfp4_gate_up_shared_table_matches_generic_on_graph_replay():
+@pytest.mark.parametrize("m", [5, 10])
+def test_mxfp4_gate_up_shared_table_matches_generic_on_graph_replay(m):
     from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
 
-    m, top, experts, n, k = 5, 3, 64, 576, 5120
+    top, experts, n, k = 3, 64, 576, 5120
     device = "cuda"
     gen = torch.Generator(device=device).manual_seed(12)
     gate = torch.randint(0, 256, (experts, n, k // 2), device=device, dtype=torch.uint8, generator=gen)
@@ -150,7 +151,7 @@ def test_mxfp4_gate_up_shared_table_matches_generic_on_graph_replay():
     up[0, 0].fill_(0x08)
     x = torch.randn((m, k), device=device, dtype=torch.float16, generator=gen)
     ids = torch.tensor([[0, -1, 63], [1, 1, 10], [-1, 61, 9], [5, 12, -1], [62, 31, 55]],
-                       dtype=torch.int32, device=device)
+                       dtype=torch.int32, device=device).repeat(m // 5, 1)
     output = torch.empty((m * top, 2, n), dtype=torch.float16, device=device)
     extended_x = torch.zeros((m + 1, k), dtype=x.dtype, device=device)
     extended_ids = torch.full((m + 1, top), -1, dtype=ids.dtype, device=device)
@@ -168,7 +169,7 @@ def test_mxfp4_gate_up_shared_table_matches_generic_on_graph_replay():
         gate_up(output, x, x, ids, *bank)
     for replay in range(2):
         if replay:
-            ids[4].copy_(ids[0])
+            ids[-1].copy_(ids[0])
             x.mul_(-0.5)
         extended_x[:m].copy_(x)
         extended_ids[:m].copy_(ids)

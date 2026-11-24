@@ -339,9 +339,9 @@ void mxfp4_gate_up(torch::Tensor out, const torch::Tensor& x, const torch::Tenso
         gate_s.data_ptr<uint8_t>(), up.data_ptr<uint8_t>(), up_s.data_ptr<uint8_t>(), int(n), int(k), int(top),
         int(experts));
   } else {
-    // The serving head has one five-row proposal tile and 64 local experts
-    // with 576 gate/up rows each at ETP4. Other geometries keep their launch.
-    const bool shared_table = m == 5 && top == 3 && experts == 64 && k == 5120 && n == 576;
+    // One or two five-row proposal tiles, with 64 local experts and 576
+    // gate/up rows each at ETP4. Other geometries keep their launch.
+    const bool shared_table = (m == 5 || m == 10) && top == 3 && experts == 64 && k == 5120 && n == 576;
     const auto kernel = shared_table ? gate_up_kernel<false, true> : gate_up_kernel<false>;
     kernel<<<grid, 32 * kWarps, (k + (shared_table ? 16 : 0)) * sizeof(float), stream>>>(
         o, reinterpret_cast<const half*>(x.data_ptr()), nullptr, ids.data_ptr<int>(), gate.data_ptr<uint8_t>(),
