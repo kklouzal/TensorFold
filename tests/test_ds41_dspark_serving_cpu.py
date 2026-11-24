@@ -83,12 +83,13 @@ def test_seeded_prompt_frame_and_paused_window_publish_once():
     assert events == [([(2, 128, 4)], [101, 102, 103, 104], [3], 17, 1)]
     e.units = 80
     e.drafter = SimpleNamespace(head=SimpleNamespace(insert_context=lambda *args: events.append(args)))
-    e.target = SimpleNamespace(layers_with_draft_taps=lambda *args: events.append((args[1], args[2].tolist())))
+    e.target = SimpleNamespace(layers_with_draft_taps=lambda *args, tap_owner: events.append(
+        (args[1], args[2].tolist(), tap_owner)))
     rows, taps = torch.arange(1, 4), torch.empty(3, 5)
-    state = {"step": SimpleNamespace(positions=torch.arange(128, 132)), "draft_context": (2, rows, taps)}
+    state = {"step": SimpleNamespace(positions=torch.arange(128, 132)), "draft_context": (2, rows, taps, 7)}
     e._advance_layers(state, 77, None)
     e._advance_layers(state, 80, None)
-    assert events[1:3] == [(77, [1, 2, 3]), (80, [1, 2, 3])]
+    assert events[1:3] == [(77, [1, 2, 3], 7), (80, [1, 2, 3], 7)]
     slots, values, positions = events[3]
     assert slots.tolist() == [2, 2, 2] and positions.tolist() == [129, 130, 131] and values is taps
 

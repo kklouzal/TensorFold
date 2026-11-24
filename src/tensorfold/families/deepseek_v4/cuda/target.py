@@ -63,6 +63,11 @@ class Shard:
     def take(self, x):
         return x[self.first:self.first + self.rows]
 
+    def tail_owner(self, first: int) -> int | None:
+        """Owner of a nonempty, validated contiguous tail, or None if it crosses shards."""
+        last = (self.tokens - 1) // self.size
+        return last if first // self.size == last else None
+
     def padded(self, partial):
         """[world * size, dims] FP32 copy of [tokens, dims] partials, zero rows past ``tokens``."""
         out = torch.empty(self.size * 8, partial.shape[-1], dtype=torch.float32, device=partial.device)
@@ -591,7 +596,7 @@ class Target:
         st.update(hidden=hidden, pre=pre, mix=state, half=half, next=max(st["next"], stop))
 
     def layers_with_draft_taps(self, st: dict, stop: int, tap_rows: torch.Tensor, out: torch.Tensor,
-                               marks: list | None = None) -> None:
+                               marks: list | None = None, *, tap_owner: int | None = None) -> None:
         """Advance an opt-in forward and copy each crossed draft tap into caller-owned FP16 out.
 
         tap_rows names full-step rows in caller order and must agree across the tensor-parallel
@@ -599,7 +604,9 @@ class Target:
         with consecutive columns for layers 37, 38, and 39. This call writes the slices whose attention
         units lie in [st["next"], stop). To fill every slice, use this method for every segment which
         crosses a tap and keep the same rows and output through the last one. Buffers must stay valid,
-        nonaliasing and stream-ordered until consumed. The target keeps no tap state.
+        nonaliasing and stream-ordered until consumed. The engine may supply tap_owner
+        for its validated contiguous prefill tail wholly on one shard of a plain NCCL
+        cohort. All ranks use that same root through every segment. The target keeps no tap state.
         """
         layers = self.w.layers
         if len(layers) <= DRAFT_TAP_LAYERS[-1] or any(
@@ -626,14 +633,16 @@ class Target:
                 # The preceding layer expanded the HC residual in place. Neither this layer's collapse nor
                 # the terminal HC collapse/head projection is part of the trained auxiliary output.
                 hidden = st["hidden"]
-                if shard is None:
-                    selected = hidden.index_select(0, tap_rows)
+                if tap_owner is not None and self.w.rank != tap_owner:
+                    tap = torch.empty((rows, hidden_size), device=self.device, dtype=torch.float16)
                 else:
-                    # Gather only requested FP16 rows, then take the original owner without a sum/round.
-                    local_rows = (tap_rows - shard.first).clamp(0, shard.rows - 1)
-                    selected = hidden.index_select(0, local_rows)
-                tap = selected.mean(1).mul_(2.0 ** -6).half()
-                if shard is not None:
+                    local_rows = tap_rows if shard is None else (tap_rows - shard.first).clamp(0, shard.rows - 1)
+                    tap = hidden.index_select(0, local_rows).mean(1).mul_(2.0 ** -6).half()
+                if tap_owner is not None:
+                    # The owning rank produced the same FP16 slice as the gather path.
+                    self.c.world.broadcast(tap, root=tap_owner)
+                elif shard is not None:
+                    # Take the original owners without summing or rerounding their FP16 rows.
                     gathered = torch.empty((WORLD, rows, hidden_size), device=self.device, dtype=torch.float16)
                     self.c.world.all_gather(tap, gathered)
                     tap = gathered[tap_rows // shard.size, torch.arange(rows, device=self.device)]
