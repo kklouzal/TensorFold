@@ -49,8 +49,15 @@ __device__ __forceinline__ void check_expert(int e, int experts) {
   if (e < -1 || e >= experts) __trap();
 }
 
+template <bool SharedTable>
+__device__ __forceinline__ float coefficient_f16(uint32_t code, const float* table) {
+  if constexpr (SharedTable) return table[code];
+  return float(kE2M1x2[code]);
+}
+
 // Exact FP32 block dot of 16 code bytes with 32 FP32 activations (F16 mode).
-__device__ __forceinline__ float dot_f16(const uint4 w, const float* x) {
+template <bool SharedTable = false>
+__device__ __forceinline__ float dot_f16(const uint4 w, const float* x, const float* table = nullptr) {
   const uint32_t words[4] = {w.x, w.y, w.z, w.w};
   float acc = 0.f;
 #pragma unroll
@@ -59,8 +66,8 @@ __device__ __forceinline__ float dot_f16(const uint4 w, const float* x) {
     for (int j = 0; j < 4; ++j) {
       const uint32_t byte = (words[i] >> (8 * j)) & 0xFF;
       const int e = 8 * i + 2 * j;
-      acc = fmaf(float(kE2M1x2[byte & 15]), x[e], acc);
-      acc = fmaf(float(kE2M1x2[byte >> 4]), x[e + 1], acc);
+      acc = fmaf(coefficient_f16<SharedTable>(byte & 15, table), x[e], acc);
+      acc = fmaf(coefficient_f16<SharedTable>(byte >> 4, table), x[e + 1], acc);
     }
   }
   return acc;
@@ -103,7 +110,7 @@ __global__ void quantize_kernel(Q8F* out, const half* x, int k) {
 }
 
 // out [routes, 2, N] FP16 (gate, up); one warp per output row n of one route.
-template <bool Q8>
+template <bool Q8, bool SharedTable = false>
 __global__ void gate_up_kernel(half* out, const half* x, const Q8F* xq, const int* ids, const uint8_t* gate,
                                const uint8_t* gate_s, const uint8_t* up, const uint8_t* up_s, int n_rows, int k,
                                int top, int experts) {
@@ -125,6 +132,11 @@ __global__ void gate_up_kernel(half* out, const half* x, const Q8F* xq, const in
     fill_lut(lut);
   } else {
     for (int i = threadIdx.x; i < k; i += blockDim.x) smem[i] = __half2float(x[int64_t(m) * k + i]);
+    if constexpr (SharedTable) {
+      // Distinct coefficients use distinct shared-memory banks. Initialize
+      // alongside the input so the existing barrier also publishes the table.
+      if (threadIdx.x < 16) smem[k + threadIdx.x] = float(kE2M1x2[threadIdx.x]);
+    }
   }
   __syncthreads();
   if (n >= n_rows) return;
@@ -145,8 +157,9 @@ __global__ void gate_up_kernel(half* out, const half* x, const Q8F* xq, const in
       ga += float(dot_q8(g4, q, lut)) * (a.d * block_scale(__ldg(gs + b)));
       ua += float(dot_q8(u4, q, lut)) * (a.d * block_scale(__ldg(us + b)));
     } else {
-      ga += dot_f16(g4, smem + b * 32) * block_scale(__ldg(gs + b));
-      ua += dot_f16(u4, smem + b * 32) * block_scale(__ldg(us + b));
+      const float* table = SharedTable ? smem + k : nullptr;
+      ga += dot_f16<SharedTable>(g4, smem + b * 32, table) * block_scale(__ldg(gs + b));
+      ua += dot_f16<SharedTable>(u4, smem + b * 32, table) * block_scale(__ldg(us + b));
     }
   }
   ga = warp_sum(ga);
@@ -326,7 +339,11 @@ void mxfp4_gate_up(torch::Tensor out, const torch::Tensor& x, const torch::Tenso
         gate_s.data_ptr<uint8_t>(), up.data_ptr<uint8_t>(), up_s.data_ptr<uint8_t>(), int(n), int(k), int(top),
         int(experts));
   } else {
-    gate_up_kernel<false><<<grid, 32 * kWarps, k * 4, stream>>>(
+    // The serving head has one five-row proposal tile and 64 local experts
+    // with 576 gate/up rows each at ETP4. Other geometries keep their launch.
+    const bool shared_table = m == 5 && top == 3 && experts == 64 && k == 5120 && n == 576;
+    const auto kernel = shared_table ? gate_up_kernel<false, true> : gate_up_kernel<false>;
+    kernel<<<grid, 32 * kWarps, (k + (shared_table ? 16 : 0)) * sizeof(float), stream>>>(
         o, reinterpret_cast<const half*>(x.data_ptr()), nullptr, ids.data_ptr<int>(), gate.data_ptr<uint8_t>(),
         gate_s.data_ptr<uint8_t>(), up.data_ptr<uint8_t>(), up_s.data_ptr<uint8_t>(), int(n), int(k), int(top),
         int(experts));
