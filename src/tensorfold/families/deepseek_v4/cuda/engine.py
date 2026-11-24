@@ -104,7 +104,7 @@ class DS41Engine:
         if draft_bucket is not None:
             from .graphs import buckets
 
-            if (serve or draft_root is None or self.context != 131_072 or slots != MAX_STREAMS
+            if (draft_root is None or self.context != 131_072 or slots != MAX_STREAMS
                     or type(draft_bucket) is not int or draft_bucket not in buckets(slots)):
                 raise ValueError("fixed DSpark diagnosis requires a supported 32-lane 128K bucket")
             draft_depths = (1, 2, 3, 4, 5)
@@ -362,7 +362,8 @@ class DS41Engine:
             from tensorfold.token_metadata import load_tokenizer
             from ..prompts_v41 import message_points
             self.points = message_points(load_tokenizer(model_dir).token_to_id)
-            self.decoder = Decoder(self)
+            decoder = FixedDraftDecoder if isinstance(self.drafter, FixedDraftOwner) else Decoder
+            self.decoder = decoder(self)
             # Requests beyond --parallel wait in the scheduler's queue; --queue-timeout-s bounds that wait (503 after).
             self.scheduler = Scheduler(self.decoder, max_streams=slots, queue_timeout_s=queue_timeout_s)
             try:
@@ -1407,7 +1408,8 @@ class Decoder(PrefixOwner):
             entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, 1))
             ids.append(token)
         if e.drafter is not None:
-            if (len(live) == 1 and not self.filling and live[0].draft_seed
+            if (not isinstance(e.drafter, FixedDraftOwner)
+                    and len(live) == 1 and not self.filling and live[0].draft_seed
                     and (live[0].cancel is None or not live[0].cancel.is_set())):
                 slot, at, _ = entries[0]
                 draft_rows = e.drafter.depth + 1
@@ -1584,3 +1586,118 @@ class Decoder(PrefixOwner):
         sink.add([nxt], [token], [float(lp[token])], [tops], [topv])
         if hasattr(sink, "origins"):
             sink.origins([nxt], ["prompt-end" if nxt == len(s.prompt) else (0, 1)])
+
+
+class FixedDraftDecoder(Decoder):
+    """Private fixed-depth HTTP witness with no unresolved vector between scheduler turns.
+
+    Prefill keeps priority while any admitted prompt is unfinished. There is
+    no wait for additional requests. Normal admission and retirement can run
+    between turns, so a verify and its complete commit belong to one turn.
+    """
+
+    def __init__(self, engine):
+        super().__init__(engine)
+        self.verify_rounds_by_active = [0] * (engine.drafter.bucket + 1)
+        self.prefill_wait_rounds = 0
+
+    def _has_prefill(self):
+        return bool(self.filling or self.split is not None or self.finishing is not None)
+
+    def _fixed_entries(self, live):
+        from .target import BLOCK
+
+        e = self.e
+        drafter = e.drafter
+        if not 1 <= len(live) <= drafter.bucket:
+            return ()
+        entries = []
+        for s in live:
+            if not s.draft_seed or (s.cancel is not None and s.cancel.is_set()):
+                return ()
+            at = len(s.prompt) + len(s.out) - 1
+            if at + drafter.depth + 1 > min(e.context, len(e.target.pool.owned[s.slot]) * BLOCK):
+                return ()
+            entries.append((s.slot, at, s.out[-1]))
+        return entries
+
+    def _launch(self, live, pending):
+        # The base round may attempt to launch before its decided tokens have
+        # been delivered. A fixed vector is launched only by this class's own
+        # next turn, after the scheduler has processed all retirements.
+        if self._has_prefill():
+            self.prefill_wait_rounds += 1
+            return
+        if not pending and self._fixed_entries(live):
+            return
+        super()._launch(live, pending)
+
+    def round(self):
+        import torch
+
+        self._check()
+        if self.inflight is not None or self._has_prefill():
+            return super().round()
+        live = [s for s in self.streams.values() if not s.done]
+        entries = self._fixed_entries(live)
+        if not entries:
+            return super().round()
+        try:
+            with torch.inference_mode():
+                return self._fixed_round(live, entries)
+        except BaseException as error:
+            self.broken = error
+            raise
+
+    def _fixed_round(self, live, entries):
+        from .dspark_serving import decide
+        from .round_sampling import greedy_tokens
+
+        e = self.e
+        drafter = e.drafter
+        sequence, depth = drafter.next_sequence, drafter.depth
+        width = depth + 1
+        started, done = self._events()
+        started.record()
+        output = e.announce(OP_DRAFT_VERIFY_BATCH, sequence, len(entries),
+                            ids=(value for entry in entries for value in entry))
+        done.record()
+        done.synchronize()
+        self.rounds.add(drafter.bucket, started.elapsed_time(done))
+        choices = greedy_tokens(output.compact[:, :len(entries) * width].cpu(), len(entries) * width)
+        proposals = output.drafts[:len(entries)].tolist()
+        resolved = []
+        for i, (s, (_, _, anchor), drafts) in enumerate(zip(live, entries, proposals, strict=True)):
+            chosen = error = None
+            if not s.done and self.streams.get(s.sid) is s and (s.cancel is None or not s.cancel.is_set()):
+                try:
+                    chosen = decide(choices[i * width:(i + 1) * width], anchor, drafts,
+                                    s.count - len(s.out), self._ends(s))
+                except Exception as failed:  # This owner rolls back while the other decisions remain valid.
+                    error = failed
+            resolved.append((chosen, error))
+
+        # A cancellation observed before the commit owns no target input
+        # rows. The existing transport handles later consumer cancellation.
+        for i, s in enumerate(live):
+            if s.cancel is not None and s.cancel.is_set():
+                resolved[i] = (None, None)
+        e.announce(OP_DRAFT_COMMIT_BATCH, sequence, len(entries),
+                   ids=(value for (slot, _, _), (chosen, _) in zip(entries, resolved, strict=True)
+                        for value in (slot, len(chosen) if chosen is not None else 0)))
+        self.verify_rounds_by_active[len(entries)] += 1
+
+        finished = []
+        for s, (chosen, error), drafts in zip(live, resolved, proposals, strict=True):
+            if s.done or self.streams.get(s.sid) is not s:
+                continue
+            if chosen is None:
+                s.error, s.done, s.finished = error, True, time.perf_counter()
+            else:
+                if len(chosen) <= depth and chosen[-1] == drafts[len(chosen) - 1]:
+                    s.accepted += 1
+                s.counted(width)
+                s.take(chosen, self._ends(s))
+            if s.done:
+                finished.append(s)
+        return finished

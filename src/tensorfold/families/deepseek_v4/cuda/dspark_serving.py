@@ -113,7 +113,7 @@ class DraftOwner:
 
 
 class FixedDraftOwner(DraftOwner):
-    """One diagnostic bucket, one pending vector, no normal scheduler entry.
+    """One diagnostic bucket and one pending vector.
 
     The command owner fences and joins every commit before another target
     command. Discarding a single live slot cannot settle part of a vector.
