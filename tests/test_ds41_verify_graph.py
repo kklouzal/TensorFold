@@ -130,7 +130,10 @@ def test_verify_frame_checked_prefix_commit_and_depth_zero():
 
 @pytest.mark.parametrize("depth", (1, 2, 3, 4, 5))
 def test_fixed_shape_has_two_real_requests_and_one_pad(depth):
+    from tensorfold.families.deepseek_v4.cuda.engine import MAX_TOKENS
+
     engine, head, spec, events = owners(torch.device("cpu"))
+    engine.target.hash_state.max_tokens = MAX_TOKENS
     shape = SpecShape(engine, head, spec, 3, depth, engine.context)
     entries = (VerifyEntry(0, 65, 11), VerifyEntry(2, 14, 31))
     output = shape.run(entries)
