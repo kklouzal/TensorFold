@@ -128,7 +128,7 @@ def test_only_consumed_scores_choose_and_settle_before_stream_delivery(monkeypat
     monkeypatch.setattr(round_sampling, "greedy_tokens", lambda _, n: [
         (11, None), (12, None), (None, ValueError("unconsumed")), (None, ValueError("unconsumed")),
     ])
-    flight = DraftFlight(stream, 4, 10, SimpleNamespace(compact=torch.empty(1), drafts=torch.tensor([[11, 12, 13]])),
+    flight = DraftFlight(stream, 4, 10, torch.empty(1), torch.tensor([[11, 12, 13]]),
                          SimpleNamespace(synchronize=lambda: actions.append("wait")))
     assert d._collect_draft(flight) == [(stream, [11, 12])]
     assert actions == ["wait", (engine.OP_DRAFT_COMMIT, 4, 2)]
@@ -148,7 +148,7 @@ def test_cancelled_flight_does_not_observe_or_count_proposals():
     stream = Stream([99], 5, sid=2, out=[10], cancel=Event())
     d.streams = {2: stream}
     stream.cancel.set()
-    flight = DraftFlight(stream, 4, 10, None, SimpleNamespace(synchronize=lambda: actions.append("wait")))
+    flight = DraftFlight(stream, 4, 10, None, None, SimpleNamespace(synchronize=lambda: actions.append("wait")))
     assert d._collect_draft(flight) == [(stream, None)]
     assert actions == ["wait", (engine.OP_DRAFT_COMMIT, 4, 0)]
     assert stream.done and stream.rounds == stream.drafted == stream.accepted == 0
@@ -204,29 +204,52 @@ def test_ordinary_mixed_fallback_drops_draft_window_eligibility():
     assert not isinstance(d.inflight, DraftFlight)
 
 
-def test_c1_launch_and_retirement_settle_the_owned_slot_first():
+@pytest.mark.parametrize("second_copy_fails", (False, True))
+def test_c1_stages_host_packets_before_settling_the_owned_slot(second_copy_fails):
     e = SimpleNamespace(drafter=SimpleNamespace(depth=5, pending=None), context=256,
                         target=SimpleNamespace(pool=SimpleNamespace(owned={4: [0, 1]})))
     events = []
+    device_compact = object()
+    device_drafts = object()
+    transfer_error = MemoryError("cannot stage proposals")
+
+    def host_buffer(label, expected):
+        def copy_(source, *, non_blocking):
+            assert source is expected and non_blocking
+            events.append(("copy", label))
+            if second_copy_fails and label == "drafts":
+                raise transfer_error
+        return SimpleNamespace(copy_=copy_)
+
+    e.drafter.host_compact = host_buffer("compact", device_compact)
+    e.drafter.host_drafts = host_buffer("drafts", device_drafts)
 
     def announce(op, slot, *args):
         events.append((op, slot, *args))
         e.drafter.pending = slot if op == engine.OP_DRAFT_VERIFY else None
+        if op == engine.OP_DRAFT_VERIFY:
+            return SimpleNamespace(compact=device_compact, drafts=device_drafts)
 
     e.announce = announce
     d = object.__new__(engine.Decoder)
     d.e, d.filling, d._broken = e, [], None
-    fake_event = SimpleNamespace(record=lambda: None)
+    fake_event = SimpleNamespace(record=lambda: events.append(("record",)),
+                                 synchronize=lambda: events.append(("wait",)))
     d._events = lambda: (fake_event, fake_event)
     request = Stream([90] * 80, 32, sid=2, out=[42], st=object())
     request.slot, request.draft_seed = 4, True
     d.streams = {request.sid: request}
     d._launch([request], {})
     assert isinstance(d.inflight, DraftFlight) and e.drafter.pending == 4
+    assert d.inflight.compact is e.drafter.host_compact and d.inflight.drafts is e.drafter.host_drafts
+    expected = [(engine.OP_DRAFT_VERIFY, 4, 80, 42), ("copy", "compact"), ("copy", "drafts"), ("record",)]
+    if second_copy_fails:
+        assert d._collect() == [(request, None)]
+        assert request.error is transfer_error and request.done and request.rounds == 0
+        expected.append(("wait",))
     d.retire_slot = lambda s: events.append(("retire", s.slot, e.drafter.pending))
     d.finish([request])
-    assert events == [(engine.OP_DRAFT_VERIFY, 4, 80, 42), (engine.OP_DRAFT_COMMIT, 4, 0),
-                      ("retire", None, None)]
+    assert events == expected + [(engine.OP_DRAFT_COMMIT, 4, 0), ("retire", None, None)]
 
 
 def test_commit_publication_waits_for_local_fence_and_all_reply_frames(monkeypatch):

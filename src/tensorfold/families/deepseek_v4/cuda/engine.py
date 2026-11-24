@@ -1378,8 +1378,16 @@ class Decoder(PrefixOwner):
                 if at + draft_rows <= min(e.context, len(e.target.pool.owned[slot]) * BLOCK):
                     _, done = self._events()
                     result = e.announce(OP_DRAFT_VERIFY, slot, at, ids[0])
+                    compact, drafts = e.drafter.host_compact, e.drafter.host_drafts
+                    transfer_error = None
+                    try:
+                        compact.copy_(result.compact, non_blocking=True)
+                        drafts.copy_(result.drafts, non_blocking=True)
+                    except Exception as error:
+                        transfer_error = error
+                    # Even a partial transfer settles on this fence before either buffer is reused.
                     done.record()
-                    self.inflight = DraftFlight(live[0], slot, ids[0], result, done)
+                    self.inflight = DraftFlight(live[0], slot, ids[0], compact, drafts, done, transfer_error)
                     return
             for s in live:
                 # Ordinary decode does not collect draft taps. A stream that
@@ -1494,8 +1502,10 @@ class Decoder(PrefixOwner):
             return [(s, None)]
         depth = e.drafter.depth
         try:
-            choices = greedy_tokens(flight.output.compact.cpu(), depth + 1)
-            drafts = flight.output.drafts[0].tolist()
+            if flight.transfer_error is not None:
+                raise flight.transfer_error
+            choices = greedy_tokens(flight.compact, depth + 1)
+            drafts = flight.drafts[0].tolist()
             chosen = decide(choices, flight.anchor, drafts, s.count - len(s.out), self._ends(s))
         except Exception as error:          # noqa: BLE001 (this request fails alone after rollback)
             e.announce(OP_DRAFT_COMMIT, flight.slot, 0)

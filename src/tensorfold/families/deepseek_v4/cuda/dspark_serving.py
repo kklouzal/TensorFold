@@ -9,8 +9,10 @@ class DraftFlight:
     stream: object
     slot: int
     anchor: int
-    output: object
+    compact: object
+    drafts: object
     done: object
+    transfer_error: Exception | None = None
 
 
 def load_weights(root, rank, world, device):
@@ -79,6 +81,10 @@ class DraftOwner:
         # staged row-view ABI used by the verify shape's warm-up.
         self.spec.commit(self._slot, self._count)
         self.shape.capture(torch.cuda.graph_pool_handle(), torch.cuda.Stream())
+        if engine.rank == 0:
+            # One serving flight can own these buffers. Engine close drains CUDA before releasing them.
+            self.host_compact = torch.empty_like(self.shape.compact, device="cpu", pin_memory=True)
+            self.host_drafts = torch.empty((1, depth), dtype=torch.int64, device="cpu", pin_memory=True)
 
     def verify(self, slot, position, anchor):
         from .dspark_graph import VerifyEntry
