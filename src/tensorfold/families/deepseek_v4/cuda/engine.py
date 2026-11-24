@@ -107,7 +107,7 @@ class DS41Engine:
             if (serve or draft_root is None or self.context != 131_072 or slots != MAX_STREAMS
                     or type(draft_bucket) is not int or draft_bucket not in buckets(slots)):
                 raise ValueError("fixed DSpark diagnosis requires a supported 32-lane 128K bucket")
-            draft_depths = (1, 3, 4, 5)
+            draft_depths = (1, 2, 3, 4, 5)
         if draft_root is not None and (
                 type(draft_depth) is not int or draft_depth not in draft_depths or not rotorquant or not graphs
                 or min(max_tokens, self.context) < (draft_bucket or 1) * (draft_depth + 1)

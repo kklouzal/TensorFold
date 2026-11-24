@@ -371,17 +371,18 @@ def test_fixed_single_owner_uses_same_verify_inputs_and_commit_as_scalar(count):
     assert fixed.pending is scalar.pending is None
 
 
-def test_fixed_vector_acknowledges_complete_frame_after_fence(monkeypatch):
+@pytest.mark.parametrize("depth", (1, 2, 3, 4, 5))
+def test_fixed_vector_acknowledges_complete_frame_after_fence(monkeypatch, depth):
     import array
 
     e = object.__new__(engine.DS41Engine)
     e.rank, e.world = 0, 8
     events = []
-    e.drafter = _fixed_protocol_owner(events)
+    e.drafter = _fixed_protocol_owner(events, depth=depth)
     monkeypatch.setattr(torch.cuda, "current_stream",
                         lambda: SimpleNamespace(synchronize=lambda: events.append("device-fence")))
     verify = (4, 127, 9, 1, 256, 8)
-    decisions = (4, 3, 1, 0)
+    decisions = (4, depth + 1, 1, 0)
     frame = engine._HEAD.pack(engine.OP_DRAFT_COMMIT_BATCH, 0, 2, 0, 0) + array.array("i", decisions).tobytes()
 
     def replies():
@@ -398,7 +399,7 @@ def test_fixed_vector_acknowledges_complete_frame_after_fence(monkeypatch):
     with pytest.raises(RuntimeError, match="settle before another target command"):
         e._run(engine.OP_DETACH, 1, 0, 0, 0, [])
     e.announce(engine.OP_DRAFT_COMMIT_BATCH, 0, 2, ids=decisions)
-    assert events[-4:] == [("send", frame), ("commit", [4, 1, 7], [3, 0, -1]), "device-fence", "join"]
+    assert events[-4:] == [("send", frame), ("commit", [4, 1, 7], [depth + 1, 0, -1]), "device-fence", "join"]
 
     # Every follower independently fences before echoing the identical vector.
     e.rank = 6
@@ -409,4 +410,4 @@ def test_fixed_vector_acknowledges_complete_frame_after_fence(monkeypatch):
         e._run(engine.OP_DRAFT_COMMIT_BATCH, 1, 2, 0, 0, list(decisions[:-1]))
     assert e.drafter.pending == (1, (4, 1))
     e._run(engine.OP_DRAFT_COMMIT_BATCH, 1, 2, 0, 0, list(decisions))
-    assert events[-3:] == [("commit", [4, 1, 7], [3, 0, -1]), "device-fence", ("ack", follower_frame)]
+    assert events[-3:] == [("commit", [4, 1, 7], [depth + 1, 0, -1]), "device-fence", ("ack", follower_frame)]

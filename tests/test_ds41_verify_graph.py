@@ -128,8 +128,7 @@ def test_verify_frame_checked_prefix_commit_and_depth_zero():
     inspect(serial, output, head, [[31]], [[14]])
 
 
-
-@pytest.mark.parametrize("depth", (1, 3, 4, 5))
+@pytest.mark.parametrize("depth", (1, 2, 3, 4, 5))
 def test_fixed_shape_has_two_real_requests_and_one_pad(depth):
     engine, head, spec, events = owners(torch.device("cpu"))
     shape = SpecShape(engine, head, spec, 3, depth, engine.context)
@@ -139,6 +138,18 @@ def test_fixed_shape_has_two_real_requests_and_one_pad(depth):
             [list(range(65, 66 + depth)), list(range(14, 15 + depth))])
     assert output.drafts.shape == (3, depth)
     assert events[0] == ("draft", depth)
+
+
+def test_fixed_bucket_coverage_for_every_active_count():
+    from tensorfold.families.deepseek_v4.cuda.graphs import DecodeGraphs, buckets, shape_keys
+
+    graphs = DecodeGraphs.__new__(DecodeGraphs)
+    graphs.sizes = buckets(32)
+    capture_keys = set(shape_keys(32, 131_072))
+    expected_buckets = [*range(1, 17), *([24] * 8), *([32] * 8)]
+    for active, expected in enumerate(expected_buckets, 1):
+        bucket = graphs.bucket(active)
+        assert bucket == expected and (bucket, 131_072) in capture_keys
 
 
 def test_verify_uses_the_installed_embedding_when_requested(monkeypatch):
