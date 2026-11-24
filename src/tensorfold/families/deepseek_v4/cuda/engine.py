@@ -919,21 +919,31 @@ class DS41Engine:
         if self._closed:
             return
         self._closed = True
-        if isinstance(self.drafter, FixedDraftOwner) and self.drafter.pending is not None:
-            if self.rank != 0:
-                raise RuntimeError("fixed DSpark follower stopped with an unresolved vector")
-            sequence, slots = self.drafter.pending
-            self.announce(OP_DRAFT_COMMIT_BATCH, sequence, len(slots),
-                          ids=tuple(value for slot in slots for value in (slot, 0)))
+        fixed = isinstance(self.drafter, FixedDraftOwner)
         if self.rank == 0:
             def stop():
                 self.pipes.send(_HEAD.pack(OP_STOP, 0, 0, 0, 0))
 
             if self.scheduler is None:
+                if fixed and self.drafter.pending is not None:
+                    # The direct diagnostic owns submission on this thread.
+                    sequence, slots = self.drafter.pending
+                    self.announce(OP_DRAFT_COMMIT_BATCH, sequence, len(slots),
+                                  ids=tuple(value for slot in slots for value in (slot, 0)))
+                stop()
+            elif fixed:
+                # Only the scheduler owns serving frames and their device
+                # stream. Join it before reading the vector or sending STOP.
+                self.scheduler.close()
+                if self.drafter.pending is not None:
+                    raise RuntimeError("fixed DSpark scheduler stopped with an unresolved vector")
+                self.scheduler = None
                 stop()
             else:
                 finish((self.scheduler.close, stop))
                 self.scheduler = None
+        elif fixed and self.drafter.pending is not None:
+            raise RuntimeError("fixed DSpark follower stopped with an unresolved vector")
         # The last request can stop after a successor graph was already queued. Host worker exit and OP_STOP
         # only establish that no more work will be issued. Each rank fences its outstanding users of Engram
         # before destroying their graphs and unregistering the table. A failed fence leaves the mapping owned.

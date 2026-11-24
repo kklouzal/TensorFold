@@ -537,3 +537,38 @@ def test_fixed_serving_ack_failure_poisoned_before_any_publication(monkeypatch):
         d.round()
     assert d.broken is error.value and events[-1] == "notify"
     assert s.out == [9] and s.rounds == 0 and d.verify_rounds_by_active == [0, 0, 0, 0]
+
+
+@pytest.mark.parametrize("mode", ("serving", "unresolved", "direct"))
+def test_fixed_close_joins_http_owner_before_stop_and_keeps_direct_rollback(monkeypatch, mode):
+    events = []
+    e = object.__new__(engine.DS41Engine)
+    e.rank, e._closed, e.graphs, e.engram = 0, False, object(), None
+    e.drafter = _fixed_protocol_owner(events)
+    e.drafter.pending = (2, (4, 1))
+    e.pipes = SimpleNamespace(send=lambda frame: events.append(("stop", engine._HEAD.unpack(frame))))
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: events.append("fence"))
+
+    def join():
+        assert e.drafter.pending == (2, (4, 1)) and not events
+        events.append("join")
+        if mode == "serving":
+            e.drafter.pending = None
+
+    def announce(op, sequence, active, *, ids):
+        assert mode == "direct" and (op, sequence, active) == (engine.OP_DRAFT_COMMIT_BATCH, 2, 2)
+        assert tuple(ids) == (4, 0, 1, 0)
+        events.append("direct-commit")
+        e.drafter.pending = None
+
+    e.announce = announce
+    e.scheduler = None if mode == "direct" else SimpleNamespace(close=join)
+    if mode == "unresolved":
+        with pytest.raises(RuntimeError, match="scheduler stopped with an unresolved vector"):
+            e.close()
+        assert events == ["join"] and e.graphs is not None and e.drafter.pending is not None
+    else:
+        e.close()
+        before = "direct-commit" if mode == "direct" else "join"
+        assert events == [before, ("stop", (engine.OP_STOP, 0, 0, 0, 0)), "fence"]
+        assert e.drafter is e.graphs is None
