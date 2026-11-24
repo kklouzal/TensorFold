@@ -255,3 +255,28 @@ def test_captured_shape_replays_changed_live_slots_and_commits_once():
         assert events == [("commit", [2, 5, 5, 5], [2, -1, -1, -1])]
         assert first.compact.data_ptr() == second.compact.data_ptr()
         assert first.local_logits.data_ptr() == second.local_logits.data_ptr()
+
+
+@pytest.mark.parametrize(("fmt", "depth", "prepared", "project_prefix"), [
+    (1, 3, True, True), (4, 3, True, False), (1, 5, True, False), (1, 3, False, False),
+])
+def test_verify_only_requests_prefix_for_installed_q5k_d3(fmt, depth, prepared, project_prefix):
+    from tensorfold.cuda.sm70.ds41_dense import Group
+    from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
+
+    engine, stand_in, spec, _ = owners(torch.device("cpu"))
+    head = DSparkHead.__new__(DSparkHead)
+    head.device = torch.device("cuda")
+    head.w = SimpleNamespace(layout=SimpleNamespace(world=8))
+    head.ring = stand_in.ring
+    head.insert_context = stand_in.insert_context
+    engine.target.w.head = Group.__new__(Group)
+    engine.target.w.head.members = [SimpleNamespace(fmt=fmt)]
+
+    def draft(anchors, positions, owners, embed, project, **options):
+        assert options == ({"depth": depth, "_project_prefix": True} if project_prefix else {"depth": depth})
+        return stand_in.draft(anchors, positions, owners, engine.target.embed, project, depth=depth)
+
+    head.draft = draft
+    shape = SpecShape(engine, head, spec, 1, depth, engine.context, use_prepared_embedding=prepared)
+    assert shape.run([VerifyEntry(0, 65, 11)]).drafts.tolist() == [list(range(12, 12 + depth))]

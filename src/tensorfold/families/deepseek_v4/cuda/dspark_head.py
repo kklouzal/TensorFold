@@ -342,18 +342,25 @@ class DSparkHead:
                                                  gather, self.w.layout.world)
         return self._markov_sharded
 
-    def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK):
+    def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, _project_prefix=False):
         """Greedy drafts int64 [B, depth] (positions p+1 .. p+depth), graph-capturable.
 
-        Depth is fixed for the graph and shared by every rank. The bidirectional forward and target head retain
-        all five rows per request. Only the sequential Markov steps are limited to the requested prefix.
-        ``head(fp16 [B*5, 5120]) -> FP32 [B*5, V_local]`` is this rank's vocabulary shard of the target head.
+        Depth is fixed for the graph and shared by every rank. Bidirectional forward and final normalization
+        retain all five rows per request. A generic head callable still receives all five rows. The installed
+        single-request Q5_K D3 shape may project only the first three normalized rows: both row counts use the
+        same native eight-row tile and each row's projection is independent.
         """
         if type(depth) is not int or not 1 <= depth <= dw.BLOCK:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {dw.BLOCK}]")
         b = anchors.shape[0]
+        if _project_prefix and (b != 1 or depth != 3):
+            raise ValueError("the installed DSpark prefix projection requires a single D3 request")
         h = self.forward(anchors, anchor_pos, slots, embed)
-        base = head(self.head_input(h)).view(b, dw.BLOCK, -1)
+        normalized = self.head_input(h)
+        rows = depth if _project_prefix else dw.BLOCK
+        if _project_prefix:
+            normalized = normalized[:rows]
+        base = head(normalized).view(b, rows, -1)
         markov = self._sharded()
         tokens = torch.empty(b, depth, dtype=torch.int64, device=self.device)
         prev = anchors

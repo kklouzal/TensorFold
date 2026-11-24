@@ -8,7 +8,7 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
-from .dspark_head import RING
+from .dspark_head import RING, DSparkHead
 from .dspark_weights import BLOCK as DRAFT_BLOCK, HEAD_DIM, TAPS
 from .graphs import shape_keys
 from .round_sampling import compact_packet
@@ -68,6 +68,14 @@ class SpecShape:
             raise ValueError("DSpark verify rows exceed the shape's scratch ring or target budget")
         self.engine, self.target, self.head, self.spec = engine, target, head, spec
         self._embed = None if use_prepared_embedding or depth == 0 else target.embed
+        self._draft_options = {"depth": depth}
+        if (use_prepared_embedding and bucket == 1 and depth == 3 and isinstance(head, DSparkHead)
+                and head.device.type == "cuda" and head.w.layout.world == 8):
+            from tensorfold.cuda.sm70.ds41_dense import Group, Q5K
+
+            weight = target.w.head
+            if isinstance(weight, Group) and len(weight.members) == 1 and weight.members[0].fmt == Q5K:
+                self._draft_options["_project_prefix"] = True
         self.bucket, self.depth, self.index_context = bucket, depth, index_context
         self.rows = rows
         self.scratch = engine.slots - 1
@@ -157,7 +165,7 @@ class SpecShape:
         step.req_slot[:self.bucket].copy_(slots)
         step.valid.copy_((slots != self.scratch).repeat_interleave(self.rows))
         if self.depth:
-            drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth)
+            drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, **self._draft_options)
             step.ids.copy_(torch.cat((anchors[:, None], drafts), 1).reshape(-1))
         else:
             drafts = self.empty_drafts

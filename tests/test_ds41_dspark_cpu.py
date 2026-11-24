@@ -262,3 +262,43 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
         with pytest.raises(ValueError, match="DSpark draft depth must be an integer"):
             state.draft(*args, depth=depth)
     assert not calls
+
+
+def test_installed_d3_prefix_projection_keeps_all_hidden_and_normalized_rows():
+    from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
+
+    state = DSparkHead.__new__(DSparkHead)
+    state.device = torch.device("cpu")
+    state.w = SimpleNamespace(norm=object())
+    anchors = torch.tensor([7])
+    hidden = torch.arange(dw.BLOCK * dw.HIDDEN, dtype=torch.float32).view(dw.BLOCK, dw.HIDDEN)
+    calls = []
+
+    def forward(*args):
+        calls.append(("forward", len(args)))
+        return hidden
+
+    def normalize(value, weight):
+        assert value is hidden and weight is state.w.norm
+        calls.append(("normalize", value.shape[0]))
+        return value
+
+    def project(rows):
+        assert rows.dtype == torch.float16 and rows.is_contiguous()
+        calls.append(("project", rows.shape[0]))
+        assert torch.equal(rows, hidden[:rows.shape[0]].half())
+        return rows[:, :2].float().contiguous()
+
+    state.forward = forward
+    state._norm = normalize
+    state._sharded = lambda: SimpleNamespace(step=lambda rows, prev: rows[:, 0].long() + prev)
+    args = (anchors, anchors, anchors, None, project)
+    full = state.draft(*args, depth=3)
+    assert calls == [("forward", 4), ("normalize", 5), ("project", 5)]
+    calls.clear()
+    assert torch.equal(state.draft(*args, depth=3, _project_prefix=True), full)
+    assert calls == [("forward", 4), ("normalize", 5), ("project", 3)]
+    calls.clear()
+    with pytest.raises(ValueError, match="single D3 request"):
+        state.draft(*args, depth=5, _project_prefix=True)
+    assert calls == []
