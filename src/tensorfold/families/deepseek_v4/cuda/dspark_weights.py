@@ -188,8 +188,8 @@ class TensorAudit:
 
 
 def audit_fp16(name: str, source: str, exact: torch.Tensor, *,
-               keep_widened: bool = False) -> tuple[torch.Tensor, TensorAudit]:
-    """Audit FP16 rounding and optionally retain the exact widening used by the audit."""
+               widened_out: torch.Tensor | None = None) -> tuple[torch.Tensor, TensorAudit]:
+    """Audit FP16 rounding, optionally retaining its widening in owned FP32 storage of the same shape."""
     half = exact.half()
     a = TensorAudit(name, source, "F16", exact.numel())
     magnitude = exact.abs()
@@ -197,7 +197,7 @@ def audit_fp16(name: str, source: str, exact: torch.Tensor, *,
     a.nonzero = int(nz.sum())
     a.max_abs = float(magnitude.max()) if exact.numel() else 0.0
     a.min_abs_nonzero = float(magnitude[nz].min()) if a.nonzero else 0.0
-    back = half.float()
+    back = half.float() if widened_out is None else widened_out.copy_(half)
     a.overflow = int((torch.isinf(back) & torch.isfinite(exact)).sum())
     a.flushed = int((nz & (back == 0)).sum())
     a.subnormal = int((nz & (back != 0) & (back.abs() < FP16_MIN_NORMAL)).sum())
@@ -208,7 +208,7 @@ def audit_fp16(name: str, source: str, exact: torch.Tensor, *,
         rel = torch.where(torch.isinf(back), torch.full_like(rel, float("inf")), rel)
         at = int(rel.flatten().argmax())
         a.worst_rel, a.worst_value = float(rel.flatten()[at]), float(exact.flatten()[at])
-    return (back if keep_widened else half), a
+    return (half if widened_out is None else back), a
 
 
 @dataclass
@@ -362,8 +362,10 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
     def dense(name, rows=None, cols=None, *, keep_widened=False):
         shape = _DENSE_SHAPES[name.split(".", 2)[2]]
         codes, scales = _dense_fp8_arrays(ck, name, shape, None if audit_only else rows, None if audit_only else cols)
+        # Reserve the long-lived bank before its large decoding temporaries.
+        widened = torch.empty(codes.shape, dtype=torch.float32, device=device) if keep_widened else None
         bank, a = audit_fp16(name, "F8_E4M3", fp8_block_decode(codes, scales, "cpu" if audit_only else device),
-                             keep_widened=keep_widened)
+                             widened_out=widened)
         audit.add(a)
         if not math.isfinite(a.max_abs):
             raise ValueError(f"{name}: nonfinite values after FP8 decode; FP16 bank refused")
