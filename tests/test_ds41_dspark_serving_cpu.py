@@ -411,3 +411,126 @@ def test_fixed_vector_acknowledges_complete_frame_after_fence(monkeypatch, depth
     assert e.drafter.pending == (1, (4, 1))
     e._run(engine.OP_DRAFT_COMMIT_BATCH, 1, 2, 0, 0, list(decisions))
     assert events[-3:] == [("commit", [4, 1, 7], [depth + 1, 0, -1]), "device-fence", ("ack", follower_frame)]
+
+
+def _fixed_decoder(events):
+    d = object.__new__(engine.FixedDraftDecoder)
+    d.e = SimpleNamespace(drafter=_fixed_protocol_owner(events), context=131072,
+                          target=SimpleNamespace(pool=SimpleNamespace(owned={4: [0, 1], 1: [2, 3]})))
+    d._broken = None
+    d.inflight = d.split = d.finishing = None
+    d.filling = []
+    d.eos = (12,)
+    r = Stream([90] * 80, 6, sid=10, out=[9], cancel=Event())
+    s = Stream([91] * 90, 9, sid=11, out=[8], cancel=Event())
+    r.slot, s.slot = 4, 1
+    r.draft_seed = s.draft_seed = True
+    d.streams = {r.sid: r, s.sid: s}
+    d.verify_rounds_by_active = [0] * 4
+    d.prefill_wait_rounds = 0
+    event = SimpleNamespace(record=lambda: None, synchronize=lambda: events.append("scores-ready"),
+                            elapsed_time=lambda _: 2.0)
+    d._events = lambda: (event, event)
+    d.rounds = SimpleNamespace(add=lambda bucket, duration: events.append(("cost", bucket, duration)))
+    return d, r, s
+
+
+@pytest.mark.parametrize("ending", ("eos", "cap"))
+@pytest.mark.parametrize("second", ("cancel", "reachable-error"))
+def test_fixed_serving_commits_each_owner_before_publication(ending, second):
+    events = []
+    d, r, s = _fixed_decoder(events)
+    if ending == "cap":
+        r.count, r.stop_eos = 3, False
+    else:
+        s.stop_eos = False
+    drafts = torch.tensor([[11, 12, 13], [21, 22, 23], [0, 0, 0]])
+    packet = torch.zeros((8, 12, 3))
+    packet[:, :, 1] = torch.tensor([11, 12, 79, 80, 21, 22, 23, 24, 1, 1, 1, 1])
+    packet[5, 2, 2] = 1  # After A's EOS/cap, this target score is unreachable.
+    if second == "reachable-error":
+        packet[5, 4, 2] = 1
+
+    def announce(op, sequence, active, *, ids):
+        values = tuple(ids)
+        if op == engine.OP_DRAFT_VERIFY_BATCH:
+            assert (sequence, active, values) == (0, 2, (4, 80, 9, 1, 90, 8))
+            d.e.drafter.pending = (0, (4, 1))
+            if second == "cancel":
+                s.cancel.set()
+            events.append("launch")
+            return SimpleNamespace(compact=packet, drafts=drafts)
+        assert op == engine.OP_DRAFT_COMMIT_BATCH
+        assert (sequence, active, values) == (0, 2, (4, 2, 1, 0))
+        assert r.rounds == s.rounds == 0 and not r.done and not s.done
+        assert d.e.drafter.pending is not None
+        d.e.drafter.pending = None
+        events.append("seven-acks")
+
+    d.e.announce = announce
+
+    def emit(values):
+        assert d.e.drafter.pending is None and "seven-acks" in events
+        events.append(("publish", values))
+
+    r.emit = emit
+    s.emit = lambda values: pytest.fail(f"retired owner published {values}")
+    assert d.round() == [r, s]
+    assert d.inflight is None and d.e.drafter.pending is None
+    assert events == ["launch", "scores-ready", ("cost", 3, 2.0), "seven-acks", ("publish", [11, 12])]
+    assert r.done and (r.out, r.rounds, r.accepted, r.drafted, r.min_rows) == ([9, 11, 12], 1, 2, 3, 4)
+    assert s.done and (s.out, s.rounds, s.accepted) == ([8], 0, 0)
+    assert (s.error is not None) == (second == "reachable-error")
+    assert d.verify_rounds_by_active == [0, 0, 1, 0]
+
+
+def test_fixed_serving_defers_only_for_admitted_prefill_and_retires_cancelled_peer(monkeypatch):
+    events = []
+    d, r, s = _fixed_decoder(events)
+    monkeypatch.setattr(engine.Decoder, "round", lambda self: events.append("ordinary-round") or [])
+    monkeypatch.setattr(engine.Decoder, "_launch", lambda self, live, pending: events.append(("ordinary-launch", live)))
+    d.e.announce = lambda *args, **kwargs: pytest.fail("issued a vector while prefill or cancellation was pending")
+
+    d.filling.append(object())
+    d._launch([r, s], {})
+    assert events == [] and d.prefill_wait_rounds == 1 and r.draft_seed and s.draft_seed
+    assert d.round() == [] and events == ["ordinary-round"]
+    d.filling.clear()
+
+    s.cancel.set()
+    assert d.round() == [s] and s.done and r.draft_seed
+    assert d._fixed_entries([r]) == [(4, 80, 9)]
+    # The one remaining peer needs no synthetic additional admission.
+    d._fixed_round = lambda live, entries: events.append(("active", len(entries))) or []
+    assert d.round() == [] and events[-1] == ("active", 1)
+
+    # Near-boundary W4 does not fit the existing physical allocation.
+    d.e.target.pool.owned[r.slot] = [0]
+    d._launch([r], {})
+    assert events[-1] == ("ordinary-launch", [r])
+
+
+def test_fixed_serving_ack_failure_poisoned_before_any_publication(monkeypatch):
+    from tensorfold.cuda import cohort
+
+    events = []
+    d, s, _ = _fixed_decoder(events)
+    d.streams = {s.sid: s}
+    monkeypatch.setattr(cohort, "notify_failure", lambda: events.append("notify"))
+    s.emit = lambda _: pytest.fail("failed commit published an output")
+    packet = torch.zeros((8, 12, 3))
+    packet[:, :4, 1] = torch.tensor([11, 12, 13, 14])
+
+    def announce(op, sequence, active, *, ids):
+        assert (sequence, active) == (0, 1)
+        if op == engine.OP_DRAFT_VERIFY_BATCH:
+            assert tuple(ids) == (4, 80, 9)
+            return SimpleNamespace(compact=packet, drafts=torch.tensor([[11, 12, 13]]))
+        assert op == engine.OP_DRAFT_COMMIT_BATCH and tuple(ids) == (4, 2)
+        raise RuntimeError("bad vector ACK")
+
+    d.e.announce = announce
+    with pytest.raises(RuntimeError, match="bad vector ACK") as error:
+        d.round()
+    assert d.broken is error.value and events[-1] == "notify"
+    assert s.out == [9] and s.rounds == 0 and d.verify_rounds_by_active == [0, 0, 0, 0]

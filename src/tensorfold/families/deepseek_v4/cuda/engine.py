@@ -1613,7 +1613,7 @@ class FixedDraftDecoder(Decoder):
             return ()
         entries = []
         for s in live:
-            if not s.draft_seed or (s.cancel is not None and s.cancel.is_set()):
+            if not s.draft_seed:
                 return ()
             at = len(s.prompt) + len(s.out) - 1
             if at + drafter.depth + 1 > min(e.context, len(e.target.pool.owned[s.slot]) * BLOCK):
@@ -1636,9 +1636,17 @@ class FixedDraftDecoder(Decoder):
         import torch
 
         self._check()
-        if self.inflight is not None or self._has_prefill():
+        if self.inflight is not None:
             return super().round()
         live = [s for s in self.streams.values() if not s.done]
+        cancelled = [s for s in live if s.cancel is not None and s.cancel.is_set()]
+        if cancelled:
+            now = time.perf_counter()
+            for s in cancelled:
+                s.done, s.finished = True, now
+            return cancelled
+        if self._has_prefill():
+            return super().round()
         entries = self._fixed_entries(live)
         if not entries:
             return super().round()
