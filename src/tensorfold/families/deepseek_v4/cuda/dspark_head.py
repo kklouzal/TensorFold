@@ -22,7 +22,7 @@ Equations (upstream):
   (lowest index on ties). Confidence logit_j = ``w_conf . cat(h_j, embed(prev_j))``.
 TensorFold changes, recorded:
 - TP8 dense/attention (8 heads, 1 output group per rank) and ETP4 x EP2 experts instead of TP4; every cross-rank sum
-  in FP32 (``Comm.sum``). On stage 0 with FP16 expert activations, the routed expert slots and shared branch
+  in FP32 (``Comm.sum``). On stages 0 and 1 with FP16 expert activations, the routed expert slots and shared branch
   use separate planes in one all-reduce so their complete-output FP16 rounding boundaries remain independent.
 - Window: a per-slot ring [slots, 3, 256, 512] FP16 indexed by position mod 256 instead of the paged draft cache
   (same rows; reads p-128..p-1 only). Rows of rejected positions may stay in the ring: they lie at >= p and are
@@ -246,7 +246,7 @@ class DSparkHead:
         local = ids - self.first
         mine = (local >= 0) & (local < self.local)
         local = torch.where(mine, local, torch.full_like(local, -1)).to(torch.int32).contiguous()
-        if s.index == 0 and self.w.layout.world == 8 and not self.q8:
+        if s.index in (0, 1) and self.w.layout.world == 8 and not self.q8:
             partials = torch.empty((dw.TOP_K + 1, x.shape[0], s.exp_down.shape[1]), dtype=torch.float32,
                                    device=x.device)
             mx.experts_partials(x.contiguous(), local, s.exp_gate, s.exp_gate_scale, s.exp_up, s.exp_up_scale,
