@@ -190,6 +190,15 @@ def _split_sinkhorn(
     tl.store(comb + row * 16 + location, value)
 
 
+def sinkhorn_mixes(mixes, scale, base, eps, iters):
+    rows = mixes.shape[0]
+    pre = torch.empty((rows, 4), device=mixes.device, dtype=torch.float32)
+    post = torch.empty_like(pre)
+    comb = torch.empty((rows, 4, 4), device=mixes.device, dtype=torch.float32)
+    _split_sinkhorn[(rows,)](mixes, scale, base, pre, post, comb, EPS=eps, ITERS=iters, enable_fp_fusion=False)
+    return pre, post, comb
+
+
 def hc_mixes(residual, fn, scale, base, *, norm_eps=1e-20, hc_eps=1e-6, iters=20):
     if (
         residual.ndim != 3

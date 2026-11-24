@@ -45,9 +45,13 @@ def _qdq(x):
     return (codes.float() * scale).view(x.shape).half()
 
 
-def mixes(residual, fn, scale, base, *, iters=20, eps=1e-6):
+def mixes(residual, fn, scale, base, *, iters=20, eps=1e-6, fused_sinkhorn=False):
     flat = residual.flatten(1)
     mixed = (flat @ fn.t()) * torch.rsqrt(flat.square().mean(-1, keepdim=True) + EPS)
+    if fused_sinkhorn:
+        from .kernels.mhc import sinkhorn_mixes
+
+        return sinkhorn_mixes(mixed, scale, base, eps, iters)
     pre = torch.sigmoid(mixed[:, :4] * scale[0] + base[:4]) + eps
     post = 2 * torch.sigmoid(mixed[:, 4:8] * scale[1] + base[4:8])
     comb = torch.softmax((mixed[:, 8:] * scale[2] + base[8:]).view(-1, 4, 4), -1)

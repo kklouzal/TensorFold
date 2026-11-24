@@ -137,13 +137,10 @@ class DSparkHead:
     @classmethod
     def _mixes(cls, hidden, fn, scale, base, hc_eps=1e-6, iters=20):
         """``hc_mixes`` with the row-kernel projection."""
-        from .kernels.mhc import _split_sinkhorn
-        m = hidden.shape[0]
+        from .kernels.mhc import sinkhorn_mixes
+
         mixes = cls._projection(hidden.flatten(1), fn, normalized=True)
-        pre = torch.empty(m, 4, device=hidden.device, dtype=torch.float32)
-        post, comb = torch.empty_like(pre), torch.empty(m, 4, 4, device=hidden.device, dtype=torch.float32)
-        _split_sinkhorn[(m,)](mixes, scale, base, pre, post, comb, EPS=hc_eps, ITERS=iters, enable_fp_fusion=False)
-        return pre, post, comb
+        return sinkhorn_mixes(mixes, scale, base, hc_eps, iters)
 
     @staticmethod
     def _linear(x, weight):
@@ -248,8 +245,10 @@ class DSparkHead:
     def _first_stage(self, s, hidden, positions, previous_pre, slots, anchor_pos):
         hc = s.hc
         blocks = hidden.split(dw.BLOCK)
+        fused_sinkhorn = self.w.layout.world == 8
         pre, post, comb = zip(*(
-            stage0.mixes(block, hc["attn_fn"], hc["attn_scale"], hc["attn_base"]) for block in blocks
+            stage0.mixes(block, hc["attn_fn"], hc["attn_scale"], hc["attn_base"], fused_sinkhorn=fused_sinkhorn)
+            for block in blocks
         ), strict=True)
         inputs = [stage0.collapse(block, prev, s.attn_norm)
                   for block, prev in zip(blocks, previous_pre.split(dw.BLOCK), strict=True)]
@@ -260,7 +259,8 @@ class DSparkHead:
         ]
 
         next_pre, post, comb = zip(*(
-            stage0.mixes(block, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"]) for block in after_attention
+            stage0.mixes(block, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"], fused_sinkhorn=fused_sinkhorn)
+            for block in after_attention
         ), strict=True)
         inputs = torch.cat([stage0.collapse(block, mix, s.ffn_norm)
                             for block, mix in zip(after_attention, pre, strict=True)])
