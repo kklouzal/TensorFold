@@ -27,20 +27,20 @@ def _split_rotate(value, valid, *, inverse=False):
     return native.rotate(source, torch.empty_like(source), codec=11, inverse=inverse, trap_on_error=True)
 
 
-def _split_short_window_rope(value, positions, table, weight, eps):
-    from tensorfold.families.deepseek_v4.cuda.kernels.norm import _short_rms
+def _split_window_rope(value, positions, table, weight, eps):
+    from tensorfold.families.deepseek_v4.cuda.kernels.norm import _prefill_rms, _short_rms
     from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope
 
     normalized = torch.empty_like(value)
-    _short_rms[(value.shape[0],)](value, weight, normalized, H=512, EPS=eps, BLOCK=512,
-                                num_warps=4, enable_fp_fusion=False)
+    kernel, warps = (_short_rms, 4) if value.shape[0] <= 64 else (_prefill_rms, 1)
+    kernel[(value.shape[0],)](value, weight, normalized, H=512, EPS=eps, BLOCK=512,
+                            num_warps=warps, enable_fp_fusion=False)
     return apply_rope(normalized, positions, table)
 
 
-@pytest.mark.parametrize("rows", (1, 8, 16, 32, 64))
-def test_h64_short_window_rope_matches_separate_fp16_boundaries(rows):
+def _check_window_rope_boundaries(rows):
     from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
-    from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import decode_window_rope
+    from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import h64_window_rope
 
     device = "cuda"
     generator = torch.Generator(device=device).manual_seed(4190 + rows)
@@ -52,19 +52,29 @@ def test_h64_short_window_rope_matches_separate_fp16_boundaries(rows):
         table = rope_table(16384, compressed=compressed, device=device)
         for start in (0, 127, 16_383, 65_535 - rows + 1):
             positions = base + start
-            split = _split_short_window_rope(values, positions, table, weight, 1e-20)
-            fused = decode_window_rope(values, positions, table, weight, 1e-20)
+            split = _split_window_rope(values, positions, table, weight, 1e-20)
+            fused = h64_window_rope(values, positions, table, weight, 1e-20)
             assert torch.equal(fused.view(torch.int16), split.view(torch.int16)), (rows, start, compressed)
         values[0, 0:4] = torch.tensor([65504, -65504, 2.0**-24, -0.0], dtype=torch.float16, device=device)
-        split = _split_short_window_rope(values, positions, table, weight, 1e-20)
-        fused = decode_window_rope(values, positions, table, weight, 1e-20)
+        split = _split_window_rope(values, positions, table, weight, 1e-20)
+        fused = h64_window_rope(values, positions, table, weight, 1e-20)
         assert torch.equal(fused.view(torch.int16), split.view(torch.int16)), (rows, compressed, "extreme")
+
+
+@pytest.mark.parametrize("rows", (1, 8, 16, 32, 64))
+def test_h64_short_window_rope_matches_separate_fp16_boundaries(rows):
+    _check_window_rope_boundaries(rows)
+
+
+@pytest.mark.parametrize("rows", (65, 1024, 4096, 8192))
+def test_h64_wide_window_rope_matches_separate_fp16_boundaries(rows):
+    _check_window_rope_boundaries(rows)
 
 
 def test_h64_short_window_rope_writer_replay_keeps_wrap_tail_and_padding_exact():
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
     from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
-    from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import decode_window_rope
+    from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import h64_window_rope
 
     device = "cuda"
     count, scratch = 8, 8
@@ -84,7 +94,7 @@ def test_h64_short_window_rope_writer_replay_keeps_wrap_tail_and_padding_exact()
 
     def forward():
         live = live_rows(step, scratch)
-        physical = decode_window_rope(values, positions, table, weight, 1e-20)
+        physical = h64_window_rope(values, positions, table, weight, 1e-20)
         packed = writer.pack(physical, live, 7)
         pk.insert_ring(ring, packed, positions, live, requests, qsl, slots)
         return physical, packed
@@ -103,7 +113,7 @@ def test_h64_short_window_rope_writer_replay_keeps_wrap_tail_and_padding_exact()
         live = slots < scratch
         values[~live] = float("nan")
         graph.replay()
-        expected = _split_short_window_rope(values, positions, table, weight, 1e-20)
+        expected = _split_window_rope(values, positions, table, weight, 1e-20)
         expected_packed = _split_pack(expected, live)
         assert torch.equal(physical[live].view(torch.int16), expected[live].view(torch.int16))
         assert torch.equal(packed, expected_packed)

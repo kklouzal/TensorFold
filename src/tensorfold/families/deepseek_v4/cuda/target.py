@@ -214,7 +214,7 @@ class Target:
     def attention(self, ly, x, step: Step, table, shared, shard=None):
         from .kernels import quant_rope as qr_ops
         from .kernels import mu_packed as pk
-        from .kernels.rope_qdq import decode_window_rope, rope_qdq
+        from .kernels.rope_qdq import h64_window_rope, rope_qdq
         tokens = x.shape[0]
         positions = step.positions
         q_low, kv_low = ly.qa_kv(x)
@@ -235,8 +235,9 @@ class Target:
                 query = rotor.rotate(query, valid, ly.index)
                 if step.single_token_slots and step.pack_window_ring:
                     h64_ring = (ring, positions, step.req_slot)
-            if cold is None and step.single_token_slots and 1 <= tokens <= 64:
-                physical_window = decode_window_rope(kv_low, positions, table, ly.kv_norm, self.g.eps)
+            fused_window = 64 < tokens <= 8192 or (step.single_token_slots and 1 <= tokens <= 64)
+            if cold is None and fused_window:
+                physical_window = h64_window_rope(kv_low, positions, table, ly.kv_norm, self.g.eps)
             else:
                 normalized_window = self._norm(kv_low, ly.kv_norm)
                 physical_window = qr_ops.apply_rope(normalized_window, positions, table)

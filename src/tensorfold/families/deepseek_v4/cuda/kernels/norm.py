@@ -28,9 +28,7 @@ def _short_rms(x, weight, out, H: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.con
 
 
 @jit
-def _prefill_rms(x, weight, out, H: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr):
-    row = tl.program_id(0)
-    source = x + row * H
+def _prefill_rms_scale(source, H: tl.constexpr, EPS: tl.constexpr):
     four = tl.arange(0, 32) * 4
     sum0 = tl.full((32,), 0, tl.float32)
     sum1 = tl.full((32,), 0, tl.float32)
@@ -50,7 +48,14 @@ def _prefill_rms(x, weight, out, H: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.c
         sum2 += c * c
         sum3 += d * d
     variance = tl.sum(((sum0 + sum1) + sum2) + sum3, 0) * (1.0 / H)
-    scale = tl.rsqrt(variance + EPS)
+    return tl.rsqrt(variance + EPS)
+
+
+@jit
+def _prefill_rms(x, weight, out, H: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    source = x + row * H
+    scale = _prefill_rms_scale(source, H, EPS)
     at = tl.arange(0, BLOCK)
     value = tl.load(source + at, at < H, 0).to(tl.float32)
     result = value * scale * tl.load(weight + at, at < H, 0)
