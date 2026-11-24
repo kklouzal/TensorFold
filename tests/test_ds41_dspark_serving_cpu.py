@@ -572,3 +572,108 @@ def test_fixed_close_joins_http_owner_before_stop_and_keeps_direct_rollback(monk
         before = "direct-commit" if mode == "direct" else "join"
         assert events == [before, ("stop", (engine.OP_STOP, 0, 0, 0, 0)), "fence"]
         assert e.drafter is e.graphs is None
+
+
+@pytest.mark.parametrize("entries,flags,tracks_owner", (
+    ([(1, 0, 9)], 0, True),
+    ([(1, 0, 8)], 0, False),
+    ([(1, 0, 9), (4, 0, 1)], 0, False),
+    ([(1, 0, 9)], engine.F_SCORE, False),
+))
+def test_only_single_plain_prefill_records_a_resumable_page_owner(entries, flags, tracks_owner):
+    runner = object.__new__(engine.DS41Engine)
+    pages = {1: [3], 4: [5]}
+    runner.target = SimpleNamespace(device=torch.device("cpu"), pool=SimpleNamespace(owned=pages),
+                                    begin=lambda step: {"step": step, "next": 0})
+    runner.slots, runner.units, runner.part = 8, 80, None
+    runner.layer_marks = runner.drafter = runner.graphs = None
+    runner.draft_prefill_overlap = True
+    runner._advance_layers = lambda state, stop, marks: state.update(next=stop)
+    ids = list(range(sum(count for _, _, count in entries)))
+    assert runner._step(entries, ids, [], 2 | flags) is None
+    state, _ = runner.part
+    assert state["next"] == 2
+    assert runner._paused_text_prefill_slot() == (1 if tracks_owner else None)
+    if tracks_owner:
+        assert state["paused_text_owner"][1] is pages[1]
+        pages[1] = [3]  # Recreating a numeric slot/page list doesn't preserve the paused owner.
+        assert runner._paused_text_prefill_slot() is None
+
+
+@pytest.mark.parametrize("case", ("opt-out", "unknown", "stale", "not-paused", "same-slot", "two-owners"))
+def test_fixed_paced_verify_rejects_unproved_paused_ownership(case):
+    events = []
+    runner = object.__new__(engine.DS41Engine)
+    runner.units = 80
+    page_owner = [0, 1]
+    runner.target = SimpleNamespace(pool=SimpleNamespace(owned={1: page_owner, 4: [2, 3]}))
+    state = {"next": 2, "paused_text_owner": (1, page_owner)}
+    runner.part = (state, None)
+    runner.draft_prefill_overlap = case != "opt-out"
+    runner.drafter = _fixed_protocol_owner(events, bucket=2)
+    rows = [4, 80, 9]
+    if case == "unknown":
+        state.pop("paused_text_owner")
+    elif case == "stale":
+        runner.target.pool.owned[1] = page_owner.copy()
+    elif case == "not-paused":
+        state["next"] = runner.units
+    elif case == "same-slot":
+        rows[0] = 1
+    elif case == "two-owners":
+        rows.extend((3, 64, 8))
+    with pytest.raises(RuntimeError, match="requires a completed prefill"):
+        runner._run(engine.OP_DRAFT_VERIFY_BATCH, 0, len(rows) // 3, 0, 0, rows)
+    assert events == [] and runner.drafter.pending is None
+
+
+def test_fixed_paced_follower_fences_vector_before_resuming_paused_prompt(monkeypatch):
+    events = []
+    runner = object.__new__(engine.DS41Engine)
+    runner.rank, runner.units = 7, 80
+    page_owner = [0, 1]
+    runner.target = SimpleNamespace(pool=SimpleNamespace(owned={1: page_owner, 4: [2, 3]}))
+    runner.part = ({"next": 2, "paused_text_owner": (1, page_owner)}, None)
+    runner.draft_prefill_overlap = True
+    runner.drafter = _fixed_protocol_owner(events, bucket=2)
+    runner.pipes = SimpleNamespace(acknowledge=lambda frame: events.append("ACK"))
+    runner._layers = lambda stop: events.append(("resume", stop))
+    monkeypatch.setattr(torch.cuda, "current_stream",
+                        lambda: SimpleNamespace(synchronize=lambda: events.append("device-fence")))
+
+    runner._run(engine.OP_DRAFT_VERIFY_BATCH, 0, 1, 0, 0, [4, 80, 9])
+    assert runner.drafter.pending == (0, (4,))
+    with pytest.raises(RuntimeError, match="settle before another target command"):
+        runner._run(engine.OP_LAYERS, 4, 0, 0, 0, [])
+    runner._run(engine.OP_DRAFT_COMMIT_BATCH, 0, 1, 0, 0, [4, 2])
+    runner._run(engine.OP_LAYERS, 4, 0, 0, 0, [])
+    assert events[1:] == [("commit", [4, 7], [2, -1]), "device-fence", "ACK", ("resume", 4)]
+
+
+@pytest.mark.parametrize("case", ("eligible", "unknown", "multiple", "finishing", "unseeded", "ending"))
+def test_paced_scheduler_advances_one_original_group_after_verified_owner(case, monkeypatch):
+    events = []
+    d, active, peer = _fixed_decoder(events)
+    d.streams = {active.sid: active}
+    d.filling = [peer]
+    d.split = (peer, object(), 2)
+    d.e.draft_prefill_overlap = True
+    d.e._paused_text_prefill_slot = lambda: None if case == "unknown" else peer.slot
+    monkeypatch.setattr(engine.Decoder, "round", lambda self: events.append("defer") or [])
+    d._fixed_round = lambda live, entries: events.append((entries, "publish-after-ACK")) or (
+        [active] if case == "ending" else [])
+    d._fill = lambda: events.append("one-prefill-group") or []
+    if case == "multiple":
+        d.filling.append(object())
+    elif case == "finishing":
+        d.finishing = (peer, object(), None)
+    elif case == "unseeded":
+        active.draft_seed = False
+    if case in ("eligible", "ending"):
+        assert d.round() == ([active] if case == "ending" else [])
+        expected = [([(4, 80, 9)], "publish-after-ACK")]
+        if case == "eligible":
+            expected.append("one-prefill-group")
+        assert events == expected
+    else:
+        assert d.round() == [] and events == ["defer"]
