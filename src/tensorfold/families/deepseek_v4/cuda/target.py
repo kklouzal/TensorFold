@@ -323,6 +323,9 @@ class Target:
         partial = self._linear(projected, ly.wo_b)
         if shard is not None:
             return self.c.scatter_sum(shard.padded(partial), shard)
+        if (tokens == 4 and step.num_reqs == 1 and step.spec is not None and rotor is not None
+                and partial.dtype == torch.float16 and partial.shape == (4, 5120) and partial.is_contiguous()):
+            return self.c.sum(partial, half_input=True)
         return self.c.sum(partial)
 
     def _compress(self, ly, x, step):

@@ -204,7 +204,18 @@ __device__ __forceinline__ bool wait_line(const uint4* address, uint32_t generat
   return true;
 }
 
-__global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams q) {
+__device__ __forceinline__ float2 load_reduce_pair(const float* send, long long offset) {
+  return *reinterpret_cast<const float2*>(send + offset);
+}
+
+__device__ __forceinline__ float2 load_reduce_pair(const __half* send, long long offset) {
+  const __half2 pair = *reinterpret_cast<const __half2*>(send + offset);
+  // Match the CUDA c10::Half to float copy, including signed zero and nonfinite inputs.
+  return make_float2(__half2float(__low2half(pair)), __half2float(__high2half(pair)));
+}
+
+template <typename Input>
+__device__ __forceinline__ void small_allreduce_body(const ReduceParams& q, const Input* send) {
   const Params& p = q.base;
   __shared__ uint32_t shared_generation;
   if (threadIdx.x == 0) {
@@ -226,7 +237,7 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
       const long long slot = (parity_base + p.rank) * p.capacity;
       for (long long i = first; i < L; i += stride) {
         const long long r = i / per_row, c = owner * q.slice + (i % per_row) * 2;
-        const float2 v = *reinterpret_cast<const float2*>(q.send + r * q.dims + c);
+        const float2 v = load_reduce_pair(send, r * q.dims + c);
         const uint4 line = make_uint4(__float_as_uint(v.x), generation, __float_as_uint(v.y), generation);
         const int relay = q.via[i % kSplit][owner];
         if (relay < 0) store_line(p.mailbox[owner] + slot + i, line);
@@ -267,7 +278,7 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
           if (source >= p.world || aborted) continue;
           float x, y;
           if (source == p.rank) {
-            const float2 v = *reinterpret_cast<const float2*>(q.send + r * q.dims + c);
+            const float2 v = load_reduce_pair(send, r * q.dims + c);
             x = v.x; y = v.y;
           } else {
             uint4* local = p.mailbox[p.rank] + (parity_base + source) * p.capacity + i;
@@ -313,6 +324,14 @@ __global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams 
       p.state[0] = generation;
     }
   }
+}
+
+__global__ void __launch_bounds__(kThreads) small_allreduce_kernel(ReduceParams q) {
+  small_allreduce_body(q, q.send);
+}
+
+__global__ void __launch_bounds__(kThreads) small_allreduce_half_input_kernel(ReduceParams q, const __half* send) {
+  small_allreduce_body(q, send);
 }
 
 // Bulk row all-reduce: the same rank-ordered reduce-scatter / all-gather as small_allreduce_kernel, for
@@ -687,6 +706,18 @@ class SmallGather {
     row_blocks_ = std::max(1, per_sm * sms / (2 * world_));
     check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, small_allreduce_kernel, kThreads, 0), "occupancy");
     reduce_row_blocks_ = std::max(1, per_sm * sms / (2 * (world_ + 2)));
+    if (world_ == 8) {
+      int major = 0, minor = 0;
+      check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device_), "device capability major");
+      check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device_), "device capability minor");
+      if (major == 7 && minor == 0) {
+        int half_per_sm = 0;
+        check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+            &half_per_sm, small_allreduce_half_input_kernel, kThreads, 0), "half-input all-reduce occupancy");
+        // Use the current grid only if the half-input kernel meets the same residency requirement.
+        half_input_ = half_per_sm * sms / (2 * (world_ + 2)) >= reduce_row_blocks_;
+      }
+    }
   }
   ~SmallGather() {
     try {
@@ -814,8 +845,15 @@ class SmallGather {
     return need <= capacity_lines_ ? need : 0;
   }
 
-  // send: FP32 [rows, dims] partials; recv: FP16 [rows, dims] rank-ordered sums. Caller checked reduce_lines.
-  void allreduce(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value) {
+  bool supports_half_input() const { return half_input_; }
+
+  // recv: FP16 [rows, dims] rank-ordered sums. The caller checked reduce_lines.
+  void allreduce(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value,
+                 bool half_input) {
+    if (half_input) {
+      TORCH_CHECK(half_input_ && send != 0 && recv != 0 && send % 4 == 0 && recv % 8 == 0,
+                  "small all-reduce FP16 input is unsupported or misaligned");
+    }
     TORCH_CHECK(connected_ && !released_ && reduce_lines(rows, dims) > 0, "small all-reduce shape is not admitted");
     auto stream = reinterpret_cast<cudaStream_t>(stream_value);
     cudaStreamCaptureStatus status;
@@ -836,7 +874,7 @@ class SmallGather {
     p.rank = rank_;
     p.world = world_;
     for (int r = 0; r < kMaxWorld; ++r) p.order[r] = order_[r];
-    q.send = reinterpret_cast<const float*>(send);
+    if (!half_input) q.send = reinterpret_cast<const float*>(send);
     q.recv = reinterpret_cast<__half*>(recv);
     q.rows = int(rows);
     q.dims = int(dims);
@@ -856,7 +894,12 @@ class SmallGather {
     // The widest role: the transit relay scans world x regions x lines items (about a third its own).
     const long long work = std::max<long long>(q.lines, (long long)world_ * regions_ * q.lines / 4);
     const long long blocks = std::min<long long>((work + kThreads - 1) / kThreads, reduce_row_blocks_);
-    small_allreduce_kernel<<<dim3(unsigned(blocks), unsigned(world_ + 2)), kThreads, 0, stream>>>(q);
+    const dim3 grid{unsigned(blocks), unsigned(world_ + 2)};
+    if (half_input) {
+      small_allreduce_half_input_kernel<<<grid, kThreads, 0, stream>>>(q, reinterpret_cast<const __half*>(send));
+    } else {
+      small_allreduce_kernel<<<grid, kThreads, 0, stream>>>(q);
+    }
     check(cudaGetLastError(), "launch");
     check(cudaEventRecord(tail_, stream), "stream tail");
     has_tail_ = true;
@@ -1048,7 +1091,7 @@ class SmallGather {
   int via_[kSplit][kMaxWorld] = {};
   int ordinal_[kMaxWorld][kMaxWorld] = {};
   int regions_ = 0;
-  bool reduce_connected_ = false;
+  bool reduce_connected_ = false, half_input_ = false;
   void* bulk_own_ = nullptr;
   unsigned char* bulk_box_[kMaxWorld] = {};
   long long bulk_bytes_ = 0, bulk_s1_ = 0, bulk_s2_ = 0, bulk_parity_bytes_ = 0, bulk_flags_ = 0;
@@ -1073,7 +1116,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("gather", &SmallGather::gather)
       .def("connect_reduce", &SmallGather::connect_reduce)
       .def("reduce_lines", &SmallGather::reduce_lines)
-      .def("allreduce", &SmallGather::allreduce)
+      .def_property_readonly("supports_half_input", &SmallGather::supports_half_input)
+      .def("allreduce", &SmallGather::allreduce, py::arg("send"), py::arg("recv"), py::arg("rows"),
+           py::arg("dims"), py::arg("stream"), py::arg("half_input") = false)
       .def("open_bulk", &SmallGather::open_bulk, py::arg("bytes"), py::arg("wide") = false)
       .def("connect_bulk", &SmallGather::connect_bulk)
       .def("bulk_chunk_rows", &SmallGather::bulk_chunk_rows, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)

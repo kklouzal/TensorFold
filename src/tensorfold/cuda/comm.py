@@ -564,29 +564,38 @@ class NCCL:
             small.allreduce_bulk_f32(a, b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index))
             return True
 
-    def all_reduce_rows_ll(self, send: torch.Tensor, recv: torch.Tensor) -> bool:
+    def all_reduce_rows_ll(self, send: torch.Tensor, recv: torch.Tensor, *, half_input=False) -> bool:
         """``all_reduce_rows``' low-latency row all-reduce with the size policy left to the caller (no row
         thresholds): the same sums (rank 0 first, FP32, one FP16 rounding into recv) and contract. Returns False
         (nothing submitted) when the small collectives are off or the mailbox does not admit the shape; every
-        rank must select it for the same shapes."""
+        rank must select it for the same shapes. With explicit ``half_input``, the SM70 kernel widens FP16
+        input before the existing FP32 wire/accumulation path and borrows it until the collective completes."""
         with self._close_lock:
             if self.closed or not self._opened:
                 raise RuntimeError("all_reduce_rows_ll: communicator admission is closed")
             small = self.small_gather
-            if small is None or not _SMALL_ALLREDUCE:
+            if small is None or not _SMALL_ALLREDUCE or (half_input and not small.supports_half_input):
                 return False
+            dtype = torch.float16 if half_input else torch.float32
             if (not isinstance(send, torch.Tensor) or not isinstance(recv, torch.Tensor) or send.ndim != 2
-                    or send.dtype != torch.float32 or recv.dtype != torch.float16 or recv.shape != send.shape
+                    or send.dtype != dtype or recv.dtype != torch.float16 or recv.shape != send.shape
                     or send.device != self.device or recv.device != self.device
                     or not send.is_contiguous() or not recv.is_contiguous()):
-                raise ValueError("all_reduce_rows_ll: contiguous FP32 [rows, dims] input and FP16 output required")
+                name = "FP16" if half_input else "FP32"
+                raise ValueError(f"all_reduce_rows_ll: contiguous {name} [rows, dims] input and FP16 output required")
             rows, dims = send.shape
             if small.reduce_lines(rows, dims) == 0:
                 return False
             a, b = send.data_ptr(), recv.data_ptr()
-            if a < b + recv.numel() * 2 and b < a + send.numel() * 4:
+            if half_input and (a % 4 or b % 8):
+                raise ValueError("all_reduce_rows_ll: FP16 input requires 4-byte alignment and output 8-byte alignment")
+            if a < b + recv.numel() * 2 and b < a + send.numel() * send.element_size():
                 raise ValueError("all_reduce_rows_ll: input and output must not overlap")
-            small.allreduce(a, b, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index))
+            stream = torch._C._cuda_getCurrentRawStream(self.device.index)
+            if half_input:
+                small.allreduce(a, b, rows, dims, stream, half_input=True)
+            else:
+                small.allreduce(a, b, rows, dims, stream)
             return True
 
     def all_reduce_half(self, send: torch.Tensor, recv: torch.Tensor) -> bool:

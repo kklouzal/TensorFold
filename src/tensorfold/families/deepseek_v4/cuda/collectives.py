@@ -88,23 +88,27 @@ class Collectives:
             return "ll"
         return "nccl"
 
-    def _reduce_half(self, send: torch.Tensor, path: str) -> torch.Tensor:
+    def _reduce_half(self, send: torch.Tensor, path: str, *, half_input=False) -> torch.Tensor:
         rows, dims = send.shape
         recv = torch.empty(rows, dims, dtype=torch.float16, device=send.device)
         if path == "gather":
             parts = torch.empty((WORLD, rows, dims), dtype=torch.float32, device=send.device)
             self.world.all_gather(send, parts)
             return rank_sum(parts, recv)
-        if not self.world.all_reduce_rows_ll(send, recv):
+        launch = self.world.all_reduce_rows_ll
+        submitted = launch(send, recv, half_input=True) if half_input else launch(send, recv)
+        if not submitted:
             raise RuntimeError(f"the small row all-reduce refused [{rows}, {dims}] after admitting it")
         return recv
 
-    def sum(self, partial: torch.Tensor, dtype=None) -> torch.Tensor:
+    def sum(self, partial: torch.Tensor, dtype=None, *, half_input=False) -> torch.Tensor:
         """8-rank sum of [rows, dims] partials, accumulated in FP32 and rounded once to ``dtype`` (default: the
         partial's); FP16 results take the path ``path`` selects."""
         dtype = dtype or partial.dtype
         if dtype == torch.float16:
             path = self.path(partial.numel(), partial.shape[-1])
+            if path == "ll" and half_input and self.world.small_gather.supports_half_input:
+                return self._reduce_half(partial, path, half_input=True)
             if path != "nccl":
                 return self._reduce_half(partial.float().contiguous().view(-1, partial.shape[-1]), path)
         total = partial.float().contiguous()
