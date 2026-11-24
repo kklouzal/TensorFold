@@ -389,6 +389,11 @@ def test_fixed_vector_acknowledges_complete_frame_after_fence(monkeypatch):
         return [frame] * 7
 
     e.pipes = SimpleNamespace(send=lambda value: events.append(("send", value)), acknowledgments=replies)
+    e.part = object()
+    with pytest.raises(RuntimeError, match="requires a completed prefill"):
+        e._run(engine.OP_DRAFT_VERIFY_BATCH, 0, 2, 0, 0, list(verify))
+    assert not events and e.drafter.pending is None
+    e.part = None
     e.announce(engine.OP_DRAFT_VERIFY_BATCH, 0, 2, ids=verify)
     with pytest.raises(RuntimeError, match="settle before another target command"):
         e._run(engine.OP_DETACH, 1, 0, 0, 0, [])

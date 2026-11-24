@@ -704,6 +704,8 @@ class DS41Engine:
                 raise ValueError("invalid fixed DSpark control frame")
             rows = tuple(tuple(ids[i:i + width]) for i in range(0, len(ids), width))
             if op == OP_DRAFT_VERIFY_BATCH:
+                if self.part is not None:
+                    raise RuntimeError("fixed DSpark verification requires a completed prefill")
                 return drafter.verify_batch(a, rows)
             drafter.commit_batch(a, rows)
             return self._ack_draft_commit(_HEAD.pack(op, a, b, c, d) + array.array("i", ids).tobytes())
