@@ -262,3 +262,46 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
         with pytest.raises(ValueError, match="DSpark draft depth must be an integer"):
             state.draft(*args, depth=depth)
     assert not calls
+
+
+@pytest.mark.parametrize("rank", (0, 3, 7))
+def test_reference_qk_returns_the_rank_owned_contiguous_scores(rank):
+    from tensorfold.families.deepseek_v4.cuda.dspark_stage0 import _reference_qk
+
+    rng = torch.Generator().manual_seed(9)
+    full_q = torch.randn((5, 64, 512), dtype=torch.float16, generator=rng)
+    keys = torch.randn((133, 512), generator=rng)
+    owned = slice(rank * 8, (rank + 1) * 8)
+    actual = _reference_qk(full_q[:, owned].contiguous(), keys, rank)
+    expected = ((full_q.float() @ keys.t()) * 512 ** -0.5)[:, owned]
+    assert actual.is_contiguous() and actual.dtype == torch.float32
+    assert torch.equal(actual.view(torch.int32), expected.contiguous().view(torch.int32))
+
+
+def test_requestwise_reference_qk_only_changes_stage_one(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import dspark_stage0
+    from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
+
+    state = DSparkHead.__new__(DSparkHead)
+    state.device = torch.device("cpu")
+    state.ring = torch.zeros((1, 3, 256, 512), dtype=torch.float16)
+    state.stage0_frequencies = object()
+    state.comm = SimpleNamespace(sum=lambda partial, dtype: partial.to(dtype))
+    queries = [torch.zeros((5, dw.HIDDEN), dtype=torch.float16)]
+    calls = []
+
+    def attention(stage, inputs, positions, window, live, freqs, *, reference_qk_rank):
+        assert inputs is queries and positions[0].tolist() == [57, 58, 59, 60, 61]
+        assert window.shape == (1, 128, 512) and int(live.sum()) == 57
+        assert freqs is state.stage0_frequencies
+        calls.append((stage.index, reference_qk_rank))
+        return inputs[0].float()
+
+    monkeypatch.setattr(dspark_stage0, "attention_partials", attention)
+    for rank in (None, 3):
+        state._stage1_qk_rank = rank
+        for index in range(3):
+            actual = state._requestwise_attention(
+                SimpleNamespace(index=index), queries, torch.arange(57, 62), torch.tensor([0]), torch.tensor([57]))
+            assert torch.equal(actual, queries[0])
+    assert calls == [(0, None), (1, None), (2, None), (0, None), (1, 3), (2, None)]

@@ -69,7 +69,7 @@ class DraftOwner:
         device = self.target.device
         self.head = DSparkHead(weight, slots=engine.slots, comm=engine.coll, device=device,
                                vocab_first=weight.layout.rows(engine.vocab).start, q8_experts=False,
-                               target_embed=self.target.embed)
+                               target_embed=self.target.embed, stage1_reference_qk=True)
         self.spec = Speculation(self.target)
         self.shape = SpecShape(engine, self.head, self.spec, 1, depth, engine.context,
                                use_prepared_embedding=True)

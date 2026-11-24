@@ -77,10 +77,11 @@ class DSparkHead:
 
     ``comm``: the lane's ``Collectives`` (FP32 sums rounded once, rank-order gathers) for TP8, ``LocalComm`` for
     world 1. ``vocab_first``: this rank's first vocabulary row (the target head's shard).
-    ``target_embed`` optionally prepares one NOISE row from the installed target before graph capture."""
+    ``target_embed`` optionally prepares one NOISE row from the installed target before graph capture.
+    The installed owner may select reference-shaped Stage 1 QK on the pinned TP8 SM70 runtime."""
 
     def __init__(self, w: dw.DSparkWeights, *, slots: int, comm=None, device="cuda", q8_experts=False,
-                 vocab_first: int = 0, target_embed=None):
+                 vocab_first: int = 0, target_embed=None, stage1_reference_qk=False):
         from .kernels import quant_rope
         self.w, self.comm = w, comm or LocalComm()
         if w.layout.world > 1 and comm is None:
@@ -88,13 +89,16 @@ class DSparkHead:
         self.device = torch.device(device)
         self.q8 = bool(q8_experts)
         self._use_stage0_exact_loop = False
+        self._stage1_qk_rank = None
         if (w.layout.world == 8 and not self.q8 and self.device.type == "cuda"
                 and torch.version.git_version == stage0.SINKHORN_TORCH_GIT):
+            sm70 = torch.cuda.get_device_capability(self.device) == (7, 0)
+            if stage1_reference_qk and sm70:
+                self._stage1_qk_rank = w.layout.rank
             from .kernels.triton_utils import INTERPRET, triton
 
             self._use_stage0_exact_loop = (
-                not INTERPRET and triton.__version__ == stage0.SINKHORN_TRITON_VERSION
-                and torch.cuda.get_device_capability(self.device) == (7, 0)
+                not INTERPRET and triton.__version__ == stage0.SINKHORN_TRITON_VERSION and sm70
             )
         self.rope = quant_rope.rope_table(device=self.device)
         self.stage0_frequencies = stage0.frequencies(self.device)
@@ -203,8 +207,10 @@ class DSparkHead:
     def _requestwise_attention(self, s, inputs, positions, slots, anchor_pos):
         at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=self.device)
         windows = self.ring[slots[:, None], s.index, at % RING]
+        reference_qk_rank = self._stage1_qk_rank if s.index == 1 else None
         partial = stage0.attention_partials(s, inputs, positions.split(dw.BLOCK), windows,
-                                            at >= 0, self.stage0_frequencies)
+                                            at >= 0, self.stage0_frequencies,
+                                            reference_qk_rank=reference_qk_rank)
         return self.comm.sum(partial, torch.float16)
 
     def _attention(self, s, x, positions, slots, anchor_pos):

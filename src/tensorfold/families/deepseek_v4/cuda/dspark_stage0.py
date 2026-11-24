@@ -77,12 +77,23 @@ def expand(x, residual, post, comb):
     return torch.einsum("tij,tih->tjh", comb, residual) + post[..., None] * x[:, None].float()
 
 
-def _attention_rows(q, kv, window, live, sink):
+def _reference_qk(q, keys, rank):
+    # Match the independently evaluated 64-head MatMul without collecting
+    # remote heads. Only this rank's own eight results are consumed.
+    owned = slice(rank * 8, (rank + 1) * 8)
+    padded = q.new_zeros((5, 64, 512))
+    padded[:, owned].copy_(q)
+    scores = (padded.float() @ keys.t()) * 512 ** -0.5
+    return scores[:, owned].contiguous()
+
+
+def _attention_rows(q, kv, window, live, sink, *, reference_qk_rank=None):
     # K and V are the same FP16 reconstruction. The sink participates in the
     # denominator and supplies no value row.
     keys = torch.cat((torch.where(live[:, None], window, torch.zeros_like(window)), kv)).float()
     valid = torch.cat((live, torch.ones(kv.shape[0], dtype=torch.bool, device=kv.device)))
-    scores = (q.float() @ keys.t()) * 512 ** -0.5
+    scores = ((q.float() @ keys.t()) * 512 ** -0.5 if reference_qk_rank is None
+              else _reference_qk(q, keys, reference_qk_rank))
     scores = scores.masked_fill(~valid, float("-inf"))
     sink = sink.view(1, -1, 1)
     maximum = torch.maximum(scores.amax(-1, keepdim=True), sink)
@@ -91,7 +102,7 @@ def _attention_rows(q, kv, window, live, sink):
     return (probability.float() @ keys).half()
 
 
-def attention_partials(stage, inputs, positions, windows, live, freqs):
+def attention_partials(stage, inputs, positions, windows, live, freqs, *, reference_qk_rank=None):
     """Stage-zero attention per request, keeping the output projection partials in FP32."""
     query_low = [_rms(q, stage.q_norm) for q in _linears(inputs, stage.wq_a)]
     query = _linears(query_low, stage.wq_b)
@@ -103,7 +114,7 @@ def attention_partials(stage, inputs, positions, windows, live, freqs):
         cos, sin = torch.cos(angles), torch.sin(angles)
         q = _rope(q.view(q.shape[0], stage.sink.numel(), 512), cos, sin)
         k = _qdq(_rope(_rms(k, stage.kv_norm), cos, sin))
-        out = _attention_rows(q, k, window, valid, stage.sink)
+        out = _attention_rows(q, k, window, valid, stage.sink, reference_qk_rank=reference_qk_rank)
         values.append(_qdq(_rope(out, cos, -sin).reshape(out.shape[0], groups, -1)))
 
     wo_a = stage.wo_a.float()
