@@ -92,14 +92,13 @@ class DSparkHead:
         self._stage1_qk_rank = None
         if (w.layout.world == 8 and not self.q8 and self.device.type == "cuda"
                 and torch.version.git_version == stage0.SINKHORN_TORCH_GIT):
-            sm70 = torch.cuda.get_device_capability(self.device) == (7, 0)
-            if stage1_reference_qk and sm70:
-                self._stage1_qk_rank = w.layout.rank
             from .kernels.triton_utils import INTERPRET, triton
 
-            self._use_stage0_exact_loop = (
-                not INTERPRET and triton.__version__ == stage0.SINKHORN_TRITON_VERSION and sm70
-            )
+            stage0_native = not INTERPRET and triton.__version__ == stage0.SINKHORN_TRITON_VERSION
+            if (stage1_reference_qk or stage0_native) and torch.cuda.get_device_capability(self.device) == (7, 0):
+                self._use_stage0_exact_loop = stage0_native
+                if stage1_reference_qk:
+                    self._stage1_qk_rank = w.layout.rank
         self.rope = quant_rope.rope_table(device=self.device)
         self.stage0_frequencies = stage0.frequencies(self.device)
         self.ring = torch.zeros(slots, dw.STAGES, RING, 512, dtype=torch.float16, device=self.device)
@@ -208,9 +207,9 @@ class DSparkHead:
         at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=self.device)
         windows = self.ring[slots[:, None], s.index, at % RING]
         reference_qk_rank = self._stage1_qk_rank if s.index == 1 else None
+        options = {} if reference_qk_rank is None else {"reference_qk_rank": reference_qk_rank}
         partial = stage0.attention_partials(s, inputs, positions.split(dw.BLOCK), windows,
-                                            at >= 0, self.stage0_frequencies,
-                                            reference_qk_rank=reference_qk_rank)
+                                            at >= 0, self.stage0_frequencies, **options)
         return self.comm.sum(partial, torch.float16)
 
     def _attention(self, s, x, positions, slots, anchor_pos):

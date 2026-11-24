@@ -290,7 +290,7 @@ def test_requestwise_reference_qk_only_changes_stage_one(monkeypatch):
     queries = [torch.zeros((5, dw.HIDDEN), dtype=torch.float16)]
     calls = []
 
-    def attention(stage, inputs, positions, window, live, freqs, *, reference_qk_rank):
+    def attention(stage, inputs, positions, window, live, freqs, *, reference_qk_rank=None):
         assert inputs is queries and positions[0].tolist() == [57, 58, 59, 60, 61]
         assert window.shape == (1, 128, 512) and int(live.sum()) == 57
         assert freqs is state.stage0_frequencies

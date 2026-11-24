@@ -109,12 +109,13 @@ def attention_partials(stage, inputs, positions, windows, live, freqs, *, refere
     kv = _linears(inputs, stage.wkv)
     groups = stage.wo_a.shape[0]
     values = []
+    options = {} if reference_qk_rank is None else {"reference_qk_rank": reference_qk_rank}
     for q, k, pos, window, valid in zip(query, kv, positions, windows, live, strict=True):
         angles = pos.float()[:, None] * freqs[None]
         cos, sin = torch.cos(angles), torch.sin(angles)
         q = _rope(q.view(q.shape[0], stage.sink.numel(), 512), cos, sin)
         k = _qdq(_rope(_rms(k, stage.kv_norm), cos, sin))
-        out = _attention_rows(q, k, window, valid, stage.sink, reference_qk_rank=reference_qk_rank)
+        out = _attention_rows(q, k, window, valid, stage.sink, **options)
         values.append(_qdq(_rope(out, cos, -sin).reshape(out.shape[0], groups, -1)))
 
     wo_a = stage.wo_a.float()
