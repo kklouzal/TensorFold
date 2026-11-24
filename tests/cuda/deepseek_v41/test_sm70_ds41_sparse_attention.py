@@ -241,6 +241,58 @@ def test_h64_prefill_decoded_current_matches_packed_reader(start, source, monkey
             attend(*args, decode_window=True)
 
 
+@pytest.mark.parametrize("tokens", [4096, 8192])
+@pytest.mark.parametrize("source", [2, 20])
+def test_h64_cold_prefill_decoded_compact_matches_packed_reader(tokens, source):
+    from tensorfold.cuda.sm70 import ds41_sparse_attention as sa
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+
+    args, original = build([(0, tokens)], source=source, seed=8)
+    query, positions, step, req_slot, ring, window, sink = args
+    packed_ring, _ = encode_rotor_rows(ring)
+    packed_window, _ = encode_rotor_rows(window)
+    operands = (query, positions, step, req_slot, packed_ring, packed_window, sink)
+    layout = pk.PackedLayout(SOURCES, BLOCK, rotorquant=True)
+    ratio, _, _, _ = layout.regions[source]
+    cache = torch.full((tokens // BLOCK, layout.page_bytes), 0xAC, dtype=torch.uint8, device=query.device)
+    table = original["block_table"]
+    topk = original["topk"]
+    scratch = torch.full((tokens, 512), -13., dtype=torch.float16, device=query.device)
+    keys = scratch[:tokens // ratio]
+    generator = torch.Generator(device=query.device).manual_seed(47)
+    for scale in (0.2, -0.7):
+        latent = (torch.randn((tokens, 512), device=query.device, generator=generator) * scale).half()
+        latent[:, 64:128] *= 6
+        latent[::3, 128:192] = -0.0
+        packed, decoded = encode_rotor_rows(latent)
+        pk.insert_rows(cache, packed, positions, torch.ones_like(step.valid), step.token_req, table,
+                       layout=layout, layer=source, compressed=True)
+        sa.decode_compact(packed, keys, ratio)
+        assert torch.equal(keys.view(torch.int16), decoded[ratio-1::ratio].contiguous().view(torch.int16))
+        args = dict(cache=cache, block_table=table.clone(), layout=layout, source=source, topk=topk.clone())
+        # Invalid selectors and missing/invalid pages are masked identically,
+        # including on the scratch variant (which could otherwise read them).
+        args["topk"][0, :3] = torch.tensor([-1, 0, 512], device=query.device)
+        per_page = BLOCK // ratio
+        args["topk"][-1, :4] = torch.tensor([-1, per_page, 2 * per_page, tokens // ratio], device=query.device)
+        args["block_table"][0, 1] = -1
+        args["block_table"][0, 2] = cache.shape[0]
+        control = fused(operands, args, decode_window=True)
+        actual = fused(operands, args, decode_window=True, decoded_compact=keys)
+        assert torch.equal(actual.view(torch.int16), control.view(torch.int16))
+        assert not torch.count_nonzero(actual[tokens // 3])
+    if ratio == 2:
+        assert torch.all(scratch[tokens // ratio:] == -13.)
+        # A later ratio-one source replaces the full allocation after these
+        # ratio-two readers on the same forward stream.
+        sa.decode_compact(packed, scratch, 1)
+        assert torch.equal(scratch.view(torch.int16), decoded.view(torch.int16))
+    with pytest.raises(RuntimeError, match="aligned FP16"):
+        sa.decode_compact(packed, keys[:-1], ratio)
+    with pytest.raises(RuntimeError, match="decoded-window"):
+        fused(operands, args, decoded_compact=keys)
+
+
 @pytest.mark.parametrize("requests,compressed", [([(127, 1)], True),
     ([(127, 1), (128, 1), (16384, 1), (0, 1)], True),
     ([(127, 1), (128, 1), (16384, 1), (0, 1)], False)])

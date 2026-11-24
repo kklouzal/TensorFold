@@ -62,6 +62,8 @@ struct Args {
   int64_t table_stride, page_bytes, pages, table_columns, requests;
   int block_size, ratio, offset, topk_count, slots, first;
   float scale;
+  const half* decoded_compact;
+  int compact_rows;
 };
 
 template <int W>
@@ -170,12 +172,14 @@ __device__ __forceinline__ float rotor_scale(const uint8_t* row, int dim) {
   return tf_rq4::half_group_scale(__uint_as_float(word), (dim % kRotorGroup) / kRotorHalf);
 }
 
+template <int Ratio>
 __global__ void decode_current(const uint8_t* packed, uint32_t* decoded) {
   __shared__ float centroids[kRotorTable];
   if (threadIdx.x < kRotorTable) centroids[threadIdx.x] = tf_rq4::selected_centroid<kRotorCodec>(threadIdx.x);
   __syncthreads();
   const int row = blockIdx.x;
-  const uint8_t* src = packed + row * kRotorRow;
+  // A ratio-two row is published at the odd position completing its pair.
+  const uint8_t* src = packed + (row * Ratio + Ratio - 1) * kRotorRow;
   uint32_t* dst = decoded + row * kCodeBytes;
   // Two adjacent dimensions always share one H64 scale. Reuse the exact
   // packed reader's FP32 multiplication and final rounding of both halves.
@@ -188,7 +192,8 @@ __global__ void decode_current(const uint8_t* packed, uint32_t* decoded) {
 template <bool Rotor>
 __device__ __forceinline__ uint64_t describe(const Args& a, int key, int64_t t, int64_t r,
                                              int64_t position, bool live, int64_t s0,
-                                             int64_t start, int64_t slot, const half* decoded) {
+                                             int64_t start, int64_t slot, const half* decoded,
+                                             const half* decoded_compact) {
   if (!live) return 0;
   if (key < kWindow) {
     const int64_t at = position - kWindow + 1 + key;
@@ -216,6 +221,7 @@ __device__ __forceinline__ uint64_t describe(const Args& a, int key, int64_t t, 
   if constexpr (Rotor) {
     if (page >= a.pages) return 0;
   }
+  if (decoded_compact) return reinterpret_cast<uint64_t>(decoded_compact + index * kDim);
   constexpr int row_bytes = Rotor ? kRotorRow : kLegacyRow;
   const uint8_t* row = a.cache + page * a.page_bytes + a.offset + (index % rows) * row_bytes;
   return reinterpret_cast<uint64_t>(row) | 1ull;
@@ -284,7 +290,7 @@ __device__ __forceinline__ void tile_scores(bool window, uint64_t d, const half*
 }
 
 // out[8 x 128-dim warp slice] += P[:, keys 4 ks0 .. 4 ks1) . K (P columns pcol0-based).
-template <bool Rotor>
+template <bool Rotor, bool CompactHalf = false>
 __device__ __forceinline__ void pv_steps(const uint64_t* desc, int key0, const half* pa, int pcol0, int ks0,
                                          int ks1, int dbase, int kr, const float* centroids, float (&o)[4][8]) {
 #pragma unroll 2
@@ -300,7 +306,7 @@ __device__ __forceinline__ void pv_steps(const uint64_t* desc, int key0, const h
 #pragma unroll
         for (int j = 0; j < 8; ++j) b[j] = rotor_pair((j < 4 ? v.x : v.y) >> (8 * (j & 3)), scale, centroids);
       }
-    } else if (key < kWindow) {
+    } else if (CompactHalf || key < kWindow) {
       if (d) {
         const uint4* src = reinterpret_cast<const uint4*>(reinterpret_cast<const half*>(d) + dbase);
         const uint4 v0 = __ldg(src), v1 = __ldg(src + 1);
@@ -386,7 +392,7 @@ __device__ __forceinline__ void store_out(const Args& a, int64_t t, const float 
           __floats2half2_rn(o[j][e], o[j][e + 1]);
 }
 
-template <int W, bool Rotor, bool DecodeCurrent>
+template <int W, bool Rotor, bool DecodeCurrent, bool DecodeCompact = false>
 __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   using G = Geo<W>;
   extern __shared__ __align__(16) unsigned char smem[];
@@ -406,9 +412,12 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   // request. This choice is uniform for the CTA, including every MMA lane.
   const bool decoded_window = DecodeCurrent && k.live && (k.start == 0 || k.position - k.start >= kWindow - 1);
   const half* decoded = decoded_window ? a.decoded : nullptr;
+  const bool decoded_compact = DecodeCompact && k.live && k.r == 0 && k.s0 == 0 && k.start == 0 &&
+                               k.position == k.t && k.position < a.compact_rows * a.ratio;
   load_query(a, k.t, qs);
   for (int i = threadIdx.x; i < W; i += kThreads)
-    desc[i] = describe<Rotor>(a, i, k.t, k.r, k.position, k.live, k.s0, k.start, k.slot, decoded);
+    desc[i] = describe<Rotor>(a, i, k.t, k.r, k.position, k.live, k.s0, k.start, k.slot, decoded,
+                              decoded_compact ? a.decoded_compact : nullptr);
   __syncthreads();
 
   // ---------------- phase 1: scores, 8 heads x 32 keys per tile, in registers
@@ -420,7 +429,7 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
     const int tile = warp + i * kWarps;
     const uint64_t d = desc[tile * 32 + bkey];
     const bool window = tile * 32 < kWindow;
-    if (decoded_window && window)
+    if ((decoded_window && window) || (decoded_compact && !window))
       tile_scores<false>(true, d, qs + arow * kQLd, nullptr, sc[i]);
     else
       tile_scores<Rotor>(window, d, qs + arow * kQLd, centroids, sc[i]);
@@ -515,22 +524,26 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
     pv_steps<false>(desc, 0, pa, 0, 0, kWindow / 4, dbase, kr, nullptr, o);
   else
     pv_steps<Rotor>(desc, 0, pa, 0, 0, kWindow / 4, dbase, kr, centroids, o);
-  pv_steps<Rotor>(desc, 0, pa, 0, kWindow / 4, W / 4, dbase, kr, centroids, o);
+  if (decoded_compact)
+    pv_steps<false, true>(desc, 0, pa, 0, kWindow / 4, W / 4, dbase, kr, nullptr, o);
+  else
+    pv_steps<Rotor>(desc, 0, pa, 0, kWindow / 4, W / 4, dbase, kr, centroids, o);
   store_out(a, k.t, o);
 }
 
-template <int W, bool Rotor, bool DecodeCurrent>
+template <int W, bool Rotor, bool DecodeCurrent, bool DecodeCompact = false>
 void launch_w(const Args& a, int tokens, cudaStream_t stream) {
   static bool carved = false;
   if (!carved) {
     // Prefer the 96 KiB shared configuration (6 CTAs x ~16 KB per SM); a hint only.
-    (void)cudaFuncSetAttribute(attend_kernel<W, Rotor, DecodeCurrent>, cudaFuncAttributePreferredSharedMemoryCarveout,
+    (void)cudaFuncSetAttribute(attend_kernel<W, Rotor, DecodeCurrent, DecodeCompact>,
+                               cudaFuncAttributePreferredSharedMemoryCarveout,
                                int(cudaSharedmemCarveoutMaxShared));
     (void)cudaGetLastError();
     carved = true;
   }
   constexpr int shared = Geo<W>::kShared + (Rotor ? kRotorTable * sizeof(float) : 0);
-  attend_kernel<W, Rotor, DecodeCurrent><<<tokens, kThreads, shared, stream>>>(a);
+  attend_kernel<W, Rotor, DecodeCurrent, DecodeCompact><<<tokens, kThreads, shared, stream>>>(a);
 }
 
 template <bool Rotor, bool DecodeCurrent = false>
@@ -541,12 +554,38 @@ void launch(const Args& a, int tokens, cudaStream_t stream) {
 
 void require(bool ok, const char* what) { TORCH_CHECK(ok, "ds41_sparse_attention: ", what); }
 
+bool compact_extent(int64_t tokens, int64_t ratio) {
+  return (tokens == 4096 || tokens == 8192) && (ratio == 1 || ratio == 2);
+}
+
+void decode_compact(torch::Tensor packed, torch::Tensor out, int64_t ratio) {
+  require(packed.is_cuda() && packed.dim() == 2 && compact_extent(packed.size(0), ratio) &&
+              packed.size(1) == kRotorRow && packed.scalar_type() == torch::kUInt8 && packed.is_contiguous() &&
+              reinterpret_cast<uintptr_t>(packed.data_ptr()) % 16 == 0,
+          "packed compact rows must be aligned CUDA H64 bytes for a 4096/8192-row step");
+  const int rows = int(packed.size(0) / ratio);
+  require(out.device() == packed.device() && out.scalar_type() == torch::kFloat16 && out.is_contiguous() &&
+              out.dim() == 2 && out.size(0) == rows && out.size(1) == kDim &&
+              reinterpret_cast<uintptr_t>(out.data_ptr()) % 16 == 0,
+          "decoded compact rows must be an aligned FP16 [tokens / ratio, 512] buffer");
+  at::assert_no_overlap(out, packed);
+  const c10::cuda::CUDAGuard guard(packed.device());
+  const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+  auto* dest = reinterpret_cast<uint32_t*>(out.data_ptr());
+  if (ratio == 1)
+    decode_current<1><<<rows, kThreads, 0, stream>>>(packed.data_ptr<uint8_t>(), dest);
+  else
+    decode_current<2><<<rows, kThreads, 0, stream>>>(packed.data_ptr<uint8_t>(), dest);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
 void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::Tensor values,
             torch::Tensor qsl, torch::Tensor req_slot, std::optional<torch::Tensor> cache,
             std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
             torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
             double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-            int64_t last, int64_t compressed_row_bytes, bool decode_window) {
+            int64_t last, int64_t compressed_row_bytes, bool decode_window,
+            std::optional<torch::Tensor> decoded_compact) {
   require(query.scalar_type() == torch::kFloat16 && query.is_contiguous() && query.dim() == 3 &&
               query.size(1) == kHeads && query.size(2) == kDim,
           "query must be FP16 [N, 8, 512]");
@@ -648,18 +687,30 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
       at::assert_no_overlap(out, *topk);
     }
   }
+  if (decoded_compact) {
+    const auto& keys = *decoded_compact;
+    require(decode_window && rotor && topk && compact_extent(query.size(0), ratio) &&
+                keys.device() == device && keys.scalar_type() == torch::kFloat16 && keys.is_contiguous() &&
+                keys.dim() == 2 && keys.size(0) == query.size(0) / ratio && keys.size(1) == kDim &&
+                reinterpret_cast<uintptr_t>(keys.data_ptr()) % 16 == 0,
+            "decoded compact keys require a whole decoded-window 4096/8192-row H64 step");
+    at::assert_no_overlap(out, keys);
+    a.decoded_compact = reinterpret_cast<const half*>(keys.data_ptr());
+    a.compact_rows = int(keys.size(0));
+  }
   if (last == first) return;
   const c10::cuda::CUDAGuard guard(device);
   const int tokens = int(last - first);
   const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
   if (decode_window) {
     auto decoded = torch::empty({tokens, kDim}, values.options().dtype(torch::kFloat16));
-    decode_current<<<tokens, kThreads, 0, stream>>>(values.data_ptr<uint8_t>(),
+    decode_current<1><<<tokens, kThreads, 0, stream>>>(values.data_ptr<uint8_t>(),
         reinterpret_cast<uint32_t*>(decoded.data_ptr()));
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     a.decoded = reinterpret_cast<const half*>(decoded.data_ptr());
     // Both consumers are enqueued before the current-stream scratch is released.
-    launch<true, true>(a, tokens, stream);
+    if (decoded_compact) launch_w<kWindow + 512, true, true, true>(a, tokens, stream);
+    else launch<true, true>(a, tokens, stream);
   } else if (rotor) launch<true>(a, tokens, stream);
   else launch<false>(a, tokens, stream);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -672,8 +723,13 @@ void ds41_sparse_attend(torch::Tensor out, torch::Tensor query, torch::Tensor ri
                         std::optional<torch::Tensor> table, torch::Tensor positions, torch::Tensor valid,
                         torch::Tensor token_req, std::optional<torch::Tensor> topk, torch::Tensor sink,
                         double scale, int64_t block_size, int64_t ratio, int64_t offset, int64_t first,
-                        int64_t last, int64_t compressed_row_bytes, bool decode_window) {
+                        int64_t last, int64_t compressed_row_bytes, bool decode_window,
+                        std::optional<torch::Tensor> decoded_compact) {
   ds41_sparse_attention::attend(out, query, ring, values, qsl, req_slot, cache, table, positions, valid, token_req,
                                 topk, sink, scale, block_size, ratio, offset, first, last, compressed_row_bytes,
-                                decode_window);
+                                decode_window, decoded_compact);
+}
+
+void ds41_sparse_decode_compact(torch::Tensor packed, torch::Tensor out, int64_t ratio) {
+  ds41_sparse_attention::decode_compact(packed, out, ratio);
 }

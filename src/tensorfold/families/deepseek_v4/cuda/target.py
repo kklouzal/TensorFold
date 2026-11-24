@@ -273,11 +273,28 @@ class Target:
                     compact = rotor.pack(compact, live, ly.index)
                 pk.insert_rows(pool.cache, compact, positions, valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=True)
+                if "compact_fp16" in shared:
+                    from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
+
+                    scratch = shared["compact_fp16"]
+                    if scratch is None:
+                        scratch = shared["compact_fp16"] = torch.empty((tokens, 512), device=x.device,
+                                                                      dtype=torch.float16)
+                    keys = scratch[:tokens // ly.ratio]
+                    fused.decode_compact(compact, keys, ly.ratio)
+                    # This forward owns the scratch across pauses. Only a physical
+                    # source write replaces its contents; selector changes do not.
+                    shared["decoded_compact"] = ly.index, keys
             if ly.has_indexer:
                 shared["topk"] = self._select(ly, x, qr, step, table)
             if cold is None:
                 extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                              topk=shared["topk"])
+                if "decoded_compact" in shared:
+                    source, keys = shared["decoded_compact"]
+                    if source != ly.source:
+                        raise RuntimeError("DeepSeek prefill lost its decoded compact source")
+                    extra["decoded_compact"] = keys
             else:
                 source, pages, scratch = cold["source"]
                 if source != ly.source:
@@ -356,7 +373,7 @@ class Target:
         return self.c.sum(scores, torch.float16)
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
-                topk=None, key_buffers=None, reuse_compressed=False):
+                topk=None, key_buffers=None, reuse_compressed=False, decoded_compact=None):
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
@@ -371,7 +388,7 @@ class Target:
                              and (step.prefill[0][3] == tokens - 1 or tokens >= 4096))
             return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
-                                decode_window=decode_window)
+                                decode_window=decode_window, decoded_compact=decoded_compact)
         from .kernels import mu_packed as pk
         centroids = (self.rotor_cache.centroids
                      if cache is not None and ring.dtype == torch.uint8 and not reuse_compressed else None)
@@ -483,6 +500,9 @@ class Target:
             from .rotor_cache import live_rows
 
             shared["rotor_valid"] = live_rows(step, self.slots - 1)
+            if (tokens in (4096, 8192) and step.image is None and step.num_reqs == 1
+                    and step.prefill == [(0, 0, tokens, tokens - 1)]):
+                shared["compact_fp16"] = None
             if (9 <= tokens < 1024 and step.image is None and step.num_reqs == 1
                     and step.prefill == [(0, 0, tokens, tokens - 1)]):
                 from .kernels.kv_pack import C_DIM

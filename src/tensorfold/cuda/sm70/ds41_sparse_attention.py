@@ -15,7 +15,8 @@ Operands are ``mu_packed.attend``'s: query [T, 8, 512] FP16, the layer's ring [S
 forward's window latents [T, D] (FP16 D=512 or RotorQuant uint8 D=272), the Step's qsl / req_slot / positions /
 valid / token_req, the pool's packed pages / block table / layout region and top-512 int32 positions (compressed
 layers), the [8] FP32 sinks. Long single-request H64 prefill can decode the current window once into bounded
-per-call FP16 scratch. Older window and compressed keys retain their packed representation.
+per-call FP16 scratch. Cold 4K/8K prefill can also expand one compressed source per forward into
+FP16 scratch. The expansion uses the same native H64 decode; the physical cache remains packed.
 Graph-capturable without host synchronization.
 """
 
@@ -55,8 +56,13 @@ def prepare():
     return extension()
 
 
+def decode_compact(packed, out, ratio):
+    """Expand the H64 rows published by an owning cold prefill source into caller-owned FP16 scratch."""
+    extension().decode_compact(packed, out, ratio)
+
+
 def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
-           layout=None, source=None, topk=None, out=None, decode_window=False):
+           layout=None, source=None, topk=None, out=None, decode_window=False, decoded_compact=None):
     """Sparse attention output [T, 8, 512] FP16 (``mu_packed.attend``'s contract and operands)."""
     if out is None:
         out = torch.empty_like(query)
@@ -75,5 +81,5 @@ def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache
     extension().attend(out, query, window_ring, window, step.qsl, req_slot, cache if compressed else None,
                        block_table if compressed else None, positions, step.valid, step.token_req,
                        topk if compressed else None, sink, SCALE, block_size, ratio, c_offset, 0, query.shape[0],
-                       compressed_row_bytes, decode_window)
+                       compressed_row_bytes, decode_window, decoded_compact)
     return out
