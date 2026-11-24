@@ -100,11 +100,11 @@ class DS41Engine:
             raise ValueError(f"DeepSeek-V4.1 context must be within the {rope.context_limit}-token YaRN window")
         smoke = int(os.environ.get("TENSORFOLD_DS41_SMOKE_LAYERS") or 0)
         if draft_root is not None and (
-                type(draft_depth) is not int or draft_depth not in (3, 5) or not rotorquant or not graphs
+                type(draft_depth) is not int or draft_depth not in (3, 4, 5) or not rotorquant or not graphs
                 or min(max_tokens, self.context) < draft_depth + 1
                 or os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
                 or smoke > 0):
-            raise ValueError("experimental DeepSeek DSpark requires H64 CUDA graphs, the full model and depth 3 or 5")
+            raise ValueError("experimental DeepSeek DSpark requires H64 CUDA graphs, the full model and a depth of 3, 4, or 5")
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
