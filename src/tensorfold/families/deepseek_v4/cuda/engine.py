@@ -25,7 +25,7 @@ from typing import Any, Callable
 
 from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
 from .schedule import RoundCosts, UnitCosts
-from .dspark_serving import DraftFlight
+from .dspark_serving import DraftFlight, FixedDraftOwner
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
@@ -44,6 +44,7 @@ F_DRAFT_TAPS = 1 << 26     # ordinary prefill also seeds a final suffix of nativ
 # The TP8 vision tower's operations (``OP_TOWER``, kind in a; every rank runs its shard, ``DS41Engine._tower``)
 OP_TOWER = 32
 OP_DRAFT_VERIFY, OP_DRAFT_COMMIT = 33, 34
+OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH = 35, 36
 T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
 SCORE_TOP = 20
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
@@ -67,7 +68,7 @@ class DS41Engine:
                  keep_slots: int | None = None, prefix_host_bytes: int | None = None, vision: bool = False,
                  vision_urls: bool = False, vision_offload: bool = False, yarn_factor: float | None = None,
                  kv_dtype: str = "bf16", draft_root: Path | None = None, draft_depth: int | None = None,
-                 **_options) -> None:
+                 draft_bucket: int | None = None, **_options) -> None:
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -99,9 +100,17 @@ class DS41Engine:
         if not 1 <= self.context <= rope.context_limit:
             raise ValueError(f"DeepSeek-V4.1 context must be within the {rope.context_limit}-token YaRN window")
         smoke = int(os.environ.get("TENSORFOLD_DS41_SMOKE_LAYERS") or 0)
+        draft_depths = (3, 5)
+        if draft_bucket is not None:
+            from .graphs import buckets
+
+            if (serve or draft_root is None or self.context != 131_072 or slots != MAX_STREAMS
+                    or type(draft_bucket) is not int or draft_bucket not in buckets(slots)):
+                raise ValueError("fixed DSpark diagnosis requires a supported 32-lane 128K bucket")
+            draft_depths = (1, 3, 4, 5)
         if draft_root is not None and (
-                type(draft_depth) is not int or draft_depth not in (3, 5) or not rotorquant or not graphs
-                or min(max_tokens, self.context) < draft_depth + 1
+                type(draft_depth) is not int or draft_depth not in draft_depths or not rotorquant or not graphs
+                or min(max_tokens, self.context) < (draft_bucket or 1) * (draft_depth + 1)
                 or os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
                 or smoke > 0):
             raise ValueError("experimental DeepSeek DSpark requires H64 CUDA graphs, the full model and depth 3 or 5")
@@ -313,9 +322,14 @@ class DS41Engine:
             from .dspark_serving import DraftOwner
 
             with clock.phase("draft-verify-graph") as note:
-                self.drafter = DraftOwner(self, draft_weight, draft_depth)
+                if draft_bucket is None:
+                    self.drafter = DraftOwner(self, draft_weight, draft_depth)
+                else:
+                    self.drafter = FixedDraftOwner(self, draft_weight, draft_depth, bucket=draft_bucket)
                 if self.drafter.head._use_stage0_exact_loop:
                     note[0] = "exact Stage 0 normalization"
+                if draft_bucket is not None:
+                    note[0] = f"fixed bucket {draft_bucket} depth {draft_depth}; {note[0]}"
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 if torch.cuda.mem_get_info()[0] < RESERVE:
@@ -652,6 +666,9 @@ class DS41Engine:
         return target.tolist(), (top - glse[:, None]).tolist(), index.gather(1, order).long().tolist()
 
     def _run(self, op, a, b, c, d, ids):
+        if (op != OP_DRAFT_COMMIT_BATCH and isinstance(getattr(self, "drafter", None), FixedDraftOwner)
+                and self.drafter.pending is not None):
+            raise RuntimeError("fixed DSpark vector must settle before another target command")
         if op == OP_ATTACH:
             return self._attach(a, b)
         if op == OP_DETACH:
@@ -677,13 +694,19 @@ class DS41Engine:
                 return self.drafter.verify(a, b, c)
             if c:
                 raise ValueError("unexpected DeepSeek DSpark commit argument")
-            import torch
-
             self.drafter.commit(a, b)
-            torch.cuda.current_stream().synchronize()
-            if self.rank != 0:
-                self.pipes.acknowledge(_HEAD.pack(op, a, b, c, d))
-            return None
+            return self._ack_draft_commit(_HEAD.pack(op, a, b, c, d))
+        if op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH):
+            drafter = self.drafter
+            width = 3 if op == OP_DRAFT_VERIFY_BATCH else 2
+            if (not isinstance(drafter, FixedDraftOwner) or not 1 <= b <= drafter.bucket
+                    or a < 0 or c or d or len(ids) != b * width):
+                raise ValueError("invalid fixed DSpark control frame")
+            rows = tuple(tuple(ids[i:i + width]) for i in range(0, len(ids), width))
+            if op == OP_DRAFT_VERIFY_BATCH:
+                return drafter.verify_batch(a, rows)
+            drafter.commit_batch(a, rows)
+            return self._ack_draft_commit(_HEAD.pack(op, a, b, c, d) + array.array("i", ids).tobytes())
         if op in PREFIX_OPS:
             out = self.prefix.run(op, a, b, c, d, ids)
             if op == OP_GROW:                   # the slot gained pages: the graphs' device page table follows
@@ -691,15 +714,21 @@ class DS41Engine:
             return out
         raise RuntimeError(f"unknown DeepSeek-V4.1 control operation {op}")
 
+    def _ack_draft_commit(self, frame):
+        import torch
+
+        torch.cuda.current_stream().synchronize()
+        if self.rank != 0:
+            self.pipes.acknowledge(frame)
+
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
         header = _HEAD.pack(op, a, b, c, d)
-        self.pipes.send(header + array.array("i", ids).tobytes())
+        frame = header + array.array("i", ids).tobytes()
+        self.pipes.send(frame)
         result = self._run(op, a, b, c, d, list(ids))
-        if op == OP_DRAFT_COMMIT:
-            # Only one commit can await replies. A follower synchronizes its
-            # validated state before acknowledging, and a failed rank uses
-            # the existing supervisor failure channel instead of replying.
-            if self.pipes.acknowledgments() != [header] * (self.world - 1):
+        if op in (OP_DRAFT_COMMIT, OP_DRAFT_COMMIT_BATCH):
+            # An ACK is emitted only after that rank's device has settled.
+            if self.pipes.acknowledgments() != [frame] * (self.world - 1):
                 raise RuntimeError("invalid DeepSeek DSpark commit acknowledgments")
         return result
 
@@ -886,6 +915,12 @@ class DS41Engine:
         if self._closed:
             return
         self._closed = True
+        if isinstance(self.drafter, FixedDraftOwner) and self.drafter.pending is not None:
+            if self.rank != 0:
+                raise RuntimeError("fixed DSpark follower stopped with an unresolved vector")
+            sequence, slots = self.drafter.pending
+            self.announce(OP_DRAFT_COMMIT_BATCH, sequence, len(slots),
+                          ids=tuple(value for slot in slots for value in (slot, 0)))
         if self.rank == 0:
             def stop():
                 self.pipes.send(_HEAD.pack(OP_STOP, 0, 0, 0, 0))

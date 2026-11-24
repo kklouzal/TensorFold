@@ -1,4 +1,4 @@
-"""Resident owner for the opt-in, single-live-request DSpark verify shape."""
+"""Resident owners for DSpark serving and the private fixed-batch witness."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,7 +57,7 @@ class DraftOwner:
     guard region, so serial fallback or later verify may overwrite them.
     """
 
-    def __init__(self, engine, weight, depth):
+    def __init__(self, engine, weight, depth, *, bucket=1):
         import torch
         from .dspark_graph import SpecShape
         from .dspark_head import DSparkHead
@@ -71,10 +71,10 @@ class DraftOwner:
                                vocab_first=weight.layout.rows(engine.vocab).start, q8_experts=False,
                                target_embed=self.target.embed)
         self.spec = Speculation(self.target)
-        self.shape = SpecShape(engine, self.head, self.spec, 1, depth, engine.context,
+        self.shape = SpecShape(engine, self.head, self.spec, bucket, depth, engine.context,
                                use_prepared_embedding=True)
-        self._slot = torch.full((1,), engine.slots - 1, dtype=torch.int32, device=device)
-        self._count = torch.full((1,), -1, dtype=torch.int64, device=device)
+        self._slot = torch.full((bucket,), engine.slots - 1, dtype=torch.int32, device=device)
+        self._count = torch.full((bucket,), -1, dtype=torch.int64, device=device)
         # Prime the aligned serving commit operands separately from the
         # staged row-view ABI used by the verify shape's warm-up.
         self.spec.commit(self._slot, self._count)
@@ -90,20 +90,75 @@ class DraftOwner:
         return result
 
     def commit(self, slot, count):
-        import torch
-
         if self.pending != slot or not 0 <= count <= self.depth + 1:
             raise RuntimeError("DSpark commit has an invalid owner or consumed count")
         self._slot.fill_(slot)
         self._count.fill_(count)
+        self._commit_staged()
+        self.pending = None
+
+    def _commit_staged(self):
+        import torch
+
         self.spec.commit(self._slot, self._count)
         # Observe the device's sticky history and compressor contract failures
         # before permitting another consumer or reuse of the slot.
         torch._assert_async(self.target.hash_state.err == 0, "invalid DSpark Engram verify state")
         for state in self.target.c2.values():
             torch._assert_async(state.err == 0, "invalid DSpark compressor verify state")
-        self.pending = None
 
     def discard(self, slot):
         if self.pending == slot:
             self.commit(slot, 0)
+
+
+class FixedDraftOwner(DraftOwner):
+    """One diagnostic bucket, one pending vector, no normal scheduler entry.
+
+    The command owner fences and joins every commit before another target
+    command. Discarding a single live slot cannot settle part of a vector.
+    """
+
+    def __init__(self, engine, weight, depth, *, bucket):
+        import numpy as np
+
+        super().__init__(engine, weight, depth, bucket=bucket)
+        self.bucket = bucket
+        self.next_sequence = 0
+        self._host_slot = np.empty(bucket, dtype=np.int32)
+        self._host_count = np.empty(bucket, dtype=np.int64)
+
+    def verify(self, slot, position, anchor):
+        raise RuntimeError("fixed DSpark verification requires a vector frame")
+
+    def commit(self, slot, count):
+        raise RuntimeError("fixed DSpark commit requires a vector frame")
+
+    def verify_batch(self, sequence, entries):
+        from .dspark_graph import VerifyEntry
+
+        if self.pending is not None or sequence != self.next_sequence or not 1 <= len(entries) <= self.bucket:
+            raise RuntimeError("invalid fixed DSpark verify sequence or owner count")
+        result = self.shape.run(tuple(VerifyEntry(*entry) for entry in entries))
+        self.pending = (sequence, tuple(entry[0] for entry in entries))
+        self.next_sequence += 1
+        return result
+
+    def commit_batch(self, sequence, decisions):
+        import torch
+
+        slots, counts = zip(*decisions, strict=True)
+        if self.pending != (sequence, slots) or any(not 0 <= count <= self.depth + 1 for count in counts):
+            raise RuntimeError("invalid fixed DSpark commit owners or consumed counts")
+        n = len(slots)
+        self._host_slot.fill(self.shape.scratch)
+        self._host_count.fill(-1)
+        self._host_slot[:n], self._host_count[:n] = slots, counts
+        self._slot.copy_(torch.from_numpy(self._host_slot), non_blocking=True)
+        self._count.copy_(torch.from_numpy(self._host_count), non_blocking=True)
+        self._commit_staged()
+        self.pending = None
+
+    def discard(self, slot):
+        if self.pending is not None and slot in self.pending[1]:
+            raise RuntimeError("fixed DSpark vector must settle before its slot can retire")
