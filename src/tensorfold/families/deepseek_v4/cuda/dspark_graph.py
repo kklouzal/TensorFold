@@ -69,7 +69,7 @@ class SpecShape:
         self.engine, self.target, self.head, self.spec = engine, target, head, spec
         self._embed = None if use_prepared_embedding or depth == 0 else target.embed
         self._draft_options = {"depth": depth}
-        if (use_prepared_embedding and bucket == 1 and depth == 3 and isinstance(head, DSparkHead)
+        if (use_prepared_embedding and bucket == 1 and depth == 3 and type(head) is DSparkHead
                 and head.device.type == "cuda" and head.w.layout.world == 8):
             from tensorfold.cuda.sm70.ds41_dense import Group, Q5K
 

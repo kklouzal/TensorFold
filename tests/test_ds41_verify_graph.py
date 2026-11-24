@@ -257,15 +257,21 @@ def test_captured_shape_replays_changed_live_slots_and_commits_once():
         assert first.local_logits.data_ptr() == second.local_logits.data_ptr()
 
 
-@pytest.mark.parametrize(("fmt", "depth", "prepared", "project_prefix"), [
-    (1, 3, True, True), (4, 3, True, False), (1, 5, True, False), (1, 3, False, False),
+@pytest.mark.parametrize(("fmt", "depth", "prepared", "installed", "project_prefix"), [
+    (1, 3, True, True, True), (4, 3, True, True, False), (1, 5, True, True, False),
+    (1, 3, False, True, False), (1, 3, True, False, False),
 ])
-def test_verify_only_requests_prefix_for_installed_q5k_d3(fmt, depth, prepared, project_prefix):
+def test_verify_only_requests_prefix_for_installed_q5k_d3(fmt, depth, prepared, installed, project_prefix):
     from tensorfold.cuda.sm70.ds41_dense import Group
     from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
     engine, stand_in, spec, _ = owners(torch.device("cpu"))
-    head = DSparkHead.__new__(DSparkHead)
+
+    class CustomHead(DSparkHead):
+        pass
+
+    head_class = DSparkHead if installed else CustomHead
+    head = head_class.__new__(head_class)
     head.device = torch.device("cuda")
     head.w = SimpleNamespace(layout=SimpleNamespace(world=8))
     head.ring = stand_in.ring
