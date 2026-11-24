@@ -61,6 +61,7 @@ class DS41Engine:
     supports_canonical_prefix_archive = False
     supports_teacher_forcing = True      # /v1/tensorfold/score (tools/quality_eval: the lane's perplexity gate)
     penalties_supported = True
+    draft_prefill_overlap = False
 
     def __init__(self, model_dir: Path, *, rank: int, tp: int, master: str = "", master_port: int = 29551,
                  context: int | None = None, slots: int = 4, max_tokens: int = MAX_TOKENS, parallel: int | None = None,
@@ -68,7 +69,7 @@ class DS41Engine:
                  keep_slots: int | None = None, prefix_host_bytes: int | None = None, vision: bool = False,
                  vision_urls: bool = False, vision_offload: bool = False, yarn_factor: float | None = None,
                  kv_dtype: str = "bf16", draft_root: Path | None = None, draft_depth: int | None = None,
-                 draft_bucket: int | None = None, **_options) -> None:
+                 draft_bucket: int | None = None, draft_prefill_overlap: bool = False, **_options) -> None:
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -114,6 +115,10 @@ class DS41Engine:
                 or os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
                 or smoke > 0):
             raise ValueError("experimental DeepSeek DSpark requires H64 CUDA graphs, the full model and depth 3 or 5")
+        if type(draft_prefill_overlap) is not bool or (
+                draft_prefill_overlap and (draft_bucket != 2 or draft_depth != 3 or self.yarn_factor != 16.0 or vision)):
+            raise ValueError("private DSpark prefill overlap requires the B2 depth-3 native-YaRN text profile")
+        self.draft_prefill_overlap = draft_prefill_overlap
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -593,11 +598,28 @@ class DS41Engine:
         if 0 < stop < self.units:
             if self.part is not None:
                 raise RuntimeError("a DeepSeek-V4.1 prompt forward began while another one is paused")
+            if self.draft_prefill_overlap and len(entries) == 1 and prefill and flags == 0:
+                slot = entries[0][0]
+                if 0 <= slot < self.slots - 1:
+                    # Keep the actual page owner as well as the numeric slot.
+                    # Another slot may replay only while this owner is live.
+                    state["paused_text_owner"] = (slot, pool.owned[slot])
             self.part = (state, rows)
             self._advance_layers(state, stop, marks)
             return None
         self._advance_layers(state, self.units, marks)
         return self._end(state, rows)
+
+    def _paused_text_prefill_slot(self):
+        if not self.draft_prefill_overlap or self.part is None:
+            return None
+        state, _ = self.part
+        owner = state.get("paused_text_owner")
+        if owner is not None and 0 < state["next"] < self.units:
+            slot, pages = owner
+            if self.target.pool.owned.get(slot) is pages:
+                return slot
+        return None
 
     def _advance_layers(self, state, stop, marks):
         context = state.get("draft_context") if self.drafter is not None else None
@@ -706,7 +728,9 @@ class DS41Engine:
             rows = tuple(tuple(ids[i:i + width]) for i in range(0, len(ids), width))
             if op == OP_DRAFT_VERIFY_BATCH:
                 if self.part is not None:
-                    raise RuntimeError("fixed DSpark verification requires a completed prefill")
+                    slot = self._paused_text_prefill_slot()
+                    if slot is None or b != 1 or rows[0][0] == slot:
+                        raise RuntimeError("fixed DSpark verification requires a completed prefill or a disjoint text slot")
                 return drafter.verify_batch(a, rows)
             drafter.commit_batch(a, rows)
             return self._ack_draft_commit(_HEAD.pack(op, a, b, c, d) + array.array("i", ids).tobytes())
@@ -1658,14 +1682,27 @@ class FixedDraftDecoder(Decoder):
             for s in cancelled:
                 s.done, s.finished = True, now
             return cancelled
-        if self._has_prefill():
-            return super().round()
+        prefill = self._has_prefill()
+        if prefill:
+            # A finishing prompt must publish its first result before it can
+            # join a vector. Never speculate with an unknown prefill owner.
+            if (not getattr(self.e, "draft_prefill_overlap", False) or len(live) != 1 or len(self.filling) != 1
+                    or self.finishing is not None or self.split is None or self.split[0] is not self.filling[0]):
+                return super().round()
+            paused = self.e._paused_text_prefill_slot()
+            if paused is None or paused != self.filling[0].slot or paused == live[0].slot:
+                return super().round()
         entries = self._fixed_entries(live)
         if not entries:
             return super().round()
         try:
             with torch.inference_mode():
-                return self._fixed_round(live, entries)
+                done = self._fixed_round(live, entries)
+                if prefill and not done:
+                    # The full verify vector is fenced before _fixed_round
+                    # publishes or returns. Resume only that original part.
+                    done += self._fill()
+                return done
         except BaseException as error:
             self.broken = error
             raise
