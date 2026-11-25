@@ -75,7 +75,8 @@ void transcode(torch::Tensor& dst_w, torch::Tensor& dst_s, int64_t w_stride, int
   const auto device = src0.device();
   const int64_t max_int = std::numeric_limits<int>::max();
   TORCH_CHECK(src0.is_cuda(), "prefill transcode: source must be CUDA");
-  for (const auto* tensor : {&src0, &dst_w, &dst_s, &experts, &count, &error})
+  const torch::Tensor* const tensors[] = {&src0, &dst_w, &dst_s, &experts, &count, &error};
+  for (const auto* tensor : tensors)
     TORCH_CHECK(tensor->device() == device && tensor->is_contiguous(),
                 "prefill transcode: tensors must be contiguous on one CUDA device");
   TORCH_CHECK(
