@@ -10,8 +10,9 @@ the rank's K window [left, left + intermediate) the same way; the token output i
 rounded to FP16.
 
 Operands are ``onecat_ds41.v41_experts``'s (one EP/ETP rank's original GGUF expert bytes, FP16 x [M, 5120], int32
-local ids in [0, E) and FP32 probabilities [M, 6]; probability-0 routes (other EP half) contribute nothing); the
-output is the same FP16 [M, 5120] partial. Ids are the caller's invariant (Target.moe), not validated here.
+local ids in [0, E) and FP32 probabilities [M, 6]; probability-0 routes from other expert groups contribute nothing).
+The default output is the FP16 [M, 5120] partial. The padded form retains the FP32 route sum for reduce-scatter.
+Ids are the caller's invariant (Target.moe).
 TensorFold uses EP2 x ETP4, EP4 x ETP2 or EP8 x ETP1. Probability-0 routes sort behind a sentinel expert and
 never enter the GEMMs. No host synchronization; operands and the workspace must outlive
 current-stream completion.
@@ -21,7 +22,7 @@ error vs the FP32 oracle for <= 7% faster MoE and removed): every weight is ggml
 once to FP16 (the canonical stats keep the source FP16 block scale d and the integer sub-scale; the decode forms
 (2s+1)/8 * signed grid exactly in FP16 and rounds once in the HMUL by d), gate/up leave the GEMM in FP32 into the
 clamped SwiGLU (FP32), times the probability, rounded to FP16; down rounds per route to FP16; the token output is
-the FP32 sum of its routes (the rounding points of the fused-WMMA path this replaced, ds41_prefill_moe, whose
+the FP32 sum of its routes (rounded by default at the same point as the fused-WMMA path this replaced, ds41_prefill_moe, whose
 outputs it matched bitwise in lat2-x1). K order is the kernel's (no split-K). The transcode flags in
 ``Workspace.error`` a group whose (largest) weight overflows FP16 (``check`` raises).
 """
@@ -162,13 +163,19 @@ class Workspace:
             raise RuntimeError("DeepSeek-V4.1 lattice prefill transcode: an FP16 block scale overflowed")
 
 
-def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *, out=None):
-    """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (numerics: see the
-    module docstring)."""
+def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *,
+            out=None, padded_rows=None):
+    """Combine routed expert outputs into FP16 rows by default.
+
+    With padded_rows, produce the FP32 reduce-scatter input directly and
+    initialize rows beyond the valid tokens to zero.
+    """
     if gate_type not in LATTICE or down_type not in LATTICE:
         raise ValueError("V4.1 lattice prefill experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
     experts_n, inter = gate.shape[0], gate.shape[1]
     tokens = x.shape[0]
+    if padded_rows is not None and (out is not None or padded_rows < tokens):
+        raise ValueError("lattice prefill padding requires space for all tokens and no separate output")
     routes = tokens * TOP
     if (inter != workspace.intermediate or x.shape[1] != HIDDEN or ids.shape != (tokens, TOP)
             or down.shape[:2] != (experts_n, HIDDEN)):
@@ -212,6 +219,11 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
     projection("dn", down_type, HIDDEN, inter, int(left), down, None, hidden, None,
                down_rows)
+    if padded_rows is not None:
+        send = torch.empty((padded_rows, HIDDEN), dtype=torch.float32, device=device)
+        ext.combine(down_rows, inverse, valid, send[:tokens], TOP)
+        send[tokens:].zero_()
+        return send
     if out is None:
         out = torch.empty_like(x)
     ext.combine(down_rows, inverse, valid, out, TOP)

@@ -12,6 +12,7 @@
 #include <cuda_fp16.h>
 #include <cstdint>
 #include <initializer_list>
+#include <type_traits>
 
 namespace {
 
@@ -58,9 +59,10 @@ __global__ void swiglu_kernel(const float* proj, const float* weights, const int
   }
 }
 
-// out[t] = fp16(sum_j fp32(down[inverse[t * top + j]])), j ascending, positions >= offsets[E] skipped
-// (patch 140 _pf_combine). Eight columns per thread.
-__global__ void combine_kernel(const half* down, const int32_t* inverse, const int32_t* valid, half* out,
+// Sum FP16 down rows in FP32, in ascending route order, skipping positions >= offsets[E].
+// Eight columns per thread; the output type determines whether the sum is rounded.
+template <typename Output>
+__global__ void combine_kernel(const half* down, const int32_t* inverse, const int32_t* valid, Output* out,
                                int64_t tokens, int hidden, int top) {
   const int chunks = hidden / 8;
   const int32_t limit = *valid;
@@ -77,10 +79,16 @@ __global__ void combine_kernel(const half* down, const int32_t* inverse, const i
 #pragma unroll
       for (int i = 0; i < 8; ++i) acc[i] = __fadd_rn(acc[i], __half2float(v[i]));
     }
-    __align__(16) half h[8];
+    if constexpr (std::is_same_v<Output, float>) {
+      auto* dst = reinterpret_cast<float4*>(out + t * hidden + c);
+      dst[0] = make_float4(acc[0], acc[1], acc[2], acc[3]);
+      dst[1] = make_float4(acc[4], acc[5], acc[6], acc[7]);
+    } else {
+      __align__(16) half h[8];
 #pragma unroll
-    for (int i = 0; i < 8; ++i) h[i] = __float2half_rn(acc[i]);
-    *reinterpret_cast<uint4*>(out + t * hidden + c) = *reinterpret_cast<const uint4*>(h);
+      for (int i = 0; i < 8; ++i) h[i] = __float2half_rn(acc[i]);
+      *reinterpret_cast<uint4*>(out + t * hidden + c) = *reinterpret_cast<const uint4*>(h);
+    }
   }
 }
 
@@ -147,17 +155,28 @@ void ds41_lattice_combine(const torch::Tensor& down, const torch::Tensor& invers
   for (const torch::Tensor* t : std::initializer_list<const torch::Tensor*>{&inverse, &valid, &out})
     same_device(down, *t);
   const int64_t tokens = out.size(0), hidden = out.size(1);
-  TORCH_CHECK(down.scalar_type() == torch::kHalf && out.scalar_type() == torch::kHalf &&
+  const bool fp32 = out.scalar_type() == torch::kFloat;
+  TORCH_CHECK(down.scalar_type() == torch::kHalf && (out.scalar_type() == torch::kHalf || fp32) &&
                   inverse.scalar_type() == torch::kInt && valid.scalar_type() == torch::kInt &&
                   down.is_contiguous() && out.is_contiguous() && down.size(1) == hidden && hidden % 8 == 0 &&
                   inverse.numel() == tokens * top && down.size(0) == tokens * top,
-              "ds41 lattice MoE combine: FP16 [T * top, H] -> [T, H]");
+              "ds41 lattice MoE combine: FP16 [T * top, H] -> FP16 or FP32 [T, H]");
   if (!tokens) return;
+  TORCH_CHECK(!fp32 || (reinterpret_cast<uintptr_t>(out.data_ptr<float>()) % alignof(float4) == 0 &&
+                       reinterpret_cast<uintptr_t>(down.data_ptr<at::Half>()) % alignof(uint4) == 0),
+              "ds41 lattice MoE combine: FP32 output path requires 16-byte aligned input and output");
   const c10::cuda::CUDAGuard guard(down.device());
   const int64_t work = tokens * (hidden / 8);
-  combine_kernel<<<unsigned(std::min<int64_t>((work + 255) / 256, 65535)), 256, 0,
-                   at::cuda::getCurrentCUDAStream()>>>(
-      reinterpret_cast<const half*>(down.data_ptr<at::Half>()), inverse.data_ptr<int32_t>(),
-      valid.data_ptr<int32_t>(), reinterpret_cast<half*>(out.data_ptr<at::Half>()), tokens, int(hidden), int(top));
+  const auto grid = unsigned(std::min<int64_t>((work + 255) / 256, 65535));
+  const auto stream = at::cuda::getCurrentCUDAStream();
+  const auto* rows = reinterpret_cast<const half*>(down.data_ptr<at::Half>());
+  const auto* indices = inverse.data_ptr<int32_t>();
+  const auto* limit = valid.data_ptr<int32_t>();
+  if (fp32)
+    combine_kernel<float><<<grid, 256, 0, stream>>>(rows, indices, limit, out.data_ptr<float>(),
+                                                    tokens, int(hidden), int(top));
+  else
+    combine_kernel<half><<<grid, 256, 0, stream>>>(rows, indices, limit,
+        reinterpret_cast<half*>(out.data_ptr<at::Half>()), tokens, int(hidden), int(top));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }

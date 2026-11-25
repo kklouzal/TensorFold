@@ -118,6 +118,56 @@ def test_lattice_dropped_routes(ops, kind):
     assert not none.view(torch.int16).any()
 
 
+def test_lattice_combine_fp32_preserves_order_and_masks(ops):
+    lat, _, _ = ops
+    combine = lat.extension().combine
+    tokens, top, hidden = 4, 6, 16
+    columns = np.arange(hidden)
+    live = [11, 3, 13, 0, 5, 6, 2, 4, 1]
+    order = live + [row for row in range(tokens * top) if row not in live]
+    values = np.full((tokens * top, hidden), np.nan, dtype=np.float16)
+    # The small term is lost before cancellation. The surviving sum is halfway between two FP16 values.
+    values[:6] = np.array([65504, 2**-12, -65504, 1, 2**-11, 0])[:, None] * np.where(columns % 2, -1, 1)
+    values[6] = (columns - 8) / 8
+    values[11] = (columns + 1) * 2**-11
+    values[13] = columns / 32 + 0.5
+    expected = np.zeros((tokens, hidden), dtype=np.float32)
+    for row, value in enumerate(values):
+        if row in live:
+            expected[row // top] += value.astype(np.float32)
+    assert expected.view(np.uint32)[0, 0] == 0x3F801000
+    assert expected.astype(np.float16).view(np.uint16)[0, 0] == 0x3C00
+
+    down = torch.from_numpy(values[order]).cuda()
+    inverse = torch.from_numpy(np.argsort(order).astype(np.int32).reshape(tokens, top)).cuda()
+    valid = torch.tensor([len(live)], dtype=torch.int32, device="cuda")
+    backing = torch.full((tokens + 3, hidden), 7.25, dtype=torch.float32, device="cuda")
+    backing[tokens:-1].zero_()
+    out = backing[:tokens]
+    stock = torch.empty((tokens, hidden), dtype=torch.float16, device="cuda")
+    combine(down, inverse, valid, out, top)
+    combine(down, inverse, valid, stock, top)
+    assert torch.equal(out.view(torch.int32), torch.from_numpy(expected).cuda().view(torch.int32))
+    assert torch.equal(stock.view(torch.int16), out.half().view(torch.int16))
+    assert not out[-1].view(torch.int32).any()
+    assert not backing[tokens:-1].view(torch.int32).any()
+    assert (backing[-1] == 7.25).all()
+
+    valid.zero_()
+    combine(down, inverse, valid, out, top)
+    assert not out.view(torch.int32).any()
+    with pytest.raises(RuntimeError, match="FP16 or FP32"):
+        combine(down, inverse, valid, torch.empty_like(out, dtype=torch.int32), top)
+    with pytest.raises(RuntimeError, match="FP16 or FP32"):
+        combine(down.float(), inverse, valid, out, top)
+    misaligned = torch.empty(tokens * hidden + 1, dtype=torch.float32, device="cuda")[1:].view(tokens, hidden)
+    with pytest.raises(RuntimeError, match="16-byte aligned"):
+        combine(down, inverse, valid, misaligned, top)
+    misaligned_down = torch.empty(down.numel() + 1, dtype=torch.float16, device="cuda")[1:].view_as(down)
+    with pytest.raises(RuntimeError, match="16-byte aligned"):
+        combine(misaligned_down, inverse, valid, out, top)
+
+
 @pytest.mark.parametrize("kind,paired", [(16, True), (17, True), (29, False)])
 def test_transcode_uses_the_tensor_slice_expert_base(ops, kind, paired):
     lat, _, _ = ops
@@ -284,6 +334,12 @@ def _check_partitioned_lattice(ops, kind, etp):
             dropped = torch.where(probabilities == 0, local - 1, local_ids).contiguous()
             assert torch.equal(output.view(torch.int16), lat.experts(
                 x, dropped, probabilities, *banks, kind, kind, left, workspace).view(torch.int16))
+            if etp == 1 and rows == 769:
+                wide = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace,
+                                   padded_rows=776)
+                assert wide.dtype == torch.float32 and wide.shape == (776, 5120) and wide.is_contiguous()
+                assert torch.equal(output.view(torch.int16), wide[:rows].half().view(torch.int16))
+                assert not wide[rows:].view(torch.int32).any()
         if etp == 1:
             none = lat.experts(x[:128], local_ids[:128], torch.zeros_like(probabilities[:128]),
                                *banks, kind, kind, left, workspace)

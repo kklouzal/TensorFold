@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import torch
 
 from .collectives import Collectives
-from .weights import ETP, Geometry, Weights
+from .weights import ETP, TP, Geometry, Weights
 
 DECODE_MAX = 8                 # patch 85: requests with more tokens take the single-request prefill indexer
 BLOCK = 64                     # KV page: tokens per page (the friend's production --block-size 64)
@@ -417,15 +417,19 @@ class Target:
             local = torch.where(mine, local, torch.zeros_like(local)).contiguous()
             weights = torch.where(mine, probabilities.float(),
                                   torch.zeros_like(probabilities, dtype=torch.float32)).contiguous()
-        if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
+        grouped = x.shape[0] >= lattice_moe.MIN_TOKENS
+        fp32_routed = (grouped and shard is not None and self.w.expert_tensor_parallel_size == 1
+                       and self.rotor_cache is not None and image is None)
+        if grouped:   # grouped lattice GEMMs (no host sync)
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice)
+                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
+                                      padded_rows=shard.size * TP if fp32_routed else None)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left)
         hidden = native.shared_swiglu(*ly.sh_gu(x))
         if shard is not None:
-            total = shard.padded(out)
+            total = out if fp32_routed else shard.padded(out)
             total[:shard.tokens] += self._linear(hidden, ly.sh_down)
             return self.c.scatter_sum(total, shard)
         return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
