@@ -167,8 +167,9 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
             out=None, padded_rows=None, shared_projection=None):
     """Combine routed expert outputs into FP16 rows by default.
 
-    With padded_rows, produce the FP32 reduce-scatter input directly and
-    initialize rows beyond the valid tokens to zero. A shared_projection
+    With padded_rows, produce FP32 collective input directly and initialize
+    rows beyond the valid tokens to zero. Use the token count for an unpadded
+    all-reduce input. A shared_projection
     callable queues the FP16 addend on the current stream after the routed
     projection has queued its last use of the intermediate.
     """

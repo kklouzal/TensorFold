@@ -18,6 +18,7 @@ patch 112 for <= 32 rows, bounded restore + cuBLAS above); the embedding is voca
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 
@@ -382,7 +383,7 @@ class Target:
                          key_buffers=key_buffers, reuse_compressed=reuse_compressed)
 
     # ---- MoE
-    def moe(self, ly, x, image=None, shard=None, x_rows=None):
+    def moe(self, ly, x, image=None, shard=None, x_rows=None, *, short_prefill=False):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
@@ -418,7 +419,7 @@ class Target:
             weights = torch.where(mine, probabilities.float(),
                                   torch.zeros_like(probabilities, dtype=torch.float32)).contiguous()
         grouped = x.shape[0] >= lattice_moe.MIN_TOKENS
-        fp32_routed = (grouped and shard is not None and self.w.expert_tensor_parallel_size == 1
+        fp32_routed = (grouped and (shard is not None or short_prefill) and self.w.expert_tensor_parallel_size == 1
                        and self.rotor_cache is not None and self.bias_vl is None and image is None
                        and self.context <= 131_072)
         if fp32_routed:
@@ -427,8 +428,10 @@ class Target:
 
             send = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                        ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
-                                       padded_rows=shard.size * TP,
+                                       padded_rows=shard.size * TP if shard is not None else x.shape[0],
                                        shared_projection=shared_projection)
+            if shard is None:
+                return self.c.sum(send, torch.float16)
             return self.c.scatter_sum(send, shard)
         if grouped:   # grouped lattice GEMMs (no host sync)
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
@@ -528,6 +531,15 @@ class Target:
         w = self.w
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
+        moe = self.moe
+        if (shard is None and step.prefill and step.num_reqs == 1 and not step.single_token_slots
+                and w.expert_tensor_parallel_size == 1 and self.rotor_cache is not None
+                and self.bias_vl is None and st["image"] is None and self.context <= 131_072):
+            from tensorfold.cuda.sm70.ds41_lattice_moe import MIN_TOKENS
+
+            tokens = step.qsl_cpu[-1]
+            if MIN_TOKENS <= tokens < SP_MIN and step.prefill[0][:3] == (0, 0, tokens):
+                moe = partial(moe, short_prefill=True)
         # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
@@ -556,7 +568,7 @@ class Target:
             else:
                 inputs, ffn_mix, rows = half
                 half = None
-                y = self.moe(ly, inputs, st["image"], shard, rows)
+                y = moe(ly, inputs, st["image"], shard, rows)
                 pre = ffn_mix[0]
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
