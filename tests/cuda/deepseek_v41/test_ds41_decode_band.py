@@ -66,15 +66,18 @@ def test_routed_add_replays_prompt_rounding_and_fp32_decode():
         output.copy_(routed)
         assert band.add_routed_inplace(output, shared, flag) is output
 
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(stream):
-        run()
-    torch.cuda.current_stream().wait_stream(stream)
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        run()
+    replay = run
+    if not INTERPRET:
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            run()
+        torch.cuda.current_stream().wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            run()
+        replay = graph.replay
     for value in (1, 0, 1):
         flag.fill_(value)
-        graph.replay()
+        replay()
         assert torch.equal(bits(output), bits(expected[value]))
