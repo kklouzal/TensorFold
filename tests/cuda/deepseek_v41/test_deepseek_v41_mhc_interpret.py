@@ -156,6 +156,8 @@ def test_hc_transition_v3_equals_windowed_path_and_unfused_composition(mix, pack
         if mix:
             for a, b in zip(mixes_3, mixes_f):
                 torch.testing.assert_close(a, b[t : t + 4], rtol=0, atol=0)
+        else:
+            assert mixes_3 is None
     if mix:
         for a, b in zip(mixes_w, mixes_f):
             torch.testing.assert_close(a, b, rtol=0, atol=0)
