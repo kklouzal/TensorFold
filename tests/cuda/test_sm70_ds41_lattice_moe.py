@@ -249,6 +249,30 @@ def _check_partitioned_lattice(ops, kind, etp):
     selected_ids = torch.tensor(selected, dtype=torch.int32, device="cuda")
     generator = torch.Generator().manual_seed(932 + kind)
     workspace = lat.Workspace("cuda", tile=local, intermediate=width)
+    split = None
+    if etp == 1:
+        assert workspace.banks["gu"] is workspace.banks["dn"]
+        assert workspace.nbytes == 540 << 20
+        split = lat.Workspace("cuda", tile=local, intermediate=width)
+        down_bytes = local * max(sum(lat.canonical(carrier, 5120, width)[1:]) for carrier in lat.LATTICE)
+        split.banks["dn"] = torch.empty(down_bytes, dtype=torch.uint8, device="cuda")
+        assert split.nbytes == 810 << 20
+        assert split.banks["gu"].data_ptr() != split.banks["dn"].data_ptr()
+        for role, n, k in (("gu", 2 * width, 5120), ("dn", 5120, width)):
+            table = workspace.table(role, kind, n, k)
+            weights, stats, wbytes, sbytes, weight_ptrs, stats_ptrs = table
+            base = workspace.banks[role].data_ptr()
+            assert weights.data_ptr() == base and weights.numel() == local * wbytes
+            assert stats.data_ptr() == base + weights.numel() and stats.numel() == local * sbytes
+            assert weights.numel() + stats.numel() <= workspace.nbytes
+            for bank, stride, leading, pointers in ((weights, wbytes, 32 * k, weight_ptrs),
+                                                    (stats, sbytes, n, stats_ptrs)):
+                descriptor = pointers.view(torch.int64).view(local, 2)
+                assert torch.equal(descriptor[:, 0], bank.data_ptr() + workspace.slots * stride)
+                assert bool((descriptor[:, 1] == leading).all())
+            assert workspace.table(role, kind, n, k) is table
+    else:
+        assert workspace.nbytes == 810 << 20 and workspace.banks["gu"] is not workspace.banks["dn"]
     size = BYTES[kind]
     for shard in range(etp):
         # Exercise the tail EP groups and every intra-ETP input window.
@@ -278,6 +302,9 @@ def _check_partitioned_lattice(ops, kind, etp):
             expected = oracle(x, ids, probabilities, decoded)
             emulated = oracle(x, ids, probabilities, decoded, half_projections=True).half()
             output = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
+            if split is not None:
+                separate = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, split)
+                assert torch.equal(output.view(torch.int16), separate.view(torch.int16))
             repeated = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
             assert torch.equal(output.view(torch.int16), repeated.view(torch.int16))
             assert torch.isfinite(output).all() and error(output, expected)[0] <= error(emulated, expected)[0]
@@ -290,6 +317,8 @@ def _check_partitioned_lattice(ops, kind, etp):
             assert not none.view(torch.int16).any()
         del banks, decoded
     workspace.check()
+    if split is not None:
+        split.check()
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
