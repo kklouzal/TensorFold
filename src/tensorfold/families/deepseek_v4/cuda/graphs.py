@@ -76,7 +76,7 @@ class Shape:
         t = engine.target
         dev = t.device
         self.e, self.count, self.index_context = engine, count, index_context
-        self.scratch = engine.slots - 1
+        self.scratch = engine.state_slots - 1
         self.pad_id = engine.geometry.bos
         self.host = np.zeros((3, count), dtype=np.int64)
         self.staged = torch.zeros((3, count), dtype=torch.int64, device=dev)

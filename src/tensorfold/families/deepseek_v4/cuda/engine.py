@@ -28,7 +28,9 @@ from .schedule import RoundCosts, UnitCosts
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
-from tensorfold.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH, OP_FORWARD as OP_STEP, OP_GROW, OP_LAYERS, OP_STOP
+from tensorfold.families.gemma4.sm70.ops import (
+    OP_ATTACH, OP_DETACH, OP_FORWARD as OP_STEP, OP_GROW, OP_LAYERS, OP_RESTORE, OP_SNAP, OP_STOP,
+)
 _HEAD = struct.Struct("<qqqqq")
 PIPE_TIMEOUT = 600.0
 # An idle follower with outstanding RotorQuant work must surface a device trap
@@ -230,20 +232,27 @@ class DS41Engine:
         from .kernels.mu_packed import PackedLayout
         layout = PackedLayout({l: g.compress_ratios[l] for l in g.kv_sources}, BLOCK, rotorquant=rotorquant)
         page_bytes = layout.page_bytes
-        self.slots = slots + keep_slots + 1          # streams, kept chains, the scratch slot
-        ring_bytes = self.slots * g.layers * window_ring_bytes(rotorquant)
+        self.slots = slots + keep_slots + 1          # logical page owners plus the legacy scratch bound
         # The decode graphs are captured after the KV pool exists, so their memory comes out of the free memory too:
         # ~30 MiB per captured graph outside the torch pool (graph/NCCL resources) + ~40 MiB pool (ds41-graphs g2:
         # 606 MiB for 18 buckets on one capture stream).
         from .graphs import shape_keys
         capture = graphs and not os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
+        # Kept chains only need their page lists and saved snapshots until
+        # admission. Limit the first compact allocation to the measured text
+        # service profile. Direct diagnostic owners keep their original IDs.
+        compact_state = (serve and rotorquant and capture and not vision
+                         and slots == keep_slots == MAX_STREAMS and self.context == 131_072
+                         and yarn_factor is None and self.yarn_factor == 16 and max_tokens == MAX_TOKENS)
+        self.state_slots = slots + 1 if compact_state else self.slots
+        ring_bytes = self.state_slots * g.layers * window_ring_bytes(rotorquant)
         graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(shape_keys(slots, self.context)) if capture else 0
         prompt_reserve = RESERVE
         if rotorquant and not vision and capture and self.context <= 131_072 and max_tokens <= MAX_TOKENS:
             prompt_reserve = H64_TEXT_RESERVE
         pages = max(1, (int(every.min()) - prompt_reserve - graph_bytes - ring_bytes) // page_bytes)
         target_started = time.perf_counter()
-        self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=max_tokens,
+        self.target = Target(self.w, self.coll, slots=self.state_slots, pages=pages, max_tokens=max_tokens,
                              context=self.context, engram=self.engram, device=device, lattice=lattice,
                              bias_vl=self.bias_vl, rope=rope, layout=layout)
         clock.add("target", target_started, time.perf_counter() - target_started)
@@ -447,13 +456,28 @@ class DS41Engine:
 
     # ---------------------------------------------------------------------------------------- operations
     def _attach(self, slot, tokens):
-        self.target.pool.detach(slot)
-        self.slot_pages.set(slot, self.target.pool.attach(slot, tokens))
-        self.target.reset_slot(slot)
+        pool = self.target.pool
+        pool.detach(slot)
+        pages = pool.attach(slot, tokens)
+        if slot < self.state_slots - 1:
+            self.slot_pages.set(slot, pages)
+            self.target.reset_slot(slot)
 
     def _detach(self, slot):
         self.target.pool.detach(slot)
-        self.slot_pages.set(slot, ())
+        if slot < self.state_slots - 1:
+            self.slot_pages.set(slot, ())
+
+    def _promote_slot(self, high, low):
+        """Swap page owners without touching KV bytes or another live row."""
+        if not 0 <= low < self.state_slots - 1 <= high < self.slots - 1:
+            raise RuntimeError("DeepSeek-V4.1 invalid admission slot promotion")
+        owned = self.target.pool.owned
+        incoming, parked = owned.pop(high, None), owned.pop(low, None)
+        if incoming is not None:
+            owned[low] = incoming
+        if parked is not None:
+            owned[high] = parked
 
     def slot_bytes(self, capacity: int) -> int:
         """Ledger bytes of a slot holding ``capacity`` positions: its pages."""
@@ -483,13 +507,15 @@ class DS41Engine:
         if flags & F_AHEAD:
             raise RuntimeError("a run-ahead decode round must replay a startup graph")
         for r, (slot, start, count) in enumerate(entries):
+            if not 0 <= slot < self.state_slots - 1:
+                raise RuntimeError(f"DeepSeek-V4.1 slot {slot} has no executable state")
             positions.extend(range(start, start + count))
             token_req.extend([r] * count)
             qsl.append(qsl[-1] + count)
         width = max(len(pool.owned[slot]) for slot, _, _ in entries)
         table = [pool.owned[slot] + [0] * (width - len(pool.owned[slot])) for slot, _, _ in entries]
         rows = len(entries) + 8
-        req_slot = [slot for slot, _, _ in entries] + [self.slots - 1] * 8
+        req_slot = [slot for slot, _, _ in entries] + [self.state_slots - 1] * 8
         t = lambda v, dt: torch.tensor(v, dtype=dt).to(device, non_blocking=True)
         prefill = [(r, qsl[r], qsl[r + 1], entries[r][1] + entries[r][2] - 1) for r in range(len(entries))
                    if qsl[r + 1] - qsl[r] > DECODE_MAX]
@@ -589,7 +615,12 @@ class DS41Engine:
         return target.tolist(), (top - glse[:, None]).tolist(), index.gather(1, order).long().tolist()
 
     def _run(self, op, a, b, c, d, ids):
+        # These two controls previously took only a and b. A nonzero c
+        # supplies the promoted executable row plus one.
         if op == OP_ATTACH:
+            if c:
+                self._promote_slot(a, c - 1)
+                a = c - 1
             return self._attach(a, b)
         if op == OP_DETACH:
             return self._detach(a)
@@ -604,8 +635,15 @@ class DS41Engine:
         if op == OP_TOWER:
             return self._tower(a, b, c, d, ids)
         if op in PREFIX_OPS:
+            if op == OP_RESTORE and c:
+                self._promote_slot(a, c - 1)
+                a = c - 1
+            if op in (OP_SNAP, OP_RESTORE) and not 0 <= a < self.state_slots - 1:
+                raise RuntimeError(f"DeepSeek-V4.1 slot {a} has no executable state")
             out = self.prefix.run(op, a, b, c, d, ids)
-            if op == OP_GROW:                   # the slot gained pages: the graphs' device page table follows
+            if (op == OP_RESTORE and c) or (op == OP_GROW and a < self.state_slots - 1):
+                # Each graph reads this reordered page table on the same
+                # stream. Earlier replays finish their reads before the copy.
                 self.slot_pages.set(a, self.target.pool.owned[a])
             return out
         raise RuntimeError(f"unknown DeepSeek-V4.1 control operation {op}")

@@ -133,6 +133,7 @@ class _Engine:
 
     def __init__(self, rows=64, pages=400):
         self.context, self.prompt_rows, self.streams, self.keep_slots = 4096, rows, 2, 2
+        self.state_slots = self.streams + self.keep_slots + 1
         self.host_per_rank, self.host_slab, self.page_bytes = 0, None, 100
         self.snap_bytes = 3 * self.page_bytes
         self.budget = pages * self.page_bytes
@@ -250,7 +251,7 @@ def test_decoder_finish_releases_uncached_slot(outcome):
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder, DS41Engine, OP_ATTACH, OP_DETACH
 
     engine = _Engine(pages=16)
-    engine.target = _target(pages=16)
+    engine.target = _target(slots=engine.state_slots, pages=16)
     engine.target.reset_slot = lambda slot: None
     pool = engine.target.pool
     engine.page_bytes = pool.layout.page_bytes
@@ -304,6 +305,202 @@ def test_decoder_finish_releases_uncached_slot(outcome):
     assert not pool.owned and len(pool.free) == pool.pages and slot_pages[slot] == ()
     assert sum(free is state for free in decoder.free) == 1
     assert decoder.usage()["kv"]["free_tokens_estimate"] == pool.pages * 64
+
+
+def _live_state_owner(*, compact=True, pages=128):
+    from tensorfold.families.deepseek_v4.cuda import engine, prefix
+    from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
+
+    e = object.__new__(engine.DS41Engine)
+    e.context, e.prompt_rows, e.streams, e.keep_slots = 4096, 64, 2, 2
+    e.slots = 5
+    e.state_slots = 3 if compact else e.slots
+    e.target = _target(slots=e.state_slots, pages=pages, rotorquant=True)
+    e.prefix = prefix.SlotState(e.target)
+    e.snap_bytes = e.prefix.snap_bytes
+    e.host_per_rank, e.host_slab = 0, None
+    e.page_bytes = e.target.pool.layout.page_bytes
+    e.budget = e.target.pool.pages * e.page_bytes
+    e.slot_pages = SlotPages(e.slots, e.context // 64, torch.device("cpu"))
+    ops = []
+    e.pipes = SimpleNamespace(send=lambda frame: ops.append(engine._HEAD.unpack_from(frame)))
+
+    def reset(slot):
+        e.target.pool.reset_ring(slot)
+        for state in e.target.c2.values():
+            state.partial[slot].zero_()
+            state.committed[slot] = 0
+        e.target.hash_state.history[slot] = torch.tensor([-1, -1, -1, 0])
+
+    e.target.reset_slot = reset
+    d = object.__new__(engine.Decoder)
+    d.e, d.streams, d.filling, d._broken = e, {}, [], None
+    d._init_prefix(e, None)
+    return d, e, ops
+
+
+def test_compact_prefix_promotion_swaps_only_idle_page_ownership_and_restores_exact_state(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.engine import OP_ATTACH, OP_RESTORE
+
+    owner, e, ops = _live_state_owner()
+    pool = e.target.pool
+    initial_scratch = e.state_slots - 1
+    _fill(e.target, initial_scratch, 101)
+    scratch = _state(e.target, initial_scratch)
+    uploads = []
+    set_pages = e.slot_pages.set
+
+    def publish(slot, pages):
+        uploads.append((slot, tuple(pages)))
+        set_pages(slot, pages)
+
+    monkeypatch.setattr(e.slot_pages, "set", publish)
+
+    def place(token, reuse, sid):
+        stream = SimpleNamespace(prompt=[token, token + 1, token + 2], count=2, sid=sid)
+        owner.place(stream, 64, reuse)
+        owner.streams[sid] = stream
+        return stream
+
+    def retain(stream, seed):
+        slot, st = stream.slot, stream.st
+        _fill(e.target, slot, seed)
+        pool.cache[pool.owned[slot][0]].fill_(seed)
+        canonical_state = _state(e.target, slot)
+        owner.keep_end(stream, _Head())
+        owner.finish([stream])
+        return st, canonical_state
+
+    a, _ = retain(place(10, False, 1), 10)
+    b, b_state = retain(place(20, False, 2), 20)
+    b_pages = pool.owned[b.index]
+    b_bytes = pool.cache[b_pages[0]].clone()
+    active = place(10, True, 3)
+    assert active.st is a and active.slot == 0
+    active_pages = pool.owned[active.slot]
+    active_state = _state(e.target, active.slot)
+    ops.clear()
+    uploads.clear()
+    cold = place(30, False, 4)
+    assert cold.slot == 1 and b.index == 2
+    assert ops == [(OP_ATTACH, 2, 64, 2, 0)]
+    assert uploads == [(1, tuple(pool.owned[1]))]
+    assert pool.owned[b.index] is b_pages and torch.equal(pool.cache[b_pages[0]], b_bytes)
+    assert all(not bool(ring[cold.slot].any()) for ring in pool.rings)
+    c, _ = retain(cold, 30)
+    c_pages = pool.owned[c.index]
+    ops.clear()
+    uploads.clear()
+
+    warm = place(20, True, 5)
+
+    assert ops == [(OP_RESTORE, 2, 1, 2, 0)]
+    assert uploads == [(1, tuple(b_pages))]
+    assert warm.st is b and warm.slot == 1 and warm.cached == 3 and warm.head is not None
+    assert c.index == 2 and pool.owned[c.index] is c_pages
+    assert active.slot == a.index == 0 and pool.owned[a.index] is active_pages
+    assert _same(_state(e.target, active.slot), active_state)
+    assert _same(_state(e.target, warm.slot), b_state)
+    assert _same(_state(e.target, initial_scratch), scratch)
+    assert torch.all(e.slot_pages.table[initial_scratch] == -1)
+    assert owner.held == sum(owner._bytes(slot) for slot in owner.slots) + len(owner.snap_ids) * owner.snap_bytes
+
+
+def test_compact_storage_only_attach_grow_and_detach_never_publish_scratch():
+    from tensorfold.families.deepseek_v4.cuda.engine import OP_ATTACH, OP_DETACH, OP_GROW
+    from tensorfold.families.deepseek_v4.cuda.prefix import OP_RESTORE, OP_SNAP
+
+    _, e, _ = _live_state_owner()
+    storage = e.state_slots - 1
+    _fill(e.target, storage, 77)
+    scratch = _state(e.target, storage)
+    e.announce(OP_ATTACH, storage, 64)
+    e.announce(OP_GROW, storage, 128)
+    assert len(e.target.pool.owned[storage]) == 2
+    with pytest.raises(RuntimeError, match="no executable state"):
+        e.announce(OP_SNAP, storage, 64, 17)
+    with pytest.raises(RuntimeError, match="no executable state"):
+        e.announce(OP_RESTORE, storage, 17)
+    with pytest.raises(RuntimeError, match="invalid admission slot promotion"):
+        e.announce(OP_ATTACH, storage, 64, storage + 1)
+    assert len(e.target.pool.owned[storage]) == 2
+    assert e.prefix.snaps == {}
+    e.announce(OP_DETACH, storage)
+    assert not e.target.pool.owned and len(e.target.pool.free) == e.target.pool.pages
+    assert torch.all(e.slot_pages.table[storage] == -1)
+    assert _same(_state(e.target, storage), scratch)
+
+
+def test_full_state_path_keeps_original_high_slot_and_control_arguments():
+    from tensorfold.families.deepseek_v4.cuda.engine import OP_ATTACH, OP_RESTORE
+
+    owner, e, ops = _live_state_owner(compact=False)
+    for sid in range(2):
+        stream = SimpleNamespace(prompt=[1], count=2, sid=sid)
+        owner.place(stream, 64, False)
+        owner.streams[sid] = stream
+    sid = 2
+    stream = SimpleNamespace(prompt=[10, 11, 12], count=2, sid=sid)
+    owner.place(stream, 64, False)
+    owner.streams[sid] = stream
+    assert ops[-1] == (OP_ATTACH, 2, 64, 0, 0)
+    assert stream.slot == 2
+    _fill(e.target, stream.slot, 55)
+    expected = _state(e.target, stream.slot)
+    owner.keep_end(stream, _Head())
+    owner.finish([stream])
+
+    repeated = SimpleNamespace(prompt=[10, 11, 12], count=2, sid=3)
+    owner.place(repeated, 64, True)
+
+    assert ops[-1] == (OP_RESTORE, 2, 0, 0, 0)
+    assert repeated.slot == 2 and repeated.cached == 3
+    assert _same(_state(e.target, repeated.slot), expected)
+
+
+def test_compact_admission_refuses_active_donor_without_a_control_frame():
+    owner, e, ops = _live_state_owner()
+    for sid in range(e.streams):
+        stream = SimpleNamespace(prompt=[1], count=2, sid=sid)
+        owner.place(stream, 64, False)
+        owner.streams[sid] = stream
+    previous_ops = list(ops)
+    previous_owners = dict(e.target.pool.owned)
+    selected = next(slot for slot in owner.free if slot.index == 2)
+    with pytest.raises(RuntimeError, match="no idle executable slot"):
+        owner._activate_slot(selected, None)
+    assert selected.index == 2
+    assert ops == previous_ops and e.target.pool.owned == previous_owners
+
+
+def test_compact_admission_failure_after_sending_promotion_poisons_cohort(monkeypatch):
+    from tensorfold.cuda import cohort
+    from tensorfold.families.deepseek_v4.cuda.engine import OP_ATTACH
+
+    owner, e, ops = _live_state_owner()
+    for sid in range(2):
+        stream = SimpleNamespace(prompt=[3 + sid, 5], count=2, sid=sid)
+        owner.place(stream, 64, False)
+        owner.streams[sid] = stream
+        owner.keep_end(stream, _Head())
+        owner.finish([stream])
+    fault = RuntimeError("reset fault")
+    signals = []
+    monkeypatch.setattr(cohort, "notify_failure", lambda: signals.append("retire all ranks"))
+
+    def bad_reset(_slot):
+        raise fault
+
+    e.target.reset_slot = bad_reset
+    request = SimpleNamespace(prompt=[7], count=2, draft=False, vision=None, probabilities=None)
+    with pytest.raises(RuntimeError) as reported:
+        owner.admit(request)
+    assert reported.value is owner.broken is fault
+    assert ops[-1] == (OP_ATTACH, 2, 64, 1, 0)
+    assert [slot.index for slot in owner.slots] == [0, 1, 2, 3]
+    assert signals == ["retire all ranks"]
+    with pytest.raises(RuntimeError, match="ranks may be out of step"):
+        owner.admit(request)
 
 
 def test_chunk_splits_rules():

@@ -51,7 +51,7 @@ import torch
 
 from tensorfold.families.gemma4.sm70 import prefix as _gemma
 from tensorfold.families.gemma4.sm70 import prefix_host as _gemma_host
-from tensorfold.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_HRESTORE, OP_HSPILL, OP_RESTORE,
+from tensorfold.families.gemma4.sm70.ops import (OP_ATTACH, OP_COPY, OP_DROP, OP_GROW, OP_HRESTORE, OP_HSPILL, OP_RESTORE,
                                                  OP_SNAP)
 from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
@@ -191,6 +191,25 @@ class PrefixOwner(_gemma.PrefixOwner):
 
     def _cap(self, rows: int) -> int:
         return min(self.e.context, -(-rows // BLOCK) * BLOCK)
+
+    def _activate_slot(self, st: Slot, sid: int | None) -> None:
+        limit = self.e.state_slots - 1
+        if st.index < limit:
+            super()._activate_slot(st, sid)
+            return
+        busy = self._busy()
+        donor = next((slot for slot in self.slots if slot.index < limit and id(slot) not in busy), None)
+        if donor is None:
+            raise RuntimeError("DeepSeek-V4.1 has no idle executable slot for an admitted request")
+        high, low = st.index, donor.index
+        # The control frame moves only page ownership and initializes the new
+        # live row. Publish host indices after local success. An exception
+        # after sending poisons the cohort through Decoder.admit or follow.
+        if sid is None:
+            self.e.announce(OP_ATTACH, high, st.capacity, low + 1)
+        else:
+            self.e.announce(OP_RESTORE, high, sid, low + 1)
+        st.index, donor.index = low, high
 
     def place(self, s, capacity: int, reuse: bool) -> None:
         super().place(s, capacity, reuse)

@@ -159,6 +159,13 @@ class PrefixOwner:
             self.e.announce(OP_DROP, sid)
 
     # ------------------------------------------------------------------------------------------ admission
+    def _activate_slot(self, st: Slot, sid: int | None) -> None:
+        """Initialize the slot from an empty state or its selected snapshot."""
+        if sid is None:
+            self.e.announce(OP_ATTACH, st.index, st.capacity)
+        else:
+            self.e.announce(OP_RESTORE, st.index, sid)
+
     def place(self, s, capacity: int, reuse: bool) -> None:
         """Choose ``s``'s slot (reuse a kept point, or cold) with ``capacity`` full-cache rows; NoRoom when the
         live streams hold the memory. Sets ``s.st``, ``s.slot``, ``s.cached``, ``s.pos`` and ``s.head`` (an exact
@@ -182,7 +189,7 @@ class PrefixOwner:
                     raise NoRoom(f"a {len(s.prompt)}-token prompt waits for KV memory until a live stream finishes")
                 self.held += need
                 st.capacity = capacity
-            self.e.announce(OP_ATTACH, st.index, capacity)
+            self._activate_slot(st, None)
             s.head = None
         else:
             if not self._grow(st, capacity):
@@ -193,10 +200,7 @@ class PrefixOwner:
             cached, sid = self._resume_at(s, st, resume, cached, sid)
             if self.host_tier is not None:               # this request writes its rows from ``cached``
                 self.host_tier.hold(st, self.host_tier.held(st), cached)
-            if sid is None:
-                self.e.announce(OP_ATTACH, st.index, st.capacity)          # same capacity: empty rings only
-            else:
-                self.e.announce(OP_RESTORE, st.index, sid)
+            self._activate_slot(st, sid)
         s.st, s.slot, s.cached, s.pos = st, st.index, cached, cached
         s.stops = self._stops(s) if reuse else []
         s.keep_end = reuse
