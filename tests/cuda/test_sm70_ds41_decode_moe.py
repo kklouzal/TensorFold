@@ -580,6 +580,12 @@ def test_down_fragments_reject_bad_component_inputs(ops):
             ws.buffer, result, x, ids, p, gate, up, fragment, 29, 29, left, em.pick("g", 29, 1), 0, False,
         )
     fp32 = torch.empty_like(result, dtype=torch.float32)
+    etp2 = em.Workspace("cuda", intermediate=1152)
+    with pytest.raises(RuntimeError, match="single memory location"):
+        em.extension().combine(etp2.buffer, fp32, fp32[:, :6])
+    workspace_output = etp2.buffer[:fp32.numel() * 4].view(torch.float32).view_as(fp32)
+    with pytest.raises(RuntimeError, match="single memory location"):
+        em.extension().combine(etp2.buffer, workspace_output, p)
     with pytest.raises(RuntimeError, match="FP32.*ETP2"):
         em.extension().combine(ws.buffer, fp32, p)
     for width, error in ((1152, "row width or alignment"), (2304, "compact down fragments require ETP4 or ETP2")):

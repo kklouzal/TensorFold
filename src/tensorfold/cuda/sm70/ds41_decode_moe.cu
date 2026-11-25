@@ -59,6 +59,7 @@
 // 10} + R S F; 30-35 = shapes {0, 4, 5, 10, 11, 7} + R S F P (F where it fits
 // 46 KB). The schedule (ds41_decode_moe.py) picks per type and M.
 #include <torch/all.h>
+#include <ATen/MemoryOverlap.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
@@ -1190,6 +1191,14 @@ void launch_down_any(const Views& v, const torch::Tensor& probabilities, const t
 #undef DS41_DOWN_ARGS
 }
 
+void check_fp32_combine_storage(const torch::Tensor& ws, const torch::Tensor& out,
+                                  const torch::Tensor& probabilities) {
+  if (out.scalar_type() == torch::kFloat32) {
+    at::assert_no_overlap(out, ws);
+    at::assert_no_overlap(out, probabilities);
+  }
+}
+
 void launch_combine(const Views& v, const torch::Tensor& out, const torch::Tensor& probabilities,
                     cudaStream_t stream) {
   const int m = rows_of(probabilities);
@@ -1250,6 +1259,7 @@ void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch
                   const torch::Tensor& up, const torch::Tensor& down, int64_t gate_type, int64_t down_type,
                   int64_t left, int64_t gate_up_variant_, int64_t down_variant_) {
   const Views v = workspace_of(ws, x);
+  check_fp32_combine_storage(ws, out, probabilities);
   check_gate_banks(gate, up, gate_type, v.layout.intermediate, x);
   check_down_bank<Storage>(down, down_type, left, v.layout.intermediate, x);
   require(gate.size(0) == down.size(0), "gate/up and down expert counts must match");
@@ -1325,6 +1335,7 @@ void ds41_decode_moe_down(torch::Tensor ws, const torch::Tensor& probabilities, 
 
 void ds41_decode_moe_combine(torch::Tensor ws, torch::Tensor out, const torch::Tensor& probabilities) {
   const Views v = workspace_of(ws, out);
+  check_fp32_combine_storage(ws, out, probabilities);
   const c10::cuda::CUDAGuard guard(out.device());
   launch_combine(v, out, probabilities, at::cuda::getCurrentCUDAStream());
   C10_CUDA_KERNEL_LAUNCH_CHECK();
