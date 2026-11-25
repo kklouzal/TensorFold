@@ -121,16 +121,6 @@ __global__ void build_signs(uint2* out) {
 }
 
 // ---- one 32-weight group ----------------------------------------------------
-__device__ __forceinline__ void ld8(const uint8_t* p, uint32_t& w0, uint32_t& w1) {
-  // An aligned eight-byte read can end at the final IQ2_XXS carrier row.
-  const uintptr_t a = reinterpret_cast<uintptr_t>(p);
-  const uint32_t* q = reinterpret_cast<const uint32_t*>(a & ~uintptr_t(3));
-  const uint32_t sh = uint32_t(a & 3) * 8;
-  const uint32_t x0 = __ldg(q), x1 = __ldg(q + 1);
-  const uint32_t x2 = sh ? __ldg(q + 2) : 0;
-  w0 = __funnelshift_r(x0, x1, sh);
-  w1 = __funnelshift_r(x1, x2, sh);
-}
 __device__ __forceinline__ uint32_t ld16(const uint8_t* p) {
   return __ldg(reinterpret_cast<const unsigned short*>(p));
 }
@@ -156,7 +146,7 @@ __device__ __forceinline__ uint32_t apply_sign(uint32_t magnitude, uint32_t mask
 // ---- one 32-weight group -----------------------------------------------------
 // book / signs: this lane's copy (base + (lane & (copies - 1))); entry e at [e * copies].
 // F (IQ1_M): book is the 4096-entry folded table (entry = final words).
-template <int Type, int RG = 1, int SR = 1, int F = 0, bool Bounded = false>
+template <int Type, int RG = 1, int SR = 1, int F = 0>
 struct Group {
   uint32_t w[8];
   float d;
@@ -199,10 +189,7 @@ struct Group {
       m1 = 2 * int((s >> (shift + 3)) & 7) + 1;
     } else {
       uint32_t w0, w1;
-      if constexpr (Bounded)
-        ld8_bounded(b + 2 + 8 * sub, w0, w1);
-      else
-        ld8(b + 2 + 8 * sub, w0, w1);
+      ld8_bounded(b + 2 + 8 * sub, w0, w1);
       d = __half2float(__ushort_as_half(uint16_t(ld16(b))));
       if constexpr (Type == 16) {
 #pragma unroll
@@ -422,7 +409,7 @@ __device__ __forceinline__ void gate_up_body(
 #pragma unroll
     for (int k = 0; k < P; ++k) {
       const int group = jl + L * k + 16 * i;
-      const Group<Type, RG, SR, F, Width != kEtp4Intermediate> dg(g, group, lbook, lsigns),
+      const Group<Type, RG, SR, F> dg(g, group, lbook, lsigns),
           du(v, group, lbook, lsigns);
 #pragma unroll
       for (int j = 0; j < C; ++j)
@@ -546,8 +533,7 @@ __device__ __forceinline__ void down_body(int u, int bx, const uint2* lbook, con
       const int group = start + q;
       // Lanes past the last group decode a valid group and contribute 0.f,
       // like raw_down_unroute's `group < groups ? dot : 0.f`.
-      const Group<Type, RG, SR, F, kGroups != kEtp4Intermediate / 32>
-          dg(row, min(group, kGroups - 1) + left_groups, lbook, lsigns);
+      const Group<Type, RG, SR, F> dg(row, min(group, kGroups - 1) + left_groups, lbook, lsigns);
 #pragma unroll
       for (int j = 0; j < C; ++j) {
         if (j >= n) break;  // uniform
