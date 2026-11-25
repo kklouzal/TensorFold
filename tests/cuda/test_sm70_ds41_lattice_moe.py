@@ -30,6 +30,34 @@ def ops():
     return ds41_lattice_moe, onecat_ds41, ds41_lattice_moe.Workspace(torch.device("cuda"))
 
 
+def test_workspace_shares_canonical_storage_across_projections():
+    from tensorfold.cuda.sm70 import ds41_lattice_moe as lat
+
+    device = torch.device("cuda")
+    ws = lat.Workspace(device)
+    assert ws.nbytes == 360 << 20
+    base = ws.bank.data_ptr()
+    slots = torch.arange(ws.tile, dtype=torch.int64, device=device)
+    tables = {}
+    for key, n, k in (("gu", 1152, 5120), ("dn", 5120, 576)):
+        for kind in (16, 17, 29):
+            table = ws.table(key, kind, n, k)
+            tables[key, kind] = (n, k, table)
+            weights, stats, wbytes, sbytes, weight_ptrs, stats_ptrs = table
+            _, want_weights, want_stats = lat.canonical(kind, n, k)
+            assert (wbytes, sbytes) == (want_weights, want_stats)
+            assert weights.data_ptr() == base and weights.numel() == ws.tile * wbytes
+            assert stats.data_ptr() == base + weights.numel() and stats.numel() == ws.tile * sbytes
+            assert weights.numel() + stats.numel() <= ws.nbytes
+            for data, step, ld, pointers in ((weights, wbytes, 32 * k, weight_ptrs),
+                                             (stats, sbytes, n, stats_ptrs)):
+                descriptor = pointers.view(torch.int64).view(ws.tile, 2)
+                assert torch.equal(descriptor[:, 0], data.data_ptr() + slots * step)
+                assert torch.all(descriptor[:, 1] == ld)
+    for (key, kind), (n, k, table) in tables.items():
+        assert ws.table(key, kind, n, k) is table
+
+
 def routes(m, experts, generator, local_share=0.5):
     """Distinct top-6 ids per token; non-local routes get id 0 and probability 0 (Target.moe's form)."""
     ids = torch.rand(m, experts, generator=generator).argsort(-1)[:, :6].to(torch.int32)
