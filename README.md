@@ -1676,6 +1676,9 @@ after correcting sequence-parallel expert routing. On the larger 268-document co
 or more. Overall early-decode NLL met the equivalence criterion. The [recipe](docs/recipes/deepseek-v41-v100.md)
 gives the intervals and measurement scope. DSpark drafts are pending.
 
+The [V100 recipe](docs/recipes/deepseek-v41-v100.md#decode-graph-memory-allowance)
+records the H64 graph memory allowance and how to requalify it as captures expand.
+
 The normal CUDA server exposes exact chat token counts, renderer capabilities and request
 statistics to [Harness and other API clients](docs/recipes/deepseek-v41-v100.md#launch).
 Development source also accepts strict function tool schemas in the native DSML format through
