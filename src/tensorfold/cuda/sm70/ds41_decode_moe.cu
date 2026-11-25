@@ -1060,6 +1060,10 @@ void launch_down_any(const Views& v, const torch::Tensor& probabilities, const t
       launch_down<T>(variant, DS41_DOWN_ARGS(T));                                                       \
     else if (width == kEtp2Intermediate)                                                                \
       launch_down_v<T, kWideDown, kEtp2Intermediate / 32>(DS41_DOWN_ARGS(T));                            \
+    else if (variant == 1)                                                                             \
+      launch_down_v<T, 1, kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T));                                    \
+    else if (variant == 12)                                                                            \
+      launch_down_v<T, 12, kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T));                                   \
     else                                                                                               \
       launch_down_v<T, kWideDown, kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T));                            \
   } while (false)
@@ -1086,9 +1090,13 @@ void launch_combine(const Views& v, const torch::Tensor& out, const torch::Tenso
 void check_variants(int64_t gate_up_variant_, int64_t down_variant_, int width) {
   require(gate_up_variant_ >= 0 && gate_up_variant_ < kGateUpVariants, "gate/up variant");
   require(down_variant_ >= 0 && down_variant_ < kDownVariants, "down variant");
-  if (width != kEtp4Intermediate)
+  if (width == kEtp2Intermediate)
     require(gate_up_variant_ == kWideGateUp && down_variant_ == kWideDown,
-            "ETP1 and ETP2 require gate/up and down variant 4");
+            "ETP2 requires gate/up and down variant 4");
+  if (width == kEtp1Intermediate)
+    require(gate_up_variant_ == kWideGateUp && (down_variant_ == kWideDown ||
+                down_variant_ == 1 || down_variant_ == 12),
+            "ETP1 requires gate/up variant 4 and down variant 1, 4, or 12");
 }
 }  // namespace tensorfold::ds41_decode_moe
 

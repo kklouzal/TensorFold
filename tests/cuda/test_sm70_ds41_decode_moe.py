@@ -307,6 +307,10 @@ def test_etp1_raw_expert_banks(ops, kind):
     p[-1].copy_(torch.tensor([0.25, 0.25, 0.25, 0, 0, 0], dtype=torch.float32))
     result = ws.experts(x, ids, p, *banks, kind, kind, 0)
     assert torch.isfinite(result).all() and not result[-2].view(torch.int16).any()
+    for down_variant in (1, 12):
+        schedule = {f"g{kind}": [(1, 4)], f"d{kind}": [(1, down_variant)]}
+        trial = ws.experts(x, ids, p, *banks, kind, kind, 0, schedule=schedule)
+        assert bits_equal(result, trial)
     for r in (0, 63, 64, 126):
         row = slice(r, r + 1)
         assert bits_equal(result[row], ws.experts(x[row], ids[row], p[row], *banks, kind, kind, 0))
