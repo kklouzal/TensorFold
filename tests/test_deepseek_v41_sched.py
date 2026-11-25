@@ -120,7 +120,8 @@ def _run(t, stops):
     hidden = torch.randn(6, 4, 8, generator=g, dtype=torch.float64)
     pre = torch.zeros(6, 4, dtype=torch.float64)
     pre[:, 0] = 1
-    st = {"step": None, "hashes": None, "hidden": hidden, "pre": pre, "shared": {"topk": None}, "mix": None,
+    step = SimpleNamespace(single_token_slots=False, pack_window_ring=False)
+    st = {"step": step, "hashes": None, "hidden": hidden, "pre": pre, "shared": {"topk": None}, "mix": None,
           "half": None, "next": 0, "result": None,
           "valid": None, "image": None, "shard": None}
     for stop in stops:
@@ -153,7 +154,8 @@ def test_marks_time_each_unit(monkeypatch):
             pass
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
-    st = {"step": None, "hashes": None, "hidden": torch.ones(2, 4, 8), "pre": torch.ones(2, 4), "shared": {},
+    step = SimpleNamespace(single_token_slots=False, pack_window_ring=False)
+    st = {"step": step, "hashes": None, "hidden": torch.ones(2, 4, 8), "pre": torch.ones(2, 4), "shared": {},
           "mix": None, "half": None, "next": 0, "result": None,
           "valid": None, "image": None, "shard": None}
     marks = []
