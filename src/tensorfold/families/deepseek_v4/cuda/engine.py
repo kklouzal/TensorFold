@@ -216,7 +216,7 @@ class DS41Engine:
         # 4x) until before the graph capture.
         slab_started = time.perf_counter()
         slab = HostSlab(self.comm, rank, tp, prefix_host_bytes)
-        # The lattice prefill experts' persistent canonical-bank workspace (540 MiB) exists before the KV pool is
+        # The lattice prefill experts' shared canonical-bank workspace (360 MiB) exists before the KV pool is
         # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
         with clock.phase("lattice-ws"):

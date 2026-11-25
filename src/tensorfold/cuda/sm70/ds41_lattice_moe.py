@@ -114,29 +114,31 @@ def pick(decoder, n, k, routes):
 
 
 class Workspace:
-    """One rank's canonical gate|up and down banks for ``tile`` experts (the largest formats; allocated at
-    construction so the KV pool can be sized after it), their TurboMind (pointer, ld) tables and the transcode
-    error word. Owned by its Target; one forward at a time (current stream)."""
+    """One rank's canonical scratch for ``tile`` experts, stable pointer tables and transcode error word.
+
+    All gate/up GEMMs consume their bank before any down transcode on the current stream. The two layouts
+    share one allocation with separate cached pointer tables. Its Target owns the scratch across forwards
+    and sizes the KV pool after allocation.
+    """
 
     def __init__(self, device, tile=TILE):
         self.tile = tile
         gu = max(canonical(t, 2 * ROWS, HIDDEN)[1] + canonical(t, 2 * ROWS, HIDDEN)[2] for t in LATTICE)
         dn = max(canonical(t, HIDDEN, ROWS)[1] + canonical(t, HIDDEN, ROWS)[2] for t in LATTICE)
-        self.banks = {"gu": torch.empty(tile * gu, dtype=torch.uint8, device=device),
-                      "dn": torch.empty(tile * dn, dtype=torch.uint8, device=device)}
+        self.bank = torch.empty(tile * max(gu, dn), dtype=torch.uint8, device=device)
         self.error = torch.zeros(1, dtype=torch.int32, device=device)
         self.tables = {}
         self.slots = torch.arange(tile, dtype=torch.int64, device=device)
 
     @property
     def nbytes(self):
-        return sum(b.numel() for b in self.banks.values())
+        return self.bank.numel()
 
     def table(self, key, kind, n, k):
         found = self.tables.get((key, kind))
         if found is None:
             _, wbytes, sbytes = canonical(kind, n, k)
-            buffer = self.banks[key]
+            buffer = self.bank
             weights, stats = buffer[:self.tile * wbytes], buffer[self.tile * wbytes:self.tile * (wbytes + sbytes)]
             pair = []
             for base, stride, ld in ((weights, wbytes, 32 * k), (stats, sbytes, n)):
