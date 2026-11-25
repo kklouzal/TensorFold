@@ -431,10 +431,11 @@ class Target:
             total = shard.padded(out)
             total[:shard.tokens] += self._linear(hidden, ly.sh_down)
             return self.c.scatter_sum(total, shard)
-        if packed_graph:
-            from tensorfold.cuda.sm70.ds41_dense import Group, ROWS_BAND
+        if packed_graph and 1 <= x.shape[0] <= 16:
+            from tensorfold.cuda.sm70.ds41_dense import Group
 
-            if 1 <= x.shape[0] <= ROWS_BAND and isinstance(ly.sh_down, Group):
+            # The one- and two-tile dense-row kernels reach 16 physical rows.
+            if isinstance(ly.sh_down, Group):
                 return self.c.sum(ly.sh_down.add_rounded(hidden, out), torch.float16)
         return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
 

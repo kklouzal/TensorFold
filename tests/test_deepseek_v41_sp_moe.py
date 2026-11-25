@@ -103,6 +103,50 @@ def test_sequence_shard_gathers_before_expert_localization(monkeypatch, rank):
     _exercise_sp_routes(monkeypatch, rank, "cpu")
 
 
+@pytest.mark.parametrize("physical_rows,packed_graph,fused", [
+    (16, True, True), (17, True, False), (32, True, False), (16, False, False),
+])
+def test_shared_down_fusion_uses_physical_row_width(monkeypatch, physical_rows, packed_graph, fused):
+    from tensorfold.cuda.sm70 import ds41_dense, onecat_ds41
+    from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    x = torch.zeros(physical_rows, 4, dtype=torch.float16)
+    routed, shared = torch.full_like(x, -0.25), torch.full_like(x, 1.5)
+    calls = []
+
+    def local_sum(first, second):
+        assert first is routed and second is shared
+        calls.append("ordinary")
+        return first.float() + second.float()
+
+    def fused_sum(group, hidden, addend):
+        assert hidden is x and addend is routed
+        calls.append("fused")
+        return addend.float() + shared.float()
+
+    def collective(partial, dtype):
+        assert partial.dtype == torch.float32 and dtype == torch.float16
+        return partial.to(dtype)
+
+    monkeypatch.setattr(band, "route_local", lambda *args: (None, None))
+    monkeypatch.setattr(band, "add_halves", local_sum)
+    monkeypatch.setattr(mhc, "fp32_projection", lambda *args: None)
+    monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
+    monkeypatch.setattr(ds41_dense.Group, "add_rounded", fused_sum)
+    layer = SimpleNamespace(gate=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None,
+                            gate_up_type=16, down_type=16, down_left=0,
+                            sh_gu=lambda y: (y, y), sh_down=object.__new__(ds41_dense.Group))
+    owner = SimpleNamespace(c=SimpleNamespace(sum=collective), g=SimpleNamespace(top_k=6, routed_scale=1.5),
+                            local=range(192), w=SimpleNamespace(compact_expert_down=True),
+                            decode_moe=SimpleNamespace(experts=lambda *args, **kwargs: routed),
+                            _linear=lambda hidden, projection: shared)
+
+    result = Target.moe(owner, layer, x, packed_graph=packed_graph)
+    assert calls == ["fused" if fused else "ordinary"]
+    assert torch.equal(result, torch.full_like(x, 1.25))
+
+
 def run_native(rank, world, master, port):
     import os
 
