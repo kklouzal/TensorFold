@@ -30,6 +30,8 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <cuda_fp16.h>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <vector>
 
 namespace dmvns {
@@ -300,16 +302,35 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
   }
 }
 
-__device__ __forceinline__ void write_tile(const Seg& sg, int mt, int t, int v, float val, int M) {
-  Seg s = sg;
-  s.out = sg.out + static_cast<long long>(8 * mt) * sg.out_ld;
-  write_out(s, t, v, val, M - 8 * mt);
+struct AddHalf {
+  const half* addend;
+  float* out;
+};
+
+template <bool ADD>
+__device__ __forceinline__ void write_tile(const Seg& sg, int mt, int t, int v, float val, int M, AddHalf add) {
+  if constexpr (ADD) {
+    // Same fragment coordinates and half rounding as dmvns::write_out.
+    const int lane = v >> 3, i = v & 7;
+    const int token = 8 * mt + ((i & 2) | ((lane & 16) ? 4 : 0) | (lane & 1));
+    const int col = (i & 1) | (((lane >> 1) & 1) << 1) | ((i >> 2) << 2);
+    const int row = t * 32 + ((lane >> 2) & 3) * 8 + col;
+    if (token < M && row < sg.n) {
+      const long long at = static_cast<long long>(token) * sg.n + row;
+      add.out[at] = __fadd_rn(__half2float(add.addend[at]), __half2float(__float2half_rn(val)));
+    }
+  } else {
+    Seg s = sg;
+    s.out = sg.out + static_cast<long long>(8 * mt) * sg.out_ld;
+    write_out(s, t, v, val, M - 8 * mt);
+  }
 }
 
-template <int KW, int TN, int FA, int FB, int MT>
+template <int KW, int TN, int FA, int FB, int MT, bool ADD>
 __global__ void __launch_bounds__(32 * KW * TN)
     dense_rows(Segs segs, const half* __restrict__ x, int ldx, int M, int K, int S, int G, int split,
-               float* ws, int* cnt) {
+               float* ws, int* cnt, AddHalf add) {
+  if constexpr (ADD) split = 1;
   constexpr int W = KW * TN;
   extern __shared__ uint4 smem[];
   __shared__ int last;
@@ -346,7 +367,7 @@ __global__ void __launch_bounds__(32 * KW * TN)
 #pragma unroll
     for (int k = 0; k < KW; ++k) s += red[(mt * W + k * TN + i) * 256 + e];
     if (split == 1)
-      write_tile(sg, mt, tbase + i, e, s, M);
+      write_tile<ADD>(sg, mt, tbase + i, e, s, M, add);
     else
       __stcg(ws + ((static_cast<size_t>(tg) * split + sp) * MT + mt) * TN * 256 + vv, s);
   }
@@ -370,25 +391,25 @@ __global__ void __launch_bounds__(32 * KW * TN)
     float s = 0.f;
 #pragma unroll
     for (int p = 0; p < 8; ++p) s += pv[p];
-    write_tile(sg, mt, tbase + vv / 256, vv % 256, s, M);
+    write_tile<ADD>(sg, mt, tbase + vv / 256, vv % 256, s, M, add);
   }
   if (threadIdx.x == 0) cnt[tg] = 0;
 }
 
-template <int KW, int TN, int FA, int FB, int MT>
+template <int KW, int TN, int FA, int FB, int MT, bool ADD = false>
 void launch_rows(const Segs& segs, const half* x, int ldx, int M, int K, int S, int G, int split,
-                 float* ws, int* cnt, int tiles, cudaStream_t st) {
+                 float* ws, int* cnt, int tiles, cudaStream_t st, AddHalf add = {}) {
   constexpr int W = KW * TN;
   constexpr size_t xs_bytes = static_cast<size_t>(MT) * KW * 256 * 16 + TAB_VECS * 16;
   constexpr size_t red_bytes = static_cast<size_t>(MT) * W * 256 * 4;
   constexpr size_t smem = xs_bytes > red_bytes ? xs_bytes : red_bytes;
   static_assert(smem + 64 <= 96 * 1024, "dense_rows shared memory");
   static const cudaError_t attribute = cudaFuncSetAttribute(
-      dense_rows<KW, TN, FA, FB, MT>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
+      dense_rows<KW, TN, FA, FB, MT, ADD>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
   TORCH_CHECK(attribute == cudaSuccess, "ds41_dense: shared memory attribute: ",
               cudaGetErrorString(attribute));
-  dense_rows<KW, TN, FA, FB, MT><<<dim3(tiles, split), 32 * W, smem, st>>>(segs, x, ldx, M, K, S,
-                                                                           G, split, ws, cnt);
+  dense_rows<KW, TN, FA, FB, MT, ADD><<<dim3(tiles, split), 32 * W, smem, st>>>(segs, x, ldx, M, K, S,
+                                                                              G, split, ws, cnt, add);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -495,15 +516,25 @@ void ds41_restore_planes(torch::Tensor codes, torch::Tensor high, torch::Tensor 
 }
 
 // out[i][:M] = x[:M] @ W_i.T for 1..4 same-input segments, M <= 8 * mt (mt 1, 2, 4).
+static void require_separate(const torch::Tensor& out, const torch::Tensor& input, size_t input_bytes) {
+  if (!input_bytes) return;
+  const auto a = reinterpret_cast<uintptr_t>(out.data_ptr());
+  const auto b = reinterpret_cast<uintptr_t>(input.data_ptr());
+  TORCH_CHECK(a < b ? b - a >= out.nbytes() : a - b >= input_bytes,
+              "ds41_dense: FP32 sum and inputs must have disjoint storage spans");
+}
+
 void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                      std::vector<torch::Tensor> high, std::vector<torch::Tensor> scale,
                      std::vector<torch::Tensor> out, std::vector<int64_t> fmt,
                      std::vector<int64_t> n, int64_t K, int64_t split, int64_t warps,
-                     torch::Tensor ws, torch::Tensor cnt, int64_t tp, int64_t mt) {
+                     torch::Tensor ws, torch::Tensor cnt, int64_t tp, int64_t mt,
+                     std::optional<torch::Tensor> addend) {
   const c10::cuda::CUDAGuard guard(x.device());
   TORCH_CHECK(mt == 1 || mt == 2 || mt == 4, "ds41_dense: tiles must be 1, 2 or 4");
+  TORCH_CHECK(x.dim() == 2 && x.size(0) >= 1 && x.size(0) <= 8 * mt,
+              "ds41_dense: M must fit the tiles");
   const int M = static_cast<int>(x.size(0));
-  TORCH_CHECK(x.dim() == 2 && M >= 1 && M <= 8 * mt, "ds41_dense: M must fit the tiles");
   TORCH_CHECK(x.is_cuda() && x.scalar_type() == torch::kFloat16 && x.stride(1) == 1 &&
                   x.size(1) == K && x.stride(0) % 8 == 0 &&
                   reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
@@ -515,6 +546,28 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                   scale.size() == codes.size() && out.size() == codes.size() &&
                   fmt.size() == codes.size() && n.size() == codes.size(),
               "ds41_dense: 1..4 segments");
+  AddHalf add{};
+  if (addend.has_value()) {
+    const auto& a = *addend;
+    TORCH_CHECK(segs.nseg == 1 && split == 1 && warps == 4 && tp == 1 &&
+                    K == 288 && n[0] == 5120 && x.stride(0) <= std::numeric_limits<int>::max(),
+                "ds41_dense: FP16 addend requires the unsplit four-warp shared-down projection");
+    TORCH_CHECK(a.device() == x.device() && a.scalar_type() == torch::kFloat16 &&
+                    a.is_contiguous() && a.dim() == 2 && a.size(0) == M && a.size(1) == n[0] &&
+                    out[0].device() == x.device() && out[0].scalar_type() == torch::kFloat32 &&
+                    out[0].is_contiguous() && out[0].sizes() == a.sizes(),
+                "ds41_dense: expected contiguous FP16 addend and FP32 sum [M, n]");
+    const auto span = (M - 1) * x.stride(0) + K;
+    TORCH_CHECK(span - 1 <= std::numeric_limits<int>::max(), "ds41_dense: input row offsets overflow");
+    require_separate(out[0], a, a.nbytes());
+    require_separate(out[0], x, span * x.element_size());
+    for (const auto* plane : {&codes[0], &high[0], &scale[0]}) {
+      TORCH_CHECK(plane->device() == x.device(), "ds41_dense: addend path requires same-device planes");
+      check_plane(*plane, "addend path plane");
+      require_separate(out[0], *plane, plane->nbytes());
+    }
+    add = {reinterpret_cast<const half*>(a.data_ptr<at::Half>()), out[0].data_ptr<float>()};
+  }
   const int S = static_cast<int>(K / 32);
   const int G = (S + 3) / 4;
   int tiles = 0;
@@ -526,15 +579,17 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
                     scale[i].numel() == plane_bytes(fmt[i], T, G, 2) &&
                     high[i].numel() == plane_bytes(fmt[i], T, G, 1),
                 "ds41_dense: segment plane sizes");
-    TORCH_CHECK(out[i].is_cuda() && out[i].scalar_type() == torch::kFloat16 &&
-                    out[i].dim() == 2 && out[i].size(0) >= M && out[i].size(1) == n[i] &&
-                    out[i].stride(1) == 1,
-                "ds41_dense: segment output [M, n] FP16");
+    if (!addend.has_value()) {
+      TORCH_CHECK(out[i].is_cuda() && out[i].scalar_type() == torch::kFloat16 &&
+                      out[i].dim() == 2 && out[i].size(0) >= M && out[i].size(1) == n[i] &&
+                      out[i].stride(1) == 1,
+                  "ds41_dense: segment output [M, n] FP16");
+      s.out = reinterpret_cast<half*>(out[i].data_ptr());
+      s.out_ld = out[i].stride(0);
+    }
     s.codes = reinterpret_cast<const uint4*>(codes[i].data_ptr());
     s.high = high[i].numel() ? reinterpret_cast<const uint4*>(high[i].data_ptr()) : nullptr;
     s.scale = reinterpret_cast<const uint4*>(scale[i].data_ptr());
-    s.out = reinterpret_cast<half*>(out[i].data_ptr());
-    s.out_ld = out[i].stride(0);
     s.n = static_cast<int>(n[i]);
     s.fmt = static_cast<int>(fmt[i]);
     s.tile0 = tiles;
@@ -554,6 +609,15 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   const int ldx = static_cast<int>(x.stride(0));
   float* wsp = ws.data_ptr<float>();
   int* cp = cnt.data_ptr<int>();
+  if (addend.has_value()) {
+#define ADD_FMT(FMT, MT) \
+    if (fa == FMT && mt == MT) \
+      return launch_rows<4, 1, FMT, FMT, MT, true>(segs, xp, ldx, M, int(K), S, G, 1, wsp, cp, tiles, st, add);
+    ADD_FMT(Q5K, 1); ADD_FMT(Q5K, 2); ADD_FMT(Q5K, 4);
+    ADD_FMT(Q8, 1); ADD_FMT(Q8, 2); ADD_FMT(Q8, 4);
+#undef ADD_FMT
+    TORCH_CHECK(false, "ds41_dense: unsupported FP16 addend projection");
+  }
 #define CFG(A, B, X, Y, T)                                                                        \
   if (warps == A && tp == B && fa == X && fb == Y && mt == T)                                     \
     return launch_rows<A, B, X, Y, T>(segs, xp, ldx, M, int(K), S, G, int(split), wsp, cp, tiles, \
