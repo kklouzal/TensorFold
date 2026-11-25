@@ -44,7 +44,8 @@ void launch(torch::Tensor& dst_w, torch::Tensor& dst_s, int64_t w_stride,
   const int64_t items = experts.numel() * packs;
   if (items == 0) return;
   const int grid = static_cast<int>(std::min<int64_t>(ctas, items));
-  const size_t smem = size_t(kPack) * src_stride;
+  using Stage = StagedSourceRows<Type, Fragment, FragmentGroups>;
+  const size_t smem = size_t(kPack) * Stage::row_bytes(src_stride);
   TORCH_CHECK(smem <= std::numeric_limits<int>::max(), "prefill transcode: source pack is too large");
   auto kernel = transcode_kernel<Type, Exact, Fragment, FragmentGroups>;
   if (smem > 48 * 1024)
