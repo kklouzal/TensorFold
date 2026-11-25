@@ -24,12 +24,15 @@ from .triton_utils import fma_dot, jit, tl, triton
 WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
+SCORE_TILE = 32
+TILES_PER_CTA = 8
 
 
 @jit(do_not_specialize=["N_OUT", "TABLE_STRIDE"])
 def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, out, N_OUT, TABLE_STRIDE, RANK,
                   PAGE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RATIO: tl.constexpr, OFFSET: tl.constexpr,
-                  H: tl.constexpr, BN_: tl.constexpr, BLOCKS: tl.constexpr, WORLD_: tl.constexpr):
+                  H: tl.constexpr, BN_: tl.constexpr, BLOCKS: tl.constexpr, WORLD_: tl.constexpr,
+                  SCORE_TILE_: tl.constexpr = 0):
     """Scores of token t over its request's key blocks RANK, RANK + WORLD, ... into out[t, j * BN + i] (block j of
     this rank); _pk_index_scores' per-block arithmetic over H heads."""
     t, part = tl.program_id(0), tl.program_id(1)
@@ -38,8 +41,12 @@ def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, 
     live = (tl.load(valid_tokens + t) != 0) & (r >= 0)
     end = tl.where(live, (position + 1) // RATIO, 0)
     ROWS: tl.constexpr = BLOCK_SIZE // RATIO
-    first_j = part * BLOCKS
-    for _ in range(((first_j * WORLD_ + RANK) * BN_ < end).to(tl.int32)):
+    TILE: tl.constexpr = SCORE_TILE_ if SCORE_TILE_ else BN_
+    TILES_PER_BLOCK: tl.constexpr = BN_ // TILE
+    # The physical 64-key blocks still determine ownership and output order.
+    first = part * BLOCKS
+    first_key = (first // TILES_PER_BLOCK * WORLD_ + RANK) * BN_ + (first % TILES_PER_BLOCK) * TILE
+    for _ in range((first_key < end).to(tl.int32)):
         h = tl.arange(0, H)
         d = tl.arange(0, 32)
         row = (t * H + h)[:, None] * 128
@@ -48,30 +55,30 @@ def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, 
         qv2 = tl.load(q + row + 64 + d[None, :])
         qv3 = tl.load(q + row + 96 + d[None, :])
         wv = tl.load(w + t * H + h).to(tl.float32)
-        for j in range(first_j, first_j + BLOCKS):
-            n0 = (j * WORLD_ + RANK) * BN_
+        for tile in range(first, first + BLOCKS):
+            n0 = (tile // TILES_PER_BLOCK * WORLD_ + RANK) * BN_ + (tile % TILES_PER_BLOCK) * TILE
             for _live in range((n0 < end).to(tl.int32)):      # 0/1-trip loop around the dots (sm70 codegen, as upstream)
-                n = n0 + tl.arange(0, BN_)
+                n = n0 + tl.arange(0, TILE)
                 inside = n < end
                 page = tl.load(block_table + r * TABLE_STRIDE + n // ROWS, inside, -1).to(tl.int64)
                 inside &= page >= 0
                 base = cache + page * PAGE + OFFSET + (n % ROWS).to(tl.int64) * 68
                 b16 = tl.arange(0, 16)
-                acc = tl.zeros((H, BN_), tl.float32)
+                acc = tl.zeros((H, TILE), tl.float32)
                 for g in tl.static_range(4):
                     qv = qv0 if g == 0 else (qv1 if g == 1 else (qv2 if g == 2 else qv3))
                     byte = tl.load(base[:, None] + g * 16 + b16[None, :], inside[:, None], 0).to(tl.int32)
                     lo = _e2m1_bits(byte & 7) | (((byte >> 3) & 1).to(tl.uint32) << 31)
                     hi = _e2m1_bits((byte >> 4) & 7) | (((byte >> 7) & 1).to(tl.uint32) << 31)
                     pair = tl.join(lo.to(tl.float32, bitcast=True), hi.to(tl.float32, bitcast=True))
-                    kv = tl.reshape(pair, (BN_, 32)).to(tl.float16)  # unscaled E2M1, exact
+                    kv = tl.reshape(pair, (TILE, 32)).to(tl.float16)  # unscaled E2M1, exact
                     piece = fma_dot(qv, tl.trans(kv))
                     exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
                     acc += piece * (exponent << 23).to(tl.float32, bitcast=True)[None, :]
                 score = tl.maximum(acc.to(tl.float16).to(tl.float32), 0.0)
                 score = (score * wv[:, None]).to(tl.float16).to(tl.float32)
                 total = tl.sum(score, 0)
-                tl.store(out + t.to(tl.int64) * N_OUT + j * BN_ + tl.arange(0, BN_), total.to(tl.float16), n < end)
+                tl.store(out + t.to(tl.int64) * N_OUT + tile * TILE + tl.arange(0, TILE), total.to(tl.float16), n < end)
 
 
 def eligible(heads: int, world: int, width: int) -> bool:
@@ -96,12 +103,13 @@ def select_decode(query, weights, positions, valid, token_req, cache, block_tabl
     part = width // WORLD
     shard = torch.empty(tokens, part, dtype=torch.float16, device=device)
     ratio_, _rows, _c, i_offset = layout.regions[source]
-    blocks = part // BN
-    per = 4
-    _shard_scores[(tokens, triton.cdiv(blocks, per))](
+    # H64 splits each owned 64-key block into two compute tiles. Both
+    # schedules cover 256 keys per CTA and gather identical score layouts.
+    tile, per = (SCORE_TILE, TILES_PER_CTA) if layout.rotorquant else (BN, 4)
+    _shard_scores[(tokens, triton.cdiv(part // tile, per))](
         q_all, w_all, cache, block_table, positions, valid, token_req, shard, shard.stride(0),
         block_table.stride(0), rank, PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio_,
-        OFFSET=i_offset, H=HEADS, BN_=BN, BLOCKS=per, WORLD_=WORLD, num_warps=8)
+        OFFSET=i_offset, H=HEADS, BN_=BN, BLOCKS=per, WORLD_=WORLD, SCORE_TILE_=tile, num_warps=8)
     # 3. every rank: the whole rows (rank-major blocks -> position order), then the head-sharded path's selection
     rows = torch.empty((WORLD, tokens, part), dtype=torch.float16, device=device)
     comm.all_gather(shard, rows)
