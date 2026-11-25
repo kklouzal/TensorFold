@@ -419,7 +419,8 @@ class Target:
                                   torch.zeros_like(probabilities, dtype=torch.float32)).contiguous()
         grouped = x.shape[0] >= lattice_moe.MIN_TOKENS
         fp32_routed = (grouped and shard is not None and self.w.expert_tensor_parallel_size == 1
-                       and self.rotor_cache is not None and image is None)
+                       and self.rotor_cache is not None and self.bias_vl is None and image is None
+                       and self.context <= 131_072)
         if grouped:   # grouped lattice GEMMs (no host sync)
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
