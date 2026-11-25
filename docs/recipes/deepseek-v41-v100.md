@@ -56,18 +56,28 @@ to size the shared pool. `/v1/stats` reports the effective codec, YaRN factor, a
 ### Decode graph memory allowance
 
 The 32-lane, 128K H64 text profile budgets 1,536 MiB per GPU for its 48 startup
-captures. `shape_keys` in `src/tensorfold/families/deepseek_v4/cuda/graphs.py`
-defines the capture set. The allocator budgets memory for that set ahead of KV
-allocation and checks actual graph use and prompt space after capture.
+captures. It uses the full model, checkpoint-native YaRN 16, the default kept
+slots and 8,192-row prompt chunks, and a 2 GiB host prefix slab per rank.
+
+```sh
+python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backend cuda \
+  --name deepseek-v4.1-flash --parallel 32 --context 131072 --prefix-host-bytes 17179869184 \
+  --kv-dtype rotorquant-iso64-norm4-h64 --port 8000
+```
+
+`shape_keys` in `src/tensorfold/families/deepseek_v4/cuda/graphs.py` defines the
+capture set. The allocator budgets memory for that set ahead of KV allocation
+and checks actual graph use and prompt space after capture.
 
 To expand or replace captures, measure startup on every rank using the new
 catalogue and production settings. Include the peak during capture, the graph
 memory left after capture, and the worst-rank free memory during overlapping
-prefill and decode and full scoring. Set `H64_128K_GRAPH_BYTES` in
-`src/tensorfold/families/deepseek_v4/cuda/engine.py` to the qualified allowance.
-When the capture count changes, sizing uses `GRAPH_BYTES` plus
-`GRAPH_EACH_BYTES` per capture until the profile's count and bound are
-requalified. Recheck both settings if graph shapes change at the same count.
+prefill and decode and full scoring. Record the qualified count and allowance
+in `H64_128K_GRAPH_COUNT` and `H64_128K_GRAPH_BYTES` in
+`src/tensorfold/families/deepseek_v4/cuda/engine.py`. When the capture count
+changes, sizing uses `GRAPH_BYTES` plus `GRAPH_EACH_BYTES` per capture until
+the profile's count and bound are requalified. Recheck both settings if graph
+shapes change at the same count.
 Keep the separate 2.5 GiB prompt reserve and verify all captures, KV capacity,
 prefill and decode rates, and perplexity before rolling out the new bound.
 

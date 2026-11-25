@@ -1677,7 +1677,8 @@ or more. Overall early-decode NLL met the equivalence criterion. The [recipe](do
 gives the intervals and measurement scope. DSpark drafts are pending.
 
 The [V100 recipe](docs/recipes/deepseek-v41-v100.md#decode-graph-memory-allowance)
-records the H64 graph memory allowance and how to requalify it as captures expand.
+describes the 1,536 MiB per-GPU allowance for the 48-graph 128K H64 profile
+and how to requalify it as captures expand.
 
 The normal CUDA server exposes exact chat token counts, renderer capabilities and request
 statistics to [Harness and other API clients](docs/recipes/deepseek-v41-v100.md#launch).
