@@ -274,9 +274,10 @@ struct GroupExact<16> {
     return from_fields(b + 2 + ((k0 % 256) / 32) * 8, b, packets, error);
   }
 
+  template <int FragmentGroups>
   __device__ static uint32_t decode_fragment(const uint8_t* row, int column, int left,
                                              uint16_t (&packets)[4], int* error) {
-    const auto source = tensorfold::ds41_down_fragments::Layout<16>::group(row, column / 32, left / 32);
+    const auto source = tensorfold::ds41_down_fragments::Layout<16, FragmentGroups>::group(row, column / 32, left / 32);
     return from_fields(source.codes, source.block_scale, packets, error);
   }
 };
@@ -306,9 +307,10 @@ struct GroupExact<17> {
     return from_fields(b + 2 + 4 * sub, b, s, packets, error);
   }
 
+  template <int FragmentGroups>
   __device__ static uint32_t decode_fragment(const uint8_t* row, int column, int left,
                                              uint16_t (&packets)[2], int* error) {
-    const auto source = tensorfold::ds41_down_fragments::Layout<17>::group(row, column / 32, left / 32);
+    const auto source = tensorfold::ds41_down_fragments::Layout<17, FragmentGroups>::group(row, column / 32, left / 32);
     const int half = column / 16 % 2;
     const int s = (*source.local_scale >> (4 * half)) & 15;
     return from_fields(source.codes + 4 * half, source.block_scale, s, packets, error);
@@ -340,9 +342,10 @@ struct GroupExact<29> {
     return from_fields(b + 2 * sub, b[32 + sub], b + 48, sub, packets, error);
   }
 
+  template <int FragmentGroups>
   __device__ static uint16_t decode_fragment(const uint8_t* row, int column, int left,
                                              uint16_t (&packets)[2], int* error) {
-    const auto source = tensorfold::ds41_down_fragments::Layout<29>::group(row, column / 32, left / 32);
+    const auto source = tensorfold::ds41_down_fragments::Layout<29, FragmentGroups>::group(row, column / 32, left / 32);
     const int half = column / 16 % 2;
     return from_fields(source.low_codes + 2 * half, source.high_codes[half], source.scale_block,
                        2 * source.source_subgroup + half, packets, error);
@@ -428,7 +431,8 @@ struct Group<42> {  // Q2_0: 64-value blocks, value = code * d - d
 // bytes. Rows have `src_stride` bytes. src1 selects gate/up interleaving.
 // Output columns cover source columns
 // [k_offset, k_offset + k). dst_w/dst_s: stacked canonical banks.
-template <int Type, bool Exact = false, bool Fragment = false>
+template <int Type, bool Exact = false, bool Fragment = false,
+          int FragmentGroups = tensorfold::ds41_down_fragments::groups_per_fragment>
 __global__ void __launch_bounds__(kThreads)
     transcode_kernel(uint8_t* __restrict__ dst_w, uint8_t* __restrict__ dst_s,
                      int64_t w_stride, int64_t s_stride,
@@ -482,7 +486,8 @@ __global__ void __launch_bounds__(kThreads)
       Packet packets[octets];
       typename F::Stat stat;
       if constexpr (Fragment)
-        stat = GroupExact<Type>::decode_fragment(row, g * F::kGroup, k_offset, packets, error);
+        stat = GroupExact<Type>::template decode_fragment<FragmentGroups>(
+            row, g * F::kGroup, k_offset, packets, error);
       else if constexpr (Exact)
         stat = GroupExact<Type>::decode(row, k_offset + g * F::kGroup, packets, error);
       else
