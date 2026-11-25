@@ -115,12 +115,13 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
     return t, log
 
 
-def _run(t, stops, *, graph=False):
+def _run(t, stops, *, graph=False, pack_window_ring=False):
     g = torch.Generator().manual_seed(3)
     hidden = torch.randn(6, 4, 8, generator=g, dtype=torch.float64)
     pre = torch.zeros(6, 4, dtype=torch.float64)
     pre[:, 0] = 1
-    st = {"step": SimpleNamespace(single_token_slots=graph), "hashes": None, "hidden": hidden,
+    step = SimpleNamespace(single_token_slots=graph, pack_window_ring=pack_window_ring)
+    st = {"step": step, "hashes": None, "hidden": hidden,
           "pre": pre, "shared": {"topk": None}, "mix": None,
           "half": None, "next": 0, "result": None,
           "valid": None, "image": None, "shard": None}
@@ -143,14 +144,18 @@ def test_paused_forward_runs_the_same_operations_on_the_same_values(monkeypatch,
     assert torch.equal(got, want) and torch.equal(got_hidden, want_hidden)
 
 
-@pytest.mark.parametrize("graph", [False, True])
-def test_only_graph_mix_transitions_use_packed_coefficients(monkeypatch, graph):
+@pytest.mark.parametrize(
+    ("graph", "pack_window_ring", "pack_mixes"),
+    [(False, False, False), (True, False, False), (True, True, True)],
+    ids=["eager", "native-kv-graph", "rotorquant-h64-graph"],
+)
+def test_only_h64_graph_mix_transitions_use_packed_coefficients(monkeypatch, graph, pack_window_ring, pack_mixes):
     t, log = _fake_target(monkeypatch)
-    _run(t, [t.units], graph=graph)
+    _run(t, [t.units], graph=graph, pack_window_ring=pack_window_ring)
     transitions = [entry[2:] for entry in log if entry[0] == "transition"]
     assert any(fn is not None for fn, _ in transitions)
     assert transitions[-1] == (None, False)
-    assert all(packed is (graph and fn is not None) for fn, packed in transitions)
+    assert all(packed is (pack_mixes and fn is not None) for fn, packed in transitions)
 
 
 def test_marks_time_each_unit(monkeypatch):
@@ -164,7 +169,8 @@ def test_marks_time_each_unit(monkeypatch):
             pass
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
-    st = {"step": SimpleNamespace(single_token_slots=False), "hashes": None, "hidden": torch.ones(2, 4, 8),
+    step = SimpleNamespace(single_token_slots=False, pack_window_ring=False)
+    st = {"step": step, "hashes": None, "hidden": torch.ones(2, 4, 8),
           "pre": torch.ones(2, 4), "shared": {},
           "mix": None, "half": None, "next": 0, "result": None,
           "valid": None, "image": None, "shard": None}
