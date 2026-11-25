@@ -241,7 +241,7 @@ class DS41Engine:
         # Kept chains only need their page lists and saved snapshots until
         # admission. Limit the first compact allocation to the measured text
         # service profile. Direct diagnostic owners keep their original IDs.
-        compact_state = (serve and rotorquant and capture and not vision
+        compact_state = (serve and rotorquant and capture and not vision and layers is None
                          and slots == keep_slots == MAX_STREAMS and self.context == 131_072
                          and yarn_factor is None and self.yarn_factor == 16 and max_tokens == MAX_TOKENS)
         self.state_slots = slots + 1 if compact_state else self.slots
