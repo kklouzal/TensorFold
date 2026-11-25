@@ -241,7 +241,8 @@ def test_lattice_decode_crossover(ops):
 def test_lattice_etp2_experts_against_fp32(ops, kind):
     from test_sm70_onecat_ds41 import BYTES, reference, tensor_of
 
-    lat, _, _ = ops
+    lat, _, legacy = ops
+    assert legacy.nbytes == 540 << 20 and legacy.banks["gu"].data_ptr() != legacy.banks["dn"].data_ptr()
     tensors = [tensor_of(kind, part) for part in ("gate", "up", "down")]
     width, block = 1152, 256
     local = 96
@@ -249,6 +250,26 @@ def test_lattice_etp2_experts_against_fp32(ops, kind):
     selected_ids = torch.tensor(selected, dtype=torch.int32, device="cuda")
     generator = torch.Generator().manual_seed(932 + kind)
     workspace = lat.Workspace("cuda", tile=local, intermediate=width)
+    split = lat.Workspace("cuda", tile=local, intermediate=width)
+    down_bytes = local * max(sum(lat.canonical(carrier, 5120, width)[1:]) for carrier in lat.LATTICE)
+    split.banks["dn"] = torch.empty(down_bytes, dtype=torch.uint8, device="cuda")
+    assert workspace.nbytes == 540 << 20 and split.nbytes == 810 << 20
+    assert workspace.banks["gu"] is workspace.banks["dn"]
+    assert split.banks["gu"].data_ptr() != split.banks["dn"].data_ptr()
+    base = workspace.banks["gu"].data_ptr()
+    slots = torch.arange(local, dtype=torch.int64, device="cuda")
+    for role, n, k in (("gu", 2304, 5120), ("dn", 5120, 1152)):
+        table = workspace.table(role, kind, n, k)
+        weights, stats, wbytes, sbytes, weight_ptrs, stats_ptrs = table
+        assert weights.data_ptr() == base and weights.numel() == local * wbytes
+        assert stats.data_ptr() == base + weights.numel() and stats.numel() == local * sbytes
+        assert weights.numel() + stats.numel() <= workspace.nbytes
+        for span, stride, ld, pointers in ((weights, wbytes, 32 * k, weight_ptrs),
+                                          (stats, sbytes, n, stats_ptrs)):
+            descriptor = pointers.view(torch.int64).view(local, 2)
+            assert torch.equal(descriptor[:, 0], span.data_ptr() + slots * stride)
+            assert bool((descriptor[:, 1] == ld).all())
+        assert workspace.table(role, kind, n, k) is table
     size = BYTES[kind]
     for rank in (0, 1):
         # Two EP groups and both intra-ETP column cuts. The second K window
@@ -277,7 +298,9 @@ def test_lattice_etp2_experts_against_fp32(ops, kind):
             expected = oracle(x, ids, probabilities, decoded)
             emulated = oracle(x, ids, probabilities, decoded, half_projections=True).half()
             output = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
+            independent = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, split)
             repeated = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
+            assert torch.equal(output.view(torch.int16), independent.view(torch.int16))
             assert torch.equal(output.view(torch.int16), repeated.view(torch.int16))
             assert torch.isfinite(output).all() and error(output, expected)[0] <= error(emulated, expected)[0]
             dropped = torch.where(probabilities == 0, local - 1, local_ids).contiguous()
@@ -285,3 +308,4 @@ def test_lattice_etp2_experts_against_fp32(ops, kind):
                 x, dropped, probabilities, *banks, kind, kind, left, workspace).view(torch.int16))
         del banks, decoded
     workspace.check()
+    split.check()
