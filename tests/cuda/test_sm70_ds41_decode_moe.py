@@ -162,6 +162,37 @@ def fragments(em, ws, out, x, ids, probabilities, banks, kind, left, padded):
     )
 
 
+def test_iq2_xxs_exact_final_bank_reads(ops):
+    em, ws, dec = ops
+    generator = torch.Generator().manual_seed(1301)
+
+    def bank(rows, blocks):
+        raw = torch.randint(256, (1, rows, blocks, 66), dtype=torch.uint8, generator=generator)
+        raw[..., 0] = 0
+        raw[..., 1] = 0x14  # The original FP16 block scale is 2**-10.
+        return raw.flatten(-2).cuda()
+
+    gate, up, down = bank(576, 20), bank(576, 20), bank(5120, 3)
+    left = 192
+    for original in (gate, up, down):
+        assert original.storage_offset() == 0
+        assert original.untyped_storage().nbytes() == original.numel()
+        # The final group of the final row ends exactly at the storage boundary.
+        assert (original.data_ptr() + original.numel() - 8) % 4 == 0
+    x = torch.randn(1, 5120, generator=generator).half().cuda()
+    ids = torch.zeros(1, 6, device="cuda", dtype=torch.int32)
+    p = torch.zeros(1, 6, device="cuda", dtype=torch.float32)
+    p[0, 0] = 1
+    expected = pieces(dec, x, ids, p, (gate, up, down), 16, left)
+    assert torch.isfinite(expected).all()
+    assert bits_equal(ws.experts(x, ids, p, gate, up, down, 16, 16, left), expected)
+    for padded in (False, True):
+        fragment = pack_down_fragments(down, 16, left, padded)
+        result = torch.full_like(x, float("nan"))
+        fragments(em, ws, result, x, ids, p, (gate, up, fragment), 16, left, padded)
+        assert bits_equal(result, expected)
+
+
 @pytest.mark.parametrize("kind,rows", [(16, (1, 2, 32)), (17, (1, 6, 8, 16, 24)), (29, (1, 32))])
 def test_down_fragments_bit_exact(ops, kind, rows):
     em, ws, dec = ops

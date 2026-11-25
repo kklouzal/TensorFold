@@ -51,8 +51,9 @@ struct Layout {
     } else {
       constexpr int codes = groups_per_fragment * 8;
       constexpr int scales = blocks_per_carrier * 2;
-      // The shared scale suffix also keeps all of EM3's aligned code-word
-      // loads within the row, including the last group of the last row.
+      // The scale suffix bounds EM3's code-word lookahead at the end of the
+      // bank. Aligning down on odd compact IQ2_XXS rows can also read two
+      // bytes from the previous row. The first row is aligned.
       const uint8_t* local = nullptr;
       if constexpr (Type == 17) local = row + codes + scales + ordinal;
       return Iq2GroupSource{row + 8 * ordinal, row + codes + 2 * block, local};
