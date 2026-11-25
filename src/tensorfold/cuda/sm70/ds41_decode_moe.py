@@ -52,7 +52,7 @@ def extension():
         raise RuntimeError("DeepSeek-V4.1 decode experts require a Volta-enabled PyTorch build and SM70 device")
     here = Path(__file__).parent
     sources = [here / "ds41_decode_moe.cpp", here / "ds41_decode_moe.cu"]
-    headers = [here / "onecat_ds41_dp4a.cuh", here / "onecat_ds41_codebooks.cuh"]
+    headers = [here / name for name in ("onecat_ds41_dp4a.cuh", "onecat_ds41_codebooks.cuh", "ds41_down_fragments.cuh")]
     flags = ["-O3"]  # onecat_ds41's (upstream's) options: the bit-exact reference is built with them
     identity = hashlib.sha256(repr(flags).encode())
     for path in [*sources, *headers]:
