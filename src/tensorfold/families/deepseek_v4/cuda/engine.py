@@ -240,7 +240,7 @@ class DS41Engine:
         from tensorfold.cuda.sm70 import ds41_lattice_moe
         with clock.phase("lattice-ws"):
             if etp == W.ETP:
-                lattice = ds41_lattice_moe.Workspace(device)
+                lattice = ds41_lattice_moe.Workspace(device, shared_banks=self.w.compact_expert_down)
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
                                                       intermediate=g.moe_inter // etp)

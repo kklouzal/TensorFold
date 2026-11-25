@@ -31,6 +31,29 @@ def ops():
     return ds41_lattice_moe, onecat_ds41, ds41_lattice_moe.Workspace(torch.device("cuda"))
 
 
+def test_shared_workspace_preserves_projection_descriptor_spans(ops):
+    lat, _, split = ops
+    shared = lat.Workspace("cuda", shared_banks=True)
+    assert split.nbytes == 540 << 20 and shared.nbytes == 360 << 20
+    assert split.banks["gu"] is not split.banks["dn"]
+    assert shared.banks["gu"] is shared.banks["dn"]
+    base = shared.banks["gu"].data_ptr()
+    for key, n, k in (("gu", 1152, 5120), ("dn", 5120, 576)):
+        for kind in (16, 17, 29):
+            table = shared.table(key, kind, n, k)
+            weights, stats, wbytes, sbytes, weight_ptrs, stats_ptrs = table
+            assert (wbytes, sbytes) == lat.canonical(kind, n, k)[1:]
+            assert weights.data_ptr() == base and weights.numel() == shared.tile * wbytes
+            assert stats.data_ptr() == base + weights.numel() and stats.numel() == shared.tile * sbytes
+            assert weights.numel() + stats.numel() <= shared.nbytes
+            for view, stride, ld, pointers in ((weights, wbytes, 32 * k, weight_ptrs),
+                                               (stats, sbytes, n, stats_ptrs)):
+                descriptor = pointers.view(torch.int64).view(shared.tile, 2)
+                assert torch.equal(descriptor[:, 0], view.data_ptr() + shared.slots * stride)
+                assert torch.all(descriptor[:, 1] == ld)
+            assert shared.table(key, kind, n, k) is table
+
+
 def routes(m, experts, generator, local_share=0.5):
     """Distinct top-6 ids per token; non-local routes get id 0 and probability 0 (Target.moe's form)."""
     ids = torch.rand(m, experts, generator=generator).argsort(-1)[:, :6].to(torch.int32)
@@ -178,6 +201,7 @@ def transcode_down(lat, operation, source, left, kind, selected, poison):
 @pytest.mark.parametrize("kind", [16, 17, 29])
 def test_lattice_down_fragments_exact_banks_and_output(ops, kind):
     lat, _, workspace = ops
+    shared = lat.Workspace("cuda", shared_banks=True)
     extension = lat.extension()
     carriers = Carriers(kind)
     generator = torch.Generator().manual_seed(1500 + kind)
@@ -205,7 +229,10 @@ def test_lattice_down_fragments_exact_banks_and_output(ops, kind):
             for fragment in alternatives:
                 got = lat.experts(x, ids, p, gate, up, fragment, kind, kind, left, workspace, fragment_down=True)
                 assert torch.equal(got.view(torch.int16), out.view(torch.int16)), (kind, left, m, fragment.shape[-1])
+                aliased = lat.experts(x, ids, p, gate, up, fragment, kind, kind, left, shared, fragment_down=True)
+                assert torch.equal(aliased.view(torch.int16), got.view(torch.int16)), (kind, left, m, fragment.shape[-1])
     workspace.check()
+    shared.check()
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
