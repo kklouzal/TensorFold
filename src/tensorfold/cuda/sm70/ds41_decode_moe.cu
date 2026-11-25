@@ -159,7 +159,8 @@ __device__ __forceinline__ uint32_t apply_sign(uint32_t magnitude, uint32_t mask
 // F (IQ1_M): book is the 4096-entry folded table (entry = final words).
 enum class DownStorage { raw, compact, padded };
 
-template <int Type, int RG = 1, int SR = 1, int F = 0, bool Bounded = false, DownStorage Storage = DownStorage::raw>
+template <int Type, int RG = 1, int SR = 1, int F = 0, bool Bounded = false,
+          DownStorage Storage = DownStorage::raw, int Groups = 18>
 struct Group {
   uint32_t w[8];
   float d;
@@ -167,7 +168,7 @@ struct Group {
 
   __device__ __forceinline__ Group(const uint8_t* row, int group, const uint2* book,
                                    const uint2* signs, int left_groups = 0) {
-    using Fragment = tensorfold::ds41_down_fragments::Layout<Type>;
+    using Fragment = tensorfold::ds41_down_fragments::Layout<Type, Storage == DownStorage::raw ? 18 : Groups>;
     const uint8_t* b = nullptr;
     const int source_group = group + left_groups;
     if constexpr (Storage == DownStorage::raw) {
@@ -235,10 +236,15 @@ struct Group {
       } else {
         const auto fragment = Fragment::group(row, group, left_groups);
         if constexpr (Storage == DownStorage::padded || Type == 17) {
+          static_assert((Storage == DownStorage::padded ? Fragment::padded_row_bytes : Fragment::compact_row_bytes) % 8 == 0);
           const uint2 codes = __ldg(reinterpret_cast<const uint2*>(fragment.codes));
           w0 = codes.x;
           w1 = codes.y;
         } else {
+          // The bank starts aligned. An odd tight row can align its first
+          // load down into the previous row of the same contiguous bank.
+          // All three words of the final group fit before the row boundary.
+          static_assert(8 * (Groups - 1) + 12 <= Fragment::compact_row_bytes);
           ld8(fragment.codes, w0, w1);
         }
         d = __half2float(__ushort_as_half(uint16_t(ld16(fragment.block_scale))));
@@ -586,7 +592,7 @@ __device__ __forceinline__ void down_body(int u, int bx, const uint2* lbook, con
       const int group = start + q;
       // Lanes past the last group decode a valid group and contribute 0.f,
       // like raw_down_unroute's `group < groups ? dot : 0.f`.
-      const Group<Type, RG, SR, F, kGroups != kEtp4Intermediate / 32, Storage>
+      const Group<Type, RG, SR, F, kGroups != kEtp4Intermediate / 32, Storage, kGroups>
           dg(row, min(group, kGroups - 1), lbook, lsigns, left_groups);
 #pragma unroll
       for (int j = 0; j < C; ++j) {
@@ -669,7 +675,8 @@ __global__ __launch_bounds__(WARPS * 32) void down_kernel(
     const uint2* __restrict__ gsigns) {
   constexpr int NB = 5120 / (WARPS * 8 * TILES);
   static_assert(!STAGED || Groups == 18, "staged layouts own the eighteen-group buffers");
-  static_assert(Storage == DownStorage::raw || Groups == 18, "fragments hold one ETP4 slice");
+  static_assert(Storage == DownStorage::raw || Groups == 18 || (Storage == DownStorage::compact && Groups == 36),
+                "down fragments hold one ETP4 or one compact ETP2 slice");
   __shared__ __align__(16) uint2 book[table_entries<Type, RG, F>()];
   __shared__ __align__(16) uint2 signs[sign_entries<Type, SR>()];
   __shared__ __align__(16) int4 xq[STAGED ? C : 1][18][2];
@@ -1066,20 +1073,25 @@ void check_gate_banks(const torch::Tensor& gate, const torch::Tensor& up, int64_
 }
 
 template <DownStorage Storage, int Type>
-constexpr int fragment_row_width() {
+constexpr int fragment_row_width(int width) {
   using Fragment = tensorfold::ds41_down_fragments::Layout<Type>;
   static_assert(Storage != DownStorage::raw, "fragment width requires fragment storage");
-  if constexpr (Storage == DownStorage::compact)
-    return Fragment::compact_row_bytes;
-  else
+  if constexpr (Storage == DownStorage::padded)
     return Fragment::padded_row_bytes;
+  else if (width == kEtp2Intermediate)
+    return tensorfold::ds41_down_fragments::Layout<Type, kEtp2Intermediate / 32>::compact_row_bytes;
+  else
+    return Fragment::compact_row_bytes;
 }
 
 template <DownStorage Storage = DownStorage::raw>
 void check_down_bank(const torch::Tensor& down, int64_t type, int64_t left, int width, const torch::Tensor& like) {
   require(is_type(type), "down type must be IQ2_XXS(16)/IQ2_XS(17)/IQ1_M(29)");
-  if constexpr (Storage != DownStorage::raw)
-    require(width == kEtp4Intermediate, "down fragments require ETP4");
+  if constexpr (Storage == DownStorage::compact) {
+    require(width == kEtp4Intermediate || width == kEtp2Intermediate, "compact down fragments require ETP4 or ETP2");
+  } else if constexpr (Storage == DownStorage::padded) {
+    require(width == kEtp4Intermediate, "padded down fragments require ETP4");
+  }
   const bool valid_left = width == kEtp4Intermediate ? left >= 0 && left % 64 == 0 && left < 256
                         : width == kEtp2Intermediate ? left == 0 || left == 128 : left == 0;
   require(valid_left, "down left offset must be 0 for ETP1, 0/128 for ETP2, or 0/64/128/192 for ETP4");
@@ -1088,8 +1100,8 @@ void check_down_bank(const torch::Tensor& down, int64_t type, int64_t left, int 
   if constexpr (Storage == DownStorage::raw) {
     row_width = ((left + width + 255) / 256) * block_bytes_of(type);
   } else {
-    row_width = type == 16 ? fragment_row_width<Storage, 16>()
-               : type == 17 ? fragment_row_width<Storage, 17>() : fragment_row_width<Storage, 29>();
+    row_width = type == 16 ? fragment_row_width<Storage, 16>(width)
+               : type == 17 ? fragment_row_width<Storage, 17>(width) : fragment_row_width<Storage, 29>(width);
   }
   require(down.device() == like.device() && down.scalar_type() == torch::kUInt8 && down.is_contiguous() &&
               down.dim() == 3 && down.size(0) >= 1 && down.size(0) <= kMaxExperts && down.size(1) == 5120 &&
@@ -1152,16 +1164,16 @@ void launch_down_any(const Views& v, const torch::Tensor& probabilities, const t
 #define DS41_DOWN_ARGS(T)                                                                              \
   stream, routes, v.partial(), v.down_in(), v.units(), v.count(), v.order(), down.data_ptr<uint8_t>(),  \
       int(down.size(2)), left / 32, v.book(T), v.signs()
-#define DS41_DOWN(T)                                                          \
-  do {                                                                        \
-    if constexpr (Storage != DownStorage::raw)                                \
-      launch_down<T, Storage>(variant, DS41_DOWN_ARGS(T));                    \
-    else if (width == kEtp4Intermediate)                                      \
-      launch_down<T, DownStorage::raw>(variant, DS41_DOWN_ARGS(T));           \
-    else if (width == kEtp2Intermediate)                                      \
-      launch_down_v<T, kWideDown, kEtp2Intermediate / 32>(DS41_DOWN_ARGS(T)); \
-    else                                                                      \
-      launch_down_v<T, kWideDown, kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T)); \
+#define DS41_DOWN(T)                                                                                   \
+  do {                                                                                                 \
+    if (width == kEtp4Intermediate) {                                                                   \
+      launch_down<T, Storage>(variant, DS41_DOWN_ARGS(T));                                               \
+    } else if constexpr (Storage != DownStorage::padded) {                                               \
+      if (width == kEtp2Intermediate)                                                                   \
+        launch_down_v<T, kWideDown, kEtp2Intermediate / 32, Storage>(DS41_DOWN_ARGS(T));                   \
+      else if constexpr (Storage == DownStorage::raw)                                                    \
+        launch_down_v<T, kWideDown, kEtp1Intermediate / 32, Storage>(DS41_DOWN_ARGS(T));                   \
+    }                                                                                                  \
   } while (false)
   if (type == 16)
     DS41_DOWN(16);
@@ -1230,9 +1242,11 @@ void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch
   check_down_bank<Storage>(down, down_type, left, v.layout.intermediate, x);
   require(gate.size(0) == down.size(0), "gate/up and down expert counts must match");
   check_variants(gate_up_variant_, down_variant_, v.layout.intermediate);
-  if constexpr (Storage != DownStorage::raw)
-    require(supports_fragment_variant(int(down_type), int(down_variant_)),
-            "down fragment requires a scheduled ordinary variant");
+  if constexpr (Storage != DownStorage::raw) {
+    if (v.layout.intermediate == kEtp4Intermediate)
+      require(supports_fragment_variant(int(down_type), int(down_variant_)),
+              "down fragment requires a scheduled ordinary variant");
+  }
   const c10::cuda::CUDAGuard guard(x.device());
   const auto stream = at::cuda::getCurrentCUDAStream();
   launch_prep(v, x, ids, probabilities, int(gate.size(0)), chunk_of(int(gate_up_variant_), int(down_variant_)),

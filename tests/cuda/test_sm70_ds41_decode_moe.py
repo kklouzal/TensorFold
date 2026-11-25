@@ -82,6 +82,16 @@ def test_iq2_xxs_exact_final_bank_reads(ops):
     fragments(em, workspace, actual, x, ids, probabilities, (gate, up, padded), 16, 192, True)
     assert bits_equal(actual, expected)
 
+    wide = em.Workspace("cuda", intermediate=1152)
+    gate, up, down = bank(1152, 20), bank(1152, 20), bank(5120, 5)
+    for left in (0, 128):
+        compact = pack_down_fragments(down, 16, left, False, groups=36)
+        assert compact.storage_offset() == 0 and compact.untyped_storage().nbytes() == compact.numel()
+        raw = wide.experts(x, ids, probabilities, gate, up, down, 16, 16, left)
+        em.extension().experts_fragments(wide.buffer, actual, x, ids, probabilities, gate, up, compact,
+                                        16, 16, left, 4, 4, False)
+        assert torch.isfinite(raw).all() and bits_equal(actual, raw)
+
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
 def test_schedule_bit_exact_against_pieces(ops, kind):
@@ -339,11 +349,12 @@ def test_etp1_raw_expert_banks(ops, kind):
         assert_wide_graph_replay(ws, banks, 0, generator)
 
 
-def pack_down_fragments(down, kind, left, padded):
+def pack_down_fragments(down, kind, left, padded, *, groups=18):
     """Independent test packer, outside the measured operator."""
-    blocks = down.reshape(*down.shape[:-1], 3, down.shape[-1] // 3)
+    block_count = (left // 32 + groups + 7) // 8
+    blocks = down.reshape(*down.shape[:-1], block_count, BYTES[kind])
     low, high = [], []
-    for ordinal in range(left // 32, left // 32 + 18):
+    for ordinal in range(left // 32, left // 32 + groups):
         block, sub = divmod(ordinal, 8)
         row = blocks[:, :, block]
         if kind == 29:
@@ -362,6 +373,8 @@ def pack_down_fragments(down, kind, left, padded):
     if padded:
         count = -sum(field.shape[-1] for field in fields) % 16
         fields.append(torch.full((*down.shape[:2], count), 0xA5, dtype=down.dtype, device=down.device))
+    elif groups == 36 and kind == 17:
+        fields.append(down.new_zeros((*down.shape[:2], 2)))
     return torch.cat(fields, dim=-1)
 
 
@@ -371,25 +384,33 @@ def test_host_down_fragment_export_matches_independent_packer(ops, kind, size):
     ext = em.extension()
     generator = torch.Generator().manual_seed(1433 + kind)
     raw = torch.randint(256, (2, 5, 9, size), dtype=torch.uint8, generator=generator)
-    stride = ext.compact_down_row_bytes(kind)
-    owner = torch.full((raw.numel() + 10 * stride + 2,), 0xA5, dtype=torch.uint8)
-    source = owner[1:1 + raw.numel()]
-    destination = owner[1 + raw.numel():-1]
-    source.copy_(raw.flatten())
-    for cut in range(4):
-        first_block, left = divmod(18 * cut, 8)
-        window = raw[:, :, first_block:first_block + 3].contiguous().flatten(-2)
-        expected = pack_down_fragments(window, kind, left * 32, False)
-        ext.pack_down_fragments(source, destination, kind, 18 * cut)
-        assert torch.equal(destination.view_as(expected), expected)
-        assert torch.equal(source, raw.flatten())
-        assert owner[0].item() == owner[-1].item() == 0xA5
-    with pytest.raises(RuntimeError, match="complete source rows"):
-        ext.pack_down_fragments(source[:-1], destination, kind, 0)
+    for groups in (18, 36):
+        arg = () if groups == 18 else (36,)
+        stride = ext.compact_down_row_bytes(kind, *arg)
+        assert stride == {18: {16: 150, 17: 168, 29: 132}, 36: {16: 298, 17: 336, 29: 256}}[groups][kind]
+        owner = torch.full((raw.numel() + 10 * stride + 2,), 0xA5, dtype=torch.uint8)
+        source = owner[1:1 + raw.numel()]
+        destination = owner[1 + raw.numel():-1]
+        source.copy_(raw.flatten())
+        for cut in range(0, 72, groups):
+            first_block, left = divmod(cut, 8)
+            block_count = (left + groups + 7) // 8
+            window = raw[:, :, first_block:first_block + block_count].contiguous().flatten(-2)
+            expected = pack_down_fragments(window, kind, left * 32, False, groups=groups)
+            ext.pack_down_fragments(source, destination, kind, cut, *arg)
+            assert torch.equal(destination.view_as(expected), expected)
+            assert torch.equal(source, raw.flatten())
+            assert owner[0].item() == owner[-1].item() == 0xA5
+        with pytest.raises(RuntimeError, match="complete source rows"):
+            ext.pack_down_fragments(source[:-1], destination, kind, 0, *arg)
+        with pytest.raises(RuntimeError, match="legal rank cut"):
+            ext.pack_down_fragments(source, destination, kind, 1, *arg)
+        with pytest.raises(RuntimeError, match="disjoint"):
+            ext.pack_down_fragments(source, source[:destination.numel()], kind, 0, *arg)
+    with pytest.raises(RuntimeError, match="18 or 36 groups"):
+        ext.compact_down_row_bytes(kind, 72)
     with pytest.raises(RuntimeError, match="legal rank cut"):
-        ext.pack_down_fragments(source, destination, kind, 1)
-    with pytest.raises(RuntimeError, match="disjoint"):
-        ext.pack_down_fragments(source, source[:destination.numel()], kind, 0)
+        ext.pack_down_fragments(source, destination, kind, 18, 36)
 
 
 def fragments(em, ws, out, x, ids, probabilities, banks, kind, left, padded):
@@ -454,6 +475,71 @@ def test_down_fragments_captured_replay(ops, kind):
             assert bits_equal(result, pieces(dec, x, ids, p, banks, kind, left))
 
 
+@pytest.mark.parametrize("kind", [16, 17, 29])
+def test_etp2_down_fragments_bit_exact_and_replay(ops, kind):
+    em, _, _ = ops
+    workspace = em.Workspace("cuda", intermediate=1152)
+    extension = em.extension()
+    carriers = Carriers(kind)
+    generator = torch.Generator().manual_seed(3636 + kind)
+
+    def replay_with_changes(x, ids, probabilities, raw, packed, left):
+        result = torch.empty_like(x)
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            extension.experts_fragments(workspace.buffer, result, x, ids, probabilities, *packed,
+                                        kind, kind, left, 4, 4, False)
+        torch.cuda.current_stream().wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            extension.experts_fragments(workspace.buffer, result, x, ids, probabilities, *packed,
+                                        kind, kind, left, 4, 4, False)
+        for hot in (True, False):
+            new_ids, new_probabilities = routing(len(x), generator, hot=hot)
+            x.copy_(torch.randn(x.shape, generator=generator).half())
+            ids.copy_(new_ids)
+            probabilities.copy_(new_probabilities)
+            ids[0, 0], probabilities[0, 0] = LOCAL - 1, 0.25
+            ids[-1], probabilities[-1] = -1, -0.0
+            graph.replay()
+            expected = workspace.experts(x, ids, probabilities, *raw, kind, kind, left)
+            assert bits_equal(result, expected) and not result[-1].view(torch.int16).any()
+
+    for cut in range(2):
+        raw, _, left = etp2_banks(carriers, cut)
+        gate, up, down = raw
+        fragment = pack_down_fragments(down, kind, left, False, groups=36)
+        assert fragment.shape == (LOCAL, 5120, {16: 298, 17: 336, 29: 256}[kind])
+        assert fragment.untyped_storage().nbytes() == fragment.numel() and fragment.storage_offset() == 0
+        packed = gate, up, fragment
+        for m in (1, 32, 127):
+            x = torch.randn(m, 5120, generator=generator).half().cuda()
+            ids, probabilities = routing(m, generator, hot=True)
+            ids[0, 0], probabilities[0, 0] = LOCAL - 1, 0.25
+            if m == 127:
+                ids[-1, 0], probabilities[-1, 0] = LOCAL - 1, 0.25
+            expected = workspace.experts(x, ids, probabilities, *raw, kind, kind, left)
+            result = torch.full_like(x, float("nan"))
+            for start in range(0, m, em.MAX_ROWS):
+                span = slice(start, start + em.MAX_ROWS)
+                extension.experts_fragments(workspace.buffer, result[span], x[span], ids[span], probabilities[span],
+                                            *packed, kind, kind, left, 4, 4, False)
+            assert torch.isfinite(expected).all() and bits_equal(result, expected), (kind, left, m)
+            if m == 32:
+                replay_with_changes(x, ids, probabilities, raw, packed, left)
+        if kind == 17:
+            unaligned_rows = fragment[..., :-2].contiguous()
+            with pytest.raises(RuntimeError, match="row width or alignment"):
+                extension.experts_fragments(workspace.buffer, result[:1], x[:1], ids[:1], probabilities[:1],
+                                            gate, up, unaligned_rows, kind, kind, left, 4, 4, False)
+        with pytest.raises(RuntimeError, match="padded down fragments require ETP4"):
+            extension.experts_fragments(workspace.buffer, result[:1], x[:1], ids[:1], probabilities[:1],
+                                        *packed, kind, kind, left, 4, 4, True)
+        with pytest.raises(RuntimeError, match="require gate/up and down variant 4"):
+            extension.experts_fragments(workspace.buffer, result[:1], x[:1], ids[:1], probabilities[:1],
+                                        *packed, kind, kind, left, 4, 19, False)
+
 def test_down_fragments_reject_bad_component_inputs(ops):
     em, ws, _ = ops
     (gate, up, down), _, left = Carriers(29).rank(0)
@@ -474,10 +560,10 @@ def test_down_fragments_reject_bad_component_inputs(ops):
         em.extension().experts_fragments(
             ws.buffer, result, x, ids, p, gate, up, fragment, 29, 29, left, em.pick("g", 29, 1), 0, False,
         )
-    for width in (1152, 2304):
+    for width, error in ((1152, "row width or alignment"), (2304, "compact down fragments require ETP4 or ETP2")):
         wide = em.Workspace("cuda", intermediate=width)
         gate_wide = torch.empty((1, width, gate.shape[2]), dtype=torch.uint8, device="cuda")
-        with pytest.raises(RuntimeError, match="fragments require ETP4"):
+        with pytest.raises(RuntimeError, match=error):
             em.extension().experts_fragments(
                 wide.buffer, result, x, ids, p, gate_wide, gate_wide, fragment[:1], 29, 29, 0, 4, 4, False,
             )
