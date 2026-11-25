@@ -404,6 +404,26 @@ def _check_partitioned_lattice(ops, kind, etp):
     selected_ids = torch.tensor(selected, dtype=torch.int32, device="cuda")
     generator = torch.Generator().manual_seed(932 + kind)
     workspace = lat.Workspace("cuda", tile=local, intermediate=width)
+    shared = None
+    if etp == 2:
+        shared = lat.Workspace("cuda", tile=local, intermediate=width, shared_banks=True)
+        assert workspace.nbytes == 810 << 20 and shared.nbytes == 540 << 20
+        assert workspace.banks["gu"] is not workspace.banks["dn"]
+        assert shared.banks["gu"] is shared.banks["dn"]
+        base = shared.banks["gu"].data_ptr()
+        for role, n, k in (("gu", 2304, 5120), ("dn", 5120, 1152)):
+            table = shared.table(role, kind, n, k)
+            weights, stats, wbytes, sbytes, weight_ptrs, stats_ptrs = table
+            assert (wbytes, sbytes) == lat.canonical(kind, n, k)[1:]
+            assert weights.data_ptr() == base and weights.numel() == local * wbytes
+            assert stats.data_ptr() == base + weights.numel() and stats.numel() == local * sbytes
+            assert weights.numel() + stats.numel() <= shared.nbytes
+            for span, stride, ld, pointers in ((weights, wbytes, 32 * k, weight_ptrs),
+                                               (stats, sbytes, n, stats_ptrs)):
+                descriptor = pointers.view(torch.int64).view(local, 2)
+                assert torch.equal(descriptor[:, 0], span.data_ptr() + shared.slots * stride)
+                assert torch.all(descriptor[:, 1] == ld)
+            assert shared.table(role, kind, n, k) is table
     size = BYTES[kind]
     for shard in range(etp):
         # Exercise the tail EP groups and every intra-ETP input window.
@@ -433,18 +453,26 @@ def _check_partitioned_lattice(ops, kind, etp):
             expected = oracle(x, ids, probabilities, decoded)
             emulated = oracle(x, ids, probabilities, decoded, half_projections=True).half()
             output = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
+            if shared is not None:
+                aliased = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, shared)
+                assert torch.equal(output.view(torch.int16), aliased.view(torch.int16))
             repeated = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
             assert torch.equal(output.view(torch.int16), repeated.view(torch.int16))
             assert torch.isfinite(output).all() and error(output, expected)[0] <= error(emulated, expected)[0]
             dropped = torch.where(probabilities == 0, local - 1, local_ids).contiguous()
             assert torch.equal(output.view(torch.int16), lat.experts(
                 x, dropped, probabilities, *banks, kind, kind, left, workspace).view(torch.int16))
-        if etp == 1:
-            none = lat.experts(x[:128], local_ids[:128], torch.zeros_like(probabilities[:128]),
-                               *banks, kind, kind, left, workspace)
+        if etp == 1 or shared is not None:
+            disabled = torch.zeros_like(probabilities[:128])
+            none = lat.experts(x[:128], local_ids[:128], disabled, *banks, kind, kind, left, workspace)
             assert not none.view(torch.int16).any()
+            if shared is not None:
+                aliased_none = lat.experts(x[:128], local_ids[:128], disabled, *banks, kind, kind, left, shared)
+                assert torch.equal(none.view(torch.int16), aliased_none.view(torch.int16))
         del banks, decoded
     workspace.check()
+    if shared is not None:
+        shared.check()
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
