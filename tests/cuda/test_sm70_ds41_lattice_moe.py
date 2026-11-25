@@ -209,7 +209,7 @@ def test_lattice_down_fragments_exact_banks_and_output(ops, kind):
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
-def test_lattice_etp2_down_fragments_exact_banks_and_output(ops, kind, monkeypatch):
+def test_lattice_etp2_down_fragments_exact_banks_and_output(ops, kind):
     lat, _, _ = ops
     extension = lat.extension()
     raw_transcode = extension.transcode
@@ -229,32 +229,14 @@ def test_lattice_etp2_down_fragments_exact_banks_and_output(ops, kind, monkeypat
             assert torch.equal(old[selected], new[selected]), (kind, left)
             assert (new[1:-1] == 0xA5).all()
 
-        down_calls = 0
-
-        def transcode(weights, stats, wbytes, sbytes, src0, src1, indices, count, ctas, kind_, n, k, offset, error):
-            nonlocal down_calls
-            if src1 is None:
-                assert (n, k, offset) == (5120, 1152, left)
-                assert src0.data_ptr() == packed.data_ptr()
-                down_calls += 1
-                operation = packed_transcode
-            else:
-                operation = raw_transcode
-            return operation(weights, stats, wbytes, sbytes, src0, src1, indices, count, ctas,
-                             kind_, n, k, offset, error)
-
         for m in (128, 1025):
             x = torch.randn(m, 5120, generator=generator).half().cuda()
             ids, probabilities = routes(m, LOCAL, generator)
             ids[0, 0], probabilities[0, 0] = LOCAL - 1, 0.25
             expected = lat.experts(x, ids, probabilities, *banks, kind, kind, left, workspace)
-            # Exercise the normal downstream prefill after substituting only its down transcode.
-            with monkeypatch.context() as patch:
-                patch.setattr(extension, "transcode", transcode)
-                got = lat.experts(x, ids, probabilities, gate, up, packed, kind, kind, left, workspace)
+            got = lat.experts(x, ids, probabilities, gate, up, packed, kind, kind, left, workspace, fragment_down=True)
             assert torch.isfinite(expected).all()
             assert torch.equal(got.view(torch.int16), expected.view(torch.int16)), (kind, left, m)
-        assert down_calls == 2
     workspace.check()
 
 

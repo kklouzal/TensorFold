@@ -166,12 +166,12 @@ class Workspace:
 def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *, out=None,
             fragment_down=False):
     """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (numerics: see the
-    module docstring). With fragment_down, the ETP4 down bank uses fragments of the original GGUF rows."""
+    module docstring). With fragment_down, the ETP4 or ETP2 down bank uses fragments of the original GGUF rows."""
     if gate_type not in LATTICE or down_type not in LATTICE:
         raise ValueError("V4.1 lattice prefill experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
     experts_n, inter = gate.shape[0], gate.shape[1]
-    if fragment_down and inter != ROWS:
-        raise ValueError("down fragments require ETP4")
+    if fragment_down and inter != ROWS and inter != ETP2_ROWS:
+        raise ValueError("down fragments require ETP4 or ETP2")
     tokens = x.shape[0]
     routes = tokens * TOP
     if (inter != workspace.intermediate or x.shape[1] != HIDDEN or ids.shape != (tokens, TOP)

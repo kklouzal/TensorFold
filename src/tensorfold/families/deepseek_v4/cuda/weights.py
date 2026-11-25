@@ -221,7 +221,7 @@ class Loader:
         import torch
         self.s, self.rank, self.device = shards, rank, device
         self.etp = checked_etp(expert_tensor_parallel_size)
-        self.compact_expert_down = compact_expert_down and self.etp == ETP
+        self.compact_expert_down = compact_expert_down and self.etp in (ETP, 2)
         self.t, self.e, self.g = rank, rank % self.etp, rank // self.etp
         self.torch = torch
         self.staging = staging          # staging.Staging: pinned-buffer uploads of the large byte ranges
@@ -359,15 +359,16 @@ class Loader:
             if self.compact_expert_down:
                 from tensorfold.cuda.sm70 import ds41_decode_moe
 
-                if (inter, block, share) != (2304, 256, 576):
-                    raise ValueError("compact ETP4 down rows require nine source blocks and a 576-column slice")
+                if (inter, block) != (2304, 256) or share not in (576, 1152):
+                    raise ValueError("compact down rows require nine source blocks and a 576- or 1152-column slice")
                 ext = ds41_decode_moe.extension()
-                width = ext.compact_down_row_bytes(kind)
-                start_group = self.e * share // 32
+                groups = share // 32
+                width = ext.compact_down_row_bytes(kind, groups)
+                start_group = self.e * groups
                 out = torch.empty((local, out_rows, width), dtype=torch.uint8, device=self.device)
 
                 def pack(source, destination):
-                    ext.pack_down_fragments(source, destination, kind, start_group)
+                    ext.pack_down_fragments(source, destination, kind, start_group, groups)
 
                 self.staging.copy_packed_rows(t.path, offset, row, out, pack)
             else:

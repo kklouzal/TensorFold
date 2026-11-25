@@ -114,14 +114,19 @@ def test_deepseek_expert_carriers_match_rank_ownership(degree, experts, width, o
         loader.expert_bank("down", geometry, down=True)
 
 
-@pytest.mark.parametrize("kind,block_bytes,packed_bytes", [(16, 66, 150), (17, 74, 168), (29, 56, 132)])
-def test_compact_etp4_loader_selects_whole_rows_and_rank_cut(monkeypatch, kind, block_bytes, packed_bytes):
+@pytest.mark.parametrize("kind,block_bytes,etp4_bytes,etp2_bytes",
+                         [(16, 66, 150, 298), (17, 74, 168, 336), (29, 56, 132, 256)])
+def test_compact_down_loader_selects_whole_rows_and_rank_cut(monkeypatch, kind, block_bytes, etp4_bytes, etp2_bytes):
     from tensorfold.cuda.sm70 import ds41_decode_moe
     from tensorfold.families.deepseek_v4.cuda.weights import Geometry, Loader
 
     calls = []
-    ext = types.SimpleNamespace(compact_down_row_bytes=lambda codec: packed_bytes,
-                                pack_down_fragments=lambda *args: calls.append(args))
+
+    def row_bytes(codec, groups):
+        assert codec == kind
+        return {18: etp4_bytes, 36: etp2_bytes}[groups]
+
+    ext = types.SimpleNamespace(compact_down_row_bytes=row_bytes, pack_down_fragments=lambda *args: calls.append(args))
     monkeypatch.setattr(ds41_decode_moe, "extension", lambda: ext)
     tensor = types.SimpleNamespace(ggml_type=kind, shape=(384, 5120, 2304), path="down", offset=64)
     gguf = types.SimpleNamespace(tensors={"down": tensor})
@@ -132,19 +137,21 @@ def test_compact_etp4_loader_selects_whole_rows_and_rank_cut(monkeypatch, kind, 
         return out
 
     staging = types.SimpleNamespace(copy_packed_rows=copy)
-    for rank in range(8):
-        loader = Loader(gguf, rank, "meta", staging, expert_tensor_parallel_size=4, compact_expert_down=True)
-        result, codec, left = loader.expert_bank("down", Geometry(), down=True)
-        row = 9 * block_bytes
-        assert loader.compact_expert_down and codec == kind and left == rank % 4 * 64
-        assert tuple(result.shape) == (192, 5120, packed_bytes)
-        assert calls[-2:] == [
-            ("down", 64 + rank // 4 * 192 * 5120 * row, row, tuple(result.shape)),
-            ("input", "output", kind, rank % 4 * 18),
-        ]
-    for degree in (1, 2):
-        assert not Loader(gguf, 0, "meta", staging, expert_tensor_parallel_size=degree,
-                          compact_expert_down=True).compact_expert_down
+    row = 9 * block_bytes
+    for degree, experts, groups, packed_bytes in ((4, 192, 18, etp4_bytes), (2, 96, 36, etp2_bytes)):
+        for rank in range(8):
+            loader = Loader(gguf, rank, "meta", staging, expert_tensor_parallel_size=degree, compact_expert_down=True)
+            result, codec, left = loader.expert_bank("down", Geometry(), down=True)
+            cut = rank % degree * groups
+            assert loader.compact_expert_down and codec == kind and left == (cut * 32) % 256
+            assert tuple(result.shape) == (experts, 5120, packed_bytes)
+            assert calls[-2:] == [
+                ("down", 64 + rank // degree * experts * 5120 * row, row, tuple(result.shape)),
+                ("input", "output", kind, cut, groups),
+            ]
+    assert not Loader(gguf, 0, "meta", staging, expert_tensor_parallel_size=1, compact_expert_down=True).compact_expert_down
+    for degree in (1, 2, 4):
+        assert not Loader(gguf, 0, "meta", staging, expert_tensor_parallel_size=degree).compact_expert_down
 
 
 def test_compact_staging_keeps_row_boundaries_across_buffer_reuse(tmp_path, monkeypatch):

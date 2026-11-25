@@ -488,13 +488,11 @@ def test_etp2_down_fragments_bit_exact_and_replay(ops, kind):
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
-            extension.experts_fragments(workspace.buffer, result, x, ids, probabilities, *packed,
-                                        kind, kind, left, 4, 4, False)
+            workspace.experts(x, ids, probabilities, *packed, kind, kind, left, out=result, fragment_down=True)
         torch.cuda.current_stream().wait_stream(stream)
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
-            extension.experts_fragments(workspace.buffer, result, x, ids, probabilities, *packed,
-                                        kind, kind, left, 4, 4, False)
+            workspace.experts(x, ids, probabilities, *packed, kind, kind, left, out=result, fragment_down=True)
         for hot in (True, False):
             new_ids, new_probabilities = routing(len(x), generator, hot=hot)
             x.copy_(torch.randn(x.shape, generator=generator).half())
@@ -521,10 +519,7 @@ def test_etp2_down_fragments_bit_exact_and_replay(ops, kind):
                 ids[-1, 0], probabilities[-1, 0] = LOCAL - 1, 0.25
             expected = workspace.experts(x, ids, probabilities, *raw, kind, kind, left)
             result = torch.full_like(x, float("nan"))
-            for start in range(0, m, em.MAX_ROWS):
-                span = slice(start, start + em.MAX_ROWS)
-                extension.experts_fragments(workspace.buffer, result[span], x[span], ids[span], probabilities[span],
-                                            *packed, kind, kind, left, 4, 4, False)
+            workspace.experts(x, ids, probabilities, *packed, kind, kind, left, out=result, fragment_down=True)
             assert torch.isfinite(expected).all() and bits_equal(result, expected), (kind, left, m)
             if m == 32:
                 replay_with_changes(x, ids, probabilities, raw, packed, left)

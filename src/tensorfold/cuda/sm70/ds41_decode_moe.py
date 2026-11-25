@@ -29,6 +29,7 @@ from pathlib import Path
 import torch
 
 HIDDEN, ROWS, TOP = 5120, 576, 6
+ETP2_ROWS = 2 * ROWS
 EXPERT_TYPES = (16, 17, 29)
 MAX_ROWS = 64  # rows per launch sequence; more rows run in pieces of 64 (rows are independent)
 
@@ -81,7 +82,7 @@ class Workspace:
     """One device's fixed decode-MoE workspace and codebook tables (construct before graph capture)."""
 
     def __init__(self, device, *, intermediate=ROWS):
-        if type(intermediate) is not int or intermediate not in (ROWS, 2 * ROWS, 4 * ROWS):
+        if type(intermediate) is not int or intermediate not in (ROWS, ETP2_ROWS, 4 * ROWS):
             raise ValueError("V4.1 decode intermediate must be 576, 1152, or 2304")
         if torch.cuda.is_current_stream_capturing():
             raise RuntimeError("create the DeepSeek-V4.1 decode MoE workspace before graph capture")
@@ -94,12 +95,12 @@ class Workspace:
                 schedule=None, fragment_down=False):
         """Routed experts for FP16 x [M >= 1, 5120], int32 top-6 local ids and FP32 probabilities.
 
-        With fragment_down, the ETP4 down bank uses compact fragments of the original GGUF rows.
+        With fragment_down, the ETP4 or ETP2 down bank uses compact fragments of the original GGUF rows.
         """
         if gate_type not in EXPERT_TYPES or down_type not in EXPERT_TYPES:
             raise ValueError("V4.1 decode experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
-        if fragment_down and self.intermediate != ROWS:
-            raise ValueError("down fragments require ETP4")
+        if fragment_down and self.intermediate != ROWS and self.intermediate != ETP2_ROWS:
+            raise ValueError("down fragments require ETP4 or ETP2")
         if out is None:
             out = torch.empty_like(x)
         ext = extension()
