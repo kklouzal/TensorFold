@@ -517,6 +517,9 @@ class Target:
         w = self.w
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
+        # Compact expert banks identify the full ETP4 H64 text loader.
+        packed_mixes = (step.single_token_slots and step.pack_window_ring and shard is None
+                        and w.compact_expert_down and self.context == 131_072)
         # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
@@ -540,7 +543,8 @@ class Target:
                 table = self.compressed_rope if ly.ratio else self.window_rope
                 y = self.attention(ly, inputs, step, table, shared, shard)
                 rows, ffn_mix = hc_transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
-                                              ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
+                                              ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"],
+                                              packed_mixes=packed_mixes)
                 half = (full(rows), ffn_mix, rows)
             else:
                 inputs, ffn_mix, rows = half
@@ -551,7 +555,7 @@ class Target:
                 if following is not None and following.engram_wkv is None:
                     inputs, mix = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, following.attn_norm,
                                                 following.hc["attn_fn"], following.hc["attn_scale"],
-                                                following.hc["attn_base"])
+                                                following.hc["attn_base"], packed_mixes=packed_mixes)
                     state = (full(inputs), mix)
                 elif following is not None:
                     hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
