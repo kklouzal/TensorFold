@@ -307,7 +307,8 @@ def test_etp1_raw_expert_banks(ops, kind):
     p[-1].copy_(torch.tensor([0.25, 0.25, 0.25, 0, 0, 0], dtype=torch.float32))
     result = ws.experts(x, ids, p, *banks, kind, kind, 0)
     assert torch.isfinite(result).all() and not result[-2].view(torch.int16).any()
-    for down_variant in (1, 12):
+    # IQ1_M already uses one table copy in the default variant.
+    for down_variant in ((1, 16) if kind != 29 else (1,)):
         schedule = {f"g{kind}": [(1, 4)], f"d{kind}": [(1, down_variant)]}
         trial = ws.experts(x, ids, p, *banks, kind, kind, 0, schedule=schedule)
         assert bits_equal(result, trial)

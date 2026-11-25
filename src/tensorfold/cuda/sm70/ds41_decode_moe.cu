@@ -1062,8 +1062,8 @@ void launch_down_any(const Views& v, const torch::Tensor& probabilities, const t
       launch_down_v<T, kWideDown, kEtp2Intermediate / 32>(DS41_DOWN_ARGS(T));                            \
     else if (variant == 1)                                                                             \
       launch_down_v<T, 1, kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T));                                    \
-    else if (variant == 12)                                                                            \
-      launch_down_v<T, 12, kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T));                                   \
+    else if (variant == 16)                                                                            \
+      launch_down_v<T, 16, kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T));                                   \
     else                                                                                               \
       launch_down_v<T, kWideDown, kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T));                            \
   } while (false)
@@ -1095,8 +1095,8 @@ void check_variants(int64_t gate_up_variant_, int64_t down_variant_, int width) 
             "ETP2 requires gate/up and down variant 4");
   if (width == kEtp1Intermediate)
     require(gate_up_variant_ == kWideGateUp && (down_variant_ == kWideDown ||
-                down_variant_ == 1 || down_variant_ == 12),
-            "ETP1 requires gate/up variant 4 and down variant 1, 4, or 12");
+                down_variant_ == 1 || down_variant_ == 16),
+            "ETP1 requires gate/up variant 4 and down variant 1, 4, or 16");
 }
 }  // namespace tensorfold::ds41_decode_moe
 
