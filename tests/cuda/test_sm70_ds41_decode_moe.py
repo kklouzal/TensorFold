@@ -168,7 +168,7 @@ def etp2_banks(carriers, rank):
     return banks, reference, left
 
 
-def wide_iq2_xxs_reference(dec, x, ids, probabilities, banks, left, columns):
+def wide_iq2_xxs_reference(dec, x, ids, probabilities, banks, left, columns, *, fp32=False):
     """Independent scalar full-width reduction at selected output columns."""
     q8 = dec.quantize_q8_1(x)
     gate, up, down = banks
@@ -185,7 +185,7 @@ def wide_iq2_xxs_reference(dec, x, ids, probabilities, banks, left, columns):
     signs = tables()["ksigns_iq2xs"]
     codebook = grid("iq2xxs_grid").astype(np.int32)
     bits = 1 << np.arange(8)
-    result = np.empty((len(picks), len(columns)), dtype=np.float16)
+    result = np.empty((len(picks), len(columns)), dtype=np.float32 if fp32 else np.float16)
     for token, (expert_ids, weights) in enumerate(zip(picks, probs, strict=True)):
         for ci, _ in enumerate(columns):
             partials = np.zeros(6, dtype=np.float32)
@@ -215,7 +215,7 @@ def wide_iq2_xxs_reference(dec, x, ids, probabilities, banks, left, columns):
                     if weights[route] != 0:
                         warp_total = warp_total + partials[route]
                 total = total + warp_total
-            result[token, ci] = np.float16(total)
+            result[token, ci] = total
     return torch.from_numpy(result).cuda()
 
 
@@ -329,3 +329,51 @@ def test_etp1_raw_expert_banks(ops, kind):
         with pytest.raises(RuntimeError, match="matching workspace and left"):
             ws.experts(x[:1], ids[:1], p[:1], banks[0][:1], banks[1][:1], short, kind, kind, 0)
         assert_wide_graph_replay(ws, banks, 0, generator)
+
+
+def test_etp2_fp32_routed_sum_matches_scalar_oracle_after_graph_replay(ops):
+    em, default, dec = ops
+    ws = em.Workspace("cuda", intermediate=1152)
+    banks, _, left = etp2_banks(Carriers(16), 1)
+    generator = torch.Generator().manual_seed(87)
+    x = torch.randn(4, 5120, generator=generator).half().cuda()
+    ids, p = routing(4, generator)
+    ids[0] = torch.arange(6, dtype=torch.int32, device="cuda")
+    p[0].fill_(0.125)
+    ids[-1].fill_(-1)
+    p[-1].fill_(-0.0)
+    shared = (torch.randn(4, 5120, generator=generator) * 0.004).half().cuda()
+    out = torch.empty(x.shape, dtype=torch.float32, device=x.device)
+    for other in (default, em.Workspace("cuda", intermediate=2304)):
+        with pytest.raises(RuntimeError, match="FP32.*ETP2"):
+            em.extension().combine(other.buffer, out, p)
+    low = ws.experts(x, ids, p, *banks, 16, 16, left)
+    ws.experts(x, ids, p, *banks, 16, 16, left, out=out)
+    assert bits_equal(low, out.half())
+    assert bool((low.float() != out).any())
+    assert not out[-1].view(torch.int32).any()
+
+    def forward():
+        ws.experts(x, ids, p, *banks, 16, 16, left, out=out)
+        out.add_(shared)
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        forward()
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        forward()
+    columns = (0, 31, 5119)
+    for hot in (True, False):
+        changed_ids, changed_p = routing(4, generator, hot=hot)
+        ids.copy_(changed_ids)
+        p.copy_(changed_p)
+        x.copy_(torch.randn(x.shape, generator=generator).half())
+        ids[-1].fill_(-1)
+        p[-1].zero_()
+        graph.replay()
+        oracle = wide_iq2_xxs_reference(dec, x, ids.clamp_min(0), p, banks, left, columns, fp32=True)
+        expected = oracle + shared[:, list(columns)].float()
+        assert torch.equal(out[:, list(columns)].view(torch.int32), expected.view(torch.int32))

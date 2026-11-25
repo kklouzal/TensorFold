@@ -11,6 +11,38 @@ import pytest
 from tensorfold.families.deepseek_v4.cuda.startup import Prebuild, Timeline
 
 
+@pytest.mark.parametrize("fp32_routed", [False, True])
+def test_decode_graph_stages_rounding_with_prompt_and_ahead_rows(monkeypatch, fp32_routed):
+    torch = pytest.importorskip("torch")
+    from tensorfold.families.deepseek_v4.cuda.graphs import DecodeGraphs, Shape
+
+    context = 8192
+    engine = types.SimpleNamespace(target=types.SimpleNamespace(device="cpu", rotor_cache=object()),
+                                   slots=3, rank=1, geometry=types.SimpleNamespace(bos=1),
+                                   slot_pages=types.SimpleNamespace(width=16))
+    shape = Shape(engine, 2, context, fp32_routed=fp32_routed)
+    graphs = DecodeGraphs.__new__(DecodeGraphs)
+    graphs.e, graphs.sizes, graphs.classes = engine, (2,), {2: (context,)}
+    graphs.shapes, graphs.last = {(2, context): shape}, None
+    seen = []
+
+    def replay():
+        flag = None if shape.round_routed is None else shape.round_routed.item()
+        seen.append((shape.staged.tolist(), flag))
+        shape.next_ids = torch.tensor([47, 48])
+
+    monkeypatch.setattr(shape, "run", replay)
+    graphs.run([(0, 7, 1)], [14], full=False)
+    graphs.run([(0, 8, 1)], [23], compact=True, full=False)
+    graphs.run([(0, 9, 1)], [0], compact=True, full=False, ahead=True)
+    assert seen == [
+        ([[14, 1], [7, 0], [0, 2]], 1 if fp32_routed else None),
+        ([[23, 1], [8, 0], [0, 2]], 0 if fp32_routed else None),
+        ([[47, 1], [9, 0], [0, 2]], 0 if fp32_routed else None),
+    ]
+    assert shape.device_upload.numel() == 6 + int(fp32_routed)
+
+
 def _fake(name, seconds, error=None, calls=None):
     module = types.ModuleType(name)
 

@@ -18,6 +18,7 @@ patch 112 for <= 32 rows, bounded restore + cuBLAS above); the embedding is voca
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 
@@ -382,12 +383,12 @@ class Target:
                          key_buffers=key_buffers, reuse_compressed=reuse_compressed)
 
     # ---- MoE
-    def moe(self, ly, x, image=None, shard=None, x_rows=None):
+    def moe(self, ly, x, image=None, shard=None, x_rows=None, *, round_routed=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from tensorfold.cuda.sm70 import onecat_ds41 as native
-        from .kernels.band import add_halves, route_local
+        from .kernels.band import add_halves, add_routed_inplace, route_local
         from .kernels.mhc import fp32_projection
         g = self.g
         logits = fp32_projection(x if shard is None else x_rows, ly.gate)
@@ -418,17 +419,23 @@ class Target:
             weights = torch.where(mine, probabilities.float(),
                                   torch.zeros_like(probabilities, dtype=torch.float32)).contiguous()
         if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
+            if round_routed is not None:
+                raise ValueError("DeepSeek graph routing flag requires the EM3 expert path")
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice)
         else:  # EM3 expert-major decode is graph-capturable.
+            send = torch.empty(x.shape, dtype=torch.float32, device=x.device) if round_routed is not None else None
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                          ly.gate_up_type, ly.down_type, ly.down_left)
+                                          ly.gate_up_type, ly.down_type, ly.down_left, out=send)
         hidden = native.shared_swiglu(*ly.sh_gu(x))
         if shard is not None:
             total = shard.padded(out)
             total[:shard.tokens] += self._linear(hidden, ly.sh_down)
             return self.c.scatter_sum(total, shard)
-        return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
+        shared_output = self._linear(hidden, ly.sh_down)
+        send = (add_halves(out, shared_output) if round_routed is None
+                else add_routed_inplace(out, shared_output, round_routed))
+        return self.c.sum(send, torch.float16)
 
     # ---- Engram
     def engram_layer(self, ly, hidden, hashes, valid, shard=None):
@@ -505,7 +512,7 @@ class Target:
         """Pause points of a forward: two units per layer (attention, then experts)."""
         return 2 * len(self.w.layers)
 
-    def layers(self, st: dict, stop: int, marks: list | None = None) -> None:
+    def layers(self, st: dict, stop: int, marks: list | None = None, *, round_routed=None) -> None:
         """Advance ``st`` through units [st["next"], stop): unit 2i is layer i's attention (with its Engram and
         HC transition), unit 2i+1 its experts (with the transition into layer i+1). A pause at either changes no
         kernel or row, so a paused prompt forward computes exactly what an unpaused one does. ``marks``: append
@@ -515,6 +522,11 @@ class Target:
         w = self.w
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
+        moe = self.moe
+        if round_routed is not None:
+            if not step.single_token_slots or not step.pack_window_ring or shard is not None:
+                raise ValueError("DeepSeek graph routing flag requires H64 single-token slots")
+            moe = partial(moe, round_routed=round_routed)
         # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
@@ -543,7 +555,7 @@ class Target:
             else:
                 inputs, ffn_mix, rows = half
                 half = None
-                y = self.moe(ly, inputs, st["image"], shard, rows)
+                y = moe(ly, inputs, st["image"], shard, rows)
                 pre = ffn_mix[0]
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:

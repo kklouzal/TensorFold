@@ -74,11 +74,14 @@ def route_local(logits, bias, top_k, scale, first, count):
 
 
 @jit
-def _add_halves(a, b, out, n, BLOCK: tl.constexpr):
+def _add_partials(a, b, out, round_routed, n, ROUND_ROUTED: tl.constexpr, BLOCK: tl.constexpr):
     at = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = at < n
     x = tl.load(a + at, mask, 0.0).to(tl.float32)
     y = tl.load(b + at, mask, 0.0).to(tl.float32)
+    if ROUND_ROUTED:
+        if tl.load(round_routed) != 0:
+            x = x.to(tl.float16, fp_downcast_rounding="rtne").to(tl.float32)
     tl.store(out + at, x + y, mask)
 
 
@@ -89,5 +92,18 @@ def add_halves(a, b):
         raise ValueError("add_halves requires two contiguous FP16 tensors of one shape")
     out = torch.empty(a.shape, dtype=torch.float32, device=a.device)
     n = a.numel()
-    _add_halves[(triton.cdiv(n, 1024),)](a, b, out, n, BLOCK=1024, num_warps=4)
+    _add_partials[(triton.cdiv(n, 1024),)](a, b, out, None, n, ROUND_ROUTED=False, BLOCK=1024, num_warps=4)
     return out
+
+
+def add_routed_inplace(routed, shared, round_routed):
+    """Add shared FP16 partials to the FP32 send buffer, with stock prompt rounding when requested."""
+    if (routed.shape != shared.shape or routed.dtype != torch.float32 or shared.dtype != torch.float16
+            or not routed.is_contiguous() or not shared.is_contiguous()
+            or round_routed.shape != (1,) or round_routed.dtype != torch.int64
+            or not (routed.device == shared.device == round_routed.device)):
+        raise ValueError("add_routed_inplace requires contiguous expert partials and a single int64 rounding flag")
+    n = routed.numel()
+    _add_partials[(triton.cdiv(n, 1024),)](routed, shared, routed, round_routed, n,
+                                        ROUND_ROUTED=True, BLOCK=1024, num_warps=4)
+    return routed

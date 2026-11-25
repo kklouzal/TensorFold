@@ -1,7 +1,8 @@
 """Startup CUDA graphs for DeepSeek-V4.1 SM70 decode forwards (one row per stream, B streams).
 
-A ``Shape`` (bucket B) owns static device inputs: one staged int64 [3, B] upload per round (token ids, positions,
-slots), constant token_req / qsl / valid, and the batch's block table gathered inside the graph from ``SlotPages``
+A ``Shape`` (bucket B) owns static device inputs: one staged int64 upload per round for token ids, positions,
+slots and the ETP2 rounding flag when enabled. It also owns constant token_req / qsl / valid and the batch's
+block table gathered inside the graph from ``SlotPages``
 (every slot's KV pages at the fixed width of the admitted context, -1 past its pages). The graph body is the eager
 forward (``Target.begin/layers/end``) plus the logits all-gather, so a replay issues exactly the eager kernels and
 collectives. The graph's output is the compact greedy packet (per rank and row: shard maximum, its global column, a
@@ -72,14 +73,18 @@ class SlotPages:
 
 
 class Shape:
-    def __init__(self, engine, count: int, index_context: int):
+    def __init__(self, engine, count: int, index_context: int, *, fp32_routed: bool = False):
         t = engine.target
         dev = t.device
         self.e, self.count, self.index_context = engine, count, index_context
         self.scratch = engine.slots - 1
         self.pad_id = engine.geometry.bos
-        self.host = np.zeros((3, count), dtype=np.int64)
-        self.staged = torch.zeros((3, count), dtype=torch.int64, device=dev)
+        payload_size = 3 * count + int(fp32_routed)
+        self.host_upload = np.zeros(payload_size, dtype=np.int64)
+        self.device_upload = torch.zeros(payload_size, dtype=torch.int64, device=dev)
+        self.host = self.host_upload[:3 * count].reshape(3, count)
+        self.staged = self.device_upload[:3 * count].view(3, count)
+        self.round_routed = self.device_upload[-1:] if fp32_routed else None
         req_slot = torch.full((count + 8,), self.scratch, dtype=torch.int32, device=dev)
         self.req_slot = req_slot
         self.rows = torch.arange(count, dtype=torch.long, device=dev)
@@ -102,7 +107,7 @@ class Shape:
                              for _ in range(2)] if engine.rank == 0 else None
         self.flip = 0
 
-    def stage(self, entries, ids) -> None:
+    def stage(self, entries, ids, *, compact: bool = False) -> None:
         """entries [(slot, position, 1)] in row order, ids their tokens; the rest of the bucket pads."""
         n = len(entries)
         slots = [entry[0] for entry in entries]
@@ -113,7 +118,10 @@ class Shape:
         h[1, :n] = [entry[1] for entry in entries]
         h[2, :n] = slots
         h[0, n:], h[1, n:], h[2, n:] = self.pad_id, 0, self.scratch
-        self.staged.copy_(torch.from_numpy(h), non_blocking=True)
+        if self.round_routed is not None:
+            # A prompt can replay this same shape. Select rounding from the request flags.
+            self.host_upload[-1] = not compact
+        self.device_upload.copy_(torch.from_numpy(self.host_upload), non_blocking=True)
 
     def body(self):
         e, t = self.e, self.e.target
@@ -123,7 +131,10 @@ class Shape:
         state = t.begin(step)
         t.index_context = self.index_context
         try:
-            t.layers(state, t.units)
+            if self.round_routed is None:
+                t.layers(state, t.units)
+            else:
+                t.layers(state, t.units, round_routed=self.round_routed)
         finally:
             t.index_context = t.context
         local = t.end(state, self.rows)
@@ -168,7 +179,10 @@ class DecodeGraphs:
         self.keys = shape_keys(streams, context)
         self.classes = {b: sorted(c for k, c in self.keys if k == b) for b in self.sizes}
         self.last = None                        # (Shape, rows) of the last replay (run-ahead token source)
-        self.shapes = {key: Shape(engine, *key) for key in self.keys}
+        target = engine.target
+        fp32_routed = (streams <= 32 and context <= 131_072 and target.w.expert_tensor_parallel_size == 2
+                       and target.rotor_cache is not None and target.bias_vl is None)
+        self.shapes = {key: Shape(engine, *key, fp32_routed=fp32_routed) for key in self.keys}
         torch.cuda.synchronize()
         before = torch.cuda.mem_get_info()[0]
         self.reserved_before = torch.cuda.memory_reserved()
@@ -213,10 +227,10 @@ class DecodeGraphs:
             last = self.last
             if last is None or last[1] != n:
                 raise RuntimeError("a run-ahead decode round needs the previous replay of the same rows")
-            shape.stage(entries, [shape.pad_id] * n)
+            shape.stage(entries, [shape.pad_id] * n, compact=compact)
             shape.staged[0, :n].copy_(last[0].next_ids[:n])
         else:
-            shape.stage(entries, ids)
+            shape.stage(entries, ids, compact=compact)
         packet = shape.run()
         self.last = (shape, n)
         rows = self.e.coll.gather(shape.local[:n]) if full else None

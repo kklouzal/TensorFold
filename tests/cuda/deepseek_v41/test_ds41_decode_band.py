@@ -49,3 +49,32 @@ def test_route_local_is_route_topk_plus_the_ep_mapping(rows, first):
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))
+
+
+def test_routed_add_replays_prompt_rounding_and_fp32_decode():
+    torch.manual_seed(712)
+    routed = torch.randn(3, 513, device=DEVICE)
+    routed[0, :4] = torch.tensor([1 + 2**-11, -1 - 2**-11, 2**-25, -0.0], device=DEVICE)
+    shared = torch.randn(routed.shape, device=DEVICE).half()
+    shared[0, :4] = 0
+    output = torch.empty_like(routed)
+    flag = torch.zeros(1, dtype=torch.int64, device=DEVICE)
+    expected = {0: routed + shared.float(), 1: band.add_halves(routed.half(), shared)}
+    assert not torch.equal(bits(expected[0]), bits(expected[1]))
+
+    def run():
+        output.copy_(routed)
+        assert band.add_routed_inplace(output, shared, flag) is output
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        run()
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        run()
+    for value in (1, 0, 1):
+        flag.fill_(value)
+        graph.replay()
+        assert torch.equal(bits(output), bits(expected[value]))

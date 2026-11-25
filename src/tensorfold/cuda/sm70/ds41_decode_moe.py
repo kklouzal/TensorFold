@@ -7,7 +7,8 @@ and packed gate/up [E, intermediate, 20*block]. ETP4 uses intermediate=576 and d
 with ``left`` in 0/64/128/192. The ETP4 result matches the six-row implementation bit for bit.
 ETP2 uses intermediate=1152 and down [E, 5120, 5*block] with ``left`` in 0/128. ETP1 uses
 intermediate=2304 and down [E, 5120, 9*block] with ``left`` 0. Each rank accumulates all its
-quantized down groups before FP16 route rounding. All widths return FP16 [M, 5120] and follow
+quantized down groups before FP16 route rounding. All widths default to FP16 [M, 5120].
+ETP2 can retain the FP32 route sum for the captured expert epilogue. All modes follow
 the same arithmetic stages (Q8_1 activations,
 FP32 integer-dot sums in a fixed order, FP16 gate/up, clamped SwiGLU x probability, FP16 + Q8_1 down input,
 FP16 per-route down rows, raw_down_unroute's FP32 route sum). Rows are independent (batch invariant: a row's
@@ -91,7 +92,7 @@ class Workspace:
 
     def experts(self, x, ids, probabilities, gate, up, down, gate_type, down_type, left, *, out=None,
                 schedule=None):
-        """Routed experts for FP16 x [M >= 1, 5120], int32 top-6 local ids / FP32 probabilities -> FP16 [M, 5120]."""
+        """Combine top-6 expert routes to FP16, or preserve the sum into a supplied ETP2 FP32 output."""
         if gate_type not in EXPERT_TYPES or down_type not in EXPERT_TYPES:
             raise ValueError("V4.1 decode experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
         if out is None:
