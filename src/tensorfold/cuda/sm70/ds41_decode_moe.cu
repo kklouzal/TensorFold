@@ -64,6 +64,7 @@
 #include <c10/cuda/CUDAException.h>
 #include <cuda_fp16.h>
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 #include "onecat_ds41_dp4a.cuh"
 #include "ds41_down_fragments.cuh"
@@ -709,10 +710,11 @@ __global__ __launch_bounds__(WARPS * 32) void down_kernel(
   }
 }
 
-// out[t, c] = half(sum over warps w = 0..3 of (sum of routes w, w + 4)), the
-// route-per-warp split and FP32 order of raw_down_unroute (top-6, 4 warps).
+// Keep raw_down_unroute's FP32 rank-local order: routes (0+4), (1+5), 2, 3.
 // Dropped (probability 0) routes have no partial and add nothing (+-0 there).
-__global__ void combine_kernel(half* out, const half* partial, const float* probabilities, int tokens) {
+// FP16 output rounds here. ETP2 can retain the same sum in FP32.
+template <typename Output>
+__global__ void combine_kernel(Output* out, const half* partial, const float* probabilities, int tokens) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   const int t = blockIdx.y;
   if (c >= 5120 || t >= tokens) return;
@@ -725,7 +727,10 @@ __global__ void combine_kernel(half* out, const half* partial, const float* prob
         total = __fadd_rn(total, __half2float(partial[(int64_t(t) * kTopK + route) * 5120 + c]));
     sum = __fadd_rn(sum, total);
   }
-  out[int64_t(t) * 5120 + c] = __float2half_rn(sum);
+  if constexpr (std::is_same_v<Output, half>)
+    out[int64_t(t) * 5120 + c] = __float2half_rn(sum);
+  else
+    out[int64_t(t) * 5120 + c] = sum;
 }
 
 // Non-fused gate/up variants: onecat_ds41.cu v41_swiglu_q8 over every kept route (grid 1 x M * 6, 576
@@ -1188,11 +1193,18 @@ void launch_down_any(const Views& v, const torch::Tensor& probabilities, const t
 void launch_combine(const Views& v, const torch::Tensor& out, const torch::Tensor& probabilities,
                     cudaStream_t stream) {
   const int m = rows_of(probabilities);
-  require(out.device() == probabilities.device() && out.scalar_type() == torch::kFloat16 &&
+  const auto dtype = out.scalar_type();
+  require(out.device() == probabilities.device() &&
+              (dtype == torch::kFloat16 || (dtype == torch::kFloat32 && v.layout.intermediate == kEtp2Intermediate)) &&
               out.is_contiguous() && out.dim() == 2 && out.size(0) == m && out.size(1) == 5120,
-          "out must be FP16 [M, 5120]");
-  combine_kernel<<<dim3(5120 / 128, m), 128, 0, stream>>>(reinterpret_cast<half*>(out.data_ptr()), v.partial(),
-                                                          probabilities.data_ptr<float>(), m);
+          "out must be FP16 [M, 5120] or FP32 [M, 5120] with ETP2");
+  const dim3 grid(5120 / 128, m);
+  if (dtype == torch::kFloat16)
+    combine_kernel<half><<<grid, 128, 0, stream>>>(reinterpret_cast<half*>(out.data_ptr()), v.partial(),
+                                                   probabilities.data_ptr<float>(), m);
+  else
+    combine_kernel<float><<<grid, 128, 0, stream>>>(out.data_ptr<float>(), v.partial(),
+                                                    probabilities.data_ptr<float>(), m);
 }
 
 void check_variants(int64_t gate_up_variant_, int64_t down_variant_, int width) {

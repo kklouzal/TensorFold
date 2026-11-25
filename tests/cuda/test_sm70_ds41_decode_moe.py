@@ -186,7 +186,7 @@ def etp2_banks(carriers, rank):
     return banks, reference, left
 
 
-def wide_iq2_xxs_reference(dec, x, ids, probabilities, banks, left, columns):
+def wide_iq2_xxs_reference(dec, x, ids, probabilities, banks, left, columns, *, fp32=False):
     """Independent scalar full-width reduction at selected output columns."""
     q8 = dec.quantize_q8_1(x)
     gate, up, down = banks
@@ -203,7 +203,7 @@ def wide_iq2_xxs_reference(dec, x, ids, probabilities, banks, left, columns):
     signs = tables()["ksigns_iq2xs"]
     codebook = grid("iq2xxs_grid").astype(np.int32)
     bits = 1 << np.arange(8)
-    result = np.empty((len(picks), len(columns)), dtype=np.float16)
+    result = np.empty((len(picks), len(columns)), dtype=np.float32 if fp32 else np.float16)
     for token, (expert_ids, weights) in enumerate(zip(picks, probs, strict=True)):
         for ci, _ in enumerate(columns):
             partials = np.zeros(6, dtype=np.float32)
@@ -233,7 +233,7 @@ def wide_iq2_xxs_reference(dec, x, ids, probabilities, banks, left, columns):
                     if weights[route] != 0:
                         warp_total = warp_total + partials[route]
                 total = total + warp_total
-            result[token, ci] = np.float16(total)
+            result[token, ci] = total if fp32 else np.float16(total)
     return torch.from_numpy(result).cuda()
 
 
@@ -477,7 +477,7 @@ def test_down_fragments_captured_replay(ops, kind):
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
 def test_etp2_down_fragments_bit_exact_and_replay(ops, kind):
-    em, _, _ = ops
+    em, _, dec = ops
     workspace = em.Workspace("cuda", intermediate=1152)
     extension = em.extension()
     carriers = Carriers(kind)
@@ -485,14 +485,21 @@ def test_etp2_down_fragments_bit_exact_and_replay(ops, kind):
 
     def replay_with_changes(x, ids, probabilities, raw, packed, left):
         result = torch.empty_like(x)
+        wide = torch.empty_like(x, dtype=torch.float32)
+        raw_wide = torch.empty_like(wide)
+
+        def forward():
+            for output in (result, wide):
+                workspace.experts(x, ids, probabilities, *packed, kind, kind, left, out=output, fragment_down=True)
+
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
-            workspace.experts(x, ids, probabilities, *packed, kind, kind, left, out=result, fragment_down=True)
+            forward()
         torch.cuda.current_stream().wait_stream(stream)
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
-            workspace.experts(x, ids, probabilities, *packed, kind, kind, left, out=result, fragment_down=True)
+            forward()
         for hot in (True, False):
             new_ids, new_probabilities = routing(len(x), generator, hot=hot)
             x.copy_(torch.randn(x.shape, generator=generator).half())
@@ -503,6 +510,9 @@ def test_etp2_down_fragments_bit_exact_and_replay(ops, kind):
             graph.replay()
             expected = workspace.experts(x, ids, probabilities, *raw, kind, kind, left)
             assert bits_equal(result, expected) and not result[-1].view(torch.int16).any()
+            workspace.experts(x, ids, probabilities, *raw, kind, kind, left, out=raw_wide)
+            assert torch.equal(wide.view(torch.int32), raw_wide.view(torch.int32))
+            assert bits_equal(wide.half(), result) and not wide[-1].view(torch.int32).any()
 
     for cut in range(2):
         raw, _, left = etp2_banks(carriers, cut)
@@ -517,10 +527,24 @@ def test_etp2_down_fragments_bit_exact_and_replay(ops, kind):
             ids[0, 0], probabilities[0, 0] = LOCAL - 1, 0.25
             if m == 127:
                 ids[-1, 0], probabilities[-1, 0] = LOCAL - 1, 0.25
+            if kind == 16 and m == 1:
+                ids[0] = torch.arange(6, dtype=torch.int32, device=x.device)
+                probabilities[0].fill_(0.125)
             expected = workspace.experts(x, ids, probabilities, *raw, kind, kind, left)
             result = torch.full_like(x, float("nan"))
             workspace.experts(x, ids, probabilities, *packed, kind, kind, left, out=result, fragment_down=True)
             assert torch.isfinite(expected).all() and bits_equal(result, expected), (kind, left, m)
+            wide = torch.full_like(x, float("nan"), dtype=torch.float32)
+            raw_wide = torch.empty_like(wide)
+            workspace.experts(x, ids, probabilities, *packed, kind, kind, left, out=wide, fragment_down=True)
+            workspace.experts(x, ids, probabilities, *raw, kind, kind, left, out=raw_wide)
+            assert torch.equal(wide.view(torch.int32), raw_wide.view(torch.int32)), (kind, left, m)
+            assert bits_equal(wide.half(), expected), (kind, left, m)
+            if kind == 16 and m == 1:
+                columns = (0, 31, 5119)
+                exact = wide_iq2_xxs_reference(dec, x, ids.clamp_min(0), probabilities, raw, left, columns, fp32=True)
+                assert torch.equal(wide[:, list(columns)].view(torch.int32), exact.view(torch.int32))
+                assert (wide != expected.float()).any(), (kind, left, m)
             if m == 32:
                 replay_with_changes(x, ids, probabilities, raw, packed, left)
         if kind == 17:
@@ -555,8 +579,14 @@ def test_down_fragments_reject_bad_component_inputs(ops):
         em.extension().experts_fragments(
             ws.buffer, result, x, ids, p, gate, up, fragment, 29, 29, left, em.pick("g", 29, 1), 0, False,
         )
+    fp32 = torch.empty_like(result, dtype=torch.float32)
+    with pytest.raises(RuntimeError, match="FP32.*ETP2"):
+        em.extension().combine(ws.buffer, fp32, p)
     for width, error in ((1152, "row width or alignment"), (2304, "compact down fragments require ETP4 or ETP2")):
         wide = em.Workspace("cuda", intermediate=width)
+        if width == 2304:
+            with pytest.raises(RuntimeError, match="FP32.*ETP2"):
+                em.extension().combine(wide.buffer, fp32, p)
         gate_wide = torch.empty((1, width, gate.shape[2]), dtype=torch.uint8, device="cuda")
         with pytest.raises(RuntimeError, match=error):
             em.extension().experts_fragments(
