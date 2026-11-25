@@ -123,7 +123,10 @@ class Shape:
         state = t.begin(step)
         t.index_context = self.index_context
         try:
-            t.layers(state, t.units)
+            if e._fp32_routed_probe:
+                t.layers(state, t.units, fp32_routed=True)
+            else:
+                t.layers(state, t.units)
         finally:
             t.index_context = t.context
         local = t.end(state, self.rows)
@@ -206,6 +209,8 @@ class DecodeGraphs:
         completes; the rows or None); other ranks get None. ``ahead``: the rows' token ids are the previous replay's
         device greedy tokens (``ids`` ignored): the same rows in the same order, one position on, stream-ordered
         behind that replay. A packet buffer stays valid until the second later run."""
+        if self.e._fp32_routed_probe and not compact:
+            raise RuntimeError("The FP32 routed-sum probe cannot replay a prompt chunk")
         n = len(entries)
         bucket = self.bucket(n)
         shape = self.shapes[(bucket, self.index_class(bucket, entries))]

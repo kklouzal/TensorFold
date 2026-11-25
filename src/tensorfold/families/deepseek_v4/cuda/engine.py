@@ -97,6 +97,15 @@ class DS41Engine:
         self.context = self.context_window = int(context or rope.context_limit)
         if not 1 <= self.context <= rope.context_limit:
             raise ValueError(f"DeepSeek-V4.1 context must be within the {rope.context_limit}-token YaRN window")
+        fp32_probe = os.environ.get("TENSORFOLD_DS41_ETP2_FP32_ROUTED_PROBE", "0")
+        if fp32_probe not in ("0", "1"):
+            raise ValueError("TENSORFOLD_DS41_ETP2_FP32_ROUTED_PROBE must be 0 or 1")
+        self._fp32_routed_probe = fp32_probe == "1"
+        capture = graphs and not os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
+        if self._fp32_routed_probe and (
+                etp != 2 or not rotorquant or vision or not capture or not serve
+                or os.environ.get("TENSORFOLD_PRIVATE_SCORE") != "1"):
+            raise ValueError("The FP32 routed-sum probe requires captured ETP2 H64 text serving with private scoring")
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -118,12 +127,16 @@ class DS41Engine:
         prebuild.wait(small_gather.__name__)
         with clock.phase("comm"):
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
-            degree = torch.tensor([etp], dtype=torch.int64, device=device)
+            # Both degrees are smaller than tp, so the diagnostic bit needs no new collective or payload.
+            mode = etp + tp * int(self._fp32_routed_probe)
+            degree = torch.tensor([mode], dtype=torch.int64, device=device)
             degrees = torch.empty(tp, dtype=torch.int64, device=device)
             self.comm.all_gather(degree, degrees)
-            if degrees.tolist() != [etp] * tp:
-                raise ValueError("DeepSeek-V4.1 ranks must use the same expert tensor parallel size")
+            if degrees.tolist() != [mode] * tp:
+                raise ValueError("DeepSeek-V4.1 ranks must use the same expert tensor parallel size and scoring probe")
             del degree, degrees
+        if self._fp32_routed_probe:
+            print(f"[tensorfold] rank {rank}: ETP2 FP32 routed-sum scoring probe enabled", flush=True)
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -248,7 +261,6 @@ class DS41Engine:
         # ~30 MiB per captured graph outside the torch pool (graph/NCCL resources) + ~40 MiB pool (ds41-graphs g2:
         # 606 MiB for 18 buckets on one capture stream).
         from .graphs import shape_keys
-        capture = graphs and not os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
         graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(shape_keys(slots, self.context)) if capture else 0
         prompt_reserve = RESERVE
         if etp == W.ETP and rotorquant and not vision and capture and self.context <= 131_072 and max_tokens <= MAX_TOKENS:
@@ -495,6 +507,8 @@ class DS41Engine:
                                    ahead=bool(flags & F_AHEAD))
         if flags & F_AHEAD:
             raise RuntimeError("a run-ahead decode round must replay a startup graph")
+        if flags & F_COMPACT and self._fp32_routed_probe:
+            raise RuntimeError("The FP32 routed-sum probe requires a captured decode round")
         for r, (slot, start, count) in enumerate(entries):
             positions.extend(range(start, start + count))
             token_req.extend([r] * count)

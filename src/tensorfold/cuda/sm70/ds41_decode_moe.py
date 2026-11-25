@@ -90,7 +90,11 @@ class Workspace:
 
     def experts(self, x, ids, probabilities, gate, up, down, gate_type, down_type, left, *, out=None,
                 schedule=None):
-        """Routed experts for FP16 x [M >= 1, 5120], int32 top-6 local ids / FP32 probabilities -> FP16 [M, 5120]."""
+        """Routed experts for FP16 x [M >= 1, 5120] and int32 top-6 IDs with FP32 probabilities.
+
+        The result is FP16 [M, 5120] by default. An explicit FP32 ETP2 diagnostic output keeps the
+        rank-local route sum before its FP16 rounding; per-route rounding is unchanged.
+        """
         if gate_type not in EXPERT_TYPES or down_type not in EXPERT_TYPES:
             raise ValueError("V4.1 decode experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
         if out is None:
