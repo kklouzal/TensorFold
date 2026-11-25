@@ -380,7 +380,7 @@ class Target:
                          key_buffers=key_buffers, reuse_compressed=reuse_compressed)
 
     # ---- MoE
-    def moe(self, ly, x, image=None, shard=None, x_rows=None):
+    def moe(self, ly, x, image=None, shard=None, x_rows=None, *, packed_graph=False):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
@@ -427,6 +427,11 @@ class Target:
             total = shard.padded(out)
             total[:shard.tokens] += self._linear(hidden, ly.sh_down)
             return self.c.scatter_sum(total, shard)
+        if packed_graph:
+            from tensorfold.cuda.sm70.ds41_dense import Group, ROWS_BAND
+
+            if 1 <= x.shape[0] <= ROWS_BAND and isinstance(ly.sh_down, Group):
+                return self.c.sum(ly.sh_down.add_rounded(hidden, out), torch.float16)
         return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
 
     # ---- Engram
@@ -542,7 +547,8 @@ class Target:
             else:
                 inputs, ffn_mix, rows = half
                 half = None
-                y = self.moe(ly, inputs, st["image"], shard, rows)
+                y = self.moe(ly, inputs, st["image"], shard, rows,
+                             packed_graph=step.single_token_slots and step.pack_window_ring)
                 pre = ffn_mix[0]
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:

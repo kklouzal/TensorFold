@@ -153,6 +153,43 @@ def test_rows_k_bound_ignores_columns_past_k():
     assert torch.equal(got, group(wide[:, :288].contiguous())[0])
 
 
+@pytest.mark.parametrize("gtype", [8, 13])
+def test_add_rounded_matches_fp16_projection_and_fp32_sum(gtype):
+    from tensorfold.families.deepseek_v4.cuda.kernels.band import add_halves
+
+    group, _, _ = _group([(gtype, 5120, 288)], gtype * 19)
+    g = torch.Generator(device="cuda").manual_seed(812)
+    x = torch.randn(64, 304, dtype=torch.float16, device="cuda", generator=g)[:, :288]
+    x[0].zero_()
+    addend = torch.randn(64, 5120, dtype=torch.float16, device="cuda", generator=g)
+    addend[0, ::2] = -0.0
+    addend[1, ::2] = 2 ** -24
+    for m in (1, 8, 9, 16, 17, 24, 32, 33, 64):
+        inputs, routed = x[:m], addend[:m]
+        expected = add_halves(routed, group(inputs)[0])
+        got = group.add_rounded(inputs, routed)
+        assert torch.equal(got.view(torch.int32), expected.view(torch.int32)), (gtype, m)
+
+
+def test_dense_fp32_sum_rejects_unsafe_raw_buffers():
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+
+    group, _, _ = _group([(8, 5120, 288)], 19)
+    x = torch.zeros(1, 288, dtype=torch.float16, device="cuda")
+    out = torch.empty(1, 5120, dtype=torch.float32, device="cuda")
+    addend = out.view(torch.float16)[:, :5120]
+    def invoke(codes, value):
+        dense.extension().dense_rows(
+            x, codes, group._high, group._scale, [out], group._fmts, group.widths, group.k,
+            group.split, group.warps, group.scratch.ws, group.scratch.cnt, group.tp, 1, value)
+
+    with pytest.raises(RuntimeError, match="disjoint storage spans"):
+        invoke(group._codes, addend)
+    shifted = torch.empty(group._codes[0].numel() + 1, dtype=torch.uint8, device="cuda")[1:]
+    with pytest.raises(RuntimeError, match="16-byte aligned"):
+        invoke([shifted], torch.zeros_like(addend))
+
+
 def test_gemm_band_matches_restored_weights():
     group, _, weights = _group([(13, 3200, 6144)], 11)    # 3200 x 6144 > 8 MiB restore chunk: two chunks
     x = torch.randn(80, 6144, dtype=torch.float16, device="cuda")

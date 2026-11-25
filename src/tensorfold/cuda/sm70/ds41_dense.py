@@ -195,7 +195,7 @@ class Group:
     def nbytes(self) -> int:
         return sum(m.nbytes for m in self.members)
 
-    def _rows(self, x, outs):
+    def _rows(self, x, outs, addend=None):
         rows = x.shape[0]
         native = extension()
         mt_max = 4 if (self.warps, self.tp) in _TILE4 else 2
@@ -206,7 +206,8 @@ class Group:
             mt = 1 if count <= 8 else 2 if count <= 16 else 4
             native.dense_rows(part, self._codes, self._high, self._scale, [o[start:start + step] for o in outs],
                               self._fmts, self.widths, self.k, self.split, self.warps, self.scratch.ws,
-                              self.scratch.cnt, self.tp, mt)
+                              self.scratch.cnt, self.tp, mt,
+                              None if addend is None else addend[start:start + step])
 
     def _gemm(self, x, member):
         buffer = self.scratch.restore
@@ -221,12 +222,30 @@ class Group:
             parts.append(torch.matmul(x, weight.t()))
         return torch.cat(parts, dim=-1)
 
-    def __call__(self, x, outs=None, *, max_rows: int = ROWS_BAND):
+    def _input(self, x):
         if x.dtype != torch.float16 or x.ndim != 2 or x.shape[1] != self.k or x.device != self.scratch.device:
             raise ValueError(f"dmv13 group expects FP16 [rows, {self.k}] on {self.scratch.device}")
-        rows = x.shape[0]
         if x.stride(1) != 1 or x.stride(0) % 8 or x.data_ptr() % 16:
             x = x.contiguous() if not x.is_contiguous() else x.clone()
+        return x
+
+    def add_rounded(self, x, addend):
+        """FP32 addend.float() + FP16(dmv13(x)).float() for the shared down projection."""
+        x = self._input(x)
+        if (not 1 <= x.shape[0] <= ROWS_BAND or len(self.members) != 1
+                or self.k != 288 or self.widths[0] != 5120
+                or (self.split, self.warps, self.tp) != (1, 4, 1)):
+            raise ValueError("dmv13 addend requires the unsplit four-warp shared-down projection")
+        if (addend.shape != (x.shape[0], self.widths[0]) or addend.dtype != torch.float16
+                or addend.device != x.device or not addend.is_contiguous()):
+            raise ValueError("dmv13 addend must be contiguous FP16 [rows, projection width]")
+        out = torch.empty_like(addend, dtype=torch.float32)
+        self._rows(x, [out], addend)
+        return out
+
+    def __call__(self, x, outs=None, *, max_rows: int = ROWS_BAND):
+        x = self._input(x)
+        rows = x.shape[0]
         if 1 <= rows <= max_rows:
             if outs is None:
                 outs = [torch.empty(rows, n, dtype=torch.float16, device=x.device) for n in self.widths]
