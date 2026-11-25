@@ -227,12 +227,15 @@ class DS41Engine:
         # The lattice prefill experts' persistent canonical-bank workspace exists before the KV pool is
         # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
+        capture = graphs and not os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
+        h64_text = rotorquant and not vision and capture and self.context <= 131_072 and max_tokens <= MAX_TOKENS
         with clock.phase("lattice-ws"):
             if etp == W.ETP:
                 lattice = ds41_lattice_moe.Workspace(device)
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
-                                                      intermediate=g.moe_inter // etp)
+                                                      intermediate=g.moe_inter // etp,
+                                                      shared_banks=etp == 1 and h64_text and layers is None)
             torch.cuda.synchronize()
         free = torch.cuda.mem_get_info()[0]
         mine = torch.tensor([free], dtype=torch.int64, device=device)
@@ -248,10 +251,9 @@ class DS41Engine:
         # ~30 MiB per captured graph outside the torch pool (graph/NCCL resources) + ~40 MiB pool (ds41-graphs g2:
         # 606 MiB for 18 buckets on one capture stream).
         from .graphs import shape_keys
-        capture = graphs and not os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
         graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(shape_keys(slots, self.context)) if capture else 0
         prompt_reserve = RESERVE
-        if etp == W.ETP and rotorquant and not vision and capture and self.context <= 131_072 and max_tokens <= MAX_TOKENS:
+        if etp == W.ETP and h64_text:
             prompt_reserve = H64_TEXT_RESERVE
         pages = max(1, (int(every.min()) - prompt_reserve - graph_bytes - ring_bytes) // page_bytes)
         target_started = time.perf_counter()
