@@ -67,8 +67,8 @@ def _exercise_sp_routes(patch, rank, device, comm=None):
         result = (4 * (lo.sum(-1).half().float() + hi.sum(-1).half().float())).half()
         calls = []
 
-        def experts(values, local, weights, *_, fragment_down=False):
-            assert not fragment_down
+        def experts(values, local, weights, *_, fragment_down=False, fp32_sp_rows=None):
+            assert not fragment_down and fp32_sp_rows is None
             calls.append((local, weights))
             return weights.sum(-1, keepdim=True).half().expand_as(values).contiguous()
 
@@ -86,7 +86,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None):
         else:
             collectives = comm
         owner = SimpleNamespace(c=collectives, g=geometry, local=range(first, first + count),
-                                w=SimpleNamespace(compact_expert_down=False), lattice=None,
+                                w=SimpleNamespace(compact_expert_down=False), lattice=None, fp32_sp=False,
                                 bias_vl=image_bias[None], _linear=lambda y, w: torch.zeros_like(y))
         actual = target.Target.moe(owner, layer, x, image=image, shard=shard, x_rows=shard.take(x))
         (local, weights), = calls

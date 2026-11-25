@@ -393,6 +393,7 @@ class DS41Engine:
         graph_keys = shape_keys(slots, self.context) if capture else ()
         graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(graph_keys) if capture else 0
         prompt_reserve = RESERVE
+        fp32_sp = False
         if etp == W.ETP and h64_text:
             prompt_reserve = H64_TEXT_RESERVE
             if (tuple(graph_keys) == H64_128K_GRAPH_KEYS and self.context == 131_072
@@ -401,11 +402,12 @@ class DS41Engine:
                     and layers is None and self.w.compact_expert_down
                     and prefix_host_bytes == 16 << 30 and slab.per_rank == 2 << 30):
                 graph_bytes = H64_128K_GRAPH_BYTES
+                fp32_sp = True
         pages = max(1, (int(every.min()) - prompt_reserve - graph_bytes - ring_bytes) // page_bytes)
         target_started = time.perf_counter()
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=max_tokens,
                              context=self.context, engram=self.engram, device=device, lattice=lattice,
-                             bias_vl=self.bias_vl, rope=rope, layout=layout)
+                             bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=fp32_sp)
         if self.expert_observer is not None:
             self.target.expert_usage = self.expert_observer.usage
         clock.add("target", target_started, time.perf_counter() - target_started)
