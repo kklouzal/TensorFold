@@ -73,8 +73,9 @@ prefill and decode rates, and perplexity before rolling out the new bound.
 
 ## What runs
 
-- Decode: startup CUDA graphs for batches 1-16, 24 and 32. Capture happens at startup, never lazily. Each batch has
-  index-score classes 8192 / 32768 / `--context`, sized by the batch's live maximum length. Decode also uses small
+- Decode: startup CUDA graphs for batches 1-16, 24 and 32. Capture happens at startup. Batches of 1–3 use the
+  full `--context` for index scoring. Larger batches select the smallest captured class among 8192, 32768
+  and `--context` that covers the live batch. Decode also uses small
   all-gathers and an LL row all-reduce for small sums, a compact device greedy argmax with batched round sampling
   (one host wait per round), and expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row
   op) below 128 rows.
