@@ -51,6 +51,36 @@ def _same(a, b):
             and torch.equal(a[2], b[2]))
 
 
+def test_detach_preserves_lowest_page_first_after_fragmented_growth():
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    pool = _target(pages=8).pool
+    free = pool.free
+    initial = list(range(7, -1, -1))
+    pool.detach(0)
+    assert pool.free is free and free == initial
+
+    lower = pool.attach(0, 2 * BLOCK)
+    higher = pool.attach(1, 2 * BLOCK)
+    assert lower == [0, 1] and higher == [2, 3]
+    pool.detach(0)
+    assert free == [7, 6, 5, 4, 1, 0] and lower == [0, 1]
+    grown = pool.attach(1, 3 * BLOCK)
+    assert grown is higher and grown == [2, 3, 0]
+    pool.detach(1)
+    assert free == initial and grown == [2, 3, 0]
+
+    full = pool.attach(0, 8 * BLOCK)
+    assert not free
+    with pytest.raises(MemoryError, match="KV pool exhausted"):
+        pool.attach(1, BLOCK)
+    assert pool.owned[1] == []
+    pool.detach(1)
+    pool.detach(0)
+    assert pool.free is free and free == initial
+    assert full == list(range(8)) and not pool.owned
+
+
 @pytest.mark.parametrize("rotorquant,row_bytes,token_bytes", [(False, 1024, 890), (True, 272, 850)])
 def test_snapshot_pages_roundtrip_and_fork(rotorquant, row_bytes, token_bytes):
     from tensorfold.families.deepseek_v4.cuda import prefix

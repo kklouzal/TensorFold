@@ -18,6 +18,7 @@ patch 112 for <= 32 rows, bounded restore + cuBLAS above); the embedding is voca
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import pairwise
 
 import torch
 
@@ -131,9 +132,16 @@ class Pool:
         return have
 
     def detach(self, slot: int) -> None:
-        for page in reversed(self.owned.pop(slot, [])):
-            self.free.append(page)
-        self.free.sort(reverse=True)
+        pages = self.owned.pop(slot, None)
+        if not pages:
+            return
+        free = self.free
+        # A grow can append pages freed below the slot's previous tail.
+        # Only an ascending run wholly below the free list can extend it in order.
+        ordered = bool(free) and pages[-1] < free[-1] and all(a < b for a, b in pairwise(pages))
+        free.extend(reversed(pages))
+        if not ordered:
+            free.sort(reverse=True)
 
     def reset_ring(self, slot: int) -> None:
         for ring in self.rings:
