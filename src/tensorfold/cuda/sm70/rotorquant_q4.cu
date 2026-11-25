@@ -166,6 +166,32 @@ __global__ void rotate_h64_kernel(const Value* source, const bool* valid, Value*
     rotate_group<Value, 11, INVERSE, true>(value, target, output, col, shared, status, 1, layer);
 }
 
+__global__ void rotate_h64_rope_kernel(const __half* source, const bool* valid, const float* table,
+                                       int64_t start, __half* target, int* status, int64_t valid_stride, int layer) {
+    __shared__ float shared[128];
+    constexpr int heads = 8, dim = 512, groups = dim / 128;
+    const int group = blockIdx.x % groups, row = blockIdx.x / (groups * heads), col = threadIdx.x;
+    const int64_t output = int64_t(blockIdx.x) * 128 + col;
+    float value = 0.0f;
+    if (valid[int64_t(row) * valid_stride]) {
+        if (group == groups - 1 && col >= 64) {
+            const int pair = (col - 64) / 2;
+            const float* phase = table + (start + row) * 64;
+            const int64_t pair_address = output - (col & 1);
+            const float a = __half2float(source[pair_address]);
+            const float b = __half2float(source[pair_address + 1]);
+            const float c = phase[pair], s = phase[pair + 32];
+            const float rope = col & 1 ? __fadd_rn(__fmul_rn(a, s), __fmul_rn(b, c))
+                                       : __fsub_rn(__fmul_rn(a, c), __fmul_rn(b, s));
+            // The separate RoPE kernel writes FP16 before Codec11 reads it.
+            value = __half2float(__float2half_rn(rope));
+        } else {
+            value = __half2float(source[output]);
+        }
+    }
+    rotate_group<__half, 11, false, true>(value, target, output, col, shared, status, 1, layer);
+}
+
 template<class Output, int CODEC, bool INVERSE>
 __global__ void decode_kernel(const uint8_t* codes, const float* scales, Output* target,
                               int* status, const int* valid_rows,
@@ -344,6 +370,16 @@ void sm70_rq4_rotate_h64_cuda(const T& x, const T& valid, T& out, T& status, boo
     };
     if (x.scalar_type() == at::kHalf) typed(static_cast<__half*>(out.data_ptr()));
     else typed(out.data_ptr<float>());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+void sm70_rq4_rotate_h64_rope_cuda(const T& x, const T& valid, const T& table, int64_t start,
+                                  T& out, T& status, int layer) {
+    const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+    const int blocks = int(x.size(0)) * 8 * 4;
+    rotate_h64_rope_kernel<<<blocks, 128, 0, stream>>>(
+        reinterpret_cast<const __half*>(x.data_ptr<at::Half>()), valid.data_ptr<bool>(), table.data_ptr<float>(),
+        start, reinterpret_cast<__half*>(out.data_ptr<at::Half>()), status.data_ptr<int>(), valid.stride(0), layer);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

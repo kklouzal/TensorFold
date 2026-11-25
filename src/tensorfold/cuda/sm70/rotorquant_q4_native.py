@@ -107,6 +107,12 @@ def rotate_h64(x, valid, out, *, status, layer, inverse=False):
     return out
 
 
+def rotate_h64_rope(x, valid, table, start, out, *, status, layer):
+    """Apply table-backed contiguous FP16 query RoPE before the H64 forward transform."""
+    extension().rotate_h64_rope(x, valid, table, start, out, status, layer)
+    return out
+
+
 def decode(codes, scales, out, *, codec=4, inverse=False, status=None, error=8, layer=0,
            valid_rows=None, rows=None):
     """Decode to rotated FP16/FP32, or inverse-rotate FP32 values before output rounding."""

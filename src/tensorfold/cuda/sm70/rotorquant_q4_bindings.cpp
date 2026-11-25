@@ -14,6 +14,7 @@ void sm70_rq4_encode_cuda(const T&, T&, T&, const O&, const O&, const O&, int, i
 void sm70_rq4_pack_h64_cuda(const T&, const T&, T&, T&, int, T*, const T*, const T*);
 void sm70_rq4_rotate_cuda(const T&, T&, const O&, const O&, int, int, bool, int, int, bool);
 void sm70_rq4_rotate_h64_cuda(const T&, const T&, T&, T&, bool, int);
+void sm70_rq4_rotate_h64_rope_cuda(const T&, const T&, const T&, int64_t, T&, T&, int);
 void sm70_rq4_decode_cuda(const T&, const T&, T&, const O&, const O&, int, int, bool, int, int);
 void sm70_rq4_copy_cuda(const T&, T&, const O&, const O&, const O&, int);
 
@@ -197,6 +198,21 @@ void rotate_h64(const T& x, const T& valid, T out, T status, bool inverse, int l
     sm70_rq4_rotate_h64_cuda(x, valid, out, status, inverse, layer);
 }
 
+void rotate_h64_rope(const T& x, const T& valid, const T& table, int64_t start, T out, T status, int layer) {
+    check(x, x, at::kHalf, "H64 query");
+    TORCH_CHECK(x.dim() == 3 && x.size(1) == 8 && x.size(2) == 512 && x.size(0) >= 1024 && x.size(0) <= 8192,
+                "H64 query RoPE requires [1024..8192, 8, 512]");
+    check(table, x, at::kFloat, "H64 query RoPE table");
+    TORCH_CHECK(table.dim() == 2 && table.size(1) == 64 && start >= 0 && start <= table.size(0) - 1 - x.size(0),
+                "H64 query interval exceeds the RoPE table");
+    check(out, x, at::kHalf, "H64 query output");
+    TORCH_CHECK(out.sizes() == x.sizes(), "H64 query output must match the source shape");
+    h64_masked_controls(x, valid, out, status, 1, layer);
+    disjoint(out, table); disjoint(status, table);
+    c10::cuda::CUDAGuard guard(x.device());
+    sm70_rq4_rotate_h64_rope_cuda(x, valid, table, start, out, status, layer);
+}
+
 void decode(const T& codes, const T& scales, T out, O status, O valid_rows,
             int codec, int64_t rows, bool inverse, int error, int layer) {
     floating(out, out, "decoded output"); geometry(out, rows);
@@ -247,6 +263,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("rotate", &rotate, arg("x"), arg("out"), arg("status"), arg("valid_rows"), arg("codec"), arg("rows"),
           arg("inverse"), arg("error"), arg("layer"), arg("trap_on_error") = false);
     m.def("rotate_h64", &rotate_h64, arg("x"), arg("valid"), arg("out"), arg("status"), arg("inverse"), arg("layer"));
+    m.def("rotate_h64_rope", &rotate_h64_rope, arg("x"), arg("valid"), arg("table"), arg("start"),
+          arg("out"), arg("status"), arg("layer"));
     m.def("decode", &decode);
     m.def("copy_rows", &copy_rows);
 }

@@ -38,3 +38,7 @@ class RotorCache:
     def rotate(self, values, valid, layer, *, inverse=False):
         output = torch.empty_like(values, memory_format=torch.contiguous_format)
         return native.rotate_h64(values, valid, output, inverse=inverse, status=self.status, layer=layer)
+
+    def rotate_prefill_query(self, values, valid, table, start, layer):
+        output = torch.empty_like(values, memory_format=torch.contiguous_format)
+        return native.rotate_h64_rope(values, valid, table, start, output, status=self.status, layer=layer)

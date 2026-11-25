@@ -89,6 +89,7 @@ class Step:
     features: torch.Tensor | None = None       # [V, 5120] FP16
     single_token_slots: bool = False           # decode graph: one row per live slot, scratch rows never commit
     pack_window_ring: bool = False             # ordinary graph opts in; transactional forwards commit after attention
+    contiguous_text_start: int | None = None  # eager engine's host-owned single text interval, never graph rows
 
 
 def window_ring_bytes(rotorquant: bool) -> int:
@@ -219,7 +220,8 @@ class Target:
         positions = step.positions
         q_low, kv_low = ly.qa_kv(x)
         qr = self._norm(q_low, ly.q_norm)
-        query = qr_ops.apply_rope(self._linear(qr, ly.wq_b).view(tokens, -1, 512), positions, table)
+        query = self._linear(qr, ly.wq_b).view(tokens, -1, 512)
+        query_start = shared.get("h64_query_start")
         pool = self.pool
         ring = pool.rings[ly.index]
         rotor = self.rotor_cache
@@ -229,10 +231,15 @@ class Target:
         # RING-1 positions never alias the ring row being written here.
         decode_ring = (ring, step.req_slot, step.valid) if rotor is None and step.single_token_slots else None
         h64_ring = None
+        if query_start is None:
+            query = qr_ops.apply_rope(query, positions, table)
         if rotor is not None:
             valid = shared["rotor_valid"]
             if cold is None:
-                query = rotor.rotate(query, valid, ly.index)
+                if query_start is None:
+                    query = rotor.rotate(query, valid, ly.index)
+                else:
+                    query = rotor.rotate_prefill_query(query, valid, table, query_start, ly.index)
                 if step.single_token_slots and step.pack_window_ring:
                     h64_ring = (ring, positions, step.req_slot)
             if cold is None and step.single_token_slots and 1 <= tokens <= 64:
@@ -483,6 +490,10 @@ class Target:
             from .rotor_cache import live_rows
 
             shared["rotor_valid"] = live_rows(step, self.slots - 1)
+            start = step.contiguous_text_start
+            if (start is not None and 1024 <= tokens <= 8192
+                    and 0 <= start <= min(self.window_rope.shape[0], self.compressed_rope.shape[0]) - 1 - tokens):
+                shared["h64_query_start"] = start
             if (9 <= tokens < 1024 and step.image is None and step.num_reqs == 1
                     and step.prefill == [(0, 0, tokens, tokens - 1)]):
                 from .kernels.kv_pack import C_DIM

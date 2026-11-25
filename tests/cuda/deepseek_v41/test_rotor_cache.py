@@ -473,3 +473,84 @@ def test_rotorquant_cold_attention_traps_nonfinite_operands(boundary):
                            capture_output=True, text=True, timeout=90)
     assert child.returncode == 0, child.stdout + child.stderr
     assert f"cold {boundary} assertion trapped" in child.stdout
+
+
+@pytest.mark.parametrize("rows,start", [(1024, 15_360), (4096, 0), (8192, 8192)])
+def test_h64_prefill_query_rope_matches_stored_fp16_boundary(rows, start):
+    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, rope_table
+
+    owner = RotorCache("cuda")
+    generator = torch.Generator(device="cuda").manual_seed(rows)
+    source = torch.randn((rows, 8, 512), dtype=torch.float16, device="cuda", generator=generator)
+    source[0].zero_()
+    source[0, :, ::2] = -0.0
+    source[0, :, 449::4] = 2.0 ** -24
+    source[-1].fill_(float("nan"))
+    valid = torch.ones(rows * 2, dtype=torch.bool, device="cuda")[::2]
+    valid[-1] = False
+    positions = torch.arange(start, start + rows, device="cuda")
+    for compressed in (False, True):
+        phase = rope_table(compressed=compressed, device="cuda")
+        expected = owner.rotate(apply_rope(source, positions, phase), valid, 18)
+        actual = owner.rotate_prefill_query(source, valid, phase, start, 18)
+        assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+        assert owner.status.tolist() == [0, -2]
+
+
+def test_h64_prefill_query_rope_rejects_invalid_range_and_alias():
+    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+
+    owner = RotorCache("cuda")
+    source = torch.zeros((1024, 8, 512), dtype=torch.float16, device="cuda")
+    valid = torch.ones(1024, dtype=torch.bool, device="cuda")
+    phase = rope_table(device="cuda")
+    for start in (-1, 15_361):
+        with pytest.raises(RuntimeError, match="interval exceeds"):
+            owner.rotate_prefill_query(source, valid, phase, start, 0)
+    with pytest.raises(RuntimeError, match="disjoint"):
+        native.rotate_h64_rope(source, valid, phase, 0, source, status=owner.status, layer=0)
+    with pytest.raises(RuntimeError, match="validity must match"):
+        owner.rotate_prefill_query(source, valid[:1], phase, 0, 0)
+
+
+def _prefill_query_rope_fault(kind, fused):
+    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, rope_table
+
+    owner = RotorCache("cuda")
+    source = torch.zeros((1024, 8, 512), dtype=torch.float16, device="cuda")
+    phase = rope_table(device="cuda")
+    positions = torch.arange(1024, device="cuda")
+    live = torch.ones(1024, dtype=torch.bool, device="cuda")
+    if kind == "nonfinite":
+        source[0, 0, 448] = float("nan")
+    else:
+        # Finite inputs overflow only when the RoPE result is rounded to FP16.
+        phase[0, 0] = phase[0, 32] = 1.0
+        source[0, 0, 448:450] = 65504.0
+    split = apply_rope(source, positions, phase)
+    assert not torch.isfinite(split[0, 0, 449])
+    live[0] = False
+    call = (lambda: owner.rotate_prefill_query(source, live, phase, 0, 7)) if fused else (
+        lambda: owner.rotate(split, live, 7))
+    call()
+    assert owner.status.tolist() == [0, -2]
+    live[0] = True
+    try:
+        call()
+        torch.cuda.synchronize()
+    except RuntimeError as error:
+        assert any(reason in str(error).lower() for reason in
+                   ("illegal instruction", "launch failure", "device-side assert")), error
+        print(f"H64 query RoPE trapped {kind}", flush=True)
+    else:
+        raise AssertionError(f"H64 query RoPE completed after {kind}")
+
+
+@pytest.mark.parametrize("kind", ("nonfinite", "half-overflow"))
+@pytest.mark.parametrize("fused", (False, True))
+def test_h64_prefill_query_rope_fault_matches_separate_path(kind, fused):
+    invoke = "import runpy, sys; runpy.run_path(sys.argv[1])['_prefill_query_rope_fault'](sys.argv[2], sys.argv[3] == '1')"
+    child = subprocess.run((sys.executable, "-B", "-c", invoke, __file__, kind, str(int(fused))),
+                           capture_output=True, text=True, timeout=90)
+    assert child.returncode == 0, child.stdout + child.stderr
+    assert f"H64 query RoPE trapped {kind}" in child.stdout

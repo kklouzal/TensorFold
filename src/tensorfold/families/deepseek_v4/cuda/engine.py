@@ -517,7 +517,8 @@ class DS41Engine:
                     valid=torch.ones(len(ids), dtype=torch.bool, device=device), token_req=t(token_req, torch.int32),
                     qsl=t(qsl, torch.int32), qsl_cpu=qsl, num_reqs=len(entries), req_slot=t(req_slot, torch.int32),
                     block_table=t(table, torch.int32), prefill=prefill, decode_index=decode_index,
-                    image=image, image_rows=image_rows, features=features)
+                    image=image, image_rows=image_rows, features=features,
+                    contiguous_text_start=entries[0][1] if len(entries) == 1 and image is None else None)
         del rows
         state = self.target.begin(step)
         if flags & F_SCORE:                # logits_rows carries each row's next token: score all rows
