@@ -103,6 +103,122 @@ def test_sequence_shard_gathers_before_expert_localization(monkeypatch, rank):
     _exercise_sp_routes(monkeypatch, rank, "cpu")
 
 
+@pytest.mark.parametrize(
+    "rows,start,mode,expected",
+    [
+        pytest.param(127, 0, "prompt", False, id="below-grouped"),
+        pytest.param(128, 0, "prompt", True, id="first-grouped"),
+        pytest.param(1023, 0, "prompt", True, id="last-unsharded"),
+        pytest.param(1024, 0, "sharded", False, id="first-sharded"),
+        pytest.param(128, 8192, "prompt", True, id="resumed"),
+        pytest.param(1023, 130049, "prompt", True, id="resumed-last-position"),
+        pytest.param(256, 8192, "mixed", False, id="mixed-requests"),
+        pytest.param(8, 8192, "graph", False, id="decode-graph"),
+        pytest.param(128, 0, "etp2", False, id="other-degree"),
+        pytest.param(128, 0, "vision", False, id="vision-engine"),
+    ],
+)
+def test_short_grouped_prefill_dispatch(monkeypatch, rows, start, mode, expected):
+    from tensorfold.families.deepseek_v4.cuda import target
+    from tensorfold.families.deepseek_v4.cuda.kernels import mhc_fused
+
+    graph = mode == "graph"
+    qsl = list(range(rows + 1)) if graph else [0, rows - 1, rows] if mode == "mixed" else [0, rows]
+    request_count = len(qsl) - 1
+    prefill_end = qsl[1]
+    prefill = [] if graph else [(0, 0, prefill_end, start + prefill_end - 1)]
+    positions = torch.arange(start, start + rows)
+    step = target.Step(
+        ids=torch.zeros(rows, dtype=torch.int64), positions=positions, valid=torch.ones(rows, dtype=torch.bool),
+        token_req=torch.repeat_interleave(torch.arange(request_count, dtype=torch.int32),
+                                          torch.tensor([b - a for a, b in zip(qsl, qsl[1:])])),
+        qsl=torch.tensor(qsl, dtype=torch.int32), qsl_cpu=qsl, num_reqs=request_count,
+        req_slot=torch.zeros(request_count + 8, dtype=torch.int32),
+        block_table=torch.zeros((request_count, 1), dtype=torch.int32), prefill=prefill,
+        decode_index=torch.tensor([rows - 1]) if mode == "mixed" else None,
+        single_token_slots=graph, pack_window_ring=graph,
+    )
+    shard = target.Shard.of(rows, 0, 8) if mode == "sharded" else None
+    inputs = torch.zeros(rows, 4, dtype=torch.float16)
+    layer, calls = object(), []
+
+    def moe(weight, values, image, received_shard, local, *, short_prefill=False):
+        assert weight is layer and values is local is inputs
+        assert image is None and received_shard is shard
+        calls.append(short_prefill)
+        return inputs
+
+    monkeypatch.setattr(mhc_fused, "hc_transition", lambda hidden, output, *_: (output, None))
+    owner = SimpleNamespace(
+        moe=moe, w=SimpleNamespace(layers=[layer], norm=None, expert_tensor_parallel_size=2 if mode == "etp2" else 1),
+        rotor_cache=object(), bias_vl=object() if mode == "vision" else None, context=131072,
+    )
+    state = {"step": step, "hashes": None, "shared": None, "shard": shard, "image": None,
+             "hidden": inputs, "pre": None, "mix": None, "half": (inputs, (None, None, None), inputs), "next": 1}
+    target.Target.layers(owner, state, stop=2)
+    assert calls == [expected]
+    assert state["next"] == 2 and state["result"] is inputs
+
+
+@pytest.mark.parametrize("short_prefill", [False, True])
+def test_short_grouped_prefill_transports_fp32_partials(monkeypatch, short_prefill):
+    from tensorfold.cuda.sm70 import ds41_lattice_moe, onecat_ds41
+    from tensorfold.families.deepseek_v4.cuda import target
+    from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
+
+    rows = 128
+    inputs = torch.zeros(rows, 4, dtype=torch.float16)
+    local = torch.zeros(rows, 6, dtype=torch.int32)
+    weights = torch.ones(rows, 6, dtype=torch.float32)
+    half_ulp = 2 ** -11
+    routed = torch.full(inputs.shape, 1 + half_ulp, dtype=torch.float32)
+    shared = torch.full_like(inputs, half_ulp)
+    calls = []
+    layer = SimpleNamespace(gate=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None,
+                            gate_up_type=16, down_type=16, down_left=0, sh_down=None, sh_gu=lambda x: (x, x))
+    monkeypatch.setattr(mhc, "fp32_projection", lambda *_: None)
+    monkeypatch.setattr(band, "route_local", lambda *_: (local, weights))
+    monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
+
+    def experts(values, ids, probabilities, *_, padded_rows=None, shared_projection=None):
+        assert values is inputs and ids is local and probabilities is weights
+        calls.append("routed")
+        if short_prefill:
+            assert padded_rows == rows and callable(shared_projection)
+            result = shared_projection()
+            assert result is shared and result.dtype == torch.float16
+            return routed + result.float()
+        assert padded_rows is None and shared_projection is None
+        return routed.half()
+
+    def shared_linear(values, weight):
+        assert values is inputs and weight is None
+        calls.append("shared")
+        return shared
+
+    def add_halves(left, right):
+        assert not short_prefill and left.dtype == right.dtype == torch.float16
+        return left.float() + right.float()
+
+    def sum_partials(send, dtype):
+        assert send.shape == inputs.shape and send.is_contiguous()
+        assert send.dtype == torch.float32 and dtype == torch.float16
+        assert torch.equal(send, torch.full_like(send, 1 + (2 if short_prefill else 1) * half_ulp))
+        calls.append("sum")
+        return send.half()
+
+    monkeypatch.setattr(ds41_lattice_moe, "experts", experts)
+    monkeypatch.setattr(band, "add_halves", add_halves)
+    owner = SimpleNamespace(
+        c=SimpleNamespace(sum=sum_partials), g=SimpleNamespace(top_k=6, routed_scale=1.0), local=range(48),
+        w=SimpleNamespace(expert_tensor_parallel_size=1), lattice=None, bias_vl=None, rotor_cache=object(),
+        context=131072, _linear=shared_linear,
+    )
+    result = target.Target.moe(owner, layer, inputs, short_prefill=short_prefill)
+    assert torch.equal(result, torch.full_like(inputs, 1 + (2 * half_ulp if short_prefill else 0)))
+    assert calls == ["routed", "shared", "sum"]
+
+
 def run_native(rank, world, master, port):
     import os
 
