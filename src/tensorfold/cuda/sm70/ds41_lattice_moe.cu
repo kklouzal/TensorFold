@@ -6,12 +6,15 @@
 // offsets[E] = valid routes; the SwiGLU skips rows >= offsets[E] and the combine skips their positions (they
 // contribute exactly +/-0 in the reference). No host synchronization.
 #include <torch/all.h>
+#include <ATen/MemoryOverlap.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <cuda_fp16.h>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
+#include <optional>
 #include <type_traits>
 
 namespace {
@@ -61,9 +64,9 @@ __global__ void swiglu_kernel(const float* proj, const float* weights, const int
 
 // Sum FP16 down rows in FP32, in ascending route order, skipping positions >= offsets[E].
 // Eight columns per thread; the output type determines whether the sum is rounded.
-template <typename Output>
-__global__ void combine_kernel(const half* down, const int32_t* inverse, const int32_t* valid, Output* out,
-                               int64_t tokens, int hidden, int top) {
+template <typename Output, bool AddShared = false>
+__device__ __forceinline__ void combine_rows(const half* down, const int32_t* inverse, const int32_t* valid, Output* out,
+                                             int64_t tokens, int hidden, int top, const half* shared) {
   const int chunks = hidden / 8;
   const int32_t limit = *valid;
   for (int64_t at = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; at < tokens * chunks;
@@ -80,6 +83,16 @@ __global__ void combine_kernel(const half* down, const int32_t* inverse, const i
       for (int i = 0; i < 8; ++i) acc[i] = __fadd_rn(acc[i], __half2float(v[i]));
     }
     if constexpr (std::is_same_v<Output, float>) {
+      if constexpr (AddShared) {
+        uint4 packed;
+        memcpy(&packed, __builtin_assume_aligned(shared + t * hidden + c, alignof(uint4)), sizeof packed);
+        const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+          acc[2 * i] = __fadd_rn(acc[2 * i], __half2float(__ushort_as_half(uint16_t(words[i]))));
+          acc[2 * i + 1] = __fadd_rn(acc[2 * i + 1], __half2float(__ushort_as_half(uint16_t(words[i] >> 16))));
+        }
+      }
       auto* dst = reinterpret_cast<float4*>(out + t * hidden + c);
       dst[0] = make_float4(acc[0], acc[1], acc[2], acc[3]);
       dst[1] = make_float4(acc[4], acc[5], acc[6], acc[7]);
@@ -90,6 +103,17 @@ __global__ void combine_kernel(const half* down, const int32_t* inverse, const i
       *reinterpret_cast<uint4*>(out + t * hidden + c) = *reinterpret_cast<const uint4*>(h);
     }
   }
+}
+
+template <typename Output>
+__global__ void combine_kernel(const half* down, const int32_t* inverse, const int32_t* valid, Output* out,
+                               int64_t tokens, int hidden, int top) {
+  combine_rows(down, inverse, valid, out, tokens, hidden, top, nullptr);
+}
+
+__global__ void combine_shared_kernel(const half* down, const int32_t* inverse, const int32_t* valid, float* out,
+                                      int64_t tokens, int hidden, int top, const half* shared) {
+  combine_rows<float, true>(down, inverse, valid, out, tokens, hidden, top, shared);
 }
 
 void same_device(const torch::Tensor& a, const torch::Tensor& b) {
@@ -151,7 +175,7 @@ void ds41_lattice_swiglu(const torch::Tensor& proj, const torch::Tensor& weights
 }
 
 void ds41_lattice_combine(const torch::Tensor& down, const torch::Tensor& inverse, const torch::Tensor& valid,
-                          torch::Tensor out, int64_t top) {
+                          torch::Tensor out, int64_t top, const std::optional<torch::Tensor>& shared) {
   for (const torch::Tensor* t : std::initializer_list<const torch::Tensor*>{&inverse, &valid, &out})
     same_device(down, *t);
   const int64_t tokens = out.size(0), hidden = out.size(1);
@@ -161,6 +185,18 @@ void ds41_lattice_combine(const torch::Tensor& down, const torch::Tensor& invers
                   down.is_contiguous() && out.is_contiguous() && down.size(1) == hidden && hidden % 8 == 0 &&
                   inverse.numel() == tokens * top && down.size(0) == tokens * top,
               "ds41 lattice MoE combine: FP16 [T * top, H] -> FP16 or FP32 [T, H]");
+  const half* shared_rows = nullptr;
+  if (shared) {
+    same_device(down, *shared);
+    TORCH_CHECK(out.dim() == 2 && down.dim() == 2 && inverse.is_contiguous() && valid.numel() == 1 &&
+                    fp32 && shared->scalar_type() == torch::kHalf && shared->sizes() == out.sizes() &&
+                    shared->is_contiguous(),
+                "ds41 lattice MoE combine: shared FP16 rows require matching contiguous FP32 output");
+    at::assert_no_overlap(out, *shared);
+    shared_rows = reinterpret_cast<const half*>(shared->data_ptr<at::Half>());
+    TORCH_CHECK(reinterpret_cast<uintptr_t>(shared_rows) % alignof(uint4) == 0,
+                "ds41 lattice MoE combine: shared rows must be 16-byte aligned");
+  }
   if (!tokens) return;
   TORCH_CHECK(!fp32 || (reinterpret_cast<uintptr_t>(out.data_ptr<float>()) % alignof(float4) == 0 &&
                        reinterpret_cast<uintptr_t>(down.data_ptr<at::Half>()) % alignof(uint4) == 0),
@@ -172,7 +208,10 @@ void ds41_lattice_combine(const torch::Tensor& down, const torch::Tensor& invers
   const auto* rows = reinterpret_cast<const half*>(down.data_ptr<at::Half>());
   const auto* indices = inverse.data_ptr<int32_t>();
   const auto* limit = valid.data_ptr<int32_t>();
-  if (fp32)
+  if (shared)
+    combine_shared_kernel<<<grid, 256, 0, stream>>>(rows, indices, limit, out.data_ptr<float>(),
+                                                    tokens, int(hidden), int(top), shared_rows);
+  else if (fp32)
     combine_kernel<float><<<grid, 256, 0, stream>>>(rows, indices, limit, out.data_ptr<float>(),
                                                     tokens, int(hidden), int(top));
   else

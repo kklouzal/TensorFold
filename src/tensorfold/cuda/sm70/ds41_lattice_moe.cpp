@@ -16,7 +16,8 @@ void ds41_lattice_rows(const torch::Tensor&, torch::Tensor, torch::Tensor, int64
 void ds41_lattice_tile_lists(const torch::Tensor&, torch::Tensor, torch::Tensor, int64_t, int64_t);
 void ds41_lattice_swiglu(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&,
                          torch::Tensor, double);
-void ds41_lattice_combine(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, torch::Tensor, int64_t);
+void ds41_lattice_combine(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, torch::Tensor, int64_t,
+                          const std::optional<torch::Tensor>&);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("lattice_gemm", &ds41kern::lattice_gemm_op);
@@ -25,5 +26,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("rows", &ds41_lattice_rows);
   m.def("tile_lists", &ds41_lattice_tile_lists);
   m.def("swiglu", &ds41_lattice_swiglu);
-  m.def("combine", &ds41_lattice_combine);
+  m.def("combine", &ds41_lattice_combine, pybind11::arg("down"), pybind11::arg("inverse"), pybind11::arg("valid"),
+        pybind11::arg("out"), pybind11::arg("top"), pybind11::arg("shared") = pybind11::none());
 }

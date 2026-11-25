@@ -153,9 +153,35 @@ def test_lattice_combine_fp32_preserves_order_and_masks(ops):
     assert not backing[tokens:-1].view(torch.int32).any()
     assert (backing[-1] == 7.25).all()
 
+    shared = torch.from_numpy(np.broadcast_to(
+        np.resize(np.array([2**-11, -2**-11, 65504, -65504, 2**-24, -0.0], dtype=np.float16), hidden),
+        (tokens, hidden),
+    ).copy()).cuda()
+    expected_with_shared = out.clone()
+    expected_with_shared += shared
+    combine(down, inverse, valid, out, top, shared)
+    assert torch.equal(out.view(torch.int32), expected_with_shared.view(torch.int32))
+    assert not backing[tokens:-1].view(torch.int32).any()
+    assert (backing[-1] == 7.25).all()
+
     valid.zero_()
     combine(down, inverse, valid, out, top)
     assert not out.view(torch.int32).any()
+    expected_with_shared = out + shared
+    combine(down, inverse, valid, out, top, shared)
+    assert torch.equal(out.view(torch.int32), expected_with_shared.view(torch.int32))
+    with pytest.raises(RuntimeError, match="matching contiguous FP32 output"):
+        combine(down, inverse, valid, out, top, shared[:, :-1])
+    with pytest.raises(RuntimeError, match="matching contiguous FP32 output"):
+        combine(down, inverse, valid, stock, top, shared)
+    with pytest.raises(RuntimeError, match="matching contiguous FP32 output"):
+        combine(down, inverse, valid, out.unsqueeze(-1), top, shared.unsqueeze(-1))
+    shared_alias = out.view(torch.float16).flatten()[:out.numel()].view_as(out)
+    with pytest.raises(RuntimeError, match="single memory location"):
+        combine(down, inverse, valid, out, top, shared_alias)
+    misaligned_shared = torch.empty(shared.numel() + 1, dtype=torch.float16, device="cuda")[1:].view_as(shared)
+    with pytest.raises(RuntimeError, match="shared rows must be 16-byte aligned"):
+        combine(down, inverse, valid, out, top, misaligned_shared)
     with pytest.raises(RuntimeError, match="FP16 or FP32"):
         combine(down, inverse, valid, torch.empty_like(out, dtype=torch.int32), top)
     with pytest.raises(RuntimeError, match="FP16 or FP32"):

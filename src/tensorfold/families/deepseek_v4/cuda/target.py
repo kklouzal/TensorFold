@@ -421,16 +421,24 @@ class Target:
         fp32_routed = (grouped and shard is not None and self.w.expert_tensor_parallel_size == 1
                        and self.rotor_cache is not None and self.bias_vl is None and image is None
                        and self.context <= 131_072)
+        if fp32_routed:
+            def shared_projection():
+                return self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
+
+            send = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
+                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
+                                       padded_rows=shard.size * TP,
+                                       shared_projection=shared_projection)
+            return self.c.scatter_sum(send, shard)
         if grouped:   # grouped lattice GEMMs (no host sync)
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
-                                      padded_rows=shard.size * TP if fp32_routed else None)
+                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left)
         hidden = native.shared_swiglu(*ly.sh_gu(x))
         if shard is not None:
-            total = out if fp32_routed else shard.padded(out)
+            total = shard.padded(out)
             total[:shard.tokens] += self._linear(hidden, ly.sh_down)
             return self.c.scatter_sum(total, shard)
         return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)

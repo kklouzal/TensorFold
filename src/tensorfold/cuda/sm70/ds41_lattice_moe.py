@@ -164,11 +164,13 @@ class Workspace:
 
 
 def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *,
-            out=None, padded_rows=None):
+            out=None, padded_rows=None, shared_projection=None):
     """Combine routed expert outputs into FP16 rows by default.
 
     With padded_rows, produce the FP32 reduce-scatter input directly and
-    initialize rows beyond the valid tokens to zero.
+    initialize rows beyond the valid tokens to zero. A shared_projection
+    callable queues the FP16 addend on the current stream after the routed
+    projection has queued its last use of the intermediate.
     """
     if gate_type not in LATTICE or down_type not in LATTICE:
         raise ValueError("V4.1 lattice prefill experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
@@ -176,6 +178,8 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     tokens = x.shape[0]
     if padded_rows is not None and (out is not None or padded_rows < tokens):
         raise ValueError("lattice prefill padding requires space for all tokens and no separate output")
+    if shared_projection is not None and padded_rows is None:
+        raise ValueError("lattice prefill shared projection requires FP32 output")
     routes = tokens * TOP
     if (inter != workspace.intermediate or x.shape[1] != HIDDEN or ids.shape != (tokens, TOP)
             or down.shape[:2] != (experts_n, HIDDEN)):
@@ -220,8 +224,10 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     projection("dn", down_type, HIDDEN, inter, int(left), down, None, hidden, None,
                down_rows)
     if padded_rows is not None:
+        del hidden
+        shared = shared_projection() if shared_projection is not None else None
         send = torch.empty((padded_rows, HIDDEN), dtype=torch.float32, device=device)
-        ext.combine(down_rows, inverse, valid, send[:tokens], TOP)
+        ext.combine(down_rows, inverse, valid, send[:tokens], TOP, shared)
         send[tokens:].zero_()
         return send
     if out is None:
