@@ -379,12 +379,18 @@ class Target:
             out.div_(softcap).tanh_().mul_(softcap)
         return out
 
-    def _matmul_prompt(self, x16, packed, out=None):
-        """FP16 rows x exact dequantized weights (tensor cores, FP32 out) x per-row multiplier."""
+    def _matmul_prompt(self, x16, packed, out=None, *, geglu=False):
+        """Dequantize prompt weights and project rows; GEGLU returns FP16 activations."""
+        if geglu and out is not None:
+            raise ValueError("prompt GEGLU does not accept a projection output")
         n, k = packed.n, packed.k
         w16 = self._buf("dequant", (n, k), torch.float16)
         self.ext.w4_dequant(packed.codes, packed.scales, n, k, w16)
         y = torch.mm(x16, w16.t(), out_dtype=torch.float32)
+        if geglu:
+            act = torch.empty((x16.shape[0], n // 2), dtype=torch.float16, device=self.device)
+            self.ext.prompt_geglu(y.unsqueeze(0), packed.rowmul.unsqueeze(0), act.unsqueeze(0))
+            return act
         y.mul_(packed.rowmul)
         if out is not None:
             out.copy_(y)
@@ -500,8 +506,7 @@ class Target:
                            n["expert_scale"], self.w.expert_first, self.w.expert_count, ids_sel, weights_sel,
                            local_sel)
             if prompt:
-                gu = self._matmul_prompt(dense_in, layer.gate_up)
-                act = (torch.nn.functional.gelu(gu[:, :width], approximate="tanh") * gu[:, width:]).half()
+                act = self._matmul_prompt(dense_in, layer.gate_up, geglu=True)
                 dense_out.copy_(self._matmul_prompt(act, layer.down))
                 self._experts_prompt(layer, expert_in, local_sel, weights_sel, routed_out, rows)
             else:
