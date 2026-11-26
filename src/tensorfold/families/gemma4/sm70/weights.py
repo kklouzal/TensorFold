@@ -7,6 +7,9 @@ into one launch without rescaling. Layout (world 8):
   o_proj: the matching input columns; dense MLP: 272 (ranks 0-3) / 256 (ranks 4-7) intermediate rows;
   experts: ETP consecutive ranks share an equal expert group; each lane owns a contiguous slice of its width.
 BF16 tensors (tied embedding/head, router, norms, scalars) stay original BF16; the embedding is replicated.
+
+Private local TP4 stages own disjoint sets of 15 original blocks. Each stage has one four-lane expert group.
+The input stage owns the replicated embedding. The output stage owns its tied shards and final norm.
 """
 
 from __future__ import annotations
@@ -21,6 +24,36 @@ from ..cuda.nvfp4_weights import CT_PREFIX, validate_headers
 WORLD = 8
 DEFAULT_ETP = 4
 EXPERT_DEGREES = (1, 2, 4)
+LOCAL_PIPELINE_TP = 4
+LOCAL_PIPELINE_LAYERS = 15
+
+
+@dataclass(frozen=True, slots=True)
+class LocalPipelineStage:
+    """Private model ownership for two TP4 stages on one eight-rank host."""
+
+    index: int
+
+    def __post_init__(self) -> None:
+        if type(self.index) is not int or self.index not in (0, 1):
+            raise ValueError("Gemma 4 local pipeline stage must be 0 or 1")
+
+    @property
+    def layer_ids(self) -> range:
+        start = self.index * LOCAL_PIPELINE_LAYERS
+        return range(start, start + LOCAL_PIPELINE_LAYERS)
+
+    @property
+    def owns_input(self) -> bool:
+        return self.index == 0
+
+    @property
+    def owns_output(self) -> bool:
+        return self.index == 1
+
+    def query_groups(self, sliding: bool) -> tuple[int, ...]:
+        """Query heads per packed single-KV group in a layer's local QKV projection."""
+        return (2, 2) if sliding else (4,)
 
 
 def checked_etp(degree: int) -> int:
@@ -29,9 +62,12 @@ def checked_etp(degree: int) -> int:
     return degree
 
 
-def expert_slice(experts: int, width: int, rank: int, etp: int) -> tuple[int, int, int, int]:
+def expert_slice(experts: int, width: int, rank: int, etp: int, *, world: int = WORLD) -> tuple[int, int, int, int]:
     """Return the first expert, expert count, intermediate offset and width for this rank."""
-    groups = WORLD // checked_etp(etp)
+    degree = checked_etp(etp)
+    if world not in (WORLD, LOCAL_PIPELINE_TP):
+        raise ValueError("Gemma 4 expert slices require TP8 or TP4")
+    groups = world // degree
     if experts % groups or width % (etp * 16):
         raise ValueError("Gemma 4 experts must divide evenly into EP groups and NVFP4-aligned ETP slices")
     owner, lane = divmod(rank, etp)
@@ -90,8 +126,8 @@ class RankWeights:
     config: Config
     rank: int
     world: int
-    embed: Any            # BF16 [vocab, hidden], replicated
-    head: Any             # view: this rank's vocabulary rows
+    embed: Any            # BF16 [vocab, hidden], replicated on input ranks
+    head: Any             # this rank's vocabulary rows of the tied embedding
     norm: Any
     layers: list
     dense_width: int
@@ -99,9 +135,11 @@ class RankWeights:
     expert_count: int
     expert_width: int
     raw_config: dict
+    stage: LocalPipelineStage | None = None
 
     def nbytes(self):
-        total = self.embed.numel() * 2
+        resident_vocabulary = self.embed if self.embed is not None else self.head
+        total = resident_vocabulary.numel() * 2
         for layer in self.layers:
             for p in (layer.qkv, layer.o, layer.gate_up, layer.down, layer.experts_gate_up, layer.experts_down):
                 total += p.nbytes()
@@ -118,31 +156,68 @@ def _check_scales(tensor, name):
 
 
 def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
-         expert_tensor_parallel_size: int = DEFAULT_ETP) -> RankWeights:
+         expert_tensor_parallel_size: int = DEFAULT_ETP, stage: LocalPipelineStage | None = None) -> RankWeights:
     import torch
     from tensorfold.checkpoint_metadata import read_config, read_json
     from tensorfold.cuda.direct_read import SafeTensors
-    from tensorfold.cuda.nvfp4.format import calibration
     from tensorfold.tensor_file import checkpoint_path
 
-    if world != WORLD or not 0 <= rank < world:
-        raise ValueError("Gemma 4 SM70 provider requires TP8 ranks 0..7")
-    etp = checked_etp(expert_tensor_parallel_size)
+    if stage is None:
+        if world != WORLD or not 0 <= rank < world:
+            raise ValueError("Gemma 4 SM70 provider requires TP8 ranks 0..7")
+        etp = checked_etp(expert_tensor_parallel_size)
+    else:
+        if (type(stage) is not LocalPipelineStage or type(world) is not int or world != LOCAL_PIPELINE_TP
+                or type(rank) is not int or not 0 <= rank < world):
+            raise ValueError("Gemma 4 local pipeline requires one TP4 stage and local rank 0..3")
+        etp = checked_etp(expert_tensor_parallel_size)
+        if etp != LOCAL_PIPELINE_TP:
+            raise ValueError("Gemma 4 local pipeline requires ETP4")
     root = Path(model_dir)
     raw = read_config(root)
     index = read_json(root, "model.safetensors.index.json")
-    files = ([checkpoint_path(root, "model.safetensors")] if index is None else
-             [checkpoint_path(root, name) for name in sorted(set(index["weight_map"].values()))])
-    reader = SafeTensors([])
-    for file in files:
-        shard = SafeTensors([file], reader=reader.reader)
-        reader.where.update(shard.where)
-    headers = {name: {"dtype": v[3], "shape": v[4]} for name, v in reader.where.items()}
-    c = validate_headers(raw, headers, vision=False)
-    if (c.hidden, c.heads, c.kv_heads, c.global_kv_heads, c.head_dim, c.global_head_dim, c.experts, c.top_k,
-            c.moe_width) != (2816, 16, 8, 2, 256, 512, 128, 8, 704):
-        raise ValueError("Gemma 4 SM70 TP8 layout is prepared for the 26B-A4B geometry")
+    mapping = index.get("weight_map") if stage is not None and index is not None else None
+    if stage is not None and index is not None and (
+            not isinstance(mapping, dict) or not mapping or
+            any(not isinstance(key, str) or not isinstance(name, str) for key, name in mapping.items())):
+        raise ValueError("Gemma 4 local pipeline requires a string safetensors weight_map")
+    names = ["model.safetensors"] if index is None else sorted(set(index["weight_map"].values()))
+    files = {name: checkpoint_path(root, name) for name in names}
     dev = torch.device(device)
+    reader = SafeTensors([])
+    try:
+        for file in files.values():
+            shard = SafeTensors([file], reader=reader.reader)
+            if stage is not None and set(shard.where).intersection(reader.where):
+                raise ValueError("Gemma 4 local pipeline requires unique tensors across checkpoint shards")
+            reader.where.update(shard.where)
+        if mapping is not None and (reader.where.keys() != mapping.keys() or any(
+                reader.where[tensor][0] != files[name] for tensor, name in mapping.items())):
+            raise ValueError("Gemma 4 local pipeline index differs from the checkpoint shard inventory")
+        headers = {name: {"dtype": v[3], "shape": v[4]} for name, v in reader.where.items()}
+        c = validate_headers(raw, headers, vision=False)
+        if (c.hidden, c.heads, c.kv_heads, c.global_kv_heads, c.head_dim, c.global_head_dim, c.experts, c.top_k,
+                c.moe_width) != (2816, 16, 8, 2, 256, 512, 128, 8, 704):
+            layout = "TP8" if stage is None else "local pipeline"
+            raise ValueError(f"Gemma 4 SM70 {layout} layout is prepared for the 26B-A4B geometry")
+        if stage is not None and (c.layers != 2 * LOCAL_PIPELINE_LAYERS or c.vocab % world):
+            raise ValueError("Gemma 4 local pipeline requires 30 layers and four exact vocabulary shards")
+        weights = _load_rank(reader, raw, c, rank, world, etp, stage, dev)
+    except BaseException as primary:
+        from tensorfold.cleanup import rollback
+
+        rollback(reader, primary, reader.close)
+        raise
+    reader.close()
+    if dev.type == "cuda":
+        torch.cuda.synchronize(dev)
+    return weights
+
+
+def _load_rank(reader, raw, c, rank, world, etp, stage, dev) -> RankWeights:
+    import torch
+    from tensorfold.cuda.nvfp4.format import calibration
+
     scalars = {}
 
     def cpu(name):
@@ -176,22 +251,34 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
 
     split = dense_split(c.intermediate, world)
     d_off, d_width = split[rank]
-    first, count, e_off, ew = expert_slice(c.experts, c.moe_width, rank, etp)
+    first, count, e_off, ew = expert_slice(c.experts, c.moe_width, rank, etp, world=world)
+    sliding_groups = (2,) if stage is None else stage.query_groups(True)
+    q_heads = c.heads // world
+    sliding_kv = len(sliding_groups)
     layers = []
-    for i in range(c.layers):
+    for i in range(c.layers) if stage is None else stage.layer_ids:
         p = f"{CT_PREFIX}layers.{i}."
         sliding = c.sliding(i)
         if sliding:
             d = c.head_dim
-            qkv = pack([part(p + "self_attn.q_proj", rows=(2 * rank * d, 2 * rank * d + 2 * d)),
-                        part(p + "self_attn.k_proj", rows=(rank * d, rank * d + d)),
-                        part(p + "self_attn.v_proj", rows=(rank * d, rank * d + d))])
+            k_start = rank * sliding_kv * d
+            k_rows = (k_start, k_start + sliding_kv * d)
+            q = part(p + "self_attn.q_proj", rows=(q_heads * rank * d, q_heads * (rank + 1) * d))
+            k = part(p + "self_attn.k_proj", rows=k_rows)
+            v = part(p + "self_attn.v_proj", rows=k_rows)
+            projections = [q, k, v]
+            if sliding_kv > 1:
+                # Preserve one-KV native groups inside a single projection: [Q0,Q1,K0,V0 | Q2,Q3,K1,V1].
+                projections = [tuple(tensor[group * width:(group + 1) * width] for tensor in projection)
+                               for group, heads in enumerate(sliding_groups)
+                               for projection, width in ((q, heads * d), (k, d), (v, d))]
+            qkv = pack(projections)
         else:
             d = c.global_head_dim
             kv = rank // (world // c.global_kv_heads)
-            qkv = pack([part(p + "self_attn.q_proj", rows=(2 * rank * d, 2 * rank * d + 2 * d)),
+            qkv = pack([part(p + "self_attn.q_proj", rows=(q_heads * rank * d, q_heads * (rank + 1) * d)),
                         part(p + "self_attn.k_proj", rows=(kv * d, kv * d + d))])
-        o = pack([part(p + "self_attn.o_proj", cols=(2 * rank * d, 2 * rank * d + 2 * d))])
+        o = pack([part(p + "self_attn.o_proj", cols=(q_heads * rank * d, q_heads * (rank + 1) * d))])
         gate_up = pack([part(p + "mlp.gate_proj", rows=(d_off, d_off + d_width)),
                         part(p + "mlp.up_proj", rows=(d_off, d_off + d_width))])
         down = pack([part(p + "mlp.down_proj", cols=(d_off, d_off + d_width))])
@@ -214,10 +301,19 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
             norms[key] = cpu(p + name).to(dev).contiguous()
         layers.append(Layer(sliding, qkv, o, gate_up, down, pack(egu, stack=True), pack(edown, stack=True),
                             cpu(p + "router.proj.weight").to(dev).contiguous(), norms))
-    embed = cpu(CT_PREFIX + "embed_tokens.weight").to(dev).contiguous()
-    norm = cpu(CT_PREFIX + "norm.weight").to(dev).contiguous()
-    reader.close()
+    tied = CT_PREFIX + "embed_tokens.weight"
     shard = c.vocab // world
-    torch.cuda.synchronize(dev)
-    return RankWeights(c, rank, world, embed, embed[rank * shard:(rank + 1) * shard], norm, layers, d_width,
-                       first, count, ew, raw)
+    embed = cpu(tied).to(dev).contiguous() if stage is None or stage.owns_input else None
+    head = norm = None
+    if stage is None or stage.owns_output:
+        norm = cpu(CT_PREFIX + "norm.weight").to(dev).contiguous()
+        if stage is None:
+            head = embed[rank * shard:(rank + 1) * shard]
+        else:
+            path, offset, size, dtype, shape = reader.where[tied]
+            row_bytes = c.hidden * 2
+            if dtype != "BF16" or tuple(shape) != (c.vocab, c.hidden) or size != c.vocab * row_bytes:
+                raise ValueError("Gemma 4 local pipeline tied vocabulary bytes disagree with the checkpoint")
+            head = reader.reader.read(path, offset + rank * shard * row_bytes, shard * row_bytes, dev)
+            head = head.view(torch.bfloat16).reshape(shard, c.hidden)
+    return RankWeights(c, rank, world, embed, head, norm, layers, d_width, first, count, ew, raw, stage)
