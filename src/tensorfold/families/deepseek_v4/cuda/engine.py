@@ -428,9 +428,11 @@ class DS41Engine:
                 graph_bytes = H64_128K_GRAPH_BYTES
         pages = max(1, (int(every.min()) - prompt_reserve - graph_bytes - ring_bytes) // page_bytes)
         target_started = time.perf_counter()
+        # The Engram view reuses an already funded bank and leaves the KV sizing inputs above intact.
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=max_tokens,
                              context=self.context, engram=self.engram, device=device, lattice=lattice,
-                             bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32)
+                             bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32,
+                             share_engram_rows=shared_lattice_banks and expert_balance_live and compact_128k)
         if self.expert_observer is not None:
             self.target.expert_usage = self.expert_observer.usage
         clock.add("target", target_started, time.perf_counter() - target_started)

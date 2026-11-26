@@ -144,7 +144,7 @@ class Pool:
 # ------------------------------------------------------------------------------------------------ the model
 class Target:
     def __init__(self, w: Weights, comm: Collectives, *, slots: int, pages: int, max_tokens: int, context: int,
-                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False):
+                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False, share_engram_rows=False):
         from .kernels import quant_rope, mu_state
         self.w, self.c, self.g = w, comm, w.geometry
         self.device = device
@@ -173,7 +173,16 @@ class Target:
             if layer.owns_kv and layer.ratio == 2:
                 self.c2[layer.index] = mu_state.MuC2State(layer.comp_norm, slots=slots - 1, trap=True)
         self.local = w.local_experts
-        self.engram_rows = torch.empty(max_tokens, 24 * 256, dtype=torch.float16, device=device)
+        engram_width = 24 * 256
+        if share_engram_rows:
+            # Lookup overwrites every row (including padding). Its WKV projection consumes the rows on
+            # the forward stream before any later lattice use, even when a prompt pauses between units.
+            # Live moves borrow this bank only after draining the forward stream and fence before recapture.
+            # The view starts at the aligned allocation base of the contiguous byte bank.
+            bank = lattice.banks["gu"]
+            self.engram_rows = bank[:max_tokens * engram_width * 2].view(torch.float16).view(max_tokens, engram_width)
+        else:
+            self.engram_rows = torch.empty(max_tokens, engram_width, dtype=torch.float16, device=device)
         from tensorfold.cuda.sm70 import ds41_decode_moe
         # Routed experts below the grouped-prefill threshold.
         self.decode_moe = (ds41_decode_moe.Workspace(device) if w.expert_tensor_parallel_size == ETP
