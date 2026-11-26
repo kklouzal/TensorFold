@@ -72,6 +72,11 @@ slots. Request the 16 GiB host prefix tier explicitly so all ranks agree
 on 2 GiB each and any pin refusal aborts startup. The prompt reserve
 stays at 2.5 GiB per GPU.
 
+The separate live raw ETP1 trial uses 1,792 MiB with the same ordered
+catalogue, text geometry and explicitly pinned host tier. It retains the
+3 GiB prompt reserve and the startup and recapture guards. Its native
+capacity, quality and serving checks are pending.
+
 ```sh
 python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backend cuda \
   --name deepseek-v4.1-flash --parallel 32 --context 131072 --prefix-host-bytes 17179869184 \
