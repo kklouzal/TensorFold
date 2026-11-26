@@ -2,6 +2,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
+import os
+import stat
 from threading import Event
 
 import pytest
@@ -136,6 +138,49 @@ def test_live_open_migrates_v1_loads_and_exposures_without_selecting_old_proposa
     saved = json.loads(path.read_bytes())
     assert saved == {**before, "version": 2, "epoch": 0, "placement": [[0, 1, 2, 3]]}
     live.close()
+
+
+def test_new_history_durably_publishes_each_new_directory_entry(tmp_path, monkeypatch):
+    root = tmp_path / "model-state"
+    directory = root / "etp4"
+    synced = []
+    actual = os.fsync
+
+    def fsync(fd):
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode):
+            synced.append((info.st_dev, info.st_ino))
+        return actual(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    history = state(directory / "history.json")
+    try:
+        expected = [path.stat() for path in (tmp_path, root, directory)]
+        assert synced == [(item.st_dev, item.st_ino) for item in expected]
+    finally:
+        history.close()
+
+
+def test_failed_native_file_sync_closes_temporary_before_lock_retirement(tmp_path, monkeypatch):
+    path = tmp_path / "history.json"
+    failed = []
+    actual = os.fsync
+
+    def fsync(fd):
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            failed.append(fd)
+            raise OSError("temporary file fsync failed")
+        return actual(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fsync)
+        with pytest.raises(OSError, match="temporary file fsync failed"):
+            state(path)
+    assert len(failed) == 1
+    with pytest.raises(OSError):
+        os.fstat(failed[0])
+    assert [item.name for item in tmp_path.iterdir()] == ["history.json.lock"]
+    state(path).close()
 
 
 def test_live_commit_is_epoch_bound_and_resumes_exact_placement(tmp_path):
