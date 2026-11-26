@@ -361,14 +361,23 @@ def _check_partitioned_lattice(ops, kind, etp):
             if index == 2:
                 values = values[:, :, left:left + width]
             decoded.append(torch.from_numpy(values.astype(np.float16)).cuda())
-        rows_cases = (128, 769, 2048) if etp == 1 else (128, 769)
+        rows_cases = (128, 769, 2048) if etp == 1 else (128, 769, 1034)
         for rows in rows_cases:
             x = torch.randn(rows, 5120, generator=generator).half().cuda()
             ids, probabilities = routes(rows, len(selected), generator, local_share=0.25)
             local_ids = selected_ids[ids]
+            output = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
+            if etp == 2 and rows == 1034:
+                retained = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace,
+                                       fp32_sp_rows=1040)
+                assert retained.shape == (1040, 5120) and retained.dtype == torch.float32
+                assert torch.isfinite(retained).all()
+                assert torch.equal(retained[:rows].half().view(torch.int16), output.view(torch.int16))
+                assert torch.any(retained[:rows] != output.float())
+                assert not torch.any(retained[rows:].view(torch.int32))
+                continue
             expected = oracle(x, ids, probabilities, decoded)
             emulated = oracle(x, ids, probabilities, decoded, half_projections=True).half()
-            output = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
             repeated = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
             assert torch.equal(output.view(torch.int16), repeated.view(torch.int16))
             assert torch.isfinite(output).all() and error(output, expected)[0] <= error(emulated, expected)[0]

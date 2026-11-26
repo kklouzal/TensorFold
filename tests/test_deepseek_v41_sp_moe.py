@@ -130,6 +130,40 @@ def test_retained_sp_reuses_padded_fp32_send_and_falls_back_for_vision(monkeypat
     _exercise_sp_routes(monkeypatch, 7, "cpu", fp32_sp=True)
 
 
+def test_fp32_sp_lattice_accepts_only_the_raw_etp2_cuts(monkeypatch):
+    from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice
+
+    class EnteredExtension(Exception):
+        pass
+
+    def native():
+        raise EnteredExtension
+
+    monkeypatch.setattr(lattice, "extension", native)
+    x = SimpleNamespace(shape=(1034, 5120))
+    routes = SimpleNamespace(shape=(1034, 6))
+
+    def call(kind, intermediate, carrier_bytes, left, padded=1040, *, fragments=False):
+        gate = SimpleNamespace(shape=(96, intermediate))
+        down = SimpleNamespace(shape=(96, 5120, carrier_bytes), ndim=3)
+        ws = SimpleNamespace(intermediate=intermediate)
+        lattice.experts(x, routes, routes, gate, gate, down, kind, kind, left, ws,
+                        fragment_down=fragments, fp32_sp_rows=padded)
+
+    for kind, block_bytes in ((16, 66), (17, 74), (29, 56)):
+        for left in (0, 128):
+            with pytest.raises(EnteredExtension):
+                call(kind, 1152, 5 * block_bytes, left)
+        for width, blocks, left in ((576, 5, 0), (2304, 9, 0), (1152, 4, 0),
+                                    (1152, 6, 0), (1152, 5, 64), (1152, 5, True)):
+            with pytest.raises(ValueError, match="1152-column ETP2 cut"):
+                call(kind, width, blocks * block_bytes, left)
+    with pytest.raises(ValueError, match="padded to the TP8 shard size"):
+        call(16, 1152, 330, 0, padded=1034)
+    with pytest.raises(EnteredExtension):
+        call(16, 576, 66, 0, fragments=True)
+
+
 def run_native(rank, world, master, port):
     import os
 

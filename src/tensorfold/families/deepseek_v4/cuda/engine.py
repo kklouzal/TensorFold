@@ -205,16 +205,18 @@ class DS41Engine:
         h64_text = rotorquant and not vision and capture and self.context <= 131_072 and max_tokens <= MAX_TOKENS
         from .graphs import shape_keys
         graph_keys = shape_keys(slots, self.context) if capture else ()
-        compact_profile = (etp == W.ETP and h64_text and tuple(graph_keys) == H64_128K_GRAPH_KEYS
-                           and self.context == 131_072 and slots == MAX_STREAMS
-                           and keep_slots == default_keep_slots(slots) and max_tokens == MAX_TOKENS
-                           and yarn_factor is None and self.yarn_factor == 16.0 and smoke <= 0
-                           and prefix_host_bytes == 16 << 30)
+        h64_128k_profile = (h64_text and tuple(graph_keys) == H64_128K_GRAPH_KEYS
+                            and self.context == 131_072 and slots == MAX_STREAMS
+                            and keep_slots == default_keep_slots(slots) and max_tokens == MAX_TOKENS
+                            and yarn_factor is None and self.yarn_factor == 16.0 and smoke <= 0
+                            and prefix_host_bytes == 16 << 30)
+        compact_profile = etp == W.ETP and h64_128k_profile
         # After rank mode agreement, reject unsupported experiments before opening the checkpoint.
         if w576_fp32 and not (serve and compact_profile):
             raise ValueError("experimental W576 FP32 requires the native compact 128K H64 text serving profile")
-        if sp_fp32 and not compact_profile:
-            raise ValueError("experimental SP FP32 requires the native compact 128K H64 text profile")
+        if sp_fp32 and not (compact_profile or (serve and etp == 2 and h64_128k_profile)):
+            raise ValueError("experimental SP FP32 requires the native 128K H64 text profile with compact ETP4 "
+                             "or raw ETP2 serving")
         if experiment and vision_offload:
             raise ValueError("DeepSeek-V4.1 SM70 keeps its vision tower in VRAM: --vision-offload is unsupported")
         entry = raw.get("gguf_file") or raw.get("gguf_entrypoint")
@@ -335,8 +337,8 @@ class DS41Engine:
         shards.close()
         if startup is not None:
             startup.shards = None
-        if experiment and not self.w.compact_expert_down:
-            raise ValueError("experimental FP32 requires actual compact expert banks")
+        if experiment and self.w.compact_expert_down != compact_profile:
+            raise ValueError("experimental FP32 requires the admitted compact ETP4 or raw ETP2 expert banks")
         # Image input (--vision): the vision router bias and a TP8 part of the mmproj tower on every rank (each rank
         # reads only its part). Every rank encodes in step (``_tower``), so each ends with the same span and a prompt
         # chunk's image rows need no broadcast. Loaded before the KV pool is sized, so the pool pays for it; the pool

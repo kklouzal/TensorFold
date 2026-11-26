@@ -11,7 +11,8 @@ rounded to FP16.
 
 Operands are ``onecat_ds41.v41_experts``'s (one EP/ETP rank's original GGUF expert bytes, FP16 x [M, 5120], int32
 local ids in [0, E) and FP32 probabilities [M, 6]; probability-0 routes (other EP half) contribute nothing); the
-output is the same FP16 [M, 5120] partial. Ids are the caller's invariant (Target.moe), not validated here.
+ordinary output is the same FP16 [M, 5120] partial. An eligible sequence-parallel caller can keep the ordered
+sum in its padded FP32 reduce-scatter buffer. Ids are the caller's invariant (Target.moe), not validated here.
 TensorFold uses EP2 x ETP4, EP4 x ETP2 or EP8 x ETP1. Probability-0 routes sort behind a sentinel expert and
 never enter the GEMMs. No host synchronization; operands and the workspace must outlive
 current-stream completion.
@@ -166,16 +167,25 @@ class Workspace:
 def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *, out=None,
             fragment_down=False, fp32_sp_rows=None):
     """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (numerics: see the
-    module docstring). With fragment_down, the ETP4 down bank uses fragments of the original GGUF rows."""
+    module docstring). With fragment_down, the ETP4 down bank uses fragments of the original GGUF rows.
+    Eligible SP callers can request their zero-padded FP32 collective send instead of FP16 local output."""
     tokens = x.shape[0]
-    if fp32_sp_rows is not None and (out is not None or not fragment_down or not 1024 <= tokens <= 8192
-                                     or type(fp32_sp_rows) is not int or fp32_sp_rows != (tokens + 7) // 8 * 8):
-        raise ValueError("a padded FP32 SP output requires the compact ETP4 grouped prefill path")
     if gate_type not in LATTICE or down_type not in LATTICE:
         raise ValueError("V4.1 lattice prefill experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
     experts_n, inter = gate.shape[0], gate.shape[1]
     if fragment_down and inter != ROWS:
         raise ValueError("down fragments require ETP4")
+    if fp32_sp_rows is not None:
+        if (out is not None or not 1024 <= tokens <= 8192 or type(fp32_sp_rows) is not int
+                or fp32_sp_rows != (tokens + 7) // 8 * 8):
+            raise ValueError("a padded FP32 SP output requires 1024 to 8192 rows, padded to the TP8 shard size")
+        if not fragment_down:
+            from tensorfold.gguf_file import FORMATS
+
+            _, block, block_bytes = FORMATS[down_type]
+            if (inter != ETP2_ROWS or type(left) is not int or left not in (0, ETP2_ROWS % block)
+                    or down.ndim != 3 or down.shape[2] != 5 * block_bytes):
+                raise ValueError("raw FP32 SP output requires a 1152-column ETP2 cut in five GGUF blocks")
     routes = tokens * TOP
     if (inter != workspace.intermediate or x.shape[1] != HIDDEN or ids.shape != (tokens, TOP)
             or down.shape[:2] != (experts_n, HIDDEN)):
@@ -222,6 +232,9 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
                down_rows, transcode_down)
     if fp32_sp_rows is not None:
         # Allocate the collective send at combine, after the larger gate/up operands retire.
+        if not fragment_down:
+            # Down GEMMs are the last readers of hidden and use this allocation's stream.
+            del hidden
         send = torch.empty((fp32_sp_rows, HIDDEN), dtype=torch.float32, device=device)
         ext.combine_fp32_sp(down_rows, inverse, valid, send[:tokens])
         send[tokens:].zero_()
