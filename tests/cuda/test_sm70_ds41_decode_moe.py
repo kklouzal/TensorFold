@@ -271,6 +271,7 @@ def test_etp2_raw_c1_shared_preserves_prompt_and_replays_owner_round(ops, kind, 
     shared = torch.randn(1, 5120, generator=rng).half().cuda()
     ids, p = routing(1, rng, local_share=1.0)
     ids[0, 0] = LOCAL - 1
+    active = p.clone()
     round_owner = torch.ones(1, dtype=torch.uint8, device="cuda")
 
     def launch(flag=round_owner):
@@ -306,6 +307,7 @@ def test_etp2_raw_c1_shared_preserves_prompt_and_replays_owner_round(ops, kind, 
             p.zero_()
             graph.replay()
             assert bits_equal(out, torch.zeros_like(out) + shared.float())
+            p.copy_(active)
     with pytest.raises(RuntimeError, match="uint8 owner round flag"):
         launch(round_owner.long())
     with pytest.raises(RuntimeError, match="disjoint workspace"):

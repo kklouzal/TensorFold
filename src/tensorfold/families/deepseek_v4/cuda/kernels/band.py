@@ -102,7 +102,7 @@ def route_local(logits, bias, top_k, scale, first, count, *, expert_to_local=Non
                     or not tensor.is_contiguous() or tensor.is_neg()):
                 raise ValueError("V4.1 owner-routed FP32 needs same-device owner bits and graph phase")
         if (req_slot is None or req_slot.dtype != torch.int32 or req_slot.device != logits.device
-                or not req_slot.is_contiguous() or req_slot.ndim != 1 or req_slot.numel() < 1):
+                or not req_slot.is_contiguous() or req_slot.ndim != 1 or req_slot.numel() < 1 or req_slot.is_neg()):
             raise ValueError("V4.1 owner-routed FP32 needs the captured slot vector")
         local_round = torch.empty(1, dtype=torch.uint8, device=logits.device)
     local = torch.empty(tokens, top_k, dtype=torch.int32, device=logits.device)
