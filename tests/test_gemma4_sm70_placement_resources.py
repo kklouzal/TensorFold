@@ -118,7 +118,8 @@ def test_recapture_reuses_pad_and_keeps_original_budget_and_shape_order(monkeypa
     pool = object()
     monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: pool)
 
-    def warm():
+    def warm(*, memory_phase):
+        assert memory_phase == "after-move"
         for cache in (rank.target.pool, rank.head):
             assert not torch.count_nonzero(cache.full[rank.pad])
             assert torch.all(cache.ring_p[:, rank.pad] == -1)
@@ -167,7 +168,7 @@ def test_recapture_cannot_resume_requests_if_a_rank_lost_budget(monkeypatch):
     records = []
     rank.comm.all_gather = all_gather
     rank.expert_memory_sample = lambda phase, **kw: records.append((phase, kw))
-    rank._warm_prompt = lambda: 1
+    rank._warm_prompt = lambda *, memory_phase: 1
     rank._capture_decode_graphs = lambda: None
     rank._measure_decode_costs = lambda: {(2, 2): 4.0}
     rank.release_expert_graphs()
@@ -181,6 +182,32 @@ def test_recapture_cannot_resume_requests_if_a_rank_lost_budget(monkeypatch):
         ("recaptured", {"transient": 1, "sample": (free, total, allocated, reserved),
                         "local_budget": 1499, "budget": 999}),
     ]
+
+
+def test_prompt_workspace_trace_keeps_peak_minus_final_reserve(monkeypatch, capsys):
+    rank, _ = make_rank()
+    rank.rank, rank.prompt_rows = 1, 1024
+    forwarded = []
+    rank._forward = lambda *args: forwarded.append(args)
+    allocated = iter((1024, 2048))
+    reserved = iter((4096, 8192))
+    free = iter((32768, 28672))
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda: None)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: next(allocated))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda: next(reserved))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (next(free), 1 << 22))
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda: 3072)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda: 9216)
+
+    assert rank._warm_prompt(memory_phase="startup-repeat") == 1024
+    assert len(forwarded) == 1 and forwarded[0][:3] == (rank.pad, 0, rank.prompt_rows)
+    assert rank.layer_marks is None
+    trace = capsys.readouterr().out
+    assert "rank=1 phase=startup-repeat rows=1024" in trace
+    assert "allocated_before=1024 allocated_peak=3072 allocated_after=2048" in trace
+    assert "reserved_before=4096 reserved_peak=9216 reserved_after=8192" in trace
+    assert "free_before=32768 free_after=28672" in trace
 
 
 def test_placement_fence_and_local_retirement_fail_closed_on_live_state(monkeypatch):

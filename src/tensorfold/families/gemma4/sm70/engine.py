@@ -217,7 +217,18 @@ class Gemma4SM70Engine:
                 self.shapes[(mode, count)] = Shape(self, mode, count)
         # Grow every prompt scratch to its admitted maximum (the scoring op sizes the all-row logits scratch),
         # measuring the transient peak a prompt chunk adds, then every decode scratch at the widest shape.
-        transient = self._warm_prompt()
+        if expert_balance_state is None:
+            transient = self._warm_prompt()
+        else:
+            transient = self._warm_prompt(memory_phase="startup-first")
+            # Repeat before any move or graph capture. The first pass may retain
+            # scratch that was absent during its earlier allocation peaks. Keep
+            # the original scheduling calibration as well as the original budget.
+            if rank == 0:
+                layer_ms = self.warm_layer_ms
+            self._warm_prompt(memory_phase="startup-repeat")
+            if rank == 0:
+                self.warm_layer_ms = layer_ms
         # Prompt tails of at most DECODE_ROWS rows (a prompt's last chunk, or a resumed prompt's suffix) take the
         # decode arithmetic eagerly: size their scratch too (graph shapes may be narrower than DECODE_ROWS rows).
         self._forward(self.pad, 0, DECODE_ROWS, F_SCORE | (F_APPEND if self.head is not None else 0),
@@ -261,12 +272,16 @@ class Gemma4SM70Engine:
             self.expert_observer.resume_after_placement()
 
     # ---------------------------------------------------------------------------------- capture and maintenance
-    def _warm_prompt(self) -> int:
+    def _warm_prompt(self, *, memory_phase: str | None = None) -> int:
         """Time the admitted prompt shape and measure the rank's transient allocation."""
         import torch
 
         rows = self.prompt_rows
         torch.cuda.synchronize()
+        if memory_phase is not None:
+            allocated_before = torch.cuda.memory_allocated()
+            reserved_before = torch.cuda.memory_reserved()
+            free_before, _ = torch.cuda.mem_get_info()
         torch.cuda.reset_peak_memory_stats()
         self.layer_marks = [] if self.rank == 0 else None
         try:
@@ -275,7 +290,16 @@ class Gemma4SM70Engine:
             if self.rank == 0:
                 (_, events), = self.layer_marks
                 self.warm_layer_ms = [events[j - 1].elapsed_time(events[j]) / rows for j in range(1, len(events))]
-            return torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
+            peak = torch.cuda.max_memory_allocated()
+            allocated = torch.cuda.memory_allocated()
+            if memory_phase is not None:
+                free, _ = torch.cuda.mem_get_info()
+                print(f"[tensorfold] Gemma 4 prompt workspace rank={self.rank} phase={memory_phase} rows={rows} "
+                      f"allocated_before={allocated_before} allocated_peak={peak} allocated_after={allocated} "
+                      f"reserved_before={reserved_before} reserved_peak={torch.cuda.max_memory_reserved()} "
+                      f"reserved_after={torch.cuda.memory_reserved()} free_before={free_before} free_after={free}",
+                      flush=True)
+            return peak - allocated
         finally:
             self.layer_marks = None
 
@@ -377,7 +401,7 @@ class Gemma4SM70Engine:
         for cache in (target,) if head is None else (target, head):
             cache.full[self.pad].zero_()
             cache.ring_p[:, self.pad].fill_(-1)
-        transient = self._warm_prompt()
+        transient = self._warm_prompt(memory_phase="after-move")
         self.expert_memory_sample("prompt-warmed", transient=transient)
         if self.graphs:
             self._capture_decode_graphs()
