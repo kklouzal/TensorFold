@@ -331,3 +331,10 @@ class HostTier:
         return {"capacity_bytes_per_rank": self.blocks * BLOCK_BYTES, "used_bytes_per_rank": sum(self.taken) * BLOCK_BYTES,
                 "entries": len(self.entries), "extents": self.extents,
                 "points": sum(len(entry["points"]) for entry in self.entries), **dict(self.counters)}
+
+    def retire_placement_prefixes(self) -> None:
+        """Invalidate the old placement's descriptors while keeping the pinned slab."""
+        self.entries = []
+        self.extents = 0
+        self.taken = bytearray(self.blocks)
+        self._gone.clear()

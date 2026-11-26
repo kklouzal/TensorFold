@@ -114,6 +114,29 @@ class RankWeights:
         return total
 
 
+def checkpoint_shards(model_dir: str | Path) -> tuple[dict[str, Path], Path | None]:
+    """Resolve the same authorized input set for native load and exact placement identity."""
+    from tensorfold.checkpoint_metadata import read_json
+    from tensorfold.tensor_file import checkpoint_path
+
+    index_name = "model.safetensors.index.json"
+    index = read_json(model_dir, index_name)
+    if index is None:
+        name = "model.safetensors"
+        return {name: checkpoint_path(model_dir, name)}, None
+    mapping = index.get("weight_map")
+    if not isinstance(mapping, dict) or not mapping or any(type(name) is not str for name in mapping.values()):
+        raise ValueError("Gemma 4 SM70 requires a valid safetensors weight_map")
+    names = sorted(set(mapping.values()))
+    return {name: checkpoint_path(model_dir, name) for name in names}, checkpoint_path(model_dir, index_name)
+
+
+def check_sm70_geometry(c: Config) -> None:
+    if (c.hidden, c.heads, c.kv_heads, c.global_kv_heads, c.head_dim, c.global_head_dim, c.experts, c.top_k,
+            c.moe_width) != (2816, 16, 8, 2, 256, 512, 128, 8, 704):
+        raise ValueError("Gemma 4 SM70 TP8 layout is prepared for the 26B-A4B geometry")
+
+
 def _check_scales(tensor, name):
     import torch
     raw = tensor.view(torch.uint8)
@@ -123,30 +146,30 @@ def _check_scales(tensor, name):
 
 
 def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
-         expert_tensor_parallel_size: int = DEFAULT_ETP, expert_placement: Placement | None = None) -> RankWeights:
+         expert_tensor_parallel_size: int = DEFAULT_ETP, expert_placement: Placement | None = None,
+         expert_source: tuple[dict, tuple[Path, ...]] | None = None) -> RankWeights:
     import torch
-    from tensorfold.checkpoint_metadata import read_config, read_json
+    from tensorfold.checkpoint_metadata import read_config
     from tensorfold.cuda.direct_read import SafeTensors
     from tensorfold.cuda.nvfp4.format import calibration
-    from tensorfold.tensor_file import checkpoint_path
 
     if world != WORLD or not 0 <= rank < world:
         raise ValueError("Gemma 4 SM70 provider requires TP8 ranks 0..7")
     etp = checked_etp(expert_tensor_parallel_size)
     root = Path(model_dir)
-    raw = read_config(root)
-    index = read_json(root, "model.safetensors.index.json")
-    files = ([checkpoint_path(root, "model.safetensors")] if index is None else
-             [checkpoint_path(root, name) for name in sorted(set(index["weight_map"].values()))])
+    if expert_source is None:
+        raw = read_config(root)
+        resolved, _ = checkpoint_shards(root)
+        files = resolved.values()
+    else:
+        raw, files = expert_source
     reader = SafeTensors([])
     for file in files:
         shard = SafeTensors([file], reader=reader.reader)
         reader.where.update(shard.where)
     headers = {name: {"dtype": v[3], "shape": v[4]} for name, v in reader.where.items()}
     c = validate_headers(raw, headers, vision=False)
-    if (c.hidden, c.heads, c.kv_heads, c.global_kv_heads, c.head_dim, c.global_head_dim, c.experts, c.top_k,
-            c.moe_width) != (2816, 16, 8, 2, 256, 512, 128, 8, 704):
-        raise ValueError("Gemma 4 SM70 TP8 layout is prepared for the 26B-A4B geometry")
+    check_sm70_geometry(c)
     if expert_placement is not None:
         validate_expert_placement(expert_placement, label="Gemma 4", layers=c.layers, experts=c.experts)
     dev = torch.device(device)

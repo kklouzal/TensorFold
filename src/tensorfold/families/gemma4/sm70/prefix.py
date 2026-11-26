@@ -275,5 +275,25 @@ class PrefixOwner:
             self.free.append(st)
         self._release(st)
 
+    def retire_placement_prefixes(self) -> None:
+        """Discard every retained state after serving drains and before expert weights move."""
+        if self.streams or self.filling or self.inflight or self.split is not None or self.e.part is not None:
+            raise RuntimeError("Gemma 4 expert placement requires a drained prefix owner")
+        expected = sum(self._bytes(slot) for slot in self.slots) + len(self.snap_ids) * self.snap_bytes
+        if self.held != expected:
+            raise RuntimeError("Gemma 4 expert placement found an inconsistent prefix memory ledger")
+
+        self.kept = []
+        self.used.clear()
+        self._sweep()
+        for slot in self.slots:
+            if slot.capacity:
+                self._release(slot)
+            else:
+                slot.host_rows = None
+        self.free = list(reversed(self.slots))
+        if self.host_tier is not None:
+            self.host_tier.retire_placement_prefixes()
+
     def prefix_usage(self) -> dict:
         return prefixes.usage(self, self.kept, snapshots=len(self.snap_ids))

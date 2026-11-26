@@ -355,6 +355,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                       help="routed-expert degree on TP8 (EP=8/ETP): Gemma 4 NVFP4 on V100s supports 1, 2 or 4 "
                            "(default 4); Flash Next GGUF supports 2, 4 or 8, with shared experts on TP8 "
                            "(PP1 only; V100 qualification pending)")
+    cuda.add_argument("--expert-balance-state", metavar="PATH",
+                      help="experimental Gemma 4 SM70 TP8 live expert balancing and persistent rank-zero history")
     cuda.add_argument("--expert-ranks", type=int, choices=(1, 2, 3, 4), default=1,
                       help="Flash Next expert-only NCCL ranks; rank zero owns backbone/state, separate from --tp")
     cuda.add_argument("--expert-shards", default=None, metavar="COUNTS",

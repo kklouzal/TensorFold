@@ -91,6 +91,14 @@ in rank order (from 16 attention rows / 8 FFN rows a rank-ordered FP32 bulk all-
 rows all-reduce. The DFlash companion is split the same way (four query heads, one
 KV head, MLP 704 per rank) and borrows the vocabulary-parallel BF16 target head.
 
+The experimental `--expert-balance-state /state/gemma-etp4.json` launch option is scoped
+to this TP8 NVFP4 provider. Use a separate writable history path for each ETP degree.
+The leader owns a checkpoint-bound history and restores its last committed map on restart.
+It samples expert routes, holds new admissions for proposed moves, drains active requests,
+moves the original packed experts and recaptures the same graph shapes before
+committing the placement. Whole-model quality, post-move capacity and throughput qualification
+are pending. The standard profile continues to start with static expert ownership.
+
 Arithmetic (`gemma4-sm70-w4a16-v1`): exact original FP4/E4M3 weights decoded in-kernel, FP16 activations
 into projections (W4A16; the checkpoint's FP4 activation calibration requires SM12 FP4 tensor cores),
 FP32 residual stream, norms and reductions, FP16 KV, WMMA split-key attention, BF16 head with the final

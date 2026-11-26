@@ -101,6 +101,7 @@ class Layout:
             at += 6 * w
         self.slots = [0] * self.count
         self.positions = [0] * self.count
+        self.expert_usage = None
 
     def seg(self, H):
         at, w = self._seg[H]
@@ -506,6 +507,9 @@ class Target:
                            local_sel)
             if layer.expert_to_local is not None:
                 remap_expert_routes(layer.expert_to_local, ids_sel, local_sel)
+            if lay.expert_usage is not None:
+                usage, phase, live = lay.expert_usage
+                usage.count_routes(ids_sel, live, layer=i, phase=phase)
             if prompt:
                 gu = self._matmul_prompt(dense_in, layer.gate_up)
                 act = (torch.nn.functional.gelu(gu[:, :width], approximate="tanh") * gu[:, width:]).half()

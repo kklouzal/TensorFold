@@ -132,6 +132,7 @@ def test_draft_packet_and_proposals_land_before_the_round_done_event(monkeypatch
     shape.run = lambda: (packet, proposals)
     e = object.__new__(E.Gemma4SM70Engine)
     e.streams, e.block, e.pad = 1, 2, 1
+    e.expert_observer = None
     e.shapes = {(MODE_ROUND, 1): shape}
     e.announce = e._run
 

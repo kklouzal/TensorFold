@@ -20,12 +20,16 @@ class ExpertObserver:
     previously accepted serving work on the stream is retired.
     """
 
-    def __init__(self, device, history, *, layers: int, experts: int, top_k: int, sample_every: int = 64):
+    def __init__(self, device, history, *, layers: int, experts: int, top_k: int, sample_every: int = 64,
+                 after_flush=None):
         if type(sample_every) is not int or sample_every <= 0:
             raise ValueError("expert usage sample interval must be a positive integer")
+        if after_flush is not None and not callable(after_flush):
+            raise TypeError("expert history publication requires a callable")
         self.usage = ExpertUsage(device, layers=layers, experts=experts, top_k=top_k)
         self.history = history
         self.sample_every = sample_every
+        self._after_flush = after_flush
         self._random = Random(0)
         self._worker = ThreadPoolExecutor(1, thread_name_prefix="expert-history")
         self._write = None
@@ -56,7 +60,7 @@ class ExpertObserver:
                 self._next_poll = now + 1
                 return
             self._copy_pending = False
-            self._write = self._worker.submit(self._record, snapshot)
+            self._write = self._worker.submit(self._record, snapshot, publish=True)
             self._next_poll = now + 60
         else:
             if not self.usage.request_snapshot():
@@ -69,9 +73,11 @@ class ExpertObserver:
             self._write.result()
             self._write = None
 
-    def _record(self, snapshot) -> None:
+    def _record(self, snapshot, *, publish=False) -> None:
         if self.history.record(snapshot.tolist()):
             self.history.flush()
+            if publish and self._after_flush is not None:
+                self._after_flush()
 
     def _read_fenced_snapshot(self):
         snapshot = self.usage.poll_snapshot()
@@ -118,6 +124,13 @@ class ExpertObserver:
             self._active = False
             self._closed = True
             finish((self._drain_and_flush, self._worker.shutdown, self.history.close))
+
+    def retire_failed(self) -> None:
+        """Close CPU owners without touching a failed cohort's device stream."""
+        if not self._closed:
+            self._active = False
+            self._closed = True
+            finish((self._worker.shutdown, self.history.close))
 
     def _drain_and_flush(self) -> None:
         self._drain()

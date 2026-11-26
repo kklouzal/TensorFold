@@ -456,6 +456,8 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         options.update(expert_ranks=args.expert_ranks, expert_shards=args.expert_shards)
     if getattr(args, "expert_tensor_parallel_size", None) is not None:
         options["expert_tensor_parallel_size"] = args.expert_tensor_parallel_size
+    if getattr(args, "expert_balance_state", None) is not None:
+        options["expert_balance_state"] = args.expert_balance_state
     if getattr(args, "kv_full_windows", None) is not None:
         options["kv_full_windows"] = args.kv_full_windows
     if getattr(args, "kv_short_window", None) is not None:

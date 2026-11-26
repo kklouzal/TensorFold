@@ -158,6 +158,15 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
             if source is None or resolve_gguf(source) is None:
                 raise ValueError("--expert-tensor-parallel-size requires a local Flash Next GGUF checkpoint")
 
+    balance = getattr(args, "expert_balance_state", None)
+    if balance is not None:
+        if (backend != "cuda" or getattr(family, "model_type", "") not in ("gemma4", "gemma4_text")
+                or type(getattr(args, "tp", None)) is not int or args.tp != 8):
+            raise ValueError("--expert-balance-state requires Gemma 4 NVFP4 on CUDA with --tp 8")
+        from tensorfold.families.gemma4.sm70.expert_startup import state_file
+
+        state_file(balance)
+
     if getattr(args, 'delta4_head', False) and getattr(args, 'lossless_head', False):
         raise ValueError('--delta4-head and --lossless-head are mutually exclusive')
 

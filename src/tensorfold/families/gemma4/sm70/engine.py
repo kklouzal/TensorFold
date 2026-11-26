@@ -26,8 +26,8 @@ from typing import Any, Callable
 from tensorfold.cuda.geometry import DECODE_GAP_MS, group_target, layer_groups
 from tensorfold.engine.draft_acceptance import accepted_prefix as _accepted
 
-from .ops import (OP_ATTACH, OP_BATCH, OP_COPY, OP_DETACH, OP_DROP, OP_FORWARD, OP_GROW, OP_HRESTORE, OP_HSPILL,
-                  OP_LAYERS, OP_RESTORE, OP_SNAP, OP_STOP)
+from .ops import (OP_ATTACH, OP_BATCH, OP_COPY, OP_DETACH, OP_DROP, OP_EXPERT_REBALANCE, OP_FORWARD, OP_GROW, OP_HRESTORE,
+                  OP_HSPILL, OP_LAYERS, OP_RESTORE, OP_SNAP, OP_STOP)
 from .prefix import PrefixOwner
 from .prefix_host import BLOCK_BYTES, _to_slab
 from . import weights as W
@@ -55,7 +55,44 @@ class Gemma4SM70Engine:
                  eos_token_ids=None, chat_template_file=None, chat_template_name=None, graphs: bool = True,
                  keep_slots: int | None = None, prefix_host_bytes: int | None = None,
                  queue_timeout_s: float | None = None, kv_format: str = "fp16",
-                 expert_tensor_parallel_size: int = W.DEFAULT_ETP) -> None:
+                 expert_tensor_parallel_size: int = W.DEFAULT_ETP,
+                 expert_balance_state: str | Path | None = None) -> None:
+        self.live_expert_placement = self.expert_observer = self.expert_maintenance = None
+        self._expert_balance_history = None
+        self.comm = self.scheduler = self.pipes = None
+        try:
+            self._initialize(
+                model_dir, rank=rank, tp=tp, master=master, master_port=master_port, context=context,
+                context_explicit=context_explicit, drafter=drafter, drafter_bits=drafter_bits, depth=depth,
+                no_drafts=no_drafts, streams=streams, eos_token_ids=eos_token_ids, chat_template_file=chat_template_file,
+                chat_template_name=chat_template_name, graphs=graphs, keep_slots=keep_slots,
+                prefix_host_bytes=prefix_host_bytes, queue_timeout_s=queue_timeout_s, kv_format=kv_format,
+                expert_tensor_parallel_size=expert_tensor_parallel_size, expert_balance_state=expert_balance_state,
+            )
+        except BaseException as error:
+            self._abort_startup(error)
+
+    def _abort_startup(self, error: BaseException) -> None:
+        from tensorfold.cleanup import finish, rollback
+        from tensorfold.cuda.cohort import notify_failure, report_startup_failure
+
+        cleanup = [lambda: report_startup_failure(error), notify_failure]
+        if self.scheduler is not None:
+            cleanup.append(self.scheduler.close)
+        if self.expert_observer is not None:
+            cleanup.append(self.expert_observer.retire_failed)
+        elif self._expert_balance_history is not None:
+            cleanup.append(self._expert_balance_history.close)
+        if self.pipes is not None:
+            cleanup.append(self.pipes.close)
+        if self.comm is not None:
+            cleanup.append(lambda: self.comm.close(abort=True))
+        rollback(self, error, lambda: finish(cleanup))
+
+    def _initialize(self, model_dir, *, rank, tp, master, master_port, context, context_explicit, drafter, drafter_bits,
+                    depth, no_drafts, streams, eos_token_ids, chat_template_file, chat_template_name, graphs,
+                    keep_slots, prefix_host_bytes, queue_timeout_s, kv_format, expert_tensor_parallel_size,
+                    expert_balance_state) -> None:
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -81,13 +118,21 @@ class Gemma4SM70Engine:
         os.environ.setdefault("TF_SMALL_GATHER_BYTES", "262144")
         # row_reduce/fp32_rows: the bulk mailbox of the decode rows' FP32 all-reduce (Target._reduce)
         self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port, row_reduce=True, fp32_rows=True)
-        local_etp = torch.tensor([etp], dtype=torch.int64, device="cuda")
-        degrees = torch.empty(tp, dtype=torch.int64, device="cuda")
-        self.comm.all_gather(local_etp, degrees)
-        if any(peer != etp for peer in degrees.tolist()):
-            self.comm.close()
-            raise ValueError("Gemma 4 SM70 requires the same expert tensor-parallel size on every rank")
-        self.w = W.load(model_dir, rank, expert_tensor_parallel_size=etp)
+        expert_profile = [etp, int(expert_balance_state is not None)]
+        local_expert = torch.tensor(expert_profile, dtype=torch.int64, device=self.comm.device)
+        profiles = torch.empty((tp, 2), dtype=torch.int64, device=self.comm.device)
+        self.comm.all_gather(local_expert, profiles)
+        if any(peer != expert_profile for peer in profiles.tolist()):
+            raise ValueError("Gemma 4 SM70 ranks require the same expert tensor-parallel size and live mode")
+        if expert_balance_state is None:
+            self.w = W.load(model_dir, rank, expert_tensor_parallel_size=etp)
+        else:
+            from .expert_startup import finish_expert_startup, prepare_expert_startup
+
+            startup = prepare_expert_startup(self, model_dir, raw, expert_balance_state)
+            self.w = W.load(model_dir, rank, expert_tensor_parallel_size=etp, expert_placement=startup.placement,
+                            expert_source=startup.source)
+            finish_expert_startup(self, startup)
         self.snaps = {}                           # prefix snapshot id -> (target rings, drafter rings) on this rank
         # Host prefix tier (prefix_host.py, on by default; --prefix-host-bytes 0 disables): one pinned slab per rank,
         # allocated before the KV budget and the HTTP host pool are measured; host entry id -> its tensors' slab
@@ -172,17 +217,7 @@ class Gemma4SM70Engine:
                 self.shapes[(mode, count)] = Shape(self, mode, count)
         # Grow every prompt scratch to its admitted maximum (the scoring op sizes the all-row logits scratch),
         # measuring the transient peak a prompt chunk adds, then every decode scratch at the widest shape.
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
-        warm = PROMPT_ROWS
-        self.layer_marks = [] if rank == 0 else None
-        self._forward(self.pad, 0, warm, F_SCORE | (F_APPEND if self.head is not None else 0), [0] * (warm + 1))
-        torch.cuda.synchronize()
-        transient = torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
-        if rank == 0:     # the Decoder's first per-layer prompt cost estimate (position 0; serving refines it)
-            (_, events), = self.layer_marks
-            self.warm_layer_ms = [events[j - 1].elapsed_time(events[j]) / warm for j in range(1, len(events))]
-            self.layer_marks = None
+        transient = self._warm_prompt()
         # Prompt tails of at most DECODE_ROWS rows (a prompt's last chunk, or a resumed prompt's suffix) take the
         # decode arithmetic eagerly: size their scratch too (graph shapes may be narrower than DECODE_ROWS rows).
         self._forward(self.pad, 0, DECODE_ROWS, F_SCORE | (F_APPEND if self.head is not None else 0),
@@ -192,32 +227,11 @@ class Gemma4SM70Engine:
             shape.stage([self.pad] * streams, [0] * streams, [0] * streams)
             shape.run()
         self.graphs = graphs
+        self._expert_graphs_released = False
         if graphs:
-            pool = torch.cuda.graph_pool_handle()
-            for key in sorted(self.shapes, key=lambda k: (-k[1], k[0])):
-                shape = self.shapes[key]
-                shape.stage([self.pad] * shape.count, [0] * shape.count, [0] * shape.count)
-                shape.capture(pool)
-            self.target.frozen = True
-        # Calibrated round costs (ms) per shape: the leader's prior for choosing DFlash or serial rounds.
-        self.costs = {}
-        for key, shape in self.shapes.items():
-            shape.stage([self.pad] * shape.count, [0] * shape.count, [0] * shape.count)
-            shape.run()
-            torch.cuda.synchronize()
-            t0 = time.perf_counter()
-            for _ in range(3):
-                shape.run()
-            torch.cuda.synchronize()
-            self.costs[key] = (time.perf_counter() - t0) * 1000 / 3
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()            # graph pools keep their blocks; free cached ones count as device free
-        free, total = torch.cuda.mem_get_info()
-        own = free - transient - SAFETY
-        mine = torch.tensor([own], dtype=torch.int64, device="cuda")
-        every = torch.empty(tp, dtype=torch.int64, device="cuda")
-        self.comm.all_gather(mine, every)
-        self.budget = max(0, int(every.min()))
+            self._capture_decode_graphs()
+        self.costs = self._measure_decode_costs()
+        self.budget = self._remaining_kv_budget(transient)
         self.token_bytes = self.target.pool.token_bytes() + (self.head.token_bytes() if self.head else 0)
         self.model_kv_dtype = self.target.kv_format
         self.limit = self._admission_limit()
@@ -238,16 +252,119 @@ class Gemma4SM70Engine:
             self.points = resume_points(model_dir, turn=True, template=self.chat_template)
             self.decoder = Decoder(self)
             # Requests beyond --parallel wait in the scheduler's queue; --queue-timeout-s bounds that wait (503 after).
-            self.scheduler = Scheduler(self.decoder, max_streams=streams, queue_timeout_s=queue_timeout_s)
-            try:
-                self.scheduler.start()
-            except BaseException as primary:
-                try:
-                    self.scheduler.close()
-                except BaseException as cleanup:
-                    raise primary from cleanup
-                raise
+            maintenance = self.expert_maintenance
+            self.scheduler = Scheduler(self.decoder, max_streams=streams, queue_timeout_s=queue_timeout_s,
+                                       worker_maintenance=None if maintenance is None else maintenance.boundary)
+            self.scheduler.start()
         torch.cuda.synchronize()
+        if self.expert_observer is not None:
+            self.expert_observer.resume_after_placement()
+
+    # ---------------------------------------------------------------------------------- capture and maintenance
+    def _warm_prompt(self) -> int:
+        """Time the admitted prompt shape and measure the rank's transient allocation."""
+        import torch
+
+        rows = self.prompt_rows
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        self.layer_marks = [] if self.rank == 0 else None
+        try:
+            self._forward(self.pad, 0, rows, F_SCORE | (F_APPEND if self.head is not None else 0), [0] * (rows + 1))
+            torch.cuda.synchronize()
+            if self.rank == 0:
+                (_, events), = self.layer_marks
+                self.warm_layer_ms = [events[j - 1].elapsed_time(events[j]) / rows for j in range(1, len(events))]
+            return torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
+        finally:
+            self.layer_marks = None
+
+    def _capture_decode_graphs(self) -> None:
+        import torch
+
+        pool = torch.cuda.graph_pool_handle()
+        for mode, count in sorted(self.shapes, key=lambda k: (-k[1], k[0])):
+            shape = self.shapes[(mode, count)]
+            shape.stage([self.pad] * count, [0] * count, [0] * count)
+            shape.capture(pool)
+        self.target.frozen = True
+
+    def _measure_decode_costs(self) -> dict:
+        """Calibrated round cost in ms per shape for the leader's DFlash/serial policy."""
+        import torch
+
+        costs = {}
+        for key, shape in self.shapes.items():
+            shape.stage([self.pad] * shape.count, [0] * shape.count, [0] * shape.count)
+            shape.run()
+            torch.cuda.synchronize()
+            start = time.perf_counter()
+            for _ in range(3):
+                shape.run()
+            torch.cuda.synchronize()
+            costs[key] = (time.perf_counter() - start) * 1000 / 3
+        return costs
+
+    def _remaining_kv_budget(self, transient: int) -> int:
+        """Smallest available rank budget after reserving transient and safety bytes."""
+        import torch
+
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()  # Live graph pools stay allocated and are counted against the budget.
+        free, _ = torch.cuda.mem_get_info()
+        mine = torch.tensor([free - transient - SAFETY], dtype=torch.int64, device=self.target.device)
+        every = torch.empty(self.world, dtype=torch.int64, device=self.target.device)
+        self.comm.all_gather(mine, every)
+        return max(0, int(every.min()))
+
+    def fence_expert_placement(self) -> None:
+        """Finish all rank GPU and pinned-memory borrowers before maintenance."""
+        import torch
+
+        if self.part is not None:
+            raise RuntimeError("Gemma 4 expert placement found a paused prompt")
+        torch.cuda.synchronize(self.target.device)
+        self.comm.check()
+
+    def release_expert_host_prefixes(self) -> None:
+        """Retire rank-local host descriptors after drained, fenced prefix detachments."""
+        pool = self.target.pool
+        if self.snaps or any(pool.capacity[:self.pad]) or any(full is not None for full in pool.full[:self.pad]):
+            raise RuntimeError("Gemma 4 expert placement found retained sequence state")
+        if self.head is not None and any(full is not None for full in self.head.full[:self.pad]):
+            raise RuntimeError("Gemma 4 expert placement found retained drafter state")
+        self.host_layout.clear()
+        self.host_extents.clear()
+
+    def release_expert_graphs(self) -> None:
+        """Release captures and captured outputs after the rank's device fence."""
+        if self._expert_graphs_released:
+            raise RuntimeError("Gemma 4 decode graph resources have already been released")
+        for shape in self.shapes.values():
+            shape.graph = shape.out = shape.local = shape.full_rows = None
+        self._expert_graphs_released = True
+
+    def recapture_expert_graphs(self) -> None:
+        """Rebuild the same catalogue after all ranks finish applying the new weights."""
+        if not self._expert_graphs_released:
+            raise RuntimeError("Gemma 4 expert placement still owns its prior decode graph resources")
+        target, head = self.target.pool, self.head
+        for cache in (target,) if head is None else (target, head):
+            cache.full[self.pad].zero_()
+            cache.ring_p[:, self.pad].fill_(-1)
+        transient = self._warm_prompt()
+        if self.graphs:
+            self._capture_decode_graphs()
+        costs = self._measure_decode_costs()
+        if self._remaining_kv_budget(transient) < self.budget:
+            raise RuntimeError("rebuilt Gemma 4 graphs and prompt scratch cannot sustain the admitted KV budget")
+        self.costs = costs
+        self._expert_graphs_released = False
+        if self.decoder is not None:
+            self.decoder.costs = dict(costs)
+            self.decoder.round_ms = max(costs.values())
+            self.decoder.layer_ms = self.warm_layer_ms
+            self.decoder.measuring = None
 
     # ---------------------------------------------------------------------------------------------- memory
     def _admission_limit(self) -> int:
@@ -383,6 +500,12 @@ class Gemma4SM70Engine:
         prompt = rows > DECODE_ROWS          # <= 16-row tails keep the decode arithmetic
         heads = (2, self.head.heads) if self.head is not None else (2,)
         lay = Layout(self.target.device, rows, 1, heads)
+        observer = self.expert_observer
+        if observer is not None and slot != self.pad:
+            from tensorfold.cuda.sm70.expert_usage import PREFILL
+
+            if observer.sample(PREFILL, may_copy=True):
+                lay.expert_usage = (observer.usage, PREFILL, None)
         lay.stage([slot], [start], ids)
         lay.upload()
         tokens = lay.ids32.long()
@@ -459,7 +582,14 @@ class Gemma4SM70Engine:
         anchors = [e[2] for e in entries] + [0] * pad
         if TRACE:
             self.marks = [time.perf_counter()]
-        shape.stage(slots, starts, anchors)
+        observer = self.expert_observer
+        if observer is None:
+            shape.stage(slots, starts, anchors)
+        else:
+            from tensorfold.cuda.sm70.expert_usage import DECODE
+
+            sampled = len(entries) if observer.sample(DECODE, may_copy=True) else 0
+            shape.stage(slots, starts, anchors, sampled_segments=sampled)
         if TRACE:
             self.marks.append(time.perf_counter())
         compact, proposals = shape.run()
@@ -480,6 +610,11 @@ class Gemma4SM70Engine:
         return compact, proposals, rows, False
 
     def _run(self, op, a, b, c, d, ids):
+        if op == OP_EXPERT_REBALANCE:
+            placement = self.live_expert_placement
+            if placement is None:
+                raise RuntimeError("Gemma 4 expert placement has no runtime owner")
+            return placement.handle(a, b, c, d, ids)
         if op == OP_ATTACH:
             return self._attach(a, b)
         if OP_SNAP <= op <= OP_GROW:
@@ -517,7 +652,9 @@ class Gemma4SM70Engine:
                     return
                 ids = array.array("i")
                 ids.frombytes(frame[_HEAD.size:])
-                self._run(op, a, b, c, d, list(ids))
+                result = self._run(op, a, b, c, d, list(ids))
+                if op == OP_EXPERT_REBALANCE:
+                    self.pipes.acknowledge(result)
 
     # ---------------------------------------------------------------------------------------------- leader
     def generate(self, prompt: list[int], max_tokens: int, sampling, on_tokens: Callable[[list[int]], Any],
@@ -551,12 +688,29 @@ class Gemma4SM70Engine:
             return
         self._closed = True
         if self.rank == 0:
+            from tensorfold.cleanup import finish, raise_failures
+
+            def stop_peers():
+                self.pipes.send(_HEAD.pack(OP_STOP, 0, 0, 0, 0))
+
+            observer = self.expert_observer
             try:
                 if self.scheduler is not None:
                     self.scheduler.close()
                     self.scheduler = None
-            finally:
-                self.pipes.send(_HEAD.pack(OP_STOP, 0, 0, 0, 0))
+                if observer is not None and self.decoder.broken is None:
+                    self.fence_expert_placement()
+            except BaseException as primary:
+                try:
+                    finish((stop_peers,) if observer is None else (observer.retire_failed, stop_peers))
+                except BaseException as cleanup:
+                    raise_failures(primary, [cleanup])
+                raise
+            if observer is None:
+                stop_peers()
+            else:
+                retire = observer.finish if self.decoder.broken is None else observer.retire_failed
+                finish((retire, stop_peers))
 
 
 class Decoder(PrefixOwner):
@@ -614,13 +768,16 @@ class Decoder(PrefixOwner):
             self._broken = getattr(self, "_broken", None) if error is None else self._broken
             return
         self._broken = error
-        print(f"[tensorfold] Gemma 4 SM70 cohort failed: {type(error).__name__}: {error}; retiring every rank",
-              flush=True)
         from tensorfold.cuda.cohort import notify_failure
         try:
             notify_failure()
         except Exception as failure:          # noqa: BLE001 - the original failure stays the served error
-            print(f"[tensorfold] TP supervisor notification failed: {failure}", flush=True)
+            error.add_note(f"Gemma TP supervisor notification failed: {failure}")
+        try:
+            print(f"[tensorfold] Gemma 4 SM70 cohort failed: {type(error).__name__}: {error}; retiring every rank",
+                  flush=True)
+        except OSError as failure:
+            error.add_note(f"Gemma cohort failure log could not be written: {failure}")
 
     def live(self) -> int:
         return len(self.streams) + len(self.filling)
