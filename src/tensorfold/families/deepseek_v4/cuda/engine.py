@@ -84,6 +84,8 @@ class DS41Engine:
         expert_balance_live = serve and not no_expert_balance
         w576_fp32 = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
+        shared_lattice_banks = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SHARED_LATTICE_BANKS") == "1"
+        experiment = w576_fp32 or sp_fp32 or shared_lattice_banks
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
             raise ValueError("disabled expert balancing cannot accept a placement or history file")
         if not expert_balance_live and expert_balance_state is not None:
@@ -103,8 +105,8 @@ class DS41Engine:
                        expert_placement=expert_placement, expert_balance_state=expert_balance_state,
                        expert_balance_sample_every=expert_balance_sample_every,
                        expert_balance_half_life=expert_balance_half_life, expert_balance_live=expert_balance_live,
-                       w576_fp32=w576_fp32, sp_fp32=sp_fp32)
-        if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32):
+                       w576_fp32=w576_fp32, sp_fp32=sp_fp32, shared_lattice_banks=shared_lattice_banks)
+        if expert_placement is None and expert_balance_state is None and not experiment:
             self._initialize(model_dir, startup=None, **options)
             return
 
@@ -121,7 +123,7 @@ class DS41Engine:
                     serve, queue_timeout_s, graphs, keep_slots, prefix_host_bytes, vision, vision_urls,
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
-                    w576_fp32, sp_fp32, startup):
+                    w576_fp32, sp_fp32, shared_lattice_banks, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -137,7 +139,7 @@ class DS41Engine:
             raise ValueError("DeepSeek-V4.1 SM70 serving requires --tp 8")
         etp = W.checked_etp(expert_tensor_parallel_size)
         self._experimental_w576_fp32 = w576_fp32
-        experiment = w576_fp32 or sp_fp32
+        experiment = w576_fp32 or sp_fp32 or shared_lattice_banks
         if expert_balance_state is not None:
             if (not serve or type(expert_balance_sample_every) is not int or not 1 <= expert_balance_sample_every <= 1 << 20
                     or type(expert_balance_half_life) is not int or not 1 <= expert_balance_half_life <= 1 << 52):
@@ -181,13 +183,14 @@ class DS41Engine:
         prebuild.wait(small_gather.__name__)
         with clock.phase("comm"):
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
-            mode = int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
+            mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
+                    | (int(shared_lattice_banks) << 3))
             settings = [etp, int(expert_placement is not None), mode]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
-                raise ValueError("DeepSeek-V4.1 ranks must agree on ETP degree, expert placement and experimental math")
+                raise ValueError("DeepSeek-V4.1 ranks must agree on ETP degree, expert placement and experiment settings")
             del local, agreed
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
@@ -215,6 +218,8 @@ class DS41Engine:
             raise ValueError("experimental W576 FP32 requires the native compact 128K H64 text serving profile")
         if sp_fp32 and not compact_profile:
             raise ValueError("experimental SP FP32 requires the native compact 128K H64 text profile")
+        if shared_lattice_banks and not (serve and compact_profile):
+            raise ValueError("experimental shared lattice banks require the native compact 128K H64 text serving profile")
         if experiment and vision_offload:
             raise ValueError("DeepSeek-V4.1 SM70 keeps its vision tower in VRAM: --vision-offload is unsupported")
         entry = raw.get("gguf_file") or raw.get("gguf_entrypoint")
@@ -336,7 +341,7 @@ class DS41Engine:
         if startup is not None:
             startup.shards = None
         if experiment and not self.w.compact_expert_down:
-            raise ValueError("experimental FP32 requires actual compact expert banks")
+            raise ValueError("DeepSeek expert experiments require actual compact expert banks")
         # Image input (--vision): the vision router bias and a TP8 part of the mmproj tower on every rank (each rank
         # reads only its part). Every rank encodes in step (``_tower``), so each ends with the same span and a prompt
         # chunk's image rows need no broadcast. Loaded before the KV pool is sized, so the pool pays for it; the pool
@@ -396,7 +401,7 @@ class DS41Engine:
         from tensorfold.cuda.sm70 import ds41_lattice_moe
         with clock.phase("lattice-ws"):
             if etp == W.ETP:
-                lattice = ds41_lattice_moe.Workspace(device)
+                lattice = ds41_lattice_moe.Workspace(device, shared_banks=shared_lattice_banks)
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
                                                       intermediate=g.moe_inter // etp)

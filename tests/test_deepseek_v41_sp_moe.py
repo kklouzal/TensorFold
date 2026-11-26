@@ -199,3 +199,17 @@ def run_native(rank, world, master, port):
     else:
         comm.close()
     print(f"rank {rank}: text and mixed vision global routes passed", flush=True)
+
+
+def test_shared_etp4_workspace_uses_one_allocation_on_the_accounting_boundary():
+    from tensorfold.cuda.sm70.ds41_lattice_moe import Workspace
+
+    split = Workspace("meta")
+    shared = Workspace("meta", shared_banks=True)
+    assert split.banks["gu"] is not split.banks["dn"]
+    assert shared.banks["gu"] is shared.banks["dn"]
+    assert split.nbytes - shared.nbytes == 180 << 20
+    assert shared.nbytes == max(split.banks["gu"].numel(), split.banks["dn"].numel())
+    for width in (1152, 2304):
+        with pytest.raises(ValueError, match="576-column ETP4"):
+            Workspace("meta", intermediate=width, shared_banks=True)
