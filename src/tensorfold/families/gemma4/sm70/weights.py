@@ -55,7 +55,11 @@ def dense_split(intermediate: int, world: int = WORLD) -> list[tuple[int, int]]:
 
 @dataclass
 class Packed:
-    """FP4 codes [.., N, K/2] u8, E4M3 bytes [.., N, K/16] u8 and FP32 row multipliers [.., N]."""
+    """FP4 codes [.., N, K/2], E4M3 scales [.., N, K/16] and FP32 multipliers.
+
+    The multipliers have shape [.., N]. Expert down keeps one scalar per
+    projection, in contiguous [expert, 1] storage.
+    """
     codes: Any
     scales: Any
     rowmul: Any
@@ -154,7 +158,7 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
                                         reciprocal=True)
         return scalars[name]
 
-    def part(name, rows=None, cols=None):
+    def part(name, rows=None, cols=None, *, scalar_rowmul=False):
         """(codes, scales, rowmul) CPU slices; rows/cols are element ranges of the logical [N, K] matrix."""
         codes = cpu(name + ".weight_packed")
         scales = _check_scales(cpu(name + ".weight_scale"), name)
@@ -164,7 +168,7 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
             if cols[0] % 16 or cols[1] % 16:
                 raise ValueError(f"{name}: input slice must align to the NVFP4 group")
             codes, scales = codes[:, cols[0] // 2:cols[1] // 2], scales[:, cols[0] // 16:cols[1] // 16]
-        mul = torch.full((codes.shape[0],), gscale(name), dtype=torch.float32)
+        mul = torch.full((1 if scalar_rowmul else codes.shape[0],), gscale(name), dtype=torch.float32)
         return codes, scales, mul
 
     def pack(parts, stack=False):
@@ -201,7 +205,7 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
             g = part(q + "gate_proj", rows=(e_off, e_off + ew))
             u = part(q + "up_proj", rows=(e_off, e_off + ew))
             egu.append(tuple(torch.cat([a, b]) for a, b in zip(g, u)))
-            edown.append(part(q + "down_proj", cols=(e_off, e_off + ew)))
+            edown.append(part(q + "down_proj", cols=(e_off, e_off + ew), scalar_rowmul=True))
         norms = {}
         for key, name in (("input", "input_layernorm.weight"), ("post_attn", "post_attention_layernorm.weight"),
                           ("pre_ff", "pre_feedforward_layernorm.weight"),

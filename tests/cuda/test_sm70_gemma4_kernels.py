@@ -198,6 +198,36 @@ def test_gemma4_experts_match_fp64_at_each_etp_width(width):
     check("experts", out, expected, 1e-5)
     assert torch.count_nonzero(out[-1]).item() == 0
 
+    local_device, weights_device = local.to(device), weights.to(device)
+    codes, scales, legacy = down_device
+    flat = torch.empty_like(out)
+    ext.w4_expert_down(act, rows, slots, local_device, weights_device, codes, scales,
+                       legacy.flatten(), hidden, width, flat, hidden)
+    assert torch.equal(flat.view(torch.int32), out.view(torch.int32))
+
+    storage = torch.full((rows, 2, hidden), 123.0, device=device)
+    compact = storage[0, 0, :experts].view(experts, 1)
+    compact.copy_(legacy[:, :1])
+    # The first half of each row is outside the strided output's write range.
+    untouched = storage[:, 0].clone()
+    expanded = compact.expand(-1, hidden).contiguous()
+    ext.w4_expert_down(act, rows, slots, local_device, weights_device, codes, scales,
+                       expanded, hidden, width, flat, hidden)
+    strided = storage[:, 1]
+    ext.w4_expert_down(act, rows, slots, local_device, weights_device, codes, scales,
+                       compact, hidden, width, strided, strided.stride(0))
+    assert torch.equal(flat.view(torch.int32), strided.view(torch.int32))
+    assert torch.equal(storage[:, 0], untouched)
+    assert torch.count_nonzero(strided[-1]).item() == 0
+
+    with pytest.raises(RuntimeError, match="one multiplier per packed expert"):
+        ext.w4_expert_down(act, rows, slots, local_device, weights_device, codes, scales,
+                           compact[:-1], hidden, width, strided, strided.stride(0))
+    overlap = strided[0, :experts].view(experts, 1)
+    with pytest.raises(RuntimeError, match="overlaps its compact multipliers"):
+        ext.w4_expert_down(act, rows, slots, local_device, weights_device, codes, scales,
+                           overlap, hidden, width, strided, strided.stride(0))
+
 
 @pytest.mark.parametrize("K", [16, 176, 272, 2816])
 @pytest.mark.parametrize("offset", [0, 1, 8])
@@ -275,6 +305,23 @@ def test_gemma4_expert_prompt_combine_preserves_slot_arithmetic(rows):
     finite = ~torch.isnan(expected)
     assert torch.equal(out.view(torch.int32)[finite], expected.view(torch.int32)[finite])
     assert torch.all(storage[:, 0] == 123)
+
+    compact = storage[0, 0, :experts].view(experts, 1)
+    compact.copy_(rowmul[:, :1])
+    compact[-1] = -0.0
+    untouched = storage[:, 0].clone()
+    expanded = compact.expand(-1, D).contiguous()
+    ext = extension()
+    ext.expert_prompt_combine(y, dest, weights, local, expanded, out)
+    expected = out.clone()
+    ext.expert_prompt_combine(y, dest, weights, local, compact, out)
+    assert torch.equal(torch.isnan(out), torch.isnan(expected))
+    finite = ~torch.isnan(expected)
+    assert torch.equal(out.view(torch.int32)[finite], expected.view(torch.int32)[finite])
+    assert torch.equal(storage[:, 0], untouched)
+
+    with pytest.raises(RuntimeError, match="overlaps its compact multipliers"):
+        ext.expert_prompt_combine(y, dest, weights, local, out[0, :experts].view(experts, 1), out)
 
 
 @pytest.mark.parametrize("rows,distribution", [(17, "empty"), (25, "uneven"), (31, "one_group"),

@@ -17,7 +17,8 @@ def extension():
         raise RuntimeError("Gemma 4 SM70 kernels require an actual SM70 device")
     root = Path(__file__).parent
     sources = [root / "gemma4_bindings.cpp", root / "gemma4.cu"]
-    headers = [root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh"]   # quantized KV codec (Flash Next's)
+    headers = [root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh",
+               root.parent / "kernels/tensor_contracts.cuh"]
     flags = ["-O3", "--use_fast_math=false"]
     identity = hashlib.sha256(repr(flags).encode())
     for source in [*sources, *headers]:
