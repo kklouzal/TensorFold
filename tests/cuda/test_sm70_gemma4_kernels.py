@@ -280,15 +280,16 @@ def test_gemma4_expert_prompt_combine_preserves_slot_arithmetic(rows):
 @pytest.mark.parametrize("rows,distribution", [(17, "empty"), (25, "uneven"), (31, "one_group"),
                                                (63, "uneven"), (64, "uneven"), (65, "one_group"),
                                                (129, "uneven"), (1024, "balanced")])
+@pytest.mark.parametrize("etp, experts, width", [(1, 16, 704), (2, 32, 352), (4, 64, 176)])
 @torch.inference_mode()
-def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
+def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution, etp, experts, width):
     from types import SimpleNamespace
     from tensorfold.cuda.sm70.gemma4_native import extension
     from tensorfold.families.gemma4.sm70.target import Target
 
     torch.manual_seed(79)
     device = torch.device("cuda")
-    E, D, W, slots = 64, 2816, 176, 8
+    E, D, W, slots = experts, 2816, width, 8
     target = Target.__new__(Target)
     target.c = SimpleNamespace(hidden=D, top_k=slots)
     target.w = SimpleNamespace(expert_width=W, expert_count=E)
@@ -338,7 +339,7 @@ def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
     storage = torch.full((rows, 2, D), 123.0, device=device)
     target._experts_prompt(layer, x, local, weights, storage[:, 1], rows)
     assert torch.isfinite(expected).all()
-    assert torch.equal(storage[:, 1].view(torch.int32), expected.view(torch.int32)), distribution
+    assert torch.equal(storage[:, 1].view(torch.int32), expected.view(torch.int32)), (etp, distribution)
     assert torch.all(storage[:, 0] == 123)
 
 
