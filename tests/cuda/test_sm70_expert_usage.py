@@ -50,3 +50,36 @@ def test_exact_route_counts_exclude_padding_and_warmup(layers, experts, top_k):
     torch.cuda.synchronize()
     assert torch.count_nonzero(usage.poll_snapshot()) == 0
     assert torch.equal(snapshot, expected)          # earlier copies have independent storage
+
+
+def test_batched_decode_counts_follow_replay_and_ignore_unused_bank_rows():
+    from tensorfold.cuda.sm70.expert_usage import DECODE, PREFILL, ExpertUsage
+
+    layers, rows, top_k, experts = 30, 96, 8, 128
+    usage = ExpertUsage("cuda", layers=layers, experts=experts, top_k=top_k)
+    bank = torch.empty((layers, rows, top_k), dtype=torch.int32, device="cuda")
+    staged = torch.empty_like(bank)
+    usage.count_decode_layers(bank, 0)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        bank.copy_(staged)
+    expected = torch.zeros((layers, experts), dtype=torch.int64)
+    for active in (16, 0, 65):
+        routes = torch.arange(bank.numel(), dtype=torch.int32).reshape(bank.shape)
+        routes = (routes + active) % experts
+        routes[:, 0, :2] = torch.tensor([-1, experts])
+        routes[:, active:] = 0    # would make expert zero obviously wrong if padded rows were counted
+        staged.copy_(routes)
+        graph.replay()
+        if active:
+            usage.count_decode_layers(bank, active)
+        for layer, row in enumerate(routes[:, :active].flatten(1)):
+            valid = (0 <= row) & (row < experts)
+            expected[layer] += torch.bincount(row[valid].long(), minlength=experts)
+    assert usage.request_snapshot()
+    torch.cuda.synchronize()
+    observed = usage.poll_snapshot()
+    assert torch.equal(observed[DECODE], expected)
+    assert not observed[PREFILL].any()
+    with pytest.raises(ValueError, match="row prefix"):
+        usage.count_decode_layers(bank, rows + 1)

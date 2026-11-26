@@ -210,6 +210,14 @@ class Gemma4SM70Engine:
                 raise RuntimeError("Gemma 4 SM70 requires all eight ranks on one host (control pipes)")
         # Startup runs identically on every rank (collectives), without control frames.
         self._attach(self.pad, PROMPT_ROWS + CHUNK)
+        self.decode_route_ids = None
+        if self.expert_observer is not None:
+            # Every shape uses prefixes of this one rank-zero bank. Routers
+            # write logical IDs directly. The worker consumes selected routes
+            # before the same stream can replay another shape.
+            self.decode_route_ids = torch.empty((self.layer_count, streams * self.block, self.w.config.top_k),
+                                                dtype=torch.int32, device=self.target.device)
+            self.expert_observer.usage.count_decode_layers(self.decode_route_ids, 0)
         self.shapes = {}
         modes = (MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS) if self.head is not None else (MODE_SERIAL,)
         for mode in modes:
@@ -583,16 +591,17 @@ class Gemma4SM70Engine:
         if TRACE:
             self.marks = [time.perf_counter()]
         observer = self.expert_observer
-        if observer is None:
-            shape.stage(slots, starts, anchors)
-        else:
+        sampled = False
+        if observer is not None:
             from tensorfold.cuda.sm70.expert_usage import DECODE
 
-            sampled = len(entries) if observer.sample(DECODE, may_copy=True) else 0
-            shape.stage(slots, starts, anchors, sampled_segments=sampled)
+            sampled = observer.sample(DECODE, may_copy=True)
+        shape.stage(slots, starts, anchors)
         if TRACE:
             self.marks.append(time.perf_counter())
         compact, proposals = shape.run()
+        if sampled:
+            observer.usage.count_decode_layers(self.decode_route_ids, len(entries) * shape.n)
         if TRACE:
             self.marks.append(time.perf_counter())
         rows = None

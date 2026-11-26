@@ -38,13 +38,7 @@ class Shape:
         heads = (2, engine.head.heads) if engine.head is not None else (2,)
         self.lay = Layout(t.device, self.n, count, heads)
         rows = self.lay.rows
-        self.route_mask = None
-        if engine.expert_observer is not None:
-            from tensorfold.cuda.sm70.expert_usage import DECODE
-
-            self.route_mask = np.zeros(rows, dtype=np.bool_)
-            device_mask = torch.zeros(rows, dtype=torch.bool, device=t.device)
-            self.lay.expert_usage = (engine.expert_observer.usage, DECODE, device_mask)
+        self.lay.decode_route_ids = engine.decode_route_ids
         self.ids_host = np.zeros(rows, dtype=np.int32)
         self.ids = torch.zeros(rows, dtype=torch.int64, device=t.device)
         self.host_proposals = None
@@ -70,14 +64,10 @@ class Shape:
         self.out = None
         self.local = None
 
-    def stage(self, slots, positions, anchors, *, sampled_segments=0):
+    def stage(self, slots, positions, anchors):
         self.ids_host[0::self.n] = anchors
         self.lay.stage(slots, positions, self.ids_host)
         self.lay.upload()
-        if self.route_mask is not None:
-            self.route_mask.fill(False)
-            self.route_mask[:sampled_segments * self.n] = True
-            self.lay.expert_usage[2].copy_(torch.from_numpy(self.route_mask), non_blocking=True)
 
     def _compact(self, local):
         t = self.e.target

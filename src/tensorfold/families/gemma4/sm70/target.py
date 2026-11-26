@@ -102,6 +102,7 @@ class Layout:
         self.slots = [0] * self.count
         self.positions = [0] * self.count
         self.expert_usage = None
+        self.decode_route_ids = None
 
     def seg(self, H):
         at, w = self._seg[H]
@@ -458,10 +459,14 @@ class Target:
         expert_in = self._buf("expert_in", (rows, D), xdt)
         router_in = self._buf("router_in", (rows, D))
         logits_e = self._buf("router_logits", (rows, c.experts))
-        ids_sel = self._buf("route_ids", (rows, c.top_k), torch.int32)
+        ids_bank = lay.decode_route_ids
+        if ids_bank is None:
+            ids_sel = self._buf("route_ids", (rows, c.top_k), torch.int32)
         weights_sel = self._buf("route_w", (rows, c.top_k))
         local_sel = self._buf("route_local", (rows, c.top_k), torch.int32)
         for i in range(state["next"], stop):
+            if ids_bank is not None:
+                ids_sel = ids_bank[i, :rows]
             layer = self.w.layers[i]
             n = layer.norms
             if layer.sliding:

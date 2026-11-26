@@ -14,7 +14,11 @@ _TILE = 512
 
 @triton.jit(do_not_specialize=["n_routes"])
 def _count_routes(ids, live, counts, n_routes, HAS_LIVE: tl.constexpr, TOP_K: tl.constexpr,
-                  EXPERTS: tl.constexpr, TILE: tl.constexpr):
+                  EXPERTS: tl.constexpr, TILE: tl.constexpr, LAYER_STRIDE: tl.constexpr = 0):
+    if LAYER_STRIDE:
+        layer = tl.program_id(1)
+        ids += layer * LAYER_STRIDE
+        counts += layer * EXPERTS
     route = tl.program_id(0).to(tl.int64) * TILE + tl.arange(0, TILE)
     valid = route < n_routes
     if HAS_LIVE:
@@ -67,6 +71,22 @@ class ExpertUsage:
                 ids, ids if live is None else live, self.counts[phase, layer], n_routes, live is not None,
                 self.top_k, self.experts, _TILE, **COMPILER_OPTIONS,
             )
+
+    def count_decode_layers(self, ids, active_rows: int) -> None:
+        """Count the populated row prefix of every layer in one launch after decode replay.
+
+        The shared decode stream orders this launch before any shape reuses the ID bank.
+        Zero rows warms the kernel with all loads and atomic updates masked.
+        """
+        if (ids.ndim != 3 or ids.shape[0] != self.layers or ids.shape[1] < 1 or ids.shape[2] != self.top_k
+                or ids.device != self.counts.device or ids.dtype != torch.int32 or not ids.is_contiguous()
+                or type(active_rows) is not int or not 0 <= active_rows <= ids.shape[1]):
+            raise ValueError("decode route counts require a contiguous int32 [layers, rows, top_k] bank and a row prefix")
+        routes = active_rows * self.top_k
+        _count_routes[(max(1, triton.cdiv(routes, _TILE)), self.layers)](
+            ids, ids, self.counts[DECODE], routes, False, self.top_k, self.experts, _TILE,
+            ids.shape[1] * self.top_k, **COMPILER_OPTIONS,
+        )
 
     def request_snapshot(self) -> bool:
         """Queue a copy and reset, or retain counts if a copy is already pending."""
