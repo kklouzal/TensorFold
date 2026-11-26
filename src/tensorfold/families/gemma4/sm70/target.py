@@ -456,33 +456,43 @@ class Target:
 
     @torch.inference_mode()
     def layers_pair(self, states: tuple[dict, dict]) -> None:
-        """Run each ordinary layer twice with one layer's shared expert weights.
+        """Share one weight bank across the independent prompt segments.
 
-        The final FP32 norm is shared scratch and is borrowed only until the other
-        state advances. Paired nonfinal chunks consume the separate retained taps.
+        The final FP32 norm is borrowed only until the other segment finishes.
+        Paired nonfinal chunks retain independent taps and need no logits.
         """
+        first, second = states
+        rows, D = first["rows"], self.c.hidden
+        scratch = self._layer_buffers(first)
+        red, expert_in, router_in, local, weights, *_ = scratch
+        first_input = self._buf("pair_expert_in", (rows, D), torch.float16)
+        first_local = self._buf("pair_route_local", (rows, self.c.top_k), torch.int32)
+        first_weights = self._buf("pair_route_w", (rows, self.c.top_k))
         for i, layer in enumerate(self.w.layers):
-            weights16 = self._expert_prompt_weights(layer)
-            for state in states:
-                self.layers(state, i + 1, weights16=weights16)
+            self._layer_prelude(first, i, layer, scratch, first_input, first_local, first_weights, red[:, 0])
+            # The second router's GEMM has consumed router_in before its dense
+            # projection writes the FP32 result there. Keep A in ordinary RED.
+            self._layer_prelude(second, i, layer, scratch, expert_in, local, weights, router_in)
+            gu16 = self._expert_prompt_gu(layer)
+            first_act = self._expert_prompt_up(layer, first_input, first_local, rows, gu16)
+            second_act = self._expert_prompt_up(layer, expert_in, local, rows, gu16)
+            dn16 = self._expert_prompt_dn(layer)
+            self._expert_prompt_down(layer, first_act, first_local, first_weights, red[:, 1], dn16)
+            del first_act
+            self._layer_finish(first, i, layer, red)
+            first["next"] = i + 1
+            # RED A and its tail have submitted all reads. Restore B's
+            # dense column into the same strided, collective-ready RED.
+            red[:, 0].copy_(router_in)
+            self._expert_prompt_down(layer, second_act, local, weights, red[:, 1], dn16)
+            del second_act
+            self._layer_finish(second, i, layer, red)
+            second["next"] = i + 1
 
-    @torch.inference_mode()
-    def layers(self, state: dict, stop: int, marks=None, *, weights16=None) -> None:
-        """Advance ``state`` through layers [state['next'], ``stop``). ``marks``: a list that receives (first layer,
-        [CUDA event at entry, one after each layer]) (the leader's per-layer cost measurement), or None."""
-        lay, rows, prompt, xdt = state["lay"], state["rows"], state["prompt"], state["xdt"]
-        if prompt and lay.count != 1:
-            raise ValueError("Gemma 4 prompt layers require one segment")
-        if weights16 is not None and (not prompt or stop != state["next"] + 1):
-            raise ValueError("shared expert weights belong to exactly one prompt layer")
-        pool = self.pool
-        c, ext = self.c, self.ext
+    def _layer_buffers(self, state):
+        rows, xdt = state["rows"], state["xdt"]
+        c = self.c
         D = c.hidden
-        if marks is not None:
-            events = [torch.cuda.Event(enable_timing=True)]
-            events[0].record()
-            marks.append((state["next"], events))
-        h, x, tap_out = state["h"], state["x"], state["taps"]
         red = self._buf("red", (rows, 2, D))
         o_red = self._buf("o_red", (rows, D))
         dense_in = self._buf("dense_in", (rows, D), xdt)
@@ -492,55 +502,92 @@ class Target:
         ids_sel = self._buf("route_ids", (rows, c.top_k), torch.int32)
         weights_sel = self._buf("route_w", (rows, c.top_k))
         local_sel = self._buf("route_local", (rows, c.top_k), torch.int32)
+        return red, expert_in, router_in, local_sel, weights_sel, o_red, dense_in, logits_e, ids_sel
+
+    def _layer_prelude(self, state, i, layer, scratch, expert_in, local_sel, weights_sel, dense_out):
+        _, _, router_in, _, _, o_red, dense_in, logits_e, ids_sel = scratch
+        lay, rows, prompt, xdt = state["lay"], state["rows"], state["prompt"], state["xdt"]
+        pool, c, ext = self.pool, self.c, self.ext
+        D, h, x, n = c.hidden, state["h"], state["x"], layer.norms
+        if layer.sliding:
+            si = self._layer_index[i]
+            d, kt, vt, pt, fmt = c.head_dim, pool.sk_tab[si], pool.sv_tab[si], pool.sp_tab[si], 0
+            inv, ring, window, slots = self.inverse["sliding"], self.ring, c.window, self.ring
+        else:
+            fi = self._layer_index[i]
+            d, kt, vt, pt, fmt = c.global_head_dim, pool.fk_tab[fi], pool.fv_tab[fi], None, pool.fmt
+            inv, ring, window = self.inverse["full"], 0, 0
+            # Decode/verify rows span the largest capacity, eager or graph: the split partition (keys per
+            # split) is then fixed, so every forward of a segment shape is bitwise equal; splits wholly after
+            # every query exit at once. Prompt chunks span their own keys.
+            slots = -(-(lay.positions[0] + lay.n) // CHUNK) * CHUNK if prompt else self.alloc
+        proj_n = layer.qkv.n
+        if prompt:
+            proj = self._matmul_prompt(x, layer.qkv)
+        else:
+            proj = self._buf("proj", (rows, proj_n))
+            self._project(x, rows, layer.qkv, proj_n, proj, proj_n, False)
+        q = self._buf("q", (rows, 2, d), torch.float16)
+        ext.qkv_prep(proj, rows, 2, d, 1 if layer.sliding else 0, n["q"], n["k"], inv, lay.row_pos, lay.row_slot,
+                     q, kt, vt, pt, ring, c.eps, fmt)
+        att = self._buf("att", (rows, 2 * d), xdt)
+        self._attention(q, lay, 2, d, kt, vt, pt, slots, window, att, fmt=fmt)
+        if prompt:
+            self._matmul_prompt(att, layer.o, o_red)
+        else:
+            self._project(att, rows, layer.o, D, o_red, D, False)
+        o_src, o_world = self._reduce(o_red, "o_parts", prompt)
+        ext.attn_tail(o_src, rows, o_world, rows * D, h, n["post_attn"], n["pre_ff"], n["pre_ff2"], n["router_scale"],
+                      self.router_root, c.eps, dense_in, expert_in, router_in)
+        # routing (identical on every rank)
+        if prompt:
+            torch.mm(router_in, layer.router.float().t(), out=logits_e)
+            ext.route(logits_e, rows, c.experts, c.top_k, n["expert_scale"], self.w.expert_first,
+                      self.w.expert_count, ids_sel, weights_sel, local_sel)
+        else:
+            ext.router(router_in, rows, layer.router, c.experts, D, logits_e, self.router_counter, c.top_k,
+                       n["expert_scale"], self.w.expert_first, self.w.expert_count, ids_sel, weights_sel,
+                       local_sel)
+        width = self.w.dense_width
+        if prompt:
+            gu = self._matmul_prompt(dense_in, layer.gate_up)
+            act = (torch.nn.functional.gelu(gu[:, :width], approximate="tanh") * gu[:, width:]).half()
+            dense_out.copy_(self._matmul_prompt(act, layer.down))
+
+    def _layer_finish(self, state, i, layer, red):
+        rows, prompt = state["rows"], state["prompt"]
+        c, ext = self.c, self.ext
+        D, h, x, tap_out, n = c.hidden, state["h"], state["x"], state["taps"], layer.norms
+        red_src, red_world = self._reduce(red, "red_parts", prompt)
+        following = self.w.layers[i + 1].norms["input"] if i + 1 < len(self.w.layers) else self.w.norm
+        tap = None
+        if tap_out is not None and i in self.tap_layers:
+            tap = tap_out[:, self.tap_layers.index(i)]
+        if i + 1 == len(self.w.layers) and prompt:   # the head reads the final norm in FP32 on both paths
+            x = state["x"] = self._buf("x_final", (rows, D))
+        ext.ffn_tail(red_src, rows, red_world, rows * 2 * D, h, n["post_ff1"], n["post_ff2"], n["post_ff"],
+                     n["scalar"], following, c.eps, x, tap)
+
+    @torch.inference_mode()
+    def layers(self, state: dict, stop: int, marks=None) -> None:
+        """Advance a singleton prompt or decode state through its ordinary layers."""
+        lay, rows, prompt = state["lay"], state["rows"], state["prompt"]
+        if prompt and lay.count != 1:
+            raise ValueError("Gemma 4 prompt layers require one segment")
+        if marks is not None:
+            events = [torch.cuda.Event(enable_timing=True)]
+            events[0].record()
+            marks.append((state["next"], events))
+        c, ext = self.c, self.ext
+        D, width = c.hidden, self.w.dense_width
+        scratch = self._layer_buffers(state)
+        red, expert_in, _, local_sel, weights_sel, _, dense_in, _, _ = scratch
+        dense_out, routed_out = red[:, 0], red[:, 1]
         for i in range(state["next"], stop):
             layer = self.w.layers[i]
-            n = layer.norms
-            if layer.sliding:
-                si = self._layer_index[i]
-                d, kt, vt, pt, fmt = c.head_dim, pool.sk_tab[si], pool.sv_tab[si], pool.sp_tab[si], 0
-                inv, ring, window, slots = self.inverse["sliding"], self.ring, c.window, self.ring
-            else:
-                fi = self._layer_index[i]
-                d, kt, vt, pt, fmt = c.global_head_dim, pool.fk_tab[fi], pool.fv_tab[fi], None, pool.fmt
-                inv, ring, window = self.inverse["full"], 0, 0
-                # Decode/verify rows span the largest capacity, eager or graph: the split partition (keys per
-                # split) is then fixed, so every forward of a segment shape is bitwise equal; splits wholly after
-                # every query exit at once. Prompt chunks span their own keys.
-                slots = -(-(lay.positions[0] + lay.n) // CHUNK) * CHUNK if prompt else self.alloc
-            proj_n = layer.qkv.n
+            self._layer_prelude(state, i, layer, scratch, expert_in, local_sel, weights_sel, dense_out)
             if prompt:
-                proj = self._matmul_prompt(x, layer.qkv)
-            else:
-                proj = self._buf("proj", (rows, proj_n))
-                self._project(x, rows, layer.qkv, proj_n, proj, proj_n, False)
-            q = self._buf("q", (rows, 2, d), torch.float16)
-            ext.qkv_prep(proj, rows, 2, d, 1 if layer.sliding else 0, n["q"], n["k"], inv, lay.row_pos, lay.row_slot,
-                         q, kt, vt, pt, ring, c.eps, fmt)
-            att = self._buf("att", (rows, 2 * d), xdt)
-            self._attention(q, lay, 2, d, kt, vt, pt, slots, window, att, fmt=fmt)
-            if prompt:
-                self._matmul_prompt(att, layer.o, o_red)
-            else:
-                self._project(att, rows, layer.o, D, o_red, D, False)
-            o_src, o_world = self._reduce(o_red, "o_parts", prompt)
-            ext.attn_tail(o_src, rows, o_world, rows * D, h, n["post_attn"], n["pre_ff"], n["pre_ff2"], n["router_scale"],
-                          self.router_root, c.eps, dense_in, expert_in, router_in)
-            dense_out, routed_out = red[:, 0], red[:, 1]
-            width = self.w.dense_width
-            # routing (identical on every rank)
-            if prompt:
-                torch.mm(router_in, layer.router.float().t(), out=logits_e)
-                ext.route(logits_e, rows, c.experts, c.top_k, n["expert_scale"], self.w.expert_first,
-                          self.w.expert_count, ids_sel, weights_sel, local_sel)
-            else:
-                ext.router(router_in, rows, layer.router, c.experts, D, logits_e, self.router_counter, c.top_k,
-                           n["expert_scale"], self.w.expert_first, self.w.expert_count, ids_sel, weights_sel,
-                           local_sel)
-            if prompt:
-                gu = self._matmul_prompt(dense_in, layer.gate_up)
-                act = (torch.nn.functional.gelu(gu[:, :width], approximate="tanh") * gu[:, width:]).half()
-                dense_out.copy_(self._matmul_prompt(act, layer.down))
-                self._experts_prompt(layer, expert_in, local_sel, weights_sel, routed_out, rows, weights16=weights16)
+                self._experts_prompt(layer, expert_in, local_sel, weights_sel, routed_out, rows)
             else:
                 act = self._buf("dense_act", (rows, width))
                 self._project(dense_in, rows, layer.gate_up, width, act, width, True)
@@ -552,15 +599,7 @@ class Target:
                                      eg.rowmul, ew, D, eact)
                 ext.w4_expert_down(eact, rows, c.top_k, local_sel, weights_sel, ed.codes, ed.scales, ed.rowmul,
                                    D, ew, routed_out, 2 * D)
-            red_src, red_world = self._reduce(red, "red_parts", prompt)
-            following = self.w.layers[i + 1].norms["input"] if i + 1 < len(self.w.layers) else self.w.norm
-            tap = None
-            if tap_out is not None and i in self.tap_layers:
-                tap = tap_out[:, self.tap_layers.index(i)]
-            if i + 1 == len(self.w.layers) and prompt:   # the head reads the final norm in FP32 on both paths
-                x = state["x"] = self._buf("x_final", (rows, D))
-            ext.ffn_tail(red_src, rows, red_world, rows * 2 * D, h, n["post_ff1"], n["post_ff2"], n["post_ff"],
-                         n["scalar"], following, c.eps, x, tap)
+            self._layer_finish(state, i, layer, red)
             if marks is not None:
                 events.append(torch.cuda.Event(enable_timing=True))
                 events[-1].record()
@@ -581,21 +620,20 @@ class Target:
                                self.c.softcap)
         return out, state["taps"]
 
-    def _expert_prompt_weights(self, layer):
+    def _expert_prompt_gu(self, layer):
         E, ew, D = self.w.expert_count, self.w.expert_width, self.c.hidden
-        eg, ed = layer.experts_gate_up, layer.experts_down
-        gu16 = self._buf("e_gu16", (E, 2 * ew, D), torch.float16)
-        dn16 = self._buf("e_dn16", (E, D, ew), torch.float16)
-        self.ext.w4_dequant(eg.codes, eg.scales, E * 2 * ew, D, gu16)
-        self.ext.w4_dequant(ed.codes, ed.scales, E * D, ew, dn16)
-        return gu16, dn16
+        gu16 = self._buf("dequant", (E, 2 * ew, D), torch.float16)
+        self.ext.w4_dequant(layer.experts_gate_up.codes, layer.experts_gate_up.scales, E * 2 * ew, D, gu16)
+        return gu16
 
-    def _experts_prompt(self, layer, x16, local, weights, out, rows, *, weights16=None):
-        """Prompt experts: one batch for short chunks, otherwise groups of sixteen.
+    def _expert_prompt_dn(self, layer):
+        E, ew, D = self.w.expert_count, self.w.expert_width, self.c.hidden
+        dn16 = self._buf("dequant", (E, D, ew), torch.float16)
+        self.ext.w4_dequant(layer.experts_down.codes, layer.experts_down.scales, E * D, ew, dn16)
+        return dn16
 
-        One host count read per layer prepares bounded group geometry. Original expert IDs and stable
-        within-expert pair order survive packing; the final combine remains in original top-k slot order.
-        """
+    def _expert_prompt_up(self, layer, x16, local, rows, gu16=None):
+        """Pack one segment and retain only its activated half-precision groups."""
         c = self.c
         ew = self.w.expert_width
         D = c.hidden
@@ -632,11 +670,10 @@ class Target:
         index = torch.full((packed_rows,), rows, dtype=torch.long, device=self.device)   # pad -> zero row
         index[dest] = order // c.top_k
         padded = torch.cat([x16, x16.new_zeros((1, D))]).index_select(0, index)
-        eg, ed = layer.experts_gate_up, layer.experts_down
-        gu16, dn16 = self._expert_prompt_weights(layer) if weights16 is None else weights16
-        # Keep one output allocation, with no group-output concatenation. If this rank has no pairs,
-        # a positive dummy extent satisfies the native boundary; every map entry is -1 so none is read.
-        y = torch.empty((max(packed_rows, 1), D), dtype=torch.float32, device=self.device)
+        if gu16 is None:
+            gu16 = self._expert_prompt_gu(layer)
+        eg = layer.experts_gate_up
+        activated = []
         for first, end, width, base in groups:
             if not width:
                 continue
@@ -645,13 +682,24 @@ class Target:
             gu = torch.bmm(x_group, gu16[first:end].transpose(1, 2), out_dtype=torch.float32)
             gu.mul_(eg.rowmul[first:end, None, :])
             act = (torch.nn.functional.gelu(gu[..., :ew], approximate="tanh") * gu[..., ew:]).half()
-            torch.bmm(act, dn16[first:end].transpose(1, 2), out_dtype=torch.float32,
-                      out=y[base:stop].view(end - first, width, D))
-            del gu, act  # same-stream allocator reuse bounds intermediates to one group
-        # Each retained original pair occurs once in order; dest is in [0, packed_rows).
-        # Missing local pairs stay -1. Gather directly into the slot-ordered sum instead
-        # of materializing [rows, top_k, D] and a separate tensor for every arithmetic step.
+            activated.append((first, end, width, base, stop, act))
+            del x_group, gu, act
+        del padded
+        # Each retained pair occurs once in original order. Nonlocal pairs
+        # stay -1, so the combine never observes padding or its dummy output.
         pair_dest = torch.full((pairs,), -1, dtype=torch.int64, device=self.device)
         pair_dest[order] = dest
-        self.ext.expert_prompt_combine(y, pair_dest.view(rows, c.top_k), weights,
-                                      local, ed.rowmul, out)
+        return activated, max(packed_rows, 1), pair_dest.view(rows, c.top_k)
+
+    def _expert_prompt_down(self, layer, prepared, local, weights, out, dn16):
+        activated, packed_rows, pair_dest = prepared
+        D = self.c.hidden
+        y = torch.empty((packed_rows, D), dtype=torch.float32, device=self.device)
+        for first, end, width, base, stop, act in activated:
+            torch.bmm(act, dn16[first:end].transpose(1, 2), out_dtype=torch.float32,
+                      out=y[base:stop].view(end - first, width, D))
+        self.ext.expert_prompt_combine(y, pair_dest, weights, local, layer.experts_down.rowmul, out)
+
+    def _experts_prompt(self, layer, x16, local, weights, out, rows):
+        prepared = self._expert_prompt_up(layer, x16, local, rows)
+        self._expert_prompt_down(layer, prepared, local, weights, out, self._expert_prompt_dn(layer))

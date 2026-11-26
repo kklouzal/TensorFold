@@ -136,15 +136,12 @@ def test_target_rejects_out_of_scope_pair_before_tensor_operations(slot, positio
         target.begin_pair(first, second, taps=False)
 
 
-def test_prompt_layers_refuse_a_combined_layout_and_multiple_layers_with_shared_weights():
+def test_prompt_layers_refuse_a_combined_layout():
     target = Target.__new__(Target)
     rows = PROMPT_ROWS
     state = {"lay": Layout("cpu", rows, 2), "rows": 2 * rows, "prompt": True, "xdt": torch.float16, "next": 0}
     with pytest.raises(ValueError, match="require one segment"):
         target.layers(state, 1)
-    state |= {"lay": Layout("cpu", rows, 1), "rows": rows}
-    with pytest.raises(ValueError, match="exactly one prompt layer"):
-        target.layers(state, 2, weights16=object())
 
 
 @torch.inference_mode()
@@ -152,8 +149,8 @@ def test_pair_owns_disjoint_state_and_reuses_native_weights_per_layer():
     rows, hidden = PROMPT_ROWS, 16
     target = Target.__new__(Target)
     target.prompt_rows, target.device, target._scratch, target.frozen = rows, "cpu", {}, False
-    target.c, target.tap_layers, target.embed_scale = SimpleNamespace(hidden=hidden, eps=1e-5), (0,), 1.0
-    layers = [SimpleNamespace(norms={"input": object()}) for _ in range(2)]
+    target.c, target.tap_layers, target.embed_scale = SimpleNamespace(hidden=hidden, eps=1e-5, experts=16, top_k=4), (0,), 1.0
+    layers = [SimpleNamespace(index=i, norms={"input": object()}) for i in range(2)]
     target.w = SimpleNamespace(layers=layers, embed=object())
     observed = []
 
@@ -180,21 +177,58 @@ def test_pair_owns_disjoint_state_and_reuses_native_weights_per_layer():
         assert a.data_ptr() + a.numel() * a.element_size() == b.data_ptr()
     for name in ("h", "x"):
         assert [state[name][0, 0].item() for state in states] == [3, 7]
-    weights = [object(), object()]
+    markers = []
+    gu, dn = object(), object()
 
-    def expand(layer):
-        i = layers.index(layer)
-        observed.append(("weights", i))
-        return weights[i]
+    def prelude(state, i, layer, scratch, expert_in, local, weights, dense_out):
+        slot = state["lay"].slots[0]
+        assert i == layer.index == state["next"]
+        value = 10 * i + slot + 1
+        assert dense_out.data_ptr() == (scratch[0][:, 0] if slot == 0 else scratch[2]).data_ptr()
+        expert_in.fill_(value)
+        local.fill_(slot)
+        weights.fill_(value)
+        dense_out.fill_(value)
+        markers.append(("prelude", i, slot))
 
-    def advance(state, stop, *, weights16):
-        assert stop == state["next"] + 1 and weights16 is weights[stop - 1]
-        state["next"] = stop
-        observed.append(("layer", stop, state["lay"].slots[0]))
+    def gate(layer):
+        markers.append(("gu", layer.index))
+        return gu
 
-    target._expert_prompt_weights, target.layers = expand, advance
+    def activate(layer, expert_in, local, bank_rows, bank):
+        assert bank_rows == rows and bank is gu
+        slot = local[0, 0].item()
+        value = 10 * layer.index + slot + 1
+        assert torch.all(expert_in == value)
+        markers.append(("activate", layer.index, slot))
+        return slot, value
+
+    def expand_down(layer):
+        markers.append(("dn", layer.index))
+        return dn
+
+    def down(layer, prepared, local, weights, output, bank):
+        slot, value = prepared
+        assert bank is dn and torch.all(local == slot) and torch.all(weights == value)
+        assert output.shape == (rows, hidden) and output.stride() == (2 * hidden, 1)
+        output.fill_(-value)
+        markers.append(("down", layer.index, slot))
+
+    def finish(state, i, layer, red):
+        slot = state["lay"].slots[0]
+        value = 10 * i + slot + 1
+        assert i == layer.index == state["next"]
+        assert red.is_contiguous() and torch.all(red[:, 0] == value) and torch.all(red[:, 1] == -value)
+        markers.append(("finish", i, slot))
+        red.fill_(-100)   # model in-place collective overwrite, including the dense column
+
+    target._layer_prelude, target._layer_finish = prelude, finish
+    target._expert_prompt_gu, target._expert_prompt_up = gate, activate
+    target._expert_prompt_dn, target._expert_prompt_down = expand_down, down
     target.layers_pair(states)
-    assert observed[-6:] == [
-        ("weights", 0), ("layer", 1, 0), ("layer", 1, 1),
-        ("weights", 1), ("layer", 2, 0), ("layer", 2, 1),
-    ]
+    assert [state["next"] for state in states] == [2, 2]
+    for i in range(2):
+        assert markers[i * 10:(i + 1) * 10] == [
+            ("prelude", i, 0), ("prelude", i, 1), ("gu", i), ("activate", i, 0), ("activate", i, 1),
+            ("dn", i), ("down", i, 0), ("finish", i, 0), ("down", i, 1), ("finish", i, 1),
+        ]
