@@ -1,9 +1,15 @@
 """Rank-ordered greedy decisions from the SM70 eight-shard score packet."""
 
+import os
+
 import triton
 import triton.language as tl
 
 from .triton_options import COMPILER_OPTIONS
+
+
+# Triton 3.2's interpreter has no PTX option and uses the same kernel body.
+_LAUNCH_OPTIONS = {} if os.environ.get("TRITON_INTERPRET") == "1" else COMPILER_OPTIONS
 
 
 @triton.jit(do_not_specialize=["packet", "decisions", "rows"])
@@ -32,4 +38,4 @@ def finish_tp8_packet(packet, decisions):
     A decision of -1 retains the full request's invalid-score check.
     """
     rows = packet.shape[1]
-    _finish_tp8_packet[(triton.cdiv(rows, 4),)](packet, decisions, rows, num_warps=1, **COMPILER_OPTIONS)
+    _finish_tp8_packet[(triton.cdiv(rows, 4),)](packet, decisions, rows, num_warps=1, **_LAUNCH_OPTIONS)
