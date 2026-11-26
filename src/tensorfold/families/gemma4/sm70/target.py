@@ -35,6 +35,11 @@ CHUNK = 256                 # attention key chunk (native AC)
 BULK_REDUCE_ROWS = {"o_parts": 16, "red_parts": 8}
 
 
+def remap_expert_routes(expert_to_local: torch.Tensor, ids: torch.Tensor, local: torch.Tensor) -> None:
+    """Replace contiguous ownership with the loaded placement, preserving logical picks and slot order."""
+    torch.index_select(expert_to_local, 0, ids.view(-1), out=local.view(-1))
+
+
 class AllReduce:
     """In-place FP32 sum over the cohort via the communicator's NCCL handle (no comm.py change)."""
 
@@ -499,6 +504,8 @@ class Target:
                 ext.router(router_in, rows, layer.router, c.experts, D, logits_e, self.router_counter, c.top_k,
                            n["expert_scale"], self.w.expert_first, self.w.expert_count, ids_sel, weights_sel,
                            local_sel)
+            if layer.expert_to_local is not None:
+                remap_expert_routes(layer.expert_to_local, ids_sel, local_sel)
             if prompt:
                 gu = self._matmul_prompt(dense_in, layer.gate_up)
                 act = (torch.nn.functional.gelu(gu[:, :width], approximate="tanh") * gu[:, width:]).half()

@@ -47,7 +47,8 @@ class ExpertTransferPlan:
     rounds: tuple[tuple[ExpertSwap, ...], ...]
 
 
-def _validate(placement, *, label, layers, experts):
+def validate_expert_placement(placement: Placement, *, label: str, layers: int, experts: int) -> None:
+    """Refuse mutable, incomplete or out-of-range global expert slot maps."""
     if type(placement) is not tuple or len(placement) != layers:
         raise ValueError(f"{label} placement must contain {layers} immutable layer rows")
     expected = set(range(experts))
@@ -92,8 +93,8 @@ def plan_expert_transfers(current: Placement, proposed: Placement, *, etp: int) 
     if not experts or experts % groups:
         raise ValueError("expert count must divide evenly across EP groups")
     layers = len(current)
-    _validate(current, label="current", layers=layers, experts=experts)
-    _validate(proposed, label="proposed", layers=layers, experts=experts)
+    validate_expert_placement(current, label="current", layers=layers, experts=experts)
+    validate_expert_placement(proposed, label="proposed", layers=layers, experts=experts)
     group_slots = experts // groups
     last_round = [-1] * groups
     rounds = []

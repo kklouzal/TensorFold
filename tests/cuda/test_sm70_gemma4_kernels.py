@@ -590,3 +590,92 @@ def test_gemma4_attention_segments_equal_single_stream_calls(D, n, ring):
         ext.attn(q[g * n:(g + 1) * n].reshape(-1, D).contiguous(), H, D, tab(ks[g]), tab(vs[g]),
                  tab(ps[g]) if ring else None, one, t1, small, S, window, 0, 1.0, chunks, splits, po1, pm1, pl1, ref, 0)
         assert torch.equal(out[g * n * H:(g + 1) * n * H].view(torch.int32), ref.view(torch.int32))
+
+
+@pytest.mark.parametrize("etp,width", [(1, 704), (2, 352), (4, 176)])
+@pytest.mark.parametrize("fused", [False, True])
+def test_expert_placement_preserves_logical_routing_and_routed_sum(etp, width, fused):
+    from tensorfold.cuda.expert_transfer import local_expert_layout
+    from tensorfold.cuda.sm70.gemma4_native import extension
+    from tensorfold.families.gemma4.sm70.target import remap_expert_routes
+
+    torch.manual_seed(2223)
+    device = torch.device("cuda")
+    ext = extension()
+    experts, slots, rows, hidden = 128, 8, 6, 32
+    group_slots = experts // (8 // etp)
+    logical = [0, group_slots, 1, group_slots + 1, 2, group_slots + 2, 3, group_slots + 3]
+    logits_ref = torch.full((rows, experts), -10.0)
+    logits_ref[:, logical] = torch.arange(slots, 0, -1, dtype=torch.float32)
+    # One exact product per router dot places the fused and unfused checks at the same picks.
+    router_in = torch.zeros(rows, hidden, device=device)
+    router_in[:, 0] = 1
+    router_weights = torch.zeros(experts, hidden, dtype=torch.bfloat16, device=device)
+    router_weights[:, 0] = logits_ref[0].to(device)
+    scales = torch.linspace(0.5, 1.5, experts).bfloat16().to(device)
+    logits = logits_ref.to(device)
+    counter = torch.zeros(3, dtype=torch.int32, device=device)
+    expert_in = torch.randn(rows, hidden, device=device)
+    gate_up = [rand_packed(2 * width, hidden) for _ in range(2 * group_slots)]
+    down = [rand_packed(hidden, width) for _ in range(2 * group_slots)]
+
+    def bank(items, selected):
+        return [torch.stack(parts).to(device) for parts in zip(*(items[e] for e in selected), strict=True)]
+
+    def compute(owner, placement, *, capture=False):
+        first = owner * group_slots
+        layout = local_expert_layout(placement, owner=owner, group_slots=group_slots)
+        selected, lookup = ((range(first, first + group_slots), None) if layout is None else layout)
+        mapping = None if lookup is None else torch.tensor(lookup, dtype=torch.int32, device=device)
+        packed_gate, packed_down = bank(gate_up, selected), bank(down, selected)
+        ids = torch.empty((rows, slots), dtype=torch.int32, device=device)
+        weights = torch.empty((rows, slots), device=device)
+        local = torch.empty_like(ids)
+        act = torch.empty((rows * slots, width), device=device)
+        partial = torch.empty((rows, hidden), device=device)
+
+        def launch():
+            if fused:
+                ext.router(router_in, rows, router_weights, experts, hidden, logits, counter, slots,
+                           scales, first, group_slots, ids, weights, local)
+            else:
+                ext.route(logits, rows, experts, slots, scales, first, group_slots, ids, weights, local)
+            if mapping is not None:
+                remap_expert_routes(mapping, ids, local)
+            ext.w4_expert_gateup(expert_in, rows * slots, slots, local, *packed_gate, width, hidden, act)
+            ext.w4_expert_down(act, rows, slots, local, weights, *packed_down, hidden, width, partial, hidden)
+
+        launch()
+        if capture:
+            torch.cuda.synchronize()
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                launch()
+            graph.replay()
+            graph.replay()
+        expected_local = [selected.index(expert) if expert in selected else -1 for expert in logical]
+        assert ids.tolist() == [logical] * rows
+        assert local.tolist() == [expected_local] * rows
+        assert torch.count_nonzero(counter).item() == 0
+        return weights.cpu(), partial.cpu()
+
+    current = tuple(range(experts))
+    placement = list(current)
+    placement[0], placement[group_slots + 1] = placement[group_slots + 1], placement[0]
+    placement[1], placement[2] = placement[2], placement[1]
+    placement = tuple(placement)
+    original, original0 = compute(0, current)
+    _, original1 = compute(1, current)
+    moved, moved0 = compute(0, placement, capture=True)
+    _, moved1 = compute(1, placement, capture=True)
+    assert torch.equal(moved, original)
+    assert not torch.equal(original0, moved0)
+
+    expected = torch.zeros(rows, hidden, dtype=torch.float64)
+    x = expert_in.cpu().double()
+    for slot, expert in enumerate(logical):
+        projected = x @ dequant(*gate_up[expert]).T
+        active = torch.nn.functional.gelu(projected[:, :width], approximate="tanh") * projected[:, width:]
+        expected += original[:, slot, None].double() * (active @ dequant(*down[expert]).T)
+    check("original expert ownership", original0 + original1, expected, 1e-5)
+    check("moved expert ownership", moved0 + moved1, expected, 1e-5)

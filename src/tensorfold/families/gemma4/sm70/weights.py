@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tensorfold.cuda.expert_transfer import Placement, local_expert_layout, validate_expert_placement
+
 from ..cuda.weights import Config
 from ..cuda.nvfp4_weights import CT_PREFIX, validate_headers
 
@@ -83,6 +85,7 @@ class Layer:
     experts_down: Packed      # [local experts, hidden, lane width/2]
     router: Any
     norms: dict = field(default_factory=dict)
+    expert_to_local: Any = None  # int32[experts], -1 for a logical expert owned by another EP group
 
 
 @dataclass
@@ -106,6 +109,8 @@ class RankWeights:
             for p in (layer.qkv, layer.o, layer.gate_up, layer.down, layer.experts_gate_up, layer.experts_down):
                 total += p.nbytes()
             total += layer.router.numel() * 2
+            if layer.expert_to_local is not None:
+                total += layer.expert_to_local.numel() * layer.expert_to_local.element_size()
         return total
 
 
@@ -118,7 +123,7 @@ def _check_scales(tensor, name):
 
 
 def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
-         expert_tensor_parallel_size: int = DEFAULT_ETP) -> RankWeights:
+         expert_tensor_parallel_size: int = DEFAULT_ETP, expert_placement: Placement | None = None) -> RankWeights:
     import torch
     from tensorfold.checkpoint_metadata import read_config, read_json
     from tensorfold.cuda.direct_read import SafeTensors
@@ -142,6 +147,8 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
     if (c.hidden, c.heads, c.kv_heads, c.global_kv_heads, c.head_dim, c.global_head_dim, c.experts, c.top_k,
             c.moe_width) != (2816, 16, 8, 2, 256, 512, 128, 8, 704):
         raise ValueError("Gemma 4 SM70 TP8 layout is prepared for the 26B-A4B geometry")
+    if expert_placement is not None:
+        validate_expert_placement(expert_placement, label="Gemma 4", layers=c.layers, experts=c.experts)
     dev = torch.device(device)
     scalars = {}
 
@@ -177,6 +184,7 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
     split = dense_split(c.intermediate, world)
     d_off, d_width = split[rank]
     first, count, e_off, ew = expert_slice(c.experts, c.moe_width, rank, etp)
+    canonical_experts = range(first, first + count)
     layers = []
     for i in range(c.layers):
         p = f"{CT_PREFIX}layers.{i}."
@@ -195,8 +203,15 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
         gate_up = pack([part(p + "mlp.gate_proj", rows=(d_off, d_off + d_width)),
                         part(p + "mlp.up_proj", rows=(d_off, d_off + d_width))])
         down = pack([part(p + "mlp.down_proj", cols=(d_off, d_off + d_width))])
+        layout = (None if expert_placement is None else
+                  local_expert_layout(expert_placement[i], owner=rank // etp, group_slots=count))
+        if layout is None:
+            selected, expert_to_local = canonical_experts, None
+        else:
+            selected, local = layout
+            expert_to_local = torch.tensor(local, dtype=torch.int32, device=dev)
         egu, edown = [], []
-        for e in range(first, first + count):
+        for e in selected:
             q = f"{p}experts.{e}."
             g = part(q + "gate_proj", rows=(e_off, e_off + ew))
             u = part(q + "up_proj", rows=(e_off, e_off + ew))
@@ -213,7 +228,7 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
                           ("expert_scale", "router.per_expert_scale"), ("scalar", "layer_scalar")):
             norms[key] = cpu(p + name).to(dev).contiguous()
         layers.append(Layer(sliding, qkv, o, gate_up, down, pack(egu, stack=True), pack(edown, stack=True),
-                            cpu(p + "router.proj.weight").to(dev).contiguous(), norms))
+                            cpu(p + "router.proj.weight").to(dev).contiguous(), norms, expert_to_local))
     embed = cpu(CT_PREFIX + "embed_tokens.weight").to(dev).contiguous()
     norm = cpu(CT_PREFIX + "norm.weight").to(dev).contiguous()
     reader.close()
