@@ -89,6 +89,9 @@ def _balanced_swap(placement, loads, groups):
     for left, right in combinations(range(groups), 2):
         outside = tuple(max((value for group, value in enumerate(phase) if group not in (left, right)), default=0)
                         for phase in totals)
+        if outside == worst:
+            # A swap cannot improve any phase while an untouched group still reaches its worst load.
+            continue
         for i in range(left * size, (left + 1) * size):
             for j in range(right * size, (right + 1) * size):
                 updated = []
