@@ -66,6 +66,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <type_traits>
 #include <vector>
 #include "onecat_ds41_dp4a.cuh"
 #include "ds41_down_fragments.cuh"
@@ -725,8 +726,9 @@ __global__ void combine_kernel(half* out, const half* partial, const float* prob
   out[int64_t(t) * 5120 + c] = __float2half_rn(combine_partials(partial, probabilities, t, c));
 }
 
+template <typename Round>
 __global__ void combine_shared_kernel(float* out, const half* partial, const float* probabilities,
-                                      const half* shared, const int64_t* round_routed, int tokens) {
+                                      const half* shared, const Round* round_routed, int tokens) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   const int t = blockIdx.y;
   if (c >= 5120 || t >= tokens) return;
@@ -1293,24 +1295,31 @@ void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch
   const int experts = gate.size(0), chunk = chunk_of(int(gate_up_variant_), int(down_variant_));
   const int m = check_prep(x, ids, probabilities, experts, chunk);
   if constexpr (WithShared) {
-    static_assert(Storage == DownStorage::compact);
-    require(v.layout.intermediate == 576 && out.device() == x.device() && shared->device() == x.device() &&
+    static_assert(Storage == DownStorage::compact || Storage == DownStorage::raw);
+    if constexpr (Storage == DownStorage::raw)
+      require(v.layout.intermediate == kEtp2Intermediate && m == 1 && round_routed->scalar_type() == torch::kUInt8,
+              "raw shared combine needs W1152 C1 and a uint8 owner round flag");
+    else
+      require(v.layout.intermediate == kEtp4Intermediate && round_routed->scalar_type() == torch::kInt64,
+              "fragment shared combine needs compact W576 and an int64 round flag");
+    require(out.device() == x.device() && shared->device() == x.device() &&
                 round_routed->device() == x.device() && out.scalar_type() == torch::kFloat32 &&
-                shared->scalar_type() == torch::kFloat16 && round_routed->scalar_type() == torch::kInt64 &&
+                shared->scalar_type() == torch::kFloat16 &&
                 out.is_contiguous() && shared->is_contiguous() && round_routed->is_contiguous() &&
                 out.dim() == 2 && out.size(0) == m && out.size(1) == 5120 &&
                 shared->sizes() == out.sizes() &&
                 round_routed->dim() == 1 && round_routed->size(0) == 1,
-            "shared combine requires compact W576, FP32 out and FP16 shared [M, 5120], and int64 round flag [1]");
+            "shared combine requires FP32 out and FP16 shared [M, 5120] and a contiguous round flag [1]");
     check_fused_ownership(ws, out, {&x, &ids, &probabilities, &gate, &up, &down, shared, round_routed});
   }
   launch_prep(v, x, ids, probabilities, m, experts, chunk, stream);
   launch_gate_up_any(v, probabilities, gate, up, int(gate_type), int(gate_up_variant_), stream);
   launch_down_any<Storage>(v, probabilities, down, int(down_type), int(left), int(down_variant_), stream);
   if constexpr (WithShared) {
-    combine_shared_kernel<<<dim3(5120 / 128, m), 128, 0, stream>>>(
+    using Round = std::conditional_t<Storage == DownStorage::raw, uint8_t, int64_t>;
+    combine_shared_kernel<Round><<<dim3(5120 / 128, m), 128, 0, stream>>>(
       out.data_ptr<float>(), v.partial(), probabilities.data_ptr<float>(),
-      reinterpret_cast<const half*>(shared->data_ptr()), round_routed->data_ptr<int64_t>(), m);
+      reinterpret_cast<const half*>(shared->data_ptr()), round_routed->data_ptr<Round>(), m);
   } else {
     launch_combine(v, out, probabilities, stream);
   }
@@ -1350,6 +1359,16 @@ void ds41_decode_moe_experts_fragments_shared(torch::Tensor ws, torch::Tensor ou
   experts_impl<DownStorage::compact, true>(ws, out, x, ids, probabilities, gate, up, down,
                                          gate_type, down_type, left, gate_up_variant_, down_variant_,
                                          &shared, &round_routed);
+}
+
+void ds41_decode_moe_experts_raw_c1_shared(
+    torch::Tensor ws, torch::Tensor out, const torch::Tensor& x, const torch::Tensor& ids,
+    const torch::Tensor& probabilities, const torch::Tensor& gate, const torch::Tensor& up, const torch::Tensor& down,
+    int64_t gate_type, int64_t down_type, int64_t left, int64_t gate_up_variant, int64_t down_variant,
+    const torch::Tensor& shared, const torch::Tensor& round_routed) {
+  experts_impl<DownStorage::raw, true>(ws, out, x, ids, probabilities, gate, up, down,
+                                     gate_type, down_type, left, gate_up_variant, down_variant,
+                                     &shared, &round_routed);
 }
 
 // Stage ops for the schedule sweep (tests/cuda/bench_ds41_decode_moe.py): same launches, one at a time.

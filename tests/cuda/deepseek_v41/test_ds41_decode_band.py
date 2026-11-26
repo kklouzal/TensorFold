@@ -116,6 +116,42 @@ def test_route_local_counts_global_choices_across_graph_replays(placed):
         assert torch.equal(bits(got_weights), bits(baseline_weights))
 
 
+def test_raw_c1_owner_round_uses_positive_global_route_and_prompt_flag():
+    logits = torch.full((1, 384), -12.0, device=DEVICE)
+    logits[0, 4:10] = torch.arange(1, 7, dtype=torch.float32, device=DEVICE)
+    logits[0, 0] = 8.0
+    bias = torch.zeros(384, device=DEVICE)
+    slots = torch.zeros(1, dtype=torch.int32, device=DEVICE)
+    phase = torch.zeros(1, dtype=torch.int64, device=DEVICE)
+    for owner in (0, 1, 2, 3):
+        first, count = owner * 96, 96
+        placement = torch.full((384,), -1, dtype=torch.int32, device=DEVICE)
+        placement[first:first + count] = torch.arange(count, dtype=torch.int32, device=DEVICE)
+        affected = torch.zeros(384, dtype=torch.uint8, device=DEVICE)
+        if owner in (0, 1):
+            placement[96 - first], placement[first] = 0, -1
+            affected[[0, 96]] = 1
+        old = band.route_local(logits, bias, 6, 1.5, first, count, expert_to_local=placement)
+        for prompt, slot in ((0, 0), (1, 0), (0, 32)):
+            slots.fill_(slot)
+            phase.fill_(prompt)
+            local, weights, round_owner = band.route_local(
+                logits, bias, 6, 1.5, first, count, expert_to_local=placement,
+                req_slot=slots, scratch_slot=32, affected=affected, round_routed=phase,
+            )
+            assert torch.equal(local, old[0]) and torch.equal(bits(weights), bits(old[1]))
+            assert round_owner.tolist() == [int(prompt or slot == 32 or owner not in (0, 1))]
+
+    # Force a moved logical ID into the top-k with its unbiased score rounded to zero.
+    logits[0, 0] = -1000.0
+    bias[0] = 99.0
+    affected[0] = 1
+    slots.zero_()
+    _, _, round_owner = band.route_local(logits, bias, 6, 1.5, 0, 96, req_slot=slots, scratch_slot=32,
+                                         affected=affected, round_routed=phase)
+    assert round_owner.tolist() == [1]
+
+
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))

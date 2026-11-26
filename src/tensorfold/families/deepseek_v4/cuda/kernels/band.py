@@ -32,6 +32,7 @@ HC_ROWS = 16
 
 @jit
 def _route_local(logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
+                 affected, round_routed, local_round,
                  E: tl.constexpr, K: tl.constexpr, SCALE: tl.constexpr, BLOCK: tl.constexpr,
                  PHASE_STRIDE: tl.constexpr, SCRATCH_SLOT: tl.constexpr):
     t = tl.program_id(0)
@@ -54,6 +55,13 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
         key = tl.where(e == index, float("-inf"), key)
     total = tl.sum(tl.where(k < K, values, 0.0), 0)
     out = values / (total + 1e-20) * SCALE
+    if affected is not None:
+        slot = tl.load(req_slot + t)
+        prompt = tl.load(round_routed) != 0
+        eligible = (~prompt) & (slot >= 0) & (slot < SCRATCH_SLOT)
+        valid_hit = eligible & (k < K) & (chosen >= 0) & (chosen < E) & (out != 0.0)
+        hit = tl.load(affected + chosen, valid_hit, 0) != 0
+        tl.store(local_round + t, tl.sum(hit.to(tl.int32), 0) == 0)
     if expert_counts is not None:
         sample = tl.load(expert_sample)
         if (sample == 1) | (sample == 2):
@@ -75,25 +83,39 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
 
 
 def route_local(logits, bias, top_k, scale, first, count, *, expert_to_local=None, expert_counts=None,
-                expert_sample=None, req_slot=None, scratch_slot=0):
+                expert_sample=None, req_slot=None, scratch_slot=0, affected=None, round_routed=None):
     """Select global experts, then emit this group's local IDs and FP32 route weights.
 
     The engine may supply its layer's [phase, expert] counts view and a device sample scalar.
     Captured rows use request slots to exclude padding; all eager token rows are live.
+    A raw C1 owner table also emits its local FP16-rounding decision, before filtering remote routes.
     """
     tokens, experts = logits.shape
     if logits.dtype != torch.float32 or bias.dtype != torch.float32 or top_k > 8 or not logits.is_contiguous():
         raise ValueError("V4.1 fused routing requires contiguous FP32 logits/bias, top_k<=8")
+    local_round = None
+    if affected is not None or round_routed is not None:
+        if tokens != 1 or top_k != 6:
+            raise ValueError("V4.1 owner-routed FP32 requires one top-6 row")
+        for tensor, dtype, shape in ((affected, torch.uint8, (experts,)), (round_routed, torch.int64, (1,))):
+            if (tensor is None or tensor.dtype != dtype or tensor.shape != shape or tensor.device != logits.device
+                    or not tensor.is_contiguous() or tensor.is_neg()):
+                raise ValueError("V4.1 owner-routed FP32 needs same-device owner bits and graph phase")
+        if (req_slot is None or req_slot.dtype != torch.int32 or req_slot.device != logits.device
+                or not req_slot.is_contiguous() or req_slot.ndim != 1 or req_slot.numel() < 1):
+            raise ValueError("V4.1 owner-routed FP32 needs the captured slot vector")
+        local_round = torch.empty(1, dtype=torch.uint8, device=logits.device)
     local = torch.empty(tokens, top_k, dtype=torch.int32, device=logits.device)
     weights = torch.empty(tokens, top_k, dtype=torch.float32, device=logits.device)
     if tokens:
         _route_local[(tokens,)](
             logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
+            affected, round_routed, local_round,
             E=experts, K=top_k, SCALE=scale, BLOCK=triton.next_power_of_2(experts),
             PHASE_STRIDE=0 if expert_counts is None else expert_counts.stride(0), SCRATCH_SLOT=scratch_slot,
             num_warps=4,
         )
-    return local, weights
+    return (local, weights) if local_round is None else (local, weights, local_round)
 
 
 @jit

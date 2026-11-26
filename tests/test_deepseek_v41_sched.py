@@ -45,6 +45,85 @@ def test_w576_experimental_math_flag_is_independent_of_packet_format():
         engine._step(entries, ids, [0], F_W576_FP32)
 
 
+def test_w1152_retained_fp32_uses_only_the_c1_continuation_shape():
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_AHEAD, F_COMPACT, F_SCORE, F_W1152_C1_FP32
+    from tensorfold.families.deepseek_v4.cuda.graphs import Shape
+
+    engine = object.__new__(DS41Engine)
+    engine.target = SimpleNamespace(device=torch.device("cpu"), rotor_cache=object(),
+                                    pool=SimpleNamespace(owned={0: [1], 1: [2]}))
+    engine.expert_observer = None
+    engine._experimental_w1152_c1_fp32 = True
+    engine.geometry = SimpleNamespace(bos=7)
+    engine.slots, engine.rank, engine.slot_pages = 3, 1, SimpleNamespace(width=2)
+    shapes = {n: Shape(engine, n, 131072) for n in (1, 2)}
+    assert shapes[2].step.round_w1152_c1_routed is None and shapes[2].host.shape == (3, 2)
+
+    def replay(entries, ids, compact, *, full, ahead, expert_sample, retain_routed):
+        shape = shapes[len(entries)]
+        shape.stage(entries, ids, retain_routed=retain_routed)
+        round_tag = shape.step.round_w1152_c1_routed
+        return compact, ahead, None if round_tag is None else round_tag.item()
+
+    engine.graphs = SimpleNamespace(sizes=[1, 2], run=replay)
+    one, two = [(0, 3, 1)], [(0, 3, 1), (1, 3, 1)]
+    assert engine._step(one, [42], [0], 0) == (False, False, 1)
+    assert engine._step(one, [42], [0], F_COMPACT) == (True, False, 1)
+    assert engine._step(one, [42], [0], F_W1152_C1_FP32) == (False, False, 0)
+    assert engine._step(one, [42], [0], F_COMPACT | F_AHEAD | F_W1152_C1_FP32) == (True, True, 0)
+    assert engine._step(two, [42, 43], [0, 1], F_COMPACT) == (True, False, None)
+    assert engine._step(one, [42], [0], 0) == (False, False, 1)
+    with pytest.raises(ValueError, match="single continuation row"):
+        engine._step(two, [42, 43], [0, 1], F_W1152_C1_FP32)
+    with pytest.raises(ValueError, match="single continuation row"):
+        engine._step(one, [42], [0], F_SCORE | F_W1152_C1_FP32)
+
+
+@pytest.mark.parametrize("affected", [False, True])
+def test_w1152_c1_uses_the_owner_round_flag_and_original_collective(monkeypatch, affected):
+    from tensorfold.cuda.sm70 import onecat_ds41
+    from tensorfold.families.deepseek_v4.cuda import target
+    from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
+
+    row = torch.ones(1, 4, dtype=torch.float16)
+    phase = torch.zeros(1, dtype=torch.int64)
+    decision = torch.zeros(1, dtype=torch.uint8)
+    table = object() if affected else None
+    step = SimpleNamespace(round_w576_routed=None, round_w1152_c1_routed=phase, expert_sample=None,
+                           single_token_slots=True, pack_window_ring=True, req_slot=object())
+    layer = SimpleNamespace(gate=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None, index=0,
+                            gate_up_type=16, down_type=16, down_left=0, sh_down=None, sh_gu=lambda x: (x, x),
+                            expert_affected=table)
+    monkeypatch.setattr(mhc, "fp32_projection", lambda *_: None)
+    monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda _, up: up)
+    monkeypatch.setattr(band, "add_halves", lambda a, b: a.float() + b.float())
+
+    def route(*args, **kwargs):
+        assert kwargs.get("affected") is table
+        if affected:
+            assert kwargs["round_routed"] is phase and kwargs["req_slot"] is step.req_slot
+            return None, None, decision
+        return None, None
+
+    def experts(x, *args, fragment_down, shared=None, round_routed=None):
+        assert not fragment_down
+        if affected:
+            assert shared is row and round_routed is decision
+            return x.float() + shared.float()
+        assert shared is None and round_routed is None
+        return x
+
+    def collective(send, dtype):
+        assert send.dtype == torch.float32 and dtype == torch.float16
+        return send.half()
+
+    monkeypatch.setattr(band, "route_local", route)
+    owner = SimpleNamespace(c=SimpleNamespace(sum=collective), g=SimpleNamespace(top_k=6, routed_scale=1.5),
+                            local=range(96), slots=33, w=SimpleNamespace(compact_expert_down=False),
+                            decode_moe=SimpleNamespace(experts=experts), _linear=lambda x, _: x)
+    assert torch.equal(target.Target.moe(owner, layer, row, step=step), row + row)
+
+
 # ----------------------------------------------------------------------------------------------- schedule
 
 def test_unit_costs_interpolate_inside_and_bound_outside_the_anchors():

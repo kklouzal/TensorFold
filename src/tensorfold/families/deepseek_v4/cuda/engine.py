@@ -41,6 +41,7 @@ F_IMAGE = 1 << 24          # a prompt chunk with image rows: their features are 
 F_AHEAD = 1 << 25          # run-ahead round: token ids from the previous replay's device greedy tokens (graphs.py)
 EXPERT_SAMPLE_SHIFT = 26   # OP_STEP: 0 off, 1 prefill, 2 decode, visible only to the rank-zero observer
 F_W576_FP32 = 1 << 28      # experimental continuation math, independent of output packet format
+F_W1152_C1_FP32 = 1 << 29  # raw ETP2 single-row continuation, independent of output packet format
 # The TP8 vision tower's operations (``OP_TOWER``, kind in a; every rank runs its shard, ``DS41Engine._tower``)
 OP_TOWER = 32
 OP_EXPERT_PLACEMENT = 33
@@ -84,6 +85,7 @@ class DS41Engine:
         expert_balance_live = serve and not no_expert_balance
         w576_fp32 = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
+        w1152_c1_fp32 = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W1152_C1_FP32") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
             raise ValueError("disabled expert balancing cannot accept a placement or history file")
         if not expert_balance_live and expert_balance_state is not None:
@@ -103,8 +105,8 @@ class DS41Engine:
                        expert_placement=expert_placement, expert_balance_state=expert_balance_state,
                        expert_balance_sample_every=expert_balance_sample_every,
                        expert_balance_half_life=expert_balance_half_life, expert_balance_live=expert_balance_live,
-                       w576_fp32=w576_fp32, sp_fp32=sp_fp32)
-        if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32):
+                       w576_fp32=w576_fp32, sp_fp32=sp_fp32, w1152_c1_fp32=w1152_c1_fp32)
+        if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or w1152_c1_fp32):
             self._initialize(model_dir, startup=None, **options)
             return
 
@@ -121,7 +123,7 @@ class DS41Engine:
                     serve, queue_timeout_s, graphs, keep_slots, prefix_host_bytes, vision, vision_urls,
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
-                    w576_fp32, sp_fp32, startup):
+                    w576_fp32, sp_fp32, w1152_c1_fp32, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -137,7 +139,8 @@ class DS41Engine:
             raise ValueError("DeepSeek-V4.1 SM70 serving requires --tp 8")
         etp = W.checked_etp(expert_tensor_parallel_size)
         self._experimental_w576_fp32 = w576_fp32
-        experiment = w576_fp32 or sp_fp32
+        self._experimental_w1152_c1_fp32 = w1152_c1_fp32
+        experiment = w576_fp32 or sp_fp32 or w1152_c1_fp32
         if expert_balance_state is not None:
             if (not serve or type(expert_balance_sample_every) is not int or not 1 <= expert_balance_sample_every <= 1 << 20
                     or type(expert_balance_half_life) is not int or not 1 <= expert_balance_half_life <= 1 << 52):
@@ -181,7 +184,7 @@ class DS41Engine:
         prebuild.wait(small_gather.__name__)
         with clock.phase("comm"):
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
-            mode = int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
+            mode = int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2) | (int(w1152_c1_fp32) << 3)
             settings = [etp, int(expert_placement is not None), mode]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
@@ -214,6 +217,8 @@ class DS41Engine:
         # After rank mode agreement, reject unsupported experiments before opening the checkpoint.
         if w576_fp32 and not (serve and compact_profile):
             raise ValueError("experimental W576 FP32 requires the native compact 128K H64 text serving profile")
+        if w1152_c1_fp32 and not (serve and etp == 2 and h64_128k_profile):
+            raise ValueError("experimental W1152 C1 FP32 requires the native raw ETP2 128K H64 text serving profile")
         if sp_fp32 and not (compact_profile or (serve and etp == 2 and h64_128k_profile)):
             raise ValueError("experimental SP FP32 requires the native 128K H64 text profile with compact ETP4 "
                              "or raw ETP2 serving")
@@ -325,7 +330,8 @@ class DS41Engine:
         prebuild.wait()
         with clock.phase("weights"):
             self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp,
-                            compact_expert_down=h64_text and layers is None, **placement_options)
+                            compact_expert_down=h64_text and layers is None, w1152_c1_fp32=w1152_c1_fp32,
+                            **placement_options)
             torch.cuda.synchronize()
         if mapping is not None or (startup is not None and startup.mapper is not None):
             self.engram = engram.result()
@@ -684,9 +690,14 @@ class DS41Engine:
                 raise RuntimeError(f"slot {slot}: positions up to {start + count} exceed its KV pages")
         observer = self.expert_observer
         expert_sample = (flags >> EXPERT_SAMPLE_SHIFT) & 3 if observer is not None else 0
-        retain_routed = bool(flags & F_W576_FP32)
-        if retain_routed and (not self._experimental_w576_fp32 or flags & (F_SCORE | F_LAST | F_IMAGE)):
+        w576 = bool(flags & F_W576_FP32)
+        w1152 = bool(flags & F_W1152_C1_FP32)
+        if w576 and (not self._experimental_w576_fp32 or flags & (F_SCORE | F_LAST | F_IMAGE)):
             raise ValueError("experimental W576 FP32 is only for continuation frames")
+        if w1152 and (not self._experimental_w1152_c1_fp32 or len(entries) != 1
+                     or flags & (F_SCORE | F_LAST | F_IMAGE | F_W576_FP32)):
+            raise ValueError("experimental W1152 FP32 requires a single continuation row")
+        retain_routed = w576 or w1152
         if (stop == 0 and not flags & F_IMAGE and self.graphs is not None and len(entries) <= self.graphs.sizes[-1]
                 and all(count == 1 for _, _, count in entries) and list(logits_rows) == list(range(len(entries)))):
             compact = bool(flags & F_COMPACT)
@@ -694,7 +705,7 @@ class DS41Engine:
                                    ahead=bool(flags & F_AHEAD), expert_sample=expert_sample, retain_routed=retain_routed)
         # The experiment applies only to graph continuations. Eager and prompt forwards keep stock arithmetic.
         if retain_routed:
-            raise RuntimeError("experimental W576 FP32 continuation must replay a startup graph")
+            raise RuntimeError("experimental FP32 continuation must replay a startup graph")
         if flags & F_AHEAD:
             raise RuntimeError("a run-ahead decode round must replay a startup graph")
         for r, (slot, start, count) in enumerate(entries):
@@ -1150,6 +1161,8 @@ class Decoder(PrefixOwner):
         from tensorfold.cuda.geometry import DECODE_GAP_MS
         self.e = engine
         self.decode_math = F_W576_FP32 if getattr(engine, "_experimental_w576_fp32", False) else 0
+        if getattr(engine, "_experimental_w1152_c1_fp32", False):
+            self.decode_math = F_W1152_C1_FP32
         self.GAP_MS = DECODE_GAP_MS
         self.streams: dict = {}
         self.filling: list = []
@@ -1578,7 +1591,8 @@ class Decoder(PrefixOwner):
         started, done = self._events()
         started.record()
         t0 = time.perf_counter()
-        out = e.step(entries, ids, list(range(len(entries))), F_COMPACT | (F_FULL if need else 0) | self.decode_math)
+        numeric = self.decode_math if self.decode_math != F_W1152_C1_FP32 or len(entries) == 1 else 0
+        out = e.step(entries, ids, list(range(len(entries))), F_COMPACT | (F_FULL if need else 0) | numeric)
         compact, rows = out if isinstance(out, tuple) else (None, out)      # an eager forward: full rows only
         if compact is None:
             need = list(range(len(live)))
@@ -1618,8 +1632,8 @@ class Decoder(PrefixOwner):
         started, done = self._events()
         started.record()
         t0 = time.perf_counter()
-        compact, rows = e.step(entries, [0] * len(entries), list(range(len(entries))),
-                               F_COMPACT | F_AHEAD | self.decode_math)
+        numeric = self.decode_math if self.decode_math != F_W1152_C1_FP32 or len(entries) == 1 else 0
+        compact, rows = e.step(entries, [0] * len(entries), list(range(len(entries))), F_COMPACT | F_AHEAD | numeric)
         done.record()
         self.ahead = (live, [entry[1] + 1 for entry in entries], compact, rows, None, t0,
                       (started, done, self._bucket(len(entries))), entries)

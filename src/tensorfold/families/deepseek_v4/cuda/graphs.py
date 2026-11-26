@@ -80,7 +80,8 @@ class Shape:
         self.pad_id = engine.geometry.bos
         sample_experts = getattr(t, "expert_usage", None) is not None
         fused_moe = getattr(engine, "_experimental_w576_fp32", False)
-        self.host = np.zeros((3 + sample_experts + fused_moe, count), dtype=np.int64)
+        raw_c1_moe = count == 1 and getattr(engine, "_experimental_w1152_c1_fp32", False)
+        self.host = np.zeros((3 + sample_experts + (fused_moe or raw_c1_moe), count), dtype=np.int64)
         self.staged = torch.zeros(self.host.shape, dtype=torch.int64, device=dev)
         req_slot = torch.full((count + 8,), self.scratch, dtype=torch.int32, device=dev)
         self.req_slot = req_slot
@@ -99,6 +100,8 @@ class Shape:
             self.step.expert_sample = self.staged[3, 0]
         if fused_moe:
             self.step.round_w576_routed = self.staged[-1, :1]
+        if raw_c1_moe:
+            self.step.round_w1152_c1_routed = self.staged[-1, :1]
         self.graph = None
         self.out = None
         self.local = None               # this rank's FP32 logits shard [count, vocab / 8] (graph-owned)
@@ -121,10 +124,10 @@ class Shape:
         h[0, n:], h[1, n:], h[2, n:] = self.pad_id, 0, self.scratch
         if self.step.expert_sample is not None:
             h[3, 0] = expert_sample
-        if self.step.round_w576_routed is not None:
+        if self.step.round_w576_routed is not None or self.step.round_w1152_c1_routed is not None:
             h[-1, 0] = not retain_routed
         elif retain_routed:
-            raise RuntimeError("experimental W576 FP32 was not enabled for this decode catalogue")
+            raise RuntimeError("experimental FP32 was not enabled for this decode shape")
         self.staged.copy_(torch.from_numpy(h), non_blocking=True)
 
     def body(self):

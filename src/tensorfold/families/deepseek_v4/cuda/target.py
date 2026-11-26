@@ -92,6 +92,7 @@ class Step:
     expert_sample: torch.Tensor | None = None  # device scalar: 0 off, 1 prefill, 2 decode
     expert_prefill_phase: int | None = None   # eager sampled phase for sequence/vision routing (0 prefill, 1 decode)
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
+    round_w1152_c1_routed: torch.Tensor | None = None  # same phase contract, only the raw C1 graph
 
 
 def window_ring_bytes(rotorquant: bool) -> int:
@@ -396,10 +397,23 @@ class Target:
         from .kernels.mhc import fp32_projection
         g = self.g
         round_routed = step.round_w576_routed if step is not None else None
+        raw_c1_round = step.round_w1152_c1_routed if step is not None else None
+        affected = ly.expert_affected if raw_c1_round is not None else None
+        if affected is not None and (shard is not None or image is not None or not step.single_token_slots
+                                     or not step.pack_window_ring or x.shape[0] != 1
+                                     or self.w.compact_expert_down):
+            raise RuntimeError("experimental W1152 combine requires a captured raw ETP2 H64 text row")
         logits = fp32_projection(x if shard is None else x_rows, ly.gate)
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
-        if mask is None and shard is None:
+        if affected is not None:
+            counts = self.expert_usage.counts[:, ly.index] if step.expert_sample is not None else None
+            local, weights, round_routed = route_local(
+                logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
+                expert_to_local=expert_to_local, expert_counts=counts, expert_sample=step.expert_sample,
+                req_slot=step.req_slot, scratch_slot=self.slots - 1, affected=affected, round_routed=raw_c1_round,
+            )
+        elif mask is None and shard is None:
             # The router epilogue maps global IDs to this group's local experts.
             if step is not None and step.expert_sample is not None:
                 local, weights = route_local(
@@ -445,7 +459,7 @@ class Target:
         if round_routed is not None:
             if (shard is not None or image is not None or not step.single_token_slots or not step.pack_window_ring
                     or x.shape[0] >= lattice_moe.MIN_TOKENS):
-                raise RuntimeError("experimental W576 combine requires a captured ordinary H64 text row batch")
+                raise RuntimeError("experimental FP32 combine requires a captured ordinary H64 text row batch")
             # Independent dense scratch lives on the same stream. Its fresh FP16 down rows outlive native combine.
             hidden = native.shared_swiglu(*ly.sh_gu(x))
             shared_out = self._linear(hidden, ly.sh_down)
@@ -560,7 +574,8 @@ class Target:
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
         moe_step = step if step is not None and (
-            step.round_w576_routed is not None or getattr(self, "expert_usage", None) is not None) else None
+            step.round_w576_routed is not None or step.round_w1152_c1_routed is not None
+            or getattr(self, "expert_usage", None) is not None) else None
         # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]

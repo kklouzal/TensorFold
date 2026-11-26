@@ -529,6 +529,7 @@ class Layer:
     owns_kv: bool = False
     has_indexer: bool = False
     expert_to_local: object = None   # optional int32[E], -1 for a global expert owned by another group
+    expert_affected: object = None   # optional uint8[E], moved logical experts touching this rank's group
 
 
 @dataclass
@@ -548,6 +549,7 @@ class Weights:
     dense_scratch: object = None   # ds41_dense.Scratch shared by every dmv13 group of this rank
     expert_tensor_parallel_size: int = ETP
     compact_expert_down: bool = False
+    w1152_c1_fp32: bool = False
 
     @property
     def group(self):
@@ -562,7 +564,7 @@ class Weights:
 
 def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | None = None, *,
          expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False,
-         expert_placement: tuple[tuple[int, ...], ...] | None = None) -> Weights:
+         expert_placement: tuple[tuple[int, ...], ...] | None = None, w1152_c1_fp32: bool = False) -> Weights:
     from .staging import Staging
 
     if expert_placement is not None:
@@ -576,12 +578,12 @@ def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | 
     try:
         loader = Loader(shards, rank, device, staging, expert_tensor_parallel_size=expert_tensor_parallel_size,
                         compact_expert_down=compact_expert_down)
-        return _load(loader, shards, geometry, rank, device, layers, expert_placement)
+        return _load(loader, shards, geometry, rank, device, layers, expert_placement, w1152_c1_fp32)
     finally:
         staging.close()
 
 
-def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
+def _load(L, shards, geometry, rank, device, layers, expert_placement=None, w1152_c1_fp32=False):
     import torch
     from tensorfold.cuda.sm70 import ds41_dense as dense
     g = geometry
@@ -589,7 +591,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
     scratch = dense.Scratch(device)
     group = lambda *members: dense.Group(members, scratch)   # noqa: E731
     if expert_placement is not None:
-        from .expert_transfer import local_expert_layout
+        from .expert_transfer import expert_owner_crossings, local_expert_layout
 
         group_slots = g.experts // (TP // L.etp)
     out = []
@@ -629,7 +631,12 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
         ly.gate_bias = L.floating(p + "exp_probs_b.bias", f32)
         placement = {}
         if expert_placement is not None:
-            layout = local_expert_layout(expert_placement[i], owner=L.g, group_slots=group_slots)
+            row = expert_placement[i]
+            if w1152_c1_fp32:
+                affected = expert_owner_crossings(row, owner=L.g, group_slots=group_slots)
+                if any(affected):
+                    ly.expert_affected = torch.tensor(affected, dtype=torch.uint8, device=device)
+            layout = local_expert_layout(row, owner=L.g, group_slots=group_slots)
             if layout is not None:
                 placement["expert_ids"], local = layout
                 ly.expert_to_local = torch.tensor(local, dtype=torch.int32, device=device)
@@ -655,6 +662,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
     head = group(L.planes("output.weight", rows=(L.t * vocab, vocab)))
     return Weights(geometry=g, rank=rank, layers=out, embed=embed, embed_type=embed_type,
                    expert_tensor_parallel_size=L.etp, compact_expert_down=L.compact_expert_down,
+                   w1152_c1_fp32=w1152_c1_fp32,
                    embed_first=L.t * vocab, head=head, dense_scratch=scratch,
                    norm=L.floating("output_norm.weight", f32),
                    engram_token_map=L.integers("engram_token_map.weight", torch.int32),

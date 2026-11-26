@@ -259,6 +259,62 @@ def test_etp2_raw_expert_slices_and_127_rows(ops, kind):
                        banks[1][:, :576].contiguous(), banks[2], kind, kind, left)
 
 
+@pytest.mark.parametrize("kind", [16, 17, 29])
+@pytest.mark.parametrize("cut", [0, 1])
+def test_etp2_raw_c1_shared_preserves_prompt_and_replays_owner_round(ops, kind, cut):
+    em, _, _ = ops
+    ws = em.Workspace("cuda", intermediate=1152)
+    banks, _, left = etp2_banks(Carriers(kind), cut)
+    assert left == 128 * cut
+    rng = torch.Generator().manual_seed(2300 + kind + cut)
+    x = torch.randn(1, 5120, generator=rng).half().cuda()
+    shared = torch.randn(1, 5120, generator=rng).half().cuda()
+    ids, p = routing(1, rng, local_share=1.0)
+    ids[0, 0] = LOCAL - 1
+    round_owner = torch.ones(1, dtype=torch.uint8, device="cuda")
+
+    def launch(flag=round_owner):
+        return ws.experts(x, ids, p, *banks, kind, kind, left, shared=shared, round_routed=flag)
+
+    def reference():
+        partials = []
+        for route in range(6):
+            weights = torch.zeros_like(p)
+            weights[:, route] = p[:, route]
+            # Stock raw EM3 with a single route exposes that route's own FP16 boundary.
+            partials.append(ws.experts(x, ids, weights, *banks, kind, kind, left).float())
+        out = torch.zeros_like(partials[0])
+        for group in ((0, 4), (1, 5), (2,), (3,)):
+            subtotal = torch.zeros_like(out)
+            for route in group:
+                subtotal = subtotal + partials[route]
+            out = out + subtotal
+        return out + shared.float()
+
+    launch()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        out = launch()
+    for phase in (1, 0, 1):
+        round_owner.fill_(phase)
+        graph.replay()
+        stock = ws.experts(x, ids, p, *banks, kind, kind, left).float() + shared.float()
+        if phase:
+            assert bits_equal(out, stock)
+        else:
+            assert bits_equal(out, reference()) and not bits_equal(out, stock)
+            p.zero_()
+            graph.replay()
+            assert bits_equal(out, torch.zeros_like(out) + shared.float())
+    with pytest.raises(RuntimeError, match="uint8 owner round flag"):
+        launch(round_owner.long())
+    with pytest.raises(RuntimeError, match="disjoint workspace"):
+        launch(ws.buffer[8:9])
+    with pytest.raises(ValueError, match="requires W1152 C1"):
+        ws.experts(x.expand(2, -1).contiguous(), ids.repeat(2, 1), p.repeat(2, 1), *banks, kind, kind, left,
+                   shared=shared.expand(2, -1).contiguous(), round_routed=round_owner)
+
+
 def test_etp2_q8_group_workspace_replays_changed_routes(ops):
     em, default, _ = ops
     ws = em.Workspace("cuda", intermediate=1152)

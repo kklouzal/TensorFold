@@ -4,7 +4,9 @@ import pytest
 
 from tensorfold.families.deepseek_v4.cuda.expert_live import LiveExpertPlacement
 from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import PeerRefusal, Phase, Refusal
-from tensorfold.families.deepseek_v4.cuda.expert_transfer import local_expert_layout, plan_expert_transfers
+from tensorfold.families.deepseek_v4.cuda.expert_transfer import (
+    expert_owner_crossings, local_expert_layout, plan_expert_transfers,
+)
 
 
 def setup_transfer(etp):
@@ -48,6 +50,64 @@ def test_unchanged_local_slots_keep_the_arithmetic_route(etp):
             assert selected == plan.proposed[0][offset:offset + plan.group_slots]
             assert all(inverse[logical] == slot for slot, logical in enumerate(selected))
             assert inverse.count(-1) == 384 - plan.group_slots
+
+
+def test_etp2_owner_crossings_are_incident_to_each_individual_moved_route():
+    _, plan, _, _ = setup_transfer(2)
+    row = list(plan.proposed[0])
+    row[1], row[2] = row[2], row[1]  # within-owner reorder
+    row[192], row[288] = row[288], row[192]  # independent crossing between groups 2 and 3
+    row = tuple(row)
+    for owner in range(4):
+        bits = expert_owner_crossings(row, owner=owner, group_slots=96)
+        expected = [0, 96] if owner < 2 else [192, 288]
+        assert [expert for expert, selected in enumerate(bits) if selected] == expected
+        assert not any(expert_owner_crossings(plan.current[0], owner=owner, group_slots=96))
+
+
+@pytest.mark.parametrize("rank", [0, 4])
+def test_w1152_owner_tables_only_publish_with_live_apply(monkeypatch, rank):
+    import torch
+
+    from tensorfold.families.deepseek_v4.cuda import expert_live
+    from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import decode_receipt
+
+    _, plan, _, _ = setup_transfer(2)
+    layers = [SimpleNamespace(expert_to_local=None, expert_affected=None) for _ in plan.current]
+    stream = SimpleNamespace(synchronize=lambda: None)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _device: stream)
+    carrier = (16, 16, rank % 2 * 128, ((1152, 1320), (1152, 1320), (5120, 330)))
+    transfers = []
+    movement = SimpleNamespace(enqueue=lambda: transfers.append("apply"), carrier_layout=(carrier,) * 40)
+    monkeypatch.setattr(expert_live, "prepare_movement", lambda *args, **kwargs: movement)
+    engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=2, graphs=object(), part=None,
+                             w=SimpleNamespace(group=rank // 2, layers=layers, w1152_c1_fp32=True),
+                             target=SimpleNamespace(lattice=None),
+                             prefix=SimpleNamespace(retire_placement_prefixes=lambda: None),
+                             comm=SimpleNamespace(device="cpu", check=lambda: None, barrier=lambda: None))
+    live = LiveExpertPlacement(engine, epoch=0, placement=plan.current, operation=33)
+    observations = []
+
+    def capture():
+        assert engine.graphs is None
+        bits = layers[0].expert_affected
+        observations.append([] if bits is None else bits.nonzero().flatten().tolist())
+        engine.graphs = object()
+
+    engine.recapture_expert_graphs = capture
+    desired = tuple(e for row in plan.proposed for e in row)
+    ready = live.handle(Phase.READY, 0, 1, 1, desired)
+    assert decode_receipt(ready).refusal == Refusal.NONE
+    assert not transfers and layers[0].expert_affected is None
+    live.handle(Phase.ABORTED, 0, 1, 1, ())
+    assert live.prepared is None and layers[0].expert_affected is None
+    for epoch, placement in enumerate((plan.proposed, plan.current), 1):
+        ids = tuple(e for row in placement for e in row)
+        live.handle(Phase.READY, epoch - 1, epoch, epoch + 1, ids)
+        live.handle(Phase.APPLIED, epoch - 1, epoch, epoch + 1, ())
+        assert live.epoch == epoch and live.placement == placement
+    assert observations == [([0, 96] if rank == 0 else []), []]
+    assert transfers == ["apply", "apply"] and all(layer.expert_affected is None for layer in layers)
 
 
 @pytest.mark.parametrize("etp", (1, 2, 4))

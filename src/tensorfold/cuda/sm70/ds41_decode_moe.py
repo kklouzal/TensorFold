@@ -95,16 +95,18 @@ class Workspace:
         """Routed experts for FP16 x [M >= 1, 5120], int32 top-6 local ids and FP32 probabilities.
 
         With fragment_down, the ETP4 down bank uses compact fragments of the original GGUF rows.
-        The isolated shared epilogue returns the FP32 collective input, with an optional routed FP16 boundary
-        selected by a capture-stable device flag. It owns its output allocation.
+        The isolated shared epilogue returns the FP32 collective input. An int64 flag for compact ETP4 or a uint8
+        flag for raw ETP2 C1 selects the local FP16 boundary. It owns its output allocation.
         """
         if gate_type not in EXPERT_TYPES or down_type not in EXPERT_TYPES:
             raise ValueError("V4.1 decode experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
         if fragment_down and self.intermediate != ROWS:
             raise ValueError("down fragments require ETP4")
         if shared is not None:
-            if not fragment_down or out is not None or round_routed is None or shared.shape != x.shape:
-                raise ValueError("shared combine requires down fragments, a separate shared row per input and round flag")
+            if (not fragment_down and (self.intermediate != 2 * ROWS or x.shape[0] != 1)):
+                raise ValueError("raw shared combine requires W1152 C1")
+            if out is not None or round_routed is None or shared.shape != x.shape:
+                raise ValueError("shared combine requires a separate shared row per input and a round flag")
             out = torch.empty_like(x, dtype=torch.float32, memory_format=torch.contiguous_format)
         elif round_routed is not None:
             raise ValueError("round flag requires shared combine")
@@ -112,7 +114,7 @@ class Workspace:
             out = torch.empty_like(x)
         ext = extension()
         if shared is not None:
-            launch = ext.experts_fragments_shared
+            launch = ext.experts_fragments_shared if fragment_down else ext.experts_raw_c1_shared
         elif fragment_down:
             def launch(*args):
                 ext.experts_fragments(*args, False)

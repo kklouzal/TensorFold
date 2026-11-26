@@ -15,7 +15,7 @@ from .expert_rebalance_wire import (
     placement_from_ids,
     validate_receipts,
 )
-from .expert_transfer import ExpertTransferPlan, local_expert_layout, plan_expert_transfers
+from .expert_transfer import ExpertTransferPlan, expert_owner_crossings, local_expert_layout, plan_expert_transfers
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +23,7 @@ class _Prepared:
     transaction: Transaction
     plan: ExpertTransferPlan
     movement: PreparedMovement | None
+    affected_tables: tuple = ()
 
 
 class LiveExpertPlacement:
@@ -103,10 +104,21 @@ class LiveExpertPlacement:
         self.nonce = nonce
         try:
             movement = prepare_movement(engine.w, engine.target.lattice, engine.comm, plan, current=self.placement)
+            affected_tables = ()
+            if engine.w.w1152_c1_fp32:
+                tables = []
+                try:
+                    for row in plan.proposed:
+                        affected = expert_owner_crossings(row, owner=engine.w.group, group_slots=plan.group_slots)
+                        tables.append(torch.tensor(affected, dtype=torch.uint8, device=engine.comm.device)
+                                      if any(affected) else None)
+                except torch.cuda.OutOfMemoryError as exc:
+                    raise ValueError("insufficient memory for prepared expert owner route masks") from exc
+                affected_tables = tuple(tables)
         except ValueError:
             self.prepared = _Prepared(transaction, plan, None)
             return encode_receipt(Receipt(Phase.READY, engine.rank, transaction, Refusal.PREFLIGHT))
-        self.prepared = _Prepared(transaction, plan, movement)
+        self.prepared = _Prepared(transaction, plan, movement, affected_tables)
         return encode_receipt(Receipt(Phase.READY, engine.rank, transaction, carrier_layout=movement.carrier_layout))
 
     def _apply_prepared(self, pending):
@@ -121,7 +133,9 @@ class LiveExpertPlacement:
         pending.movement.enqueue()
         torch.cuda.current_stream(engine.comm.device).synchronize()
         engine.comm.check()
-        for layer, row in zip(engine.w.layers, pending.plan.proposed, strict=True):
+        for number, (layer, row) in enumerate(zip(engine.w.layers, pending.plan.proposed, strict=True)):
+            if pending.affected_tables:
+                layer.expert_affected = pending.affected_tables[number]
             layout = local_expert_layout(row, owner=engine.w.group, group_slots=pending.plan.group_slots)
             if layout is None:
                 layer.expert_to_local = None

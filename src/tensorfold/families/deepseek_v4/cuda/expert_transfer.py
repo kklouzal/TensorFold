@@ -6,6 +6,15 @@ from dataclasses import dataclass
 Placement = tuple[tuple[int, ...], ...]
 
 
+def expert_owner_crossings(row: tuple[int, ...], *, owner: int, group_slots: int) -> list[bool]:
+    """Logical experts moved into or out of this group in an already validated placement."""
+    affected = [False] * len(row)
+    for physical, logical in enumerate(row):
+        canonical, current = logical // group_slots, physical // group_slots
+        affected[logical] = canonical != current and (owner == canonical or owner == current)
+    return affected
+
+
 def local_expert_layout(row: tuple[int, ...], *, owner: int, group_slots: int):
     """Return the local slot order and inverse map for an already validated placement row."""
     start = owner * group_slots
