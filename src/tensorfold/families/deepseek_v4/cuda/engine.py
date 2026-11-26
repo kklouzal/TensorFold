@@ -35,7 +35,7 @@ PIPE_TIMEOUT = 600.0
 # even while the leader is blocked on a cross-rank GPU operation.
 ROTOR_ERROR_POLL_S = 1.0
 F_SCORE, F_LAST = 1 << 20, 1 << 21  # OP_STEP d flags (low bits: the stop layer): score every row; and the last row
-# graph decode flags: return the compact greedy packet (``round_sampling``); and also gather the full rows
+# graph decode flags: return compact greedy decisions (``round_sampling``); and also gather the full rows
 F_COMPACT, F_FULL = 1 << 22, 1 << 23
 F_IMAGE = 1 << 24          # a prompt chunk with image rows: their features are every rank's staged tower rows
 F_AHEAD = 1 << 25          # run-ahead round: token ids from the previous replay's device greedy tokens (graphs.py)
@@ -1561,7 +1561,7 @@ class Decoder(PrefixOwner):
 
     def _launch(self, live, pending):
         """Launch one decode forward over ``live`` (row order = stream order); ``pending``: decided, undelivered
-        tokens. Plain greedy streams decide from the graph's compact packet; the full rows are gathered only for the
+        tokens. Plain greedy streams use the graph's compact decisions; the full rows are gathered only for the
         others, whose sampling work is queued behind the forward (``round_sampling``): the round's one host wait
         (``_collect``) covers every stream."""
         from .round_sampling import RowSampling, needs_row
