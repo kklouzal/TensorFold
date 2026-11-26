@@ -407,23 +407,39 @@ class Gemma4SM70Engine:
         if append:
             self.head.append(taps, lay, prompt=state["prompt"])
         if score is not None:
-            scores = self._score_rows(local, score)
-            # F_LOGITS_LAST too: a scored prompt's last chunk also returns its last row (same forward, so the
-            # scorer's prompt arithmetic is the serving path's).
-            return (scores, self._gathered(local[-1:])) if flags & F_LOGITS_LAST else scores
+            from .target import PROMPT_ROWS
+
+            consume_logits = local.shape[0] > PROMPT_ROWS
+            last = local[-1:] if flags & F_LOGITS_LAST else None
+            if consume_logits and last is not None:
+                # Keep the original head row for scoring the first forced token and for prefix reuse.
+                last = last.clone()
+            # The scored prompt owns the eager logit scratch on this stream. Prior decode work has
+            # consumed its shard, and the next forward rewrites the buffer before reading it again.
+            scores = self._score_rows(local, score, consume_logits=consume_logits)
+            return (scores, self._gathered(last)) if last is not None else scores
         return self._gathered(local)
 
-    def _score_rows(self, local, targets):
-        """Per row: (log-sum-exp, target logit, top values, top ids) merged across vocabulary shards."""
+    def _score_rows(self, local, targets, *, consume_logits=False):
+        """Merge the score packet. A wide eager prompt can lend its FP32 logits for destructive reduction."""
         import torch
         rows, shard = local.shape
         base = self.rank * shard
-        lse = torch.logsumexp(local, -1)
+        lse = None if consume_logits else torch.logsumexp(local, -1)
         t = torch.tensor(targets, dtype=torch.int64, device="cuda") - base
         inside = (t >= 0) & (t < shard)
         tl = torch.where(inside, local.gather(1, t.clamp(0, shard - 1)[:, None])[:, 0],
-                         torch.full_like(lse, float("-inf")))
+                         local.new_full((rows,), float("-inf")))
         tv, ti = torch.topk(local, SCORE_TOP, -1)
+        if consume_logits:
+            # Match ATen's real FP32 logsumexp on the full original row geometry. Target selection
+            # and top-k already read the pristine scores and their results have separate storage.
+            # Startup can enter without inference mode, but Target.end creates inference tensors.
+            with torch.inference_mode():
+                maximum = torch.amax(local, dim=-1, keepdim=True)
+                maximum.masked_fill_(maximum.abs() == float("inf"), 0)
+                local.sub_(maximum).exp_()
+                lse = torch.sum(local, dim=-1).log_().add_(maximum.squeeze(-1))
         packet = torch.cat([lse[:, None], tl[:, None], tv, (ti + base).float()], 1).contiguous()
         recv = torch.empty((self.world,) + tuple(packet.shape), dtype=torch.float32, device="cuda")
         self.comm.all_gather(packet, recv)
