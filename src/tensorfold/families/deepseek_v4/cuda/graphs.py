@@ -2,7 +2,8 @@
 
 A ``Shape`` (bucket B) owns static device inputs: one staged int64 [3, B] upload per round (token ids, positions,
 slots), constant token_req / qsl / valid, and the batch's block table gathered inside the graph from ``SlotPages``
-(every slot's KV pages at the fixed width of the admitted context, -1 past its pages). The graph body is the eager
+(every slot's KV pages at the fixed width of the admitted context, -1 past its pages), restricted to the replay's
+index class. The graph body is the eager
 forward (``Target.begin/layers/end``) plus the logits all-gather, so a replay issues exactly the eager kernels and
 collectives. The graph's output is the compact greedy packet (per rank and row: shard maximum, its global column, a
 NaN/+inf flag; all-gathered, 8 x [B, 3] FP32: ``round_sampling``); the full-vocabulary rows are gathered eagerly after
@@ -35,7 +36,7 @@ import numpy as np
 import torch
 
 from .round_sampling import compact_packet
-from .target import Step
+from .target import BLOCK, Step
 
 BUCKETS = tuple(range(1, 17)) + (24, 32)
 INDEX_CLASSES = (8192, 32768)
@@ -88,12 +89,16 @@ class Shape:
         # This graph also accepts a one-token prompt. It has the same
         # single-row slot ownership and no transactional backup.
         pack_window_ring = t.rotor_cache is not None
+        # The selected class covers every live position. The table owner stays
+        # fixed through capture and replay; later page publications update this view.
+        page_columns = -(-index_context // BLOCK)
+        self.page_source = engine.slot_pages.table[:, :page_columns]
         self.step = Step(ids=self.staged[0], positions=self.staged[1],
                          valid=torch.ones(count, dtype=torch.bool, device=dev),
                          token_req=torch.arange(count, dtype=torch.int32, device=dev),
                          qsl=torch.arange(count + 1, dtype=torch.int32, device=dev), qsl_cpu=list(range(count + 1)),
                          num_reqs=count, req_slot=req_slot,
-                         block_table=torch.full((count, engine.slot_pages.width), -1, dtype=torch.int32, device=dev),
+                         block_table=torch.full((count, self.page_source.size(1)), -1, dtype=torch.int32, device=dev),
                          prefill=[], decode_index=None, single_token_slots=True, pack_window_ring=pack_window_ring)
         if sample_experts:
             self.step.expert_sample = self.staged[3, 0]
@@ -131,7 +136,7 @@ class Shape:
         e, t = self.e, self.e.target
         step = self.step
         self.req_slot[:self.count].copy_(self.staged[2])
-        torch.index_select(e.slot_pages.table, 0, self.req_slot[:self.count], out=step.block_table)
+        torch.index_select(self.page_source, 0, self.req_slot[:self.count], out=step.block_table)
         state = t.begin(step)
         t.index_context = self.index_context
         try:

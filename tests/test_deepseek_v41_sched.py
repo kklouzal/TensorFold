@@ -11,7 +11,7 @@ torch = pytest.importorskip("torch")
 
 def test_w576_experimental_math_flag_is_independent_of_packet_format():
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_AHEAD, F_COMPACT, F_SCORE, F_W576_FP32
-    from tensorfold.families.deepseek_v4.cuda.graphs import Shape
+    from tensorfold.families.deepseek_v4.cuda.graphs import Shape, SlotPages
 
     engine = object.__new__(DS41Engine)
     engine.target = SimpleNamespace(device=torch.device("cpu"), rotor_cache=object(), expert_usage=object(),
@@ -19,7 +19,7 @@ def test_w576_experimental_math_flag_is_independent_of_packet_format():
     engine.expert_observer = None
     engine._experimental_w576_fp32 = True
     engine.geometry = SimpleNamespace(bos=7)
-    engine.slots, engine.rank, engine.slot_pages = 2, 1, SimpleNamespace(width=2)
+    engine.slots, engine.rank, engine.slot_pages = 2, 1, SlotPages(2, 2, "cpu")
     shape = Shape(engine, 1, 131072)
     entries, ids = [(0, 3, 1)], [42]
 
@@ -531,3 +531,85 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     e._warm()
     assert prompts[0] is False and prompts.count(True) == 1
     assert e.warm_unit_ms[1] == [2, 2]
+
+
+@pytest.mark.parametrize("index_context", [8192, 32768, 65025, 131072])
+def test_graph_reads_live_pages_at_class_boundary_and_after_reuse(monkeypatch, index_context):
+    from tensorfold.families.deepseek_v4.cuda import graphs
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    context = 131072
+    pages = graphs.SlotPages(4, context // BLOCK, "cpu")
+    actual = []
+
+    def begin(step):
+        rows = torch.arange(step.num_reqs)
+        actual.append(step.block_table[rows, step.positions // BLOCK].tolist())
+        return step
+
+    def layers(step, units):
+        assert target.index_context == index_context
+        assert step.pack_window_ring and step.single_token_slots
+
+    target = SimpleNamespace(device="cpu", context=context, units=1, rotor_cache=object(),
+                             begin=begin, layers=layers, end=lambda step, rows: torch.zeros((len(rows), 2)))
+    comm = SimpleNamespace(all_gather=lambda send, recv: recv.copy_(send))
+    engine = SimpleNamespace(target=target, slot_pages=pages, slots=4, geometry=SimpleNamespace(bos=0),
+                             world=1, rank=1, comm=comm)
+    monkeypatch.setattr(graphs, "compact_packet", lambda local, rank: torch.zeros((len(local), 3)))
+    shape = graphs.Shape(engine, 4, index_context)
+    width = (index_context + BLOCK - 1) // BLOCK
+    assert shape.step.block_table.shape == (4, width)
+    assert shape.step.block_table.stride() == (width, 1)
+    assert shape.page_source.stride() == pages.table.stride()
+    assert shape.page_source.data_ptr() == pages.table.data_ptr()
+    entries = [(2, index_context - 1, 1), (0, BLOCK - 1, 1)]
+    pages.set(2, list(range(width, 2 * width)))
+    pages.set(0, [47])
+    shape.stage(entries, [1, 2])
+    shape.body()
+    assert target.index_context == target.context
+    pages.set(2, ())
+    shape.body()
+    pages.set(2, list(range(1, width + 1)))
+    shape.stage(entries, [1, 2])
+    shape.body()
+    assert actual == [[2 * width - 1, 47, -1, -1], [-1, 47, -1, -1], [width, 47, -1, -1]]
+
+
+@pytest.mark.parametrize("old_class,new_class", [(8192, 32768), (32768, 131072)])
+def test_class_bound_step_keeps_run_ahead_rows_and_tokens(monkeypatch, old_class, new_class):
+    from tensorfold.families.deepseek_v4.cuda import graphs
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    context = 131072
+    pages = graphs.SlotPages(5, context // BLOCK, "cpu")
+    for slot in range(4):
+        pages.set(slot, [slot] * (new_class // BLOCK))
+    actual = []
+
+    def begin(step):
+        rows = torch.arange(step.num_reqs)
+        actual.append((step.ids.tolist(), step.block_table.shape[1],
+                       step.block_table[rows, step.positions // BLOCK].tolist()))
+        return step
+
+    def compact(local, rank):
+        return torch.cat((local, local + 100, torch.zeros_like(local)), dim=1)
+
+    target = SimpleNamespace(device="cpu", context=context, units=1, rotor_cache=object(),
+                             begin=begin, layers=lambda _step, _units: None,
+                             end=lambda step, rows: step.ids[rows].float().unsqueeze(1))
+    comm = SimpleNamespace(all_gather=lambda send, recv: recv.copy_(send))
+    engine = SimpleNamespace(target=target, slot_pages=pages, slots=5, geometry=SimpleNamespace(bos=0),
+                             world=1, rank=1, comm=comm)
+    monkeypatch.setattr(graphs, "compact_packet", compact)
+    catalogue = object.__new__(graphs.DecodeGraphs)
+    catalogue.e, catalogue.sizes, catalogue.last = engine, (4,), None
+    catalogue.classes = {4: [8192, 32768, context]}
+    catalogue.shapes = {(4, c): graphs.Shape(engine, 4, c) for c in catalogue.classes[4]}
+    slots = [3, 1, 0]
+    catalogue.run([(slot, old_class - 1, 1) for slot in slots], [7, 2, 10], full=False)
+    catalogue.run([(slot, old_class, 1) for slot in slots], [0, 0, 0], full=False, ahead=True)
+    assert actual == [([7, 2, 10, 0], old_class // BLOCK, slots + [-1]),
+                      ([107, 102, 110, 0], new_class // BLOCK, slots + [-1])]
