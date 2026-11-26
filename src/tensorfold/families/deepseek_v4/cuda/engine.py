@@ -374,7 +374,8 @@ class DS41Engine:
                 lattice = ds41_lattice_moe.Workspace(device)
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
-                                                      intermediate=g.moe_inter // etp)
+                                                      intermediate=g.moe_inter // etp,
+                                                      shared_banks=etp == 1 and h64_text and layers is None)
             torch.cuda.synchronize()
         free = torch.cuda.mem_get_info()[0]
         mine = torch.tensor([free], dtype=torch.int64, device=device)

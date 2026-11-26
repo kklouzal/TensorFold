@@ -124,23 +124,31 @@ def pick(decoder, n, k, routes):
 class Workspace:
     """One rank's canonical gate|up and down banks for ``tile`` experts (the largest formats; allocated at
     construction so the KV pool can be sized after it), their TurboMind (pointer, ld) tables and the transcode
-    error word. Owned by its Target; one forward at a time (current stream)."""
+    error word. Owned by its Target; one forward at a time on the current stream.
 
-    def __init__(self, device, tile=TILE, *, intermediate=ROWS):
+    ETP1 can share the allocation. The gate/up GEMMs finish reading it
+    before down transcode writes. Each role keeps its own pointer tables.
+    """
+
+    def __init__(self, device, tile=TILE, *, intermediate=ROWS, shared_banks: bool = False):
         if type(intermediate) is not int or intermediate not in (ROWS, ETP2_ROWS, ETP1_ROWS):
             raise ValueError("lattice prefill workspace requires 576, 1152 or 2304 intermediate columns")
+        if shared_banks and intermediate != ETP1_ROWS:
+            raise ValueError("shared lattice scratch requires the 2304-column ETP1 workspace")
         self.tile, self.intermediate = tile, intermediate
         gu = max(sum(canonical(t, 2 * intermediate, HIDDEN)[1:]) for t in LATTICE)
         dn = max(sum(canonical(t, HIDDEN, intermediate)[1:]) for t in LATTICE)
-        self.banks = {"gu": torch.empty(tile * gu, dtype=torch.uint8, device=device),
-                      "dn": torch.empty(tile * dn, dtype=torch.uint8, device=device)}
+        gate_up = torch.empty(tile * (max(gu, dn) if shared_banks else gu), dtype=torch.uint8, device=device)
+        down = gate_up if shared_banks else torch.empty(tile * dn, dtype=torch.uint8, device=device)
+        self.banks = {"gu": gate_up, "dn": down}
         self.error = torch.zeros(1, dtype=torch.int32, device=device)
         self.tables = {}
         self.slots = torch.arange(tile, dtype=torch.int64, device=device)
 
     @property
     def nbytes(self):
-        return sum(b.numel() for b in self.banks.values())
+        gate_up, down = self.banks["gu"], self.banks["dn"]
+        return gate_up.numel() if gate_up is down else gate_up.numel() + down.numel()
 
     def table(self, key, kind, n, k):
         found = self.tables.get((key, kind))
