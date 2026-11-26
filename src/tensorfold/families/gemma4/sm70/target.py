@@ -550,6 +550,8 @@ class Target:
         One host count read per layer prepares bounded group geometry. Original expert IDs and stable
         within-expert pair order survive packing; the final combine remains in original top-k slot order.
         """
+        from .prompt_gather import gather_prompt_rows
+
         c = self.c
         ew = self.w.expert_width
         D = c.hidden
@@ -585,7 +587,7 @@ class Target:
             dest = expert_base[sorted_e] + slot
         index = torch.full((packed_rows,), rows, dtype=torch.long, device=self.device)   # pad -> zero row
         index[dest] = order // c.top_k
-        padded = torch.cat([x16, x16.new_zeros((1, D))]).index_select(0, index)
+        padded = gather_prompt_rows(x16, index)
         eg, ed = layer.experts_gate_up, layer.experts_down
         gu16 = self._buf("e_gu16", (E, 2 * ew, D), torch.float16)
         dn16 = self._buf("e_dn16", (E, D, ew), torch.float16)
