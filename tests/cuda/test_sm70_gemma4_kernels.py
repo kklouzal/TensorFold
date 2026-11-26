@@ -279,7 +279,7 @@ def test_gemma4_expert_prompt_combine_preserves_slot_arithmetic(rows):
 
 @pytest.mark.parametrize("rows,distribution", [(17, "empty"), (25, "uneven"), (31, "one_group"),
                                                (63, "uneven"), (64, "uneven"), (65, "one_group"),
-                                               (129, "uneven"), (1024, "balanced")])
+                                               (129, "uneven"), (129, "side_stream"), (1024, "balanced")])
 @torch.inference_mode()
 def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
     from types import SimpleNamespace
@@ -308,7 +308,7 @@ def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
         local.fill_(-1)
     elif distribution == "one_group":
         local.copy_(torch.arange(slots, device=device).expand(rows, slots))
-    elif distribution == "uneven":
+    elif distribution in ("uneven", "side_stream"):
         local[::3] = torch.arange(0, E, slots, dtype=torch.int32, device=device)
         local[::7].fill_(-1)
     weights = torch.rand(rows, slots, device=device)
@@ -340,8 +340,6 @@ def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
     # allocation, and the dense weights differ from the expert GU prefix.
     dense = SimpleNamespace(n=2 * W, k=D, codes=eg.codes[1], scales=eg.scales[1], rowmul=eg.rowmul[1])
     expected_dense = torch.mm(x, gu16[1].t(), out_dtype=torch.float32).mul_(dense.rowmul)
-    shared = target._buf("dequant", gu16.shape, torch.float16)
-    target.frozen = True
     ext = target.ext
     pointers = []
 
@@ -351,13 +349,20 @@ def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
         ext.w4_dequant(codes, scales, n, k, output)
 
     target.ext = SimpleNamespace(w4_dequant=record_dequant, expert_prompt_combine=ext.expert_prompt_combine)
-    dense_before = target._matmul_prompt(x, dense)
-    storage = torch.full((rows, 2, D), 123.0, device=device)
-    target._experts_prompt(layer, x, local, weights, storage[:, 1], rows)
-    dense_after = target._matmul_prompt(x, dense)
-    assert pointers == [shared.data_ptr(), shared.data_ptr(),
-                        target._scratch[("e_dn16", torch.float16)].data_ptr(), shared.data_ptr()]
-    assert pointers[2] != shared.data_ptr()
+    current = torch.cuda.current_stream()
+    stream = torch.cuda.Stream() if distribution == "side_stream" else current
+    if stream is not current:
+        stream.wait_stream(current)
+    with torch.cuda.stream(stream):
+        shared = target._buf("dequant", gu16.shape, torch.float16)
+        target.frozen = True
+        dense_before = target._matmul_prompt(x, dense)
+        storage = torch.full((rows, 2, D), 123.0, device=device)
+        target._experts_prompt(layer, x, local, weights, storage[:, 1], rows)
+        dense_after = target._matmul_prompt(x, dense)
+    if stream is not current:
+        stream.synchronize()
+    assert pointers == [shared.data_ptr()] * 4
     assert torch.isfinite(expected).all()
     assert torch.equal(storage[:, 1].view(torch.int32), expected.view(torch.int32)), distribution
     assert torch.all(storage[:, 0] == 123)

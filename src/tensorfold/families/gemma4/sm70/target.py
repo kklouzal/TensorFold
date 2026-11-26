@@ -590,12 +590,8 @@ class Target:
         # All dense prompt GEMMs have submitted their reads on this stream.
         # Their weight scratch can now back the expert gate/up weights.
         gu16 = self._buf("dequant", (E, 2 * ew, D), torch.float16)
-        dn16 = self._buf("e_dn16", (E, D, ew), torch.float16)
         self.ext.w4_dequant(eg.codes, eg.scales, E * 2 * ew, D, gu16)
-        self.ext.w4_dequant(ed.codes, ed.scales, E * D, ew, dn16)
-        # Keep one output allocation, with no group-output concatenation. If this rank has no pairs,
-        # a positive dummy extent satisfies the native boundary; every map entry is -1 so none is read.
-        y = torch.empty((max(packed_rows, 1), D), dtype=torch.float32, device=self.device)
+        activated = []
         for first, end, width, base in groups:
             if not width:
                 continue
@@ -604,9 +600,21 @@ class Target:
             gu = torch.bmm(x_group, gu16[first:end].transpose(1, 2), out_dtype=torch.float32)
             gu.mul_(eg.rowmul[first:end, None, :])
             act = (torch.nn.functional.gelu(gu[..., :ew], approximate="tanh") * gu[..., ew:]).half()
+            activated.append((first, end, width, base, stop, act))
+            del x_group, gu, act
+        del padded
+        # Down weights may overwrite gate/up after its last GEMM is enqueued.
+        # Only the half-precision activations survive across the two phases.
+        dn16 = self._buf("dequant", (E, D, ew), torch.float16)
+        self.ext.w4_dequant(ed.codes, ed.scales, E * D, ew, dn16)
+        # Keep one output allocation, with no group-output concatenation. If this rank has no pairs,
+        # a positive dummy extent satisfies the native boundary; every map entry is -1 so none is read.
+        y = torch.empty((max(packed_rows, 1), D), dtype=torch.float32, device=self.device)
+        for first, end, width, base, stop, act in activated:
             torch.bmm(act, dn16[first:end].transpose(1, 2), out_dtype=torch.float32,
                       out=y[base:stop].view(end - first, width, D))
-            del gu, act  # same-stream allocator reuse bounds intermediates to one group
+            del act
+        activated.clear()
         # Each retained original pair occurs once in order; dest is in [0, packed_rows).
         # Missing local pairs stay -1. Gather directly into the slot-ordered sum instead
         # of materializing [rows, top_k, D] and a separate tensor for every arithmetic step.
