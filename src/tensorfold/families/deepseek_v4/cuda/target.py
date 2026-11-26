@@ -239,7 +239,8 @@ class Target:
         if rotor is not None:
             valid = shared["rotor_valid"]
             if cold is None:
-                query = rotor.rotate(query, valid, ly.index)
+                # RoPE produced new contiguous query storage for this layer.
+                rotor.rotate_inplace(query, valid, ly.index)
                 if step.single_token_slots and step.pack_window_ring:
                     h64_ring = (ring, positions, step.req_slot)
             if cold is None and step.single_token_slots and 1 <= tokens <= 64:
@@ -314,7 +315,8 @@ class Target:
         if decode_ring is None and h64_ring is None:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         if rotor is not None and cold is None:
-            output = rotor.rotate(output, valid, ly.index, inverse=True)
+            # Both attention paths return an owned result on the current stream.
+            rotor.rotate_inplace(output, valid, ly.index, inverse=True)
         output = rope_qdq(output, positions, table, inverse=True)   # TP8: one output group per rank; qdq(rope^-1)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
         partial = self._linear(projected, ly.wo_b)

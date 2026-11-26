@@ -38,3 +38,6 @@ class RotorCache:
     def rotate(self, values, valid, layer, *, inverse=False):
         output = torch.empty_like(values, memory_format=torch.contiguous_format)
         return native.rotate_h64(values, valid, output, inverse=inverse, status=self.status, layer=layer)
+
+    def rotate_inplace(self, values, valid, layer, *, inverse=False):
+        return native.rotate_h64_inplace(values, valid, inverse=inverse, status=self.status, layer=layer)

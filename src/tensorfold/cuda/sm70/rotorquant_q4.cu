@@ -160,6 +160,8 @@ __global__ void rotate_h64_kernel(const Value* source, const bool* valid, Value*
     const int64_t output = int64_t(blockIdx.x) * 128 + col;
     // Run the original transform on positive zero for holes. A zero-filled
     // output would skip the transform's signed-zero behavior.
+    // Exact aliasing is safe for a contiguous input: a CTA owns a disjoint
+    // 128-element group, and rotate_group fences all input loads before stores.
     const float value = valid[int64_t(row) * valid_stride]
         ? read(source, int64_t(row) * source_row + int64_t(head) * source_head + (group * 128 + col) * source_col)
         : 0.0f;

@@ -107,6 +107,16 @@ def rotate_h64(x, valid, out, *, status, layer, inverse=False):
     return out
 
 
+def rotate_h64_inplace(x, valid, *, status, layer, inverse=False):
+    """Rotate owned, contiguous H64 values through the same native transform.
+
+    The mask and status cannot overlap the values. A native numerical trap
+    poisons the work: callers cannot use values from a failed rotation.
+    """
+    extension().rotate_h64_inplace(x, valid, status, inverse, layer)
+    return x
+
+
 def decode(codes, scales, out, *, codec=4, inverse=False, status=None, error=8, layer=0,
            valid_rows=None, rows=None):
     """Decode to rotated FP16/FP32, or inverse-rotate FP32 values before output rounding."""

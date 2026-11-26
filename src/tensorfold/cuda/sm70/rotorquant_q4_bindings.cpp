@@ -104,12 +104,16 @@ void output_controls(const T& output, const O& position, const O& status, const 
     if (live) disjoint(output, *live, prefix);
 }
 
-void h64_masked_controls(const T& x, const T& valid, const T& out, const T& status, int error, int layer) {
+void h64_source_controls(const T& x, const T& valid, const T& status, int error, int layer) {
     check(valid, x, at::kBool, "H64 row validity", false);
     TORCH_CHECK(valid.dim() == 1 && valid.size(0) == x.size(0), "H64 row validity must match the source rows");
     controls(x, {}, status, {}, 11, error, layer);
-    disjoint(out, x); disjoint(out, valid); disjoint(out, status);
     disjoint(status, x); disjoint(status, valid);
+}
+
+void h64_masked_controls(const T& x, const T& valid, const T& out, const T& status, int error, int layer) {
+    h64_source_controls(x, valid, status, error, layer);
+    disjoint(out, x); disjoint(out, valid); disjoint(out, status);
 }
 }  // namespace
 
@@ -197,6 +201,15 @@ void rotate_h64(const T& x, const T& valid, T out, T status, bool inverse, int l
     sm70_rq4_rotate_h64_cuda(x, valid, out, status, inverse, layer);
 }
 
+void rotate_h64_inplace(T x, const T& valid, T status, bool inverse, int layer) {
+    floating(x, x, "in-place H64 rotation input");
+    geometry(x, x.dim() ? x.size(0) : 0);
+    h64_source_controls(x, valid, status, 1, layer);
+    disjoint(x, valid);
+    c10::cuda::CUDAGuard guard(x.device());
+    sm70_rq4_rotate_h64_cuda(x, valid, x, status, inverse, layer);
+}
+
 void decode(const T& codes, const T& scales, T out, O status, O valid_rows,
             int codec, int64_t rows, bool inverse, int error, int layer) {
     floating(out, out, "decoded output"); geometry(out, rows);
@@ -247,6 +260,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("rotate", &rotate, arg("x"), arg("out"), arg("status"), arg("valid_rows"), arg("codec"), arg("rows"),
           arg("inverse"), arg("error"), arg("layer"), arg("trap_on_error") = false);
     m.def("rotate_h64", &rotate_h64, arg("x"), arg("valid"), arg("out"), arg("status"), arg("inverse"), arg("layer"));
+    m.def("rotate_h64_inplace", &rotate_h64_inplace, arg("x"), arg("valid"), arg("status"), arg("inverse"), arg("layer"));
     m.def("decode", &decode);
     m.def("copy_rows", &copy_rows);
 }

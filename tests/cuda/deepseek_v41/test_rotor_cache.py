@@ -179,7 +179,62 @@ def test_h64_masked_rotation_strided_validity_and_disjoint_output():
         owner.rotate(values, valid[:1], 0)
 
 
-def _masked_rotation_fault(fault):
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("inverse", [False, True])
+@pytest.mark.parametrize("rows", [1, 32, 8192])
+def test_h64_inplace_rotation_replays_exact_bits(dtype, inverse, rows):
+    owner = RotorCache("cuda")
+    values = torch.empty((rows, 8, 512), dtype=dtype, device="cuda")
+    staging = torch.empty_like(values)
+    valid = torch.empty(rows * 2, dtype=torch.bool, device="cuda")[::2]
+    bits = torch.int16 if dtype == torch.float16 else torch.int32
+
+    def stage(offset):
+        values.normal_(std=0.5)
+        valid.copy_((torch.arange(rows, device="cuda") + offset) % 3 != 0)
+        values[..., ::13] = -0.0
+        values[~valid] = float("nan")
+
+    def run():
+        staging.copy_(values)
+        assert owner.rotate_inplace(staging, valid, 3, inverse=inverse) is staging
+
+    def check():
+        expected = _split_rotate(values, valid, inverse=inverse)
+        assert torch.equal(staging.view(bits), expected.view(bits))
+        assert owner.status.tolist() == [0, -2]
+
+    stage(1)
+    run()
+    check()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        run()
+    for offset in (0, 2):
+        stage(offset)
+        graph.replay()
+        check()
+
+
+def test_h64_inplace_rejects_overlapping_controls_and_noncontiguous_values():
+    owner = RotorCache("cuda")
+    backing = torch.ones(2 * 2 * 512 + 1, dtype=torch.float32, device="cuda")
+    values = backing[:-1].view(2, 2, 512)
+    shifted = backing[1:].view_as(values)
+    valid = torch.ones(2, dtype=torch.bool, device="cuda")
+    with pytest.raises(RuntimeError, match="disjoint"):
+        native.rotate_h64(values, valid, shifted, status=owner.status, layer=0)
+    status_alias = backing.view(torch.int32)[:2]
+    with pytest.raises(RuntimeError, match="disjoint"):
+        native.rotate_h64_inplace(values, valid, status=status_alias, layer=0)
+    mask_alias = backing.view(torch.bool)[:2]
+    with pytest.raises(RuntimeError, match="disjoint"):
+        owner.rotate_inplace(values, mask_alias, 0)
+    with pytest.raises(RuntimeError, match="declared CUDA storage"):
+        owner.rotate_inplace(values.transpose(0, 1), valid, 0)
+
+
+def _masked_rotation_fault(fault, inplace=False):
     owner = RotorCache("cuda")
     values = torch.ones((2, 1, 128), dtype=torch.float16, device="cuda")
     valid = torch.tensor([True, False], device="cuda")
@@ -197,11 +252,19 @@ def _masked_rotation_fault(fault):
     else:
         values[1, 0, 7] = float("nan")
 
-    owner.rotate(values, valid, 6, inverse=inverse)
+    staging = torch.empty_like(values)
+
+    def run():
+        if inplace:
+            staging.copy_(values)
+            return owner.rotate_inplace(staging, valid, 6, inverse=inverse)
+        return owner.rotate(values, valid, 6, inverse=inverse)
+
+    run()
     torch.cuda.synchronize()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        rotated = owner.rotate(values, valid, 6, inverse=inverse)
+        rotated = run()
     graph.replay()
     expected = _split_rotate(values, valid, inverse=inverse)
     assert torch.equal(rotated.view(torch.int16), expected.view(torch.int16))
@@ -220,9 +283,10 @@ def _masked_rotation_fault(fault):
 
 
 @pytest.mark.parametrize("fault", ["nan", "overflow"])
-def test_h64_masked_rotate_fault_on_replay_with_changed_validity(fault):
-    invoke = "import runpy, sys; runpy.run_path(sys.argv[1])['_masked_rotation_fault'](sys.argv[2])"
-    child = subprocess.run((sys.executable, "-B", "-c", invoke, __file__, fault),
+@pytest.mark.parametrize("inplace", [False, True])
+def test_h64_masked_rotate_fault_on_replay_with_changed_validity(fault, inplace):
+    invoke = "import runpy, sys; runpy.run_path(sys.argv[1])['_masked_rotation_fault'](sys.argv[2], sys.argv[3] == '1')"
+    child = subprocess.run((sys.executable, "-B", "-c", invoke, __file__, fault, str(int(inplace))),
                            capture_output=True, text=True, timeout=90)
     assert child.returncode == 0, child.stdout + child.stderr
     assert f"H64 masked rotation rejected replayed {fault}" in child.stdout
