@@ -600,8 +600,8 @@ class Target:
             stop = base + (end - first) * width
             x_group = padded[base:stop].view(end - first, width, D)
             gu = torch.bmm(x_group, gu16[first:end].transpose(1, 2), out_dtype=torch.float32)
-            gu.mul_(eg.rowmul[first:end, None, :])
-            act = (torch.nn.functional.gelu(gu[..., :ew], approximate="tanh") * gu[..., ew:]).half()
+            act = torch.empty((end - first, width, ew), dtype=torch.float16, device=self.device)
+            self.ext.prompt_geglu(gu, eg.rowmul[first:end], act)
             torch.bmm(act, dn16[first:end].transpose(1, 2), out_dtype=torch.float32,
                       out=y[base:stop].view(end - first, width, D))
             del gu, act  # same-stream allocator reuse bounds intermediates to one group

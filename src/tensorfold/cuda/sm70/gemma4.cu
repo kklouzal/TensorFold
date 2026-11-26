@@ -15,6 +15,7 @@
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
 #include <mma.h>
+#include <climits>
 #include <cstdint>
 #include <cmath>
 #include "rotorquant_q4.cuh"
@@ -58,6 +59,24 @@ template <> __device__ __forceinline__ half cast_out<half>(float v) { return __f
 __device__ __forceinline__ float gelu_tanh(float g) {
     const float inner = 0.7978845608028654f * (g + 0.044715f * g * g * g);
     return 0.5f * g * (1.0f + tanhf(inner));
+}
+
+__global__ void prompt_geglu(const float* __restrict__ projected, const float* __restrict__ scale,
+                             int64_t rows_per_expert, int64_t width, half* __restrict__ out) {
+    const int64_t expert = blockIdx.z;
+    const int64_t row = expert * rows_per_expert + blockIdx.y;
+    const int64_t col = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (col >= width) return;
+    const int64_t input = row * 2 * width + col;
+    const int64_t weight = expert * 2 * width + col;
+    // Preserve the two rounded multiplications that the FP32 row-scale pass
+    // wrote separately. PyTorch's prompt GELU forms the unscaled cube first.
+    const float g = __fmul_rn(projected[input], scale[weight]);
+    const float u = __fmul_rn(projected[input + width], scale[weight + width]);
+    const float cube = g * g * g;
+    const float inner = 0.7978845608028654f * (g + 0.044715f * cube);
+    const float gate = (0.5f * g) * (1.0f + tanhf(inner));
+    out[row * width + col] = __float2half_rn(__fmul_rn(gate, u));
 }
 
 // ---------------------------------------------------------------------------------------------- W4 GEMV
@@ -1152,6 +1171,7 @@ __global__ void expert_prompt_combine(const float* y, const int64_t* dest, const
 #include <ATen/cuda/CUDAContext.h>
 #include <algorithm>
 #include <torch/extension.h>
+#include "../kernels/tensor_contracts.cuh"
 
 using at::Tensor;
 
@@ -1376,6 +1396,29 @@ void route_cuda(const Tensor& logits, int64_t M, int64_t E, int64_t topk, const 
                 int64_t count, Tensor& ids, Tensor& weights, Tensor& local) {
     g4::route<<<M, 128, 0, stream()>>>(cptr<float>(logits), (int)E, (int)topk, cptr<__nv_bfloat16>(scale),
         (int)first, (int)count, ptr<int>(ids), ptr<float>(weights), ptr<int>(local));
+}
+
+void prompt_geglu_cuda(const Tensor& projected, const Tensor& scale, Tensor& out) {
+    TORCH_CHECK(projected.is_cuda() && projected.scalar_type() == at::kFloat &&
+                projected.dim() == 3 && projected.is_contiguous() && !projected.is_neg() &&
+                projected.size(2) > 0 && projected.size(2) % 2 == 0,
+                "prompt GEGLU requires contiguous FP32 [experts, rows, 2*width]");
+    const auto experts = projected.size(0), rows = projected.size(1), width = projected.size(2) / 2;
+    TORCH_CHECK(scale.device() == projected.device() && out.device() == projected.device() &&
+                scale.scalar_type() == at::kFloat && out.scalar_type() == at::kHalf &&
+                scale.is_contiguous() && out.is_contiguous() && !scale.is_neg() && !out.is_neg() &&
+                scale.dim() == 2 && scale.size(0) == experts && scale.size(1) == projected.size(2) &&
+                out.dim() == 3 && out.size(0) == experts && out.size(1) == rows && out.size(2) == width,
+                "prompt GEGLU requires contiguous FP32 row scales and FP16 output on the input device");
+    const auto current = at::cuda::getCurrentCUDAStream();
+    TORCH_CHECK(current.device_index() == projected.get_device(), "prompt GEGLU requires the input CUDA stream");
+    tensorfold::check_disjoint(out, {&projected, &scale}, "prompt GEGLU output overlaps an input");
+    if (out.numel() == 0) return;
+    constexpr int threads = 256;
+    const auto blocks = (width - 1) / threads + 1;
+    TORCH_CHECK(blocks <= INT_MAX && rows <= 65535 && experts <= 65535, "prompt GEGLU exceeds CUDA grid limits");
+    g4::prompt_geglu<<<dim3(blocks, rows, experts), threads, 0, current.stream()>>>(
+        cptr<float>(projected), cptr<float>(scale), rows, width, ptr<half>(out));
 }
 
 void rms_cuda(const Tensor& x, int64_t M, const c10::optional<Tensor>& w, int64_t D, double eps, double mul,

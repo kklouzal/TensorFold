@@ -277,6 +277,34 @@ def test_gemma4_expert_prompt_combine_preserves_slot_arithmetic(rows):
     assert torch.all(storage[:, 0] == 123)
 
 
+@pytest.mark.parametrize("rows,width", [(1, 704), (17, 352), (64, 176)])
+def test_gemma4_prompt_geglu_matches_torch_fp16_bits(rows, width):
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    torch.manual_seed(196)
+    experts = 16
+    projected = torch.randn(experts, rows, 2 * width, device="cuda")
+    projected[0, 0, :8] = torch.tensor([-18.0, -6.0, -1e-7, -0.0, 0.0, 1e-7, 6.0, 18.0], device="cuda")
+    scale = torch.rand(experts, 2 * width, device="cuda") * 2
+    scaled = projected * scale[:, None, :]
+    expected = (torch.nn.functional.gelu(scaled[..., :width], approximate="tanh") * scaled[..., width:]).half()
+    actual = torch.empty_like(expected)
+    extension().prompt_geglu(projected, scale, actual)
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+
+
+def test_gemma4_prompt_geglu_refuses_distinct_storage_output_alias():
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    projected = torch.full((1, 3, 32), 0.125, device="cuda")
+    scale = torch.ones(1, 32, device="cuda")
+    alias = projected.view(torch.float16).reshape(-1)[:48].view(1, 3, 16)
+    before = projected.clone()
+    with pytest.raises(RuntimeError, match="output overlaps an input"):
+        extension().prompt_geglu(projected, scale, torch.from_dlpack(alias))
+    assert torch.equal(projected, before)
+
+
 @pytest.mark.parametrize("rows,distribution", [(17, "empty"), (25, "uneven"), (31, "one_group"),
                                                (63, "uneven"), (64, "uneven"), (65, "one_group"),
                                                (129, "uneven"), (1024, "balanced")])
