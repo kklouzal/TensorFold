@@ -1,4 +1,4 @@
-"""Gemma 4 SM70 Decoder: a prompt chunk runs in layer groups while streams decode (engine.Decoder._plan/_fill),
+"""Gemma 4 SM70 Decoder: a prompt chunk runs in layer groups while streams decode,
 against a recording fake engine. No GPU."""
 
 from types import SimpleNamespace
@@ -28,6 +28,7 @@ def decoder(layer_ms, round_ms=20.0):
     d = object.__new__(E.Decoder)
     d.e, d.streams, d.filling, d.split, d.measuring = FakeEngine(), {}, [], None, None
     d.layer_ms, d.round_ms, d.eos = layer_ms, round_ms, ()
+    d.inflight, d.costs = [], {(1, 1): round_ms}
     d.keep_before = lambda s, start: None
     return d
 
@@ -37,9 +38,23 @@ def request(n):
                            slot=3, prefill_s=0.0, keep_end=False, on_fill=None, forced=None)
 
 
+def decoding(d):
+    d.streams = {0: object()}
+    d.inflight = [(1, 1)]
+
+
+def planned_stops(d, rows):
+    stops = [d._start_prompt_slice(rows)]
+    for _ in range(L - 1):
+        if stops[-1] == L:
+            break
+        stops.append(d._prompt_slice_stop(rows, stops[-1]))
+    return stops
+
+
 def test_plan_without_decoding_streams_is_one_forward():
     d = decoder([0.01] * L)                          # 1,024 rows: 307 ms a chunk
-    assert d._plan(1024) == [L]
+    assert d._start_prompt_slice(1024) == L
 
 
 def test_plan_groups_keep_each_group_under_the_gap_target():
@@ -47,8 +62,8 @@ def test_plan_groups_keep_each_group_under_the_gap_target():
     for i in (5, 11, 17, 23, 29):                    # full-attention layers cost more at long positions
         cost[i] = 0.03
     d = decoder(cost)
-    d.streams = {0: object()}
-    stops = d._plan(1024)
+    decoding(d)
+    stops = planned_stops(d, 1024)
     assert stops[-1] == L and stops == sorted(set(stops))
     edges = [0] + stops
     groups = [sum(cost[a:b]) * 1024 for a, b in zip(edges, edges[1:])]
@@ -57,7 +72,7 @@ def test_plan_groups_keep_each_group_under_the_gap_target():
 
 def test_split_chunk_continues_before_any_other_prompt_and_ends_with_the_whole_chunk():
     d = decoder([0.01] * L)
-    d.streams = {0: object()}
+    decoding(d)
     a, b = request(2048), request(500)
     d.filling = [a, b]
     assert d._fill() == []                            # the first group of a's first chunk
@@ -71,18 +86,19 @@ def test_split_chunk_continues_before_any_other_prompt_and_ends_with_the_whole_c
 
 def test_chunk_finishes_at_once_when_no_stream_decodes_any_more():
     d = decoder([0.01] * L)
-    d.streams = {0: object()}
+    decoding(d)
     s = request(2048)
     d.filling = [s]
     d._fill()
     d.streams = {}
+    d.inflight = []
     d._fill()
     assert d.e.ops[-1][:2] == (OP_LAYERS, L) and d.split is None and s.pos == 1024
 
 
 def test_cancel_drops_the_paused_chunk_on_every_rank():
     d = decoder([0.01] * L)
-    d.streams = {0: object()}
+    decoding(d)
     s = request(2048)
     d.filling = [s]
     d._fill()
@@ -95,13 +111,41 @@ def test_plan_adds_groups_rather_than_overshoot_the_target():
     for i in (5, 11, 17, 23, 29):                    # long context: full-attention layers dominate
         cost[i] = 0.05
     d = decoder(cost)
-    d.streams = {0: object()}
-    stops = d._plan(1024)
+    decoding(d)
+    stops = planned_stops(d, 1024)
     edges = [0] + stops
     groups = [sum(cost[a:b]) * 1024 for a, b in zip(edges, edges[1:])]
     target = E.Decoder.GAP_MS - d.round_ms
     assert stops[-1] == L and stops == sorted(set(stops))
     assert max(groups) <= target or len(groups) == L
+
+
+def test_paused_chunk_replans_for_new_decode_shape_and_completed_prompt_timing():
+    d = decoder([0.01] * L)
+    decoding(d)
+    s = request(2048)
+    d.filling = [s]
+    d._fill()
+    layer = d.split[2]
+    assert d._prompt_slice_stop(1024, layer) == L
+
+    d.costs[1, 8] = 120.0
+    d.inflight = [(1, 8)]
+    stop = d._prompt_slice_stop(1024, layer)
+    assert layer < stop < L
+
+    early = SimpleNamespace(query=lambda: False)
+    later_queries = []
+    later = SimpleNamespace(query=lambda: later_queries.append(True) or True, elapsed_time=lambda last: 100.0)
+    d.measuring[1][:] = [(0, [early, early]), (1, [later, later])]
+    assert d._prompt_slice_stop(1024, layer) == stop
+    assert not later_queries
+    first = SimpleNamespace(elapsed_time=lambda last: 2 * layer * 10.24)
+    last = SimpleNamespace(query=lambda: True)
+    d.measuring[1][:] = [(0, [first, *[None] * (layer - 1), last])]
+    d._fill()
+    assert d.e.ops[-1][:2] == (OP_LAYERS, d.split[2])
+    assert layer < d.split[2] < stop and s.pos == 0
 
 
 def test_draft_packet_and_proposals_land_before_the_round_done_event(monkeypatch):
