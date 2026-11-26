@@ -108,6 +108,16 @@ def test_preflight_refuses_forged_schedule_and_overlapping_carriers():
         ExpertMover(weights, comm, etp=etp, placement=start)
 
 
+def test_mover_rejects_a_mixed_down_multiplier_layout():
+    etp = 4
+    start, _ = placements(etp)
+    weights = weights_for(0, etp, start, "cpu")
+    down = weights.layers[1].experts_down
+    down.rowmul = down.rowmul.expand(-1, weights.config.hidden).contiguous()
+    with pytest.raises(ValueError, match="loaded contiguous NVFP4 carrier layout"):
+        ExpertMover(weights, Exchange(etp).comm(0), etp=etp, placement=start)
+
+
 @pytest.mark.parametrize("corruption", ["missing", "alias", "bank", "stale"])
 def test_mover_requires_valid_disjoint_resident_maps(corruption):
     etp = 4

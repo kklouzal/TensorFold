@@ -40,7 +40,7 @@ def _banks(layer, hidden, width, slots, device):
         ((slots, 2 * width), torch.float32),
         ((slots, hidden, width // 2), torch.uint8),
         ((slots, hidden, width // 16), torch.uint8),
-        ((slots, hidden), torch.float32),
+        ((slots, 1), torch.float32),  # one global multiplier per down projection
     )
     for plane, (shape, dtype) in zip(planes, specs, strict=True):
         if (not isinstance(plane, torch.Tensor) or plane.shape != shape or plane.dtype != dtype

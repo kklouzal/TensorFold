@@ -192,8 +192,10 @@ __global__ void __launch_bounds__(256) w4_expert_gateup(const float* __restrict_
 }
 
 // Expert down with the routing combine: out[m, n] = sum_s weight[m,s] * down_e(act[m*S+s])[n], slots in
-// ascending order, non-local slots skipped. Down weights: codes [E, N, W/2], scales [E, N, W/16], rowmul [E, N].
+// ascending order, non-local slots skipped. Down weights: codes [E, N, W/2], scales [E, N, W/16].
+// Multipliers are either one FP32 scalar per expert or a legacy value per output.
 // Half-warps own one output each and stride the 16-value groups within the shard.
+template <bool COMPACT_SCALE>
 __global__ void __launch_bounds__(256) w4_expert_down(const float* __restrict__ act, int slots,
         const int* __restrict__ local, const float* __restrict__ weight, const uint8_t* __restrict__ codes,
         const uint8_t* __restrict__ scales, const float* __restrict__ rowmul, int N, int W,
@@ -213,7 +215,8 @@ __global__ void __launch_bounds__(256) w4_expert_down(const float* __restrict__ 
         const uint8_t* sr[1] = {scales + row * groups};
         float acc[1][1];
         w4_dot<1, 1, 16>(act + (int64_t)pair * W, W, 1, cr, sr, groups, sl, acc);
-        total = fmaf(__ldg(weight + pair), sub_sum<16>(acc[0][0]) * __ldg(rowmul + row), total);
+        total = fmaf(__ldg(weight + pair),
+                     sub_sum<16>(acc[0][0]) * __ldg(rowmul + (COMPACT_SCALE ? e : row)), total);
     }
     if (sl == 0 && out_n < N) out[m * ldo + out_n] = total;
 }
@@ -1123,24 +1126,27 @@ __global__ void attn_merge(const float* __restrict__ po, const float* __restrict
 // The owner constructs a unique pair->padded-row map with -1 for absent local experts.
 // Preserve the original separate Torch multiply/add operations, including signed zeros
 // and exceptional weights for absent slots; neither FMA nor skipping absent slots is valid.
+template <bool COMPACT_SCALE>
 __global__ void expert_prompt_combine(const float* y, const int64_t* dest, const float* weights,
                                       const int* local, const float* rowmul,
                                       int D, int slots, float* out, int64_t ldo) {
     const int row = blockIdx.y;
     const int col = blockIdx.x * blockDim.x + threadIdx.x;
     if (col >= D) return;
+    const int scale_width = COMPACT_SCALE ? 1 : D;
+    const int scale_col = COMPACT_SCALE ? 0 : col;
     const int64_t pair = int64_t(row) * slots;
     const int64_t first = dest[pair];
     // Scale only real gathered pairs, with a separately rounded multiplication
     // exactly as the former full padded tensor mul_. Missing pairs were +0 after
     // that operation, so they must not read or apply an expert row multiplier.
     const float first_value = first < 0 ? 0.0f
-        : __fmul_rn(y[first * D + col], rowmul[int64_t(local[pair]) * D + col]);
+        : __fmul_rn(y[first * D + col], rowmul[int64_t(local[pair]) * scale_width + scale_col]);
     float acc = __fmul_rn(first_value, weights[pair]);
     for (int s = 1; s < slots; ++s) {
         const int64_t at = dest[pair + s];
         const float value = at < 0 ? 0.0f
-            : __fmul_rn(y[at * D + col], rowmul[int64_t(local[pair + s]) * D + col]);
+            : __fmul_rn(y[at * D + col], rowmul[int64_t(local[pair + s]) * scale_width + scale_col]);
         acc = __fadd_rn(acc, __fmul_rn(value, weights[pair + s]));
     }
     out[int64_t(row) * ldo + col] = acc;
@@ -1151,7 +1157,9 @@ __global__ void expert_prompt_combine(const float* y, const int64_t* dest, const
 // ================================================================================================ launchers
 #include <ATen/cuda/CUDAContext.h>
 #include <algorithm>
+#include <limits>
 #include <torch/extension.h>
+#include "../kernels/tensor_contracts.cuh"
 
 using at::Tensor;
 
@@ -1161,6 +1169,16 @@ template <typename T> T* ptr(const Tensor& t) { return reinterpret_cast<T*>(t.da
 template <typename T> const T* cptr(const Tensor& t) { return reinterpret_cast<const T*>(t.data_ptr()); }
 const __nv_bfloat16* bptr(const c10::optional<Tensor>& t) {
     return t.has_value() ? reinterpret_cast<const __nv_bfloat16*>(t->data_ptr()) : nullptr;
+}
+
+void check_compact_down_scale(const Tensor& rowmul, const Tensor& out, c10::DeviceIndex device) {
+    TORCH_CHECK(rowmul.is_cuda() && rowmul.device() == out.device() && rowmul.get_device() == device,
+                "compact expert down multipliers and output must be on the current CUDA device");
+    TORCH_CHECK(rowmul.scalar_type() == at::kFloat && rowmul.is_contiguous() && !rowmul.is_neg()
+                && rowmul.size(0) > 0, "compact expert down requires a contiguous FP32 scalar per expert");
+    // The scale is contiguous. Use it as the contiguous span so the overlap
+    // helper can account for the output's unwritten gaps between rows.
+    TORCH_CHECK(!tensorfold::overlaps(rowmul, out), "expert down output overlaps its compact multipliers");
 }
 }  // namespace
 
@@ -1232,10 +1250,30 @@ void w4_expert_down_cuda(const Tensor& act, int64_t M, int64_t slots, const Tens
                          const Tensor& codes, const Tensor& scales, const Tensor& rowmul, int64_t N, int64_t W,
                          Tensor& out, int64_t ldo) {
     TORCH_CHECK(W > 0 && W <= 704 && W % 16 == 0, "expert down requires an NVFP4-aligned width up to 704");
+    const bool compact_scale = N > 1 && rowmul.dim() == 2 && rowmul.size(1) == 1;
+    const auto current = at::cuda::getCurrentCUDAStream();
+    if (compact_scale) {
+        TORCH_CHECK(M > 0 && M <= 65535 && slots > 0 && slots <= std::numeric_limits<int>::max() / M
+                    && N <= std::numeric_limits<int>::max() - 2 * g4::WARPS,
+                    "compact expert down exceeds CUDA launch or indexing bounds");
+        TORCH_CHECK(codes.dim() == 3 && codes.size(0) == rowmul.size(0),
+                    "compact expert down requires one multiplier per packed expert");
+        TORCH_CHECK(act.device() == out.device() && local.device() == out.device() && weight.device() == out.device()
+                    && codes.device() == out.device() && scales.device() == out.device(),
+                    "compact expert down requires tensors on one CUDA device");
+        TORCH_CHECK(out.scalar_type() == at::kFloat && !out.is_neg() && out.dim() == 2
+                    && out.size(0) == M && out.size(1) == N && out.stride(1) == 1
+                    && out.stride(0) == ldo && ldo >= N,
+                    "compact expert down requires disjoint FP32 output rows");
+        check_compact_down_scale(rowmul, out, current.device_index());
+    }
     const dim3 grid((N + g4::WARPS * 2 - 1) / (g4::WARPS * 2), M);
-    g4::w4_expert_down<<<grid, 256, 0, stream()>>>(cptr<float>(act), (int)slots, cptr<int>(local),
-        cptr<float>(weight), cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), (int)N, (int)W,
-        ptr<float>(out), ldo);
+#define G4_EXPERT_DOWN(C) g4::w4_expert_down<C><<<grid, 256, 0, current.stream()>>>(cptr<float>(act), (int)slots, \
+        cptr<int>(local), cptr<float>(weight), cptr<uint8_t>(codes), cptr<uint8_t>(scales), cptr<float>(rowmul), \
+        (int)N, (int)W, ptr<float>(out), ldo)
+    if (compact_scale) G4_EXPERT_DOWN(true);
+    else               G4_EXPERT_DOWN(false);
+#undef G4_EXPERT_DOWN
 }
 
 void w4_dequant_cuda(const Tensor& codes, const Tensor& scales, int64_t N, int64_t K, Tensor& out) {
@@ -1264,19 +1302,27 @@ void expert_prompt_combine_cuda(const Tensor& y, const Tensor& dest, const Tenso
                 && local.is_contiguous() && rowmul.is_contiguous()
                 && out.stride(1) == 1 && out.stride(0) >= out.size(1),
                 "expert prompt combine requires contiguous inputs and disjoint contiguous output rows");
-    TORCH_CHECK(y.size(0) > 0 && y.size(1) == g4::MAXD && dest.size(0) > 0 && dest.size(0) <= 1024
+    // Match the SM70 target's supported prompt chunk size. Grid Y selects one
+    // row per block and all row/pair/output indexing below uses 64-bit offsets.
+    TORCH_CHECK(y.size(0) > 0 && y.size(1) == g4::MAXD && dest.size(0) > 0 && dest.size(0) <= 4096
                 && dest.size(1) == 8 && out.size(0) == dest.size(0) && out.size(1) == y.size(1),
-                "expert prompt combine requires 1..1024 rows, 8 slots and hidden width 2816");
-    TORCH_CHECK(rowmul.size(0) > 0 && rowmul.size(1) == y.size(1),
+                "expert prompt combine requires 1..4096 rows, 8 slots and hidden width 2816");
+    const bool compact_scale = rowmul.size(1) == 1;
+    TORCH_CHECK(rowmul.size(0) > 0 && (compact_scale || rowmul.size(1) == y.size(1)),
                 "expert prompt combine requires one multiplier row per original expert");
+    const auto current = at::cuda::getCurrentCUDAStream();
+    if (compact_scale) check_compact_down_scale(rowmul, out, current.device_index());
     // Destination values are owned routing output: -1 or a valid row of y, proved when
     // building dest from the unique sorted pairs. Every valid pair's local ID selects
     // that packed row's original expert, even with unequal group widths; absent IDs are
     // never dereferenced. An all-absent map may use an unread dummy y row. No host sync is needed.
     const dim3 grid((y.size(1) + 255) / 256, dest.size(0));
-    g4::expert_prompt_combine<<<grid, 256, 0, stream()>>>(cptr<float>(y), cptr<int64_t>(dest),
-        cptr<float>(weights), cptr<int>(local), cptr<float>(rowmul), (int)y.size(1), (int)dest.size(1),
-        ptr<float>(out), out.stride(0));
+#define G4_PROMPT_COMBINE(C) g4::expert_prompt_combine<C><<<grid, 256, 0, current.stream()>>>(cptr<float>(y), \
+        cptr<int64_t>(dest), cptr<float>(weights), cptr<int>(local), cptr<float>(rowmul), (int)y.size(1), \
+        (int)dest.size(1), ptr<float>(out), out.stride(0))
+    if (compact_scale) G4_PROMPT_COMBINE(true);
+    else               G4_PROMPT_COMBINE(false);
+#undef G4_PROMPT_COMBINE
 }
 
 namespace {

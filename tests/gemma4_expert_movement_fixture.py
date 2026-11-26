@@ -32,7 +32,7 @@ def weights_for(rank, etp, placement, device, *, hidden=32):
     first, slots, _, width = expert_slice(config.experts, config.moe_width, rank, etp)
     lane = rank % etp
 
-    def packed(experts, layer, projection, n, k):
+    def packed(experts, layer, projection, n, k, *, scalar_rowmul=False):
         tags = torch.tensor(experts, dtype=torch.int32) * 17 + lane * 23 + layer * 19 + projection * 31
 
         def bank(shape, span, dtype):
@@ -43,7 +43,7 @@ def weights_for(rank, etp, placement, device, *, hidden=32):
             return (values & 255).to(dtype).to(device)
 
         return Packed(bank((n, k // 2), 5, torch.uint8), bank((n, k // 16), 3, torch.uint8),
-                      bank((n,), 7, torch.float32))
+                      bank((1 if scalar_rowmul else n,), 7, torch.float32))
 
     layers = []
     for i, row in enumerate(placement):
@@ -51,7 +51,7 @@ def weights_for(rank, etp, placement, device, *, hidden=32):
         inverse = [selected.index(expert) if expert in selected else -1 for expert in range(config.experts)]
         mapping = torch.tensor(inverse, dtype=torch.int32, device=device)
         layers.append(SimpleNamespace(experts_gate_up=packed(selected, i, 0, 2 * width, config.hidden),
-                                      experts_down=packed(selected, i, 1, config.hidden, width),
+                                      experts_down=packed(selected, i, 1, config.hidden, width, scalar_rowmul=True),
                                       expert_to_local=mapping))
     return SimpleNamespace(rank=rank, world=8, config=config, layers=layers, expert_first=first,
                            expert_count=slots, expert_width=width)
