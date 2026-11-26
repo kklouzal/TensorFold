@@ -56,7 +56,8 @@ def _fixture(monkeypatch, rank=0):
     layer = SimpleNamespace(index=0, exp_gate=bank(10, 2), exp_up=bank(20, 2), exp_down=bank(30, 4),
                             gate_up_type=16, down_type=29, down_left=(rank % 2) * 2)
     weights=SimpleNamespace(rank=rank, expert_tensor_parallel_size=2, layers=[layer],
-                            geometry=SimpleNamespace(layers=1, experts=8, hidden=4, moe_inter=4))
+                            geometry=SimpleNamespace(layers=1, experts=8, hidden=4, moe_inter=4),
+                            compact_expert_down=False)
     workspace=SimpleNamespace(banks={"gu": _Bytes(torch.zeros((24,), dtype=torch.uint8))})
     comm=SimpleNamespace(rank=rank, world=8, device=_Bytes.device)
     return move, weights, workspace, comm
@@ -124,3 +125,35 @@ def test_preflight_rejects_stale_incoherent_and_borrowed_storage(monkeypatch):
     with pytest.raises(ValueError, match="must be disjoint"):
         move.prepare_movement(weights, workspace, comm, plan, current=current)
     assert (weights.layers[0].exp_down.value[0] == 30).all()
+
+
+def test_compact_preflight_rejects_raw_stride_and_another_lanes_cut(monkeypatch):
+    import torch
+
+    from tensorfold.cuda.sm70 import ds41_decode_moe
+    from tensorfold.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
+
+    move, weights, workspace, comm = _fixture(monkeypatch, rank=1)
+    weights.compact_expert_down = True
+    weights.geometry.moe_inter = 2304
+    layer = weights.layers[0]
+    layer.exp_gate = _Bytes(torch.empty(2, 1152, 3, dtype=torch.uint8))
+    layer.exp_up = _Bytes(torch.empty(2, 1152, 3, dtype=torch.uint8))
+    layer.exp_down = _Bytes(torch.empty(2, 4, 256, dtype=torch.uint8))
+    layer.down_left = 128
+
+    def stride(kind, groups):
+        assert (kind, groups) == (29, 36)
+        return 256
+
+    monkeypatch.setattr(ds41_decode_moe, "extension", lambda: SimpleNamespace(compact_down_row_bytes=stride))
+    current = (tuple(range(8)),)
+    plan = plan_expert_transfers(current, current, etp=2)
+    assert move.prepare_movement(weights, workspace, comm, plan, current=current).carrier_layout[0][2] == 128
+    layer.down_left = 0
+    with pytest.raises(ValueError, match="compact ETP2 row stride and rank cut"):
+        move.prepare_movement(weights, workspace, comm, plan, current=current)
+    layer.down_left = 128
+    layer.exp_down = _Bytes(torch.empty(2, 4, 280, dtype=torch.uint8))
+    with pytest.raises(ValueError, match="compact ETP2 row stride and rank cut"):
+        move.prepare_movement(weights, workspace, comm, plan, current=current)

@@ -80,7 +80,8 @@ def test_w1152_retained_fp32_uses_only_the_c1_continuation_shape():
 
 
 @pytest.mark.parametrize("affected", [False, True])
-def test_w1152_c1_uses_the_owner_round_flag_and_original_collective(monkeypatch, affected):
+@pytest.mark.parametrize("compact", [False, True])
+def test_w1152_c1_uses_the_owner_round_flag_and_original_collective(monkeypatch, affected, compact):
     from tensorfold.cuda.sm70 import onecat_ds41
     from tensorfold.families.deepseek_v4.cuda import target
     from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
@@ -106,7 +107,7 @@ def test_w1152_c1_uses_the_owner_round_flag_and_original_collective(monkeypatch,
         return None, None
 
     def experts(x, *args, fragment_down, shared=None, round_routed=None):
-        assert not fragment_down
+        assert fragment_down is compact
         if affected:
             assert shared is row and round_routed is decision
             return x.float() + shared.float()
@@ -119,7 +120,8 @@ def test_w1152_c1_uses_the_owner_round_flag_and_original_collective(monkeypatch,
 
     monkeypatch.setattr(band, "route_local", route)
     owner = SimpleNamespace(c=SimpleNamespace(sum=collective), g=SimpleNamespace(top_k=6, routed_scale=1.5),
-                            local=range(96), slots=33, w=SimpleNamespace(compact_expert_down=False),
+                            local=range(96), slots=33, w=SimpleNamespace(compact_expert_down=compact,
+                                                                        expert_tensor_parallel_size=2),
                             decode_moe=SimpleNamespace(experts=experts), _linear=lambda x, _: x)
     assert torch.equal(target.Target.moe(owner, layer, row, step=step), row + row)
 

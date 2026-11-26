@@ -238,6 +238,54 @@ def test_compact_etp4_loader_selects_whole_rows_and_rank_cut(monkeypatch, kind, 
                           compact_expert_down=True).compact_expert_down
 
 
+@pytest.mark.parametrize("kind,block_bytes,packed_bytes", [(16, 66, 298), (17, 74, 336), (29, 56, 256)])
+def test_opt_in_compact_etp2_loader_preserves_moved_slot_order_and_both_cuts(
+        monkeypatch, kind, block_bytes, packed_bytes):
+    from tensorfold.cuda.sm70 import ds41_decode_moe
+    from tensorfold.families.deepseek_v4.cuda.weights import Geometry, Loader
+
+    calls = []
+    ext = types.SimpleNamespace(
+        compact_down_row_bytes=lambda codec, groups: packed_bytes if (codec, groups) == (kind, 36) else None,
+        pack_down_fragments=lambda *args: calls.append(args),
+    )
+    monkeypatch.setattr(ds41_decode_moe, "extension", lambda: ext)
+    geometry = Geometry()
+    tensor = types.SimpleNamespace(ggml_type=kind, shape=(384, 5120, 2304), path="down", offset=64)
+    shards = types.SimpleNamespace(tensors={"down": tensor})
+    source_row = 9 * block_bytes
+    source_expert = geometry.hidden * source_row
+
+    def copy(path, offset, source_row_bytes, out, pack):
+        assert path == "down" and source_row_bytes == source_row
+        calls.append(((offset - 64) // source_expert, out.shape[0], tuple(out.shape[1:])))
+        pack("input", "output")
+        return out
+
+    staging = types.SimpleNamespace(copy_packed_rows=copy)
+    # Swap across groups and also splice a nontrivial run inside an unchanged owner.
+    placement = list(range(384))
+    placement[0], placement[192] = placement[192], placement[0]
+    placement[97], placement[99] = placement[99], placement[97]
+    for rank in range(8):
+        loader = Loader(shards, rank, "meta", staging, expert_tensor_parallel_size=2, compact_etp2_down=True)
+        first = rank // 2 * 96
+        selected = tuple(placement[first:first + 96])
+        out, codec, left = loader.expert_bank("down", geometry, down=True, expert_ids=selected)
+        assert loader.compact_expert_down and codec == kind and left == rank % 2 * 128
+        assert tuple(out.shape) == (96, 5120, packed_bytes)
+        packed = []
+        for (source, count, shape), args in zip(calls[::2], calls[1::2], strict=True):
+            assert shape == (5120, packed_bytes)
+            assert args == ("input", "output", kind, rank % 2 * 36, 36)
+            packed.extend(range(source, source + count))
+        assert tuple(packed) == selected
+        calls.clear()
+    for degree in (1, 4):
+        with pytest.raises(ValueError, match="require an ETP2"):
+            Loader(shards, 0, "meta", staging, expert_tensor_parallel_size=degree, compact_etp2_down=True)
+
+
 def test_compact_staging_keeps_row_boundaries_across_buffer_reuse(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     from tensorfold.families.deepseek_v4.cuda.staging import Staging

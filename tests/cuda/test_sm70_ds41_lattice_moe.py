@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 import torch
 
-from test_sm70_ds41_decode_moe import pack_down_fragments
+from test_sm70_ds41_decode_moe import etp2_banks, pack_down_fragments
 from test_sm70_onecat_ds41 import LOCAL, Carriers, bank, pytestmark  # noqa: F401
 
 SIZES = (65, 512, 2048, 8192)
@@ -164,14 +164,14 @@ def test_transcode_rejects_noncovering_destination_and_unaligned_group(ops):
                                   torch.zeros_like(count))
 
 
-def transcode_down(lat, operation, source, left, kind, selected, poison):
-    _, wbytes, sbytes = lat.canonical(kind, 5120, 576)
+def transcode_down(lat, operation, source, left, kind, selected, poison, *, width=576):
+    _, wbytes, sbytes = lat.canonical(kind, 5120, width)
     experts = source.shape[0]
     weight = torch.full((experts, wbytes), poison, dtype=torch.uint8, device=source.device)
     stats = torch.full((experts, sbytes), poison, dtype=torch.uint8, device=source.device)
     count = torch.tensor([len(selected)], dtype=torch.int32, device=source.device)
     error = torch.zeros_like(count)
-    operation(weight, stats, wbytes, sbytes, source, None, selected, count, 80, kind, 5120, 576, left, error)
+    operation(weight, stats, wbytes, sbytes, source, None, selected, count, 80, kind, 5120, width, left, error)
     return (weight, stats), error
 
 
@@ -205,6 +205,61 @@ def test_lattice_down_fragments_exact_banks_and_output(ops, kind):
             for fragment in alternatives:
                 got = lat.experts(x, ids, p, gate, up, fragment, kind, kind, left, workspace, fragment_down=True)
                 assert torch.equal(got.view(torch.int16), out.view(torch.int16)), (kind, left, m, fragment.shape[-1])
+    workspace.check()
+
+
+@pytest.mark.parametrize("kind", [16, 17, 29])
+def test_lattice_compact_etp2_keeps_exact_packets_and_fp32_sp_output(ops, kind):
+    from tensorfold.cuda.sm70 import ds41_decode_moe
+
+    lat, _, _ = ops
+    ext = lat.extension()
+    pack = ds41_decode_moe.extension()
+    workspace = lat.Workspace("cuda", tile=LOCAL, intermediate=1152)
+    carriers = Carriers(kind)
+    original = torch.from_numpy(np.array(carriers.raw[2], copy=True, order="C")).flatten()
+    stride = pack.compact_down_row_bytes(kind, 36)
+    selected = torch.tensor([LOCAL - 1, 0], dtype=torch.int32, device="cuda")
+    generator = torch.Generator().manual_seed(1152 + kind)
+    for lane in range(2):
+        banks, _, left = etp2_banks(carriers, lane)
+        gate, up, down = banks
+        host = torch.full((LOCAL, 5120, stride), 0xA5, dtype=torch.uint8)
+        pack.pack_down_fragments(original, host.flatten(), kind, lane * 36, 36)
+        if kind == 17:
+            assert not host[:, :, -2:].any()
+        packed = host.cuda()
+        raw_banks, raw_error = transcode_down(
+            lat, ext.transcode, down, left, kind, selected, 0xE7, width=1152,
+        )
+        compact_banks, compact_error = transcode_down(
+            lat, ext.transcode_down_fragments, packed, left, kind, selected, 0xA5, width=1152,
+        )
+        assert not raw_error.item() and not compact_error.item()
+        for old, new in zip(raw_banks, compact_banks, strict=True):
+            assert torch.equal(old[selected], new[selected]), (kind, left)
+            assert (new[1:-1] == 0xA5).all()
+        del raw_banks, compact_banks
+        invalid_stride = torch.zeros((1, 5120, stride + 8), dtype=torch.uint8, device="cuda")
+        with pytest.raises(RuntimeError, match="invalid row width"):
+            transcode_down(lat, ext.transcode_down_fragments, invalid_stride, left, kind, selected[:1] * 0,
+                           0xA5, width=1152)
+
+        rows, padded = 1034, 1040
+        x = torch.randn(rows, 5120, generator=generator).half().cuda()
+        ids, probabilities = routes(rows, LOCAL, generator)
+        ids[0, 0], probabilities[0, 0] = LOCAL - 1, 0.25
+        probabilities[1].zero_()
+        ordinary = lat.experts(x, ids, probabilities, *banks, kind, kind, left, workspace)
+        retained = lat.experts(x, ids, probabilities, *banks, kind, kind, left, workspace, fp32_sp_rows=padded)
+        exact = lat.experts(x, ids, probabilities, gate, up, packed, kind, kind, left, workspace,
+                            fragment_down=True, fp32_sp_rows=padded)
+        assert torch.isfinite(exact).all()
+        assert torch.equal(exact.view(torch.int32), retained.view(torch.int32)), (kind, left)
+        assert torch.equal(exact[:rows].half().view(torch.int16), ordinary.view(torch.int16)), (kind, left)
+        assert torch.any(exact[:rows] != ordinary.float())
+        assert not torch.any(exact[rows:].view(torch.int32))
+        assert not torch.any(exact[1].view(torch.int32))
     workspace.check()
 
 

@@ -94,17 +94,17 @@ class Workspace:
                 schedule=None, fragment_down=False, shared=None, round_routed=None):
         """Routed experts for FP16 x [M >= 1, 5120], int32 top-6 local ids and FP32 probabilities.
 
-        With fragment_down, the ETP4 down bank uses compact fragments of the original GGUF rows.
+        With fragment_down, the ETP4 or ETP2 down bank uses compact fragments of the original GGUF rows.
         The isolated shared epilogue returns the FP32 collective input. An int64 flag for compact ETP4 or a uint8
-        flag for raw ETP2 C1 selects the local FP16 boundary. It owns its output allocation.
+        flag for ETP2 C1 selects the local FP16 boundary. It owns its output allocation.
         """
         if gate_type not in EXPERT_TYPES or down_type not in EXPERT_TYPES:
             raise ValueError("V4.1 decode experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
-        if fragment_down and self.intermediate != ROWS:
-            raise ValueError("down fragments require ETP4")
+        if fragment_down and self.intermediate not in (ROWS, 2 * ROWS):
+            raise ValueError("down fragments require ETP4 or ETP2")
         if shared is not None:
-            if (not fragment_down and (self.intermediate != 2 * ROWS or x.shape[0] != 1)):
-                raise ValueError("raw shared combine requires W1152 C1")
+            if not (fragment_down and self.intermediate == ROWS or self.intermediate == 2 * ROWS and x.shape[0] == 1):
+                raise ValueError("shared combine requires W1152 C1 or compact W576")
             if out is not None or round_routed is None or shared.shape != x.shape:
                 raise ValueError("shared combine requires a separate shared row per input and a round flag")
             out = torch.empty_like(x, dtype=torch.float32, memory_format=torch.contiguous_format)

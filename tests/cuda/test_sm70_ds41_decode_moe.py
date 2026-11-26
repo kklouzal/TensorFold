@@ -176,6 +176,16 @@ def etp2_banks(carriers, rank):
     return banks, reference, left
 
 
+def compact_etp2_banks(em, carriers, banks, cut):
+    ext = em.extension()
+    raw_down = torch.from_numpy(carriers.raw[2].copy()).flatten()
+    stride = ext.compact_down_row_bytes(carriers.kind, 36)
+    assert stride == {16: 298, 17: 336, 29: 256}[carriers.kind]
+    packed = torch.empty((banks[0].shape[0], 5120, stride), dtype=torch.uint8)
+    ext.pack_down_fragments(raw_down, packed.flatten(), carriers.kind, 36 * cut, 36)
+    return banks[0], banks[1], packed.cuda()
+
+
 def wide_iq2_xxs_reference(dec, x, ids, probabilities, banks, left, columns):
     """Independent scalar full-width reduction at selected output columns."""
     q8 = dec.quantize_q8_1(x)
@@ -261,11 +271,16 @@ def test_etp2_raw_expert_slices_and_127_rows(ops, kind):
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
 @pytest.mark.parametrize("cut", [0, 1])
-def test_etp2_raw_c1_shared_preserves_prompt_and_replays_owner_round(ops, kind, cut):
+@pytest.mark.parametrize("compact", [False, True])
+def test_etp2_c1_shared_preserves_prompt_and_replays_owner_round(ops, kind, cut, compact):
     em, _, _ = ops
     ws = em.Workspace("cuda", intermediate=1152)
-    banks, _, left = etp2_banks(Carriers(kind), cut)
+    carriers = Carriers(kind)
+    banks, _, left = etp2_banks(carriers, cut)
     assert left == 128 * cut
+    raw_banks = tuple(banks)
+    if compact:
+        banks = compact_etp2_banks(em, carriers, banks, cut)
     rng = torch.Generator().manual_seed(2300 + kind + cut)
     x = torch.randn(1, 5120, generator=rng).half().cuda()
     shared = torch.randn(1, 5120, generator=rng).half().cuda()
@@ -275,7 +290,8 @@ def test_etp2_raw_c1_shared_preserves_prompt_and_replays_owner_round(ops, kind, 
     round_owner = torch.ones(1, dtype=torch.uint8, device="cuda")
 
     def launch(flag=round_owner):
-        return ws.experts(x, ids, p, *banks, kind, kind, left, shared=shared, round_routed=flag)
+        return ws.experts(x, ids, p, *banks, kind, kind, left, fragment_down=compact,
+                          shared=shared, round_routed=flag)
 
     def reference():
         partials = []
@@ -283,7 +299,7 @@ def test_etp2_raw_c1_shared_preserves_prompt_and_replays_owner_round(ops, kind, 
             weights = torch.zeros_like(p)
             weights[:, route] = p[:, route]
             # Stock raw EM3 with a single route exposes that route's own FP16 boundary.
-            partials.append(ws.experts(x, ids, weights, *banks, kind, kind, left).float())
+            partials.append(ws.experts(x, ids, weights, *raw_banks, kind, kind, left).float())
         out = torch.zeros_like(partials[0])
         for group in ((0, 4), (1, 5), (2,), (3,)):
             subtotal = torch.zeros_like(out)
@@ -299,7 +315,7 @@ def test_etp2_raw_c1_shared_preserves_prompt_and_replays_owner_round(ops, kind, 
     for phase in (1, 0, 1):
         round_owner.fill_(phase)
         graph.replay()
-        stock = ws.experts(x, ids, p, *banks, kind, kind, left).float() + shared.float()
+        stock = ws.experts(x, ids, p, *raw_banks, kind, kind, left).float() + shared.float()
         if phase:
             assert bits_equal(out, stock)
         else:
@@ -314,7 +330,37 @@ def test_etp2_raw_c1_shared_preserves_prompt_and_replays_owner_round(ops, kind, 
         launch(ws.buffer[8:9])
     with pytest.raises(ValueError, match="requires W1152 C1"):
         ws.experts(x.expand(2, -1).contiguous(), ids.repeat(2, 1), p.repeat(2, 1), *banks, kind, kind, left,
-                   shared=shared.expand(2, -1).contiguous(), round_routed=round_owner)
+                   fragment_down=compact, shared=shared.expand(2, -1).contiguous(), round_routed=round_owner)
+
+
+@pytest.mark.parametrize("kind", [16, 17, 29])
+def test_etp2_compact_ordinary_matches_raw_in_chunks_and_replay(ops, kind):
+    em, _, _ = ops
+    ws = em.Workspace("cuda", intermediate=1152)
+    carriers = Carriers(kind)
+    rng = torch.Generator().manual_seed(5600 + kind)
+    for cut in (0, 1):
+        raw, _, left = etp2_banks(carriers, cut)
+        packed = compact_etp2_banks(em, carriers, raw, cut)
+        x = torch.randn(127, 5120, generator=rng).half().cuda()
+        ids, p = routing(127, rng, hot=True)
+        ids[-1, 0], p[-1, 0] = LOCAL - 1, 0.25
+        got = ws.experts(x, ids, p, *packed, kind, kind, left, fragment_down=True)
+        assert bits_equal(got, ws.experts(x, ids, p, *raw, kind, kind, left))
+
+        rows = slice(0, 32)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            out = ws.experts(x[rows], ids[rows], p[rows], *packed, kind, kind, left, fragment_down=True)
+        for hot in (True, False):
+            new_ids, new_p = routing(32, rng, hot=hot)
+            new_ids[0, 0], new_p[0, 0] = LOCAL - 1, 0.25
+            new_ids[-1], new_p[-1] = -1, -0.0
+            ids[rows].copy_(new_ids)
+            p[rows].copy_(new_p)
+            graph.replay()
+            assert bits_equal(out, ws.experts(x[rows], ids[rows], p[rows], *raw, kind, kind, left))
+            assert not out[-1].view(torch.int16).any()
 
 
 def test_etp2_q8_group_workspace_replays_changed_routes(ops):

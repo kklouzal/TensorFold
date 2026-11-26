@@ -307,11 +307,14 @@ class Loader:
     CHUNK_BYTES = 64 << 20
 
     def __init__(self, shards: Shards, rank: int, device, staging, *,
-                 expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False):
+                 expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False,
+                 compact_etp2_down: bool = False):
         import torch
         self.s, self.rank, self.device = shards, rank, device
         self.etp = checked_etp(expert_tensor_parallel_size)
-        self.compact_expert_down = compact_expert_down and self.etp == ETP
+        if type(compact_etp2_down) is not bool or compact_etp2_down and self.etp != 2:
+            raise ValueError("compact ETP2 down weights require an ETP2 rank group")
+        self.compact_expert_down = (compact_expert_down and self.etp == ETP) or compact_etp2_down
         self.t, self.e, self.g = rank, rank % self.etp, rank // self.etp
         self.torch = torch
         self.staging = staging          # staging.Staging: pinned-buffer uploads of the large byte ranges
@@ -450,15 +453,17 @@ class Loader:
             if self.compact_expert_down:
                 from tensorfold.cuda.sm70 import ds41_decode_moe
 
-                if (inter, block, share) != (2304, 256, 576):
-                    raise ValueError("compact ETP4 down rows require nine source blocks and a 576-column slice")
+                if (inter, block) != (2304, 256) or share not in (576, 1152):
+                    raise ValueError("compact down rows require nine source blocks and a 576- or 1152-column slice")
                 ext = ds41_decode_moe.extension()
-                width = ext.compact_down_row_bytes(kind)
-                start_group = self.e * share // 32
+                groups = share // 32
+                wide_args = (groups,) if share == 1152 else ()
+                width = ext.compact_down_row_bytes(kind, *wide_args)
+                start_group = self.e * groups
                 out = torch.empty((local, out_rows, width), dtype=torch.uint8, device=self.device)
 
                 def pack(source, destination):
-                    ext.pack_down_fragments(source, destination, kind, start_group)
+                    ext.pack_down_fragments(source, destination, kind, start_group, *wide_args)
 
                 if expert_ids is None:
                     self.staging.copy_packed_rows(t.path, t.offset + first * expert_bytes, row, out, pack)
@@ -565,7 +570,8 @@ class Weights:
 
 def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | None = None, *,
          expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False,
-         expert_placement: tuple[tuple[int, ...], ...] | None = None, w1152_c1_fp32: bool = False) -> Weights:
+         expert_placement: tuple[tuple[int, ...], ...] | None = None, w1152_c1_fp32: bool = False,
+         compact_etp2_down: bool = False) -> Weights:
     from .staging import Staging
 
     if expert_placement is not None:
@@ -578,7 +584,7 @@ def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | 
     staging = Staging(open_fd=shards.duplicate_file) if shards.bound_files else Staging()
     try:
         loader = Loader(shards, rank, device, staging, expert_tensor_parallel_size=expert_tensor_parallel_size,
-                        compact_expert_down=compact_expert_down)
+                        compact_expert_down=compact_expert_down, compact_etp2_down=compact_etp2_down)
         return _load(loader, shards, geometry, rank, device, layers, expert_placement, w1152_c1_fp32)
     finally:
         staging.close()

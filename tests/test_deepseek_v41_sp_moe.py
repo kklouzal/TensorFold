@@ -141,7 +141,7 @@ def test_etp2_sp_uses_global_moved_layer_even_without_local_map(monkeypatch, ran
     _exercise_sp_routes(monkeypatch, rank, "cpu", fp32_sp=True, etp=2, moved=moved)
 
 
-def test_fp32_sp_lattice_accepts_only_the_raw_etp2_cuts(monkeypatch):
+def test_fp32_sp_lattice_accepts_only_the_raw_and_compact_etp2_cuts(monkeypatch):
     from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice
 
     class EnteredExtension(Exception):
@@ -161,10 +161,15 @@ def test_fp32_sp_lattice_accepts_only_the_raw_etp2_cuts(monkeypatch):
         lattice.experts(x, routes, routes, gate, gate, down, kind, kind, left, ws,
                         fragment_down=fragments, fp32_sp_rows=padded)
 
-    for kind, block_bytes in ((16, 66), (17, 74), (29, 56)):
+    for kind, block_bytes, compact in ((16, 66, 298), (17, 74, 336), (29, 56, 256)):
         for left in (0, 128):
             with pytest.raises(EnteredExtension):
                 call(kind, 1152, 5 * block_bytes, left)
+            with pytest.raises(EnteredExtension):
+                call(kind, 1152, compact, left, fragments=True)
+        for left in (-64, 32, 64, 192, True):
+            with pytest.raises(ValueError, match="cut at 0 or 128"):
+                call(kind, 1152, compact, left, fragments=True)
         for width, blocks, left in ((576, 5, 0), (2304, 9, 0), (1152, 4, 0),
                                     (1152, 6, 0), (1152, 5, 64), (1152, 5, True)):
             with pytest.raises(ValueError, match="1152-column ETP2 cut"):

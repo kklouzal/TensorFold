@@ -18,7 +18,8 @@ void require_disjoint(const torch::Tensor& a, const torch::Tensor& b) {
               "prefill transcode: input and output spans must be disjoint");
 }
 
-template <int Type, bool Exact = false, bool Fragment = false>
+template <int Type, bool Exact = false, bool Fragment = false,
+          int FragmentGroups = tensorfold::ds41_down_fragments::groups_per_fragment>
 void launch(torch::Tensor& dst_w, torch::Tensor& dst_s, int64_t w_stride,
             int64_t s_stride, const torch::Tensor& src0,
             const std::optional<torch::Tensor>& src1,
@@ -43,9 +44,10 @@ void launch(torch::Tensor& dst_w, torch::Tensor& dst_s, int64_t w_stride,
   const int64_t items = experts.numel() * packs;
   if (items == 0) return;
   const int grid = static_cast<int>(std::min<int64_t>(ctas, items));
-  const size_t smem = size_t(kPack) * src_stride;
+  using Stage = StagedSourceRows<Type, Fragment, FragmentGroups>;
+  const size_t smem = size_t(kPack) * Stage::row_bytes(src_stride);
   TORCH_CHECK(smem <= std::numeric_limits<int>::max(), "prefill transcode: source pack is too large");
-  auto kernel = transcode_kernel<Type, Exact, Fragment>;
+  auto kernel = transcode_kernel<Type, Exact, Fragment, FragmentGroups>;
   if (smem > 48 * 1024)
     C10_CUDA_CHECK(cudaFuncSetAttribute(
         kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem)));
@@ -97,9 +99,11 @@ void transcode(torch::Tensor& dst_w, torch::Tensor& dst_s, int64_t w_stride, int
                   w_stride > 0 && s_stride > 0 && experts.numel() <= max_int,
               "prefill transcode: bad geometry");
   if constexpr (Fragment) {
-    TORCH_CHECK(!src1 && n_out == 5120 && k == 576 && k_offset >= 0 &&
-                    k_offset < 256 && k_offset % 64 == 0,
-                "prefill down fragment transcode: expected [E, 5120, row_bytes] for K576 and an ETP4 cut");
+    const bool etp4_cut = k == 576 && k_offset < 256 && k_offset % 64 == 0;
+    const bool etp2_cut = k == 1152 && (k_offset == 0 || k_offset == 128);
+    TORCH_CHECK(!src1 && n_out == 5120 && (etp4_cut || etp2_cut),
+                "prefill down fragment transcode: expected [E, 5120, row_bytes] for K576 and an ETP4 cut "
+                "or K1152 and an ETP2 cut");
   }
   // The persistent grid advances a signed work index by one grid size at a time.
   const int64_t items = experts.numel() * (n_out / kPack);
@@ -121,6 +125,14 @@ void transcode(torch::Tensor& dst_w, torch::Tensor& dst_s, int64_t w_stride, int
 #define EXACT(TYPE, BLOCK, BYTES)                                              \
   case TYPE: {                                                                 \
     if constexpr (Fragment) {                                                  \
+      if (k == 1152) {                                                         \
+        constexpr int groups = tensorfold::ds41_down_fragments::wide_groups_per_fragment; \
+        TORCH_CHECK((tensorfold::ds41_down_fragments::Layout<TYPE, groups>::accepts_stride(int(src_stride))), \
+                    "prefill down fragment transcode: invalid row width for type ", TYPE); \
+        launch<TYPE, true, true, groups>(dst_w, dst_s, w_stride, s_stride, src0, src1, experts, \
+                                        count, ctas, n_out, k, k_offset, src_stride, error); \
+        return;                                                                \
+      }                                                                        \
       TORCH_CHECK(tensorfold::ds41_down_fragments::Layout<TYPE>::accepts_stride(int(src_stride)), \
                   "prefill down fragment transcode: invalid row width for type ", TYPE); \
     } else {                                                                   \

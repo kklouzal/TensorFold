@@ -167,14 +167,17 @@ class Workspace:
 def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *, out=None,
             fragment_down=False, fp32_sp_rows=None):
     """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (numerics: see the
-    module docstring). With fragment_down, the ETP4 down bank uses fragments of the original GGUF rows.
+    module docstring). With fragment_down, ETP4 and ETP2 down banks use fragments of the original GGUF rows.
     Eligible SP callers can request their zero-padded FP32 collective send instead of FP16 local output."""
     tokens = x.shape[0]
     if gate_type not in LATTICE or down_type not in LATTICE:
         raise ValueError("V4.1 lattice prefill experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
     experts_n, inter = gate.shape[0], gate.shape[1]
-    if fragment_down and inter != ROWS:
-        raise ValueError("down fragments require ETP4")
+    if fragment_down:
+        if inter not in (ROWS, ETP2_ROWS):
+            raise ValueError("down fragments require ETP4 or ETP2")
+        if inter == ETP2_ROWS and (type(left) is not int or left not in (0, 128)):
+            raise ValueError("compact ETP2 down fragments require a 1152-column cut at 0 or 128")
     if fp32_sp_rows is not None:
         if (out is not None or not 1024 <= tokens <= 8192 or type(fp32_sp_rows) is not int
                 or fp32_sp_rows != (tokens + 7) // 8 * 8):
@@ -232,7 +235,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
                down_rows, transcode_down)
     if fp32_sp_rows is not None:
         # Allocate the collective send at combine, after the larger gate/up operands retire.
-        if not fragment_down:
+        if inter == ETP2_ROWS:
             # Down GEMMs are the last readers of hidden and use this allocation's stream.
             del hidden
         send = torch.empty((fp32_sp_rows, HIDDEN), dtype=torch.float32, device=device)
