@@ -310,7 +310,7 @@ def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution, etp, 
     elif distribution == "one_group":
         local.copy_(torch.arange(slots, device=device).expand(rows, slots))
     elif distribution == "uneven":
-        local[::3] = torch.arange(0, E, slots, dtype=torch.int32, device=device)
+        local[::3] = torch.arange(0, E, E // slots, dtype=torch.int32, device=device)
         local[::7].fill_(-1)
     weights = torch.rand(rows, slots, device=device)
 
