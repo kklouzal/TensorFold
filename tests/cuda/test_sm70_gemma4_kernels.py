@@ -279,7 +279,7 @@ def test_gemma4_expert_prompt_combine_preserves_slot_arithmetic(rows):
 
 @pytest.mark.parametrize("rows,distribution", [(17, "empty"), (25, "uneven"), (31, "one_group"),
                                                (63, "uneven"), (64, "uneven"), (65, "one_group"),
-                                               (129, "uneven"), (1024, "balanced")])
+                                               (129, "uneven"), (1024, "balanced"), (4096, "balanced")])
 @torch.inference_mode()
 def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
     from types import SimpleNamespace
