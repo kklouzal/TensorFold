@@ -777,6 +777,8 @@ struct Variant {
 };
 constexpr int kGateUpVariants = 28, kDownVariants = 36;
 constexpr int kWideGateUp = 4, kWideDown = 4;
+constexpr int kEtp1TiledDown = 1;
+constexpr int etp1_down_table_variant(int64_t type) { return type == 29 ? 28 : 16; }
 __host__ __device__ constexpr Variant gate_up_variant(int v) {
   constexpr int extra[4] = {4, 8, 9, 0};
   return v < 10 ? Variant{v, 0} : v < 20 ? Variant{v - 10, 1} : v < 24 ? Variant{extra[v - 20], 2}
@@ -792,7 +794,11 @@ inline int gate_up_rows(int variant) {
   return s.warps * 32 / s.lanes;
 }
 inline int gate_up_chunk(int variant) { return gate_up_shape(gate_up_variant(variant).shape).chunk; }
-inline int down_chunk(int variant) { return down_shape(down_variant(variant).shape).chunk; }
+constexpr int down_chunk(int variant) { return down_shape(down_variant(variant).shape).chunk; }
+static_assert(down_chunk(kEtp1TiledDown) == down_chunk(kWideDown) &&
+              down_chunk(etp1_down_table_variant(16)) == down_chunk(kWideDown) &&
+              down_chunk(etp1_down_table_variant(29)) == down_chunk(kWideDown),
+              "ETP1 down probes use the stock route chunk");
 inline int chunk_of(int gate_up_variant_, int down_variant_) {
   // One plan serves both kernels: the smaller chunk.
   const int a = gate_up_chunk(gate_up_variant_), b = down_chunk(down_variant_);
@@ -1160,8 +1166,12 @@ void launch_down_any(const Views& v, const torch::Tensor& probabilities, const t
       launch_down<T, DownStorage::raw>(variant, DS41_DOWN_ARGS(T));           \
     else if (width == kEtp2Intermediate)                                      \
       launch_down_v<T, kWideDown, kEtp2Intermediate / 32>(DS41_DOWN_ARGS(T)); \
-    else                                                                      \
+    else if (variant == kWideDown)                                             \
       launch_down_v<T, kWideDown, kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T)); \
+    else if (variant == kEtp1TiledDown)                                        \
+      launch_down_v<T, kEtp1TiledDown, kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T)); \
+    else                                                                      \
+      launch_down_v<T, etp1_down_table_variant(T), kEtp1Intermediate / 32>(DS41_DOWN_ARGS(T)); \
   } while (false)
   if (type == 16)
     DS41_DOWN(16);
@@ -1183,12 +1193,20 @@ void launch_combine(const Views& v, const torch::Tensor& out, const torch::Tenso
                                                           probabilities.data_ptr<float>(), m);
 }
 
-void check_variants(int64_t gate_up_variant_, int64_t down_variant_, int width) {
+void check_variants(int64_t gate_up_variant_, int64_t down_variant_, int width, int64_t down_type) {
   require(gate_up_variant_ >= 0 && gate_up_variant_ < kGateUpVariants, "gate/up variant");
   require(down_variant_ >= 0 && down_variant_ < kDownVariants, "down variant");
-  if (width != kEtp4Intermediate)
+  if (width == kEtp4Intermediate) return;
+  if (width == kEtp2Intermediate)
     require(gate_up_variant_ == kWideGateUp && down_variant_ == kWideDown,
-            "ETP1 and ETP2 require gate/up and down variant 4");
+            "ETP2 requires gate/up and down variant 4");
+  else {
+    // The explicit raw benchmark schedule varies only the down CTA tiling or code table.
+    const int table_variant = etp1_down_table_variant(down_type);
+    require(gate_up_variant_ == kWideGateUp &&
+                (down_variant_ == kWideDown || down_variant_ == kEtp1TiledDown || down_variant_ == table_variant),
+            "ETP1 requires gate/up variant 4 and a supported down variant for its carrier");
+  }
 }
 }  // namespace tensorfold::ds41_decode_moe
 
@@ -1229,7 +1247,7 @@ void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch
   check_gate_banks(gate, up, gate_type, v.layout.intermediate, x);
   check_down_bank<Storage>(down, down_type, left, v.layout.intermediate, x);
   require(gate.size(0) == down.size(0), "gate/up and down expert counts must match");
-  check_variants(gate_up_variant_, down_variant_, v.layout.intermediate);
+  check_variants(gate_up_variant_, down_variant_, v.layout.intermediate, down_type);
   if constexpr (Storage != DownStorage::raw)
     require(supports_fragment_variant(int(down_type), int(down_variant_)),
             "down fragment requires a scheduled ordinary variant");
@@ -1281,7 +1299,7 @@ void ds41_decode_moe_gate_up(torch::Tensor ws, const torch::Tensor& probabilitie
                              const torch::Tensor& up, int64_t type, int64_t variant) {
   const Views v = workspace_of(ws, gate);
   check_gate_banks(gate, up, type, v.layout.intermediate, probabilities);
-  check_variants(variant, kWideDown, v.layout.intermediate);
+  check_variants(variant, kWideDown, v.layout.intermediate, type);
   const c10::cuda::CUDAGuard guard(gate.device());
   launch_gate_up_any(v, probabilities, gate, up, int(type), int(variant), at::cuda::getCurrentCUDAStream());
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -1291,7 +1309,7 @@ void ds41_decode_moe_down(torch::Tensor ws, const torch::Tensor& probabilities, 
                           int64_t type, int64_t left, int64_t variant) {
   const Views v = workspace_of(ws, down);
   check_down_bank(down, type, left, v.layout.intermediate, probabilities);
-  check_variants(kWideGateUp, variant, v.layout.intermediate);
+  check_variants(kWideGateUp, variant, v.layout.intermediate, type);
   const c10::cuda::CUDAGuard guard(down.device());
   launch_down_any(v, probabilities, down, int(type), int(left), int(variant), at::cuda::getCurrentCUDAStream());
   C10_CUDA_KERNEL_LAUNCH_CHECK();

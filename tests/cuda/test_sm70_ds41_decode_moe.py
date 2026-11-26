@@ -315,6 +315,26 @@ def test_etp1_raw_expert_banks(ops, kind):
     p[-1].copy_(torch.tensor([0.25, 0.25, 0.25, 0, 0, 0], dtype=torch.float32))
     result = ws.experts(x, ids, p, *banks, kind, kind, 0)
     assert torch.isfinite(result).all() and not result[-2].view(torch.int16).any()
+    native = em.extension()
+    table_variant = 28 if kind == 29 else 16
+    for down_variant in (1, table_variant):
+        schedule = {f"g{kind}": [(1, 4)], f"d{kind}": [(1, down_variant)]}
+        assert bits_equal(result, ws.experts(x, ids, p, *banks, kind, kind, 0, schedule=schedule))
+
+        # The down-only timing entry consumes the same prepared raw inputs.
+        native.prep(ws.buffer, x[:1], ids[:1], p[:1], banks[0].shape[0], 4)
+        native.gate_up(ws.buffer, p[:1], banks[0], banks[1], kind, 4)
+        native.down(ws.buffer, p[:1], banks[2], kind, 0, down_variant)
+        staged = torch.empty_like(x[:1])
+        native.combine(ws.buffer, staged, p[:1])
+        assert bits_equal(result[:1], staged)
+
+    rejected_table = 16 if kind == 29 else 28
+    schedule = {f"g{kind}": [(1, 4)], f"d{kind}": [(1, rejected_table)]}
+    with pytest.raises(RuntimeError, match="down variant for its carrier"):
+        ws.experts(x[:1], ids[:1], p[:1], *banks, kind, kind, 0, schedule=schedule)
+    with pytest.raises(RuntimeError, match="down variant for its carrier"):
+        native.down(ws.buffer, p[:1], banks[2], kind, 0, rejected_table)
     for r in (0, 63, 64, 126):
         row = slice(r, r + 1)
         assert bits_equal(result[row], ws.experts(x[row], ids[row], p[row], *banks, kind, kind, 0))
