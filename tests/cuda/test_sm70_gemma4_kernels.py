@@ -221,7 +221,7 @@ def test_gemma4_dequant_all_finite_codes_and_output_alignment(K, offset):
     assert torch.all(storage[offset + N * K:] == 3)
 
 
-@pytest.mark.parametrize("rows", [17, 1024])
+@pytest.mark.parametrize("rows", [17, 1024, 4096])
 def test_gemma4_expert_prompt_combine_preserves_slot_arithmetic(rows):
     from tensorfold.cuda.sm70.gemma4_native import extension
 
