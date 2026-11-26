@@ -20,7 +20,7 @@ from __future__ import annotations
 from tensorfold.cuda.memory_gate import NoRoom
 from tensorfold.families.qwen4_exp.cuda import prefixes
 
-from .ops import OP_ATTACH, OP_COPY, OP_DETACH, OP_DROP, OP_GROW, OP_RESTORE, OP_SNAP
+from .ops import OP_ATTACH, OP_COPY, OP_DETACH, OP_DROP, OP_GROW, OP_RESTORE, OP_RING_BIND, OP_RING_RELEASE, OP_SNAP
 
 
 class Slot:
@@ -173,6 +173,7 @@ class PrefixOwner:
             self._sweep()
         self._counted = next((t for t in ("resume", "fork", "host")
                               if self.prefix_counters[t + "_hits"] != before[t + "_hits"]), None)
+        sid = None
         if resume is None:
             cached = 0
             if st.capacity != capacity:
@@ -193,10 +194,14 @@ class PrefixOwner:
             cached, sid = self._resume_at(s, st, resume, cached, sid)
             if self.host_tier is not None:               # this request writes its rows from ``cached``
                 self.host_tier.hold(st, self.host_tier.held(st), cached)
-            if sid is None:
-                self.e.announce(OP_ATTACH, st.index, st.capacity)          # same capacity: empty rings only
-            else:
-                self.e.announce(OP_RESTORE, st.index, sid)
+        # Prefix selection can speculatively allocate/copy linear KV and fail
+        # for lack of room. Lease only for the final admitted slot.
+        if self.e.keep_slots:
+            self.e.announce(OP_RING_BIND, st.index)
+        elif resume is not None and sid is None:
+            self.e.announce(OP_ATTACH, st.index, st.capacity)  # clear the fixed rings only
+        if sid is not None:
+            self.e.announce(OP_RESTORE, st.index, sid)
         s.st, s.slot, s.cached, s.pos = st, st.index, cached, cached
         s.stops = self._stops(s) if reuse else []
         s.keep_end = reuse
@@ -269,6 +274,8 @@ class PrefixOwner:
         st, s.st = s.st, None
         if st is None:
             return
+        if self.e.keep_slots:
+            self.e.announce(OP_RING_RELEASE, st.index)
         if any(k[1] is st for k in self.kept):
             return
         if all(x is not st for x in self.free):

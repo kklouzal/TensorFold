@@ -6,8 +6,8 @@ batched decode rounds. Ranks 1-7 run ``follow``. Every model operation is announ
 the same-host control pipes as one small frame before rank 0 issues its own identical kernels and collectives,
 so all ranks submit the same NCCL sequence. Followers never sample.
 
-Memory: every slot has sliding-window rings from startup; a stream's full-attention caches (target and drafter)
-are attached at admission with the capacity its prompt and reply may reach, and detached when it finishes.
+Memory: only admitted streams and the graph padding slot own sliding-window rings. A stream's full-attention
+caches (target and drafter) are attached at admission with the capacity its prompt and reply may reach.
 Admission takes a slot and its bytes from a ledger whose budget is the smallest free memory over the ranks after
 warm-up, graph capture and the measured prompt transient; a request that does not fit waits (``NoRoom``) until
 a stream finishes.
@@ -27,9 +27,10 @@ from tensorfold.cuda.geometry import DECODE_GAP_MS, group_target, layer_groups
 from tensorfold.engine.draft_acceptance import accepted_prefix as _accepted
 
 from .ops import (OP_ATTACH, OP_BATCH, OP_COPY, OP_DETACH, OP_DROP, OP_FORWARD, OP_GROW, OP_HRESTORE, OP_HSPILL,
-                  OP_LAYERS, OP_RESTORE, OP_SNAP, OP_STOP)
+                  OP_LAYERS, OP_RESTORE, OP_RING_BIND, OP_RING_RELEASE, OP_SNAP, OP_STOP)
 from .prefix import PrefixOwner
 from .prefix_host import BLOCK_BYTES, _to_slab
+from .rings import RingLeases
 from . import weights as W
 F_LOGITS_LAST, F_APPEND, F_SCORE = 2, 4, 16
 STOP_SHIFT = 8                  # OP_FORWARD flags >> STOP_SHIFT: the layer a split prompt forward pauses at (0: all)
@@ -120,10 +121,9 @@ class Gemma4SM70Engine:
                 self.host_per_rank = 0
         self.host_layout, self.host_extents = {}, {}    # prefix_host entries' snapshots, row extents
         # Slots: the live streams', ``keep_slots`` more for kept prefix chains (idle conversations, resumed in place
-        # from VRAM), and the last one pads graph batches. Each slot's rings exist from startup, while a kept chain's
-        # full caches come from the KV budget, so the slot count, not the budget, caps how many conversations stay
-        # hot. Unset: as many slots as fit their target rings into RING_SHARE of the device memory free after the
-        # weights (the smallest rank's count; at least max(8, streams) kept; rings stay FP16 for every --kv-dtype).
+        # from VRAM), and the last one pads graph batches. Kept conversations retain snapshots and linear KV only.
+        # Preserve the original keep-slot sizing policy while charging physical rings only to admitted streams
+        # and padding. The count is agreed using the smallest rank's free memory after loading weights.
         if keep_slots is None:
             from .target import ring_slot_bytes
             free = torch.tensor([torch.cuda.mem_get_info()[0]], dtype=torch.int64, device="cuda")
@@ -136,8 +136,12 @@ class Gemma4SM70Engine:
         self.keep_slots = keep_slots
         slots = streams + keep_slots + 1
         self.pad = slots - 1
+        # With no kept slots the original one-to-one allocation has no spare
+        # banks to reclaim, so keep its direct binding and retirement path.
+        self.ring_leases = RingLeases(streams, self.pad) if keep_slots else None
+        physical_slots = streams + 1 if self.ring_leases is not None else None
         self.target = Target(self.w, self.comm, context=self.context_window, slots=slots, kv_format=kv_format,
-                             prompt_rows=PROMPT_ROWS)
+                             prompt_rows=PROMPT_ROWS, physical_slots=physical_slots)
         self.vocab = self.w.config.vocab
         self.head = None
         self.block = 1
@@ -145,7 +149,7 @@ class Gemma4SM70Engine:
             from .dflash import DFlash
             block = 3 if depth is None else depth + 1
             self.head = DFlash(drafter, self.target, context=self.context_window, block=block, bits=drafter_bits,
-                               slots=slots)
+                               slots=slots, physical_slots=physical_slots)
             self.block = block
         self.layer_count = len(self.w.layers)
         self.part = None                # a paused prompt forward (_forward/_layers), identical on every rank
@@ -164,6 +168,8 @@ class Gemma4SM70Engine:
             if sorted(self.pipes.piped()) != list(range(1, tp)):
                 raise RuntimeError("Gemma 4 SM70 requires all eight ranks on one host (control pipes)")
         # Startup runs identically on every rank (collectives), without control frames.
+        if self.ring_leases is not None:
+            self._bind_rings(self.pad, self.ring_leases.physical(self.pad))
         self._attach(self.pad, PROMPT_ROWS + CHUNK)
         self.shapes = {}
         modes = (MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS) if self.head is not None else (MODE_SERIAL,)
@@ -269,17 +275,31 @@ class Gemma4SM70Engine:
         return sum(-(-capacity * b // granule) * granule for b in rows)
 
     def _attach(self, slot, capacity):
-        """A new sequence in ``slot``: full caches of ``capacity`` rows (kept when already that size), empty rings."""
+        """Ensure the logical slot's linear cache capacity, independently of sliding ownership."""
         pool = self.target.pool
         if pool.capacity[slot] != capacity:
             self._detach(slot)
             pool.attach(slot, capacity)
             if self.head is not None:
                 self.head.attach(slot, capacity)
-        else:
-            pool.ring_p[:, slot].fill_(-1)
+        elif self.ring_leases is None:
+            pool.sliding_rings.clear(slot)
             if self.head is not None:
-                self.head.ring_p[:, slot].fill_(-1)
+                self.head.sliding_rings.clear(slot)
+
+    def _bind_rings(self, slot, lane):
+        self.target.pool.sliding_rings.bind(slot, lane)
+        if self.head is not None:
+            self.head.sliding_rings.bind(slot, lane)
+
+    def _release_rings(self, slot):
+        lane = self.ring_leases.release(slot)
+        # The whole operation belongs to one rank's serving stream. Previously
+        # enqueued graphs finish reading before these writes, and a later bind
+        # is ordered behind the scrub. The logical pointer tables never move.
+        self.target.pool.sliding_rings.retire(slot, lane)
+        if self.head is not None:
+            self.head.sliding_rings.retire(slot, lane)
 
     def _detach(self, slot):
         self.target.pool.detach(slot)
@@ -290,12 +310,14 @@ class Gemma4SM70Engine:
         """Prefix-cache operations (identical on every rank; rank 0 decides, prefix.py)."""
         pool, head = self.target.pool, self.head
         if op == OP_SNAP:                      # slot a, position b -> snapshot id c
-            self.snaps[c] = (pool.snapshot(a, b), head.snapshot(a, b) if head is not None else None)
+            lane = self.ring_leases.physical(a) if self.ring_leases is not None else a
+            self.snaps[c] = (pool.snapshot(lane, b), head.snapshot(lane, b) if head is not None else None)
         elif op == OP_RESTORE:                 # snapshot b into slot a's rings
+            lane = self.ring_leases.physical(a) if self.ring_leases is not None else a
             target, drafter = self.snaps[b]
-            pool.restore(a, target)
+            pool.restore(lane, target)
             if head is not None:
-                head.restore(a, drafter)
+                head.restore(lane, drafter)
         elif op == OP_DROP:
             del self.snaps[a]
         elif op == OP_COPY:                    # full-cache rows [0, c) of slot a into slot b
@@ -488,6 +510,10 @@ class Gemma4SM70Engine:
             return self._host_op(op, a, b, c, d, ids)
         if op == OP_DETACH:
             return self._detach(a)
+        if op == OP_RING_BIND:
+            return self._bind_rings(a, self.ring_leases.bind(a))
+        if op == OP_RING_RELEASE:
+            return self._release_rings(a)
         if op == OP_FORWARD:
             return self._forward(a, b, c, d, ids)
         if op == OP_LAYERS:
@@ -659,15 +685,10 @@ class Decoder(PrefixOwner):
         reuse = bool(s.draft and s.vision is None)
         if hasattr(s.probabilities, "add_prompt") and not getattr(s.probabilities, "reuse", False):
             reuse = False
-        try:
-            self.place(s, capacity, reuse)
-        except NoRoom:
-            raise
-        except BaseException as error:
-            self.broken = error
-            raise
-        s.sid, self.next_id = self.next_id, self.next_id + 1
-        s.history = History(s.penalties, s.prompt) if s.penalties is not None and s.penalties.active else None
+        # Finish request-local setup before acquiring a physical ring. A
+        # NoRoom retry keeps its unmodified history for this same prompt.
+        if s.history is None and s.penalties is not None and s.penalties.active:
+            s.history = History(s.penalties, s.prompt)
         s.forced = getattr(s.probabilities, "forced", None)
         s.greedy = s.sampling is None or s.sampling.temperature <= 0 or s.forced is not None
         # Sampled requests draft too: every verify row is sampled from the target with the request's position-keyed
@@ -675,7 +696,15 @@ class Decoder(PrefixOwner):
         # sampler's reply.
         s.drafts = bool(s.draft and e.head is not None and s.constraint is None and s.history is None)
         s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
-        self.filling.append(s)
+        try:
+            self.place(s, capacity, reuse)
+            s.sid, self.next_id = self.next_id, self.next_id + 1
+            self.filling.append(s)
+        except NoRoom:
+            raise
+        except BaseException as error:
+            self.broken = error
+            raise
 
     def cancel(self, gone) -> list:
         """Filling requests whose clients left end now (their slots retire in ``finish``)."""

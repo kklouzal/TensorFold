@@ -126,8 +126,9 @@ previous turn of the conversation, a shared system block, an edited later messag
 reports the reused tokens as `usage.prompt_tokens_details.cached_tokens`. States are kept at prefill chunk
 boundaries (multiples of `--prefill-rows`, default 1,024) at or before the template's message starts and the prompt end, plus each prompt's exact end for
 exact repeats, so a resumed request computes exactly the chunks a cold prefill would and replies identically.
-Kept conversations live in extra slots (sized at startup so their rings take 1/16 of the free device memory: 26 at
-`--parallel 8`, at least `max(8, --parallel)`) and in the KV budget; the least valuable idle ones are
+Kept conversations live in extra logical slots and in the KV budget. The slot-count policy still uses 1/16 of the
+free memory for the equivalent target rings, with at least `max(8, --parallel)` kept. The leased-ring candidate
+reserves physical banks for admitted streams and padding. The least valuable idle conversations are
 evicted when a request needs room. A pinned host-RAM tier (on by default: 64 GiB across the eight ranks, at most a quarter of MemAvailable;
 `--prefix-host-bytes BYTES` sets it, `0` disables) keeps evicted points and restores them on a later hit. See
 [concurrent serving](../gemma4-sm70-concurrency.md#prompt-prefix-reuse) for the design and measurements.
