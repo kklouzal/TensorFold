@@ -571,17 +571,29 @@ __device__ __forceinline__ float block_sum(float v, float* scratch) {
 constexpr int NT = 256;       // norm block threads
 constexpr int MAXD = 2816;    // hidden width (11 values per thread)
 
+template <bool TP8>
+__device__ __forceinline__ float rms_input(const float* row, int64_t stride, int d) {
+    if constexpr (TP8) {
+        constexpr int W = MAXD / 8;
+        return row[(d / W) * stride + d % W];
+    }
+    return row[d];
+}
+
 // out[m] = x[m] * rsqrt(mean(x^2) + eps) * (w ? w : 1) * mul
-template <typename OT>
+template <typename OT, bool TP8 = false>
 __global__ void __launch_bounds__(NT) rms(const float* __restrict__ x, int64_t ldx, const __nv_bfloat16* __restrict__ w,
                                          int D, float eps, float mul, OT* __restrict__ out, int64_t ldo) {
     __shared__ float scratch[NT / 32];
-    const float* xr = x + blockIdx.x * ldx;
+    const float* xr = x + blockIdx.x * (TP8 ? MAXD / 8 : ldx);
     float ss = 0.f;
-    for (int d = threadIdx.x; d < D; d += NT) { const float v = xr[d]; ss = fmaf(v, v, ss); }
+    for (int d = threadIdx.x; d < D; d += NT) {
+        const float v = rms_input<TP8>(xr, ldx, d);
+        ss = fmaf(v, v, ss);
+    }
     const float inv = rsqrtf(block_sum<NT>(ss, scratch) / D + eps);
     for (int d = threadIdx.x; d < D; d += NT)
-        out[blockIdx.x * ldo + d] = cast_out<OT>(xr[d] * inv * (w ? bf16f(w[d]) : 1.f) * mul);
+        out[blockIdx.x * ldo + d] = cast_out<OT>(rms_input<TP8>(xr, ldx, d) * inv * (w ? bf16f(w[d]) : 1.f) * mul);
 }
 
 // Fused tails, one 704-thread block per row: thread t owns hidden elements [4t, 4t + 4) (D == MAXD). Rank
@@ -1386,6 +1398,31 @@ void rms_cuda(const Tensor& x, int64_t M, const c10::optional<Tensor>& w, int64_
     else
         g4::rms<float><<<M, g4::NT, 0, stream()>>>(cptr<float>(x), x.stride(0), bptr(w), (int)D, (float)eps,
             (float)mul, ptr<float>(out), out.stride(0));
+}
+
+void rms_tp8_cuda(const Tensor& x, const Tensor& w, double eps, Tensor& out) {
+    TORCH_CHECK(x.dim() == 3 && x.size(0) == 8 && x.size(2) == g4::MAXD / 8 &&
+                x.is_cuda() && x.scalar_type() == at::kFloat && x.is_contiguous() && !x.is_neg(),
+                "rms_tp8 requires plain contiguous FP32 [8, rows, 352] input");
+    const auto rows = x.size(1);
+    TORCH_CHECK(w.dim() == 1 && w.size(0) == g4::MAXD && w.device() == x.device() &&
+                w.scalar_type() == at::kBFloat16 && w.is_contiguous() && !w.is_neg() &&
+                out.dim() == 2 && out.size(0) == rows && out.size(1) == g4::MAXD &&
+                out.device() == x.device() && out.scalar_type() == at::kFloat && out.is_contiguous() && !out.is_neg(),
+                "rms_tp8 requires plain contiguous BF16 weights and FP32 output on the input CUDA device");
+    if (rows == 0) return;
+    const auto current = at::cuda::getCurrentCUDAStream();
+    TORCH_CHECK(current.device_index() == x.get_device(), "rms_tp8 requires the input device's current CUDA stream");
+    const auto dest = reinterpret_cast<uintptr_t>(out.data_ptr());
+    const auto overlaps = [&out, dest](const Tensor& input) {
+        const auto address = reinterpret_cast<uintptr_t>(input.data_ptr());
+        // Both operands are dense. Compare the physical byte distance so an
+        // independently wrapped view cannot hide aliasing from either read.
+        return address <= dest ? dest - address < input.nbytes() : address - dest < out.nbytes();
+    };
+    TORCH_CHECK(!overlaps(x) && !overlaps(w), "rms_tp8 output and inputs must not share a single memory location");
+    g4::rms<float, true><<<rows, g4::NT, 0, current.stream()>>>(cptr<float>(x), x.stride(0), cptr<__nv_bfloat16>(w),
+        g4::MAXD, (float)eps, 1.f, ptr<float>(out), out.stride(0));
 }
 
 void attn_tail_cuda(const Tensor& o, int64_t M, int64_t world, int64_t pstride, Tensor& h, const Tensor& w_pa, const Tensor& w_pf,

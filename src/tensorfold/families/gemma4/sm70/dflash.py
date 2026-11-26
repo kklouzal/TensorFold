@@ -231,7 +231,11 @@ class DFlash:
         local = self._linear(flat, self.fc, "fc", prompt)
         gathered = torch.empty((self.t.world, rows, self.fc_rows), dtype=torch.float32, device=self.device)
         self.t.comm.all_gather(local.contiguous(), gathered)
-        ctx = self._rms(gathered.permute(1, 0, 2).reshape(rows, -1).contiguous(), self.hidden_norm)
+        if rows > 1 and self.t.world == 8 and self.fc_rows == 352:
+            ctx = gathered.new_empty((rows, self.cfg.hidden))
+            self.ext.rms_tp8(gathered, self.hidden_norm, self.cfg.eps, ctx)
+        else:
+            ctx = self._rms(gathered.permute(1, 0, 2).reshape(rows, -1).contiguous(), self.hidden_norm)
         d = self.d
         projected = self._linear(ctx, self.context_kv, "kv", prompt)
         for i, layer in enumerate(self.layers):

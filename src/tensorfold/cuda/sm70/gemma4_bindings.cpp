@@ -18,6 +18,7 @@ void router_cuda(const Tensor&, int64_t, const Tensor&, int64_t, int64_t, Tensor
                  int64_t, int64_t, Tensor&, Tensor&, Tensor&);
 void route_cuda(const Tensor&, int64_t, int64_t, int64_t, const Tensor&, int64_t, int64_t, Tensor&, Tensor&, Tensor&);
 void rms_cuda(const Tensor&, int64_t, const c10::optional<Tensor>&, int64_t, double, double, Tensor&);
+void rms_tp8_cuda(const Tensor&, const Tensor&, double, Tensor&);
 void attn_tail_cuda(const Tensor&, int64_t, int64_t, int64_t, Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&,
                     double, double, Tensor&, Tensor&, Tensor&);
 void ffn_tail_cuda(const Tensor&, int64_t, int64_t, int64_t, Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&,
@@ -42,6 +43,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("router", &router_cuda);
     m.def("route", &route_cuda);
     m.def("rms", &rms_cuda);
+    m.def("rms_tp8", &rms_tp8_cuda);
     m.def("attn_tail", &attn_tail_cuda);
     m.def("ffn_tail", &ffn_tail_cuda);
     m.def("embed", &embed_cuda);

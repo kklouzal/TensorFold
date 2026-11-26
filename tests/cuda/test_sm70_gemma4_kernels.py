@@ -399,6 +399,68 @@ def test_gemma4_dflash_context_kv_bank_and_strided_cache(bits, layers, rows):
     assert torch.equal(projected.view(torch.int32), before.view(torch.int32))  # Hq0 never writes qout
 
 
+@pytest.mark.parametrize("rows", [1, 3, 16, 48, 1024])
+def test_gemma4_dflash_rank_major_rms_is_bitwise_exact(rows):
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    torch.manual_seed(608)
+    ext = extension()
+    gathered = torch.randn((8, rows, 352), device="cuda")
+    weights = torch.rand((2816,), device="cuda").bfloat16()
+    dense = gathered.permute(1, 0, 2).reshape(rows, -1).contiguous()
+    expect = torch.empty_like(dense)
+    output = torch.empty_like(dense)
+    ext.rms(dense, rows, weights, 2816, 1e-6, 1.0, expect)
+    ext.rms_tp8(gathered, weights, 1e-6, output)
+    assert torch.equal(output.view(torch.int32), expect.view(torch.int32))
+
+    if rows == 48:
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            ext.rms_tp8(gathered, weights, 1e-6, output)
+        with torch.cuda.stream(stream):
+            gathered.neg_()
+            dense = gathered.permute(1, 0, 2).reshape(rows, -1).contiguous()
+            ext.rms(dense, rows, weights, 2816, 1e-6, 1.0, expect)
+            graph.replay()
+        stream.synchronize()
+        assert torch.equal(output.view(torch.int32), expect.view(torch.int32))
+
+
+def test_gemma4_rank_major_rms_refuses_output_alias():
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    storage = torch.empty((3 * 2816 + 1,), device="cuda")
+    gathered = storage[:-1].view(8, 3, 352)
+    weights = torch.ones((2816,), device="cuda", dtype=torch.bfloat16)
+    wrap = torch.utils.dlpack.from_dlpack(torch.utils.dlpack.to_dlpack(gathered.view(3, 2816)))
+    assert wrap.data_ptr() == gathered.data_ptr()
+    assert wrap.untyped_storage()._cdata != gathered.untyped_storage()._cdata
+    for output in (gathered.view(3, 2816), storage[1:].view(3, 2816), wrap):
+        with pytest.raises(RuntimeError, match="single memory location"):
+            extension().rms_tp8(gathered, weights, 1e-6, output)
+    output = torch.empty((3, 2816), device="cuda")
+    shared_weights = output.view(torch.bfloat16).flatten()[:2816]
+    with pytest.raises(RuntimeError, match="single memory location"):
+        extension().rms_tp8(gathered, shared_weights, 1e-6, output)
+
+
+def test_gemma4_rank_major_rms_refuses_lazy_negation():
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    gathered = torch.randn((8, 3, 352), device="cuda")
+    weights = torch.ones((2816,), device="cuda", dtype=torch.bfloat16)
+    output = torch.empty((3, 2816), device="cuda")
+    for at in range(3):
+        inputs = [gathered, weights, output]
+        inputs[at] = torch._neg_view(inputs[at])
+        assert inputs[at].is_contiguous() and inputs[at].is_neg()
+        with pytest.raises(RuntimeError, match="plain contiguous"):
+            extension().rms_tp8(inputs[0], inputs[1], 1e-6, inputs[2])
+
+
 def test_gemma4_dflash_int8_prompt_promotion_matches_explicit_float():
     from tensorfold.families.gemma4.sm70.dflash import DFlash
 
