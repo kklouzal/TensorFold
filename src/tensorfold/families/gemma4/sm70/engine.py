@@ -396,14 +396,16 @@ class Gemma4SM70Engine:
                 or start + rows > min(pool.capacity[first], pool.capacity[second])):
             raise ValueError("invalid Gemma 4 paired prompt frame")
         heads = (2, self.head.heads) if self.head is not None else (2,)
-        lay = Layout(self.target.device, rows, 2, heads)
-        lay.stage([first, second], [start, start], ids)
-        lay.upload()
-        state = self.target.begin(lay.ids32.long(), lay, prompt=True, logits="none", taps=self.head is not None)
-        self.target.layers(state, self.layer_count)
-        _, taps = self.target.end(state)
+        first_lay, second_lay = (Layout(self.target.device, rows, 1, heads) for _ in range(2))
+        for lay, slot, tokens in ((first_lay, first, ids[:rows]), (second_lay, second, ids[rows:])):
+            lay.stage([slot], [start], tokens)
+            lay.upload()
+        states = self.target.begin_pair(first_lay, second_lay, taps=self.head is not None)
+        self.target.layers_pair(states)
         if self.head is not None:
-            self.head.append(taps, lay, prompt=True)
+            for state in states:
+                _, taps = self.target.end(state)
+                self.head.append(taps, state["lay"], prompt=True)
 
     def _forward(self, slot, start, rows, flags, ids):
         """One stream's prompt chunk at ``start``; returns its gathered last-row logits, scores or None. A prompt

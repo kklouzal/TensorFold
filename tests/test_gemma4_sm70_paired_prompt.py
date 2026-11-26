@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+import torch
 
 from tensorfold.families.gemma4.sm70.engine import Decoder, Gemma4SM70Engine
 from tensorfold.families.gemma4.sm70.ops import OP_FORWARD, OP_PROMPT_PAIR
@@ -83,53 +84,117 @@ def test_ineligible_pair_uses_the_single_stream_forward(excluded):
 def test_pair_wire_keeps_independent_slots_and_full_draft_taps():
     rows = PROMPT_ROWS
     tokens = [3] * rows + [7] * rows
-    start, count = 2 * rows, 2 * rows
+    start = 2 * rows
     engine = Gemma4SM70Engine.__new__(Gemma4SM70Engine)
     engine.prompt_rows, engine.paired_prompt, engine.part, engine.layer_count = rows, True, None, 30
     seen = []
-    taps, state = object(), object()
 
-    def begin(ids, layout, **kwargs):
-        assert kwargs == {"prompt": True, "logits": "none", "taps": True}
-        assert (layout.n, layout.rows, layout.count) == (rows, count, 2)
-        assert ids.tolist() == tokens
-        assert layout.row_slot.tolist() == [1] * rows + [0] * rows
-        assert layout.row_pos.tolist() == list(range(start, start + rows)) * 2
-        for heads in (2, 4):
-            table = layout.seg(heads)
-            assert table[:4, :2].tolist() == [[1, 0], [start, start], [rows, rows], [0, rows]]
-            assert table[4].tolist() == [0] * (rows * heads // 16) + [1] * (rows * heads // 16)
-        seen.append(("begin", layout))
-        return state
+    def begin(first, second, *, taps):
+        assert taps
+        for layout, slot, token in ((first, 1, 3), (second, 0, 7)):
+            assert (layout.n, layout.rows, layout.count) == (rows, rows, 1)
+            assert layout.ids32.tolist() == [token] * rows
+            assert layout.row_slot.tolist() == [slot] * rows
+            assert layout.row_pos.tolist() == list(range(start, start + rows))
+            for heads in (2, 4):
+                table = layout.seg(heads)
+                assert table[:4, 0].tolist() == [slot, start, rows, 0]
+                assert table[4].tolist() == [0] * (rows * heads // 16)
+        states = ({"lay": first, "taps": object()}, {"lay": second, "taps": object()})
+        seen.append(("begin", states))
+        return states
 
     engine.target = SimpleNamespace(
         device="cpu", pool=SimpleNamespace(slots=2, capacity=[3 * rows, 3 * rows]),
-        begin=begin, layers=lambda *args: seen.append(("layers", *args)),
-        end=lambda value: (seen.append(("end", value)), taps),
+        begin_pair=begin, layers_pair=lambda states: seen.append(("layers", states)),
+        end=lambda state: (seen.append(("end", state)), state["taps"]),
     )
     engine.head = SimpleNamespace(heads=4, append=lambda *args, **kw: seen.append(("draft", args, kw)))
     engine._run(OP_PROMPT_PAIR, 1, 0, start, rows, tokens)
-    assert seen[1:] == [("layers", state, 30), ("end", state),
-                        ("draft", (taps, seen[0][1]), {"prompt": True})]
+    _, states = seen[0]
+    first, second = states
+    assert seen[1:] == [
+        ("layers", states), ("end", first), ("draft", (first["taps"], first["lay"]), {"prompt": True}),
+        ("end", second), ("draft", (second["taps"], second["lay"]), {"prompt": True}),
+    ]
     with pytest.raises(ValueError, match="paired prompt frame"):
         engine._run(OP_PROMPT_PAIR, 1, 1, start, rows, tokens)
     engine.target.pool.capacity[0] -= 1
     with pytest.raises(ValueError, match="paired prompt frame"):
         engine._run(OP_PROMPT_PAIR, 1, 0, start, rows, tokens)
-    assert len(seen) == 4
+    assert len(seen) == 6
 
 
-@pytest.mark.parametrize("slots,positions,kwargs", [
-    ([0, 0], [0, 0], {}),
-    ([0, 1], [0, PROMPT_ROWS], {}),
-    ([0, 1], [0, 0], {"logits": "last"}),
-    ([0, 1], [0, 0], {"embeddings": object()}),
-])
-def test_target_rejects_out_of_scope_pair_before_tensor_operations(slots, positions, kwargs):
+@pytest.mark.parametrize("slot,position,rows", [(0, 0, PROMPT_ROWS), (1, PROMPT_ROWS, PROMPT_ROWS), (1, 0, 256)])
+def test_target_rejects_out_of_scope_pair_before_tensor_operations(slot, position, rows):
     target = Target.__new__(Target)
     target.prompt_rows = PROMPT_ROWS
-    layout = Layout("cpu", PROMPT_ROWS, 2)
-    layout.stage(slots, positions)
-    options = {"logits": "none"} | kwargs
+    first, second = Layout("cpu", PROMPT_ROWS, 1), Layout("cpu", rows, 1)
+    first.stage([0], [0])
+    second.stage([slot], [position])
     with pytest.raises(ValueError, match="paired Gemma 4 prompts"):
-        target.begin(None, layout, prompt=True, **options)
+        target.begin_pair(first, second, taps=False)
+
+
+def test_prompt_layers_refuse_a_combined_layout_and_multiple_layers_with_shared_weights():
+    target = Target.__new__(Target)
+    rows = PROMPT_ROWS
+    state = {"lay": Layout("cpu", rows, 2), "rows": 2 * rows, "prompt": True, "xdt": torch.float16, "next": 0}
+    with pytest.raises(ValueError, match="require one segment"):
+        target.layers(state, 1)
+    state |= {"lay": Layout("cpu", rows, 1), "rows": rows}
+    with pytest.raises(ValueError, match="exactly one prompt layer"):
+        target.layers(state, 2, weights16=object())
+
+
+@torch.inference_mode()
+def test_pair_owns_disjoint_state_and_reuses_native_weights_per_layer():
+    rows, hidden = PROMPT_ROWS, 16
+    target = Target.__new__(Target)
+    target.prompt_rows, target.device, target._scratch, target.frozen = rows, "cpu", {}, False
+    target.c, target.tap_layers, target.embed_scale = SimpleNamespace(hidden=hidden, eps=1e-5), (0,), 1.0
+    layers = [SimpleNamespace(norms={"input": object()}) for _ in range(2)]
+    target.w = SimpleNamespace(layers=layers, embed=object())
+    observed = []
+
+    def embed(ids, count, _table, width, _scale, out):
+        assert (count, width, out.shape) == (rows, hidden, (rows, hidden))
+        out.copy_(ids[:, None].expand(-1, width))
+        observed.append(("embed", ids[0].item()))
+
+    def rms(h, count, _w, width, _eps, _mul, x):
+        assert (count, width, h.shape, x.shape) == (2 * rows, hidden, (2 * rows, hidden), (2 * rows, hidden))
+        x.copy_(h)
+        observed.append(("rms", count))
+
+    target.ext = SimpleNamespace(embed=embed, rms=rms)
+    first, second = Layout("cpu", rows, 1), Layout("cpu", rows, 1)
+    for lay, slot, token in ((first, 0, 3), (second, 1, 7)):
+        lay.stage([slot], [rows], [token] * rows)
+        lay.upload()
+    states = target.begin_pair(first, second, taps=True)
+    assert observed == [("embed", 3), ("embed", 7), ("rms", 2 * rows)]
+    for key in ("h", "x", "taps"):
+        a, b = (state[key] for state in states)
+        assert a.is_contiguous() and b.is_contiguous()
+        assert a.data_ptr() + a.numel() * a.element_size() == b.data_ptr()
+    for name in ("h", "x"):
+        assert [state[name][0, 0].item() for state in states] == [3, 7]
+    weights = [object(), object()]
+
+    def expand(layer):
+        i = layers.index(layer)
+        observed.append(("weights", i))
+        return weights[i]
+
+    def advance(state, stop, *, weights16):
+        assert stop == state["next"] + 1 and weights16 is weights[stop - 1]
+        state["next"] = stop
+        observed.append(("layer", stop, state["lay"].slots[0]))
+
+    target._expert_prompt_weights, target.layers = expand, advance
+    target.layers_pair(states)
+    assert observed[-6:] == [
+        ("weights", 0), ("layer", 1, 0), ("layer", 1, 1),
+        ("weights", 1), ("layer", 2, 0), ("layer", 2, 1),
+    ]

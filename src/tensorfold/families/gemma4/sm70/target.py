@@ -417,13 +417,8 @@ class Target:
         forward touches; every other buffer is used within one layer. The kernel sequence, and so the arithmetic, is
         the same however the layers are grouped."""
         rows = lay.rows
-        if prompt:
-            if lay.count == 2:
-                if (lay.n != self.prompt_rows or lay.n != PROMPT_ROWS or lay.slots[0] == lay.slots[1]
-                        or lay.positions[0] != lay.positions[1] or logits != "none" or embeddings is not None):
-                    raise ValueError("paired Gemma 4 prompts require two full, equal-start text chunks without logits")
-            elif lay.count != 1 or rows > self.prompt_rows:
-                raise ValueError("Gemma 4 prompt forwards take one segment of at most prompt_rows rows")
+        if prompt and (lay.count != 1 or rows > self.prompt_rows):
+            raise ValueError("Gemma 4 prompt forwards take one segment of at most prompt_rows rows")
         c, ext = self.c, self.ext
         D = c.hidden
         h = self._buf("prompt_h" if prompt else "h", (rows, D))
@@ -439,9 +434,47 @@ class Target:
                 "xdt": xdt, "next": 0}
 
     @torch.inference_mode()
-    def layers(self, state: dict, stop: int, marks=None) -> None:
+    def begin_pair(self, first: Layout, second: Layout, *, taps: bool) -> tuple[dict, dict]:
+        """Two single-segment text states with separate residuals and retained taps."""
+        if (self.prompt_rows != PROMPT_ROWS
+                or any(lay.count != 1 or lay.n != PROMPT_ROWS for lay in (first, second))
+                or first.slots[0] == second.slots[0] or first.positions[0] != second.positions[0]):
+            raise ValueError("paired Gemma 4 prompts require two full, distinct-slot equal-start chunks")
+        rows, D = self.prompt_rows, self.c.hidden
+        h = self._buf("prompt_h", (2 * rows, D))
+        x = self._buf("x", (2 * rows, D), torch.float16)
+        tap_out = self._buf("prompt_taps", (2 * rows, len(self.tap_layers), D)) if taps else None
+        states = []
+        for start, lay in ((0, first), (rows, second)):
+            part = slice(start, start + rows)
+            self.ext.embed(lay.ids32.long(), rows, self.w.embed, D, self.embed_scale, h[part])
+            states.append({"lay": lay, "rows": rows, "prompt": True, "logits": "none", "h": h[part], "x": x[part],
+                           "taps": tap_out[part] if taps else None, "xdt": torch.float16, "next": 0})
+        # Native RMS uses one CTA per row with a fixed hidden-width reduction.
+        self.ext.rms(h, 2 * rows, self.w.layers[0].norms["input"], D, self.c.eps, 1.0, x)
+        return states[0], states[1]
+
+    @torch.inference_mode()
+    def layers_pair(self, states: tuple[dict, dict]) -> None:
+        """Run each ordinary layer twice with one layer's shared expert weights.
+
+        The final FP32 norm is shared scratch and is borrowed only until the other
+        state advances. Paired nonfinal chunks consume the separate retained taps.
+        """
+        for i, layer in enumerate(self.w.layers):
+            weights16 = self._expert_prompt_weights(layer)
+            for state in states:
+                self.layers(state, i + 1, weights16=weights16)
+
+    @torch.inference_mode()
+    def layers(self, state: dict, stop: int, marks=None, *, weights16=None) -> None:
         """Advance ``state`` through layers [state['next'], ``stop``). ``marks``: a list that receives (first layer,
         [CUDA event at entry, one after each layer]) (the leader's per-layer cost measurement), or None."""
+        lay, rows, prompt, xdt = state["lay"], state["rows"], state["prompt"], state["xdt"]
+        if prompt and lay.count != 1:
+            raise ValueError("Gemma 4 prompt layers require one segment")
+        if weights16 is not None and (not prompt or stop != state["next"] + 1):
+            raise ValueError("shared expert weights belong to exactly one prompt layer")
         pool = self.pool
         c, ext = self.c, self.ext
         D = c.hidden
@@ -449,7 +482,6 @@ class Target:
             events = [torch.cuda.Event(enable_timing=True)]
             events[0].record()
             marks.append((state["next"], events))
-        lay, rows, prompt, xdt = state["lay"], state["rows"], state["prompt"], state["xdt"]
         h, x, tap_out = state["h"], state["x"], state["taps"]
         red = self._buf("red", (rows, 2, D))
         o_red = self._buf("o_red", (rows, D))
@@ -508,15 +540,7 @@ class Target:
                 gu = self._matmul_prompt(dense_in, layer.gate_up)
                 act = (torch.nn.functional.gelu(gu[:, :width], approximate="tanh") * gu[:, width:]).half()
                 dense_out.copy_(self._matmul_prompt(act, layer.down))
-                if lay.count == 1:
-                    self._experts_prompt(layer, expert_in, local_sel, weights_sel, routed_out, rows)
-                else:
-                    # Share dequantized weights while each stream keeps its own route padding and BMM shape.
-                    weights16 = self._expert_prompt_weights(layer)
-                    for start in (0, lay.n):
-                        segment = slice(start, start + lay.n)
-                        self._experts_prompt(layer, expert_in[segment], local_sel[segment], weights_sel[segment],
-                                             routed_out[segment], lay.n, weights16=weights16)
+                self._experts_prompt(layer, expert_in, local_sel, weights_sel, routed_out, rows, weights16=weights16)
             else:
                 act = self._buf("dense_act", (rows, width))
                 self._project(dense_in, rows, layer.gate_up, width, act, width, True)
