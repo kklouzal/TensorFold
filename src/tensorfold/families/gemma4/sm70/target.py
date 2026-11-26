@@ -35,11 +35,6 @@ CHUNK = 256                 # attention key chunk (native AC)
 BULK_REDUCE_ROWS = {"o_parts": 16, "red_parts": 8}
 
 
-def remap_expert_routes(expert_to_local: torch.Tensor, ids: torch.Tensor, local: torch.Tensor) -> None:
-    """Replace contiguous ownership with the loaded placement, preserving logical picks and slot order."""
-    torch.index_select(expert_to_local, 0, ids.view(-1), out=local.view(-1))
-
-
 class AllReduce:
     """In-place FP32 sum over the cohort via the communicator's NCCL handle (no comm.py change)."""
 
@@ -497,16 +492,16 @@ class Target:
             dense_out, routed_out = red[:, 0], red[:, 1]
             width = self.w.dense_width
             # routing (identical on every rank)
+            # The loader or drained mover owns a contiguous int32[E] map on this device, with entries
+            # -1 or a local bank slot. Its storage does not alias outputs and survives graph replay.
             if prompt:
                 torch.mm(router_in, layer.router.float().t(), out=logits_e)
                 ext.route(logits_e, rows, c.experts, c.top_k, n["expert_scale"], self.w.expert_first,
-                          self.w.expert_count, ids_sel, weights_sel, local_sel)
+                          self.w.expert_count, ids_sel, weights_sel, local_sel, layer.expert_to_local)
             else:
                 ext.router(router_in, rows, layer.router, c.experts, D, logits_e, self.router_counter, c.top_k,
                            n["expert_scale"], self.w.expert_first, self.w.expert_count, ids_sel, weights_sel,
-                           local_sel)
-            if layer.expert_to_local is not None:
-                remap_expert_routes(layer.expert_to_local, ids_sel, local_sel)
+                           local_sel, layer.expert_to_local)
             if lay.expert_usage is not None:
                 usage, phase, live = lay.expert_usage
                 usage.count_routes(ids_sel, live, layer=i, phase=phase)

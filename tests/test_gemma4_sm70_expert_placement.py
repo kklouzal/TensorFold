@@ -11,7 +11,6 @@ from tensorfold.families.gemma4.sm70 import weights
 def test_gemma_loader_uses_placed_ids_and_preserves_packed_lanes(tmp_path, monkeypatch, etp):
     from tensorfold import checkpoint_metadata, tensor_file
     from tensorfold.cuda import direct_read
-    from tensorfold.families.gemma4.sm70.target import remap_expert_routes
 
     hidden, width, experts = 2816, 704, 128
     rank = etp - 1
@@ -80,8 +79,7 @@ def test_gemma_loader_uses_placed_ids_and_preserves_packed_lanes(tmp_path, monke
         expected = moved.index(logical)
         assert actual_map[logical] == (expected if expected < count else -1)
     logical = torch.tensor([[count, 0, 2, 1]], dtype=torch.int32)
-    local = torch.empty_like(logical)
-    remap_expert_routes(layer.expert_to_local, logical, local)
+    local = layer.expert_to_local[logical.long()]
     assert local.tolist() == [[0, -1, 1, 2]]
     assert reads == [(layer_id, expert, projection) for layer_id, row in enumerate(placement)
                      for expert in row[:count] for projection in ("gate_proj", "up_proj", "down_proj")]

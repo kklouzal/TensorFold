@@ -377,9 +377,11 @@ __global__ void __launch_bounds__(256) i8_rows(const float* __restrict__ x, int6
 
 // ---------------------------------------------------------------------------------------------- routing
 // One 128-thread block per row (E <= 128): softmax over all experts, stable top-k by probability,
-// renormalized and multiplied by per_expert_scale. local = id - first when owned, else -1.
+// renormalized and multiplied by per_expert_scale. The local slot is -1 for non-owned experts.
+template <bool MAPPED>
 __global__ void route(const float* __restrict__ logits, int E, int topk, const __nv_bfloat16* __restrict__ scale,
-                      int first, int count, int* __restrict__ ids, float* __restrict__ weights, int* __restrict__ local) {
+                      int first, int count, int* __restrict__ ids, float* __restrict__ weights, int* __restrict__ local,
+                      const int* __restrict__ placement) {
     __shared__ float prob[128];
     __shared__ float red[4];
     __shared__ int redi[4];
@@ -429,7 +431,8 @@ __global__ void route(const float* __restrict__ logits, int E, int topk, const _
         const float w = chosen / selected_total * bf16f(scale[picked]);
         ids[m * topk + t] = picked;
         weights[m * topk + t] = w;
-        local[m * topk + t] = (picked >= first && picked < first + count) ? picked - first : -1;
+        local[m * topk + t] = MAPPED ? placement[picked] :
+                              ((picked >= first && picked < first + count) ? picked - first : -1);
     }
 }
 
@@ -437,11 +440,11 @@ __global__ void route(const float* __restrict__ logits, int E, int topk, const _
 // row exactly as `route` does. Block b owns experts 2b, 2b+1; warp w covers K quarter (w & 3) of expert 2b + (w >> 2).
 // `counter` holds one zeroed device int per row tile (grid.y); each tile's last block resets its own (graph-replay
 // safe).
-template <int MAXM>
+template <int MAXM, bool MAPPED>
 __global__ void __launch_bounds__(256) router(const float* __restrict__ x, int64_t ldx, int M,
         const __nv_bfloat16* __restrict__ w, int E, int K, float* __restrict__ logits, int* __restrict__ counter,
         int topk, const __nv_bfloat16* __restrict__ scale, int first, int count, int* __restrict__ ids,
-        float* __restrict__ weights, int* __restrict__ local) {
+        float* __restrict__ weights, int* __restrict__ local, const int* __restrict__ placement) {
     __shared__ float part[8][MAXM];
     __shared__ bool last;
     {
@@ -547,7 +550,8 @@ __global__ void __launch_bounds__(256) router(const float* __restrict__ x, int64
         if (lane < topk) {
             ids[m * topk + lane] = picked;
             weights[m * topk + lane] = chosen / selected_total * bf16f(scale[picked]);
-            local[m * topk + lane] = (picked >= first && picked < first + count) ? picked - first : -1;
+            local[m * topk + lane] = MAPPED ? placement[picked] :
+                                     ((picked >= first && picked < first + count) ? picked - first : -1);
         }
     }
     __syncthreads();
@@ -1159,6 +1163,14 @@ namespace {
 cudaStream_t stream() { return at::cuda::getCurrentCUDAStream(); }
 template <typename T> T* ptr(const Tensor& t) { return reinterpret_cast<T*>(t.data_ptr()); }
 template <typename T> const T* cptr(const Tensor& t) { return reinterpret_cast<const T*>(t.data_ptr()); }
+const int* placement_ptr(const c10::optional<Tensor>& placement, const Tensor& input, int64_t experts) {
+    if (!placement) return nullptr;
+    const auto& map = *placement;
+    TORCH_CHECK(experts > 0 && map.dim() == 1 && map.numel() == experts && map.is_contiguous() &&
+                map.scalar_type() == at::kInt && map.is_cuda() && map.device() == input.device(),
+                "Gemma expert placement must be contiguous int32 [experts] on the routing device");
+    return cptr<int>(map);
+}
 const __nv_bfloat16* bptr(const c10::optional<Tensor>& t) {
     return t.has_value() ? reinterpret_cast<const __nv_bfloat16*>(t->data_ptr()) : nullptr;
 }
@@ -1359,23 +1371,31 @@ void i8_rows_cuda(const Tensor& x, int64_t M, const Tensor& w, const Tensor& sca
 // Router: two-row tiles beyond one row (measured 1.0-1.6x faster than 4..16-row tiles at 3..40 rows).
 void router_cuda(const Tensor& x, int64_t M, const Tensor& w, int64_t E, int64_t K, Tensor& logits, Tensor& counter,
                  int64_t topk, const Tensor& scale, int64_t first, int64_t count, Tensor& ids, Tensor& weights,
-                 Tensor& local) {
+                 Tensor& local, const c10::optional<Tensor>& placement) {
     if (M <= 0) return;
     const int T = M <= 1 ? 1 : 2;
     TORCH_CHECK(E <= 256 && topk <= 8 && counter.numel() >= (M + T - 1) / T,
                 "fused router serves <= 256 experts, top-k <= 8 and needs one counter per 2-row tile");
     const dim3 grid((E + 1) / 2, (M + T - 1) / T);
-#define G4_RT(MM) g4::router<MM><<<grid, 256, 0, stream()>>>(cptr<float>(x), x.stride(0), (int)M, \
+    const int* map = placement_ptr(placement, x, E);
+#define G4_RT(MM, MAPPED) g4::router<MM, MAPPED><<<grid, 256, 0, stream()>>>(cptr<float>(x), x.stride(0), (int)M, \
         cptr<__nv_bfloat16>(w), (int)E, (int)K, ptr<float>(logits), ptr<int>(counter), (int)topk, \
-        cptr<__nv_bfloat16>(scale), (int)first, (int)count, ptr<int>(ids), ptr<float>(weights), ptr<int>(local))
-    if (T == 1) G4_RT(1); else G4_RT(2);
+        cptr<__nv_bfloat16>(scale), (int)first, (int)count, ptr<int>(ids), ptr<float>(weights), ptr<int>(local), map)
+    if (map) {
+        if (T == 1) G4_RT(1, true); else G4_RT(2, true);
+    } else {
+        if (T == 1) G4_RT(1, false); else G4_RT(2, false);
+    }
 #undef G4_RT
 }
 
 void route_cuda(const Tensor& logits, int64_t M, int64_t E, int64_t topk, const Tensor& scale, int64_t first,
-                int64_t count, Tensor& ids, Tensor& weights, Tensor& local) {
-    g4::route<<<M, 128, 0, stream()>>>(cptr<float>(logits), (int)E, (int)topk, cptr<__nv_bfloat16>(scale),
-        (int)first, (int)count, ptr<int>(ids), ptr<float>(weights), ptr<int>(local));
+                int64_t count, Tensor& ids, Tensor& weights, Tensor& local, const c10::optional<Tensor>& placement) {
+    const int* map = placement_ptr(placement, logits, E);
+#define G4_ROUTE(MAPPED) g4::route<MAPPED><<<M, 128, 0, stream()>>>(cptr<float>(logits), (int)E, (int)topk, \
+        cptr<__nv_bfloat16>(scale), (int)first, (int)count, ptr<int>(ids), ptr<float>(weights), ptr<int>(local), map)
+    if (map) G4_ROUTE(true); else G4_ROUTE(false);
+#undef G4_ROUTE
 }
 
 void rms_cuda(const Tensor& x, int64_t M, const c10::optional<Tensor>& w, int64_t D, double eps, double mul,

@@ -594,15 +594,15 @@ def test_gemma4_attention_segments_equal_single_stream_calls(D, n, ring):
 
 @pytest.mark.parametrize("etp,width", [(1, 704), (2, 352), (4, 176)])
 @pytest.mark.parametrize("fused", [False, True])
-def test_expert_placement_preserves_logical_routing_and_routed_sum(etp, width, fused):
+@pytest.mark.parametrize("rows", [1, 6])
+def test_expert_placement_preserves_logical_routing_and_routed_sum(etp, width, fused, rows):
     from tensorfold.cuda.expert_transfer import local_expert_layout
     from tensorfold.cuda.sm70.gemma4_native import extension
-    from tensorfold.families.gemma4.sm70.target import remap_expert_routes
 
     torch.manual_seed(2223)
     device = torch.device("cuda")
     ext = extension()
-    experts, slots, rows, hidden = 128, 8, 6, 32
+    experts, slots, hidden = 128, 8, 32
     group_slots = experts // (8 // etp)
     logical = [0, group_slots, 1, group_slots + 1, 2, group_slots + 2, 3, group_slots + 3]
     logits_ref = torch.full((rows, experts), -10.0)
@@ -614,7 +614,7 @@ def test_expert_placement_preserves_logical_routing_and_routed_sum(etp, width, f
     router_weights[:, 0] = logits_ref[0].to(device)
     scales = torch.linspace(0.5, 1.5, experts).bfloat16().to(device)
     logits = logits_ref.to(device)
-    counter = torch.zeros(3, dtype=torch.int32, device=device)
+    counter = torch.zeros((rows + 1) // 2, dtype=torch.int32, device=device)
     expert_in = torch.randn(rows, hidden, device=device)
     gate_up = [rand_packed(2 * width, hidden) for _ in range(2 * group_slots)]
     down = [rand_packed(hidden, width) for _ in range(2 * group_slots)]
@@ -634,17 +634,22 @@ def test_expert_placement_preserves_logical_routing_and_routed_sum(etp, width, f
         act = torch.empty((rows * slots, width), device=device)
         partial = torch.empty((rows, hidden), device=device)
 
-        def launch():
+        def route(expert_map):
             if fused:
                 ext.router(router_in, rows, router_weights, experts, hidden, logits, counter, slots,
-                           scales, first, group_slots, ids, weights, local)
+                           scales, first, group_slots, ids, weights, local, expert_map)
             else:
-                ext.route(logits, rows, experts, slots, scales, first, group_slots, ids, weights, local)
-            if mapping is not None:
-                remap_expert_routes(mapping, ids, local)
+                ext.route(logits, rows, experts, slots, scales, first, group_slots, ids, weights, local, expert_map)
+
+        def launch():
+            route(mapping)
             ext.w4_expert_gateup(expert_in, rows * slots, slots, local, *packed_gate, width, hidden, act)
             ext.w4_expert_down(act, rows, slots, local, weights, *packed_down, hidden, width, partial, hidden)
 
+        if mapping is not None:
+            route(None)
+            reference_logits, reference_ids, reference_weights = logits.clone(), ids.clone(), weights.clone()
+            reference_local = mapping[reference_ids.long()]
         launch()
         if capture:
             torch.cuda.synchronize()
@@ -653,6 +658,11 @@ def test_expert_placement_preserves_logical_routing_and_routed_sum(etp, width, f
                 launch()
             graph.replay()
             graph.replay()
+        if mapping is not None:
+            assert torch.equal(logits, reference_logits)
+            assert torch.equal(ids, reference_ids)
+            assert torch.equal(weights, reference_weights)
+            assert torch.equal(local, reference_local)
         expected_local = [selected.index(expert) if expert in selected else -1 for expert in logical]
         assert ids.tolist() == [logical] * rows
         assert local.tolist() == [expected_local] * rows
@@ -679,3 +689,30 @@ def test_expert_placement_preserves_logical_routing_and_routed_sum(etp, width, f
         expected += original[:, slot, None].double() * (active @ dequant(*down[expert]).T)
     check("original expert ownership", original0 + original1, expected, 1e-5)
     check("moved expert ownership", moved0 + moved1, expected, 1e-5)
+
+
+@pytest.mark.parametrize("fused", [False, True])
+def test_expert_placement_rejects_invalid_native_map(fused):
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    ext = extension()
+    experts, hidden, topk = 128, 32, 8
+    device = "cuda"
+    x = torch.zeros((1, hidden), device=device)
+    router = torch.zeros((experts, hidden), dtype=torch.bfloat16, device=device)
+    scale = torch.ones(experts, dtype=torch.bfloat16, device=device)
+    logits = torch.zeros((1, experts), device=device)
+    counter = torch.zeros(1, dtype=torch.int32, device=device)
+    ids = torch.full((1, topk), -1, dtype=torch.int32, device=device)
+    local = torch.full_like(ids, -1)
+    probabilities = torch.zeros((1, topk), device=device)
+    placement = torch.zeros(2 * experts, dtype=torch.int32, device=device)
+    for invalid in (placement[:experts].cpu(), placement[:experts].long(), placement[:experts - 1],
+                    placement[::2], placement[:experts].view(1, experts)):
+        with pytest.raises(RuntimeError, match=r"contiguous int32 \[experts\] on the routing device"):
+            if fused:
+                ext.router(x, 1, router, experts, hidden, logits, counter, topk, scale, 0, 64, ids,
+                           probabilities, local, invalid)
+            else:
+                ext.route(logits, 1, experts, topk, scale, 0, 64, ids, probabilities, local, invalid)
+    assert (ids == -1).all() and (local == -1).all()
