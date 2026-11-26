@@ -305,6 +305,30 @@ def test_gemma4_prompt_geglu_refuses_distinct_storage_output_alias():
     assert torch.equal(projected, before)
 
 
+@pytest.mark.parametrize("rows,width", [(17, 256), (1024, 272)])
+def test_gemma4_dense_prompt_geglu_matches_original_projection(rows, width):
+    from types import SimpleNamespace
+
+    from tensorfold.cuda.sm70.gemma4_native import extension
+    from tensorfold.families.gemma4.sm70.target import Target
+
+    torch.manual_seed(148)
+    hidden = 2816
+    codes, scales, rowmul = (t.cuda() for t in rand_packed(2 * width, hidden))
+    packed = SimpleNamespace(n=2 * width, k=hidden, codes=codes, scales=scales, rowmul=rowmul)
+    x = torch.randn(rows, hidden, device="cuda").half()
+    target = Target.__new__(Target)
+    target.device, target.ext = x.device, extension()
+    target._scratch, target.frozen = {}, False
+
+    stock = target._matmul_prompt(x, packed)
+    expected = (torch.nn.functional.gelu(stock[:, :width], approximate="tanh") * stock[:, width:]).half()
+    actual = target._matmul_prompt(x, packed, geglu=True)
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+    with pytest.raises(ValueError, match="does not accept a projection output"):
+        target._matmul_prompt(x, packed, stock, geglu=True)
+
+
 @pytest.mark.parametrize("rows,distribution", [(17, "empty"), (25, "uneven"), (31, "one_group"),
                                                (63, "uneven"), (64, "uneven"), (65, "one_group"),
                                                (129, "uneven"), (1024, "balanced")])
