@@ -335,11 +335,34 @@ def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
     expected = pairs[:, 0] * weights[:, 0:1]
     for slot in range(1, slots):
         expected = expected + pairs[:, slot] * weights[:, slot:slot + 1]
+
+    # Model a warmed target: even the first dense GEMM reads the shared
+    # allocation, and the dense weights differ from the expert GU prefix.
+    dense = SimpleNamespace(n=2 * W, k=D, codes=eg.codes[1], scales=eg.scales[1], rowmul=eg.rowmul[1])
+    expected_dense = torch.mm(x, gu16[1].t(), out_dtype=torch.float32).mul_(dense.rowmul)
+    shared = target._buf("dequant", gu16.shape, torch.float16)
+    target.frozen = True
+    ext = target.ext
+    pointers = []
+
+    def record_dequant(codes, scales, n, k, output):
+        assert output.dtype == torch.float16 and output.is_contiguous()
+        pointers.append(output.data_ptr())
+        ext.w4_dequant(codes, scales, n, k, output)
+
+    target.ext = SimpleNamespace(w4_dequant=record_dequant, expert_prompt_combine=ext.expert_prompt_combine)
+    dense_before = target._matmul_prompt(x, dense)
     storage = torch.full((rows, 2, D), 123.0, device=device)
     target._experts_prompt(layer, x, local, weights, storage[:, 1], rows)
+    dense_after = target._matmul_prompt(x, dense)
+    assert pointers == [shared.data_ptr(), shared.data_ptr(),
+                        target._scratch[("e_dn16", torch.float16)].data_ptr(), shared.data_ptr()]
+    assert pointers[2] != shared.data_ptr()
     assert torch.isfinite(expected).all()
     assert torch.equal(storage[:, 1].view(torch.int32), expected.view(torch.int32)), distribution
     assert torch.all(storage[:, 0] == 123)
+    assert torch.equal(dense_before.view(torch.int32), expected_dense.view(torch.int32))
+    assert torch.equal(dense_after.view(torch.int32), expected_dense.view(torch.int32))
 
 
 @pytest.mark.parametrize("bits", [8, 16])

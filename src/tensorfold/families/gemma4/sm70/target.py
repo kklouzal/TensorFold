@@ -587,7 +587,9 @@ class Target:
         index[dest] = order // c.top_k
         padded = torch.cat([x16, x16.new_zeros((1, D))]).index_select(0, index)
         eg, ed = layer.experts_gate_up, layer.experts_down
-        gu16 = self._buf("e_gu16", (E, 2 * ew, D), torch.float16)
+        # All dense prompt GEMMs have submitted their reads on this stream.
+        # Their weight scratch can now back the expert gate/up weights.
+        gu16 = self._buf("dequant", (E, 2 * ew, D), torch.float16)
         dn16 = self._buf("e_dn16", (E, D, ew), torch.float16)
         self.ext.w4_dequant(eg.codes, eg.scales, E * 2 * ew, D, gu16)
         self.ext.w4_dequant(ed.codes, ed.scales, E * D, ew, dn16)
