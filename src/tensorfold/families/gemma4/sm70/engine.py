@@ -27,7 +27,7 @@ from tensorfold.cuda.geometry import DECODE_GAP_MS, group_target, layer_groups
 from tensorfold.engine.draft_acceptance import accepted_prefix as _accepted
 
 from .ops import (OP_ATTACH, OP_BATCH, OP_COPY, OP_DETACH, OP_DROP, OP_FORWARD, OP_GROW, OP_HRESTORE, OP_HSPILL,
-                  OP_LAYERS, OP_RESTORE, OP_SNAP, OP_STOP)
+                  OP_LAYERS, OP_PROMPT_PAIR, OP_RESTORE, OP_SNAP, OP_STOP)
 from .prefix import PrefixOwner
 from .prefix_host import BLOCK_BYTES, _to_slab
 from . import weights as W
@@ -60,7 +60,7 @@ class Gemma4SM70Engine:
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
         from tensorfold.token_metadata import resolve_eos
-        from .target import Target, CHUNK, DECODE_ROWS, prompt_rows
+        from .target import Target, CHUNK, DECODE_ROWS, PROMPT_ROWS as DEFAULT_PROMPT_ROWS, prompt_rows
         from .graphs import Shape, MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS, buckets
 
         if tp != W.WORLD or not 0 <= rank < tp:
@@ -75,18 +75,21 @@ class Gemma4SM70Engine:
         self.rank, self.world = rank, tp
         self.streams = streams
         self.prompt_rows = PROMPT_ROWS = prompt_rows()     # --prefill-rows (identical environment on every rank)
+        self.paired_prompt = streams >= 2 and PROMPT_ROWS == DEFAULT_PROMPT_ROWS and self.context_window > PROMPT_ROWS
         torch.cuda.set_device(0)
         # The NVLink small all-gather for the per-layer FP32 decode partials is this provider's measured default
         # (6.2 -> 5.0 ms per serial step); every rank sets the same value before the communicator opens.
         os.environ.setdefault("TF_SMALL_GATHER_BYTES", "262144")
         # row_reduce/fp32_rows: the bulk mailbox of the decode rows' FP32 all-reduce (Target._reduce)
         self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port, row_reduce=True, fp32_rows=True)
-        local_etp = torch.tensor([etp], dtype=torch.int64, device="cuda")
-        degrees = torch.empty(tp, dtype=torch.int64, device="cuda")
-        self.comm.all_gather(local_etp, degrees)
-        if any(peer != etp for peer in degrees.tolist()):
+        local = torch.tensor([etp, int(self.paired_prompt)], dtype=torch.int64, device="cuda")
+        peers = torch.empty((tp, 2), dtype=torch.int64, device="cuda")
+        self.comm.all_gather(local, peers)
+        for degree, pair in peers.tolist():
+            if degree == etp and pair == self.paired_prompt:
+                continue
             self.comm.close()
-            raise ValueError("Gemma 4 SM70 requires the same expert tensor-parallel size on every rank")
+            raise ValueError("Gemma 4 SM70 requires the same expert tensor-parallel size and prompt pairing on every rank")
         self.w = W.load(model_dir, rank, expert_tensor_parallel_size=etp)
         self.snaps = {}                           # prefix snapshot id -> (target rings, drafter rings) on this rank
         # Host prefix tier (prefix_host.py, on by default; --prefix-host-bytes 0 disables): one pinned slab per rank,
@@ -183,6 +186,18 @@ class Gemma4SM70Engine:
             (_, events), = self.layer_marks
             self.warm_layer_ms = [events[j - 1].elapsed_time(events[j]) / warm for j in range(1, len(events))]
             self.layer_marks = None
+        if self.paired_prompt:
+            # Give each segment its own target and drafter caches. Grow persistent scratch first, then measure
+            # additional steady-state transient above that footprint. The temporary live slot is not budgeted.
+            self._attach(0, warm)
+            pair_ids = [0] * warm + [1] * warm
+            self._forward_pair(self.pad, 0, 0, warm, pair_ids)
+            torch.cuda.synchronize()
+            torch.cuda.reset_peak_memory_stats()
+            self._forward_pair(self.pad, 0, 0, warm, pair_ids)
+            torch.cuda.synchronize()
+            transient = max(transient, torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated())
+            self._detach(0)
         # Prompt tails of at most DECODE_ROWS rows (a prompt's last chunk, or a resumed prompt's suffix) take the
         # decode arithmetic eagerly: size their scratch too (graph shapes may be narrower than DECODE_ROWS rows).
         self._forward(self.pad, 0, DECODE_ROWS, F_SCORE | (F_APPEND if self.head is not None else 0),
@@ -370,6 +385,26 @@ class Gemma4SM70Engine:
                                    None if drafter is None else (*drafter, dev(base + 2), dev(base + 3)))
 
     # ---------------------------------------------------------------------------------------------- shared ops
+    def _forward_pair(self, first, second, start, rows, ids):
+        """Finish two equal-start nonfinal prompt chunks, including their separate drafter cache writes."""
+        from .target import Layout
+
+        pool = self.target.pool
+        if (not self.paired_prompt or self.part is not None or rows != self.prompt_rows or start < 0
+                or start % rows or len(ids) != 2 * rows or first == second
+                or not 0 <= first < pool.slots or not 0 <= second < pool.slots
+                or start + rows > min(pool.capacity[first], pool.capacity[second])):
+            raise ValueError("invalid Gemma 4 paired prompt frame")
+        heads = (2, self.head.heads) if self.head is not None else (2,)
+        lay = Layout(self.target.device, rows, 2, heads)
+        lay.stage([first, second], [start, start], ids)
+        lay.upload()
+        state = self.target.begin(lay.ids32.long(), lay, prompt=True, logits="none", taps=self.head is not None)
+        self.target.layers(state, self.layer_count)
+        _, taps = self.target.end(state)
+        if self.head is not None:
+            self.head.append(taps, lay, prompt=True)
+
     def _forward(self, slot, start, rows, flags, ids):
         """One stream's prompt chunk at ``start``; returns its gathered last-row logits, scores or None. A prompt
         chunk may pause after layer ``flags >> STOP_SHIFT`` (``_layers`` continues it; decode rounds run between):
@@ -490,6 +525,8 @@ class Gemma4SM70Engine:
             return self._detach(a)
         if op == OP_FORWARD:
             return self._forward(a, b, c, d, ids)
+        if op == OP_PROMPT_PAIR:
+            return self._forward_pair(a, b, c, d, ids)
         if op == OP_LAYERS:
             return self._layers(a)
         if op == OP_BATCH:
@@ -562,10 +599,9 @@ class Gemma4SM70Engine:
 class Decoder(PrefixOwner):
     """The shared Scheduler's decoder on rank 0: slots, prompt chunks and batched decode rounds.
 
-    A round runs at most one prompt chunk (the next foreground filling request's next prompt_rows rows, round-robin;
-    fixed boundaries, so a prompt's numerics never depend on load), or while streams decode one layer group of it, and
-    one batched round over every decoding stream (decode interleaves by scheduling: one round between chunks or
-    layer groups). Greedy requests
+    A round takes the next fixed-layout prompt chunk in round-robin order, or combines two compatible
+    full chunks before decode begins. While streams decode, one layer group and one batched decode round
+    interleave. Greedy requests
     without grammar/penalties draft with DFlash (``block`` verify rows a stream) when the measured round costs
     and acceptance favour it over serial steps; other requests take one row a round. All decoding streams of a
     mode share one batched forward (graph shape padded to a bucket)."""
@@ -747,10 +783,11 @@ class Decoder(PrefixOwner):
         return len(s.out) + len(chosen) >= s.count or (s.stop_eos and chosen[-1] in self.eos)
 
     def _fill(self) -> list:
-        """The next fixed ``prompt_rows``-row chunk (``--prefill-rows``) of the next filling request, round-robin:
-        concurrent prompts finish together, so their decode batches stay full. While streams decode, a chunk runs in
-        layer groups, one per round (``_plan``), so each decode round waits for one group instead of the whole
-        chunk."""
+        """Fill the next round-robin chunk or two compatible full chunks when no decode waits.
+
+        While streams decode, a chunk runs in layer groups, one per round (``_plan``), so each decode
+        round waits for one group instead of the whole chunk.
+        """
         e = self.e
         if self.split is not None:                  # the paused chunk continues first (one paused forward at most)
             s, chunk, plan = self.split
@@ -763,10 +800,28 @@ class Decoder(PrefixOwner):
             self.split = None
             return self._filled(s, chunk, out)
         foreground = [x for x in self.filling if not x.background]
+        if e.paired_prompt and not self.streams and not self.inflight and len(foreground) >= 2:
+            first, second = foreground[0], foreground[1]
+            start = first.pos
+            stop = start + e.prompt_rows
+            if (second.pos == start and first.slot != second.slot
+                    and all(s.cached == 0 and s.head is None and s.vision is None
+                            and s.probabilities is None and stop < len(s.prompt) for s in (first, second))):
+                t0 = time.perf_counter()
+                self.keep_before(first, start)
+                self.keep_before(second, start)
+                e.announce(OP_PROMPT_PAIR, first.slot, second.slot, start, e.prompt_rows,
+                           first.prompt[start:stop] + second.prompt[start:stop])
+                spent = time.perf_counter() - t0
+                chunk = (start, stop, False, None, True)
+                # Both requests waited for the shared step; publish them in the same queue order.
+                for s in (first, second):
+                    s.prefill_s += spent
+                    self._filled(s, chunk, None)
+                return []
         s = (foreground or self.filling)[0]
         prompt, n, start = s.prompt, len(s.prompt), s.pos
-        stop = min(n, start + e.prompt_rows)        # load-invariant chunk boundaries: a prompt's arithmetic never
-        #                                             depends on what else the server is doing
+        stop = min(n, start + e.prompt_rows)        # fixed boundaries also apply when two chunks share a forward
         last = stop == n
         # Every prompt row feeds the drafter (a kept point serves later drafting requests too).
         flags = (F_LOGITS_LAST if last else 0) | (F_APPEND if e.head is not None else 0)

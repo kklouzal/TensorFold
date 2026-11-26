@@ -11,6 +11,7 @@ L = 30
 
 class FakeEngine:
     prompt_rows, layer_count, head = 1024, L, None
+    paired_prompt = False
 
     def __init__(self):
         self.ops, self.layer_marks = [], None

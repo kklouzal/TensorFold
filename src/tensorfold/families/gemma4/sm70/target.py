@@ -2,7 +2,7 @@
 
 Every rank runs the identical operation sequence on identical inputs; the leader alone samples. A forward's
 rows are segments of KV slots (one stream each, see Layout/Pool). Decode and verification forwards, of any
-number of streams, use the native W4A16 GEMVs with FP32 activations; prompt forwards (one stream's chunk)
+number of streams, use the native W4A16 GEMVs with FP32 activations; prompt forwards
 use exact FP16 dequantized weights on cuBLAS tensor cores (FP32 accumulation and output) with
 FP16 activations. Both share the norm, RoPE/KV, routing and attention kernels. The residual stream is FP32.
 Two cross-rank reductions per layer (attention output, [dense | routed] FFN partials): decode rows all-gather
@@ -417,8 +417,13 @@ class Target:
         forward touches; every other buffer is used within one layer. The kernel sequence, and so the arithmetic, is
         the same however the layers are grouped."""
         rows = lay.rows
-        if prompt and (lay.count != 1 or rows > self.prompt_rows):
-            raise ValueError("Gemma 4 prompt forwards take one segment of at most prompt_rows rows")
+        if prompt:
+            if lay.count == 2:
+                if (lay.n != self.prompt_rows or lay.n != PROMPT_ROWS or lay.slots[0] == lay.slots[1]
+                        or lay.positions[0] != lay.positions[1] or logits != "none" or embeddings is not None):
+                    raise ValueError("paired Gemma 4 prompts require two full, equal-start text chunks without logits")
+            elif lay.count != 1 or rows > self.prompt_rows:
+                raise ValueError("Gemma 4 prompt forwards take one segment of at most prompt_rows rows")
         c, ext = self.c, self.ext
         D = c.hidden
         h = self._buf("prompt_h" if prompt else "h", (rows, D))
@@ -469,7 +474,7 @@ class Target:
                 # Decode/verify rows span the largest capacity, eager or graph: the split partition (keys per
                 # split) is then fixed, so every forward of a segment shape is bitwise equal; splits wholly after
                 # every query exit at once. Prompt chunks span their own keys.
-                slots = -(-(lay.positions[0] + rows) // CHUNK) * CHUNK if prompt else self.alloc
+                slots = -(-(lay.positions[0] + lay.n) // CHUNK) * CHUNK if prompt else self.alloc
             proj_n = layer.qkv.n
             if prompt:
                 proj = self._matmul_prompt(x, layer.qkv)
@@ -503,7 +508,15 @@ class Target:
                 gu = self._matmul_prompt(dense_in, layer.gate_up)
                 act = (torch.nn.functional.gelu(gu[:, :width], approximate="tanh") * gu[:, width:]).half()
                 dense_out.copy_(self._matmul_prompt(act, layer.down))
-                self._experts_prompt(layer, expert_in, local_sel, weights_sel, routed_out, rows)
+                if lay.count == 1:
+                    self._experts_prompt(layer, expert_in, local_sel, weights_sel, routed_out, rows)
+                else:
+                    # Share dequantized weights while each stream keeps its own route padding and BMM shape.
+                    weights16 = self._expert_prompt_weights(layer)
+                    for start in (0, lay.n):
+                        segment = slice(start, start + lay.n)
+                        self._experts_prompt(layer, expert_in[segment], local_sel[segment], weights_sel[segment],
+                                             routed_out[segment], lay.n, weights16=weights16)
             else:
                 act = self._buf("dense_act", (rows, width))
                 self._project(dense_in, rows, layer.gate_up, width, act, width, True)
@@ -544,7 +557,16 @@ class Target:
                                self.c.softcap)
         return out, state["taps"]
 
-    def _experts_prompt(self, layer, x16, local, weights, out, rows):
+    def _expert_prompt_weights(self, layer):
+        E, ew, D = self.w.expert_count, self.w.expert_width, self.c.hidden
+        eg, ed = layer.experts_gate_up, layer.experts_down
+        gu16 = self._buf("e_gu16", (E, 2 * ew, D), torch.float16)
+        dn16 = self._buf("e_dn16", (E, D, ew), torch.float16)
+        self.ext.w4_dequant(eg.codes, eg.scales, E * 2 * ew, D, gu16)
+        self.ext.w4_dequant(ed.codes, ed.scales, E * D, ew, dn16)
+        return gu16, dn16
+
+    def _experts_prompt(self, layer, x16, local, weights, out, rows, *, weights16=None):
         """Prompt experts: one batch for short chunks, otherwise groups of sixteen.
 
         One host count read per layer prepares bounded group geometry. Original expert IDs and stable
@@ -587,10 +609,7 @@ class Target:
         index[dest] = order // c.top_k
         padded = torch.cat([x16, x16.new_zeros((1, D))]).index_select(0, index)
         eg, ed = layer.experts_gate_up, layer.experts_down
-        gu16 = self._buf("e_gu16", (E, 2 * ew, D), torch.float16)
-        dn16 = self._buf("e_dn16", (E, D, ew), torch.float16)
-        self.ext.w4_dequant(eg.codes, eg.scales, E * 2 * ew, D, gu16)
-        self.ext.w4_dequant(ed.codes, ed.scales, E * D, ew, dn16)
+        gu16, dn16 = self._expert_prompt_weights(layer) if weights16 is None else weights16
         # Keep one output allocation, with no group-output concatenation. If this rank has no pairs,
         # a positive dummy extent satisfies the native boundary; every map entry is -1 so none is read.
         y = torch.empty((max(packed_rows, 1), D), dtype=torch.float32, device=self.device)
