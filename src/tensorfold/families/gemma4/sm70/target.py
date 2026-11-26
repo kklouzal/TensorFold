@@ -20,6 +20,7 @@ import torch
 
 from tensorfold.cuda.sm70.gemma4_native import extension
 from ..cuda.weights import TAP_LAYERS
+from .weights import LOCAL_PIPELINE_LAYERS, LOCAL_PIPELINE_TP, LocalPipelineStage
 
 DECODE_ROWS = 16
 PROMPT_ROWS = 1024          # default rows of one prompt forward (`serve --prefill-rows`; sliding ring = window + rows)
@@ -166,7 +167,9 @@ def ring_slot_bytes(weights, rows: int = PROMPT_ROWS) -> int:
     """Device bytes one slot's target sliding-window rings take on this rank (FP16 K and V, int32 positions; ``Pool``)
     with ``rows``-row prompt chunks."""
     c, n = weights.config, sum(layer.sliding for layer in weights.layers)
-    return n * (c.window + rows) * (2 * 2 * c.head_dim + 4)
+    stage = getattr(weights, "stage", None)
+    groups = 1 if stage is None else len(stage.query_groups(True))
+    return n * groups * (c.window + rows) * (2 * 2 * c.head_dim + 4)
 
 
 class Pool:
@@ -189,7 +192,9 @@ class Pool:
         self.fmt = KV_FORMATS[target.kv_format]
         self.row = kv_row_bytes(self.fmt, c.global_head_dim)
         sliding = [layer.sliding for layer in target.w.layers]
-        n = sum(sliding)
+        stage = getattr(target, "stage", None)
+        self.sliding_groups = len(stage.query_groups(True)) if stage is not None else 1
+        n = sum(sliding) * self.sliding_groups
         self.ring_k = torch.zeros((n, slots, target.ring, c.head_dim), dtype=torch.float16, device=dev)
         self.ring_v = torch.zeros_like(self.ring_k)
         self.ring_p = torch.full((n, slots, target.ring), -1, dtype=torch.int32, device=dev)
@@ -267,6 +272,21 @@ class Target:
                  prompt_rows: int = PROMPT_ROWS):
         if kv_format not in KV_FORMATS:
             raise ValueError(f"Gemma 4 SM70 full-attention KV formats: {', '.join(KV_FORMATS)}")
+        self.stage = getattr(weights, "stage", None)
+        if self.stage is not None:
+            stage = self.stage
+            if (type(stage) is not LocalPipelineStage or weights.world != LOCAL_PIPELINE_TP
+                    or not 0 <= weights.rank < weights.world or comm is None
+                    or (comm.rank, comm.world) != (weights.rank, weights.world)
+                    or weights.config.layers != 2 * LOCAL_PIPELINE_LAYERS
+                    or (weights.expert_first, weights.expert_count, weights.expert_width) != (
+                        0, weights.config.experts, weights.config.moe_width // LOCAL_PIPELINE_TP)
+                    or (weights.embed is not None) != stage.owns_input
+                    or (weights.head is not None) != stage.owns_output
+                    or (weights.norm is not None) != stage.owns_output
+                    or tuple(layer.sliding for layer in weights.layers) != tuple(
+                        weights.config.sliding(i) for i in stage.layer_ids)):
+                raise ValueError("Gemma 4 local pipeline target requires its stage-local TP4 weights and communicator")
         self.kv_format = kv_format
         ext = extension()
         self.ext = ext
@@ -274,7 +294,10 @@ class Target:
         self.c = c = weights.config
         self.comm = comm
         self.rank, self.world = weights.rank, weights.world
-        self.device = weights.embed.device
+        endpoint = weights.embed if weights.embed is not None else weights.head
+        self.device = endpoint.device
+        if self.stage is not None and comm.device != self.device:
+            raise ValueError("Gemma 4 local pipeline communicator must own the stage device")
         self.all_reduce = AllReduce(comm) if comm is not None else (lambda t: None)
         self.context = context
         self.alloc = -(-(context + DECODE_ROWS) // CHUNK) * CHUNK    # largest slot capacity (decode chunk bound)
@@ -282,7 +305,10 @@ class Target:
         self.ring = c.window + prompt_rows
         if self.ring % CHUNK:
             raise ValueError("sliding ring must be a multiple of the attention chunk")
-        self.tap_layers = tuple(i for i in TAP_LAYERS if i < c.layers)
+        owned_layers = range(c.layers) if self.stage is None else self.stage.layer_ids
+        self.tap_layer_ids = tuple(i for i in TAP_LAYERS if i in owned_layers)
+        self.tap_layers = tuple(i - owned_layers.start for i in self.tap_layer_ids)
+        self.layout_heads = (2,) if self.stage is None else (2, 4)
         self.embed_scale = float(torch.tensor(c.hidden ** 0.5, dtype=torch.bfloat16))
         self.router_root = float(torch.tensor(c.hidden ** -0.5, dtype=torch.bfloat16))
         self.inverse = {}
@@ -333,6 +359,21 @@ class Target:
         pl = self._buf("attn_pl", (splits, tiles * 16))
         self.ext.attn(q, heads, d, ktab, vtab, ptab, lay.seg(heads), tiles, small, slots, window,
                       1 if noncausal else 0, scale, chunks, splits, po, pm, pl, out, fmt)
+
+    def _pipeline_sliding_attention(self, proj, lay, rows, layer_bank, norms, out):
+        """Evaluate the two independently packed 2Q/K/V groups in original head order."""
+        d, ring = self.c.head_dim, self.ring
+        q = self._buf("q", (rows, 2, d), torch.float16)
+        group_out = self._buf("att_group", (rows, 2 * d), out.dtype)
+        for group in range(self.pool.sliding_groups):
+            bank = layer_bank + group
+            left = group * 4 * d
+            kt, vt, pt = self.pool.sk_tab[bank], self.pool.sv_tab[bank], self.pool.sp_tab[bank]
+            self.ext.qkv_prep(proj[:, left:left + 4 * d], rows, 2, d, 1, norms["q"], norms["k"],
+                              self.inverse["sliding"], lay.row_pos, lay.row_slot, q, kt, vt, pt, ring,
+                              self.c.eps, 0)
+            self._attention(q, lay, 2, d, kt, vt, pt, ring, self.c.window, group_out)
+            out[:, group * 2 * d:(group + 1) * 2 * d].copy_(group_out)
 
     def _reduce(self, part, name, prompt):
         """Cross-rank sum source for a tail kernel: (tensor, world). Decode rows take the rank-ordered FP32 bulk
@@ -393,8 +434,8 @@ class Target:
 
     # ------------------------------------------------------------------------------------------ forward
     @torch.inference_mode()
-    def forward(self, ids: torch.Tensor, lay: Layout, *, prompt: bool, logits: str = "all", taps: bool = False,
-                embeddings: torch.Tensor | None = None):
+    def forward(self, ids: torch.Tensor | None, lay: Layout, *, prompt: bool, logits: str = "all", taps: bool = False,
+                embeddings: torch.Tensor | None = None, residual: torch.Tensor | None = None):
         """Rows ``ids`` at the layout's slots/positions (uploaded by the caller). logits: 'all' | 'last' | 'none'
         (this rank's vocab shard, softcapped).
 
@@ -404,39 +445,85 @@ class Target:
         Full-attention decode chunks span the largest slot capacity (later keys are never visited), so one CUDA
         graph per layout shape serves every position. Returns (local_logits [n, shard] or None, taps
         [rows, 6, hidden] FP32 or None), views of target-owned scratch valid until the next forward."""
-        state = self.begin(ids, lay, prompt=prompt, logits=logits, taps=taps, embeddings=embeddings)
+        if self.stage is not None and self.stage.owns_input:
+            raise ValueError("Gemma 4 pipeline input stage returns a boundary residual")
+        state = self.begin(ids, lay, prompt=prompt, logits=logits, taps=taps, embeddings=embeddings,
+                           residual=residual)
         self.layers(state, len(self.w.layers))
         return self.end(state)
 
     @torch.inference_mode()
-    def begin(self, ids, lay, *, prompt: bool, logits: str = "all", taps: bool = False, embeddings=None) -> dict:
+    def forward_boundary(self, ids, lay, *, prompt: bool, taps: bool = False):
+        """Run validated prompt IDs and borrow FP32 residual/taps until the next forward."""
+        if self.stage is None or not self.stage.owns_input:
+            raise ValueError("Gemma 4 only the pipeline input stage produces a boundary residual")
+        state = self.begin(ids, lay, prompt=prompt, logits="none", taps=taps)
+        self.layers(state, len(self.w.layers))
+        return self.boundary(state)
+
+    def _check_stage_input(self, ids, lay, logits, embeddings, residual) -> None:
+        if (not isinstance(lay, Layout) or lay.dev.device != self.device or lay.rows <= 0
+                or not all(heads in lay.heads for heads in self.layout_heads)
+                or len(set(lay.slots)) != lay.count
+                or any(not 0 <= slot < self.pool.slots or start < 0
+                       or start + lay.n > min(self.context, self.pool.capacity[slot])
+                       for slot, start in zip(lay.slots, lay.positions, strict=True))):
+            raise ValueError("Gemma 4 pipeline requires a stage-local H2/H4 layout with attached distinct slots")
+        if self.stage.owns_input:
+            if (logits != "none" or embeddings is not None or residual is not None
+                    or not isinstance(ids, torch.Tensor) or ids.shape != (lay.rows,) or ids.device != self.device
+                    or ids.dtype not in (torch.int32, torch.int64)):
+                raise ValueError("Gemma 4 pipeline input stage requires token IDs and no logits")
+        elif (ids is not None or embeddings is not None or not isinstance(residual, torch.Tensor)
+              or residual.shape != (lay.rows, self.c.hidden) or residual.device != self.device
+              or residual.dtype != torch.float32 or not residual.is_contiguous() or residual.is_neg()):
+            raise ValueError("Gemma 4 pipeline output stage requires contiguous FP32 boundary residual rows")
+
+    @torch.inference_mode()
+    def begin(self, ids, lay, *, prompt: bool, logits: str = "all", taps: bool = False, embeddings=None,
+              residual=None) -> dict:
         """Embed the rows: the state ``layers`` advances and ``end`` finishes (``forward`` = all three).
 
         A prompt forward may be advanced in several ``layers`` calls with decode forwards (graph replays) between
         them: its residual stream and taps live in prompt-only scratch ("prompt_h", "prompt_taps"), which no decode
         forward touches; every other buffer is used within one layer. The kernel sequence, and so the arithmetic, is
         the same however the layers are grouped."""
+        if self.stage is not None:
+            self._check_stage_input(ids, lay, logits, embeddings, residual)
+        elif residual is not None:
+            raise ValueError("Gemma 4 boundary residual requires a local pipeline output stage")
         rows = lay.rows
         if prompt and (lay.count != 1 or rows > self.prompt_rows):
             raise ValueError("Gemma 4 prompt forwards take one segment of at most prompt_rows rows")
         c, ext = self.c, self.ext
         D = c.hidden
         h = self._buf("prompt_h" if prompt else "h", (rows, D))
-        if embeddings is None:
+        if residual is not None:
+            h.copy_(residual)
+        elif embeddings is None:
             ext.embed(ids.to(torch.int64).contiguous(), rows, self.w.embed, D, self.embed_scale, h)
         else:
             h.copy_(embeddings)
         xdt = torch.float16 if prompt else torch.float32
         x = self._buf("x", (rows, D), xdt)
-        ext.rms(h, rows, self.w.layers[0].norms["input"], D, c.eps, 1.0, x)
+        if residual is None:
+            ext.rms(h, rows, self.w.layers[0].norms["input"], D, c.eps, 1.0, x)
+        else:
+            ext.ffn_input_norm(h, self.w.layers[0].norms["input"], c.eps, x)
         tap_out = self._buf("prompt_taps" if prompt else "taps", (rows, len(self.tap_layers), D)) if taps else None
-        return {"lay": lay, "rows": rows, "prompt": prompt, "logits": logits, "h": h, "x": x, "taps": tap_out,
-                "xdt": xdt, "next": 0}
+        state = {"lay": lay, "rows": rows, "prompt": prompt, "logits": logits, "h": h, "x": x, "taps": tap_out,
+                 "xdt": xdt, "next": 0}
+        if self.stage is not None:
+            state["owner"] = self
+        return state
 
     @torch.inference_mode()
     def layers(self, state: dict, stop: int, marks=None) -> None:
         """Advance ``state`` through layers [state['next'], ``stop``). ``marks``: a list that receives (first layer,
         [CUDA event at entry, one after each layer]) (the leader's per-layer cost measurement), or None."""
+        if self.stage is not None and (
+                state.get("owner") is not self or not 0 <= state["next"] <= stop <= len(self.w.layers)):
+            raise ValueError("Gemma 4 pipeline requires its own forward state and local layer bounds")
         pool = self.pool
         c, ext = self.c, self.ext
         D = c.hidden
@@ -455,11 +542,12 @@ class Target:
         ids_sel = self._buf("route_ids", (rows, c.top_k), torch.int32)
         weights_sel = self._buf("route_w", (rows, c.top_k))
         local_sel = self._buf("route_local", (rows, c.top_k), torch.int32)
+        heads = 2 if self.stage is None else 4
         for i in range(state["next"], stop):
             layer = self.w.layers[i]
             n = layer.norms
             if layer.sliding:
-                si = self._layer_index[i]
+                si = self._layer_index[i] * pool.sliding_groups
                 d, kt, vt, pt, fmt = c.head_dim, pool.sk_tab[si], pool.sv_tab[si], pool.sp_tab[si], 0
                 inv, ring, window, slots = self.inverse["sliding"], self.ring, c.window, self.ring
             else:
@@ -476,11 +564,15 @@ class Target:
             else:
                 proj = self._buf("proj", (rows, proj_n))
                 self._project(x, rows, layer.qkv, proj_n, proj, proj_n, False)
-            q = self._buf("q", (rows, 2, d), torch.float16)
-            ext.qkv_prep(proj, rows, 2, d, 1 if layer.sliding else 0, n["q"], n["k"], inv, lay.row_pos, lay.row_slot,
-                         q, kt, vt, pt, ring, c.eps, fmt)
-            att = self._buf("att", (rows, 2 * d), xdt)
-            self._attention(q, lay, 2, d, kt, vt, pt, slots, window, att, fmt=fmt)
+            if self.stage is not None and layer.sliding:
+                att = self._buf("att", (rows, heads * d), xdt)
+                self._pipeline_sliding_attention(proj, lay, rows, si, n, att)
+            else:
+                q = self._buf("q", (rows, heads, d), torch.float16)
+                ext.qkv_prep(proj, rows, heads, d, 1 if layer.sliding else 0, n["q"], n["k"], inv, lay.row_pos,
+                             lay.row_slot, q, kt, vt, pt, ring, c.eps, fmt)
+                att = self._buf("att", (rows, heads * d), xdt)
+                self._attention(q, lay, heads, d, kt, vt, pt, slots, window, att, fmt=fmt)
             if prompt:
                 self._matmul_prompt(att, layer.o, o_red)
             else:
@@ -516,22 +608,37 @@ class Target:
                 ext.w4_expert_down(eact, rows, c.top_k, local_sel, weights_sel, ed.codes, ed.scales, ed.rowmul,
                                    D, ew, routed_out, 2 * D)
             red_src, red_world = self._reduce(red, "red_parts", prompt)
-            following = self.w.layers[i + 1].norms["input"] if i + 1 < len(self.w.layers) else self.w.norm
             tap = None
             if tap_out is not None and i in self.tap_layers:
                 tap = tap_out[:, self.tap_layers.index(i)]
-            if i + 1 == len(self.w.layers) and prompt:   # the head reads the final norm in FP32 on both paths
-                x = state["x"] = self._buf("x_final", (rows, D))
-            ext.ffn_tail(red_src, rows, red_world, rows * 2 * D, h, n["post_ff1"], n["post_ff2"], n["post_ff"],
-                         n["scalar"], following, c.eps, x, tap)
+            last = i + 1 == len(self.w.layers)
+            if last and self.stage is not None and self.stage.owns_input:
+                ext.ffn_tail_residual(red_src, red_world, h, n["post_ff1"], n["post_ff2"], n["post_ff"],
+                                      n["scalar"], c.eps, tap)
+            else:
+                following = self.w.norm if last else self.w.layers[i + 1].norms["input"]
+                if last and prompt:   # the head reads the final norm in FP32 on both paths
+                    x = state["x"] = self._buf("x_final", (rows, D))
+                ext.ffn_tail(red_src, rows, red_world, rows * 2 * D, h, n["post_ff1"], n["post_ff2"], n["post_ff"],
+                             n["scalar"], following, c.eps, x, tap)
             if marks is not None:
                 events.append(torch.cuda.Event(enable_timing=True))
                 events[-1].record()
         state["next"] = max(state["next"], stop)
 
     @torch.inference_mode()
+    def boundary(self, state: dict):
+        """Borrow the completed stage-local FP32 residual before applying the next layer's norm."""
+        if (self.stage is None or not self.stage.owns_input or state.get("owner") is not self
+                or state["next"] != len(self.w.layers)):
+            raise RuntimeError("Gemma 4 pipeline boundary requires a completed input-stage forward")
+        return state["h"], state["taps"]
+
+    @torch.inference_mode()
     def end(self, state: dict):
         """The head over the finished state: (local_logits or None, taps or None), as ``forward``."""
+        if self.stage is not None and (self.stage.owns_input or state.get("owner") is not self):
+            raise RuntimeError("Gemma 4 pipeline logits require a local output-stage forward")
         if state["next"] != len(self.w.layers):
             raise RuntimeError("a Gemma 4 forward ended before its last layer")
         rows, logits, x = state["rows"], state["logits"], state["x"]

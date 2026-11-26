@@ -152,3 +152,124 @@ def test_local_pipeline_refuses_the_wrong_authoritative_shard(tmp_path, monkeypa
     with pytest.raises(ValueError, match=expected):
         W.load(tmp_path, rank=0, world=4, device="cpu", stage=W.LocalPipelineStage(0))
     assert retired == [True]
+
+
+def _stage_target(monkeypatch, index):
+    import torch
+    from tensorfold.families.gemma4.sm70 import target as T
+
+    def sliding(layer):
+        return layer % 6 != 5
+
+    c = SimpleNamespace(hidden=2816, head_dim=256, global_head_dim=512, layers=30, vocab=16, window=256,
+                        experts=128, moe_width=704,
+                        rope_theta=1e4, global_rope_theta=1e6, global_rotary_fraction=0.25, eps=1e-6, sliding=sliding)
+    stage = W.LocalPipelineStage(index)
+    layers = [SimpleNamespace(sliding=sliding(i), norms={"input": object()}) for i in stage.layer_ids]
+    endpoint = torch.empty(4, c.hidden, dtype=torch.bfloat16)
+    weights = SimpleNamespace(config=c, stage=stage, rank=1, world=4, layers=layers,
+                              expert_first=0, expert_count=128, expert_width=176,
+                              embed=endpoint if stage.owns_input else None,
+                              head=endpoint if stage.owns_output else None,
+                              norm=object() if stage.owns_output else None)
+    comm = SimpleNamespace(rank=1, world=4, device=endpoint.device)
+    monkeypatch.setattr(T, "extension", SimpleNamespace)
+    monkeypatch.setattr(T, "AllReduce", lambda _: None)
+    target = T.Target(weights, comm, context=512, slots=2, prompt_rows=256, kv_format="rotorquant-iso64-norm4-h64")
+    return T, target
+
+
+@pytest.mark.parametrize("index,full_count,expected_taps", [(0, 2, (1, 6, 11)), (1, 3, (17, 22, 27))])
+def test_pipeline_local_q4_pool_and_global_tap_order(monkeypatch, index, full_count, expected_taps):
+    import torch
+
+    T, target = _stage_target(monkeypatch, index)
+    pool = target.pool
+    groups = (15 - full_count) * 2
+    assert target.layout_heads == (2, 4) and target.tap_layer_ids == expected_taps
+    assert target.tap_layers == tuple(i - 15 * index for i in expected_taps)
+    assert pool.ring_k.shape == (groups, 2, 512, 256)
+    assert pool.sk_tab[0, 1].item() != pool.sk_tab[1, 1].item()
+    assert pool.token_bytes() == full_count * 2 * 272
+    assert T.ring_slot_bytes(target.w, 256) == groups * 512 * (4 * 256 + 4)
+    pool.attach(1, 256)
+    assert pool.full[1].shape == (full_count, 2, 256, 272) and pool.full[1].dtype == torch.uint8
+    for group in range(groups):
+        pool.ring_k[group, 1, :2].fill_(group)
+    snap = pool.snapshot(1, 2)
+    pool.ring_k[:, 1, :2].zero_()
+    pool.restore(1, snap)
+    assert pool.ring_k[:, 1, 1, 0].tolist() == list(range(groups))
+    assert pool.ring_p[:, 1, :3].tolist() == [[0, 1, -1]] * groups
+    pool.detach(1)
+    assert pool.capacity[1] == 0 and pool.fk_tab[:, 1].count_nonzero().item() == 0
+
+
+def test_two_sliding_groups_use_separate_tables_and_original_output_order(monkeypatch):
+    import torch
+
+    T, target = _stage_target(monkeypatch, 0)
+    rows, d = 2, 256
+    layout = T.Layout(target.device, rows, 1, target.layout_heads)
+    layout.stage([1], [0])
+    layout.upload()
+    proj = torch.empty(rows, 8 * d)
+    proj[:, :4 * d].fill_(3)
+    proj[:, 4 * d:].fill_(7)
+    out = torch.empty(rows, 4 * d, dtype=torch.float16)
+    banks = []
+
+    def qkv(part, m, heads, width, mode, _qw, _kw, _inv, _pos, _slot, q, kt, vt, pt, ring, _eps, fmt):
+        assert (part.shape, part.stride(), m, heads, width, mode) == ((rows, 4 * d), (8 * d, 1), rows, 2, d, 1)
+        assert ring == target.ring and fmt == 0 and q.is_contiguous()
+        banks.append(tuple(tab.data_ptr() for tab in (kt, vt, pt)))
+        q.fill_(part[0, 0].item())
+
+    def attention(q, lay, heads, width, kt, vt, pt, slots, window, group_out):
+        assert lay is layout and (heads, width, slots, window) == (2, d, 512, 256)
+        assert banks[-1] == tuple(tab.data_ptr() for tab in (kt, vt, pt))
+        assert group_out.is_contiguous()
+        group_out.copy_(q.view(rows, 2 * d))
+
+    target.ext.qkv_prep, target._attention = qkv, attention
+    target._pipeline_sliding_attention(proj, layout, rows, 2, {"q": object(), "k": object()}, out)
+    assert banks == [tuple(tab[i].data_ptr() for tab in (target.pool.sk_tab, target.pool.sv_tab, target.pool.sp_tab))
+                     for i in (2, 3)]
+    assert out[0].tolist() == [3.0] * (2 * d) + [7.0] * (2 * d)
+
+
+@pytest.mark.parametrize("prompt,expected_dtype", [(True, "float16"), (False, "float32")])
+def test_pipeline_boundary_requires_complete_sender_and_exact_receiver_dtype(monkeypatch, prompt, expected_dtype):
+    import torch
+
+    T, sender = _stage_target(monkeypatch, 0)
+    _, receiver = _stage_target(monkeypatch, 1)
+    sender.pool.attach(0, 256)
+    receiver.pool.attach(0, 256)
+    layout = T.Layout(sender.device, 2, 1, (2, 4))
+    layout.stage([0], [0])
+    ids = torch.zeros(2, dtype=torch.int64)
+    sender.ext.embed = lambda *args: args[-1].fill_(3)
+    sender.ext.rms = lambda *args: args[-1].copy_(args[0])
+    state = sender.begin(ids, layout, prompt=prompt, logits="none")
+    with pytest.raises(RuntimeError, match="completed input-stage"):
+        sender.boundary(state)
+    state["next"] = len(sender.w.layers)
+    residual, taps = sender.boundary(state)
+    assert residual.dtype == torch.float32 and taps is None
+    seen = []
+
+    def norm(h, gamma, eps, x):
+        assert gamma is receiver.w.layers[0].norms["input"]
+        assert eps == receiver.c.eps and h.dtype == torch.float32
+        seen.append(x.dtype)
+        x.copy_(h)
+
+    receiver.ext.ffn_input_norm = norm
+    received = receiver.begin(None, layout, prompt=prompt, residual=residual)
+    assert seen == [getattr(torch, expected_dtype)]
+    assert torch.equal(received["h"], residual) and received["h"].data_ptr() != residual.data_ptr()
+    with pytest.raises(ValueError, match="FP32 boundary residual"):
+        receiver.begin(None, layout, prompt=prompt, residual=residual.half())
+    with pytest.raises(ValueError, match="own forward state"):
+        receiver.layers(state, 1)

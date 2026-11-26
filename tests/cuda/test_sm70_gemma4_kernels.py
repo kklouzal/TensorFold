@@ -34,6 +34,106 @@ def check(name, got, ref, tol):
     err = ((got - ref).abs().max() / ref.abs().max().clamp_min(1e-30)).item()
     assert err < tol, f"{name}: relative error {err:.3g} >= {tol}"
 
+
+@pytest.mark.parametrize("rows,world,dtype", [(1, 4, torch.float32), (256, 1, torch.float16)])
+def test_pipeline_boundary_matches_the_stock_fused_ffn_tail(rows, world, dtype):
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    hidden, eps = 2816, 1e-6
+    with torch.cuda.stream(torch.cuda.Stream()):
+        torch.manual_seed(872)
+        ext = extension()
+        initial = torch.randn(rows, hidden, device="cuda")
+        parts = torch.randn(world, rows, 2, hidden, device="cuda")
+        weights = [torch.randn(hidden, device="cuda").bfloat16() for _ in range(4)]
+        first, second, post, following = weights
+        scalar = torch.tensor([0.875], dtype=torch.bfloat16, device="cuda")
+        stock, candidate = initial.clone(), initial.clone()
+        stock_taps = torch.empty(rows, 3, hidden, device="cuda")
+        candidate_taps = torch.empty_like(stock_taps)
+        expected = torch.empty_like(stock, dtype=dtype)
+        observed = torch.empty_like(expected)
+        ext.ffn_tail(parts, rows, world, rows * 2 * hidden, stock, first, second, post, scalar, following,
+                     eps, expected, stock_taps[:, 1])
+        ext.ffn_tail_residual(parts, world, candidate, first, second, post, scalar, eps, candidate_taps[:, 1])
+        wire = candidate.clone()
+        ext.ffn_input_norm(wire, following, eps, observed)
+        assert torch.equal(candidate.view(torch.int32), stock.view(torch.int32))
+        assert torch.equal(candidate_taps[:, 1].view(torch.int32), stock_taps[:, 1].view(torch.int32))
+        bits = torch.int16 if dtype == torch.float16 else torch.int32
+        assert torch.equal(observed.view(bits), expected.view(bits))
+        with pytest.raises(RuntimeError, match="activations overlap an input"):
+            ext.ffn_input_norm(wire, following, eps, wire)
+
+
+@pytest.mark.parametrize("sliding,d", [(True, 256), (False, 512)])
+def test_pipeline_four_queries_match_two_independent_head_groups(sliding, d):
+    from types import SimpleNamespace
+
+    from tensorfold.cuda.sm70.gemma4_native import extension
+    from tensorfold.families.gemma4.sm70.target import Layout, Pool, Target
+    from tensorfold.families.gemma4.sm70.weights import LocalPipelineStage
+
+    torch.manual_seed(530)
+    rows, start, ring, linear = 2, 29, 512, 256
+    t = Target.__new__(Target)
+    t.stage, t.device, t.ext, t.ring = LocalPipelineStage(0), torch.device("cuda"), extension(), ring
+    t.c = SimpleNamespace(head_dim=256, global_head_dim=512, window=256, eps=1e-6)
+    t.w = SimpleNamespace(layers=[SimpleNamespace(sliding=sliding)])
+    t.kv_format, t._scratch, t.frozen = "rotorquant-iso64-norm4-h64", {}, False
+    t.pool = pool = Pool(t, 2)
+    pool.attach(1, linear)
+    lay = Layout(t.device, rows, 1, (2, 4))
+    lay.stage([1], [start])
+    lay.upload()
+    gamma = torch.rand(d, device=t.device).bfloat16()
+    inv = torch.linspace(0.001, 0.15, d // 2, device=t.device)
+    proj = torch.randn(rows, (8 if sliding else 5) * d, device=t.device) * 0.25
+    out = torch.empty(rows, 4 * d, device=t.device)
+    if sliding:
+        t.inverse = {"sliding": inv}
+        t._pipeline_sliding_attention(proj, lay, rows, 0, {"q": gamma, "k": gamma}, out)
+    else:
+        q = torch.empty(rows, 4, d, dtype=torch.float16, device=t.device)
+        kt, vt = pool.fk_tab[0], pool.fv_tab[0]
+        t.ext.qkv_prep(proj, rows, 4, d, 0, gamma, gamma, inv, lay.row_pos, lay.row_slot, q,
+                       kt, vt, None, 0, t.c.eps, pool.fmt)
+        t._attention(q, lay, 4, d, kt, vt, None, linear, 0, out, fmt=pool.fmt)
+
+    refs = []
+    for group in range(2):
+        if sliding:
+            columns = proj[:, group * 4 * d:(group + 1) * 4 * d].contiguous()
+            k = torch.zeros(ring, d, dtype=torch.float16, device=t.device)
+            v, p = torch.zeros_like(k), torch.full((ring,), -1, dtype=torch.int32, device=t.device)
+            actual_k, actual_v = pool.ring_k[group, 1], pool.ring_v[group, 1]
+            actual_p = pool.ring_p[group, 1]
+        else:
+            columns = torch.cat((proj[:, group * 2 * d:(group + 1) * 2 * d], proj[:, 4 * d:]), dim=1)
+            k = torch.zeros(linear, pool.row, dtype=torch.uint8, device=t.device)
+            v, p = torch.zeros_like(k), None
+            actual_k, actual_v = pool.full[1][0]
+        one = Layout(t.device, rows, 1, (2,))
+        one.stage([0], [start])
+        one.upload()
+        kt = torch.tensor([k.data_ptr()], dtype=torch.int64, device=t.device)
+        vt = torch.tensor([v.data_ptr()], dtype=torch.int64, device=t.device)
+        pt = None if p is None else torch.tensor([p.data_ptr()], dtype=torch.int64, device=t.device)
+        q = torch.empty(rows, 2, d, dtype=torch.float16, device=t.device)
+        fmt = 0 if sliding else pool.fmt
+        t.ext.qkv_prep(columns, rows, 2, d, int(sliding), gamma, gamma, inv, one.row_pos, one.row_slot, q,
+                       kt, vt, pt, ring if sliding else 0, t.c.eps, fmt)
+        expected = torch.empty(rows, 2 * d, device=t.device)
+        t._attention(q, one, 2, d, kt, vt, pt, ring if sliding else linear, t.c.window if sliding else 0,
+                     expected, fmt=fmt)
+        assert torch.equal(k.view(torch.uint8), actual_k.view(torch.uint8))
+        assert torch.equal(v.view(torch.uint8), actual_v.view(torch.uint8))
+        if p is not None:
+            assert torch.equal(p, actual_p)
+        refs.append(expected)
+    assert torch.equal(out.view(torch.int32), torch.cat(refs, dim=1).view(torch.int32))
+
+
 def tab(*tensors):
     """Slot address table (int64 device) of per-slot cache tensors."""
     return torch.tensor([t.data_ptr() for t in tensors], dtype=torch.int64, device="cuda")

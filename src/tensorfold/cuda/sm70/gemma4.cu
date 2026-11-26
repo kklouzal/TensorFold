@@ -655,9 +655,16 @@ __global__ void __launch_bounds__(TT) attn_tail(const float* __restrict__ o, int
     store4<float>(router + (int64_t)m * MAXD + d, mul4(hn, inv2 * root, w4(w_router, d)));
 }
 
+template <typename OT>
+__device__ __forceinline__ void ffn_norm_row(float4 h, int d, float* scratch, const __nv_bfloat16* w, float eps,
+                                             OT* next) {
+    const float inv = rsqrtf(tsum(sumsq4(h), scratch) / MAXD + eps);
+    store4<OT>(next, mul4(h, inv, w4(w, d)));
+}
+
 // FFN tail: s = norm(dense, w1) + norm(routed, w2); h = (h + norm(s, w_out)) * scalar; next = norm(h, w_next).
 // red: [M, 2, D] (dense partial sums, routed partial sums). tap (nullable) receives h.
-template <typename OT>
+template <typename OT, bool WriteNext = true>
 __global__ void __launch_bounds__(TT) ffn_tail(const float* __restrict__ red, int world, int64_t pstride,
         float* __restrict__ h,
         const __nv_bfloat16* __restrict__ w1, const __nv_bfloat16* __restrict__ w2,
@@ -680,8 +687,18 @@ __global__ void __launch_bounds__(TT) ffn_tail(const float* __restrict__ red, in
     const float4 hn = make_float4((h0.x + u.x) * sc, (h0.y + u.y) * sc, (h0.z + u.z) * sc, (h0.w + u.w) * sc);
     *reinterpret_cast<float4*>(hr) = hn;
     if (tap) *reinterpret_cast<float4*>(tap + m * ldtap + d) = hn;
-    const float in = rsqrtf(tsum(sumsq4(hn), scratch) / MAXD + eps);
-    store4<OT>(next + (int64_t)m * MAXD + d, mul4(hn, in, w4(w_next, d)));
+    if constexpr (WriteNext) {
+        ffn_norm_row(hn, d, scratch, w_next, eps, next + (int64_t)m * MAXD + d);
+    }
+}
+
+template <typename OT>
+__global__ void __launch_bounds__(TT) ffn_input_norm(const float* __restrict__ h, const __nv_bfloat16* __restrict__ w,
+                                                    float eps, OT* __restrict__ next) {
+    __shared__ float scratch[TT / 32];
+    const int d = threadIdx.x * 4;
+    const int64_t at = static_cast<int64_t>(blockIdx.x) * MAXD + d;
+    ffn_norm_row(*reinterpret_cast<const float4*>(h + at), d, scratch, w, eps, next + at);
 }
 
 // h[m] = float(table[id]) * mul
@@ -1151,7 +1168,9 @@ __global__ void expert_prompt_combine(const float* y, const int64_t* dest, const
 // ================================================================================================ launchers
 #include <ATen/cuda/CUDAContext.h>
 #include <algorithm>
+#include <climits>
 #include <torch/extension.h>
+#include "../kernels/tensor_contracts.cuh"
 
 using at::Tensor;
 
@@ -1411,6 +1430,72 @@ void ffn_tail_cuda(const Tensor& red, int64_t M, int64_t world, int64_t pstride,
         cptr<__nv_bfloat16>(w_next), (float)eps, ptr<T>(next), tp, ldt)
     if (next.scalar_type() == at::kHalf) G4_FT(half); else G4_FT(float);
 #undef G4_FT
+}
+
+namespace {
+bool aligned(const Tensor& tensor, uintptr_t width) {
+    return reinterpret_cast<uintptr_t>(tensor.data_ptr()) % width == 0;
+}
+
+void check_boundary_residual(const Tensor& h, float eps) {
+    TORCH_CHECK(h.is_cuda() && h.scalar_type() == at::kFloat && h.dim() == 2 && h.size(1) == g4::MAXD &&
+                h.size(0) > 0 && h.size(0) <= INT_MAX && h.is_contiguous() && !h.is_neg() && aligned(h, 16) &&
+                at::cuda::getCurrentCUDAStream().device_index() == h.get_device() && std::isfinite(eps) && eps > 0,
+                "Gemma 4 pipeline requires aligned FP32 residual rows on the current CUDA stream");
+}
+
+void check_boundary_weight(const Tensor& w, const Tensor& h, int64_t elements, uintptr_t alignment) {
+    TORCH_CHECK(w.device() == h.device() && w.scalar_type() == at::kBFloat16 && w.numel() == elements &&
+                w.is_contiguous() && !w.is_neg() && aligned(w, alignment),
+                "Gemma 4 pipeline normalization requires aligned checkpoint BF16 weights");
+}
+}  // namespace
+
+void ffn_tail_residual_cuda(const Tensor& red, int64_t world, Tensor& h, const Tensor& w1, const Tensor& w2,
+                            const Tensor& w_out, const Tensor& scalar, double eps, const c10::optional<Tensor>& tap) {
+    check_boundary_residual(h, static_cast<float>(eps));
+    const int64_t M = h.size(0), pstride = 2 * h.numel();
+    TORCH_CHECK((world == 1 || world == 4) && red.device() == h.device() && red.scalar_type() == at::kFloat &&
+                red.numel() == world * pstride && red.is_contiguous() && !red.is_neg() && aligned(red, 16),
+                "Gemma 4 pipeline requires contiguous stage-local FP32 FFN partials");
+    check_boundary_weight(w1, h, g4::MAXD, 8);
+    check_boundary_weight(w2, h, g4::MAXD, 8);
+    check_boundary_weight(w_out, h, g4::MAXD, 8);
+    check_boundary_weight(scalar, h, 1, 2);
+    tensorfold::check_disjoint(h, {&red, &w1, &w2, &w_out, &scalar}, "Gemma 4 pipeline residual overlaps an input");
+    if (tap) {
+        TORCH_CHECK(tap->device() == h.device() && tap->scalar_type() == at::kFloat && tap->sizes() == h.sizes() &&
+                    tap->stride(1) == 1 && tap->stride(0) >= g4::MAXD && tap->stride(0) % 4 == 0 &&
+                    (M == 1 || tap->stride(0) <= (INT64_MAX - g4::MAXD) / (M - 1)) &&
+                    !tap->is_neg() && aligned(*tap, 16),
+                    "Gemma 4 pipeline requires aligned FP32 tap rows");
+        // Route through an address envelope to check both writers against the borrowed inputs.
+        const auto span = tap->as_strided({(M - 1) * tap->stride(0) + g4::MAXD}, {1});
+        tensorfold::check_disjoint(span, {&red, &h, &w1, &w2, &w_out, &scalar},
+                                  "Gemma 4 pipeline taps overlap the residual or an input");
+    }
+    g4::ffn_tail<float, false><<<M, g4::TT, 0, stream()>>>(
+        cptr<float>(red), static_cast<int>(world), pstride, ptr<float>(h), cptr<__nv_bfloat16>(w1),
+        cptr<__nv_bfloat16>(w2), cptr<__nv_bfloat16>(w_out), cptr<__nv_bfloat16>(scalar), nullptr,
+        static_cast<float>(eps), nullptr, tap ? ptr<float>(*tap) : nullptr, tap ? tap->stride(0) : 0);
+}
+
+void ffn_input_norm_cuda(const Tensor& h, const Tensor& w, double eps, Tensor& next) {
+    check_boundary_residual(h, static_cast<float>(eps));
+    check_boundary_weight(w, h, g4::MAXD, 8);
+    const bool half_output = next.scalar_type() == at::kHalf;
+    TORCH_CHECK(next.device() == h.device() && (half_output || next.scalar_type() == at::kFloat) &&
+                next.sizes() == h.sizes() && next.is_contiguous() && !next.is_neg() &&
+                aligned(next, half_output ? 8 : 16), "Gemma 4 pipeline requires aligned FP16 or FP32 activations");
+    tensorfold::check_disjoint(next, {&h, &w}, "Gemma 4 pipeline activations overlap an input");
+    const int64_t M = h.size(0);
+    if (half_output) {
+        g4::ffn_input_norm<half><<<M, g4::TT, 0, stream()>>>(cptr<float>(h), cptr<__nv_bfloat16>(w),
+                                                           static_cast<float>(eps), ptr<half>(next));
+    } else {
+        g4::ffn_input_norm<float><<<M, g4::TT, 0, stream()>>>(cptr<float>(h), cptr<__nv_bfloat16>(w),
+                                                            static_cast<float>(eps), ptr<float>(next));
+    }
 }
 
 void embed_cuda(const Tensor& ids, int64_t M, const Tensor& table, int64_t D, double mul, Tensor& out) {
