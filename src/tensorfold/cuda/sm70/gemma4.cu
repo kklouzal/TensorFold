@@ -1126,28 +1126,45 @@ __global__ void attn_merge(const float* __restrict__ po, const float* __restrict
 // The owner constructs a unique pair->padded-row map with -1 for absent local experts.
 // Preserve the original separate Torch multiply/add operations, including signed zeros
 // and exceptional weights for absent slots; neither FMA nor skipping absent slots is valid.
+constexpr int PROMPT_EXPERT_SLOTS = 8;
 template <bool COMPACT_SCALE>
 __global__ void expert_prompt_combine(const float* y, const int64_t* dest, const float* weights,
                                       const int* local, const float* rowmul,
                                       int D, int slots, float* out, int64_t ldo) {
     const int row = blockIdx.y;
     const int col = blockIdx.x * blockDim.x + threadIdx.x;
-    if (col >= D) return;
-    const int scale_width = COMPACT_SCALE ? 1 : D;
-    const int scale_col = COMPACT_SCALE ? 0 : col;
     const int64_t pair = int64_t(row) * slots;
-    const int64_t first = dest[pair];
+    struct Pair {
+        int64_t offset;
+        float scale, weight;
+    };
+    __shared__ Pair shared[PROMPT_EXPERT_SLOTS];
+    if constexpr (COMPACT_SCALE) {
+        // The metadata is uniform across columns. Load all slots together once
+        // per tile and leave the slot-ordered arithmetic with each output lane.
+        const int s = threadIdx.x;
+        if (s < slots) {
+            const int64_t at = dest[pair + s];
+            shared[s] = {at < 0 ? -1 : at * D,
+                         at < 0 ? 0.0f : rowmul[local[pair + s]], weights[pair + s]};
+        }
+        __syncthreads();
+    }
+    if (col >= D) return;
+    const int64_t first = COMPACT_SCALE ? shared[0].offset : dest[pair];
     // Scale only real gathered pairs, with a separately rounded multiplication
     // exactly as the former full padded tensor mul_. Missing pairs were +0 after
     // that operation, so they must not read or apply an expert row multiplier.
     const float first_value = first < 0 ? 0.0f
-        : __fmul_rn(y[first * D + col], rowmul[int64_t(local[pair]) * scale_width + scale_col]);
-    float acc = __fmul_rn(first_value, weights[pair]);
+        : __fmul_rn(y[(COMPACT_SCALE ? first : first * D) + col],
+                    COMPACT_SCALE ? shared[0].scale : rowmul[int64_t(local[pair]) * D + col]);
+    float acc = __fmul_rn(first_value, COMPACT_SCALE ? shared[0].weight : weights[pair]);
     for (int s = 1; s < slots; ++s) {
-        const int64_t at = dest[pair + s];
+        const int64_t at = COMPACT_SCALE ? shared[s].offset : dest[pair + s];
         const float value = at < 0 ? 0.0f
-            : __fmul_rn(y[at * D + col], rowmul[int64_t(local[pair + s]) * scale_width + scale_col]);
-        acc = __fadd_rn(acc, __fmul_rn(value, weights[pair + s]));
+            : __fmul_rn(y[(COMPACT_SCALE ? at : at * D) + col],
+                        COMPACT_SCALE ? shared[s].scale : rowmul[int64_t(local[pair + s]) * D + col]);
+        acc = __fadd_rn(acc, __fmul_rn(value, COMPACT_SCALE ? shared[s].weight : weights[pair + s]));
     }
     out[int64_t(row) * ldo + col] = acc;
 }
@@ -1305,7 +1322,7 @@ void expert_prompt_combine_cuda(const Tensor& y, const Tensor& dest, const Tenso
     // Match the SM70 target's supported prompt chunk size. Grid Y selects one
     // row per block and all row/pair/output indexing below uses 64-bit offsets.
     TORCH_CHECK(y.size(0) > 0 && y.size(1) == g4::MAXD && dest.size(0) > 0 && dest.size(0) <= 4096
-                && dest.size(1) == 8 && out.size(0) == dest.size(0) && out.size(1) == y.size(1),
+                && dest.size(1) == g4::PROMPT_EXPERT_SLOTS && out.size(0) == dest.size(0) && out.size(1) == y.size(1),
                 "expert prompt combine requires 1..4096 rows, 8 slots and hidden width 2816");
     const bool compact_scale = rowmul.size(1) == 1;
     TORCH_CHECK(rowmul.size(0) > 0 && (compact_scale || rowmul.size(1) == y.size(1)),
