@@ -116,11 +116,11 @@ class Shape:
 
     def land(self, compact, proposals):
         """Enqueue rank zero's copies on the replay stream, before the round's done event."""
-        if self.host_compact is not None:
+        if self.host_compact is not None and compact is not None:
             self.host_compact.copy_(compact, non_blocking=True)
         if self.host_proposals is not None:
             self.host_proposals.copy_(proposals, non_blocking=True)
-        return self.host_compact, self.host_proposals
+        return self.host_compact if compact is not None else None, self.host_proposals
 
     def capture(self, pool):
         stream = torch.cuda.Stream()

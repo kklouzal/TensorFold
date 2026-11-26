@@ -449,8 +449,8 @@ class Gemma4SM70Engine:
 
     def _batch(self, mode, count, entries, full):
         """One decode round over ``entries`` [(slot, start, anchor)] padded to the ``count`` shape. Returns the
-        pinned compact maxima and proposals on rank 0, the gathered complete rows of the ``full`` segments (or None) and
-        whether those rows are indexed by segment (every segment gathered) rather than by position in ``full``."""
+        pinned compact maxima when any segment needs a compact decision, pinned proposals on rank 0, the gathered
+        complete rows of the ``full`` segments (or None) and whether those rows are graph-aligned by segment."""
         import torch
         shape = self.shapes[(mode, count)]
         pad = count - len(entries)
@@ -468,10 +468,13 @@ class Gemma4SM70Engine:
         rows = None
         if shape.gather_all:                           # every row gathered inside the graph (graph-owned)
             return compact, proposals, shape.full_rows, True
+        prefix = bool(full) and full == list(range(len(full)))
+        if prefix and len(full) == len(entries):       # every real segment reads its full rows in segment order
+            compact = None
         compact, proposals = shape.land(compact, proposals)
         if full:
             n = shape.n
-            if full == list(range(len(full))):          # a prefix of the segments: a view, no index upload
+            if prefix:                                 # a prefix of the segments: a view, no index upload
                 local = shape.local[:len(full) * n]
             else:                                       # pageable non-blocking upload: never waits for the GPU
                 index = torch.tensor([g * n + r for g in full for r in range(n)], dtype=torch.int64)

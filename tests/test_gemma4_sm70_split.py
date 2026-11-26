@@ -155,3 +155,68 @@ def test_draft_packet_and_proposals_land_before_the_round_done_event(monkeypatch
     d._launch([s], {})
     assert d._collect() == [(s, [9, 12])]
 
+
+def test_only_mixed_draft_batch_lands_the_greedy_packet(monkeypatch):
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from tensorfold.cuda import sampling
+    from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, Shape
+
+    shape = Shape.__new__(Shape)
+    shape.gather_all = False
+    shape.n = 3
+    shape.local = torch.arange(24).view(12, 2)
+    compact = torch.full((8, 12, 3), 3.0)
+    proposals = torch.arange(8)
+    shape.host_compact = torch.full_like(compact, -1024.0)
+    shape.host_proposals = torch.empty_like(proposals)
+    shape.stage = lambda *args: None
+    shape.run = lambda: (compact, proposals)
+
+    e = E.Gemma4SM70Engine.__new__(E.Gemma4SM70Engine)
+    e.pad, e.block = 4, shape.n
+    e.shapes = {(MODE_ROUND, 4): shape}
+    e._gathered = lambda local: local.clone()
+    entries = [(0, 19, 123), (1, 29, 456)]
+    monkeypatch.setattr(E, "TRACE", False)
+
+    result, landed, full_rows, aligned = e._batch(MODE_ROUND, 4, entries, [0, 1])
+    assert result is None and not aligned
+    assert (shape.host_compact == -1024.0).all()
+    assert torch.equal(landed, proposals)
+    assert torch.equal(full_rows, shape.local[:6])
+
+    callers = [
+        SimpleNamespace(sid=g, out=[90], count=8, done=False, drafts=True, forced=None, sampling=object(),
+                        probabilities=None, constraint=None, history=None, stop_eos=False, counted=lambda n: None)
+        for g in range(2)
+    ]
+    choices = {callers[0].sampling: [0, 1, 30], callers[1].sampling: [2, 3, 31]}
+    sampled = []
+
+    def sample(logits, positions, policy):
+        sampled.append((logits.tolist(), positions))
+        return choices[policy]
+
+    monkeypatch.setattr(sampling, "sample_rows", sample)
+    d = E.Decoder.__new__(E.Decoder)
+    d.e, d.eos, d.streams = e, (), {s.sid: s for s in callers}
+    d.costs = dict.fromkeys(e.shapes, 1.0)
+    d.round_ms = d.tokens_per_round = 1.0
+    d.started = SimpleNamespace(elapsed_time=lambda event: 1.0)
+    d.done = SimpleNamespace(synchronize=lambda: None)
+    d.inflight = [(MODE_ROUND, 4, callers, entries, [0, 1], (result, landed, full_rows, aligned), 0.0)]
+    assert d._collect() == [(s, choices[s.sampling]) for s in callers]
+    assert sampled == [(shape.local[:3].tolist(), [20, 21, 22]), (shape.local[3:6].tolist(), [30, 31, 32])]
+
+    result, landed, full_rows, aligned = e._batch(MODE_ROUND, 4, entries, [0])
+    assert not aligned and torch.equal(result, compact)
+    assert torch.equal(landed, proposals)
+    assert torch.equal(full_rows, shape.local[:3])
+
+    shape.host_compact = shape.host_proposals = None    # followers issue the same full-row collectives
+    for full in ([0, 1], [0]):
+        result, landed, full_rows, aligned = e._batch(MODE_ROUND, 4, entries, full)
+        assert result is None and landed is None and not aligned
+        assert torch.equal(full_rows, shape.local[:len(full) * shape.n])
