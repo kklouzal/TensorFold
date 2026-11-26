@@ -216,6 +216,9 @@ def test_lattice_compact_etp2_keeps_exact_packets_and_fp32_sp_output(ops, kind):
     ext = lat.extension()
     pack = ds41_decode_moe.extension()
     workspace = lat.Workspace("cuda", tile=LOCAL, intermediate=1152)
+    shared = lat.Workspace("cuda", tile=LOCAL, intermediate=1152, shared_banks=True)
+    assert shared.banks["gu"] is shared.banks["dn"]
+    assert shared.nbytes == max(bank.numel() for bank in workspace.banks.values())
     carriers = Carriers(kind)
     original = torch.from_numpy(np.array(carriers.raw[2], copy=True, order="C")).flatten()
     stride = pack.compact_down_row_bytes(kind, 36)
@@ -254,13 +257,20 @@ def test_lattice_compact_etp2_keeps_exact_packets_and_fp32_sp_output(ops, kind):
         retained = lat.experts(x, ids, probabilities, *banks, kind, kind, left, workspace, fp32_sp_rows=padded)
         exact = lat.experts(x, ids, probabilities, gate, up, packed, kind, kind, left, workspace,
                             fragment_down=True, fp32_sp_rows=padded)
+        shared_send = lat.experts(x, ids, probabilities, gate, up, packed, kind, kind, left, shared,
+                                  fragment_down=True, fp32_sp_rows=padded)
+        shared_half = lat.experts(x, ids, probabilities, gate, up, packed, kind, kind, left, shared,
+                                  fragment_down=True)
         assert torch.isfinite(exact).all()
         assert torch.equal(exact.view(torch.int32), retained.view(torch.int32)), (kind, left)
+        assert torch.equal(exact.view(torch.int32), shared_send.view(torch.int32)), (kind, left)
+        assert torch.equal(ordinary.view(torch.int16), shared_half.view(torch.int16)), (kind, left)
         assert torch.equal(exact[:rows].half().view(torch.int16), ordinary.view(torch.int16)), (kind, left)
         assert torch.any(exact[:rows] != ordinary.float())
         assert not torch.any(exact[rows:].view(torch.int32))
         assert not torch.any(exact[1].view(torch.int32))
     workspace.check()
+    shared.check()
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
