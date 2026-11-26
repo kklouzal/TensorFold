@@ -227,7 +227,6 @@ class Gemma4SM70Engine:
             shape.stage([self.pad] * streams, [0] * streams, [0] * streams)
             shape.run()
         self.graphs = graphs
-        self._expert_graphs_released = False
         if graphs:
             self._capture_decode_graphs()
         self.costs = self._measure_decode_costs()
@@ -361,33 +360,37 @@ class Gemma4SM70Engine:
         self.host_layout.clear()
         self.host_extents.clear()
 
-    def release_expert_graphs(self) -> None:
-        """Release captures and captured outputs after the rank's device fence."""
-        if self._expert_graphs_released:
-            raise RuntimeError("Gemma 4 decode graph resources have already been released")
-        for shape in self.shapes.values():
-            shape.graph = shape.out = shape.local = shape.full_rows = None
-        self._expert_graphs_released = True
+    def verify_expert_decode_resources(self) -> None:
+        """Reject a live move if an expected captured borrower is missing."""
+        if not self.graphs:
+            return
+        from .graphs import MODE_ROUND, MODE_SERIAL, MODE_SERIAL_TAPS, buckets
 
-    def recapture_expert_graphs(self) -> None:
-        """Rebuild the same catalogue after all ranks finish applying the new weights."""
-        if not self._expert_graphs_released:
-            raise RuntimeError("Gemma 4 expert placement still owns its prior decode graph resources")
+        modes = (MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS) if self.head is not None else (MODE_SERIAL,)
+        expected = {(mode, count) for mode in modes for count in buckets(self.streams)}
+        if not self.target.frozen or self.shapes.keys() != expected or any(
+                shape.graph is None or shape.out is None or shape.local is None
+                or (shape.gather_all and shape.full_rows is None) for shape in self.shapes.values()):
+            raise RuntimeError("Gemma 4 live placement requires the complete frozen decode catalogue")
+
+    def refresh_expert_decode(self) -> None:
+        """Revalidate pad, peak memory and decode costs after an in-place expert move.
+
+        Captures borrow the resident carrier and inverse-map addresses. The
+        rank fence and mover preserve those owners and all captured scratch.
+        """
         target, head = self.target.pool, self.head
         for cache in (target,) if head is None else (target, head):
             cache.full[self.pad].zero_()
             cache.ring_p[:, self.pad].fill_(-1)
         transient = self._warm_prompt()
         self.expert_memory_sample("prompt-warmed", transient=transient)
-        if self.graphs:
-            self._capture_decode_graphs()
         costs = self._measure_decode_costs()
-        available = self._remaining_kv_budget(transient, phase="recaptured")
+        available = self._remaining_kv_budget(transient, phase="decode-refreshed")
         if available < self.budget:
-            raise RuntimeError(f"rebuilt Gemma 4 graphs and prompt scratch cannot sustain the admitted KV budget "
+            raise RuntimeError(f"Gemma 4 refreshed decode resources and prompt scratch cannot sustain the admitted KV budget "
                                f"(available {available} bytes, admitted {self.budget} bytes)")
         self.costs = costs
-        self._expert_graphs_released = False
         if self.decoder is not None:
             self.decoder.costs = dict(costs)
             self.decoder.round_ms = max(costs.values())

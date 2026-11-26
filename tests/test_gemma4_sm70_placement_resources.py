@@ -79,24 +79,16 @@ def test_prefix_retirement_refuses_inconsistent_ledger_before_any_effect(monkeyp
 
 def make_rank(graphs=True):
     class Graph:
-        graph = out = local = full_rows = object()
-
         def __init__(self, shape):
-            self.count = shape[1]
-            self.log = []
-            self.key = shape
+            self.gather_all = shape[0] == 1
+            self.graph = object() if graphs else None
+            self.out = (object(), None) if graphs else None
+            self.local = object()
+            self.full_rows = object() if self.gather_all else None
 
-        def stage(self, slots, positions, anchors):
-            self.log.append((slots, positions, anchors))
-
-        def capture(self, pool):
-            self.graph = pool
-            captured.append(self.key)
-
-    captured = []
     rank = Gemma4SM70Engine.__new__(Gemma4SM70Engine)
     rank.part, rank.pad, rank.graphs = None, 2, graphs
-    rank._expert_graphs_released = False
+    rank.streams = 2
     rank.expert_memory_sample = lambda *args, **kwargs: None
     rank.comm = SimpleNamespace(check=lambda: None)
     rank.host_layout, rank.host_extents = {0: "old snapshot"}, {1: "old extent"}
@@ -105,51 +97,64 @@ def make_rank(graphs=True):
         capacity=[0, 0, 8], full=[None, None, torch.ones(4)], ring_p=torch.zeros((1, 3, 2)),
     ))
     rank.head = SimpleNamespace(full=[None, None, torch.ones(4)], ring_p=torch.zeros((1, 3, 2)))
-    rank.shapes = {key: Graph(key) for key in ((2, 2), (1, 1), (1, 2))}
+    rank.shapes = {(mode, count): Graph((mode, count)) for mode in (1, 2, 3) for count in (1, 2)}
     rank.budget, rank.limit, rank.costs = 1000, 1024, {"old": 5}
     rank.warm_layer_ms = [0.1, 0.2]
     rank.decoder = SimpleNamespace(costs=rank.costs, layer_ms=[1, 2], round_ms=100, measuring=object())
-    return rank, captured
+    return rank
 
 
 @pytest.mark.parametrize("graphs", [False, True])
-def test_recapture_reuses_pad_and_keeps_original_budget_and_shape_order(monkeypatch, graphs):
-    rank, captured = make_rank(graphs)
-    pool = object()
-    monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: pool)
+def test_placement_refresh_keeps_pad_storage_and_original_decode_owners(monkeypatch, graphs):
+    rank = make_rank(graphs)
+    pad = (rank.target.pool.full[rank.pad], rank.head.full[rank.pad])
+
+    def unexpected_capture():
+        pytest.fail("live placement should retain the original decode captures")
+
+    monkeypatch.setattr(rank, "_capture_decode_graphs", unexpected_capture)
 
     def warm():
-        for cache in (rank.target.pool, rank.head):
-            assert not torch.count_nonzero(cache.full[rank.pad])
+        for current, cache in zip(pad, (rank.target.pool, rank.head), strict=True):
+            assert cache.full[rank.pad] is current
+            assert not torch.count_nonzero(current)
             assert torch.all(cache.ring_p[:, rank.pad] == -1)
             assert not torch.count_nonzero(cache.ring_p[:, :rank.pad])
         assert rank.target.frozen is graphs
         return 64
 
-    costs = {(2, 2): 4.0, (1, 1): 1.0, (1, 2): 2.0}
+    costs = {key: float(key[1]) for key in rank.shapes}
     rank._warm_prompt = warm
     rank._measure_decode_costs = lambda: costs
     received = []
     rank._remaining_kv_budget = lambda transient, *, phase: received.append((transient, phase)) or rank.budget
-
-    with pytest.raises(RuntimeError, match="prior decode graph"):
-        rank.recapture_expert_graphs()
+    rank.verify_expert_decode_resources()
     rank.release_expert_host_prefixes()
     assert not rank.host_layout and not rank.host_extents
-    rank.release_expert_graphs()
-    with pytest.raises(RuntimeError, match="already been released"):
-        rank.release_expert_graphs()
-    assert all(shape.graph is shape.out is shape.local is shape.full_rows is None for shape in rank.shapes.values())
-    rank.recapture_expert_graphs()
-    assert captured == ([(1, 2), (2, 2), (1, 1)] if graphs else [])
-    assert all(shape.graph is (pool if graphs else None) for shape in rank.shapes.values())
-    assert rank.budget == 1000 and rank.limit == 1024 and received == [(64, "recaptured")]
-    assert rank.decoder.costs == costs and rank.decoder.round_ms == 4.0
+    owners = {key: (shape, shape.graph, shape.out, shape.local, shape.full_rows) for key, shape in rank.shapes.items()}
+    rank.refresh_expert_decode()
+    assert all((shape, shape.graph, shape.out, shape.local, shape.full_rows) == owners[key]
+               for key, shape in rank.shapes.items())
+    assert rank.budget == 1000 and rank.limit == 1024 and received == [(64, "decode-refreshed")]
+    assert rank.decoder.costs == costs and rank.decoder.round_ms == 2.0
     assert rank.decoder.layer_ms == rank.warm_layer_ms and rank.decoder.measuring is None
 
 
-def test_recapture_cannot_resume_requests_if_a_rank_lost_budget(monkeypatch):
-    rank, _ = make_rank()
+@pytest.mark.parametrize("missing", ["frozen", "shape", "graph", "out", "local", "full_rows"])
+def test_live_placement_refuses_incomplete_capture_resources(missing):
+    rank = make_rank()
+    if missing == "frozen":
+        rank.target.frozen = False
+    elif missing == "shape":
+        del rank.shapes[(1, 1)]
+    else:
+        setattr(rank.shapes[(1, 1)], missing, None)
+    with pytest.raises(RuntimeError, match="complete frozen decode catalogue"):
+        rank.verify_expert_decode_resources()
+
+
+def test_graph_retention_cannot_resume_requests_if_a_rank_lost_budget(monkeypatch):
+    rank = make_rank()
     rank.world = 2
     exchanged = []
     monkeypatch.setattr(torch.cuda, "synchronize", lambda *args: None)
@@ -170,21 +175,20 @@ def test_recapture_cannot_resume_requests_if_a_rank_lost_budget(monkeypatch):
     rank._warm_prompt = lambda: 1
     rank._capture_decode_graphs = lambda: None
     rank._measure_decode_costs = lambda: {(2, 2): 4.0}
-    rank.release_expert_graphs()
     with pytest.raises(RuntimeError, match=r"sustain the admitted KV budget \(available 999 bytes, admitted 1000 bytes\)"):
-        rank.recapture_expert_graphs()
+        rank.refresh_expert_decode()
     assert rank.budget == 1000 and rank.limit == 1024 and rank.costs == {"old": 5}
-    assert rank._expert_graphs_released
+    assert all(shape.graph is not None for shape in rank.shapes.values())
     assert exchanged == [1499]
     assert records == [
         ("prompt-warmed", {"transient": 1}),
-        ("recaptured", {"transient": 1, "sample": (free, total, allocated, reserved),
+        ("decode-refreshed", {"transient": 1, "sample": (free, total, allocated, reserved),
                         "local_budget": 1499, "budget": 999}),
     ]
 
 
 def test_placement_fence_and_local_retirement_fail_closed_on_live_state(monkeypatch):
-    rank, _ = make_rank()
+    rank = make_rank()
     effects = []
     monkeypatch.setattr(torch.cuda, "synchronize", lambda device: effects.append(("sync", device)))
     rank.comm.check = lambda: effects.append(("check", None))

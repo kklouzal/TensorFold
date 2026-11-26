@@ -125,12 +125,11 @@ class LiveExpertPlacement:
                 raise RuntimeError("Gemma expert placement cannot apply a refused or active transfer")
             self.engine.fence_expert_placement()
             self.engine.release_expert_host_prefixes()
-            self.engine.release_expert_graphs()
-            self.engine.expert_memory_sample("graphs-released")
+            self.engine.expert_memory_sample("decode-resources-retained")
             self.mover.apply(pending.movement)
             self.engine.comm.barrier()
             self.engine.expert_memory_sample("weights-moved")
-            self.engine.recapture_expert_graphs()
+            self.engine.refresh_expert_decode()
             self.epoch = target
         self.prepared = None
         return pending.transaction.receipt(phase, self.engine.rank, self.etp)
@@ -150,6 +149,7 @@ class LiveExpertPlacement:
         transaction = self._transaction(proposed, nonce)
         self.nonce = nonce
         engine.fence_expert_placement()
+        engine.verify_expert_decode_resources()
         try:
             movement = self.mover.prepare(plan)
         except OutOfMemoryError:

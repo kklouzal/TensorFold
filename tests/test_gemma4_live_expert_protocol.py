@@ -34,9 +34,9 @@ def cohort(order):
         engine.decoder = SimpleNamespace(broken=None, retire_placement_prefixes=lambda: order.append("retire"))
         engine.fence_expert_placement = lambda: order.append("fence")
         engine.release_expert_host_prefixes = lambda: order.append("drop_host")
-        engine.release_expert_graphs = lambda: order.append("release")
+        engine.verify_expert_decode_resources = lambda: order.append("verify-graphs")
         engine.expert_memory_sample = order.append
-        engine.recapture_expert_graphs = lambda: order.append("capture")
+        engine.refresh_expert_decode = lambda: order.append("refresh")
         engine.comm = SimpleNamespace(barrier=lambda: order.append("barrier"))
         owners.append(LiveExpertPlacement(engine, Mover(), epoch=0, operation=91))
 
@@ -70,10 +70,10 @@ def test_live_transaction_orders_drains_acknowledgments_and_publication(refused)
     assert owners[0].apply(plan, expected_epoch=0, history=history(order)) is not refused
     assert all(owner.prepared is None and owner.nonce == 1 for owner in owners)
     if refused:
-        assert order == ["fence"] * 8 and all(owner.epoch == 0 for owner in owners)
+        assert order == ["fence", "verify-graphs"] * 8 and all(owner.epoch == 0 for owner in owners)
     else:
-        assert order == (["fence"] * 8 + ["retire"] +
-                         ["fence", "drop_host", "release", "graphs-released", "barrier", "weights-moved", "capture"]
+        assert order == (["fence", "verify-graphs"] * 8 + ["retire"] +
+                         ["fence", "drop_host", "decode-resources-retained", "barrier", "weights-moved", "refresh"]
                          * 8 + ["durable"])
         assert all(owner.epoch == 1 and owner.mover.placement == PROPOSED for owner in owners)
 
@@ -87,7 +87,7 @@ def test_stale_rank_receipt_fails_closed_before_any_move():
     plan = plan_expert_transfers(CURRENT, PROPOSED, etp=1)
     with pytest.raises(RuntimeError, match="mismatched READY receipt from rank 1"):
         leader.apply(plan, expected_epoch=0, history=history(order))
-    assert order == ["fence"] * 8 and engine.decoder.broken is not None
+    assert order == ["fence", "verify-graphs"] * 8 and engine.decoder.broken is not None
 
 
 def test_wrong_applied_receipt_blocks_sidecar_publication():
@@ -107,6 +107,22 @@ def test_wrong_applied_receipt_blocks_sidecar_publication():
         leader.apply(plan, expected_epoch=0, history=history(order))
     assert all(owner.epoch == 1 for owner in owners)
     assert "durable" not in order and engine.decoder.broken is not None
+
+
+def test_retained_graph_refresh_failure_blocks_sidecar_publication():
+    order = []
+    owners = cohort(order)
+    leader = owners[0]
+
+    def fail_refresh():
+        raise RuntimeError("rank lost admitted KV budget")
+
+    owners[4].engine.refresh_expert_decode = fail_refresh
+    plan = plan_expert_transfers(CURRENT, PROPOSED, etp=1)
+    with pytest.raises(RuntimeError, match="lost admitted KV budget"):
+        leader.apply(plan, expected_epoch=0, history=history(order))
+    assert owners[4].epoch == 0 and owners[4].prepared is not None
+    assert "durable" not in order and leader.engine.decoder.broken is not None
 
 
 def test_writer_failure_after_apply_does_not_resume_observer():
