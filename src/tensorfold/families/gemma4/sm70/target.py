@@ -143,6 +143,24 @@ def prompt_rows() -> int:
     return rows
 
 
+def _order_prompt_routes(local: torch.Tensor, experts: int):
+    """Lay out local routes in stable expert order with one bounded count readback."""
+    flat = local.reshape(-1).long()
+    encoded = torch.where(flat >= 0, flat, experts)
+    # The router writes a valid local ID or a negative sentinel. A sentinel
+    # bin avoids a dynamic filtered length. Counts fit in int32 even at the
+    # largest prompt chunk and top-k size.
+    counts = torch.zeros(experts + 1, device=flat.device, dtype=torch.int32)
+    counts.scatter_add_(0, encoded, torch.ones_like(encoded, dtype=torch.int32))
+    counts = counts[:experts]
+    populations = counts.tolist()
+    order = torch.argsort(encoded, stable=True)[:sum(populations)]
+    ordered_experts = encoded[order]
+    starts = torch.cumsum(counts, 0) - counts
+    within_expert = torch.arange(order.numel(), device=flat.device) - starts[ordered_experts]
+    return order, ordered_experts, within_expert, populations
+
+
 def ring_snapshot(ring_k, ring_v, slot: int, pos: int, window: int, ring: int):
     """A slot's sliding-ring rows of positions [pos - window - 1, pos) (a point at ``pos`` or ``pos`` - 1 resumes
     from it): (lo, pos, K rows, V rows). Target and drafter rings alike."""
@@ -555,16 +573,13 @@ class Target:
         D = c.hidden
         E = self.w.expert_count
         pairs = rows * c.top_k
-        flat = local.reshape(-1).long()
-        valid = flat >= 0
-        counts = torch.bincount(flat[valid], minlength=E)
+        order, sorted_e, slot, populations = _order_prompt_routes(local, E)
         if rows < 64:
             # Below the observed 64-row GEMM tile, keep the original geometry
             # and avoid extra group launches and packing metadata transfers.
-            width = max(1, int(counts.max().item()))
+            width = max(1, max(populations))
             groups, bases, packed_rows = [(0, E, width, 0)], None, E * width
         else:
-            populations = counts.cpu().tolist()
             groups, bases, packed_rows = [], [], 0
             for first in range(0, E, 16):
                 end = min(first + 16, E)
@@ -572,12 +587,6 @@ class Target:
                 groups.append((first, end, width, packed_rows))
                 bases.extend(packed_rows + expert * width for expert in range(end - first))
                 packed_rows += (end - first) * width
-        order = torch.argsort(torch.where(valid, flat, E), stable=True)        # local pairs grouped by expert
-        starts = torch.cumsum(counts, 0) - counts
-        sorted_e = torch.where(valid, flat, E)[order]
-        keep = sorted_e < E
-        order, sorted_e = order[keep], sorted_e[keep]
-        slot = torch.arange(order.numel(), device=self.device) - starts[sorted_e]
         if bases is None:
             dest = sorted_e * width + slot
         else:
