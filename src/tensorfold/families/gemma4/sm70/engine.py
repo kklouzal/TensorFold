@@ -582,8 +582,9 @@ class Decoder(PrefixOwner):
         self.next_id = 0
         self.broken: BaseException | None = None
         self.eos = tuple(engine.eos)
-        self.tokens_per_round = float(engine.block)     # DFlash tokens a stream gains per round (EMA)
-        self.serial_rounds = 0
+        self.tokens_per_round = float(engine.block)     # fallback yield for a bucket we have not measured
+        self.draft_yield: dict[int, float] = {}
+        self.serial_rounds: dict[int, int] = {}
         self.costs = dict(engine.costs)                 # measured ms per (mode, bucket), EMA
         self.trace = {}
         engine.marks = [0.0, 0.0, 0.0]
@@ -867,17 +868,19 @@ class Decoder(PrefixOwner):
 
     def _mode(self, count):
         """DFlash for latency-bound batches (padded rows within one tile: the C1 policy); wider batches draft when
-        the measured tokens per ms beat serial steps at this batch size (periodic probe)."""
+        the measured tokens per ms beat serial steps at this batch size (periodic probe per bucket)."""
         from .graphs import MODE_ROUND, MODE_SERIAL_TAPS, buckets
         from .target import DECODE_ROWS
         bucket = next(b for b in buckets(self.e.streams) if b >= count)
         if bucket * self.e.block <= DECODE_ROWS:
             return MODE_ROUND
         round_ms, serial_ms = self.costs[(MODE_ROUND, bucket)], self.costs[(MODE_SERIAL_TAPS, bucket)]
-        if self.tokens_per_round * serial_ms >= round_ms or self.serial_rounds >= self.PROBE:
-            self.serial_rounds = 0
+        serial_rounds = self.serial_rounds.get(bucket, 0)
+        expected = self.draft_yield.get(bucket, self.tokens_per_round)
+        if expected * serial_ms >= round_ms or serial_rounds >= self.PROBE:
+            self.serial_rounds[bucket] = 0
             return MODE_ROUND
-        self.serial_rounds += 1
+        self.serial_rounds[bucket] = serial_rounds + 1
         return MODE_SERIAL_TAPS
 
     def _launch(self, live, pending):
@@ -974,7 +977,10 @@ class Decoder(PrefixOwner):
                     drafted += 1
                 decided.append((s, chosen))
             if drafted:
-                self.tokens_per_round = 0.8 * self.tokens_per_round + 0.2 * (gained / drafted)
+                recent = 0.2 * (gained / drafted)
+                if bucket in self.serial_rounds:
+                    self.draft_yield[bucket] = 0.8 * self.draft_yield.get(bucket, self.tokens_per_round) + recent
+                self.tokens_per_round = 0.8 * self.tokens_per_round + recent
             if TRACE:
                 k = self.trace.setdefault(key, [0] + [0.0] * 7)
                 m = e.marks

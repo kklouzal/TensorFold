@@ -149,9 +149,63 @@ def test_draft_packet_and_proposals_land_before_the_round_done_event(monkeypatch
     d.e, d.eos, d.streams = e, (), {s.sid: s}
     d.costs = dict.fromkeys(e.shapes, 1.0)
     d.round_ms = d.tokens_per_round = 1.0
+    d.draft_yield, d.serial_rounds = {}, {}
     d.started = SimpleNamespace(record=lambda: None, elapsed_time=lambda event: 1.0)
     d.done = SimpleNamespace(record=record, synchronize=synchronize)
     monkeypatch.setattr(E, "TRACE", False)
     d._launch([s], {})
     assert d._collect() == [(s, [9, 12])]
+    assert d.tokens_per_round == pytest.approx(1.2) and d.draft_yield == {}
+
+
+def test_dflash_uses_each_adaptive_bucket_yield_and_probe_age():
+    from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, MODE_SERIAL_TAPS
+
+    d = decoder([])
+    d.e.block, d.e.streams = 3, 16
+    d.costs = {(mode, bucket): ms for bucket in (8, 16)
+               for mode, ms in ((MODE_ROUND, 16.0), (MODE_SERIAL_TAPS, 10.0))}
+    d.tokens_per_round = 3.0
+    d.draft_yield, d.serial_rounds = {}, {}
+    assert d._mode(4) == MODE_ROUND and d.serial_rounds == {}
+    assert d._mode(7) == MODE_ROUND               # no observations: use the fallback for bucket 8
+    d.draft_yield.update({8: 1.25, 16: 2.0})
+    for _ in range(d.PROBE):
+        assert d._mode(7) == MODE_SERIAL_TAPS
+        assert d._mode(13) == MODE_ROUND
+    assert d._mode(8) == MODE_ROUND
+    assert d._mode(7) == MODE_SERIAL_TAPS          # the probe cleared only its own bucket age
+    assert d.serial_rounds == {8: 1, 16: 0}
+
+
+def test_dflash_collect_learns_the_launched_bucket_from_live_yield(monkeypatch):
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND
+
+    d = decoder([])
+    d.e.block = 3
+    d.tokens_per_round = 2.0
+    d.draft_yield, d.serial_rounds = {8: 1.5, 16: 2.6}, {8: 0, 16: 5}
+    d.costs = {(MODE_ROUND, 8): 1.0}
+    d.started = SimpleNamespace(elapsed_time=lambda _: 1.0)
+    d.done = SimpleNamespace(synchronize=lambda: None)
+    counted = []
+    group = [SimpleNamespace(sid=i, done=i == 1, out=[6], count=2, drafts=True, forced=None,
+                             probabilities=None, constraint=None, history=None, stop_eos=False,
+                             counted=counted.append) for i in range(7)]
+    d.streams = {0: group[0], 1: group[1]}
+    entries = [(i, 8, 6) for i in range(7)]
+    compact = torch.zeros(8, 24, 3)
+    compact[0, :, 0], compact[0, :, 1] = 2.0, 9.0
+    proposals = torch.full((16,), 9)
+    d.inflight = [(MODE_ROUND, 8, group, entries, [], (compact, proposals, None, False), 0.0)]
+    monkeypatch.setattr(E, "TRACE", False)
+
+    assert d._collect() == [(group[0], [9])]
+    assert counted == [3] and d.inflight == []
+    assert d.draft_yield == pytest.approx({8: 1.4, 16: 2.6})
+    assert d.tokens_per_round == pytest.approx(1.8)
+    assert d.serial_rounds == {8: 0, 16: 5}
 
