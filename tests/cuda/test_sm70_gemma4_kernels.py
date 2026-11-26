@@ -279,9 +279,11 @@ def test_gemma4_expert_prompt_combine_preserves_slot_arithmetic(rows):
 
 @pytest.mark.parametrize("rows,distribution", [(17, "empty"), (25, "uneven"), (31, "one_group"),
                                                (63, "uneven"), (64, "uneven"), (65, "one_group"),
-                                               (129, "uneven"), (1024, "balanced")])
+                                               (129, "uneven"), (1024, "balanced"), (4096, "balanced"),
+                                               (64, "empty"), (64, "sparse_two_groups"),
+                                               (79, "equal_two_groups")])
 @torch.inference_mode()
-def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
+def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution, monkeypatch):
     from types import SimpleNamespace
     from tensorfold.cuda.sm70.gemma4_native import extension
     from tensorfold.families.gemma4.sm70.target import Target
@@ -311,6 +313,10 @@ def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
     elif distribution == "uneven":
         local[::3] = torch.arange(0, E, slots, dtype=torch.int32, device=device)
         local[::7].fill_(-1)
+    elif distribution in ("sparse_two_groups", "equal_two_groups"):
+        local.fill_(-1)
+        populated = 1 if distribution == "sparse_two_groups" else 5
+        local[:populated, 0], local[:populated, 1] = 0, 16
     weights = torch.rand(rows, slots, device=device)
 
     # Retained original uniform-padding BMM expression, with independently built
@@ -336,7 +342,22 @@ def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
     for slot in range(1, slots):
         expected = expected + pairs[:, slot] * weights[:, slot:slot + 1]
     storage = torch.full((rows, 2, D), 123.0, device=device)
-    target._experts_prompt(layer, x, local, weights, storage[:, 1], rows)
+    gather_rows = []
+    select = torch.Tensor.index_select
+
+    def observe_gather(source, dim, index):
+        if source.dtype == torch.float16 and source.shape == (rows + 1, D):
+            assert dim == 0
+            gather_rows.append(index.numel())
+        return select(source, dim, index)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "index_select", observe_gather)
+        target._experts_prompt(layer, x, local, weights, storage[:, 1], rows)
+    expected_gathers = {(64, "uneven"): [352, 384, 384, 352], (129, "uneven"): [736, 736, 736, 720],
+                        (1024, "balanced"): [2048] * 4, (4096, "balanced"): [8192] * 4,
+                        (64, "empty"): [0], (64, "sparse_two_groups"): [32], (79, "equal_two_groups"): [160]}
+    assert gather_rows == expected_gathers.get((rows, distribution), [E * width])
     assert torch.isfinite(expected).all()
     assert torch.equal(storage[:, 1].view(torch.int32), expected.view(torch.int32)), distribution
     assert torch.all(storage[:, 0] == 123)

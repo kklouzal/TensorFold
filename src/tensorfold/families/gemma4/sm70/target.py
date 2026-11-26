@@ -585,7 +585,15 @@ class Target:
             dest = expert_base[sorted_e] + slot
         index = torch.full((packed_rows,), rows, dtype=torch.long, device=self.device)   # pad -> zero row
         index[dest] = order // c.top_k
-        padded = torch.cat([x16, x16.new_zeros((1, D))]).index_select(0, index)
+        # Keep the source bank for repeated gathers only if it and the largest group
+        # together use fewer FP16 rows than the whole packed input. The group spans
+        # already live on the host, so this needs no additional device readback.
+        gather_by_group = bases is not None and rows + 1 + max(
+            ((end - first) * width for first, end, width, _ in groups), default=0,
+        ) < packed_rows
+        input_rows = torch.cat([x16, x16.new_zeros((1, D))])
+        if not gather_by_group:
+            input_rows = input_rows.index_select(0, index)
         eg, ed = layer.experts_gate_up, layer.experts_down
         gu16 = self._buf("e_gu16", (E, 2 * ew, D), torch.float16)
         dn16 = self._buf("e_dn16", (E, D, ew), torch.float16)
@@ -598,13 +606,17 @@ class Target:
             if not width:
                 continue
             stop = base + (end - first) * width
-            x_group = padded[base:stop].view(end - first, width, D)
+            x_group = (input_rows.index_select(0, index[base:stop]) if gather_by_group else
+                       input_rows[base:stop]).view(end - first, width, D)
             gu = torch.bmm(x_group, gu16[first:end].transpose(1, 2), out_dtype=torch.float32)
+            del x_group  # its last GPU consumer was queued on this same stream
             gu.mul_(eg.rowmul[first:end, None, :])
             act = (torch.nn.functional.gelu(gu[..., :ew], approximate="tanh") * gu[..., ew:]).half()
             torch.bmm(act, dn16[first:end].transpose(1, 2), out_dtype=torch.float32,
                       out=y[base:stop].view(end - first, width, D))
             del gu, act  # same-stream allocator reuse bounds intermediates to one group
+        if gather_by_group:
+            del input_rows
         # Each retained original pair occurs once in order; dest is in [0, packed_rows).
         # Missing local pairs stay -1. Gather directly into the slot-ordered sum instead
         # of materializing [rows, top_k, D] and a separate tensor for every arithmetic step.
