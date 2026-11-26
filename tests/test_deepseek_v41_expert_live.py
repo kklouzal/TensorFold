@@ -5,7 +5,7 @@ import pytest
 from tensorfold.families.deepseek_v4.cuda.expert_live import LiveExpertPlacement
 from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import PeerRefusal, Phase, Refusal
 from tensorfold.families.deepseek_v4.cuda.expert_transfer import (
-    expert_owner_crossings, local_expert_layout, plan_expert_transfers,
+    expert_groups_changed, expert_owner_crossings, local_expert_layout, plan_expert_transfers,
 )
 
 
@@ -58,6 +58,10 @@ def test_etp2_owner_crossings_are_incident_to_each_individual_moved_route():
     row[1], row[2] = row[2], row[1]  # within-owner reorder
     row[192], row[288] = row[288], row[192]  # independent crossing between groups 2 and 3
     row = tuple(row)
+    assert expert_groups_changed(row, group_slots=96)
+    assert not expert_groups_changed(plan.current[0], group_slots=96)
+    canonical = plan.current[0]
+    assert not expert_groups_changed((canonical[1], canonical[0], *canonical[2:]), group_slots=96)
     for owner in range(4):
         bits = expert_owner_crossings(row, owner=owner, group_slots=96)
         expected = [0, 96] if owner < 2 else [192, 288]
@@ -65,7 +69,7 @@ def test_etp2_owner_crossings_are_incident_to_each_individual_moved_route():
         assert not any(expert_owner_crossings(plan.current[0], owner=owner, group_slots=96))
 
 
-@pytest.mark.parametrize("rank", [0, 4])
+@pytest.mark.parametrize("rank", range(8))
 def test_w1152_owner_tables_only_publish_with_live_apply(monkeypatch, rank):
     import torch
 
@@ -73,7 +77,8 @@ def test_w1152_owner_tables_only_publish_with_live_apply(monkeypatch, rank):
     from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import decode_receipt
 
     _, plan, _, _ = setup_transfer(2)
-    layers = [SimpleNamespace(expert_to_local=None, expert_affected=None) for _ in plan.current]
+    layers = [SimpleNamespace(expert_to_local=None, expert_affected=None, expert_groups_changed=False)
+              for _ in plan.current]
     stream = SimpleNamespace(synchronize=lambda: None)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _device: stream)
     carrier = (16, 16, rank % 2 * 128, ((1152, 1320), (1152, 1320), (5120, 330)))
@@ -91,22 +96,27 @@ def test_w1152_owner_tables_only_publish_with_live_apply(monkeypatch, rank):
     def capture():
         assert engine.graphs is None
         bits = layers[0].expert_affected
-        observations.append([] if bits is None else bits.nonzero().flatten().tolist())
+        local_moves = [] if bits is None else bits.nonzero().flatten().tolist()
+        observations.append((layers[0].expert_groups_changed, local_moves))
+        assert all(not layer.expert_groups_changed and layer.expert_affected is None for layer in layers[1:])
         engine.graphs = object()
 
     engine.recapture_expert_graphs = capture
-    desired = tuple(e for row in plan.proposed for e in row)
+    canonical = plan.current[1]
+    within = (canonical[1], canonical[0], *canonical[2:])
+    proposed = (plan.proposed[0], within, *plan.proposed[2:])
+    desired = tuple(e for row in proposed for e in row)
     ready = live.handle(Phase.READY, 0, 1, 1, desired)
     assert decode_receipt(ready).refusal == Refusal.NONE
-    assert not transfers and layers[0].expert_affected is None
+    assert not transfers and layers[0].expert_affected is None and not layers[0].expert_groups_changed
     live.handle(Phase.ABORTED, 0, 1, 1, ())
-    assert live.prepared is None and layers[0].expert_affected is None
-    for epoch, placement in enumerate((plan.proposed, plan.current), 1):
+    assert live.prepared is None and layers[0].expert_affected is None and not layers[0].expert_groups_changed
+    for epoch, placement in enumerate((proposed, plan.current), 1):
         ids = tuple(e for row in placement for e in row)
         live.handle(Phase.READY, epoch - 1, epoch, epoch + 1, ids)
         live.handle(Phase.APPLIED, epoch - 1, epoch, epoch + 1, ())
         assert live.epoch == epoch and live.placement == placement
-    assert observations == [([0, 96] if rank == 0 else []), []]
+    assert observations == [(True, [0, 96] if rank < 4 else []), (False, [])]
     assert transfers == ["apply", "apply"] and all(layer.expert_affected is None for layer in layers)
 
 

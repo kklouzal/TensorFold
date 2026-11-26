@@ -530,6 +530,7 @@ class Layer:
     has_indexer: bool = False
     expert_to_local: object = None   # optional int32[E], -1 for a global expert owned by another group
     expert_affected: object = None   # optional uint8[E], moved logical experts touching this rank's group
+    expert_groups_changed: bool = False  # global ownership change for ETP2 SP, independent of local group
 
 
 @dataclass
@@ -591,7 +592,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None, w115
     scratch = dense.Scratch(device)
     group = lambda *members: dense.Group(members, scratch)   # noqa: E731
     if expert_placement is not None:
-        from .expert_transfer import expert_owner_crossings, local_expert_layout
+        from .expert_transfer import expert_groups_changed, expert_owner_crossings, local_expert_layout
 
         group_slots = g.experts // (TP // L.etp)
     out = []
@@ -632,6 +633,8 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None, w115
         placement = {}
         if expert_placement is not None:
             row = expert_placement[i]
+            if L.etp == 2:
+                ly.expert_groups_changed = expert_groups_changed(row, group_slots=group_slots)
             if w1152_c1_fp32:
                 affected = expert_owner_crossings(row, owner=L.g, group_slots=group_slots)
                 if any(affected):

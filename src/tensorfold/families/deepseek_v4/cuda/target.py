@@ -471,7 +471,9 @@ class Target:
         padded_rows = None
         if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
             if (self.fp32_sp and shard is not None and image is None
-                    and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens):
+                    and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens
+                    and (self.w.expert_tensor_parallel_size != 2 or ly.expert_groups_changed)):
+                # All ETP2 ranks use the same placement-row predicate, including groups that did not move.
                 padded_rows = shard.size * 8
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,

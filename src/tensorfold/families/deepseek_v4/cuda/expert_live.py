@@ -15,7 +15,9 @@ from .expert_rebalance_wire import (
     placement_from_ids,
     validate_receipts,
 )
-from .expert_transfer import ExpertTransferPlan, expert_owner_crossings, local_expert_layout, plan_expert_transfers
+from .expert_transfer import (
+    ExpertTransferPlan, expert_groups_changed, expert_owner_crossings, local_expert_layout, plan_expert_transfers,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +136,8 @@ class LiveExpertPlacement:
         torch.cuda.current_stream(engine.comm.device).synchronize()
         engine.comm.check()
         for number, (layer, row) in enumerate(zip(engine.w.layers, pending.plan.proposed, strict=True)):
+            if pending.plan.etp == 2:
+                layer.expert_groups_changed = expert_groups_changed(row, group_slots=pending.plan.group_slots)
             if pending.affected_tables:
                 layer.expert_affected = pending.affected_tables[number]
             layout = local_expert_layout(row, owner=engine.w.group, group_slots=pending.plan.group_slots)

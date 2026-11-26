@@ -6,6 +6,11 @@ from dataclasses import dataclass
 Placement = tuple[tuple[int, ...], ...]
 
 
+def expert_groups_changed(row: tuple[int, ...], *, group_slots: int) -> bool:
+    """Does any expert in this validated layer row live outside its canonical group?"""
+    return any(slot // group_slots != expert // group_slots for slot, expert in enumerate(row))
+
+
 def expert_owner_crossings(row: tuple[int, ...], *, owner: int, group_slots: int) -> list[bool]:
     """Logical experts moved into or out of this group in an already validated placement."""
     affected = [False] * len(row)
