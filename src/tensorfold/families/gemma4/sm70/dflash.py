@@ -19,6 +19,7 @@ import torch
 
 from ..dflash_metadata import checked_headers
 from .target import CHUNK, DECODE_ROWS, ring_restore, ring_snapshot
+from .rings import SlidingRings
 
 # Sliding drafter layers' ring rows: window (2048) + the target's prompt rows (3,072 at the default 1,024), a multiple
 # of the 256-key chunk: a prompt chunk containing a kept point leaves the window behind it in the ring (prefix
@@ -26,7 +27,8 @@ from .target import CHUNK, DECODE_ROWS, ring_restore, ring_snapshot
 
 
 class DFlash:
-    def __init__(self, draft_dir, target, *, context: int, block: int, bits: int = 8, slots: int = 1):
+    def __init__(self, draft_dir, target, *, context: int, block: int, bits: int = 8, slots: int = 1,
+                 physical_slots: int | None = None):
         from tensorfold.cuda.direct_read import SafeTensors
         from tensorfold.tensor_file import checkpoint_path
 
@@ -104,25 +106,15 @@ class DFlash:
         self.ring = -(-(cfg.sliding_window + max(block, target.prompt_rows)) // CHUNK) * CHUNK
         self.alloc = target.alloc
         self.slots = slots
-        # per layer: (k, v, positions) ring views [slots, self.ring, d] of stacked sliding tensors, or None (full layers,
-        # attached per slot)
-        sliding = [layer["sliding"] for layer in self.layers]
-        self.ring_k = torch.zeros((sum(sliding), slots, self.ring, d), dtype=torch.float16, device=dev)
-        self.ring_v = torch.zeros_like(self.ring_k)
-        self.ring_p = torch.full((sum(sliding), slots, self.ring), -1, dtype=torch.int32, device=dev)
+        self.sliding = tuple(layer["sliding"] for layer in self.layers)
+        sliding_layers = tuple(i for i, sliding in enumerate(self.sliding) if sliding)
+        self.sliding_rings = SlidingRings(sliding_layers, len(self.layers), slots, self.ring, d, dev,
+                                          physical_slots=physical_slots)
+        self.ring_k, self.ring_v, self.ring_p = (self.sliding_rings.keys, self.sliding_rings.values,
+                                                self.sliding_rings.positions)
+        self.k_tab, self.v_tab, self.p_tab = self.sliding_rings.tables
+        self._fixed_rings = physical_slots is None
         self.window = cfg.sliding_window
-        self.rings, j = [], 0
-        for flag in sliding:
-            self.rings.append((self.ring_k[j], self.ring_v[j], self.ring_p[j]) if flag else None)
-            j += flag
-        self.k_tab = torch.zeros((len(self.layers), slots), dtype=torch.int64, device=dev)
-        self.v_tab = torch.zeros_like(self.k_tab)
-        self.p_tab = torch.zeros_like(self.k_tab)
-        for i, ring in enumerate(self.rings):
-            if ring is not None:
-                for s in range(slots):
-                    self.k_tab[i, s], self.v_tab[i, s], self.p_tab[i, s] = (ring[0][s].data_ptr(),
-                                                                         ring[1][s].data_ptr(), ring[2][s].data_ptr())
         self.full = [None] * slots
         self.mask_id = cfg.mask_id
         self._f32 = {}
@@ -159,20 +151,21 @@ class DFlash:
 
     def token_bytes(self) -> int:
         """Linear (full-attention) cache bytes one token position adds to a slot."""
-        return sum(ring is None for ring in self.rings) * 2 * self.d * 2
+        return self.sliding.count(False) * 2 * self.d * 2
 
     def snapshot_bytes(self) -> int:
         return self.ring_k.shape[0] * (self.window + 1) * self.d * 2 * 2
 
     def _bind(self, slot, t):
         self.full[slot] = t
-        for j, i in enumerate(i for i, ring in enumerate(self.rings) if ring is None):
+        for j, i in enumerate(i for i, sliding in enumerate(self.sliding) if not sliding):
             self.k_tab[i, slot], self.v_tab[i, slot] = t[j, 0].data_ptr(), t[j, 1].data_ptr()
 
     def attach(self, slot: int, capacity: int):
-        full = sum(ring is None for ring in self.rings)
+        full = self.sliding.count(False)
         self._bind(slot, torch.zeros((full, 2, capacity, self.d), dtype=torch.float16, device=self.device))
-        self.ring_p[:, slot].fill_(-1)
+        if self._fixed_rings:
+            self.sliding_rings.clear(slot)
 
     def grow(self, slot: int, capacity: int, rows: int):
         old = self.full[slot]
@@ -181,8 +174,8 @@ class DFlash:
         self._bind(slot, t)
 
     def detach(self, slot: int):
-        for i, ring in enumerate(self.rings):
-            if ring is None:
+        for i, sliding in enumerate(self.sliding):
+            if not sliding:
                 self.k_tab[i, slot] = self.v_tab[i, slot] = 0
         self.full[slot] = None
 
@@ -238,10 +231,10 @@ class DFlash:
             # qkv_prep reads the actual row stride. Hq0 writes only K/V caches,
             # so this slice can also serve as its unused qout without materializing it.
             kv = projected[:, i * 2 * d:(i + 1) * 2 * d]
-            ring = self.rings[i]
+            sliding = self.sliding[i]
             self.ext.qkv_prep(kv, rows, 0, d, 2, layer["q_norm"], layer["k_norm"], self.inv_freq, lay.row_pos,
                               lay.row_slot, kv, self.k_tab[i], self.v_tab[i],
-                              None if ring is None else self.p_tab[i], 0 if ring is None else self.ring, self.cfg.eps, 0)
+                              self.p_tab[i] if sliding else None, self.ring if sliding else 0, self.cfg.eps, 0)
 
     # ------------------------------------------------------------------------------------------- proposals
     @torch.inference_mode()
@@ -255,16 +248,16 @@ class DFlash:
         x = torch.empty((rows, cfg.hidden), dtype=torch.float32, device=self.device)
         ext.embed(ids, rows, self.t.w.embed, cfg.hidden, 1.0, x)
         for i, layer in enumerate(self.layers):
-            ring = self.rings[i]
+            sliding = self.sliding[i]
             h = self._rms(x, layer["in_norm"])
             qkv = self._linear(h, layer["qkv"], f"qkv{i}")
             q = torch.empty((rows, H, d), dtype=torch.float16, device=self.device)
             ext.qkv_prep(qkv, rows, H, d, 2, layer["q_norm"], layer["k_norm"], self.inv_freq, lay.row_pos,
-                         lay.row_slot, q, self.k_tab[i], self.v_tab[i], None if ring is None else self.p_tab[i],
-                         0 if ring is None else self.ring, cfg.eps, 0)
+                         lay.row_slot, q, self.k_tab[i], self.v_tab[i], self.p_tab[i] if sliding else None,
+                         self.ring if sliding else 0, cfg.eps, 0)
             att = torch.empty((rows, H * d), dtype=torch.float32, device=self.device)
-            self.t._attention(q, lay, H, d, self.k_tab[i], self.v_tab[i], None if ring is None else self.p_tab[i],
-                              self.alloc if ring is None else self.ring, cfg.sliding_window if layer["sliding"] else 0,
+            self.t._attention(q, lay, H, d, self.k_tab[i], self.v_tab[i], self.p_tab[i] if sliding else None,
+                              self.ring if sliding else self.alloc, cfg.sliding_window if sliding else 0,
                               att, noncausal=not layer["causal"], scale=d ** -0.5)
             x = x + self._reduce(self._linear(att, layer["o"], f"o{i}"), "dflash_o")
             h = self._rms(x, layer["post_norm"])

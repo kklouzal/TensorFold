@@ -20,6 +20,7 @@ import torch
 
 from tensorfold.cuda.sm70.gemma4_native import extension
 from ..cuda.weights import TAP_LAYERS
+from .rings import SlidingRings
 
 DECODE_ROWS = 16
 PROMPT_ROWS = 1024          # default rows of one prompt forward (`serve --prefill-rows`; sliding ring = window + rows)
@@ -176,8 +177,8 @@ def ring_slot_bytes(weights, rows: int = PROMPT_ROWS) -> int:
 
 
 class Pool:
-    """Every KV slot's caches on this rank. Sliding-window rings exist for every slot from startup ([layers, slots,
-    ring, head_dim], ring positions -1 when empty; every sliding layer of a slot holds the same positions);
+    """Every KV slot's caches on this rank. Sliding-window rings are physical banks leased to admitted slots
+    and indexed through stable logical address tables. Their positions are -1 when empty;
     full-attention caches are attached per stream with the capacity it may reach. Native kernels address slot
     caches through per-layer int64 address tables; a detached slot's entries are zero and no layout names it.
 
@@ -189,29 +190,24 @@ class Pool:
     Full caches hold FP16 rows or, with a quantized ``target.kv_format``, uint8 rows of ``kv_row_bytes`` (codes and
     scales together, so attach/grow/copy/host-tier copies stay row slices); rings and snapshots stay FP16."""
 
-    def __init__(self, target, slots: int):
+    def __init__(self, target, slots: int, *, physical_slots: int | None = None):
         c, dev = target.c, target.device
         self.target, self.slots = target, slots
         self.fmt = KV_FORMATS[target.kv_format]
         self.row = kv_row_bytes(self.fmt, c.global_head_dim)
         sliding = [layer.sliding for layer in target.w.layers]
         n = sum(sliding)
-        self.ring_k = torch.zeros((n, slots, target.ring, c.head_dim), dtype=torch.float16, device=dev)
-        self.ring_v = torch.zeros_like(self.ring_k)
-        self.ring_p = torch.full((n, slots, target.ring), -1, dtype=torch.int32, device=dev)
-        self.sk, self.sv, self.sp = list(self.ring_k.unbind(0)), list(self.ring_v.unbind(0)), list(self.ring_p.unbind(0))
-        self.sk_tab = self._table(self.sk)
-        self.sv_tab = self._table(self.sv)
-        self.sp_tab = self._table(self.sp)
+        self.sliding_rings = SlidingRings(tuple(range(n)), n, slots, target.ring, c.head_dim, dev,
+                                          physical_slots=physical_slots)
+        self.ring_k, self.ring_v, self.ring_p = (self.sliding_rings.keys, self.sliding_rings.values,
+                                                self.sliding_rings.positions)
+        self.sk_tab, self.sv_tab, self.sp_tab = self.sliding_rings.tables
+        self._fixed_rings = physical_slots is None
         self.full_layers = sum(1 for s in sliding if not s)
         self.fk_tab = torch.zeros((self.full_layers, slots), dtype=torch.int64, device=dev)
         self.fv_tab = torch.zeros_like(self.fk_tab)
         self.full = [None] * slots
         self.capacity = [0] * slots
-
-    def _table(self, tensors):
-        return torch.tensor([[t[s].data_ptr() for s in range(self.slots)] for t in tensors], dtype=torch.int64,
-                            device=self.target.device)
 
     def token_bytes(self) -> int:
         """Full-attention cache bytes one token position adds to a slot."""
@@ -234,12 +230,12 @@ class Pool:
         self.fv_tab[:, slot].copy_(torch.tensor([t[i, 1].data_ptr() for i in range(self.full_layers)]))
 
     def attach(self, slot: int, capacity: int):
-        """Allocate (zeroed: masked keys of a visited chunk must be finite) full caches for ``capacity`` rows and
-        empty the slot's rings: a new sequence."""
+        """Allocate zeroed full caches. The serving owner leases its sliding rings separately."""
         if capacity % CHUNK:
             raise ValueError("a KV slot's capacity must be a multiple of the attention chunk")
         self._bind(slot, self._full(capacity))
-        self.ring_p[:, slot].fill_(-1)
+        if self._fixed_rings:
+            self.sliding_rings.clear(slot)
 
     def grow(self, slot: int, capacity: int, rows: int):
         """Reallocate the slot's full caches for ``capacity`` rows keeping rows [0, ``rows``) (rings untouched)."""
@@ -270,7 +266,7 @@ class Pool:
 
 class Target:
     def __init__(self, weights, comm, *, context: int, slots: int = 1, kv_format: str = "fp16",
-                 prompt_rows: int = PROMPT_ROWS):
+                 prompt_rows: int = PROMPT_ROWS, physical_slots: int | None = None):
         if kv_format not in KV_FORMATS:
             raise ValueError(f"Gemma 4 SM70 full-attention KV formats: {', '.join(KV_FORMATS)}")
         self.kv_format = kv_format
@@ -305,7 +301,7 @@ class Target:
         # fused router: one last-block counter per 2-row tile (zeroed; each tile's last block resets its own), for
         # up to 32 streams x 16-row blocks
         self.router_counter = torch.zeros(256, dtype=torch.int32, device=self.device)
-        self.pool = Pool(self, slots)
+        self.pool = Pool(self, slots, physical_slots=physical_slots)
         # layer -> its index among the sliding (ring) or the full-attention layers (address tables)
         self._layer_index, counts = [], [0, 0]
         for layer in weights.layers:

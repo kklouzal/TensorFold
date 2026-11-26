@@ -7,6 +7,7 @@ import torch
 from tensorfold.families.gemma4.sm70.engine import Decoder, Gemma4SM70Engine, SAFETY
 from tensorfold.families.gemma4.sm70 import ops, prefix_host
 from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND
+from tensorfold.families.gemma4.sm70.rings import RingLeases, SlidingRings
 from tests.test_gemma4_sm70_prefix import FakeEngine, Owner, SNAP, TOKEN, fill, finish, stream
 
 
@@ -99,7 +100,7 @@ def test_prefix_retirement_refuses_inconsistent_ledger_before_any_effect(monkeyp
     assert engine.ops == before
 
 
-def make_rank(graphs=True):
+def make_rank(graphs=True, leased=False):
     class Graph:
         def __init__(self, shape):
             self.gather_all = shape[0] == 1
@@ -109,16 +110,25 @@ def make_rank(graphs=True):
             self.full_rows = object() if self.gather_all else None
 
     rank = Gemma4SM70Engine.__new__(Gemma4SM70Engine)
-    rank.part, rank.pad, rank.graphs = None, 2, graphs
+    rank.part, rank.pad, rank.graphs = None, 4 if leased else 2, graphs
     rank.streams = 2
+    rank.ring_leases = RingLeases(rank.streams, rank.pad) if leased else None
+
+    def make_cache():
+        physical_slots = rank.streams + 1 if leased else None
+        rings = SlidingRings((0,), 1, rank.pad + 1, 2, 1, "cpu", physical_slots=physical_slots)
+        rings.positions.zero_()
+        return SimpleNamespace(capacity=[0] * rank.pad + [8], full=[None] * rank.pad + [torch.ones(4)],
+                               sliding_rings=rings)
+
     rank.expert_memory_sample = lambda *args, **kwargs: None
     rank.comm = SimpleNamespace(check=lambda: None)
     rank.host_layout, rank.host_extents = {0: "old snapshot"}, {1: "old extent"}
     rank.snaps = {}
-    rank.target = SimpleNamespace(device=torch.device("cpu"), frozen=graphs, pool=SimpleNamespace(
-        capacity=[0, 0, 8], full=[None, None, torch.ones(4)], ring_p=torch.zeros((1, 3, 2)),
-    ))
-    rank.head = SimpleNamespace(full=[None, None, torch.ones(4)], ring_p=torch.zeros((1, 3, 2)))
+    rank.target = SimpleNamespace(device=torch.device("cpu"), frozen=graphs, pool=make_cache())
+    rank.head = make_cache()
+    if leased:
+        rank._bind_rings(rank.pad, rank.ring_leases.physical(rank.pad))
     rank.shapes = {(mode, count): Graph((mode, count)) for mode in (1, 2, 3) for count in (1, 2)}
     rank.budget, rank.limit, rank.costs = 1000, 1024, {"old": 5}
     rank.warm_layer_ms = [0.1, 0.2]
@@ -127,9 +137,13 @@ def make_rank(graphs=True):
 
 
 @pytest.mark.parametrize("graphs", [False, True])
-def test_placement_refresh_keeps_pad_storage_and_original_decode_owners(monkeypatch, graphs):
-    rank = make_rank(graphs)
-    pad = (rank.target.pool.full[rank.pad], rank.head.full[rank.pad])
+@pytest.mark.parametrize("leased", [False, True])
+def test_placement_refresh_keeps_pad_storage_and_original_decode_owners(monkeypatch, graphs, leased):
+    rank = make_rank(graphs, leased)
+    caches = (rank.target.pool, rank.head)
+    pad = tuple(cache.full[rank.pad] for cache in caches)
+    pad_lane = rank.streams if leased else rank.pad
+    tables = [(table, table.clone()) for cache in caches for table in cache.sliding_rings.tables]
 
     def unexpected_capture():
         pytest.fail("live placement should retain the original decode captures")
@@ -137,11 +151,12 @@ def test_placement_refresh_keeps_pad_storage_and_original_decode_owners(monkeypa
     monkeypatch.setattr(rank, "_capture_decode_graphs", unexpected_capture)
 
     def warm():
-        for current, cache in zip(pad, (rank.target.pool, rank.head), strict=True):
+        for current, cache in zip(pad, caches, strict=True):
             assert cache.full[rank.pad] is current
             assert not torch.count_nonzero(current)
-            assert torch.all(cache.ring_p[:, rank.pad] == -1)
-            assert not torch.count_nonzero(cache.ring_p[:, :rank.pad])
+            positions = cache.sliding_rings.positions
+            assert torch.all(positions[:, pad_lane] == -1)
+            assert not torch.count_nonzero(positions[:, :pad_lane])
         assert rank.target.frozen is graphs
         return 64
 
@@ -155,6 +170,7 @@ def test_placement_refresh_keeps_pad_storage_and_original_decode_owners(monkeypa
     assert not rank.host_layout and not rank.host_extents
     owners = {key: (shape, shape.graph, shape.out, shape.local, shape.full_rows) for key, shape in rank.shapes.items()}
     rank.refresh_expert_decode()
+    assert all(torch.equal(table, original) for table, original in tables)
     assert all((shape, shape.graph, shape.out, shape.local, shape.full_rows) == owners[key]
                for key, shape in rank.shapes.items())
     assert rank.budget == 1000 and rank.limit == 1024 and received == [(64, "decode-refreshed")]
@@ -227,3 +243,15 @@ def test_placement_fence_and_local_retirement_fail_closed_on_live_state(monkeypa
             rank.release_expert_host_prefixes()
         assert rank.host_extents and rank.host_layout
         stash[0] = None
+
+
+def test_live_placement_refuses_a_sliding_lease_even_without_linear_cache():
+    rank = make_rank(leased=True)
+    slot = rank.pad - 1
+    rank._bind_rings(slot, rank.ring_leases.bind(slot))
+    with pytest.raises(RuntimeError, match="active sliding KV bank"):
+        rank.release_expert_host_prefixes()
+    assert rank.host_extents and rank.host_layout
+    rank._release_rings(slot)
+    rank.release_expert_host_prefixes()
+    assert not rank.host_extents and not rank.host_layout

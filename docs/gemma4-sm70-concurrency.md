@@ -76,11 +76,15 @@ neither borrows nor keeps. Usage reports the reused tokens as `prompt_tokens_det
   out when the prefill reaches the point (before the next chunk). The drafter ring is 3,072 rows at the default (window 2,048 +
   one chunk) so a chunk never overwrites the window behind the prompt end. Every prompt row feeds the drafter, so a
   kept point serves later drafting requests.
-- Slots: `--parallel` live streams plus slots for idle kept conversations (plus one padding slot); each slot's
-  rings exist from startup. By default all slots' target rings take 1/16 of the device memory free after the
-  weights (the smallest rank's count, at least `max(8, --parallel)` kept): 26 kept-conversation slots at
-  `--parallel 8` on 32 GB V100s, 33 at `--parallel 1` (measured startup lines). A fork copies the full-cache rows below the point and restores the
-  snapshot; a resume in place restores the snapshot. A slot whose capacity is too small grows by copying its rows.
+- Slots: `--parallel` live streams plus slots for idle kept conversations and one padding slot. The leased-ring
+  candidate allocates physical banks for the admitted streams and padding. Kept conversations retain linear
+  caches and snapshots. The keep-slot sizing estimate still uses 1/16 of free memory for the equivalent target
+  rings, agreed on the smallest rank, with at least `max(8, --parallel)` kept. A fork copies the full-cache rows
+  below the point and restores its snapshot into an admitted bank. A resume in place also restores the snapshot.
+  A slot whose capacity is too small grows by copying its linear cache rows.
+- Live expert placement with leased rings fences work on every rank and requires all request banks to have been
+  returned before moving weights. The decode graphs keep their logical pointer tables. Post-move warmup clears the
+  permanently bound physical padding bank for the target and drafter. The combined path awaits native qualification.
 - Memory: attached full caches and snapshots are charged to the KV budget. A request that needs room first releases
   free slots' caches, then evicts the least valuable idle chains; it waits only for memory live streams hold.
 - Host tier (`--prefix-host-bytes`; on by default since 2026-11-19: 64 GiB across the ranks, at most a quarter of
@@ -92,11 +96,19 @@ neither borrows nor keeps. Usage reports the reused tokens as `prompt_tokens_det
 
 ## Memory
 
-Per rank, every slot (live, kept and padding) has FP16 sliding-window rings from startup, for every `--kv-dtype`:
+The physical sliding-window banks stay FP16 for every `--kv-dtype`. At the default prompt chunk size, one
+target and DFlash bank has 58,974,208 bytes of K/V and position storage per rank:
 
-- target: 25 layers × 2,048 rows (window 1,024 + one 1,024-row chunk) × 256 × FP16 × K/V = 50 MiB;
+- target: 25 layers × 2,048 rows (window 1,024 + one 1,024-row chunk) × 256 × FP16 × K/V plus positions = 50.20 MiB;
 - drafter sliding layers: 4 × 3,072 rows (window 2,048 + one chunk) × 128 × FP16 × K/V + positions = 6.0 MiB (rings
   replace the earlier full-context linear caches). Both grow with `--prefill-rows`.
+
+The measured predecessor's Q4, ETP4, 16-lane profile kept 18 idle slots. With its same logical slot count,
+leasing 17 physical banks instead of 35 removes 1,012.36 MiB/rank of ring payload before pointer metadata
+and allocator rounding. The candidate keeps the original ring modulus and attention split order. Graphs
+use the same logical pointer tables, and the serving stream orders table updates and retirement scrubs
+behind former borrowers. Explicit zero kept slots retain the original direct ring ownership. Native graph,
+capacity, throughput and quality qualification remain pending.
 
 A stream's full-attention caches are allocated (zeroed) at admission with capacity
 `min(context, prompt + max_tokens + block)` rounded to 256 rows, and freed when it finishes:
@@ -120,9 +132,8 @@ larger than the whole budget is refused.
 | 131,072 + 4,096 | 1,386 | 747 | 16 | 31 |
 | 262,144 | 2,688 | 1,448 | 8 | 16 |
 
-Stream counts are for the 22.82 GiB budget measured at startup with `--parallel 8`, the full 262,144-token
-context and 26 kept-conversation slots (rings are allocated at startup, outside the budget; 32 is the stream
-limit). The server prints its own budget and slot count at startup.
+Stream counts are for the historical all-slot-ring build's measured 22.82 GiB budget at `--parallel 8`, the full
+262,144-token context and 26 kept-conversation slots. The server prints its own budget and slot count at startup.
 
 Only the full-attention caches are quantized. Quantizing the rings as well (measured, not adopted) would halve their
 50 MiB/slot target share but decoded 1-10% slower at C1-C8 (3 runs vs 1, 2026-11-20): every token reads the

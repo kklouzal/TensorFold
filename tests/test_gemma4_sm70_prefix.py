@@ -22,6 +22,7 @@ class FakeEngine:
         self.token_bytes = TOKEN
         self.ops = []
         self.snaps = set()
+        self.leased = set()
         self.host_slab = None                        # the tests stub the pinned slab copies
 
     def slot_bytes(self, capacity):
@@ -29,12 +30,18 @@ class FakeEngine:
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
         self.ops.append((op, a, b, c))
-        if op == ops.OP_SNAP:
+        if op == ops.OP_RING_BIND:
+            assert a not in self.leased
+            self.leased.add(a)
+        elif op == ops.OP_RING_RELEASE:
+            self.leased.remove(a)
+        elif op == ops.OP_SNAP:
+            assert a in self.leased or not self.keep_slots
             self.snaps.add(c)
         elif op == ops.OP_DROP:
             self.snaps.remove(a)
         elif op == ops.OP_RESTORE:
-            assert b in self.snaps
+            assert (a in self.leased or not self.keep_slots) and b in self.snaps
         elif op == ops.OP_HSPILL:
             assert all(sid in self.snaps for sid in ids[1:1 + ids[0]])
         elif op == ops.OP_HRESTORE:                  # d (entry snapshot index, new id) pairs, c row copies
@@ -108,6 +115,7 @@ def test_extension_resumes_at_aligned_boundary_and_exact_repeat_uses_prompt_end(
     fill(o, a)
     assert o.held == ledger(o)
     finish(o, a)
+    assert not e.leased and o.kept
     b = stream(list(range(2600)) + [7, 8, 9])       # extends a's exact end: resumes at the boundary below it
     o.place(b, 4096, True)
     assert b.cached == 2048 and b.head is None and o.prefix_counters["resume_tokens"] == 2048
@@ -129,7 +137,20 @@ def test_short_extension_without_boundary_starts_cold_in_place():
     finish(o, a)
     b = stream(list(range(600)) + [1])
     o.place(b, 1024, True)
-    assert b.cached == 0 and e.ops[-1][0] == ops.OP_ATTACH      # rings emptied, rows rewritten identically
+    assert b.cached == 0 and e.ops[-1][0] == ops.OP_RING_BIND  # fresh sliding lease keeps the linear allocation
+
+
+def test_no_kept_slots_preserves_direct_ring_admission_and_retirement():
+    e = FakeEngine(budget=10**9, keep_slots=0)
+    o = Owner(e)
+    a = stream(range(600))
+    o.place(a, 1024, True)
+    fill(o, a)
+    finish(o, a)
+    b = stream([*a.prompt, 1])
+    o.place(b, 1024, True)
+    assert b.cached == 0 and e.ops[-1][0] == ops.OP_ATTACH
+    assert not e.leased and not any(code in (ops.OP_RING_BIND, ops.OP_RING_RELEASE) for code, *_ in e.ops)
 
 
 def test_message_points_and_no_reuse():
@@ -173,7 +194,7 @@ def test_live_streams_holding_memory_wait():
     o.filling.append(a)                              # live: its memory cannot be taken
     with pytest.raises(NoRoom):
         o.place(stream([3] * 600), 1024, True)
-    assert o.held == ledger(o)
+    assert o.held == ledger(o) and e.leased == {a.slot}
 
 
 def test_host_tier_spills_evicted_chain_and_restores_it(monkeypatch):
