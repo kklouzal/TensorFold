@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import torch
 
-from tensorfold.cuda.expert_transfer import local_expert_layout
 from tensorfold.families.gemma4.sm70.weights import Packed, expert_slice
 
 
@@ -31,7 +30,7 @@ def carrier_planes(layer):
 def weights_for(rank, etp, placement, device, *, hidden=32):
     config = SimpleNamespace(hidden=hidden, moe_width=704, experts=128, layers=len(placement))
     first, slots, _, width = expert_slice(config.experts, config.moe_width, rank, etp)
-    owner, lane = divmod(rank, etp)
+    lane = rank % etp
 
     def packed(experts, layer, projection, n, k):
         tags = torch.tensor(experts, dtype=torch.int32) * 17 + lane * 23 + layer * 19 + projection * 31
@@ -49,8 +48,8 @@ def weights_for(rank, etp, placement, device, *, hidden=32):
     layers = []
     for i, row in enumerate(placement):
         selected = row[first:first + slots]
-        layout = local_expert_layout(row, owner=owner, group_slots=slots)
-        mapping = None if layout is None else torch.tensor(layout[1], dtype=torch.int32, device=device)
+        inverse = [selected.index(expert) if expert in selected else -1 for expert in range(config.experts)]
+        mapping = torch.tensor(inverse, dtype=torch.int32, device=device)
         layers.append(SimpleNamespace(experts_gate_up=packed(selected, i, 0, 2 * width, config.hidden),
                                       experts_down=packed(selected, i, 1, config.hidden, width),
                                       expert_to_local=mapping))
@@ -64,7 +63,4 @@ def assert_placement(weights, placement, etp):
     for actual, expected in zip(weights.layers, oracle.layers, strict=True):
         for got, want in zip(carrier_planes(actual), carrier_planes(expected), strict=True):
             assert torch.equal(got.view(torch.uint8), want.view(torch.uint8))
-        if expected.expert_to_local is None:
-            assert actual.expert_to_local is None
-        else:
-            assert torch.equal(actual.expert_to_local, expected.expert_to_local)
+        assert torch.equal(actual.expert_to_local, expected.expert_to_local)

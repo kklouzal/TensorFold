@@ -27,7 +27,7 @@ class _Move:
 class _Prepared:
     placement: Placement
     moves: tuple[_Move, ...]
-    maps: tuple[tuple[int, torch.Tensor | None], ...]
+    maps: tuple[tuple[int, torch.Tensor], ...]
 
 
 def _banks(layer, hidden, width, slots, device):
@@ -53,10 +53,11 @@ class ExpertMover:
     """Hold one preflighted plan and one bounded scratch bank on the rank actor.
 
     Prepare does not mutate loaded state. Before apply, the caller drains all
-    requests, retires every borrower of the old maps and obtains matching all-rank
-    readiness. Apply uses the actor's current stream. The caller must observe that
-    all ranks applied successfully before recapturing graphs or publishing the
-    placement durably. Any failed apply requires retiring the owning cohort.
+    requests, fences every device reader and obtains matching all-rank readiness.
+    Apply uses the actor's current stream and updates the resident route maps
+    without moving their storage. The caller must observe that all ranks applied
+    successfully before serving or publishing placement. A failed apply requires
+    retiring the owning cohort.
     """
 
     def __init__(self, weights, comm, *, etp: int, placement: Placement):
@@ -71,25 +72,27 @@ class ExpertMover:
             raise ValueError("Gemma 4 expert movement must match the loaded rank's expert geometry")
         validate_expert_placement(placement, label="Gemma 4", layers=config.layers, experts=config.experts)
         owner, lane = divmod(rank, etp)
+        maps = []
         for layer, row in zip(weights.layers, placement, strict=True):
-            layout = local_expert_layout(row, owner=owner, group_slots=slots)
+            _, inverse = local_expert_layout(row, owner=owner, group_slots=slots)
             mapping = layer.expert_to_local
-            if layout is None:
-                if mapping is not None:
-                    raise ValueError("Gemma 4 expert movement disagrees with the loaded contiguous route map")
-            elif (not isinstance(mapping, torch.Tensor) or mapping.shape != (config.experts,)
-                  or mapping.device != device or mapping.dtype != torch.int32 or not mapping.is_contiguous()
-                  or mapping.tolist() != layout[1]):
+            if (not isinstance(mapping, torch.Tensor) or mapping.shape != (config.experts,)
+                    or mapping.device != device or mapping.dtype != torch.int32 or not mapping.is_contiguous()
+                    or mapping.is_neg() or mapping.tolist() != inverse):
                 raise ValueError("Gemma 4 expert movement disagrees with the loaded inverse route map")
+            maps.append(mapping)
 
         banks = tuple(_banks(layer, config.hidden, width, slots, device) for layer in weights.layers)
-        spans = sorted((bank.data_ptr(), bank.data_ptr() + bank.numel()) for planes in banks for bank in planes)
+        spans = [(bank.data_ptr(), bank.data_ptr() + bank.numel()) for planes in banks for bank in planes]
+        spans.extend((mapping.data_ptr(), mapping.data_ptr() + mapping.numel() * mapping.element_size())
+                     for mapping in maps)
+        spans.sort()
         if any(end > first for (_, end), (first, _) in zip(spans, spans[1:])):
-            raise ValueError("Gemma 4 expert movement requires disjoint packed carrier storage")
+            raise ValueError("Gemma 4 expert movement requires disjoint packed carriers and route maps")
         sizes = [plane.shape[1] for plane in banks[0]]
         scratch = torch.empty(sum(sizes), dtype=torch.uint8, device=device)
         self._receive = list(scratch.split(sizes))
-        self._comm, self._weights, self._banks = comm, weights, banks
+        self._comm, self._banks, self._maps = comm, banks, tuple(maps)
         self._owner, self._lane, self._slots, self._etp = owner, lane, slots, etp
         self._placement = placement
         self._pending = None
@@ -123,9 +126,8 @@ class ExpertMover:
         stop = start + slots
         for layer, (before, after) in enumerate(zip(plan.current, plan.proposed, strict=True)):
             if before[start:stop] != after[start:stop]:
-                layout = local_expert_layout(after, owner=owner, group_slots=slots)
-                mapping = (None if layout is None else
-                           torch.tensor(layout[1], dtype=torch.int32, device=self._comm.device))
+                _, inverse = local_expert_layout(after, owner=owner, group_slots=slots)
+                mapping = torch.tensor(inverse, dtype=torch.int32, device=self._comm.device)
                 maps.append((layer, mapping))
         self._pending = _Prepared(plan.proposed, tuple(moves), tuple(maps))
         return self._pending
@@ -156,11 +158,14 @@ class ExpertMover:
                 for row, scratch in zip(send, self._receive, strict=True):
                     row.copy_(scratch)
 
-        if self._comm.device.type == "cuda":
-            torch.cuda.current_stream(self._comm.device).synchronize()
+        stream = torch.cuda.current_stream(self._comm.device) if self._comm.device.type == "cuda" else None
+        if stream is not None:
+            stream.synchronize()
         self._comm.check()
         for layer, mapping in prepared.maps:
-            self._weights.layers[layer].expert_to_local = mapping
+            self._maps[layer].copy_(mapping)
+        if stream is not None and prepared.maps:
+            stream.synchronize()  # The completed map bytes are part of the published placement.
         self._placement = prepared.placement
         self._pending = None
         self._poisoned = False

@@ -85,7 +85,7 @@ class Layer:
     experts_down: Packed      # [local experts, hidden, lane width/2]
     router: Any
     norms: dict = field(default_factory=dict)
-    expert_to_local: Any = None  # int32[experts], -1 for a logical expert owned by another EP group
+    expert_to_local: Any = None  # live-mode int32[experts], stable storage, -1 for nonlocal expert IDs
 
 
 @dataclass
@@ -226,12 +226,10 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
         gate_up = pack([part(p + "mlp.gate_proj", rows=(d_off, d_off + d_width)),
                         part(p + "mlp.up_proj", rows=(d_off, d_off + d_width))])
         down = pack([part(p + "mlp.down_proj", cols=(d_off, d_off + d_width))])
-        layout = (None if expert_placement is None else
-                  local_expert_layout(expert_placement[i], owner=rank // etp, group_slots=count))
-        if layout is None:
+        if expert_placement is None:
             selected, expert_to_local = canonical_experts, None
         else:
-            selected, local = layout
+            selected, local = local_expert_layout(expert_placement[i], owner=rank // etp, group_slots=count)
             expert_to_local = torch.tensor(local, dtype=torch.int32, device=dev)
         egu, edown = [], []
         for e in selected:

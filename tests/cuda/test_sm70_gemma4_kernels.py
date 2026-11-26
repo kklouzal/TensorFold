@@ -622,11 +622,10 @@ def test_expert_placement_preserves_logical_routing_and_routed_sum(etp, width, f
     def bank(items, selected):
         return [torch.stack(parts).to(device) for parts in zip(*(items[e] for e in selected), strict=True)]
 
-    def compute(owner, placement, *, capture=False):
+    def compute(owner, placement, *, live=False):
         first = owner * group_slots
-        layout = local_expert_layout(placement, owner=owner, group_slots=group_slots)
-        selected, lookup = ((range(first, first + group_slots), None) if layout is None else layout)
-        mapping = None if lookup is None else torch.tensor(lookup, dtype=torch.int32, device=device)
+        selected, lookup = local_expert_layout(placement, owner=owner, group_slots=group_slots)
+        mapping = torch.tensor(lookup, dtype=torch.int32, device=device) if live else None
         packed_gate, packed_down = bank(gate_up, selected), bank(down, selected)
         ids = torch.empty((rows, slots), dtype=torch.int32, device=device)
         weights = torch.empty((rows, slots), device=device)
@@ -646,7 +645,7 @@ def test_expert_placement_preserves_logical_routing_and_routed_sum(etp, width, f
             ext.w4_expert_down(act, rows, slots, local, weights, *packed_down, hidden, width, partial, hidden)
 
         launch()
-        if capture:
+        if live:
             torch.cuda.synchronize()
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph):
@@ -666,8 +665,11 @@ def test_expert_placement_preserves_logical_routing_and_routed_sum(etp, width, f
     placement = tuple(placement)
     original, original0 = compute(0, current)
     _, original1 = compute(1, current)
-    moved, moved0 = compute(0, placement, capture=True)
-    _, moved1 = compute(1, placement, capture=True)
+    for owner, expected in enumerate((original0, original1)):
+        live_weights, live_original = compute(owner, current, live=True)
+        assert torch.equal(live_weights, original) and torch.equal(live_original, expected)
+    moved, moved0 = compute(0, placement, live=True)
+    _, moved1 = compute(1, placement, live=True)
     assert torch.equal(moved, original)
     assert not torch.equal(original0, moved0)
 

@@ -73,7 +73,9 @@ def test_gemma_loader_uses_placed_ids_and_preserves_packed_lanes(tmp_path, monke
     monkeypatch.setattr(torch.cuda, "synchronize", lambda device: None)
     model = weights.load(tmp_path, rank, device="cpu", expert_tensor_parallel_size=etp, expert_placement=placement)
 
-    assert model.layers[0].expert_to_local is None
+    canonical = model.layers[0].expert_to_local
+    assert canonical.dtype == torch.int32 and canonical.is_contiguous()
+    assert canonical.tolist() == list(range(count)) + [-1] * (experts - count)
     layer = model.layers[1]
     actual_map = layer.expert_to_local.tolist()
     for logical in range(experts):

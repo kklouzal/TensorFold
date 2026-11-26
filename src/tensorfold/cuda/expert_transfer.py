@@ -16,8 +16,6 @@ def local_expert_layout(row: tuple[int, ...], *, owner: int, group_slots: int):
     start = owner * group_slots
     stop = start + group_slots
     selected = row[start:stop]
-    if selected == tuple(range(start, stop)):
-        return None
     inverse = [-1] * len(row)
     for slot, logical in enumerate(selected):
         inverse[logical] = slot

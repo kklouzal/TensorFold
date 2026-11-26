@@ -248,11 +248,8 @@ def test_gemma_geometry_observation_rebalances_every_layer_and_restores_placemen
                 start = owner * slots
                 local = local_expert_layout(row, owner=owner, group_slots=slots)
                 selected = row[start:start + slots]
-                if selected == tuple(range(start, start + slots)):
-                    assert local is None
-                else:
-                    assert local[0] == selected
-                    assert local[1] == [selected.index(e) if e in selected else -1 for e in range(experts)]
+                assert local[0] == selected
+                assert local[1] == [selected.index(e) if e in selected else -1 for e in range(experts)]
         assert history.commit_live_placement(proposal, expected_epoch=0) == 1
         observed = history.snapshot()
     finally:

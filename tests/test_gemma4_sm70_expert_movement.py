@@ -60,6 +60,8 @@ def test_move_cycles_preserve_all_carrier_bytes_and_restore_identity(etp):
     movers = [ExpertMover(rank_weights, network.comm(rank), etp=etp, placement=start)
               for rank, rank_weights in enumerate(weights)]
     addresses = [plane.data_ptr() for rank in weights for layer in rank.layers for plane in carrier_planes(layer)]
+    mappings = [tuple(layer.expert_to_local for layer in rank.layers) for rank in weights]
+    map_addresses = [mapping.data_ptr() for rank in mappings for mapping in rank]
     plan = plan_expert_transfers(start, moved, etp=etp)
     pending = [mover.prepare(plan) for mover in movers]
     for rank in range(8):
@@ -76,6 +78,8 @@ def test_move_cycles_preserve_all_carrier_bytes_and_restore_identity(etp):
         mover.apply(mover.prepare(plan))
         assert mover.placement == plan.proposed
         assert_placement(weights[rank], plan.proposed, etp)
+        assert all(layer.expert_to_local is mapping for layer, mapping in
+                   zip(weights[rank].layers, mappings[rank], strict=True))
 
     with ThreadPoolExecutor(max_workers=8) as workers:
         for step in (plan, plan_expert_transfers(moved, start, etp=etp)):
@@ -84,6 +88,7 @@ def test_move_cycles_preserve_all_carrier_bytes_and_restore_identity(etp):
                 future.result(timeout=15)
     assert any(network.calls) and not network.pending
     assert addresses == [plane.data_ptr() for rank in weights for layer in rank.layers for plane in carrier_planes(layer)]
+    assert map_addresses == [layer.expert_to_local.data_ptr() for rank in weights for layer in rank.layers]
 
 
 def test_preflight_refuses_forged_schedule_and_overlapping_carriers():
@@ -103,15 +108,39 @@ def test_preflight_refuses_forged_schedule_and_overlapping_carriers():
         ExpertMover(weights, comm, etp=etp, placement=start)
 
 
+@pytest.mark.parametrize("corruption", ["missing", "alias", "bank", "stale"])
+def test_mover_requires_valid_disjoint_resident_maps(corruption):
+    etp = 4
+    start, _ = placements(etp)
+    weights = weights_for(0, etp, start, "cpu")
+    first, second = weights.layers
+    if corruption == "alias":
+        second.expert_to_local = first.expert_to_local
+    elif corruption == "bank":
+        saved = first.expert_to_local
+        borrowed = first.experts_gate_up.codes.view(-1)[:saved.numel() * saved.element_size()].view(torch.int32)
+        borrowed.copy_(saved)
+        first.expert_to_local = borrowed
+    elif corruption == "missing":
+        second.expert_to_local = None
+    else:
+        second.expert_to_local[0] = -1
+    error = "disjoint" if corruption in ("alias", "bank") else "loaded inverse route map"
+    with pytest.raises(ValueError, match=error):
+        ExpertMover(weights, Exchange(etp).comm(0), etp=etp, placement=start)
+
+
 def test_failed_post_transfer_check_does_not_publish_map_or_allow_retry():
     etp = 4
     start, _ = placements(etp)
     moved = ((1, 0, *start[0][2:]), start[1])
     weights = weights_for(0, etp, start, "cpu")
     comm = Exchange(etp).comm(0)
+    stable = weights.layers[0].expert_to_local
+    original = stable.clone()
 
     def check():
-        assert weights.layers[0].expert_to_local is None
+        assert weights.layers[0].expert_to_local is stable and torch.equal(stable, original)
         raise RuntimeError("simulated communicator failure")
 
     comm.check = check
@@ -120,7 +149,7 @@ def test_failed_post_transfer_check_does_not_publish_map_or_allow_retry():
     prepared = mover.prepare(plan)
     with pytest.raises(RuntimeError, match="simulated"):
         mover.apply(prepared)
-    assert weights.layers[0].expert_to_local is None
+    assert weights.layers[0].expert_to_local is stable and torch.equal(stable, original)
     with pytest.raises(RuntimeError, match="failed transfer"):
         _ = mover.placement
     with pytest.raises(RuntimeError, match="failed transfer"):
