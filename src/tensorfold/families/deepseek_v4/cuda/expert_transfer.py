@@ -11,6 +11,14 @@ def expert_groups_changed(row: tuple[int, ...], *, group_slots: int) -> bool:
     return any(slot // group_slots != expert // group_slots for slot, expert in enumerate(row))
 
 
+def expert_group_changes(row: tuple[int, ...], *, group_slots: int) -> list[bool]:
+    """Index by logical expert ID, deriving ownership from a validated physical-slot permutation."""
+    moved = [False] * len(row)
+    for slot, expert in enumerate(row):
+        moved[expert] = slot // group_slots != expert // group_slots
+    return moved
+
+
 def local_expert_layout(row: tuple[int, ...], *, owner: int, group_slots: int):
     """Return the local slot order and inverse map for an already validated placement row."""
     start = owner * group_slots

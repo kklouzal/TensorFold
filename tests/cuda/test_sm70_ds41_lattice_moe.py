@@ -205,6 +205,18 @@ def test_lattice_down_fragments_exact_banks_and_output(ops, kind):
             for fragment in alternatives:
                 got = lat.experts(x, ids, p, gate, up, fragment, kind, kind, left, workspace, fragment_down=True)
                 assert torch.equal(got.view(torch.int16), out.view(torch.int16)), (kind, left, m, fragment.shape[-1])
+            if rank == 2 and m == 1025:
+                keep = (torch.arange(m, device=x.device) % 2).to(torch.uint8)
+                raw = lat.experts(x, ids, p, gate, up, alternatives[0], kind, kind, left, workspace,
+                                  fragment_down=True, fp32_sp_rows=1032)
+                mixed = lat.experts(x, ids, p, gate, up, alternatives[0], kind, kind, left, workspace,
+                                    fragment_down=True, fp32_sp_rows=1032, retain_fp32=keep)
+                expected = torch.where(keep[:, None] != 0, raw[:m], out.float())
+                assert torch.equal(mixed[:m].view(torch.int32), expected.view(torch.int32))
+                assert torch.any(mixed[:m] != out.float()) and not mixed[m:].view(torch.int32).any()
+                with pytest.raises(ValueError, match="disjoint from Lattice scratch"):
+                    lat.experts(x, ids, p, gate, up, alternatives[0], kind, kind, left, workspace,
+                                fragment_down=True, fp32_sp_rows=1032, retain_fp32=workspace.banks["gu"][8:8 + m])
     workspace.check()
 
 
@@ -416,3 +428,32 @@ def test_lattice_fp32_sp_combine_preserves_order_and_valid_rows(ops):
     alias = down.view(torch.float32).view(-1, hidden)[:tokens]
     with pytest.raises(RuntimeError, match="disjoint inputs and output"):
         ext.combine_fp32_sp(down, inverse, valid, alias)
+
+
+def test_lattice_fp32_sp_rounds_only_unaffected_rows(ops):
+    lat, _, _ = ops
+    ext = lat.extension()
+    tokens, hidden, top = 1024, 5120, 6
+    routes = tokens * top
+    down = torch.empty(routes, hidden, dtype=torch.float16, device="cuda")
+    down[0].fill_(1.0)
+    down[1].fill_(2**-11)
+    valid = torch.tensor([2], device="cuda", dtype=torch.int32)
+    inverse = torch.full((tokens, top), 2, dtype=torch.int32, device="cuda")
+    inverse[:, :2] = torch.arange(2, dtype=torch.int32, device="cuda")
+    inverse[-1].fill_(2)  # No initialized route may be read on the dropped row.
+    keep = (torch.arange(tokens, device="cuda") % 2).to(torch.uint8)
+    unrounded = torch.empty(tokens, hidden, dtype=torch.float32, device="cuda")
+    mixed = torch.empty_like(unrounded)
+    half = torch.empty(tokens, hidden, dtype=torch.float16, device="cuda")
+    ext.combine_fp32_sp(down, inverse, valid, unrounded)
+    ext.combine(down, inverse, valid, half, top)
+    ext.combine_fp32_sp_masked(down, inverse, valid, mixed, keep)
+    expected = torch.where(keep[:, None] != 0, unrounded, half.float())
+    assert torch.equal(mixed.view(torch.int32), expected.view(torch.int32))
+    assert mixed[0, 0].item() == 1.0 and mixed[1, 0].item() == 1.0 + 2**-11
+    assert not mixed[-1].view(torch.int32).any()
+    with pytest.raises(RuntimeError, match="uint8 mask"):
+        ext.combine_fp32_sp_masked(down, inverse, valid, mixed, keep.int())
+    with pytest.raises(RuntimeError, match="disjoint inputs and output"):
+        ext.combine_fp32_sp_masked(down, inverse, valid, mixed, mixed.view(torch.uint8).flatten()[4:4 + tokens])

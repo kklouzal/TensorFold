@@ -323,7 +323,8 @@ class DS41Engine:
         prebuild.wait()
         with clock.phase("weights"):
             self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp,
-                            compact_expert_down=h64_text and layers is None, **placement_options)
+                            compact_expert_down=h64_text and layers is None,
+                            masked_route_fp32=etp == W.ETP and (w576_fp32 or sp_fp32), **placement_options)
             torch.cuda.synchronize()
         if mapping is not None or (startup is not None and startup.mapper is not None):
             self.engram = engram.result()

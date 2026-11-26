@@ -3,8 +3,9 @@ from types import SimpleNamespace
 import pytest
 
 from tensorfold.families.deepseek_v4.cuda.expert_live import LiveExpertPlacement
-from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import PeerRefusal, Phase, Refusal, placement_digest
+from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import PeerRefusal, Phase, Refusal
 from tensorfold.families.deepseek_v4.cuda.expert_transfer import (
+    expert_group_changes,
     expert_groups_changed,
     local_expert_layout,
     plan_expert_transfers,
@@ -57,20 +58,26 @@ def test_unchanged_local_slots_keep_the_arithmetic_route(etp):
 def test_apply_rebuilds_with_cohort_wide_canonical_group_membership(monkeypatch):
     import torch
 
+    from tensorfold.families.deepseek_v4.cuda import expert_live
+    from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import decode_receipt
+
     _, move, _, _ = setup_transfer(4)
     canonical = move.current[0]
     within = (canonical[1], canonical[0], *canonical[2:])
     mixed = (move.proposed[0], within, *move.proposed[2:])
     restored = (canonical, *mixed[1:])
     assert not expert_groups_changed(within, group_slots=move.group_slots)
+    assert not any(expert_group_changes(within, group_slots=move.group_slots))
     assert local_expert_layout(within, owner=0, group_slots=move.group_slots) is not None
     stream = SimpleNamespace(synchronize=lambda: None)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _device: stream)
 
     for rank in range(8):
-        layers = [SimpleNamespace(expert_to_local=None, expert_groups_changed=False) for _ in move.current]
-        engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=4, graphs=object(),
-                                 w=SimpleNamespace(group=rank // 4, layers=layers),
+        layers = [SimpleNamespace(expert_to_local=None, expert_groups_changed=False, expert_moved=None)
+                  for _ in move.current]
+        engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=4, graphs=object(), part=None,
+                                 w=SimpleNamespace(group=rank // 4, layers=layers, masked_route_fp32=True),
+                                 target=SimpleNamespace(lattice=None),
                                  prefix=SimpleNamespace(retire_placement_prefixes=lambda: None),
                                  comm=SimpleNamespace(device="cpu", check=lambda: None, barrier=lambda: None))
         live = LiveExpertPlacement(engine, epoch=0, placement=move.current, operation=33)
@@ -78,19 +85,39 @@ def test_apply_rebuilds_with_cohort_wide_canonical_group_membership(monkeypatch)
 
         def capture():
             assert engine.graphs is None
-            observed.append([layer.expert_groups_changed for layer in layers])
+            observed.append((layers[0].expert_groups_changed,
+                             [] if layers[0].expert_moved is None else layers[0].expert_moved.nonzero().flatten().tolist()))
             engine.graphs = object()
 
         engine.recapture_expert_graphs = capture
+        carrier = (16, 16, (rank % 4 * 576) % 256, ((576, 1320), (576, 1320), (5120, 150)))
+        movement = SimpleNamespace(enqueue=lambda: None, carrier_layout=(carrier,) * 40)
+        monkeypatch.setattr(expert_live, "prepare_movement", lambda *args, **kwargs: movement)
+        moved_ids = tuple(expert for row in mixed for expert in row)
+        prepared = live.handle(Phase.READY, 0, 1, 1, moved_ids)
+        assert decode_receipt(prepared).refusal == Refusal.NONE
+        assert layers[0].expert_moved is None and not observed
+        live.handle(Phase.ABORTED, 0, 1, 1, ())
+        assert live.prepared is None and layers[0].expert_moved is None
+        if rank == 0:
+            def no_memory(*args, **kwargs):
+                raise torch.cuda.OutOfMemoryError("prepared moved mask")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(torch, "tensor", no_memory)
+                refused = live.handle(Phase.READY, 0, 1, 2, moved_ids)
+            assert decode_receipt(refused).refusal == Refusal.PREFLIGHT
+            live.handle(Phase.ABORTED, 0, 1, 2, ())
+            assert live.prepared is None and layers[0].expert_moved is None and not observed
         for epoch, proposed in enumerate((mixed, restored), 1):
-            plan = plan_expert_transfers(live.placement, proposed, etp=4)
-            pending = SimpleNamespace(plan=plan, movement=SimpleNamespace(enqueue=lambda: None),
-                                      transaction=SimpleNamespace(target_epoch=epoch,
-                                                                  target_digest=placement_digest(proposed, etp=4)))
-            live._apply_prepared(pending)
+            ids = tuple(expert for row in proposed for expert in row)
+            prepared = live.handle(Phase.READY, epoch - 1, epoch, epoch + 2, ids)
+            assert decode_receipt(prepared).refusal == Refusal.NONE
+            live.handle(Phase.APPLIED, epoch - 1, epoch, epoch + 2, ())
             assert live.epoch == epoch and live.placement == proposed
             assert (layers[1].expert_to_local is not None) == (rank < 4)
-        assert observed == [[True, *([False] * 39)], [False] * 40]
+            assert all(not layer.expert_groups_changed and layer.expert_moved is None for layer in layers[1:])
+        assert observed == [(True, [0, 192]), (False, [])]
 
 
 @pytest.mark.parametrize("etp", (1, 2, 4))

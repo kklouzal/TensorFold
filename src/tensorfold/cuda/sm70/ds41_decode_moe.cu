@@ -726,13 +726,15 @@ __global__ void combine_kernel(half* out, const half* partial, const float* prob
 }
 
 __global__ void combine_shared_kernel(float* out, const half* partial, const float* probabilities,
-                                      const half* shared, const int64_t* round_routed, int tokens) {
+                                      const half* shared, const int64_t* round_routed, const uint8_t* retain_fp32,
+                                      int tokens) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   const int t = blockIdx.y;
   if (c >= 5120 || t >= tokens) return;
   float routed = combine_partials(partial, probabilities, t, c);
-  if (*round_routed)
-    routed = __half2float(__float2half_rn(routed));  // The same graph can replay a one-token prompt.
+  // One-token prompts use the same graph. An unaffected continuation also keeps the stock FP16 boundary.
+  if (*round_routed || (retain_fp32 != nullptr && retain_fp32[t] == 0))
+    routed = __half2float(__float2half_rn(routed));
   const int64_t at = int64_t(t) * 5120 + c;
   out[at] = __fadd_rn(routed, __half2float(shared[at]));
 }
@@ -1162,6 +1164,7 @@ void check_fused_ownership(const torch::Tensor& ws, const torch::Tensor& out,
   const auto scratch = fused_operand_span(ws), written = fused_operand_span(out);
   require(disjoint(scratch, written), "shared combine needs disjoint workspace and output");
   for (const auto* input : inputs) {
+    if (input == nullptr) continue;
     const auto borrowed = fused_operand_span(*input);
     require(disjoint(scratch, borrowed) && disjoint(written, borrowed),
             "shared combine needs disjoint workspace, output and live inputs");
@@ -1279,7 +1282,8 @@ void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch
                   const torch::Tensor& ids, const torch::Tensor& probabilities, const torch::Tensor& gate,
                   const torch::Tensor& up, const torch::Tensor& down, int64_t gate_type, int64_t down_type,
                   int64_t left, int64_t gate_up_variant_, int64_t down_variant_,
-                  const torch::Tensor* shared = nullptr, const torch::Tensor* round_routed = nullptr) {
+                  const torch::Tensor* shared = nullptr, const torch::Tensor* round_routed = nullptr,
+                  const torch::Tensor* retain_fp32 = nullptr) {
   const Views v = workspace_of(ws, x);
   check_gate_banks(gate, up, gate_type, v.layout.intermediate, x);
   check_down_bank<Storage>(down, down_type, left, v.layout.intermediate, x);
@@ -1302,7 +1306,11 @@ void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch
                 shared->sizes() == out.sizes() &&
                 round_routed->dim() == 1 && round_routed->size(0) == 1,
             "shared combine requires compact W576, FP32 out and FP16 shared [M, 5120], and int64 round flag [1]");
-    check_fused_ownership(ws, out, {&x, &ids, &probabilities, &gate, &up, &down, shared, round_routed});
+    if (retain_fp32 != nullptr)
+      require(retain_fp32->device() == x.device() && retain_fp32->scalar_type() == torch::kUInt8 &&
+                  retain_fp32->is_contiguous() && retain_fp32->dim() == 1 && retain_fp32->size(0) == m,
+              "shared combine needs a contiguous uint8 mask with one value per row");
+    check_fused_ownership(ws, out, {&x, &ids, &probabilities, &gate, &up, &down, shared, round_routed, retain_fp32});
   }
   launch_prep(v, x, ids, probabilities, m, experts, chunk, stream);
   launch_gate_up_any(v, probabilities, gate, up, int(gate_type), int(gate_up_variant_), stream);
@@ -1310,7 +1318,8 @@ void experts_impl(const torch::Tensor& ws, const torch::Tensor& out, const torch
   if constexpr (WithShared) {
     combine_shared_kernel<<<dim3(5120 / 128, m), 128, 0, stream>>>(
       out.data_ptr<float>(), v.partial(), probabilities.data_ptr<float>(),
-      reinterpret_cast<const half*>(shared->data_ptr()), round_routed->data_ptr<int64_t>(), m);
+      reinterpret_cast<const half*>(shared->data_ptr()), round_routed->data_ptr<int64_t>(),
+      retain_fp32 == nullptr ? nullptr : retain_fp32->data_ptr<uint8_t>(), m);
   } else {
     launch_combine(v, out, probabilities, stream);
   }
@@ -1350,6 +1359,16 @@ void ds41_decode_moe_experts_fragments_shared(torch::Tensor ws, torch::Tensor ou
   experts_impl<DownStorage::compact, true>(ws, out, x, ids, probabilities, gate, up, down,
                                          gate_type, down_type, left, gate_up_variant_, down_variant_,
                                          &shared, &round_routed);
+}
+
+void ds41_decode_moe_experts_fragments_shared_masked(
+    torch::Tensor ws, torch::Tensor out, const torch::Tensor& x, const torch::Tensor& ids,
+    const torch::Tensor& probabilities, const torch::Tensor& gate, const torch::Tensor& up, const torch::Tensor& down,
+    int64_t gate_type, int64_t down_type, int64_t left, int64_t gate_up_variant, int64_t down_variant,
+    const torch::Tensor& shared, const torch::Tensor& round_routed, const torch::Tensor& retain_fp32) {
+  experts_impl<DownStorage::compact, true>(ws, out, x, ids, probabilities, gate, up, down,
+                                         gate_type, down_type, left, gate_up_variant, down_variant,
+                                         &shared, &round_routed, &retain_fp32);
 }
 
 // Stage ops for the schedule sweep (tests/cuda/bench_ds41_decode_moe.py): same launches, one at a time.

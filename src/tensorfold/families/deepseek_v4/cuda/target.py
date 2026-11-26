@@ -396,24 +396,42 @@ class Target:
         from .kernels.mhc import fp32_projection
         g = self.g
         round_routed = step.round_w576_routed if step is not None else None
+        decode_fp32 = round_routed is not None and ly.expert_groups_changed
+        if decode_fp32 and (shard is not None or image is not None or not step.single_token_slots
+                            or not step.pack_window_ring or x.shape[0] >= lattice_moe.MIN_TOKENS):
+            raise RuntimeError("experimental W576 combine requires a captured ordinary H64 text row batch")
+        padded_rows = None
+        if (shard is not None and image is None and self.fp32_sp and ly.expert_groups_changed
+                and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens):
+            padded_rows = shard.size * 8
         logits = fp32_projection(x if shard is None else x_rows, ly.gate)
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
+        moved = None
+        retain_fp32 = None
+        if (decode_fp32 or padded_rows is not None) and getattr(self.w, "masked_route_fp32", False):
+            moved = ly.expert_moved
+            if moved is None or expert_to_local is None:
+                raise RuntimeError("a moved ETP4 layer requires its epoch's global and local placement tables")
         if mask is None and shard is None:
             # The router epilogue maps global IDs to this group's local experts.
             if step is not None and step.expert_sample is not None:
-                local, weights = route_local(
+                routed = route_local(
                     logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
                     expert_to_local=expert_to_local, expert_counts=self.expert_usage.counts[:, ly.index],
                     expert_sample=step.expert_sample, req_slot=step.req_slot if step.single_token_slots else None,
-                    scratch_slot=self.slots - 1,
+                    scratch_slot=self.slots - 1, moved_experts=moved,
                 )
             elif expert_to_local is None:
-                local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                             len(self.local))
+                routed = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local))
             else:
-                local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                             len(self.local), expert_to_local=expert_to_local)
+                routed = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
+                                     len(self.local), expert_to_local=expert_to_local, moved_experts=moved,
+                                     req_slot=step.req_slot if moved is not None else None, scratch_slot=self.slots - 1)
+            if moved is None:
+                local, weights = routed
+            else:
+                local, weights, retain_fp32 = routed
         else:
             if mask is None:
                 from .kernels.router import route_topk
@@ -441,28 +459,25 @@ class Target:
             else:
                 from .kernels.band import place_routes
 
-                local, weights = place_routes(ids, probabilities, expert_to_local)
-        if round_routed is not None and ly.expert_groups_changed:
-            if (shard is not None or image is not None or not step.single_token_slots or not step.pack_window_ring
-                    or x.shape[0] >= lattice_moe.MIN_TOKENS):
-                raise RuntimeError("experimental W576 combine requires a captured ordinary H64 text row batch")
+                routed = place_routes(ids, probabilities, expert_to_local, moved_experts=moved)
+                if moved is None:
+                    local, weights = routed
+                else:
+                    local, weights, retain_fp32 = routed
+        if decode_fp32:
             # Independent dense scratch lives on the same stream. Its fresh FP16 down rows outlive native combine.
             hidden = native.shared_swiglu(*ly.sh_gu(x))
             shared_out = self._linear(hidden, ly.sh_down)
             send = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                            ly.gate_up_type, ly.down_type, ly.down_left,
                                            fragment_down=self.w.compact_expert_down,
-                                           shared=shared_out, round_routed=round_routed)
+                                           shared=shared_out, round_routed=round_routed, retain_fp32=retain_fp32)
             return self.c.sum(send, torch.float16)
-        padded_rows = None
         if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
-            if (self.fp32_sp and ly.expert_groups_changed and shard is not None and image is None
-                    and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens):
-                padded_rows = shard.size * 8
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                       ly.gate_up_type, ly.down_type, ly.down_left, self.lattice,
                                       fragment_down=self.w.compact_expert_down,
-                                      fp32_sp_rows=padded_rows)
+                                      fp32_sp_rows=padded_rows, retain_fp32=retain_fp32)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left,

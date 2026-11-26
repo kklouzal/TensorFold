@@ -91,7 +91,7 @@ class Workspace:
         ext.init(self.buffer)
 
     def experts(self, x, ids, probabilities, gate, up, down, gate_type, down_type, left, *, out=None,
-                schedule=None, fragment_down=False, shared=None, round_routed=None):
+                schedule=None, fragment_down=False, shared=None, round_routed=None, retain_fp32=None):
         """Routed experts for FP16 x [M >= 1, 5120], int32 top-6 local ids and FP32 probabilities.
 
         With fragment_down, the ETP4 down bank uses compact fragments of the original GGUF rows.
@@ -106,12 +106,16 @@ class Workspace:
             if not fragment_down or out is not None or round_routed is None or shared.shape != x.shape:
                 raise ValueError("shared combine requires down fragments, a separate shared row per input and round flag")
             out = torch.empty_like(x, dtype=torch.float32, memory_format=torch.contiguous_format)
-        elif round_routed is not None:
-            raise ValueError("round flag requires shared combine")
+        elif round_routed is not None or retain_fp32 is not None:
+            raise ValueError("round flag and row mask require shared combine")
         elif out is None:
             out = torch.empty_like(x)
+        if retain_fp32 is not None and retain_fp32.shape != (x.shape[0],):
+            raise ValueError("shared combine needs one mask value per row")
         ext = extension()
-        if shared is not None:
+        if retain_fp32 is not None:
+            launch = ext.experts_fragments_shared_masked
+        elif shared is not None:
             launch = ext.experts_fragments_shared
         elif fragment_down:
             def launch(*args):
@@ -129,7 +133,9 @@ class Workspace:
                 down_variant = pick("d", down_type, m, schedule)
             args = (self.buffer, out[at:end], x[at:end], ids[at:end], probabilities[at:end], gate, up, down,
                     int(gate_type), int(down_type), int(left), gate_variant, down_variant)
-            if shared is None:
+            if retain_fp32 is not None:
+                launch(*args, shared[at:end], round_routed, retain_fp32[at:end])
+            elif shared is None:
                 launch(*args)
             else:
                 launch(*args, shared[at:end], round_routed)

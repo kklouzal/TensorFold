@@ -116,6 +116,36 @@ def test_route_local_counts_global_choices_across_graph_replays(placed):
         assert torch.equal(bits(got_weights), bits(baseline_weights))
 
 
+def test_moved_route_masks_use_nonzero_global_routes_before_local_filtering():
+    logits = torch.full((4, 384), -12.0, device=DEVICE)
+    logits[:, 4:10] = torch.arange(1, 7, dtype=torch.float32, device=DEVICE)
+    logits[0, 0] = logits[2, 192] = logits[3, 0] = 8.0
+    bias = torch.zeros(384, device=DEVICE)
+    slots = torch.tensor([0, 1, 2, 32], dtype=torch.int32, device=DEVICE)
+    moved = torch.zeros(384, dtype=torch.uint8, device=DEVICE)
+    moved[[0, 192]] = 1
+    expected = torch.tensor([1, 0, 1, 0], dtype=torch.uint8, device=DEVICE)
+    for first in (0, 192):
+        placement = torch.full((384,), -1, dtype=torch.int32, device=DEVICE)
+        placement[first:first + 192] = torch.arange(192, dtype=torch.int32, device=DEVICE)
+        placement[192 - first], placement[first] = 0, -1
+        old = band.route_local(logits, bias, 6, 1.5, first, 192, expert_to_local=placement)
+        local, weights, keep = band.route_local(logits, bias, 6, 1.5, first, 192, expert_to_local=placement,
+                                               req_slot=slots, scratch_slot=32, moved_experts=moved)
+        assert torch.equal(local, old[0]) and torch.equal(bits(weights), bits(old[1]))
+        assert torch.equal(keep, expected)
+
+        # A rank can have no local hit, yet both owners must reach the same answer for every row.
+        ids = torch.full((33, 6), 5, dtype=torch.int32, device=DEVICE)
+        p = torch.ones(33, 6, dtype=torch.float32, device=DEVICE)
+        ids[0, 0], ids[31, 5], ids[32, 2] = 0, 192, 0
+        p[0, 0] = -0.0
+        old = band.place_routes(ids, p, placement)
+        local, weights, keep = band.place_routes(ids, p, placement, moved_experts=moved)
+        assert torch.equal(local, old[0]) and torch.equal(bits(weights), bits(old[1]))
+        assert keep.nonzero().flatten().tolist() == [31, 32]
+
+
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))

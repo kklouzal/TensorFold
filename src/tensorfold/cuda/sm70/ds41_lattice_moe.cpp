@@ -22,6 +22,8 @@ void ds41_lattice_swiglu(const torch::Tensor&, const torch::Tensor&, const torch
 void ds41_lattice_combine(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, torch::Tensor, int64_t);
 
 void ds41_lattice_combine_fp32_sp(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, torch::Tensor);
+void ds41_lattice_combine_fp32_sp_masked(const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, torch::Tensor,
+                                        const torch::Tensor&);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("lattice_gemm", &ds41kern::lattice_gemm_op);
@@ -33,4 +35,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("swiglu", &ds41_lattice_swiglu);
   m.def("combine", &ds41_lattice_combine);
   m.def("combine_fp32_sp", &ds41_lattice_combine_fp32_sp);
+  m.def("combine_fp32_sp_masked", &ds41_lattice_combine_fp32_sp_masked);
 }

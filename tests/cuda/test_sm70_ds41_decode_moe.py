@@ -510,6 +510,45 @@ def test_down_fragments_fp32_shared_capture_changes_rounding_mode(ops, kind, ran
                    fragment_down=True, shared=shared, round_routed=flag.float())
 
 
+@pytest.mark.parametrize("kind,rank,m", [(16, 0, 1), (17, 2, 8), (29, 3, 32)])
+def test_down_fragments_shared_masked_replay_keeps_only_selected_fp32_rows(ops, kind, rank, m):
+    em, ws, _ = ops
+    (gate, up, down), _, left = Carriers(kind).rank(rank)
+    fragment = pack_down_fragments(down, kind, left, False)
+    rng = torch.Generator().manual_seed(1500 + kind)
+    x = torch.randn(m, 5120, generator=rng).half().cuda()
+    shared = torch.randn(m, 5120, generator=rng).half().cuda()
+    ids, p = routing(m, rng, local_share=1.0)
+    flag = torch.ones(1, dtype=torch.int64, device="cuda")
+    row_mask = torch.ones(m, dtype=torch.uint8, device="cuda")
+
+    def run(mask=None):
+        return ws.experts(x, ids, p, gate, up, fragment, kind, kind, left, fragment_down=True,
+                          shared=shared, round_routed=flag, retain_fp32=mask)
+
+    rounded = run()
+    flag.zero_()
+    unrounded = run()
+    assert not bits_equal(rounded, unrounded)
+    run(row_mask)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        out = run(row_mask)
+    for prompt, selected in ((1, 1), (0, 0), (0, 1), (1, 0)):
+        flag.fill_(prompt)
+        row_mask[::2].fill_(selected)
+        row_mask[1::2].fill_(1 - selected)
+        graph.replay()
+        expected = rounded if prompt else torch.where(row_mask[:, None] != 0, unrounded, rounded)
+        assert bits_equal(out, expected)
+    with pytest.raises(RuntimeError, match="uint8 mask"):
+        run(row_mask.int())
+    args = (ws.buffer, torch.empty_like(unrounded), x, ids, p, gate, up, fragment, kind, kind, left,
+            em.pick("g", kind, m), em.pick("d", kind, m), shared, flag)
+    with pytest.raises(RuntimeError, match="disjoint workspace"):
+        em.extension().experts_fragments_shared_masked(*args, ws.buffer[8:8 + m])
+
+
 def test_down_fragments_reject_bad_component_inputs(ops):
     em, ws, _ = ops
     (gate, up, down), _, left = Carriers(29).rank(0)

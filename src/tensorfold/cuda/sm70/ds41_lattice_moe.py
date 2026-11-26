@@ -164,13 +164,22 @@ class Workspace:
 
 
 def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *, out=None,
-            fragment_down=False, fp32_sp_rows=None):
+            fragment_down=False, fp32_sp_rows=None, retain_fp32=None):
     """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (numerics: see the
     module docstring). With fragment_down, the ETP4 down bank uses fragments of the original GGUF rows."""
     tokens = x.shape[0]
     if fp32_sp_rows is not None and (out is not None or not fragment_down or not 1024 <= tokens <= 8192
                                      or type(fp32_sp_rows) is not int or fp32_sp_rows != (tokens + 7) // 8 * 8):
         raise ValueError("a padded FP32 SP output requires the compact ETP4 grouped prefill path")
+    if retain_fp32 is not None:
+        if (fp32_sp_rows is None or retain_fp32.shape != (tokens,) or retain_fp32.dtype != torch.uint8
+                or retain_fp32.device != x.device or not retain_fp32.is_contiguous() or retain_fp32.is_neg()):
+            raise ValueError("a retained FP32 row mask requires the padded SP path and contiguous uint8 rows")
+        start = retain_fp32.data_ptr()
+        for scratch in (*workspace.banks.values(), workspace.error):
+            begin = scratch.data_ptr()
+            if start < begin + scratch.nbytes and begin < start + tokens:
+                raise ValueError("a retained FP32 row mask must be disjoint from Lattice scratch")
     if gate_type not in LATTICE or down_type not in LATTICE:
         raise ValueError("V4.1 lattice prefill experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
     experts_n, inter = gate.shape[0], gate.shape[1]
@@ -223,7 +232,10 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     if fp32_sp_rows is not None:
         # Allocate the collective send at combine, after the larger gate/up operands retire.
         send = torch.empty((fp32_sp_rows, HIDDEN), dtype=torch.float32, device=device)
-        ext.combine_fp32_sp(down_rows, inverse, valid, send[:tokens])
+        if retain_fp32 is None:
+            ext.combine_fp32_sp(down_rows, inverse, valid, send[:tokens])
+        else:
+            ext.combine_fp32_sp_masked(down_rows, inverse, valid, send[:tokens], retain_fp32)
         send[tokens:].zero_()
         return send
     if out is None:

@@ -62,9 +62,9 @@ __global__ void swiglu_kernel(const float* proj, const float* weights, const int
 // Sum FP32 down[inverse[t * top + j]] in ascending j, skipping positions >= offsets[E].
 // Store half for ordinary lattice calls or keep FP32 in the SP collective send.
 // (patch 140 _pf_combine). Eight columns per thread.
-template <typename Result>
+template <typename Result, bool Masked = false>
 __global__ void combine_kernel(const half* down, const int32_t* inverse, const int32_t* valid, Result* out,
-                               int64_t tokens, int hidden, int top) {
+                               const uint8_t* retain_fp32, int64_t tokens, int hidden, int top) {
   const int chunks = hidden / 8;
   const int32_t limit = *valid;
   if constexpr (std::is_same_v<Result, float>) {
@@ -92,6 +92,12 @@ __global__ void combine_kernel(const half* down, const int32_t* inverse, const i
       for (int i = 0; i < 8; ++i) h[i] = __float2half_rn(acc[i]);
       *reinterpret_cast<uint4*>(out + t * hidden + c) = *reinterpret_cast<const uint4*>(h);
     } else {
+      if constexpr (Masked) {
+        if (retain_fp32[t] == 0) {
+#pragma unroll
+          for (int i = 0; i < 8; ++i) acc[i] = __half2float(__float2half_rn(acc[i]));
+        }
+      }
       auto* vec = reinterpret_cast<float4*>(out + t * hidden + c);
       vec[0] = make_float4(acc[0], acc[1], acc[2], acc[3]);
       vec[1] = make_float4(acc[4], acc[5], acc[6], acc[7]);
@@ -173,12 +179,14 @@ void ds41_lattice_combine(const torch::Tensor& down, const torch::Tensor& invers
   combine_kernel<half><<<unsigned(std::min<int64_t>((work + 255) / 256, 65535)), 256, 0,
                    at::cuda::getCurrentCUDAStream()>>>(
       reinterpret_cast<const half*>(down.data_ptr<at::Half>()), inverse.data_ptr<int32_t>(),
-      valid.data_ptr<int32_t>(), reinterpret_cast<half*>(out.data_ptr<at::Half>()), tokens, int(hidden), int(top));
+      valid.data_ptr<int32_t>(), reinterpret_cast<half*>(out.data_ptr<at::Half>()), nullptr, tokens, int(hidden),
+      int(top));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-void ds41_lattice_combine_fp32_sp(const torch::Tensor& down, const torch::Tensor& inverse,
-                                  const torch::Tensor& valid, torch::Tensor out) {
+template <bool Masked>
+void combine_fp32_sp_impl(const torch::Tensor& down, const torch::Tensor& inverse,
+                         const torch::Tensor& valid, const torch::Tensor& out, const torch::Tensor* retain_fp32) {
   constexpr int hidden = 5120, top = 6, max_tokens = 8192;
   for (const torch::Tensor* input : std::initializer_list<const torch::Tensor*>{&inverse, &valid, &out})
     same_device(down, *input);
@@ -194,7 +202,14 @@ void ds41_lattice_combine_fp32_sp(const torch::Tensor& down, const torch::Tensor
   const auto destination = reinterpret_cast<uintptr_t>(out.data_ptr());
   TORCH_CHECK(destination % 16 == 0 && reinterpret_cast<uintptr_t>(down.data_ptr()) % 16 == 0,
               "ds41 SP lattice FP32 combine needs aligned route rows and output");
-  for (const torch::Tensor* input : std::initializer_list<const torch::Tensor*>{&down, &inverse, &valid}) {
+  if constexpr (Masked) {
+    same_device(down, *retain_fp32);
+    TORCH_CHECK(retain_fp32->dim() == 1 && retain_fp32->size(0) == tokens && retain_fp32->is_contiguous() &&
+                    retain_fp32->scalar_type() == torch::kUInt8 && !retain_fp32->is_neg(),
+                "ds41 SP lattice FP32 combine needs a contiguous uint8 mask with one value per row");
+  }
+  for (const torch::Tensor* input : std::initializer_list<const torch::Tensor*>{&down, &inverse, &valid, retain_fp32}) {
+    if (input == nullptr) continue;
     const auto source = reinterpret_cast<uintptr_t>(input->data_ptr());
     TORCH_CHECK(source < destination ? destination - source >= static_cast<uintptr_t>(input->nbytes())
                                      : source - destination >= static_cast<uintptr_t>(out.nbytes()),
@@ -202,9 +217,21 @@ void ds41_lattice_combine_fp32_sp(const torch::Tensor& down, const torch::Tensor
   }
   const c10::cuda::CUDAGuard guard(down.device());
   const int64_t work = tokens * (hidden / 8);
-  combine_kernel<float><<<unsigned(std::min<int64_t>((work + 255) / 256, 65535)), 256, 0,
-                          at::cuda::getCurrentCUDAStream()>>>(
+  combine_kernel<float, Masked><<<unsigned(std::min<int64_t>((work + 255) / 256, 65535)), 256, 0,
+                                  at::cuda::getCurrentCUDAStream()>>>(
       reinterpret_cast<const half*>(down.data_ptr<at::Half>()), inverse.data_ptr<int32_t>(),
-      valid.data_ptr<int32_t>(), out.data_ptr<float>(), tokens, hidden, top);
+      valid.data_ptr<int32_t>(), out.data_ptr<float>(),
+      Masked ? retain_fp32->data_ptr<uint8_t>() : nullptr, tokens, hidden, top);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+void ds41_lattice_combine_fp32_sp(const torch::Tensor& down, const torch::Tensor& inverse,
+                                  const torch::Tensor& valid, torch::Tensor out) {
+  combine_fp32_sp_impl<false>(down, inverse, valid, out, nullptr);
+}
+
+void ds41_lattice_combine_fp32_sp_masked(const torch::Tensor& down, const torch::Tensor& inverse,
+                                        const torch::Tensor& valid, torch::Tensor out,
+                                        const torch::Tensor& retain_fp32) {
+  combine_fp32_sp_impl<true>(down, inverse, valid, out, &retain_fp32);
 }

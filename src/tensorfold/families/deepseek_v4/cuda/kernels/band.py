@@ -32,6 +32,7 @@ HC_ROWS = 16
 
 @jit
 def _route_local(logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
+                 moved_experts, retain_fp32,
                  E: tl.constexpr, K: tl.constexpr, SCALE: tl.constexpr, BLOCK: tl.constexpr,
                  PHASE_STRIDE: tl.constexpr, SCRATCH_SLOT: tl.constexpr):
     t = tl.program_id(0)
@@ -54,6 +55,12 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
         key = tl.where(e == index, float("-inf"), key)
     total = tl.sum(tl.where(k < K, values, 0.0), 0)
     out = values / (total + 1e-20) * SCALE
+    if moved_experts is not None:
+        live = (k < K) & (chosen >= 0) & (chosen < E) & (out != 0.0)
+        slot = tl.load(req_slot + t)
+        crossed = tl.load(moved_experts + chosen, live, 0) != 0
+        keep = (tl.sum(crossed.to(tl.int32), 0) != 0) & (slot >= 0) & (slot < SCRATCH_SLOT)
+        tl.store(retain_fp32 + t, keep)
     if expert_counts is not None:
         sample = tl.load(expert_sample)
         if (sample == 1) | (sample == 2):
@@ -75,25 +82,34 @@ def _route_local(logits, bias, local, weights, first, count, expert_to_local, ex
 
 
 def route_local(logits, bias, top_k, scale, first, count, *, expert_to_local=None, expert_counts=None,
-                expert_sample=None, req_slot=None, scratch_slot=0):
+                expert_sample=None, req_slot=None, scratch_slot=0, moved_experts=None):
     """Select global experts, then emit this group's local IDs and FP32 route weights.
 
     The engine may supply its layer's [phase, expert] counts view and a device sample scalar.
     Captured rows use request slots to exclude padding; all eager token rows are live.
+    With a moved-expert table, also return a per-row uint8 mask derived before local filtering.
     """
     tokens, experts = logits.shape
     if logits.dtype != torch.float32 or bias.dtype != torch.float32 or top_k > 8 or not logits.is_contiguous():
         raise ValueError("V4.1 fused routing requires contiguous FP32 logits/bias, top_k<=8")
+    retain_fp32 = None
+    if moved_experts is not None:
+        _check_moved_experts(logits, experts, moved_experts)
+        if (req_slot is None or req_slot.dtype != torch.int32 or req_slot.device != logits.device
+                or not req_slot.is_contiguous() or req_slot.ndim != 1 or req_slot.numel() < tokens):
+            raise ValueError("V4.1 moved decode routing requires the captured slot vector")
+        retain_fp32 = torch.empty(tokens, dtype=torch.uint8, device=logits.device)
     local = torch.empty(tokens, top_k, dtype=torch.int32, device=logits.device)
     weights = torch.empty(tokens, top_k, dtype=torch.float32, device=logits.device)
     if tokens:
         _route_local[(tokens,)](
             logits, bias, local, weights, first, count, expert_to_local, expert_counts, expert_sample, req_slot,
+            moved_experts, retain_fp32,
             E=experts, K=top_k, SCALE=scale, BLOCK=triton.next_power_of_2(experts),
             PHASE_STRIDE=0 if expert_counts is None else expert_counts.stride(0), SCRATCH_SLOT=scratch_slot,
             num_warps=4,
         )
-    return local, weights
+    return (local, weights) if retain_fp32 is None else (local, weights, retain_fp32)
 
 
 @jit
@@ -107,12 +123,48 @@ def _place_routes(ids, probabilities, expert_to_local, local, weights, size, exp
     tl.store(weights + at, tl.where(owner >= 0, value, 0.0), valid)
 
 
-def place_routes(ids, probabilities, expert_to_local):
+@jit
+def _place_routes_moved(ids, probabilities, expert_to_local, moved_experts, local, weights, retain_fp32,
+                        tokens, experts, ROWS: tl.constexpr, K: tl.constexpr):
+    rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    cols = tl.arange(0, 8)
+    at = rows[:, None] * K + cols[None, :]
+    valid = (rows[:, None] < tokens) & (cols[None, :] < K)
+    chosen = tl.load(ids + at, valid, -1)
+    in_range = valid & (chosen >= 0) & (chosen < experts)
+    owner = tl.load(expert_to_local + chosen, in_range, -1)
+    value = tl.load(probabilities + at, valid, 0.0)
+    crossed = tl.load(moved_experts + chosen, in_range & (value != 0.0), 0) != 0
+    tl.store(local + at, tl.where(owner >= 0, owner, 0), valid)
+    tl.store(weights + at, tl.where(owner >= 0, value, 0.0), valid)
+    tl.store(retain_fp32 + rows, tl.sum(crossed.to(tl.int32), 1) != 0, rows < tokens)
+
+
+def _check_moved_experts(value, experts, moved_experts):
+    if (moved_experts.shape != (experts,) or moved_experts.dtype != torch.uint8
+            or moved_experts.device != value.device or not moved_experts.is_contiguous() or moved_experts.is_neg()):
+        raise ValueError("V4.1 moved routing requires a contiguous uint8 expert vector on the routes' device")
+
+
+def place_routes(ids, probabilities, expert_to_local, *, moved_experts=None):
     """Translate contiguous, authoritative global routes after sequence/vision routing."""
     local = torch.empty_like(ids, dtype=torch.int32)
     weights = torch.empty_like(probabilities, dtype=torch.float32)
     size = ids.numel()
-    if size:
+    if moved_experts is not None:
+        tokens = ids.shape[0]
+        _check_moved_experts(ids, expert_to_local.numel(), moved_experts)
+        if (ids.shape != (tokens, 6) or ids.dtype != torch.int32 or not ids.is_contiguous()
+                or probabilities.shape != ids.shape or probabilities.dtype != torch.float32
+                or not probabilities.is_contiguous() or probabilities.device != ids.device):
+            raise ValueError("V4.1 moved prefill routing requires contiguous int32 and FP32 [rows, 6] routes")
+        retain_fp32 = torch.empty(tokens, dtype=torch.uint8, device=ids.device)
+        if tokens:
+            _place_routes_moved[(triton.cdiv(tokens, 32),)](
+                ids, probabilities, expert_to_local, moved_experts, local, weights, retain_fp32,
+                tokens, expert_to_local.numel(), ROWS=32, K=6, num_warps=4)
+        return local, weights, retain_fp32
+    elif size:
         _place_routes[(triton.cdiv(size, 256),)](
             ids, probabilities, expert_to_local, local, weights, size, expert_to_local.numel(), BLOCK=256, num_warps=4)
     return local, weights

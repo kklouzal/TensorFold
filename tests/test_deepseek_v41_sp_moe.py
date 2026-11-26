@@ -72,8 +72,9 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
         calls = []
         sends = []
 
-        def experts(values, local, weights, *_, fragment_down=False, fp32_sp_rows=None):
+        def experts(values, local, weights, *_, fragment_down=False, fp32_sp_rows=None, retain_fp32=None):
             assert fragment_down is fp32_sp
+            assert retain_fp32 is None
             assert fp32_sp_rows == (shard.size * 8 if retained else None)
             calls.append((local, weights))
             routed = weights.sum(-1, keepdim=True).expand_as(values)
@@ -131,29 +132,45 @@ def test_retained_sp_reuses_padded_fp32_send_only_for_moved_text_layers(monkeypa
     _exercise_sp_routes(monkeypatch, 7, "cpu", fp32_sp=True, moved=moved)
 
 
-@pytest.mark.parametrize(("moved", "round_tag", "fused"), [
-    (False, 0, False), (False, 1, False), (True, None, False), (True, 0, True), (True, 1, True),
+@pytest.mark.parametrize(("moved", "round_tag", "fused", "masked"), [
+    (False, 0, False, False), (False, 1, False, False), (True, None, False, False),
+    (True, 0, True, False), (True, 1, True, False),
+    (False, 0, False, True), (True, 0, True, True), (True, 1, True, True),
 ])
-def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch, moved, round_tag, fused):
+def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch, moved, round_tag, fused, masked):
     from tensorfold.cuda.sm70 import onecat_ds41
     from tensorfold.families.deepseek_v4.cuda import target
     from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
 
     row = torch.ones(1, 4, dtype=torch.float16)
     tag = None if round_tag is None else torch.tensor([round_tag])
-    step = SimpleNamespace(round_w576_routed=tag, expert_sample=None, single_token_slots=True,
+    step = SimpleNamespace(round_w576_routed=tag, expert_sample=None, single_token_slots=True, req_slot=object(),
                            pack_window_ring=True)
     layer = SimpleNamespace(gate=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None, gate_up_type=16,
                             down_type=16, down_left=0, sh_down=None, sh_gu=lambda x: (x, x),
                             expert_groups_changed=moved)
+    route_mask = torch.tensor([1], dtype=torch.uint8) if masked and fused else None
+    if route_mask is not None:
+        layer.expert_moved = object()
+        layer.expert_to_local = object()
+
+    def route(*args, **kwargs):
+        if route_mask is not None:
+            assert kwargs["expert_to_local"] is layer.expert_to_local
+            assert kwargs["moved_experts"] is layer.expert_moved and kwargs["req_slot"] is step.req_slot
+            return None, None, route_mask
+        assert not kwargs.get("moved_experts")
+        return None, None
+
     monkeypatch.setattr(mhc, "fp32_projection", lambda *_: None)
-    monkeypatch.setattr(band, "route_local", lambda *_: (None, None))
+    monkeypatch.setattr(band, "route_local", route)
     monkeypatch.setattr(band, "add_halves", lambda a, b: a.float() + b.float())
     monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda _, up: up)
     sends = []
 
-    def experts(x, *args, fragment_down, shared=None, round_routed=None):
+    def experts(x, *args, fragment_down, shared=None, round_routed=None, retain_fp32=None):
         assert fragment_down
+        assert retain_fp32 is route_mask
         if fused:
             assert round_routed is tag and shared is row
             return x.float() + shared.float()
@@ -166,7 +183,8 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
         return x.to(dtype)
 
     owner = SimpleNamespace(c=SimpleNamespace(sum=collective), g=SimpleNamespace(top_k=6, routed_scale=1.5),
-                            local=range(192), w=SimpleNamespace(compact_expert_down=True),
+                            local=range(192), slots=2,
+                            w=SimpleNamespace(compact_expert_down=True, masked_route_fp32=masked),
                             decode_moe=SimpleNamespace(experts=experts), _linear=lambda x, _: x)
     actual = target.Target.moe(owner, layer, row, step=step)
     (send,) = sends

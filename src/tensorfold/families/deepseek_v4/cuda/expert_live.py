@@ -15,7 +15,9 @@ from .expert_rebalance_wire import (
     placement_from_ids,
     validate_receipts,
 )
-from .expert_transfer import ExpertTransferPlan, expert_groups_changed, local_expert_layout, plan_expert_transfers
+from .expert_transfer import (
+    ExpertTransferPlan, expert_group_changes, expert_groups_changed, local_expert_layout, plan_expert_transfers,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +25,7 @@ class _Prepared:
     transaction: Transaction
     plan: ExpertTransferPlan
     movement: PreparedMovement | None
+    moved_tables: tuple = ()
 
 
 class LiveExpertPlacement:
@@ -103,10 +106,21 @@ class LiveExpertPlacement:
         self.nonce = nonce
         try:
             movement = prepare_movement(engine.w, engine.target.lattice, engine.comm, plan, current=self.placement)
+            moved_tables = ()
+            if engine.w.masked_route_fp32:
+                tables = []
+                try:
+                    for row in plan.proposed:
+                        moved = expert_group_changes(row, group_slots=plan.group_slots)
+                        tables.append(torch.tensor(moved, dtype=torch.uint8, device=engine.comm.device)
+                                      if any(moved) else None)
+                except torch.cuda.OutOfMemoryError as exc:
+                    raise ValueError("insufficient memory for prepared expert route masks") from exc
+                moved_tables = tuple(tables)
         except ValueError:
             self.prepared = _Prepared(transaction, plan, None)
             return encode_receipt(Receipt(Phase.READY, engine.rank, transaction, Refusal.PREFLIGHT))
-        self.prepared = _Prepared(transaction, plan, movement)
+        self.prepared = _Prepared(transaction, plan, movement, moved_tables)
         return encode_receipt(Receipt(Phase.READY, engine.rank, transaction, carrier_layout=movement.carrier_layout))
 
     def _apply_prepared(self, pending):
@@ -121,8 +135,12 @@ class LiveExpertPlacement:
         pending.movement.enqueue()
         torch.cuda.current_stream(engine.comm.device).synchronize()
         engine.comm.check()
-        for layer, row in zip(engine.w.layers, pending.plan.proposed, strict=True):
-            layer.expert_groups_changed = expert_groups_changed(row, group_slots=pending.plan.group_slots)
+        for number, (layer, row) in enumerate(zip(engine.w.layers, pending.plan.proposed, strict=True)):
+            if pending.moved_tables:
+                layer.expert_moved = pending.moved_tables[number]
+                layer.expert_groups_changed = layer.expert_moved is not None
+            else:
+                layer.expert_groups_changed = expert_groups_changed(row, group_slots=pending.plan.group_slots)
             layout = local_expert_layout(row, owner=engine.w.group, group_slots=pending.plan.group_slots)
             if layout is None:
                 layer.expert_to_local = None
