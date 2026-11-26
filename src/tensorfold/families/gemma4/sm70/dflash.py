@@ -20,11 +20,6 @@ import torch
 from ..dflash_metadata import checked_headers
 from .target import CHUNK, DECODE_ROWS, ring_restore, ring_snapshot
 
-# Sliding drafter layers' ring rows: window (2048) + the target's prompt rows (3,072 at the default 1,024), a multiple
-# of the 256-key chunk: a prompt chunk containing a kept point leaves the window behind it in the ring (prefix
-# snapshots).
-
-
 class DFlash:
     def __init__(self, draft_dir, target, *, context: int, block: int, bits: int = 8, slots: int = 1):
         from tensorfold.cuda.direct_read import SafeTensors
@@ -101,7 +96,9 @@ class DFlash:
         self.context_kv = self._pack_context_kv()
         exponent = torch.arange(0, d, 2, dtype=torch.int64).float() / d
         self.inv_freq = (1.0 / (cfg.rope.theta ** exponent)).to(dev).contiguous()
-        self.ring = -(-(cfg.sliding_window + max(block, target.prompt_rows)) // CHUNK) * CHUNK
+        # Keep a full window plus room for the next verification block, including
+        # rejected proposals. Prompt appends only write the suffix needed afterwards.
+        self.ring = -(-(cfg.sliding_window + block) // CHUNK) * CHUNK
         self.alloc = target.alloc
         self.slots = slots
         # per layer: (k, v, positions) ring views [slots, self.ring, d] of stacked sliding tensors, or None (full layers,
@@ -234,13 +231,21 @@ class DFlash:
         ctx = self._rms(gathered.permute(1, 0, 2).reshape(rows, -1).contiguous(), self.hidden_norm)
         d = self.d
         projected = self._linear(ctx, self.context_kv, "kv", prompt)
+        # Prompt chunks contain one contiguous segment and all kept points are
+        # snapshotted at chunk boundaries. The drafter does no prompt attention:
+        # older rows cannot be observed after this append. Trim before the native
+        # scatter so each (slot, position % ring) is written at most once.
+        trim = max(0, rows - self.ring) if prompt else 0
+        pos, slot = lay.row_pos, lay.row_slot
+        tail_pos, tail_slot = (pos[trim:], slot[trim:]) if trim else (pos, slot)
         for i, layer in enumerate(self.layers):
             # qkv_prep reads the actual row stride. Hq0 writes only K/V caches,
             # so this slice can also serve as its unused qout without materializing it.
-            kv = projected[:, i * 2 * d:(i + 1) * 2 * d]
             ring = self.rings[i]
-            self.ext.qkv_prep(kv, rows, 0, d, 2, layer["q_norm"], layer["k_norm"], self.inv_freq, lay.row_pos,
-                              lay.row_slot, kv, self.k_tab[i], self.v_tab[i],
+            start, row_pos, row_slot = (0, pos, slot) if ring is None else (trim, tail_pos, tail_slot)
+            kv = projected[start:, i * 2 * d:(i + 1) * 2 * d]
+            self.ext.qkv_prep(kv, rows - start, 0, d, 2, layer["q_norm"], layer["k_norm"], self.inv_freq,
+                              row_pos, row_slot, kv, self.k_tab[i], self.v_tab[i],
                               None if ring is None else self.p_tab[i], 0 if ring is None else self.ring, self.cfg.eps, 0)
 
     # ------------------------------------------------------------------------------------------- proposals

@@ -34,6 +34,18 @@ def check(name, got, ref, tol):
     err = ((got - ref).abs().max() / ref.abs().max().clamp_min(1e-30)).item()
     assert err < tol, f"{name}: relative error {err:.3g} >= {tol}"
 
+
+ATTENTION_RELATIVE_ERROR = 3e-3
+
+
+def attn_ref(q, k, v, qpos, kpos, window, scale=1.0):
+    scores = (q.double() @ k.double().T) * scale
+    mask = (kpos[None] >= 0) & (kpos[None] <= qpos[:, None])
+    if window:
+        mask &= kpos[None] > qpos[:, None] - window
+    return torch.softmax(scores.masked_fill(~mask, float("-inf")), -1) @ v.double()
+
+
 def tab(*tensors):
     """Slot address table (int64 device) of per-slot cache tensors."""
     return torch.tensor([t.data_ptr() for t in tensors], dtype=torch.int64, device="cuda")
@@ -108,12 +120,6 @@ def test_gemma4_kernels():
     check("route weights", wv, tv / tv.sum(-1, keepdim=True) * scale.double()[ti], 1e-6)
     assert torch.equal(loc.cpu(), torch.where(ti >= 64, ti - 64, -1).int()), "route local"
     # attention: R rows x H heads, linear positions, causal (+ window)
-    def attn_ref(q, k, v, qpos, kpos, window):
-        s = q.double() @ k.double().T
-        mask = (kpos[None] >= 0) & (kpos[None] <= qpos[:, None])
-        if window: mask &= kpos[None] > qpos[:, None] - window
-        s = s.masked_fill(~mask, float("-inf"))
-        return torch.softmax(s, -1) @ v.double()
     for D, rows, length, window, ring in [(512, 5, 3000, 0, 0), (256, 1, 1500, 1024, 2048), (256, 40, 2040, 1024, 2048),
                                            (512, 300, 700, 0, 0), (128, 5, 100, 0, 0)]:
         H = 2
@@ -136,7 +142,7 @@ def test_gemma4_kernels():
             ext.attn(q.view(R, D).to(dev), H, D, tab(kd), tab(vd), tab(pd) if ring else None, seg, tiles, R <= 16, S,
                      window, 0, 1.0, chunks, splits, po, pm, pl, out, 0)
             ref = attn_ref(q.view(R, D), k, v, qpos, kpos, window)
-            check(f"attn D{D} rows{rows} len{length} win{window} splits{splits}", out, ref, 3e-3)
+            check(f"attn D{D} rows{rows} len{length} win{window} splits{splits}", out, ref, ATTENTION_RELATIVE_ERROR)
     # qkv_prep: compare with torch reference
     D, Hq, M = 256, 2, 3
     x = torch.randn(M, (Hq + 2) * D)
@@ -397,6 +403,102 @@ def test_gemma4_dflash_context_kv_bank_and_strided_cache(bits, layers, rows):
         assert torch.all(k[:19] == 123) and torch.all(k[19 + rows:] == 123)
         assert torch.all(v[:19] == 124) and torch.all(v[19 + rows:] == 124)
     assert torch.equal(projected.view(torch.int32), before.view(torch.int32))  # Hq0 never writes qout
+
+
+@pytest.mark.parametrize("rows", [32, 2304, 2305, 4096])
+def test_gemma4_dflash_prompt_append_writes_only_last_ring_visit(rows):
+    from types import SimpleNamespace
+
+    from tensorfold.cuda.sm70.gemma4_native import extension
+    from tensorfold.families.gemma4.sm70.dflash import DFlash
+
+    torch.manual_seed(734)
+    device = torch.device("cuda")
+    size, d, start = 2304, 128, 4597
+    pos = torch.arange(start, start + rows, dtype=torch.int32, device=device)
+    slot = torch.zeros_like(pos)
+    projected = torch.randn((rows, 4 * d), device=device)
+    norm = torch.ones(d, dtype=torch.bfloat16, device=device)
+    inv = (1.0 / (10000 ** (torch.arange(0, d, 2, device=device).float() / d))).contiguous()
+
+    def empty(count):
+        return torch.zeros((count, d), dtype=torch.float16, device=device)
+
+    ring_k, ring_v = empty(size), empty(size)
+    ring_p = torch.full((size,), -1, dtype=torch.int32, device=device)
+    full_k, full_v = empty(start + rows), empty(start + rows)
+    draft = DFlash.__new__(DFlash)
+    draft.t = SimpleNamespace(world=1, comm=SimpleNamespace(all_gather=lambda src, out: out[0].copy_(src)))
+    draft.device, draft.ext, draft.cfg = device, extension(), SimpleNamespace(eps=1e-6)
+    draft.d, draft.fc_rows, draft.ring, draft.inv_freq = d, 1, size, inv
+    draft.rings, draft.layers = [(ring_k, ring_v, ring_p), None], [{"q_norm": norm, "k_norm": norm}] * 2
+    draft.k_tab, draft.v_tab = torch.stack([tab(ring_k), tab(full_k)]), torch.stack([tab(ring_v), tab(full_v)])
+    draft.p_tab = torch.stack([tab(ring_p), torch.zeros((1,), dtype=torch.int64, device=device)])
+    draft.fc = draft.context_kv = draft.hidden_norm = None
+    draft._linear = lambda x, weight, key, prompt: projected if key == "kv" else x
+    draft._rms = lambda x, weight: x
+
+    draft.append(torch.zeros((rows, 1), device=device), SimpleNamespace(row_pos=pos, row_slot=slot), prompt=True)
+    for i, (actual_k, actual_v) in enumerate(((ring_k, ring_v), (full_k, full_v))):
+        reference_k, reference_v = empty(start + rows), empty(start + rows)
+        part = projected[:, i * 2 * d:(i + 1) * 2 * d]
+        draft.ext.qkv_prep(part, rows, 0, d, 2, norm, norm, inv, pos, slot, part,
+                           tab(reference_k), tab(reference_v), None, 0, draft.cfg.eps, 0)
+        if i == 0:
+            live = pos[-size:].long()
+            index = live % size
+            expected_k, expected_v = empty(size), empty(size)
+            expected_k[index], expected_v[index] = reference_k[live], reference_v[live]
+            expected_p = torch.full_like(ring_p, -1)
+            expected_p[index] = live.int()
+            assert torch.equal(ring_p, expected_p)
+        else:
+            expected_k, expected_v = reference_k, reference_v
+        assert torch.equal(actual_k.view(torch.int16), expected_k.view(torch.int16))
+        assert torch.equal(actual_v.view(torch.int16), expected_v.view(torch.int16))
+
+
+@pytest.mark.parametrize("noncausal", [False, True])
+def test_gemma4_dflash_wrapped_sliding_attention_matches_fp64(noncausal):
+    from types import SimpleNamespace
+
+    from tensorfold.cuda.sm70.gemma4_native import extension
+    from tensorfold.families.gemma4.sm70.target import Layout, Target
+
+    device = torch.device("cuda")
+    window, anchor, rows, heads, width = 2048, 2304, 3, 4, 128
+    positions = torch.arange(anchor - window - 1, anchor + rows + 2, dtype=torch.int32)
+    rng = torch.Generator().manual_seed(735)
+    q = torch.randn(rows * heads, width, generator=rng).half()
+    keys = (torch.randn(len(positions), width, generator=rng) * 0.2).half()
+    vals = torch.randn(len(positions), width, generator=rng).half()
+    qpos = torch.arange(anchor, anchor + rows).repeat_interleave(heads)
+    if noncausal:
+        qpos.fill_(anchor + rows - 1)
+    scale = width ** -0.5
+    expected = attn_ref(q, keys, vals, qpos, positions, window, scale)
+
+    lay = Layout(device, rows, 1, (heads,))
+    lay.stage([0], [anchor])
+    lay.upload()
+    target = SimpleNamespace(ext=extension(),
+                             _buf=lambda _, shape: torch.empty(shape, dtype=torch.float32, device=device))
+    q_device = q.to(device)
+    keys, vals, positions = keys.to(device), vals.to(device), positions.to(device)
+    for size in (3072, 2304):
+        # Both rings hold the same stamped keys, including older and future
+        # rows the native mask must ignore. Only the compact ring wraps here.
+        index = positions.long() % size
+        k = torch.zeros((size, width), dtype=torch.float16, device=device)
+        v = torch.zeros_like(k)
+        p = torch.full((size,), -1, dtype=torch.int32, device=device)
+        k.index_copy_(0, index, keys)
+        v.index_copy_(0, index, vals)
+        p.index_copy_(0, index, positions)
+        out = torch.empty((rows, heads * width), dtype=torch.float32, device=device)
+        Target._attention(target, q_device, lay, heads, width, tab(k), tab(v), tab(p), size, window,
+                          out, noncausal=noncausal, scale=scale)
+        check(f"DFlash sliding ring {size}", out.view(rows * heads, width), expected, ATTENTION_RELATIVE_ERROR)
 
 
 def test_gemma4_dflash_int8_prompt_promotion_matches_explicit_float():
