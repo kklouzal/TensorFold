@@ -208,3 +208,28 @@ Evidence in the claude-perf ledger section "Gemma 4 V100 parity (g4p)"; one serv
   streams (`--parallel 8`); C8/C32 at `--parallel 32` diverge as described above. Sampled (seeded) C7 and C16
   replies equal their sampled C1 replies. Eight streaming requests (half cancelled during prefill, half after
   three deltas) left no live lanes, and a following greedy C7 matched.
+
+## Private K64 verify experiment
+
+The isolated c56-derived experiment can select the exact rank-local K64
+packet on full C4, C8 and C16 verification groups with three rows per
+request. `TENSORFOLD_GEMMA4_SM70_EXPERIMENT_K64=1` enables it for captured
+TP8 serving with the supported vocabulary geometry and a three-row drafter.
+Each request must use positive-temperature `top_k=64` without grammar,
+active penalties or score collection. An ineligible member leaves the entire
+verification group on the existing full-vocabulary collective. Serial and
+padded groups and prompt-end sampling use their existing paths.
+
+The shortlist keeps original FP32 words and ranks by score and global token
+ID. Each omitted token follows 64 candidates from its own rank. The global
+K64 therefore supplies the same inputs to the existing FP64 nucleus, min-p
+and absolute-position keyed chooser. Nonfinite full-row flags remain
+request-local. Captures and draft acceptance retain their existing inputs.
+
+The sealed eight-V100 component on `6374be52` used synthetic FP32 logit
+panels. The C4/C8/C16 three-row cells improved rank-zero completion with
+more device time. Integrated timing and quality are pending. Compare exact
+seeded short/long continuations and draft acceptance against c56 and measure
+launch, inter-token p99, prefill pacing, rank allocator peaks and the
+startup/admission reserves with and without the experiment. Compare against
+the independent c56-derived grouped host sampler under the same workload.

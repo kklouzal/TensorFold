@@ -30,9 +30,11 @@ from .ops import (OP_ATTACH, OP_BATCH, OP_COPY, OP_DETACH, OP_DROP, OP_FORWARD, 
                   OP_LAYERS, OP_RESTORE, OP_SNAP, OP_STOP)
 from .prefix import PrefixOwner
 from .prefix_host import BLOCK_BYTES, _to_slab
+from . import shortlist as K64
 from . import weights as W
 F_LOGITS_LAST, F_APPEND, F_SCORE = 2, 4, 16
 STOP_SHIFT = 8                  # OP_FORWARD flags >> STOP_SHIFT: the layer a split prompt forward pauses at (0: all)
+F_BATCH_K64 = 1                 # OP_BATCH d: all active verification rows use the exact shard shortlist
 SCORE_TOP = 20
 MAX_STREAMS = 32
 SAFETY = 1 << 30                # bytes left free per rank beyond the measured prompt transient
@@ -147,6 +149,13 @@ class Gemma4SM70Engine:
             self.head = DFlash(drafter, self.target, context=self.context_window, block=block, bits=drafter_bits,
                                slots=slots)
             self.block = block
+        self._k64_landing = None
+        if (rank == 0 and graphs and self.block == K64.VERIFY_ROWS and streams >= K64.BUCKETS[0]
+                and tp == K64.WORLD and self.target.shard == K64.SHARD and self.vocab == tp * K64.SHARD
+                and os.environ.get("TENSORFOLD_GEMMA4_SM70_EXPERIMENT_K64") == "1"):
+            width = max(count for count in K64.BUCKETS if count <= streams)
+            # One MODE_ROUND group at a time. _collect waits for its copy before _launch can reuse it.
+            self._k64_landing = torch.empty(tp * width * self.block * K64.WORDS, dtype=torch.int64, pin_memory=True)
         self.layer_count = len(self.w.layers)
         self.part = None                # a paused prompt forward (_forward/_layers), identical on every rank
         self.layer_marks = None         # rank 0: per-layer CUDA events of prompt forwards (Decoder part sizing)
@@ -447,12 +456,19 @@ class Gemma4SM70Engine:
         out = recv.permute(1, 0, 2).reshape(n, -1)
         return out.clone() if out.data_ptr() == recv.data_ptr() else out
 
-    def _batch(self, mode, count, entries, full):
+    def _batch(self, mode, count, entries, full, shortlist=False):
         """One decode round over ``entries`` [(slot, start, anchor)] padded to the ``count`` shape. Returns the
         pinned compact maxima and proposals on rank 0, the gathered complete rows of the ``full`` segments (or None) and
-        whether those rows are indexed by segment (every segment gathered) rather than by position in ``full``."""
+        whether those rows are indexed by segment (every segment gathered) rather than by position in ``full``.
+        A K64 verification round returns rank 0's pinned rank-major packets in place of the complete rows."""
         import torch
         shape = self.shapes[(mode, count)]
+        if shortlist:
+            from .graphs import MODE_ROUND
+
+            if (mode != MODE_ROUND or shape.n != K64.VERIFY_ROWS or count not in K64.BUCKETS
+                    or len(entries) != count or full != list(range(count))):
+                raise ValueError("Gemma K64 requires one complete supported verification bucket")
         pad = count - len(entries)
         slots = [e[0] for e in entries] + [self.pad] * pad
         starts = [e[1] for e in entries] + [0] * pad
@@ -469,6 +485,14 @@ class Gemma4SM70Engine:
         if shape.gather_all:                           # every row gathered inside the graph (graph-owned)
             return compact, proposals, shape.full_rows, True
         compact, proposals = shape.land(compact, proposals)
+        if shortlist:
+            packet = K64.rank_packet(shape.local, self.rank)
+            recv = torch.empty((self.world,) + tuple(packet.shape), dtype=packet.dtype, device=packet.device)
+            self.comm.all_gather(packet, recv)
+            if self.rank == 0:
+                rows = self._k64_landing[:recv.numel()].view(recv.shape)
+                rows.copy_(recv, non_blocking=True)      # the round's done event owns the readback fence
+            return compact, proposals, rows, False
         if full:
             n = shape.n
             if full == list(range(len(full))):          # a prefix of the segments: a view, no index upload
@@ -493,9 +517,11 @@ class Gemma4SM70Engine:
         if op == OP_LAYERS:
             return self._layers(a)
         if op == OP_BATCH:
+            if d not in (0, F_BATCH_K64):
+                raise ValueError("unknown Gemma 4 SM70 batch output mode")
             n = 3 * c
             entries = [tuple(ids[i:i + 3]) for i in range(0, n, 3)]
-            return self._batch(a, b, entries, list(ids[n:]))
+            return self._batch(a, b, entries, list(ids[n:]), shortlist=d == F_BATCH_K64)
         raise RuntimeError(f"unknown Gemma 4 SM70 control operation {op}")
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
@@ -904,9 +930,12 @@ class Decoder(PrefixOwner):
                 entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, last))
                 if s.full:
                     full.append(g)
+            shortlist = (mode == MODE_ROUND and bucket in K64.BUCKETS and len(full) == len(group) == bucket
+                         and e._k64_landing is not None and K64.eligible(group))
             t0 = time.perf_counter()
-            out = e.announce(OP_BATCH, mode, bucket, len(entries), 0, [x for entry in entries for x in entry] + full)
-            self.inflight.append((mode, bucket, group, entries, full, out, t0))
+            out = e.announce(OP_BATCH, mode, bucket, len(entries), F_BATCH_K64 if shortlist else 0,
+                             [x for entry in entries for x in entry] + full)
+            self.inflight.append((mode, bucket, group, entries, full, out, t0, shortlist))
         self.done.record()
 
     def _collect(self):
@@ -922,7 +951,7 @@ class Decoder(PrefixOwner):
         if self.inflight:
             self.round_ms = 0.8 * self.round_ms + 0.2 * self.started.elapsed_time(self.done)
         decided = []
-        for mode, bucket, group, entries, full, (compact, proposals, rows, aligned), t0 in self.inflight:
+        for mode, bucket, group, entries, full, (compact, proposals, rows, aligned), t0, shortlist in self.inflight:
             n = e.block if mode == MODE_ROUND else 1
             key = (mode, bucket)
             self.costs[key] = 0.9 * self.costs[key] + 0.1 * (now - t0) * 1000
@@ -945,9 +974,12 @@ class Decoder(PrefixOwner):
                 emitted = len(s.out)                    # the launch-time pending tokens were delivered since
                 room = s.count - emitted
                 try:
-                    logits = rows[fullrow[g] * n:(fullrow[g] + 1) * n] if g in fullrow else None
+                    logits = rows[fullrow[g] * n:(fullrow[g] + 1) * n] if not shortlist and g in fullrow else None
                     if s.forced is not None:
                         sampled = s.forced[emitted:emitted + n]
+                    elif shortlist:
+                        sampled = K64.choose_packet(rows[:, g * n:(g + 1) * n], range(start + 1, start + n + 1),
+                                                    s.sampling)
                     elif logits is None:
                         if bad[g * n:(g + 1) * n].any():
                             raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
