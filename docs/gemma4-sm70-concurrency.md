@@ -216,7 +216,8 @@ Gemma's standard top-k 64. The packet producer borrows a contiguous row slice of
 the original row available for cutoff-tie repair. Each stream consumes only its own candidate words, absolute
 positions and keyed sampling policy. A malformed score can fail that request through the existing error path
 while neighbors keep decoding. Grammar, penalties, forced tokens, probability reporting, other top-k policies
-and single-stream sampling use the existing path. Draft acceptance, full-logit collectives and graph shapes
+and single-stream sampling use the existing path. An allocation failure for a grouped packet uses the ordinary
+per-request sampler and its request-local error handling. Draft acceptance, full-logit collectives and graph shapes
 use the same code as the reference.
 
 At C16 with Gemma's 262,144-token vocabulary, copying a complete FP32 batch to group it would materialize

@@ -646,6 +646,7 @@ class Decoder(PrefixOwner):
     # ------------------------------------------------------------------------------------------ admission
     def admit(self, s) -> None:
         from tensorfold.cuda.memory_gate import NoRoom
+        from tensorfold.engine.exact_sampling import Sampling
         from tensorfold.engine.penalties import History
         self._check()
         e = self.e
@@ -675,6 +676,8 @@ class Decoder(PrefixOwner):
         # sampler's reply.
         s.drafts = bool(s.draft and e.head is not None and s.constraint is None and s.history is None)
         s.full = not (s.greedy and s.constraint is None and s.history is None and s.probabilities is None)
+        s.grouped_sampling = (not s.greedy and s.constraint is None and s.history is None
+                              and s.probabilities is None and type(s.sampling) is Sampling and s.sampling.top_k == 64)
         self.filling.append(s)
 
     def cancel(self, gone) -> list:
@@ -898,22 +901,28 @@ class Decoder(PrefixOwner):
         for mode, group in groups:
             bucket = next(b for b in buckets(e.streams) if b >= len(group))
             entries, full = [], []
+            grouped = None
+            multi = len(group) > 1
             for g, s in enumerate(group):
                 extra = pending.get(id(s), ())
                 last = extra[-1] if extra else s.out[-1]
                 entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, last))
                 if s.full:
                     full.append(g)
+                    if multi and s.grouped_sampling:
+                        if grouped is None:
+                            grouped = []
+                        grouped.append(g)
             t0 = time.perf_counter()
             out = e.announce(OP_BATCH, mode, bucket, len(entries), 0, [x for entry in entries for x in entry] + full)
-            self.inflight.append((mode, bucket, group, entries, full, out, t0))
+            self.inflight.append((mode, bucket, group, entries, full, out, t0, grouped))
         self.done.record()
 
     def _collect(self):
         """Wait (GIL released) for the batch in flight; decide each live stream's tokens: [(stream, chosen | None)]
         (None: the request failed alone, its error set)."""
         import numpy as np
-        from tensorfold.cuda.sampling import _group_choose, sample_rows, validate_rows
+        from tensorfold.cuda.sampling import sample_rows
         from .graphs import MODE_ROUND
         e = self.e
         waited = time.perf_counter()
@@ -922,7 +931,7 @@ class Decoder(PrefixOwner):
         if self.inflight:
             self.round_ms = 0.8 * self.round_ms + 0.2 * self.started.elapsed_time(self.done)
         decided = []
-        for mode, bucket, group, entries, full, (compact, proposals, rows, aligned), t0 in self.inflight:
+        for mode, bucket, group, entries, full, (compact, proposals, rows, aligned), t0, grouped in self.inflight:
             n = e.block if mode == MODE_ROUND else 1
             key = (mode, bucket)
             self.costs[key] = 0.9 * self.costs[key] + 0.1 * (now - t0) * 1000
@@ -936,7 +945,11 @@ class Decoder(PrefixOwner):
                 fullrow = {g: g if aligned else i for i, g in enumerate(full)}
             else:                                              # complete rows for every segment
                 fullrow = {g: g for g in range(len(group))}
-            packets = self._sample_packets(group, fullrow, rows, n) if rows is not None and len(group) > 1 else {}
+            packets = None
+            if rows is not None and grouped is not None and len(grouped) > 1:
+                packets = self._sample_packets(group, grouped, fullrow, rows, n)
+                if packets:
+                    from tensorfold.cuda.sampling import _group_choose, validate_rows
             gained = drafted = 0
             for g, s in enumerate(group):
                 if s.done or self.streams.get(s.sid) is not s:
@@ -953,7 +966,7 @@ class Decoder(PrefixOwner):
                         if bad[g * n:(g + 1) * n].any():
                             raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
                         sampled = tokens[g * n:(g + 1) * n]
-                    elif g in packets:
+                    elif packets and g in packets:
                         count, scores, words, kept = packets[g]
                         positions = list(range(start + 1, start + n + 1))
                         validate_rows(logits, positions, s.sampling)
@@ -999,19 +1012,17 @@ class Decoder(PrefixOwner):
         self.inflight = []
         return decided
 
-    def _sample_packets(self, group, fullrow, rows, n):
+    def _sample_packets(self, group, grouped, fullrow, rows, n):
         """Land one candidate packet per adjacent span of standard Gemma K64 streams."""
+        import torch
         from tensorfold.cuda.sampling import MARGIN, _group_packet
-        from tensorfold.engine.exact_sampling import Sampling
 
         spans = []
-        for g, index in fullrow.items():
+        for g in grouped:
             s = group[g]
-            sampling = s.sampling
-            if (s.done or self.streams.get(s.sid) is not s or s.greedy or s.constraint is not None
-                    or s.history is not None or s.probabilities is not None
-                    or type(sampling) is not Sampling or sampling.top_k != 64):
+            if s.done or self.streams.get(s.sid) is not s:
                 continue
+            index = fullrow[g]
             if spans:
                 first, members = spans[-1]
                 if index == first + len(members):
@@ -1030,8 +1041,16 @@ class Decoder(PrefixOwner):
             # repair, and return each stream's own packet for local validation.
             span = rows[first * n:first * n + extent]
             count = min(span.shape[1], 64 + MARGIN)
-            _, _, scores, packet, kept = _group_packet(span, [0, extent], count, [0])
-            words = packet.cpu().numpy()
+            packet = None
+            try:
+                _, _, scores, packet, kept = _group_packet(span, [0, extent], count, [0])
+                words = packet.cpu().numpy()
+            except torch.OutOfMemoryError:
+                # The larger provisional packet is optional. Individual streams keep the
+                # original allocation and error boundary if this extra allocation fails.
+                continue
+            finally:
+                del packet
             for i, g in enumerate(members):
                 sl = slice(i * n, (i + 1) * n)
                 packets[g] = (count, scores[sl], words[sl], kept)
