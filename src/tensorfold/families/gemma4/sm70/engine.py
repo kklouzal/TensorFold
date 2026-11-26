@@ -187,10 +187,16 @@ class Gemma4SM70Engine:
         # decode arithmetic eagerly: size their scratch too (graph shapes may be narrower than DECODE_ROWS rows).
         self._forward(self.pad, 0, DECODE_ROWS, F_SCORE | (F_APPEND if self.head is not None else 0),
                       [0] * (DECODE_ROWS + 1))
+        # Warm the leader's eager finish once behind the first real compact packet,
+        # outside graph capture and the per-shape round cost samples.
+        warm_finish = rank == 0
         for mode in modes:
             shape = self.shapes[(mode, streams)]
             shape.stage([self.pad] * streams, [0] * streams, [0] * streams)
-            shape.run()
+            compact, _ = shape.run()
+            if warm_finish and compact is not None:
+                shape.finish(compact, shape.decisions)
+                warm_finish = False
         self.graphs = graphs
         if graphs:
             pool = torch.cuda.graph_pool_handle()
@@ -449,7 +455,7 @@ class Gemma4SM70Engine:
 
     def _batch(self, mode, count, entries, full):
         """One decode round over ``entries`` [(slot, start, anchor)] padded to the ``count`` shape. Returns the
-        pinned compact maxima when any segment needs a compact decision, pinned proposals on rank 0, the gathered
+        pinned greedy decisions when any segment needs them, pinned proposals on rank 0, the gathered
         complete rows of the ``full`` segments (or None) and whether those rows are graph-aligned by segment."""
         import torch
         shape = self.shapes[(mode, count)]
@@ -471,7 +477,7 @@ class Gemma4SM70Engine:
         prefix = bool(full) and full == list(range(len(full)))
         if prefix and len(full) == len(entries):       # every real segment reads its full rows in segment order
             compact = None
-        compact, proposals = shape.land(compact, proposals)
+        decisions, proposals = shape.land(compact, proposals)
         if full:
             n = shape.n
             if prefix:                                 # a prefix of the segments: a view, no index upload
@@ -480,7 +486,7 @@ class Gemma4SM70Engine:
                 index = torch.tensor([g * n + r for g in full for r in range(n)], dtype=torch.int64)
                 local = shape.local.index_select(0, index.to("cuda", non_blocking=True))
             rows = self._gathered(local)
-        return compact, proposals, rows, False
+        return decisions, proposals, rows, False
 
     def _run(self, op, a, b, c, d, ids):
         if op == OP_ATTACH:
@@ -915,7 +921,6 @@ class Decoder(PrefixOwner):
     def _collect(self):
         """Wait (GIL released) for the batch in flight; decide each live stream's tokens: [(stream, chosen | None)]
         (None: the request failed alone, its error set)."""
-        import numpy as np
         from tensorfold.cuda.sampling import sample_rows
         from .graphs import MODE_ROUND
         e = self.e
@@ -925,17 +930,13 @@ class Decoder(PrefixOwner):
         if self.inflight:
             self.round_ms = 0.8 * self.round_ms + 0.2 * self.started.elapsed_time(self.done)
         decided = []
-        for mode, bucket, group, entries, full, (compact, proposals, rows, aligned), t0 in self.inflight:
+        for mode, bucket, group, entries, full, (decisions, proposals, rows, aligned), t0 in self.inflight:
             n = e.block if mode == MODE_ROUND else 1
             key = (mode, bucket)
             self.costs[key] = 0.9 * self.costs[key] + 0.1 * (now - t0) * 1000
             proposed = proposals.view(bucket, n - 1).tolist() if proposals is not None else None
-            if compact is not None:
-                best = compact.numpy()                         # [world, rows, 3] landed before the done event
-                choice = best[:, :, 0].argmax(axis=0)          # first (lowest) rank among equal maxima
-                tokens = best[choice, np.arange(best.shape[1]), 1].astype(np.int64).tolist()
-                maxima = best[choice, np.arange(best.shape[1]), 0]
-                bad = best[:, :, 2].any(axis=0) | ~np.isfinite(maxima)
+            if decisions is not None:
+                tokens = decisions.tolist()
                 fullrow = {g: g if aligned else i for i, g in enumerate(full)}
             else:                                              # complete rows for every segment
                 fullrow = {g: g for g in range(len(group))}
@@ -952,9 +953,9 @@ class Decoder(PrefixOwner):
                     if s.forced is not None:
                         sampled = s.forced[emitted:emitted + n]
                     elif logits is None:
-                        if bad[g * n:(g + 1) * n].any():
-                            raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
                         sampled = tokens[g * n:(g + 1) * n]
+                        if -1 in sampled:
+                            raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
                     elif mode == MODE_ROUND:
                         sampled = sample_rows(logits, list(range(start + 1, start + n + 1)), s.sampling)
                     else:

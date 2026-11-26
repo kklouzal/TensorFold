@@ -110,24 +110,32 @@ def test_draft_packet_and_proposals_land_before_the_round_done_event(monkeypatch
     torch = pytest.importorskip("torch")
     from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, Shape
 
-    copies = []
+    work = []
     packet = torch.zeros((8, 2, 3))
     packet[0] = torch.tensor([[2., 9., 0.], [3., 12., 0.]])
     packet[1, 0] = torch.tensor([2., 13., 0.])  # equal score chooses rank zero
     proposals = torch.tensor([9])
+    words = torch.empty(2, dtype=torch.int32)
 
     def landing(source):
         data = torch.empty_like(source)
 
         def enqueue(value, *, non_blocking):
             assert non_blocking
-            copies.append((data, value))
+            work.append(("copy", data, value))
 
-        return SimpleNamespace(copy_=enqueue, numpy=data.numpy, view=data.view)
+        return SimpleNamespace(copy_=enqueue, tolist=data.tolist, view=data.view)
 
     shape = object.__new__(Shape)
     shape.gather_all = False
-    shape.host_compact, shape.host_proposals = landing(packet), landing(proposals)
+    shape.host_decisions, shape.host_proposals = landing(words), landing(proposals)
+    shape.decisions = words
+
+    def finish(source, target):
+        assert source is packet and target is words
+        work.append(("finish", target, torch.tensor([9, 12], dtype=torch.int32)))
+
+    shape.finish = finish
     shape.stage = lambda *args: None
     shape.run = lambda: (packet, proposals)
     e = object.__new__(E.Gemma4SM70Engine)
@@ -136,10 +144,11 @@ def test_draft_packet_and_proposals_land_before_the_round_done_event(monkeypatch
     e.announce = e._run
 
     def record():
-        assert [source.data_ptr() for _, source in copies] == [packet.data_ptr(), proposals.data_ptr()]
+        assert [name for name, _, _ in work] == ["finish", "copy", "copy"]
+        assert work[1][2] is words and work[2][2] is proposals
 
     def synchronize():
-        for target, source in copies:
+        for _, target, source in work:
             target.copy_(source)
 
     s = SimpleNamespace(sid=0, slot=0, prompt=[3, 4], out=[6], count=8, done=False, full=False,
@@ -169,7 +178,19 @@ def test_only_mixed_draft_batch_lands_the_greedy_packet(monkeypatch):
     shape.local = torch.arange(24).view(12, 2)
     compact = torch.full((8, 12, 3), 3.0)
     proposals = torch.arange(8)
-    shape.host_compact = torch.full_like(compact, -1024.0)
+    words = torch.arange(12, dtype=torch.int32)
+    words[5] = -1                         # invalid final verify row would fail the compact request
+    words[7] = -1                         # padding is never consumed by any request
+    finished = []
+
+    def finish(packet, decisions):
+        assert packet is compact
+        finished.append(packet)
+        decisions.copy_(words)
+
+    shape.finish = finish
+    shape.decisions = torch.empty_like(words)
+    shape.host_decisions = torch.full_like(words, -1024)
     shape.host_proposals = torch.empty_like(proposals)
     shape.stage = lambda *args: None
     shape.run = lambda: (compact, proposals)
@@ -183,7 +204,7 @@ def test_only_mixed_draft_batch_lands_the_greedy_packet(monkeypatch):
 
     result, landed, full_rows, aligned = e._batch(MODE_ROUND, 4, entries, [0, 1])
     assert result is None and not aligned
-    assert (shape.host_compact == -1024.0).all()
+    assert not finished and (shape.host_decisions == -1024).all()
     assert torch.equal(landed, proposals)
     assert torch.equal(full_rows, shape.local[:6])
 
@@ -211,12 +232,66 @@ def test_only_mixed_draft_batch_lands_the_greedy_packet(monkeypatch):
     assert sampled == [(shape.local[:3].tolist(), [20, 21, 22]), (shape.local[3:6].tolist(), [30, 31, 32])]
 
     result, landed, full_rows, aligned = e._batch(MODE_ROUND, 4, entries, [0])
-    assert not aligned and torch.equal(result, compact)
+    assert not aligned and len(finished) == 1 and torch.equal(result, words)
     assert torch.equal(landed, proposals)
     assert torch.equal(full_rows, shape.local[:3])
+    d.inflight = [(MODE_ROUND, 4, callers, entries, [0], (result, landed, full_rows, aligned), 0.0)]
+    assert d._collect() == [(callers[0], choices[callers[0].sampling]), (callers[1], None)]
+    assert not callers[0].done and callers[1].done and isinstance(callers[1].error, ValueError)
+    assert str(callers[1].error) == "sampling scores contain NaN or positive infinity, or no finite score"
 
-    shape.host_compact = shape.host_proposals = None    # followers issue the same full-row collectives
+    shape.host_decisions = shape.host_proposals = None    # followers issue the same full-row collectives
     for full in ([0, 1], [0]):
         result, landed, full_rows, aligned = e._batch(MODE_ROUND, 4, entries, full)
         assert result is None and landed is None and not aligned
         assert torch.equal(full_rows, shape.local[:len(full) * shape.n])
+    assert len(finished) == 1
+
+
+def test_device_greedy_packet_matches_rank_order_and_invalid_rows():
+    import os
+
+    import pytest
+
+    np = pytest.importorskip("numpy")
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("triton")
+    interpret = os.environ.get("TRITON_INTERPRET") == "1"
+    if not interpret and (not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0)):
+        pytest.skip("requires the Triton interpreter or an actual SM70 device")
+    from tensorfold.cuda.sm70.greedy_finish import finish_tp8_packet
+
+    device = "cpu" if interpret else "cuda"
+    random = torch.Generator().manual_seed(3709)
+    for rows in (1, 3, 8, 17, 48, 509):
+        packet = torch.zeros((8, rows, 3), dtype=torch.float32)
+        packet[:, :, 0] = torch.rand((8, rows), generator=random)
+        packet[:, :, 1] = torch.arange(8)[:, None] * 32768 + torch.arange(rows)[None, :]
+        packet[:, 0, 0] = float("-inf")
+        packet[0, 0, 0], packet[7, 0, 0] = -0.0, 0.0
+        if rows >= 3:
+            packet[3, 1, 0] = float("nan")
+            packet[6, 2, 0] = float("inf")
+        if rows >= 8:
+            packet[:, 3, 0] = float("-inf")
+            packet[1, 4, 0] = -1.0
+            packet[1, 4, 2] = 1.0              # error flag from a rank that loses the argmax
+            packet[3, 5, 2] = 1.0              # flags need not accompany a nonfinite maximum
+            packet[:, 6, 0] = float("-inf")
+            packet[7, 6, 0] = -10.0             # only the last rank has a valid maximum
+
+        original = packet.numpy()
+        choice = original[:, :, 0].argmax(axis=0)
+        best = original[choice, np.arange(rows)]
+        expected = np.where(original[:, :, 2].any(axis=0) | ~np.isfinite(best[:, 0]), -1, best[:, 1]).astype(np.int32)
+        source = packet.to(device)
+        output = torch.full((rows + 2,), -2, dtype=torch.int32, device=device)
+        if interpret:
+            finish_tp8_packet(source, output[1:-1])
+        else:
+            stream = torch.cuda.Stream()
+            stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(stream):
+                finish_tp8_packet(source, output[1:-1])
+            stream.synchronize()
+        assert output.tolist() == [-2, *expected.tolist(), -2]

@@ -56,8 +56,12 @@ class Shape:
         self.gather_all = mode == MODE_SERIAL and rows <= 16
         # Only rank 0 consumes decisions. A mode runs at most once per scheduler
         # round, and its landing buffers are read before any next round starts.
-        self.host_compact = (torch.empty((t.world, rows, 3), dtype=torch.float32, pin_memory=True)
-                             if t.rank == 0 and not self.gather_all else None)
+        self.host_decisions = None
+        if t.rank == 0 and not self.gather_all:
+            from tensorfold.cuda.sm70.greedy_finish import finish_tp8_packet
+            self.finish = finish_tp8_packet
+            self.decisions = torch.empty(rows, dtype=torch.int32, device=t.device)
+            self.host_decisions = torch.empty(rows, dtype=torch.int32, pin_memory=True)
         self.full_rows = None
         self.graph = None
         self.out = None
@@ -115,12 +119,15 @@ class Shape:
         return self.body()
 
     def land(self, compact, proposals):
-        """Enqueue rank zero's copies on the replay stream, before the round's done event."""
-        if self.host_compact is not None and compact is not None:
-            self.host_compact.copy_(compact, non_blocking=True)
+        """Finish rank zero's compact rows and land the decisions on the replay stream."""
+        decisions = None
+        if compact is not None and self.host_decisions is not None:
+            self.finish(compact, self.decisions)
+            self.host_decisions.copy_(self.decisions, non_blocking=True)
+            decisions = self.host_decisions
         if self.host_proposals is not None:
             self.host_proposals.copy_(proposals, non_blocking=True)
-        return self.host_compact if compact is not None else None, self.host_proposals
+        return decisions, self.host_proposals
 
     def capture(self, pool):
         stream = torch.cuda.Stream()
