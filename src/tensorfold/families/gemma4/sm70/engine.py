@@ -913,7 +913,7 @@ class Decoder(PrefixOwner):
         """Wait (GIL released) for the batch in flight; decide each live stream's tokens: [(stream, chosen | None)]
         (None: the request failed alone, its error set)."""
         import numpy as np
-        from tensorfold.cuda.sampling import sample_rows
+        from tensorfold.cuda.sampling import _group_choose, sample_rows, validate_rows
         from .graphs import MODE_ROUND
         e = self.e
         waited = time.perf_counter()
@@ -936,6 +936,7 @@ class Decoder(PrefixOwner):
                 fullrow = {g: g if aligned else i for i, g in enumerate(full)}
             else:                                              # complete rows for every segment
                 fullrow = {g: g for g in range(len(group))}
+            packets = self._sample_packets(group, fullrow, rows, n) if rows is not None and len(group) > 1 else {}
             gained = drafted = 0
             for g, s in enumerate(group):
                 if s.done or self.streams.get(s.sid) is not s:
@@ -952,6 +953,14 @@ class Decoder(PrefixOwner):
                         if bad[g * n:(g + 1) * n].any():
                             raise ValueError("sampling scores contain NaN or positive infinity, or no finite score")
                         sampled = tokens[g * n:(g + 1) * n]
+                    elif g in packets:
+                        count, scores, words, kept = packets[g]
+                        positions = list(range(start + 1, start + n + 1))
+                        validate_rows(logits, positions, s.sampling)
+                        results = [[]]
+                        _group_choose(results, count, [0], scores, words, kept, [0, n],
+                                      [positions], [s.sampling])
+                        sampled = results[0]
                     elif mode == MODE_ROUND:
                         sampled = sample_rows(logits, list(range(start + 1, start + n + 1)), s.sampling)
                     else:
@@ -989,6 +998,44 @@ class Decoder(PrefixOwner):
                           f"{self.tokens_per_round:.2f}", flush=True)
         self.inflight = []
         return decided
+
+    def _sample_packets(self, group, fullrow, rows, n):
+        """Land one candidate packet per adjacent span of standard Gemma K64 streams."""
+        from tensorfold.cuda.sampling import MARGIN, _group_packet
+        from tensorfold.engine.exact_sampling import Sampling
+
+        spans = []
+        for g, index in fullrow.items():
+            s = group[g]
+            sampling = s.sampling
+            if (s.done or self.streams.get(s.sid) is not s or s.greedy or s.constraint is not None
+                    or s.history is not None or s.probabilities is not None
+                    or type(sampling) is not Sampling or sampling.top_k != 64):
+                continue
+            if spans:
+                first, members = spans[-1]
+                if index == first + len(members):
+                    members.append(g)
+                    continue
+            spans.append((index, [g]))
+
+        packets = {}
+        for first, members in spans:
+            if len(members) < 2:
+                continue
+            extent = len(members) * n
+            # One logical span borrows the gathered FP32 rows as a view. Pass
+            # it as a single member so the device helper does not concatenate
+            # the full-vocabulary scores. Keep those scores for exact tie
+            # repair, and return each stream's own packet for local validation.
+            span = rows[first * n:first * n + extent]
+            count = min(span.shape[1], 64 + MARGIN)
+            _, _, scores, packet, kept = _group_packet(span, [0, extent], count, [0])
+            words = packet.cpu().numpy()
+            for i, g in enumerate(members):
+                sl = slice(i * n, (i + 1) * n)
+                packets[g] = (count, scores[sl], words[sl], kept)
+        return packets
 
     @staticmethod
     def _shape(s, logits):

@@ -208,3 +208,25 @@ Evidence in the claude-perf ledger section "Gemma 4 V100 parity (g4p)"; one serv
   streams (`--parallel 8`); C8/C32 at `--parallel 32` diverge as described above. Sampled (seeded) C7 and C16
   replies equal their sampled C1 replies. Eight streaming requests (half cancelled during prefill, half after
   three deltas) left no live lanes, and a following greedy C7 matched.
+
+## Experimental adjacent sampled-row gathering
+
+On the isolated c56f562f-derived candidate, rank 0 groups adjacent full-logit rows for live sampled requests using
+Gemma's standard top-k 64. The packet producer borrows a contiguous row slice of the existing FP32 gather and keeps
+the original row available for cutoff-tie repair. Each stream consumes only its own candidate words, absolute
+positions and keyed sampling policy. A malformed score can fail that request through the existing error path
+while neighbors keep decoding. Grammar, penalties, forced tokens, probability reporting, other top-k policies
+and single-stream sampling use the existing path. Draft acceptance, full-logit collectives and graph shapes
+use the same code as the reference.
+
+At C16 with Gemma's 262,144-token vocabulary, copying a complete FP32 batch to group it would materialize
+16 MiB for serial decode or 48 MiB for verification with three rows per stream. The candidate uses a view of
+that buffer. The K64+8 packet uses 145 int64 words per row, or 18,560 and 55,680 bytes respectively before
+allocator rounding for those two shapes. Existing gather storage, packet production and tie-repair transport
+remain charged. These counts are derived from tensor extents; native peak memory and throughput are pending.
+
+Measure the crossover at one, two, four, eight and sixteen eligible streams, on both serial and three-row
+verification, and with an ineligible stream interrupting the span. Isolate post-gather candidate work and
+host choice from total serving time and record tie repairs and draft acceptances. Use same-input seeded token
+and failure controls before cold serving trials. A one-row or mixed-mode slowdown retains the reference
+in that region. No crossover or adoption threshold has been measured for this candidate.
