@@ -231,7 +231,7 @@ class Gemma4SM70Engine:
         if graphs:
             self._capture_decode_graphs()
         self.costs = self._measure_decode_costs()
-        self.budget = self._remaining_kv_budget(transient)
+        self.budget = self._remaining_kv_budget(transient, phase="startup" if expert_balance_state is not None else None)
         self.token_bytes = self.target.pool.token_bytes() + (self.head.token_bytes() if self.head else 0)
         self.model_kv_dtype = self.target.kv_format
         self.limit = self._admission_limit()
@@ -305,17 +305,27 @@ class Gemma4SM70Engine:
             costs[key] = (time.perf_counter() - start) * 1000 / 3
         return costs
 
-    def _remaining_kv_budget(self, transient: int) -> int:
+    def _remaining_kv_budget(self, transient: int, *, phase: str | None = None) -> int:
         """Smallest available rank budget after reserving transient and safety bytes."""
         import torch
 
         torch.cuda.synchronize()
         torch.cuda.empty_cache()  # Live graph pools stay allocated and are counted against the budget.
-        free, _ = torch.cuda.mem_get_info()
-        mine = torch.tensor([free - transient - SAFETY], dtype=torch.int64, device=self.target.device)
-        every = torch.empty(self.world, dtype=torch.int64, device=self.target.device)
+        device = self.target.device
+        free, total = torch.cuda.mem_get_info(device)
+        # Both allocator counters and the free bytes must precede allocating the
+        # budget exchange tensors, which can reserve a fresh CUDA segment.
+        sample = ((free, total, torch.cuda.memory_allocated(device), torch.cuda.memory_reserved(device))
+                  if phase is not None else None)
+        local_budget = free - transient - SAFETY
+        mine = torch.tensor([local_budget], dtype=torch.int64, device=device)
+        every = torch.empty(self.world, dtype=torch.int64, device=device)
         self.comm.all_gather(mine, every)
-        return max(0, int(every.min()))
+        budget = max(0, int(every.min()))
+        if phase is not None:
+            self.expert_memory_sample(phase, transient=transient, sample=sample,
+                                      local_budget=local_budget, budget=budget)
+        return budget
 
     def fence_expert_placement(self) -> None:
         """Finish all rank GPU and pinned-memory borrowers before maintenance."""
@@ -325,6 +335,21 @@ class Gemma4SM70Engine:
             raise RuntimeError("Gemma 4 expert placement found a paused prompt")
         torch.cuda.synchronize(self.target.device)
         self.comm.check()
+
+    def expert_memory_sample(self, phase: str, *, transient: int | None = None,
+                             sample: tuple[int, int, int, int] | None = None,
+                             local_budget: int | None = None, budget: int | None = None) -> None:
+        """Report cold-path rank memory, distinguishing Torch pools from other device allocations."""
+        import torch
+
+        if sample is None:
+            device = self.target.device
+            free, total = torch.cuda.mem_get_info(device)
+            sample = (free, total, torch.cuda.memory_allocated(device), torch.cuda.memory_reserved(device))
+        free, total, allocated, reserved = sample
+        print(f"[tensorfold] Gemma 4 expert memory rank={self.rank} phase={phase} free={free} total={total} "
+              f"allocated={allocated} reserved={reserved} transient={transient} local_budget={local_budget} "
+              f"budget={budget}", flush=True)
 
     def release_expert_host_prefixes(self) -> None:
         """Retire rank-local host descriptors after drained, fenced prefix detachments."""
@@ -353,11 +378,14 @@ class Gemma4SM70Engine:
             cache.full[self.pad].zero_()
             cache.ring_p[:, self.pad].fill_(-1)
         transient = self._warm_prompt()
+        self.expert_memory_sample("prompt-warmed", transient=transient)
         if self.graphs:
             self._capture_decode_graphs()
         costs = self._measure_decode_costs()
-        if self._remaining_kv_budget(transient) < self.budget:
-            raise RuntimeError("rebuilt Gemma 4 graphs and prompt scratch cannot sustain the admitted KV budget")
+        available = self._remaining_kv_budget(transient, phase="recaptured")
+        if available < self.budget:
+            raise RuntimeError(f"rebuilt Gemma 4 graphs and prompt scratch cannot sustain the admitted KV budget "
+                               f"(available {available} bytes, admitted {self.budget} bytes)")
         self.costs = costs
         self._expert_graphs_released = False
         if self.decoder is not None:

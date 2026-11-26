@@ -97,6 +97,7 @@ def make_rank(graphs=True):
     rank = Gemma4SM70Engine.__new__(Gemma4SM70Engine)
     rank.part, rank.pad, rank.graphs = None, 2, graphs
     rank._expert_graphs_released = False
+    rank.expert_memory_sample = lambda *args, **kwargs: None
     rank.comm = SimpleNamespace(check=lambda: None)
     rank.host_layout, rank.host_extents = {0: "old snapshot"}, {1: "old extent"}
     rank.snaps = {}
@@ -129,7 +130,7 @@ def test_recapture_reuses_pad_and_keeps_original_budget_and_shape_order(monkeypa
     rank._warm_prompt = warm
     rank._measure_decode_costs = lambda: costs
     received = []
-    rank._remaining_kv_budget = lambda transient: received.append(transient) or rank.budget
+    rank._remaining_kv_budget = lambda transient, *, phase: received.append((transient, phase)) or rank.budget
 
     with pytest.raises(RuntimeError, match="prior decode graph"):
         rank.recapture_expert_graphs()
@@ -142,7 +143,7 @@ def test_recapture_reuses_pad_and_keeps_original_budget_and_shape_order(monkeypa
     rank.recapture_expert_graphs()
     assert captured == ([(1, 2), (2, 2), (1, 1)] if graphs else [])
     assert all(shape.graph is (pool if graphs else None) for shape in rank.shapes.values())
-    assert rank.budget == 1000 and rank.limit == 1024 and received == [64]
+    assert rank.budget == 1000 and rank.limit == 1024 and received == [(64, "recaptured")]
     assert rank.decoder.costs == costs and rank.decoder.round_ms == 4.0
     assert rank.decoder.layer_ms == rank.warm_layer_ms and rank.decoder.measuring is None
 
@@ -150,18 +151,36 @@ def test_recapture_reuses_pad_and_keeps_original_budget_and_shape_order(monkeypa
 def test_recapture_cannot_resume_requests_if_a_rank_lost_budget(monkeypatch):
     rank, _ = make_rank()
     rank.world = 2
+    exchanged = []
     monkeypatch.setattr(torch.cuda, "synchronize", lambda *args: None)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (SAFETY + 1500, 1 << 40))
-    rank.comm.all_gather = lambda mine, every: every.copy_(torch.stack((mine[0], mine[0] - 500)))
+    free, total = SAFETY + 1500, 1 << 40
+    allocated, reserved = total - free - 2048, total - free - 1792
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (free - 1000 * bool(exchanged), total))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device: allocated)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: reserved + 1000 * bool(exchanged))
+
+    def all_gather(mine, every):
+        exchanged.append(int(mine[0]))
+        every.copy_(torch.stack((mine[0], mine[0] - 500)))
+
+    records = []
+    rank.comm.all_gather = all_gather
+    rank.expert_memory_sample = lambda phase, **kw: records.append((phase, kw))
     rank._warm_prompt = lambda: 1
     rank._capture_decode_graphs = lambda: None
     rank._measure_decode_costs = lambda: {(2, 2): 4.0}
     rank.release_expert_graphs()
-    with pytest.raises(RuntimeError, match="sustain the admitted KV budget"):
+    with pytest.raises(RuntimeError, match=r"sustain the admitted KV budget \(available 999 bytes, admitted 1000 bytes\)"):
         rank.recapture_expert_graphs()
     assert rank.budget == 1000 and rank.limit == 1024 and rank.costs == {"old": 5}
     assert rank._expert_graphs_released
+    assert exchanged == [1499]
+    assert records == [
+        ("prompt-warmed", {"transient": 1}),
+        ("recaptured", {"transient": 1, "sample": (free, total, allocated, reserved),
+                        "local_budget": 1499, "budget": 999}),
+    ]
 
 
 def test_placement_fence_and_local_retirement_fail_closed_on_live_state(monkeypatch):

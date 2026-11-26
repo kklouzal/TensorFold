@@ -35,6 +35,7 @@ def cohort(order):
         engine.fence_expert_placement = lambda: order.append("fence")
         engine.release_expert_host_prefixes = lambda: order.append("drop_host")
         engine.release_expert_graphs = lambda: order.append("release")
+        engine.expert_memory_sample = order.append
         engine.recapture_expert_graphs = lambda: order.append("capture")
         engine.comm = SimpleNamespace(barrier=lambda: order.append("barrier"))
         owners.append(LiveExpertPlacement(engine, Mover(), epoch=0, operation=91))
@@ -72,7 +73,8 @@ def test_live_transaction_orders_drains_acknowledgments_and_publication(refused)
         assert order == ["fence"] * 8 and all(owner.epoch == 0 for owner in owners)
     else:
         assert order == (["fence"] * 8 + ["retire"] +
-                         ["fence", "drop_host", "release", "barrier", "capture"] * 8 + ["durable"])
+                         ["fence", "drop_host", "release", "graphs-released", "barrier", "weights-moved", "capture"]
+                         * 8 + ["durable"])
         assert all(owner.epoch == 1 and owner.mover.placement == PROPOSED for owner in owners)
 
 
