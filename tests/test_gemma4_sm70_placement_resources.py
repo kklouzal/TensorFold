@@ -4,8 +4,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.gemma4.sm70.engine import Gemma4SM70Engine, SAFETY
+from tensorfold.families.gemma4.sm70.engine import Decoder, Gemma4SM70Engine, SAFETY
 from tensorfold.families.gemma4.sm70 import ops, prefix_host
+from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND
 from tests.test_gemma4_sm70_prefix import FakeEngine, Owner, SNAP, TOKEN, fill, finish, stream
 
 
@@ -24,9 +25,11 @@ def drained_prefix_owner(monkeypatch):
     return engine, owner
 
 
-@pytest.mark.parametrize("borrower", ["live", "filling", "inflight", "split", "paused-rank"])
+@pytest.mark.parametrize("borrower", ["live", "filling", "split", "paused-rank"])
 def test_retirement_refuses_any_outstanding_request_owner(monkeypatch, borrower):
     engine, owner = drained_prefix_owner(monkeypatch)
+    pending = object()
+    owner.inflight.append(pending)
     if borrower == "live":
         owner.streams[0] = object()
     elif borrower == "paused-rank":
@@ -36,8 +39,27 @@ def test_retirement_refuses_any_outstanding_request_owner(monkeypatch, borrower)
     snap_ids, operations = set(owner.snap_ids), list(engine.ops)
     with pytest.raises(RuntimeError, match="drained prefix owner"):
         owner.retire_placement_prefixes()
+    assert owner.inflight == [pending]
     assert owner.snap_ids == snap_ids
     assert engine.ops == operations
+
+
+def test_fenced_retirement_discards_the_last_cancelled_decode_batch(monkeypatch):
+    engine, owner = drained_prefix_owner(monkeypatch)
+    request = stream([17] * 1600)
+    request.sid, request.done = 0, True
+    owner.place(request, 2048, True)
+    owner.streams[request.sid] = request
+    batch = (MODE_ROUND, 1, [request], [(request.slot, 1600, 17)], [], object(), 0.0)
+    owner.inflight.append(batch)
+
+    Decoder.finish(owner, [request])
+    assert not owner.streams and not owner.filling and request.st is None
+    assert owner.inflight == [batch]
+    start = len(engine.ops)
+    owner.retire_placement_prefixes()
+    assert not owner.inflight and not owner.snap_ids and not owner.kept and owner.held == 0
+    assert engine.ops[start:] and all(op[0] in (ops.OP_DROP, ops.OP_DETACH) for op in engine.ops[start:])
 
 
 def test_prefix_retirement_drops_all_vram_and_host_exact_ends(monkeypatch):
