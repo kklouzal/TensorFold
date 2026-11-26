@@ -110,8 +110,15 @@ class Workspace:
             raise ValueError("round flag and row mask require shared combine")
         elif out is None:
             out = torch.empty_like(x)
-        if retain_fp32 is not None and retain_fp32.shape != (x.shape[0],):
-            raise ValueError("shared combine needs one mask value per row")
+        if retain_fp32 is not None:
+            rows = x.shape[0]
+            if (retain_fp32.shape != (rows,) or retain_fp32.dtype != torch.uint8
+                    or retain_fp32.device != x.device or not retain_fp32.is_contiguous() or retain_fp32.is_neg()):
+                raise ValueError("shared combine needs a contiguous uint8 mask with one value per row")
+            # A later chunk can overlap this workspace even when the first chunk's mask is disjoint.
+            mask_start, workspace_start = retain_fp32.data_ptr(), self.buffer.data_ptr()
+            if mask_start < workspace_start + self.buffer.numel() and workspace_start < mask_start + rows:
+                raise ValueError("shared combine needs a whole row mask disjoint from workspace")
         ext = extension()
         if retain_fp32 is not None:
             launch = ext.experts_fragments_shared_masked

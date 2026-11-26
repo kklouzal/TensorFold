@@ -541,12 +541,38 @@ def test_down_fragments_shared_masked_replay_keeps_only_selected_fp32_rows(ops, 
         graph.replay()
         expected = rounded if prompt else torch.where(row_mask[:, None] != 0, unrounded, rounded)
         assert bits_equal(out, expected)
-    with pytest.raises(RuntimeError, match="uint8 mask"):
+    with pytest.raises(ValueError, match="uint8 mask"):
         run(row_mask.int())
     args = (ws.buffer, torch.empty_like(unrounded), x, ids, p, gate, up, fragment, kind, kind, left,
             em.pick("g", kind, m), em.pick("d", kind, m), shared, flag)
     with pytest.raises(RuntimeError, match="disjoint workspace"):
         em.extension().experts_fragments_shared_masked(*args, ws.buffer[8:8 + m])
+
+
+def test_down_fragments_reject_late_mask_overlap_before_first_chunk(ops, monkeypatch):
+    em, _, _ = ops
+    ws = em.Workspace("cuda")
+    backing = torch.empty(ws.buffer.numel() + 256, dtype=torch.uint8, device="cuda")
+    ws.buffer = backing[256:]
+    # Chunk one ends immediately before the workspace. Only the final mask byte aliases it.
+    rows = em.MAX_ROWS + 1
+    keep = backing[256 - em.MAX_ROWS:257]
+    assert keep[:em.MAX_ROWS].data_ptr() + em.MAX_ROWS == ws.buffer.data_ptr()
+    x = torch.zeros(rows, 5120, dtype=torch.float16, device="cuda")
+    ids = torch.zeros(rows, 6, dtype=torch.int32, device="cuda")
+    p = torch.zeros(rows, 6, dtype=torch.float32, device="cuda")
+    flag = torch.zeros(1, dtype=torch.int64, device="cuda")
+    called = []
+
+    def before_native():
+        called.append(True)
+        pytest.fail("native dispatch occurred before validating the complete mask")
+
+    monkeypatch.setattr(em, "extension", before_native)
+    with pytest.raises(ValueError, match="whole row mask disjoint"):
+        ws.experts(x, ids, p, None, None, None, 16, 16, 0, fragment_down=True,
+                   shared=x, round_routed=flag, retain_fp32=keep)
+    assert not called
 
 
 def test_down_fragments_reject_bad_component_inputs(ops):
