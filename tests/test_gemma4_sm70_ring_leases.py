@@ -28,7 +28,11 @@ def test_rebinding_pointer_columns_scrubs_only_retired_sliding_payload():
     from tensorfold.families.gemma4.sm70.rings import SlidingRings
 
     rings = SlidingRings((0, 2), 3, 6, 16, 8, "cpu", physical_slots=2)
+    fixed = SlidingRings((0, 2), 3, 6, 16, 8, "cpu")
     buffers = (rings.keys, rings.values, rings.positions)
+    for active, inactive in zip(buffers, (fixed.keys, fixed.values, fixed.positions), strict=True):
+        assert active[:, 0].is_contiguous() and active[0, 0].is_contiguous()
+        assert inactive.is_contiguous() and not inactive[:, 0].is_contiguous()
     tables = rings.tables
     storage = tuple(table.data_ptr() for table in tables)
     for table in tables:
@@ -41,12 +45,17 @@ def test_rebinding_pointer_columns_scrubs_only_retired_sliding_payload():
         buffer.fill_(10)
     rings.keys[:, 0, 0].fill_(float("nan"))
     rings.values[:, 0, 0].fill_(float("inf"))
+    rings.keys[:, 1, 0].fill_(-0.0)
+    rings.values[:, 1, 0].fill_(-0.0)
+    neighbour = (rings.keys[:, 1].view(torch.int16), rings.values[:, 1].view(torch.int16), rings.positions[:, 1])
+    before_retire = tuple(plane.clone() for plane in neighbour)
     rings.retire(5, 0)
     assert torch.count_nonzero(rings.keys[:, 0]) == torch.count_nonzero(rings.values[:, 0]) == 0
     assert (rings.positions[:, 0] == -1).all()
-    for buffer, table in zip(buffers, tables, strict=True):
+    for table in tables:
         assert table[:, 5].tolist() == [0, 99, 0]
-        assert (buffer[:, 1] == 10).all()
+    for before, after in zip(before_retire, neighbour, strict=True):
+        assert torch.equal(before, after)
     rings.bind(1, 0)
     assert tuple(table.data_ptr() for table in tables) == storage
     for buffer, table in zip(buffers, tables, strict=True):

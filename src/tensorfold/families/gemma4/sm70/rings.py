@@ -43,9 +43,17 @@ class SlidingRings:
 
     def __init__(self, sliding, layers, slots, ring, dim, device, *, physical_slots=None):
         physical = slots if physical_slots is None else physical_slots
-        self.keys = torch.zeros((len(sliding), physical, ring, dim), dtype=torch.float16, device=device)
+        shape = (len(sliding), physical) if physical_slots is None else (physical, len(sliding))
+        self.keys = torch.zeros((*shape, ring, dim), dtype=torch.float16, device=device)
         self.values = torch.zeros_like(self.keys)
-        self.positions = torch.full((len(sliding), physical, ring), -1, dtype=torch.int32, device=device)
+        self.positions = torch.full((*shape, ring), -1, dtype=torch.int32, device=device)
+        if physical_slots is not None:
+            # The serving owner scrubs or snapshots one bank across all layers.
+            # Keep that bank contiguous and expose the existing [layer, lane]
+            # views; each native pointer still spans contiguous ring rows.
+            self.keys = self.keys.transpose(0, 1)
+            self.values = self.values.transpose(0, 1)
+            self.positions = self.positions.transpose(0, 1)
         sliding_indices = None if len(sliding) == layers else torch.tensor(sliding, dtype=torch.long, device=device)
         addresses = tuple(torch.tensor([[plane[layer, lane].data_ptr() for lane in range(physical)]
                                         for layer in range(len(sliding))], dtype=torch.int64,
