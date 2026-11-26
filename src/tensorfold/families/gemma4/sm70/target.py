@@ -287,6 +287,12 @@ class Target:
                     or tuple(layer.sliding for layer in weights.layers) != tuple(
                         weights.config.sliding(i) for i in stage.layer_ids)):
                 raise ValueError("Gemma 4 local pipeline target requires its stage-local TP4 weights and communicator")
+        endpoint = weights.embed if weights.embed is not None else weights.head
+        self.device = endpoint.device
+        if self.stage is not None:
+            if (comm.device != self.device
+                    or (self.device.type == "cuda" and torch.cuda.current_device() != self.device.index)):
+                raise ValueError("Gemma 4 local pipeline communicator must own the current stage device")
         self.kv_format = kv_format
         ext = extension()
         self.ext = ext
@@ -294,10 +300,6 @@ class Target:
         self.c = c = weights.config
         self.comm = comm
         self.rank, self.world = weights.rank, weights.world
-        endpoint = weights.embed if weights.embed is not None else weights.head
-        self.device = endpoint.device
-        if self.stage is not None and comm.device != self.device:
-            raise ValueError("Gemma 4 local pipeline communicator must own the stage device")
         self.all_reduce = AllReduce(comm) if comm is not None else (lambda t: None)
         self.context = context
         self.alloc = -(-(context + DECODE_ROWS) // CHUNK) * CHUNK    # largest slot capacity (decode chunk bound)

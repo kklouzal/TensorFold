@@ -179,6 +179,27 @@ def _stage_target(monkeypatch, index):
     return T, target
 
 
+@pytest.mark.parametrize("wrong", ["communicator", "current_cuda_device"])
+def test_wrong_pipeline_device_fails_before_native_loading(monkeypatch, wrong):
+    import torch
+
+    T, target = _stage_target(monkeypatch, 0)
+    weights, comm = target.w, target.comm
+    if wrong == "communicator":
+        comm.device = torch.device("cuda", 1)
+    else:
+        comm.device = torch.device("cuda", 1)
+        weights.embed = SimpleNamespace(device=comm.device)
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+
+    def not_called():
+        pytest.fail("invalid stage reached the native extension loader")
+
+    monkeypatch.setattr(T, "extension", not_called)
+    with pytest.raises(ValueError, match="communicator must own the current stage device"):
+        T.Target(weights, comm, context=512)
+
+
 @pytest.mark.parametrize("index,full_count,expected_taps", [(0, 2, (1, 6, 11)), (1, 3, (17, 22, 27))])
 def test_pipeline_local_q4_pool_and_global_tap_order(monkeypatch, index, full_count, expected_taps):
     import torch

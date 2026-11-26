@@ -68,6 +68,47 @@ def test_pipeline_boundary_matches_the_stock_fused_ffn_tail(rows, world, dtype):
 
 @pytest.mark.parametrize("sliding,d", [(True, 256), (False, 512)])
 def test_pipeline_four_queries_match_two_independent_head_groups(sliding, d):
+    _pipeline_head_groups(sliding, d, rows=2, start=29, ring=512, linear=256)
+
+
+@pytest.mark.parametrize("rows,start", [(5, 4094), (6, 16381), (7, 16382), (8, 65533)])
+def test_pipeline_q4_tile_crossing_matches_fp64_causal_attention(rows, start, record_property):
+    linear = -(-(start + rows + 32) // 256) * 256
+    _pipeline_head_groups(False, 512, rows=rows, start=start, ring=512, linear=linear,
+                          history=True, record=record_property)
+
+
+@pytest.mark.parametrize("rows,start", [(5, 2046), (8, 4093)])
+def test_pipeline_sliding_head_groups_keep_exact_wrapped_ring(rows, start):
+    _pipeline_head_groups(True, 256, rows=rows, start=start, ring=2048, linear=256, history=True)
+
+
+def _q4_fp64_attention(query, k, v, start):
+    from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as ref
+
+    rows, heads, width = query.shape
+    code_bytes = width // 2
+    table = torch.tensor(ref.centroids(4), dtype=torch.float32, device=query.device)
+
+    def decoded(cache):
+        codes = ref.unpack_ref(cache[:, :code_bytes], bits=4)
+        scales = cache[:, code_bytes:].contiguous().view(torch.float16).float()
+        # Gemma stages K/V operands as FP16 after multiplying each centroid by its decoded scale.
+        return (table[codes.long()] * scales.repeat_interleave(64, dim=-1)).half().double()
+
+    keys, values = decoded(k), decoded(v)
+    qpos = torch.arange(start, start + rows, device=query.device).repeat_interleave(heads)
+    kpos = torch.arange(k.shape[0], device=query.device)
+    scores = query.double().reshape(-1, width) @ keys.T
+    scores.masked_fill_(kpos[None, :] > qpos[:, None], -torch.inf)
+    rotated = torch.softmax(scores, dim=1) @ values
+    inverse = torch.tensor([ref.rotate_oracle(row, "iso64-norm-h64", inverse=True)
+                            for row in torch.eye(128, dtype=torch.float64).tolist()],
+                           dtype=torch.float64, device=query.device)
+    return (rotated.reshape(-1, 128) @ inverse).view(rows, heads * width)
+
+
+def _pipeline_head_groups(sliding, d, *, rows, start, ring, linear, history=False, record=None):
     from types import SimpleNamespace
 
     from tensorfold.cuda.sm70.gemma4_native import extension
@@ -75,14 +116,38 @@ def test_pipeline_four_queries_match_two_independent_head_groups(sliding, d):
     from tensorfold.families.gemma4.sm70.weights import LocalPipelineStage
 
     torch.manual_seed(530)
-    rows, start, ring, linear = 2, 29, 512, 256
     t = Target.__new__(Target)
-    t.stage, t.device, t.ext, t.ring = LocalPipelineStage(0), torch.device("cuda"), extension(), ring
-    t.c = SimpleNamespace(head_dim=256, global_head_dim=512, window=256, eps=1e-6)
+    ext, launches = extension(), []
+
+    def attention(*args):
+        launches.append((args[1], args[7], args[8], args[13], args[14]))
+        ext.attn(*args)
+
+    t.stage, t.device, t.ring = LocalPipelineStage(0), torch.device("cuda"), ring
+    t.ext = SimpleNamespace(qkv_prep=ext.qkv_prep, attn=attention)
+    window = 1024 if sliding and history else 256
+    t.c = SimpleNamespace(head_dim=256, global_head_dim=512, window=window, eps=1e-6)
     t.w = SimpleNamespace(layers=[SimpleNamespace(sliding=sliding)])
     t.kv_format, t._scratch, t.frozen = "rotorquant-iso64-norm4-h64", {}, False
     t.pool = pool = Pool(t, 2)
     pool.attach(1, linear)
+    if sliding:
+        caches = [(pool.ring_k[group, 1], pool.ring_v[group, 1], pool.ring_p[group, 1]) for group in range(2)]
+        if history:
+            prior = torch.arange(max(0, start + rows - ring), start, dtype=torch.int32, device=t.device)
+            assert start % ring + rows > ring
+            for k, v, p in caches:
+                k.normal_(std=0.125)
+                v.normal_()
+                p[prior.long() % ring] = prior
+    else:
+        caches = [(*pool.full[1][0], None)]
+        if history:
+            for raw in caches[0][:2]:
+                raw[:, :d // 2].random_()
+                scales = (0.125 + torch.rand(linear, d // 64, device=t.device) * 0.25).half()
+                raw[:, d // 2:].copy_(scales.view(torch.uint8))
+    initial = [tuple(value.clone() if value is not None else None for value in cache) for cache in caches]
     lay = Layout(t.device, rows, 1, (2, 4))
     lay.stage([1], [start])
     lay.upload()
@@ -94,25 +159,23 @@ def test_pipeline_four_queries_match_two_independent_head_groups(sliding, d):
         t.inverse = {"sliding": inv}
         t._pipeline_sliding_attention(proj, lay, rows, 0, {"q": gamma, "k": gamma}, out)
     else:
-        q = torch.empty(rows, 4, d, dtype=torch.float16, device=t.device)
+        query4 = torch.empty(rows, 4, d, dtype=torch.float16, device=t.device)
         kt, vt = pool.fk_tab[0], pool.fv_tab[0]
-        t.ext.qkv_prep(proj, rows, 4, d, 0, gamma, gamma, inv, lay.row_pos, lay.row_slot, q,
+        t.ext.qkv_prep(proj, rows, 4, d, 0, gamma, gamma, inv, lay.row_pos, lay.row_slot, query4,
                        kt, vt, None, 0, t.c.eps, pool.fmt)
-        t._attention(q, lay, 4, d, kt, vt, None, linear, 0, out, fmt=pool.fmt)
+        t._attention(query4, lay, 4, d, kt, vt, None, linear, 0, out, fmt=pool.fmt)
 
     refs = []
     for group in range(2):
         if sliding:
             columns = proj[:, group * 4 * d:(group + 1) * 4 * d].contiguous()
-            k = torch.zeros(ring, d, dtype=torch.float16, device=t.device)
-            v, p = torch.zeros_like(k), torch.full((ring,), -1, dtype=torch.int32, device=t.device)
-            actual_k, actual_v = pool.ring_k[group, 1], pool.ring_v[group, 1]
-            actual_p = pool.ring_p[group, 1]
+            actual_k, actual_v, actual_p = caches[group]
+            k, v, p = initial[group]
         else:
             columns = torch.cat((proj[:, group * 2 * d:(group + 1) * 2 * d], proj[:, 4 * d:]), dim=1)
-            k = torch.zeros(linear, pool.row, dtype=torch.uint8, device=t.device)
-            v, p = torch.zeros_like(k), None
-            actual_k, actual_v = pool.full[1][0]
+            actual_k, actual_v, _ = caches[0]
+            k, v = (value.clone() for value in initial[0][:2])
+            p = None
         one = Layout(t.device, rows, 1, (2,))
         one.stage([0], [start])
         one.upload()
@@ -123,6 +186,8 @@ def test_pipeline_four_queries_match_two_independent_head_groups(sliding, d):
         fmt = 0 if sliding else pool.fmt
         t.ext.qkv_prep(columns, rows, 2, d, int(sliding), gamma, gamma, inv, one.row_pos, one.row_slot, q,
                        kt, vt, pt, ring if sliding else 0, t.c.eps, fmt)
+        if not sliding:
+            assert torch.equal(q.view(torch.int16), query4[:, group * 2:(group + 1) * 2].view(torch.int16))
         expected = torch.empty(rows, 2 * d, device=t.device)
         t._attention(q, one, 2, d, kt, vt, pt, ring if sliding else linear, t.c.window if sliding else 0,
                      expected, fmt=fmt)
@@ -131,7 +196,25 @@ def test_pipeline_four_queries_match_two_independent_head_groups(sliding, d):
         if p is not None:
             assert torch.equal(p, actual_p)
         refs.append(expected)
-    assert torch.equal(out.view(torch.int32), torch.cat(refs, dim=1).view(torch.int32))
+    two_groups = torch.cat(refs, dim=1)
+    if sliding or launches[0][1:] == launches[1][1:]:
+        assert torch.equal(out.view(torch.int32), two_groups.view(torch.int32))
+    else:
+        assert not sliding and 5 <= rows <= 8 and record is not None
+        h4 = (4, 2, False, linear // 256, min(80, linear // 256))
+        h2 = (2, 1, True, linear // 64, min(160, linear // 64))
+        assert launches == [h4, h2, h2]
+        want = _q4_fp64_attention(query4, *caches[0][:2], start)
+        # Reuse the H64 FP64 component envelope in test_sm70_rotor_paged. This is not a model quality margin.
+        bound = 2e-3 * want.abs().max().item() + 1e-3
+        for name, value in (("h4", out), ("h2", two_groups)):
+            error = (value.double() - want).abs().max().item()
+            record(f"{name}_fp64_max_abs", error)
+            assert error <= bound, (name, rows, start, launches, error, bound)
+        for name, launch in zip(("h4", "h2"), launches):
+            record(f"{name}_tiles_chunks_splits", f"{launch[1]}/{launch[3]}/{launch[4]}")
+        record("h4_vs_h2_changed_fp32", (out.view(torch.int32) != two_groups.view(torch.int32)).sum().item())
+        record("h4_vs_h2_max_abs", (out.double() - two_groups.double()).abs().max().item())
 
 
 def tab(*tensors):
