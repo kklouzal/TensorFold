@@ -1264,9 +1264,11 @@ void expert_prompt_combine_cuda(const Tensor& y, const Tensor& dest, const Tenso
                 && local.is_contiguous() && rowmul.is_contiguous()
                 && out.stride(1) == 1 && out.stride(0) >= out.size(1),
                 "expert prompt combine requires contiguous inputs and disjoint contiguous output rows");
-    TORCH_CHECK(y.size(0) > 0 && y.size(1) == g4::MAXD && dest.size(0) > 0 && dest.size(0) <= 1024
+    // Match the SM70 target's supported prompt chunk size. Grid Y selects one
+    // row per block and all row/pair/output indexing below uses 64-bit offsets.
+    TORCH_CHECK(y.size(0) > 0 && y.size(1) == g4::MAXD && dest.size(0) > 0 && dest.size(0) <= 4096
                 && dest.size(1) == 8 && out.size(0) == dest.size(0) && out.size(1) == y.size(1),
-                "expert prompt combine requires 1..1024 rows, 8 slots and hidden width 2816");
+                "expert prompt combine requires 1..4096 rows, 8 slots and hidden width 2816");
     TORCH_CHECK(rowmul.size(0) > 0 && rowmul.size(1) == y.size(1),
                 "expert prompt combine requires one multiplier row per original expert");
     // Destination values are owned routing output: -1 or a valid row of y, proved when
