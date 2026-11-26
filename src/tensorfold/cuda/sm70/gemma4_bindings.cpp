@@ -1,6 +1,7 @@
 // Python bindings for the Gemma 4 SM70 kernels (gemma4.cu). Callers own every buffer and its stream order;
 // shapes/dtypes are validated once by the Python owner (tensorfold.families.gemma4.sm70), not per launch.
 #include <torch/extension.h>
+#include <tuple>
 
 using at::Tensor;
 
@@ -26,6 +27,9 @@ void embed_cuda(const Tensor&, int64_t, const Tensor&, int64_t, double, Tensor&)
 void qkv_prep_cuda(const Tensor&, int64_t, int64_t, int64_t, int64_t, const Tensor&, const Tensor&, const Tensor&,
                    const Tensor&, const Tensor&, Tensor&, const Tensor&, const Tensor&, const c10::optional<Tensor>&,
                    int64_t, double, int64_t);
+std::tuple<Tensor, Tensor> qkv_prep_observe_q4_v_cuda(
+        const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&, Tensor&,
+        const Tensor&, const Tensor&, double, int64_t, int64_t, int64_t, int64_t);
 void attn_cuda(const Tensor&, int64_t, int64_t, const Tensor&, const Tensor&, const c10::optional<Tensor>&,
                const Tensor&, int64_t, bool, int64_t, int64_t, int64_t, double, int64_t, int64_t, Tensor&, Tensor&,
                Tensor&, Tensor&, int64_t);
@@ -46,5 +50,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("ffn_tail", &ffn_tail_cuda);
     m.def("embed", &embed_cuda);
     m.def("qkv_prep", &qkv_prep_cuda);
+    m.def("_qkv_prep_observe_q4_v", &qkv_prep_observe_q4_v_cuda);
     m.def("attn", &attn_cuda);
 }

@@ -90,6 +90,71 @@ def test_writer_stores_codec_bytes_and_rotates_queries(fmt):
     assert torch.equal(qr.view(torch.int32), rot.view(torch.int32)), "query rotation"
 
 
+@pytest.mark.parametrize("case", ["valid", "poisoned", "wrong-coordinate"])
+def test_q4_v_observer_preserves_stock_writer_bytes(case):
+    """Synthetic boundary controls only, independent of the real score-tape replay."""
+    from gemma4_v_only_q4_diagnostic import recode_v, replay_attention
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    ext = extension()
+    device = torch.device("cuda")
+    torch.manual_seed(18)
+    rows, heads, cap, start, first, count = 11, 2, 256, 230, 3, 5
+    x = torch.randn(rows, (heads + 1) * D, device=device)
+    x[first, heads * D:heads * D + 64] = 0
+    if case == "poisoned":
+        x[first + 1, heads * D] = float("nan")
+    qw = (torch.rand(D, device=device) + 1).bfloat16()
+    kw = (torch.rand(D, device=device) + 1).bfloat16()
+    freq = torch.ones(D // 2, device=device)
+    freq[D // 8:] = 0
+    pos = torch.arange(start, start + rows, dtype=torch.int32, device=device)
+    slots = torch.ones_like(pos)
+    stock_q = torch.full((rows, heads, D), float("nan"), dtype=torch.float16, device=device)
+    observed_q = torch.empty_like(stock_q)
+    stock_k = [torch.zeros(cap, _row_bytes(11), dtype=torch.uint8, device=device) for _ in range(2)]
+    stock_v = [torch.zeros_like(t) for t in stock_k]
+    observed_k, observed_v = [torch.zeros_like(t) for t in stock_k], [torch.zeros_like(t) for t in stock_v]
+    stock_kt, stock_vt = _tab(*stock_k), _tab(*stock_v)
+    ext.qkv_prep(x, rows, heads, D, 0, qw, kw, freq, pos, slots, stock_q, stock_kt, stock_vt,
+                 None, 0, 1e-6, 11)
+    # Pointer tables stay alive through the observation and readback.
+    kt, vt = _tab(*observed_k), _tab(*observed_v)
+    values, coordinates = ext._qkv_prep_observe_q4_v(
+        x, qw, kw, freq, pos, slots, observed_q, kt, vt, 1e-6, first, count,
+        start + first + (case == "wrong-coordinate"), 1)
+    assert coordinates.tolist() == [[p, 1] for p in range(start + first, start + first + count)]
+    assert torch.equal(stock_q.view(torch.int16), observed_q.view(torch.int16))
+    for stock, observed in zip(stock_k + stock_v, observed_k + observed_v):
+        assert torch.equal(stock, observed)
+    stock = stock_v[1][start + first:start + first + count]
+    if case == "wrong-coordinate":
+        assert values.isnan().all()
+        return
+    if case == "poisoned":
+        assert not values[1].isfinite().all()
+        assert stock[1, 256:].view(torch.float16).isnan().all()
+        with pytest.raises(ValueError, match="nonfinite source"):
+            recode_v(values, stock)
+        return
+    assert values.isfinite().all() and not values[0, :64].any()
+    alternate = recode_v(values, stock)
+    assert alternate.shape == stock.shape
+    assert torch.equal(alternate[0, :32], stock[0, :32])
+    assert torch.equal(alternate[0, 256:258], stock[0, 256:258])
+    seg, tiles = _segs([(1, start, rows)], heads)
+    po = torch.empty((1, tiles * 16, D), device=device)
+    pm = torch.empty((1, tiles * 16), device=device)
+    pl = torch.empty_like(pm)
+    out = torch.empty((rows, heads * D), device=device)
+    ext.attn(stock_q, heads, D, stock_kt, stock_vt, None, seg, tiles, False, cap, 0, 0, 1.0,
+             1, 1, po, pm, pl, out, 11)
+    changed_v = stock_v[1].clone()
+    changed_v[start + first:start + first + count] = alternate
+    replay_attention(ext, stock_q, stock_k[1], stock_v[1], changed_v, pm, pl, out, seg=seg, slot=1,
+                     slots=cap, small=False, tiles=tiles, chunks=1, splits=1, valid_rows=start + rows)
+
+
 def _fill(fmt, S, length, scale, dev):
     """A linear cache of S rows: the first `length` rows the codec's encoding of random FP32 K/V, later rows zero.
     Returns (rows, decoded rotated-basis FP16 operands [S, D])."""

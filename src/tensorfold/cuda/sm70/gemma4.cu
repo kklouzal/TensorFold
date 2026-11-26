@@ -725,12 +725,20 @@ __device__ __forceinline__ void kv_store(uint8_t* row, int D, float lo, float hi
 // KV slot row_slot[m]; the slot's caches are ktab/vtab[slot] (and its ring positions ptab[slot], nullable).
 // q -> learned RMS, RoPE -> qout[m, h, :] (FP16).  k -> learned RMS, RoPE -> kc[cache row].
 // v -> unweighted RMS of v (or of k when !has_v: K=V layers) -> vc[cache row]. key_pos[cache row] = position.
-template <typename QT, int FMT>
+struct VObservation {
+    float* values;
+    int* coordinates;
+    int first_row, count, first_pos, slot;
+};
+
+// The stock specialization has no observation argument or device branch.
+template <typename QT, int FMT, typename... Observer>
 __global__ void qkv_prep(const float* __restrict__ x, int64_t ldx, int Hq, int D, int v_mode,
         const __nv_bfloat16* __restrict__ qw, const __nv_bfloat16* __restrict__ kw, const float* __restrict__ inv_freq,
         const int* __restrict__ row_pos, const int* __restrict__ row_slot, QT* __restrict__ qout,
         const int64_t* __restrict__ ktab, const int64_t* __restrict__ vtab, const int64_t* __restrict__ ptab,
-        int ring, float eps) {
+        int ring, float eps, Observer... observer) {
+    static_assert(sizeof...(Observer) == 0 || (sizeof...(Observer) == 1 && FMT == 11));
     __shared__ float scratch[16];
     const int m = blockIdx.x, h = blockIdx.y, i = threadIdx.x, half_d = D >> 1;
     const int pos = row_pos[m];
@@ -798,8 +806,24 @@ __global__ void qkv_prep(const float* __restrict__ x, int64_t ldx, int Hq, int D
         vc[(int64_t)slot * D + i] = __float2half_rn(v1 * vinv);
         vc[(int64_t)slot * D + i + half_d] = __float2half_rn(v2 * vinv);
     } else {
-        kv_store<FMT>(reinterpret_cast<uint8_t*>(vtab[cache]) + (int64_t)slot * kv_row_bytes<FMT>(D), D, v1 * vinv,
-                      v2 * vinv, i, rq, rq_flags);
+        const float lo = v1 * vinv, hi = v2 * vinv;
+        if constexpr (sizeof...(Observer) != 0) {
+            const VObservation observation{observer...};
+            const int row = m - observation.first_row;
+            if (row >= 0 && row < observation.count) {
+                if (i == 0) {
+                    observation.coordinates[2 * row] = pos;
+                    observation.coordinates[2 * row + 1] = cache;
+                }
+                if (pos == observation.first_pos + row && cache == observation.slot) {
+                    float* dst = observation.values + row * D;
+                    dst[i] = lo;
+                    dst[i + half_d] = hi;
+                }
+            }
+        }
+        kv_store<FMT>(reinterpret_cast<uint8_t*>(vtab[cache]) + (int64_t)slot * kv_row_bytes<FMT>(D), D, lo, hi, i,
+                      rq, rq_flags);
     }
 }
 
@@ -1150,7 +1174,10 @@ __global__ void expert_prompt_combine(const float* y, const int64_t* dest, const
 
 // ================================================================================================ launchers
 #include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAException.h>
 #include <algorithm>
+#include <limits>
+#include <tuple>
 #include <torch/extension.h>
 
 using at::Tensor;
@@ -1433,6 +1460,56 @@ void qkv_prep_cuda(const Tensor& x, int64_t M, int64_t Hq, int64_t D, int64_t v_
     if (fmt == 8) G4_QPF(8); else if (fmt == 11) G4_QPF(11); else G4_QPF(0);
 #undef G4_QPF
 #undef G4_QP
+}
+
+// Private eager diagnostic for the trusted Target owner of these pointer tables.
+// The observation has fresh storage. The target retains qout and both cache
+// planes until this launch and any same-stream readback have completed.
+std::tuple<Tensor, Tensor> qkv_prep_observe_q4_v_cuda(
+        const Tensor& x, const Tensor& qw, const Tensor& kw, const Tensor& inv_freq, const Tensor& row_pos,
+        const Tensor& row_slot, Tensor& qout, const Tensor& ktab, const Tensor& vtab, double eps, int64_t first_row,
+        int64_t count, int64_t first_pos, int64_t slot) {
+    constexpr int heads = 2, width = 512, max_rows = 4096;
+    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kFloat && x.dim() == 2
+                && x.size(1) >= (heads + 1) * width && x.stride(1) == 1 && x.stride(0) >= x.size(1),
+                "expected the owned CUDA FP32 target projection");
+    const int64_t rows = x.size(0);
+    TORCH_CHECK(std::isfinite(eps) && eps > 0.0 && rows >= 1 && rows <= max_rows && count >= 1 && count <= rows
+                && first_row >= 0 && first_row <= rows - count && first_pos >= 0
+                && first_pos <= std::numeric_limits<int>::max() - count,
+                "observation must be one in-bounds target row interval");
+    const auto vector = [&](const Tensor& t, at::ScalarType dtype, int64_t size) {
+        return t.device() == x.device() && t.scalar_type() == dtype && t.dim() == 1
+               && t.size(0) == size && t.is_contiguous();
+    };
+    TORCH_CHECK(vector(qw, at::kBFloat16, width) && vector(kw, at::kBFloat16, width)
+                && vector(inv_freq, at::kFloat, width / 2) && vector(row_pos, at::kInt, rows)
+                && vector(row_slot, at::kInt, rows)
+                && ktab.dim() == 1 && ktab.size(0) <= std::numeric_limits<int>::max()
+                && vector(ktab, at::kLong, ktab.size(0)) && vector(vtab, at::kLong, ktab.size(0))
+                && slot >= 0 && slot < ktab.size(0)
+                && qout.device() == x.device() && qout.scalar_type() == at::kHalf && qout.is_contiguous()
+                && qout.dim() == 3 && qout.size(0) == rows && qout.size(1) == heads && qout.size(2) == width,
+                "expected the owned linear format-11 target buffers");
+    int device;
+    C10_CUDA_CHECK(cudaGetDevice(&device));
+    TORCH_CHECK(device == x.get_device(), "Q4 V observation requires the target's current CUDA device");
+    const auto current = stream();
+    cudaStreamCaptureStatus status;
+    C10_CUDA_CHECK(cudaStreamIsCapturing(current, &status));
+    TORCH_CHECK(status == cudaStreamCaptureStatusNone, "Q4 V observation is eager only");
+    // Missing coordinates retain NaN values even if the caller inspects the
+    // observation before discarding a mismatched coordinate receipt.
+    auto values = at::full({count, width}, std::numeric_limits<float>::quiet_NaN(), x.options());
+    auto coordinates = at::empty({count, 2}, row_pos.options());
+    const g4::VObservation observation{ptr<float>(values), ptr<int>(coordinates), (int)first_row, (int)count,
+                                         (int)first_pos, (int)slot};
+    g4::qkv_prep<half, 11, g4::VObservation><<<dim3((unsigned)rows, heads + 1), width / 2, 0, current>>>(
+        cptr<float>(x), x.stride(0), heads, width, 0, cptr<__nv_bfloat16>(qw), cptr<__nv_bfloat16>(kw),
+        cptr<float>(inv_freq), cptr<int>(row_pos), cptr<int>(row_slot), ptr<half>(qout), cptr<int64_t>(ktab),
+        cptr<int64_t>(vtab), nullptr, 0, (float)eps, observation);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return {values, coordinates};
 }
 
 namespace {
