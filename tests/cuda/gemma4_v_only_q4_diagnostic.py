@@ -80,8 +80,8 @@ def _tree64(a):
     return a
 
 
-def recode_v(raw, stock):
-    """Produce diagnostic format-11 rows from real pre-encoder V and native stock bytes.
+def _observed_v(raw, stock):
+    """Verify the actual pre-encoder V and return its original quantized representation.
 
     The caller has verified the observation coordinates and owns all history
     in one contiguous same-rank, same-layer capture. Invalid input aborts the
@@ -89,7 +89,7 @@ def recode_v(raw, stock):
     """
     import torch
     from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
-    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4, THRESHOLDS_4
+    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
 
     if (raw.ndim != 2 or raw.size(1) != WIDTH or raw.dtype != torch.float32 or not raw.is_cuda
             or not raw.is_contiguous() or not 0 < raw.size(0) < PROMPT + CONTINUATION
@@ -119,8 +119,17 @@ def recode_v(raw, stock):
     if int(status[0]):
         raise ValueError("format-11 rotation rejected the observation")
     centers = torch.tensor(CENTROIDS_4, dtype=torch.float32, device=raw.device)
-    thresholds = torch.tensor(THRESHOLDS_4, dtype=torch.float32, device=raw.device)
     original = torch.stack((codes & 15, codes >> 4), dim=-1).view(rows, 8, 64).long()
+    return codes, scales, peak, rms, live, rotated, centers, original
+
+
+def recode_v(raw, stock):
+    """Replay the original code reassignment with the norm-corrected scale."""
+    import torch
+    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import THRESHOLDS_4
+
+    _, scales, peak, rms, live, rotated, centers, original = _observed_v(raw, stock)
+    thresholds = torch.tensor(THRESHOLDS_4, dtype=torch.float32, device=raw.device)
     c0 = centers[original].double()
     r = rotated.double()
     dot0 = (r * c0).sum(-1, keepdim=True)
@@ -140,9 +149,37 @@ def recode_v(raw, stock):
     if (not bool(torch.isfinite(stored).all()) or bool((stored < 0).any())
             or bool((live & (stored == 0)).any()) or not bool(torch.isfinite((selected * stored.float()).half()).all())):
         raise ValueError("candidate changes the format-11 scale or FP16 working-range contract")
-    chosen = chosen.view(rows, WIDTH).to(torch.uint8)
+    chosen = chosen.view(raw.size(0), WIDTH).to(torch.uint8)
     nibble = chosen[:, ::2] | (chosen[:, 1::2] << 4)
-    return torch.cat((nibble, stored.contiguous().view(torch.uint8).view(rows, 16)), dim=1)
+    return torch.cat((nibble, stored.contiguous().view(torch.uint8).view(raw.size(0), 16)), dim=1)
+
+
+def _fit_scale(rotated, centers, amplitude, stock, live):
+    """Try the FP16-rounded least-squares scalar against the actual reader precision."""
+    import torch
+
+    target = rotated.double() * amplitude.double()
+    centroid = centers.double()
+    energy = centroid.square().sum(-1, keepdim=True)
+    fit = ((target * centroid).sum(-1, keepdim=True) / energy).half()
+    reference = (centers * stock.float()).half()
+    proposed = (centers * fit.float()).half()
+    reference_error = (target - reference.double()).square().sum(-1, keepdim=True)
+    proposed_error = (target - proposed.double()).square().sum(-1, keepdim=True)
+    # Preserve the original valid metadata unless the alternative has a strictly
+    # smaller error after the same FP32 multiply and FP16 working reconstruction.
+    use = (live & torch.isfinite(fit) & (fit > 0) & torch.isfinite(proposed).all(-1, keepdim=True)
+           & (proposed_error < reference_error))
+    return torch.where(use, fit, stock)
+
+
+def scale_fit_v(raw, stock):
+    """Inspect an alternative scale at exactly the same format-11 V codes and size."""
+    import torch
+
+    codes, scales, peak, rms, live, rotated, centers, original = _observed_v(raw, stock)
+    stored = _fit_scale(rotated, centers[original], peak * rms, scales, live)
+    return torch.cat((codes, stored.contiguous().view(torch.uint8).view(raw.size(0), 16)), dim=1)
 
 
 def replay_attention(ext, q, k, stock_v, changed_v, stock_pm, stock_pl, stock_out, *,
