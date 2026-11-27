@@ -312,6 +312,12 @@ class Target:
         self.shard = c.vocab // self.world
         self._embedding_table = weights.head.view(torch.int32)
         self._embedding_rows = torch.arange(max(prompt_rows, slots * DECODE_ROWS), device=self.device, dtype=torch.int64)
+        # The communicator agrees SmallGather availability and capacity across the cohort.
+        # Reserve the maximum receive span before capture, even when the first graph is narrower.
+        small_rows = min(16, comm.small_gather_bytes // (2 * c.hidden)) if comm.small_gather is not None else 0
+        self._embedding_gather_rows = small_rows
+        self._embedding_gathered = (torch.empty(self.world * small_rows * (c.hidden // 2), dtype=torch.int32,
+                                                device=self.device) if small_rows else None)
         self._scratch = {}
         self.frozen = False        # set after graph capture: captured scratch must never be reallocated
         # fused router: one last-block counter per 2-row tile (zeroed; each tile's last block resets its own), for
@@ -338,14 +344,19 @@ class Target:
         return t[:n].view(shape)
 
     def embed_tokens(self, ids, out, scale):
-        """Look up shared IDs without changing BF16 words before the original conversion."""
+        """Look up shared IDs and preserve their BF16 words across either transport."""
         rows, width = out.shape
-        if rows > self._embedding_rows.numel():
+        if not 0 < rows <= self._embedding_rows.numel():
             raise RuntimeError("Gemma 4 embedding lookup exceeds its prepared row count")
         words = width // 2
         packet = self._buf("embedding_words", (rows, words), torch.int32)
         _pack_embedding[(rows,)](self._embedding_table, ids, packet, self.rank, self.shard, words,
                                 triton.next_power_of_2(words), **COMPILER_OPTIONS)
+        if rows <= self._embedding_gather_rows:
+            received = self._embedding_gathered[:self.world * rows * words]
+            self.comm.all_gather(packet, received)
+            self.ext._embed_gathered(ids, received.view(torch.bfloat16).view(self.world, rows, width), scale, out)
+            return
         # Exactly one owner contributes each signed word and all others send zero.
         # No integer sum can overflow or change either packed BF16 value.
         self.comm.all_reduce_int32(packet)
