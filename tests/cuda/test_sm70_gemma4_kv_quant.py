@@ -241,7 +241,8 @@ def test_q4_raw_k_capture_validates_stock_writer_before_launch(monkeypatch):
     pos = torch.arange(start, start + rows, dtype=torch.int32, device=device)
     slots = torch.zeros_like(pos)
     ids = torch.tensor(tokens, dtype=torch.int32, device=device)
-    q = torch.empty((rows, 2, D), dtype=torch.float16, device=device)
+    q_scratch = torch.empty(rows * 6 * D, dtype=torch.float16, device=device)
+    q = q_scratch[:rows * 2 * D].view(rows, 2, D)
     backing = torch.zeros((1, 2, capacity, _row_bytes(11)), dtype=torch.uint8, device=device)
     kt, vt = _tab(backing[0, 0]), _tab(backing[0, 1])
     pool = SimpleNamespace(fmt=11, slots=1, full_layers=1, full=[backing], capacity=[capacity],
@@ -251,15 +252,21 @@ def test_q4_raw_k_capture_validates_stock_writer_before_launch(monkeypatch):
     ext = SimpleNamespace(qkv_prep=lambda *args: launched.append(args))
     target = SimpleNamespace(rank=0, world=8, pool=pool, prompt_rows=PROMPT_ROWS, _layer_index=[0],
                              w=SimpleNamespace(layers=[layer], expert_width=176),
-                             c=SimpleNamespace(eps=eps, moe_width=704), inverse={"full": inv}, ext=ext)
+                             c=SimpleNamespace(eps=eps, moe_width=704), inverse={"full": inv}, ext=ext,
+                             _scratch={("q", torch.float16): q_scratch})
     layout = SimpleNamespace(count=1, rows=rows, positions=[start], slots=[0], row_pos=pos, row_slot=slots, ids32=ids)
     args = (x, rows, 2, D, 0, n, kw, inv, pos, slots, q, kt, vt, None, 0, eps, 11)
 
-    overlapping_q = x.view(torch.float16).flatten()[:q.numel()].view_as(q)
+    overlapping_projection = q_scratch.view(torch.float32).view_as(x)
+    retained_rows = backing[0, 0, 16:].flatten()
+    cached_q = retained_rows[:q.numel() * q.element_size()].view(torch.float16).view_as(q)
+    tail_q = q_scratch[-q.numel():].view_as(q)
     for index, bad, error in ((0, x[:, :1], "FP32 QKV projection"),
                               (10, q.double(), "format-11 QKV writer buffers"),
                               (8, pos.cpu(), "format-11 QKV writer buffers"),
-                              (10, overlapping_q, "writer buffers overlap")):
+                              (0, overlapping_projection, "writer buffers overlap"),
+                              (10, cached_q, "target's Q scratch allocation"),
+                              (10, tail_q, "target's Q scratch allocation")):
         with pytest.raises(ValueError, match=error):
             key.capture_raw_k(frame, target, layout, None, args[:index] + (bad,) + args[index + 1:])
         assert not launched

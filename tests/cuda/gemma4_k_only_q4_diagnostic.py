@@ -87,6 +87,12 @@ def capture_raw_k(frame, target, layout, tape_path, args):
             or not _matches(ktab, device, torch.int64, table_shape)
             or not _matches(vtab, device, torch.int64, table_shape)):
         raise ValueError("expected the owned linear format-11 QKV writer buffers")
+    # Target._buf returns a view of the prefix of this distinct scratch
+    # allocation. Shape and disjoint current-row writes alone would allow a
+    # forged Q view into retained KV rows or a different slot's history.
+    q_scratch = target._scratch.get(("q", torch.float16))
+    if q_scratch is None or qout.data_ptr() != q_scratch.data_ptr() or qout.numel() > q_scratch.numel():
+        raise ValueError("Q output does not belong to the target's Q scratch allocation")
     full = frame._validate_writer(target, layout, tape_path, args)
     first = frame.start
     if positions.tolist() != list(range(first, first + rows)) or slots.tolist() != [frame.slot] * rows:
