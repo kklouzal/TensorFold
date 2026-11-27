@@ -8,7 +8,7 @@ into one launch without rescaling. Layout (world 8):
   experts: ETP consecutive ranks share an equal expert group; each lane owns a contiguous slice of its width.
 BF16 tensors (tied embedding/head, router, norms, scalars) stay original BF16; the embedding is replicated.
 
-Private local TP4 stages own disjoint sets of 15 original blocks. Each stage has one four-lane expert group.
+Private local TP4 stages own disjoint sets of 15 original blocks. An expert group spans one, two or four lanes within a stage.
 The input stage owns the replicated embedding. The output stage owns its tied shards and final norm.
 """
 
