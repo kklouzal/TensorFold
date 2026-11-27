@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+from stat import S_ISREG
 from subprocess import check_output
 from uuid import UUID
 
@@ -22,6 +23,7 @@ TAPES_SHA = "e3cbe0265b2dbe4f23341bea0d12ad2509d39e2e94ab549bbf6d24dac9912258"
 TAPES_BYTES = 17282
 TOKENIZER_SHA = "9d0e1c859267d7cded7ad6c23bbb72a838536716fa4c37a3f5671b7918f59de4"
 CONTEXT, HIDDEN, VOCAB = 262144, 2816, 262144
+MAX_LOGIT_SHARD_BYTES = 12 * (VOCAB // 4) * 4  # Packed 12-row tail, output-stage TP4.
 KV = "rotorquant-iso64-norm4-h64"
 PAIRS = ((0, 4, "NV2"), (1, 5, "NV2"), (2, 6, "NV1"), (3, 7, "NV1"))
 
@@ -85,6 +87,32 @@ def frames(path):
 def digest(path):
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
+
+
+def capture_logits(path, length, expected_sha):
+    if type(length) is not int or not 0 < length <= MAX_LOGIT_SHARD_BYTES:
+        raise ValueError("invalid logits shard extent")
+
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", buffering=0, opener=opener) as stream:
+        info = os.fstat(stream.fileno())
+        if not S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != length:
+            raise ValueError("invalid logits shard file")
+        owned = bytearray(length)
+        with memoryview(owned) as view:
+            offset = 0
+            while offset < length:
+                count = stream.readinto(view[offset:])
+                if not count:
+                    raise ValueError("logits shard was truncated during capture")
+                offset += count
+        if stream.read(1):
+            raise ValueError("logits shard grew during capture")
+    if sha256(owned).hexdigest() != expected_sha:
+        raise ValueError("logits shard bytes differ from their rank receipt")
+    return owned
 
 
 def write_json(path, value):
@@ -325,11 +353,10 @@ def compare(output, workload, etp):
                 expected = output / f"{role}-{rank}-{frame.label}.f32"
                 shape = [len(frame.scores), width]
                 size = shape[0] * shape[1]
-                if (receipt["path"] != expected.name or receipt["shape"] != shape
-                        or expected.is_symlink() or not expected.is_file()
-                        or expected.stat().st_size != 4 * size or digest(expected) != receipt["sha256"]):
-                    raise ValueError("ordered logits shard receipt disagrees with the byte stream")
-                shards.append(torch.from_file(str(expected), size=size, dtype=torch.float32).view(shape))
+                if receipt["path"] != expected.name or receipt["shape"] != shape:
+                    raise ValueError("ordered logits shard receipt disagrees with the frame")
+                owned = capture_logits(expected, 4 * size, receipt["sha256"])
+                shards.append(torch.frombuffer(owned, count=size, dtype=torch.float32).view(shape))
             return torch.cat(shards, dim=1)
 
         stock = full("tp8", range(8))
