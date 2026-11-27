@@ -24,7 +24,7 @@
 
 import torch
 
-from .index_topk import index_topk, index_topk_parallel
+from .index_topk import index_topk, index_topk_parallel, segmented_workspace
 from .kv_pack import C_ROW, I_ROW, pack_c_group, pack_i_group, unpack_c_row
 from .triton_utils import fma_dot, fma_dot_acc, jit, on_triton_device, tl, triton
 
@@ -208,6 +208,7 @@ def select_compressed_positions(
 ROW_SPLIT_MIN = 128          # fewest prefill rows (patch 180's VLLM_LOCAL_DS41_PF_INDEX_MIN)
 _ROW_GROUP = 32              # rows per interleave group (causal balance)
 _ROW_TILE_BYTES = 64 << 20   # FP16 [rows, 32 heads, keys] score tile per rank
+_PREFILL_SEGMENTED_MIN_KEYS = 262_144
 
 
 @jit
@@ -285,6 +286,7 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
     lengths = [((first_position + r + 1) // ratio) if r < tokens else 0 for r in rows]   # host: no sync
     picked = torch.empty(len(rows), top_k, dtype=torch.int32, device=q.device)
     all_heads = world * heads
+    workspace = None
     first = 0
     while first < len(rows):
         last = min(first + 1024, len(rows))
@@ -316,7 +318,14 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
                     GROUPS=world, BLOCK=1024, num_warps=4,
                 )
                 del scores
-        index_topk(picked[first:last], combined, pos_mine[first:last], val_mine[first:last], ratio, top_k)
+        if n == _ROW_GROUP and width >= _PREFILL_SEGMENTED_MIN_KEYS:
+            if workspace is None:
+                max_width = min(keys.shape[0], max(lengths))
+                workspace = segmented_workspace(n, max_width, q.device)
+            index_topk_parallel(picked[first:last], combined, pos_mine[first:last], val_mine[first:last],
+                                ratio, top_k, workspace=workspace)
+        else:
+            index_topk(picked[first:last], combined, pos_mine[first:last], val_mine[first:last], ratio, top_k)
         if width > key_tile:
             del combined
         first = last

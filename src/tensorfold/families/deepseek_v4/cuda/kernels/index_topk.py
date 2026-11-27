@@ -279,19 +279,28 @@ def _seg_write(
 _SEG_WORK = {}
 
 
-def index_topk_parallel(out, scores, positions, valid, ratio, k=512):
+def segmented_workspace(rows, width, device):
+    """Scratch for same-stream calls with the same row count up to this width."""
+    return (
+        torch.zeros(2, rows, 256, dtype=torch.int32, device=device),
+        torch.zeros(rows, 4, dtype=torch.int32, device=device),
+        torch.zeros(rows, triton.cdiv(width, SEG), 2, dtype=torch.int32, device=device),
+    )
+
+
+def index_topk_parallel(out, scores, positions, valid, ratio, k=512, *, workspace=None):
     """Same output as index_topk; segments of SEG scores run in parallel (few rows)."""
     assert scores.dtype == torch.float16 and scores.stride(1) == 1 and out.shape[1] == k
     rows, width = scores.shape
     nseg = triton.cdiv(width, SEG)
-    key = (scores.device, rows, nseg)
-    if key not in _SEG_WORK:
-        _SEG_WORK[key] = (
-            torch.zeros(2, rows, 256, dtype=torch.int32, device=scores.device),
-            torch.zeros(rows, 4, dtype=torch.int32, device=scores.device),
-            torch.zeros(rows, nseg, 2, dtype=torch.int32, device=scores.device),
-        )
-    hist, meta, counts = _SEG_WORK[key]
+    if workspace is None:
+        key = (scores.device, rows, nseg)
+        if key not in _SEG_WORK:
+            _SEG_WORK[key] = segmented_workspace(rows, width, scores.device)
+        workspace = _SEG_WORK[key]
+    elif workspace[0].size(1) != rows or workspace[2].size(1) < nseg:
+        raise ValueError("segmented top-k workspace does not cover the score plane")
+    hist, meta, counts = workspace
     hist.zero_()
     grid = (rows, nseg)
     common = {"RATIO": ratio, "K": k}

@@ -6,7 +6,11 @@
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.index_topk import index_topk, index_topk_parallel
+from tensorfold.families.deepseek_v4.cuda.kernels.index_topk import (
+    index_topk,
+    index_topk_parallel,
+    segmented_workspace,
+)
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
@@ -27,3 +31,27 @@ def test_index_topk_parallel_equals_single():
         ok &= same
         print(f"rows {rows} width {width} start {start} equal={same}")
     assert ok
+
+
+def test_segmented_topk_reuses_prefill_workspace_through_native_context():
+    rows, max_width = 32, 1 << 20
+    scores = torch.zeros(rows, max_width, dtype=torch.float16, device="cuda")
+    scores[:, ::3] = -0.0
+    scores[:, 257::251] = 1.0
+    positions = torch.empty(rows, dtype=torch.int32, device="cuda")
+    valid = torch.ones(rows, dtype=torch.bool, device="cuda")
+    valid[2] = False
+    expected = torch.empty(rows, 512, dtype=torch.int32, device="cuda")
+    result = torch.empty_like(expected)
+    workspace = segmented_workspace(rows, max_width, scores.device)
+
+    for width, ratio in ((max_width, 1), (262_145, 2), (524_288, 2)):
+        positions.fill_(width * ratio - 1)
+        positions[0] = 510 * ratio - 1
+        positions[1] = 513 * ratio - 1
+        positions[3] = (width - 17) * ratio - 1
+        view = scores[:, :width]
+        index_topk(expected, view, positions, valid, ratio)
+        result.fill_(-2)
+        index_topk_parallel(result, view, positions, valid, ratio, workspace=workspace)
+        assert torch.equal(result, expected)
