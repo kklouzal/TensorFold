@@ -222,6 +222,98 @@ def test_q4_fixed_qk_raw_v_reference(rows, start, slots, output_dtype, monkeypat
             fixed_qk_raw_v_reference(ext, q, k[:-1], v[:-1], raw_v, pm, pl, live_po, out, **geometry)
 
 
+@pytest.mark.parametrize("rows,output_dtype", [(1, torch.float32), (17, torch.float16)])
+def test_q4_fixed_qv_raw_k_reference(rows, output_dtype, monkeypatch):
+    """Recover real writer K, calibrate stock, and replace only K in the working basis."""
+    from gemma4_k_only_q4_diagnostic import fixed_qv_raw_k_reference, recover_raw_k
+    from gemma4_v_only_q4_diagnostic import capture_live_partials
+    from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    ext, device = extension(), torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(1940 + rows)
+    valid, slot, slots = 277, 1, 512
+    start = valid - rows
+    fp32 = torch.randn((valid, 3 * D), generator=generator, device=device)
+    qw = (0.5 + torch.rand(D, generator=generator, device=device)).bfloat16()
+    kw = (0.5 + torch.rand(D, generator=generator, device=device)).bfloat16()
+    inv = 1e6 ** -(torch.arange(0, D, 2, device=device).float() / D)
+    inv[D // 8:] = 0
+    positions = torch.arange(valid, dtype=torch.int32, device=device)
+    slot_ids = torch.full_like(positions, slot)
+    all_q = torch.empty(valid, 2, D, dtype=torch.float16, device=device)
+    k = torch.zeros(slots, _row_bytes(11), dtype=torch.uint8, device=device)
+    v = torch.zeros_like(k)
+    kt = torch.tensor([0, k.data_ptr()], dtype=torch.int64, device=device)
+    vt = torch.tensor([0, v.data_ptr()], dtype=torch.int64, device=device)
+    eps = 1e-6
+    ext.qkv_prep(fp32, valid, 2, D, 0, qw, kw, inv, positions, slot_ids, all_q, kt, vt, None, 0, eps, 11)
+    raw = recover_raw_k(ext, fp32, kw, inv, positions, k[:valid], eps)
+    suffix = recover_raw_k(ext, fp32[start:], kw, inv, positions[start:], k[start:valid], eps)
+    assert torch.equal(suffix.view(torch.int32), raw[start:].view(torch.int32))
+    corrupt = k[:valid].clone()
+    corrupt[-1, 0] ^= 1
+    with pytest.raises(ValueError, match="actual format-11 codes and scales"):
+        recover_raw_k(ext, fp32, kw, inv, positions, corrupt, eps)
+    with pytest.raises(ValueError, match="contiguous writer span"):
+        recover_raw_k(ext, fp32, kw, inv, positions.roll(1), k[:valid], eps)
+
+    q = all_q[start:]
+    seg, tiles = _segs([(slot, start, rows)], 2)
+    small = rows <= 8
+    chunk = 64 if small else 256
+    chunks = slots // chunk
+    splits = min(chunks, (160 + tiles - 1) // tiles)
+    shape = splits, tiles * 16
+    po = torch.empty((*shape, D), dtype=torch.float32, device=device)
+    pm = torch.empty(shape, dtype=torch.float32, device=device)
+    pl = torch.empty_like(pm)
+    out = torch.empty((rows, 2 * D), dtype=output_dtype, device=device)
+
+    def attend(keys, values, out, fmt):
+        ext.attn(q, 2, D, keys, values, None, seg, tiles, small, slots, 0, 0, 1.0,
+                 chunks, splits, po, pm, pl, out, fmt)
+
+    attend(kt, vt, out, 11)
+    live = capture_live_partials(po, pl)
+    orig = q.clone(), k.clone(), v.clone()
+    geometry = dict(seg=seg, slot=slot, slots=slots, small=small, tiles=tiles, chunks=chunks, splits=splits,
+                    valid_rows=valid)
+    result = fixed_qv_raw_k_reference(ext, q, k, v, raw, pm, pl, live, out, **geometry)
+    assert result.dtype == out.dtype and result.isfinite().all()
+    assert not torch.equal(result.view(torch.uint8), out.view(torch.uint8))
+    assert all(torch.equal(a.view(torch.uint8), b.view(torch.uint8)) for a, b in zip(orig, (q, k, v), strict=True))
+
+    bad_pl = pl.clone()
+    bad_pl[0, 0] += 1
+    with monkeypatch.context() as patched:
+        def fail_rotation(*_args, **_kwargs):
+            pytest.fail("a wrong stock normalizer reached K replacement")
+
+        patched.setattr(rq, "rotate", fail_rotation)
+        with pytest.raises(ValueError, match="native split normalizers"):
+            fixed_qv_raw_k_reference(ext, q, k, v, raw, pm, bad_pl, live, out, **geometry)
+
+    # Construct the two dense operands explicitly, retaining the packed V
+    # decoding even though it originated from the same pre-norm projection.
+    visited = (valid + chunk - 1) // chunk * chunk
+    kd = torch.zeros((slots, 1, D), dtype=torch.float16, device=device)
+    vd = torch.zeros_like(kd)
+    status = torch.tensor([0, -2], dtype=torch.int32, device=device)
+    for packed, dense in ((k, kd), (v, vd)):
+        codes, scales = _split(packed[:visited], 11)
+        rq.decode(codes, scales, dense[:visited], codec=11, inverse=False, status=status)
+    rq.rotate(raw[:, None, :], kd[:valid], codec=11, inverse=False, status=status)
+    expected_rotated = torch.empty_like(out, dtype=torch.float32)
+    expected = torch.empty_like(out)
+    dense_kt = torch.tensor([0, kd.data_ptr()], dtype=torch.int64, device=device)
+    dense_vt = torch.tensor([0, vd.data_ptr()], dtype=torch.int64, device=device)
+    attend(dense_kt, dense_vt, expected_rotated, 0)
+    rq.rotate(expected_rotated.view(-1, 1, D), expected.view(-1, 1, D), codec=11, inverse=True, status=status)
+    assert int(status[0]) == 0
+    assert torch.equal(expected.view(torch.uint8), result.view(torch.uint8))
+
+
 def _fill(fmt, S, length, scale, dev):
     """A linear cache of S rows: the first `length` rows the codec's encoding of random FP32 K/V, later rows zero.
     Returns (rows, decoded rotated-basis FP16 operands [S, D])."""

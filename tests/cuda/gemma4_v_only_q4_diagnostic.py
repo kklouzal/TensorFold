@@ -36,6 +36,13 @@ class CaptureFrame:
         keeps the returned observation alive and reads it on the same stream
         before reusing the borrowed projection, Q and cache history.
         """
+        self._validate_writer(target, layout, tape_path, args)
+        (proj, rows, _heads, _width, _vmode, qw, kw, inv, pos, slots, qout,
+         ktab, vtab, _ptab, _ring, eps, _fmt) = args
+        return target.ext._qkv_prep_observe_q4_v(proj, qw, kw, inv, pos, slots, qout, ktab, vtab, eps,
+                                                  0, rows, self.start, self.slot)
+
+    def _validate_writer(self, target, layout, tape_path, args):
         from tensorfold.families.gemma4.sm70.target import KV_FORMATS, PROMPT_ROWS
 
         expected_fmt = KV_FORMATS["rotorquant-iso64-norm4-h64"]
@@ -65,8 +72,7 @@ class CaptureFrame:
                 or vtab.data_ptr() != target.pool.fv_tab[full].data_ptr()
                 or proj.shape[0] != rows or eps != target.c.eps or end > target.pool.capacity[self.slot]):
             raise ValueError("capture must use the actual full-attention writer operands")
-        return target.ext._qkv_prep_observe_q4_v(proj, qw, kw, inv, pos, slots, qout, ktab, vtab, eps,
-                                                  0, rows, self.start, self.slot)
+        return full
 
     def verify_coordinates(self, coordinates):
         expected = [[p, self.slot] for p in range(self.start, self.start + len(self.tokens))]
@@ -241,15 +247,23 @@ def fixed_qk_raw_v_reference(ext, q, k, stock_v, raw_v, stock_pm, stock_pl, stoc
     contain the original bytes through the last visited chunk, including masked lanes. The diagnostic keeps both
     dense planes for this call, reusing only the V plane after calibration, and returns the original output dtype.
     """
+    return _fixed_operand_reference(ext, q, k, stock_v, raw_v, stock_pm, stock_pl, stock_live_po, stock_out,
+                                    seg=seg, slot=slot, slots=slots, small=small, tiles=tiles, chunks=chunks,
+                                    splits=splits, valid_rows=valid_rows, replace_key=False)
+
+
+def _fixed_operand_reference(ext, q, k, stock_v, source, stock_pm, stock_pl, stock_live_po, stock_out, *,
+                             seg, slot, slots, small, tiles, chunks, splits, valid_rows, replace_key):
     import torch
     from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
 
     _require_eager(q)
     _check_replay_geometry(q, k, stock_v, stock_pm, stock_pl, stock_out, seg=seg, slot=slot, slots=slots,
                            small=small, tiles=tiles, chunks=chunks, splits=splits, valid_rows=valid_rows)
-    if (raw_v.shape != (valid_rows, WIDTH) or raw_v.device != q.device or raw_v.dtype != torch.float32
-            or not raw_v.is_contiguous() or not bool(torch.isfinite(raw_v).all())):
-        raise ValueError("expected finite captured FP32 V for exactly the live history")
+    if (source.shape != (valid_rows, WIDTH) or source.device != q.device or source.dtype != torch.float32
+            or not source.is_contiguous() or not bool(torch.isfinite(source).all())):
+        axis = "K" if replace_key else "V"
+        raise ValueError(f"expected finite captured FP32 {axis} for exactly the live history")
     if (stock_live_po.device != q.device or stock_live_po.dtype != torch.float32 or stock_live_po.ndim != 2
             or stock_live_po.shape[1] != WIDTH or not stock_live_po.is_contiguous()
             or not bool(torch.isfinite(stock_live_po).all()) or not bool(torch.isfinite(stock_out).all())):
@@ -277,11 +291,11 @@ def fixed_qk_raw_v_reference(ext, q, k, stock_v, raw_v, stock_pm, stock_pl, stoc
     rotated_out = torch.empty(stock_out.shape, dtype=torch.float32, device=q.device)
     out = torch.empty_like(stock_out)
 
-    def replay():
+    def replay(check_normalizers):
         ext.attn(q, 2, WIDTH, kt, vt, None, seg, tiles, small, slots, 0, 0, 1.0,
                  chunks, splits, po, pm, pl, rotated_out, 0)
-        if not (torch.equal(pm.view(torch.int32), stock_pm.view(torch.int32))
-                and torch.equal(pl.view(torch.int32), stock_pl.view(torch.int32))):
+        if check_normalizers and not (torch.equal(pm.view(torch.int32), stock_pm.view(torch.int32))
+                                      and torch.equal(pl.view(torch.int32), stock_pl.view(torch.int32))):
             raise ValueError("dense fixed-QK replay changed the native split normalizers")
 
     def inverse():
@@ -290,7 +304,7 @@ def fixed_qk_raw_v_reference(ext, q, k, stock_v, raw_v, stock_pm, stock_pl, stoc
         if int(status[0]):
             raise ValueError("fixed-QK replay result is nonfinite or outside the native output range")
 
-    replay()
+    replay(True)
     dense_live_po = capture_live_partials(po, pl)
     if not torch.equal(dense_live_po.view(torch.int32), stock_live_po.view(torch.int32)):
         raise ValueError("dense stock calibration changed the native live PV partials")
@@ -299,11 +313,13 @@ def fixed_qk_raw_v_reference(ext, q, k, stock_v, raw_v, stock_pm, stock_pl, stoc
     if not torch.equal(out.view(torch.uint8), stock_out.view(torch.uint8)):
         raise ValueError("dense stock calibration changed the native attention output")
 
-    # Overwrite only V and only the originally live rows. The same owned K, query, geometry
-    # and decoded masked tail stay in place. Forward rotation rounds directly to WMMA FP16.
-    rq.rotate(raw_v.view(-1, 1, WIDTH), dense_v[:valid_rows], codec=11, inverse=False, status=status)
+    # Leave the other owned plane and both decoded masked tails in place.
+    # Forward rotation rounds directly to the attention kernel's WMMA FP16.
+    destination = dense_k if replace_key else dense_v
+    rq.rotate(source.view(-1, 1, WIDTH), destination[:valid_rows], codec=11, inverse=False, status=status)
     if int(status[0]):
-        raise ValueError("raw V cannot be represented in the native rotated FP16 basis")
-    replay()
+        axis = "K" if replace_key else "V"
+        raise ValueError(f"raw {axis} cannot be represented in the native rotated FP16 basis")
+    replay(not replace_key)
     inverse()
     return out

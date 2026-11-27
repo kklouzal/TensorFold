@@ -1,0 +1,82 @@
+"""Private untimed Gemma Q4 raw-key observation and fixed-QV replay."""
+
+from gemma4_v_only_q4_diagnostic import (
+    CODE_BYTES, CONTINUATION, PROMPT, ROW_BYTES, WIDTH, _fixed_operand_reference, _require_eager,
+)
+
+
+def recover_raw_k(ext, projection, key_norm, inverse, positions, stock_k, eps):
+    """Recover the writer's real post-RoPE, pre-RotorQuant K on private scratch.
+
+    The original FP32 projection is still live. The existing format-0 writer
+    uses the same native learned RMS and RoPE for Q and K. Feeding the live
+    K projection and KW through its FP32 Q output retains that value before
+    the separate format-0 cache write rounds to half. An independent
+    format-11 encode must reproduce the real K bytes before this is exposed.
+    """
+    import torch
+    from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
+
+    _require_eager(projection)
+    if projection.ndim != 2:
+        raise ValueError("expected actual FP32 QKV writer inputs and matching packed K rows")
+    rows = projection.shape[0]
+    if (projection.shape[1] < 3 * WIDTH or projection.stride(1) != 1
+            or projection.dtype != torch.float32 or not 0 < rows <= 1024
+            or positions.shape != (rows,) or positions.dtype != torch.int32
+            or key_norm.shape != (WIDTH,) or key_norm.dtype != torch.bfloat16
+            or inverse.shape != (WIDTH // 2,) or inverse.dtype != torch.float32
+            or stock_k.shape != (rows, ROW_BYTES) or stock_k.dtype != torch.uint8
+            or not all(t.device == projection.device and t.is_contiguous()
+                       for t in (positions, key_norm, inverse, stock_k))):
+        raise ValueError("expected actual FP32 QKV writer inputs and matching packed K rows")
+
+    first, *tail = positions.tolist()
+    end = first + rows
+    if not 0 <= first < end <= PROMPT + CONTINUATION or tail != list(range(first + 1, end)):
+        raise ValueError("raw K recovery requires one in-bounds contiguous writer span")
+    projected_k = projection[:, 2 * WIDTH:3 * WIDTH]
+    private = torch.cat((projected_k, projected_k, projected_k), dim=1)
+    q32 = torch.empty((rows, 2, WIDTH), dtype=torch.float32, device=projection.device)
+    scratch_k = torch.empty((end, WIDTH), dtype=torch.float16, device=projection.device)
+    scratch_v = torch.empty_like(scratch_k)
+    kt = torch.tensor([scratch_k.data_ptr()], dtype=torch.int64, device=projection.device)
+    vt = torch.tensor([scratch_v.data_ptr()], dtype=torch.int64, device=projection.device)
+    ext.qkv_prep(private, rows, 2, WIDTH, 0, key_norm, key_norm, inverse, positions, torch.zeros_like(positions),
+                 q32, kt, vt, None, 0, eps, 0)
+    raw = q32[:, 0].contiguous()
+    codes = torch.empty((rows, 1, CODE_BYTES), dtype=torch.uint8, device=projection.device)
+    scales = torch.empty((rows, 1, WIDTH // 128), dtype=torch.float32, device=projection.device)
+    status = torch.tensor([0, -2], dtype=torch.int32, device=projection.device)
+    rq.encode(raw[:, None, :], codes, scales, codec=11, status=status)
+    if (int(status[0]) or not torch.equal(codes[:, 0], stock_k[:, :CODE_BYTES])
+            or not torch.equal(scales.view(torch.uint8).view(rows, ROW_BYTES - CODE_BYTES), stock_k[:, CODE_BYTES:])):
+        raise ValueError("recovered native K does not reproduce the actual format-11 codes and scales")
+    return raw
+
+
+def capture_raw_k(frame, target, layout, tape_path, args):
+    """Replace the private actor's writer call with the unchanged stock write plus K observation."""
+    full = frame._validate_writer(target, layout, tape_path, args)
+    proj, rows, _, _, _, _, kw, inv, positions, slots, *_ = args
+    first = frame.start
+    _require_eager(proj)
+    if positions.tolist() != list(range(first, first + rows)) or slots.tolist() != [frame.slot] * rows:
+        raise ValueError("actual writer positions and slot differ from the authorized frame")
+    target.ext.qkv_prep(*args)
+    packed = target.pool.full[frame.slot][full, 0, first:first + rows]
+    return recover_raw_k(target.ext, proj, kw, inv, positions, packed, target.c.eps)
+
+
+def fixed_qv_raw_k_reference(ext, q, stock_k, v, raw_k, stock_pm, stock_pl, stock_live_po, stock_out, *,
+                             seg, slot, slots, small, tiles, chunks, splits, valid_rows):
+    """Replace only live K after bitwise format-11 calibration of the stock frame.
+
+    Keep the genuine already-rotated Q and the decoded stock V, including its
+    visited but masked rows. New K is the calibrated post-RoPE FP32 K rotated
+    into the format-11 working basis and rounded once to the native WMMA FP16
+    operand. Split normalizers may change with K.
+    """
+    return _fixed_operand_reference(ext, q, stock_k, v, raw_k, stock_pm, stock_pl, stock_live_po, stock_out,
+                                    seg=seg, slot=slot, slots=slots, small=small, tiles=tiles, chunks=chunks,
+                                    splits=splits, valid_rows=valid_rows, replace_key=True)
