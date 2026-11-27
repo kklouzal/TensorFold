@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+from stat import S_ISREG
 from subprocess import check_output
 from time import monotonic_ns
 from uuid import UUID
@@ -31,6 +32,8 @@ WIRE_FIELDS = (
     ("comb", (4, 4), "float32", 4),
 )
 WIRE_ROW_BYTES = 92256
+EXPANDED_ROW_BYTES = 81936
+EXPANDED_FIELDS = (WIRE_FIELDS[0], WIRE_FIELDS[2])
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,14 +120,15 @@ def hardware():
     return raw.decode(), topo
 
 
-def byte_views(packet, rows):
+def byte_views(packet, rows, *, expanded=False):
     """One contiguous uint8 message with disjoint, aligned typed field views."""
     import torch
 
-    if rows <= 0 or packet.dtype != torch.uint8 or packet.shape != (rows * WIRE_ROW_BYTES,) or not packet.is_contiguous():
-        raise ValueError("wrong deferred mHC packet geometry")
+    stride = EXPANDED_ROW_BYTES if expanded else WIRE_ROW_BYTES
+    if rows <= 0 or packet.dtype != torch.uint8 or packet.shape != (rows * stride,) or not packet.is_contiguous():
+        raise ValueError("wrong mHC packet geometry")
     at, views = 0, []
-    for name, shape, dtype, width in WIRE_FIELDS:
+    for name, shape, dtype, width in EXPANDED_FIELDS if expanded else WIRE_FIELDS:
         count = rows
         for dimension in shape:
             count *= dimension
@@ -133,7 +137,7 @@ def byte_views(packet, rows):
         views.append((name, view))
         at += size
     if at != packet.numel():
-        raise RuntimeError("deferred mHC packet fields do not cover the declared wire")
+        raise RuntimeError("mHC packet fields do not cover the declared wire")
     return views
 
 
@@ -144,15 +148,33 @@ def packet_sha(packet):
     return checksum.hexdigest()
 
 
-def handoff(world, target, step, boundary=None, *, hash_wire=True, transfer_end=None):
+def use_expanded_prefill(step, rows):
+    """Only the frozen pure 8192-token prompt qualifies (2048 rows per peer)."""
+    return (step.ids.shape == (PROMPT_ROWS,) and rows == PROMPT_ROWS // 4
+            and step.num_reqs == 1 and step.prefill == [(0, 0, PROMPT_ROWS, PROMPT_ROWS - 1)])
+
+
+def handoff(world, target, step, boundary=None, *, hash_wire=True, transfer_end=None, expand_long_prefill=False):
     import torch
     from tensorfold.families.deepseek_v4.cuda.target import PipelineBoundary, SP_MIN, Shard
 
     rank, tokens = world.rank, step.ids.shape[0]
     local = rank % 4
     rows = tokens if tokens < SP_MIN else Shard.of(tokens, local, 4).rows
-    packet = torch.empty(rows * WIRE_ROW_BYTES, dtype=torch.uint8, device=target.device)
-    views = byte_views(packet, rows)
+    expanded = expand_long_prefill and use_expanded_prefill(step, rows)
+    if expanded:
+        from tensorfold.families.deepseek_v4.cuda.target import ExpandedPipelineBoundary
+
+        receiver_type = ExpandedPipelineBoundary
+        if rank < 4:
+            # This owner also retains the original asynchronous mHC operands
+            # until the same-stream packet copy and transport below finish.
+            boundary = boundary.expand_on_sender(local, tokens, rows, target.device)
+    else:
+        receiver_type = PipelineBoundary
+    stride = EXPANDED_ROW_BYTES if expanded else WIRE_ROW_BYTES
+    packet = torch.empty(rows * stride, dtype=torch.uint8, device=target.device)
+    views = byte_views(packet, rows, expanded=expanded)
     if rank < 4:
         exact = boundary.take(local, tokens, rows, target.device)
         for (_, view), operand in zip(views, exact, strict=True):
@@ -161,7 +183,7 @@ def handoff(world, target, step, boundary=None, *, hash_wire=True, transfer_end=
         received = None
     else:
         world.recv(packet, rank - 4)
-        received = PipelineBoundary(local, tokens, *(view for _, view in views))
+        received = receiver_type(local, tokens, *(view for _, view in views))
     stream = torch.cuda.current_stream(target.device)
     if transfer_end is not None:
         transfer_end.record(stream)
@@ -474,9 +496,13 @@ def overlap_profile_report(records):
             "rows_per_visit": rows, "ranks": members}
 
 
-def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners, signals=None, *, profile=False):
+def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners, signals=None, *,
+            profile=False, expand_long_prefill=False):
     import torch
 
+    baseline = stage is None
+    if expand_long_prefill and (baseline or signals is not None):
+        raise ValueError("expanded prefill requires the private serialized PP2 comparison")
     dev = world.device
     torch.cuda.reset_peak_memory_stats(dev)
     started = monotonic_ns()
@@ -484,7 +510,7 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
     ready = monotonic_ns()
     report["target_setup_ns"] = ready - started
     report["ready_free_bytes"] = torch.cuda.mem_get_info(dev)[0]
-    baseline = stage is None
+    role = "tp8" if baseline else "pp2-expanded" if expand_long_prefill else "pp2"
     report["frames"] = []
     progress = [0, 0]
     for frame in workload:
@@ -500,10 +526,10 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
             values = target.forward(step, logits_rows)
         elif stage.owns_input:
             outgoing = target.forward_stage(step)
-            _, wire = handoff(world, target, step, outgoing)
+            _, wire = handoff(world, target, step, outgoing, expand_long_prefill=expand_long_prefill)
             del outgoing
         else:
-            incoming, wire = handoff(world, target, step)
+            incoming, wire = handoff(world, target, step, expand_long_prefill=expand_long_prefill)
             values = target.forward_stage(step, logits_rows, boundary=incoming)
             del incoming
         row = {"label": frame.label, "probes": frame.probes, "wire": wire}
@@ -511,7 +537,7 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
             expected = (len(frame.probes), VOCAB // (8 if baseline else 4))
             if values.shape != expected or values.dtype != torch.float32 or not bool(torch.isfinite(values).all()):
                 raise ValueError("invalid vocabulary shard in forced target tape")
-            file = f"{'tp8' if baseline else 'pp2'}-{rank}-{frame.label}.f32"
+            file = f"{role}-{rank}-{frame.label}.f32"
             with (out / file).open("xb") as stream:
                 stream.write(memoryview(values.cpu().contiguous().numpy()).cast("B"))
             row["logits"] = {"path": file, "shape": list(expected), "sha256": digest(out / file)}
@@ -538,7 +564,7 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
     return report
 
 
-def worker(rank, model, degree, out, workload, port, fence, feedback, profile):
+def worker(rank, model, degree, out, workload, port, fence, feedback, profile, compare_expanded=False):
     import torch
     from tensorfold.cleanup import raise_failures
     from tensorfold.cuda.comm import open_comm
@@ -549,23 +575,31 @@ def worker(rank, model, degree, out, workload, port, fence, feedback, profile):
     torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
     local = world = primary = None
     ownership = {}
+    results = {}
     try:
         with torch.inference_mode():
             world = open_comm(rank, 8, "127.0.0.1", port, backend="nccl", timeout_s=240)
-            stock = execute(rank, model, degree, out, workload, world, world, None, fence, ownership)
-            ownership["engram"].close()
-            del ownership["engram"]
-            gc.collect()
-            torch.cuda.empty_cache()
-            fence.wait()
-            stage = LocalPipelineStage(rank // 4)
-            local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl", timeout_s=240)
-            pipeline = execute(rank, model, degree, out, workload, world, local, stage, fence, ownership,
-                               None if feedback is None else feedback[rank % 4], profile=profile)
-            if "engram" in ownership:
+            if not compare_expanded:
+                results["tp8"] = execute(rank, model, degree, out, workload, world, world, None, fence, ownership)
                 ownership["engram"].close()
                 del ownership["engram"]
-            fence.wait()
+                gc.collect()
+                torch.cuda.empty_cache()
+                fence.wait()
+            stage = LocalPipelineStage(rank // 4)
+            local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl", timeout_s=240)
+            for arm in ("pp2", "pp2-expanded") if compare_expanded else ("pp2",):
+                if arm == "pp2-expanded":
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                    fence.wait()
+                results[arm] = execute(rank, model, degree, out, workload, world, local, stage, fence, ownership,
+                                       None if feedback is None else feedback[rank % 4], profile=profile,
+                                       expand_long_prefill=arm == "pp2-expanded")
+                if "engram" in ownership:
+                    ownership["engram"].close()
+                    del ownership["engram"]
+                fence.wait()
     except BaseException as error:
         primary = error
     failures = []
@@ -592,7 +626,7 @@ def worker(rank, model, degree, out, workload, port, fence, feedback, profile):
         except BaseException as error:
             failures.append(error)
     raise_failures(primary, failures)
-    write(out / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), "tp8": stock, "pp2": pipeline})
+    write(out / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), **results})
 
 
 def compare(out, workload, degree):
@@ -672,6 +706,77 @@ def compare(out, workload, degree):
             "all_paired_boundaries_exact": True, "same_layout_short_reuse_exact": True, "release_authorized": False}
 
 
+def same_topology_logits(out, frame, rank, role, receipt):
+    file = f"{role}-{rank}-{frame.label}.f32"
+    columns = VOCAB // 4
+    shape = [len(frame.probes), columns]
+    size = 4 * shape[0] * shape[1]
+    if receipt["path"] != file or receipt["shape"] != shape or not 0 < size <= columns * 8:
+        raise ValueError("wrong same-topology forced-logit shard")
+    with os.fdopen(os.open(out / file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
+            raise ValueError("wrong physical same-topology shard")
+        raw = stream.read(size + 1)
+    if len(raw) != size or sha256(raw).hexdigest() != receipt["sha256"]:
+        raise ValueError("same-topology shard disagrees with its receipt")
+    return raw
+
+
+def compare_long_prefill(out, workload, degree):
+    roles = ("pp2", "pp2-expanded")
+    ranks = [json.loads((out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
+    reference = ranks[0]["pp2"]
+    native_identity = {key: (value["path"], value["sha256"]) for key, value in reference["native"].items()}
+    if [row["rank"] for row in ranks] != list(range(8)) or len({row["pid"] for row in ranks}) != 8:
+        raise ValueError("incomplete same-topology rank cohort")
+    for rank, row in enumerate(ranks):
+        stage = rank // 4
+        for role in roles:
+            arm = row[role]
+            if (arm["checkpoint"] != reference["checkpoint"] or arm["source_sha256"] != reference["source_sha256"]
+                    or arm["owned_layers"] != list(range(20 * stage, 20 * (stage + 1)))
+                    or arm["page_bytes"] != (32640 if stage == 0 else 21760) or arm["pages"] != 130
+                    or arm["pages_retired"] is not True or len(arm["frames"]) != len(workload)
+                    or list(map(len, arm["slot_grants"])) != [129, 1]
+                    or sorted(arm["slot_grants"][0] + arm["slot_grants"][1]) != list(range(130))
+                    or arm["engram_owner"] is not (stage == 0) or arm["local_experts"] != 384 * degree // 4
+                    or arm["compact_w576"] is not (degree == 4)):
+                raise ValueError("same-topology stage payload, placement or retirement differed")
+            if {key: (value["path"], value["sha256"]) for key, value in arm["native"].items()} != native_identity:
+                raise ValueError("same-topology executable identity differed")
+    pairs = []
+    for index, frame in enumerate(workload):
+        large = frame.entries == ((0, 0, PROMPT_ROWS),) and len(frame.ids) == PROMPT_ROWS
+        rows = len(frame.ids) // 4 if large else len(frame.ids)
+        probes = list(map(list, frame.probes))
+        for left in range(4):
+            right = left + 4
+            wire_hashes, outputs = [], []
+            for role in roles:
+                send, recv = (ranks[rank][role]["frames"][index] for rank in (left, right))
+                a, b = send["wire"], recv["wire"]
+                stride = EXPANDED_ROW_BYTES if large and role == roles[1] else WIRE_ROW_BYTES
+                if ("logits" in send or send["label"] != frame.label or recv["label"] != frame.label
+                        or send["probes"] != probes or recv["probes"] != probes
+                        or (a["peer"], b["peer"], a["rows"], b["rows"], a["bytes"], b["bytes"])
+                        != (right, left, rows, rows, stride * rows, stride * rows)
+                        or re.fullmatch(r"[0-9a-f]{64}", a["sha256"]) is None or a["sha256"] != b["sha256"]):
+                    raise ValueError("same-topology wire was not an exact typed peer pair")
+                wire_hashes.append(a["sha256"])
+                outputs.append(same_topology_logits(out, frame, right, role, recv["logits"]))
+            if (not large and wire_hashes[0] != wire_hashes[1]) or outputs[0] != outputs[1]:
+                raise ValueError("same-topology logits or unchanged deferred handoff differ")
+            pairs.append({"frame": frame.label, "pair": [left, right], "rows": rows,
+                          "deferred_bytes": WIRE_ROW_BYTES * rows,
+                          "candidate_bytes": (EXPANDED_ROW_BYTES if large else WIRE_ROW_BYTES) * rows,
+                          "deferred_sha256": wire_hashes[0], "candidate_sha256": wire_hashes[1]})
+    return {"scope": "serialized same-depth PP2 forced-logit and peer-packet diagnostic",
+            "checkpoint": reference["checkpoint"], "source_sha256": reference["source_sha256"], "handoffs": pairs,
+            "exact_full_vocabulary_rows": sum(len(frame.probes) for frame in workload),
+            "release_authorized": False}
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--tape", type=Path, required=True)
@@ -685,15 +790,25 @@ def main():
                         help="Private paired eager diagnostic on two causal forced decode cohorts")
     parser.add_argument("--profile-two-cohort-overlap", action="store_true",
                         help="Separate CUDA event and host-credit visits after the native timing loop")
+    parser.add_argument("--compare-expanded-long-prefill", action="store_true",
+                        help="Compare deferred and expanded layer-19 boundaries for the 8192-token PP2 prompt")
     args = parser.parse_args()
     if args.profile_two_cohort_overlap and not args.two_cohort_overlap:
         parser.error("--profile-two-cohort-overlap requires --two-cohort-overlap")
+    if args.compare_expanded_long_prefill and (args.etp != 4 or args.two_cohort_overlap):
+        parser.error("expanded long-prefill comparison requires serialized ETP4 PP2")
     workload = frames(args.tape, args.tape_sha256)
     plan = describe(workload, args.etp)
     if args.two_cohort_overlap:
         plan["two_cohort_overlap"] = {"cohorts": 2, "turns": OVERLAP_TURNS, "distinct_prefix_rows": [PROMPT_ROWS, SHORT]}
     if args.profile_two_cohort_overlap:
         plan["two_cohort_profile"] = {"additional_visits": ["serial", "overlap"], "included_in_timing": False}
+    if args.compare_expanded_long_prefill:
+        plan["scope"] = "serialized same-depth TP4+PP2, deferred then expanded long prefill"
+        plan["expanded_long_prefill"] = {"logical_prompt_rows": PROMPT_ROWS,
+                                         "physical_rows_per_pair": PROMPT_ROWS // 4,
+                                         "input_boundary_bytes_per_row": EXPANDED_ROW_BYTES,
+                                         "qualifying_frames": ["prompt-8k"]}
     if args.describe:
         print(json.dumps(plan, indent=2, sort_keys=True))
         return
@@ -715,9 +830,10 @@ def main():
     barrier = context.Barrier(8, timeout=300)
     feedback = tuple(tuple(context.Semaphore(0) for _ in range(2)) for _ in range(4)) if args.two_cohort_overlap else None
     torch.multiprocessing.spawn(worker, args=(args.model, args.etp, args.out, workload, args.port, barrier, feedback,
-                                               args.profile_two_cohort_overlap),
+                                               args.profile_two_cohort_overlap, args.compare_expanded_long_prefill),
                                 nprocs=8)
-    report = compare(args.out, workload, args.etp)
+    reduce = compare_long_prefill if args.compare_expanded_long_prefill else compare
+    report = reduce(args.out, workload, args.etp)
     report.update({"etp": args.etp, "torch": str(torch.__version__), "torch_git": torch.version.git_version,
                    "cuda": torch.version.cuda, "tape_sha256": args.tape_sha256})
     write(args.out / "verdict.json", report)
