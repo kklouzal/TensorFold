@@ -780,6 +780,7 @@ def compare_long_prefill(out, workload, degree, *, direct=False):
             if {key: (value["path"], value["sha256"]) for key, value in arm["native"].items()} != native_identity:
                 raise ValueError("same-topology executable identity differed")
     pairs = []
+    clocks_by_role = {role: [] for role in roles}
     for index, frame in enumerate(workload):
         large = frame.entries == ((0, 0, PROMPT_ROWS),) and len(frame.ids) == PROMPT_ROWS
         rows = len(frame.ids) // 4 if large else len(frame.ids)
@@ -805,6 +806,7 @@ def compare_long_prefill(out, workload, degree, *, direct=False):
                     if any(len(interval) != 2 or any(type(t) is not int for t in interval)
                            or not 0 < interval[0] < interval[1] for interval in intervals):
                         raise ValueError("wrong paired handoff clock interval")
+                    clocks_by_role[role].extend(intervals)
                     clocks.append(max(interval[1] for interval in intervals)
                                   - min(interval[0] for interval in intervals))
                 elif any("handoff_ns" in wire for wire in (a, b)):
@@ -824,6 +826,9 @@ def compare_long_prefill(out, workload, degree, *, direct=False):
               "checkpoint": reference["checkpoint"], "source_sha256": reference["source_sha256"], "handoffs": pairs,
               "exact_full_vocabulary_rows": sum(len(frame.probes) for frame in workload), "release_authorized": False}
     if direct:
+        copy, packed = (clocks_by_role[role] for role in roles)
+        if len(copy) != 8 or len(packed) != 8 or max(end for _, end in copy) >= min(start for start, _ in packed):
+            raise ValueError("all copy endpoints must complete before any direct endpoint begins")
         report["timing_scope"] = "one fixed-order copy then direct physical handoff; hash outside both intervals"
     return report
 
