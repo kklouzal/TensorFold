@@ -79,6 +79,27 @@ def test_pool_grows_with_lowest_free_pages_and_keeps_live_page_order():
     assert not pool.owned
 
 
+def test_pool_retires_local_and_scattered_grants_in_lowest_first_order():
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK, Pool
+
+    pool = Pool.__new__(Pool)
+    pool.owned = {}
+    pool.free = list(range(8191, -1, -1))
+    assert pool.attach(0, BLOCK) == [0]
+    pool.attach(1, 8190 * BLOCK)
+    assert pool.attach(0, 2 * BLOCK) == [0, 8191]
+    pool.detach(1)
+    pool.detach(0)  # Two returned pages span the entire free list.
+    assert pool.attach(2, 3 * BLOCK) == [0, 1, 2]
+    assert pool.attach(3, BLOCK) == [3]
+    pool.detach(2)  # This return changes only the low end of the free list.
+    assert pool.attach(4, 4 * BLOCK) == [0, 1, 2, 4]
+    pool.detach(3)
+    pool.detach(4)
+    assert pool.free == list(range(8191, -1, -1))
+    assert not pool.owned
+
+
 def _fill(target, slot, seed):
     g = torch.Generator().manual_seed(seed)
     for ring in target.pool.rings:

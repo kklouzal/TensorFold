@@ -17,7 +17,9 @@ patch 112 for <= 32 rows, bounded restore + cuBLAS above); the embedding is voca
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
+from operator import neg
 
 import torch
 
@@ -141,7 +143,23 @@ class Pool:
         return have
 
     def detach(self, slot: int) -> None:
-        self.free.extend(reversed(self.owned.get(slot, ())))
+        pages = self.owned.get(slot)
+        if not pages:
+            self.owned.pop(slot, None)
+            return
+        # Keep large or scattered grants on the in-place sort. Short grants
+        # can replace just the affected interval of the descending free list.
+        if len(pages) <= 256 and len(self.free) >= 4096:
+            first = bisect_left(self.free, -max(pages), key=neg)
+            last = bisect_right(self.free, -min(pages), key=neg)
+            if last - first + len(pages) <= len(self.free) // 8:
+                update = self.free[first:last]
+                update.extend(reversed(pages))
+                update.sort(reverse=True)
+                self.free[first:last] = update
+                del self.owned[slot]
+                return
+        self.free.extend(reversed(pages))
         self.owned.pop(slot, None)
         self.free.sort(reverse=True)
 
