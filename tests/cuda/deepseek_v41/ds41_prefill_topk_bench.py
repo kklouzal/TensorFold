@@ -16,6 +16,7 @@ KERNEL_SHA = "3f0ec2d817294562529a680c98b981decfcafb38f158ec9366105d0a62d36d2a"
 TEST_SHA = "52e4fabde57b4ba0562d74c15a50aaa10b0a6f19454af34abf0712de925257dd"
 PANELS = ((262144, 2), (262145, 2), (524288, 2), (1048576, 1))
 ROWS, K = 32, 512
+UNWRITTEN_ID = -2
 BLOCKS, WARMUPS = 50, 5
 PATTERNS = ("late", "directed")
 METRICS = ("event_us", "host_submit_us", "host_complete_us")
@@ -39,6 +40,7 @@ def plan():
         "event_us": "current stream event span around the complete selector, including launch gaps",
         "host_submit_us": "perf_counter around the Python selector call and its dispatch",
         "host_complete_us": "perf_counter from initial event record through final event synchronize",
+        "timed_output_check": "poison and fence before each visit, compare all IDs with independent stock storage after timing",
         "scope": "synthetic initialized FP16 scores, warm allocator, eager serialized single V100",
     }
 
@@ -127,9 +129,10 @@ def run_panel(torch, topk, stream, width, ratio, pattern):
             topk.index_topk_parallel(out[role], scores, positions, valid, ratio, K, workspace=scratch)
 
     for role in ROLE_SCOPES:
-        out[role].fill_(-2)
+        out[role].fill_(UNWRITTEN_ID)
         invoke(role)
     expected = exact_ids(torch, out, lengths, directed)
+    reference = out["stock"].clone()
     for warm in range(WARMUPS):
         for role in tuple(ROLE_SCOPES)[::(-1 if warm % 2 else 1)]:
             invoke(role)
@@ -143,6 +146,9 @@ def run_panel(torch, topk, stream, width, ratio, pattern):
     for block in range(BLOCKS):
         for arm in contrasts[::(-1 if block % 2 else 1)]:
             for slot, role in enumerate(order(block, arm)):
+                destination = out[role]
+                destination.fill_(UNWRITTEN_ID)
+                stream.synchronize()
                 start = perf_counter_ns()
                 begin.record(stream)
                 submit = perf_counter_ns()
@@ -151,6 +157,9 @@ def run_panel(torch, topk, stream, width, ratio, pattern):
                 end.record(stream)
                 end.synchronize()
                 finished = perf_counter_ns()
+                if not torch.equal(destination, reference):
+                    raise ValueError(f"{role} did not write exact stock IDs at width {width}, pattern {pattern}, "
+                                     f"contrast {arm}, block {block}, slot {slot}")
                 rows[arm].append(dict(block=block, slot=slot, role=role, event_us=begin.elapsed_time(end) * 1000,
                                       host_submit_us=(submitted - submit) / 1000,
                                       host_complete_us=(finished - start) / 1000))
