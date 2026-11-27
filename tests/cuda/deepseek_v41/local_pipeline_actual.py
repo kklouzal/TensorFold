@@ -144,7 +144,7 @@ def packet_sha(packet):
     return checksum.hexdigest()
 
 
-def handoff(world, target, step, boundary=None, *, hash_wire=True):
+def handoff(world, target, step, boundary=None, *, hash_wire=True, transfer_end=None):
     import torch
     from tensorfold.families.deepseek_v4.cuda.target import PipelineBoundary, SP_MIN, Shard
 
@@ -162,7 +162,10 @@ def handoff(world, target, step, boundary=None, *, hash_wire=True):
     else:
         world.recv(packet, rank - 4)
         received = PipelineBoundary(local, tokens, *(view for _, view in views))
-    torch.cuda.current_stream(target.device).synchronize()
+    stream = torch.cuda.current_stream(target.device)
+    if transfer_end is not None:
+        transfer_end.record(stream)
+    stream.synchronize()
     return received, {"peer": rank ^ 4, "rows": rows, "bytes": packet.numel(),
                       "sha256": packet_sha(packet) if hash_wire else None}
 
@@ -282,11 +285,18 @@ def native_files():
     return result
 
 
-def cohort_schedule(rounds, *, input_stage, overlapping, step, signals, timeout=240):
+def cohort_schedule(rounds, *, input_stage, overlapping, step, signals, timeout=240, observe_wait=None):
     """Use one completion credit per cohort and paired rank as the causal dependency."""
-    def wait(slot):
+    def take_credit(slot):
         if not signals[slot].acquire(timeout=timeout):
             raise TimeoutError("paired output rank did not complete the prior cohort")
+
+    wait = take_credit
+    if observe_wait is not None:
+        def wait(slot):
+            begin = monotonic_ns()
+            take_credit(slot)
+            observe_wait(slot, monotonic_ns() - begin)
 
     for turn, frames in enumerate(rounds):
         for slot, frame in enumerate(frames):
@@ -302,7 +312,7 @@ def cohort_schedule(rounds, *, input_stage, overlapping, step, signals, timeout=
             wait(slot)
 
 
-def overlap_probe(workload, target, world, stage, fence, signals):
+def overlap_probe(workload, target, world, stage, fence, signals, *, profile=False):
     """Compare closed-loop eager timing on two identical one-request cohorts."""
     import torch
 
@@ -325,8 +335,14 @@ def overlap_probe(workload, target, world, stage, fence, signals):
     prefix_rows = tuple(torch.tensor([end - 1], device=target.device, dtype=torch.long) for end in prefix_end)
     output = None if stage.owns_input else torch.empty(
         (2 * turns, VOCAB // 4), device=target.device, dtype=torch.float32)
-    visits = []
-    for index, overlapping in enumerate(OVERLAP_VISITS):
+    visits, profiles = [], []
+    order = OVERLAP_VISITS + ((False, True) if profile else ())
+    for index, overlapping in enumerate(order):
+        profiling = index >= len(OVERLAP_VISITS)
+        markers = [tuple(torch.cuda.Event(enable_timing=True) for _ in range(3))
+                   for _ in range(2 * turns)] if profiling else None
+        credit_waits = []
+        stream = torch.cuda.current_stream(target.device)
         progress = [0, 0]
         for slot in (0, 1):
             target.reset_slot(slot)
@@ -341,25 +357,42 @@ def overlap_probe(workload, target, world, stage, fence, signals):
             progress[slot] = prefix_end[slot]
             fence.wait()
         saved = 0
+        position = 0
+
+        def observe_wait(slot, elapsed):
+            credit_waits.append({"cohort": slot, "elapsed_ns": elapsed})
 
         def run(frame):
-            nonlocal saved
+            nonlocal saved, position
             slot, start, count = frame.entries[0]
             step = step_for(target, frame, progress)
+            device_end = None
+            if markers is not None:
+                device_begin, boundary_ready, device_end = markers[position]
+                device_begin.record(stream)
             if stage.owns_input:
-                handoff(world, target, step, target.forward_stage(step), hash_wire=False)
+                boundary = target.forward_stage(step)
+                if markers is not None:
+                    boundary_ready.record(stream)
+                handoff(world, target, step, boundary, hash_wire=False, transfer_end=device_end)
             else:
-                incoming, _ = handoff(world, target, step, hash_wire=False)
+                incoming, _ = handoff(world, target, step, hash_wire=False,
+                                      transfer_end=boundary_ready if markers is not None else None)
                 value = target.forward_stage(step, output_rows, boundary=incoming)
                 output[saved:saved + 1].copy_(value)
                 # The peer credit applies only once the result and its saved row are complete.
-                torch.cuda.current_stream(target.device).synchronize()
+                if device_end is not None:
+                    device_end.record(stream)
+                stream.synchronize()
                 saved += 1
+            if markers is not None:
+                position += 1
             progress[slot] = start + count
 
         fence.wait()
         begin = monotonic_ns()
-        cohort_schedule(rounds, input_stage=stage.owns_input, overlapping=overlapping, step=run, signals=signals)
+        cohort_schedule(rounds, input_stage=stage.owns_input, overlapping=overlapping, step=run, signals=signals,
+                        observe_wait=observe_wait if profiling and stage.owns_input else None)
         end = monotonic_ns()
         fence.wait()
         if progress != [prefix + turns for prefix in prefix_end]:
@@ -369,9 +402,21 @@ def overlap_probe(workload, target, world, stage, fence, signals):
             if saved != 2 * turns or not bool(output.isfinite().all()):
                 raise RuntimeError("incomplete two-cohort output")
             digest = sha256(memoryview(output.cpu().numpy()).cast("B")).hexdigest()
-        visits.append({"mode": "overlap" if overlapping else "serial", "warm": index < 2,
-                       "begin_ns": begin, "end_ns": end, "output_sha256": digest})
-    return {"cohorts": 2, "turns": turns, "visits": visits}
+        mode = "overlap" if overlapping else "serial"
+        if markers is None:
+            visits.append({"mode": mode, "warm": index < 2, "begin_ns": begin, "end_ns": end, "output_sha256": digest})
+        else:
+            device = []
+            for first, middle, last in markers:
+                span = (first.elapsed_time(middle), middle.elapsed_time(last))
+                compute, transfer_wait = span if stage.owns_input else span[::-1]
+                device.append({"forward_ms": compute, "transfer_wait_ms": transfer_wait})
+            profiles.append({"mode": mode, "device": device, "host_credit_waits": credit_waits,
+                             "output_sha256": digest})
+    result = {"cohorts": 2, "turns": turns, "visits": visits}
+    if profile:
+        result["profiling_visits"] = profiles
+    return result
 
 
 def overlap_report(records):
@@ -400,7 +445,36 @@ def overlap_report(records):
             "timed_rows_per_visit": rows, "visits": paired, "full_logits_match_within_topology": True}
 
 
-def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners, signals=None):
+def overlap_profile_report(records):
+    """Validate the extra instrumented visits without using them for the uninstrumented timing estimate."""
+    rows = 2 * OVERLAP_TURNS
+    members = []
+    for rank, record in enumerate(records):
+        overlap = record["pp2"]["overlap"]
+        profiles = overlap["profiling_visits"]
+        if tuple(visit["mode"] for visit in profiles) != ("serial", "overlap"):
+            raise ValueError("incorrect instrumented two-cohort order")
+        digest = overlap["visits"][0]["output_sha256"]
+        for visit in profiles:
+            if visit["output_sha256"] != digest or len(visit["device"]) != rows:
+                raise ValueError("incorrect instrumented result or event count")
+            for sample in visit["device"]:
+                if any(type(sample[key]) is not float or not isfinite(sample[key]) or sample[key] < 0
+                       for key in ("forward_ms", "transfer_wait_ms")):
+                    raise ValueError("invalid CUDA sample from instrumented pipeline")
+            waits = visit["host_credit_waits"]
+            expected = [0] * OVERLAP_TURNS + [1] * OVERLAP_TURNS if rank < 4 else []
+            if (sorted(row["cohort"] for row in waits) != expected
+                    or any(type(row["elapsed_ns"]) is not int or row["elapsed_ns"] <= 0 for row in waits)):
+                raise ValueError("incorrect host credit wait telemetry")
+        members.append({"rank": rank, "stage": rank // 4, "visits": profiles})
+    if len(members) != 8:
+        raise ValueError("missing instrumented physical ranks")
+    return {"scope": "Two additional instrumented visits; transfer intervals include peer wait and staging",
+            "rows_per_visit": rows, "ranks": members}
+
+
+def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners, signals=None, *, profile=False):
     import torch
 
     dev = world.device
@@ -447,7 +521,7 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
         report["frames"].append(row)
         fence.wait()
     if signals is not None:
-        report["overlap"] = overlap_probe(workload, target, world, stage, fence, signals)
+        report["overlap"] = overlap_probe(workload, target, world, stage, fence, signals, profile=profile)
     for slot in (0, 1):
         target.pool.detach(slot)
         target.reset_slot(slot)
@@ -464,7 +538,7 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
     return report
 
 
-def worker(rank, model, degree, out, workload, port, fence, feedback):
+def worker(rank, model, degree, out, workload, port, fence, feedback, profile):
     import torch
     from tensorfold.cleanup import raise_failures
     from tensorfold.cuda.comm import open_comm
@@ -487,7 +561,7 @@ def worker(rank, model, degree, out, workload, port, fence, feedback):
             stage = LocalPipelineStage(rank // 4)
             local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl", timeout_s=240)
             pipeline = execute(rank, model, degree, out, workload, world, local, stage, fence, ownership,
-                               None if feedback is None else feedback[rank % 4])
+                               None if feedback is None else feedback[rank % 4], profile=profile)
             if "engram" in ownership:
                 ownership["engram"].close()
                 del ownership["engram"]
@@ -609,11 +683,17 @@ def main():
     parser.add_argument("--etp", type=int, choices=(4, 2, 1), default=4)
     parser.add_argument("--two-cohort-overlap", action="store_true",
                         help="Private paired eager diagnostic on two causal forced decode cohorts")
+    parser.add_argument("--profile-two-cohort-overlap", action="store_true",
+                        help="Separate CUDA event and host-credit visits after the native timing loop")
     args = parser.parse_args()
+    if args.profile_two_cohort_overlap and not args.two_cohort_overlap:
+        parser.error("--profile-two-cohort-overlap requires --two-cohort-overlap")
     workload = frames(args.tape, args.tape_sha256)
     plan = describe(workload, args.etp)
     if args.two_cohort_overlap:
         plan["two_cohort_overlap"] = {"cohorts": 2, "turns": OVERLAP_TURNS, "distinct_prefix_rows": [PROMPT_ROWS, SHORT]}
+    if args.profile_two_cohort_overlap:
+        plan["two_cohort_profile"] = {"additional_visits": ["serial", "overlap"], "included_in_timing": False}
     if args.describe:
         print(json.dumps(plan, indent=2, sort_keys=True))
         return
@@ -634,7 +714,8 @@ def main():
     context = torch.multiprocessing.get_context("spawn")
     barrier = context.Barrier(8, timeout=300)
     feedback = tuple(tuple(context.Semaphore(0) for _ in range(2)) for _ in range(4)) if args.two_cohort_overlap else None
-    torch.multiprocessing.spawn(worker, args=(args.model, args.etp, args.out, workload, args.port, barrier, feedback),
+    torch.multiprocessing.spawn(worker, args=(args.model, args.etp, args.out, workload, args.port, barrier, feedback,
+                                               args.profile_two_cohort_overlap),
                                 nprocs=8)
     report = compare(args.out, workload, args.etp)
     report.update({"etp": args.etp, "torch": str(torch.__version__), "torch_git": torch.version.git_version,
@@ -643,6 +724,8 @@ def main():
     if args.two_cohort_overlap:
         records = [json.loads((args.out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
         write(args.out / "overlap.json", overlap_report(records))
+        if args.profile_two_cohort_overlap:
+            write(args.out / "overlap-profile.json", overlap_profile_report(records))
 
 
 if __name__ == "__main__":
