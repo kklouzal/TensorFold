@@ -203,7 +203,8 @@ def handoff(world, target, step, boundary=None, *, hash_wire=True, transfer_end=
     return received, wire
 
 
-def build_target(rank, model, degree, world, stage, stage_comm, owners, *, expand_long_prefill=False):
+def build_target(rank, model, degree, world, stage, stage_comm, owners, *, expand_long_prefill=False,
+                 pack_direct=False):
     import torch
 
     from tensorfold.checkpoint_metadata import read_config
@@ -235,7 +236,11 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, *, expan
         entry = with_files.engram
         # The PP2 arms reuse their store. Followers must await this arm's
         # rank-zero pin even while the first arm's publication remains visible.
-        engram_key = "ds41/diagnostic-engram-expanded" if expand_long_prefill else "ds41/diagnostic-engram"
+        engram_key = "ds41/diagnostic-engram"
+        if pack_direct:
+            engram_key += "-direct-expanded"
+        elif expand_long_prefill:
+            engram_key += "-expanded"
         memory_owner = engram.HostEngram(
             entry.path, entry.offset, weights.engram_split(with_files, geometry),
             local, stage_comm.store, key=engram_key,
@@ -523,7 +528,7 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
     torch.cuda.reset_peak_memory_stats(dev)
     started = monotonic_ns()
     target, report = build_target(rank, model, degree, world, stage, comm, owners,
-                                  expand_long_prefill=expand_long_prefill)
+                                  expand_long_prefill=expand_long_prefill, pack_direct=pack_direct)
     ready = monotonic_ns()
     report["target_setup_ns"] = ready - started
     report["ready_free_bytes"] = torch.cuda.mem_get_info(dev)[0]
