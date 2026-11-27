@@ -138,6 +138,7 @@ def expected_writes(cache, ring, step, physical, compressed, index_rows, window,
 
 
 def assert_ordered_selection(selected, valid):
+    assert torch.all(selected >= -1)
     assert torch.all(selected[~valid] == -1)
     live = selected >= 0
     assert torch.all(~live[:, 1:] | (live[:, :-1] & (selected[:, 1:] > selected[:, :-1])))
