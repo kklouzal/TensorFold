@@ -77,3 +77,35 @@ def test_expanded_handoff_does_not_use_an_identity_mix_on_infinities():
     _bits_equal(got, want)
     for got_mix, want_mix in zip(mixes, mix, strict=True):
         _bits_equal(got_mix, want_mix)
+
+
+@pytest.mark.parametrize("rows", (1, 2048))
+def test_direct_expanded_packet_matches_copy_and_preserves_sources(rows):
+    residual, y, pre, post, comb, *_ = _operands(rows)
+    residual[0, :, 0] = -0.0
+    residual[0, 0, 1] = float("inf")
+    residual[0, 1, 2] = float("nan")
+    y[0, 0] = -0.0
+    post[0].fill_(1.0)
+    comb[0].fill_(1.0)
+    pre[0, 0] = -0.0
+    stock = PipelineBoundary(2, rows, residual.clone(), y, pre, post, comb)
+    stock = stock.expand_on_sender(2, rows, rows, residual.device)
+    before = tuple(value.clone() for value in (residual, y, pre, post, comb))
+    packet = torch.full((rows * (4 * H + 4),), 0x55, dtype=torch.int32, device=residual.device)
+    hidden, carried = packet.view(torch.float32).split((rows * 4 * H, rows * 4))
+    hidden, carried = hidden.view_as(residual), carried.view_as(pre)
+    source = PipelineBoundary(2, rows, residual, y, pre, post, comb)
+    with pytest.raises(ValueError, match="overlap"):
+        source.expand_into_packet(2, rows, rows, residual.device, residual, carried)
+    with pytest.raises(ValueError, match="overlap"):
+        source.expand_into_packet(2, rows, rows, residual.device, hidden, hidden.view(-1)[:rows * 4].view_as(pre))
+    with pytest.raises(ValueError, match="overlap"):
+        source.expand_into_packet(2, rows, rows, residual.device, hidden, pre)
+    source.expand_into_packet(2, rows, rows, residual.device, hidden, carried)
+    with pytest.raises(ValueError, match="completed forward"):
+        source.expand_into_packet(2, rows, rows, residual.device, hidden, carried)
+    _bits_equal(hidden, stock.hidden)
+    _bits_equal(carried, stock.pre)
+    for actual, expected in zip((residual, y, pre, post, comb), before, strict=True):
+        _bits_equal(actual, expected)
