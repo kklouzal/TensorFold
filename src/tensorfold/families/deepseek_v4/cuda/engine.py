@@ -756,10 +756,8 @@ class DS41Engine:
                    if qsl[r + 1] - qsl[r] > DECODE_MAX]
         decode_index = None
         if prefill:
-            inside = set()
-            for _, s0, s1, _ in prefill:
-                inside.update(range(s0, s1))
-            rest = [i for i in range(qsl[-1]) if i not in inside]
+            rest = [i for r, (_, _, count) in enumerate(entries) if count <= DECODE_MAX
+                    for i in range(qsl[r], qsl[r + 1])]
             decode_index = t(rest, torch.long) if rest else torch.empty(0, dtype=torch.long, device=device)
         image = image_rows = features = None
         if flags & F_IMAGE:          # image rows carry prompt-cache ids >= vocab (``vision.prefix_ids``)

@@ -9,6 +9,37 @@ import pytest
 torch = pytest.importorskip("torch")
 
 
+@pytest.mark.parametrize("entries,prefill,decode_index", [
+    ([(4, 1_040_384, 8192)], [(0, 0, 8192, 1_048_575)], []),
+    ([(6, 0, 1), (4, 4096, 9), (2, 512, 8), (1, 127, 11)],
+     [(1, 1, 10, 4104), (3, 18, 29, 137)], [0, *range(10, 18)]),
+    ([(6, 1_048_575, 1), (0, 127, 8)], [], None),
+])
+def test_eager_step_partitions_decode_rows_in_request_order(entries, prefill, decode_index):
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    engine = object.__new__(DS41Engine)
+    pages = {slot: list(range((start + count + BLOCK - 1) // BLOCK)) for slot, start, count in entries}
+    engine.target = SimpleNamespace(device="cpu", pool=SimpleNamespace(owned=pages),
+                                    begin=lambda step: step, layers=lambda *args: None)
+    engine.expert_observer = None
+    engine.graphs = None
+    engine.layer_marks = None
+    engine.slots, engine.units = 8, 1
+    engine._end = lambda step, rows: step
+    ids = list(range(sum(count for _, _, count in entries)))
+
+    step = engine._step(entries, ids, [])
+
+    assert step.prefill == prefill
+    if decode_index is None:
+        assert step.decode_index is None
+    else:
+        assert step.decode_index.dtype == torch.long
+        assert step.decode_index.tolist() == decode_index
+
+
 def test_w576_experimental_math_flag_is_independent_of_packet_format():
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_AHEAD, F_COMPACT, F_SCORE, F_W576_FP32
     from tensorfold.families.deepseek_v4.cuda.graphs import Shape
