@@ -62,6 +62,11 @@ H64_128K_GRAPH_KEYS = (
     *((bucket, context) for bucket in (*range(4, 17), 24, 32) for context in (8_192, 32_768, 131_072)),
 )
 H64_128K_GRAPH_BYTES = 1536 << 20
+NATIVE_1M_CONTEXT = 1_048_576
+NATIVE_1M_GRAPH_KEYS = (
+    *((bucket, NATIVE_1M_CONTEXT) for bucket in range(1, 4)),
+    *((bucket, context) for bucket in (*range(4, 17), 24, 32) for context in (8_192, 32_768, NATIVE_1M_CONTEXT)),
+)
 TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the Decoder's group plans and costs
 
 
@@ -87,6 +92,12 @@ class DS41Engine:
         sp_fp32 = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
         w1152_c1_fp32 = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W1152_C1_FP32") == "1"
         compact_etp2_down = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_COMPACT_ETP2_DOWN") == "1"
+        native1m_storage = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_NATIVE1M_ETP2_STORAGE")
+        if native1m_storage is not None:
+            if native1m_storage not in ("raw", "compact"):
+                raise ValueError("experimental native 1M ETP2 storage must be raw or compact")
+            if not no_expert_balance:
+                raise ValueError("experimental native 1M ETP2 storage requires identity placement with --no-expert-balance")
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
             raise ValueError("disabled expert balancing cannot accept a placement or history file")
         if not expert_balance_live and expert_balance_state is not None:
@@ -107,9 +118,9 @@ class DS41Engine:
                        expert_balance_sample_every=expert_balance_sample_every,
                        expert_balance_half_life=expert_balance_half_life, expert_balance_live=expert_balance_live,
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, w1152_c1_fp32=w1152_c1_fp32,
-                       compact_etp2_down=compact_etp2_down)
+                       compact_etp2_down=compact_etp2_down, native1m_storage=native1m_storage)
         if expert_placement is None and expert_balance_state is None and not (
-                w576_fp32 or sp_fp32 or w1152_c1_fp32 or compact_etp2_down):
+                w576_fp32 or sp_fp32 or w1152_c1_fp32 or compact_etp2_down or native1m_storage is not None):
             self._initialize(model_dir, startup=None, **options)
             return
 
@@ -126,7 +137,7 @@ class DS41Engine:
                     serve, queue_timeout_s, graphs, keep_slots, prefix_host_bytes, vision, vision_urls,
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
-                    w576_fp32, sp_fp32, w1152_c1_fp32, compact_etp2_down, startup):
+                    w576_fp32, sp_fp32, w1152_c1_fp32, compact_etp2_down, native1m_storage, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -143,7 +154,8 @@ class DS41Engine:
         etp = W.checked_etp(expert_tensor_parallel_size)
         self._experimental_w576_fp32 = w576_fp32
         self._experimental_w1152_c1_fp32 = w1152_c1_fp32
-        experiment = w576_fp32 or sp_fp32 or w1152_c1_fp32 or compact_etp2_down
+        experiment_128k = w576_fp32 or sp_fp32 or w1152_c1_fp32 or compact_etp2_down
+        experiment = experiment_128k or native1m_storage is not None
         if expert_balance_state is not None:
             if (not serve or type(expert_balance_sample_every) is not int or not 1 <= expert_balance_sample_every <= 1 << 20
                     or type(expert_balance_half_life) is not int or not 1 <= expert_balance_half_life <= 1 << 52):
@@ -189,6 +201,7 @@ class DS41Engine:
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
             mode = int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2) | (int(w1152_c1_fp32) << 3)
             mode |= int(compact_etp2_down) << 4
+            mode |= {None: 0, "raw": 1, "compact": 2}[native1m_storage] << 5
             settings = [etp, int(expert_placement is not None), mode]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
@@ -229,6 +242,16 @@ class DS41Engine:
         if sp_fp32 and not (compact_profile or etp2_profile):
             raise ValueError("experimental SP FP32 requires the native 128K H64 text profile with compact ETP4 "
                              "or ETP2 serving")
+        if native1m_storage is not None and not (
+                serve and etp == 2 and rotorquant and not vision and not vision_offload and capture
+                and self.context == rope.context_limit == g.max_positions == NATIVE_1M_CONTEXT
+                and tuple(graph_keys) == NATIVE_1M_GRAPH_KEYS and slots == MAX_STREAMS == 32
+                and keep_slots == default_keep_slots(slots) and max_tokens == MAX_TOKENS == 8192
+                and yarn_factor is None and self.yarn_factor == 16.0 and smoke <= 0
+                and prefix_host_bytes == 16 << 30 and not experiment_128k
+                and RESERVE == 3072 << 20 and GRAPH_BYTES + GRAPH_EACH_BYTES * len(graph_keys) == 2048 << 20):
+            raise ValueError("experimental native 1M ETP2 storage requires the ordinary 32-lane H64 text profile")
+        compact_etp2 = compact_etp2_down or native1m_storage == "compact"
         if experiment and vision_offload:
             raise ValueError("DeepSeek-V4.1 SM70 keeps its vision tower in VRAM: --vision-offload is unsupported")
         entry = raw.get("gguf_file") or raw.get("gguf_entrypoint")
@@ -337,7 +360,7 @@ class DS41Engine:
         prebuild.wait()
         with clock.phase("weights"):
             self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp,
-                            compact_expert_down=h64_text and layers is None, compact_etp2_down=compact_etp2_down,
+                            compact_expert_down=h64_text and layers is None, compact_etp2_down=compact_etp2,
                             w1152_c1_fp32=w1152_c1_fp32, **placement_options)
             torch.cuda.synchronize()
         if mapping is not None or (startup is not None and startup.mapper is not None):
@@ -350,7 +373,7 @@ class DS41Engine:
         shards.close()
         if startup is not None:
             startup.shards = None
-        if experiment and self.w.compact_expert_down != (compact_profile or compact_etp2_down):
+        if experiment and self.w.compact_expert_down != (compact_profile or compact_etp2):
             raise ValueError("DeepSeek experimental expert storage disagrees with the admitted profile")
         # Image input (--vision): the vision router bias and a TP8 part of the mmproj tower on every rank (each rank
         # reads only its part). Every rank encodes in step (``_tower``), so each ends with the same span and a prompt

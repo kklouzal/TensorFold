@@ -201,6 +201,39 @@ def test_expert_balance_opt_out_ignores_model_sidecar(tmp_path, monkeypatch):
         DS41Engine(tmp_path, rank=0, tp=8, serve=True, no_expert_balance=True, expert_balance_state=path)
 
 
+def test_native_1m_etp2_storage_pair_requires_identity_without_opening_history(tmp_path, monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from tensorfold.families.deepseek_v4.cuda.startup import ExpertStartup
+
+    options = []
+    monkeypatch.setattr(DS41Engine, "_initialize", lambda self, model_dir, **kw: options.append(kw))
+    env = "TENSORFOLD_DS41_EXPERIMENT_NATIVE1M_ETP2_STORAGE"
+    legacy = "TENSORFOLD_DS41_EXPERIMENT_COMPACT_ETP2_DOWN"
+    monkeypatch.delenv(env, raising=False)
+    monkeypatch.delenv(legacy, raising=False)
+    history = tmp_path / "expert-balance-etp2.json"
+    history.write_text("deliberately unrelated history")
+    config = dict(rank=0, tp=8, serve=True, expert_tensor_parallel_size=2)
+    DS41Engine(tmp_path, **config, no_expert_balance=True)
+    assert options.pop()["startup"] is None
+    for mode in ("raw", "compact"):
+        monkeypatch.setenv(env, mode)
+        DS41Engine(tmp_path, **config, no_expert_balance=True)
+        chosen = options.pop()
+        assert chosen["native1m_storage"] == mode and isinstance(chosen["startup"], ExpertStartup)
+        assert not chosen["compact_etp2_down"] and not chosen["expert_balance_live"]
+        assert chosen["expert_placement"] is None and chosen["expert_balance_state"] is None
+        with pytest.raises(ValueError, match="identity placement"):
+            DS41Engine(tmp_path, **config)
+        for option in ("expert_placement", "expert_balance_state"):
+            with pytest.raises(ValueError, match="disabled expert balancing"):
+                DS41Engine(tmp_path, **config, no_expert_balance=True, **{option: history})
+    monkeypatch.setenv(env, "1")
+    with pytest.raises(ValueError, match="must be raw or compact"):
+        DS41Engine(tmp_path, **config, no_expert_balance=True)
+    assert not options and history.read_text() == "deliberately unrelated history"
+
+
 def test_expert_shutdown_flushes_both_snapshots_without_proposing(monkeypatch):
     import torch
     from tensorfold.families.deepseek_v4.cuda.expert_observer import ExpertObserver
