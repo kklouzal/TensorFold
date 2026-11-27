@@ -80,6 +80,32 @@ def test_chunk_finishes_at_once_when_no_stream_decodes_any_more():
     assert d.e.ops[-1][:2] == (OP_LAYERS, L) and d.split is None and s.pos == 1024
 
 
+def test_paused_chunk_recuts_remaining_layers_when_decode_round_time_changes():
+    def run(initial, next_round):
+        d = decoder([0.01] * L, round_ms=initial)
+        d.streams = {0: object()}
+        prompt = request(2048)
+        d.filling = [prompt]
+        d._fill()
+        first = d.e.ops[-1][-1] >> E.STOP_SHIFT
+        d.round_ms = next_round
+        d._fill()
+        second = d.e.ops[-1][1]
+        while d.split is not None:
+            d._fill()
+        assert prompt.pos == 1024 and d.e.ops[-1][:2] == (OP_LAYERS, L)
+        assert first < second <= L
+        return first, second
+
+    original_first, original_second = run(20.0, 20.0)
+    slower_first, slower_second = run(20.0, 120.0)
+    assert slower_first == original_first and slower_second < original_second
+
+    original_first, original_second = run(120.0, 120.0)
+    faster_first, faster_second = run(120.0, 20.0)
+    assert faster_first == original_first and faster_second > original_second
+
+
 def test_cancel_drops_the_paused_chunk_on_every_rank():
     d = decoder([0.01] * L)
     d.streams = {0: object()}

@@ -588,7 +588,7 @@ class Decoder(PrefixOwner):
         self.trace = {}
         engine.marks = [0.0, 0.0, 0.0]
         self.inflight = []                              # launched groups whose tokens are not decided yet
-        self.split = None                               # (stream, chunk, remaining layer stops) of a paused chunk
+        self.split = None                               # (stream, chunk, last stop, remaining stops, target ms)
         self.round_ms = max(engine.costs.values())      # GPU time of a recent decode round (EMA; CUDA events)
         self.layer_ms = engine.warm_layer_ms            # per prompt row, per layer: the last measured chunk
         self.measuring = None                           # (rows, marks) of the chunk being timed
@@ -753,12 +753,19 @@ class Decoder(PrefixOwner):
         chunk."""
         e = self.e
         if self.split is not None:                  # the paused chunk continues first (one paused forward at most)
-            s, chunk, plan = self.split
-            stop = plan.pop(0) if self.streams and plan else e.layer_count
+            s, chunk, at, plan, previous_target = self.split
+            target = group_target(self.GAP_MS, self.round_ms)
+            if self.streams:
+                if target != previous_target:
+                    plan = self._cut_layers(chunk[1] - chunk[0], at, target)
+                stop = plan.pop(0)
+            else:
+                stop = e.layer_count
             t0 = time.perf_counter()
             out = e.announce(OP_LAYERS, stop)
             s.prefill_s += time.perf_counter() - t0
             if stop < e.layer_count:
+                self.split = (s, chunk, stop, plan, target)
                 return []
             self.split = None
             return self._filled(s, chunk, out)
@@ -776,7 +783,8 @@ class Decoder(PrefixOwner):
             logits, s.head = s.head, None
             return self._filled(s, (start, n, True, None, False), logits)
         self.keep_before(s, start)
-        plan = self._plan(stop - start)
+        target = group_target(self.GAP_MS, self.round_ms)
+        plan = self._plan(stop - start, target)
         flags |= plan[0] << STOP_SHIFT if plan[0] < e.layer_count else 0
         if sink is not None:
             # One forward per chunk, as unscored prompts: every row whose next token is a prompt token is
@@ -788,7 +796,7 @@ class Decoder(PrefixOwner):
             out = e.announce(OP_FORWARD, s.slot, start, stop - start, flags, prompt[start:stop])
         s.prefill_s += time.perf_counter() - t0
         if plan[0] < e.layer_count:
-            self.split = (s, (start, stop, last, sink, True), plan[1:])
+            self.split = (s, (start, stop, last, sink, True), plan[0], plan[1:], target)
             return []
         return self._filled(s, (start, stop, last, sink, True), out)
 
@@ -833,7 +841,7 @@ class Decoder(PrefixOwner):
         s.take([first], self._ends(s))
         return [s] if s.done else []
 
-    def _plan(self, rows) -> list:
+    def _plan(self, rows, target=None) -> list:
         """Layer stops of the next prompt chunk (the last is every layer). With no stream decoding: one forward.
         Otherwise groups of about equal measured cost, so that a group plus a decode round stays near GAP_MS:
         a decoding stream then waits one group, not the whole chunk, for its next round. The grouping changes
@@ -847,8 +855,13 @@ class Decoder(PrefixOwner):
             e.layer_marks = self.measuring[1]
         if not self.streams:
             return [L]
-        cost = [ms * rows for ms in self.layer_ms]
-        return layer_groups(cost, group_target(self.GAP_MS, self.round_ms))
+        if target is None:
+            target = group_target(self.GAP_MS, self.round_ms)
+        return self._cut_layers(rows, 0, target)
+
+    def _cut_layers(self, rows, at, target):
+        cost = [ms * rows for ms in self.layer_ms[at:]]
+        return [at + stop for stop in layer_groups(cost, target)]
 
     def _absorb(self) -> None:
         """Per-layer per-row costs from the timed chunk once its events completed (never waits)."""
