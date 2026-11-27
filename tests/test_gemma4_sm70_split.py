@@ -19,7 +19,7 @@ class FakeEngine:
         self.ops.append((op, a, b, c, d))
         if op == OP_FORWARD:
             stop = d >> E.STOP_SHIFT
-            return None if 0 < stop < L else "logits"
+            return None if c > 16 and 0 < stop < L else "logits"
         if op == OP_LAYERS:
             return "logits" if a == L else None
 
@@ -104,6 +104,19 @@ def test_paused_chunk_recuts_remaining_layers_when_decode_round_time_changes():
     original_first, original_second = run(120.0, 120.0)
     faster_first, faster_second = run(120.0, 20.0)
     assert faster_first == original_first and faster_second > original_second
+
+
+def test_short_decode_arithmetic_tail_never_records_a_pause():
+    d = decoder([20.0] * L)
+    d.streams = {0: object()}
+    prompt = request(16)
+    d.filling = [prompt]
+    filled = []
+    d._filled = lambda stream, chunk, output: filled.append((stream, chunk, output)) or []
+    d._fill()
+    assert d.split is None and d.measuring is None
+    assert filled == [(prompt, (0, 16, True, None, True), "logits")]
+    assert d.e.ops[-1][-1] >> E.STOP_SHIFT == 0
 
 
 def test_cancel_drops_the_paused_chunk_on_every_rank():

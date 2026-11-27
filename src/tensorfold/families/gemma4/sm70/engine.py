@@ -850,9 +850,10 @@ class Decoder(PrefixOwner):
         L = e.layer_count
         from .target import DECODE_ROWS
         self._absorb()
-        if rows > DECODE_ROWS:                  # time prompt-arithmetic chunks only (short tails decode eagerly)
-            self.measuring = (rows, [])
-            e.layer_marks = self.measuring[1]
+        if rows <= DECODE_ROWS:                 # short tails use unsplittable eager decode arithmetic
+            return [L]
+        self.measuring = (rows, [])
+        e.layer_marks = self.measuring[1]
         if not self.streams:
             return [L]
         if target is None:
