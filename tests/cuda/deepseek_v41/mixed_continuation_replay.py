@@ -76,6 +76,7 @@ class Replay:
                 or warmup_sha256 in self.requests or type(warmup_tokens) is not int or warmup_tokens <= 0):
             raise ValueError("ambiguous mixed continuation authorization")
         self.warmup = (warmup_sha256, warmup_tokens)
+        self.warmup_complete = False
         self.accepted = set()
         self.packets = {}
         self.lock = Lock()
@@ -92,8 +93,16 @@ class Replay:
         with self.lock:
             if digest in self.accepted:
                 raise ValueError("mixed continuation request was already accepted")
+            if row is not None and not self.warmup_complete:
+                raise ValueError("mixed continuation warmup has not completed")
             self.accepted.add(digest)
         return row
+
+    def complete_warmup(self, emitted_count):
+        if emitted_count != self.warmup[1]:
+            raise ValueError("incomplete mixed continuation warmup")
+        with self.lock:
+            self.warmup_complete = True
 
     def complete(self, row, packet):
         with self.lock:
@@ -101,7 +110,8 @@ class Replay:
 
     def result(self):
         with self.lock:
-            if len(self.accepted) != len(self.requests) + 1 or len(self.packets) != len(self.requests):
+            if (not self.warmup_complete or len(self.accepted) != len(self.requests) + 1
+                    or len(self.packets) != len(self.requests)):
                 raise ValueError("mixed continuation run did not complete every authorized request")
             return [{"key": row.key, "ordered_input_ids_sha256": row.input_sha256, "scores": self.packets[row.key]}
                     for row in self.requests.values()]
@@ -118,17 +128,19 @@ def install(engine_type, replay):
         if probabilities is not None or stop_eos or kwargs.get("vision") is not None or kwargs.get("constraint") is not None:
             raise ValueError("mixed continuation replay requires the original unscored text request")
         row = replay.claim(prompt, max_tokens)
-        if row is None:  # The original performance warm-up stays on the ordinary path.
-            return original(engine, prompt, max_tokens, sampling, on_tokens, draft, stop_eos, **kwargs)
-        if any(token >= engine.vocab for token in row.forced):
-            raise ValueError("authorized continuation is outside the native vocabulary")
-        scores = ContinuationScores(len(prompt), row.forced)
         emitted = []
 
         def deliver(tokens):
             emitted.extend(tokens)
             return on_tokens(tokens)
 
+        if row is None:  # Keep the original warmup on the unscored generation path.
+            result = original(engine, prompt, max_tokens, sampling, deliver, draft, stop_eos, **kwargs)
+            replay.complete_warmup(len(emitted))
+            return result
+        if any(token >= engine.vocab for token in row.forced):
+            raise ValueError("authorized continuation is outside the native vocabulary")
+        scores = ContinuationScores(len(prompt), row.forced)
         result = original(engine, prompt, max_tokens, sampling, deliver, draft, stop_eos,
                           probabilities=scores, **kwargs)
         replay.complete(row, scores.packet(emitted))
