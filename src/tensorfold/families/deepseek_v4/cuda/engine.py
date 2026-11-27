@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
-from .schedule import RoundCosts, UnitCosts
+from .schedule import PrefillTiming, RoundCosts, UnitCosts, prefill_unit_classes
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
@@ -1161,8 +1161,9 @@ class Decoder(PrefixOwner):
                                                      # (None, None, None) keeps only that round's launch ordering
         self.costs = UnitCosts(*engine.warm_unit_ms)  # per-unit prompt cost model (CUDA events of past chunks)
         self.rounds = RoundCosts()                   # GPU time of a decode round per batch bucket (CUDA events)
-        self.timing = None                           # (rows, per-group marks) of the chunk in flight
-        self.timed = []                              # [(rows, marks)] of finished chunks, oldest first, until read
+        self.unit_classes = prefill_unit_classes(engine.target.w.layers)
+        self.timing = None                           # timing of the chunk in flight
+        self.timed = []                              # timings of finished chunks, oldest first, until read
         # round timing events, alternating (two decode batches in flight under run-ahead)
         self.events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(2)]
         self.flip = 0
@@ -1370,7 +1371,7 @@ class Decoder(PrefixOwner):
         e = self.e
         if self.split is not None:                  # the paused chunk continues first (one paused forward at most)
             s, chunk, at = self.split
-            stop = self._stop(chunk[1] - chunk[0], at)
+            stop = self._stop(at)
             t0 = time.perf_counter()
             out = e.announce(OP_LAYERS, stop)
             s.prefill_s += time.perf_counter() - t0
@@ -1399,9 +1400,9 @@ class Decoder(PrefixOwner):
             image = F_IMAGE if any(a < stop and b > start for a, b in s.vision.blocks) else 0
         self.keep_before(s, start)
         self._absorb()
-        self.timing = (stop - start, [])
-        e.layer_marks = self.timing[1]
-        unit = self._stop(stop - start, 0)
+        self.timing = PrefillTiming(stop - start, self.unit_classes)
+        e.layer_marks = self.timing.marks
+        unit = self._stop(0)
         sink = s.probabilities if hasattr(s.probabilities, "add_prompt") else None
         layer = unit if unit < e.units else 0
         t0 = time.perf_counter()
@@ -1503,26 +1504,19 @@ class Decoder(PrefixOwner):
         self.e.tower_free(handles)
         s.encoded, s.encoding = {}, None
 
-    def _stop(self, rows, at) -> int:
-        """The unit after which the prompt chunk of ``rows`` rows, now at unit ``at``, pauses next: every remaining
-        unit with no stream decoding; otherwise the first of equal-cost groups of the rest, each at most a gap
-        less the next decode round (``layer_groups``), planned again every round from the measured costs, this
-        chunk's measured progress and the batch now decoding. The pause changes no kernel, so it may follow load."""
+    def _stop(self, at) -> int:
+        """Pause after the next cost-balanced group with active decode, or finish the chunk otherwise.
+        The per-round cut uses completed timings from the same kind of work and the batch now decoding.
+        The pause changes no kernel, so it may follow load."""
         from tensorfold.cuda.geometry import group_target, layer_groups
-        e = self.e
         if not self.streams:
-            return e.units
-        cost = self.costs.predict(rows)
-        done = [(first, events) for first, events in self.timing[1] if events[-1].query()]
-        if done:                                    # this chunk so far: measured / predicted (context, load)
-            spent = sum(events[0].elapsed_time(events[-1]) for _, events in done)
-            planned = sum(sum(cost[first:first + len(events) - 1]) for first, events in done)
-            if planned > 0:
-                cost = [c * spent / planned for c in cost]
+            return self.e.units
+        cost = self.timing.remaining(self.costs, at)
         round_ms = self.rounds.estimate(self._bucket(len(self.streams)))
-        stop = at + layer_groups(cost[at:], group_target(self.GAP_MS, round_ms))[0]
+        length = layer_groups(cost, group_target(self.GAP_MS, round_ms))[0]
+        stop = at + length
         if TRACE:
-            print(f"[ds41 sched] rows {rows} units {at}-{stop} predicted {sum(cost[at:stop]):.1f} ms round "
+            print(f"[ds41 sched] rows {self.timing.rows} units {at}-{stop} predicted {sum(cost[:length]):.1f} ms round "
                   f"{round_ms:.1f} ms streams {len(self.streams)}", flush=True)
         return stop
 
@@ -1538,18 +1532,14 @@ class Decoder(PrefixOwner):
         """Per-unit costs of the finished chunks whose events completed, oldest first (never waits; the rest stay
         queued). No measurement is dropped: one that had not completed when the next chunk began would otherwise
         be lost, and under load every chunk run whole is still running then."""
-        while self.timed and all(events[-1].query() for _, events in self.timed[0][1]):
-            self._sample(*self.timed.pop(0))
-
-    def _sample(self, rows, marks) -> None:
-        ms = [None] * self.e.units
-        for first, events in marks:
-            for j in range(1, len(events)):
-                ms[first + j - 1] = events[j - 1].elapsed_time(events[j])
-        if None not in ms:
-            self.costs.add(rows, ms)
+        while self.timed and self.timed[0].collect():
+            timing = self.timed.pop(0)
+            ms = timing.samples
+            if ms is None or None in ms:
+                continue
+            self.costs.add(timing.rows, ms)
             if TRACE:
-                print(f"[ds41 sched] chunk rows {rows} groups {len(marks)} {sum(ms):.1f} ms "
+                print(f"[ds41 sched] chunk rows {timing.rows} groups {len(timing.marks)} {sum(ms):.1f} ms "
                       f"(attention {sum(ms[0::2]):.1f}, experts {sum(ms[1::2]):.1f})", flush=True)
 
     def _bucket(self, count) -> int:

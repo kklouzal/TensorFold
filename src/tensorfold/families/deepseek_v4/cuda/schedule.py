@@ -9,6 +9,66 @@ from __future__ import annotations
 DEFAULT_ROUND_MS = 50.0     # a decode round's GPU time before any round of a comparable batch was measured
 
 
+def prefill_unit_classes(layers) -> tuple:
+    """Match the loaded attention work at even units. Odd units all execute the experts."""
+    return tuple(kind for layer in layers for kind in (
+        (layer.ratio, layer.owns_kv, layer.has_indexer, layer.engram_wkv is not None),
+        None,
+    ))
+
+
+class PrefillTiming:
+    """Rank 0's CUDA events and feedback for one prompt chunk.
+
+    Marks are appended in compute-stream order. Use the completed prefix without waiting, and retain each unit's
+    interval for the existing full-chunk anchor. A one-row chunk can leave its first group unmarked.
+    """
+
+    __slots__ = ("rows", "classes", "marks", "samples", "_next_group", "_base", "_totals")
+
+    def __init__(self, rows: int, classes: tuple):
+        self.rows, self.classes = rows, classes
+        self.marks = []
+        self.samples = None
+        self._next_group = 0
+        self._base = None              # The anchors cannot change between pauses of this chunk.
+        self._totals = {}              # [observed, planned] by class, for consumed in-flight groups only.
+
+    def collect(self, *, feedback: bool = False) -> bool:
+        """Read each complete group just once. Return whether all currently recorded groups were read."""
+        while self._next_group < len(self.marks):
+            first, events = self.marks[self._next_group]
+            if not events[-1].query():
+                return False
+            if self.samples is None:
+                self.samples = [None] * len(self.classes)
+            for end in range(1, len(events)):
+                unit = first + end - 1
+                elapsed = events[end - 1].elapsed_time(events[end])
+                self.samples[unit] = elapsed
+                if feedback:
+                    kind = self.classes[unit]
+                    totals = self._totals.get(kind)
+                    if totals is None:
+                        self._totals[kind] = [elapsed, self._base[unit]]
+                    else:
+                        totals[0] += elapsed
+                        totals[1] += self._base[unit]
+            self._next_group += 1
+        return True
+
+    def remaining(self, costs: UnitCosts, at: int) -> list[float]:
+        """Raise estimates for comparable units when actual cost exceeds the anchors' prediction."""
+        if self._base is None:
+            self._base = costs.predict(self.rows)
+        self.collect(feedback=True)
+        scales = {kind: observed / planned for kind, (observed, planned) in self._totals.items()
+                  if observed > planned > 0}
+        if not scales:
+            return self._base[at:]
+        return [self._base[unit] * scales.get(self.classes[unit], 1.0) for unit in range(at, len(self._base))]
+
+
 class UnitCosts:
     """Per-unit GPU time (ms) of a prompt chunk as a function of its rows, from two measured anchors: a small chunk
     (first the startup warm-up) and a large one, at least twice its rows. Between them, linear; beyond them, the

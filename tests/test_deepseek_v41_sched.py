@@ -203,17 +203,21 @@ def test_marks_time_each_unit(monkeypatch):
 class _Event:
     def __init__(self, at, done=True):
         self.at, self.done = at, done
+        self.queries = self.reads = 0
 
     def query(self):
+        self.queries += 1
         return self.done
 
     def elapsed_time(self, other):
+        assert other.done
+        self.reads += 1
         return other.at - self.at
 
 
 def _decoder(units=8, streams=1):
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder
-    from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts, UnitCosts
+    from tensorfold.families.deepseek_v4.cuda.schedule import PrefillTiming, RoundCosts, UnitCosts
     d = object.__new__(Decoder)
     d.e = SimpleNamespace(units=units, graphs=SimpleNamespace(sizes=(1, 2, 4, 8, 16, 24, 32)))
     d.decode_math = 0                           # Stock Decoder.__init__ mode.
@@ -222,28 +226,65 @@ def _decoder(units=8, streams=1):
     d.costs = UnitCosts(100, [25.0] * units)           # 100 rows: 25 ms per unit
     d.rounds = RoundCosts()
     d.rounds.add(1, 75.0)                              # target 100 ms: four units per group
-    d.timing = (100, [])
+    d.unit_classes = ((0, False, False, False), None) * (units // 2)
+    d.timing = PrefillTiming(100, d.unit_classes)
     return d
 
 
 def test_cut_is_every_unit_without_decoding_streams():
     d = _decoder(streams=0)
-    assert d._stop(100, 0) == 8
+    assert d._stop(0) == 8
 
 
 def test_cut_follows_the_gap_and_this_chunks_measured_progress():
     d = _decoder()
-    assert d._stop(100, 0) == 4                        # 8 x 25 ms in groups of at most 100 ms
-    # the first group took twice its prediction (a later chunk of a long prompt): the rest is cut finer
-    d.timing[1].append((0, [_Event(0.0)] + [_Event(50.0 * k) for k in range(1, 5)]))
-    assert d._stop(100, 4) == 6
-    # an unfinished group is not read (never waits)
-    d.timing[1][0] = (0, [_Event(0.0)] + [_Event(50.0 * k, done=k < 4) for k in range(1, 5)])
-    assert d._stop(100, 4) == 8
-    # a wider decode batch (bucket 24, never measured: bounded by bucket 1 x 24) leaves the floor, a quarter gap
-    d.timing[1].clear()
-    d.streams = {i: object() for i in range(20)}
-    assert d._stop(100, 0) == 1                        # 25 ms units under a 43.75 ms target
+    assert d._stop(0) == 4                            # 8 x 25 ms in groups of at most 100 ms
+    events = [_Event(0.0)] + [_Event(50.0 * k, done=k < 4) for k in range(1, 5)]
+    d.timing.marks.append((0, events))
+    assert d._stop(4) == 8                            # no query can wait for the unfinished group
+    assert sum(e.reads for e in events) == 0
+    events[-1].done = True
+    assert d._stop(4) == 6                            # the first group took twice its prediction
+    assert d._stop(4) == 6                            # a subsequent round does not read it again
+    assert events[-1].queries == 2 and sum(e.reads for e in events) == 4
+    # A wider decode batch (bucket 24) leaves the floor, a quarter gap.
+    d = _decoder(streams=20)
+    assert d._stop(0) == 1                            # 25 ms units under a 43.75 ms target
+
+
+def test_prefill_feedback_uses_loaded_attention_ownership_and_only_raises_matching_costs():
+    from tensorfold.families.deepseek_v4.cuda.schedule import PrefillTiming, UnitCosts, prefill_unit_classes
+
+    kinds = [(0, False, False, False), (1, False, False, False), (2, False, False, False),
+             (2, True, False, False), (2, False, True, False), (2, False, False, True)]
+    fields = ("ratio", "owns_kv", "has_indexer", "engram_wkv")
+    weights = [SimpleNamespace(**dict(zip(fields, (*kind[:3], object() if kind[3] else None))))
+               for kind in kinds]
+    phases = prefill_unit_classes(weights + weights)
+    assert phases[:12] == tuple(value for kind in kinds for value in (kind, None))
+    chunk = PrefillTiming(100, phases)
+    costs = UnitCosts(100, [25.0] * len(phases))
+    # Four unlike attention units and their FFNs share a launched group. KV writer is slow; the window
+    # sample is cheaper than planned. The indexer and Engram are unsampled, so inherit their estimates.
+    events = [_Event(t) for t in [0, 5, 55, 80, 130, 155, 205, 305, 355]]
+    chunk.marks.append((0, events))
+    remaining = [25, 50, 25, 50, 25, 50, 25, 50, 25, 50, 100, 50, 25, 50, 25, 50]
+    assert chunk.remaining(costs, 8) == remaining
+    assert sum(row.reads for row in events) == 8
+    assert chunk.collect() and chunk.remaining(costs, 8) == remaining
+    assert sum(row.reads for row in events) == 8 and events[-1].queries == 1
+
+
+def test_sparse_marks_do_not_replace_the_full_chunk_anchor():
+    from tensorfold.families.deepseek_v4.cuda.schedule import PrefillTiming
+
+    d = _decoder()
+    d.timed = [PrefillTiming(1, d.unit_classes)]
+    # A one-row eager first group is not marked. Later continuation marks cannot form a full anchor.
+    d.timed[0].marks.append((4, [_Event(25 * k) for k in range(5)]))
+    anchor = d.costs.small
+    d._absorb()
+    assert not d.timed and d.costs.small is anchor
 
 
 def test_bucket():
@@ -387,6 +428,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
     d.GAP_MS, d.streams, d.filling, d._broken, d.eos = 175.0, {}, [], None, ()
     d.inflight = d.ahead = d.split = d.finishing = d.timing = None
     d.timed = []
+    d.unit_classes = ((0, False, False, False), None) * (units // 2)
     d.costs = UnitCosts(warm_rows, [unit_ms(warm_rows)] * units)
     d.rounds = RoundCosts()
     d.events = [(Event(), Event()) for _ in range(2)]
@@ -479,13 +521,15 @@ def test_a_chunks_last_group_does_not_hold_back_a_decoded_token(monkeypatch):
 def test_a_chunk_measurement_unread_when_the_next_chunk_starts_is_kept(monkeypatch):
     """Under load a chunk run whole (or any chunk the host did not wait for) is still running when the next one
     starts; its per-unit costs are read once its events complete instead of being replaced by the next chunk's."""
+    from tensorfold.families.deepseek_v4.cuda.schedule import PrefillTiming
+
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 10.0)
     read = []
     add = d.costs.add
     d.costs.add = lambda rows, ms: (read.append((rows, ms)), add(rows, ms))
     for rows in (4096, 8192):
-        d.timing = (rows, [])
-        d.e.layer_marks = d.timing[1]
+        d.timing = PrefillTiming(rows, d.unit_classes)
+        d.e.layer_marks = d.timing.marks
         d.e.rows, d.e.at = rows, 0
         d.e._units(d.e.units)
         d._timed()
