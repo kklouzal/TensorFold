@@ -1,7 +1,10 @@
 """Host-only controls for the private real-command owner hook."""
+import ast
 from contextlib import contextmanager
 from copy import deepcopy
-from types import SimpleNamespace
+from pathlib import Path
+import time
+from types import MethodType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -201,6 +204,49 @@ class CaptureTest(unittest.TestCase):
             cohort.decoder._launch(list(cohort.decoder.streams.values()), {})
         self.assertNotIn(STOP, cohort.wire)
         self.assertTrue(all(not b.stopped for b in cohort.backends))
+
+    def test_actual_split_cancel_closes_incomplete_before_stock_drop(self):
+        # Compile the exact inspected decoder method without importing CUDA.
+        engine = Path(__file__).resolve().parents[1] / "src/tensorfold/families/deepseek_v4/cuda/engine.py"
+        tree = ast.parse(engine.read_bytes())
+        decoder = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Decoder")
+        methods = [node for node in decoder.body if isinstance(node, ast.FunctionDef)
+                   and node.name in ("cancel", "_release_tower_handles")]
+        env = {"OP_LAYERS": C.OP_LAYERS, "time": time}
+        exec(compile(ast.Module(body=methods, type_ignores=[]), str(engine), "exec"), env)
+
+        cohort = Cohort()
+        cohort.open()
+        d = cohort.decoder
+        d.finishing = d.timing = d.e.layer_marks = None
+        d._release_tower_handles = MethodType(env["_release_tower_handles"], d)
+        other = SimpleNamespace(done=False)
+        d.filling.append(other)
+        seen = []
+
+        def probe(run, rank):
+            def wrapped(op, a, b, c, flags, ids):
+                if op == C.OP_LAYERS:
+                    self.assertEqual((a, b, c, flags, ids), (-1, 0, 0, 0, []))
+                    self.assertIsNone(d.split)
+                    self.assertIn(d.new, d.filling)  # Actual cancel retires it later.
+                    self.assertTrue(cohort.backends[rank].stopped)
+                    seen.append(rank)
+                return run(op, a, b, c, flags, ids)
+            return wrapped
+
+        for rank, worker in enumerate(cohort.workers):
+            worker.original = probe(worker.original, rank)
+        self.assertEqual(env["cancel"](d, [d.new]), [d.new])
+        self.assertTrue(d.new.done)
+        self.assertEqual(d.filling, [other])
+        self.assertFalse(other.done)
+        self.assertEqual(cohort.wire[-2:], [STOP, C.OP_LAYERS])
+        self.assertEqual(sorted(seen), list(range(8)))
+        self.assertTrue(all(engine.part is None for engine in cohort.engines))
+        self.assertTrue(all(not row["window_complete"] for row in cohort.reports()))
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            consensus(cohort.reports())
 
     def test_cut_window_if_actual_incumbent_leaves(self):
         cohort = Cohort()

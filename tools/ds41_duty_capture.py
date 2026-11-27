@@ -11,7 +11,10 @@ The raw sidecars are consensus inputs only. After owned actor retirement the
 holder must authenticate the exported trace, exact physical rank/device and
 positive SDK configuration plus actual loss coverage before writing any
 offline cuda-duty-rank-v1 receipt. Start/stop synchronization, staging and
-trace export make this unsuitable for headline timing.
+trace export make this unsuitable for headline timing. A cancelled split
+closes as incomplete before its original cancellation frame. If the holder
+reaches ordinary server close with no later observed dispatch, there is no
+completed capture or positive loss receipt.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -379,7 +382,10 @@ class Leader:
                 self.maybe_start(a, b, c, ids)
         if self.active:
             need(self.thread == get_native_id(), "foreign ranked dispatch during duty capture")
-            if monotonic() > self.deadline or not self.owned_backlog():
+            # Decoder.cancel clears split before dispatching the drop;
+            # the newcomer can still be filling when that command arrives.
+            cancelled_split = op == const.OP_LAYERS and a < 0
+            if cancelled_split or monotonic() > self.deadline or not self.owned_backlog():
                 self.stop(False)
         if not self.active:
             return self.original(op, a, b, c, d, ids)
