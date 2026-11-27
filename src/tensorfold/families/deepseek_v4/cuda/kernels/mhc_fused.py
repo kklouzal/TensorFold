@@ -39,6 +39,12 @@ CHUNKS = H // COLS  # 20
 
 
 @jit
+def _expanded_planes(residual, t, col, H: tl.constexpr):
+    base = residual + t * 4 * H + col
+    return tl.load(base), tl.load(base + H), tl.load(base + 2 * H), tl.load(base + 3 * H)
+
+
+@jit
 def _transition_parts(
     residual,
     y,
@@ -54,50 +60,54 @@ def _transition_parts(
     H: tl.constexpr,
     COLS: tl.constexpr,
     CHUNKS: tl.constexpr,
+    EXPANDED: tl.constexpr,
 ):
     t, chunk = tl.program_id(0), tl.program_id(1)
     col = chunk * COLS + tl.arange(0, COLS)
-    base = residual + t * 4 * H
-    r0 = tl.load(base + 0 * H + col)
-    r1 = tl.load(base + 1 * H + col)
-    r2 = tl.load(base + 2 * H + col)
-    r3 = tl.load(base + 3 * H + col)
-    yv = tl.load(y + t * H + col).to(tl.float32)
-    cb = comb + t * 16
-    pb = post + t * 4
-    # comb[source * 4 + output], same as the reference expand.
-    n0 = (
-        tl.load(cb + 0) * r0
-        + tl.load(cb + 4) * r1
-        + tl.load(cb + 8) * r2
-        + tl.load(cb + 12) * r3
-        + tl.load(pb + 0) * yv
-    )
-    n1 = (
-        tl.load(cb + 1) * r0
-        + tl.load(cb + 5) * r1
-        + tl.load(cb + 9) * r2
-        + tl.load(cb + 13) * r3
-        + tl.load(pb + 1) * yv
-    )
-    n2 = (
-        tl.load(cb + 2) * r0
-        + tl.load(cb + 6) * r1
-        + tl.load(cb + 10) * r2
-        + tl.load(cb + 14) * r3
-        + tl.load(pb + 2) * yv
-    )
-    n3 = (
-        tl.load(cb + 3) * r0
-        + tl.load(cb + 7) * r1
-        + tl.load(cb + 11) * r2
-        + tl.load(cb + 15) * r3
-        + tl.load(pb + 3) * yv
-    )
-    tl.store(base + 0 * H + col, n0)
-    tl.store(base + 1 * H + col, n1)
-    tl.store(base + 2 * H + col, n2)
-    tl.store(base + 3 * H + col, n3)
+    if EXPANDED:
+        n0, n1, n2, n3 = _expanded_planes(residual, t, col, H)
+    else:
+        base = residual + t * 4 * H
+        r0 = tl.load(base + 0 * H + col)
+        r1 = tl.load(base + 1 * H + col)
+        r2 = tl.load(base + 2 * H + col)
+        r3 = tl.load(base + 3 * H + col)
+        yv = tl.load(y + t * H + col).to(tl.float32)
+        cb = comb + t * 16
+        pb = post + t * 4
+        # comb[source * 4 + output], same as the reference expand.
+        n0 = (
+            tl.load(cb + 0) * r0
+            + tl.load(cb + 4) * r1
+            + tl.load(cb + 8) * r2
+            + tl.load(cb + 12) * r3
+            + tl.load(pb + 0) * yv
+        )
+        n1 = (
+            tl.load(cb + 1) * r0
+            + tl.load(cb + 5) * r1
+            + tl.load(cb + 9) * r2
+            + tl.load(cb + 13) * r3
+            + tl.load(pb + 1) * yv
+        )
+        n2 = (
+            tl.load(cb + 2) * r0
+            + tl.load(cb + 6) * r1
+            + tl.load(cb + 10) * r2
+            + tl.load(cb + 14) * r3
+            + tl.load(pb + 2) * yv
+        )
+        n3 = (
+            tl.load(cb + 3) * r0
+            + tl.load(cb + 7) * r1
+            + tl.load(cb + 11) * r2
+            + tl.load(cb + 15) * r3
+            + tl.load(pb + 3) * yv
+        )
+        tl.store(base + 0 * H + col, n0)
+        tl.store(base + 1 * H + col, n1)
+        tl.store(base + 2 * H + col, n2)
+        tl.store(base + 3 * H + col, n3)
     pc = cpre + t * 4
     coll = (
         n0 * tl.load(pc + 0)
@@ -199,6 +209,7 @@ def hc_transition(
     norm_eps=1e-20,
     hc_eps=1e-6,
     iters=20,
+    _expanded=False,
 ):
     """In-place expand; returns (inputs_fp16, (pre, post, comb) or None)."""
     tokens = residual.shape[0]
@@ -206,9 +217,14 @@ def hc_transition(
         residual.shape != (tokens, 4, H)
         or residual.dtype != torch.float32
         or not residual.is_contiguous()
-        or y.shape != (tokens, H)
-        or not y.is_contiguous()
     ):
+        raise ValueError("V4.1 fused HC transition requires FP32 [T, 4, 5120]")
+    if _expanded:
+        if y is not None or post is not None or comb is not None or fn is None:
+            raise ValueError("expanded pipeline transition accepts only the original collapse weights and next mix")
+        # These arguments have no reads in the expanded Triton specializations.
+        y = post = comb = residual
+    elif y.shape != (tokens, H) or not y.is_contiguous():
         raise ValueError("V4.1 fused HC transition requires FP32 [T, 4, 5120]")
     mix = fn is not None
     device = residual.device
@@ -226,6 +242,7 @@ def hc_transition(
             norm_eps,
             hc_eps,
             iters,
+            expanded=_expanded,
         )
     # Per-token kernels: process bounded windows so the FP32 collapse buffer
     # does not scale with the prefill chunk.
@@ -263,6 +280,7 @@ def hc_transition(
             H=H,
             COLS=COLS,
             CHUNKS=CHUNKS,
+            EXPANDED=_expanded,
             num_warps=4,
             enable_fp_fusion=False,
         )
@@ -336,6 +354,33 @@ def _v3_new_residual(residual, y, post, comb, t, col, H: tl.constexpr):
 
 
 @jit
+def _expand_pipeline_residual(residual, y, post, comb, H: tl.constexpr, COLS: tl.constexpr):
+    t, chunk = tl.program_id(0), tl.program_id(1)
+    col = chunk * COLS + tl.arange(0, COLS)
+    n0, n1, n2, n3 = _v3_new_residual(residual, y, post, comb, t, col, H)
+    base = residual + t * 4 * H + col
+    tl.store(base, n0)
+    tl.store(base + H, n1)
+    tl.store(base + 2 * H, n2)
+    tl.store(base + 3 * H, n3)
+
+
+def expand_pipeline_residual_(residual, y, post, comb):
+    """Expand one already validated, uniquely owned PP2 residual in place."""
+    tokens = residual.shape[0]
+    if tokens == 0:
+        return
+    _expand_pipeline_residual[(tokens, CHUNKS)](
+        residual, y, post, comb, H=H, COLS=COLS, num_warps=4, enable_fp_fusion=False,
+    )
+
+
+def resume_expanded_pipeline(residual, collapse_pre, norm_weight, fn, scale, base):
+    """Run the original normalization and next mix with already expanded FP32 lanes."""
+    return hc_transition(residual, None, None, None, collapse_pre, norm_weight, fn, scale, base, _expanded=True)
+
+
+@jit
 def _transition_parts3(
     residual,
     y,
@@ -352,12 +397,16 @@ def _transition_parts3(
     COLS: tl.constexpr,
     CHUNKS: tl.constexpr,
     ROWS: tl.constexpr,
+    EXPANDED: tl.constexpr,
 ):
     # v1 arithmetic, but the 24 fn rows are split over program_id(2) and the
     # residual is left untouched here (finish3 stores the identical update).
     t, chunk, grp = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     col = chunk * COLS + tl.arange(0, COLS)
-    n0, n1, n2, n3 = _v3_new_residual(residual, y, post, comb, t, col, H)
+    if EXPANDED:
+        n0, n1, n2, n3 = _expanded_planes(residual, t, col, H)
+    else:
+        n0, n1, n2, n3 = _v3_new_residual(residual, y, post, comb, t, col, H)
     if grp == 0:
         pc = cpre + t * 4
         coll = (
@@ -410,11 +459,13 @@ def _transition_finish3(
     NORM_EPS: tl.constexpr,
     HC_EPS: tl.constexpr,
     ITERS: tl.constexpr,
+    EXPANDED: tl.constexpr,
 ):
     t, chunk = tl.program_id(0), tl.program_id(1)
     col = chunk * COLS + tl.arange(0, COLS)
-    n0, n1, n2, n3 = _v3_new_residual(residual, y, post_in, comb_in, t, col, H)
-    rb = residual + t * 4 * H
+    if not EXPANDED:
+        n0, n1, n2, n3 = _v3_new_residual(residual, y, post_in, comb_in, t, col, H)
+        rb = residual + t * 4 * H
     total = tl.full((), 0, tl.float32)
     for c in tl.static_range(CHUNKS):
         total += tl.load(csquares + t * CHUNKS + c)
@@ -449,11 +500,12 @@ def _transition_finish3(
                 value = value / (tl.sum(value, 1)[:, None] + HC_EPS)
                 value = value / (tl.sum(value, 0)[None, :] + HC_EPS)
             tl.store(comb + t * 16 + location, value)
-    # Every program has read its residual chunk (n above) before storing it.
-    tl.store(rb + 0 * H + col, n0)
-    tl.store(rb + 1 * H + col, n1)
-    tl.store(rb + 2 * H + col, n2)
-    tl.store(rb + 3 * H + col, n3)
+    if not EXPANDED:
+        # Every program has read its residual chunk (n above) before storing it.
+        tl.store(rb + 0 * H + col, n0)
+        tl.store(rb + 1 * H + col, n1)
+        tl.store(rb + 2 * H + col, n2)
+        tl.store(rb + 3 * H + col, n3)
 
 
 def _hc_transition3(
@@ -469,6 +521,8 @@ def _hc_transition3(
     norm_eps,
     hc_eps,
     iters,
+    *,
+    expanded=False,
 ):
     tokens = residual.shape[0]
     mix = fn is not None
@@ -501,6 +555,7 @@ def _hc_transition3(
         COLS=COLS,
         CHUNKS=CHUNKS,
         ROWS=24 // groups,
+        EXPANDED=expanded,
         num_warps=4,
         enable_fp_fusion=False,
     )
@@ -527,6 +582,7 @@ def _hc_transition3(
         NORM_EPS=norm_eps,
         HC_EPS=hc_eps,
         ITERS=iters,
+        EXPANDED=expanded,
         num_warps=4,
         enable_fp_fusion=False,
     )
