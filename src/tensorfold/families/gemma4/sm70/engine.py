@@ -746,9 +746,9 @@ class Decoder(PrefixOwner):
                 if budget is not None and (not live or not self.filling):
                     budget.reset()
                 if self.filling and (budget is None or not live):
-                    done += self._fill()
+                    done += self._fill(self._prefill_target() if live else None)
                 elif self.filling and budget.begin():
-                    done += self._fill()
+                    done += self._fill(self._prefill_target())
                     budget.end()
             except BaseException as error:
                 self.broken = error
@@ -758,16 +758,16 @@ class Decoder(PrefixOwner):
     def _ends_after(self, s, chosen):
         return len(s.out) + len(chosen) >= s.count or (s.stop_eos and chosen[-1] in self.eos)
 
-    def _fill(self) -> list:
+    def _fill(self, target: float | None) -> list:
         """The next fixed ``prompt_rows``-row chunk (``--prefill-rows``) of the next filling request, round-robin:
         concurrent prompts finish together, so their decode batches stay full. While streams decode, a chunk runs in
         layer groups, one per round (``_plan``), so each decode round waits for one group instead of the whole
-        chunk."""
+        chunk. The round passes no target when no decode continues, even if its finished streams remain attached
+        until the scheduler retires them."""
         e = self.e
         if self.split is not None:                  # the paused chunk continues first (one paused forward at most)
             s, chunk, at, plan, previous_target = self.split
-            target = self._prefill_target()
-            if self.streams:
+            if target is not None:
                 if target != previous_target:
                     plan = self._cut_layers(chunk[1] - chunk[0], at, target)
                 stop = plan.pop(0)
@@ -795,7 +795,6 @@ class Decoder(PrefixOwner):
             logits, s.head = s.head, None
             return self._filled(s, (start, n, True, None, False), logits)
         self.keep_before(s, start)
-        target = self._prefill_target()
         plan = self._plan(stop - start, target)
         flags |= plan[0] << STOP_SHIFT if plan[0] < e.layer_count else 0
         if sink is not None:
@@ -853,7 +852,7 @@ class Decoder(PrefixOwner):
         s.take([first], self._ends(s))
         return [s] if s.done else []
 
-    def _plan(self, rows, target=None) -> list:
+    def _plan(self, rows, target: float | None) -> list:
         """Layer stops of the next prompt chunk (the last is every layer). With no stream decoding: one forward.
         Otherwise groups of about equal measured cost, so that a group plus a decode round stays near GAP_MS:
         a decoding stream then waits one group, not the whole chunk, for its next round. The grouping changes
@@ -866,10 +865,8 @@ class Decoder(PrefixOwner):
             return [L]
         self.measuring = (rows, [])
         e.layer_marks = self.measuring[1]
-        if not self.streams:
-            return [L]
         if target is None:
-            target = self._prefill_target()
+            return [L]
         return self._cut_layers(rows, 0, target)
 
     def _prefill_target(self):

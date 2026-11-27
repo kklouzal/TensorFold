@@ -39,7 +39,7 @@ def request(n):
 
 def test_plan_without_decoding_streams_is_one_forward():
     d = decoder([0.01] * L)                          # 1,024 rows: 307 ms a chunk
-    assert d._plan(1024) == [L]
+    assert d._plan(1024, None) == [L]
 
 
 def test_plan_groups_keep_each_group_under_the_gap_target():
@@ -48,7 +48,7 @@ def test_plan_groups_keep_each_group_under_the_gap_target():
         cost[i] = 0.03
     d = decoder(cost)
     d.streams = {0: object()}
-    stops = d._plan(1024)
+    stops = d._plan(1024, d._prefill_target())
     assert stops[-1] == L and stops == sorted(set(stops))
     edges = [0] + stops
     groups = [sum(cost[a:b]) * 1024 for a, b in zip(edges, edges[1:])]
@@ -60,11 +60,11 @@ def test_split_chunk_continues_before_any_other_prompt_and_ends_with_the_whole_c
     d.streams = {0: object()}
     a, b = request(2048), request(500)
     d.filling = [a, b]
-    assert d._fill() == []                            # the first group of a's first chunk
+    assert d._fill(d._prefill_target()) == []         # the first group of a's first chunk
     op, slot, start, rows, flags = d.e.ops[-1]
     assert (op, slot, start, rows) == (OP_FORWARD, 3, 0, 1024) and 0 < flags >> E.STOP_SHIFT < L
     while d.split is not None:
-        d._fill()
+        d._fill(d._prefill_target())
         assert d.e.ops[-1][0] == OP_LAYERS
     assert d.e.ops[-1][1] == L and a.pos == 1024 and d.filling == [b, a]
 
@@ -74,9 +74,9 @@ def test_chunk_finishes_at_once_when_no_stream_decodes_any_more():
     d.streams = {0: object()}
     s = request(2048)
     d.filling = [s]
-    d._fill()
+    d._fill(d._prefill_target())
     d.streams = {}
-    d._fill()
+    d._fill(None)
     assert d.e.ops[-1][:2] == (OP_LAYERS, L) and d.split is None and s.pos == 1024
 
 
@@ -86,13 +86,13 @@ def test_paused_chunk_recuts_remaining_layers_when_decode_round_time_changes():
         d.streams = {0: object()}
         prompt = request(2048)
         d.filling = [prompt]
-        d._fill()
+        d._fill(d._prefill_target())
         first = d.e.ops[-1][-1] >> E.STOP_SHIFT
         d.round_ms = next_round
-        d._fill()
+        d._fill(d._prefill_target())
         second = d.e.ops[-1][1]
         while d.split is not None:
-            d._fill()
+            d._fill(d._prefill_target())
         assert prompt.pos == 1024 and d.e.ops[-1][:2] == (OP_LAYERS, L)
         assert first < second <= L
         return first, second
@@ -113,7 +113,7 @@ def test_short_decode_arithmetic_tail_never_records_a_pause():
     d.filling = [prompt]
     filled = []
     d._filled = lambda stream, chunk, output: filled.append((stream, chunk, output)) or []
-    d._fill()
+    d._fill(d._prefill_target())
     assert d.split is None and d.measuring is None
     assert filled == [(prompt, (0, 16, True, None, True), "logits")]
     assert d.e.ops[-1][-1] >> E.STOP_SHIFT == 0
@@ -124,7 +124,7 @@ def test_cancel_drops_the_paused_chunk_on_every_rank():
     d.streams = {0: object()}
     s = request(2048)
     d.filling = [s]
-    d._fill()
+    d._fill(d._prefill_target())
     assert d.cancel([s]) == [s]
     assert d.e.ops[-1][:2] == (OP_LAYERS, -1) and d.split is None and s.pos == 0
 
@@ -135,12 +135,50 @@ def test_plan_adds_groups_rather_than_overshoot_the_target():
         cost[i] = 0.05
     d = decoder(cost)
     d.streams = {0: object()}
-    stops = d._plan(1024)
+    stops = d._plan(1024, d._prefill_target())
     edges = [0] + stops
     groups = [sum(cost[a:b]) * 1024 for a, b in zip(edges, edges[1:])]
     target = E.Decoder.GAP_MS - d.round_ms
     assert stops[-1] == L and stops == sorted(set(stops))
     assert max(groups) <= target or len(groups) == L
+
+
+def test_round_finishes_prefill_when_its_last_decode_stream_is_retiring():
+    for paused in (False, True):
+        d = decoder([0.01] * L, round_ms=120.0)
+        prompt = request(2048)
+        last = SimpleNamespace(done=False, count=1, out=[], stop_eos=False)
+
+        def take(chosen, ends):
+            last.out.extend(chosen)
+            last.done = True
+
+        last.take = take
+        d.streams, d.filling, d.inflight = {0: last}, [prompt], []
+        d._check = lambda: None
+        launches = []
+
+        def launch(live, pending):
+            launches.append(live)
+            d.inflight = [live]
+
+        def collect():
+            d.inflight = []
+            return [(last, [42])]
+
+        d._launch, d._collect = launch, collect
+        if paused:
+            assert d.round() == [] and d.split is not None
+        else:
+            d.inflight = [[last]]
+        assert d.round() == [last]
+        assert d.streams == {0: last}
+        assert len(launches) == int(paused)
+        assert d.split is None and prompt.pos == 1024
+        if paused:
+            assert d.e.ops[-1][:2] == (OP_LAYERS, L)
+        else:
+            assert d.e.ops[-1][0] == OP_FORWARD and d.e.ops[-1][-1] >> E.STOP_SHIFT == 0
 
 
 def test_share_uses_fitting_layers_and_progresses_when_the_next_layer_is_large():
@@ -175,8 +213,8 @@ def test_share_keeps_decoding_while_repaying_prefill_debt():
         d.prefill_budget.add_decode(30.0)
         return []
 
-    def fill():
-        actions.append(("fill", d._prefill_target()))
+    def fill(target):
+        actions.append(("fill", target))
         events.now += 80.0
         return []
 
@@ -186,7 +224,7 @@ def test_share_keeps_decoding_while_repaying_prefill_debt():
     assert actions == [("decode", 1), ("decode", 1), ("fill", 30.0), ("decode", 1), ("decode", 1), ("fill", 10.0)]
     decoding.done = True
     assert d.round() == []
-    assert actions[-1] == ("fill", 155.0)
+    assert actions[-1] == ("fill", None)
 
 
 def test_draft_packet_and_proposals_land_before_the_round_done_event(monkeypatch):
