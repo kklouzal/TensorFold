@@ -34,6 +34,7 @@ class Provider:
     def __init__(self, name):
         self.calls = []
         self.name = name
+        self.argtypes = None
 
     def __call__(self, *args):
         self.calls.append(args)
@@ -42,19 +43,32 @@ class Provider:
         return 0
 
 
+class Device(str):
+    def __new__(cls, kind, index):
+        device = super().__new__(cls, f"{kind}:{index}")
+        device.index = index
+        return device
+
+
 def source(raw=b"x" * 128):
     path = Path(comm.__file__)
     tree = ast.parse(path.read_bytes())
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name in ("_UniqueId", "NCCL")]
     lib = SimpleNamespace(**{name: Provider(name) for name in
-                             ("ncclGetErrorString", "ncclGetUniqueId", "ncclCommInitRank", "ncclAllGather",
+                             ("ncclGetErrorString", "ncclGetUniqueId", "ncclCommInitRank", "ncclAllGather", "ncclAllReduce",
                               "ncclCommDestroy", "ncclCommAbort", "ncclSend", "ncclRecv", "ncclGroupStart", "ncclGroupEnd")})
     streams = []
-    runtime = SimpleNamespace(Tensor=Tensor, device=lambda kind, index: f"{kind}:{index}",
+    def stream(device):
+        streams.append(device)
+        return 123
+
+    runtime = SimpleNamespace(Tensor=Tensor, device=Device, int32="I32",
+                              _C=SimpleNamespace(_cuda_getCurrentRawStream=lambda index: stream(Device("cuda", index))),
                               cuda=SimpleNamespace(current_device=lambda: 0,
                               synchronize=lambda device: None,
-                              current_stream=lambda device: (streams.append(device) or SimpleNamespace(cuda_stream=123))))
-    namespace = {"torch": runtime, "ctypes": ctypes, "_library": lambda: lib, "_DTYPES": {"F32": 7},
+                              current_stream=lambda device: SimpleNamespace(cuda_stream=stream(device))))
+    namespace = {"__name__": comm.__name__, "__package__": "tensorfold.cuda",
+                 "torch": runtime, "ctypes": ctypes, "_library": lambda: lib, "_DTYPES": {"F32": 7, "I32": 2},
                  "threading": threading, "rollback": rollback, "raise_failures": raise_failures}
     body = [ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), *classes]
     exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), str(path), "exec"), namespace)
@@ -64,6 +78,12 @@ def source(raw=b"x" * 128):
 
 
 class BufferBoundary(unittest.TestCase):
+    def setUp(self):
+        gather = ModuleType("tensorfold.cuda.small_gather")
+        gather.configured_capacity = lambda: 0
+        gather.configured_bulk = gather.open_small_gather = self.fail
+        self.enterContext(patch.dict(sys.modules, {gather.__name__: gather}))
+
     def test_uid_length_and_type_refuse_before_memmove_or_native_init(self):
         for raw in (b"", b"x", b"x" * 127, b"x" * 129, "x" * 128, bytearray(128)):
             cls, lib, _, distributed = source(raw)
@@ -84,6 +104,20 @@ class BufferBoundary(unittest.TestCase):
         self.assertEqual(streams, ["cuda:0"])
         args = lib.ncclAllGather.calls[0]
         self.assertEqual((args[0], args[1], args[2], args[3], args[5]), (400, 1000, 3, 7, 123))
+
+    def test_int32_sum_accepts_one_contiguous_buffer_and_uses_its_current_stream(self):
+        cls, lib, streams, distributed = source()
+        with patch.dict(sys.modules, {distributed.__name__: distributed}):
+            owner = cls()
+            owner.open(1, 2, "fixture", 1234)
+        for invalid in (Tensor(4, 400), Tensor(0, 400, dtype="I32"), Tensor(4, 400, dtype="I32", device="cuda:1"),
+                        Tensor(4, 400, dtype="I32", contiguous=False)):
+            with self.assertRaises(ValueError):
+                owner.all_reduce_int32(invalid)
+        self.assertFalse(lib.ncclAllReduce.calls)
+        owner.all_reduce_int32(Tensor(4, 400, dtype="I32"))
+        self.assertEqual(lib.ncclAllReduce.calls, [(400, 400, 4, 2, 0, owner.comm, 123)])
+        self.assertEqual(streams, ["cuda:0"])
 
     def test_bad_world_rank_port_fail_before_loading_library_or_network(self):
         cls, lib, _, distributed = source()

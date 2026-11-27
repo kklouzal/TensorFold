@@ -17,8 +17,11 @@ import math
 import os
 
 import torch
+import triton
+import triton.language as tl
 
 from tensorfold.cuda.sm70.gemma4_native import extension
+from tensorfold.cuda.sm70.triton_options import COMPILER_OPTIONS
 from ..cuda.weights import TAP_LAYERS
 
 DECODE_ROWS = 16
@@ -33,6 +36,17 @@ CHUNK = 256                 # attention key chunk (native AC)
 # In serving (--parallel 8, DFlash 3 rows, A B B A) the FFN bulk at 6 rows (C2 rounds) lost 1.2% decode, so the FFN
 # threshold sits at 8 rows, where the in-graph margin is 15%.
 BULK_REDUCE_ROWS = {"o_parts": 16, "red_parts": 8}
+
+
+@triton.jit
+def _pack_embedding(table, ids, packet, rank: tl.constexpr, extent: tl.constexpr, width: tl.constexpr,
+                    tile: tl.constexpr):
+    row = tl.program_id(0)
+    col = tl.arange(0, tile)
+    token = tl.load(ids + row)
+    value = tl.load(table + (token % extent) * width + col,
+                    mask=(token // extent == rank) & (col < width), other=0)
+    tl.store(packet + row * width + col, value, mask=col < width)
 
 
 class AllReduce:
@@ -274,8 +288,10 @@ class Target:
         self.c = c = weights.config
         self.comm = comm
         self.rank, self.world = weights.rank, weights.world
-        self.device = weights.embed.device
-        self.all_reduce = AllReduce(comm) if comm is not None else (lambda t: None)
+        self.device = weights.head.device
+        if comm is None or (comm.rank, comm.world) != (self.rank, self.world):
+            raise ValueError("sharded Gemma 4 embedding requires its matching TP8 communicator")
+        self.all_reduce = AllReduce(comm)
         self.context = context
         self.alloc = -(-(context + DECODE_ROWS) // CHUNK) * CHUNK    # largest slot capacity (decode chunk bound)
         self.prompt_rows = prompt_rows
@@ -294,6 +310,8 @@ class Target:
             inv[rotated // 2:] = 0
             self.inverse[kind] = inv.contiguous()
         self.shard = c.vocab // self.world
+        self._embedding_table = weights.head.view(torch.int32)
+        self._embedding_rows = torch.arange(max(prompt_rows, slots * DECODE_ROWS), device=self.device, dtype=torch.int64)
         self._scratch = {}
         self.frozen = False        # set after graph capture: captured scratch must never be reallocated
         # fused router: one last-block counter per 2-row tile (zeroed; each tile's last block resets its own), for
@@ -318,6 +336,20 @@ class Target:
             t = torch.empty(max(n, 1), dtype=dtype, device=self.device)
             self._scratch[key] = t
         return t[:n].view(shape)
+
+    def embed_tokens(self, ids, out, scale):
+        """Look up shared IDs without changing BF16 words before the original conversion."""
+        rows, width = out.shape
+        if rows > self._embedding_rows.numel():
+            raise RuntimeError("Gemma 4 embedding lookup exceeds its prepared row count")
+        words = width // 2
+        packet = self._buf("embedding_words", (rows, words), torch.int32)
+        _pack_embedding[(rows,)](self._embedding_table, ids, packet, self.rank, self.shard, words,
+                                triton.next_power_of_2(words), **COMPILER_OPTIONS)
+        # Exactly one owner contributes each signed word and all others send zero.
+        # No integer sum can overflow or change either packed BF16 value.
+        self.comm.all_reduce_int32(packet)
+        self.ext.embed(self._embedding_rows, rows, packet.view(torch.bfloat16), width, scale, out)
 
     def _attention(self, q, lay, heads, d, ktab, vtab, ptab, slots, window, out, *, noncausal=False, scale=1.0,
                    fmt=0):
@@ -423,7 +455,7 @@ class Target:
         D = c.hidden
         h = self._buf("prompt_h" if prompt else "h", (rows, D))
         if embeddings is None:
-            ext.embed(ids.to(torch.int64).contiguous(), rows, self.w.embed, D, self.embed_scale, h)
+            self.embed_tokens(ids.to(torch.int64).contiguous(), h, self.embed_scale)
         else:
             h.copy_(embeddings)
         xdt = torch.float16 if prompt else torch.float32

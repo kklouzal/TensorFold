@@ -787,6 +787,22 @@ class NCCL:
             self._check(function(tensor.data_ptr(), tensor.data_ptr(), tensor.numel(), _DTYPES[tensor.dtype],
                                  root, self.comm, torch.cuda.current_stream(self.device).cuda_stream))
 
+    def all_reduce_int32(self, tensor: torch.Tensor) -> None:
+        """Sum in-place on this device's current stream, with identical INT32 counts across ranks."""
+        with self._close_lock:
+            self._buffer(tensor)
+            count = tensor.numel()
+            if tensor.dtype != torch.int32 or count == 0:
+                raise ValueError("all_reduce_int32 requires a nonempty INT32 tensor")
+            function = self.lib.ncclAllReduce
+            if function.argtypes is None:
+                function.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
+                                     ctypes.c_void_p, ctypes.c_void_p]
+                function.restype = ctypes.c_int
+            address = tensor.data_ptr()
+            stream = torch._C._cuda_getCurrentRawStream(self.device.index)
+            self._check(function(address, address, count, _DTYPES[torch.int32], 0, self.comm, stream))  # ncclSum
+
     def _buffer(self, tensor: torch.Tensor) -> None:
         if self.closed or not self._opened:
             raise RuntimeError("communicator admission is closed")

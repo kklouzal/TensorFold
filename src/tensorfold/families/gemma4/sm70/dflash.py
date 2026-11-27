@@ -253,7 +253,7 @@ class DFlash:
         cfg, ext, H, d = self.cfg, self.ext, self.heads, self.d
         rows, n = lay.rows, lay.n
         x = torch.empty((rows, cfg.hidden), dtype=torch.float32, device=self.device)
-        ext.embed(ids, rows, self.t.w.embed, cfg.hidden, 1.0, x)
+        self.t.embed_tokens(ids, x, 1.0)
         for i, layer in enumerate(self.layers):
             ring = self.rings[i]
             h = self._rms(x, layer["in_norm"])

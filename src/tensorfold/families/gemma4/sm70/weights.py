@@ -6,7 +6,7 @@ into one launch without rescaling. Layout (world 8):
   sliding attention: q heads 2r, 2r+1 and KV head r; full attention: q heads 2r, 2r+1 and KV head r // 4;
   o_proj: the matching input columns; dense MLP: 272 (ranks 0-3) / 256 (ranks 4-7) intermediate rows;
   experts: ETP consecutive ranks share an equal expert group; each lane owns a contiguous slice of its width.
-BF16 tensors (tied embedding/head, router, norms, scalars) stay original BF16; the embedding is replicated.
+BF16 tensors (tied embedding/head, router, norms, scalars) stay original BF16. The tied table is vocabulary-sharded.
 """
 
 from __future__ import annotations
@@ -90,8 +90,7 @@ class RankWeights:
     config: Config
     rank: int
     world: int
-    embed: Any            # BF16 [vocab, hidden], replicated
-    head: Any             # view: this rank's vocabulary rows
+    head: Any             # BF16 storage for this rank's tied vocabulary rows
     norm: Any
     layers: list
     dense_width: int
@@ -101,7 +100,7 @@ class RankWeights:
     raw_config: dict
 
     def nbytes(self):
-        total = self.embed.numel() * 2
+        total = self.head.numel() * 2
         for layer in self.layers:
             for p in (layer.qkv, layer.o, layer.gate_up, layer.down, layer.experts_gate_up, layer.experts_down):
                 total += p.nbytes()
@@ -142,6 +141,14 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
     if (c.hidden, c.heads, c.kv_heads, c.global_kv_heads, c.head_dim, c.global_head_dim, c.experts, c.top_k,
             c.moe_width) != (2816, 16, 8, 2, 256, 512, 128, 8, 704):
         raise ValueError("Gemma 4 SM70 TP8 layout is prepared for the 26B-A4B geometry")
+    if c.vocab < world or c.vocab % world:
+        raise ValueError("Gemma 4 SM70 vocabulary rows must divide evenly across TP8")
+    embedding_name = CT_PREFIX + "embed_tokens.weight"
+    embedding_path, embedding_start, embedding_size, dtype, shape = reader.where[embedding_name]
+    shard = c.vocab // world
+    shard_bytes = shard * c.hidden * 2
+    if dtype != "BF16" or shape != [c.vocab, c.hidden] or embedding_size != world * shard_bytes:
+        raise ValueError(f"{embedding_name}: tied table does not match its BF16 vocabulary geometry")
     dev = torch.device(device)
     scalars = {}
 
@@ -214,10 +221,10 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
             norms[key] = cpu(p + name).to(dev).contiguous()
         layers.append(Layer(sliding, qkv, o, gate_up, down, pack(egu, stack=True), pack(edown, stack=True),
                             cpu(p + "router.proj.weight").to(dev).contiguous(), norms))
-    embed = cpu(CT_PREFIX + "embed_tokens.weight").to(dev).contiguous()
+    raw_head = reader.reader.read(embedding_path, embedding_start + rank * shard_bytes, shard_bytes)
+    head = raw_head.view(torch.bfloat16).view(shard, c.hidden).to(dev)
     norm = cpu(CT_PREFIX + "norm.weight").to(dev).contiguous()
     reader.close()
-    shard = c.vocab // world
     torch.cuda.synchronize(dev)
-    return RankWeights(c, rank, world, embed, embed[rank * shard:(rank + 1) * shard], norm, layers, d_width,
+    return RankWeights(c, rank, world, head, norm, layers, d_width,
                        first, count, ew, raw)
