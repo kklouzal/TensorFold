@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
-from .schedule import PrefillShareBudget, PrefillTiming, RoundCosts, UnitCosts, prefill_unit_classes
+from .schedule import PrefillTiming, RoundCosts, UnitCosts, prefill_unit_classes
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
@@ -1153,6 +1153,7 @@ class Decoder(PrefixOwner):
         self.GAP_MS = DECODE_GAP_MS
         share = os.environ.get("TENSORFOLD_EXPERIMENT_PREFILL_GPU_SHARE")
         if share is not None:
+            from tensorfold.cuda.prefill_budget import PrefillShareBudget
             self.prefill_budget = PrefillShareBudget(float(share), self.GAP_MS, tuple(
                 torch.cuda.Event(enable_timing=True) for _ in range(2)))
         self.streams: dict = {}

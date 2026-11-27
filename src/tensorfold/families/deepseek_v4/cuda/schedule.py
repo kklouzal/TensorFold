@@ -9,52 +9,6 @@ from __future__ import annotations
 DEFAULT_ROUND_MS = 50.0     # a decode round's GPU time before any round of a comparable batch was measured
 
 
-class PrefillShareBudget:
-    """Use measured GPU time to fund prefill while both queues can advance.
-
-    Credit is denominated in prefill milliseconds. One admitted group may
-    overrun its credit, including a single indivisible unit. Further groups
-    wait for completed decode rounds to repay that debt. The paired events
-    cover the whole prefill turn, including any prefix or vision work it queues.
-    """
-
-    __slots__ = ("_factor", "_limit", "_start", "_end", "_pending", "_credit")
-
-    def __init__(self, share: float, limit: float, events: tuple):
-        if not 0.0 < share < 1.0 or not limit > 0.0:
-            raise ValueError("experiment prefill share must be between zero and one, with a positive gap limit")
-        self._factor = share / (1.0 - share)
-        self._limit = limit
-        self._start, self._end = events
-        self.reset()
-
-    def reset(self) -> None:
-        self._credit = 0.0
-        self._pending = False
-
-    def add_decode(self, elapsed: float) -> None:
-        self._credit = min(self._limit, self._credit + elapsed * self._factor)
-
-    def begin(self) -> bool:
-        if self._pending:
-            if not self._end.query():
-                return False
-            self._credit -= self._start.elapsed_time(self._end)
-            self._pending = False
-        if self._credit <= 0.0:
-            return False
-        self._start.record()
-        return True
-
-    def end(self) -> None:
-        self._end.record()
-        self._pending = True
-
-    def limit(self, estimate: float) -> float:
-        # A prefill-only turn clears the budget and keeps normal grouping.
-        return min(estimate, self._credit) if self._credit > 0.0 else estimate
-
-
 def prefill_unit_classes(layers) -> tuple:
     """Match the loaded attention work at even units. Odd units all execute the experts."""
     return tuple(kind for layer in layers for kind in (

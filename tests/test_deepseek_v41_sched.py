@@ -346,7 +346,7 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
 # ----------------------------------------------------------------------------------------------- the round timeline
 
 def test_prefill_share_reads_only_completed_groups_and_repays_actual_debt():
-    from tensorfold.families.deepseek_v4.cuda.schedule import PrefillShareBudget
+    from tensorfold.cuda.prefill_budget import PrefillShareBudget
 
     class Event:
         def __init__(self):
@@ -556,7 +556,7 @@ def test_a_chunks_last_group_does_not_hold_back_a_decoded_token(monkeypatch):
 
 
 def test_prefill_share_interleaves_more_decode_rounds_with_same_prompt_work(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.schedule import PrefillShareBudget
+    from tensorfold.cuda.prefill_budget import PrefillShareBudget
 
     def run(with_budget):
         d, clock = _timeline_decoder(monkeypatch, lambda rows: 40.0 * rows / 4096)
