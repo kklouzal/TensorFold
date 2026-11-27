@@ -179,7 +179,7 @@ def execute(body, capture, peers, trace=None):
     return value, graph, observations
 
 
-def run_target(rank, model, output, workload, world, local, order, peers, stage, trace_layers):
+def run_target(rank, model, output, workload, world, local, order, peers, stage, trace_layers, replay_projection):
     import torch
 
     from tensorfold.families.gemma4.sm70 import target as T, weights as W
@@ -205,7 +205,8 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
     else:
         witness = nullcontext()
     with witness as trace:
-        trace_bytes = run_frames(rank, output, workload, world, order, peers, stage, target, comm, records, trace)
+        trace_bytes = run_frames(rank, output, workload, world, order, peers, stage, target, comm,
+                                 records, trace, replay_projection)
     module = Path(target.ext.__file__).resolve(strict=True)
     inode = module.stat().st_ino
     if not any(line.endswith(" " + str(module)) and "x" in line.split()[1] and int(line.split()[4]) == inode
@@ -221,7 +222,7 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
     return result
 
 
-def run_frames(rank, output, workload, world, order, peers, stage, target, comm, records, trace):
+def run_frames(rank, output, workload, world, order, peers, stage, target, comm, records, trace, replay_projection):
     import torch
 
     from tensorfold.families.gemma4.sm70.target import Layout
@@ -237,8 +238,14 @@ def run_frames(rank, output, workload, world, order, peers, stage, target, comm,
         report = {"label": frame.label, "capture": frame.graph}
 
         def observe():
-            return trace.run(frame, inputs if stage is None or stage.owns_input else None,
-                             layout, prompt, mode, residual)
+            scope = nullcontext()
+            if replay_projection:
+                from gemma4_local_pipeline_projection import observe as observe_projection
+
+                scope = observe_projection(target, output, frame.label, rank, stage)
+            with scope:
+                return trace.run(frame, inputs if stage is None or stage.owns_input else None,
+                                 layout, prompt, mode, residual)
 
         observer = observe if trace is not None else None
         if stage is None:
@@ -280,7 +287,7 @@ def run_frames(rank, output, workload, world, order, peers, stage, target, comm,
     return trace.offset if trace is not None else None
 
 
-def worker(rank, model, output, workload, port, order, stage_peers, trace_layers):
+def worker(rank, model, output, workload, port, order, stage_peers, trace_layers, replay_projection):
     import torch
 
     from tensorfold.cleanup import raise_failures
@@ -294,7 +301,8 @@ def worker(rank, model, output, workload, port, order, stage_peers, trace_layers
         with torch.inference_mode():
             world = open_comm(rank, 8, "127.0.0.1", port, backend="nccl", timeout_s=240,
                               row_reduce=True, fp32_rows=True)
-            stock = run_target(rank, model, output, workload, world, None, order, order, None, trace_layers)
+            stock = run_target(rank, model, output, workload, world, None, order, order, None,
+                               trace_layers, replay_projection)
             # Target/Pool form a cycle. Drain work and retire the reference's model before loading TP4.
             torch.cuda.synchronize()
             gc.collect()
@@ -303,7 +311,8 @@ def worker(rank, model, output, workload, port, order, stage_peers, trace_layers
             stage = LocalPipelineStage(rank // 4)
             local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl",
                               timeout_s=240, row_reduce=True, fp32_rows=True)
-            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index], stage, trace_layers)
+            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index], stage,
+                             trace_layers, replay_projection)
             torch.cuda.synchronize()
             gc.collect()
             order.wait()
@@ -394,7 +403,11 @@ def main():
     parser.add_argument("--source", required=True, help="Commit attested by the surrounding sealed source capsule")
     parser.add_argument("--port", type=int, required=True, help="First of three reserved loopback rendezvous ports")
     parser.add_argument("--trace-layers", action="store_true", help="Private native per-layer eager diagnostic")
+    parser.add_argument("--replay-layer0-projection", action="store_true",
+                        help="Compare the layer-zero prompt GEMM shapes on identical loaded panels")
     args = parser.parse_args()
+    if args.replay_layer0_projection and not args.trace_layers:
+        parser.error("--replay-layer0-projection requires --trace-layers")
     if not re.fullmatch(r"[0-9a-f]{40}", args.source) or not 1024 <= args.port <= 65533:
         raise ValueError("requires the exact source receipt and three typed loopback ports")
     model = args.model.resolve(strict=True)
@@ -410,6 +423,8 @@ def main():
               "frames": [asdict(frame) for frame in workload], "hardware": hardware()}
     if args.trace_layers:
         inputs["trace_sha256"] = digest(Path(__file__).with_name("gemma4_local_pipeline_trace.py"))
+    if args.replay_layer0_projection:
+        inputs["projection_sha256"] = digest(Path(__file__).with_name("gemma4_local_pipeline_projection.py"))
     write_json(output / "inputs.json", inputs)
     torch.set_num_threads(1)
     os.environ.setdefault("TF_SMALL_GATHER_BYTES", "262144")
@@ -418,7 +433,8 @@ def main():
     context = torch.multiprocessing.get_context("spawn")
     order = context.Barrier(8, timeout=360)
     stage_peers = tuple(context.Barrier(4, timeout=360) for _ in range(2))
-    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers, args.trace_layers), nprocs=8)
+    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers,
+                                         args.trace_layers, args.replay_layer0_projection), nprocs=8)
     result = compare(output, workload)
     write_json(output / "report.json", {"source": args.source, "tapes": TAPES_SHA, "model_revision": MODEL,
                                       "topology": "ordinary TP8 and serial two-stage TP4, same source",
@@ -429,6 +445,10 @@ def main():
 
         write_json(output / "layer-comparison.json", {"schema": "gemma4.pp2.layer-diagnostic.v1",
                                                       "frames": compare_trace(output, workload)})
+    if args.replay_layer0_projection:
+        from gemma4_local_pipeline_projection import compare as compare_projection
+
+        write_json(output / "projection-comparison.json", compare_projection(output))
 
 
 if __name__ == "__main__":
