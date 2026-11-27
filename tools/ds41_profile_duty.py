@@ -137,9 +137,13 @@ def activity_sets(events, receipt, commands, coverage):
     marker_prefix = f"{PREFIX}{receipt['capture']}:"
     for row in events:
         need(type(row) is dict, "trace_schema", "trace event must be an object")
-        if row.get("ph") != "X":
+        phase, category = row.get("ph"), row.get("cat")
+        need(type(phase) is str and ("cat" not in row or type(category) is str),
+             "trace_schema", "trace phase and any category must be strings")
+        if phase != "X":
             continue
-        category, name = row.get("cat"), row.get("name")
+        need(type(category) is str, "trace_schema", "complete trace event lacks a category")
+        name = row.get("name")
         if category == "user_annotation" and type(name) is str and name.startswith(marker_prefix):
             need(name in commands and name not in sections and same_worker(row, receipt),
                  "command_range", "duplicate or foreign command annotation")
@@ -254,7 +258,7 @@ def reduce(events, receipt, *, max_events):
         kind = "unclassified" if seq is None else rows[seq]["kind"]
         classes.append((kind, start, end))
         if seq is not None:
-            need(end > submitted, "correlation_clock", "GPU work completed before its claimed launch")
+            need(start >= submitted, "correlation_clock", "GPU work started before its claimed launch")
             extents[seq].append((start, end))
             observed[seq][cat] += 1
             if graph and cat == "kernel":

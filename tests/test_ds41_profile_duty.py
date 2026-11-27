@@ -86,6 +86,13 @@ class DutyTest(unittest.TestCase):
             ("trace_clock", lambda e, r: e[-1].update(dur=0), False),
             ("device_scope", lambda e, r: e[-1]["args"].update(device=2), False),
             ("correlation_clock", lambda e, r: e[-1].update(ts=40), False),
+            ("correlation_clock", lambda e, r: e[10].update(ts=100, dur=105), False),
+            ("trace_schema", lambda e, r: e[0].update(ph={}), False),
+            ("trace_schema", lambda e, r: e[10].update(cat=[]), False),
+            ("trace_schema", lambda e, r: e.append({"ph": "X", "cat": {}}), False),
+            ("trace_schema", lambda e, r: e.append({"ph": "X"}), False),
+            ("correlation_schema", lambda e, r: e[10]["args"].update(correlation=[]), False),
+            ("command_schema", lambda e, r: r["commands"][0].update(kind={}), False),
             ("window_coverage", lambda e, r: e[-4].update(dur=40), False),
         ):
             with self.subTest(code=code, mutation=mutation):
@@ -96,6 +103,12 @@ class DutyTest(unittest.TestCase):
                 with self.assertRaises(Refusal) as context:
                     reduce(changed, claims, max_events=64)
                 self.assertEqual(context.exception.code, code)
+
+    def test_same_tick_launch_and_ordinary_metadata_are_valid(self):
+        events, receipt = fixture()
+        events[10].update(ts=101, dur=104)
+        events.append({"ph": "M", "name": "process_name"})
+        self.assertEqual(reduce(events, receipt, max_events=64)["trace_ns"][0], 101000)
 
     def test_cli_valid_receipt_and_strict_input_limits(self):
         events, receipt = fixture()
@@ -116,6 +129,15 @@ class DutyTest(unittest.TestCase):
             run = subprocess.run((*command, "64"), text=True, capture_output=True, timeout=5)
             self.assertEqual(run.returncode, 2, run.stderr)
             self.assertEqual(json.loads(run.stdout)["reason"], "trace_identity")
+            events.append({"ph": "X", "cat": []})
+            malformed = json.dumps({"traceEvents": events}).encode()
+            receipt.update(trace_bytes=len(malformed), trace_sha256=sha256(malformed).hexdigest())
+            trace.write_bytes(malformed)
+            proof.write_text(json.dumps(receipt))
+            run = subprocess.run((*command[:-3], "--max-trace-bytes", str(len(malformed)), "--max-events", "64"),
+                                 text=True, capture_output=True, timeout=5)
+            self.assertEqual(run.returncode, 2, run.stderr)
+            self.assertEqual(json.loads(run.stdout)["reason"], "trace_schema")
 
 
 if __name__ == "__main__":
