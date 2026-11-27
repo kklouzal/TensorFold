@@ -197,7 +197,7 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners):
         memory_owner = engram.HostEngram(
             entry.path, entry.offset, weights.engram_split(with_files, geometry),
             local, stage_comm.store, key="ds41/diagnostic-engram",
-            open_fd=with_files.duplicate_file(entry.path))
+            open_fd=with_files.duplicate_file)
         owners["engram"] = memory_owner
     loaded = weights.load(with_files, geometry, local, dev, stage=stage, expert_tensor_parallel_size=degree,
                           compact_expert_down=degree == 4)
