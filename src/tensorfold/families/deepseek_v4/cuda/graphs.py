@@ -2,8 +2,8 @@
 
 A ``Shape`` (bucket B) owns static device inputs: one staged int64 [3, B] upload per round (token ids, positions,
 slots), constant token_req / qsl / valid, and the batch's block table gathered inside the graph from ``SlotPages``
-(every slot's KV pages at the fixed width of the admitted context, -1 past its pages), restricted to the replay's
-index class. The graph body is the eager
+(every slot's KV pages at the fixed width of the admitted context, -1 past its pages). Short index classes in the
+1M RotorQuant profile gather only their causal columns. The graph body is the eager
 forward (``Target.begin/layers/end``) plus the logits all-gather, so a replay issues exactly the eager kernels and
 collectives. The graph's output is the compact greedy packet (per rank and row: shard maximum, its global column, a
 NaN/+inf flag; all-gathered, 8 x [B, 3] FP32: ``round_sampling``); the full-vocabulary rows are gathered eagerly after
@@ -41,6 +41,7 @@ from .target import BLOCK, Step
 BUCKETS = tuple(range(1, 17)) + (24, 32)
 INDEX_CLASSES = (8192, 32768)
 CLASS_MIN = 4
+_NATIVE_PAGE_BOUND_CONTEXT = 1_048_576
 
 
 def buckets(streams: int) -> tuple[int, ...]:
@@ -89,10 +90,12 @@ class Shape:
         # This graph also accepts a one-token prompt. It has the same
         # single-row slot ownership and no transactional backup.
         pack_window_ring = t.rotor_cache is not None
-        # The selected class covers every live position. The table owner stays
-        # fixed through capture and replay; later page publications update this view.
-        page_columns = -(-index_context // BLOCK)
-        self.page_source = engine.slot_pages.table[:, :page_columns]
+        self.page_source = engine.slot_pages.table
+        if pack_window_ring and t.context == _NATIVE_PAGE_BOUND_CONTEXT and index_context < t.context:
+            # The selected class covers every live position. Slot publications
+            # update the fixed backing table in capture/replay order.
+            page_columns = -(-index_context // BLOCK)
+            self.page_source = self.page_source[:, :page_columns]
         self.step = Step(ids=self.staged[0], positions=self.staged[1],
                          valid=torch.ones(count, dtype=torch.bool, device=dev),
                          token_req=torch.arange(count, dtype=torch.int32, device=dev),

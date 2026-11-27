@@ -14,7 +14,7 @@ def test_w576_experimental_math_flag_is_independent_of_packet_format():
     from tensorfold.families.deepseek_v4.cuda.graphs import Shape, SlotPages
 
     engine = object.__new__(DS41Engine)
-    engine.target = SimpleNamespace(device=torch.device("cpu"), rotor_cache=object(), expert_usage=object(),
+    engine.target = SimpleNamespace(device=torch.device("cpu"), context=131072, rotor_cache=object(), expert_usage=object(),
                                     pool=SimpleNamespace(owned={0: [1]}))
     engine.expert_observer = None
     engine._experimental_w576_fp32 = True
@@ -533,13 +533,17 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     assert e.warm_unit_ms[1] == [2, 2]
 
 
-@pytest.mark.parametrize("index_context", [8192, 32768, 65025, 131072])
-def test_graph_reads_live_pages_at_class_boundary_and_after_reuse(monkeypatch, index_context):
+@pytest.mark.parametrize("context,index_context,rotorquant,narrowed", [
+    (1048576, 8192, True, True), (1048576, 32768, True, True), (1048576, 65025, True, True),
+    (1048576, 1048576, True, False), (131072, 8192, True, False), (8192, 8192, True, False),
+    (1048576, 8192, False, False),
+])
+def test_graph_reads_live_pages_at_class_boundary_and_after_reuse(monkeypatch, context, index_context,
+                                                                 rotorquant, narrowed):
     from tensorfold.families.deepseek_v4.cuda import graphs
     from tensorfold.families.deepseek_v4.cuda.target import BLOCK
 
-    context = 131072
-    pages = graphs.SlotPages(4, context // BLOCK, "cpu")
+    pages = graphs.SlotPages(4, max(16384, context) // BLOCK, "cpu")
     actual = []
 
     def begin(step):
@@ -549,20 +553,22 @@ def test_graph_reads_live_pages_at_class_boundary_and_after_reuse(monkeypatch, i
 
     def layers(step, units):
         assert target.index_context == index_context
-        assert step.pack_window_ring and step.single_token_slots
+        assert step.pack_window_ring is rotorquant and step.single_token_slots
 
-    target = SimpleNamespace(device="cpu", context=context, units=1, rotor_cache=object(),
+    target = SimpleNamespace(device="cpu", context=context, units=1, rotor_cache=object() if rotorquant else None,
                              begin=begin, layers=layers, end=lambda step, rows: torch.zeros((len(rows), 2)))
     comm = SimpleNamespace(all_gather=lambda send, recv: recv.copy_(send))
     engine = SimpleNamespace(target=target, slot_pages=pages, slots=4, geometry=SimpleNamespace(bos=0),
                              world=1, rank=1, comm=comm)
     monkeypatch.setattr(graphs, "compact_packet", lambda local, rank: torch.zeros((len(local), 3)))
     shape = graphs.Shape(engine, 4, index_context)
-    width = (index_context + BLOCK - 1) // BLOCK
+    boundary_column = (index_context - 1) // BLOCK
+    width = boundary_column + 1 if narrowed else pages.width
     assert shape.step.block_table.shape == (4, width)
     assert shape.step.block_table.stride() == (width, 1)
     assert shape.page_source.stride() == pages.table.stride()
     assert shape.page_source.data_ptr() == pages.table.data_ptr()
+    assert (shape.page_source is not pages.table) == narrowed
     entries = [(2, index_context - 1, 1), (0, BLOCK - 1, 1)]
     pages.set(2, list(range(width, 2 * width)))
     pages.set(0, [47])
@@ -574,15 +580,16 @@ def test_graph_reads_live_pages_at_class_boundary_and_after_reuse(monkeypatch, i
     pages.set(2, list(range(1, width + 1)))
     shape.stage(entries, [1, 2])
     shape.body()
-    assert actual == [[2 * width - 1, 47, -1, -1], [-1, 47, -1, -1], [width, 47, -1, -1]]
+    assert actual == [[width + boundary_column, 47, -1, -1], [-1, 47, -1, -1],
+                      [boundary_column + 1, 47, -1, -1]]
 
 
-@pytest.mark.parametrize("old_class,new_class", [(8192, 32768), (32768, 131072)])
+@pytest.mark.parametrize("old_class,new_class", [(8192, 32768), (32768, 1048576)])
 def test_class_bound_step_keeps_run_ahead_rows_and_tokens(monkeypatch, old_class, new_class):
     from tensorfold.families.deepseek_v4.cuda import graphs
     from tensorfold.families.deepseek_v4.cuda.target import BLOCK
 
-    context = 131072
+    context = 1048576
     pages = graphs.SlotPages(5, context // BLOCK, "cpu")
     for slot in range(4):
         pages.set(slot, [slot] * (new_class // BLOCK))
