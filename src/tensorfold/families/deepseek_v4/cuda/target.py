@@ -17,7 +17,7 @@ patch 112 for <= 32 rows, bounded restore + cuBLAS above); the embedding is voca
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 
@@ -40,27 +40,28 @@ SP_MIN = 1024
 @dataclass(frozen=True)
 class Shard:
     """Megatron-style sequence parallelism of one forward's rows: rank r owns rows [first, first + rows) with
-    ``first`` = r * size, size = ceil(tokens / 8) (the last ranks' shards may be shorter; every rank has >= 1 row
-    above 56 tokens). Cross-rank sums of row partials are FP32 reduce-scatters (rounded once to FP16 per shard,
+    ``first`` = r * size, size = ceil(tokens / world) (the last ranks' shards may be shorter).
+    Cross-rank sums of row partials are FP32 reduce-scatters (rounded once to FP16 per shard,
     as the FP32 all-reduce rounds), followed by FP16 all-gathers of the normalized next-sublayer inputs."""
 
     tokens: int
     size: int
     first: int
     rows: int
+    world: int
 
     @classmethod
     def of(cls, tokens: int, rank: int, world: int):
         size = -(-tokens // world)
         first = rank * size
-        return cls(tokens, size, first, max(0, min(tokens, first + size) - first))
+        return cls(tokens, size, first, max(0, min(tokens, first + size) - first), world)
 
     def take(self, x):
         return x[self.first:self.first + self.rows]
 
     def padded(self, partial):
         """[world * size, dims] FP32 copy of [tokens, dims] partials, zero rows past ``tokens``."""
-        out = torch.empty(self.size * 8, partial.shape[-1], dtype=torch.float32, device=partial.device)
+        out = torch.empty(self.size * self.world, partial.shape[-1], dtype=torch.float32, device=partial.device)
         out[:self.tokens].copy_(partial)
         out[self.tokens:].zero_()
         return out
@@ -94,6 +95,48 @@ class Step:
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
 
 
+@dataclass(slots=True)
+class PipelineBoundary:
+    """Deferred layer-19 FFN transition, in that TP4 lane's original row order.
+
+    Transport must match the entire logical Step separately. The receiver owns
+    completed, writable CUDA storage for one call, since the transition updates
+    its residual in place. A different owning rank cannot consume a lane's rows.
+    """
+
+    rank: int
+    tokens: int
+    hidden: torch.Tensor
+    y: torch.Tensor
+    pre: torch.Tensor
+    post: torch.Tensor
+    comb: torch.Tensor
+    _consumed: bool = field(init=False, default=False, repr=False)
+
+    def take(self, rank, tokens, rows, device):
+        if self._consumed or self.rank != rank or self.tokens != tokens:
+            raise ValueError("DeepSeek-V4.1 pipeline boundary belongs to another rank, step size or completed forward")
+        expected = (
+            (self.hidden, (rows, 4, 5120), torch.float32),
+            (self.y, (rows, 5120), torch.float16),
+            (self.pre, (rows, 4), torch.float32),
+            (self.post, (rows, 4), torch.float32),
+            (self.comb, (rows, 4, 4), torch.float32),
+        )
+        spans = []
+        for tensor, shape, dtype in expected:
+            if (not isinstance(tensor, torch.Tensor) or tensor.shape != shape or tensor.dtype != dtype
+                    or tensor.device != device or not tensor.is_contiguous()):
+                raise ValueError("DeepSeek-V4.1 pipeline boundary requires exact contiguous mHC operands")
+            start = tensor.data_ptr()
+            spans.append((start, start + tensor.numel() * tensor.element_size()))
+        spans.sort()
+        if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
+            raise ValueError("DeepSeek-V4.1 pipeline boundary operands overlap")
+        self._consumed = True
+        return self.hidden, self.y, self.pre, self.post, self.comb
+
+
 def window_ring_bytes(rotorquant: bool) -> int:
     from .kernels.kv_pack import C_DIM, ROTOR_ROW
     from .kernels.mu_packed import RING
@@ -104,18 +147,19 @@ def window_ring_bytes(rotorquant: bool) -> int:
 class Pool:
     """Packed latent/index pages and one FP16 or RotorQuant window ring per layer and slot."""
 
-    def __init__(self, geometry: Geometry, pages: int, slots: int, device, *, layout=None):
+    def __init__(self, geometry: Geometry, pages: int, slots: int, device, *, layout=None, layer_ids=None):
         from .kernels.kv_pack import C_DIM, ROTOR_ROW
         from .kernels.mu_packed import PackedLayout, RING
+        owned = range(geometry.layers) if layer_ids is None else layer_ids
         if layout is None:
-            sources = {layer: geometry.compress_ratios[layer] for layer in geometry.kv_sources}
+            sources = {layer: geometry.compress_ratios[layer] for layer in geometry.kv_sources if layer in owned}
             layout = PackedLayout(sources, BLOCK)
         self.layout = layout
         self.pages = pages
         self.cache = torch.zeros(pages, self.layout.page_bytes, dtype=torch.uint8, device=device)
         width, dtype = (ROTOR_ROW, torch.uint8) if layout.rotorquant else (C_DIM, torch.float16)
-        self.rings = [torch.zeros(slots, RING, width, dtype=dtype, device=device)
-                      for _ in range(geometry.layers)]
+        self._owned_rings = [torch.zeros(slots, RING, width, dtype=dtype, device=device) for _ in owned]
+        self.rings = [None] * owned.start + self._owned_rings if owned.start else self._owned_rings
         self.free = list(range(pages - 1, -1, -1))    # lowest page first (pop from the end)
         self.owned: dict[int, list[int]] = {}
 
@@ -137,7 +181,7 @@ class Pool:
         self.free.sort(reverse=True)
 
     def reset_ring(self, slot: int) -> None:
-        for ring in self.rings:
+        for ring in self._owned_rings:
             ring[slot].zero_()
 
 
@@ -145,8 +189,18 @@ class Pool:
 class Target:
     def __init__(self, w: Weights, comm: Collectives, *, slots: int, pages: int, max_tokens: int, context: int,
                  engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False):
-        if w.stage is not None:
-            raise ValueError("DeepSeek-V4.1 TP4 stage weights require the local pipeline forward")
+        stage = w.stage
+        if comm.size != w.tp:
+            raise ValueError("DeepSeek-V4.1 target weights and communicator have different TP widths")
+        layer_ids = None if stage is None else stage.layer_ids
+        if stage is not None:
+            sources = {i: w.geometry.compress_ratios[i] for i in w.geometry.kv_sources if i in layer_ids}
+            active = {} if layout is None else {i: region[0] for i, region in layout.regions.items()}
+            if (comm.world.rank != w.rank or bias_vl is not None or fp32_sp
+                    or layout is None or not layout.rotorquant or layout.block_size != BLOCK or active != sources
+                    or [ly.index for ly in w.layers] != list(layer_ids)
+                    or stage.owns_input != (engram is not None)):
+                raise ValueError("DeepSeek-V4.1 pipeline target requires its local H64 text stage and KV owners")
         from .kernels import quant_rope, mu_state
         self.w, self.c, self.g = w, comm, w.geometry
         self.device = device
@@ -157,7 +211,7 @@ class Target:
         self.index_context = context
         self.max_tokens = max_tokens
         self.fp32_sp = fp32_sp
-        self.pool = Pool(self.g, pages, slots, device, layout=layout)
+        self.pool = Pool(self.g, pages, slots, device, layout=layout, layer_ids=layer_ids)
         self.rotor_cache = None
         if layout.rotorquant:
             from .rotor_cache import RotorCache
@@ -167,15 +221,18 @@ class Target:
         self.window_rope = quant_rope.rope_table(rope=rope, device=device)
         self.compressed_rope = quant_rope.rope_table(compressed=True, rope=rope, device=device)
         g = self.g
-        self.hash_state = mu_state.MuEngramHashState(
-            w.engram_token_map, w.engram_primes, w.engram_offsets, w.engram_multipliers, slots=slots - 1,
-            pad_token_id=g.engram_pad, max_tokens=max_tokens, max_context=max(16384, context), trap=True)
+        self.hash_state = self.engram_rows = None
+        if stage is None or stage.owns_input:
+            self.hash_state = mu_state.MuEngramHashState(
+                w.engram_token_map, w.engram_primes, w.engram_offsets, w.engram_multipliers, slots=slots - 1,
+                pad_token_id=g.engram_pad, max_tokens=max_tokens, max_context=max(16384, context), trap=True)
         self.c2 = {}
         for layer in w.layers:
             if layer.owns_kv and layer.ratio == 2:
                 self.c2[layer.index] = mu_state.MuC2State(layer.comp_norm, slots=slots - 1, trap=True)
         self.local = w.local_experts
-        self.engram_rows = torch.empty(max_tokens, 24 * 256, dtype=torch.float16, device=device)
+        if self.hash_state is not None:
+            self.engram_rows = torch.empty(max_tokens, 24 * 256, dtype=torch.float16, device=device)
         from tensorfold.cuda.sm70 import ds41_decode_moe
         # Routed experts below the grouped-prefill threshold.
         self.decode_moe = (ds41_decode_moe.Workspace(device) if w.expert_tensor_parallel_size == ETP
@@ -189,13 +246,14 @@ class Target:
         # file; rank 0 only, since every rank looks up the same rows): appends each forward's valid hashed row ids
         # (int64 [tokens, 2 tables, 24 heads], table-local) for offline hit-rate / churn analysis.
         import os
-        trace = os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE") if w.rank == 0 else None
+        trace = os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE") if w.rank == 0 and self.hash_state is not None else None
         self.engram_trace = open(trace, "ab") if trace else None
 
     # ---- slot lifecycle (every rank, same order)
     def reset_slot(self, slot: int) -> None:
         self.pool.reset_ring(slot)
-        self.hash_state.reset_slot(slot)
+        if self.hash_state is not None:
+            self.hash_state.reset_slot(slot)
         for state in self.c2.values():
             state.reset_slot(slot)
 
@@ -212,8 +270,7 @@ class Target:
         return torch.matmul(x, weight.t())
 
     def embed(self, ids):
-        """Vocabulary-shard lookup: this rank decodes the rows of the ids it owns (others +0), one exact FP16 sum
-        over the 8 ranks (exactly one rank contributes each row)."""
+        """Vocabulary-shard lookup, followed by one exact FP16 sum over the local TP ranks."""
         from tensorfold.cuda.sm70 import ds41_dense as dense
         rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float16, device=ids.device)
         dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
@@ -317,8 +374,13 @@ class Target:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         if rotor is not None and cold is None:
             output = rotor.rotate(output, valid, ly.index, inverse=True)
-        output = rope_qdq(output, positions, table, inverse=True)   # TP8: one output group per rank; qdq(rope^-1)
-        projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
+        output = rope_qdq(output, positions, table, inverse=True)
+        if isinstance(ly.wo_a, tuple):
+            # The two original output groups project their own eight heads.
+            projected = torch.cat([self._linear(output[:, i * 8:(i + 1) * 8].reshape(tokens, -1).contiguous(), weights)
+                                   for i, weights in enumerate(ly.wo_a)], dim=1)
+        else:
+            projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
         partial = self._linear(projected, ly.wo_b)
         if shard is not None:
             return self.c.scatter_sum(shard.padded(partial), shard)
@@ -341,14 +403,13 @@ class Target:
         from .kernels import index_shard
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import rope_qdq
-        from .weights import WORLD
         tokens = x.shape[0]
         query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
         weights = self._linear(x, ly.idx_proj) * (1.0 / 64.0)
         width = self.index_context // ly.ratio
         if (tokens > 1 and not step.prefill and step.decode_index is None
-                and index_shard.eligible(query.shape[1], WORLD, width)):
+                and index_shard.eligible(query.shape[1], self.w.tp, width)):
             # decode rows: every rank scores all 32 heads over its 1/8 of the key blocks (K4, index_shard; one row
             # keeps the head-sharded scores: 98-118 vs 104-123 us per rank, dec-k4r / dec-k4b)
             return index_shard.select_decode(query, weights, step.positions, step.valid, step.token_req,
@@ -358,7 +419,7 @@ class Target:
         return pk.select_positions(query, weights, step.positions, step, self.pool.cache, step.block_table,
                                    layout=self.pool.layout, source=ly.source, ratio=ly.ratio,
                                    width=self.index_context // ly.ratio, all_reduce=self._sum_half,
-                                   score_dtype=torch.float32, row_split=(self.w.rank, 8, self.c.world.all_gather))
+                                   score_dtype=torch.float32, row_split=(self.w.rank, self.w.tp, self.c.world.all_gather))
 
     def _sum_half(self, scores):
         """The indexer's TP sum: FP32 (decode) or FP16 (prefill tiles) per-rank scores, one FP16 rounding."""
@@ -366,7 +427,7 @@ class Target:
 
     def _attend(self, query, step, ring, window, sink, *, cache=None, block_table=None, layout=None, layer=None,
                 topk=None, key_buffers=None, reuse_compressed=False):
-        """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
+        """Sparse attention [T, local heads, 512]: the fused kernel (patch 181, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
         if query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
@@ -378,7 +439,15 @@ class Target:
                              and ring.dtype == torch.uint8 and step.image is None and step.num_reqs == 1
                              and len(step.prefill) == 1 and step.prefill[0][:3] == (0, 0, tokens)
                              and (step.prefill[0][3] == tokens - 1 or tokens >= 4096))
-            return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window.contiguous(),
+            window = window.contiguous()
+            if query.shape[1] == 16:
+                # The SM70 extension is exactly H8, with a shared single KV latent.
+                return torch.cat([fused.attend(query[:, first:first + 8].contiguous(), step.positions, step,
+                                               step.req_slot, ring, window, sink[first:first + 8],
+                                               cache=cache, block_table=block_table, layout=layout, source=layer,
+                                               topk=topk, decode_window=decode_window)
+                                  for first in (0, 8)], dim=1)
+            return fused.attend(query.contiguous(), step.positions, step, step.req_slot, ring, window,
                                 sink, cache=cache, block_table=block_table, layout=layout, source=layer, topk=topk,
                                 decode_window=decode_window)
         from .kernels import mu_packed as pk
@@ -491,9 +560,32 @@ class Target:
     def forward(self, step: Step, logits_rows: torch.Tensor | None):
         """Run every layer for ``step``; return this rank's vocabulary-shard logits [rows, vocab / 8] (FP32) of
         ``logits_rows`` (None: no logits)."""
+        if self.w.stage is not None:
+            raise ValueError("DeepSeek-V4.1 use forward_stage for a pipeline target")
         state = self.begin(step)
         self.layers(state, self.units)
         return self.end(state, logits_rows)
+
+    def forward_stage(self, step: Step, logits_rows: torch.Tensor | None = None, *,
+                      boundary: PipelineBoundary | None = None) -> PipelineBoundary | torch.Tensor | None:
+        """Private eager TP4 stage. The caller matches Step identity and retires both stages' slots."""
+        stage = self.w.stage
+        if (stage is None or step.image is not None or step.expert_sample is not None
+                or step.expert_prefill_phase is not None or step.round_w576_routed is not None):
+            raise ValueError("DeepSeek-V4.1 pipeline forward requires a fixed text stage")
+        tokens = step.ids.shape[0]
+        if not 0 < tokens <= self.max_tokens:
+            raise ValueError("DeepSeek-V4.1 pipeline forward exceeds its planned row capacity")
+        if stage.owns_input:
+            if boundary is not None or logits_rows is not None:
+                raise ValueError("DeepSeek-V4.1 input stage accepts tokens and produces only the mHC boundary")
+            state = self.begin(step)
+        else:
+            if type(boundary) is not PipelineBoundary:
+                raise ValueError("DeepSeek-V4.1 output stage requires its incoming mHC boundary")
+            state = self._resume_stage(step, boundary)
+        self.layers(state, self.units)
+        return state["boundary"] if stage.owns_input else self.end(state, logits_rows)
 
     def begin(self, step: Step) -> dict:
         """Hash and embed ``step``'s tokens; the returned state runs through ``layers`` then ``end``. A paused
@@ -518,13 +610,17 @@ class Target:
             if self.bias_vl is None:
                 raise RuntimeError("an image step on an engine without the vision router bias")
             hidden.index_copy_(0, step.image_rows, step.features)
-        shard = Shard.of(tokens, self.w.rank, 8) if tokens >= SP_MIN else None
+        shard = Shard.of(tokens, self.w.rank, self.w.tp) if tokens >= SP_MIN else None
         if shard is not None:       # this rank's rows of the HC residual
             hidden = shard.take(hidden)
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
         hidden = hidden.float()[:, None].expand(-1, g.hc, -1).contiguous()
         pre = torch.zeros(hidden.shape[0], g.hc, device=hidden.device, dtype=torch.float32)
         pre[:, 0] = 1
+        return self._initial_state(step, hidden, pre, hashes, valid, shard)
+
+    def _initial_state(self, step, hidden, pre, hashes, valid, shard):
+        tokens = step.ids.shape[0]
         shared = {"topk": None}
         if self.rotor_cache is not None:
             from .rotor_cache import live_rows
@@ -545,6 +641,20 @@ class Target:
         return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": shared,
                 "mix": None, "half": None, "next": 0, "result": None, "valid": valid,
                 "image": step.image, "shard": shard}
+
+    def _resume_stage(self, step: Step, boundary: PipelineBoundary):
+        from .kernels.mhc_fused import hc_transition
+
+        tokens = step.ids.shape[0]
+        shard = Shard.of(tokens, self.w.rank, self.w.tp) if tokens >= SP_MIN else None
+        rows = tokens if shard is None else shard.rows
+        hidden, y, pre, post, comb = boundary.take(self.w.rank, tokens, rows, self.device)
+        first = self.w.layers[0]
+        inputs, mix = hc_transition(hidden, y, post, comb, pre, first.attn_norm,
+                                    first.hc["attn_fn"], first.hc["attn_scale"], first.hc["attn_base"])
+        state = self._initial_state(step, hidden, pre, None, step.valid, shard)
+        state["mix"] = (inputs if shard is None else self.c.gather_rows(inputs, shard), mix)
+        return state
 
     @property
     def units(self) -> int:
@@ -605,6 +715,9 @@ class Target:
                 elif following is not None:
                     hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
                     state = None
+                elif getattr(w, "stage", None) is not None and w.stage.owns_input:
+                    # Stage B owns the next attention weights. Do not collapse the delayed residual here.
+                    st["boundary"] = PipelineBoundary(w.rank, step.ids.shape[0], hidden, y, pre, ffn_mix[1], ffn_mix[2])
                 else:
                     st["result"], _ = hc_transition(hidden, y, ffn_mix[1], ffn_mix[2], pre, w.norm)
             if events is not None:

@@ -1,4 +1,4 @@
-"""Row-split prefill indexer (patch 180 at TP8, attention_ops.select_rows_split): the eight simulated ranks' merged
+"""Row-split prefill indexer (patch 180, attention_ops.select_rows_split): the simulated TP4 or TP8 ranks' merged
 selections equal index_topk over the TP8 reference scores (per-rank FP16 4-head sums of relu(q.k) * w, then the
 FP32 rank-ordered sum rounded to FP16). Runs on CUDA, or on CPU under TRITON_INTERPRET=1."""
 
@@ -27,8 +27,9 @@ def _reference(q, w, keys, positions, valid, ratio):
     return ops.index_topk(out, total.half().contiguous(), positions, valid, ratio, 512)
 
 
-@pytest.mark.parametrize("tokens,first,ratio", [(300, 2000, 4), (256, 2100, 4), (700, 1500, 2)])
-def test_row_split_selections_equal_the_tp8_reference(tokens, first, ratio):
+@pytest.mark.parametrize("world,tokens,first,ratio", [(8, 300, 2000, 4), (8, 256, 2100, 4), (8, 700, 1500, 2),
+                                                    (4, 300, 2000, 4)])
+def test_row_split_selections_equal_the_tp8_reference(world, tokens, first, ratio):
     g = torch.Generator(device="cpu").manual_seed(tokens)
     # FP4-like grid values: every FP32 dot is exact (as for the model's FP4-QDQ'd queries and keys), so scores do
     # not depend on the GEMM's blocking
@@ -41,27 +42,29 @@ def test_row_split_selections_equal_the_tp8_reference(tokens, first, ratio):
     want = _reference(q, w, keys, positions, valid, ratio)
 
     picks = {}
+    heads = 32 // world
 
     def run(rank, phase):
         def all_gather(send, recv):
             calls.append(send.shape)
             if len(calls) <= 2:       # queries, then weights: every rank's heads of every row
                 full = q if len(calls) == 1 else w
-                for src in range(WORLD):
-                    part = full[:, 4 * src:4 * src + 4]
+                for src in range(world):
+                    part = full[:, heads * src:heads * (src + 1)]
                     recv[src][:tokens].copy_(part)
                     recv[src][tokens:].zero_()
             else:                     # selections: the other ranks' picks from the first phase
                 picks[rank] = send.clone()
-                for src in range(WORLD):
+                for src in range(world):
                     recv[src].copy_(picks.get(src, send) if phase else send)
         calls = []
-        return ops.select_rows_split(q[:, 4 * rank:4 * rank + 4].contiguous(), w[:, 4 * rank:4 * rank + 4].contiguous(),
-                                     keys, positions, valid, ratio, first_position=first, rank=rank, world=WORLD,
+        columns = slice(heads * rank, heads * (rank + 1))
+        return ops.select_rows_split(q[:, columns].contiguous(), w[:, columns].contiguous(),
+                                     keys, positions, valid, ratio, first_position=first, rank=rank, world=world,
                                      all_gather=all_gather)
 
-    for rank in range(WORLD):
+    for rank in range(world):
         run(rank, 0)
-    for rank in range(WORLD):
+    for rank in range(world):
         got = run(rank, 1)
         assert torch.equal(got, want), rank
