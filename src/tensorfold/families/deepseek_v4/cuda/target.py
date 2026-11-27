@@ -114,27 +114,62 @@ class PipelineBoundary:
     _consumed: bool = field(init=False, default=False, repr=False)
 
     def take(self, rank, tokens, rows, device):
-        if self._consumed or self.rank != rank or self.tokens != tokens:
-            raise ValueError("DeepSeek-V4.1 pipeline boundary belongs to another rank, step size or completed forward")
-        expected = (
+        return _take_pipeline_operands(self, rank, tokens, device, (
             (self.hidden, (rows, 4, 5120), torch.float32),
             (self.y, (rows, 5120), torch.float16),
             (self.pre, (rows, 4), torch.float32),
             (self.post, (rows, 4), torch.float32),
             (self.comb, (rows, 4, 4), torch.float32),
-        )
-        spans = []
-        for tensor, shape, dtype in expected:
-            if (not isinstance(tensor, torch.Tensor) or tensor.shape != shape or tensor.dtype != dtype
-                    or tensor.device != device or not tensor.is_contiguous() or tensor.is_neg()):
-                raise ValueError("DeepSeek-V4.1 pipeline boundary requires exact contiguous mHC operands")
-            start = tensor.data_ptr()
-            spans.append((start, start + tensor.numel() * tensor.element_size()))
-        spans.sort()
-        if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
-            raise ValueError("DeepSeek-V4.1 pipeline boundary operands overlap")
-        self._consumed = True
-        return self.hidden, self.y, self.pre, self.post, self.comb
+        ))
+
+    def expand_on_sender(self, rank, tokens, rows, device) -> ExpandedPipelineBoundary:
+        """Opt-in source boundary. The caller owns these buffers and fences before releasing them."""
+        from .kernels.mhc_fused import expand_pipeline_residual_
+
+        hidden, y, pre, post, comb = self.take(rank, tokens, rows, device)
+        expand_pipeline_residual_(hidden, y, post, comb)
+        expanded = ExpandedPipelineBoundary(rank, tokens, hidden, pre)
+        # The original operands stay borrowed through the asynchronous expansion.
+        expanded._producer = self
+        return expanded
+
+
+@dataclass(slots=True)
+class ExpandedPipelineBoundary:
+    """One owned FP32 residual and the original four delayed collapse weights.
+
+    The receiver verifies the same logical Step and owns completed, writable
+    storage. A forward consumes the transfer once and can mutate its residual.
+    """
+
+    rank: int
+    tokens: int
+    hidden: torch.Tensor
+    pre: torch.Tensor
+    _consumed: bool = field(init=False, default=False, repr=False)
+    _producer: PipelineBoundary | None = field(init=False, default=None, repr=False)
+
+    def take(self, rank, tokens, rows, device):
+        return _take_pipeline_operands(self, rank, tokens, device, (
+            (self.hidden, (rows, 4, 5120), torch.float32), (self.pre, (rows, 4), torch.float32),
+        ))
+
+
+def _take_pipeline_operands(boundary, rank, tokens, device, expected):
+    if boundary._consumed or boundary.rank != rank or boundary.tokens != tokens:
+        raise ValueError("DeepSeek-V4.1 pipeline boundary belongs to another rank, step size or completed forward")
+    spans = []
+    for tensor, shape, dtype in expected:
+        if (not isinstance(tensor, torch.Tensor) or tensor.shape != shape or tensor.dtype != dtype
+                or tensor.device != device or not tensor.is_contiguous() or tensor.is_neg()):
+            raise ValueError("DeepSeek-V4.1 pipeline boundary requires exact contiguous mHC operands")
+        start = tensor.data_ptr()
+        spans.append((start, start + tensor.numel() * tensor.element_size()))
+    spans.sort()
+    if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
+        raise ValueError("DeepSeek-V4.1 pipeline boundary operands overlap")
+    boundary._consumed = True
+    return tuple(tensor for tensor, _, _ in expected)
 
 
 def window_ring_bytes(rotorquant: bool) -> int:
@@ -567,7 +602,8 @@ class Target:
         return self.end(state, logits_rows)
 
     def forward_stage(self, step: Step, logits_rows: torch.Tensor | None = None, *,
-                      boundary: PipelineBoundary | None = None) -> PipelineBoundary | torch.Tensor | None:
+                      boundary: PipelineBoundary | ExpandedPipelineBoundary | None = None
+                      ) -> PipelineBoundary | torch.Tensor | None:
         """Private eager TP4 stage. The caller matches Step identity and retires both stages' slots."""
         stage = self.w.stage
         if (stage is None or step.image is not None or step.expert_sample is not None
@@ -581,8 +617,10 @@ class Target:
                 raise ValueError("DeepSeek-V4.1 input stage accepts tokens and produces only the mHC boundary")
             state = self.begin(step)
         else:
-            if type(boundary) is not PipelineBoundary:
+            if type(boundary) not in (PipelineBoundary, ExpandedPipelineBoundary):
                 raise ValueError("DeepSeek-V4.1 output stage requires its incoming mHC boundary")
+            if isinstance(boundary, ExpandedPipelineBoundary) and boundary._producer is not None:
+                raise ValueError("DeepSeek-V4.1 requires receiver-owned expanded operands")
             state = self._resume_stage(step, boundary)
         self.layers(state, self.units)
         return state["boundary"] if stage.owns_input else self.end(state, logits_rows)
@@ -642,16 +680,23 @@ class Target:
                 "mix": None, "half": None, "next": 0, "result": None, "valid": valid,
                 "image": step.image, "shard": shard}
 
-    def _resume_stage(self, step: Step, boundary: PipelineBoundary):
-        from .kernels.mhc_fused import hc_transition
-
+    def _resume_stage(self, step: Step, boundary: PipelineBoundary | ExpandedPipelineBoundary):
         tokens = step.ids.shape[0]
         shard = Shard.of(tokens, self.w.rank, self.w.tp) if tokens >= SP_MIN else None
         rows = tokens if shard is None else shard.rows
-        hidden, y, pre, post, comb = boundary.take(self.w.rank, tokens, rows, self.device)
         first = self.w.layers[0]
-        inputs, mix = hc_transition(hidden, y, post, comb, pre, first.attn_norm,
-                                    first.hc["attn_fn"], first.hc["attn_scale"], first.hc["attn_base"])
+        next_mix = (first.attn_norm, first.hc["attn_fn"], first.hc["attn_scale"], first.hc["attn_base"])
+        operands = boundary.take(self.w.rank, tokens, rows, self.device)
+        if isinstance(boundary, ExpandedPipelineBoundary):
+            from .kernels.mhc_fused import resume_expanded_pipeline
+
+            hidden, pre = operands
+            inputs, mix = resume_expanded_pipeline(hidden, pre, *next_mix)
+        else:
+            from .kernels.mhc_fused import hc_transition
+
+            hidden, y, pre, post, comb = operands
+            inputs, mix = hc_transition(hidden, y, post, comb, pre, *next_mix)
         state = self._initial_state(step, hidden, pre, None, step.valid, shard)
         state["mix"] = (inputs if shard is None else self.c.gather_rows(inputs, shard), mix)
         return state
