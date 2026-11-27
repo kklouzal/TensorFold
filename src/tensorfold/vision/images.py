@@ -35,9 +35,13 @@ class ImageLimits:
     max_url_chars: int = 4096
     max_visual_tokens: int = 4096        # the tokens a request's images share (CUDA Qwen: --vision-image-tokens)
 
+    max_source_pixels: int | None = None  # opt in to resizing before retaining decoded RGB
+
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:
             value = getattr(self, name)
+            if name == "max_source_pixels" and value is None:
+                continue
             if (not isinstance(value, (int, float)) or isinstance(value, bool)
                     or not math.isfinite(value) or value < 0 or (name != "max_redirects" and value == 0)):
                 raise ValueError(f"{name} must be finite and positive, except zero redirects")
@@ -227,14 +231,30 @@ def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int
             warnings.simplefilter("error", image.DecompressionBombWarning)
             with image.open(io.BytesIO(data), formats=_FORMATS) as source:
                 width, height = source.size
-                if (min(width, height) <= 0 or max(width, height) > limits.max_dimension
-                        or width * height > min(limits.max_pixels, remaining_pixels)):
-                    raise ImageInputError("image dimensions exceed the decoded pixel limit")
+                pixels = width * height
+                if min(width, height) <= 0:
+                    raise ImageInputError("image dimensions must be positive")
+                if limits.max_source_pixels is not None and pixels > limits.max_source_pixels:
+                    raise ImageInputError("image dimensions exceed the decoded pixel limit at source resolution")
+                resize = max(width, height) > limits.max_dimension or pixels > limits.max_pixels
+                if resize:
+                    if limits.max_source_pixels is None:
+                        raise ImageInputError("image dimensions exceed the decoded pixel limit")
+                    scale = min(limits.max_dimension / max(width, height), math.sqrt(limits.max_pixels / pixels))
+                    target = max(1, int(width * scale)), max(1, int(height * scale))
+                else:
+                    target = width, height
+                if target[0] * target[1] > remaining_pixels:
+                    raise ImageInputError("image dimensions exceed the decoded pixel limit for the full message history")
                 if getattr(source, "n_frames", 1) != 1:
                     raise ImageInputError("animated and multipage images are unsupported; send a single frame")
                 source.verify()
             with image.open(io.BytesIO(data), formats=_FORMATS) as source:
+                if resize and source.format == "JPEG":
+                    source.draft(None, target)
                 source.load()
+                if resize and source.getexif().get(274) in (5, 6, 7, 8):
+                    target = target[::-1]
                 oriented = image_ops.exif_transpose(source)
                 if "A" in oriented.getbands() or "transparency" in oriented.info:
                     rgba = oriented.convert("RGBA")
@@ -242,6 +262,8 @@ def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int
                     rgb.paste(rgba, mask=rgba.getchannel("A"))
                 else:
                     rgb = oriented.convert("RGB")
+                if resize:
+                    rgb = rgb.resize(target, image.Resampling.LANCZOS)
                 return ImageInput(rgb.width, rgb.height, rgb.tobytes(), detail)
     except ImageInputError:
         raise

@@ -101,6 +101,9 @@ then governs how many images fit alongside the existing upload, pixel and contex
 limits. With `--vision-image-tokens 0`, image positions, text and the reply share
 the full context window. Image preprocessing still applies the checkpoint's per-image
 geometry.
+For DeepSeek-V4.1 CUDA, Pillow downsizes inputs above 16 Mi pixels or 8,192 pixels per side.
+Source images may contain up to 64 Mi pixels. The full request history may contain up to 128 Mi
+decoded pixels after resizing. These are server memory limits independent of the visual-token budget.
 
 The count includes **all images in the submitted message history**, including images from earlier turns
 and tool results, in tool messages or sent as user image parts. Reading images one at a time can therefore

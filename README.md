@@ -534,6 +534,8 @@ FP8 prefill, checkpoint-native low-precision activation math, weight quantizatio
 
 Image input requires the `vision` extra in a source installation. The API accepts text/image parts; the E2B CUDA integration adds timestamped video and user `input_audio` parts. The CUDA Harness reports capabilities supported by the loaded frontend, including audio input for E2B. See [vision contracts and qualification](docs/vision.md) and the [Harness/deployment guide](deploy/gb10/README.md). Enabling vision can add workspace and reduce the room available for experts or context.
 
+DeepSeek-V4.1 CUDA uses Pillow to downscale oversized still images. Its decoded history budget is 128 Mi pixels after resizing. See the [image input recipe](docs/recipes/deepseek-v41-v100.md#image-input---vision) for the source and output bounds.
+
 ### Additional CUDA options
 
 These options are described with their evidence in the hardware and development

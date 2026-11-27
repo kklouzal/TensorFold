@@ -460,3 +460,25 @@ def test_serve_admits_vision_for_deepseek_v41():
     assert validate_vision_config(raw, "deepseek_v41") is raw["vision_config"]
     with pytest.raises(ValueError):
         validate_vision_config(dict(raw, image_token_id=7), "deepseek_v41")
+
+
+@pytest.mark.parametrize("format", ["PNG", "JPEG", "WEBP"])
+def test_deepseek_ingest_resizes_and_charges_the_retained_pixels(format):
+    from dataclasses import replace
+    from io import BytesIO
+
+    from PIL import Image
+    from tensorfold.vision.images import ImageInputError, _decode
+
+    limits = replace(V.Frontend.image_limits, max_dimension=64, max_pixels=2048, max_source_pixels=8192)
+    data = BytesIO()
+    image = Image.new("RGB", (128, 48), "red")
+    exif = image.getexif()
+    exif[274] = 6
+    image.save(data, format=format, exif=exif)
+    decoded = _decode(data.getvalue(), "auto", limits, 1536)
+    assert (decoded.width, decoded.height, len(decoded.pixels)) == (24, 64, 4608)
+    with pytest.raises(ImageInputError, match="full message history"):
+        _decode(data.getvalue(), "auto", limits, 1535)
+    with pytest.raises(ImageInputError, match="decoded pixel limit"):
+        _decode(data.getvalue(), "auto", replace(limits, max_source_pixels=6143), 8192)

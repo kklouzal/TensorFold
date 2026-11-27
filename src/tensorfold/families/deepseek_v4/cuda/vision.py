@@ -42,7 +42,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from tensorfold.vision.images import DEFAULT_LIMITS, ImageInput
+from tensorfold.vision.images import DEFAULT_LIMITS, ImageInput, ImageLimits
 
 IMAGE_TOKEN_ID = 129264
 IMAGE_PLACEHOLDER = "<｜deepseek_image｜>"
@@ -243,6 +243,7 @@ class Frontend:
 
     videos = False
     audio = False
+    image_limits = ImageLimits(max_total_pixels=128 * 1024 * 1024, max_source_pixels=64 * 1024 * 1024)
 
     def __init__(self, model_dir, *, allow_urls: bool = False) -> None:
         from tensorfold.token_metadata import load_tokenizer
