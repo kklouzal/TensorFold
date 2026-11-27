@@ -61,6 +61,24 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
         plan(fits(1, 8, 1) - 1, 32)
 
 
+def test_pool_grows_with_lowest_free_pages_and_keeps_live_page_order():
+    pool = _target(pages=8, rotorquant=True).pool
+    assert pool.attach(0, 128) == [0, 1]
+    live = pool.attach(1, 128)
+    assert live == [2, 3]
+    pool.detach(0)
+    assert pool.attach(1, 321) == [2, 3, 0, 1, 4, 5]
+    assert pool.attach(1, 64) == [2, 3, 0, 1, 4, 5]
+    with pytest.raises(MemoryError, match="3 more pages needed, 2 free"):
+        pool.attach(2, 129)
+    assert pool.attach(2, 128) == [6, 7]
+    pool.detach(1)
+    pool.detach(1)
+    pool.detach(2)
+    assert pool.free == list(range(7, -1, -1))
+    assert not pool.owned
+
+
 def _fill(target, slot, seed):
     g = torch.Generator().manual_seed(seed)
     for ring in target.pool.rings:

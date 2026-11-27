@@ -123,17 +123,26 @@ class Pool:
         return self.layout.bytes_per_token
 
     def attach(self, slot: int, tokens: int) -> list[int]:
+        """Return the current page table for immediate use before the next pool mutation."""
         need = -(-tokens // BLOCK)
         have = self.owned.setdefault(slot, [])
-        if need > len(have) + len(self.free):
-            raise MemoryError(f"KV pool exhausted: {need - len(have)} more pages needed, {len(self.free)} free")
-        while len(have) < need:
-            have.append(self.free.pop())
+        extra = need - len(have)
+        if extra > len(self.free):
+            raise MemoryError(f"KV pool exhausted: {extra} more pages needed, {len(self.free)} free")
+        if extra > 0:
+            # The free list is descending. Reverse its suffix to preserve the
+            # original lowest-first physical assignment without per-page dispatch.
+            updated = have.copy()
+            updated.extend(reversed(self.free[-extra:]))
+            # Prepare the replacement before reducing the free list. Publishing
+            # it replaces an existing dictionary value without allocating.
+            del self.free[-extra:]
+            self.owned[slot] = have = updated
         return have
 
     def detach(self, slot: int) -> None:
-        for page in reversed(self.owned.pop(slot, [])):
-            self.free.append(page)
+        self.free.extend(reversed(self.owned.get(slot, ())))
+        self.owned.pop(slot, None)
         self.free.sort(reverse=True)
 
     def reset_ring(self, slot: int) -> None:
