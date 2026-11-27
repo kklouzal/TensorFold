@@ -182,6 +182,9 @@ def test_shared_window_counts_expanded_media_text_and_reply_together(tmp_path):
     assert len(prepared.vision.frames) == 23
     with pytest.raises(ContextLengthError, match="4234 tokens.*4 reply tokens"):
         app.prepare(dict(body, max_tokens=4), True)
+    app.context_window = app.engine.context_window = 4233
+    with pytest.raises(ContextLengthError, match="expanded image prompt"):
+        app.prepare(body, True)
 
 
 def _span(frame):

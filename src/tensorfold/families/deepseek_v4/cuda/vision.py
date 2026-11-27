@@ -42,6 +42,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from tensorfold.server.errors import CONTEXT_LIMIT
 from tensorfold.vision.images import ImageInput, ImageLimits
 
 IMAGE_TOKEN_ID = 129264
@@ -268,7 +269,8 @@ class Frontend:
             plan = plan_image_grid(image.width, image.height)
             visual += num_image_tokens(*plan[:2])
             if text_tokens + visual > context:
-                raise ValueError(f"context length exceeds {context} tokens after image expansion")
+                raise ValueError(f"{CONTEXT_LIMIT} {context} tokens. The expanded image prompt has at least "
+                                 f"{text_tokens + visual} tokens.")
             frames.append(_preprocess(image, plan, compact=True))
             del image
         return expand_placeholders(tokens, frames)
