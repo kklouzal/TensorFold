@@ -199,7 +199,7 @@ def execute(body, capture, peers):
     return value, graph
 
 
-def run_target(rank, model, output, workload, world, local, order, peers, stage, etp):
+def run_target(rank, model, output, workload, world, local, order, peers, stage, etp, layer5_replay=False):
     import torch
 
     from tensorfold.families.gemma4.sm70 import target as T, weights as W
@@ -214,6 +214,11 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
         end = max(start + frame.width for frame in workload
                   for owner, start in zip(frame.slots, frame.starts, strict=True) if owner == slot)
         target.pool.attach(slot, -(-end // T.CHUNK) * T.CHUNK)
+    layer5 = None
+    if layer5_replay and rank == 0 and stage is not None:
+        from gemma4_local_pipeline_layer5_attention import PackedAttentionReplay
+
+        layer5 = PackedAttentionReplay(target, output, tensor_bytes, write_json)
     records = []
     torch.cuda.synchronize()
     order.wait()
@@ -236,6 +241,8 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
             def body():
                 return target.forward_boundary(inputs, layout, prompt=prompt)[0]
 
+            if layer5 is not None and frame.graph:
+                body = layer5.first_eager(body, frame, layout)
             residual, graph = execute(body, frame.graph, peers)
             if (tuple(residual.shape) != (layout.rows, HIDDEN) or not residual.is_contiguous()
                     or residual.dtype != torch.float32 or not residual.isfinite().all()):
@@ -260,6 +267,8 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
         del graph, residual
         order.wait()
         records.append(report)
+    if layer5 is not None:
+        layer5.replay()
     module = Path(target.ext.__file__).resolve(strict=True)
     inode = module.stat().st_ino
     if not any(line.endswith(" " + str(module)) and "x" in line.split()[1] and int(line.split()[4]) == inode
@@ -272,7 +281,7 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
             "native_sha256": digest(module), "native_file": module.name}
 
 
-def worker(rank, model, output, workload, port, order, stage_peers, etp):
+def worker(rank, model, output, workload, port, order, stage_peers, etp, layer5_replay=False):
     import torch
 
     from tensorfold.cleanup import raise_failures
@@ -295,7 +304,8 @@ def worker(rank, model, output, workload, port, order, stage_peers, etp):
             stage = LocalPipelineStage(rank // 4)
             local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl",
                               timeout_s=240, row_reduce=True, fp32_rows=True)
-            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index], stage, etp)
+            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index],
+                             stage, etp, layer5_replay)
             torch.cuda.synchronize()
             gc.collect()
             order.wait()
@@ -388,7 +398,11 @@ def main():
     parser.add_argument("--source", required=True, help="Commit attested by the surrounding sealed source capsule")
     parser.add_argument("--port", type=int, required=True, help="First of three reserved loopback rendezvous ports")
     parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4, help="Expert tensor degree in both roles")
+    parser.add_argument("--layer5-attention-replay", action="store_true",
+                        help="Private ETP2 rank-zero native attention witness for the original packed tail")
     args = parser.parse_args()
+    if args.layer5_attention_replay and args.etp != 2:
+        raise ValueError("the layer-five attention witness requires ETP2")
     if not re.fullmatch(r"[0-9a-f]{40}", args.source) or not 1024 <= args.port <= 65533:
         raise ValueError("requires the exact source receipt and three typed loopback ports")
     model = args.model.resolve(strict=True)
@@ -411,7 +425,8 @@ def main():
     context = torch.multiprocessing.get_context("spawn")
     order = context.Barrier(8, timeout=360)
     stage_peers = tuple(context.Barrier(4, timeout=360) for _ in range(2))
-    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers, args.etp), nprocs=8)
+    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers, args.etp,
+                                         args.layer5_attention_replay), nprocs=8)
     write_json(output / "report.json", {"source": args.source, "tapes": TAPES_SHA, "model_revision": MODEL,
                                       "topology": "ordinary TP8 and serial two-stage TP4, same source", "etp": args.etp,
                                       "scope": "finite target logits and wire diagnostics, no serving or PPL qualification",
