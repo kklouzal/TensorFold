@@ -727,7 +727,7 @@ def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     image_id = tok.token_to_id(native.IMAGE_PLACEHOLDER)
     monkeypatch.setattr(V, "IMAGE_TOKEN_ID", image_id)
     engine = Scripted(load_tokenizer(model_dir))
-    engine.vision = V.Frontend(model_dir)
+    engine.vision = V.Frontend(model_dir, context_window=1_048_576)
     app = App(engine, model_dir, "ds41")
 
     def url(color):
