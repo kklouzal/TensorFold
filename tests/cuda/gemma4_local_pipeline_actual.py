@@ -171,14 +171,14 @@ def execute(body, capture, peers):
     return value, graph
 
 
-def run_target(rank, model, output, workload, world, local, order, peers, stage):
+def run_target(rank, model, output, workload, world, local, order, peers, stage, etp):
     import torch
 
     from tensorfold.families.gemma4.sm70 import target as T, weights as W
 
     tp = 8 if stage is None else 4
     comm = world if stage is None else local
-    weights = W.load(model, rank % tp, world=tp, device=comm.device, expert_tensor_parallel_size=4, stage=stage)
+    weights = W.load(model, rank % tp, world=tp, device=comm.device, expert_tensor_parallel_size=etp, stage=stage)
     if (weights.config.hidden, weights.config.vocab, weights.config.layers) != (HIDDEN, VOCAB, 30):
         raise ValueError("wrong full Gemma geometry")
     target = T.Target(weights, comm, context=CONTEXT, slots=3, kv_format=KV)
@@ -239,11 +239,12 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage)
         raise ValueError("target kernel image is not mapped executable")
     return {"frames": records, "pool_token_bytes": target.pool.token_bytes(), "capacities": target.pool.capacity,
             "target_weight_bytes": weights.nbytes(), "owned_layers": list(range(30) if stage is None else stage.layer_ids),
+            "expert_geometry": [weights.expert_first, weights.expert_count, weights.expert_width],
             "target_source_sha256": digest(Path(T.__file__)), "loader_source_sha256": digest(Path(W.__file__)),
             "native_sha256": digest(module), "native_file": module.name}
 
 
-def worker(rank, model, output, workload, port, order, stage_peers):
+def worker(rank, model, output, workload, port, order, stage_peers, etp):
     import torch
 
     from tensorfold.cleanup import raise_failures
@@ -257,7 +258,7 @@ def worker(rank, model, output, workload, port, order, stage_peers):
         with torch.inference_mode():
             world = open_comm(rank, 8, "127.0.0.1", port, backend="nccl", timeout_s=240,
                               row_reduce=True, fp32_rows=True)
-            stock = run_target(rank, model, output, workload, world, None, order, order, None)
+            stock = run_target(rank, model, output, workload, world, None, order, order, None, etp)
             # Target/Pool form a cycle. Drain work and retire the reference's model before loading TP4.
             torch.cuda.synchronize()
             gc.collect()
@@ -266,7 +267,7 @@ def worker(rank, model, output, workload, port, order, stage_peers):
             stage = LocalPipelineStage(rank // 4)
             local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl",
                               timeout_s=240, row_reduce=True, fp32_rows=True)
-            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index], stage)
+            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index], stage, etp)
             torch.cuda.synchronize()
             gc.collect()
             order.wait()
@@ -283,7 +284,7 @@ def worker(rank, model, output, workload, port, order, stage_peers):
     write_json(output / f"rank-{rank}.json", {"rank": rank, "stage": rank // 4, "tp8": stock, "pp2": pp2})
 
 
-def compare(output, workload):
+def compare(output, workload, etp):
     import torch
 
     ranks = [json.loads((output / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
@@ -291,11 +292,14 @@ def compare(output, workload):
         if (row["rank"], row["stage"]) != (rank, rank // 4):
             raise ValueError("rank receipts incomplete")
         first = 15 * (rank // 4)
-        for role, layers in (("tp8", range(30)), ("pp2", range(first, first + 15))):
+        for role, layers, tp in (("tp8", range(30), 8), ("pp2", range(first, first + 15), 4)):
             info = row[role]
             if (len(info["frames"]) != len(workload) or info["owned_layers"] != list(layers)
                     or info["capacities"] != [256, 768, 768]):
                 raise ValueError("rank receipt changed the matched frames, layers, or slots")
+            count = 128 * etp // tp
+            if info["expert_geometry"] != [rank % tp // etp * count, count, 704 // etp]:
+                raise ValueError("rank receipt changed the matched expert degree or rank slice")
     for field in ("target_source_sha256", "loader_source_sha256", "native_sha256"):
         if len({r[role][field] for r in ranks for role in ("tp8", "pp2")}) != 1:
             raise ValueError(f"{field} changed between the two paths")
@@ -356,6 +360,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source", required=True, help="Commit attested by the surrounding sealed source capsule")
     parser.add_argument("--port", type=int, required=True, help="First of three reserved loopback rendezvous ports")
+    parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4, help="Expert tensor degree in both roles")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.source) or not 1024 <= args.port <= 65533:
         raise ValueError("requires the exact source receipt and three typed loopback ports")
@@ -368,7 +373,7 @@ def main():
     write_json(output / "inputs.json", {"source": args.source, "model": str(model), "tokenizer": TOKENIZER_SHA,
                                       "checkpoint_config": digest(model / "config.json"),
                                       "fixture_sha256": digest(Path(__file__)),
-                                      "tapes": TAPES_SHA, "kv": KV, "context": CONTEXT,
+                                      "tapes": TAPES_SHA, "kv": KV, "context": CONTEXT, "etp": args.etp,
                                       "torch": str(torch.__version__), "torch_git": torch.version.git_version,
                                       "cuda": torch.version.cuda,
                                       "frames": [asdict(frame) for frame in workload], "hardware": hardware()})
@@ -379,11 +384,11 @@ def main():
     context = torch.multiprocessing.get_context("spawn")
     order = context.Barrier(8, timeout=360)
     stage_peers = tuple(context.Barrier(4, timeout=360) for _ in range(2))
-    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers), nprocs=8)
+    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers, args.etp), nprocs=8)
     write_json(output / "report.json", {"source": args.source, "tapes": TAPES_SHA, "model_revision": MODEL,
-                                      "topology": "ordinary TP8 and serial two-stage TP4, same source",
+                                      "topology": "ordinary TP8 and serial two-stage TP4, same source", "etp": args.etp,
                                       "scope": "finite target logits and wire diagnostics, no serving or PPL qualification",
-                                      "comparison": compare(output, workload)})
+                                      "comparison": compare(output, workload, args.etp)})
 
 
 if __name__ == "__main__":

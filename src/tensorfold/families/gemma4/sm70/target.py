@@ -20,7 +20,7 @@ import torch
 
 from tensorfold.cuda.sm70.gemma4_native import extension
 from ..cuda.weights import TAP_LAYERS
-from .weights import LOCAL_PIPELINE_LAYERS, LOCAL_PIPELINE_TP, LocalPipelineStage
+from .weights import EXPERT_DEGREES, LOCAL_PIPELINE_LAYERS, LOCAL_PIPELINE_TP, LocalPipelineStage, expert_slice
 
 DECODE_ROWS = 16
 PROMPT_ROWS = 1024          # default rows of one prompt forward (`serve --prefill-rows`; sliding ring = window + rows)
@@ -279,14 +279,20 @@ class Target:
                     or not 0 <= weights.rank < weights.world or comm is None
                     or (comm.rank, comm.world) != (weights.rank, weights.world)
                     or weights.config.layers != 2 * LOCAL_PIPELINE_LAYERS
-                    or (weights.expert_first, weights.expert_count, weights.expert_width) != (
-                        0, weights.config.experts, weights.config.moe_width // LOCAL_PIPELINE_TP)
                     or (weights.embed is not None) != stage.owns_input
                     or (weights.head is not None) != stage.owns_output
                     or (weights.norm is not None) != stage.owns_output
                     or tuple(layer.sliding for layer in weights.layers) != tuple(
                         weights.config.sliding(i) for i in stage.layer_ids)):
                 raise ValueError("Gemma 4 local pipeline target requires its stage-local TP4 weights and communicator")
+            loaded_experts = (weights.expert_first, weights.expert_count, weights.expert_width)
+            for degree in EXPERT_DEGREES:
+                first, count, _, width = expert_slice(weights.config.experts, weights.config.moe_width, weights.rank,
+                                                       degree, world=weights.world)
+                if loaded_experts == (first, count, width):
+                    break
+            else:
+                raise ValueError("Gemma 4 pipeline weights do not match a stage-local expert slice")
         endpoint = weights.embed if weights.embed is not None else weights.head
         self.device = endpoint.device
         if self.stage is not None:

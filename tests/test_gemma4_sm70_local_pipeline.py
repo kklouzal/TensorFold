@@ -31,7 +31,7 @@ def test_local_pipeline_stage_rejects_non_stage_indices(index):
     (4, 0, 4, None, "requires TP8"),
     (8, 0, 4, W.LocalPipelineStage(0), "requires one TP4"),
     (4, 4, 4, W.LocalPipelineStage(1), "local rank"),
-    (4, 0, 2, W.LocalPipelineStage(0), "requires ETP4"),
+    (4, 0, 3, W.LocalPipelineStage(0), "requires ETP1, ETP2 or ETP4"),
 ])
 def test_pipeline_loader_refuses_unsupported_topology_before_checkpoint(tmp_path, world, rank, etp, stage, error):
     with pytest.raises(ValueError, match=error):
@@ -39,7 +39,8 @@ def test_pipeline_loader_refuses_unsupported_topology_before_checkpoint(tmp_path
 
 
 @pytest.mark.parametrize("stage_index,rank", [(0, 0), (0, 3), (1, 1), (1, 2), (None, 5)])
-def test_local_pipeline_payload_reads_owned_layers_and_tied_vocabulary_bytes(stage_index, rank):
+@pytest.mark.parametrize("etp", [1, 2, 4])
+def test_local_pipeline_payload_reads_owned_layers_and_tied_vocabulary_bytes(stage_index, rank, etp):
     import torch
 
     c = SimpleNamespace(hidden=16, heads=16, kv_heads=8, global_kv_heads=2, head_dim=16, global_head_dim=16,
@@ -86,13 +87,16 @@ def test_local_pipeline_payload_reads_owned_layers_and_tied_vocabulary_bytes(sta
     stage = W.LocalPipelineStage(stage_index) if stage_index is not None else None
     world = 8 if stage is None else 4
     layer_ids = range(30) if stage is None else stage.layer_ids
-    local_experts = c.experts // (world // 4)
-    got = W._load_rank(reader, {}, c, rank, world, 4, stage, torch.device("cpu"))
+    local_experts, local_width = c.experts * etp // world, c.moe_width // etp
+    first_expert = rank // etp * local_experts
+    got = W._load_rank(reader, {}, c, rank, world, etp, stage, torch.device("cpu"))
     assert got.config is c and got.stage is stage and len(got.layers) == len(layer_ids)
     assert (got.world, got.rank, got.expert_first, got.expert_count, got.expert_width) == (
-        world, rank, rank // 4 * local_experts, local_experts, 16)
+        world, rank, first_expert, local_experts, local_width)
     assert {int(name.split(".layers.", 1)[1].split(".", 1)[0])
             for name in calls if ".layers." in name} == set(layer_ids)
+    assert {int(name.split(".experts.", 1)[1].split(".", 1)[0])
+            for name in calls if ".experts." in name} == set(range(first_expert, first_expert + local_experts))
     if stage is None:
         shard = c.vocab // world
         assert got.embed is tensor and got.norm is not None and spans == []
@@ -122,8 +126,15 @@ def test_local_pipeline_payload_reads_owned_layers_and_tied_vocabulary_bytes(sta
         assert torch.equal(layer.qkv.codes, expected)
         assert torch.equal(layer.o.codes, code("o_proj", c.hidden, c.heads * 16)[:,
                                          rank * q_rows // 2:(rank + 1) * q_rows // 2])
-        assert layer.experts_gate_up.codes.shape == (local_experts, 32, 8)
-        assert layer.experts_down.codes.shape == (local_experts, 16, 8)
+        gate = code("gate_proj", c.moe_width, c.hidden)
+        up = code("up_proj", c.moe_width, c.hidden)
+        down = code("down_proj", c.hidden, c.moe_width)
+        lane_start = rank % etp * local_width
+        lane = slice(lane_start, lane_start + local_width)
+        column_lane = slice(lane.start // 2, lane.stop // 2)
+        expected_gate_up = torch.cat([gate[lane], up[lane]])
+        assert torch.equal(layer.experts_gate_up.codes, expected_gate_up.expand(local_experts, -1, -1))
+        assert torch.equal(layer.experts_down.codes, down[:, column_lane].expand(local_experts, -1, -1))
 
 
 @pytest.mark.parametrize("defect", ["misindexed", "duplicate"])
@@ -154,7 +165,7 @@ def test_local_pipeline_refuses_the_wrong_authoritative_shard(tmp_path, monkeypa
     assert retired == [True]
 
 
-def _stage_target(monkeypatch, index):
+def _stage_target(monkeypatch, index, etp=4):
     import torch
     from tensorfold.families.gemma4.sm70 import target as T
 
@@ -167,8 +178,9 @@ def _stage_target(monkeypatch, index):
     stage = W.LocalPipelineStage(index)
     layers = [SimpleNamespace(sliding=sliding(i), norms={"input": object()}) for i in stage.layer_ids]
     endpoint = torch.empty(4, c.hidden, dtype=torch.bfloat16)
+    count = c.experts * etp // 4
     weights = SimpleNamespace(config=c, stage=stage, rank=1, world=4, layers=layers,
-                              expert_first=0, expert_count=128, expert_width=176,
+                              expert_first=1 // etp * count, expert_count=count, expert_width=c.moe_width // etp,
                               embed=endpoint if stage.owns_input else None,
                               head=endpoint if stage.owns_output else None,
                               norm=object() if stage.owns_output else None)
@@ -177,6 +189,14 @@ def _stage_target(monkeypatch, index):
     monkeypatch.setattr(T, "AllReduce", lambda _: None)
     target = T.Target(weights, comm, context=512, slots=2, prompt_rows=256, kv_format="rotorquant-iso64-norm4-h64")
     return T, target
+
+
+@pytest.mark.parametrize("etp", [1, 2, 4])
+def test_target_admits_each_matched_stage_expert_slice_only(monkeypatch, etp):
+    T, target = _stage_target(monkeypatch, 1, etp)
+    target.w.expert_first += 1
+    with pytest.raises(ValueError, match="stage-local expert slice"):
+        T.Target(target.w, target.comm, context=512)
 
 
 @pytest.mark.parametrize("wrong", ["communicator", "current_cuda_device"])

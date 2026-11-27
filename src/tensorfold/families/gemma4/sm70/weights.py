@@ -165,14 +165,10 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
     if stage is None:
         if world != WORLD or not 0 <= rank < world:
             raise ValueError("Gemma 4 SM70 provider requires TP8 ranks 0..7")
-        etp = checked_etp(expert_tensor_parallel_size)
-    else:
-        if (type(stage) is not LocalPipelineStage or type(world) is not int or world != LOCAL_PIPELINE_TP
-                or type(rank) is not int or not 0 <= rank < world):
-            raise ValueError("Gemma 4 local pipeline requires one TP4 stage and local rank 0..3")
-        etp = checked_etp(expert_tensor_parallel_size)
-        if etp != LOCAL_PIPELINE_TP:
-            raise ValueError("Gemma 4 local pipeline requires ETP4")
+    elif (type(stage) is not LocalPipelineStage or type(world) is not int or world != LOCAL_PIPELINE_TP
+          or type(rank) is not int or not 0 <= rank < world):
+        raise ValueError("Gemma 4 local pipeline requires one TP4 stage and local rank 0..3")
+    etp = checked_etp(expert_tensor_parallel_size)
     root = Path(model_dir)
     raw = read_config(root)
     index = read_json(root, "model.safetensors.index.json")
