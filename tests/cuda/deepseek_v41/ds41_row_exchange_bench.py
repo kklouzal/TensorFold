@@ -57,6 +57,33 @@ def mapped_symbol(function):
     raise RuntimeError("NCCL symbol did not map executable bytes")
 
 
+def executable_module(path):
+    require(path == path.resolve(strict=True), "small-gather extension path is aliased")
+    info = path.stat()
+    require(stat.S_ISREG(info.st_mode), "small-gather provider is not a regular DSO")
+    mapped = set()
+    for line in Path("/proc/self/maps").read_text().splitlines():
+        row = line.split(maxsplit=5)
+        if len(row) == 6 and row[5] == str(path) and "x" in row[1] and int(row[4]) == info.st_ino:
+            mapped.add(row[3])
+    require(len(mapped) == 1, "stock small-gather provider has no owned executable mapping")
+    return {"mapped_path":str(path),"mapped_inode":info.st_ino,"stat_device":info.st_dev,
+            "maps_device":mapped.pop(),"bytes":info.st_size}
+
+
+def stock_mailbox(comm):
+    from tensorfold.cuda.small_gather import _bus, extension
+
+    active = comm.small_gather
+    require(active is not None and type(comm.small_gather_bytes) is int and comm.small_gather_bytes == CUTOFF,
+            "production stock small-gather mailbox did not activate at its exact cutoff")
+    module = extension()
+    require(type(active) is module.SmallGather and module.SmallGather.max_capacity == CUTOFF,
+            "wrong active stock SmallGather provider or ABI")
+    return {"pci":list(_bus(active.pci_bus_id())),"cutoff_bytes":comm.small_gather_bytes,
+            "library":executable_module(Path(module.__file__))}
+
+
 def alltoall_provider(comm, version):
     get = comm.lib.ncclGetVersion
     get.argtypes = [ctypes.POINTER(ctypes.c_int)]
@@ -69,7 +96,10 @@ def alltoall_provider(comm, version):
                          ctypes.c_void_p, ctypes.c_void_p]
     function.restype = ctypes.c_int
     mapped = mapped_symbol(function)
-    require(mapped == mapped_symbol(get), "NCCL communicator and collectives resolve to different DSOs")
+    symbols = ("ncclCommInitRank", "ncclAllGather", "ncclSend", "ncclRecv", "ncclGroupStart", "ncclGroupEnd")
+    require(mapped == mapped_symbol(get)
+            and all(mapped == mapped_symbol(getattr(comm.lib,name)) for name in symbols),
+            "NCCL communicator and collectives resolve to different DSOs")
     if comm.rank == 0:
         fd = os.open(mapped["mapped_path"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as source:
@@ -99,7 +129,7 @@ def all_to_all(torch, comm, function, send, recv):
         comm._check(function(send.data_ptr(), recv.data_ptr(), send[0].numel(), _DTYPES[send.dtype], comm.comm, stream))
 
 
-def packet(torch, identity, source, tokens):
+def packet(torch, identity, source, tokens, visit=0):
     """FP16 payload with injective row/source tags and explicit signed zeros."""
     active = identity < tokens
     device = identity.device
@@ -107,13 +137,14 @@ def packet(torch, identity, source, tokens):
     h = torch.arange(HEADS,device=device)[None,:,None]
     d = torch.arange(128,device=device)[None,None,:]
     q = (((i*37 + h*79 + d*11 + source*123) & 1023) | 0x3400).to(torch.int16)
-    q[:,0,0] = 0x3800 + source
+    tag = 0x3800 + source + (visit << 3)
+    q[:,0,0] = tag
     q[:,0,1] = (identity & 1023) | 0x3400
     q[:,0,2] = (identity >> 10) | 0x3400
     q[:,1,0] = -32768
     q[:,2,0] = 0
     zero = torch.where(((identity + source) & 1) != 0, -32768, 0)
-    w = torch.stack((torch.full_like(identity,0x3800+source), (identity & 1023)|0x3400,
+    w = torch.stack((torch.full_like(identity,tag), (identity & 1023)|0x3400,
                      (identity >> 10)|0x3400, zero),dim=1).to(torch.int16)
     q[~active] = 0
     w[~active] = 0
@@ -195,21 +226,28 @@ def tied_selection(torch, q, w, identity, tokens, ratio):
     ops.index_topk(out,combined,positions,valid,ratio,512)
     choices = torch.arange(512,dtype=torch.int32,device=q.device)[None,:]
     expected = torch.where(valid[:,None] & (choices < (positions[:,None]+1)//ratio),choices,-1)
+    raw = combined.view(torch.int16)
     require(torch.equal(out,expected) and torch.isfinite(combined).all()
-            and torch.equal(combined,combined[:,:1].expand_as(combined)),
-            "lost exact causal tie ordering or padded-row contract")
-    return out,combined.view(torch.int16)
+            and torch.equal(combined,combined[:,:1].expand_as(combined))
+            and torch.all(combined[valid] > 0) and torch.all(raw[~valid] == 0),
+            "lost a positive live tie, exact causal ordering or zero padding")
+    return out,raw
+
+
+def verify_packets(torch, device, rank, tokens, visit, observed):
+    identity = torch.tensor(rows(tokens,rank),device=device,dtype=torch.int64)
+    sources = [packet(torch,identity,peer,tokens,visit) for peer in range(WORLD)]
+    expect = tuple(torch.cat(tuple(source[i] for source in sources),dim=1) for i in range(2))
+    for actual,expected in zip(observed,expect,strict=True):
+        require(torch.equal(actual.view(torch.int16),expected.view(torch.int16)),
+                "wrong visit, rank, head, row or signed-zero bits")
+    return identity,expect
 
 
 def check_case(torch, comm, function, method, tokens, q, w, stream):
-    gd = comm.device
-    identity = torch.tensor(rows(tokens,comm.rank),device=gd,dtype=torch.int64)
-    origin = [packet(torch,identity,rank,tokens) for rank in range(WORLD)]
-    expect = tuple(torch.cat(tuple(rank[i] for rank in origin),dim=1) for i in range(2))
     operands = exchange(torch,comm,function,method,q,w)
     stream.synchronize()
-    for actual,expected in zip(operands,expect,strict=True):
-        require(torch.equal(actual.view(torch.int16),expected.view(torch.int16)), "wrong rank/head/row or signed-zero bits")
+    identity,expect = verify_packets(torch,comm.device,comm.rank,tokens,0,operands)
     if tokens == 257:
         for ratio in (1,2):
             got = tied_selection(torch,*operands,identity,tokens,ratio)
@@ -241,8 +279,7 @@ def timed(torch, comm, function, method, q, w, stream, *, profile=False):
     if profile:
         intervals = [a.elapsed_time(b) for a, b in zip(marks[:-1], marks[1:], strict=True)]
         report["cuda_phase_ms"] = [sum(intervals[phase::3]) for phase in range(3)]
-    del value
-    return report
+    return report,value
 
 
 def worker(rank, out, port, version, blocks):
@@ -258,9 +295,22 @@ def worker(rank, out, port, version, blocks):
     errors = []
     try:
         comm = open_comm(rank,WORLD,"127.0.0.1",port,backend="nccl",timeout_s=90)
+        mailbox = stock_mailbox(comm)
         function,library = alltoall_provider(comm,version)
         stream = torch.cuda.Stream(device=comm.device)
         samples, profiles = [], []
+        visit = 0
+
+        def sample(tokens, method, tag, *, profile=False):
+            nonlocal visit
+            visit += 1
+            q,w = packet(torch,torch.arange(tokens,device=comm.device),rank,tokens,visit)
+            stream.synchronize()
+            comm.ready(tag,every=2,timeout=90)
+            report,value = timed(torch,comm,function,method,q,w,stream,profile=profile)
+            verify_packets(torch,comm.device,rank,tokens,visit,value)
+            return {"tokens":tokens,"method":method,"validated_visit":visit,**report}
+
         with torch.inference_mode(), torch.cuda.stream(stream):
             for tokens in TOKENS:
                 q,w = packet(torch,torch.arange(tokens,device=comm.device),rank,tokens)
@@ -277,15 +327,12 @@ def worker(rank, out, port, version, blocks):
                 for block in range(blocks):
                     order = tuple(ORDER[(i+block)%len(ORDER)] for i in range(len(ORDER)))
                     for offset,method in enumerate(order):
-                        comm.ready(f"rows-{tokens}-{block}-{offset}",every=2,timeout=90)
-                        sample = timed(torch,comm,function,method,q,w,stream)
-                        samples.append({"tokens":tokens,"block":block,"offset":offset,"method":method,**sample})
+                        measured = sample(tokens,method,f"rows-{tokens}-{block}-{offset}")
+                        samples.append({"block":block,"offset":offset,**measured})
                 for method in METHODS:
-                    comm.ready(f"profile-{tokens}-{method}",every=2,timeout=90)
-                    sample = timed(torch,comm,function,method,q,w,stream,profile=True)
-                    profiles.append({"tokens":tokens,"method":method,**sample})
+                    profiles.append(sample(tokens,method,f"profile-{tokens}-{method}",profile=True))
         receipt = {"rank":rank,"pid":os.getpid(),"library":library,
-                   "stock_small_bytes":comm.small_gather_bytes,
+                   "stock_mailbox":mailbox,
                    "stock_transports":[{"tokens":tokens,"q":"small" if WORLD*len(rows(tokens,rank))*1024
                                                             <= comm.small_gather_bytes else "nccl",
                                          "w":"small" if WORLD*len(rows(tokens,rank))*8
@@ -334,8 +381,12 @@ def main():
     names = set(data[0]["library"])-{"sha256"}
     require(all(all(receipt["library"][key] == data[0]["library"][key] for key in names) for receipt in data),
             "ranks loaded different NCCL incarnations")
-    require(all(receipt["stock_transports"] == data[0]["stock_transports"] for receipt in data),
-            "physical stock backend differs across ranks")
+    expected_transports = [{"tokens":tokens,"q":"small" if tokens <= 256 else "nccl","w":"small"} for tokens in TOKENS]
+    require(all(receipt["stock_transports"] == expected_transports for receipt in data)
+            and all(receipt["stock_mailbox"]["cutoff_bytes"] == CUTOFF
+                    and receipt["stock_mailbox"]["library"] == data[0]["stock_mailbox"]["library"] for receipt in data)
+            and len({tuple(receipt["stock_mailbox"]["pci"]) for receipt in data}) == WORLD,
+            "stock small-gather boundary, executable identity or physical rank cohort differs")
     expected = [(tokens,block,offset,ORDER[(offset+block)%len(ORDER)])
                 for tokens in TOKENS for block in range(args.blocks) for offset in range(len(ORDER))]
     require(all([(row["tokens"],row["block"],row["offset"],row["method"]) for row in rank["measured"]] == expected
@@ -347,6 +398,9 @@ def main():
     profile_order = [(tokens,method) for tokens in TOKENS for method in METHODS]
     require(all([(row["tokens"],row["method"]) for row in rank["profiles_outside_timing"]] == profile_order
                 for rank in data), "native profile chronology differs")
+    visits = list(range(1,len(expected)+len(profile_order)+1))
+    require(all(sorted(row["validated_visit"] for row in rank["measured"]+rank["profiles_outside_timing"]) == visits
+                for rank in data), "did not validate every exact timed/profiled visit")
     stop = []
     for visit in zip(*(rank["measured"] for rank in data),strict=True):
         source = visit[0]
