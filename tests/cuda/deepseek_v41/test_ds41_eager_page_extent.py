@@ -20,9 +20,33 @@ pytestmark = pytest.mark.skipif(
 NATIVE = 1_048_576
 WIDTH = NATIVE // BLOCK
 FIRST = ((2, 896, 127), (0, 1023, 1), (1, 62, 2), (3, 128, 1))
-PEER = ((0, 1024, 2),)
+PEER = ((4, 1024, 2),)
 CONTINUED = ((2, 1023, 129), (1, 64, 2))
 SHORT_CONTINUED = ((2, 1152, 9), (1, 66, 1))
+
+
+def page_maps():
+    # Reverse physical rows and give the three long grants distinct poison
+    # tail pages. The peer owns its own physical frames and history.
+    physical = {
+        0: list(range(19, 1, -1)), 1: [21, 20],
+        2: [*range(39, 21, -1), 43], 3: [42, 41, 40],
+        4: list(range(60, 43, -1)),
+    }
+    poison = {0: 1, 2: 61, 4: 62}
+    owned = {
+        slot: pages + [poison[slot]] * (WIDTH - len(pages)) if slot in poison else pages
+        for slot, pages in physical.items()
+    }
+    return physical, owned
+
+
+def assert_disjoint_peer(owned, paused, peer):
+    paused_slots = {slot for slot, _, _ in paused}
+    peer_slots = {slot for slot, _, _ in peer}
+    assert paused_slots.isdisjoint(peer_slots)
+    retained = {page for slot in paused_slots for page in owned[slot]}
+    assert retained.isdisjoint(page for slot in peer_slots for page in owned[slot])
 
 
 def planned_steps(owned, device, rotor):
@@ -34,7 +58,7 @@ def planned_steps(owned, device, rotor):
 
     engine.target = SimpleNamespace(device=device, pool=SimpleNamespace(owned=owned), rotor_cache=rotor,
                                     begin=lambda step: step, layers=layer)
-    engine.context, engine.slots = NATIVE, 5
+    engine.context, engine.slots = NATIVE, 6
     engine.expert_observer = engine.graphs = engine.part = engine.layer_marks = None
     engine.units = 2
     engine._end = lambda state, _rows: state
@@ -42,6 +66,7 @@ def planned_steps(owned, device, rotor):
     def begin(entries, stop=2):
         return engine._step(entries, [1] * sum(count for _, _, count in entries), [], stop=stop)
 
+    assert_disjoint_peer(owned, FIRST, PEER)
     assert begin(FIRST, stop=1) is None
     retained = engine.part[0]
     assert retained.block_table.shape == (4, 16)
@@ -70,16 +95,17 @@ def old_table(owned, entries, device):
 
 
 def warm_history(cache, ring, physical, rotor, layout, layer, device, generator):
-    counts = (1023, 62, 896)
+    histories = ((0, 1023), (1, 62), (2, 896), (4, 1024))
+    counts = [count for _, count in histories]
     offsets = [0]
     for count in counts:
         offsets.append(offsets[-1] + count)
     positions = torch.cat([torch.arange(count, device=device) for count in counts])
-    req = torch.repeat_interleave(torch.arange(3, dtype=torch.int32, device=device),
+    req = torch.repeat_interleave(torch.arange(len(histories), dtype=torch.int32, device=device),
                                   torch.tensor(counts, device=device))
     qsl = torch.tensor(offsets, dtype=torch.int32, device=device)
-    slots = torch.arange(3, dtype=torch.int32, device=device)
-    table = old_table(physical, ((0, 0, 0), (1, 0, 0), (2, 0, 0)), device)
+    slots = torch.tensor([slot for slot, _ in histories], dtype=torch.int32, device=device)
+    table = old_table(physical, [(slot, 0, count) for slot, count in histories], device)
     valid = torch.ones_like(positions, dtype=torch.bool)
     data = torch.randn((positions.numel(), 512), device=device, dtype=torch.float16, generator=generator) * 0.30
     wire = rotor.pack(data, valid, layer)
@@ -111,6 +137,23 @@ def expected_writes(cache, ring, step, physical, compressed, index_rows, window,
     return expected_cache, expected_ring
 
 
+def assert_ordered_selection(selected, valid):
+    assert torch.all(selected[~valid] == -1)
+    live = selected >= 0
+    assert torch.all(~live[:, 1:] | (live[:, :-1] & (selected[:, 1:] > selected[:, :-1])))
+
+
+def assert_live_output(output, valid):
+    assert torch.isfinite(output).all() and torch.all(output[~valid] == 0)
+    assert torch.all(torch.count_nonzero(output[valid].flatten(1), dim=1) > 0)
+
+
+def assert_single_key_response(blank, changed):
+    assert torch.isfinite(changed).all()
+    assert torch.count_nonzero(blank) == 0 and torch.count_nonzero(changed[0]) > 0
+    assert torch.equal(blank[1:].view(torch.int16), changed[1:].view(torch.int16))
+
+
 @pytest.mark.parametrize("ratio,layer", [(1, 20), (2, 2)])
 def test_native_eager_page_extent_keeps_packed_history_and_attention_exact(ratio, layer):
     device = torch.device("cuda")
@@ -119,24 +162,16 @@ def test_native_eager_page_extent_keeps_packed_history_and_attention_exact(ratio
     def normal(*shape):
         return torch.randn(shape, device=device, dtype=torch.float16, generator=gen) * 0.25
 
-    # Reverse the physical frame order to expose logical/physical address
-    # errors. Zero is the old pad ID; one is a poison sink for unused funded
-    # columns. The fixture backs 42 live and two sentinel physical frames.
-    physical = {
-        0: list(range(19, 1, -1)), 1: [21, 20],
-        2: [*range(39, 21, -1), 43], 3: [42, 41, 40],
-    }
-    owned = {
-        slot: pages + [1] * (WIDTH - len(pages)) if slot in (0, 2) else pages
-        for slot, pages in physical.items()
-    }
+    physical, owned = page_maps()
     rotor = RotorCache(device)
     layout = packed.PackedLayout({layer:ratio}, BLOCK, rotorquant=True)
-    cache = torch.full((44, layout.page_bytes), 0xFF, dtype=torch.uint8, device=device)
-    ring = torch.full((5, packed.RING, ROTOR_ROW), 0xFF, dtype=torch.uint8, device=device)
+    cache = torch.full((63, layout.page_bytes), 0xFF, dtype=torch.uint8, device=device)
+    ring = torch.full((6, packed.RING, ROTOR_ROW), 0xFF, dtype=torch.uint8, device=device)
     warm_history(cache, ring, physical, rotor, layout, layer, device, gen)
     reference, candidate = [cache.clone(), ring.clone()], [cache.clone(), ring.clone()]
     steps = planned_steps(owned, device, rotor)
+    marker = rotor.pack(torch.full((1, 512), 0.5, dtype=torch.float16, device=device),
+                        torch.ones(1, dtype=torch.bool, device=device), layer)[0]
 
     def execute(pair, step, width, query, q_index, weights, compact, index_rows, window, sink):
         pages, history = pair
@@ -156,20 +191,43 @@ def test_native_eager_page_extent_keeps_packed_history_and_attention_exact(ratio
         assert torch.equal((selected >= 0).sum(1), torch.where(step.valid, legal.clamp(max=512), 0))
         assert torch.all((selected < legal[:, None]) | ~step.valid[:, None])
 
+        assert_ordered_selection(selected, step.valid)
+        target = SimpleNamespace(rotor_cache=rotor)
+
+        def attend(topk, q=query, r=history, w=window, s=sink):
+            return Target._attend(target, q, step, r, w, s, cache=pages, block_table=table,
+                                  layout=layout, layer=layer, topk=topk)
+
         # Probe the first omitted logical column independently of the index
         # selector. A future ID must have the same effect as a pad ID.
+        output = attend(selected)
+        assert_live_output(output, step.valid)
         ids = selected.clone()
         ids[:, -1] = -1
-        output = Target._attend(SimpleNamespace(rotor_cache=rotor), query, step, history, window, sink, cache=pages,
-                                block_table=table, layout=layout, layer=layer, topk=ids)
-        assert torch.all(selected[~step.valid] == -1)
+        padded = attend(ids)
         ids[:, -1] = width * (BLOCK // ratio)
-        masked = Target._attend(SimpleNamespace(rotor_cache=rotor), query, step, history, window, sink, cache=pages,
-                                block_table=table, layout=layout, layer=layer, topk=ids)
-        assert torch.equal(output.view(torch.int16), masked.view(torch.int16))
-        assert torch.isfinite(output).all() and torch.all(output[~step.valid] == 0)
+        masked = attend(ids)
+        assert torch.equal(padded.view(torch.int16), masked.view(torch.int16))
+
+        # Activate one known historical compressed key for row zero and
+        # neutralize window values/scores. Alter that physical row only.
+        probe_ids = torch.full_like(selected, -1)
+        probe_ids[0, 0] = 0
+        zero = tuple(torch.zeros_like(value) for value in (query, history, window, sink))
+        page = physical[int(step.req_slot[0])][0]
+        offset = layout.regions[layer][2]
+        row = pages[page, offset:offset + ROTOR_ROW]
+        saved = row.clone()
+        try:
+            row.zero_()
+            blank = attend(probe_ids, *zero)
+            row.copy_(marker)
+            changed = attend(probe_ids, *zero)
+        finally:
+            row.copy_(saved)
+        assert_single_key_response(blank, changed)
         packed.insert_ring(history, window, step.positions, step.valid, step.token_req, step.qsl, step.req_slot)
-        return selected, output
+        return selected, output, changed
 
     for epoch, (entries, step) in enumerate(zip((FIRST, PEER, CONTINUED, SHORT_CONTINUED), steps, strict=True)):
         full_table = old_table(owned, entries, device)
@@ -195,9 +253,11 @@ def test_native_eager_page_extent_keeps_packed_history_and_attention_exact(ratio
         lhs = execute(reference, full, width, query, q_index, weights, compact, i_rows, window, sink)
         rhs = execute(candidate, step, width, query, q_index, weights, compact, i_rows, window, sink)
         assert torch.equal(lhs[0], rhs[0])
-        assert torch.equal(lhs[1].view(torch.int16), rhs[1].view(torch.int16))
+        assert all(torch.equal(left.view(torch.int16), right.view(torch.int16))
+                   for left, right in zip(lhs[1:], rhs[1:], strict=True))
         for pages, history in (reference, candidate):
             assert torch.equal(pages, want_cache)
             assert torch.equal(history, want_ring)
-            assert torch.all(pages[:2] == 0xFF) and torch.all(history[-1] == 0xFF)
+            assert torch.all(pages[[0, 1, 61, 62]] == 0xFF) and torch.all(history[-1] == 0xFF)
+            assert torch.all(pages[physical[3]] == 0xFF) and torch.all(history[3] == 0xFF)
     assert rotor.status.tolist() == [0, -2]
