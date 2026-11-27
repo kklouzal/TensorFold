@@ -9,19 +9,13 @@ import pytest
 torch = pytest.importorskip("torch")
 
 
-@pytest.mark.parametrize("entries,prefill,decode_index", [
-    ([(4, 1_040_384, 8192)], [(0, 0, 8192, 1_048_575)], []),
-    ([(6, 0, 1), (4, 4096, 9), (2, 512, 8), (1, 127, 11)],
-     [(1, 1, 10, 4104), (3, 18, 29, 137)], [0, *range(10, 18)]),
-    ([(6, 1_048_575, 1), (0, 127, 8)], [], None),
-])
-def test_eager_step_partitions_decode_rows_in_request_order(entries, prefill, decode_index):
+def _eager_step(entries, pages, context=1_048_576, rotorquant=True):
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
-    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
 
     engine = object.__new__(DS41Engine)
-    pages = {slot: list(range((start + count + BLOCK - 1) // BLOCK)) for slot, start, count in entries}
+    engine.context = context
     engine.target = SimpleNamespace(device="cpu", pool=SimpleNamespace(owned=pages),
+                                    rotor_cache=object() if rotorquant else None,
                                     begin=lambda step: step, layers=lambda *args: None)
     engine.expert_observer = None
     engine.graphs = None
@@ -29,8 +23,20 @@ def test_eager_step_partitions_decode_rows_in_request_order(entries, prefill, de
     engine.slots, engine.units = 8, 1
     engine._end = lambda step, rows: step
     ids = list(range(sum(count for _, _, count in entries)))
+    return engine._step(entries, ids, [])
 
-    step = engine._step(entries, ids, [])
+
+@pytest.mark.parametrize("entries,prefill,decode_index", [
+    ([(4, 1_040_384, 8192)], [(0, 0, 8192, 1_048_575)], []),
+    ([(6, 0, 1), (4, 4096, 9), (2, 512, 8), (1, 127, 11)],
+     [(1, 1, 10, 4104), (3, 18, 29, 137)], [0, *range(10, 18)]),
+    ([(6, 1_048_575, 1), (0, 127, 8)], [], None),
+])
+def test_eager_step_partitions_decode_rows_in_request_order(entries, prefill, decode_index):
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    pages = {slot: list(range((start + count + BLOCK - 1) // BLOCK)) for slot, start, count in entries}
+    step = _eager_step(entries, pages)
 
     assert step.prefill == prefill
     if decode_index is None:
@@ -38,6 +44,26 @@ def test_eager_step_partitions_decode_rows_in_request_order(entries, prefill, de
     else:
         assert step.decode_index.dtype == torch.long
         assert step.decode_index.tolist() == decode_index
+
+
+@pytest.mark.parametrize("context,rotorquant,entries,grants,width", [
+    (1048576, True, [(6, 4096, 1024), (2, 512, 8)], (16384, 9), 80),
+    (1048576, True, [(6, 1048567, 9)], (16384,), 16384),
+    (1048576, True, [(6, 0, 9)], (1,), 1),
+    (131072, True, [(6, 4096, 1024)], (2048,), 2048),
+    (1048576, False, [(6, 4096, 1024)], (16384,), 16384),
+    (1048576, True, [(6, 512, 8)], (16384,), 16384),
+])
+def test_native_eager_prompt_table_retains_causal_pages_without_rewriting_grants(context, rotorquant, entries,
+                                                                                grants, width):
+    pages = {slot: list(range(slot * 16384, slot * 16384 + grant))
+             for (slot, _, _), grant in zip(entries, grants, strict=True)}
+    step = _eager_step(entries, pages, context, rotorquant)
+    assert step.block_table.dtype == torch.int32
+    assert step.block_table.shape == (len(entries), width)
+    for row, ((slot, _, _), grant) in enumerate(zip(entries, grants, strict=True)):
+        assert len(pages[slot]) == grant
+        assert step.block_table[row].tolist() == pages[slot][:width] + [0] * max(0, width - grant)
 
 
 def test_w576_experimental_math_flag_is_independent_of_packet_format():

@@ -721,12 +721,12 @@ class DS41Engine:
         entry, every row scored and ``stop`` 0 (a decode batch, or a one-token prompt chunk) replays the batch's
         startup graph; ``stop`` = units runs the same forward eagerly."""
         import torch
-        from .target import Step, DECODE_MAX
+        from .target import BLOCK, DECODE_MAX, Step
         device = self.target.device
         pool = self.target.pool
         positions, token_req, qsl = [], [], [0]
         for slot, start, count in entries:
-            if start + count > len(pool.owned.get(slot, ())) * 64:
+            if start + count > len(pool.owned.get(slot, ())) * BLOCK:
                 raise RuntimeError(f"slot {slot}: positions up to {start + count} exceed its KV pages")
         observer = self.expert_observer
         expert_sample = (flags >> EXPERT_SAMPLE_SHIFT) & 3 if observer is not None else 0
@@ -747,13 +747,25 @@ class DS41Engine:
             positions.extend(range(start, start + count))
             token_req.extend([r] * count)
             qsl.append(qsl[-1] + count)
-        width = max(len(pool.owned[slot]) for slot, _, _ in entries)
-        table = [pool.owned[slot] + [0] * (width - len(pool.owned[slot])) for slot, _, _ in entries]
+        prefill = [(r, qsl[r], qsl[r + 1], entries[r][1] + entries[r][2] - 1) for r in range(len(entries))
+                   if qsl[r + 1] - qsl[r] > DECODE_MAX]
+        owner_width = max(len(pool.owned[slot]) for slot, _, _ in entries)
+        width = owner_width
+        if prefill and self.context == 1_048_576 and self.target.rotor_cache is not None and not flags & F_IMAGE:
+            # Eager prompt kernels mask page reads at the request's causal end.
+            # Keep the row stride aligned as in the full native-window table.
+            end = max(start + count for _, start, count in entries)
+            width = min(owner_width, -(-end // (16 * BLOCK)) * 16)
+        if width < owner_width:
+            table = [pool.owned[slot][:width] for slot, _, _ in entries]
+            for row in table:
+                if len(row) < width:
+                    row.extend([0] * (width - len(row)))
+        else:
+            table = [pool.owned[slot] + [0] * (width - len(pool.owned[slot])) for slot, _, _ in entries]
         rows = len(entries) + 8
         req_slot = [slot for slot, _, _ in entries] + [self.slots - 1] * 8
         t = lambda v, dt: torch.tensor(v, dtype=dt).to(device, non_blocking=True)
-        prefill = [(r, qsl[r], qsl[r + 1], entries[r][1] + entries[r][2] - 1) for r in range(len(entries))
-                   if qsl[r + 1] - qsl[r] > DECODE_MAX]
         decode_index = None
         if prefill:
             rest = [i for r, (_, _, count) in enumerate(entries) if count <= DECODE_MAX
