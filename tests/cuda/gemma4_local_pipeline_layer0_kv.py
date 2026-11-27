@@ -2,7 +2,9 @@
 from hashlib import file_digest, sha256
 import json
 from math import prod
+import os
 from pathlib import Path
+from stat import S_ISREG
 
 GROUPS = (0, 1)  # TP8 ranks 0/1 map to TP4 rank 0 groups 0/1 in stage 0.
 DECODE = ("ordinary-c1", "packed-tail")
@@ -98,6 +100,32 @@ class KVTrace:
         return value[0], self.receipts
 
 
+def capture_operand(path, length, digest):
+    if type(length) is not int or not 0 < length <= BYTE_LIMIT:
+        raise ValueError("invalid native operand extent")
+
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", buffering=0, opener=opener) as stream:
+        status = os.fstat(stream.fileno())
+        if not S_ISREG(status.st_mode) or status.st_size != length:
+            raise ValueError("invalid native operand file")
+        owned = bytearray(length)
+        with memoryview(owned) as view:
+            at = 0
+            while at < length:
+                count = stream.readinto(view[at:])
+                if not count:
+                    raise ValueError("native operand was truncated during capture")
+                at += count
+        if stream.read(1):
+            raise ValueError("native operand grew during capture")
+    if sha256(owned).hexdigest() != digest:
+        raise ValueError("native replay operand file disagrees with its receipt")
+    return owned
+
+
 def _load(directory, role, lane, frame, receipt):
     import torch
 
@@ -119,13 +147,12 @@ def _load(directory, role, lane, frame, receipt):
         path = directory / f"layer0-{role}-{lane}-{frame.label}-{name}.bin"
         size = prod(shape)
         expect = size * (2 if dtype == torch.float16 else 4)
-        if (path.name != fields[name]["name"] or path.is_symlink() or not path.is_file()
-                or path.stat().st_size != fields[name]["bytes"] or fields[name]["bytes"] != expect):
-            raise ValueError("invalid native operand file")
-        value = torch.from_file(str(path), size=size, dtype=dtype).reshape(shape)
-        if sha256(raw_tensor(value, dtype)).hexdigest() != fields[name]["sha256"]:
-            raise ValueError("native replay operand file disagrees with its receipt")
-        values[name] = value
+        if path.name != fields[name]["name"] or fields[name]["bytes"] != expect:
+            raise ValueError("invalid native operand file receipt")
+        owned = capture_operand(path, expect, fields[name]["sha256"])
+        # frombuffer retains this private bytearray through the tensor storage.
+        # The digest and the replay consume the same bytes, with no file alias.
+        values[name] = torch.frombuffer(owned, dtype=dtype, count=size).reshape(shape)
     expected = torch.full_like(values["p"], -1)
     for index, start in enumerate(frame.starts):
         expected[index, :start + frame.width] = torch.arange(start + frame.width, dtype=torch.int32)
