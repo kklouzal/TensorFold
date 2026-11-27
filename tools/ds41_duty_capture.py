@@ -96,11 +96,16 @@ class Kineto:
 
     def __init__(self, directory, grants, headroom):
         self.directory, self.grants, self.headroom = Path(directory), grants, headroom
-        self.trace = None
+        self.trace = self.capture = None
+
+    def bind(self, scope, rank):
+        need(self.capture is None, "native marker capture already bound")
+        self.capture, self.rank = scope.capture, rank
 
     def start(self):
         import torch
 
+        need(self.capture is not None, "missing physical rank capture identity")
         self.owner = get_native_id()
         self.before = self.headroom()
         self.storage = TraceStorage(self.directory, self.grants.disk_bytes)
@@ -130,15 +135,20 @@ class Kineto:
         # and offline profiler coverage gates must complete after retirement.
         self.storage.write_json("commands.json", report)
         self.trace = None
+        self.marker("closed", trace_bytes=report["trace_bytes"])
 
-    def marker(self, phase):
-        record = f"DUTY_PROFILER_{phase.upper()} pid={os.getpid()} tid={self.owner}\n".encode()
+    def marker(self, phase, *, trace_bytes=None):
+        suffix = "" if trace_bytes is None else f" trace_bytes={trace_bytes}"
+        record = (f"DUTY_PROFILER_{phase.upper()} capture={self.capture} rank={self.rank} "
+                  f"pid={os.getpid()} tid={self.owner}{suffix}\n").encode()
         need(os.write(2, record) == len(record), "native profiler phase receipt was not published")
 
 
 class Worker:
     def __init__(self, engine, constants, scope, backend):
         self.engine, self.constants, self.scope, self.backend = engine, constants, scope, backend
+        if isinstance(backend, Kineto):
+            backend.bind(scope, engine.rank)
         self.original = engine._run
         self.active = self.used = False
         self.owner = self.backlog = self.warmup = self.next_tag = None
