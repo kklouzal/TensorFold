@@ -48,6 +48,7 @@ registered Engram table.
 | Flag | DeepSeek-V4.1 SM70 |
 | --- | --- |
 | `--parallel N` | 1-32 concurrent streams. Requests beyond N wait in the queue. |
+| `--kv-full-windows auto` | Experimental native-context RotorQuant Q4. The planner caps concurrency at the startup-funded number of full prompt-plus-reply windows. |
 | `--context N` | Admitted context per stream (default: the model's maximum). The text-only matrix at `--context 65536 --parallel 32` reported 7,775,360 tokens in the shared KV pool. |
 | `--prefix-host-bytes B` | Pinned host tier for evicted prefix points, shared across ranks (Gemma 4 SM70 sizing; `0` disables). |
 | `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant Q4 for both sliding-window and compressed attention latents. DeepSeek stores one 272-byte row for shared K and V. The learned index rows retain their separate format. |
@@ -62,6 +63,31 @@ ETP4 H64 text with an admitted context of at most 128K reserves 2.5 GiB on each 
 ETP1 and ETP2 use a 3 GiB prompt reserve.
 The KV allocator budgets for decode graphs and uses the available memory on the tightest GPU
 to size the shared pool. `/v1/stats` reports the effective codec, YaRN factor, and KV budget.
+
+### Experimental native-context window funding
+
+Use `--kv-dtype rotorquant-iso64-norm4-h64 --kv-full-windows auto` for TP8 text
+serving at the checkpoint's native context with native YaRN and decode graphs.
+The option works with ETP1/2/4 and honors the existing expert balancing opt-out.
+`--parallel N` caps the search, including `--parallel 1`. The ceiling is 32 when
+no numeric limit is supplied. The automatic keep-slot default uses the
+selected lane count.
+
+The planner uses the minimum free device bytes across the eight ranks after
+model and persistent expert workspace loading. For each lane count it charges
+the window rings, the generic allowance for that count's actual graph keys,
+and the existing 3 GiB prompt reserve. The resulting shared pool must fund
+every selected full-context window and page-rounded stable prefix snapshots.
+Startup fails if it cannot fund one window or the actual capture violates its
+allowance. The pool does not prefill each lane's history at startup. Retained
+idle KV rows remain reclaimable and transient prefix copies still require
+room in the same pool.
+
+Check the effective lane count in `limits.lanes` and the budget in
+`capacity_plan` from `/v1/stats`. The option leaves the context unchanged.
+Without it, the existing shared-pool serving and diagnostic behavior applies.
+Full-window admission at the native context, mixed traffic, and live
+recapture still need physical qualification for each degree.
 
 ### Experimental decode graph memory allowance
 
