@@ -23,6 +23,7 @@ void attn_tail_cuda(const Tensor&, int64_t, int64_t, int64_t, Tensor&, const Ten
 void ffn_tail_cuda(const Tensor&, int64_t, int64_t, int64_t, Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&,
                    const Tensor&, double, Tensor&, const c10::optional<Tensor>&);
 void embed_cuda(const Tensor&, int64_t, const Tensor&, int64_t, double, Tensor&);
+void embed_gathered_cuda(const Tensor&, const Tensor&, double, Tensor&);
 void qkv_prep_cuda(const Tensor&, int64_t, int64_t, int64_t, int64_t, const Tensor&, const Tensor&, const Tensor&,
                    const Tensor&, const Tensor&, Tensor&, const Tensor&, const Tensor&, const c10::optional<Tensor>&,
                    int64_t, double, int64_t);
@@ -45,6 +46,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("attn_tail", &attn_tail_cuda);
     m.def("ffn_tail", &ffn_tail_cuda);
     m.def("embed", &embed_cuda);
+    m.def("_embed_gathered", &embed_gathered_cuda);
     m.def("qkv_prep", &qkv_prep_cuda);
     m.def("attn", &attn_cuda);
 }

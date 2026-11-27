@@ -684,12 +684,34 @@ __global__ void __launch_bounds__(TT) ffn_tail(const float* __restrict__ red, in
     store4<OT>(next + (int64_t)m * MAXD + d, mul4(hn, in, w4(w_next, d)));
 }
 
+__device__ __forceinline__ void embed_row(const __nv_bfloat16* table, float* out, int D, float mul) {
+    for (int d = threadIdx.x; d < D; d += blockDim.x)
+        out[d] = bf16f(table[d]) * mul;
+}
+
 // h[m] = float(table[id]) * mul
 __global__ void embed(const int64_t* __restrict__ ids, const __nv_bfloat16* __restrict__ table, int D, float mul,
                       float* __restrict__ out) {
-    const int64_t id = ids[blockIdx.x];
-    for (int d = threadIdx.x; d < D; d += blockDim.x)
-        out[(int64_t)blockIdx.x * D + d] = bf16f(table[id * D + d]) * mul;
+    const int64_t row = blockIdx.x;
+    embed_row(table + ids[row] * D, out + row * D, D, mul);
+}
+
+constexpr int EMBED_RANKS = 8;
+constexpr int EMBED_SHARD_ROWS = 32768;
+constexpr int EMBED_GATHER_ROWS = 16;
+
+// The all-gather owns ready rank-major [rank, row, hidden] raw BF16 words. Only the token's
+// vocabulary owner is read, including mask token 4, whose real contents must be widened.
+__global__ void embed_gathered(const int64_t* __restrict__ ids, const __nv_bfloat16* __restrict__ gathered,
+                              int rows, float mul, float* __restrict__ out) {
+    const int64_t row = blockIdx.x;
+    const int64_t token = ids[row];
+    if (token < 0 || token >= EMBED_RANKS * EMBED_SHARD_ROWS) {
+        asm volatile("trap;");
+        return;
+    }
+    const int64_t owner = token / EMBED_SHARD_ROWS;
+    embed_row(gathered + (owner * rows + row) * MAXD, out + row * MAXD, MAXD, mul);
 }
 
 // ---------------------------------------------------------------------------------------------- q/k/v prep
@@ -1150,6 +1172,8 @@ __global__ void expert_prompt_combine(const float* y, const int64_t* dest, const
 
 // ================================================================================================ launchers
 #include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAException.h>
 #include <algorithm>
 #include <torch/extension.h>
 
@@ -1416,6 +1440,38 @@ void ffn_tail_cuda(const Tensor& red, int64_t M, int64_t world, int64_t pstride,
 void embed_cuda(const Tensor& ids, int64_t M, const Tensor& table, int64_t D, double mul, Tensor& out) {
     g4::embed<<<M, 256, 0, stream()>>>(cptr<int64_t>(ids), cptr<__nv_bfloat16>(table), (int)D, (float)mul,
         ptr<float>(out));
+}
+
+void embed_gathered_cuda(const Tensor& ids, const Tensor& gathered, double mul, Tensor& out) {
+    const auto plain = [](const Tensor& value) {
+        return value.is_cuda() && value.is_contiguous() && !value.is_neg() &&
+               !value.is_conj() && !value.requires_grad();
+    };
+    TORCH_CHECK(plain(ids) && plain(gathered) && plain(out) && ids.device() == out.device() &&
+                gathered.device() == out.device(), "embed_gathered requires plain contiguous CUDA tensors on one device");
+    TORCH_CHECK(ids.dim() == 1 && ids.scalar_type() == at::kLong &&
+                ids.numel() >= 1 && ids.numel() <= g4::EMBED_GATHER_ROWS,
+                "embed_gathered requires 1..16 int64 token IDs");
+    const int64_t rows = ids.numel();
+    TORCH_CHECK(gathered.scalar_type() == at::kBFloat16 &&
+                gathered.sizes() == at::IntArrayRef({g4::EMBED_RANKS, rows, g4::MAXD}),
+                "embed_gathered requires rank-major BF16 [8, rows, 2816]");
+    TORCH_CHECK(out.scalar_type() == at::kFloat && out.sizes() == at::IntArrayRef({rows, g4::MAXD}),
+                "embed_gathered requires FP32 [rows, 2816] output");
+    TORCH_CHECK(reinterpret_cast<uintptr_t>(ids.data_ptr()) % alignof(int64_t) == 0 &&
+                reinterpret_cast<uintptr_t>(gathered.data_ptr()) % alignof(__nv_bfloat16) == 0 &&
+                reinterpret_cast<uintptr_t>(out.data_ptr()) % alignof(float) == 0,
+                "embed_gathered requires naturally aligned operands");
+    const auto overlaps = [](const Tensor& a, const Tensor& b) {
+        const auto x = reinterpret_cast<uintptr_t>(a.data_ptr());
+        const auto y = reinterpret_cast<uintptr_t>(b.data_ptr());
+        return x <= y ? y - x < a.numel() * a.element_size() : x - y < b.numel() * b.element_size();
+    };
+    TORCH_CHECK(!overlaps(out, ids) && !overlaps(out, gathered), "embed_gathered output overlaps an input");
+    const c10::cuda::CUDAGuard guard(out.device());
+    g4::embed_gathered<<<rows, 256, 0, stream()>>>(cptr<int64_t>(ids), cptr<__nv_bfloat16>(gathered),
+        (int)rows, (float)mul, ptr<float>(out));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
 void qkv_prep_cuda(const Tensor& x, int64_t M, int64_t Hq, int64_t D, int64_t v_mode, const Tensor& qw, const Tensor& kw,
