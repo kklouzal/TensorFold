@@ -33,8 +33,11 @@ KINDS = ("decode", "prefill", "other", "unclassified")
 MAX_RECEIPT_BYTES = 1 << 20
 TRACE_TICK = Decimal("0.001")
 GRAPH_LAUNCH = re.compile(r"(?:cu|cuda)GraphLaunch(?:_ptsz|_v[0-9]+)?")
-DIRECT_LAUNCH = {"kernel": ("LaunchKernel", "LaunchCooperativeKernel"),
-                 "gpu_memcpy": ("Memcpy",), "gpu_memset": ("Memset",)}
+DIRECT_LAUNCH = {
+    category: tuple(prefix + call for prefix in ("cuda", "cu") for call in calls)
+    for category, calls in (("kernel", ("LaunchKernel", "LaunchCooperativeKernel")),
+                            ("gpu_memcpy", ("Memcpy",)), ("gpu_memset", ("Memset",)))
+}
 
 
 class Refusal(ValueError):
@@ -183,13 +186,13 @@ def owner_map(launches, sections, receipt):
     owners = {}
     for corr, candidates in launches.items():
         claims = set()
-        launch_names = []
+        calls = []
         for frame, (start, end) in candidates:
             i = bisect_right(starts, start) - 1
             claimed = same_worker(frame, receipt) and i >= 0 and start < sections[i][1] and end <= sections[i][1]
             claims.add(i if claimed else None)
             if claimed:
-                launch_names.append(frame["name"])
+                calls.append((frame["name"], start))
         # A runtime and its nested driver call can describe one launch. Two
         # records in the same layer, or non-nested records, are ambiguous.
         nested = True
@@ -198,7 +201,7 @@ def owner_map(launches, sections, receipt):
             first, second = ordered[:2]
             nested = (len(ordered) == 2 and first[0]["cat"] != second[0]["cat"]
                       and second[1][1] <= first[1][1])
-        owners[corr] = (claims, launch_names, nested, min(start for _, (start, _) in candidates))
+        owners[corr] = (claims, calls, nested)
     return owners
 
 
@@ -248,17 +251,23 @@ def reduce(events, receipt, *, max_events):
     graph_ids = [set() for _ in rows]
     classes = []
     for corr, _context, cat, start, end in work:
-        claims, names, nested, submitted = owners.get(corr, ({None}, (), True, None))
+        claims, calls, nested = owners.get(corr, ({None}, (), True))
         need(len(claims) == 1 and nested, "ambiguous_correlation",
              f"CUDA correlation {corr} maps to conflicting runtime launches")
         [seq] = claims
-        graph = any(GRAPH_LAUNCH.fullmatch(name) for name in names)
-        if not graph and not any(fragment in name for name in names for fragment in DIRECT_LAUNCH[cat]):
+        graph, submissions = False, []
+        for name, submitted_at in calls:
+            graph_call = GRAPH_LAUNCH.fullmatch(name) is not None
+            graph = graph or graph_call
+            if graph_call or name.startswith(DIRECT_LAUNCH[cat]):
+                submissions.append(submitted_at)
+        if not submissions:
             seq = None
         kind = "unclassified" if seq is None else rows[seq]["kind"]
         classes.append((kind, start, end))
         if seq is not None:
-            need(start >= submitted, "correlation_clock", "GPU work started before its claimed launch")
+            # A nested driver launch also has to start before its GPU work.
+            need(start >= max(submissions), "correlation_clock", "GPU work started before its claimed launch")
             extents[seq].append((start, end))
             observed[seq][cat] += 1
             if graph and cat == "kernel":
@@ -309,7 +318,7 @@ def command(argv):
         print(json.dumps({"schema": "tensorfold.cuda-duty-attribution-v1", "status": "refused",
                           "reason": error.code, "detail": str(error)}, sort_keys=True))
         return 2
-    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError, DecimalException) as error:
+    except (OSError, ValueError, RecursionError, DecimalException) as error:
         print(json.dumps({"schema": "tensorfold.cuda-duty-attribution-v1", "status": "refused",
                           "reason": "invalid_input", "detail": str(error)}, sort_keys=True))
         return 2

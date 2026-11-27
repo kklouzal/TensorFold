@@ -3,6 +3,7 @@ from collections import Counter
 from copy import deepcopy
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -87,6 +88,7 @@ class DutyTest(unittest.TestCase):
             ("device_scope", lambda e, r: e[-1]["args"].update(device=2), False),
             ("correlation_clock", lambda e, r: e[-1].update(ts=40), False),
             ("correlation_clock", lambda e, r: e[10].update(ts=100, dur=105), False),
+            ("correlation_clock", lambda e, r: e[10].update(ts=101, dur=104), False),
             ("trace_schema", lambda e, r: e[0].update(ph={}), False),
             ("trace_schema", lambda e, r: e[10].update(cat=[]), False),
             ("trace_schema", lambda e, r: e.append({"ph": "X", "cat": {}}), False),
@@ -106,9 +108,16 @@ class DutyTest(unittest.TestCase):
 
     def test_same_tick_launch_and_ordinary_metadata_are_valid(self):
         events, receipt = fixture()
-        events[10].update(ts=101, dur=104)
+        events[10].update(ts=102, dur=103)
         events.append({"ph": "M", "name": "process_name"})
-        self.assertEqual(reduce(events, receipt, max_events=64)["trace_ns"][0], 101000)
+        self.assertEqual(reduce(events, receipt, max_events=64)["trace_ns"][0], 102000)
+
+    def test_graph_copy_metadata_cannot_own_device_activity(self):
+        events, receipt = fixture()
+        events[9]["name"] = "cudaGraphMemcpyNodeSetParams"
+        result = reduce(events, receipt, max_events=64)
+        self.assertNotIn("gpu_memcpy", result["command_activity"][1]["counts"])
+        self.assertEqual(result["class_union_ns"]["unclassified"], 3000)
 
     def test_cli_valid_receipt_and_strict_input_limits(self):
         events, receipt = fixture()
@@ -138,6 +147,11 @@ class DutyTest(unittest.TestCase):
                                  text=True, capture_output=True, timeout=5)
             self.assertEqual(run.returncode, 2, run.stderr)
             self.assertEqual(json.loads(run.stdout)["reason"], "trace_schema")
+            proof.write_bytes(b'{"oversized":' + b'1' * 5000 + b'}')
+            run = subprocess.run((*command, "64"), text=True, capture_output=True, timeout=5,
+                                 env={**os.environ, "PYTHONINTMAXSTRDIGITS": "4300"})
+            self.assertEqual(run.returncode, 2, run.stderr)
+            self.assertEqual(json.loads(run.stdout)["reason"], "invalid_input")
 
 
 if __name__ == "__main__":
