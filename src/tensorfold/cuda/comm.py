@@ -792,8 +792,8 @@ class NCCL:
         with self._close_lock:
             self._buffer(tensor)
             count = tensor.numel()
-            if tensor.dtype != torch.int32 or count == 0:
-                raise ValueError("all_reduce_int32 requires a nonempty INT32 tensor")
+            if tensor.dtype != torch.int32 or count == 0 or tensor.is_neg():
+                raise ValueError("all_reduce_int32 requires a nonempty INT32 tensor without a negation view")
             function = self.lib.ncclAllReduce
             if function.argtypes is None:
                 function.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,

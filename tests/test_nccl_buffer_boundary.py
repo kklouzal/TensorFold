@@ -13,9 +13,10 @@ from tensorfold.cuda import comm
 
 
 class Tensor:
-    def __init__(self, count, pointer, *, device="cuda:0", dtype="F32", contiguous=True):
+    def __init__(self, count, pointer, *, device="cuda:0", dtype="F32", contiguous=True, negated=False):
         self.count, self.pointer = count, pointer
         self.device, self.dtype, self.contiguous = device, dtype, contiguous
+        self.negated = negated
 
     def numel(self):
         return self.count
@@ -28,6 +29,9 @@ class Tensor:
 
     def is_contiguous(self):
         return self.contiguous
+
+    def is_neg(self):
+        return self.negated
 
 
 class Provider:
@@ -111,7 +115,7 @@ class BufferBoundary(unittest.TestCase):
             owner = cls()
             owner.open(1, 2, "fixture", 1234)
         for invalid in (Tensor(4, 400), Tensor(0, 400, dtype="I32"), Tensor(4, 400, dtype="I32", device="cuda:1"),
-                        Tensor(4, 400, dtype="I32", contiguous=False)):
+                        Tensor(4, 400, dtype="I32", contiguous=False), Tensor(4, 400, dtype="I32", negated=True)):
             with self.assertRaises(ValueError):
                 owner.all_reduce_int32(invalid)
         self.assertFalse(lib.ncclAllReduce.calls)
