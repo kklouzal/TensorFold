@@ -11,6 +11,7 @@ import struct
 import time
 import warnings
 from dataclasses import dataclass, field
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
@@ -28,7 +29,7 @@ class ImageLimits:
     max_total_encoded_bytes: int = 20 * 1024 * 1024
     max_dimension: int = 8192
     max_pixels: int = 16 * 1024 * 1024
-    max_total_pixels: int = 32 * 1024 * 1024
+    max_total_pixels: int | None = 32 * 1024 * 1024
     timeout_seconds: float = 10.0
     total_timeout_seconds: float = 30.0
     max_redirects: int = 3
@@ -40,7 +41,7 @@ class ImageLimits:
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:
             value = getattr(self, name)
-            if name == "max_source_pixels" and value is None:
+            if value is None and name in {"max_source_pixels", "max_total_pixels"}:
                 continue
             if (not isinstance(value, (int, float)) or isinstance(value, bool)
                     or not math.isfinite(value) or value < 0 or (name != "max_redirects" and value == 0)):
@@ -224,7 +225,7 @@ def _data_bytes(url: str, max_bytes: int) -> bytes:
     return data
 
 
-def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int) -> ImageInput:
+def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int | None) -> ImageInput:
     image, image_ops = _pillow()
     try:
         with warnings.catch_warnings():
@@ -244,7 +245,7 @@ def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int
                     target = max(1, int(width * scale)), max(1, int(height * scale))
                 else:
                     target = width, height
-                if target[0] * target[1] > remaining_pixels:
+                if remaining_pixels is not None and target[0] * target[1] > remaining_pixels:
                     raise ImageInputError("image dimensions exceed the decoded pixel limit for the full message history")
                 if getattr(source, "n_frames", 1) != 1:
                     raise ImageInputError("animated and multipage images are unsupported; send a single frame")
@@ -273,12 +274,17 @@ def _decode(data: bytes, detail: str, limits: ImageLimits, remaining_pixels: int
 
 def load_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIMITS, allow_urls: bool = False
                 ) -> list[ImageInput]:
-    """Bound encoded bytes and decoded pixels across all images in one request."""
+    """Load decoded images without changing the caller's preparation interface."""
+    return list(iter_images(sources, limits=limits, allow_urls=allow_urls))
+
+
+def iter_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIMITS, allow_urls: bool = False
+                ) -> Iterator[ImageInput]:
+    """Decode one image at a time under the request's upload and decode limits."""
     if not isinstance(sources, (list, tuple)) or len(sources) > limits.max_images:
         raise _count_error(limits)
     total_bytes, total_pixels = 0, 0
     deadline = time.monotonic() + limits.total_timeout_seconds
-    output = []
     for source in sources:
         _check_source(source, limits, allow_urls)
         remaining = min(limits.max_encoded_bytes, limits.max_total_encoded_bytes - total_bytes)
@@ -291,9 +297,10 @@ def load_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIM
                                   deadline=min(deadline, time.monotonic() + limits.timeout_seconds),
                                   max_redirects=limits.max_redirects, max_url_chars=limits.max_url_chars)
         total_bytes += len(data)
-        decoded = _decode(data, source.detail, limits, limits.max_total_pixels - total_pixels)
+        remaining_pixels = None if limits.max_total_pixels is None else limits.max_total_pixels - total_pixels
+        decoded = _decode(data, source.detail, limits, remaining_pixels)
         if time.monotonic() >= deadline:
             raise ImageInputError("image request exceeds the total time limit")
         total_pixels += decoded.width * decoded.height
-        output.append(decoded)
-    return output
+        yield decoded
+        del decoded

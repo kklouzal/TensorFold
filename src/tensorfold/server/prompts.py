@@ -1,6 +1,7 @@
 """Prepare bounded text or image prompts before queueing GPU work."""
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass, replace
 import threading
 from typing import Any
@@ -45,7 +46,7 @@ def image_slot():
 
 def prepare_images(frontend, messages, render, *, context_limit=None, limits: ImageLimits = DEFAULT_LIMITS,
                    max_visual_tokens: int | None = None):
-    from tensorfold.vision.images import ImageInputError, ImageSource, load_images, split_images
+    from tensorfold.vision.images import ImageInputError, ImageSource, iter_images, load_images, split_images
 
     if frontend is None:
         raise RequestError('image input requires a supported vision checkpoint served with --vision')
@@ -114,7 +115,10 @@ def prepare_images(frontend, messages, render, *, context_limit=None, limits: Im
         slot.release()
         raise CapacityError('image processing capacity is busy; retry shortly')
     try:
-        images = load_images([s for s in sources if isinstance(s, ImageSource)], limits=limits, allow_urls=allow_urls)
+        image_sources = [s for s in sources if isinstance(s, ImageSource)]
+        prepare_stream = getattr(frontend, 'prepare_image_stream', None)
+        if not callable(prepare_stream):
+            images = load_images(image_sources, limits=limits, allow_urls=allow_urls)
         budget = {} if max_visual_tokens is None and limits.max_visual_tokens == DEFAULT_LIMITS.max_visual_tokens else \
             {"max_visual_tokens": limits.max_visual_tokens if max_visual_tokens is None else max_visual_tokens}
         clips = [s for s in sources if not isinstance(s, ImageSource)]
@@ -124,7 +128,13 @@ def prepare_images(frontend, messages, render, *, context_limit=None, limits: Im
             video_options = ({"preserve_timestamps": True}
                              if bool(getattr(frontend, 'preserve_video_timestamps', False)) else {})
             budget["videos"] = load_videos(clips, frontend.video_size, allow_urls=allow_urls, **video_options)
-        prepared = frontend.prepare(render(template), images, max_prompt_tokens=context_limit, **budget)
+        if callable(prepare_stream):
+            images = iter_images(image_sources, limits=limits, allow_urls=allow_urls)
+            with closing(images):
+                prepared = prepare_stream(render(template), images, len(image_sources),
+                                          max_prompt_tokens=context_limit, **budget)
+        else:
+            prepared = frontend.prepare(render(template), images, max_prompt_tokens=context_limit, **budget)
     except (ImageInputError, ValueError, ImportError) as exc:
         raise refusal(str(exc)) from exc                # an image prompt past the window: context_length_exceeded
     finally:

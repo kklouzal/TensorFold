@@ -175,8 +175,7 @@ def preprocess(image) -> ImageFrame:
 def _preprocess(image, plan: tuple[int, int, int, int], *, compact=False) -> ImageFrame:
     n_llm_h, n_llm_w, best_height, best_width = plan
     n_vit_h, n_vit_w = best_height // PATCH, best_width // PATCH
-    # Large requests keep at most the decoded RGB byte budget, even if tiny input
-    # images would expand into much larger patch buffers when padded for the tower.
+    # Retain the smaller representation when the caller prepares a large or streamed request.
     if compact and len(image.pixels) < best_height * best_width * 3:
         pixels = image
     else:
@@ -243,7 +242,7 @@ class Frontend:
 
     videos = False
     audio = False
-    image_limits = ImageLimits(max_total_pixels=128 * 1024 * 1024, max_source_pixels=64 * 1024 * 1024)
+    image_limits = ImageLimits(max_total_pixels=None, max_source_pixels=64 * 1024 * 1024)
 
     def __init__(self, model_dir, *, allow_urls: bool = False) -> None:
         from tensorfold.token_metadata import load_tokenizer
@@ -270,6 +269,27 @@ class Frontend:
             raise ValueError(f"context length exceeds {max_prompt_tokens} tokens after image expansion")
         compact = visual > DEFAULT_LIMITS.max_visual_tokens
         frames = [_preprocess(image, plan, compact=compact) for image, plan in zip(images, plans, strict=True)]
+        return expand_placeholders(tokens, frames)
+
+    def prepare_image_stream(self, rendered_prompt, images, count, *, max_prompt_tokens=None,
+                             max_visual_tokens=None) -> PreparedVision:
+        tokens = self.template.encode(self.tokenizer, rendered_prompt)
+        if count == 0 or sum(t == IMAGE_TOKEN_ID for t in tokens) != count:
+            raise ValueError("the DeepSeek-V4.1 prompt must hold exactly one image placeholder per image")
+        text_tokens = len(tokens) - count
+        visual_limit = DEFAULT_LIMITS.max_visual_tokens if max_visual_tokens is None else max_visual_tokens
+        visual = 0
+        frames = []
+        for image in images:
+            plan = plan_image_grid(image.width, image.height)
+            visual += num_image_tokens(*plan[:2])
+            if visual > visual_limit:
+                raise ValueError(f"the request's images take at least {visual} visual tokens; at most {visual_limit} "
+                                 "are admitted (--vision-image-tokens)")
+            if max_prompt_tokens is not None and text_tokens + visual > max_prompt_tokens:
+                raise ValueError(f"context length exceeds {max_prompt_tokens} tokens after image expansion")
+            frames.append(_preprocess(image, plan, compact=True))
+            del image
         return expand_placeholders(tokens, frames)
 
     @staticmethod

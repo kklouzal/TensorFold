@@ -482,3 +482,28 @@ def test_deepseek_ingest_resizes_and_charges_the_retained_pixels(format):
         _decode(data.getvalue(), "auto", limits, 1535)
     with pytest.raises(ImageInputError, match="decoded pixel limit"):
         _decode(data.getvalue(), "auto", replace(limits, max_source_pixels=6143), 8192)
+
+
+def test_deepseek_stream_admits_by_expanded_tokens_and_stops_before_decoding_the_tail():
+    from tensorfold.vision.images import ImageInput
+
+    frontend = V.Frontend.__new__(V.Frontend)
+    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _prompt: [5, *([V.IMAGE_TOKEN_ID] * 4)])
+    frontend.tokenizer = None
+    image = ImageInput(8, 8, bytes(8 * 8 * 3))
+    span = V.preprocess(image).tokens
+
+    def images():
+        yield image
+        yield image
+        raise AssertionError("decoded an image after exceeding context")
+
+    assert frontend.image_limits.max_total_pixels is None
+    with pytest.raises(ValueError, match="context length"):
+        frontend.prepare_image_stream("", images(), 4, max_prompt_tokens=span + 1)
+    with pytest.raises(ValueError, match="visual tokens"):
+        frontend.prepare_image_stream("", images(), 4, max_visual_tokens=span)
+
+    prepared = frontend.prepare_image_stream("", iter([image] * 4), 4, max_prompt_tokens=4 * span + 1)
+    assert len(prepared.token_ids) == 4 * span + 1
+    assert all(frame.pixels is image for frame in prepared.frames)

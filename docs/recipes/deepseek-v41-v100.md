@@ -515,10 +515,11 @@ messages and tool results. The model directory's `config.json` names the mmproj 
   (upstream's resize plan, Pillow `ImageOps.pad` with grey 127). Unlike the friend's server, EXIF orientation is
   applied before the plan. `--vision-max-images 0` removes the separate image-count cap across the submitted
   history (default 4). The images then share the `--vision-image-tokens` budget (default 4096); request byte,
-  decoded-pixel and prompt-plus-reply context limits also apply.
+  per-source decode and prompt-plus-reply context limits also apply.
   Pillow automatically downsizes still images that exceed 8,192 pixels on either side or 16 Mi pixels in area.
-  The source may contain up to 64 Mi pixels. Across the submitted history, the server admits up to 128 Mi
-  decoded pixels after resizing. These bounds limit host memory used during image preparation.
+  The source may contain up to 64 Mi pixels. The server decodes one image at a time and retains the
+  smaller of its oriented RGB input and final vision patches. A separate aggregate decoded-pixel cap
+  does not limit the history.
   Set `--vision-image-tokens 0` to share the full context among image positions, text and the reply.
   This keeps the model's 1,024-token maximum per image. For large requests, the frontend retains decoded
   pixels when they occupy fewer bytes than the padded patches and materializes that frame when it is encoded.
