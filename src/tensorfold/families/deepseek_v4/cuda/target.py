@@ -113,14 +113,17 @@ class PipelineBoundary:
     comb: torch.Tensor
     _consumed: bool = field(init=False, default=False, repr=False)
 
-    def take(self, rank, tokens, rows, device):
-        return _take_pipeline_operands(self, rank, tokens, device, (
+    def _operands(self, rows):
+        return (
             (self.hidden, (rows, 4, 5120), torch.float32),
             (self.y, (rows, 5120), torch.float16),
             (self.pre, (rows, 4), torch.float32),
             (self.post, (rows, 4), torch.float32),
             (self.comb, (rows, 4, 4), torch.float32),
-        ))
+        )
+
+    def take(self, rank, tokens, rows, device):
+        return _take_pipeline_operands(self, rank, tokens, device, self._operands(rows))
 
     def expand_on_sender(self, rank, tokens, rows, device) -> ExpandedPipelineBoundary:
         """Opt-in source boundary. The caller owns these buffers and fences before releasing them."""
@@ -132,6 +135,19 @@ class PipelineBoundary:
         # The original operands stay borrowed through the asynchronous expansion.
         expanded._producer = self
         return expanded
+
+    def expand_into_packet(self, rank, tokens, rows, device, hidden_out, pre_out):
+        """Consume one boundary; the caller holds its source and both views until the send retires."""
+        from .kernels.mhc_fused import expand_pipeline_into
+
+        h, y, pre, post, comb, dst, dst_pre = _take_pipeline_operands(
+            self, rank, tokens, device, self._operands(rows) + (
+                (hidden_out, (rows, 4, 5120), torch.float32),
+                (pre_out, (rows, 4), torch.float32),
+            ),
+        )
+        expand_pipeline_into(h, y, post, comb, dst)
+        dst_pre.copy_(pre)
 
 
 @dataclass(slots=True)

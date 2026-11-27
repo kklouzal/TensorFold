@@ -375,6 +375,28 @@ def expand_pipeline_residual_(residual, y, post, comb):
     )
 
 
+@jit
+def _expand_pipeline_into(residual, y, post, comb, out, H: tl.constexpr, COLS: tl.constexpr):
+    t, chunk = tl.program_id(0), tl.program_id(1)
+    col = chunk * COLS + tl.arange(0, COLS)
+    n0, n1, n2, n3 = _v3_new_residual(residual, y, post, comb, t, col, H)
+    base = out + t * 4 * H + col
+    tl.store(base, n0)
+    tl.store(base + H, n1)
+    tl.store(base + 2 * H, n2)
+    tl.store(base + 3 * H, n3)
+
+
+def expand_pipeline_into(residual, y, post, comb, out):
+    """Write the original expansion to a validated, disjoint FP32 packet view."""
+    tokens = residual.shape[0]
+    if tokens == 0:
+        return
+    _expand_pipeline_into[(tokens, CHUNKS)](
+        residual, y, post, comb, out, H=H, COLS=COLS, num_warps=4, enable_fp_fusion=False,
+    )
+
+
 def resume_expanded_pipeline(residual, collapse_pre, norm_weight, fn, scale, base):
     """Run the original normalization and next mix with already expanded FP32 lanes."""
     return hc_transition(residual, None, None, None, collapse_pre, norm_weight, fn, scale, base, _expanded=True)
