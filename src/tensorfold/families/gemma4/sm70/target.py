@@ -20,7 +20,7 @@ import torch
 
 from tensorfold.cuda.sm70.gemma4_native import extension
 from ..cuda.weights import TAP_LAYERS
-from .weights import LOCAL_PIPELINE_LAYERS, LOCAL_PIPELINE_TP, LocalPipelineStage
+from .weights import LOCAL_PIPELINE_LAYERS, LOCAL_PIPELINE_TP, LocalPipelineStage, Packed
 
 DECODE_ROWS = 16
 PROMPT_ROWS = 1024          # default rows of one prompt forward (`serve --prefill-rows`; sliding ring = window + rows)
@@ -362,18 +362,27 @@ class Target:
         self.ext.attn(q, heads, d, ktab, vtab, ptab, lay.seg(heads), tiles, small, slots, window,
                       1 if noncausal else 0, scale, chunks, splits, po, pm, pl, out, fmt)
 
-    def _pipeline_sliding_attention(self, proj, lay, rows, layer_bank, norms, out):
-        """Evaluate the two independently packed 2Q/K/V groups in original head order."""
+    def _pipeline_sliding_attention(self, inputs, lay, rows, layer_bank, norms, out, *, prompt_qkv=None):
+        """Consume the original 2Q/K/V groups in order, projecting prompt rows when requested."""
         d, ring = self.c.head_dim, self.ring
         q = self._buf("q", (rows, 2, d), torch.float16)
         group_out = self._buf("att_group", (rows, 2 * d), out.dtype)
         for group in range(self.pool.sliding_groups):
             bank = layer_bank + group
             left = group * 4 * d
+            panel = slice(left, left + 4 * d)
             kt, vt, pt = self.pool.sk_tab[bank], self.pool.sv_tab[bank], self.pool.sp_tab[bank]
-            self.ext.qkv_prep(proj[:, left:left + 4 * d], rows, 2, d, 1, norms["q"], norms["k"],
+            if prompt_qkv is None:
+                proj = inputs[:, panel]
+            else:
+                # Preserve the TP8 projection's output dimension. Consume each
+                # fresh FP32 result before the next group reuses dequant scratch.
+                packed = Packed(prompt_qkv.codes[panel], prompt_qkv.scales[panel], prompt_qkv.rowmul[panel])
+                proj = self._matmul_prompt(inputs, packed)
+            self.ext.qkv_prep(proj, rows, 2, d, 1, norms["q"], norms["k"],
                               self.inverse["sliding"], lay.row_pos, lay.row_slot, q, kt, vt, pt, ring,
                               self.c.eps, 0)
+            del proj
             self._attention(q, lay, 2, d, kt, vt, pt, ring, self.c.window, group_out)
             out[:, group * 2 * d:(group + 1) * 2 * d].copy_(group_out)
 
@@ -560,21 +569,25 @@ class Target:
                 # split) is then fixed, so every forward of a segment shape is bitwise equal; splits wholly after
                 # every query exit at once. Prompt chunks span their own keys.
                 slots = -(-(lay.positions[0] + rows) // CHUNK) * CHUNK if prompt else self.alloc
-            proj_n = layer.qkv.n
-            if prompt:
-                proj = self._matmul_prompt(x, layer.qkv)
-            else:
-                proj = self._buf("proj", (rows, proj_n))
-                self._project(x, rows, layer.qkv, proj_n, proj, proj_n, False)
-            if self.stage is not None and layer.sliding:
+            if prompt and self.stage is not None and self.stage.owns_input and i == 0 and layer.sliding:
                 att = self._buf("att", (rows, heads * d), xdt)
-                self._pipeline_sliding_attention(proj, lay, rows, si, n, att)
+                self._pipeline_sliding_attention(x, lay, rows, si, n, att, prompt_qkv=layer.qkv)
             else:
-                q = self._buf("q", (rows, heads, d), torch.float16)
-                ext.qkv_prep(proj, rows, heads, d, 1 if layer.sliding else 0, n["q"], n["k"], inv, lay.row_pos,
-                             lay.row_slot, q, kt, vt, pt, ring, c.eps, fmt)
-                att = self._buf("att", (rows, heads * d), xdt)
-                self._attention(q, lay, heads, d, kt, vt, pt, slots, window, att, fmt=fmt)
+                proj_n = layer.qkv.n
+                if prompt:
+                    proj = self._matmul_prompt(x, layer.qkv)
+                else:
+                    proj = self._buf("proj", (rows, proj_n))
+                    self._project(x, rows, layer.qkv, proj_n, proj, proj_n, False)
+                if self.stage is not None and layer.sliding:
+                    att = self._buf("att", (rows, heads * d), xdt)
+                    self._pipeline_sliding_attention(proj, lay, rows, si, n, att)
+                else:
+                    q = self._buf("q", (rows, heads, d), torch.float16)
+                    ext.qkv_prep(proj, rows, heads, d, 1 if layer.sliding else 0, n["q"], n["k"], inv, lay.row_pos,
+                                 lay.row_slot, q, kt, vt, pt, ring, c.eps, fmt)
+                    att = self._buf("att", (rows, heads * d), xdt)
+                    self._attention(q, lay, heads, d, kt, vt, pt, slots, window, att, fmt=fmt)
             if prompt:
                 self._matmul_prompt(att, layer.o, o_red)
             else:

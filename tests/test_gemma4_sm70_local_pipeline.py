@@ -226,7 +226,8 @@ def test_pipeline_local_q4_pool_and_global_tap_order(monkeypatch, index, full_co
     assert pool.capacity[1] == 0 and pool.fk_tab[:, 1].count_nonzero().item() == 0
 
 
-def test_two_sliding_groups_use_separate_tables_and_original_output_order(monkeypatch):
+@pytest.mark.parametrize("narrow_prompt", [False, True])
+def test_two_sliding_groups_use_separate_tables_and_original_output_order(monkeypatch, narrow_prompt):
     import torch
 
     T, target = _stage_target(monkeypatch, 0)
@@ -237,12 +238,31 @@ def test_two_sliding_groups_use_separate_tables_and_original_output_order(monkey
     proj = torch.empty(rows, 8 * d)
     proj[:, :4 * d].fill_(3)
     proj[:, 4 * d:].fill_(7)
+    x = torch.zeros(rows, target.c.hidden, dtype=torch.float16)
     out = torch.empty(rows, 4 * d, dtype=torch.float16)
-    banks = []
+    banks, projections, calls = [], [], []
+    packed = W.Packed(torch.zeros((8 * d, target.c.hidden // 2), dtype=torch.uint8),
+                      torch.zeros((8 * d, target.c.hidden // 16), dtype=torch.uint8),
+                      torch.arange(8 * d, dtype=torch.float32))
+
+    def matmul(inputs, panel):
+        group = len(projections)
+        columns = slice(group * 4 * d, (group + 1) * 4 * d)
+        assert inputs is x and (panel.n, panel.k) == (4 * d, target.c.hidden)
+        for actual, parent in ((panel.codes, packed.codes), (panel.scales, packed.scales), (panel.rowmul, packed.rowmul)):
+            assert actual.is_contiguous() and actual.data_ptr() == parent[columns].data_ptr()
+        value = proj[:, columns].contiguous()
+        projections.append(value)
+        calls.append("project")
+        return value
 
     def qkv(part, m, heads, width, mode, _qw, _kw, _inv, _pos, _slot, q, kt, vt, pt, ring, _eps, fmt):
-        assert (part.shape, part.stride(), m, heads, width, mode) == ((rows, 4 * d), (8 * d, 1), rows, 2, d, 1)
+        stride = (4 * d if narrow_prompt else 8 * d, 1)
+        assert (part.shape, part.stride(), m, heads, width, mode) == ((rows, 4 * d), stride, rows, 2, d, 1)
         assert ring == target.ring and fmt == 0 and q.is_contiguous()
+        if narrow_prompt:
+            assert part is projections[-1]
+        calls.append("prepare")
         banks.append(tuple(tab.data_ptr() for tab in (kt, vt, pt)))
         q.fill_(part[0, 0].item())
 
@@ -250,13 +270,17 @@ def test_two_sliding_groups_use_separate_tables_and_original_output_order(monkey
         assert lay is layout and (heads, width, slots, window) == (2, d, 512, 256)
         assert banks[-1] == tuple(tab.data_ptr() for tab in (kt, vt, pt))
         assert group_out.is_contiguous()
+        calls.append("attention")
         group_out.copy_(q.view(rows, 2 * d))
 
-    target.ext.qkv_prep, target._attention = qkv, attention
-    target._pipeline_sliding_attention(proj, layout, rows, 2, {"q": object(), "k": object()}, out)
+    target.ext.qkv_prep, target._attention, target._matmul_prompt = qkv, attention, matmul
+    target._pipeline_sliding_attention(x if narrow_prompt else proj, layout, rows, 2,
+                                      {"q": object(), "k": object()}, out, prompt_qkv=packed if narrow_prompt else None)
     assert banks == [tuple(tab[i].data_ptr() for tab in (target.pool.sk_tab, target.pool.sv_tab, target.pool.sp_tab))
                      for i in (2, 3)]
     assert out[0].tolist() == [3.0] * (2 * d) + [7.0] * (2 * d)
+    assert calls == (["project", "prepare", "attention"] if narrow_prompt else ["prepare", "attention"]) * 2
+    assert len(projections) == (2 if narrow_prompt else 0)
 
 
 @pytest.mark.parametrize("prompt,expected_dtype", [(True, "float16"), (False, "float32")])
