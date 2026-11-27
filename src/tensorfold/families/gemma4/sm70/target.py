@@ -328,6 +328,14 @@ class Target:
             inv[rotated // 2:] = 0
             self.inverse[kind] = inv.contiguous()
         self.shard = c.vocab // self.world
+        self._sharded_input_embedding = None
+        if weights.sharded_input_embedding:
+            if self.stage is None or not self.stage.owns_input:
+                raise ValueError("only the Gemma 4 pipeline input stage can use a sharded embedding")
+            from .input_embedding import ShardedInputEmbedding
+
+            self._sharded_input_embedding = ShardedInputEmbedding(
+                endpoint, comm, self.shard, c.hidden, max(prompt_rows, slots * DECODE_ROWS))
         self._scratch = {}
         self.frozen = False        # set after graph capture: captured scratch must never be reallocated
         # fused router: one last-block counter per 2-row tile (zeroed; each tile's last block resets its own), for
@@ -509,7 +517,11 @@ class Target:
         if residual is not None:
             h.copy_(residual)
         elif embeddings is None:
-            ext.embed(ids.to(torch.int64).contiguous(), rows, self.w.embed, D, self.embed_scale, h)
+            tokens = ids.to(torch.int64).contiguous()
+            if self._sharded_input_embedding is None:
+                ext.embed(tokens, rows, self.w.embed, D, self.embed_scale, h)
+            else:
+                self._sharded_input_embedding(tokens, ext, h, self.embed_scale)
         else:
             h.copy_(embeddings)
         xdt = torch.float16 if prompt else torch.float32

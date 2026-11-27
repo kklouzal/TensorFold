@@ -9,7 +9,7 @@ into one launch without rescaling. Layout (world 8):
 BF16 tensors (tied embedding/head, router, norms, scalars) stay original BF16; the embedding is replicated.
 
 Private local TP4 stages own disjoint sets of 15 original blocks. An expert group spans one, two or four lanes within a stage.
-The input stage owns the replicated embedding. The output stage owns its tied shards and final norm.
+The input stage owns the embedding, replicated by default. The output stage owns its tied shards and final norm.
 """
 
 from __future__ import annotations
@@ -126,7 +126,7 @@ class RankWeights:
     config: Config
     rank: int
     world: int
-    embed: Any            # BF16 [vocab, hidden], replicated on input ranks
+    embed: Any            # BF16 input table, or this rank's vocabulary rows in the private TP4 diagnostic
     head: Any             # this rank's vocabulary rows of the tied embedding
     norm: Any
     layers: list
@@ -136,6 +136,7 @@ class RankWeights:
     expert_width: int
     raw_config: dict
     stage: LocalPipelineStage | None = None
+    sharded_input_embedding: bool = False
 
     def nbytes(self):
         resident_vocabulary = self.embed if self.embed is not None else self.head
@@ -156,7 +157,8 @@ def _check_scales(tensor, name):
 
 
 def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
-         expert_tensor_parallel_size: int = DEFAULT_ETP, stage: LocalPipelineStage | None = None) -> RankWeights:
+         expert_tensor_parallel_size: int = DEFAULT_ETP, stage: LocalPipelineStage | None = None,
+         _shard_input_embedding: bool = False) -> RankWeights:
     import torch
     from tensorfold.checkpoint_metadata import read_config, read_json
     from tensorfold.cuda.direct_read import SafeTensors
@@ -168,6 +170,8 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
     elif (type(stage) is not LocalPipelineStage or type(world) is not int or world != LOCAL_PIPELINE_TP
           or type(rank) is not int or not 0 <= rank < world):
         raise ValueError("Gemma 4 local pipeline requires one TP4 stage and local rank 0..3")
+    if type(_shard_input_embedding) is not bool or (_shard_input_embedding and (stage is None or not stage.owns_input)):
+        raise ValueError("sharded input embedding requires the private Gemma 4 TP4 input stage")
     etp = checked_etp(expert_tensor_parallel_size)
     root = Path(model_dir)
     raw = read_config(root)
@@ -198,7 +202,7 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
             raise ValueError(f"Gemma 4 SM70 {layout} layout is prepared for the 26B-A4B geometry")
         if stage is not None and (c.layers != 2 * LOCAL_PIPELINE_LAYERS or c.vocab % world):
             raise ValueError("Gemma 4 local pipeline requires 30 layers and four exact vocabulary shards")
-        weights = _load_rank(reader, raw, c, rank, world, etp, stage, dev)
+        weights = _load_rank(reader, raw, c, rank, world, etp, stage, dev, _shard_input_embedding)
     except BaseException as primary:
         from tensorfold.cleanup import rollback
 
@@ -210,7 +214,7 @@ def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda", *,
     return weights
 
 
-def _load_rank(reader, raw, c, rank, world, etp, stage, dev) -> RankWeights:
+def _load_rank(reader, raw, c, rank, world, etp, stage, dev, shard_input_embedding=False) -> RankWeights:
     import torch
     from tensorfold.cuda.nvfp4.format import calibration
 
@@ -299,17 +303,21 @@ def _load_rank(reader, raw, c, rank, world, etp, stage, dev) -> RankWeights:
                             cpu(p + "router.proj.weight").to(dev).contiguous(), norms))
     tied = CT_PREFIX + "embed_tokens.weight"
     shard = c.vocab // world
-    embed = cpu(tied).to(dev).contiguous() if stage is None or stage.owns_input else None
+
+    def read_tied_shard():
+        path, offset, size, dtype, shape = reader.where[tied]
+        row_bytes = c.hidden * 2
+        if dtype != "BF16" or tuple(shape) != (c.vocab, c.hidden) or size != c.vocab * row_bytes:
+            raise ValueError("Gemma 4 local pipeline tied vocabulary bytes disagree with the checkpoint")
+        value = reader.reader.read(path, offset + rank * shard * row_bytes, shard * row_bytes, dev)
+        return value.view(torch.bfloat16).reshape(shard, c.hidden)
+
+    embed = None
+    if stage is None or stage.owns_input:
+        embed = read_tied_shard() if shard_input_embedding else cpu(tied).to(dev).contiguous()
     head = norm = None
     if stage is None or stage.owns_output:
         norm = cpu(CT_PREFIX + "norm.weight").to(dev).contiguous()
-        if stage is None:
-            head = embed[rank * shard:(rank + 1) * shard]
-        else:
-            path, offset, size, dtype, shape = reader.where[tied]
-            row_bytes = c.hidden * 2
-            if dtype != "BF16" or tuple(shape) != (c.vocab, c.hidden) or size != c.vocab * row_bytes:
-                raise ValueError("Gemma 4 local pipeline tied vocabulary bytes disagree with the checkpoint")
-            head = reader.reader.read(path, offset + rank * shard * row_bytes, shard * row_bytes, dev)
-            head = head.view(torch.bfloat16).reshape(shard, c.hidden)
-    return RankWeights(c, rank, world, embed, head, norm, layers, d_width, first, count, ew, raw, stage)
+        head = embed[rank * shard:(rank + 1) * shard] if stage is None else read_tied_shard()
+    return RankWeights(c, rank, world, embed, head, norm, layers, d_width, first, count, ew, raw, stage,
+                       sharded_input_embedding=shard_input_embedding)

@@ -38,9 +38,17 @@ def test_pipeline_loader_refuses_unsupported_topology_before_checkpoint(tmp_path
         W.load(tmp_path, rank, world, device="cpu", expert_tensor_parallel_size=etp, stage=stage)
 
 
-@pytest.mark.parametrize("stage_index,rank", [(0, 0), (0, 3), (1, 1), (1, 2), (None, 5)])
+@pytest.mark.parametrize("stage,world", [(None, 8), (W.LocalPipelineStage(1), 4)])
+def test_private_input_shard_refuses_other_owners_before_checkpoint(tmp_path, stage, world):
+    with pytest.raises(ValueError, match="private Gemma 4 TP4 input stage"):
+        W.load(tmp_path, 0, world, device="cpu", stage=stage, _shard_input_embedding=True)
+
+
+@pytest.mark.parametrize("stage_index,rank,sharded", [(0, 0, False), (0, 3, False), (1, 1, False),
+                                                       (1, 2, False), (None, 5, False),
+                                                       *((0, rank, True) for rank in range(4))])
 @pytest.mark.parametrize("etp", [1, 2, 4])
-def test_local_pipeline_payload_reads_owned_layers_and_tied_vocabulary_bytes(stage_index, rank, etp):
+def test_local_pipeline_payload_reads_owned_layers_and_tied_vocabulary_bytes(stage_index, rank, sharded, etp):
     import torch
 
     c = SimpleNamespace(hidden=16, heads=16, kv_heads=8, global_kv_heads=2, head_dim=16, global_head_dim=16,
@@ -89,7 +97,8 @@ def test_local_pipeline_payload_reads_owned_layers_and_tied_vocabulary_bytes(sta
     layer_ids = range(30) if stage is None else stage.layer_ids
     local_experts, local_width = c.experts * etp // world, c.moe_width // etp
     first_expert = rank // etp * local_experts
-    got = W._load_rank(reader, {}, c, rank, world, etp, stage, torch.device("cpu"))
+    got = W._load_rank(reader, {}, c, rank, world, etp, stage, torch.device("cpu"), shard_input_embedding=sharded)
+    assert got.sharded_input_embedding is sharded
     assert got.config is c and got.stage is stage and len(got.layers) == len(layer_ids)
     assert (got.world, got.rank, got.expert_first, got.expert_count, got.expert_width) == (
         world, rank, first_expert, local_experts, local_width)
@@ -103,8 +112,16 @@ def test_local_pipeline_payload_reads_owned_layers_and_tied_vocabulary_bytes(sta
         assert torch.equal(got.head, tensor[rank * shard:(rank + 1) * shard])
         assert got.head.untyped_storage().data_ptr() == got.embed.untyped_storage().data_ptr()
     elif stage.owns_input:
-        assert got.embed is tensor and got.head is None and got.norm is None
-        assert calls.count(tied) == 1 and spans == []
+        assert got.head is None and got.norm is None
+        if sharded:
+            shard = c.vocab // 4
+            want = tensor[rank * shard:(rank + 1) * shard]
+            assert got.embed.untyped_storage().nbytes() == want.numel() * 2
+            assert torch.equal(got.embed.view(torch.int16), want.view(torch.int16))
+            assert tied not in calls and spans == [(path, offset + rank * shard * c.hidden * 2,
+                                                   shard * c.hidden * 2, torch.device("cpu"))]
+        else:
+            assert got.embed is tensor and calls.count(tied) == 1 and spans == []
     else:
         shard = c.vocab // 4
         assert got.embed is None and got.norm is not None
@@ -180,6 +197,7 @@ def _stage_target(monkeypatch, index, etp=4):
     endpoint = torch.empty(4, c.hidden, dtype=torch.bfloat16)
     count = c.experts * etp // 4
     weights = SimpleNamespace(config=c, stage=stage, rank=1, world=4, layers=layers,
+                              sharded_input_embedding=False,
                               expert_first=1 // etp * count, expert_count=count, expert_width=c.moe_width // etp,
                               embed=endpoint if stage.owns_input else None,
                               head=endpoint if stage.owns_output else None,

@@ -199,14 +199,16 @@ def execute(body, capture, peers):
     return value, graph
 
 
-def run_target(rank, model, output, workload, world, local, order, peers, stage, etp):
+def run_target(rank, model, output, workload, world, local, order, peers, stage, etp, *, sharded=False):
     import torch
 
     from tensorfold.families.gemma4.sm70 import target as T, weights as W
 
     tp = 8 if stage is None else 4
     comm = world if stage is None else local
-    weights = W.load(model, rank % tp, world=tp, device=comm.device, expert_tensor_parallel_size=etp, stage=stage)
+    role = "tp8" if stage is None else ("pp2-sharded" if sharded else "pp2")
+    weights = W.load(model, rank % tp, world=tp, device=comm.device, expert_tensor_parallel_size=etp, stage=stage,
+                     _shard_input_embedding=sharded and stage.owns_input)
     if (weights.config.hidden, weights.config.vocab, weights.config.layers) != (HIDDEN, VOCAB, 30):
         raise ValueError("wrong full Gemma geometry")
     target = T.Target(weights, comm, context=CONTEXT, slots=3, kv_format=KV)
@@ -251,7 +253,7 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
                 return target.forward(None, layout, prompt=prompt, logits=mode, residual=residual)[0]
 
             value, graph = execute(body, frame.graph, peers)
-            report["logits"] = store_logits(output, "pp2", rank, frame, value)
+            report["logits"] = store_logits(output, role, rank, frame, value)
         if residual is not None:
             wire = tensor_bytes(residual)
             report["boundary"] = {"peer": rank + 4 if stage.owns_input else rank - 4,
@@ -272,7 +274,7 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
             "native_sha256": digest(module), "native_file": module.name}
 
 
-def worker(rank, model, output, workload, port, order, stage_peers, etp):
+def worker(rank, model, output, workload, port, order, stage_peers, etp, compare_stage0_embedding=False):
     import torch
 
     from tensorfold.cleanup import raise_failures
@@ -282,20 +284,32 @@ def worker(rank, model, output, workload, port, order, stage_peers, etp):
     torch.cuda.set_device(rank)
     torch.set_num_threads(1)
     world = local = primary = None
+    results = {}
+
+    def retire_between_targets():
+        # Target/Pool form a cycle. Graphs and their scratch must retire before
+        # loading another target on the same stage and communicator.
+        torch.cuda.synchronize()
+        gc.collect()
+        torch.cuda.empty_cache()
+        order.wait()
+
     try:
         with torch.inference_mode():
             world = open_comm(rank, 8, "127.0.0.1", port, backend="nccl", timeout_s=240,
                               row_reduce=True, fp32_rows=True)
-            stock = run_target(rank, model, output, workload, world, None, order, order, None, etp)
-            # Target/Pool form a cycle. Drain work and retire the reference's model before loading TP4.
-            torch.cuda.synchronize()
-            gc.collect()
-            torch.cuda.empty_cache()
-            order.wait()
+            if not compare_stage0_embedding:
+                results["tp8"] = run_target(rank, model, output, workload, world, None, order, order, None, etp)
+                retire_between_targets()
             stage = LocalPipelineStage(rank // 4)
             local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl",
                               timeout_s=240, row_reduce=True, fp32_rows=True)
-            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index], stage, etp)
+            peers = stage_peers[stage.index]
+            results["pp2"] = run_target(rank, model, output, workload, world, local, order, peers, stage, etp)
+            if compare_stage0_embedding:
+                retire_between_targets()
+                results["pp2-sharded"] = run_target(rank, model, output, workload, world, local, order, peers, stage,
+                                                    etp, sharded=True)
             torch.cuda.synchronize()
             gc.collect()
             order.wait()
@@ -309,7 +323,7 @@ def worker(rank, model, output, workload, port, order, stage_peers, etp):
             except BaseException as failure:
                 failures.append(failure)
     raise_failures(primary, failures)
-    write_json(output / f"rank-{rank}.json", {"rank": rank, "stage": rank // 4, "tp8": stock, "pp2": pp2})
+    write_json(output / f"rank-{rank}.json", {"rank": rank, "stage": rank // 4, **results})
 
 
 def compare(output, workload, etp):
@@ -378,6 +392,52 @@ def compare(output, workload, etp):
     return results
 
 
+def compare_stage0_shard(output, workload, etp):
+    ranks = [json.loads((output / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
+    expected_weight_delta = -(VOCAB - VOCAB // 4) * HIDDEN * 2
+    source_fields = ("target_source_sha256", "loader_source_sha256", "native_sha256", "native_file")
+    roles = ("pp2", "pp2-sharded")
+    if any(len({rank[role][field] for rank in ranks for role in roles}) != 1 for field in source_fields):
+        raise ValueError("the PP2 embedding comparison requires one mapped kernel and implementation")
+    weight_deltas = []
+    for rank, row in enumerate(ranks):
+        if (row["rank"], row["stage"]) != (rank, rank // 4):
+            raise ValueError("wrong rank ordering in PP2 embedding comparison")
+        a, b = (row[role] for role in roles)
+        layer_ids = list(range(15 * row["stage"], 15 * (row["stage"] + 1)))
+        local_experts = 128 * etp // 4
+        for value in (a, b):
+            if (value["expert_geometry"], value["capacities"], value["owned_layers"], len(value["frames"])) != (
+                    [rank % 4 // etp * local_experts, local_experts, 704 // etp], [256, 768, 768],
+                    layer_ids, len(workload)):
+                raise ValueError("wrong ETP or owned state for same-topology embedding comparison")
+        delta = b["target_weight_bytes"] - a["target_weight_bytes"]
+        if delta != (expected_weight_delta if rank < 4 else 0) or a["pool_token_bytes"] != b["pool_token_bytes"]:
+            raise ValueError("the embedding shard changed storage outside its local tied rows")
+        weight_deltas.append(delta)
+    for index, frame in enumerate(workload):
+        for left, right, _ in PAIRS:
+            frames = [ranks[rank][role]["frames"][index] for rank in (left, right) for role in roles]
+            if any((value["label"], value["capture"]) != (frame.label, frame.graph) for value in frames):
+                raise ValueError("divergent token frame or graph mode")
+            wire = frames[0]["boundary"]["sha256"]
+            for value, peer in zip(frames, (right, right, left, left), strict=True):
+                if value["boundary"] != {"peer": peer, "bytes": 4 * len(frame.tokens) * HIDDEN, "sha256": wire}:
+                    raise ValueError("stage-0 sharded embedding changed the FP32 pipeline residual")
+            shape = [len(frame.scores), VOCAB // 4]
+            raw = []
+            for value, role in zip(frames[2:], roles, strict=True):
+                logits = value["logits"]
+                path = output / f"{role}-{right}-{frame.label}.f32"
+                if (logits["path"], logits["shape"]) != (path.name, shape):
+                    raise ValueError("incorrect tensor shard in same-topology embedding comparison")
+                raw.append(capture_logits(path, 4 * shape[0] * shape[1], logits["sha256"]))
+            if raw[0] != raw[1]:
+                raise ValueError("stage-0 sharded embedding changed same-topology logits")
+    return {"paired_frames": len(workload), "exact_fp32_vocabulary_rows": sum(len(frame.scores) for frame in workload),
+            "exact_pair_handoffs": len(PAIRS) * len(workload), "named_target_weight_bytes_delta_by_rank": weight_deltas}
+
+
 def main():
     import torch
 
@@ -388,13 +448,15 @@ def main():
     parser.add_argument("--source", required=True, help="Commit attested by the surrounding sealed source capsule")
     parser.add_argument("--port", type=int, required=True, help="First of three reserved loopback rendezvous ports")
     parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4, help="Expert tensor degree in both roles")
+    parser.add_argument("--compare-stage0-embedding-shard", action="store_true",
+                        help="Private same-degree TP4/PP2 replica versus stage-0 embedding shard diagnostic")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.source) or not 1024 <= args.port <= 65533:
         raise ValueError("requires the exact source receipt and three typed loopback ports")
     model = args.model.resolve(strict=True)
     if model.name != MODEL or digest(model / "tokenizer.json") != TOKENIZER_SHA:
         raise ValueError("requires the pinned AEON serving checkpoint and tokenizer")
-    workload = frames(args.tapes)
+    workload = frames(args.tapes)  # Authenticates the tape and validates each signed ID before creating the cohort.
     args.output.mkdir(mode=0o700)
     output = args.output.resolve(strict=True)
     write_json(output / "inputs.json", {"source": args.source, "model": str(model), "tokenizer": TOKENIZER_SHA,
@@ -411,7 +473,14 @@ def main():
     context = torch.multiprocessing.get_context("spawn")
     order = context.Barrier(8, timeout=360)
     stage_peers = tuple(context.Barrier(4, timeout=360) for _ in range(2))
-    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers, args.etp), nprocs=8)
+    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers, args.etp,
+                                           args.compare_stage0_embedding_shard), nprocs=8)
+    if args.compare_stage0_embedding_shard:
+        write_json(output / "report.json", {"source": args.source, "tapes": TAPES_SHA, "model_revision": MODEL,
+                                          "topology": "same-degree TP4/PP2 replica vs stage-0 embedding shard",
+                                          "etp": args.etp, "scope": "exact target logits and wire, no capacity or timing",
+                                          "comparison": compare_stage0_shard(output, workload, args.etp)})
+        return
     write_json(output / "report.json", {"source": args.source, "tapes": TAPES_SHA, "model_revision": MODEL,
                                       "topology": "ordinary TP8 and serial two-stage TP4, same source", "etp": args.etp,
                                       "scope": "finite target logits and wire diagnostics, no serving or PPL qualification",
