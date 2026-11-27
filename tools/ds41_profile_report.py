@@ -1,5 +1,8 @@
 """Tables from tools/ds41_profile.py traces (CPU only). usage: ds41_profile_report.py RUN_DIR [--json OUT.json]
 
+Use ``--duty TRACE RECEIPT --max-trace-bytes BYTES --max-events EVENTS`` for strict single-rank
+mixed-duty attribution over explicitly typed command ranges and complete native activity.
+
 Kernels of eager / annotated traces take the category of their launch's enclosing ``ds41:`` annotations (launch
 correlation -> CPU thread interval). Graph replays (one ``cudaGraphLaunch`` correlation per replay) take the
 categories of the same case's eager twin (``Shape.body`` of the same bucket, the captured code) by kernel position;
@@ -312,4 +315,10 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--duty"]:
+        if __package__:
+            from .ds41_profile_duty import command
+        else:
+            from ds41_profile_duty import command
+        raise SystemExit(command(sys.argv[2:]))
     main()
