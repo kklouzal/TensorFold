@@ -79,12 +79,13 @@ def test_deepseek_serving_selects_expert_degree(tmp_path, degree):
         cli._check_serve_options(rejected, family, "cuda", tmp_path)
 
 
-@pytest.mark.parametrize("degree,experts,width,offsets,blocks", [
+@pytest.mark.parametrize("tp", (4, 8))
+@pytest.mark.parametrize("degree,experts_tp8,width,offsets,blocks", [
     (1, 48, 2304, (0,), 9),
     (2, 96, 1152, (0, 128), 5),
     (4, 192, 576, (0, 64, 128, 192), 3),
 ])
-def test_deepseek_expert_carriers_match_rank_ownership(degree, experts, width, offsets, blocks):
+def test_deepseek_expert_carriers_match_rank_ownership(tp, degree, experts_tp8, width, offsets, blocks):
     from tensorfold.families.deepseek_v4.cuda.weights import Geometry, Loader
 
     geometry = Geometry()
@@ -94,8 +95,9 @@ def test_deepseek_expert_carriers_match_rank_ownership(degree, experts, width, o
     gguf = types.SimpleNamespace(tensors={"down": down, "gate": gate})
     copied = []
     staging = types.SimpleNamespace(copy=lambda path, spans, _out: copied.append((path, spans)))
-    for rank in range(8):
-        loader = Loader(gguf, rank, "meta", staging, expert_tensor_parallel_size=degree)
+    experts = experts_tp8 * (8 // tp)
+    for rank in range(tp):
+        loader = Loader(gguf, rank, "meta", staging, expert_tensor_parallel_size=degree, tp=tp)
         first = rank // degree * experts
         start = rank % degree * width
         tensor, quant, offset = loader.expert_bank("down", geometry, down=True)
@@ -113,6 +115,100 @@ def test_deepseek_expert_carriers_match_rank_ownership(degree, experts, width, o
     down.shape = (400, 5120, 2304)
     with pytest.raises(ValueError, match="expert tensor shape"):
         loader.expert_bank("down", geometry, down=True)
+
+
+@pytest.mark.parametrize("index", (0, 1))
+def test_local_pipeline_loads_only_its_layers_and_endpoints(monkeypatch, index):
+    import torch
+    from tensorfold.cuda.sm70 import ds41_dense
+    from tensorfold.families.deepseek_v4.cuda import staging, weights
+
+    geometry = weights.Geometry(compress_ratios=(0, 0) + (2,) * 18 + (1,) * 20)
+    rank, stage = 3, weights.LocalPipelineStage(index)
+    shapes = {
+        "attn_q_b": (64 * 512, 1280),
+        "attn_output_a": (8, 1024, 4096),
+        "attn_output_b": (5120, 8192),
+        "indexer.attn_q_b": (32 * 128, 1280),
+        "indexer.proj": (32, 5120),
+        "ffn_gate_shexp": (2304, 5120),
+        "ffn_up_shexp": (2304, 5120),
+        "ffn_down_shexp": (5120, 2304),
+        "engram_wkv": (25600, 6144),
+    }
+    tensors = {f"blk.{layer}.{name}.weight": types.SimpleNamespace(
+        shape=shape, rows=shape[0] * (shape[1] if len(shape) == 3 else 1))
+        for layer in stage.layer_ids for name, shape in shapes.items()}
+    endpoint = "token_embd.weight" if stage.owns_input else "output.weight"
+    tensors[endpoint] = types.SimpleNamespace(shape=(geometry.vocab, geometry.hidden))
+    shards = types.SimpleNamespace(bound_files=False, tensors=tensors)
+    closed, recorded = [], {}
+
+    def read(_loader, name, **selection):
+        assert not name.startswith("blk.") or int(name.split(".")[1]) in stage.layer_ids
+        recorded.setdefault(name, []).append(selection)
+        return name, selection
+
+    def floating(loader, name, dtype):
+        read(loader, name)
+        return torch.empty((64,), device="meta", dtype=dtype)
+
+    monkeypatch.setattr(staging, "Staging", lambda: types.SimpleNamespace(close=lambda: closed.append(True)))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(ds41_dense, "Scratch", lambda _device: None)
+    monkeypatch.setattr(ds41_dense, "Group", lambda planes, _scratch: planes)
+    monkeypatch.setattr(weights.Loader, "planes", read)
+    monkeypatch.setattr(weights.Loader, "dense", read)
+    monkeypatch.setattr(weights.Loader, "floating", floating)
+    monkeypatch.setattr(weights.Loader, "router_gate", lambda loader, name: read(loader, name))
+    monkeypatch.setattr(weights.Loader, "integers", lambda loader, name, dtype: read(loader, name, dtype=dtype))
+    monkeypatch.setattr(weights.Loader, "expert_bank",
+                        lambda loader, name, _geometry, **kw: (read(loader, name, **kw), 16, 0))
+    embedding = []
+    monkeypatch.setattr(weights, "_embedding_shard", lambda _shards, first, count, _device, *, tp:
+                        (embedding.append((first, count, tp)) or "embedding", 13))
+
+    w = weights.load(shards, geometry, rank, "meta", stage=stage, expert_tensor_parallel_size=2)
+    assert closed == [True] and w.stage is stage and w.tp == 4
+    assert tuple(w.local_experts) == tuple(range(192, 384))
+    assert [ly.index for ly in w.layers] == list(stage.layer_ids)
+    assert all(ly.sink.shape == (16,) and len(ly.wo_a) == 2 for ly in w.layers)
+    for ly in w.layers:
+        name = f"blk.{ly.index}."
+        assert recorded[name + "attn_output_a.weight"] == [{"rows": (6144, 1024)}, {"rows": (7168, 1024)}]
+        assert recorded[name + "attn_output_b.weight"] == [{"cols": (6144, 2048)}]
+        assert recorded[name + "attn_q_b.weight"] == [{"rows": (24576, 8192)}]
+        assert recorded[name + "ffn_down_shexp.weight"] == [{"cols": (1728, 576)}]
+        if ly.has_indexer:
+            assert recorded[name + "indexer.attn_q_b.weight"] == [{"rows": (3072, 1024)}]
+            assert recorded[name + "indexer.proj.weight"] == [{"rows": (24, 8)}]
+    if index == 0:
+        assert embedding == [(96960, 32320, 4)] and w.embed == "embedding" and w.embed_first == 96960
+        assert w.head is w.norm is None and "output.weight" not in recorded
+        assert w.engram_token_map is not None
+        assert [ly.index for ly in w.layers if ly.owns_kv] == [2, 8, 14]
+    else:
+        assert not embedding and w.embed is w.embed_first is w.embed_type is None
+        assert w.engram_token_map is w.engram_primes is w.engram_offsets is w.engram_multipliers is None
+        assert w.norm is not None and recorded["output.weight"] == [{"rows": (96960, 32320)}]
+        assert [ly.index for ly in w.layers if ly.owns_kv] == [20]
+
+
+def test_local_pipeline_refuses_a_foreign_compressed_state_or_physical_rank():
+    from dataclasses import replace
+    from tensorfold.families.deepseek_v4.cuda.weights import Geometry, LocalPipelineStage
+
+    stage = LocalPipelineStage(1)
+    geometry = Geometry(compress_ratios=(0, 0) + (2,) * 18 + (1,) * 20, kv_sources=(2, 8, 14, 21))
+    with pytest.raises(ValueError, match=r"local rank 0\.\.3"):
+        stage.validate(geometry, 4)
+    with pytest.raises(ValueError, match=r"layer 20 needs compressed state"):
+        stage.validate(geometry, 0)
+    mismatched = replace(geometry, kv_sources=(2, 8, 14, 20), compress_ratios=(0, 0) + (2,) * 18 + (0,) + (1,) * 19)
+    with pytest.raises(ValueError, match=r"layer 21 needs matching KV and index compression ratios"):
+        stage.validate(mismatched, 0)
+    with pytest.raises(ValueError, match="stage must be 0 or 1"):
+        LocalPipelineStage(True)
 
 
 @pytest.mark.parametrize("degree", (1, 2, 4))
