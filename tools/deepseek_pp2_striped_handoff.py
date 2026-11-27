@@ -168,6 +168,28 @@ def library(comm):
     return {"version": value.value, "loader_path": str(comm.lib._name)}
 
 
+def direct_peer_witness(rank, world, barrier):
+    """Check one full-width direct packet per pair, after all timed work."""
+    import torch
+
+    sender = rank % 4
+    peer = rank + 4 if rank < 4 else rank - 4
+    expected = torch.arange(STATE[0] * STATE[1], dtype=torch.int32, device=world.device)
+    expected.add_(0x3F000000 + (sender << 16))
+    wire = expected.view(torch.float32) if rank < 4 else torch.full_like(expected, -1).view(torch.float32)
+    stream = torch.cuda.current_stream(world.device)
+    stream.synchronize()
+    barrier.wait()
+    if rank < 4:
+        world.send(wire, peer)
+    else:
+        world.recv(wire, peer)
+    stream.synchronize()
+    if rank >= 4 and not torch.equal(wire.view(torch.int32), expected):
+        raise ValueError(f"rank {rank}: direct handoff from rank {peer} did not deliver its distinct packet")
+    return {"sender": sender, "receiver": sender + 4, "bytes": wire.nbytes, "checked_receive": rank >= 4}
+
+
 def worker(rank, port, barrier, directory):
     import torch
     from tensorfold.cleanup import finish, raise_failures
@@ -184,6 +206,7 @@ def worker(rank, port, barrier, directory):
         backend = library(world)
         assert backend == library(stage)
         samples = measure(rank, world, stage, barrier)
+        peer_proof = direct_peer_witness(rank, world, barrier)
         barrier.wait()
     except BaseException as primary:
         try:
@@ -193,7 +216,8 @@ def worker(rank, port, barrier, directory):
         raise
     else:
         finish((stage.close, world.close))
-    write(directory / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), "samples": samples, "nccl": backend})
+    write(directory / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), "samples": samples, "nccl": backend,
+                                            "direct_peer_witness": peer_proof})
 
 
 def selection(rows, role, paths):
