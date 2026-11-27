@@ -222,6 +222,65 @@ def test_q4_fixed_qk_raw_v_reference(rows, start, slots, output_dtype, monkeypat
             fixed_qk_raw_v_reference(ext, q, k[:-1], v[:-1], raw_v, pm, pl, live_po, out, **geometry)
 
 
+def test_q4_raw_k_capture_validates_stock_writer_before_launch(monkeypatch):
+    from types import SimpleNamespace
+
+    import gemma4_k_only_q4_diagnostic as key
+    import gemma4_v_only_q4_diagnostic as value
+    from tensorfold.families.gemma4.sm70.target import PROMPT_ROWS
+
+    device = torch.device("cuda")
+    rows, start, capacity, eps = 2, 7, 32, 1e-6
+    tokens = (19, 31)
+    monkeypatch.setattr(value, "crl07_tokens", lambda _: (0,) * start + tokens + (0,))
+    frame = value.CaptureFrame(0, 0, start, tokens)
+    x = torch.empty((rows, 3 * D), dtype=torch.float32, device=device)
+    n = torch.empty(D, dtype=torch.bfloat16, device=device)
+    kw = torch.empty_like(n)
+    inv = torch.empty(D // 2, dtype=torch.float32, device=device)
+    pos = torch.arange(start, start + rows, dtype=torch.int32, device=device)
+    slots = torch.zeros_like(pos)
+    ids = torch.tensor(tokens, dtype=torch.int32, device=device)
+    q = torch.empty((rows, 2, D), dtype=torch.float16, device=device)
+    backing = torch.zeros((1, 2, capacity, _row_bytes(11)), dtype=torch.uint8, device=device)
+    kt, vt = _tab(backing[0, 0]), _tab(backing[0, 1])
+    pool = SimpleNamespace(fmt=11, slots=1, full_layers=1, full=[backing], capacity=[capacity],
+                           fk_tab=kt[None], fv_tab=vt[None])
+    layer = SimpleNamespace(sliding=False, norms={"q": n, "k": kw})
+    launched = []
+    ext = SimpleNamespace(qkv_prep=lambda *args: launched.append(args))
+    target = SimpleNamespace(rank=0, world=8, pool=pool, prompt_rows=PROMPT_ROWS, _layer_index=[0],
+                             w=SimpleNamespace(layers=[layer], expert_width=176),
+                             c=SimpleNamespace(eps=eps, moe_width=704), inverse={"full": inv}, ext=ext)
+    layout = SimpleNamespace(count=1, rows=rows, positions=[start], slots=[0], row_pos=pos, row_slot=slots, ids32=ids)
+    args = (x, rows, 2, D, 0, n, kw, inv, pos, slots, q, kt, vt, None, 0, eps, 11)
+
+    overlapping_q = x.view(torch.float16).flatten()[:q.numel()].view_as(q)
+    for index, bad, error in ((0, x[:, :1], "FP32 QKV projection"),
+                              (10, q.double(), "format-11 QKV writer buffers"),
+                              (8, pos.cpu(), "format-11 QKV writer buffers"),
+                              (10, overlapping_q, "writer buffers overlap")):
+        with pytest.raises(ValueError, match=error):
+            key.capture_raw_k(frame, target, layout, None, args[:index] + (bad,) + args[index + 1:])
+        assert not launched
+
+    vt[0] = backing[0, 0].data_ptr()
+    with pytest.raises(ValueError, match="live cache"):
+        key.capture_raw_k(frame, target, layout, None, args)
+    assert not launched
+    vt[0] = backing[0, 1].data_ptr()
+
+    def recovered(owner, projection, norm, frequency, positions, packed, epsilon):
+        assert owner is ext and projection is x and norm is kw and frequency is inv and positions is pos
+        assert packed.data_ptr() == backing[0, 0, start].data_ptr() and packed.shape == (rows, _row_bytes(11))
+        assert epsilon == eps
+        return packed
+
+    monkeypatch.setattr(key, "recover_raw_k", recovered)
+    key.capture_raw_k(frame, target, layout, None, args)
+    assert len(launched) == 1 and all(sent is original for sent, original in zip(launched[0], args, strict=True))
+
+
 @pytest.mark.parametrize("rows,output_dtype", [(1, torch.float32), (17, torch.float16)])
 def test_q4_fixed_qv_raw_k_reference(rows, output_dtype, monkeypatch):
     """Recover real writer K, calibrate stock, and replace only K in the working basis."""

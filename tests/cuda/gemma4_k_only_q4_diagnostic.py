@@ -1,8 +1,29 @@
 """Private untimed Gemma Q4 raw-key observation and fixed-QV replay."""
 
+from math import isfinite
+
 from gemma4_v_only_q4_diagnostic import (
     CODE_BYTES, CONTINUATION, PROMPT, ROW_BYTES, WIDTH, _fixed_operand_reference, _require_eager,
 )
+
+
+def _projection_rows(projection, eps):
+    import torch
+
+    if (not isinstance(projection, torch.Tensor) or projection.ndim != 2 or projection.dtype != torch.float32
+            or not 0 < projection.shape[0] <= 1024 or projection.shape[1] < 3 * WIDTH
+            or projection.stride(1) != 1 or projection.stride(0) < projection.shape[1] or projection.is_neg()
+            or not isfinite(eps) or eps <= 0):
+        raise ValueError("expected the owned FP32 QKV projection and positive RMS epsilon")
+    _require_eager(projection)
+    return projection.shape[0]
+
+
+def _matches(tensor, device, dtype, shape):
+    import torch
+
+    return (isinstance(tensor, torch.Tensor) and tensor.device == device and tensor.dtype == dtype
+            and tensor.shape == shape and tensor.is_contiguous() and not tensor.is_neg())
 
 
 def recover_raw_k(ext, projection, key_norm, inverse, positions, stock_k, eps):
@@ -17,18 +38,12 @@ def recover_raw_k(ext, projection, key_norm, inverse, positions, stock_k, eps):
     import torch
     from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
 
-    _require_eager(projection)
-    if projection.ndim != 2:
-        raise ValueError("expected actual FP32 QKV writer inputs and matching packed K rows")
-    rows = projection.shape[0]
-    if (projection.shape[1] < 3 * WIDTH or projection.stride(1) != 1
-            or projection.dtype != torch.float32 or not 0 < rows <= 1024
-            or positions.shape != (rows,) or positions.dtype != torch.int32
-            or key_norm.shape != (WIDTH,) or key_norm.dtype != torch.bfloat16
-            or inverse.shape != (WIDTH // 2,) or inverse.dtype != torch.float32
-            or stock_k.shape != (rows, ROW_BYTES) or stock_k.dtype != torch.uint8
-            or not all(t.device == projection.device and t.is_contiguous()
-                       for t in (positions, key_norm, inverse, stock_k))):
+    rows = _projection_rows(projection, eps)
+    device = projection.device
+    if (not _matches(positions, device, torch.int32, (rows,))
+            or not _matches(key_norm, device, torch.bfloat16, (WIDTH,))
+            or not _matches(inverse, device, torch.float32, (WIDTH // 2,))
+            or not _matches(stock_k, device, torch.uint8, (rows, ROW_BYTES))):
         raise ValueError("expected actual FP32 QKV writer inputs and matching packed K rows")
 
     first, *tail = positions.tolist()
@@ -57,14 +72,48 @@ def recover_raw_k(ext, projection, key_norm, inverse, positions, stock_k, eps):
 
 def capture_raw_k(frame, target, layout, tape_path, args):
     """Replace the private actor's writer call with the unchanged stock write plus K observation."""
+    import torch
+
+    (proj, rows, _heads, _width, _vmode, qw, kw, inv, positions, slots, qout,
+     ktab, vtab, _ptab, _ring, eps, _fmt) = args
+    if type(rows) is not int or rows != _projection_rows(proj, eps):
+        raise ValueError("QKV writer row count differs from its projection")
+    device = proj.device
+    table_shape = (target.pool.slots,)
+    if (not _matches(qw, device, torch.bfloat16, (WIDTH,)) or not _matches(kw, device, torch.bfloat16, (WIDTH,))
+            or not _matches(inv, device, torch.float32, (WIDTH // 2,))
+            or not _matches(positions, device, torch.int32, (rows,)) or not _matches(slots, device, torch.int32, (rows,))
+            or not _matches(qout, device, torch.float16, (rows, 2, WIDTH))
+            or not _matches(ktab, device, torch.int64, table_shape)
+            or not _matches(vtab, device, torch.int64, table_shape)):
+        raise ValueError("expected the owned linear format-11 QKV writer buffers")
     full = frame._validate_writer(target, layout, tape_path, args)
-    proj, rows, _, _, _, _, kw, inv, positions, slots, *_ = args
     first = frame.start
-    _require_eager(proj)
     if positions.tolist() != list(range(first, first + rows)) or slots.tolist() != [frame.slot] * rows:
         raise ValueError("actual writer positions and slot differ from the authorized frame")
+
+    pool = target.pool
+    backing = pool.full[frame.slot]
+    if not _matches(backing, device, torch.uint8, (pool.full_layers, 2, pool.capacity[frame.slot], ROW_BYTES)):
+        raise ValueError("expected the owned format-11 cache backing for the selected slot")
+    k, v = backing[full]
+    if int(ktab[frame.slot]) != k.data_ptr() or int(vtab[frame.slot]) != v.data_ptr():
+        raise ValueError("format-11 tables do not address the selected slot's live cache")
+
+    # The stock CUDA writer uses restrict pointers and mutates only Q and the
+    # selected linear cache rows. Prove those writes do not alias its inputs.
+    def span(tensor, count=None):
+        start = tensor.data_ptr()
+        return start, start + (tensor.numel() if count is None else count) * tensor.element_size()
+
+    reads = [span(proj, (rows - 1) * proj.stride(0) + 3 * WIDTH)]
+    reads += [span(tensor) for tensor in (qw, kw, inv, positions, slots, ktab, vtab)]
+    packed = k[first:first + rows]
+    writes = (span(qout), span(packed), span(v[first:first + rows]))
+    for index, (start, end) in enumerate(writes):
+        if any(start < right and left < end for left, right in (*reads, *writes[:index])):
+            raise ValueError("format-11 QKV writer buffers overlap")
     target.ext.qkv_prep(*args)
-    packed = target.pool.full[frame.slot][full, 0, first:first + rows]
     return recover_raw_k(target.ext, proj, kw, inv, positions, packed, target.c.eps)
 
 
