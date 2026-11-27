@@ -145,38 +145,47 @@ def recode_v(raw, stock):
     return torch.cat((nibble, stored.contiguous().view(torch.uint8).view(rows, 16)), dim=1)
 
 
-def replay_attention(ext, q, k, stock_v, changed_v, stock_pm, stock_pl, stock_out, *,
-                     seg, slot, slots, small, tiles, chunks, splits, valid_rows):
-    """Use the live frame's exact stock split geometry and one disjoint V alternative.
-
-    q/K/V and the stock normalizer/output are owned snapshots taken at the
-    observed layer, with their native dtypes. Layout descriptors are copied
-    unchanged and their single live slot is passed separately by that owner.
-    """
+def _check_replay_geometry(q, k, stock_v, stock_pm, stock_pl, stock_out, *,
+                           seg, slot, slots, small, tiles, chunks, splits, valid_rows):
     import torch
 
     def owned(t, dtype):
         return t.device == q.device and t.dtype == dtype and t.is_contiguous()
 
     if not (q.is_cuda and owned(q, torch.float16) and q.ndim == 3 and q.shape[1:] == (2, WIDTH)
-            and 0 < q.size(0) <= 1024 and 0 <= slot < 17
+            and q.data_ptr() % 16 == 0 and 0 < q.size(0) <= 1024 and 0 <= slot < 17
             and q.size(0) <= valid_rows < PROMPT + CONTINUATION
             and k.ndim == 2 and valid_rows <= slots <= k.size(0) <= 262400 and slots % 256 == 0
-            and k.shape == stock_v.shape == changed_v.shape and k.size(1) == ROW_BYTES
-            and all(owned(t, torch.uint8) and t.data_ptr() % 16 == 0 for t in (k, stock_v, changed_v))
+            and k.shape == stock_v.shape and k.size(1) == ROW_BYTES
+            and all(owned(t, torch.uint8) and t.data_ptr() % 16 == 0 for t in (k, stock_v))
             and small == (q.size(0) <= 8) and tiles == (q.size(0) + 7) // 8
             and chunks == slots // (64 if small else 256) and splits == min(chunks, (160 + tiles - 1) // tiles)
             and seg.shape == (6, tiles) and owned(seg, torch.int32)
             and stock_pm.shape == stock_pl.shape == (splits, tiles * 16)
             and owned(stock_pm, torch.float32) and owned(stock_pl, torch.float32)
             and stock_out.shape == (q.size(0), 2 * WIDTH) and stock_out.dtype in (torch.float16, torch.float32)
-            and owned(stock_out, stock_out.dtype)
-            and torch.equal(stock_v[valid_rows:], changed_v[valid_rows:])):
-        raise ValueError("expected the exact same live layout and unchanged inactive V bytes")
+            and owned(stock_out, stock_out.dtype)):
+        raise ValueError("expected the exact same live attention layout and full backing storage")
     starts, positions, counts, row0, segments, offsets = seg.tolist()
     if ((starts[0], positions[0], counts[0], row0[0]) != (slot, valid_rows - q.size(0), q.size(0), 0)
             or any(segments) or offsets != list(range(0, 16 * tiles, 16))):
         raise ValueError("actual attention segments differ from the authorized row positions")
+
+
+def replay_attention(ext, q, k, stock_v, changed_v, stock_pm, stock_pl, stock_out, *,
+                     seg, slot, slots, small, tiles, chunks, splits, valid_rows):
+    """Replay the live frame's native split with an unchanged and a recoded packed V.
+
+    The same-stream caller owns the borrowed inputs and the original capture.
+    """
+    import torch
+
+    _check_replay_geometry(q, k, stock_v, stock_pm, stock_pl, stock_out, seg=seg, slot=slot, slots=slots,
+                           small=small, tiles=tiles, chunks=chunks, splits=splits, valid_rows=valid_rows)
+    if (changed_v.shape != stock_v.shape or changed_v.device != q.device or changed_v.dtype != torch.uint8
+            or not changed_v.is_contiguous() or changed_v.data_ptr() % 16
+            or not torch.equal(stock_v[valid_rows:], changed_v[valid_rows:])):
+        raise ValueError("expected unchanged inactive V bytes")
     kt = torch.zeros(slot + 1, dtype=torch.int64, device=q.device)
     vt = torch.zeros_like(kt)
     kt[slot] = k.data_ptr()
@@ -198,4 +207,103 @@ def replay_attention(ext, q, k, stock_v, changed_v, stock_pm, stock_pl, stock_ou
     run(changed_v)
     if not bool(torch.isfinite(out).all()):
         raise ValueError("changed V replay produced a nonfinite attention output")
+    return out
+
+
+def _require_eager(tensor):
+    import torch
+
+    if (not tensor.is_cuda or torch.cuda.current_device() != tensor.get_device()
+            or torch.cuda.is_current_stream_capturing()):
+        raise ValueError("fixed-QK diagnostics require the target's current eager CUDA stream")
+
+
+def capture_live_partials(po, pl):
+    """Own only PV partials read by the native merge, in split/row order."""
+    import torch
+
+    _require_eager(po)
+    if (po.device != pl.device or po.dtype != torch.float32 or pl.dtype != torch.float32
+            or po.ndim != 3 or po.shape != (*pl.shape, WIDTH) or pl.ndim != 2
+            or not po.is_contiguous() or not pl.is_contiguous()):
+        raise ValueError("expected owned native split PV and sum storage")
+    # A skipped split may leave po uninitialized. Index first; do not mask po values.
+    indices = torch.nonzero(pl > 0, as_tuple=True)
+    return po[indices]
+
+
+def fixed_qk_raw_v_reference(ext, q, k, stock_v, raw_v, stock_pm, stock_pl, stock_live_po, stock_out, *,
+                             seg, slot, slots, small, tiles, chunks, splits, valid_rows):
+    """Run a dense fixed-QK V reference after bitwise calibration against the genuine format-11 frame.
+
+    All borrowed tensors are on this rank's current stream. Capture Q, segment data, original normalizers, live
+    PV partials and output before scratch reuse. Packed planes physically cover the original logical extent and
+    contain the original bytes through the last visited chunk, including masked lanes. The diagnostic keeps both
+    dense planes for this call, reusing only the V plane after calibration, and returns the original output dtype.
+    """
+    import torch
+    from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
+
+    _require_eager(q)
+    _check_replay_geometry(q, k, stock_v, stock_pm, stock_pl, stock_out, seg=seg, slot=slot, slots=slots,
+                           small=small, tiles=tiles, chunks=chunks, splits=splits, valid_rows=valid_rows)
+    if (raw_v.shape != (valid_rows, WIDTH) or raw_v.device != q.device or raw_v.dtype != torch.float32
+            or not raw_v.is_contiguous() or not bool(torch.isfinite(raw_v).all())):
+        raise ValueError("expected finite captured FP32 V for exactly the live history")
+    if (stock_live_po.device != q.device or stock_live_po.dtype != torch.float32 or stock_live_po.ndim != 2
+            or stock_live_po.shape[1] != WIDTH or not stock_live_po.is_contiguous()
+            or not bool(torch.isfinite(stock_live_po).all()) or not bool(torch.isfinite(stock_out).all())):
+        raise ValueError("expected finite stock attention and owned live PV partials")
+
+    chunk = 64 if small else 256
+    visited = -(-valid_rows // chunk) * chunk
+    # Causal attention skips chunks wholly after the last query, but tensor-core loads see all
+    # rows of each visited chunk. Decode masked rows too: zero packed bytes need not mean +0.
+    dense_k = torch.zeros((slots, 1, WIDTH), dtype=torch.float16, device=q.device)
+    dense_v = torch.zeros_like(dense_k)
+    status = torch.tensor([0, -2], dtype=torch.int32, device=q.device)
+    for packed, dense in ((k, dense_k), (stock_v, dense_v)):
+        codes = packed[:visited, :CODE_BYTES].contiguous().view(visited, 1, CODE_BYTES)
+        scales = packed[:visited, CODE_BYTES:].contiguous().view(torch.float32).view(visited, 1, WIDTH // 128)
+        rq.decode(codes, scales, dense[:visited], codec=11, inverse=False, status=status)
+        if int(status[0]):
+            raise ValueError("stock format-11 operands could not be reconstructed")
+
+    kt = torch.zeros(slot + 1, dtype=torch.int64, device=q.device)
+    vt = torch.zeros_like(kt)
+    kt[slot], vt[slot] = dense_k.data_ptr(), dense_v.data_ptr()
+    pm, pl = torch.empty_like(stock_pm), torch.empty_like(stock_pl)
+    po = torch.empty((*pm.shape, WIDTH), dtype=torch.float32, device=q.device)
+    rotated_out = torch.empty(stock_out.shape, dtype=torch.float32, device=q.device)
+    out = torch.empty_like(stock_out)
+
+    def replay():
+        ext.attn(q, 2, WIDTH, kt, vt, None, seg, tiles, small, slots, 0, 0, 1.0,
+                 chunks, splits, po, pm, pl, rotated_out, 0)
+        if not (torch.equal(pm.view(torch.int32), stock_pm.view(torch.int32))
+                and torch.equal(pl.view(torch.int32), stock_pl.view(torch.int32))):
+            raise ValueError("dense fixed-QK replay changed the native split normalizers")
+
+    def inverse():
+        rq.rotate(rotated_out.view(-1, 1, WIDTH), out.view(-1, 1, WIDTH),
+                  codec=11, inverse=True, status=status)
+        if int(status[0]):
+            raise ValueError("fixed-QK replay result is nonfinite or outside the native output range")
+
+    replay()
+    dense_live_po = capture_live_partials(po, pl)
+    if not torch.equal(dense_live_po.view(torch.int32), stock_live_po.view(torch.int32)):
+        raise ValueError("dense stock calibration changed the native live PV partials")
+    del dense_live_po
+    inverse()
+    if not torch.equal(out.view(torch.uint8), stock_out.view(torch.uint8)):
+        raise ValueError("dense stock calibration changed the native attention output")
+
+    # Overwrite only V and only the originally live rows. The same owned K, query, geometry
+    # and decoded masked tail stay in place. Forward rotation rounds directly to WMMA FP16.
+    rq.rotate(raw_v.view(-1, 1, WIDTH), dense_v[:valid_rows], codec=11, inverse=False, status=status)
+    if int(status[0]):
+        raise ValueError("raw V cannot be represented in the native rotated FP16 basis")
+    replay()
+    inverse()
     return out

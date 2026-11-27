@@ -155,6 +155,73 @@ def test_q4_v_observer_preserves_stock_writer_bytes(case):
                      slots=cap, small=False, tiles=tiles, chunks=1, splits=1, valid_rows=start + rows)
 
 
+
+@pytest.mark.parametrize("rows,start,slots,output_dtype", [
+    pytest.param(1, 7505, 262400, torch.float32, id="serial-logical-context"),
+    pytest.param(337, 7168, 7680, torch.float16, id="prefill-tail"),
+])
+def test_q4_fixed_qk_raw_v_reference(rows, start, slots, output_dtype, monkeypatch):
+    """The calibrated raw V path uses the stock geometry and never visits raw V on control failure."""
+    from gemma4_v_only_q4_diagnostic import capture_live_partials, fixed_qk_raw_v_reference
+    from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    ext, device = extension(), torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(881 + rows)
+    valid = start + rows
+    status = torch.tensor([0, -2], dtype=torch.int32, device=device)
+    packed = []
+    raw_v = torch.randn((valid, D), generator=generator, device=device)
+    raw_v[0] = 0
+    for raw in (torch.randn((valid, D), generator=generator, device=device) * .25, raw_v):
+        codes = torch.empty((valid, 1, D // 2), dtype=torch.uint8, device=device)
+        scales = torch.empty((valid, 1, D // 128), dtype=torch.float32, device=device)
+        rq.encode(raw[:, None, :], codes, scales, codec=11, status=status)
+        assert int(status[0]) == 0
+        plane = torch.zeros((slots, _row_bytes(11)), dtype=torch.uint8, device=device)
+        plane[:valid, :D // 2] = codes.view(valid, -1)
+        plane[:valid, D // 2:] = scales.view(torch.uint8).view(valid, -1)
+        packed.append(plane)
+    k, v = packed
+    raw_q = torch.randn((rows, 2, D), generator=generator, device=device)
+    q = torch.empty_like(raw_q, dtype=torch.float16)
+    rq.rotate(raw_q, q, codec=11, status=status)
+    assert int(status[0]) == 0
+
+    slot = 1
+    seg, tiles = _segs([(slot, start, rows)], 2)
+    small = rows <= 8
+    chunks = slots // (64 if small else 256)
+    splits = min(chunks, (160 + tiles - 1) // tiles)
+    shape = splits, tiles * 16
+    po = torch.empty((*shape, D), dtype=torch.float32, device=device)
+    pm = torch.empty(shape, dtype=torch.float32, device=device)
+    pl = torch.empty_like(pm)
+    out = torch.empty((rows, 2 * D), dtype=output_dtype, device=device)
+    kt = torch.tensor([0, k.data_ptr()], dtype=torch.int64, device=device)
+    vt = torch.tensor([0, v.data_ptr()], dtype=torch.int64, device=device)
+    ext.attn(q, 2, D, kt, vt, None, seg, tiles, small, slots, 0, 0, 1.0, chunks, splits, po, pm, pl, out, 11)
+    live_po = capture_live_partials(po, pl)
+    assert 0 < live_po.size(0) < pl.numel()  # The stock capture includes inactive split/row pairs.
+    geometry = dict(seg=seg, slot=slot, slots=slots, small=small, tiles=tiles, chunks=chunks,
+                    splits=splits, valid_rows=valid)
+    reference = fixed_qk_raw_v_reference(ext, q, k, v, raw_v, pm, pl, live_po, out, **geometry)
+    assert reference.shape == out.shape and reference.dtype == output_dtype and reference.isfinite().all()
+    assert not torch.equal(reference.view(torch.uint8), out.view(torch.uint8))
+
+    if rows != 1:  # Keep negative controls on the smaller allocation.
+        def forbid_rotation(*_args, **_kwargs):
+            pytest.fail("a failed live PV control reached rotation")
+
+        tampered = live_po.clone()
+        tampered[0, 0] += 1
+        monkeypatch.setattr(rq, "rotate", forbid_rotation)
+        with pytest.raises(ValueError, match="live PV partials"):
+            fixed_qk_raw_v_reference(ext, q, k, v, raw_v, pm, pl, tampered, out, **geometry)
+        with pytest.raises(ValueError, match="full backing storage"):
+            fixed_qk_raw_v_reference(ext, q, k[:-1], v[:-1], raw_v, pm, pl, live_po, out, **geometry)
+
+
 def _fill(fmt, S, length, scale, dev):
     """A linear cache of S rows: the first `length` rows the codec's encoding of random FP32 K/V, later rows zero.
     Returns (rows, decoded rotated-basis FP16 operands [S, D])."""
