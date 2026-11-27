@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
-from .schedule import PrefillTiming, RoundCosts, UnitCosts, prefill_unit_classes
+from .schedule import PrefillShareBudget, PrefillTiming, RoundCosts, UnitCosts, prefill_unit_classes
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
@@ -1143,12 +1143,18 @@ class Decoder(PrefixOwner):
     keep points at their boundaries and the exact prompt end; a finished stream's slot stays idle while it keeps
     points."""
 
+    prefill_budget = None
+
     def __init__(self, engine: DS41Engine):
         import torch
         from tensorfold.cuda.geometry import DECODE_GAP_MS
         self.e = engine
         self.decode_math = F_W576_FP32 if getattr(engine, "_experimental_w576_fp32", False) else 0
         self.GAP_MS = DECODE_GAP_MS
+        share = os.environ.get("TENSORFOLD_EXPERIMENT_PREFILL_GPU_SHARE")
+        if share is not None:
+            self.prefill_budget = PrefillShareBudget(float(share), self.GAP_MS, tuple(
+                torch.cuda.Event(enable_timing=True) for _ in range(2)))
         self.streams: dict = {}
         self.filling: list = []
         self.next_id = 0
@@ -1357,8 +1363,15 @@ class Decoder(PrefixOwner):
                     live = [s for s in self.streams.values() if not s.done and id(s) not in ending]
                     if live and self.inflight is None:
                         self._launch(live, {})          # every decided token is delivered: none pending
-                if self.filling or self.split is not None:
+                filling = self.filling or self.split is not None
+                budget = self.prefill_budget
+                if budget is not None and (not live or not filling):
+                    budget.reset()
+                if filling and (budget is None or not live):
                     done += self._fill()
+                elif filling and budget.begin():
+                    done += self._fill()
+                    budget.end()
             except BaseException as error:
                 self.broken = error
                 raise
@@ -1460,7 +1473,6 @@ class Decoder(PrefixOwner):
         decode, one group of blocks a round, each group's predicted cost at most the decode gap (as prompt units
         are cut), so an image never stalls decoding streams for its whole encode. Returns False while an encode is
         unfinished. Only spans a later chunk still reads stay (``s.encoded``: frame index -> span handle)."""
-        from tensorfold.cuda.geometry import group_target
         from .vision import LAYERS
         e = self.e
         need = [i for i, (a, b) in enumerate(s.vision.blocks) if a < stop and b > start]
@@ -1476,7 +1488,7 @@ class Decoder(PrefixOwner):
             end = LAYERS
             if self.streams:
                 block = e.tower_block_ms * frame.patches.shape[0] / e.tower_patches
-                target = group_target(self.GAP_MS, self.rounds.estimate(self._bucket(len(self.streams))))
+                target = self._prefill_target()
                 end = min(LAYERS, done + max(1, int(target // max(block, 1e-3))))
             e.tower_run(handle, end)
             if end < LAYERS:
@@ -1508,17 +1520,28 @@ class Decoder(PrefixOwner):
         """Pause after the next cost-balanced group with active decode, or finish the chunk otherwise.
         The per-round cut uses completed timings from the same kind of work and the batch now decoding.
         The pause changes no kernel, so it may follow load."""
-        from tensorfold.cuda.geometry import group_target, layer_groups
+        from tensorfold.cuda.geometry import layer_groups
         if not self.streams:
             return self.e.units
         cost = self.timing.remaining(self.costs, at)
         round_ms = self.rounds.estimate(self._bucket(len(self.streams)))
-        length = layer_groups(cost, group_target(self.GAP_MS, round_ms))[0]
+        target = self._prefill_target(round_ms)
+        # Below the mean unit cost, a finer partition than single units is impossible.
+        length = 1 if self.prefill_budget is not None and target * len(cost) < sum(cost) else layer_groups(cost, target)[0]
         stop = at + length
         if TRACE:
             print(f"[ds41 sched] rows {self.timing.rows} units {at}-{stop} predicted {sum(cost[:length]):.1f} ms round "
                   f"{round_ms:.1f} ms streams {len(self.streams)}", flush=True)
         return stop
+
+    def _prefill_target(self, round_ms=None):
+        from tensorfold.cuda.geometry import group_target
+
+        if round_ms is None:
+            round_ms = self.rounds.estimate(self._bucket(len(self.streams)))
+        target = group_target(self.GAP_MS, round_ms)
+        budget = self.prefill_budget
+        return budget.limit(target) if budget is not None else target
 
     def _timed(self) -> None:
         """The chunk in flight was launched to its end: its marks wait for ``_absorb`` (never waits on the GPU)
@@ -1618,7 +1641,10 @@ class Decoder(PrefixOwner):
         live, positions, compact, rows, sampled, t0, (started, done, bucket), _ = self.inflight
         self.inflight = None
         done.synchronize()
-        self.rounds.add(bucket, started.elapsed_time(done))
+        elapsed = started.elapsed_time(done)
+        self.rounds.add(bucket, elapsed)
+        if self.prefill_budget is not None and (self.filling or self.split is not None):
+            self.prefill_budget.add_decode(elapsed)
         greedy = greedy_tokens(compact, len(live)) if compact is not None else None
         chosen_rows = sampled.choose() if sampled is not None else {}
         decided = []

@@ -345,6 +345,43 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
 
 # ----------------------------------------------------------------------------------------------- the round timeline
 
+def test_prefill_share_reads_only_completed_groups_and_repays_actual_debt():
+    from tensorfold.families.deepseek_v4.cuda.schedule import PrefillShareBudget
+
+    class Event:
+        def __init__(self):
+            self.recorded = 0
+            self.ready = False
+
+        def record(self):
+            self.recorded += 1
+
+        def query(self):
+            return self.ready
+
+        def elapsed_time(self, ending):
+            assert ending.ready and ending.recorded == 1
+            return 49.0
+
+    start, end = Event(), Event()
+    budget = PrefillShareBudget(0.4, 175.0, (start, end))
+    assert not budget.begin()
+    budget.add_decode(30.0)
+    assert budget.begin()
+    assert budget.limit(175.0) == pytest.approx(20.0)
+    budget.end()
+    budget.add_decode(15.0)
+    assert not budget.begin()
+    assert start.recorded == 1
+    end.ready = True
+    assert not budget.begin()
+    budget.add_decode(30.0)
+    assert budget.begin()
+    assert budget.limit(175.0) == pytest.approx(1.0)
+    budget.reset()
+    assert budget.limit(175.0) == 175.0 and not budget.begin()
+
+
 class _Timeline:
     """One GPU stream and the rank-0 host on a modelled clock (ms): work queues behind the stream's last work;
     an event completes when the work queued before it did; a host wait advances the host to it."""
@@ -516,6 +553,28 @@ def test_a_chunks_last_group_does_not_hold_back_a_decoded_token(monkeypatch):
     gaps = [b - a for a, b in zip(decoding.times, decoding.times[1:])]
     # groups of at most 175 - 20 ms: 3 units (120 ms); one group, one round and host work per gap
     assert max(gaps) <= 3 * unit + 20.0 + 10.0, gaps
+
+
+def test_prefill_share_interleaves_more_decode_rounds_with_same_prompt_work(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.schedule import PrefillShareBudget
+
+    def run(with_budget):
+        d, clock = _timeline_decoder(monkeypatch, lambda rows: 40.0 * rows / 4096)
+        if with_budget:
+            d.prefill_budget = PrefillShareBudget(0.5, d.GAP_MS, tuple(torch.cuda.Event() for _ in range(2)))
+        decoding = _Stream(0, 64, 120, clock)
+        d.filling.append(decoding)
+        while not decoding.out:
+            d.round()
+        fill = _Stream(1, 4096, 2, clock)
+        _serve(d, [fill])
+        assert decoding.out == [7] * decoding.count and fill.out == [7] * fill.count
+        return max(b - a for a, b in zip(decoding.times, decoding.times[1:])), fill.times[0]
+
+    stock_gap, stock_first = run(False)
+    limited_gap, limited_first = run(True)
+    assert limited_gap < stock_gap
+    assert limited_first > stock_first
 
 
 def test_a_chunk_measurement_unread_when_the_next_chunk_starts_is_kept(monkeypatch):
