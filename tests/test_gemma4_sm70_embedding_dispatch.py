@@ -5,13 +5,15 @@ from types import SimpleNamespace
 import pytest
 
 
-@pytest.mark.parametrize("gather_available,capacity,gather_rows", [
-    (False, 256 << 10, 0),
-    (True, 5631, 0),
-    (True, 5632 * 4 + 128, 4),
-    (True, 256 << 10, 16),
+@pytest.mark.parametrize("gather_available,capacity,vocabulary,gather_rows", [
+    (False, 256 << 10, 262144, 0),
+    (True, 5631, 262144, 0),
+    (True, 5632 * 4 + 128, 262144, 4),
+    (True, 256 << 10, 262144, 16),
+    (True, 256 << 10, 262152, 0),
 ])
-def test_embedding_collective_uses_fixed_rank_major_receive_storage(monkeypatch, gather_available, capacity, gather_rows):
+def test_embedding_collective_uses_fixed_rank_major_receive_storage(
+        monkeypatch, gather_available, capacity, vocabulary, gather_rows):
     torch = pytest.importorskip("torch")
     from tensorfold.families.gemma4.sm70 import target as module
 
@@ -38,7 +40,7 @@ def test_embedding_collective_uses_fixed_rank_major_receive_storage(monkeypatch,
     class Pack:
         def __getitem__(self, grid):
             def launch(table, ids, packet, rank, shard, words, tile, **_):
-                assert grid == (ids.numel(),) and rank == 0 and shard == 32768
+                assert grid == (ids.numel(),) and rank == 0 and shard == vocabulary // world
                 assert table.dtype == packet.dtype == torch.int32
                 assert packet.shape == (ids.numel(), hidden // 2) and words == hidden // 2 and tile >= words
                 seen.append(("pack", ids.numel()))
@@ -50,7 +52,7 @@ def test_embedding_collective_uses_fixed_rank_major_receive_storage(monkeypatch,
         seen.append(("sum", packet.shape[0]))
 
     weights = SimpleNamespace(rank=0, world=world, layers=(), head=torch.empty((1, hidden), dtype=torch.bfloat16),
-        config=SimpleNamespace(vocab=262144, hidden=hidden, layers=0, window=1024, head_dim=256, global_head_dim=512,
+        config=SimpleNamespace(vocab=vocabulary, hidden=hidden, layers=0, window=1024, head_dim=256, global_head_dim=512,
                                rope_theta=10000.0, global_rope_theta=10000.0, global_rotary_fraction=1.0))
     comm = SimpleNamespace(rank=0, world=world, small_gather=object() if gather_available else None,
                            small_gather_bytes=capacity, all_gather=all_gather, all_reduce_int32=sum_int32)
@@ -71,7 +73,8 @@ def test_embedding_collective_uses_fixed_rank_major_receive_storage(monkeypatch,
     target.frozen = True
     for rows in (1, 4, 8, 16, 17):
         seen.clear()
-        target.embed_tokens(torch.arange(rows), torch.empty((rows, hidden)), 1.0)
+        # Token 32768 belongs to rank 0 at vocabulary 262152, but rank 1 with 262144 rows.
+        target.embed_tokens(torch.arange(32768, 32768 + rows), torch.empty((rows, hidden)), 1.0)
         if rows <= gather_rows:
             assert seen == [("pack", rows), ("gather", receive.data_ptr()), ("fused", receive.data_ptr())]
         else:

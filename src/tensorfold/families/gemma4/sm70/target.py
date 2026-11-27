@@ -314,7 +314,9 @@ class Target:
         self._embedding_rows = torch.arange(max(prompt_rows, slots * DECODE_ROWS), device=self.device, dtype=torch.int64)
         # The communicator agrees SmallGather availability and capacity across the cohort.
         # Reserve the maximum receive span before capture, even when the first graph is narrower.
-        small_rows = min(16, comm.small_gather_bytes // (2 * c.hidden)) if comm.small_gather is not None else 0
+        fused_geometry = (self.world, self.shard, c.hidden) == (8, 32768, 2816)
+        small_rows = (min(16, comm.small_gather_bytes // (2 * c.hidden))
+                      if fused_geometry and comm.small_gather is not None else 0)
         self._embedding_gather_rows = small_rows
         self._embedding_gathered = (torch.empty(self.world * small_rows * (c.hidden // 2), dtype=torch.int32,
                                                 device=self.device) if small_rows else None)
