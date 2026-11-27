@@ -36,6 +36,13 @@ class CaptureFrame:
         keeps the returned observation alive and reads it on the same stream
         before reusing the borrowed projection, Q and cache history.
         """
+        self._validate_writer(target, layout, tape_path, args)
+        (proj, rows, _heads, _width, _vmode, qw, kw, inv, pos, slots, qout,
+         ktab, vtab, _ptab, _ring, eps, _fmt) = args
+        return target.ext._qkv_prep_observe_q4_v(proj, qw, kw, inv, pos, slots, qout, ktab, vtab, eps,
+                                                  0, rows, self.start, self.slot)
+
+    def _validate_writer(self, target, layout, tape_path, args):
         from tensorfold.families.gemma4.sm70.target import KV_FORMATS, PROMPT_ROWS
 
         expected_fmt = KV_FORMATS["rotorquant-iso64-norm4-h64"]
@@ -48,7 +55,7 @@ class CaptureFrame:
         layer = target.w.layers[self.layer]
         if not 0 <= self.slot < target.pool.slots:
             raise ValueError("capture requires a linear full-attention slot")
-        (proj, rows, heads, width, vmode, qw, kw, inv, pos, slots, qout,
+        (proj, rows, heads, width, vmode, qw, kw, inv, pos, slots, _qout,
          ktab, vtab, ptab, ring, eps, fmt) = args
         tape = crl07_tokens(tape_path)
         end = self.start + rows
@@ -65,8 +72,7 @@ class CaptureFrame:
                 or vtab.data_ptr() != target.pool.fv_tab[full].data_ptr()
                 or proj.shape[0] != rows or eps != target.c.eps or end > target.pool.capacity[self.slot]):
             raise ValueError("capture must use the actual full-attention writer operands")
-        return target.ext._qkv_prep_observe_q4_v(proj, qw, kw, inv, pos, slots, qout, ktab, vtab, eps,
-                                                  0, rows, self.start, self.slot)
+        return full
 
     def verify_coordinates(self, coordinates):
         expected = [[p, self.slot] for p in range(self.start, self.start + len(self.tokens))]

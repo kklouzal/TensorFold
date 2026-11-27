@@ -1,6 +1,7 @@
 """Device-free checks of the private layer-29 witness and score join."""
 
 from importlib import import_module
+from math import prod
 from pathlib import Path
 import runpy
 import sys
@@ -38,6 +39,87 @@ def pointer(value):
     return NS(data_ptr=lambda: value)
 
 
+def writer_fixture():
+    class Tensor:
+        device = "cuda:0"
+
+        def __init__(self, address, shape, dtype, values=None):
+            self.address, self.shape, self.dtype, self.values = address, shape, dtype, values
+            self.ndim = len(shape)
+
+        def data_ptr(self):
+            return self.address
+
+        def size(self, dim):
+            return self.shape[dim]
+
+        def numel(self):
+            return prod(self.shape)
+
+        def element_size(self):
+            return {"fp32": 4, "fp16": 2, "u8": 1, "i32": 4, "i64": 8}[self.dtype]
+
+        def stride(self, dim):
+            return prod(self.shape[dim + 1:])
+
+        def is_contiguous(self):
+            return True
+
+        def is_neg(self):
+            return False
+
+        def clone(self):
+            return Tensor(self.address + 100_000_000, self.shape, self.dtype)
+
+        def tolist(self):
+            return self.values
+
+        def __getitem__(self, key):
+            if type(key) is int:
+                return self.values[key]
+            lo, hi, _ = key.indices(self.shape[0])
+            return Tensor(self.address + lo * self.stride(0) * self.element_size(), (hi - lo, *self.shape[1:]), self.dtype)
+
+    tape = authority()
+    frame = probe.frames()[8]
+    start, end = frame.start, frame.end
+    q = Tensor(40_000_000, (1, 2, 512), "fp16")
+    proj = Tensor(30_000_000, (1, 1536), "fp32")
+    raw = Tensor(60_000_000, (1, 512), "fp32")
+    k = Tensor(50_000_000, (7680, 272), "u8")
+    v = Tensor(53_000_000, (7680, 272), "u8")
+    kt = Tensor(100, (18,), "i64", [k.data_ptr()] * 18)
+    vt = Tensor(500, (18,), "i64", [v.data_ptr()] * 18)
+    qw, kw, inv = (Tensor(addr, (size,), kind) for addr, size, kind in (
+        (1000, 512, "fp16"), (4000, 512, "fp16"), (7000, 256, "fp32")))
+    pos = Tensor(10_000, (1,), "i32", [start])
+    slot = Tensor(20_000, (1,), "i32", [0])
+    layout = NS(count=1, rows=1, slots=[0], positions=[start], row_pos=pos, row_slot=slot,
+                ids32=NS(tolist=lambda: tape[start:end]))
+    backing = Tensor(49_000_000, (5, 2, 7680, 272), "u8", [NS(unbind=lambda: (k, v))] * 5)
+    bank = NS(fk_tab=[kt] * 5, fv_tab=[vt] * 5, slots=18, capacity=[7680] * 18, fmt=11, full=[backing])
+    launch = []
+    recorded = NS(tolist=lambda: [[start, 0]])
+
+    def observe(*args):
+        launch.append(("observer", args))
+        return raw, recorded
+
+    ext = NS(qkv_prep=lambda *args: launch.append(("stock", args)), _qkv_prep_observe_q4_v=observe)
+    layers = [NS(sliding=i not in probe.FULL_LAYERS, norms={"q": qw, "k": kw}) for i in range(30)]
+    target = NS(rank=0, world=8, device=q.device, pool=bank, w=NS(layers=layers, expert_width=176),
+                c=NS(moe_width=704, eps=1e-6), prompt_rows=1024, ext=ext, inverse={"full": inv},
+                _layer_index=[0] * 29 + [4], _scratch={("q", "fp16"): q})
+
+    class History:
+        def __getitem__(self, extent):
+            return NS(copy_=lambda value: launch.append(("history", extent, value)))
+
+    owner = NS(target=target, tape_path="inert", slot=0, tokens=tape, history=History())
+    args = proj, 1, 2, 512, 0, qw, kw, inv, pos, slot, q, kt, vt, None, 0, 1e-6, 11
+    return owner, frame, layout, args, raw, recorded, launch
+
+
 class ProbeGuards(unittest.TestCase):
     def test_actual_table_argument_controls_scope(self):
         stock = NS(qkv_prep=lambda *_: "stock writer", attn=lambda *_: "stock attention")
@@ -53,6 +135,35 @@ class ProbeGuards(unittest.TestCase):
         self.assertEqual(calls.attn(None, None, None, pointer(8)), "stock attention")
         with self.assertRaisesRegex(ValueError, "no fresh writer receipt"):
             calls.attn(None, None, None, pointer(7))
+
+    def test_shared_validator_reaches_both_writers_and_rejects_wrong_owner(self):
+        owner, frame, layout, args, raw, coords, launch = writer_fixture()
+        target_key = "tensorfold.families.gemma4.sm70.target"
+        module = NS(KV_FORMATS={"rotorquant-iso64-norm4-h64": 11}, PROMPT_ROWS=1024)
+        torch = NS(float16="fp16", float32="fp32", uint8="u8", isfinite=lambda _: NS(all=lambda: True))
+        reference = sys.modules[probe.CaptureFrame.__module__]
+        with (patch.dict(sys.modules, {"torch": torch, target_key: module}),
+              patch.object(reference, "crl07_tokens", lambda _: owner.tokens),
+              patch.object(probe, "_same_bits", lambda a, b: a.shape == b.shape),
+              patch.object(probe, "_verify_observation", lambda v, s: launch.append(("equivalence", v, s.shape)))):
+            calls = probe._FinalCalls(owner, owner.target.ext, frame, layout)
+            calls.qkv_prep(*args)
+            self.assertEqual([row[0] for row in launch], ["stock", "observer", "equivalence", "history"])
+            self.assertEqual(launch[-1], ("history", slice(frame.start, frame.end), raw))
+            self.assertIs(calls.written[0], args[10])
+            observed_args = launch[1][1]
+            original = probe.CaptureFrame(29, 0, frame.start, owner.tokens[frame.start:frame.end])
+            self.assertEqual(original.capture(owner.target, layout, owner.tape_path, args), (raw, coords))
+            self.assertEqual(launch[-1], ("observer", observed_args))
+
+            launch.clear()
+            owner.target.rank = 1
+            calls = probe._FinalCalls(owner, owner.target.ext, frame, layout)
+            with self.assertRaisesRegex(ValueError, "wrong target for crl-07 capture"):
+                calls.qkv_prep(*args)
+            with self.assertRaisesRegex(ValueError, "wrong target for crl-07 capture"):
+                original.capture(owner.target, layout, owner.tape_path, args)
+            self.assertEqual(launch, [])
 
     def test_failure_restores_the_actual_extension_before_return(self):
         ext = object()
