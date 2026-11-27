@@ -126,7 +126,7 @@ class PipelineBoundary:
         spans = []
         for tensor, shape, dtype in expected:
             if (not isinstance(tensor, torch.Tensor) or tensor.shape != shape or tensor.dtype != dtype
-                    or tensor.device != device or not tensor.is_contiguous()):
+                    or tensor.device != device or not tensor.is_contiguous() or tensor.is_neg()):
                 raise ValueError("DeepSeek-V4.1 pipeline boundary requires exact contiguous mHC operands")
             start = tensor.data_ptr()
             spans.append((start, start + tensor.numel() * tensor.element_size()))

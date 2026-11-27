@@ -75,6 +75,18 @@ def test_pipeline_boundary_refuses_aliases_and_foreign_rank():
         boundary.take(2, 2, 2, hidden.device)
 
 
+def test_pipeline_boundary_refuses_a_logically_negated_operand_before_use():
+    hidden = torch.zeros(2, 4, 5120, dtype=torch.float32)
+    y = torch.zeros(2, 5120, dtype=torch.float16)
+    pre, post = torch.zeros(2, 4), torch.ones(2, 4)
+    comb = torch.zeros(2, 4, 4)
+    boundary = PipelineBoundary(2, 2, hidden, torch._neg_view(y), pre, post, comb)
+    with pytest.raises(ValueError, match="exact contiguous mHC operands"):
+        boundary.take(2, 2, 2, hidden.device)
+    boundary.y = y
+    assert boundary.take(2, 2, 2, hidden.device)[1] is y
+
+
 def test_pipeline_attention_reuses_each_eight_head_kernel_on_the_matching_slice(monkeypatch):
     from tensorfold.cuda.sm70 import ds41_sparse_attention
 
