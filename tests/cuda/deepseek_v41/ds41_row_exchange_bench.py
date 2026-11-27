@@ -20,6 +20,8 @@ ORDER = (*METHODS, *reversed(METHODS))
 SDK = "05adb434bd30d298eb408a72420b0496ee05f8e3"
 VERSIONS = (23203, 23206)
 CUTOFF = 262144
+POISON_BITS = 0x7F01
+TIMING_SCOPE = "input pack, transport and output reorder with off-clock preallocated, poisoned receives"
 
 
 def require(value, reason):
@@ -36,7 +38,8 @@ def describe():
     return {"world": WORLD, "row_group": GROUP, "heads_per_rank": HEADS, "order": ORDER,
             "cases": [{"tokens": t, "padded_rows": WORLD * len(rows(t, 0)),
                        "destination_rows": len(rows(t, 0))} for t in TOKENS],
-            "allowed_native_nccl_versions": VERSIONS, "stock_small_capacity": CUTOFF}
+            "allowed_native_nccl_versions": VERSIONS, "stock_small_capacity": CUTOFF,
+            "timing_scope": TIMING_SCOPE}
 
 
 def mapped_symbol(function):
@@ -151,7 +154,29 @@ def packet(torch, identity, source, tokens, visit=0):
     return q.view(torch.float16),w.view(torch.float16)
 
 
-def exchange(torch, comm, function, method, q, w, mark=lambda: None):
+def prepare_receive(torch, method, q, w, stream):
+    groups = -(-q.shape[0] // (WORLD * GROUP))
+    shape = (WORLD, groups * WORLD * GROUP) if method == "gather" else (WORLD, groups, GROUP)
+    begin = perf_counter_ns()
+    receivers = tuple(tensor.new_empty(shape + tuple(tensor.shape[1:])) for tensor in (q,w))
+    allocated = perf_counter_ns()
+    for value in receivers:
+        value.view(torch.int16).fill_(POISON_BITS)
+    stream.synchronize()
+    prepared = perf_counter_ns()
+    return receivers, {"allocation_submit_ns":allocated-begin, "poison_and_fence_ns":prepared-allocated,
+                       "bytes":sum(value.numel()*value.element_size() for value in receivers)}
+
+
+def verify_receive_writes(torch, receivers):
+    require(len(receivers) == 2 and all(value.numel() > 0 for value in receivers),
+            "actual Q and weight receive allocations are required")
+    for value in receivers:
+        require(not torch.any(value.view(torch.int16) == POISON_BITS),
+                "exchange did not overwrite the whole receive payload, including padding")
+
+
+def exchange(torch, comm, function, method, q, w, receivers, mark=lambda: None):
     tokens = q.shape[0]
     groups = -(-tokens // (WORLD * GROUP))
     padded = groups * WORLD * GROUP
@@ -172,9 +197,8 @@ def exchange(torch, comm, function, method, q, w, mark=lambda: None):
         axes = (1, 2, 0) + tuple(range(3, mine.ndim))
         return mine.permute(axes).reshape(groups * GROUP, WORLD * HEADS, *trailing[1:])
 
-    def one(operand):
+    def one(operand, recv):
         send = stage(operand)
-        recv = (send.new_empty((WORLD,) + tuple(send.shape)) if method == "gather" else torch.empty_like(send))
         mark()
         if method == "gather":
             comm.all_gather(send, recv)
@@ -188,14 +212,15 @@ def exchange(torch, comm, function, method, q, w, mark=lambda: None):
         return out
 
     # The stock path stages, gathers and reorders Q before preparing W,
-    # exactly like select_rows_split. Temporary tensors are allocated,
+    # in select_rows_split order. Only receive allocation is outside
+    # the timing boundary. The pack and reorder temporaries are allocated,
     # passed and consumed on one stream with its ordered reuse guarantee.
     if method in ("gather", "alltoall"):
-        return one(q), one(w)
+        return one(q,receivers[0]), one(w,receivers[1])
     require(method == "xor", "unknown experimental method")
     operands = (q, w)
     send = tuple(stage(tensor) for tensor in operands)
-    recv = tuple(torch.empty_like(tensor) for tensor in send)
+    recv = receivers
     mark()
     rank = comm.rank
     for a, b in zip(send, recv, strict=True):
@@ -245,8 +270,11 @@ def verify_packets(torch, device, rank, tokens, visit, observed):
 
 
 def check_case(torch, comm, function, method, tokens, q, w, stream):
-    operands = exchange(torch,comm,function,method,q,w)
     stream.synchronize()
+    receives,_ = prepare_receive(torch,method,q,w,stream)
+    operands = exchange(torch,comm,function,method,q,w,receives)
+    stream.synchronize()
+    verify_receive_writes(torch,receives)
     identity,expect = verify_packets(torch,comm.device,comm.rank,tokens,0,operands)
     if tokens == 257:
         for ratio in (1,2):
@@ -256,7 +284,7 @@ def check_case(torch, comm, function, method, tokens, q, w, stream):
                     "same-map score or selection drifted at a real tie")
 
 
-def timed(torch, comm, function, method, q, w, stream, *, profile=False):
+def timed(torch, comm, function, method, q, w, stream, receivers, *, profile=False):
     torch.cuda.reset_peak_memory_stats(comm.device)
     baseline = torch.cuda.memory_allocated(comm.device)
     phases = (3 if method == "xor" else 6) if profile else 1
@@ -265,9 +293,9 @@ def timed(torch, comm, function, method, q, w, stream, *, profile=False):
     begin = perf_counter_ns()
     marks[0].record(stream)
     if profile:
-        value = exchange(torch, comm, function, method, q, w, lambda: next(counter).record(stream))
+        value = exchange(torch, comm, function, method, q, w, receivers, lambda: next(counter).record(stream))
     else:
-        value = exchange(torch, comm, function, method, q, w)
+        value = exchange(torch, comm, function, method, q, w, receivers)
         marks[-1].record(stream)
     submitted = perf_counter_ns()
     marks[-1].synchronize()
@@ -306,10 +334,12 @@ def worker(rank, out, port, version, blocks):
             visit += 1
             q,w = packet(torch,torch.arange(tokens,device=comm.device),rank,tokens,visit)
             stream.synchronize()
+            receives,setup = prepare_receive(torch,method,q,w,stream)
             comm.ready(tag,every=2,timeout=90)
-            report,value = timed(torch,comm,function,method,q,w,stream,profile=profile)
+            report,value = timed(torch,comm,function,method,q,w,stream,receives,profile=profile)
+            verify_receive_writes(torch,receives)
             verify_packets(torch,comm.device,rank,tokens,visit,value)
-            return {"tokens":tokens,"method":method,"validated_visit":visit,**report}
+            return {"tokens":tokens,"method":method,"validated_visit":visit,"receive_setup":setup,**report}
 
         with torch.inference_mode(), torch.cuda.stream(stream):
             for tokens in TOKENS:
@@ -321,9 +351,12 @@ def worker(rank, out, port, version, blocks):
             for tokens in TOKENS:
                 q,w = packet(torch,torch.arange(tokens,device=comm.device),rank,tokens)
                 for method in ORDER:
-                    warm = exchange(torch,comm,function,method,q,w)
                     stream.synchronize()
-                    del warm
+                    receives,_ = prepare_receive(torch,method,q,w,stream)
+                    warm = exchange(torch,comm,function,method,q,w,receives)
+                    stream.synchronize()
+                    verify_receive_writes(torch,receives)
+                    del warm,receives
                 for block in range(blocks):
                     order = tuple(ORDER[(i+block)%len(ORDER)] for i in range(len(ORDER)))
                     for offset,method in enumerate(order):
@@ -401,6 +434,15 @@ def main():
     visits = list(range(1,len(expected)+len(profile_order)+1))
     require(all(sorted(row["validated_visit"] for row in rank["measured"]+rank["profiles_outside_timing"]) == visits
                 for rank in data), "did not validate every exact timed/profiled visit")
+    require(all(type(row["receive_setup"]["allocation_submit_ns"]) is int
+                and row["receive_setup"]["allocation_submit_ns"] >= 0
+                and type(row["receive_setup"]["poison_and_fence_ns"]) is int
+                and row["receive_setup"]["poison_and_fence_ns"] >= 0
+                and row["receive_setup"]["bytes"] ==
+                    len(rows(row["tokens"],rank["rank"])) * WORLD * (1024 + 8)
+                    * (WORLD if row["method"] == "gather" else 1)
+                for rank in data for row in rank["measured"]+rank["profiles_outside_timing"]),
+            "off-clock receive setup does not match actual wrapped payload")
     stop = []
     for visit in zip(*(rank["measured"] for rank in data),strict=True):
         source = visit[0]
