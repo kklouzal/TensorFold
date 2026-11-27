@@ -14,6 +14,169 @@ D = 512
 FORMATS = [8, 11]
 
 
+@pytest.mark.parametrize("rows,history,slots,out_dtype", [
+    pytest.param(1, 7506, 262400, torch.float32, id="serial-logical-context"),
+    pytest.param(337, 7505, 7680, torch.float16, id="prefill-tail"),
+    pytest.param(8, 313, 512, torch.float32, id="small-cut"),
+    pytest.param(9, 313, 512, torch.float16, id="large-cut"),
+])
+def test_calibrated_mixed_kv_matches_independent_causal_reference(rows, history, slots, out_dtype):
+    from gemma4_mixed_kv_diagnostic import Q4, Q8, compare_mixed_kv
+    from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    device = torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(934 + rows)
+    # Same strided FP32 matmul result, partial RoPE and mode-0 shared K/V
+    # projection for both native writers. Preserve both signs of input zero.
+    backing = torch.randn((history, 3 * D + 32), generator=generator, dtype=torch.float32, device=device)
+    x = backing[:, :3 * D]
+    x[0, 2 * D::2], x[0, 2 * D + 1::2] = 0.0, -0.0
+    original = backing.clone()
+    qw = ((torch.rand(D, generator=generator, device=device) + 0.5) * .25).bfloat16()
+    kw = (torch.rand(D, generator=generator, device=device) + 0.5).bfloat16()
+    inverse = 1e6 ** -(torch.arange(D // 2, dtype=torch.float32, device=device) * 2 / D)
+    inverse[D // 8:] = 0
+    result, bases = compare_mixed_kv(extension(), x, qw, kw, inverse, query_rows=rows, slots=slots,
+                                     output_dtype=out_dtype)
+    assert torch.equal(backing.view(torch.int32), original.view(torch.int32))
+    assert set(result) == {(Q4, Q4), (Q8, Q8), (Q8, Q4), (Q4, Q8)}
+    assert not torch.equal(bases[Q4].maxima, bases[Q8].maxima)
+    for basis in bases.values():
+        # The unwritten, visited chunk tail is native centroid[0] times +0.
+        # Densifying it as ordinary +0 would change an operand's bits.
+        for plane in (basis.k, basis.v):
+            assert plane.size(0) > history
+            assert bool((plane[0] == 0).all())
+            assert bool((plane[history:].view(torch.int16) == -32768).all())
+
+    # Reference scores in FP64 for first/last query from exactly the observed
+    # half operands. Apply the V codec to the reference weighted sum.
+    selected = [0] if rows == 1 else [0, rows - 1]
+    position = torch.tensor(selected, device=device) + history - rows
+    causal = torch.arange(history, device=device)[None] <= position[:, None]
+    status = torch.tensor([0, -2], dtype=torch.int32, device=device)
+    for key_format, value_format in ((Q8, Q4), (Q4, Q8)):
+        key, value = bases[key_format], bases[value_format]
+        scores = key.q[selected].double() @ key.k[:history, 0].double().T
+        p = torch.softmax(scores.masked_fill(~causal[:, None], -torch.inf), dim=-1)
+        rotated = (p @ value.v[:history, 0].double()).float()
+        ref = rq.rotate(rotated, torch.empty_like(rotated), codec=value_format, inverse=True, status=status)
+        assert int(status[0]) == 0
+        out = result[key_format, value_format][selected].view(-1, 2, D)
+        assert out.dtype == out_dtype
+        err = ((out.double() - ref.double()).abs().max() / ref.double().abs().max()).item()
+        assert err < 3e-3, f"K{key_format}/V{value_format}: relative error {err:.3g}"
+        assert not torch.equal(result[key_format, value_format], result[key_format, key_format])
+
+
+@pytest.mark.parametrize("bad_format", [8, 11])
+def test_mixed_kv_stops_before_cross_format_if_stock_calibration_fails(bad_format):
+    from gemma4_mixed_kv_diagnostic import compare_mixed_kv
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    ext = extension()
+    calls = []
+
+    class Fault:
+        qkv_prep = staticmethod(ext.qkv_prep)
+
+        def attn(self, *args):
+            fmt = args[-1]
+            calls.append(fmt)
+            ext.attn(*args)
+            if fmt == bad_format:
+                args[-2][0, 0] += 1.0
+
+    device = torch.device("cuda")
+    x = torch.ones((7, 3 * D), dtype=torch.float32, device=device)
+    norm = torch.ones(D, dtype=torch.bfloat16, device=device)
+    inverse = torch.zeros(D // 2, dtype=torch.float32, device=device)
+    # Aliasing read-only Q/K norms is valid. Calibration fails solely on the
+    # tampered typed native output, before either mixed arm can launch.
+    with pytest.raises(ValueError, match=f"format {bad_format} dense calibration changed the typed stock output"):
+        compare_mixed_kv(Fault(), x, norm, norm, inverse, query_rows=1, slots=256, output_dtype=torch.float32)
+    assert calls == ([11, 0] if bad_format == 11 else [11, 0, 8, 0])
+
+
+def test_mixed_kv_writer_input_guards_precede_native_launch(monkeypatch):
+    from gemma4_mixed_kv_diagnostic import compare_mixed_kv
+
+    device = torch.device("cuda")
+    x = torch.zeros((7, 3 * D), dtype=torch.float32, device=device)
+    norm = torch.ones(D, dtype=torch.bfloat16, device=device)
+    inverse = torch.zeros(D // 2, dtype=torch.float32, device=device)
+
+    def compare(projection=x, q_norm=norm, freq=inverse, **kwargs):
+        controls = {"query_rows": 1, "slots": 256, "output_dtype": torch.float32} | kwargs
+        # No extension loaded. Entering an operation on these inputs is a test failure.
+        return compare_mixed_kv(None, projection, q_norm, norm, freq, **controls)
+
+    with pytest.raises(ValueError, match="nonoverlapping"):
+        compare(x.as_strided(x.shape, (D, 1)))
+    with pytest.raises(ValueError, match="nonoverlapping"):
+        compare(torch._neg_view(x))
+    with pytest.raises(ValueError, match="norms and RoPE"):
+        compare(q_norm=norm.float())
+    with pytest.raises(ValueError, match="norms and RoPE"):
+        compare(freq=inverse.cpu())
+    for controls in ({"query_rows": True}, {"query_rows": 8}, {"slots": 255}):
+        with pytest.raises(ValueError, match="full padded linear extent"):
+            compare(**controls)
+    for controls in ({"output_dtype": torch.bfloat16}, {"eps": float("nan")}, {"eps": 1e-60}):
+        with pytest.raises(ValueError, match="FP32 RMS epsilon"):
+            compare(**controls)
+    for value in (float("inf"), float("nan"), 2.0**59):
+        poisoned = x.clone()
+        poisoned[0, 0] = value
+        with pytest.raises(ValueError, match="out-of-range QKV"):
+            compare(poisoned)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    with pytest.raises(ValueError, match="current eager CUDA stream"):
+        compare()
+
+
+def test_mixed_kv_rejects_native_codec_poison_before_attention():
+    from gemma4_mixed_kv_diagnostic import compare_mixed_kv
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    class WriterOnly:
+        qkv_prep = staticmethod(extension().qkv_prep)
+
+    device = torch.device("cuda")
+    x = torch.ones((7, 3 * D), dtype=torch.float32, device=device)
+    qw = torch.ones(D, dtype=torch.bfloat16, device=device)
+    kw = torch.full_like(qw, 2.0**120)
+    inverse = torch.zeros(D // 2, dtype=torch.float32, device=device)
+    with pytest.raises(ValueError, match="format 11 stock cache could not be decoded"):
+        compare_mixed_kv(WriterOnly(), x, qw, kw, inverse, query_rows=1, slots=256, output_dtype=torch.float32)
+
+
+def test_mixed_kv_keeps_native_writer_and_reader_format_guards():
+    from tensorfold.cuda.sm70.gemma4_native import extension
+
+    ext, device = extension(), torch.device("cuda")
+    x = torch.zeros((1, 3 * D), dtype=torch.float32, device=device)
+    qw = torch.ones(D, dtype=torch.bfloat16, device=device)
+    inverse = torch.zeros(D // 2, dtype=torch.float32, device=device)
+    where = torch.zeros(1, dtype=torch.int32, device=device)
+    q = torch.zeros((1, 2, D), dtype=torch.float16, device=device)
+    k = torch.zeros((256, _row_bytes(11)), dtype=torch.uint8, device=device)
+    v = torch.zeros_like(k)
+    kt, vt = _tab(k), _tab(v)
+    with pytest.raises(RuntimeError, match="quantized KV .*format 8 or 11"):
+        ext.qkv_prep(x, 1, 2, D, 0, qw, qw, inverse, where, where, q, kt, vt, None, 0, 1e-6, 9)
+    seg, tiles = _segs([(0, 0, 1)], 2)
+    po = torch.zeros((1, 16, D), dtype=torch.float32, device=device)
+    pm = torch.zeros((1, 16), dtype=torch.float32, device=device)
+    pl = torch.zeros_like(pm)
+    out = torch.full((1, 2 * D), -0.0, dtype=torch.float32, device=device)
+    with pytest.raises(RuntimeError, match="quantized KV .*format 8 or 11"):
+        ext.attn(q, 2, D, kt, vt, None, seg, tiles, True, 256, 0, 0, 1.0, 4, 1, po, pm, pl, out, 9)
+    assert bool(out.signbit().all()) and not bool(out.any())
+    assert all(not bool(tensor.any()) for tensor in (q, k, v, po, pm, pl))
+
+
 def _row_bytes(fmt):
     return D + 4 * (D // 128) if fmt == 8 else D // 2 + 4 * (D // 128)
 
