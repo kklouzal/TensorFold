@@ -111,25 +111,7 @@ def test_preprocess_pads_grey_and_patchifies():
     assert np.array_equal(image, expected)
 
 
-@pytest.mark.parametrize(("limits", "message"), [
-    ({"max_visual_tokens": 919}, "the request's images take 920 visual tokens; at most 919"),
-    ({"max_prompt_tokens": 921, "max_visual_tokens": 920}, "context length exceeds 921 tokens"),
-])
-def test_prepare_rejects_over_budget_before_materializing_patches(limits, message):
-    frontend = V.Frontend.__new__(V.Frontend)
-    prompt = [5, *([V.IMAGE_TOKEN_ID] * 5), 8]
-    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered: prompt)
-    frontend.tokenizer = None
-
-    def premature_materialization():
-        pytest.fail("image patch preparation began before budget validation")
-
-    image = SimpleNamespace(width=448, height=448, to_pil=premature_materialization)
-    with pytest.raises(ValueError, match=message):
-        frontend.prepare("rendered", [image] * 5, **limits)
-
-
-def test_prepare_expands_five_images_at_the_exact_token_and_context_budgets():
+def test_prepare_expands_five_images_at_the_exact_context_budget():
     pytest.importorskip("PIL")
     from tensorfold.vision.images import ImageInput
 
@@ -138,10 +120,10 @@ def test_prepare_expands_five_images_at_the_exact_token_and_context_budgets():
     frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered: prompt)
     frontend.tokenizer = None
     images = [ImageInput(1, 1, bytes((index, 0, 0))) for index in range(5)]
-    prepared = frontend.prepare("rendered", images, max_visual_tokens=920, max_prompt_tokens=922)
+    prepared = frontend.prepare_image_stream("rendered", iter(images), len(images), max_prompt_tokens=922)
     assert prepared.token_ids == (5,) + (V.IMAGE_TOKEN_ID,) * 920 + (8,)
     assert prepared.image_hashes == tuple(image.content_hash for image in images)
-    assert all(isinstance(frame.pixels, np.ndarray) for frame in prepared.frames)
+    assert all(frame.pixels is image for frame, image in zip(prepared.frames, images, strict=True))
 
 
 def test_large_vision_prompt_retains_smaller_inputs_and_preserves_patch_pixels(monkeypatch):
@@ -163,7 +145,7 @@ def test_large_vision_prompt_retains_smaller_inputs_and_preserves_patch_pixels(m
         return patch_pixels(image, *geometry)
 
     monkeypatch.setattr(V, "_patch_pixels", record)
-    prepared = frontend.prepare("rendered", [strip] * 4 + [square], max_visual_tokens=5100, max_prompt_tokens=5100)
+    prepared = frontend.prepare_image_stream("rendered", iter([strip] * 4 + [square]), 5, max_prompt_tokens=5100)
     assert len(prepared.token_ids) == 5092
     assert image_calls == [square.content_hash]
     for frame in prepared.frames[:4]:
@@ -185,7 +167,6 @@ def test_large_vision_prompt_retains_smaller_inputs_and_preserves_patch_pixels(m
 
 def test_shared_window_counts_expanded_media_text_and_reply_together(tmp_path):
     from tensorfold.server.errors import ContextLengthError
-    from tensorfold.vision.images import ImageLimits
     from tests.test_vision_server import cuda_app, image_messages
 
     frontend = V.Frontend.__new__(V.Frontend)
@@ -194,8 +175,7 @@ def test_shared_window_counts_expanded_media_text_and_reply_together(tmp_path):
     frontend.tokenizer = None
     app = cuda_app(frontend, tmp_path)
     app.context_window = app.engine.context_window = 4237
-    app.vision_image_tokens = 4237
-    app.image_limits = ImageLimits(max_images=4237, max_visual_tokens=4237)
+    frontend.context_window = 4237
     body = {"messages": image_messages() * 23, "max_tokens": 3}
     prepared = app.prepare(body, True)
     assert len(prepared.prompt) == 4234 and prepared.max_tokens == 3
@@ -501,8 +481,6 @@ def test_deepseek_stream_admits_by_expanded_tokens_and_stops_before_decoding_the
     assert frontend.image_limits.max_total_pixels is None
     with pytest.raises(ValueError, match="context length"):
         frontend.prepare_image_stream("", images(), 4, max_prompt_tokens=span + 1)
-    with pytest.raises(ValueError, match="visual tokens"):
-        frontend.prepare_image_stream("", images(), 4, max_visual_tokens=span)
 
     prepared = frontend.prepare_image_stream("", iter([image] * 4), 4, max_prompt_tokens=4 * span + 1)
     assert len(prepared.token_ids) == 4 * span + 1

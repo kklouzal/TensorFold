@@ -24,7 +24,7 @@ _MEDIA = {"image", "images", "image_url", "input_image", "audio", "input_audio",
 
 @dataclass(frozen=True, slots=True)
 class ImageLimits:
-    max_images: int = 4
+    max_images: int | None = 4
     max_encoded_bytes: int = 10 * 1024 * 1024
     max_total_encoded_bytes: int = 20 * 1024 * 1024
     max_dimension: int = 8192
@@ -41,7 +41,7 @@ class ImageLimits:
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:
             value = getattr(self, name)
-            if value is None and name in {"max_source_pixels", "max_total_pixels"}:
+            if value is None and name in {"max_images", "max_source_pixels", "max_total_pixels"}:
                 continue
             if (not isinstance(value, (int, float)) or isinstance(value, bool)
                     or not math.isfinite(value) or value < 0 or (name != "max_redirects" and value == 0)):
@@ -187,7 +187,7 @@ def split_images(messages: list[dict[str, Any]], *, limits: ImageLimits = DEFAUL
                     raise ImageInputError("image_url parts are supported only in user and tool messages")
                 if any(part.get(key) for key in _MEDIA - {"image_url"}):
                     raise ImageInputError("image_url parts cannot contain other media")
-                if image_count >= limits.max_images:
+                if limits.max_images is not None and image_count >= limits.max_images:
                     raise _count_error(limits)
                 source = _source(part.get("image_url"), limits, allow_urls)
                 sources.append(source)
@@ -281,7 +281,7 @@ def load_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIM
 def iter_images(sources: list[ImageSource], *, limits: ImageLimits = DEFAULT_LIMITS, allow_urls: bool = False
                 ) -> Iterator[ImageInput]:
     """Decode one image at a time under the request's upload and decode limits."""
-    if not isinstance(sources, (list, tuple)) or len(sources) > limits.max_images:
+    if not isinstance(sources, (list, tuple)) or (limits.max_images is not None and len(sources) > limits.max_images):
         raise _count_error(limits)
     total_bytes, total_pixels = 0, 0
     deadline = time.monotonic() + limits.total_timeout_seconds

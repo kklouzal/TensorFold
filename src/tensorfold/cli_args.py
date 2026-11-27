@@ -168,13 +168,11 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                                "while an image is encoded (frees about 5 GiB of the startup budget on a small card; "
                                "each image pays the copy)")
     endpoint.add_argument("--vision-max-images", type=int, default=None,
-                          help="with --vision, maximum images across the full request history (default: 4); "
-                               "DeepSeek-V4.1 CUDA accepts 0 to use the visual-token budget without a separate "
-                               "count limit; byte and pixel limits still apply")
+                          help="with --vision, maximum images across the full request history for models with a count cap (default: 4). "
+                               "DeepSeek-V4.1 CUDA uses the context window")
     endpoint.add_argument("--vision-image-tokens", type=int, default=None,
                           help="visual tokens a CUDA request's images share (default: 4096 where supported, "
-                               "at most 65536); DeepSeek-V4.1 CUDA accepts 0 to share the full context with text. "
-                               "The model sets its per-image maximum")
+                               "at most 65536). DeepSeek-V4.1 CUDA uses the context window")
 
     generation = serve.add_argument_group("model defaults and generation")
     generation.add_argument("--context", type=int, default=None,

@@ -117,23 +117,20 @@ def prepare_images(frontend, messages, render, *, context_limit=None, limits: Im
     try:
         image_sources = [s for s in sources if isinstance(s, ImageSource)]
         prepare_stream = getattr(frontend, 'prepare_image_stream', None)
-        if not callable(prepare_stream):
-            images = load_images(image_sources, limits=limits, allow_urls=allow_urls)
-        budget = {} if max_visual_tokens is None and limits.max_visual_tokens == DEFAULT_LIMITS.max_visual_tokens else \
-            {"max_visual_tokens": limits.max_visual_tokens if max_visual_tokens is None else max_visual_tokens}
-        clips = [s for s in sources if not isinstance(s, ImageSource)]
-        if clips:
-            from tensorfold.vision.videos import load_videos
-
-            video_options = ({"preserve_timestamps": True}
-                             if bool(getattr(frontend, 'preserve_video_timestamps', False)) else {})
-            budget["videos"] = load_videos(clips, frontend.video_size, allow_urls=allow_urls, **video_options)
         if callable(prepare_stream):
-            images = iter_images(image_sources, limits=limits, allow_urls=allow_urls)
-            with closing(images):
-                prepared = prepare_stream(render(template), images, len(image_sources),
-                                          max_prompt_tokens=context_limit, **budget)
+            with closing(iter_images(image_sources, limits=limits, allow_urls=allow_urls)) as images:
+                prepared = prepare_stream(render(template), images, len(image_sources), max_prompt_tokens=context_limit)
         else:
+            images = load_images(image_sources, limits=limits, allow_urls=allow_urls)
+            budget = {} if max_visual_tokens is None and limits.max_visual_tokens == DEFAULT_LIMITS.max_visual_tokens else \
+                {"max_visual_tokens": limits.max_visual_tokens if max_visual_tokens is None else max_visual_tokens}
+            clips = [s for s in sources if not isinstance(s, ImageSource)]
+            if clips:
+                from tensorfold.vision.videos import load_videos
+
+                video_options = ({"preserve_timestamps": True}
+                                 if bool(getattr(frontend, 'preserve_video_timestamps', False)) else {})
+                budget["videos"] = load_videos(clips, frontend.video_size, allow_urls=allow_urls, **video_options)
             prepared = frontend.prepare(render(template), images, max_prompt_tokens=context_limit, **budget)
     except (ImageInputError, ValueError, ImportError) as exc:
         raise refusal(str(exc)) from exc                # an image prompt past the window: context_length_exceeded
