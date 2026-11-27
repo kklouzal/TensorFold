@@ -574,6 +574,7 @@ class Decoder(PrefixOwner):
     # Target decode gap while a prompt fills (ms): one layer group of the prompt chunk plus one decode round. The
     # user's budget is a live-stream gap p99 <= 200 ms; the margin covers cost-estimate error and the p99 spread.
     GAP_MS = DECODE_GAP_MS
+    prefill_budget = None
 
     def __init__(self, engine: Gemma4SM70Engine):
         self.e = engine
@@ -596,6 +597,11 @@ class Decoder(PrefixOwner):
         # The round's own GPU time, start to done: launch-to-done would include the prompt group queued ahead of it
         # (the whole gap), which would shrink the next groups.
         self.started, self.done = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        share = os.environ.get("TENSORFOLD_EXPERIMENT_PREFILL_GPU_SHARE")
+        if share is not None:
+            from tensorfold.cuda.prefill_budget import PrefillShareBudget
+            self.prefill_budget = PrefillShareBudget(float(share), self.GAP_MS, tuple(
+                torch.cuda.Event(enable_timing=True) for _ in range(2)))
         self._init_prefix(engine, engine.points)
         if engine.host_per_rank:
             from .prefix_host import HostTier
@@ -736,8 +742,14 @@ class Decoder(PrefixOwner):
                         s.take(chosen, self._ends(s))
                     if s.done:
                         done.append(s)
-                if self.filling:
+                budget = self.prefill_budget
+                if budget is not None and (not live or not self.filling):
+                    budget.reset()
+                if self.filling and (budget is None or not live):
                     done += self._fill()
+                elif self.filling and budget.begin():
+                    done += self._fill()
+                    budget.end()
             except BaseException as error:
                 self.broken = error
                 raise
@@ -754,7 +766,7 @@ class Decoder(PrefixOwner):
         e = self.e
         if self.split is not None:                  # the paused chunk continues first (one paused forward at most)
             s, chunk, at, plan, previous_target = self.split
-            target = group_target(self.GAP_MS, self.round_ms)
+            target = self._prefill_target()
             if self.streams:
                 if target != previous_target:
                     plan = self._cut_layers(chunk[1] - chunk[0], at, target)
@@ -783,7 +795,7 @@ class Decoder(PrefixOwner):
             logits, s.head = s.head, None
             return self._filled(s, (start, n, True, None, False), logits)
         self.keep_before(s, start)
-        target = group_target(self.GAP_MS, self.round_ms)
+        target = self._prefill_target()
         plan = self._plan(stop - start, target)
         flags |= plan[0] << STOP_SHIFT if plan[0] < e.layer_count else 0
         if sink is not None:
@@ -857,11 +869,27 @@ class Decoder(PrefixOwner):
         if not self.streams:
             return [L]
         if target is None:
-            target = group_target(self.GAP_MS, self.round_ms)
+            target = self._prefill_target()
         return self._cut_layers(rows, 0, target)
+
+    def _prefill_target(self):
+        target = group_target(self.GAP_MS, self.round_ms)
+        budget = self.prefill_budget
+        return budget.limit(target) if budget is not None else target
 
     def _cut_layers(self, rows, at, target):
         cost = [ms * rows for ms in self.layer_ms[at:]]
+        if self.prefill_budget is not None:
+            # In the budgeted path use the largest fitting consecutive slice.
+            # Always allow one layer so low credit cannot prevent progress.
+            elapsed = 0.0
+            stops = []
+            for layer, estimate in enumerate(cost, at):
+                if layer > at and elapsed + estimate > target:
+                    stops.append(layer)
+                    elapsed = 0.0
+                elapsed += estimate
+            return stops + [self.e.layer_count]
         return [at + stop for stop in layer_groups(cost, target)]
 
     def _absorb(self) -> None:
@@ -934,7 +962,10 @@ class Decoder(PrefixOwner):
         self.done.synchronize()
         now = time.perf_counter()
         if self.inflight:
-            self.round_ms = 0.8 * self.round_ms + 0.2 * self.started.elapsed_time(self.done)
+            elapsed = self.started.elapsed_time(self.done)
+            self.round_ms = 0.8 * self.round_ms + 0.2 * elapsed
+            if self.prefill_budget is not None and self.filling:
+                self.prefill_budget.add_decode(elapsed)
         decided = []
         for mode, bucket, group, entries, full, (compact, proposals, rows, aligned), t0 in self.inflight:
             n = e.block if mode == MODE_ROUND else 1

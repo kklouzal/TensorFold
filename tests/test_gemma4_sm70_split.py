@@ -143,6 +143,52 @@ def test_plan_adds_groups_rather_than_overshoot_the_target():
     assert max(groups) <= target or len(groups) == L
 
 
+def test_share_uses_fitting_layers_and_progresses_when_the_next_layer_is_large():
+    d = decoder([1.0, 2.0, 70.0, 2.0, 2.0])
+    d.e.layer_count = 5
+    d.prefill_budget = object()
+    assert d._cut_layers(1, 0, 10.0) == [2, 3, 5]
+    assert d._cut_layers(1, 2, 1.0) == [3, 4, 5]
+
+
+def test_share_keeps_decoding_while_repaying_prefill_debt():
+    from tensorfold.cuda.prefill_budget import PrefillShareBudget
+
+    d = decoder([0.01] * L)
+    decoding = SimpleNamespace(done=False)
+    d.streams, d.filling, d.inflight = {0: decoding}, [request(1024)], []
+    d._check = lambda: None
+    events = SimpleNamespace(now=0.0, start=0.0, end=0.0)
+    start = SimpleNamespace(record=lambda: setattr(events, "start", events.now),
+                            elapsed_time=lambda end: events.end - events.start)
+    end = SimpleNamespace(record=lambda: setattr(events, "end", events.now), query=lambda: True)
+    d.prefill_budget = PrefillShareBudget(0.5, d.GAP_MS, (start, end))
+    actions = []
+
+    def launch(live, pending):
+        actions.append(("decode", len(live)))
+        d.inflight = [live]
+        events.now += 30.0
+
+    def collect():
+        d.inflight = []
+        d.prefill_budget.add_decode(30.0)
+        return []
+
+    def fill():
+        actions.append(("fill", d._prefill_target()))
+        events.now += 80.0
+        return []
+
+    d._launch, d._collect, d._fill = launch, collect, fill
+    for _ in range(4):
+        assert d.round() == []
+    assert actions == [("decode", 1), ("decode", 1), ("fill", 30.0), ("decode", 1), ("decode", 1), ("fill", 10.0)]
+    decoding.done = True
+    assert d.round() == []
+    assert actions[-1] == ("fill", 155.0)
+
+
 def test_draft_packet_and_proposals_land_before_the_round_done_event(monkeypatch):
     import pytest
 
