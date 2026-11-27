@@ -179,7 +179,7 @@ def execute(body, capture, peers, trace=None):
     return value, graph, observations
 
 
-def run_target(rank, model, output, workload, world, local, order, peers, stage, trace_layers):
+def run_target(rank, model, output, workload, world, local, order, peers, stage, trace_layers, o_attribution=False):
     import torch
 
     from tensorfold.families.gemma4.sm70 import target as T, weights as W
@@ -201,7 +201,13 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
         from gemma4_local_pipeline_trace import Trace
 
         role = "tp8" if stage is None else "pp2"
-        witness = Trace(target, output / f"{role}-{rank}.layer-trace.f32")
+        path = output / f"{role}-{rank}.layer-trace.f32"
+        if o_attribution and (stage is None or stage.owns_input):
+            from gemma4_local_pipeline_o_attribution import OTrace
+
+            witness = OTrace(target, path, output / "o-attribution")
+        else:
+            witness = Trace(target, path)
     else:
         witness = nullcontext()
     with witness as trace:
@@ -280,7 +286,7 @@ def run_frames(rank, output, workload, world, order, peers, stage, target, comm,
     return trace.offset if trace is not None else None
 
 
-def worker(rank, model, output, workload, port, order, stage_peers, trace_layers):
+def worker(rank, model, output, workload, port, order, stage_peers, trace_layers, o_attribution=False):
     import torch
 
     from tensorfold.cleanup import raise_failures
@@ -294,7 +300,7 @@ def worker(rank, model, output, workload, port, order, stage_peers, trace_layers
         with torch.inference_mode():
             world = open_comm(rank, 8, "127.0.0.1", port, backend="nccl", timeout_s=240,
                               row_reduce=True, fp32_rows=True)
-            stock = run_target(rank, model, output, workload, world, None, order, order, None, trace_layers)
+            stock = run_target(rank, model, output, workload, world, None, order, order, None, trace_layers, o_attribution)
             # Target/Pool form a cycle. Drain work and retire the reference's model before loading TP4.
             torch.cuda.synchronize()
             gc.collect()
@@ -303,7 +309,8 @@ def worker(rank, model, output, workload, port, order, stage_peers, trace_layers
             stage = LocalPipelineStage(rank // 4)
             local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl",
                               timeout_s=240, row_reduce=True, fp32_rows=True)
-            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index], stage, trace_layers)
+            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index], stage,
+                             trace_layers, o_attribution)
             torch.cuda.synchronize()
             gc.collect()
             order.wait()
@@ -394,7 +401,10 @@ def main():
     parser.add_argument("--source", required=True, help="Commit attested by the surrounding sealed source capsule")
     parser.add_argument("--port", type=int, required=True, help="First of three reserved loopback rendezvous ports")
     parser.add_argument("--trace-layers", action="store_true", help="Private native per-layer eager diagnostic")
+    parser.add_argument("--o-attribution", action="store_true", help="Replay private layer-zero O projections on shared TP8 inputs")
     args = parser.parse_args()
+    if args.o_attribution and not args.trace_layers:
+        parser.error("--o-attribution requires --trace-layers")
     if not re.fullmatch(r"[0-9a-f]{40}", args.source) or not 1024 <= args.port <= 65533:
         raise ValueError("requires the exact source receipt and three typed loopback ports")
     model = args.model.resolve(strict=True)
@@ -410,6 +420,9 @@ def main():
               "frames": [asdict(frame) for frame in workload], "hardware": hardware()}
     if args.trace_layers:
         inputs["trace_sha256"] = digest(Path(__file__).with_name("gemma4_local_pipeline_trace.py"))
+    if args.o_attribution:
+        (output / "o-attribution").mkdir(mode=0o700)
+        inputs["o_attribution_sha256"] = digest(Path(__file__).with_name("gemma4_local_pipeline_o_attribution.py"))
     write_json(output / "inputs.json", inputs)
     torch.set_num_threads(1)
     os.environ.setdefault("TF_SMALL_GATHER_BYTES", "262144")
@@ -418,7 +431,8 @@ def main():
     context = torch.multiprocessing.get_context("spawn")
     order = context.Barrier(8, timeout=360)
     stage_peers = tuple(context.Barrier(4, timeout=360) for _ in range(2))
-    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers, args.trace_layers), nprocs=8)
+    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers, args.trace_layers,
+                                        args.o_attribution), nprocs=8)
     result = compare(output, workload)
     write_json(output / "report.json", {"source": args.source, "tapes": TAPES_SHA, "model_revision": MODEL,
                                       "topology": "ordinary TP8 and serial two-stage TP4, same source",
@@ -429,6 +443,10 @@ def main():
 
         write_json(output / "layer-comparison.json", {"schema": "gemma4.pp2.layer-diagnostic.v1",
                                                       "frames": compare_trace(output, workload)})
+    if args.o_attribution:
+        from gemma4_local_pipeline_o_attribution import compare as compare_o
+
+        write_json(output / "o-attribution.json", compare_o(output / "o-attribution", workload))
 
 
 if __name__ == "__main__":
