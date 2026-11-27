@@ -66,6 +66,31 @@ def test_native_eager_prompt_table_retains_causal_pages_without_rewriting_grants
         assert step.block_table[row].tolist() == pages[slot][:width] + [0] * max(0, width - grant)
 
 
+@pytest.mark.parametrize("width,partial_publication,copy_extents", [
+    (16384, True, [3, 2, 5, 5, 2, 1]), (16384, False, [16384] * 7), (2048, False, [2048] * 7),
+])
+def test_slot_pages_shrink_clear_and_reuse_preserve_other_rows(monkeypatch, width, partial_publication, copy_extents):
+    from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
+
+    pages = SlotPages(3, width, "cpu", partial_publication=partial_publication)
+    expected = [[], [], []]
+    copied = []
+    from_numpy = torch.from_numpy
+
+    def observe(row):
+        copied.append(len(row))
+        return from_numpy(row)
+
+    monkeypatch.setattr(torch, "from_numpy", observe)
+    for slot, live in ((0, [3, 4, 8]), (1, [2, 9]), (0, [3, 4, 8, 11, 20]),
+                       (0, [27]), (1, []), (1, []), (0, [])):
+        pages.set(slot, live)
+        expected[slot] = live
+        for index, current in enumerate(expected):
+            assert pages.table[index].tolist() == current + [-1] * (width - len(current))
+    assert copied == copy_extents
+
+
 def test_w576_experimental_math_flag_is_independent_of_packet_format():
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_AHEAD, F_COMPACT, F_SCORE, F_W576_FP32
     from tensorfold.families.deepseek_v4.cuda.graphs import Shape

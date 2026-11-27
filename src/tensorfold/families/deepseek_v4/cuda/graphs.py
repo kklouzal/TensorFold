@@ -56,19 +56,33 @@ class SlotPages:
     """Device page table [slots, width] int32 of every slot's KV pages (-1 past them); the scratch slot stays -1.
     Updated on every rank by attach/detach (stream order: before any later forward reads it)."""
 
-    def __init__(self, slots: int, width: int, device):
+    def __init__(self, slots: int, width: int, device, *, partial_publication: bool = False):
         self.width = width
         self.table = torch.full((slots, width), -1, dtype=torch.int32, device=device)
         self._row = np.full(width, -1, dtype=np.int32)
+        self._published_lengths = [0] * slots if partial_publication else None
 
     def set(self, slot: int, pages) -> None:
-        if len(pages) > self.width:
-            raise ValueError(f"slot {slot}: {len(pages)} KV pages exceed the {self.width}-page admitted context")
-        row = self._row
+        count = len(pages)
+        if count > self.width:
+            raise ValueError(f"slot {slot}: {count} KV pages exceed the {self.width}-page admitted context")
+        lengths = self._published_lengths
+        if lengths is None:
+            row = self._row
+            destination = self.table[slot]
+        else:
+            # Columns past both the previous and new live extent are already -1.
+            columns = max(lengths[slot], count)
+            if columns == 0:
+                return
+            row = self._row[:columns]
+            destination = self.table[slot, :columns]
         row.fill(-1)
-        row[:len(pages)] = pages
+        row[:count] = pages
         # pageable source: staged at once by the copy, so the host row may be rewritten immediately
-        self.table[slot].copy_(torch.from_numpy(row), non_blocking=True)
+        destination.copy_(torch.from_numpy(row), non_blocking=True)
+        if lengths is not None:
+            lengths[slot] = count
 
 
 class Shape:

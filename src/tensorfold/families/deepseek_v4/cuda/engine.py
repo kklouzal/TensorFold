@@ -488,7 +488,8 @@ class DS41Engine:
         self.part = None                    # a paused prompt forward (state, logits rows), identical on every rank
         self.layer_marks = None             # rank 0: per-unit CUDA events of the prompt forward being timed
         from .graphs import DecodeGraphs, SlotPages
-        self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
+        self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device,
+                                    partial_publication=rotorquant and self.context == 1_048_576 and not vision)
         self.graphs = None
         self._warm()
         with clock.phase("slab-join"):
