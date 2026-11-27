@@ -179,7 +179,7 @@ def execute(body, capture, peers, trace=None):
     return value, graph, observations
 
 
-def run_target(rank, model, output, workload, world, local, order, peers, stage, trace_layers):
+def run_target(rank, model, output, workload, world, local, order, peers, stage, trace_mode):
     import torch
 
     from tensorfold.families.gemma4.sm70 import target as T, weights as W
@@ -197,15 +197,21 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
     records = []
     torch.cuda.synchronize()
     order.wait()
-    if trace_layers:
+    trace_key = "layer_trace"
+    if trace_mode == "layers":
         from gemma4_local_pipeline_trace import Trace
 
         role = "tp8" if stage is None else "pp2"
         witness = Trace(target, output / f"{role}-{rank}.layer-trace.f32")
+    elif trace_mode == "layer0_kv":
+        from gemma4_local_pipeline_layer0_kv import KVTrace
+
+        trace_key = "layer0_kv"
+        witness = KVTrace(target, output)
     else:
         witness = nullcontext()
     with witness as trace:
-        trace_bytes = run_frames(rank, output, workload, world, order, peers, stage, target, comm, records, trace)
+        trace_bytes = run_frames(rank, output, workload, world, order, peers, stage, target, comm, records, trace, trace_key)
     module = Path(target.ext.__file__).resolve(strict=True)
     inode = module.stat().st_ino
     if not any(line.endswith(" " + str(module)) and "x" in line.split()[1] and int(line.split()[4]) == inode
@@ -217,11 +223,11 @@ def run_target(rank, model, output, workload, world, local, order, peers, stage,
             "native_sha256": digest(module), "native_file": module.name}
 
     if trace_bytes is not None:
-        result["trace_bytes"] = trace_bytes
+        result["trace_bytes" if trace_mode == "layers" else "layer0_kv_bytes"] = trace_bytes
     return result
 
 
-def run_frames(rank, output, workload, world, order, peers, stage, target, comm, records, trace):
+def run_frames(rank, output, workload, world, order, peers, stage, target, comm, records, trace, trace_key):
     import torch
 
     from tensorfold.families.gemma4.sm70.target import Layout
@@ -268,7 +274,7 @@ def run_frames(rank, output, workload, world, order, peers, stage, target, comm,
             value, graph, layer_trace = execute(body, frame.graph, peers, observer)
             report["logits"] = store_logits(output, "pp2", rank, frame, value)
         if layer_trace is not None:
-            report["layer_trace"] = layer_trace
+            report[trace_key] = layer_trace
         if residual is not None:
             wire = tensor_bytes(residual)
             report["boundary"] = {"peer": rank + 4 if stage.owns_input else rank - 4,
@@ -280,7 +286,7 @@ def run_frames(rank, output, workload, world, order, peers, stage, target, comm,
     return trace.offset if trace is not None else None
 
 
-def worker(rank, model, output, workload, port, order, stage_peers, trace_layers):
+def worker(rank, model, output, workload, port, order, stage_peers, trace_mode):
     import torch
 
     from tensorfold.cleanup import raise_failures
@@ -294,7 +300,7 @@ def worker(rank, model, output, workload, port, order, stage_peers, trace_layers
         with torch.inference_mode():
             world = open_comm(rank, 8, "127.0.0.1", port, backend="nccl", timeout_s=240,
                               row_reduce=True, fp32_rows=True)
-            stock = run_target(rank, model, output, workload, world, None, order, order, None, trace_layers)
+            stock = run_target(rank, model, output, workload, world, None, order, order, None, trace_mode)
             # Target/Pool form a cycle. Drain work and retire the reference's model before loading TP4.
             torch.cuda.synchronize()
             gc.collect()
@@ -303,7 +309,7 @@ def worker(rank, model, output, workload, port, order, stage_peers, trace_layers
             stage = LocalPipelineStage(rank // 4)
             local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl",
                               timeout_s=240, row_reduce=True, fp32_rows=True)
-            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index], stage, trace_layers)
+            pp2 = run_target(rank, model, output, workload, world, local, order, stage_peers[stage.index], stage, trace_mode)
             torch.cuda.synchronize()
             gc.collect()
             order.wait()
@@ -393,7 +399,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source", required=True, help="Commit attested by the surrounding sealed source capsule")
     parser.add_argument("--port", type=int, required=True, help="First of three reserved loopback rendezvous ports")
-    parser.add_argument("--trace-layers", action="store_true", help="Private native per-layer eager diagnostic")
+    diagnostic = parser.add_mutually_exclusive_group()
+    diagnostic.add_argument("--trace-layers", dest="trace_mode", action="store_const", const="layers",
+                            help="Private native per-layer eager diagnostic")
+    diagnostic.add_argument("--replay-layer0-kv", dest="trace_mode", action="store_const", const="layer0_kv",
+                            help="Private same-operand replay of two matching layer-zero attention head pairs")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.source) or not 1024 <= args.port <= 65533:
         raise ValueError("requires the exact source receipt and three typed loopback ports")
@@ -408,8 +418,10 @@ def main():
               "tapes": TAPES_SHA, "kv": KV, "context": CONTEXT, "torch": str(torch.__version__),
               "torch_git": torch.version.git_version, "cuda": torch.version.cuda,
               "frames": [asdict(frame) for frame in workload], "hardware": hardware()}
-    if args.trace_layers:
+    if args.trace_mode == "layers":
         inputs["trace_sha256"] = digest(Path(__file__).with_name("gemma4_local_pipeline_trace.py"))
+    elif args.trace_mode == "layer0_kv":
+        inputs["layer0_kv_sha256"] = digest(Path(__file__).with_name("gemma4_local_pipeline_layer0_kv.py"))
     write_json(output / "inputs.json", inputs)
     torch.set_num_threads(1)
     os.environ.setdefault("TF_SMALL_GATHER_BYTES", "262144")
@@ -418,17 +430,21 @@ def main():
     context = torch.multiprocessing.get_context("spawn")
     order = context.Barrier(8, timeout=360)
     stage_peers = tuple(context.Barrier(4, timeout=360) for _ in range(2))
-    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers, args.trace_layers), nprocs=8)
+    torch.multiprocessing.spawn(worker, (model, output, workload, args.port, order, stage_peers, args.trace_mode), nprocs=8)
     result = compare(output, workload)
     write_json(output / "report.json", {"source": args.source, "tapes": TAPES_SHA, "model_revision": MODEL,
                                       "topology": "ordinary TP8 and serial two-stage TP4, same source",
                                       "scope": "finite target logits and wire diagnostics, no serving or PPL qualification",
                                       "comparison": result})
-    if args.trace_layers:
+    if args.trace_mode == "layers":
         from gemma4_local_pipeline_trace import compare as compare_trace
 
         write_json(output / "layer-comparison.json", {"schema": "gemma4.pp2.layer-diagnostic.v1",
                                                       "frames": compare_trace(output, workload)})
+    elif args.trace_mode == "layer0_kv":
+        from gemma4_local_pipeline_layer0_kv import replay
+
+        write_json(output / "layer0-kv-replay.json", replay(output, workload))
 
 
 if __name__ == "__main__":
