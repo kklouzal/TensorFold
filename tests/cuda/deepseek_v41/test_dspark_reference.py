@@ -3,15 +3,19 @@
 Runs one production-layout rank (TP8 rank 0, ETP4 x EP2, widened requestwise banks: the serving load) of the
 served 1017 FT drafter on one GPU. With ``LocalComm`` every cross-rank sum is this rank's partial, and the oracle
 reads the same rank-local heads and experts, so both compute the identical function: the rank-0 partial of each
-stage. That exercises the serving code paths (stage-0 requestwise attention and partial-plane MoE, requestwise
-attention in stages 1-2) rather than a world-1 variant.
+stage. That exercises the serving code paths rather than a world-1 variant. At TP8 every stage's attention is the
+requestwise torch path (``dspark_stage0.attention_partials``), which shares the oracle's arithmetic; the kernels
+under test are the mHC mixes/collapse/expand (Triton, including stage 0's fused Sinkhorn loop on the pinned
+toolchain), the router, the RMS norms, and the MXFP4 expert op (stage 0's partial planes and ``finish_partials``,
+stages 1-2's ``experts``). The fused attention kernel (``_attend_fused``) runs only at world 1 and is not covered.
 
 The oracle is a mathematical reference, not a bit-parity claim (reduction order differs), so the gate is
 quantitative: per-row relative L2 error and cosine similarity of the collapsed draft hidden, printed for every
 case so drift is visible before it fails. A kernel that is numerically wrong but still yields identical committed
 text (lower draft acceptance only) is invisible to the exact-output speculation tests; this test catches it.
 
-Needs the drafter bundle (``TENSORFOLD_DS41_DSPARK_ROOT``, default the served path) and a free CUDA device.
+Needs the drafter bundle (``TENSORFOLD_DS41_DSPARK_ROOT``, default the served path) and one CUDA device with about
+4 GiB free (1.18 GiB of rank-0 weights plus the oracle's FP32 copies). Run with ``-s`` to see the measurements.
 """
 
 from __future__ import annotations
@@ -35,6 +39,8 @@ pytestmark = [
 # Bounds on the final collapsed hidden (FP32 [5, 5120] per request). Rationale: both sides use the same FP16/FP8
 # cut points, so the only divergence is FP32 reduction order and the rare FP8/FP16 rounding flip it triggers,
 # which propagates through 3 stages; a wrong kernel (bad scale, mask, rotation, routing) moves rows by O(1).
+# Provisional: confirm against the first recorded run before relying on them (a routing flip on a near-tied
+# expert score is legitimate rounding but moves a row by more than reduction order alone).
 MAX_REL_L2 = 2e-2
 MIN_COSINE = 0.9995
 
