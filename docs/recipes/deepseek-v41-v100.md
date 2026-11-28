@@ -176,7 +176,9 @@ three decoding streams. Check the funded lane count and configured depth in
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of active requests in the vector. Greedy structured output
 and strict tool calls apply the reply grammar to the target's verification rows.
-Image requests use target-only decoding.
+Image requests draft as well. When a prompt's last 128 positions include image
+span rows, the drafter's window holds their layer 37-39 taps like text rows.
+Whether the FT drafter's acceptance holds after images awaits measurement.
 Draft streams verify in one vector of up to three streams. When more streams
 are decoding, three of them draft and the others decode in that turn's
 ordinary batch. Foreground streams take the vector first, then streams whose

@@ -1697,7 +1697,7 @@ remains available for eligible greedy and sampled text requests, including
 grammar-constrained output and background requests. With more than three
 decoding streams, three draft (foreground first) and the rest decode
 ordinarily. A stream that decoded ordinarily drafts again when it regains a seat,
-with a restarted draft window. Image requests use target-only decoding. The
+with a restarted draft window. Requests with image input draft too. The
 eight-GPU measurement of this policy is pending. The eight-V100 vision deployment
 funded seven native-context lanes and passed a 25-image API smoke test with one
 shared context budget for image, text and reply tokens.

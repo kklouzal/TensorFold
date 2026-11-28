@@ -719,7 +719,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     image = SimpleNamespace(sid=1, vision=object(), **options)
     decoder._admitted(text)
     decoder._admitted(image)
-    assert text.draft_seed and not image.draft_seed
+    assert text.draft_seed and image.draft_seed       # image requests draft too
     decoder.streams, decoder.filling = {0: text}, [image]
     calls = []
     decoder._draft_entry = lambda s: s.sid
@@ -988,6 +988,42 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
     assert frames[0] == _HEAD.pack(OP_STEP, 1, 1, 1, F_DRAFT_TAPS | pause_after_units) + payload
     assert engine.step([(2, 65, 1)], [10], [0]) == "graph"
     assert len(graph_calls) == 1
+
+
+def test_image_prompt_tail_taps_its_image_and_text_rows_into_the_draft_head():
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_IMAGE
+    from tensorfold.families.deepseek_v4.cuda.vision import IMAGE_TOKEN_ID, OUT_DIM
+
+    engine = DS41Engine.__new__(DS41Engine)
+    engine.rank, engine.world, engine.slots, engine.units, engine.vocab = 0, 8, 4, 80, 1000
+    engine.geometry = SimpleNamespace(hidden=8)
+    engine.expert_observer = None
+    engine.part = engine.layer_marks = None
+    engine.pipes = SimpleNamespace(send=lambda _frame: None)
+    engine.image_features = torch.zeros(2, OUT_DIM, dtype=torch.float16)
+    seen, seeded = {}, []
+
+    def begin(step):
+        seen.update(ids=step.ids.tolist(), image=step.image.tolist(), image_rows=step.image_rows.tolist())
+        return {"step": step}
+
+    def taps(state, stop, indices, out, marks):
+        assert indices.tolist() == [1, 2, 3] and stop == 80
+        out.fill_(3)
+
+    def insert_context(slots, values, positions):
+        seeded.append((slots.tolist(), positions.tolist()))
+
+    engine._draft_verify = SimpleNamespace(pending=None, head=SimpleNamespace(insert_context=insert_context))
+    engine.target = SimpleNamespace(device=torch.device("cpu"), pool=SimpleNamespace(owned={1: [0]}),
+                                    begin=begin, layers_with_draft_taps=taps, end=lambda _state, rows: rows.tolist())
+    engine.coll = SimpleNamespace(gather=lambda value: value)
+    engine.graphs = SimpleNamespace(sizes=(1,), run=lambda *args, **kwargs: pytest.fail("an image chunk replayed"))
+    # Rows 1 and 2 are image span rows (prompt-cache ids >= vocab); the tap window covers rows 1-3.
+    assert engine.step([(1, 10, 4)], [5, 1001, 1002, 7], [3], F_IMAGE, tap_from=1) == [3]
+    assert seen == {"ids": [5, IMAGE_TOKEN_ID, IMAGE_TOKEN_ID, 7], "image": [False, True, True, False],
+                    "image_rows": [1, 2]}
+    assert seeded == [([1, 1, 1], [11, 12, 13])]
 
 
 def test_draft_trace_distinguishes_shadow_admission_and_active_fallback(monkeypatch):

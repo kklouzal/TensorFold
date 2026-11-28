@@ -78,7 +78,6 @@ def draft_blockers(s) -> tuple[str, ...]:
 
     return tuple(reason for blocked, reason in (
         (not s.draft, "draft_disabled"),
-        (s.vision is not None, "image_input"),
         (bool(s.owed), "replay"),
         (s.token_limit is not None, "token_limit"),
         (s.forced is not None, "forced_tokens"),
@@ -815,8 +814,10 @@ class DS41Engine:
 
             if (self._draft_verify is None or len(entries) != 1
                     or entries[0][2] != len(ids) or not 0 <= tap_from < len(ids)
-                    or len(ids) - tap_from > WINDOW or flags & (F_IMAGE | F_SCORE | F_COMPACT | F_FULL | F_AHEAD)):
-                raise ValueError("DeepSeek DSpark taps require an ordinary text prompt tail")
+                    or len(ids) - tap_from > WINDOW or flags & (F_SCORE | F_COMPACT | F_FULL | F_AHEAD)):
+                # Image chunks qualify: their span rows enter the layers with the tower features and are tapped
+                # at layers 37-39 like text rows.
+                raise ValueError("DeepSeek DSpark taps require an eager prompt tail")
         device = self.target.device
         pool = self.target.pool
         positions, token_req, qsl = [], [], [0]
