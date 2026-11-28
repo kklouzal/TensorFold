@@ -224,6 +224,13 @@ order, min-p, then the keyed Gumbel draw. GPU tests compare every draw with
 the host sampler, including ties, masked rows and eight simulated ranks. Those
 streams keep run-ahead decoding. Other policies keep the host sampler.
 
+`tests/cuda/deepseek_v41/test_dspark_reference.py` compares the DSpark head
+with the independent pure-torch oracle (`dspark_reference.py`) on one
+serving-layout rank of the 1017 FT drafter. It reports each draft row's
+relative L2 error and cosine similarity, which exposes kernel drift that only
+lowers acceptance and leaves the emitted tokens unchanged. It needs one free
+GPU with about 4 GiB available. Its first run and its bounds are pending.
+
 A reply grammar such as strict tool calling constrains nothing until the reply
 reaches it. While a stream's grammar is idle, for example during thinking, the
 stream uses the device greedy packet or keyed draw. Verification keeps only the
