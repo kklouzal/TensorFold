@@ -598,7 +598,7 @@ def test_actual_fifo_idle_wait_drops_only_obsolete_snapshot_aliases():
     scheduler._stopping = scheduler._stop_published = False
     scheduler._serving_profile_available = True
     scheduler._execution_boundary = lambda: None
-    scheduler._admit_fifo = lambda entries: [item[2][0] for item in entries]
+    scheduler._admit_fifo = lambda entries, **kwargs: [item[2][0] for item in entries]
     scheduler._round_requests = lambda done, **kwargs: False  # Fake backend already retired.
     scheduler.decoder = SimpleNamespace(live=lambda: 0)
     with hp.handler_scope(SimpleNamespace(host_payload_pool=p)) as owner:
