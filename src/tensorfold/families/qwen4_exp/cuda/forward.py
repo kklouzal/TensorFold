@@ -1140,13 +1140,7 @@ def compute_mixed(w: Weights, dsegs: Sequence[Seg], db: Buffers, psegs: Sequence
     validate_target_indexer_frame(db, dsegs)
     validate_target_indexer_frame(pb, psegs)
     dflash2 = getattr(w, "dflash2", None)
-    if prefill_embeddings is not None and (
-            not isinstance(prefill_embeddings, torch.Tensor) or prefill_embeddings.shape != (psegs[-1][2], w.cfg.hidden)
-            or prefill_embeddings.dtype != pb.h.dtype or prefill_embeddings.device != pb.h.device
-            or prefill_embeddings.requires_grad):
-        from .input_preparation import reject_prepared
-
-        reject_prepared(pb, ValueError("merged mixed-prefill inputs differ from the admitted window"))
+    _check_merged_embeddings(pb, prefill_embeddings, psegs[-1][2], w.cfg.hidden)
     d_capture = p_capture = None
     try:
         if dflash2 is not None:
@@ -1253,13 +1247,7 @@ def compute_merged(w: Weights, dsegs: Sequence[Seg], db: Buffers, psegs: Sequenc
         raise ValueError(f"a pass of {Rp} rows and a window of {Rd} exceed the prompt buffers' {pb.rows}")
     if dsegs[0][1] != 0 or psegs[0][1] != 0:
         raise ValueError("merged frames start at row 0 of their buffers")
-    if prefill_embeddings is not None and (
-            not isinstance(prefill_embeddings, torch.Tensor) or prefill_embeddings.shape != (Rp, c.hidden)
-            or prefill_embeddings.dtype != pb.h.dtype or prefill_embeddings.device != pb.h.device
-            or prefill_embeddings.requires_grad):
-        from .input_preparation import reject_prepared
-
-        reject_prepared(pb, ValueError("merged mixed-prefill inputs differ from the admitted window"))
+    _check_merged_embeddings(pb, prefill_embeddings, Rp, c.hidden)
     _kv_begin(dsegs)
     _kv_begin(psegs)
     if db.ple_late is not None:                          # the window's n-gram rows, before they are copied
@@ -1329,7 +1317,7 @@ def compute_merged(w: Weights, dsegs: Sequence[Seg], db: Buffers, psegs: Sequenc
     candidates(w, db, logits, Rd, offset=int(w.meta["vocab_offset"]))
     heads = None
     if ends:
-        heads = _prompt_head(w, pb, Rp, ends)
+        heads = _prompt_head(w, pb, ends)
     return logits, heads
 
 
@@ -1389,7 +1377,18 @@ def _merged_ple(layer: LayerW, w: Weights, psegs, dsegs, db: Buffers, pb: Buffer
                              pb.h[r0:r1], db.ple_nrow[a0:a1], c.eps, c.streams, c.ngram_size)
 
 
-def _prompt_head(w: Weights, b: Buffers, R: int, ends: Sequence[int]) -> torch.Tensor:
+def _check_merged_embeddings(pb: Buffers, embeddings, rows: int, hidden: int) -> None:
+    """Raise (through reject_prepared) on prepared prompt embeddings that differ from the merged pass's admitted window."""
+
+    if embeddings is not None and (
+            not isinstance(embeddings, torch.Tensor) or embeddings.shape != (rows, hidden)
+            or embeddings.dtype != pb.h.dtype or embeddings.device != pb.h.device or embeddings.requires_grad):
+        from .input_preparation import reject_prepared
+
+        reject_prepared(pb, ValueError("merged mixed-prefill inputs differ from the admitted window"))
+
+
+def _prompt_head(w: Weights, b: Buffers, ends: Sequence[int]) -> torch.Tensor:
     """``finish``'s prompt head on already written-back streams: the ``ends`` rows' read-out and logits."""
 
     c = w.cfg
