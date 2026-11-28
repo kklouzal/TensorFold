@@ -67,7 +67,6 @@ _DENSE_SHAPES = {
     "ffn.shared_experts.w3": (INTER, HIDDEN),
     "main_proj": (HIDDEN, len(TAPS) * HIDDEN),
 }
-FP16_MAX = 65504.0
 FP16_MIN_NORMAL = 2.0 ** -14
 
 

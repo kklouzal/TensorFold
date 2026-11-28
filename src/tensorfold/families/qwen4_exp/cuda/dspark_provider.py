@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
-from typing import Protocol
 
 import torch
 
@@ -29,10 +28,6 @@ from .dspark_weights import tensor_shapes
 class DraftSample:
     ids: torch.Tensor  # global int64 [1]
     probabilities: torch.Tensor  # actual post-filter proposal q, FP32 [1,V]
-
-
-class DraftSampler(Protocol):
-    def __call__(self, logits: torch.Tensor, step: int) -> DraftSample: ...
 
 
 def greedy_sample(logits, step):
@@ -125,22 +120,6 @@ class TapCollector:
             raise ValueError("DSpark capture piece is incomplete or finished")
         self.closed = True
         return self.features.flatten(1)
-
-
-class DraftProvider(Protocol):
-    """Minimal worker-owned draft extension; the existing engine verifies q."""
-
-    identity: str
-    capturable: bool
-    distributed: bool
-
-    def taps(self, rows: int) -> TapCollector: ...
-    def make_state(self, target_state, *, capacity: int) -> DraftState: ...
-    def stage_context(self, state: DraftState, features: torch.Tensor) -> ContextUpdate: ...
-    def commit(self, state: DraftState, update: ContextUpdate, accepted: int) -> None: ...
-    def reset(self, state: DraftState) -> None: ...
-    def check_proposal(self, state: DraftState, proposal: DraftProposal) -> None: ...
-    def propose(self, state: DraftState, bonus: int, *, block=None, sampler=greedy_sample) -> DraftProposal: ...
 
 
 class DSparkProvider:

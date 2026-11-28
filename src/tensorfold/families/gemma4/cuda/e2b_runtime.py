@@ -1,6 +1,6 @@
 """Qualified E2B runtime boundary; the existing launcher owns provider proof."""
-from pathlib import Path
 import os
+from pathlib import Path
 
 TORCH_COMMIT = "ef46daf1aa35294a3cb297ef3f59b5a6463063f8"
 TRANSFORMERS_VERSION = "5.17.0"

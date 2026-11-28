@@ -138,7 +138,7 @@ for pair, layer in reps.items():
             results["rows"].append(row)
             log(f"layer {layer} {gt}/{dt} half {half} M{m} distinct {distinct}: GPU EM3 {g_em:.3f}/{g_em2:.3f} "
                 f"lattice {g_lat:.3f} ms | wall EM3 {w_em:.3f} lattice {w_lat:.3f} | rel_l2 {rel:.3g}")
-        del gate, up, down
+        gate = up = down = None  # release the banks (a del here trips closure-scope lint)
         torch.cuda.empty_cache()
 WS_LAT.check()
 print("model totals (40 layers, layer-count weighted, mean of halves): M | EM3 GPU | lattice GPU | EM3 wall | "

@@ -25,7 +25,7 @@
 import torch
 
 from .index_topk import index_topk, index_topk_parallel
-from .kv_pack import C_ROW, I_ROW, pack_c_group, pack_i_group, unpack_c_row
+from .kv_pack import I_ROW, pack_c_group, pack_i_group, unpack_c_row
 from .triton_utils import fma_dot, fma_dot_acc, jit, on_triton_device, tl, triton
 
 
@@ -708,32 +708,6 @@ def _insert_packed(
             pack_c_group(values + token.to(tl.int64) * DIM, row, group)
         else:
             pack_i_group(values + token.to(tl.int64) * DIM, row, group)
-
-
-def insert_packed_rows(rows, values, positions, valid_tokens, *, ratio, compressed):
-    """values: pre-QDQ FP16 rows [T, 512|128] (RoPE applied); rows: [R, ROW] uint8."""
-    dim, group, size = (512, 16, C_ROW) if compressed else (128, 32, I_ROW)
-    if (
-        values.dtype != torch.float16
-        or values.shape != (positions.numel(), dim)
-        or rows.dtype != torch.uint8
-        or rows.shape[1] != size
-        or not values.is_contiguous()
-    ):
-        raise ValueError("V4.1 packed KV insertion shapes do not match")
-    if values.shape[0]:
-        _insert_packed[(values.shape[0], dim // group)](
-            values,
-            positions,
-            valid_tokens,
-            rows,
-            0,
-            RATIO=ratio,
-            DIM=dim,
-            GROUP=group,
-            ROW=size,
-            COMPRESSED=compressed,
-        )
 
 
 @jit(do_not_specialize=["T", "N_OUT"])

@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from tensorfold.families import exact_width_settings
+
 from .config_metadata import check_metadata as check_metadata
 
 MODEL_TYPES = ("qwen3_5",)
@@ -48,7 +50,8 @@ def tensor_units() -> bool:
 def load_lane_model(model_dir: Path, *, trust_model_code: bool = False) -> tuple[Any, Any]:
     """Load through mlx_lm; checkpoints that keep MTP tensors drop them before mlx_lm's sanitize."""
 
-    from tensorfold.families.model_code import authorize_model_code, load_mlx_model as load
+    from tensorfold.families.model_code import authorize_model_code
+    from tensorfold.families.model_code import load_mlx_model as load
 
     authorize_model_code(model_dir, trust_model_code=trust_model_code)
 
@@ -255,11 +258,7 @@ def install_lane_kernels(model: Any) -> None:
     print(f"[tensorfold] lane kernels on: {warmed} matmul shapes warmed, fused projections {fused}", flush=True)
 
 
-def engine_settings(model: Any) -> dict[str, Any]:
-    """Set max_rows to the verification width and max_draft to the drafts each stream may offer per round."""
-
-    width = int(getattr(model, "exact_width", 1) or 1)
-    return {"max_rows": width, "max_draft": max(0, width - 1)}
+engine_settings = exact_width_settings
 
 
 def kernel_version(model: Any) -> str:
@@ -275,8 +274,15 @@ def kernel_version(model: Any) -> str:
         parts = [row_matmul.BACKEND.name, f"row_attention={row_forward.ROW_ATTENTION}",
                  *(path.read_text() for path in sorted(folder.glob("*.py")))]
         return "row-forward-" + hashlib.sha256("\n".join(parts).encode()).hexdigest()[:12]
-    from tensorfold.kernels.qwen.dense.v1 import (lane_attention, lane_fuse, lane_glue, lane_qmm, lane_widen,
-                                                  stream_attention, stream_gdn)
+    from tensorfold.kernels.qwen.dense.v1 import (
+        lane_attention,
+        lane_fuse,
+        lane_glue,
+        lane_qmm,
+        lane_widen,
+        stream_attention,
+        stream_gdn,
+    )
 
     sources = [lane_qmm._MAIN, lane_qmm._MAIN_TILED, *lane_widen.sources().values(), lane_qmm._XSUM,
                lane_attention._PARTIAL, *stream_attention.sources().values(), lane_attention._MERGE,

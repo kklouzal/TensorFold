@@ -10,7 +10,6 @@ import math
 import sys
 from pathlib import Path
 
-
 GRAPH_SPAN = 16      # graphs.Graphs' smallest full-attention grid (chunks); larger grids double up to the context's
 DFLASH_FULL_CHUNK = 1024
 
@@ -41,8 +40,8 @@ def check_dflash_head_w4a16(enabled, bits, kind, dflash_graph=False, native_a8=F
 
 def dflash_head_w4a16_memory(hidden: int, vocab: int, rows: int) -> dict[str, int]:
     """Separate CPU quantization and GPU upload/packing owners; no source alias credit."""
-    from tensorfold.cuda.requant import NVFP4_CHUNK_ROWS, resident_bytes, staging_bytes
     from tensorfold.cuda.direct_read import ALIGN
+    from tensorfold.cuda.requant import NVFP4_CHUNK_ROWS, resident_bytes, staging_bytes
     if any(type(value) is not int or value < 1 for value in (hidden, vocab, rows)) or hidden % 64:
         raise ValueError('W4A16 head requires positive dimensions and hidden multiple64')
     resident = resident_bytes('nvfp4', vocab, hidden)
@@ -173,6 +172,7 @@ def archive_retention_charge(model_dir, drafter_dir=None):
     """
     from tensorfold.checkpoint_metadata import read_config
     from tensorfold.engine.prefix_blocks import retention_config_charge
+
     from .weights import Config
     cfg = Config.from_dict(read_config(model_dir))
     windows = {}
@@ -202,11 +202,22 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
         validate_prefix_budget(prefix_cache_bytes)
         validate_prefix_budget(prefix_cache_bytes, retention_bytes=archive_retention_charge(model_dir, drafter_dir))
     import torch
+
     from tensorfold.checkpoint_metadata import read_config
+    from tensorfold.cuda.capacity import Geometry, Weights, headers
+    from tensorfold.cuda.capacity import admit as common
     from tensorfold.families import quant_method
-    from tensorfold.cuda.capacity import Geometry, Weights, admit as common, headers
-    from .state import (GLOBAL_CHUNK, SEQUENTIAL_ROWS, capacity_bytes, check_global_cache, companion_rings, derived_capacity_bytes, sliding_slots,
-                        widest_forward)
+
+    from .state import (
+        GLOBAL_CHUNK,
+        SEQUENTIAL_ROWS,
+        capacity_bytes,
+        check_global_cache,
+        companion_rings,
+        derived_capacity_bytes,
+        sliding_slots,
+        widest_forward,
+    )
     from .weights import Config, tensor_contract, validate_tensor_metadata
 
     check_global_cache(global_cache, prompt=global_cache_prompt,
@@ -263,7 +274,7 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
         if vision:
             names.update(name for name in entries if name.startswith(('model.vision_tower.', 'model.embed_vision.')))
     elif modelopt:
-        from .modelopt_weights import validate_headers, storage_bounds
+        from .modelopt_weights import storage_bounds, validate_headers
         cfg = validate_headers(raw, entries, vision=vision)
         bounds = storage_bounds(cfg, entries, vision=vision,
                                 **({"lossless_head": True} if lossless_head else {}))

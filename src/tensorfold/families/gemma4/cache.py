@@ -218,4 +218,4 @@ def adopt(cache: list[Any]) -> list[Any]:
     return cache
 
 
-__all__ = ["LinearKVCache", "RingKVCache", "WINDOW_ROWS", "adopt", "make_cache"]
+__all__ = ["WINDOW_ROWS", "LinearKVCache", "RingKVCache", "adopt", "make_cache"]

@@ -19,6 +19,7 @@ from tensorfold.server.errors import CONTEXT_LIMIT, ContextLengthError, RequestE
 from tensorfold.server.decision_requests import DecisionRequests
 from tensorfold.server.prompt_blocks import PromptBlocks, _REQUEST
 from tensorfold.server.request_ids import new_request_id
+from tensorfold.server.stats import token_sha
 from tensorfold.server.request_options import RequestOptions, thinking_budget
 from tensorfold.server.http import served_model_ids
 from tensorfold.server import metrics
@@ -41,14 +42,6 @@ from tensorfold.server.text import (
     template_late_system,
     strip_trailing_stops,
 )
-
-
-def _token_sha(tokens: list[int]) -> str:
-    """A short fingerprint of a reply's tokens: two runs match byte for byte iff these match."""
-
-    import hashlib
-
-    return hashlib.sha256(",".join(str(int(t)) for t in tokens).encode()).hexdigest()[:12]
 
 
 class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
@@ -727,7 +720,7 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
                 "sampling": "exact" if spec is not None else "greedy",
                 "drafts": bool(job.drafts),
                 # the reply's token ids, hashed: drafted and ``"draft": false`` replies must match
-                "token_sha": _token_sha(collected),
+                "token_sha": token_sha(collected),
                 # the narrowest verify window of the reply's rounds (drafted replies: 2 or more)
                 "min_rows": int(getattr(job.stream, "min_rows", 0) or 0),
                 # the CUDA block's version-2 keys (its last run's, for a replayed background reply)
@@ -763,7 +756,7 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
         print(
             f"[tensorfold] done {request_id} prompt={len(prompt_ids)} cached={job.cached_tokens} "
             f"thinking={thinking} effort={reply['runtime']['reasoning_effort']} "
-            f"tokens={len(collected)} sha={_token_sha(collected)} finish={reply['finish_reason']} "
+            f"tokens={len(collected)} sha={token_sha(collected)} finish={reply['finish_reason']} "
             f"tok/s={reply['runtime']['tokens_per_second']:.1f} "
             f"ttft={(first_token_at - received_at) if first_token_at else -1:.2f}s "
             f"prefill={max(0.0, job.prefilled_at - job.started_at) if job.started_at and job.prefilled_at else -1:.2f}s "

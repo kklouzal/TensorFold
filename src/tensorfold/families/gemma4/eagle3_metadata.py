@@ -1,6 +1,6 @@
 """Metadata boundary for the original BF16 E4B Speculators EAGLE3 head."""
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 from tensorfold.checkpoint_metadata import read_json
 
@@ -58,8 +58,8 @@ class Eagle3Config:
         declared = raw.get('speculators_config', {})
         if declared.get('algorithm') != 'eagle3' or declared.get('default_proposal_method') != 'greedy':
             raise ValueError('EAGLE3 requires its actual deterministic greedy proposal law')
-        if declared.get('proposal_methods') != [dict(accept_tolerance=0.0, proposal_type='greedy',
-                                                     speculative_tokens=3, verifier_accept_k=1)]:
+        if declared.get('proposal_methods') != [{'accept_tolerance': 0.0, 'proposal_type': 'greedy',
+                                                      'speculative_tokens': 3, 'verifier_accept_k': 1}]:
             raise ValueError('EAGLE3 requires its declared three-proposal greedy contract')
         return cls(2560, 10240, 8, 2, 256, 262144, 32000, 2048, 131072, (2, 21, 39), 1e-6, 10000.)
 

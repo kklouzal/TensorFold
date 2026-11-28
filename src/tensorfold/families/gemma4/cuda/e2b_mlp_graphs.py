@@ -4,8 +4,8 @@ Capture the original HF operators, including native GELU's BF16 output and the
 separate BF16 product. No compiler fusion, weight copy, cache policy or provider
 replacement is introduced. One caller-owned exclusive CUDA stream replays.
 """
-from dataclasses import dataclass
 import sys
+from dataclasses import dataclass
 
 import torch
 from transformers.models.gemma4.modeling_gemma4 import Gemma4TextMLP

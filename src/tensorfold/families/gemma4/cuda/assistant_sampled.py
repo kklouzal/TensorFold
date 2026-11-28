@@ -7,8 +7,8 @@ No training-calibration or performance claim follows from this implementation.
 """
 from __future__ import annotations
 
-from dataclasses import replace
 import math
+from dataclasses import replace
 
 import torch
 

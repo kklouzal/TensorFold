@@ -1937,7 +1937,7 @@ class Decoder(PrefixOwner):
         stream's state one position past its reply, inside its admitted pages, as a reply token would (the slot is
         retired behind it in stream order; prefix points never lie past a prompt end)."""
         from .round_sampling import device_decided
-        live, compact, entries = self.inflight[0], self.inflight[2], self.inflight[7]
+        live, compact = self.inflight[0], self.inflight[2]
         if compact is None or self.e.graphs is None:
             return False
         current = [s for s in self.streams.values() if not s.done]

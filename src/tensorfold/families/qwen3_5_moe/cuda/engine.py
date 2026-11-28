@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from tensorfold.cuda.engine_lifetime import close_scheduler
-
 import math
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+
+from tensorfold.cuda.engine_lifetime import close_scheduler
 
 from . import CONFIDENCE, DEPTH
 
@@ -152,9 +153,9 @@ class Qwen36Engine:
                  background: bool = False) -> dict[str, Any]:
         """``draft=False``: serial re-runs, no drafts; ``background``: last under ``--parallel``, yielding a lane."""
 
-        from tensorfold.families.qwen3_5.cuda.decode import draft_decode, prefill as serial_prefill
-
         from tensorfold.cuda.markers import MIN_GAP
+        from tensorfold.families.qwen3_5.cuda.decode import draft_decode
+        from tensorfold.families.qwen3_5.cuda.decode import prefill as serial_prefill
         from tensorfold.families.qwen3_5.cuda.engine import entry_end
 
         from .decode import mtp_decode, prefill
@@ -180,7 +181,7 @@ class Qwen36Engine:
         hit = self._resume(prompt)
         stops = [p for p in (self.points(prompt) if self.points is not None else [])
                  if p >= (len(hit[0]) if hit else 0) + MIN_GAP]
-        keep = lambda p, st, mc, held: self.cache.add(list(prompt[:p]), st, (mc, held))       # noqa: E731
+        keep = lambda p, st, mc, held: self.cache.add(list(prompt[:p]), st, (mc, held))
         end = None if stops and len(prompt) - stops[-1] < MIN_GAP else entry_end(prompt)
         st, mc, first, carry = prefill(self.w, self.head, prompt, sampling,
                                        state=hit[1] if hit else None, cache=hit[2][0] if hit else None,

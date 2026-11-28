@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from http_fakes import post
+from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.server.text import CHANNEL_MARKERS, split_thinking
 
 CALL = "<tool_call>\n<function=terminal>\n<parameter=command>\nls\n</parameter>\n</function>\n</tool_call>"
@@ -178,7 +179,7 @@ def test_the_cuda_server_returns_the_call(tmp_path, call):
         (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": template}))
         app = server.App.__new__(server.App)
         app.engine, app.served, app.tok = engine, "fake-cuda", Tokens()
-        app.template = server.ChatTemplate(tmp_path)
+        app.template = ChatTemplate(tmp_path)
         app.default_thinking, app.sampling, app.max_tokens = True, {"temperature": 0.0}, 256
         app.native_context_window = app.context_window = 0
         app.lock = threading.Lock()

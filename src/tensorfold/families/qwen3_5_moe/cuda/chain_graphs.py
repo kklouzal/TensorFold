@@ -13,7 +13,7 @@ same buffers, so tokens equal eager decoding.
 from __future__ import annotations
 
 import gc
-from typing import Sequence
+from collections.abc import Sequence
 
 import torch
 

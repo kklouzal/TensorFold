@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
-from tensorfold.engine.prefix_lookup import _resume as resume_prefix
-
 import hashlib
 import json
 import time
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-from tensorfold.cuda import prompt_precision
 from tensorfold.cleanup import finish, rollback
+from tensorfold.cuda import prompt_precision
 from tensorfold.cuda.engine_lifetime import EngineLifetime
-from tensorfold.cuda.rank_protocol import MAX_GRAMMAR_ITEMS, bounded_json, finite, grammar, ints, packed_grammar, request_json
+from tensorfold.cuda.rank_protocol import (
+    MAX_GRAMMAR_ITEMS,
+    bounded_json,
+    finite,
+    grammar,
+    ints,
+    packed_grammar,
+    request_json,
+)
+from tensorfold.engine.prefix_lookup import _resume as resume_prefix
+
 from . import CONFIDENCE, DRAFTS
 
 
@@ -109,13 +118,13 @@ class NemotronEngine:
         if self.drafts and w.mtp is None:
             raise ValueError("this checkpoint has no MTP head (mtp-4bit.safetensors), which Nemotron's CUDA engine "
                              "drafts with: use one that has it, or --no-drafts for the serial reference")
-        self._make = lambda: Engine(w, max_len=self.max_len)                     # noqa: E731
+        self._make = lambda: Engine(w, max_len=self.max_len)
         if tp == 2:
             from .tp import TPEngine, split_weights
 
             w = self.w = split_weights(w, rank)
             torch.cuda.empty_cache()
-            self._make = lambda: TPEngine(w, self._gather, max_len=self.max_len)  # noqa: E731
+            self._make = lambda: TPEngine(w, self._gather, max_len=self.max_len)
         self.e = self._make()
         self.mtp = MTPHead(self.e, draft_ids=draft_ids, split=tp == 2) if self.drafts else None
         started = time.perf_counter()
@@ -315,7 +324,7 @@ class NemotronEngine:
                 prompt, max_tokens, sampling, draft, len(hit[0]) if hit else 0, constraint, stop_eos)
             self.served += 1
             emit = on_tokens
-            on_tokens = lambda new: (emit(new), False)[1]       # noqa: E731  both ranks decode to the end
+            on_tokens = lambda new: (emit(new), False)[1]
         if not draft:
             return self._serial(prompt, max_tokens, sampling, on_tokens, constraint, stop_eos)
         return self._decode(prompt, max_tokens, sampling, on_tokens, hit, constraint, stop_eos)

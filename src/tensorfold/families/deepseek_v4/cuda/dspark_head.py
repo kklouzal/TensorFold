@@ -50,7 +50,6 @@ from . import dspark_weights as dw
 
 RING = dw.RING
 WINDOW = 128
-TAP_SCALE = 2.0 ** -6
 EPS = 1e-20
 
 

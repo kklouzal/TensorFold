@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import gc
-from typing import Sequence
+from collections.abc import Sequence
 
 import torch
 
@@ -11,7 +11,8 @@ from tensorfold.families.qwen3_5.cuda.forward import State, reserve, stage, tree
 
 from . import CHAIN_BUCKET as BUCKET
 from .chain_graphs import capture, copy_state
-from .mtp import Cache, Head, Staged as HeadStaged
+from .mtp import Cache, Head
+from .mtp import Staged as HeadStaged
 
 
 class Graphs:

@@ -9,6 +9,7 @@ import pytest
 mx = pytest.importorskip("mlx.core")
 
 from tensorfold.families.qwen4_exp import model as q4  # noqa: E402
+from tensorfold.families.qwen4_exp.ngram_hash import _nth_prime_after  # noqa: E402
 
 TEXT = {
     "hidden_size": 64, "num_hidden_layers": 4, "vocab_size": 97, "rms_norm_eps": 1e-6,
@@ -130,7 +131,7 @@ def test_ngram_ids_match_the_reference_formula_at_full_vocab():
     emb.heads, emb.eos = emb.context * emb.per_ngram, cfg.ple_eos
     sizes, offsets, total = [], [], 0
     for head in range(emb.heads):
-        size = q4._nth_prime_after(cfg.ngram_vocab_size_base - 1, head + 1)
+        size = _nth_prime_after(cfg.ngram_vocab_size_base - 1, head + 1)
         sizes.append(size)
         offsets.append(total)
         total += size

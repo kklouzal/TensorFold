@@ -20,7 +20,7 @@ import sys
 
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc, mhc_fused, norm, router
+from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc_fused, norm, router
 from tensorfold.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
 from tensorfold.families.deepseek_v4.cuda.kernels.mhc_fused import hc_transition
 

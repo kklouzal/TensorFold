@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("jinja2")
 
 from tensorfold.cuda import server
+from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.server.errors import CONTEXT_LIMIT, ContextLengthError, RequestError
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_tool_choice import EOS, THINK, Tokens
@@ -50,7 +51,7 @@ def cuda_app(tmp_path, window=0):
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": TEMPLATE}))
     app = server.App.__new__(server.App)
     app.engine, app.served, app.tok = Engine(), "fake-cuda", VocabTokens()
-    app.template = server.ChatTemplate(tmp_path)
+    app.template = ChatTemplate(tmp_path)
     app.default_thinking, app.reasoning_effort, app.thinking_budget = True, None, 0
     app.sampling, app.max_tokens = {"temperature": 0.0}, 8
     app.native_context_window, app.context_window = 64, window

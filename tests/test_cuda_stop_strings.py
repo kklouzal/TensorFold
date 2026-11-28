@@ -10,6 +10,7 @@ pytest.importorskip("jinja2")
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 
 from tensorfold.cuda import server
+from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.families.glm5_next.cuda.app import GlmApp, ThinkingOffTemplate
 from tests.test_cuda_admission import http_server, post
 from cuda_http_fixtures import events
@@ -91,7 +92,7 @@ def make_app(tmp_path, engine, cls=server.App):
     app.engine = engine
     app.served = "fake-cuda"
     app.tok = TOK
-    app.template = server.ChatTemplate(tmp_path)
+    app.template = ChatTemplate(tmp_path)
     if cls is GlmApp:
         app.template = ThinkingOffTemplate(app.template)
     app.default_thinking = False

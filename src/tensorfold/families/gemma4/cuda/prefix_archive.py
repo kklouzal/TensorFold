@@ -8,11 +8,11 @@ not a claim that metadata indexing alone eliminates model/copy costs.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import sys
+from dataclasses import dataclass
 
-from tensorfold.engine.prefix_blocks import PrefixBlocks, PrefixCapacity, WriteLease
 from tensorfold.cleanup import raise_failures
+from tensorfold.engine.prefix_blocks import PrefixBlocks, PrefixCapacity, WriteLease
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +220,7 @@ class GemmaPrefixArchive:
                 raise PrefixCapacity('canonical cache metadata is terminally unavailable') from self.metadata_failure
             if type(nbytes) is not int or nbytes < 0:
                 raise ValueError('cache metadata requires nonnegative native integer bytes')
-            from tensorfold.cuda.capacity import admit_host_commitment, HostCommitmentCapacityError
+            from tensorfold.cuda.capacity import HostCommitmentCapacityError, admit_host_commitment
             # Serialize every outstanding engine-issued host claim. Until the
             # caller proves actual materialization we grant ZERO credit against
             # physical availability; no allocator/UMA reservation is credited.

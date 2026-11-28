@@ -24,7 +24,7 @@ from .forward import Cut, commit, cut_snapshot, forward, read_ahead
 from . import image_rows
 from .state import CAND, Buffers, State
 from .mtp import mtp_forward
-from .prefixes import entry_end  # noqa: F401 (also the decoders' import point)
+from .prefixes import entry_end
 from .weights import Weights
 
 

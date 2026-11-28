@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from tensorfold.cuda.server import App, PreparedRequest, RequestError
 from tensorfold.families.glm5_next.prompts import clear_thinking, thinking_off_prompt

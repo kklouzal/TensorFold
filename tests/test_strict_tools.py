@@ -12,6 +12,7 @@ import uuid
 
 import pytest
 
+from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.server import strict_tools as st
 from tensorfold.server.errors import RequestError
 
@@ -806,7 +807,7 @@ def _app(tmp_path, engine, grammars, template=QWEN_CALLS):
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": template}))
     app = server.App.__new__(server.App)
     app.engine, app.served, app.model_dir = engine, "fake-cuda", tmp_path
-    app.tok, app.template = MarkupTokenizer(), server.ChatTemplate(tmp_path)
+    app.tok, app.template = MarkupTokenizer(), ChatTemplate(tmp_path)
     app.default_thinking, app.sampling, app.max_tokens = False, {"temperature": 0.0}, 2000
     app.native_context_window = app.context_window = 0
     app.lock = threading.Lock()

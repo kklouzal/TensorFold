@@ -9,7 +9,6 @@ import threading
 
 from tensorfold.cleanup import raise_failures, rollback
 
-
 _POLICY_GUARD = threading.Lock()
 
 

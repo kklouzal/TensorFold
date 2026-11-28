@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-
 import mlx.core as mx
 
 from tensorfold.families.glm5_next import config as C
 from tensorfold.families.glm5_next.config import Config, row_kernel
-from tensorfold.families.glm5_next.linear import combine_experts, ChunkQueue, Q, kernel_q, per_row, project, silu
-from tensorfold.kernels.glm.flash.v1 import moe as MK
+from tensorfold.families.glm5_next.linear import ChunkQueue, Q, combine_experts, kernel_q, per_row, project, silu
 from tensorfold.kernels.glm.flash.v1 import kernels as K
+from tensorfold.kernels.glm.flash.v1 import moe as MK
 from tensorfold.kernels.glm.flash.v1 import prompt as PK
 from tensorfold.kernels.qwen.flash_next.v1 import prefill_mm as PM
 

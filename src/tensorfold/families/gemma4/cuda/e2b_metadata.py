@@ -1,8 +1,8 @@
 """CPU-only native geometry and original BF16 storage checks for Gemma dense profiles."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 
 def is_e2b(raw: dict) -> bool:
@@ -57,7 +57,7 @@ class E2BConfig:
     bidirectional_vision: bool = False
 
     @classmethod
-    def from_dict(cls, raw: dict) -> "E2BConfig":
+    def from_dict(cls, raw: dict) -> E2BConfig:
         """Original BF16 checkpoint boundary; quantized storage is separate."""
         result = cls.from_architecture(raw)
         for block in (raw, raw.get("text_config") or raw):
@@ -66,7 +66,7 @@ class E2BConfig:
         return result
 
     @classmethod
-    def from_checkpoint(cls, raw: dict) -> "E2BConfig":
+    def from_checkpoint(cls, raw: dict) -> E2BConfig:
         """Storage-aware dispatch; payload schemas are validated by the loader.
 
         ModelOpt NVFP4/AWQ dense profiles retain declared checkpoint arithmetic.
@@ -84,7 +84,7 @@ class E2BConfig:
         return result
 
     @classmethod
-    def from_architecture(cls, raw: dict) -> "E2BConfig":
+    def from_architecture(cls, raw: dict) -> E2BConfig:
         """Native geometry/compute contract, without claiming any storage format.
 
         Quantized loaders must separately validate every declared tensor schema;
@@ -150,7 +150,7 @@ class E2BConfig:
                    window, native, float(softcap), kinds, profile)
 
     @classmethod
-    def _from_31b(cls, raw: dict) -> "E2BConfig":
+    def _from_31b(cls, raw: dict) -> E2BConfig:
         """Exact native AEON/Google31B architecture; no invented PLE/shared KV."""
         text = raw.get('text_config')
         if (raw.get('model_type') != 'gemma4' or raw.get('architectures') != ['Gemma4ForConditionalGeneration']

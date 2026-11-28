@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import mlx.core as mx
-import mlx.nn as nn
+from mlx import nn
 from mlx_lm.models.cache import KVCache
 
 DEFAULT_DIR = Path.home() / ".cache" / "tensorfold" / "mtp" / "nemotron-3.5-lightning"

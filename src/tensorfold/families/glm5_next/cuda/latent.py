@@ -46,7 +46,7 @@ class AbsorbW:
         self.v_dim = self.wv.shape[1]
 
     @classmethod
-    def from_rows(cls, k_rows: torch.Tensor, v_rows: torch.Tensor, heads: int) -> "AbsorbW":
+    def from_rows(cls, k_rows: torch.Tensor, v_rows: torch.Tensor, heads: int) -> AbsorbW:
         """k_rows [heads * qk_dim, latent], v_rows [heads * v_dim, latent], float, in head order."""
         lw = k_rows.shape[1]
         return cls(k_rows.reshape(heads, -1, lw), v_rows.reshape(heads, -1, lw))

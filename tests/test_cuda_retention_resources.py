@@ -13,6 +13,7 @@ pytest.importorskip("jinja2")
 from tokenizers import Tokenizer, decoders, models
 
 from tensorfold.cuda import server
+from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.cuda.scheduler import Scheduler
 from tensorfold.cuda.profile_binding import ProfileGate
 from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
@@ -69,7 +70,7 @@ def configured_app(tmp_path, monkeypatch, policy, *, max_http_body_bytes=None, l
     engine.scheduler = Scheduler(decoder, max_streams=1, admission_policy="fifo", max_waiting_input_bytes=16384,
                                  output_queue_tokens=output_queue_tokens)
     engine.vision = NS(is_media_runtime=True, tokenizer=selected_tokenizer())
-    engine.chat_template = server.ChatTemplate(tmp_path)
+    engine.chat_template = ChatTemplate(tmp_path)
     if managed:
         engine.serving_profiles = NS(apps=weakref.WeakSet(), gate=ProfileGate())
     owned, admission = [], []
@@ -363,7 +364,7 @@ def test_actual_profile_stage_finalizes_adopted_frontend_before_publication(tmp_
     selected = selected_tokenizer()
     selected.add_tokens(["actual new frontend"])
     engine.vision = NS(is_media_runtime=True, tokenizer=selected, check_media_health=lambda: None)
-    engine.chat_template = server.ChatTemplate(new_dir)
+    engine.chat_template = ChatTemplate(new_dir)
     engine.context_window = 128
     engine.retention_catalog = catalog(policy)
     primary = ValueError("host admission refused staged profile")

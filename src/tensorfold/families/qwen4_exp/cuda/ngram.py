@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ..ngram_hash import _nth_prime_after, layer_multipliers
+from ..ngram_hash import head_tables, layer_multipliers, ngram_rows
 
 
 class NGram:
@@ -17,14 +17,7 @@ class NGram:
         self.per_ngram = heads_per_ngram
         self.heads = self.context * heads_per_ngram
         self.eos = eos
-        sizes, offsets, total = [], [], 0
-        for head in range(self.heads):
-            size = _nth_prime_after(vocab_base - 1, ple_index * self.heads + head + 1)
-            sizes.append(size)
-            offsets.append(total)
-            total += size
-        self.head_sizes = np.array(sizes, dtype=np.int64)
-        self.head_offsets = np.array(offsets, dtype=np.int64)
+        self.head_sizes, self.head_offsets, total = head_tables(vocab_base, self.heads, ple_index)
         self.multipliers = layer_multipliers(vocab, ngram_size, ple_index, seed)
         self.rows = math.ceil(total / divisor) * divisor
         self.dims = embed_dim // self.heads
@@ -64,26 +57,8 @@ class NGram:
     def _rows(self, seq: np.ndarray) -> np.ndarray:
         """Row ids [B, width, heads] at every position of ``seq`` [B, width] (EOS resets the n-grams)."""
 
-        batch, width = seq.shape
-        pos = np.arange(width)
-        eos_at = np.where(seq == self.eos, pos[None], -1)
-        before = np.concatenate([np.full((batch, 1), -1), np.maximum.accumulate(eos_at, axis=1)[:, :-1]], axis=1)
-        in_segment = pos[None] - (before + 1)
-        shifted = []
-        for shift in range(self.n):
-            source = pos - shift
-            taken = np.take_along_axis(seq, np.broadcast_to(np.maximum(source, 0)[None], seq.shape), axis=1)
-            shifted.append(np.where((in_segment >= shift) & (source[None] >= 0), taken, self.eos))
-        blocks = []
-        with np.errstate(over="ignore"):
-            for ngram in range(2, self.n + 1):
-                first = (ngram - 2) * self.per_ngram
-                mixed = shifted[0] * self.multipliers[0]
-                for p in range(1, ngram):
-                    mixed = np.bitwise_xor(mixed, shifted[p] * self.multipliers[p])
-                sizes = self.head_sizes[first:first + self.per_ngram]
-                blocks.append(mixed[..., None] % sizes + self.head_offsets[first:first + self.per_ngram])
-        return np.concatenate(blocks, axis=-1)
+        return ngram_rows(seq, eos=self.eos, n=self.n, per_ngram=self.per_ngram, multipliers=self.multipliers,
+                          head_sizes=self.head_sizes, head_offsets=self.head_offsets)
 
     def initial_history(self) -> np.ndarray:
         return np.full((self.context,), self.eos, dtype=np.int64)

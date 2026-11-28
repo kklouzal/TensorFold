@@ -8,12 +8,14 @@ import os
 import struct
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from tensorfold.cleanup import finish, rollback
 from tensorfold.cuda.engine_lifetime import EngineLifetime
-from tensorfold.cuda.rank_protocol import MAX_GRAMMAR_ITEMS, finite, grammar as rank_grammar, ints, packed_grammar
+from tensorfold.cuda.rank_protocol import MAX_GRAMMAR_ITEMS, finite, ints, packed_grammar
+from tensorfold.cuda.rank_protocol import grammar as rank_grammar
 
 DEFAULT_POLICY = "auto"
 DFLASH_POLICY = "fc5:0.3"             # DFlash2 drafts every round: up to 5 while their probability product holds 0.3
@@ -151,13 +153,19 @@ class GlmEngine:
                                                    template_name=chat_template_name)
         import torch
 
-        from tensorfold.cuda.comm import open_comm
-        from .decode import Engine
-        from .weights import Config, load
-        from .split import rule
         from tensorfold.cuda.capacity import admit
-        from tensorfold.cuda.geometry import (PREFILL_ROWS, dflash2_geometry, dflash2_weights, mla_geometry,
-                                              split_weights)
+        from tensorfold.cuda.comm import open_comm
+        from tensorfold.cuda.geometry import (
+            PREFILL_ROWS,
+            dflash2_geometry,
+            dflash2_weights,
+            mla_geometry,
+            split_weights,
+        )
+
+        from .decode import Engine
+        from .split import rule
+        from .weights import Config, load
 
         torch.cuda.set_device(0)
         self.torch = torch
@@ -387,6 +395,7 @@ class GlmEngine:
         if store is None:
             return
         from datetime import timedelta
+
         from tensorfold.cuda.store_wait import timed_out
 
         key = f"tf_glm_request_{getattr(self, '_bell', 0) + 1}"

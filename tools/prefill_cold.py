@@ -43,7 +43,7 @@ def build(model_dir: str, out: str) -> None:
 
     from tokenizers import Tokenizer
 
-    from tensorfold.cuda.server import ChatTemplate
+    from tensorfold.cuda.chat_template import ChatTemplate
 
     tok = Tokenizer.from_file(str(Path(model_dir) / "tokenizer.json"))
     template = ChatTemplate(Path(model_dir))

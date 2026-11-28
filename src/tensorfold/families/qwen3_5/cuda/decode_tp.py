@@ -4,21 +4,27 @@ from __future__ import annotations
 
 import struct
 import time
-from typing import Callable, Sequence
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import torch
 import torch.distributed as dist
 
+from tensorfold.cuda.sampling import (
+    ShardSampler,
+    _stacked,
+    dist_gather,
+    sample_rows,
+    sample_shards,
+    valid_scores,
+    validate_policy,
+    validate_rows,
+)
 from tensorfold.engine.exact_sampling import MARGIN, Sampling, choose_rows
 
 from .decode import CopyIndex, DecodeResult, clone_state
 from .forward import State, _paths, commit, tree_forward
-from tensorfold.cuda.sampling import (
-    ShardSampler, _stacked, dist_gather, sample_rows, sample_shards, valid_scores, validate_policy, validate_rows,
-)
 from .weights import Weights
-
 
 _FIRST = 256        # ints in a share's first broadcast: the length, then up to 255 values
 
@@ -219,7 +225,7 @@ def decode_tp(w: Weights, st: State, prompt: Sequence[int], pending: int, count:
     copies = CopyIndex() if allow_copy and rank == 0 else None
     tp_draft = draft is not None and getattr(draft, "world", 1) == 2
     last, length = pending, len(context)      # rank 1's view of the pending token and context length
-    stages = dict(draft=0.0, verify=0.0, sample=0.0, commit=0.0)
+    stages = {"draft": 0.0, "verify": 0.0, "sample": 0.0, "commit": 0.0}
     rounds = drafted_rows = accepted = 0
     widths: list[int] = []
     dist.barrier()

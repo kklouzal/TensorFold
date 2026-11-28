@@ -61,7 +61,7 @@ class Config:
         return self.top_k + 2
 
     @classmethod
-    def read(cls, model_dir: str | Path, *, eos_token_ids=None) -> "Config":
+    def read(cls, model_dir: str | Path, *, eos_token_ids=None) -> Config:
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.token_metadata import resolve_eos
 

@@ -51,7 +51,7 @@ Layout (one KV layer per stage, MULTIUSER_DESIGN.md section 15):
     SlotTable), and a fresh request starts at position 0, so stale ring rows
     are never read (at < 0 is masked).
 
-Numerics (bit-exactness, tests/ds41mu_interpret_check.py section "packed"):
+Numerics (bit-exactness, tests/cuda/deepseek_v41/mu_packed_check.py):
   * E2M1 inserts call kv_pack.pack_c_group / pack_i_group on the pre-QDQ
     values, exactly like the single-sequence packed store. RotorQuant latents
     arrive encoded and are copied by byte to their paged and window stores;

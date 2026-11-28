@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 import json
 import math
+from functools import lru_cache
 from pathlib import Path
 
 
 def weight_transform(model_dir, *, one_gpu: bool = False):
     """Tensor bytes; the head counts twice (the drafter's copy), once on ``one_gpu`` where the drafter views it."""
 
-    from tensorfold.cuda.geometry import linear_weights, size
     from tensorfold.cuda.capacity import headers
+    from tensorfold.cuda.geometry import linear_weights, size
     from tensorfold.quantization import resolve_affine
 
     @lru_cache(maxsize=1)

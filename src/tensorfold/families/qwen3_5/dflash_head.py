@@ -7,7 +7,8 @@ import itertools
 import json
 import math
 import os
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import mlx.core as mx
 
@@ -54,7 +55,7 @@ class DraftSlot:
             arrays += [getattr(item, "keys", None), getattr(item, "values", None)]
         return sum(int(getattr(a, "nbytes", 0) or 0) for a in arrays if a is not None)
 
-    def __copy__(self) -> "DraftSlot":
+    def __copy__(self) -> DraftSlot:
         slot = DraftSlot(self.drafter, self.chains)
         unread = self._unread()
         if unread is not None:

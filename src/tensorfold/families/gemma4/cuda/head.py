@@ -7,8 +7,8 @@ there is no new weight authority, quantization, scratch cache or runtime flag.
 
 from __future__ import annotations
 
-from functools import partial
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 

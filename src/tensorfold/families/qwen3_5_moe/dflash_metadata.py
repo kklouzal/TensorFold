@@ -5,7 +5,8 @@ import math
 from dataclasses import dataclass
 
 from tensorfold.checkpoint_metadata import read_json
-from tensorfold.drafters.dflash_metadata import shapes as companion_shapes, validate_headers
+from tensorfold.drafters.dflash_metadata import shapes as companion_shapes
+from tensorfold.drafters.dflash_metadata import validate_headers
 from tensorfold.families.qwen4_exp.rope import RopeParameters
 
 

@@ -4,6 +4,7 @@ import json
 import pytest
 
 from tensorfold.cuda import server
+from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.server.cancellation import RequestCancelled
 from tests.test_cuda_server_disconnect import PacedEngine, app_for
 
@@ -84,7 +85,7 @@ def app(tmp_path, text="abc"):
     result.tok = Tokenizer(models.BPE({chr(i): i for i in range(128)}, [], unk_token="?"))
     result.tok.pre_tokenizer = pre_tokenizers.Split("", behavior="isolated")
     result.tok.decoder = decoders.Fuse()
-    result.template = server.ChatTemplate(tmp_path)
+    result.template = ChatTemplate(tmp_path)
     engine.app = result
     return result, engine
 
@@ -155,7 +156,7 @@ def test_template_clock_frozen_and_final_render_has_no_generation_opener(tmp_pat
     source = '{{ strftime_now("%Y-%m-%d") }}:{% for m in messages %}{{m.content}};{% endfor %}{% if add_generation_prompt %}OPEN{% endif %}'
     frontend, engine = app(tmp_path)
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": source}))
-    frontend.template = server.ChatTemplate(tmp_path)
+    frontend.template = ChatTemplate(tmp_path)
     prepared = frontend.prepare({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 3}, True)
     from dataclasses import replace
     prepared.canonical = replace(prepared.canonical, render_time=datetime(2000, 1, 2))
@@ -196,7 +197,7 @@ def test_actual_template_decides_wire_reasoning_retention(tmp_path, preserve):
     frontend, _ = app(tmp_path)
     source = '{% for m in messages %}{{m.content}}{% if preserve_reasoning %}{{m.reasoning_content|default("")}}{% endif %};{% endfor %}'
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": source}))
-    frontend.template = server.ChatTemplate(tmp_path)
+    frontend.template = ChatTemplate(tmp_path)
     body = {"messages": [{"role": "user", "content": "hi"}],
             "chat_template_kwargs": {"preserve_reasoning": preserve}, "max_tokens": 3}
     prepared = frontend.prepare(body, True)
@@ -274,7 +275,7 @@ def test_actual_stream_tool_ids_are_used_by_terminal_result_and_canonical_render
     frontend, engine = app(tmp_path, text)
     source = '{% for m in messages %}{{m.content}}{{m.tool_calls|default([])|tojson}};{% endfor %}'
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": source}))
-    frontend.template = server.ChatTemplate(tmp_path)
+    frontend.template = ChatTemplate(tmp_path)
     deltas = []
     body = {"messages": [{"role": "user", "content": "measure"}], "tools": TOOLS,
             "stream": True, "max_tokens": len(text)}
@@ -583,7 +584,7 @@ def test_tool_only_canonical_chat_uses_actual_wire_content_null(tmp_path, stream
     frontend, engine = app(tmp_path, text)
     source = '{% for m in messages %}{% if m.role == "assistant" %}{% if m.content is none %}NULL{% elif m.content == "" %}EMPTY{% else %}TEXT{% endif %}{% endif %};{% endfor %}'
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": source}))
-    frontend.template = server.ChatTemplate(tmp_path)
+    frontend.template = ChatTemplate(tmp_path)
     render = frontend.template.render
     captured = []
     def observe_render(messages, **kwargs):
@@ -612,7 +613,7 @@ def test_responses_canonical_history_matches_actual_wire_and_stored_next_turn(tm
     frontend, engine = app(tmp_path, text)
     source = '{% for m in messages %}{{m.role}}:{% if m.content is none %}NULL{% elif m.content == "" %}EMPTY{% else %}{{m.content}}{% endif %}{{m.tool_calls|default([])|tojson}};{% endfor %}{% if add_generation_prompt %}OPEN{% endif %}'
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": source}))
-    frontend.template = server.ChatTemplate(tmp_path)
+    frontend.template = ChatTemplate(tmp_path)
     body = {"model": "fake-cuda", "input": "measure", "stream": stream, "max_output_tokens": len(text),
             "tools": [{"type": "function", **TOOLS[0]["function"]}]}
     with serving(frontend) as port:
@@ -744,7 +745,7 @@ def test_completed_history_template_refusal_preserves_valid_generation(tmp_path)
     frontend, engine = app(tmp_path)
     source = '{% if not add_generation_prompt and messages[-1].role == "assistant" %}{{raise_exception("completed history unsupported")}}{% endif %}{% for m in messages %}{{m.content}};{% endfor %}'
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": source}))
-    frontend.template = server.ChatTemplate(tmp_path)
+    frontend.template = ChatTemplate(tmp_path)
     result = frontend.run({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 3},
                           True, lambda _: True)
     assert result["content"] == "abc" and not engine.published

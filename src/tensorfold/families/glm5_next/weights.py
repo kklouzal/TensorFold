@@ -8,7 +8,6 @@ from typing import Any
 
 import mlx.core as mx
 
-from tensorfold.tensor_file import checkpoint_path
 from tensorfold.families.glm5_next import layouts
 from tensorfold.families.glm5_next.config import BITS, GROUPS, Config, quant_formats, unreadable
 from tensorfold.families.glm5_next.kda import KDA
@@ -16,6 +15,7 @@ from tensorfold.families.glm5_next.linear import Dense, Q, QSplit, bf16_if_exact
 from tensorfold.families.glm5_next.mla import MLA
 from tensorfold.families.glm5_next.mlp import DenseMLP, MoE
 from tensorfold.families.glm5_next.model import GLM5, HC, Layer
+from tensorfold.tensor_file import checkpoint_path
 
 
 class Weights:
@@ -218,9 +218,8 @@ def load_backbone(model_dir: Path, *, layers: int | None = None, stream: bool = 
 def load(model_dir: Path, *, ssd_experts: float | None = None) -> tuple[GLM5, Any]:
     """The backbone and tokenizer; ``ssd_experts``: stream routed experts into a GPU pool of that many GiB."""
 
-    from tensorfold.families.tokenizer import load_tokenizer
-
     from tensorfold.families.glm5_next.prompts import GlmTokenizer
+    from tensorfold.families.tokenizer import load_tokenizer
 
     model = load_backbone(Path(model_dir), stream=bool(ssd_experts))
     if ssd_experts:

@@ -176,7 +176,7 @@ def main(out_path):
             print(f"  M={m:3d} dmv13 {v['dmv13_us'][0]:8.1f} us  fp16 {v['fp16_matmul_us'][0]:8.1f} us", flush=True)
         for m, v in prefill.items():
             print(f"  M={m:5d} " + "  ".join(f"{a} {b[0]:9.1f}" for a, b in v.items()), flush=True)
-        del groups, fp16
+        groups = fp16 = None  # release the planes (a del here trips closure-scope lint)
         torch.cuda.empty_cache()
     try:
         report["gate_bf16"] = gate_check(loader, device)

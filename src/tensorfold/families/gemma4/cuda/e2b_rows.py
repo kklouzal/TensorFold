@@ -9,6 +9,7 @@ TensorFold's established separate prompt/decode numerical contract.
 from __future__ import annotations
 
 from contextlib import contextmanager
+
 import torch
 from torch import nn
 

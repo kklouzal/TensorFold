@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Any
+
+from tensorfold.families import exact_width_settings
 
 MLX_MODEL_FILE = True
 
@@ -67,6 +69,7 @@ def check(model_dir: str | Path) -> None:
 def check_metadata(config: dict, backend: str) -> None:
     """Native CT activation math and architecture are declared before downloads."""
     from tensorfold.families import quant_method
+
     from .cuda.e2b_metadata import E2BConfig, is_dense_gemma
     if is_dense_gemma(config):
         if backend != "cuda":
@@ -74,8 +77,9 @@ def check_metadata(config: dict, backend: str) -> None:
         E2BConfig.from_checkpoint(config)
         return
     if backend == "cuda" and quant_method(config) == "modelopt":
-        from .cuda.weights import Config
         from tensorfold.cuda.nvfp4.format import config_block
+
+        from .cuda.weights import Config
         Config.from_dict(config)
         block = config_block(config)
         if (not block or block.get('quant_algo') != 'NVFP4' or block.get('kv_cache_scheme') is not None
@@ -100,7 +104,7 @@ def check_quantization(config: dict, backend: str) -> None:
 
     found = config.get("quantization") or config.get("quantization_config") or {}
     if backend == "cuda":
-        from .cuda.weights import quant_spec, Config, tensor_contract
+        from .cuda.weights import Config, quant_spec, tensor_contract
 
         cfg = Config.from_dict(config)
         for name in tensor_contract(cfg)[0]:
@@ -246,8 +250,9 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
         raise ValueError('delta4_head must be a bool')
     if delta4_head and options.get('lossless_head', False):
         raise ValueError('--delta4-head and --lossless-head are mutually exclusive')
-    from .cuda.e2b_metadata import is_dense_gemma
     from tensorfold.families import read_config
+
+    from .cuda.e2b_metadata import is_dense_gemma
     raw = read_config(model_dir)
     head_options = {}
     if cache_bytes is not None:
@@ -305,6 +310,7 @@ def load(model_dir: Path, *, lane_kernels: str = "auto", drafter: str = "", draf
     if prefix_cache_bytes is not None:
         raise ValueError("prefix_cache_bytes requires Gemma 4 MoE on CUDA")
     from tensorfold.families import read_config
+
     from .cuda.e2b_metadata import is_dense_gemma
     if is_dense_gemma(read_config(model_dir)):
         raise ValueError("Gemma E2B/E4B requires the CUDA backend")
@@ -317,8 +323,8 @@ def load(model_dir: Path, *, lane_kernels: str = "auto", drafter: str = "", draf
 
 def cuda_drafter(model_dir):
     from tensorfold.families import read_config
-    from .cuda.e2b_metadata import is_dense_gemma
-    from .cuda.e2b_metadata import E2BConfig
+
+    from .cuda.e2b_metadata import E2BConfig, is_dense_gemma
     raw = read_config(model_dir)
     if is_dense_gemma(raw):
         return "rasyosef/gemma-4-E2B-it-dflash2" if E2BConfig.from_checkpoint(raw).profile == "E2B" else ""
@@ -326,8 +332,4 @@ def cuda_drafter(model_dir):
     return "" if quant_method(raw) == "modelopt" else CUDA_DRAFTER
 
 
-def engine_settings(model: Any) -> dict[str, Any]:
-    """Rows a round verifies at most: the widest window checked exact at load."""
-
-    width = int(getattr(model, "exact_width", 1) or 1)
-    return {"max_rows": width, "max_draft": max(0, width - 1)}
+engine_settings = exact_width_settings

@@ -1,16 +1,17 @@
 """Single-lane dense Gemma E2B/E4B using TensorFold's existing request sampler."""
 from __future__ import annotations
 
-from pathlib import Path
-from dataclasses import dataclass
 import math
 import threading
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
-from .engine import Gemma4Engine
 from .e2b_metadata import E2BConfig
 from .e2b_target import E2BTarget
+from .engine import Gemma4Engine
 
 PREFILL_ROWS = 512
 PREFIX_SNAPSHOTS = 3
@@ -97,8 +98,11 @@ def assistant_q_host_bytes(rows, width, *, proposal_policy=False):
     preparation and target extraction are sequential, while these owners overlap.
     """
     import sys
+
     import numpy as np
+
     from tensorfold.engine.rejection import ChainPacket, ProbabilityRow
+
     from .assistant_sampled import RecordedSampledChain
 
     if any(type(value) is not int or value < 1 for value in (rows, width)):
@@ -129,7 +133,8 @@ def admit(model_dir, cfg, context, explicit, torch, draft_dir, max_rows, media, 
           *, assistant_sampled_q=False, assistant_q_policy=False, full_static_cache=False,
           prefill_rows=PREFILL_ROWS, packed_storage=None):
     """Account target/draft owners before allocating, using the shared CUDA policy."""
-    from tensorfold.cuda.capacity import Geometry, Weights, admit as common, headers, itemsize
+    from tensorfold.cuda.capacity import Geometry, Weights, headers, itemsize
+    from tensorfold.cuda.capacity import admit as common
     from tensorfold.cuda.sampling import effective_workspace
     from tensorfold.cuda.speculative import chain_workspace
     from tensorfold.engine.penalties import bias_workspace
@@ -240,6 +245,7 @@ class E2BEngine(Gemma4Engine):
                  attention_query_rows=2, assistant_q_temperature_factor=1.0, assistant_q_top_k=None,
                  full_static_cache=False, prefill_rows=PREFILL_ROWS):
         import torch
+
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.chat_template import prepare_chat_template
         from tensorfold.token_metadata import load_tokenizer, resolve_eos

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import mlx.core as mx
-import mlx.nn as nn
+from mlx import nn
 
 from tensorfold.families.glm5_next.config import BITS, GROUPS
 from tensorfold.kernels.glm.flash.v1 import kernels as K
@@ -38,7 +38,7 @@ class Q:
                                    bits=self.bits).astype(x.dtype)
 
     @classmethod
-    def stack(cls, parts: list["Q"]) -> "Q | QSplit":
+    def stack(cls, parts: list[Q]) -> Q | QSplit:
         """Projections of one input as one matrix (rows concatenated); parts of different formats stay separate."""
 
         if len({(p.bits, p.group) for p in parts}) > 1:

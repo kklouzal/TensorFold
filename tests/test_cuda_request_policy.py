@@ -4,6 +4,7 @@ import threading
 import pytest
 
 from tensorfold.cuda import server
+from tensorfold.cuda.chat_template import ChatTemplate
 from tests.test_cuda_admission import http_server, post
 from tests.test_request_policy import CALL, TOOLS, stream_calls
 from tests.text_tokenizer_fixture import TextTokenizer
@@ -31,7 +32,7 @@ def app_for(tmp_path, content="Hello"):
     app.engine = Engine(content)
     app.served = "fake-cuda"
     app.tok = TextTokenizer()
-    app.template = server.ChatTemplate(tmp_path)
+    app.template = ChatTemplate(tmp_path)
     app.default_thinking = False
     app.sampling = {"temperature": 0.0}
     app.max_tokens = 4096

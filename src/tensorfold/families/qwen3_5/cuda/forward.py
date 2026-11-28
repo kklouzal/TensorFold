@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from operator import index
-from typing import Sequence
 
 import numpy as np
 import torch
@@ -82,7 +82,7 @@ def _paths(parents: Sequence[int]) -> tuple[list[int], bool]:
     return depths, chain
 
 
-def _cache_offsets(states: Sequence["State"], layers: Sequence[int], origin) -> dict[int, torch.Tensor]:
+def _cache_offsets(states: Sequence[State], layers: Sequence[int], origin) -> dict[int, torch.Tensor]:
     """Each attention layer's (streams, 2) key and value cache offsets, from one pinned copy."""
 
     if not layers:
@@ -206,7 +206,7 @@ def grow(st: State, i: int, need: int) -> tuple[torch.Tensor, torch.Tensor]:
     k, v = st.kv[i]
     if k.shape[0] >= need:
         return st.kv[i]
-    from tensorfold.cuda.kv_arena import Arena, owned        # past the no-growth return every commit takes
+    from tensorfold.cuda.kv_arena import Arena, owned  # past the no-growth return every commit takes
 
     arenas = owned(k, st.kv_owner), owned(v, st.kv_owner)
     move = arenas[0] is None or arenas[1] is None or need > arenas[0].capacity
@@ -249,7 +249,7 @@ def tree_forward(w: Weights, tokens: torch.Tensor, parents: Sequence[int], st: S
     except TypeError as exc:
         raise ValueError("tree parents must be integers") from exc
     W = len(parents)
-    depths, chain = _paths(parents)
+    depths, _chain = _paths(parents)
     if tokens.shape != (W,) or tokens.dtype not in (torch.int32, torch.int64):
         raise ValueError("tokens must be a 1-D int tensor matching parents")
     if tokens.device != w.norm.device:

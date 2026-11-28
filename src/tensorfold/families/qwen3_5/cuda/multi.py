@@ -16,7 +16,15 @@ from tensorfold.engine.penalties import History
 
 from .decode import CopyIndex, clone_state
 from .decode_tp import (
-    SAMPLING_WORDS as W, _sample_split, _share, first_token, pack_sampling, split_sampling_plan, unpack_sampling,
+    SAMPLING_WORDS as W,
+)
+from .decode_tp import (
+    _sample_split,
+    _share,
+    first_token,
+    pack_sampling,
+    split_sampling_plan,
+    unpack_sampling,
 )
 from .draft_tree import RejectionResult, allocate, chain_probabilities, copy_packet
 from .engine import entry_end
@@ -352,7 +360,7 @@ class MultiDecoder:
         self._send([FILL, s.sid, stop])
         try:
             first = self._step(s, stop)
-        except Exception as exc:                 # noqa: BLE001  (one GPU: this request fails, the others go on)
+        except Exception as exc:
             if self.world == 2:
                 raise
             self.filling = [x for x in self.filling if x is not s]
@@ -388,7 +396,7 @@ class MultiDecoder:
         self._send([FILLS, len(batch), *[x for s, stop in batch for x in (s.sid, stop)]])
         try:
             firsts = self._steps(batch)
-        except Exception as exc:                 # noqa: BLE001  (one GPU: these requests fail, the others go on)
+        except Exception as exc:
             if self.world == 2:
                 raise
             failed = {id(s) for s, _ in batch}

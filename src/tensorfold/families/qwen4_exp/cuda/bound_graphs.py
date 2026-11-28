@@ -101,6 +101,19 @@ class BoundStateGraphs:
             sizes.append(state.mtp_pos.numel() * state.mtp_pos.element_size())
         return sizes
 
+    def _borrowed_lane(self, state):
+        """Validate that ``state`` is an original slot with unchanged storage and one parity; its lane or None."""
+
+        index = self.indices.get(id(state))
+        if index is None or self.states[index] is not state:
+            raise ValueError("a captured round must borrow one of its decoder's original State slots")
+        lane = self.lanes.get(index)
+        if lane is not None and lane.identity != (state.kv_identity, state.version):
+            raise ValueError("bound graphs require their original cache storage and KV identity")
+        if state.cur and any(parity != state.cur[0] for parity in state.cur):
+            raise ValueError("bound graph recurrent layers must share one committed parity")
+        return lane
+
     def _admit_lanes(self, ordered):
         # This catalogue is cohort-symmetric: slots/invalidations follow the
         # shared decoder protocol, creations vote/charge together, and any
@@ -108,14 +121,7 @@ class BoundStateGraphs:
         # Existing lanes require no vote, allocator query or device readback.
         missing = []
         for state, _, _ in ordered:
-            index = self.indices.get(id(state))
-            if index is None or self.states[index] is not state:
-                raise ValueError("a captured round must borrow one of its decoder's original State slots")
-            lane = self.lanes.get(index)
-            if lane is not None and lane.identity != (state.kv_identity, state.version):
-                raise ValueError("bound graphs require their original cache storage and KV identity")
-            if state.cur and any(parity != state.cur[0] for parity in state.cur):
-                raise ValueError("bound graph recurrent layers must share one committed parity")
+            lane = self._borrowed_lane(state)
             if lane is None:
                 missing.append(state)
         if not missing:
@@ -242,14 +248,7 @@ class BoundStateGraphs:
             # Preserve invalid-owner/state errors before an optional decline;
             # no allocation, collective, pointer binding or staging occurs.
             for state, _, _ in ordered:
-                index = self.indices.get(id(state))
-                if index is None or self.states[index] is not state:
-                    raise ValueError("a captured round must borrow one of its decoder's original State slots")
-                lane = self.lanes.get(index)
-                if lane is not None and lane.identity != (state.kv_identity, state.version):
-                    raise ValueError("bound graphs require their original cache storage and KV identity")
-                if state.cur and any(parity != state.cur[0] for parity in state.cur):
-                    raise ValueError("bound graph recurrent layers must share one committed parity")
+                self._borrowed_lane(state)
             return None
         if not self._admit_lanes(ordered):
             return None

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
 from types import SimpleNamespace
 
 import torch
@@ -12,10 +12,12 @@ import triton.language as tl
 
 from tensorfold.cuda import experts as grouped
 from tensorfold.cuda.exl3.experts import Scratch as Exl3Scratch
-from tensorfold.cuda.geometry import MLA_PROMPT_ATT_ROWS as PROMPT_ATT_ROWS   # a dense latent call's prompt rows
-from tensorfold.cuda.kernels import prefill_attention, qmm as shared
+from tensorfold.cuda.geometry import MLA_PROMPT_ATT_ROWS as PROMPT_ATT_ROWS  # a dense latent call's prompt rows
+from tensorfold.cuda.kernels import prefill_attention
+from tensorfold.cuda.kernels import qmm as shared
 
-from . import exl3_generic, glue, kda as kda_mod, latent, prof, qmm, sparse
+from . import exl3_generic, glue, latent, prof, qmm, sparse
+from . import kda as kda_mod
 from .attention import AttnScratch, attention, kv_write
 from .weights import LayerW, Weights
 
@@ -190,7 +192,7 @@ class State:
         self.index = None
         if w.meta.get("long_context"):
             n_idx = len(dsa_layers) + (1 if w.mtp is not None else 0)
-            mk = lambda n: torch.zeros((n, c.index_dim), dtype=torch.bfloat16, device=dev)   # noqa: E731
+            mk = lambda n: torch.zeros((n, c.index_dim), dtype=torch.bfloat16, device=dev)
             self.index = [(mk(capacity), mk(capacity), mk(capacity // 4 + 2)) for _ in range(n_idx)]
 
     def reset(self) -> None:
@@ -213,7 +215,7 @@ class State:
     def parity(self) -> int:
         return self.cur[0] if self.cur else 0
 
-    def clone(self) -> "State":
+    def clone(self) -> State:
         import copy
 
         other = copy.copy(self)

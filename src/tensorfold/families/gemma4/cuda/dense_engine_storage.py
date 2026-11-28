@@ -6,13 +6,14 @@ the existing capacity/host policy is mandatory, including during inference.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 from tensorfold.checkpoint_metadata import read_config
 from tensorfold.cuda.capacity import headers, itemsize
 from tensorfold.cuda.nvfp4.format import LinearMetadata, config_block
+
 from ..dense_tensor_contract import text_tensor_contract
 from .e2b_metadata import E2BConfig
 
@@ -67,6 +68,7 @@ def _native_topology(raw, cfg, inventory, specs, metadata, unused_policy):
     import torch
     from transformers import Gemma4Config, Gemma4ForConditionalGeneration
     from transformers.initialization import no_init_weights
+
     from .dense_loader import _CONSTRUCTION, _validate_native_inventory
     model = value = None
     native = {}

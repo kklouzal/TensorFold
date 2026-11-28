@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import mlx.core as mx
 import numpy as np
@@ -136,8 +137,8 @@ class RowDecode:
         if fn is None:
             attn, proj, inv = self.layers[index].self_attn, self.qkv[index], self.inv_freq[index]
 
-            shape = dict(heads=attn.n_heads, kv_heads=attn.n_kv_heads, head_dim=attn.head_dim,
-                         values_are_keys=attn.use_k_eq_v)
+            shape = {"heads": attn.n_heads, "kv_heads": attn.n_kv_heads, "head_dim": attn.head_dim,
+                     "values_are_keys": attn.use_k_eq_v}
 
             def front(x: mx.array, positions: mx.array) -> tuple[mx.array, mx.array, mx.array]:
                 if proj.backend == "rows":      # the matvec and the head norms in one kernel, rows.qmv's bits

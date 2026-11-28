@@ -13,7 +13,10 @@ from tensorfold.families.qwen3_5.cuda import glue as base
 from tensorfold.families.qwen3_5.cuda.qmm_fast import tile, untile
 from tensorfold.families.qwen3_5.cuda.weights import QLinear
 
-from . import attention as A, glue as G, mamba as M, sampler as S
+from . import attention as A
+from . import glue as G
+from . import mamba as M
+from . import sampler as S
 from .engine import Engine
 from .weights import MTP, Attention, Block, Mamba, MoE, Weights
 

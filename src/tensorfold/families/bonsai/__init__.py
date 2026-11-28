@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from tensorfold.families import exact_width_settings
 from tensorfold.families.bonsai.pack import MODEL_TYPE, contract
 
 MODEL_TYPES = (MODEL_TYPE,)
@@ -30,10 +31,10 @@ def load(model_dir: Path, *, lane_kernels: str = "auto", drafter: str = "", draf
     """2-bit lanes with tensor units; before M5 codes widen to 4 bits as far as the budget fits."""
 
     import mlx.core as mx
-    from tensorfold.families.tokenizer import load_tokenizer
 
     from tensorfold.families.bonsai import pack
     from tensorfold.families.qwen3_5 import lane_family, tensor_units
+    from tensorfold.families.tokenizer import load_tokenizer
     from tensorfold.server.memory_budget import memory_limit_bytes
 
     if lane_kernels == "on" and not tensor_units():
@@ -55,10 +56,7 @@ def load(model_dir: Path, *, lane_kernels: str = "auto", drafter: str = "", draf
     return family, tokenizer
 
 
-def engine_settings(model: Any) -> dict[str, Any]:
-    from tensorfold.families.qwen3_5 import engine_settings as dense
-
-    return dense(model)
+engine_settings = exact_width_settings
 
 
 def kernel_version(model: Any) -> str:

@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import time
-from typing import Callable, Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 
 import torch
 
+from tensorfold.cuda.sampling import sample_rows
 from tensorfold.engine.exact_sampling import Sampling
 
 from .draft_tree import COPY_MIN_MATCH
 from .forward import State, _paths, commit, tree_forward
-from tensorfold.cuda.sampling import sample_rows
 from .weights import Weights
 
 
@@ -275,7 +275,7 @@ def draft_decode(w: Weights, st: State, prompt: Sequence[int], pending: int,
     copy_rows = next_copy_rows(tree_rows, False, tree_rows, max_rows)
     stochastic = sampling is not None and sampling.temperature > 0
     logical_nodes = min(draft.trained if draft is not None else tree_rows, tree_rows) - 1 if stochastic else 0
-    stages = dict(draft=0.0, verify=0.0, sample=0.0, commit=0.0)
+    stages = {"draft": 0.0, "verify": 0.0, "sample": 0.0, "commit": 0.0}
     rounds = drafted_rows = accepted_drafts = 0
     widths: list[int] = []
     start = time.perf_counter()

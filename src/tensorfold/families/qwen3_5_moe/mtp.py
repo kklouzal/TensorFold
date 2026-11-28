@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import mlx.core as mx
-import mlx.nn as nn
+from mlx import nn
 from mlx_lm.models.cache import KVCache
 
 MTP_FILE = "mtp-4bit.safetensors"      # beside the checkpoint (TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP ships it)
@@ -145,4 +145,4 @@ def find(model_dir: Path, choice: str = "") -> Path | None:
     return found if found.is_file() else None
 
 
-__all__ = ["MTPCache", "MTP_FILE", "Qwen36MTP", "absorb_attention", "chain_attention", "find", "load"]
+__all__ = ["MTP_FILE", "MTPCache", "Qwen36MTP", "absorb_attention", "chain_attention", "find", "load"]

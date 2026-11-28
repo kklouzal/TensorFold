@@ -8,8 +8,8 @@ import mlx.core as mx
 
 from tensorfold.families.glm5_next.caches import MLACache
 from tensorfold.families.glm5_next.linear import project
-from tensorfold.families.glm5_next.weights import load_layer
 from tensorfold.families.glm5_next.model import GLM5
+from tensorfold.families.glm5_next.weights import load_layer
 
 
 class GLMMTP:

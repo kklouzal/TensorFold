@@ -10,14 +10,14 @@ weight facade, whole-matrix dequantization, calibration or dequantized projectio
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping
 
 import torch
 from torch import nn
 
 from tensorfold.cuda.nvfp4.format import LinearMetadata, calibration, native_calibration
-from tensorfold.cuda.nvfp4.linear import Fp4Linear, Fp8Linear, Fp8BlockLinear
+from tensorfold.cuda.nvfp4.linear import Fp4Linear, Fp8BlockLinear, Fp8Linear
 
 DTYPES = {"U8": torch.uint8, "F8_E4M3": torch.float8_e4m3fn, "F32": torch.float32,
           "F16": torch.float16, "BF16": torch.bfloat16}

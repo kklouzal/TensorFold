@@ -11,7 +11,7 @@ import triton
 import triton.language as tl
 from transformers.models.gemma4.modeling_gemma4 import Gemma4TextAttention, apply_rotary_pos_emb
 
-from .attention import _online, _fold_step
+from .attention import _fold_step, _online
 
 CHUNK = 256
 
@@ -154,10 +154,9 @@ class E2BTextAttention(Gemma4TextAttention):
     def forward(self, hidden_states, position_embeddings, attention_mask, shared_kv_states,
                 past_key_values=None, **kwargs):
         prompt = self.policy.prompt
-        if prompt:
-            if not self.policy.prompt_sdpa_gqa or self.policy.reference_depth:
-                return super().forward(hidden_states, position_embeddings, attention_mask, shared_kv_states,
-                                       past_key_values=past_key_values, **kwargs)
+        if prompt and (not self.policy.prompt_sdpa_gqa or self.policy.reference_depth):
+            return super().forward(hidden_states, position_embeddings, attention_mask, shared_kv_states,
+                                   past_key_values=past_key_values, **kwargs)
         shape = hidden_states.shape[:-1]
         projection_shape = (*shape, -1, self.head_dim)
         cos, sin = position_embeddings

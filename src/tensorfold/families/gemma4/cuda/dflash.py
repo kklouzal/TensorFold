@@ -27,16 +27,17 @@ import triton.language as tl
 
 from tensorfold.cleanup import rollback
 from tensorfold.cuda import speculative
-from tensorfold.cuda.b16_sym8_layout import SCHEMA as SYM8_SCHEMA
 from tensorfold.cuda.b16_delta4 import SCHEMA as DELTA4_SCHEMA
+from tensorfold.cuda.b16_sym8_layout import SCHEMA as SYM8_SCHEMA
 from tensorfold.cuda.direct_read import SafeTensors
 from tensorfold.cuda.requant import Head, TokenFp8Head, prefix, requantize
-from tensorfold.tensor_file import checkpoint_path
 from tensorfold.families.qwen3_5.cuda import b16
+from tensorfold.tensor_file import checkpoint_path
 
 from ..dflash_metadata import checked_headers, positive
 from . import attention
-from .capacity import DFLASH_FULL_CHUNK as FULL_CHUNK, check_dflash_graph, check_dflash_head_a8, check_dflash_head_w4a16
+from .capacity import DFLASH_FULL_CHUNK as FULL_CHUNK
+from .capacity import check_dflash_graph, check_dflash_head_a8, check_dflash_head_w4a16
 from .forward import rms_norm
 from .state import PREFILL_ROWS, companion_rings, sliding_slots
 
@@ -186,9 +187,10 @@ def _packed_fp8_head(table, *, softcap):
     native exception frames and complete constructor owner until teardown.
     """
     from tensorfold.cuda.b16_sym8 import Sym8Table
-    from .head import Delta4Table
-    from tensorfold.cuda.requant import CHUNK_ROWS, requant_rows
     from tensorfold.cuda.nvfp4.linear import Fp8Linear
+    from tensorfold.cuda.requant import CHUNK_ROWS, requant_rows
+
+    from .head import Delta4Table
     if (not ((type(table) is Sym8Table and table.layout == SYM8_SCHEMA)
              or (type(table) is Delta4Table and table.layout == DELTA4_SCHEMA)) or table.k % 64
             or table.device.type != 'cuda'):
@@ -220,8 +222,8 @@ def _cpu_nvfp4_head(model_dir, device, shape, *, softcap):
     per-chunk global scale, target-table mutation or full BF16 GPU mirror.
     Named destinations survive unknown native failures in constructor frames.
     """
-    from tensorfold.cuda.requant import nvfp4_rows
     from tensorfold.cuda.nvfp4.linear import Fp4Linear
+    from tensorfold.cuda.requant import nvfp4_rows
 
     # Finish the preceding FP8-transformer conversion before claiming this
     # CPU allocation phase is disjoint. A failed fence escapes, never retries.
@@ -373,6 +375,7 @@ class DFlash:
         lossless = getattr(head, 'layout', None) in (SYM8_SCHEMA, DELTA4_SCHEMA)
         if bits == 8 and lossless:
             from tensorfold.cuda.b16_sym8 import Sym8Table
+
             from .head import Delta4Table
             if not ((type(head) is Sym8Table and head.layout == SYM8_SCHEMA)
                     or (type(head) is Delta4Table and head.layout == DELTA4_SCHEMA)):

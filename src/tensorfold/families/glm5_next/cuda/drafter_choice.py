@@ -81,7 +81,7 @@ def auto_decode(e: Engine, drafter, pending: int, count: int, sampling: Sampling
     if drafter is not None:
         f_taps = torch.empty((cap, len(b.taps) * w.cfg.hidden), dtype=torch.bfloat16, device=w.device)
     out = [pending]
-    stages = dict(draft=0.0, forward=0.0, sample=0.0, commit=0.0)
+    stages = {"draft": 0.0, "forward": 0.0, "sample": 0.0, "commit": 0.0}
     rounds = drafted = accepted = 0
     depths: list[int] = []
     keeps: list[int] = []

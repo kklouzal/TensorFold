@@ -10,14 +10,15 @@ that pass and publish their actual re-rendered completed history instead.
 
 from __future__ import annotations
 
-from tensorfold.engine.draft_acceptance import accepted_prefix as _accepted
-
+import sys
+import threading
+import time
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-import threading
-import sys
-import time
-from typing import Any, Callable
+from typing import Any
+
+from tensorfold.engine.draft_acceptance import accepted_prefix as _accepted
 
 from .state import PREFILL_ROWS, widest_forward
 
@@ -123,10 +124,12 @@ class Gemma4Engine:
             validate_prefix_budget(prefix_cache_bytes, retention_bytes=archive_retention_charge(
                 model_dir, Path(drafter) if drafter and not no_drafts else None))
         import torch
-        from tensorfold.cuda.chat_template import prepare_chat_template
-        from tensorfold.token_metadata import resolve_eos
+
         from tensorfold.checkpoint_metadata import read_config
+        from tensorfold.cuda.chat_template import prepare_chat_template
         from tensorfold.families import quant_method
+        from tensorfold.token_metadata import resolve_eos
+
         from .capacity import admit, check_dflash_graph, check_dflash_head_a8, check_dflash_head_w4a16, companion_kind
         from .forward import Gemma4Target
         from .weights import Gemma4Weights
@@ -204,8 +207,8 @@ class Gemma4Engine:
         self.eos = resolve_eos(model_dir, text.get("eos_token_id"),
                                vocab_size=text["vocab_size"], override=eos_token_ids)
         if method == "compressed-tensors":
-            from .nvfp4_weights import load
             from .modelopt_weights import ModelOptLoadStatus
+            from .nvfp4_weights import load
             self._ct_load_status = ModelOptLoadStatus()
             try:
                 self.w = load(model_dir, vision=vision, status=self._ct_load_status,
@@ -215,7 +218,7 @@ class Gemma4Engine:
                     self._retain_modelopt_failure(primary)
                 raise
         elif method == 'modelopt':
-            from .modelopt_weights import load, ModelOptLoadStatus
+            from .modelopt_weights import ModelOptLoadStatus, load
             self._modelopt_load_status = ModelOptLoadStatus()
             try:
                 self.w = load(model_dir, vision=vision, status=self._modelopt_load_status,
@@ -256,7 +259,7 @@ class Gemma4Engine:
             # caller-owned before construction, including an unreturned head.
             self._state = self.target.make_state(self.context_window, rows=forward_rows)
             if kind == 'sparkulator':
-                from .sparkulator import Sparkulator, LoadStatus
+                from .sparkulator import LoadStatus, Sparkulator
                 self._spark_load_status = LoadStatus()
                 self.head = Sparkulator(draft_dir, self.target, self.context_window,
                                         block=self.max_rows, status=self._spark_load_status,
@@ -671,6 +674,7 @@ class Gemma4Engine:
         if _cache_publication is not None:
             self._check_publication_intent(_cache_publication)
         import torch
+
         from tensorfold.cuda.sampling import effective_rows, sample_rows
         from tensorfold.engine.penalties import History
         from tensorfold.engine.rejection import ChainPacket, verify

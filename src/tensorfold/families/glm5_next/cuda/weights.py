@@ -9,8 +9,8 @@ from typing import Any
 import torch
 
 from tensorfold.cuda import experts as grouped
-
 from tensorfold.cuda.exl3.experts import Exl3RoutedExperts as Exl3Experts
+
 from . import latent
 from .qmm import B16, Q4, as_i32, make_b16, make_q4, quantize4, stack_b16, stack_q4
 
@@ -66,7 +66,7 @@ class Config:
     quant: str = "mlx"         # "mlx" (affine 4-bit everywhere) or "exl3" (EXL3 routed experts, BF16 elsewhere)
 
     @classmethod
-    def read(cls, model_dir: str | Path, *, eos_token_ids=None) -> "Config":
+    def read(cls, model_dir: str | Path, *, eos_token_ids=None) -> Config:
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.token_metadata import resolve_eos
 

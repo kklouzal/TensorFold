@@ -14,7 +14,6 @@ from tensorfold.kernels.glm.flash.v1 import kernels as K
 from tensorfold.kernels.glm.flash.v1 import prompt as PK
 from tensorfold.kernels.glm.flash.v1 import sparse_attention as SA
 
-
 # prompt queries attended at once, each over the ~2,051 keys it gathers from the latent cache
 PREFILL_QUERIES = 512
 
