@@ -26,7 +26,6 @@ annotated phases: label stack, kind, dtype, elements). tools/ds41_profile_report
 from __future__ import annotations
 
 import argparse
-import contextlib
 import functools
 import json
 import os
@@ -193,7 +192,6 @@ def case_names(spec):
 
 
 def rank_main(rank, model, out, port, spec, kv_dtype, yarn_factor):
-    import torch
     from tensorfold.families.deepseek_v4.cuda import engine as EN
     install_wrappers()
     for i, name in enumerate(case_names(spec)):

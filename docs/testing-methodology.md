@@ -185,8 +185,9 @@ Both runs must score the same token file (checked by SHA-256).
 Frozen corpora:
 
 - `tools/quality_eval/corpus-v1.json` (16 documents, chat and prose), tokenized
-  as `corpus-v1.tokens.json` (SC117 tokenizer) and `corpus-v1.gemma4.tokens.json`
-  (Gemma 4 tokenizer). About 2,600 decode positions: too few to resolve a
+  as `corpus-v1.tokens.json` (SC117 tokenizer), `corpus-v1.gemma4.tokens.json`
+  (Gemma 4 tokenizer) and `corpus-v1.ds41.tokens.json` (DeepSeek-V4.1 tokenizer; the
+  [DeepSeek-V4.1 recipe](recipes/deepseek-v41-v100.md) quality gate). About 2,600 decode positions: too few to resolve a
   numerics change near the margin (a Gemma 4 SM70 candidate scored decode
   d −0.0049, CI [−0.0132, +0.0022], `inconclusive`).
 - `tools/quality_eval/corpus-v2.gemma4.json` (Gemma 4; sha256 `b38fa75f…`),
