@@ -16,6 +16,7 @@ transformers = pytest.importorskip("transformers")
 
 from tensorfold import hub
 from tensorfold.cuda import server
+from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.server.request_options import RequestOptions, thinking_fields
 from tensorfold.server.text import render_prompt_ids, template_late_system
 
@@ -118,7 +119,7 @@ def cuda_app(name, folder, thinking, effort):
     app = cls.__new__(cls)
     app.engine, app.served, app.model_dir = None, "parity", folder
     app.tok = Tokenizer.from_file(str(folder / "tokenizer.json"))
-    app.template = server.ChatTemplate(folder)
+    app.template = ChatTemplate(folder)
     if name == "glm":
         app.template = ThinkingOffTemplate(app.template)
     app.default_thinking, app.reasoning_effort, app.thinking_budget = thinking, effort, 0

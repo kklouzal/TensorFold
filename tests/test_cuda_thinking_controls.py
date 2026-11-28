@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from tensorfold.cuda import server
+from tensorfold.cuda.chat_template import ChatTemplate
 from tests.test_cuda_admission import http_server, post
 from tests.test_cuda_tool_choice import CLOSE, END, EOS, THINK, TOOLS, Tokens, events
 from tests.test_cuda_tool_choice import app_for as tool_app
@@ -52,7 +53,7 @@ def app_for(tmp_path, engine, names=QWEN, effort=None, budget=0, thinking=True):
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": names + TEMPLATE}))
     app = server.App.__new__(server.App)
     app.engine, app.served, app.tok = engine, "fake-cuda", Tokens()
-    app.template = server.ChatTemplate(tmp_path)
+    app.template = ChatTemplate(tmp_path)
     app.default_thinking, app.reasoning_effort, app.thinking_budget = thinking, effort, budget
     app.sampling, app.max_tokens = {"temperature": 0.0}, 24
     app.native_context_window = app.context_window = 0
@@ -265,7 +266,7 @@ def test_the_budget_under_a_grammar_closes_at_think_end_and_the_grammar_starts_a
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": TEMPLATE}))
     app = server.App.__new__(server.App)
     app.engine, app.served, app.tok, app.model_dir = engine, "fake-cuda", Text(), tmp_path
-    app.template = server.ChatTemplate(tmp_path)
+    app.template = ChatTemplate(tmp_path)
     app.default_thinking, app.reasoning_effort, app.thinking_budget = True, None, 0
     app.sampling, app.max_tokens = {"temperature": 0.0}, 64
     app.native_context_window = app.context_window = 0

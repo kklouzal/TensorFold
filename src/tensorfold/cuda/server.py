@@ -42,7 +42,7 @@ from tensorfold.server.tools import (
 )
 
 from tensorfold.cuda import health
-from tensorfold.cuda.chat_template import ChatTemplate, load_chat_template
+from tensorfold.cuda.chat_template import load_chat_template
 from tensorfold.cuda.reply_text import StopStrings, StreamDecoder, hide_tool_calls, parse_tool_calls
 from tensorfold.cuda.turns import Turns, Yield
 from tensorfold.server.text import CHANNEL_MARKERS, THINK_MARKERS, is_title_request, reasoning_count, split_thinking

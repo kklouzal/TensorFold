@@ -168,17 +168,6 @@ class AssistantCalibrationActor:
                                heldout_data_sha256=heldout_data_sha256))
         self._check_source()
 
-    @classmethod
-    def from_engine(cls, engine, **kwargs):
-        """Reuse the existing exclusive lane; still requires loader source binding."""
-        @contextmanager
-        def exclusive():
-            import torch
-            engine.drain()
-            with engine._lane(False) as stream, torch.cuda.stream(stream):
-                yield
-        return cls(engine.target, engine._state, exclusive=exclusive, retire=engine._stream.synchronize, **kwargs)
-
     def _check_source(self):
         if (getattr(self.target, 'calibration_source', None) is not self.source
                 or config_digest(self.target.raw_config) != self.source.config_sha256):

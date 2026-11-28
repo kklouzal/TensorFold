@@ -8,6 +8,7 @@ import threading
 import pytest
 
 from tensorfold.cuda import server
+from tensorfold.cuda.chat_template import ChatTemplate
 from tests.test_cuda_admission import http_server, post
 from cuda_http_fixtures import events
 
@@ -72,7 +73,7 @@ def app_for(tmp_path, engine):
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": template}))
     app = server.App.__new__(server.App)
     app.engine, app.served, app.tok = engine, "fake-cuda", Tokens()
-    app.template = server.ChatTemplate(tmp_path)
+    app.template = ChatTemplate(tmp_path)
     app.default_thinking = False
     app.sampling = {"temperature": 0.0}
     app.max_tokens = 256

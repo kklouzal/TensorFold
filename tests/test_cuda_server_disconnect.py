@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("jinja2")
 
 from tensorfold.cuda import server
+from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.cuda.scheduler import Scheduler
 from tensorfold.cuda.turns import Turns
 from tensorfold.families.glm5_next.cuda.app import GlmApp
@@ -75,7 +76,7 @@ def app_for(tmp_path, engine, cls=server.App):
     app.engine = engine
     app.served = "fake-cuda"
     app.tok = TextTokenizer()
-    app.template = server.ChatTemplate(tmp_path)
+    app.template = ChatTemplate(tmp_path)
     app.default_thinking = False
     app.sampling = {"temperature": 0.0}
     app.max_tokens = 4096

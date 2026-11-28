@@ -12,6 +12,7 @@ import pytest
 pytest.importorskip("jinja2")
 
 from tensorfold.cuda import server
+from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.engine.exact_sampling import Sampling, seed_for
 from tests.test_cuda_admission import http_server
 from tests.text_tokenizer_fixture import TextTokenizer as BaseTextTokenizer
@@ -63,7 +64,7 @@ def app_for(tmp_path, cls=server.App):
     app.engine = Engine()
     app.served = "fake-cuda"
     app.tok = TextTokenizer()
-    app.template = server.ChatTemplate(tmp_path)
+    app.template = ChatTemplate(tmp_path)
     app.default_thinking = False
     app.sampling = dict(DEFAULTS)
     app.max_tokens = 64
