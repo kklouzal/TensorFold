@@ -29,7 +29,8 @@ from .schedule import RoundCosts, UnitCosts
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
-from tensorfold.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH, OP_FORWARD as OP_STEP, OP_GROW, OP_LAYERS, OP_STOP
+from tensorfold.families.gemma4.sm70.ops import (OP_ATTACH, OP_COPY, OP_DETACH, OP_FORWARD as OP_STEP, OP_GROW, OP_HRESTORE,
+                                               OP_LAYERS, OP_RESTORE, OP_STOP)
 _HEAD = struct.Struct("<qqqqq")
 PIPE_TIMEOUT = 600.0
 # An idle follower with outstanding RotorQuant work must surface a device trap
@@ -1020,6 +1021,12 @@ class DS41Engine:
             return None
         if op in PREFIX_OPS:
             out = self.prefix.run(op, a, b, c, d, ids)
+            if self._draft_verify is not None:
+                # A slot that receives another conversation's rows drops its previous occupant's draft window
+                # restart, as OP_ATTACH does; otherwise drafts would mask that conversation's ring rows.
+                target = {OP_RESTORE: a, OP_COPY: b, OP_HRESTORE: b}.get(op)
+                if target is not None:
+                    self._draft_verify.head.reset_slot(target)
             if op == OP_GROW:                   # the slot gained pages: the graphs' device page table follows
                 self.slot_pages.set(a, self.target.pool.owned[a])
             return out
