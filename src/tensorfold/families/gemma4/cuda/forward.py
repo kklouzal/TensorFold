@@ -8,8 +8,8 @@ hidden rows have the target's final norm applied exactly once.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 import torch
 import triton
@@ -20,7 +20,7 @@ from tensorfold.families.qwen3_5.cuda import b16
 
 from . import attention, glue
 from .state import State, check_global_cache, sliding_slots
-from .weights import Gemma4Weights, TAP_LAYERS
+from .weights import TAP_LAYERS, Gemma4Weights
 
 
 @triton.jit
@@ -140,8 +140,8 @@ class Gemma4Target:
             self._embedding = weights.embed.embedding
         elif policy in ("ct_nvfp4", "modelopt_nvfp4"):
             self._norm, self._geglu, self._route = ct_rms_norm, glue.geglu, self._route_ct
-            from tensorfold.cuda.b16_sym8_layout import SCHEMA
             from tensorfold.cuda.b16_delta4 import SCHEMA as DELTA4_SCHEMA
+            from tensorfold.cuda.b16_sym8_layout import SCHEMA
             if self._native and getattr(weights.embed, 'layout', None) == DELTA4_SCHEMA:
                 from .head import Delta4Table
                 if type(weights.embed) is not Delta4Table:

@@ -9,15 +9,16 @@ prefill because sliding attention is bidirectional inside each visual block.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
 import hashlib
 import json
+import math
 import struct
 import sys
-import math
-from pathlib import Path
 import threading
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -546,13 +547,16 @@ class GemmaVisionProcessor:
 
     @classmethod
     def from_directory(cls, model_dir: str | Path):
-        from tensorfold.checkpoint_metadata import read_config, read_json, read_text
         from transformers import GemmaTokenizer
         from transformers.models.gemma4.feature_extraction_gemma4 import Gemma4AudioFeatureExtractor
-        from transformers.models.gemma4.image_processing_gemma4 import Gemma4ImageProcessor
+        from transformers.models.gemma4.image_processing_gemma4 import (
+            Gemma4ImageProcessor,
+            get_aspect_ratio_preserving_size,
+        )
         from transformers.models.gemma4.processing_gemma4 import Gemma4Processor
-        from transformers.models.gemma4.image_processing_gemma4 import get_aspect_ratio_preserving_size
         from transformers.models.gemma4.video_processing_gemma4 import Gemma4VideoProcessor
+
+        from tensorfold.checkpoint_metadata import read_config, read_json, read_text
 
         path = Path(model_dir)
         raw = read_config(path)
@@ -707,9 +711,9 @@ class GemmaVisionProcessor:
                        or type(item.get("replacement")) is not str for item in offsets[0])):
             return replace(base, _cache_failure="processor_expansion_unavailable")
         offsets = offsets[0]
-        from tensorfold.server.host_payload import current
+        from tensorfold.cleanup import raise_failures, rollback
         from tensorfold.server.errors import CapacityError
-        from tensorfold.cleanup import rollback, raise_failures
+        from tensorfold.server.host_payload import current
 
         row_copy = max((video.frames.shape[2] * video.frames.shape[3] * video.frames.itemsize
                         for video in videos if not video.frames.flags.c_contiguous), default=0)

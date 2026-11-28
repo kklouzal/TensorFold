@@ -7,12 +7,12 @@ One synchronous load owns all pending copies and retires them before publication
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import math
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from .nvfp4_weights import CT_PREFIX, _Router, ct_tensor_contract
 from .weights import Config, Gemma4Weights, Layer
-from .nvfp4_weights import CT_PREFIX, ct_tensor_contract, _Router
 
 PARTS = ("weight", "weight_scale", "input_scale", "weight_scale_2")
 VISION = ("model.vision_tower.", "model.embed_vision.")
@@ -211,6 +211,7 @@ class _PayloadReader:
     def prepare_scalars(self, experts):
         """Coalesce the complete direct scalar table on CPU before GPU allocation."""
         import torch
+
         from tensorfold.cuda.nvfp4.format import calibration, native_calibration
 
         if self.scalar_table is not None:
@@ -311,15 +312,18 @@ def _finish(primary, drain_error, close_error, status):
 def load(model_dir, device="cuda", *, vision=False, status=None, lossless_head=False):
     """Strict resident mixed ModelOpt checkpoint loader with one retirement owner."""
     import hashlib
+
     import torch
+
     from tensorfold.checkpoint_metadata import read_config, read_json
     from tensorfold.cuda.direct_read import SafeTensors
     from tensorfold.cuda.nvfp4.checkpoint import available
     from tensorfold.cuda.nvfp4.modelopt_experts import load_modelopt_a4
-    from tensorfold.tensor_file import checkpoint_path
     from tensorfold.families.qwen3_5.cuda.weights import Plain
-    from .nvfp4_experts import Workspace, geglu
+    from tensorfold.tensor_file import checkpoint_path
+
     from .modelopt_experts import ModelOptExperts
+    from .nvfp4_experts import Workspace, geglu
 
     if type(lossless_head) is not bool:
         raise ValueError("lossless_head must be a bool")
@@ -403,7 +407,7 @@ def load(model_dir, device="cuda", *, vision=False, status=None, lossless_head=F
             return wrapper
 
         if lossless_head:
-            from tensorfold.cuda.b16_sym8 import pack, to_cuda, TransferStatus, Sym8Table
+            from tensorfold.cuda.b16_sym8 import Sym8Table, TransferStatus, pack, to_cuda
             from tensorfold.cuda.b16_sym8_layout import PACK_CHUNK_GROUPS
             # Existing reader consumes the original BF16 bytes on CPU only.
             # Preserve old finite semantics in bounded chunks before packing.

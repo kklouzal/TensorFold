@@ -6,7 +6,7 @@ import torch
 import triton
 import triton.language as tl
 
-from tensorfold.cuda.geometry import MLA_SELECT_ROWS as SELECT_ROWS   # a prompt chunk's rows scored at once
+from tensorfold.cuda.geometry import MLA_SELECT_ROWS as SELECT_ROWS  # a prompt chunk's rows scored at once
 
 POOL = 4
 TOPK_POOLS = 512

@@ -4,21 +4,27 @@ from __future__ import annotations
 
 import struct
 import time
-from typing import Callable, Sequence
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import torch
 import torch.distributed as dist
 
+from tensorfold.cuda.sampling import (
+    ShardSampler,
+    _stacked,
+    dist_gather,
+    sample_rows,
+    sample_shards,
+    valid_scores,
+    validate_policy,
+    validate_rows,
+)
 from tensorfold.engine.exact_sampling import MARGIN, Sampling, choose_rows
 
 from .decode import CopyIndex, DecodeResult, clone_state
 from .forward import State, _paths, commit, tree_forward
-from tensorfold.cuda.sampling import (
-    ShardSampler, _stacked, dist_gather, sample_rows, sample_shards, valid_scores, validate_policy, validate_rows,
-)
 from .weights import Weights
-
 
 _FIRST = 256        # ints in a share's first broadcast: the length, then up to 255 values
 

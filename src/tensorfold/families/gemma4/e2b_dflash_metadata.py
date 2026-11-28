@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 from tensorfold.checkpoint_metadata import read_json
 from tensorfold.families.qwen4_exp.rope import FLOAT32_MAX, FLOAT32_MIN_POSITIVE
+
 from .dflash_metadata import positive
 
 

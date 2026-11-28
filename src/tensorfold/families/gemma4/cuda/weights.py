@@ -48,7 +48,7 @@ class Config:
     vision_bidirectional: bool
 
     @classmethod
-    def from_dict(cls, raw: dict) -> "Config":
+    def from_dict(cls, raw: dict) -> Config:
         if not isinstance(raw, dict):
             raise ValueError("Gemma4 config must be an object")
         text = raw.get("text_config") or raw
@@ -228,12 +228,14 @@ class Gemma4Weights:
     numerics: str = "mlx"  # mlx, ct_nvfp4, or mixed BF16/expert-only modelopt_nvfp4
 
     @classmethod
-    def load(cls, model_dir: str | Path, device: str = "cuda", *, vision: bool = False) -> "Gemma4Weights":
+    def load(cls, model_dir: str | Path, device: str = "cuda", *, vision: bool = False) -> Gemma4Weights:
         import torch
+
         from tensorfold.checkpoint_metadata import read_config, read_json
         from tensorfold.cleanup import rollback
         from tensorfold.cuda.direct_read import SafeTensors
         from tensorfold.tensor_file import checkpoint_path
+
         from .experts import ExpertLinear, Experts
         from .linear import Linear
 

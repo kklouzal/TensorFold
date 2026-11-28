@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from tensorfold.cuda.engine_lifetime import close_scheduler
-
 import struct
 import time
+from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Callable, Sequence
 
 from tensorfold.cuda import prompt_precision
+from tensorfold.cuda.engine_lifetime import close_scheduler
 
 KEEP = 3             # prompt states a concurrent decoder keeps to resume from (each holds a DeltaNet copy)
 KEEP_ONE = 4         # prompt states one stream keeps (they share its attention buffers)
@@ -70,12 +69,19 @@ class Qwen27Engine:
         if companion_limit is not None and context is not None and context > companion_limit:
             raise ValueError(f"DFlash2 declares at most {companion_limit} positions; requested context {context} "
                              "exceeds its limit. Use --drafter none/--no-drafts for extended target-only context")
-        from .weights import load
         from tensorfold.cuda.capacity import admit, config, gather_ints, headers, total_bytes, unified
-        from tensorfold.cuda.geometry import (draft_geometry, gdn_geometry, prompt_row_bytes, prompt_rows,
-                                              stream_geometry)
+        from tensorfold.cuda.geometry import (
+            draft_geometry,
+            gdn_geometry,
+            prompt_row_bytes,
+            prompt_rows,
+            stream_geometry,
+        )
+        from tensorfold.vision.qwen_cuda import capacity_geometry
+        from tensorfold.vision.qwen_cuda import weight_transform as vision_weights
+
         from .affine_memory import draft_weights, weight_transform
-        from tensorfold.vision.qwen_cuda import capacity_geometry, weight_transform as vision_weights
+        from .weights import load
 
         rejection_device = rejection_host = rejection_resident_host = 0
         each = max_rows if streams == 1 else 16
@@ -333,6 +339,7 @@ class Qwen27Engine:
         """``draft=False``: serial re-runs, no drafts; ``background``: last under ``--parallel``, yielding lanes."""
 
         from tensorfold.engine.penalties import History
+
         from .decode import draft_decode, prefill
 
         if penalties is not None and penalties.active and not self.penalties_supported:
@@ -394,9 +401,10 @@ class Qwen27Engine:
     # two ranks: rank 0 sends each request's header and prompt to rank 1, both run the same calls
     def _generate_tp(self, prompt, max_tokens, sampling, on_tokens, hit, t0, draft, stop_eos=True, vision=None,
                      constraint=None):
-        from .decode_tp import _share, decode_tp, pack_sampling, prefill_tp
         from tensorfold.engine.grammar import pack
         from tensorfold.vision.qwen_cuda import broadcast_encoded
+
+        from .decode_tp import _share, decode_tp, pack_sampling, prefill_tp
 
         dev = self.w.norm.device
         cached = hit[1].pos if hit else 0
@@ -435,8 +443,10 @@ class Qwen27Engine:
             self.multi.follow()
             return
 
-        from .decode_tp import SAMPLING_WORDS as W, _share, decode_tp, prefill_tp, unpack_sampling
         from tensorfold.vision.qwen_cuda import broadcast_encoded
+
+        from .decode_tp import SAMPLING_WORDS as W
+        from .decode_tp import _share, decode_tp, prefill_tp, unpack_sampling
 
         dev = self.w.norm.device
         while True:

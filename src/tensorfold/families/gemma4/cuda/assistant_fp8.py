@@ -8,15 +8,16 @@ No runtime wiring selects this module automatically.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-from dataclasses import dataclass
 import threading
 import weakref
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 import torch
 from torch import nn
 
 from tensorfold.cleanup import raise_failures, rollback
+
 from ..assistant_metadata import AssistantConfig
 
 

@@ -15,8 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..cuda.weights import Config
 from ..cuda.nvfp4_weights import CT_PREFIX, validate_headers
+from ..cuda.weights import Config
 
 WORLD = 8
 ETP = 4
@@ -102,6 +102,7 @@ def _check_scales(tensor, name):
 
 def load(model_dir: str | Path, rank: int, world: int = WORLD, device="cuda") -> RankWeights:
     import torch
+
     from tensorfold.checkpoint_metadata import read_config, read_json
     from tensorfold.cuda.direct_read import SafeTensors
     from tensorfold.cuda.nvfp4.format import calibration

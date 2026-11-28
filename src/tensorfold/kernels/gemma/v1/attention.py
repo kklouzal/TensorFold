@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from collections.abc import Sequence
 
 import mlx.core as mx
 
@@ -161,4 +161,4 @@ def attend(q: mx.array, keys: mx.array, values: mx.array, rows: Rows, new_keys: 
                   output_shapes=[(count, heads, dims)], output_dtypes=[mx.bfloat16])[0]
 
 
-__all__ = ["Rows", "SHAPES", "attend", "ranges"]
+__all__ = ["SHAPES", "Rows", "attend", "ranges"]

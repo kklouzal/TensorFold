@@ -8,11 +8,11 @@ This check precedes importing mlx-lm and reading any tensor payload.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import os
-from pathlib import Path
 import stat
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from tensorfold.tensor_file import MAX_HEADER_BYTES, checkpoint_path, read_metadata_json

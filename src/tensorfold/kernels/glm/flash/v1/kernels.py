@@ -8,9 +8,9 @@ from typing import Any
 
 import mlx.core as mx
 
-from tensorfold.kernels.qdot import BF16_QDOT16
 from tensorfold.kernels import inputs
 from tensorfold.kernels.glm.flash.v1 import widths as W
+from tensorfold.kernels.qdot import BF16_QDOT16
 
 # MLX's one-row 4-bit matvec a simdgroup lane (as Flash Next's qmv_rows, bit for bit), 16 inputs a 512 block
 _HEADER = BF16_QDOT16

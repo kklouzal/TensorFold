@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import torch
 
-from tensorfold.cuda import experts as grouped
 from tensorfold.cleanup import rollback
+from tensorfold.cuda import experts as grouped
 from tensorfold.cuda.kernels import prefill_attention
 from tensorfold.families.qwen3_5.cuda import glue as base
 
-from . import attention as A, glue as G, mamba as M, sampler as S
+from . import attention as A
+from . import glue as G
+from . import mamba as M
+from . import sampler as S
 from .weights import Attention, MoE, Weights
 
 ROWS = 16            # the window limit (and the row tile of the row-parallel kernels)

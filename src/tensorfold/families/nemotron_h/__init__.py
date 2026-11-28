@@ -53,7 +53,7 @@ def unreadable(model: Any) -> dict[str, int]:
     """An mlx_lm model's quantized linears and expert tables, by kind, other than 4-bit affine in GROUPS (bf16)."""
 
     import mlx.core as mx
-    import mlx.nn as nn
+    from mlx import nn
 
     tables = [fc for layer in model.layers if getattr(layer, "block_type", "") == "E"
               for fc in (layer.mixer.switch_mlp.fc1, layer.mixer.switch_mlp.fc2)]

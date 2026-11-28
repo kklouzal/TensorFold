@@ -6,8 +6,6 @@ import torch
 import triton
 import triton.language as tl
 
-from . import LATENT as ENABLED     # off (TF_GLM_LATENT=0): per-head keys and values, 0.3.5's path, for A/B
-
 L = 512            # GLM-5.3-Flash's latent width (kv_lora_rank); the kernels take the width from the tensors
 CHUNK = 512        # keys per chunk program, merged in absolute order
 KT = 32            # keys per tensor-core tile
@@ -46,7 +44,7 @@ class AbsorbW:
         self.v_dim = self.wv.shape[1]
 
     @classmethod
-    def from_rows(cls, k_rows: torch.Tensor, v_rows: torch.Tensor, heads: int) -> "AbsorbW":
+    def from_rows(cls, k_rows: torch.Tensor, v_rows: torch.Tensor, heads: int) -> AbsorbW:
         """k_rows [heads * qk_dim, latent], v_rows [heads * v_dim, latent], float, in head order."""
         lw = k_rows.shape[1]
         return cls(k_rows.reshape(heads, -1, lw), v_rows.reshape(heads, -1, lw))

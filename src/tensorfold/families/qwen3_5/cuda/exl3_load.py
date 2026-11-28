@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tensorfold.tensor_file import checkpoint_path, read_metadata_json
-
 import torch
+
+from tensorfold.tensor_file import checkpoint_path, read_metadata_json
 
 SIDECARS = ("quantization_config.json", "quant_config.json")
 
@@ -300,8 +300,8 @@ def weight_estimate(model_dir: str | Path, *, with_drafter: bool):
     original generic estimate until their separate lifetimes are qualified.
     """
     from tensorfold.cuda.capacity import Weights, _estimate_weights_from_headers, config, headers, itemsize
-    from tensorfold.cuda.geometry import exl3_weights
     from tensorfold.cuda.exl3.format import parse_group
+    from tensorfold.cuda.geometry import exl3_weights
 
     entries = headers(model_dir)
     generic = _estimate_weights_from_headers(entries, exl3_weights)

@@ -93,7 +93,7 @@ class Config:
     eos_token_id: list[int]
 
     @classmethod
-    def from_dict(cls, config: dict[str, Any]) -> "Config":
+    def from_dict(cls, config: dict[str, Any]) -> Config:
         t = dict(config.get("text_config") or config)
         lin = t.get("linear_attn_config") or {}
         if int(t.get("n_group", 1)) != 1 or int(t.get("topk_group", 1)) != 1:

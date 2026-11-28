@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .weights import Config, Gemma4Weights, Layer, PREFIX, tensor_contract
+from .weights import PREFIX, Config, Gemma4Weights, Layer, tensor_contract
 
 CT_PREFIX = "model.language_model."
 CT_PARTS = ("weight_packed", "weight_scale", "weight_global_scale", "input_global_scale")
@@ -125,6 +125,7 @@ def _calibrations(reader, native: dict) -> dict[str, tuple[float, float, float]]
     activation dequant scale, original activation quantization multiplier).
     """
     import torch
+
     from tensorfold.cuda.nvfp4.format import calibration, native_calibration
 
     entries = []
@@ -163,14 +164,16 @@ def load(model_dir: str | Path, device: str = "cuda", *, vision: bool = False, s
          delta4_head: bool = False, delta4_reuse: int = 16) -> Gemma4Weights:
     """Load original CT payloads once, selecting calibrated FP4xFP4 on SM12.x."""
     import torch
+
     from tensorfold.checkpoint_metadata import read_config, read_json
     from tensorfold.cuda.direct_read import SafeTensors
     from tensorfold.cuda.nvfp4.checkpoint import available
     from tensorfold.cuda.nvfp4.linear import Fp4Linear
-    from tensorfold.tensor_file import checkpoint_path
     from tensorfold.families.qwen3_5.cuda.weights import Plain
-    from .nvfp4_experts import Workspace, load_experts
+    from tensorfold.tensor_file import checkpoint_path
+
     from .head import select_head
+    from .nvfp4_experts import Workspace, load_experts
 
     if type(delta4_head) is not bool:
         raise ValueError('delta4_head must be a bool')
@@ -253,7 +256,8 @@ def load(model_dir: str | Path, device: str = "cuda", *, vision: bool = False, s
             payloads[:] = [None, None]
             return result
         if delta4_head:
-            from tensorfold.cuda.b16_delta4 import pack, to_cuda, TransferStatus
+            from tensorfold.cuda.b16_delta4 import TransferStatus, pack, to_cuda
+
             from .head import Delta4Table
 
             # This new CPU-owned read never uploads or retains a raw GPU table.

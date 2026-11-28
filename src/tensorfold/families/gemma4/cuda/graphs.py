@@ -9,7 +9,7 @@ buffers, so a replay equals the eager forward's bits. Visual-block forwards stay
 from __future__ import annotations
 
 import gc
-from typing import Sequence
+from collections.abc import Sequence
 
 import torch
 

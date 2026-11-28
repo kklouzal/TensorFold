@@ -48,7 +48,8 @@ def tensor_units() -> bool:
 def load_lane_model(model_dir: Path, *, trust_model_code: bool = False) -> tuple[Any, Any]:
     """Load through mlx_lm; checkpoints that keep MTP tensors drop them before mlx_lm's sanitize."""
 
-    from tensorfold.families.model_code import authorize_model_code, load_mlx_model as load
+    from tensorfold.families.model_code import authorize_model_code
+    from tensorfold.families.model_code import load_mlx_model as load
 
     authorize_model_code(model_dir, trust_model_code=trust_model_code)
 
@@ -275,8 +276,15 @@ def kernel_version(model: Any) -> str:
         parts = [row_matmul.BACKEND.name, f"row_attention={row_forward.ROW_ATTENTION}",
                  *(path.read_text() for path in sorted(folder.glob("*.py")))]
         return "row-forward-" + hashlib.sha256("\n".join(parts).encode()).hexdigest()[:12]
-    from tensorfold.kernels.qwen.dense.v1 import (lane_attention, lane_fuse, lane_glue, lane_qmm, lane_widen,
-                                                  stream_attention, stream_gdn)
+    from tensorfold.kernels.qwen.dense.v1 import (
+        lane_attention,
+        lane_fuse,
+        lane_glue,
+        lane_qmm,
+        lane_widen,
+        stream_attention,
+        stream_gdn,
+    )
 
     sources = [lane_qmm._MAIN, lane_qmm._MAIN_TILED, *lane_widen.sources().values(), lane_qmm._XSUM,
                lane_attention._PARTIAL, *stream_attention.sources().values(), lane_attention._MERGE,

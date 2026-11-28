@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import Sequence
 
 import torch
 import torch.distributed as dist
 
-from .weights import Attention, Config, GDN, Layer, QLinear, Weights
+from .weights import GDN, Attention, Config, Layer, QLinear, Weights
 
 try:
     import triton

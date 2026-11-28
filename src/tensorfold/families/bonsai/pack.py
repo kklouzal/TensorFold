@@ -210,7 +210,7 @@ def _linear(weight: Any, scales: Any, biases: Any, form: str) -> Any:
     """The same weight values as g64 bf16 groups of the 2-bit or widened 4-bit codes, or the pack's g128 fp16 as is."""
 
     import mlx.core as mx
-    import mlx.nn as nn
+    from mlx import nn
 
     layer = nn.QuantizedLinear.__new__(nn.QuantizedLinear)
     nn.Module.__init__(layer)

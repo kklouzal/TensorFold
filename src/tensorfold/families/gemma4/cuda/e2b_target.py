@@ -183,10 +183,13 @@ class E2BTarget:
 
     def __init__(self, model_dir: Path, *, projection: str = "native", fuse_prompt_norms=False, tap_layers=None,
                  prompt_sdpa_gqa=False, attention_query_rows=2, full_static_cache=False):
+        from importlib.metadata import version
+
         import torch
         import transformers
-        from importlib.metadata import version
+
         from tensorfold.checkpoint_metadata import read_config
+
         from .e2b_runtime import require_runtime
 
         self.raw_config = read_config(model_dir)
@@ -209,10 +212,11 @@ class E2BTarget:
             raise ValueError("Gemma target hidden-state taps differ from the admitted EAGLE3 contract")
         require_runtime(torch, transformers.__version__, version("triton"))
         from transformers import Gemma4ForConditionalGeneration
-        from .e2b_policy import E2BBlasPolicy
-        from .e2b_rows import E2BRowLinear, E2BRowPolicy, install_row_linears
+
         from .e2b_attention import install_attention
         from .e2b_norm import install_row_norms
+        from .e2b_policy import E2BBlasPolicy
+        from .e2b_rows import E2BRowLinear, E2BRowPolicy, install_row_linears
 
         self.model = self.embedding_weight = self.head_weight = None
         self._collect_taps = False
@@ -357,6 +361,7 @@ class E2BTarget:
         Library allocator workspace also retains the shared CUDA memory reserve.
         """
         import torch
+
         from tensorfold.cuda.capacity import available_bytes
 
         transfer = sum(t.numel() * t.element_size() for t in model_inputs.values())
@@ -482,6 +487,7 @@ class E2BTarget:
         exceptional prompt chunk. No allocator-reuse credit or quota reset.
         """
         import torch
+
         from tensorfold.cuda.capacity import available_bytes
         total = state.position+rows
         attention = rows*total*self.config.heads*9

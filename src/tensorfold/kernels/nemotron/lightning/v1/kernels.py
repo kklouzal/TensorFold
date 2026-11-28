@@ -12,12 +12,12 @@ from tensorfold.kernels.inputs import ints, padded
 from tensorfold.kernels.nemotron.lightning.v1 import rows as row_kernels
 from tensorfold.kernels.nemotron.lightning.v1.sources import (
     _ADD_NORM,
-    _MIX_PLAIN,
-    _MIX_MOE,
-    _ROUTE,
+    _GROUP_NORM,
     _MAMBA_CONV,
     _MAMBA_SCAN,
-    _GROUP_NORM,
+    _MIX_MOE,
+    _MIX_PLAIN,
+    _ROUTE,
     _ROUTER,
 )
 
@@ -143,7 +143,7 @@ def router_logits(x: mx.array, gate_w: mx.array, *, simdgroups: int = 8) -> mx.a
 def _stack_linears(linears: list[Any], stacked: Any = None) -> tuple[Any, list[int]]:
     """One quantized linear for projections that read the same input; returns it and the split points."""
 
-    import mlx.nn as nn
+    from mlx import nn
 
     first = linears[0]
     created = stacked is None

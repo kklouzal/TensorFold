@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from collections.abc import Sequence
 
 import numpy as np
 import torch
@@ -27,7 +27,7 @@ class Cache:
         self.v = torch.empty_like(self.k)
         self.pos = 0
 
-    def view(self, rows: int = 0) -> "Cache":
+    def view(self, rows: int = 0) -> Cache:
         """The same buffers (rows below ``pos`` stay as they are), copied with room for ``rows`` slots if shorter."""
 
         other = object.__new__(Cache)
@@ -85,7 +85,7 @@ class Head:
 
     @torch.no_grad()
     def forward(self, cache: Cache, states: torch.Tensor, tokens: Sequence[int], p0: int,
-                staged: "Staged | None" = None) -> torch.Tensor:
+                staged: Staged | None = None) -> torch.Tensor:
         """Rows at positions [p0, p0 + n): each a (state at t, token t + 1) pair attending to slots below p0 and to each other; returns their normed outputs and writes their keys at [p0, p0 + n)."""
 
         c = self.w.config

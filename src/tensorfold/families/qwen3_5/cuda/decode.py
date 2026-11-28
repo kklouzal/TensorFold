@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import time
-from typing import Callable, Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 
 import torch
 
+from tensorfold.cuda.sampling import sample_rows
 from tensorfold.engine.exact_sampling import Sampling
 
 from .draft_tree import COPY_MIN_MATCH
 from .forward import State, _paths, commit, tree_forward
-from tensorfold.cuda.sampling import sample_rows
 from .weights import Weights
 
 

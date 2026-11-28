@@ -1,6 +1,6 @@
 """Metadata boundary for the original BF16 E4B Speculators EAGLE3 head."""
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 from tensorfold.checkpoint_metadata import read_json
 

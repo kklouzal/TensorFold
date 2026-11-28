@@ -22,7 +22,7 @@ def _ext():
 class KDAScratch:
     """Static window outputs and replay inputs, with optional views into shared storage so all layers can replay together."""
 
-    def __init__(self, rows: int, heads: int, device, parent: "KDAScratchSet | None" = None, index: int = 0) -> None:
+    def __init__(self, rows: int, heads: int, device, parent: KDAScratchSet | None = None, index: int = 0) -> None:
         if parent is None:
             self.out = torch.empty((rows, heads * DV), dtype=torch.bfloat16, device=device)
             self.k = torch.empty((rows, heads, DK), dtype=torch.float32, device=device)

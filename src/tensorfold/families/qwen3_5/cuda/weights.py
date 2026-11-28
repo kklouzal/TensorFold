@@ -139,7 +139,7 @@ class Config:
     rope_scale: float = 1.0   # YaRN's rotary amplitude (attention factor) on cos and sin; 1 under default RoPE
 
     @classmethod
-    def read(cls, model_dir: str | Path, *, eos_token_ids=None, rope=None) -> "Config":
+    def read(cls, model_dir: str | Path, *, eos_token_ids=None, rope=None) -> Config:
         """``rope``: a static YaRN policy (``--yarn-factor``) over a default checkpoint; a checkpoint that declares
         YaRN brings its own."""
         from tensorfold.checkpoint_metadata import read_config

@@ -9,25 +9,26 @@ qualification gate, not established by successful materialization.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import re
 import struct
 import threading
+from dataclasses import dataclass
+from pathlib import Path
 
 import torch
 from torch import nn
 
 from tensorfold.checkpoint_metadata import read_config, read_json
-from tensorfold.cleanup import rollback, raise_failures
+from tensorfold.cleanup import raise_failures, rollback
 from tensorfold.cuda.capacity import headers
-from tensorfold.cuda.direct_read import SafeTensors, DTYPES
+from tensorfold.cuda.direct_read import DTYPES, SafeTensors
 from tensorfold.cuda.nvfp4.format import LinearMetadata, config_block
-from tensorfold.tensor_file import checkpoint_path, _regular_stream, MAX_HEADER_BYTES
+from tensorfold.tensor_file import MAX_HEADER_BYTES, _regular_stream, checkpoint_path
+
 from ..dense_tensor_contract import text_tensor_contract
 from .dense_packed import PackedProjection, PackedProjectionSpec
 from .e2b_metadata import E2BConfig
@@ -82,8 +83,10 @@ def _native_skeleton(raw):
     from transformers import Gemma4Config, Gemma4ForConditionalGeneration
     from transformers.initialization import no_init_weights
     from transformers.models.gemma4.modeling_gemma4 import (
-        Gemma4TextRotaryEmbedding, Gemma4VisionRotaryEmbedding,
-        Gemma4AudioRelPositionalEncoding, Gemma4TextScaledWordEmbedding,
+        Gemma4AudioRelPositionalEncoding,
+        Gemma4TextRotaryEmbedding,
+        Gemma4TextScaledWordEmbedding,
+        Gemma4VisionRotaryEmbedding,
     )
     model = module = replacement = value = None
     try:
@@ -475,7 +478,9 @@ def load_dense_quantized(model_dir, *, device, prompt_policy, status=None) -> De
     inference implementation is qualified merely because all tensors were bound.
     """
     from importlib.metadata import version
+
     import transformers
+
     from .e2b_runtime import require_runtime
     if status is None:
         status = DenseLoadStatus()

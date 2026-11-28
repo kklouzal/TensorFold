@@ -82,7 +82,7 @@ class NemotronH:
     def _install_lane_matmul(self) -> None:
         """Route dense 4-bit projections and the head through row-exact lane_qmm on tensor-unit GPUs, regrouping weights in place."""
 
-        import mlx.nn as nn
+        from mlx import nn
 
         from tensorfold.kernels.nemotron.lightning.v1.kernels import tensor_units
         from tensorfold.kernels.qwen.dense.v1 import lane_qmm
@@ -125,8 +125,8 @@ class NemotronH:
 
         import mlx.core as mx
 
-        from tensorfold.engine.lane_engine import LaneEngine
         from tensorfold.engine.family_common import cache_arrays
+        from tensorfold.engine.lane_engine import LaneEngine
 
         copy = LaneEngine.copy_single_cache
         widest = int(widest or self.fused_rows)
@@ -167,8 +167,8 @@ class NemotronH:
 
         import mlx.core as mx
 
-        from tensorfold.engine.lane_engine import LaneEngine
         from tensorfold.engine.family_common import cache_arrays
+        from tensorfold.engine.lane_engine import LaneEngine
 
         copy = LaneEngine.copy_single_cache
         ids = self._check_tokens(tokenizer, 50)
@@ -195,7 +195,7 @@ class NemotronH:
         """Load vocabulary-head rows for draft_ids.txt; excluding tokens restricts drafts but cannot change verified output."""
 
         import mlx.core as mx
-        import mlx.nn as nn
+        from mlx import nn
 
         path = Path(__file__).with_name("draft_ids.txt")
         if not path.is_file():
@@ -244,12 +244,9 @@ class NemotronH:
         return self.model.layers
 
     def make_cache(self) -> list[Any]:
-        from mlx_lm.models.cache import KVCache
+        from mlx_lm.models.cache import ArraysCache, KVCache
 
         from tensorfold.engine.alternating_kv import AlternatingKVCache
-
-        from mlx_lm.models.cache import ArraysCache
-
         from tensorfold.families.nemotron_h.state_cache import RowStateCache
 
         # Alternate attention buffers while prior steps read them; retain Mamba rows for shared-forward commits.
@@ -534,7 +531,7 @@ class NemotronH:
 def _plain_matmuls(module: Any) -> None:
     """Route module and its quantized linears through MLX quantized matmul regardless of installed lane routing."""
 
-    import mlx.nn as nn
+    from mlx import nn
 
     items = [("", module), *module.named_modules()] if hasattr(module, "named_modules") else [("", module)]
     for _, item in items:
@@ -544,7 +541,7 @@ def _plain_matmuls(module: Any) -> None:
 
 def _mlx_quantized_linear_class() -> Any:
     import mlx.core as mx
-    import mlx.nn as nn
+    from mlx import nn
 
     class MLXQuantizedLinear(nn.QuantizedLinear):
         """``nn.QuantizedLinear`` through ``mx.quantized_matmul`` itself (MLX's own call)."""

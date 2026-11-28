@@ -11,7 +11,7 @@ import triton
 import triton.language as tl
 from transformers.models.gemma4.modeling_gemma4 import Gemma4TextAttention, apply_rotary_pos_emb
 
-from .attention import _online, _fold_step
+from .attention import _fold_step, _online
 
 CHUNK = 256
 

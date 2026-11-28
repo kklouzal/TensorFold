@@ -9,8 +9,8 @@ existing public efficient SDPA path and retains a native reference scope.
 """
 
 from contextlib import contextmanager
-from dataclasses import dataclass, field
 from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import torch
@@ -19,12 +19,13 @@ from torch import nn
 from tensorfold.checkpoint_metadata import read_json
 from tensorfold.cleanup import rollback
 from tensorfold.cuda.sampling import sample_rows
-from ..sparkulator_metadata import checked_headers, FILE_BYTES, FILE_SHA256, validate_global_gqa_torch
+
+from ..sparkulator_metadata import FILE_BYTES, FILE_SHA256, checked_headers, validate_global_gqa_torch
 from .assistant import _Chains
-from .dense_loader import DenseLoadStatus, _VerifiedTensors, _CONSTRUCTION
-from .sparkulator_bridge import SparkulatorState
-from .sparkulator_attention import install_spark_global_attention
 from .assistant_attention import assistant_native_reference
+from .dense_loader import _CONSTRUCTION, DenseLoadStatus, _VerifiedTensors
+from .sparkulator_attention import install_spark_global_attention
+from .sparkulator_bridge import SparkulatorState
 
 
 @dataclass(slots=True)
@@ -130,8 +131,8 @@ def _load(directory, cfg, inventory, device, status, *, global_gqa=False):
 
     if transformers.__version__ != "5.17.0":
         raise ValueError("Sparkulator baseline requires pinned Transformers5.17.0")
-    from transformers.models.gemma4.modeling_gemma4 import Gemma4TextRotaryEmbedding
     from transformers.initialization import no_init_weights
+    from transformers.models.gemma4.modeling_gemma4 import Gemma4TextRotaryEmbedding
 
     raw = read_json(directory, "config.json", required=True)
     native = deepcopy(raw)

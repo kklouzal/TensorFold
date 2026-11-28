@@ -19,16 +19,31 @@ import array
 import os
 import struct
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from tensorfold.cuda.geometry import DECODE_GAP_MS, group_target, layer_groups
 from tensorfold.engine.draft_acceptance import accepted_prefix as _accepted
 
-from .ops import (OP_ATTACH, OP_BATCH, OP_COPY, OP_DETACH, OP_DROP, OP_FORWARD, OP_GROW, OP_HRESTORE, OP_HSPILL,
-                  OP_LAYERS, OP_RESTORE, OP_SNAP, OP_STOP)
+from .ops import (
+    OP_ATTACH,
+    OP_BATCH,
+    OP_COPY,
+    OP_DETACH,
+    OP_DROP,
+    OP_FORWARD,
+    OP_GROW,
+    OP_HRESTORE,
+    OP_HSPILL,
+    OP_LAYERS,
+    OP_RESTORE,
+    OP_SNAP,
+    OP_STOP,
+)
 from .prefix import PrefixOwner
 from .prefix_host import BLOCK_BYTES, _to_slab
+
 F_LOGITS_LAST, F_APPEND, F_SCORE = 2, 4, 16
 STOP_SHIFT = 8                  # OP_FORWARD flags >> STOP_SHIFT: the layer a split prompt forward pauses at (0: all)
 SCORE_TOP = 20
@@ -54,12 +69,14 @@ class Gemma4SM70Engine:
                  keep_slots: int | None = None, prefix_host_bytes: int | None = None,
                  queue_timeout_s: float | None = None, kv_format: str = "fp16") -> None:
         import torch
+
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
         from tensorfold.token_metadata import resolve_eos
+
         from . import weights as W
-        from .target import Target, CHUNK, DECODE_ROWS, prompt_rows
-        from .graphs import Shape, MODE_SERIAL, MODE_ROUND, MODE_SERIAL_TAPS, buckets
+        from .graphs import MODE_ROUND, MODE_SERIAL, MODE_SERIAL_TAPS, Shape, buckets
+        from .target import CHUNK, DECODE_ROWS, Target, prompt_rows
 
         if tp != W.WORLD or not 0 <= rank < tp:
             raise ValueError("Gemma 4 SM70 serving requires --tp 8 (TP8 attention/dense, ETP4 experts)")
@@ -352,7 +369,7 @@ class Gemma4SM70Engine:
         """One stream's prompt chunk at ``start``; returns its gathered last-row logits, scores or None. A prompt
         chunk may pause after layer ``flags >> STOP_SHIFT`` (``_layers`` continues it; decode rounds run between):
         it then returns None. The pause changes no kernel or row, so the chunk's arithmetic is the same."""
-        from .target import Layout, DECODE_ROWS
+        from .target import DECODE_ROWS, Layout
         if self.part is not None:
             raise RuntimeError("a Gemma 4 prompt forward began while another one is paused")
         score = None
@@ -894,7 +911,9 @@ class Decoder(PrefixOwner):
         """Wait (GIL released) for the batch in flight; decide each live stream's tokens: [(stream, chosen | None)]
         (None: the request failed alone, its error set)."""
         import numpy as np
+
         from tensorfold.cuda.sampling import sample_rows
+
         from .graphs import MODE_ROUND
         e = self.e
         waited = time.perf_counter()

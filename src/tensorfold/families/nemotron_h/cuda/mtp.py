@@ -10,7 +10,9 @@ from tensorfold.families.qwen3_5.cuda import glue as base
 from tensorfold.families.qwen3_5.cuda.qmm_fast import tile, untile
 from tensorfold.families.qwen3_5.cuda.weights import QLinear
 
-from . import attention as A, glue as G, sampler as S
+from . import attention as A
+from . import glue as G
+from . import sampler as S
 from .engine import Engine
 
 MAX_CHAIN = 8

@@ -19,6 +19,7 @@ import os
 import torch
 
 from tensorfold.cuda.sm70.gemma4_native import extension
+
 from ..cuda.weights import TAP_LAYERS
 
 DECODE_ROWS = 16

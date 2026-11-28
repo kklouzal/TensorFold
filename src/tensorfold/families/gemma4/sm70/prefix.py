@@ -42,9 +42,8 @@ class Slot:
         """A new admission (every write is ordered on the one device stream: nothing to retire)."""
         self.slot_generation += 1
 
-    def copy_prefix(self, src: "Slot", n: int, mtp_len: int, **_ignored):
+    def copy_prefix(self, src: Slot, n: int, mtp_len: int, **_ignored):
         self.owner.e.announce(OP_COPY, src.index, self.index, n)
-        return None
 
     def __repr__(self) -> str:
         return f"Slot({self.index}, {self.capacity})"

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from tensorfold.families.qwen3_5.dflash_head import DFlashHead, DraftSlot
 
@@ -249,8 +250,8 @@ class Qwen35Family:
 
         import mlx.core as mx
 
-        from tensorfold.engine.lane_engine import LaneEngine
         from tensorfold.engine.family_common import cache_arrays
+        from tensorfold.engine.lane_engine import LaneEngine
 
         timed = max(int(timed), int(widest))
         vocab = int(self.core.embed_tokens["weight"].shape[0])   # ids past the table read whatever memory follows it

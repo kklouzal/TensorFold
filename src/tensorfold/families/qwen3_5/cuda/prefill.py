@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any
 
 import numpy as np
 import torch
@@ -14,10 +15,10 @@ from tensorfold.cuda.kernels import qmm as shared
 from tensorfold.cuda.kernels.prefill_attention import attention
 from tensorfold.cuda.nvfp4.checkpoint import native as checkpoint_native
 
-from . import glue
-from . import prefill_bf16, prefill_glue
+from . import glue, prefill_bf16, prefill_glue
 from .decode import clone_state
-from .forward import State, grow as _grow
+from .forward import State
+from .forward import grow as _grow
 from .qmm_fast import matmul, matmul_partial, tile
 from .weights import Plain, QLinear, Weights
 
@@ -289,7 +290,7 @@ def prefill_rows(w: Weights, items: list[tuple[Sequence[int], State, int]], *, t
             ys = []
             for st, part, (_, _, cut), (o, n) in zip(sts, parts, items, spans):
                 final = torch.empty_like(st.rec[i])
-                rows = lambda lo, hi: (q[lo:hi], k[lo:hi], v[lo:hi], g[lo:hi], beta[lo:hi])  # noqa: E731
+                rows = lambda lo, hi: (q[lo:hi], k[lo:hi], v[lo:hi], g[lo:hi], beta[lo:hi])
                 if part is None:
                     ys.append(deltanet.chain(*rows(o, o + n), st.rec[i], final))
                 else:                                      # two launches, one launch's bits: the state at the cut
