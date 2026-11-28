@@ -80,7 +80,7 @@ def test_a_template_that_drops_history_think_blocks_keeps_states_at_message_star
     tokenizers = pytest.importorskip("tokenizers")
     pytest.importorskip("jinja2")
     from tensorfold.cuda.markers import TemplateTokens, resume_points
-    from tensorfold.cuda.server import ChatTemplate
+    from tensorfold.cuda.chat_template import ChatTemplate
     from tensorfold.engine.prefill_plan import message_markers
 
     chars = [chr(c) for c in range(32, 127)] + ["\n"]                    # a token per character
