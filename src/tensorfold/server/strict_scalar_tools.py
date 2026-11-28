@@ -161,17 +161,6 @@ class Plan(xml.Plan):
     def reader(self):
         return Reader(self)
 
-    def parse(self, answer, *, max_calls=None):
-        reader = self.reader()
-        reader.read(answer, finished=True)
-        calls = reader.calls if max_calls is None else reader.calls[:max_calls]
-        return "".join(reader.text).strip(), calls or None
-
-    def content(self, answer, *, finished):
-        reader = self.reader()
-        reader.read(answer, finished=finished)
-        return "".join(reader.text)
-
 
 class Reader(xml.Reader):
     """Canonicalize only grammar-admitted top-level scalar value fragments."""

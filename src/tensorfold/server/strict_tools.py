@@ -1161,7 +1161,7 @@ class Plan:
     def parse(self, answer: str, *, max_calls: int | None = None) -> tuple[str, list[dict[str, Any]] | None]:
         """(content, calls) of a finished answer; an unfinished last call (the reply ran out) stays text."""
 
-        reader = Reader(self)
+        reader = self.reader()
         reader.read(answer, finished=True)
         calls = reader.calls if max_calls is None else reader.calls[:max_calls]
         return "".join(reader.text).strip(), calls or None
@@ -1169,7 +1169,7 @@ class Plan:
     def content(self, answer: str, *, finished: bool) -> str:
         """The text outside calls so far (a possible opener or an unfinished call held back while streaming)."""
 
-        reader = Reader(self)
+        reader = self.reader()
         reader.read(answer, finished=finished)
         return "".join(reader.text)
 
