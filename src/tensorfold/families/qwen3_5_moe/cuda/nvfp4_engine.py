@@ -205,7 +205,6 @@ class QwenNvfp4MoeEngine(Qwen27Engine):
                                              if draft_runtime is not None else 0) + self.rejection_workspace["device_bytes"],
                 device_reserve_bytes=cuda_reserve_bytes(total_bytes(torch)), allocation_size=allocate)
             self.expert_pool_plan["allocator"] = allocator
-            self.expert_layout = plan.receipt()
             if self.expert_pool_plan["replace_pool"]:
                 self.expert_cache.configure_before_use(self.expert_pool_plan["requested_pool_bytes"])
             print(f"[tensorfold] Qwen NVFP4 RAM experts: {self.expert_cache.gpu_bytes / 2**30:.2f} GiB, "
