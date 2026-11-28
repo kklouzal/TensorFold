@@ -423,15 +423,19 @@ class Scheduler:
             self._request_limit = limit
             self.submit = wrapped
 
+    def _require_runtime_control(self) -> None:
+        """Caller holds the publication lock: runtime controls need an open scheduler and a settled profile."""
+        if self._closing:
+            raise RuntimeError("CUDA scheduler is closing; runtime updates are rejected")
+        if self.serving_profiles is not None:
+            profile = self.serving_profiles.record()
+            if not profile["available"] or profile["pending"] is not None:
+                raise ValueError("execution controls require a ready serving profile with no pending structural transition")
+
     def request_runtime(self, publish: Callable[[], Any]) -> Any:
         """Publish a bounded host control and wake idle retained work without polling."""
         with self._state_lock:
-            if self._closing:
-                raise RuntimeError("CUDA scheduler is closing; runtime updates are rejected")
-            if self.serving_profiles is not None:
-                profile = self.serving_profiles.record()
-                if not profile["available"] or profile["pending"] is not None:
-                    raise ValueError("execution controls require a ready serving profile with no pending structural transition")
+            self._require_runtime_control()
             result = publish()
             self.waiting.wake()
             return result
@@ -446,12 +450,7 @@ class Scheduler:
                 or any(part in ("", ".", "..") for part in relative_name.split("/"))):
             raise ValueError("profile_manifest must be a relative file within the startup evidence directory")
         with self._state_lock:
-            if self._closing:
-                raise RuntimeError("CUDA scheduler is closing; runtime updates are rejected")
-            if self.serving_profiles is not None:
-                profile = self.serving_profiles.record()
-                if not profile["available"] or profile["pending"] is not None:
-                    raise ValueError("execution controls require a ready serving profile with no pending structural transition")
+            self._require_runtime_control()
             if getattr(self.decoder, "execution_manifest_installer", None) is None:
                 raise ValueError("execution profile verification was not enabled at startup")
             self._manifest_sequence += 1
@@ -1066,7 +1065,6 @@ class Scheduler:
                     self.held, self._media_held_wait = (stream, box), True
                     self.boxes.pop(id(stream), None)
                     break
-                box = self.boxes[id(stream)]
                 self._terminal(box, "error", exc, retired=self.serving_profiles is not None)
                 self.boxes.pop(id(stream), None)
                 continue
@@ -1465,11 +1463,10 @@ class Scheduler:
             # control accepted before close must run before worker retirement.
             hold_admission = self._execution_boundary()
             revision, entries = self.waiting.requests()
-            done = self._admit_fifo(entries, hold_admission=True) if hold_admission else self._admit_fifo(entries)
+            done = self._admit_fifo(entries, hold_admission=hold_admission)
             ran = False
             if self._serving_profile_available:
-                ran = (self._round_requests(done, only_runnable=True, hold_admission=True) if hold_admission
-                       else self._round_requests(done, only_runnable=True))
+                ran = self._round_requests(done, only_runnable=True, hold_admission=hold_admission)
             _current, waiting = self.waiting.requests()
             # A between-subruns claim has positively retired its backend and
             # retains only the logical caller's input credit. That caller may

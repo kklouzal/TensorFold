@@ -1936,9 +1936,7 @@ class App:
                     same = list(ids) == list(prepared.vision.token_ids)
                     if same:
                         extra["vision"] = prepared.vision
-                    elif getattr(self.vision, "is_media_runtime", False):
-                        extra["vision"] = self.vision.continued(prepared.vision, ids)
-                    elif callable(getattr(self.vision, "continued", None)):
+                    elif getattr(self.vision, "is_media_runtime", False) or callable(getattr(self.vision, "continued", None)):
                         extra["vision"] = self.vision.continued(prepared.vision, ids)
                     elif hasattr(self.vision.frontend, "continued"):
                         extra["vision"] = self.vision.frontend.continued(prepared.vision, ids)
