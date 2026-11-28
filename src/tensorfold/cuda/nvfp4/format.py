@@ -222,8 +222,7 @@ def e8m0(bits: np.ndarray) -> np.ndarray:
     return np.where(b == 255, np.float32(np.nan), np.ldexp(np.float32(1.0), b - 127).astype(np.float32))
 
 
-def dequant(scheme_name: str, weight: np.ndarray, scale: np.ndarray | None = None, global_scale: float = 1.0,
-            *, reciprocal_global: bool = False) -> np.ndarray:
+def dequant(scheme_name: str, weight: np.ndarray, scale: np.ndarray | None = None, global_scale: float = 1.0) -> np.ndarray:
     """[N, K] float32 of one stored weight: e2m1 pairs with e4m3 per 16 x global, e4m3 x scale (a tensor's or an
     output channel's), e4m3 x e8m0 per 32, or e4m3 x a 128x128 block's scale."""
 
@@ -231,8 +230,7 @@ def dequant(scheme_name: str, weight: np.ndarray, scale: np.ndarray | None = Non
         n, half = weight.shape
         codes = np.empty((n, 2 * half), dtype=np.uint8)
         codes[:, 0::2], codes[:, 1::2] = weight & 0xF, weight >> 4
-        g = 1.0 / global_scale if reciprocal_global else global_scale
-        return E2M1[codes] * np.repeat(e4m3(scale), 16, axis=1) * np.float32(g)
+        return E2M1[codes] * np.repeat(e4m3(scale), 16, axis=1) * np.float32(global_scale)
     if scheme_name == "fp8":
         return e4m3(weight) * np.float32(np.asarray(scale, dtype=np.float32).reshape(-1)[0])
     if scheme_name == "fp8channel":            # ``scale`` [N] or [N, 1]: one factor an output channel
