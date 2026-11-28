@@ -2018,7 +2018,6 @@ def _finalize_dynamic_http(catalog, record, core, materialized, scheduler, *,
     pool.metadata_wire_bytes = MAX_MESSAGE_BYTES
     pool.monitor_wire_bytes = shell_wire
     pool.snapshot_bound = lambda wire: (_json_tree_payload(wire, policy) + _json_copy_working(wire, policy))
-    pool.cache_max_bytes = cache
     pool.context_tokens = core["context"]
     pool.header_bound = headers["bound"]
     pool.header_payload_bytes = headers["payload_bytes"]
