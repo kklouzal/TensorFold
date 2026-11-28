@@ -654,6 +654,7 @@ class DS41Engine:
                 self._expert_proposal_lock = Lock()
                 self._expert_proposal = None
                 self._expert_refused = None
+                self._expert_events = {"proposed": 0, "committed": 0, "refused": 0, "superseded": 0}
                 options["worker_maintenance"] = self._expert_maintenance
                 self.expert_observer.publish_live = self._publish_expert_proposal
             self.scheduler = Scheduler(self.decoder, max_streams=slots, queue_timeout_s=queue_timeout_s, **options)
@@ -1171,6 +1172,11 @@ class DS41Engine:
             with self._expert_proposal_lock:
                 epoch, plan = proposal
                 if self._expert_refused != (epoch, plan.proposed):
+                    if self._expert_proposal is None:
+                        self._expert_events["proposed"] += 1
+                        moved = sum(len(step) for step in plan.rounds)
+                        print(f"[tensorfold] DeepSeek expert rebalance proposed from epoch {epoch}: "
+                              f"{moved} swaps in {len(plan.rounds)} rounds; waits for an idle batch", flush=True)
                     self._expert_proposal = proposal
 
         if not self._closed:
@@ -1194,6 +1200,8 @@ class DS41Engine:
             proposal, self._expert_proposal = self._expert_proposal, None
         epoch, plan = proposal
         if self.expert_live.epoch != epoch or self.expert_live.placement != plan.current:
+            with self._expert_proposal_lock:
+                self._expert_events["superseded"] += 1
             return False        # A previous successful application superseded this queued proposal.
 
         try:
@@ -1204,15 +1212,32 @@ class DS41Engine:
             except PeerRefusal as refusal:
                 with self._expert_proposal_lock:
                     self._expert_refused = (epoch, plan.proposed)
+                    self._expert_events["refused"] += 1
                 print(f"[tensorfold] {refusal}", flush=True)
             else:
                 if applied:
+                    with self._expert_proposal_lock:
+                        self._expert_events["committed"] += 1
                     print(f"[tensorfold] DeepSeek live expert placement epoch {self.expert_live.epoch} committed", flush=True)
             self.expert_observer.resume_after_placement()
         except BaseException as error:
             self.decoder.broken = error
             raise
         return False
+
+    def expert_balance_stats(self):
+        """Live expert-balance gate, imbalance and event counts for /stats; None when balancing is off."""
+        observer = getattr(self, "expert_observer", None)
+        if observer is None:
+            return None
+        report = observer.history.report(minimum_routes=observer.minimum_routes)
+        report["live"] = self.expert_live is not None
+        lock = getattr(self, "_expert_proposal_lock", None)
+        if lock is not None:
+            with lock:
+                report["pending"] = self._expert_proposal is not None
+                report["events"] = dict(self._expert_events)
+        return report
 
     def recapture_expert_graphs(self):
         """Rebuild the same optional decode catalogue while scheduler admission is held."""

@@ -125,6 +125,9 @@ def snapshot(app: Any, *, server: Any = None,
         if credit is not None:
             credit(draft_stats)
         result["dspark"] = draft_stats
+    balance = getattr(engine, "expert_balance_stats", None)
+    if balance is not None and (record := balance()) is not None:
+        result["expert_balance"] = record
     pool = getattr(app, "host_payload_pool", None)
     if pool is not None:
         # Bounded scalar record: capacity, reserved/high-water bytes, owners and both wait queues.

@@ -378,8 +378,21 @@ development defaults sample one in 64 forwards on average and use 262,144
 observed routes per phase and layer as the half-life. Use the corresponding
 `--expert-balance-sample-every` and `--expert-balance-half-life` options for
 controlled qualification. Startup warm-up and graph padding are excluded.
-When both phases have enough fresh observations, the scheduler can apply
-eligible proposals in the running server. It stores the committed placement and rolling history in
+Proposals use one objective per layer: each phase's load is normalized, then
+decode is weighted three times prefill (`DECODE_WEIGHT`), because a layer has a
+single expert layout and decode, including DSpark verification, is where an
+overloaded EP group stalls every active stream. The planner makes greedy
+cross-group swaps and moves a layer only when its busiest group falls by at
+least 2% of the mean group load (`MIN_GAIN`), so sampling noise does not swap
+experts back and forth. A proposal needs at least one half-life of routes
+(prefill plus decode, in the least observed layer) since the last committed
+placement, and at least one hour of wall time since that commit. Both counts
+persist in the sidecar, so restarts never reset them; version 1 and 2 sidecars
+count all saved routes toward the first proposal. When a proposal is eligible,
+the scheduler can apply it in the running server and logs the proposal and the
+commit. `/stats` reports `expert_balance`: epoch, gate progress, prefill,
+decode and objective imbalance (busiest group over the mean, per-layer mean and
+worst) and proposal, commit and refusal counts. It stores the committed placement and rolling history in
 `expert-balance-etpN.json` in the model directory, where `N` is the expert
 tensor-parallel degree. A restart loads that placement before the workers
 load the expert weights or capture graphs. For a read-only model mount, use

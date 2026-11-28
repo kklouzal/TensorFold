@@ -15,21 +15,21 @@ def state(path, *, checkpoint="fixture", etp=4, current=None):
                               half_life_routes=4, current=current)
 
 
-def test_history_resume_requires_fresh_routes_in_both_phases(tmp_path):
+def test_saved_routes_count_toward_the_gate_across_restarts(tmp_path):
     history = state(tmp_path / "expert-load.json")
     initial = history.path.read_bytes()
     assert history.record((((4, 4, 0, 0),), ((0, 0, 0, 0),)))
     assert history.path.read_bytes() == initial
-    assert history.live_recommendation(minimum_routes=4) is None
+    assert history.live_recommendation(minimum_routes=12) is None
     history.flush()
     history.close()
     resumed = state(history.path)
     assert resumed.snapshot() == history.snapshot()
     assert resumed.snapshot()[1] == ((8,), (0,))
-    assert resumed.record((((0, 0, 0, 0),), ((4, 4, 0, 0),)))
-    assert resumed.live_recommendation(minimum_routes=4) is None
-    assert resumed.record((((4, 4, 0, 0),), ((0, 0, 0, 0),)))
-    epoch, plan = resumed.live_recommendation(minimum_routes=4)
+    assert resumed.live_recommendation(minimum_routes=12) is None
+    # Decode routes after the restart add to the prefill routes saved before it.
+    assert resumed.record((((0, 0, 0, 0),), ((4, 0, 0, 0),)))
+    epoch, plan = resumed.live_recommendation(minimum_routes=12)
     assert resumed.placement_snapshot() == (epoch, plan.current) == (0, ((0, 1, 2, 3),))
     assert plan.proposed != plan.current
     resumed.flush()
@@ -130,10 +130,13 @@ def test_live_open_migrates_v1_loads_and_exposures_without_selecting_old_proposa
     live = state(path)
     assert live.snapshot() == ((((0.5, 0.5, 0, 0),), ((0.5, 0.5, 0, 0),)), ((8,), (8,)))
     assert live.placement_snapshot() == (0, ((0, 1, 2, 3),))
-    assert live.live_recommendation(minimum_routes=4) is None
+    # Migrated routes count as fresh; the advisory map is never selected.
+    epoch, plan = live.live_recommendation(minimum_routes=4)
+    assert (epoch, plan.current) == (0, ((0, 1, 2, 3),))
     assert advisory.read_bytes() == prior_advisory
     saved = json.loads(path.read_bytes())
-    assert saved == {**before, "version": 2, "epoch": 0, "placement": [[0, 1, 2, 3]]}
+    assert saved == {**before, "version": 3, "epoch": 0, "placement": [[0, 1, 2, 3]],
+                     "basis": [[0], [0]], "committed_at": None}
     live.close()
 
 
@@ -162,6 +165,17 @@ def test_live_commit_is_epoch_bound_and_resumes_exact_placement(tmp_path):
         live.commit_live_placement(proposal, expected_epoch=epoch)
     assert path.read_bytes() == saved
     assert live.live_recommendation(minimum_routes=4) is None
+    # New routes after a commit must also wait out the rebalance interval.
+    crowded = tuple(4 if expert in proposal.proposed[0][:2] else 0 for expert in range(4))
+    live.record(((crowded,), (crowded,)))
+    committed_at = json.loads(path.read_bytes())["committed_at"]
+    interval = expert_balance_state.MIN_REBALANCE_INTERVAL_S
+    assert live.live_recommendation(minimum_routes=4, now=committed_at + interval - 1) is None
+    assert live.live_recommendation(minimum_routes=4, now=committed_at + interval) is not None
+    report = live.report(minimum_routes=4)
+    assert report["epoch"] == 1 and report["routes_since_commit"] == 16
+    expected_loads = live.snapshot()
+    live.flush()
     live.close()
 
     with pytest.raises(ValueError, match="conflicts with the committed epoch"):
