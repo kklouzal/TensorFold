@@ -35,21 +35,6 @@ else:
 
 
 @jit
-def fp8_e4m3fn_bits_to_fp32(bits):
-    """Decode E4M3FN bytes using scalar arithmetic available on SM70."""
-    value_bits = bits.to(tl.int32)
-    sign = tl.where((value_bits & 0x80) != 0, -1.0, 1.0)
-    exponent = (value_bits >> 3) & 0x0F
-    mantissa = value_bits & 0x07
-    subnormal = mantissa.to(tl.float32) * (2.0**-9)
-    normal = (1.0 + mantissa.to(tl.float32) * 0.125) * tl.exp2(
-        exponent.to(tl.float32) - 7.0
-    )
-    decoded = tl.where(exponent == 0, subnormal, normal) * sign
-    return tl.where((exponent == 15) & (mantissa == 7), float("nan"), decoded)
-
-
-@jit
 def fp8_e4m3fn_bits_to_fp32_bitcast(bits):
     """Decode E4M3FN bytes by constructing exact IEEE FP32 normal values."""
     value_bits = bits.to(tl.int32)

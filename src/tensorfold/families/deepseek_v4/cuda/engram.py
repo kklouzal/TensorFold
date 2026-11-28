@@ -37,7 +37,6 @@ from .kernels.triton_utils import jit, tl
 ROW_BYTES = 144
 ROW_VALUES = 256
 HEADS = 24                    # hashed rows per token per table
-KVALUES = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)   # kvalues_iq4nl (the kernel's where-tree)
 _CHUNK = 256 << 20
 _REGISTER_PORTABLE, _REGISTER_MAPPED, _REGISTER_READ_ONLY = 1, 2, 8
 

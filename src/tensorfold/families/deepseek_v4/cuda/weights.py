@@ -34,10 +34,8 @@ ETP = 4                                  # default expert tensor-parallel ranks 
 EXPERT_TP_SIZES = (1, 2, ETP)
 WORLD = TP
 EXPERT_TYPES = (16, 17, 29)              # IQ2_XXS, IQ2_XS, IQ1_M
-DENSE_TYPES = (8, 13)                    # Q8_0, Q5_K
 IQ4_NL = 20
 ENGRAM_TABLE = "per_layer_token_embd.weight"
-ENGRAM_ROW_BYTES = 144                   # 256 IQ4_NL values
 
 
 def checked_etp(degree: int | None) -> int:
