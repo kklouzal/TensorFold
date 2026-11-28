@@ -251,24 +251,33 @@ class FixedVerifyOwner:
     """
 
     def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = ()):
-        if not shape.depth:
-            raise ValueError("fixed DSpark verification needs a positive depth")
         self.shape = shape
-        self.bucket, self.depth, self.head = shape.bucket, shape.depth, shape.head
         self.shapes = (*narrower, shape)
+        if any(not s.depth for s in self.shapes):
+            raise ValueError("fixed DSpark verification needs a positive depth")
+        # Each vector width has its own depth (the stream-count schedule); widths are consecutive from one.
         if narrower and (tuple(s.bucket for s in self.shapes) != tuple(range(1, shape.bucket + 1))
                          or any(s.spec is not shape.spec or s.head is not shape.head
-                                or s.depth != shape.depth or s.index_context != shape.index_context
-                                for s in narrower)):
+                                or s.index_context != shape.index_context for s in narrower)):
             raise ValueError("DSpark catalogue requires consecutive widths and shared device state")
+        self.bucket, self.head = shape.bucket, shape.head
+        self.depth = max(s.depth for s in self.shapes)        # the deepest vector: draft room and context checks
         self.next_sequence = 0
         self.pending: tuple[int, tuple[int, ...]] | None = None
+        self._pending_rows = 0
         self._host_slots = np.full(shape.bucket, shape.scratch, dtype=np.int32)
         self._host_counts = np.full(shape.bucket, -1, dtype=np.int64)
         self._slots = torch.from_numpy(self._host_slots).to(shape.target.device, copy=True)
         self._counts = torch.from_numpy(self._host_counts).to(shape.target.device, copy=True)
         # Warm the separately aligned serving ABI with no live destination.
         shape.spec.commit(self._slots, self._counts)
+
+    def _shape_for(self, count: int) -> SpecShape:
+        return self.shapes[count - 1] if len(self.shapes) > 1 else self.shape
+
+    def depth_for(self, count: int) -> int:
+        """Drafts per stream in a vector of ``count`` streams."""
+        return self._shape_for(count).depth
 
     def release_graphs(self) -> None:
         """Release drained captures while retaining per-slot draft context."""
@@ -291,15 +300,16 @@ class FixedVerifyOwner:
                 or not 1 <= count <= self.bucket
                 or any(type(entry) is not VerifyEntry or entry.pending is not None for entry in entries)):
             raise ValueError("invalid fixed DSpark verify sequence or owner count")
-        shape = self.shapes[count - 1] if len(self.shapes) > 1 else self.shape
+        shape = self._shape_for(count)
         output = shape.run(entries)
         self.pending = sequence, tuple(entry.slot for entry in entries)
+        self._pending_rows = shape.rows
         self.next_sequence += 1
         return output
 
     def commit_batch(self, sequence: int, decisions: tuple[tuple[int, int], ...]) -> None:
         if (self.pending is None or type(sequence) is not int or len(decisions) != len(self.pending[1])
-                or any(type(slot) is not int or type(count) is not int or not 0 <= count <= self.shape.rows
+                or any(type(slot) is not int or type(count) is not int or not 0 <= count <= self._pending_rows
                        for slot, count in decisions)):
             raise ValueError("invalid fixed DSpark commit owners or consumed counts")
         slots, counts = zip(*decisions, strict=True)

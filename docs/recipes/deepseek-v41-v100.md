@@ -163,35 +163,47 @@ Long prefill bounds the per-head index score allocation by splitting the key
 range. The combined score plane still covers the whole range so hierarchical
 candidate selection and Top-K ordering use the same inputs.
 
-### Experimental DSpark D3 at native context
+### Experimental DSpark at native context
 
 On the full-window RotorQuant Q4 profile at TP8/ETP4, replace `--no-drafts`
-with `--draft-method dspark --drafter /models/ds41-dspark-1017 --mtp-drafts 3`.
-Use the local 1017 FT bundle with its `official` and `ft` directories. Greedy
-and positive-temperature requests both draft. Launch with
-`--temperature 1.0 --top-p 0.95` to serve omitted-temperature requests with
-the reported coding-agent settings. The experimental path targets one to
-three decoding streams. Check the funded lane count and configured depth in
-`/v1/stats`.
+with `--draft-method dspark --drafter /models/ds41-dspark-1017 --mtp-drafts 5`
+(or omit `--mtp-drafts`). Use the local 1017 FT bundle with its `official` and
+`ft` directories. Greedy and positive-temperature requests both draft. Launch
+with `--temperature 1.0 --top-p 0.95` to serve omitted-temperature requests
+with the reported coding-agent settings. Check the funded lane count and the
+deepest configured depth in `/v1/stats`.
+
+Draft streams verify in one vector of up to five streams. The depth follows
+the number of streams in the vector: 5 drafts for one stream, 4 for two, 3 for
+three, 2 for four and 1 for five, so a vector verifies about ten to twelve
+rows. The head's forward always computes five rows; the schedule spends them
+when few streams share a vector. `--mtp-drafts` accepts only the deepest
+value, 5. When more than five streams are decoding, five draft at depth 1 and
+the others decode in that turn's ordinary batch. Foreground streams take the
+vector first, then streams whose draft window is current. Each vector width
+is a separately captured graph, five in all, which the full-window plan funds
+before it sizes the KV pool. With fewer than five funded lanes the drafter is
+refused.
+
 The `dspark.verify_rounds_by_active` counters count committed verification
-rounds by the number of active requests in the vector. Greedy structured output
-and strict tool calls apply the reply grammar to the target's verification rows.
-Image requests draft as well. When a prompt's last 128 positions include image
-span rows, the drafter's window holds their layer 37-39 taps like text rows.
-Whether the FT drafter's acceptance holds after images awaits measurement.
-Draft streams verify in one vector of up to three streams. When more streams
-are decoding, three of them draft and the others decode in that turn's
-ordinary batch. Foreground streams take the vector first, then streams whose
-draft window is current. Ordinary decode writes no draft ring rows, so a
-stream that drafts again after ordinary rounds restarts its window at its
-anchor. Its first proposals see only the query rows, and the window refills
-as each verification inserts its rows. This changes proposal quality only:
-verification still decides every emitted token. Background requests draft
-too. A yielded background request replays with target-only decoding, and
-because verification emits the serial decoder's tokens, the replay
-reproduces them. These policies (drafting three of four or more streams,
-restarting windows, background drafting) await an eight-GPU measurement
-against the previous all-ordinary policy above three streams.
+rounds by the number of streams in the vector. `dspark.accepted_by_active`
+lists, for each vector width, how many streams kept exactly k of their drafts
+(k = 0 up to that width's depth). Greedy structured output and strict tool
+calls apply the reply grammar to the target's verification rows.
+
+Ordinary decode writes no draft ring rows, so a stream that drafts again after
+ordinary rounds restarts its window at its anchor. Its first proposals see
+only the query rows, and the window refills as each verification inserts its
+rows. This changes proposal quality only: verification still decides every
+emitted token. Background requests draft too. A yielded background request
+replays with target-only decoding, and because verification emits the serial
+decoder's tokens, the replay reproduces them. Image requests draft as well.
+When a prompt's last 128 positions include image span rows, the drafter's
+window holds their layer 37-39 taps like text rows. These policies (the depth
+schedule, drafting with more than one vector of streams, restarted windows,
+background and image drafting) await an eight-GPU measurement against the
+previous policy: depth 3 for up to three streams, and ordinary decode for
+every stream above three.
 
 Sampled verification is coupled to serial decoding. Each verification row
 draws the target's own keyed token, using the serial sampler's seed, position
@@ -555,7 +567,7 @@ prefill, sustained mixed traffic and resize latency remain unmeasured.
 
 On eight 32 GiB V100s at 185 W, source `dc9f220a` on image `67b43e682057`
 served the 1017 checkpoint with TP8/ETP4, RotorQuant Q4, native 1,048,576-token
-context, `--kv-full-windows auto`, DSpark D3, `--vision` and `--vision-max-images 0`.
+context, `--kv-full-windows auto`, DSpark D3 (the previous fixed-depth policy), `--vision` and `--vision-max-images 0`.
 Startup funded seven full windows in a pool of 122,977 64-token pages.
 A ten-image request expanded to 3,850 prompt tokens and correctly identified
 its last image. A twelve-image request above 4,096 visual tokens was refused.

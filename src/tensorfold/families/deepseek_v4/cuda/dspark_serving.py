@@ -26,11 +26,12 @@ def prepare_128k_verifier(engine, weights: dw.DSparkWeights, *, bucket: int, dep
     if (type(bucket) is not int or not 1 <= bucket <= min(3, engine.streams)
             or type(depth) is not int or not 1 <= depth <= dw.BLOCK):
         raise ValueError("DSpark preparation requires an explicit supported bucket and depth")
-    return prepare_verifier(engine, weights, (bucket,), depth)
+    return prepare_verifier(engine, weights, ((bucket, depth),))
 
 
-def prepare_verifier(engine, weights: dw.DSparkWeights, buckets: tuple[int, ...], depth: int):
-    """Construct the shared head and rollback owner before capture and admission."""
+def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int, int], ...]):
+    """Construct the shared head and rollback owner before capture and admission; ``shapes``: (vector width,
+    drafts per stream) for consecutive widths from one."""
     from .dspark_graph import FixedVerifyOwner, SpecShape
     from .dspark_head import DSparkHead
     from .speculation import Speculation
@@ -49,7 +50,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, buckets: tuple[int, ...]
                      vocab_first=vocab_first, target_embed=target.embed, window_rope=target.window_rope)
     spec = Speculation(target)
     shapes = tuple(SpecShape(engine, head, spec, bucket, depth, engine.context, use_prepared_embedding=True)
-                   for bucket in buckets)
+                   for bucket, depth in shapes)
     if len(shapes) == 1:
         return FixedVerifyOwner(shapes[0])
     return FixedVerifyOwner(shapes[-1], narrower=shapes[:-1])

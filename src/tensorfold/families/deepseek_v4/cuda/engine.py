@@ -58,7 +58,10 @@ RESERVE = 3 << 30          # bytes left free per rank for prompt transients, aft
 H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 40 << 20 # decode graph memory per captured bucket (sizing bound; measured ~30 MiB)
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool (measured ~40 MiB)
-DRAFT_BUCKETS = (1, 2, 3)
+# DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
+# Above five decoding streams, five draft at depth one and the rest decode ordinarily.
+DRAFT_DEPTHS = (5, 4, 3, 2, 1)
+DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
 # Keep the catalogue independent of shape_keys so edits use the generic allowance
 # until requalified. See docs/recipes/deepseek-v41-v100.md.
@@ -117,8 +120,10 @@ class DS41Engine:
             raise ValueError("DeepSeek-V4.1 supports only --kv-full-windows auto in CUDA serving")
         full_windows_auto = kv_full_windows == "auto"
         if ((draft_root is None) != (draft_depth is None)
-                or draft_depth is not None and (type(draft_depth) is not int or draft_depth != 3 or not full_windows_auto)):
-            raise ValueError("DeepSeek DSpark requires an FT bundle and depth 3 with --kv-full-windows auto")
+                or draft_depth is not None and (type(draft_depth) is not int or draft_depth != max(DRAFT_DEPTHS)
+                                                or not full_windows_auto)):
+            raise ValueError("DeepSeek DSpark requires an FT bundle, its stream-count depth schedule (deepest "
+                             f"{max(DRAFT_DEPTHS)}) and --kv-full-windows auto")
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
@@ -501,8 +506,8 @@ class DS41Engine:
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
 
-            draft_budget = dict(draft_graph_bytes=len(DRAFT_BUCKETS) * (GRAPH_BYTES + GRAPH_EACH_BYTES),
-                                draft_state_bytes=draft_state, min_lanes=DRAFT_BUCKETS[-1])
+            draft_budget = dict(draft_graph_bytes=len(DRAFT_SHAPES) * (GRAPH_BYTES + GRAPH_EACH_BYTES),
+                                draft_state_bytes=draft_state, min_lanes=len(DRAFT_SHAPES))
         if full_windows_auto:
             from .prefix import full_window_plan
 
@@ -597,7 +602,7 @@ class DS41Engine:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, DRAFT_BUCKETS, draft_depth)
+                self._draft_verify = prepare_verifier(self, draft_weights, DRAFT_SHAPES)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
@@ -1055,9 +1060,9 @@ class DS41Engine:
             output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, noise=noise.get(i))
                                                            for i, row in enumerate(rows)))
             if d:
-                output = self._sample_draft_rows(output, rows, d, ids[count * width:], verifier.depth + 1)
+                output = self._sample_draft_rows(output, rows, d, ids[count * width:], verifier.depth_for(count) + 1)
             if c:
-                width = verifier.depth + 1
+                width = verifier.depth_for(count) + 1
                 if c == (1 << count) - 1:
                     local = output.local_logits[:count * width]
                 else:
@@ -1238,7 +1243,7 @@ class DS41Engine:
         spare = torch.cuda.mem_get_info()[0]
         used = before - spare - state
         if used > self._draft_graph_budget or spare < prompt_reserve:
-            raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: B1/B2/B3 captures took {used >> 20} MiB "
+            raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
                                f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "
                                f"{prompt_reserve >> 20} MiB required for prompt transients")
 
@@ -2052,7 +2057,10 @@ class FixedDraftDecoder(Decoder):
 
     def __init__(self, engine):
         super().__init__(engine)
-        self.verify_rounds_by_active = [0] * (engine._draft_verify.bucket + 1)
+        owner = engine._draft_verify
+        self.verify_rounds_by_active = [0] * (owner.bucket + 1)
+        # [width][k]: streams in vectors of ``width`` streams whose first k drafts were accepted (k <= that depth)
+        self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
         self._draft_round_ms = None
 
     def _admitted(self, s):
@@ -2194,7 +2202,7 @@ class FixedDraftDecoder(Decoder):
 
         e = self.e
         owner = e._draft_verify
-        sequence, depth = owner.next_sequence, owner.depth
+        sequence, depth = owner.next_sequence, owner.depth_for(len(entries))
         count, width = len(entries), depth + 1
         # Lanes whose grammar (if any) is idle at the anchor choose on the device: sampled lanes draw keyed tokens
         # (``device_sampling``), greedy lanes read the compact packet. Lanes with an active grammar and other
@@ -2250,12 +2258,18 @@ class FixedDraftDecoder(Decoder):
                    ids=(value for (slot, _, _), (chosen, _) in zip(entries, resolved, strict=True)
                         for value in (slot, len(chosen) if chosen is not None else 0)))
         self.verify_rounds_by_active[count] += 1
+        histogram = getattr(self, "accepted_by_active", None)
 
         finished = []
         for s, (chosen, error), drafts in zip(live, resolved, proposals, strict=True):
             if chosen is None:
                 s.error, s.done, s.finished = error, True, time.perf_counter()
             else:
+                if histogram is not None:
+                    kept = 0
+                    while kept < min(len(chosen), depth) and chosen[kept] == drafts[kept]:
+                        kept += 1
+                    histogram[count][kept] += 1
                 if len(chosen) <= depth and chosen[-1] == drafts[len(chosen) - 1]:
                     s.accepted += 1
                 s.counted(width)

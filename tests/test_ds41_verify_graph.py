@@ -457,7 +457,8 @@ def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
     def engine(rank):
         owner = DS41Engine.__new__(DS41Engine)
         owner.rank, owner.world, owner.part = rank, 8, None
-        owner._draft_verify = SimpleNamespace(bucket=3, depth=3, pending=None, verify_batch=verify)
+        owner._draft_verify = SimpleNamespace(bucket=3, depth=3, depth_for=lambda _count: 3, pending=None,
+                                              verify_batch=verify)
         owner.pipes = SimpleNamespace(send=frames.append)
         owner.coll = SimpleNamespace(gather=gather)
         return owner
@@ -504,6 +505,7 @@ def test_fixed_scheduler_cancels_a_lane_and_publishes_only_after_commit():
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.eos = (99,)
     decoder.verify_rounds_by_active = [0] * 4
+    decoder.accepted_by_active = [[], [0] * 4, [0] * 4, [0] * 4]
     sent, emitted = [], []
     cancel = Event()
     first = Stream([1] * 10, 3, cancel=Event(), out=[5],
@@ -525,7 +527,8 @@ def test_fixed_scheduler_cancels_a_lane_and_publishes_only_after_commit():
             cancel.set()
             return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [12, 13, 14]]))
 
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=7, depth=3, bucket=3), context=32,
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=7, depth=3, bucket=3,
+                                                                depth_for=lambda _count: 3), context=32,
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     lanes = [first, second]
@@ -537,6 +540,7 @@ def test_fixed_scheduler_cancels_a_lane_and_publishes_only_after_commit():
     assert emitted == [(OP_DRAFT_COMMIT_BATCH, [10, 11])]
     assert (first.drafted, first.accepted, second.drafted) == (3, 2, 0)
     assert decoder.verify_rounds_by_active == [0, 0, 1, 0]
+    assert decoder.accepted_by_active[2] == [0, 0, 1, 0]      # the live lane kept two drafts; the cancelled one none
 
 
 def test_strict_dsml_speculation_masks_only_reachable_rows_and_commits_selected_tokens():
@@ -644,7 +648,8 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
             )
 
     monkeypatch.setattr(serving, "decide_constrained", decision)
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=5, depth=3), announce=announce)
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=5, depth=3, depth_for=lambda _count: 3),
+                                announce=announce)
     assert decoder._fixed_round(streams, [(0, 10, 5), (1, 10, 6), (2, 10, 7)]) == streams
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 5, 3, 0b101, (0, 10, 5, 1, 10, 6, 2, 10, 7)),
                     (OP_DRAFT_COMMIT_BATCH, 5, 3, 0, (0, 1, 1, 1, 2, 0))]
@@ -808,6 +813,30 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
     assert decoder.round() == [cancelled]
     assert calls == ["drain", ("ordinary_time", 2, 10), ("emit", [12]), "finish_prompt", "verify", "launch", "fill"]
     assert joining.draft_seed and cancelled.done and decoder._draft_round_ms is None
+
+
+def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_width():
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, VerifyEntry
+    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_DEPTHS, DRAFT_SHAPES
+
+    assert DRAFT_SHAPES == ((1, 5), (2, 4), (3, 3), (4, 2), (5, 1))
+    spec, head, ran, committed = SimpleNamespace(commit=lambda *_: None), object(), [], []
+    shapes = [SimpleNamespace(bucket=b, depth=d, rows=d + 1, spec=spec, head=head, index_context=64, scratch=7,
+                              target=SimpleNamespace(device=torch.device("cpu")),
+                              run=lambda entries, b=b: ran.append((b, len(entries))) or "output",
+                              commit_checked=lambda slots, counts: committed.append(counts[:2].tolist()))
+              for b, d in DRAFT_SHAPES]
+    owner = FixedVerifyOwner(shapes[-1], narrower=tuple(shapes[:-1]))
+    assert owner.bucket == 5 and owner.depth == max(DRAFT_DEPTHS) == 5
+    assert [owner.depth_for(width) for width in range(1, 6)] == list(DRAFT_DEPTHS)
+    entries = (VerifyEntry(0, 10, 1), VerifyEntry(1, 20, 2))
+    assert owner.verify_batch(0, entries) == "output" and ran == [(2, 2)]
+    with pytest.raises(ValueError, match="consumed counts"):
+        owner.commit_batch(0, ((0, 6), (1, 1)))            # a width-two vector verifies five rows per stream
+    owner.commit_batch(0, ((0, 5), (1, 1)))
+    assert committed == [[5, 1]] and owner.pending is None
+    with pytest.raises(ValueError, match="consecutive widths"):
+        FixedVerifyOwner(shapes[-1], narrower=(shapes[0], shapes[2]))
 
 
 def test_a_full_verify_vector_drafts_three_streams_and_the_others_resume_later():
@@ -1190,7 +1219,8 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
             return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [4, 4, 2]]),
                                    sampled=torch.tensor([4, 4, 9, 3]))
 
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=4, depth=3, bucket=3), context=64,
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=4, depth=3, bucket=3,
+                                                                depth_for=lambda _count: 3), context=64,
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     lanes = [greedy, sampled]

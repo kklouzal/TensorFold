@@ -1674,7 +1674,7 @@ Long-context and strict-tool decode (2026-11-28): at C1, sampled DSpark decode
 measured 85.0 tok/s at 4K and 77.7 at 1M context (base 83.8 and 64.7), and
 single-row decode measured 62.0 tok/s at 1M. Strict-tool requests no longer
 take the host sampling path while their grammar is idle; one measured 30.7 to
-112.5 tok/s. See the [DeepSeek recipe](docs/recipes/deepseek-v41-v100.md#experimental-dspark-d3-at-native-context).
+112.5 tok/s. See the [DeepSeek recipe](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context).
 
 The SM70 target follows the checkpoint's hierarchical decoder indexer.
 Layer 20 publishes candidate blocks for later reindexing layers. Source
@@ -1692,16 +1692,19 @@ engine completed a full history and the live API passed context and short
 streaming checks. [Native-context profile](docs/recipes/deepseek-v41-v100.md#experimental-native-context-window-funding)
 
 The same full-window profile supports the TP8 vision tower. The planner
-sizes the pool after loading the tower and drafter. Experimental D3 DSpark
-remains available for eligible greedy and sampled text requests, including
-grammar-constrained output and background requests. With more than three
-decoding streams, three draft (foreground first) and the rest decode
-ordinarily. A stream that decoded ordinarily drafts again when it regains a seat,
-with a restarted draft window. Requests with image input draft too. The
-eight-GPU measurement of this policy is pending. The eight-V100 vision deployment
+sizes the pool after loading the tower and drafter. Experimental DSpark
+remains available for eligible greedy and sampled requests, including
+grammar-constrained output, background requests and image input. Up to five
+streams share one verify vector, with the depth set by how many share it
+(5, 4, 3, 2, 1 drafts for one to five streams; `--mtp-drafts 5` or omitted).
+Above five decoding streams, five draft at depth 1 (foreground first) and the
+rest decode ordinarily. A stream that decoded ordinarily drafts again when it
+regains a seat, with a restarted draft window. `/v1/stats` reports accepted
+draft counts per vector width. The eight-GPU measurement of this policy is
+pending. The eight-V100 vision deployment
 funded seven native-context lanes and passed a 25-image API smoke test with one
 shared context budget for image, text and reply tokens.
-[DSpark admission diagnostics](docs/recipes/deepseek-v41-v100.md#experimental-dspark-d3-at-native-context)
+[DSpark admission diagnostics](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context)
 can identify request-local exclusions while the server is using ordinary decoding.
 [Launch and validation scope](docs/recipes/deepseek-v41-v100.md#image-input---vision)
 
