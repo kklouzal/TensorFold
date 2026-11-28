@@ -163,8 +163,7 @@ def test_dense_shared_generate_never_executes_moe_response_publication(monkeypat
     engine._state = NS(position=2)
     engine._prefill = lambda *args, **kwargs: (engine._state, torch.ones(1, 8), 2)
     @contextmanager
-    def lane(background):
-        assert not background
+    def lane():
         yield None
     engine._lane = lane
     engine._publish_canonical_locked = lambda *args, **kwargs: pytest.fail("dense state reached MoE archive")
