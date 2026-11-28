@@ -191,7 +191,7 @@ class GLM5:
                 att = layer.attn(normed, [c], (int(x.shape[0]),), False)
                 xs[j], normed, post, comb = self.boundary(x, (att, post, comb), layer.ffn_hc, layer.post_norm, False)
                 mixes.append((normed, post, comb))
-                queue.push(x, normed, post, comb, *c.state)
+                queue.push(xs[j], normed, post, comb, *c.state)
             together = getattr(layer.mlp, "pass_chunks", None)
             ys = together([m[0] for m in mixes], queue) if together else [layer.mlp(m[0], False) for m in mixes]
             pend = [(y, post, comb) for y, (_, post, comb) in zip(ys, mixes)]

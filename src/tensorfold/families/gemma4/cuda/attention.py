@@ -409,7 +409,7 @@ def _global(Q, RAW, INV, KW, FREQ, KP, VP, COS, SIN, POS, PO, PM, PL, OUT, R, SP
         o0 = tl.zeros((16, UW), tl.float32)
         o1 = tl.zeros((16, UW), tl.float32)
         o2 = tl.zeros((16, UW), tl.float32)
-        for chunk in range((hi + CH - 1) // CH):
+        for chunk in range(0, (hi + CH - 1) // CH):
             cm, cl, pa, pb, p0, p1, p2 = _global_chunk(qa, qb, q0, q1, q2, RAW, INV, KW, FREQ, KP, VP, COS, SIN, chunk, hk, pos, ok,
                                                       hi, HK, D, ROT, UW, CH, BK, ROUND, PREPARED, TRIG, KEYS_ONLY)
             m2, l2, oa = _fold_step(m, l, oa, cm, cl, pa)
