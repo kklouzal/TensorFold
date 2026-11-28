@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from tensorfold.families import exact_width_settings
+
 from .config_metadata import check_metadata as check_metadata
 
 MODEL_TYPES = ("qwen3_5",)
@@ -256,11 +258,7 @@ def install_lane_kernels(model: Any) -> None:
     print(f"[tensorfold] lane kernels on: {warmed} matmul shapes warmed, fused projections {fused}", flush=True)
 
 
-def engine_settings(model: Any) -> dict[str, Any]:
-    """Set max_rows to the verification width and max_draft to the drafts each stream may offer per round."""
-
-    width = int(getattr(model, "exact_width", 1) or 1)
-    return {"max_rows": width, "max_draft": max(0, width - 1)}
+engine_settings = exact_width_settings
 
 
 def kernel_version(model: Any) -> str:

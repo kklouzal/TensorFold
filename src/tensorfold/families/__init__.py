@@ -196,6 +196,14 @@ def load(model_dir: str | Path, **options: Any) -> tuple[Any, Any]:
     return family.package.load(Path(model_dir), **options)
 
 
+def exact_width_settings(model: Any) -> dict[str, Any]:
+    """Engine row limits from the widest verification window checked exact at load (max_rows) and the drafts
+    each stream may offer per round (max_draft)."""
+
+    width = int(getattr(model, "exact_width", 1) or 1)
+    return {"max_rows": width, "max_draft": max(0, width - 1)}
+
+
 def kernel_version(family: Family, model: Any) -> str:
     """Fingerprint the active family and versioned kernels for safe prefix-snapshot reuse."""
 

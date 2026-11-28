@@ -6,6 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from tensorfold.families import exact_width_settings
+
 from ..qwen3_5 import rope_parameters as rope_parameters  # the dense family's text RoPE policy, as CUDA reads it
 from ..qwen3_5.config_metadata import check_metadata as check_metadata
 
@@ -142,10 +144,7 @@ def load(model_dir: Path, *, drafter: str = "", drafter_bits: int = 4, mtp_draft
         raise_failures(primary, [error for error in (import_error, gpu_error, cpu_error) if error is not None])
 
 
-def engine_settings(model: Any) -> dict[str, Any]:
-    from tensorfold.families.qwen3_5 import engine_settings as dense
-
-    return dense(model)
+engine_settings = exact_width_settings
 
 
 def kernel_version(model: Any) -> str:

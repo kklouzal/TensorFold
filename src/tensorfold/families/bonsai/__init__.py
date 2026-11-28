@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from tensorfold.families import exact_width_settings
 from tensorfold.families.bonsai.pack import MODEL_TYPE, contract
 
 MODEL_TYPES = (MODEL_TYPE,)
@@ -55,10 +56,7 @@ def load(model_dir: Path, *, lane_kernels: str = "auto", drafter: str = "", draf
     return family, tokenizer
 
 
-def engine_settings(model: Any) -> dict[str, Any]:
-    from tensorfold.families.qwen3_5 import engine_settings as dense
-
-    return dense(model)
+engine_settings = exact_width_settings
 
 
 def kernel_version(model: Any) -> str:

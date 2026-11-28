@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from tensorfold.families import exact_width_settings
+
 MLX_MODEL_FILE = True
 
 MODEL_TYPES = ("gemma4", "gemma4_text")
@@ -330,8 +332,4 @@ def cuda_drafter(model_dir):
     return "" if quant_method(raw) == "modelopt" else CUDA_DRAFTER
 
 
-def engine_settings(model: Any) -> dict[str, Any]:
-    """Rows a round verifies at most: the widest window checked exact at load."""
-
-    width = int(getattr(model, "exact_width", 1) or 1)
-    return {"max_rows": width, "max_draft": max(0, width - 1)}
+engine_settings = exact_width_settings

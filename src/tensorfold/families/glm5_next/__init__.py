@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from tensorfold.families import exact_width_settings
+
 MODEL_TYPES = ("glm5_next",)
 TITLE = "GLM-5.3-Flash"
 LANES = True
@@ -166,11 +168,7 @@ def load(model_dir: Path, *, mtp_drafts: int | None = None, ssd_experts: float |
     return family, tokenizer
 
 
-def engine_settings(model: Any) -> dict[str, Any]:
-    """Rows a round verifies at most: the widest window checked exact at load."""
-
-    width = int(getattr(model, "exact_width", 1) or 1)
-    return {"max_rows": width, "max_draft": max(0, width - 1)}
+engine_settings = exact_width_settings
 
 
 def kernel_version(model: Any) -> str:
