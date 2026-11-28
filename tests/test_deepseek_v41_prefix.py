@@ -60,6 +60,22 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
     with pytest.raises(ValueError, match="cannot fund one"):
         plan(fits(1, 8, 1) - 1, 32)
 
+    # --kv-full-windows N: the lanes share the pool and only N concurrent full windows are funded.
+    def shared(free, ceiling, windows):
+        return full_window_plan(free, 1_048_576, ceiling, None, layout, ring_bytes, len(target.c2),
+                                prompt_reserve=3072 << 20, graph_fixed=128 << 20, graph_each=40 << 20,
+                                windows=windows)
+
+    keys16 = len(shape_keys(16, 1_048_576))
+    need = fits(16, 16, keys16) - 15 * 16_384 * 54_400
+    sixteen = shared(need, 16, 1)
+    assert (sixteen["funded_lanes"], sixteen["guaranteed_windows"]) == (16, 1)
+    assert sixteen["policy"] == "deepseek-shared-windows-v1"
+    assert sixteen["pool_pages"] == 16_384 + 96 * 26
+    assert shared(need - 1, 16, 1)["funded_lanes"] == 15
+    assert shared(need + 16_384 * 54_400, 16, 2)["guaranteed_windows"] == 2
+    assert plan(need, 16)["funded_lanes"] < 16
+
     draft_graph = 504 << 20
     draft_state = lambda slots: slots << 20
     exact = fits(3, 0, 3) + draft_graph + draft_state(4)
@@ -419,7 +435,7 @@ def test_decoder_finish_releases_uncached_slot(outcome):
 
     engine.announce = announce
     decoder = object.__new__(Decoder)
-    decoder.e, decoder.streams, decoder.filling, decoder._broken = engine, {}, [], None
+    decoder.e, decoder.streams, decoder.filling, decoder._broken, decoder.memory_waits = engine, {}, [], None, 0
     decoder.split = decoder.finishing = None
     decoder._init_prefix(engine, None)
     vision = outcome.startswith("vision")
@@ -692,3 +708,25 @@ def test_host_point_beats_an_exact_end_its_prompt_cannot_continue(monkeypatch):
     assert cached == 602 and o.prefix_counters["host_hits"] == hits + 1
     assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
     assert set(o.e.snaps) == o.snap_ids
+
+
+def test_decoder_usage_splits_reserved_cached_and_free_pool():
+    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
+
+    page, per_token = 54_400, 850
+    engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576,
+                             slot_bytes=lambda capacity: -(-capacity // 64) * page)
+    decoder = object.__new__(Decoder)
+    decoder.e, decoder.memory_waits = engine, 3
+    live = SimpleNamespace(st=SimpleNamespace(capacity=640), pos=500)     # 10 pages reserved, 500 rows written
+    filling = SimpleNamespace(st=SimpleNamespace(capacity=1280), pos=64)  # 20 pages
+    decoder.streams, decoder.filling = {1: live}, [filling, SimpleNamespace(st=None, pos=0)]
+    decoder.held = 30 * page + 45 * page                                  # live slots + idle chains/snapshots
+    decoder.prefix_usage = lambda: {"entries": 0}
+    kv = decoder.usage()["kv"]
+    assert kv["pool_tokens"] == 6400 and kv["reserved_tokens"] == 30 * 64
+    assert kv["prefix_cache_tokens"] == 45 * 64 and kv["free_tokens"] == 25 * 64
+    assert kv["available_tokens"] == kv["free_tokens_estimate"] == kv["max_request_tokens"] == 70 * 64
+    assert kv["context_tokens"] == 564 and kv["usage_ratio"] == 0.3
+    usage = decoder.usage()
+    assert (usage["memory_waits"], usage["memory_stops"]) == (3, 0)

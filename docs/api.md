@@ -747,6 +747,7 @@ Times are seconds, sizes bytes.
 | `kv.budget_bytes`, `kv.held_bytes` | The memory the stream caches may grow into (less the reserve) and what they hold, kept prefix-cache slots included |
 | `kv.active_bytes`, `kv.usage_ratio` | What the running requests' slots hold beyond their first rows, and its share of the budget (vLLM's KV usage: kept entries count as free, as a request that needs room evicts them; one stream alone may pass 1) |
 | `kv.bytes_per_token`, `kv.free_tokens_estimate` | Cache bytes a token takes; the context the budget less the running requests' share would hold (host memory and the resize copy can still refuse it) |
+| `kv.pool_tokens`, `.reserved_tokens`, `.context_tokens`, `.prefix_cache_tokens`, `.free_tokens`, `.available_tokens`, `.max_request_tokens` | DeepSeek-V4.1 shared page pool, in tokens (ledger bytes over `bytes_per_token`, page rounding included): the pool; what live requests reserved at admission (prompt + `max_tokens`); the rows they have written; the evictable prefix cache; unused pages; what a new request can reserve now (pool less reservations, evicting cached prefixes); and the largest request (prompt + `max_tokens`) that fits now, capped at the context window. `free_tokens_estimate` equals `available_tokens` and `usage_ratio` is reserved over pool |
 | `prefix_cache.entries`, `.capacity`, `.slots`, `.tokens`, `.max_entries` | Legacy kept-point/slot counts and limits where available. Gemma's block archive reports null: indexed tokens are not a count of fully reusable histories, and bytes govern retention |
 | `prefix_cache.store_schema`, `.scope` | Backend cache representation and accounting scope; `gemma-canonical-block-archive-v1` identifies independent canonical payload groups |
 | `prefix_cache.bytes`, `.reserved_payload_bytes`, `.uncertain_payload_bytes` | Published owned logical tensor payload, funded unpublished payload, and uncertain payload obligations after a native failure. These are not physical allocator/RSS measurements |
@@ -765,11 +766,13 @@ Times are seconds, sizes bytes.
 | `totals.queue_seconds`, `.prefill_seconds`, `.decode_seconds` | Summed over finished requests |
 | `totals.rounds`, `.drafted`, `.accepted` | Rounds, draft rows verified and drafts kept, summed |
 | `totals.preemptions` | Background requests that gave up their lane to a later one |
-| `totals.memory_waits`, `totals.memory_stops` | Rounds a stream sat out for memory; streams stopped when memory ran out |
+| `totals.memory_waits`, `totals.memory_stops` | Rounds a stream sat out for memory; streams stopped when memory ran out. DeepSeek-V4.1 reserves a request's pages at admission, so its `memory_waits` counts admission attempts refused for KV pages and `memory_stops` is always 0 |
 | `mlx` (Mac only) | `memory` (as `/health`'s, without a peak reset) and `live` (connections, waiting, decode and prefill tokens a second) |
 
 On CUDA, `kv`, `lanes.memory_wait`, `memory_waits` and `memory_stops` come from Flash Next's
-concurrent engine (`--parallel N`). Gemma publishes its byte-budget prefix archive accounting; other serial
+concurrent engine (`--parallel N`) and DeepSeek-V4.1, whose `lanes.memory_wait` counts queued requests blocked on KV
+memory. DeepSeek-V4.1 replies also carry `usage.kv` (`context_tokens` of this conversation, `pool_tokens`,
+`reserved_tokens`, `available_tokens`, `max_request_tokens`) so a client can compact each lane against the shared pool. Gemma publishes its byte-budget prefix archive accounting; other serial
 engines may leave `prefix_cache` null. The Mac fills `load` from its scheduler and leaves
 `kv` and `prefix_cache` null. Requests are counted when they finish, those whose client left (abort) or that failed
 included.

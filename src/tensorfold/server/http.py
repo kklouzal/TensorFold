@@ -675,6 +675,7 @@ def make_handler(app: Any) -> type[BaseHTTPRequestHandler]:
                     "total_tokens": reply["prompt_tokens"] + reply["completion_tokens"],
                     "prompt_tokens_details": {"cached_tokens": reply["cached_tokens"]},
                     "completion_tokens_details": {"reasoning_tokens": reply.get("reasoning_tokens", 0)},
+                    **({"kv": reply["kv"]} if reply.get("kv") is not None else {}),
                 }
 
             def response_extras(reply: dict[str, Any]) -> dict[str, Any]:

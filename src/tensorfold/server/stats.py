@@ -68,8 +68,11 @@ def snapshot(app: Any, *, server: Any = None,
     if decoder is not None:
         streams = list(getattr(decoder, "streams", {}).values())
         held = sum(1 for s in streams if getattr(s, "waiting", False))
+        # Decoders whose streams sit out rounds mark them waiting; a scheduler that holds requests before
+        # admission (reservation at admit) counts its memory-blocked queue instead.
+        queued = sched.memory_waiting() if callable(getattr(sched, "memory_waiting", None)) else 0
         lanes = {"decode": len(streams) - held, "prefill": len(getattr(decoder, "filling", ()) or ()),
-                 "memory_wait": held}
+                 "memory_wait": held + queued}
     elif mac is not None:
         lanes = {"decode": int(mac.active), "prefill": len(getattr(mac, "filling", None) or ()), "memory_wait": None}
     else:
@@ -92,7 +95,8 @@ def snapshot(app: Any, *, server: Any = None,
         "load": {"requests_in_flight": reading.live_requests + (waiting if decoder is None else 0) if cuda
                  else running + waiting,
                  "requests_running": running, "requests_waiting": waiting, "lanes": lanes,
-                 "held_for_memory": (getattr(sched, "held", None) is not None) if decoder is not None else None,
+                 "held_for_memory": (sched.held_for_memory() if callable(getattr(sched, "held_for_memory", None))
+                                     else getattr(sched, "held", None) is not None) if decoder is not None else None,
                  "http_connections_in_use": transport["in_use"] if transport is not None else None,
                  "stream_tokens": metrics.stream_tokens(app)},
         "capacity_plan": deepcopy(plan),

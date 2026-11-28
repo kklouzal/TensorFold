@@ -119,8 +119,10 @@ def kept_points(keep_slots: int) -> int:
 
 def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_bytes_per_slot, c2_sources, *,
                      prompt_reserve, graph_fixed, graph_each, draft_graph_bytes=0, draft_state_bytes=None,
-                     min_lanes=1):
-    """Choose the highest ceiling whose shared pool funds every window and stable prefix points."""
+                     min_lanes=1, windows=None):
+    """Choose the most lanes (up to ``ceiling``) whose shared pool funds the guaranteed full windows and the stable
+    prefix points. ``windows`` None guarantees a window per lane; N guarantees N concurrent full windows, and the
+    remaining lanes share the pool through admission reservations (prompt + max_tokens per request)."""
     from .graphs import shape_keys
 
     window_pages = -(-context // layout.block_size)
@@ -134,8 +136,10 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
         draft_state = draft_state_bytes(lanes + keep + 1) if draft_state_bytes is not None else 0
         pages = (free_bytes - prompt_reserve - graph_bytes - ring_bytes - draft_graph_bytes - draft_state) // layout.page_bytes
         points = kept_points(keep)
-        if pages >= lanes * window_pages + points * snapshot_pages:
-            plan = {"policy": "deepseek-full-windows-auto-v1", "context_window": context, "requested_lanes": ceiling,
+        guaranteed = lanes if windows is None else min(lanes, windows)
+        if pages >= guaranteed * window_pages + points * snapshot_pages:
+            plan = {"policy": "deepseek-full-windows-auto-v1" if windows is None else "deepseek-shared-windows-v1",
+                    "context_window": context, "requested_lanes": ceiling, "guaranteed_windows": guaranteed,
                     "funded_lanes": lanes, "keep_slots": keep, "rank_min_free_bytes": free_bytes,
                     "page_tokens": layout.block_size, "page_bytes": layout.page_bytes, "pool_pages": pages,
                     "window_pages_each": window_pages, "stable_snapshot_points": points,
@@ -146,7 +150,7 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
                 plan.update(draft_state_bytes=draft_state, draft_graph_allowance_bytes=draft_graph_bytes)
             return plan
     target = "one" if min_lanes == 1 else str(min_lanes)
-    raise ValueError(f"DeepSeek-V4.1 SM70 cannot fund {target} {context}-token window(s) with --kv-full-windows auto")
+    raise ValueError(f"DeepSeek-V4.1 SM70 cannot fund {target} lane(s) with their guaranteed {context}-token window(s)")
 
 
 class HostSlab:

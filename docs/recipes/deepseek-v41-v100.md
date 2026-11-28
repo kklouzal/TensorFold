@@ -91,6 +91,7 @@ registered Engram table.
 | --- | --- |
 | `--parallel N` | 1-32 concurrent streams. Requests beyond N wait in the queue. |
 | `--kv-full-windows auto` | Experimental native-context RotorQuant Q4. The planner caps concurrency at the startup-funded number of full prompt-plus-reply windows. |
+| `--kv-full-windows N` | As `auto`, but keeps `--parallel` lanes and funds only N concurrent full windows; the lanes share the page pool. |
 | `--context N` | Admitted context per stream (default: the model's maximum). The text-only matrix at `--context 65536 --parallel 32` reported 7,775,360 tokens in the shared KV pool. |
 | `--prefix-host-bytes B` | Pinned host tier for evicted prefix points, shared across ranks (Gemma 4 SM70 sizing; `0` disables). |
 | `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant Q4 for both sliding-window and compressed attention latents. DeepSeek stores one 272-byte row for shared K and V. The learned index rows retain their separate format. |
@@ -133,6 +134,16 @@ The option works with ETP1/2/4 and honors the existing expert balancing opt-out.
 no numeric limit is supplied. The automatic keep-slot default uses the
 selected lane count. Leave the compact 128K-only W576 and SP FP32 experiments
 unset when launching this profile.
+
+`--kv-full-windows N` (N up to `--parallel`) keeps every `--parallel` lane and
+guarantees only N concurrent full windows (policy `deepseek-shared-windows-v1`).
+Each request reserves prompt + `max_tokens` pages when it is admitted, evicting
+cached prefixes as needed; a request that does not fit waits, first in line,
+until running requests finish, so a running stream never runs out of pages.
+Lanes cost fixed memory (rings, draft state and decode graphs per bucket), so
+more lanes leave a smaller pool. Clients should send a realistic `max_tokens`,
+since it is reserved in full; `/stats` `kv` and each reply's `usage.kv` report
+the pool, reservations and the largest request that fits now.
 
 The planner uses the minimum free device bytes across the eight ranks after
 loading the model, enabled vision tower and drafter, and persistent expert

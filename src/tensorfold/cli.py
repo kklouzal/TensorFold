@@ -515,7 +515,7 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
     adaptive_sessions = getattr(family.package, "CUDA_ADAPTIVE_SESSIONS", False)
     if parallel_auto and adaptive_sessions:
         options["parallel_auto"] = True
-    deepseek_full_windows = family.model_type == "deepseek_v41" and options.get("kv_full_windows") == "auto"
+    deepseek_full_windows = family.model_type == "deepseek_v41" and options.get("kv_full_windows") is not None
     if streams > 1 or (not parallel_auto and (adaptive_sessions or deepseek_full_windows)):
         options["parallel"] = streams
     if getattr(args, "checkpoint_slots", None) is not None and getattr(family.package, "CUDA_CHECKPOINT_SLOTS", False):

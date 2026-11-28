@@ -79,7 +79,7 @@ def test_deepseek_serving_selects_expert_degree(tmp_path, degree):
         cli._check_serve_options(rejected, family, "cuda", tmp_path)
 
 
-def test_deepseek_cli_full_windows_is_opt_in_auto(tmp_path):
+def test_deepseek_cli_full_windows_accepts_auto_or_guaranteed_count(tmp_path):
     from tensorfold import cli, families
 
     (tmp_path / "config.json").write_text('{"model_type":"deepseek_v41","gguf_file":"backbone.gguf"}')
@@ -91,8 +91,10 @@ def test_deepseek_cli_full_windows_is_opt_in_auto(tmp_path):
     requested = parser.parse_args([*command, "--kv-full-windows", "auto"])
     cli._check_serve_options(requested, family, "cuda", tmp_path)
     numeric = parser.parse_args([*command, "--kv-full-windows", "1"])
-    with pytest.raises(ValueError, match="only --kv-full-windows auto"):
-        cli._check_serve_options(numeric, family, "cuda", tmp_path)
+    cli._check_serve_options(numeric, family, "cuda", tmp_path)
+    above = parser.parse_args([*command, "--kv-full-windows", "2"])
+    with pytest.raises(ValueError, match="cannot exceed --parallel"):
+        cli._check_serve_options(above, family, "cuda", tmp_path)
 
 
 def test_auto_full_windows_owns_startup_when_expert_balancing_is_disabled(tmp_path, monkeypatch):

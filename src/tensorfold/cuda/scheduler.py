@@ -773,6 +773,17 @@ class Scheduler:
             stream.admission_status = replace(status, blocked_reason=reason, changed_at=now,
                 ready_at=now if input_ready and status.ready_at is None else status.ready_at)
 
+    def memory_waiting(self) -> int:
+        """Queued requests whose admission is blocked on KV memory (the held head included)."""
+        _revision, entries = self.waiting.requests()
+        queued = sum(1 for _priority, _ticket, (stream, _box) in entries
+                     if getattr(getattr(stream, "admission_status", None), "blocked_reason", None) == "gpu_capacity")
+        return queued + self.held_for_memory()
+
+    def held_for_memory(self) -> bool:
+        """The held head waits for KV memory (not for its media to finish preparing)."""
+        return self.held is not None and not getattr(self, "_media_held_wait", False)
+
     def queue_record(self):
         """Administrative FIFO observations, without new generation events or client fields."""
         revision, entries = self.waiting.requests()

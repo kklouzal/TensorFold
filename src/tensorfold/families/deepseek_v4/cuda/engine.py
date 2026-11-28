@@ -117,14 +117,18 @@ class DS41Engine:
         from .. import ROTOR_KV_DTYPE
 
         expert_balance_live = serve and not no_expert_balance
-        if kv_full_windows is not None and (kv_full_windows != "auto" or not serve):
-            raise ValueError("DeepSeek-V4.1 supports only --kv-full-windows auto in CUDA serving")
-        full_windows_auto = kv_full_windows == "auto"
+        if kv_full_windows is not None and (not serve or kv_full_windows != "auto" and (
+                type(kv_full_windows) is not int or kv_full_windows < 1)):
+            raise ValueError("DeepSeek-V4.1 supports --kv-full-windows auto or N >= 1 in CUDA serving")
+        # Planned capacity: "auto" funds a full context window for every lane; N guarantees N concurrent full windows
+        # and lets the other lanes share the pool (each request reserves prompt + max_tokens at admission).
+        full_windows_auto = kv_full_windows is not None
+        guaranteed_windows = None if kv_full_windows in (None, "auto") else kv_full_windows
         if ((draft_root is None) != (draft_depth is None)
                 or draft_depth is not None and (type(draft_depth) is not int or draft_depth != max(DRAFT_DEPTHS)
                                                 or not full_windows_auto)):
             raise ValueError("DeepSeek DSpark requires an FT bundle, its stream-count depth schedule (deepest "
-                             f"{max(DRAFT_DEPTHS)}) and --kv-full-windows auto")
+                             f"{max(DRAFT_DEPTHS)}) and --kv-full-windows")
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
@@ -213,7 +217,7 @@ class DS41Engine:
             raise ValueError(f"DeepSeek-V4.1 context must be within the {rope.context_limit}-token YaRN window")
         if full_windows_auto and (not rotorquant or vision_offload or not graphs or yarn_factor is not None
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
-            raise ValueError("DeepSeek-V4.1 --kv-full-windows auto requires RotorQuant Q4 at native context "
+            raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
@@ -264,7 +268,7 @@ class DS41Engine:
             raise ValueError("DeepSeek expert balancing requires all model layers")
         capture = graphs and not os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
         if full_windows_auto and (not capture or smoke > 0):
-            raise ValueError("DeepSeek-V4.1 --kv-full-windows auto requires all decoder layers and CUDA graph capture")
+            raise ValueError("DeepSeek-V4.1 --kv-full-windows requires all decoder layers and CUDA graph capture")
         h64_text = rotorquant and not vision and capture and self.context <= 131_072 and max_tokens <= MAX_TOKENS
         from .graphs import shape_keys
         graph_keys = shape_keys(slots, self.context) if capture else ()
@@ -480,7 +484,8 @@ class DS41Engine:
         free = torch.cuda.mem_get_info()[0]
         sizing_inputs = []
         if full_windows_auto:
-            sizing_inputs = [self.context, slots, -1 if requested_keep_slots is None else requested_keep_slots]
+            sizing_inputs = [self.context, slots, -1 if requested_keep_slots is None else requested_keep_slots,
+                             -1 if guaranteed_windows is None else guaranteed_windows]
         mine = torch.tensor([free, *sizing_inputs], dtype=torch.int64, device=device)
         every = torch.empty(tp * mine.numel(), dtype=torch.int64, device=device)
         self.comm.all_gather(mine, every)
@@ -518,7 +523,7 @@ class DS41Engine:
             funding = full_window_plan(min(row[0] for row in records), self.context, slots, requested_keep_slots,
                                        layout, ring_bytes_per_slot, c2_sources,
                                        prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
-                                       **draft_budget)
+                                       windows=guaranteed_windows, **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
             self.streams, self.keep_slots = slots, keep_slots
             graph_keys, graph_bytes, pages = funding["graph_keys"], funding["graph_allowance_bytes"], funding["pool_pages"]
@@ -1510,6 +1515,7 @@ class Decoder(PrefixOwner):
         self.streams: dict = {}
         self.filling: list = []
         self.next_id = 0
+        self.memory_waits = 0                        # admissions refused for KV pages (usage())
         self._broken = None
         self.eos = tuple(engine.eos)
         self.inflight = None                         # the launched decode batch (``_launch``), oldest first
@@ -1569,14 +1575,32 @@ class Decoder(PrefixOwner):
             raise RuntimeError("expert placement found unread prompt events after the device fence")
 
     def usage(self) -> dict:
-        """/stats' KV-memory and prefix-cache readings."""
-        budget = self.e.budget
-        active = sum(self._bytes(s.st) for s in (*self.streams.values(), *self.filling) if s.st is not None)
-        per_token = self.e.token_bytes
+        """/stats' KV-memory, prefix-cache and memory-wait readings.
+
+        The page ledger (``held``) is every attached slot cache plus every snapshot. Live requests (decoding or
+        filling) reserve their slot's pages at admission (prompt + max_tokens); the rest of ``held`` is the prefix
+        cache (idle kept chains, released slots' caches, snapshots), which admission evicts on demand. So a new
+        request can reserve up to ``available_tokens`` = pool - reserved. Token counts are ledger bytes over the
+        per-token bytes (page bytes / 64), so they include page rounding."""
+        e = self.e
+        budget, per_token = e.budget, e.token_bytes
+        live = [s for s in (*self.streams.values(), *self.filling) if s.st is not None]
+        active = sum(self._bytes(s.st) for s in live)
+        cached = max(0, self.held - active)
+        free = max(0, budget - self.held)
+        available = max(0, budget - active)
         return {"kv": {"budget_bytes": budget, "held_bytes": self.held, "active_bytes": active,
-                       "usage_ratio": round(active / budget, 6) if budget else None, "bytes_per_token": per_token,
-                       "free_tokens_estimate": max(0, budget - active) // per_token},
-                "prefix_cache": self.prefix_usage()}
+                       "bytes_per_token": per_token, "pool_tokens": budget // per_token,
+                       "reserved_tokens": active // per_token, "context_tokens": sum(s.pos for s in live),
+                       "prefix_cache_tokens": cached // per_token, "free_tokens": free // per_token,
+                       "available_tokens": available // per_token,
+                       "max_request_tokens": min(e.context, available // per_token),
+                       "usage_ratio": round(active / budget, 6) if budget else None,
+                       "free_tokens_estimate": available // per_token},
+                "prefix_cache": self.prefix_usage(),
+                # Admission attempts refused for KV pages; a live stream never stops for memory (it owns its
+                # reservation), so stops stay 0.
+                "memory_waits": self.memory_waits, "memory_stops": 0}
 
     def _check(self):
         if self._broken is not None:
@@ -1617,6 +1641,7 @@ class Decoder(PrefixOwner):
         try:
             self.place(s, capacity, reuse)
         except NoRoom:
+            self.memory_waits += 1
             raise
         except BaseException as error:
             self.broken = error
