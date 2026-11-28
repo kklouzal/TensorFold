@@ -38,12 +38,12 @@ def matmul_rows(x: torch.Tensor, w: torch.Tensor, rows: int) -> torch.Tensor:
     return _ext().b16_linear_rows(x.contiguous(), w.contiguous(), rows)
 
 
-def prompt(x: torch.Tensor, w: torch.Tensor, bm: int = 0) -> torch.Tensor:
-    """Prompt rows x [M, K] @ w [N, K]^T on the bf16 mma, one K chain a row: chunk-invariant; ``bm`` keeps bits."""
+def prompt(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    """Prompt rows x [M, K] @ w [N, K]^T on the bf16 mma, one K chain a row: chunk-invariant."""
 
     if w.dtype != torch.bfloat16 or x.shape[1] % 64:
         return matmul(x, w)
-    return _ext().b16_prompt(x.to(torch.bfloat16).contiguous(), w.contiguous(), bm)
+    return _ext().b16_prompt(x.to(torch.bfloat16).contiguous(), w.contiguous(), 0)
 
 
 def matmul_pair(x: torch.Tensor, w0: torch.Tensor, w1: torch.Tensor) -> list[torch.Tensor]:
