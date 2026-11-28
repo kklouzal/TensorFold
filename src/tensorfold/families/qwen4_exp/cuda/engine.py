@@ -373,7 +373,6 @@ class FlashNextEngine:
         self.dspark_model_dir = Path(dspark_model_dir) if dspark_model_dir is not None else None
         self._dspark_plan = None
         self.dflash2_model_dir = Path(dflash2_model_dir) if dflash2_model_dir is not None else None
-        self._dflash2_plan = None
         if dflash2_model_dir is not None and (mtp_model_dir is not None or dspark_model_dir is not None
                 or not source_is_gguf or tp != 8 or not adaptive_sessions or indexer_history != "gpu"
                 or vision and not media_requested or execution_profile_manifest is None or int(depth) > 3):
@@ -695,7 +694,6 @@ class FlashNextEngine:
                 dflash_plan = prepare_dflash_pairing(self, manifest, target_config=read_config(model_dir),
                                                     plan=dflash_plan, context=selected_context,
                                                     prepare_owned_experts=prepare_owned_experts if self._owned_expert_requested else None)
-                self._dflash2_plan = dflash_plan
             if media_requested:
                 from .media_runtime import prepare_media_source
 

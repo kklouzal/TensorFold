@@ -83,8 +83,6 @@ class BoundStateGraphs:
         self.closed = False
         self.hits = self.misses = 0
         self.greedy = None
-        self.greedy_reason = "not qualified"
-        self.lane_declines = 0
         from .lane_admission import prepare
 
         fixed = all(state.capacity == state.limit for state in self.states)
@@ -137,7 +135,6 @@ class BoundStateGraphs:
                    and self.owner.room_bytes + bounds[0] <= self.owner.budget
                    and (remaining is None or remaining >= max(bounds)))
         if not self._agree(allowed):
-            self.lane_declines += 1
             self.owner.stopped = "new bound lane staging does not fit its graph budget and required service memory"
             return False
         return True
@@ -521,14 +518,12 @@ class BoundStateGraphs:
         # graph ceiling. Actual device allocation is measured after creation.
         allowed = self.owner.room_bytes + device + host + 32 * 512 <= self.owner.budget
         if not self._agree(allowed and self.owner._has_room()):
-            self.greedy_reason = "workspace exceeds the captured-round budget"
             return
         before = torch.cuda.memory_allocated(self.dec.w.device)
         workspace = object.__new__(GreedyHandoff)
         self.greedy = workspace                 # own partial construction before any fallible allocation
         workspace.__init__(self)
         self._resident(max(0, torch.cuda.memory_allocated(self.dec.w.device) - before) + host)
-        self.greedy_reason = None
 
     def invalidate(self, state):
         index = self.indices.get(id(state))
