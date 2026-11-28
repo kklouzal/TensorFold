@@ -157,7 +157,7 @@ for kind, reps in (("g", rep_gate), ("d", rep_down)):
             best = min(table.items(), key=lambda kv: kv[1])
             results["sweep"][f"{kind}{t}@{m}"] = {f"{v}@{c}": ms for (v, c), ms in table.items()}
             log(f"{kind}{t} layer {layer} M{m}: best {best[0]} {best[1] * 1e3:.1f} us")
-        del gate, up, down
+        gate = up = down = None  # release the banks (a del here trips closure-scope lint)
         torch.cuda.empty_cache()
 
 
@@ -220,7 +220,7 @@ for layer in test_layers:
             log(f"layer {layer} {gt}/{dt} half {half} M{m} routes {routes} distinct {distinct}: pieces "
                 f"{t_p * 1e3:.1f}/{t_p2 * 1e3:.1f} us | EM3 friend {t_f * 1e3:.1f} | EM3 swept {t_s * 1e3:.1f} | "
                 f"bit-equal {same}")
-        del gate, up, down
+        gate = up = down = None  # release the banks (a del here trips closure-scope lint)
         torch.cuda.empty_cache()
 # (the crossover with the grouped prefill op lives in tests/cuda/test_sm70_ds41_lattice_moe.py: the lattice path
 #  replaced ds41_prefill_moe)
