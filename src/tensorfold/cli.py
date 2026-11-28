@@ -569,16 +569,6 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         record_limits = getattr(args, "_api_record_limits", None)
         vision_max_images = getattr(args, "vision_max_images", None)
         vision_image_tokens = getattr(args, "vision_image_tokens", None)
-        if vision_image_tokens == 0:
-            vision_image_tokens = engine.context_window
-        if vision_max_images == 0:
-            from tensorfold.vision.images import DEFAULT_LIMITS
-
-            if vision_image_tokens is None:
-                vision_image_tokens = DEFAULT_LIMITS.max_visual_tokens
-            # Every image uses at least one visual token. This parser bound cannot
-            # exclude a request that fits the visual-token budget.
-            vision_max_images = vision_image_tokens
         app = app_class(
             engine,
             model_dir,

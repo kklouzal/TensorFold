@@ -513,10 +513,13 @@ messages and tool results. The model directory's `config.json` names the mmproj 
   the message's parts joined with `\n\n`. Request text that spells the placeholder is refused. Each placeholder
   expands to the image's span, `[START] ([IMAGE] * w + [NEWLINE]) * h + [END]`, at most 1024 tokens per image
   (upstream's resize plan, Pillow `ImageOps.pad` with grey 127). Unlike the friend's server, EXIF orientation is
-  applied before the plan. `--vision-max-images 0` removes the separate image-count cap across the submitted
-  history (default 4). The images then share the `--vision-image-tokens` budget (default 4096); request byte,
-  decoded-pixel and prompt-plus-reply context limits also apply.
-  Set `--vision-image-tokens 0` to share the full context among image positions, text and the reply.
+  applied before the plan. Images, text and replies share the context across the submitted history.
+  Remove `--vision-max-images` and `--vision-image-tokens` from DeepSeek-V4.1 CUDA launches. Request byte
+  and per-source decode limits still apply.
+  Pillow automatically downsizes still images that exceed 8,192 pixels on either side or 16 Mi pixels in area.
+  The source may contain up to 64 Mi pixels. The server decodes one image at a time and retains the
+  smaller of its oriented RGB input and final vision patches. A separate aggregate decoded-pixel cap
+  does not limit the history.
   This keeps the model's 1,024-token maximum per image. For large requests, the frontend retains decoded
   pixels when they occupy fewer bytes than the padded patches and materializes that frame when it is encoded.
 - Tower. The mmproj ViT (32 x 1024) and 3 x 3 aligner split their projection outputs across eight ranks. Gathers

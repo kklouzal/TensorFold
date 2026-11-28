@@ -42,7 +42,8 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from tensorfold.vision.images import DEFAULT_LIMITS, ImageInput
+from tensorfold.server.errors import CONTEXT_LIMIT
+from tensorfold.vision.images import ImageInput, ImageLimits
 
 IMAGE_TOKEN_ID = 129264
 IMAGE_PLACEHOLDER = "<｜deepseek_image｜>"
@@ -175,8 +176,7 @@ def preprocess(image) -> ImageFrame:
 def _preprocess(image, plan: tuple[int, int, int, int], *, compact=False) -> ImageFrame:
     n_llm_h, n_llm_w, best_height, best_width = plan
     n_vit_h, n_vit_w = best_height // PATCH, best_width // PATCH
-    # Large requests keep at most the decoded RGB byte budget, even if tiny input
-    # images would expand into much larger patch buffers when padded for the tower.
+    # Retain the smaller representation when the caller prepares a large or streamed request.
     if compact and len(image.pixels) < best_height * best_width * 3:
         pixels = image
     else:
@@ -237,38 +237,42 @@ def expand_placeholders(prompt_ids: Sequence[int], frames: Sequence[ImageFrame])
 
 class Frontend:
     """The CUDA server's image frontend of this lane (``engine.vision`` on rank 0; ``server.prompts.prepare_images``
-    calls ``prepare``). The server's V4.1 renderer writes one trusted ``<｜deepseek_image｜>`` per image part
-    (``prompts_v41``, images on); ``prepare`` encodes that prompt with the renderer's literal encoder (request text
+    calls ``prepare_image_stream``). The server's V4.1 renderer writes one trusted ``<｜deepseek_image｜>`` per image part
+    (``prompts_v41``, images on); the frontend encodes that prompt with the renderer's literal encoder (request text
     never becomes the image token), preprocesses each image (``preprocess``) and expands the placeholders."""
 
     videos = False
     audio = False
+    image_limits = ImageLimits(max_images=None, max_total_pixels=None, max_source_pixels=64 * 1024 * 1024)
 
-    def __init__(self, model_dir, *, allow_urls: bool = False) -> None:
+    def __init__(self, model_dir, *, context_window: int, allow_urls: bool = False) -> None:
         from tensorfold.token_metadata import load_tokenizer
 
         from ..serving_v41 import V41ChatTemplate
 
         self.allow_urls = bool(allow_urls)
+        self.context_window = context_window
         self.template = V41ChatTemplate(model_dir)
         self.tokenizer = load_tokenizer(model_dir)
         if self.tokenizer.token_to_id(IMAGE_PLACEHOLDER) != IMAGE_TOKEN_ID:
             raise ValueError(f"the tokenizer's {IMAGE_PLACEHOLDER} is not id {IMAGE_TOKEN_ID}")
 
-    def prepare(self, rendered_prompt, images: Sequence[Any], *, max_prompt_tokens: int | None = None,
-                max_visual_tokens: int | None = None, **_unused) -> PreparedVision:
+    def prepare_image_stream(self, rendered_prompt, images, count, *, max_prompt_tokens=None) -> PreparedVision:
         tokens = self.template.encode(self.tokenizer, rendered_prompt)
-        if not images or sum(t == IMAGE_TOKEN_ID for t in tokens) != len(images):
+        if count == 0 or sum(t == IMAGE_TOKEN_ID for t in tokens) != count:
             raise ValueError("the DeepSeek-V4.1 prompt must hold exactly one image placeholder per image")
-        plans = [plan_image_grid(image.width, image.height) for image in images]
-        visual = sum(num_image_tokens(h, w) for h, w, _, _ in plans)
-        if max_visual_tokens is not None and visual > max_visual_tokens:
-            raise ValueError(f"the request's images take {visual} visual tokens; at most {max_visual_tokens} are "
-                             "admitted (--vision-image-tokens)")
-        if max_prompt_tokens is not None and len(tokens) - len(images) + visual > max_prompt_tokens:
-            raise ValueError(f"context length exceeds {max_prompt_tokens} tokens after image expansion")
-        compact = visual > DEFAULT_LIMITS.max_visual_tokens
-        frames = [_preprocess(image, plan, compact=compact) for image, plan in zip(images, plans, strict=True)]
+        text_tokens = len(tokens) - count
+        context = self.context_window if max_prompt_tokens is None else max_prompt_tokens
+        visual = 0
+        frames = []
+        for image in images:
+            plan = plan_image_grid(image.width, image.height)
+            visual += num_image_tokens(*plan[:2])
+            if text_tokens + visual > context:
+                raise ValueError(f"{CONTEXT_LIMIT} {context} tokens. The expanded image prompt has at least "
+                                 f"{text_tokens + visual} tokens.")
+            frames.append(_preprocess(image, plan, compact=True))
+            del image
         return expand_placeholders(tokens, frames)
 
     @staticmethod

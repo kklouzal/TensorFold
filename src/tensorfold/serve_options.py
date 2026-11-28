@@ -369,17 +369,19 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         family.package.rope_parameters(config_dir, args.yarn_factor)
     if getattr(args, "vision_urls", False) and not getattr(args, "vision", False):
         raise ValueError("--vision-urls needs --vision")
-    deepseek_vision = backend == "cuda" and getattr(family, "model_type", "") == "deepseek_v41"
     images = getattr(args, "vision_max_images", None)
+    tokens = getattr(args, "vision_image_tokens", None)
+    if (images is not None or tokens is not None) and backend == "cuda" and getattr(family, "model_type", "") == "deepseek_v41":
+        raise ValueError("remove --vision-max-images and --vision-image-tokens for DeepSeek-V4.1 CUDA; "
+                         "images share the prompt-plus-reply context")
     if images is not None:
-        if type(images) is not int or images < (0 if deepseek_vision else 1):
-            raise ValueError("--vision-max-images must be a positive integer, or 0 for DeepSeek-V4.1 CUDA")
+        if type(images) is not int or images < 1:
+            raise ValueError("--vision-max-images must be a positive integer")
         if not getattr(args, "vision", False):
             raise ValueError("--vision-max-images needs --vision")
-    tokens = getattr(args, "vision_image_tokens", None)
     if tokens is not None:
-        if type(tokens) is not int or not (0 if deepseek_vision else 1) <= tokens <= 65536:
-            raise ValueError("--vision-image-tokens must be from 1 to 65,536, or 0 for DeepSeek-V4.1 CUDA")
+        if type(tokens) is not int or not 1 <= tokens <= 65536:
+            raise ValueError("--vision-image-tokens must be from 1 to 65,536")
         if not getattr(args, "vision", False):
             raise ValueError("--vision-image-tokens needs --vision")
         if backend != "cuda":

@@ -436,7 +436,7 @@ class DS41Engine:
             self.tower = V.VisionTower(tensors, device, rank=rank, world=tp, comm=self.coll)
             del tensors
             if rank == 0:
-                self.vision = V.Frontend(model_dir, allow_urls=vision_urls)
+                self.vision = V.Frontend(model_dir, context_window=self.context, allow_urls=vision_urls)
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: vision tower TP{tp}, {self.tower.nbytes() / 2**30:.3f} GiB "
                       f"per rank (FP16 GEMMs, FP32 residual, feature gathers); vision router bias "
                       f"sha256 {'matches' if digest == V.BIAS_VL_SHA256 else 'DIFFERS from'} upstream's", flush=True)

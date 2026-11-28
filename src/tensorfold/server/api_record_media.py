@@ -80,7 +80,9 @@ def capture_media(operation, app):
         else:
             from tensorfold.vision.images_http import fetch_image
             limits = getattr(app, "image_limits", DEFAULT_LIMITS)
-            if len(sources) > limits.max_images:
+            frontend_limits = getattr(frontend, "image_limits", limits)
+            count_limit = None if getattr(frontend_limits, "max_images", limits.max_images) is None else limits.max_images
+            if count_limit is not None and len(sources) > count_limit:
                 raise RequestError("durable image capture exceeds the image count allowance")
             deadline, total = time.monotonic() + limits.total_timeout_seconds, 0
             for source, (part, identifier) in zip(sources, pending, strict=True):
