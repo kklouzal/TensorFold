@@ -443,7 +443,7 @@ def serial_decode(e: Engine, pending: int, count: int, sampling: Sampling | None
 
     w, st, b = e.w, e.st, e.buf
     out = [pending]
-    stages = dict(forward=0.0, sample=0.0, commit=0.0)
+    stages = {"forward": 0.0, "sample": 0.0, "commit": 0.0}
     _sync(w)
     start = time.perf_counter()
     while len(out) < count and not (stop_eos and out[-1] in w.cfg.eos):
@@ -491,7 +491,7 @@ def mtp_decode(e: Engine, pending: int, count: int, sampling: Sampling | None, *
     w, st, b = e.w, e.st, e.buf
     policy = policy or DepthPolicy()
     out = [pending]
-    stages = dict(draft=0.0, forward=0.0, sample=0.0, commit=0.0)
+    stages = {"draft": 0.0, "forward": 0.0, "sample": 0.0, "commit": 0.0}
     rounds = drafted = accepted = 0
     depths: list[int] = []
     keeps: list[int] = []
@@ -549,7 +549,7 @@ def dflash_decode(e: Engine, drafter, pending: int, count: int, sampling: Sampli
     w, st, b = e.w, e.st, e.buf
     policy = policy or DepthPolicy(3, fixed=True)
     out = [pending]
-    stages = dict(draft=0.0, forward=0.0, sample=0.0, commit=0.0)
+    stages = {"draft": 0.0, "forward": 0.0, "sample": 0.0, "commit": 0.0}
     rounds = drafted = accepted = 0
     depths: list[int] = []
     keeps: list[int] = []

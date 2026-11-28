@@ -249,7 +249,7 @@ def tree_forward(w: Weights, tokens: torch.Tensor, parents: Sequence[int], st: S
     except TypeError as exc:
         raise ValueError("tree parents must be integers") from exc
     W = len(parents)
-    depths, chain = _paths(parents)
+    depths, _chain = _paths(parents)
     if tokens.shape != (W,) or tokens.dtype not in (torch.int32, torch.int64):
         raise ValueError("tokens must be a 1-D int tensor matching parents")
     if tokens.device != w.norm.device:

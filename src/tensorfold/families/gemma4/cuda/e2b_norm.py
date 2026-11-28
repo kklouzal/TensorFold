@@ -20,9 +20,8 @@ class E2BRowRMSNorm(Gemma4RMSNorm):
         self.train(native.training)
 
     def forward(self, value):
-        if self.policy.prompt:
-            if not self.policy.fuse_prompt_norms or self.policy.reference_depth:
-                return super().forward(value)
+        if self.policy.prompt and (not self.policy.fuse_prompt_norms or self.policy.reference_depth):
+            return super().forward(value)
         if value.dtype != torch.bfloat16:
             raise ValueError("Gemma E2B canonical RMS requires BF16 activations")
         from .forward import ct_rms_norm

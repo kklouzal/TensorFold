@@ -220,7 +220,7 @@ class Gemma4SM70Engine:
             self.costs[key] = (time.perf_counter() - t0) * 1000 / 3
         torch.cuda.synchronize()
         torch.cuda.empty_cache()            # graph pools keep their blocks; free cached ones count as device free
-        free, total = torch.cuda.mem_get_info()
+        free, _total = torch.cuda.mem_get_info()
         own = free - transient - SAFETY
         mine = torch.tensor([own], dtype=torch.int64, device="cuda")
         every = torch.empty(tp, dtype=torch.int64, device="cuda")

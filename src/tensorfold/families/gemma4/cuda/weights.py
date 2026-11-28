@@ -86,9 +86,9 @@ class Config:
                 or sliding.get("partial_rotary_factor", 1.0) != 1.0
                 or sliding.get("factor", 1.0) != 1.0 or full.get("factor", 1.0) != 1.0):
             raise ValueError("Gemma4 CUDA requires default sliding and unscaled proportional full RoPE")
-        floats = dict(eps=text.get("rms_norm_eps"), softcap=text.get("final_logit_softcapping"),
-                      rope_theta=sliding.get("rope_theta"), global_rope_theta=full.get("rope_theta"),
-                      global_rotary_fraction=full.get("partial_rotary_factor"))
+        floats = {"eps": text.get("rms_norm_eps"), "softcap": text.get("final_logit_softcapping"),
+                  "rope_theta": sliding.get("rope_theta"), "global_rope_theta": full.get("rope_theta"),
+                  "global_rotary_fraction": full.get("partial_rotary_factor")}
         for name, value in floats.items():
             if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"Gemma4 {name} must be finite and positive")
@@ -258,10 +258,9 @@ class Gemma4Weights:
                 if set(shard.where).intersection(reader.where):
                     raise ValueError("Gemma4 checkpoint tensor names must be unique across shards")
                 reader.where.update(shard.where)
-            if index is not None:
-                if set(reader.where) != set(mapping) or any(
-                        reader.where[name][0] != checkpoint_path(root, file) for name, file in mapping.items()):
-                    raise ValueError("Gemma4 safetensors index disagrees with the actual shard inventory")
+            if index is not None and (set(reader.where) != set(mapping) or any(
+                    reader.where[name][0] != checkpoint_path(root, file) for name, file in mapping.items())):
+                raise ValueError("Gemma4 safetensors index disagrees with the actual shard inventory")
             validate_tensor_metadata(c, raw, reader.where)
             vision_names = ()
             if vision:

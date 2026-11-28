@@ -197,8 +197,8 @@ class Engine:
         c = self.c
         proj = G.prefill_dense(normed, m.in_proj)
         M.conv_rows(proj, self.conv_base[j], self.p_xc[:rows], m.conv_w, m.conv_b, rows, xd=c.xd)
-        params = dict(heads=c.m_heads, head_dim=c.m_head_dim, groups=c.m_groups,
-                      state_dim=c.m_state, lo=c.dt_min, hi=c.dt_max)
+        params = {"heads": c.m_heads, "head_dim": c.m_head_dim, "groups": c.m_groups,
+                  "state_dim": c.m_state, "lo": c.dt_min, "hi": c.dt_max}
         if kept is None:
             y = M.scan_rows(proj, self.p_xc[:rows], self.ssm[j], m.a, m.d, m.dt_bias, rows, **params)
         else:

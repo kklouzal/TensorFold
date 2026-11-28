@@ -635,8 +635,8 @@ class GemmaVisionProcessor:
             raise ValueError("Gemma video requests require clips with the same sampled frame count")
         if sum(image_counts) + sum(n * count for n, count in video_counts) > max_visual_tokens:
             raise ValueError("Gemma processed media exceeds the visual-token budget")
-        kwargs = dict(text=rendered_prompt, return_tensors="np", add_special_tokens=False,
-                      padding=False, truncation=False, return_text_replacement_offsets=True)
+        kwargs = {"text": rendered_prompt, "return_tensors": "np", "add_special_tokens": False,
+                  "padding": False, "truncation": False, "return_text_replacement_offsets": True}
         if images:
             kwargs["images"] = [[image.to_pil() for image in images]]
         if videos:

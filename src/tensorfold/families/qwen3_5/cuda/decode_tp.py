@@ -225,7 +225,7 @@ def decode_tp(w: Weights, st: State, prompt: Sequence[int], pending: int, count:
     copies = CopyIndex() if allow_copy and rank == 0 else None
     tp_draft = draft is not None and getattr(draft, "world", 1) == 2
     last, length = pending, len(context)      # rank 1's view of the pending token and context length
-    stages = dict(draft=0.0, verify=0.0, sample=0.0, commit=0.0)
+    stages = {"draft": 0.0, "verify": 0.0, "sample": 0.0, "commit": 0.0}
     rounds = drafted_rows = accepted = 0
     widths: list[int] = []
     dist.barrier()

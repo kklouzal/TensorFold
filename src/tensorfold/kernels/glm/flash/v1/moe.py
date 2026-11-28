@@ -433,7 +433,7 @@ def moe_rows(moe: Any, x: mx.array, *, rps: int = 4) -> mx.array:
     logits = router_rows(x.astype(mx.float32), moe)                                   # [R, E] fp32
     threads = max(32 * MAX_ROWS, -(-experts // 32) * 32)
     route = _kernel("moe_route", _MOE_ROUTE, ["LOGITS", "BIAS", "SCALE"], ["PICK", "WTS", "UIDS", "UMEM", "UCOUNT"])
-    pick, wts, uids, umem, ucount = route(
+    _pick, wts, uids, umem, ucount = route(
         inputs=[logits, moe.bias, moe.scale_arr],
         template=[("NE", experts), ("TOPK", top), ("MAXR", MAX_ROWS), ("NT", threads)],
         grid=(threads, 1, 1), threadgroup=(threads, 1, 1),

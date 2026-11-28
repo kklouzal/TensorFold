@@ -275,7 +275,7 @@ def draft_decode(w: Weights, st: State, prompt: Sequence[int], pending: int,
     copy_rows = next_copy_rows(tree_rows, False, tree_rows, max_rows)
     stochastic = sampling is not None and sampling.temperature > 0
     logical_nodes = min(draft.trained if draft is not None else tree_rows, tree_rows) - 1 if stochastic else 0
-    stages = dict(draft=0.0, verify=0.0, sample=0.0, commit=0.0)
+    stages = {"draft": 0.0, "verify": 0.0, "sample": 0.0, "commit": 0.0}
     rounds = drafted_rows = accepted_drafts = 0
     widths: list[int] = []
     start = time.perf_counter()
