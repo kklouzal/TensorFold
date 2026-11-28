@@ -51,7 +51,7 @@ REASONING = "The user asks for the capital of France."
 def chat():
     from tokenizers import Tokenizer
 
-    from tensorfold.cuda.server import ChatTemplate
+    from tensorfold.cuda.chat_template import ChatTemplate
 
     template = ChatTemplate(CHECKPOINT)
     tok = Tokenizer.from_file(str(CHECKPOINT / "tokenizer.json"))

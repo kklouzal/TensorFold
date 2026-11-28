@@ -116,7 +116,8 @@ def test_a_tokenizer_whose_encoding_could_cross_the_opener_is_refused(change):
 
 def test_a_qwen_template_gets_a_message_encoder_that_equals_the_whole_encode(tmp_path):
     pytest.importorskip("jinja2")
-    from tensorfold.cuda.server import ChatTemplate, _segment_encoder
+    from tensorfold.cuda.chat_template import ChatTemplate
+    from tensorfold.cuda.server import _segment_encoder
     from tests.test_cuda_markers import TEMPLATE
 
     tok = bpe()

@@ -93,7 +93,7 @@ def engine():
 def chat(engine):
     from tokenizers import Tokenizer
 
-    from tensorfold.cuda.server import ChatTemplate
+    from tensorfold.cuda.chat_template import ChatTemplate
 
     tok = Tokenizer.from_file(str(Path(MODEL) / "tokenizer.json"))
     template = ChatTemplate(Path(MODEL))
