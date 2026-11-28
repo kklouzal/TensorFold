@@ -107,7 +107,6 @@ class DSparkHead:
             from .dspark_embedding import ProposalEmbedding
             self._proposal_embed = ProposalEmbedding(target_embed, self.ring.device)
         self.vocab_first = vocab_first
-        self.local_vocab = w.markov_head.shape[0]
         self.first = w.first_expert
         self.local = len(w.layout.experts)
 
