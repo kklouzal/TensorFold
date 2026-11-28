@@ -159,7 +159,7 @@ def test_late_operation_fault_keeps_original_roots_and_blocks_retirement(runtime
             raise primary from native_cause
 
     with pytest.raises(RuntimeError, match=stage) as caught:
-        with engine._lane(False):
+        with engine._lane():
             runtime.owner.forward(state(), 2, 5, 1)
             assert runtime.owner.failure is None  # the graph itself returned successfully
             late_readback()
@@ -201,13 +201,13 @@ def test_normal_request_cancel_remains_recoverable_after_graph_work(runtime):
     engine = engine_for(runtime)
     cancelled = RequestCancelled('cooperative cancellation')
     with pytest.raises(RequestCancelled) as caught:
-        with engine._lane(False):
+        with engine._lane():
             runtime.owner.forward(state(), 2, 5, 1)
             raise cancelled
     assert caught.value is cancelled and runtime.owner.failure is None and engine._owner is None
     engine._check_open()
     engine.drain()
-    with engine._lane(False):
+    with engine._lane():
         runtime.owner.forward(state(), 3, 5, 1)
     assert runtime.owner.failure is None
 
@@ -228,11 +228,11 @@ def test_cancellation_type_import_failure_occurs_before_lane_work(runtime, monke
     with monkeypatch.context() as patch:
         patch.setattr(builtins, '__import__', unavailable)
         with pytest.raises(MemoryError, match='cancellation import failed') as caught:
-            with engine._lane(False):
+            with engine._lane():
                 pytest.fail('mutable GPU operation was entered')
     assert caught.value is primary
     assert runtime.owner.failure is None and engine._owner is None and runtime.events == events
-    with engine._lane(False):
+    with engine._lane():
         pass  # admission/import failure did not poison an operation that never began
 
 
@@ -250,7 +250,7 @@ def test_disabled_graph_preserves_lane_refusal_but_latches_native_retirement(run
     engine = engine_for(runtime, enabled=False)
     primary, calls = RuntimeError('legacy operation'), []
     with pytest.raises(RuntimeError) as caught:
-        with engine._lane(False):
+        with engine._lane():
             raise primary
     assert caught.value is primary and runtime.owner.failure is None and engine._owner is None
     engine._check_open()
