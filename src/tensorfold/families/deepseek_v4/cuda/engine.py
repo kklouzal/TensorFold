@@ -48,6 +48,7 @@ F_SAMPLE = 1 << 30         # OP_STEP appends every row's device_sampling words (
 OP_TOWER = 32
 OP_EXPERT_PLACEMENT = 33
 OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH = 35, 36
+OP_DRAFT_WINDOW = 37       # ids: (slot, start) pairs; each rank's draft head masks ring rows before start (a resume)
 _EXPERT_EPOCH = struct.Struct("<q")
 T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
 SCORE_TOP = 20
@@ -78,7 +79,6 @@ def draft_blockers(s) -> tuple[str, ...]:
     return tuple(reason for blocked, reason in (
         (not s.draft, "draft_disabled"),
         (s.vision is not None, "image_input"),
-        (s.background, "background"),
         (bool(s.owed), "replay"),
         (s.token_limit is not None, "token_limit"),
         (s.forced is not None, "forced_tokens"),
@@ -1004,6 +1004,13 @@ class DS41Engine:
             return receipt
         if op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH):
             return self._run_draft_vector(op, a, b, c, d, ids)
+        if op == OP_DRAFT_WINDOW:
+            verifier = getattr(self, "_draft_verify", None)
+            if (verifier is None or a < 1 or len(ids) != 2 * a
+                    or any(not 0 <= ids[i] < verifier.shape.scratch or ids[i + 1] < 0 for i in range(0, 2 * a, 2))):
+                raise ValueError("invalid DeepSeek DSpark window frame")
+            verifier.head.restart_window(list(ids[0::2]), list(ids[1::2]))
+            return None
         if op in PREFIX_OPS:
             out = self.prefix.run(op, a, b, c, d, ids)
             if op == OP_GROW:                   # the slot gained pages: the graphs' device page table follows
@@ -2052,6 +2059,7 @@ class FixedDraftDecoder(Decoder):
         # window must be recomputed for this slot before the first proposal.
         blockers = draft_blockers(s)
         s.draft_seed = not blockers
+        s.draft_stale = False
         if TRACE_DRAFT:
             s.dspark_admission = blockers
 
@@ -2086,26 +2094,45 @@ class FixedDraftDecoder(Decoder):
                 s.done, s.finished = True, time.perf_counter()
                 cancelled.append(s)
                 continue
-            entry = self._draft_entry(s) if s.draft_seed and s.out else None
+            entry = None
+            if s.draft_seed and s.out:
+                entry = self._draft_entry(s)
+                if entry is None:
+                    s.draft_seed = False            # the draft room only shrinks: target-only decoding from here
             if entry is None:
                 ordinary.append(s)
             else:
                 ready.append((s, entry))
-        if len(ready) + len(ordinary) > self.e._draft_verify.bucket:
-            # More decoding streams than one verify vector holds: a vector would idle the waiting lanes or add a
-            # second forward per turn, both slower than one batched ordinary round over every stream. Ordinary
-            # decode retires their draft rings (``_launch``).
-            ordinary.extend(s for s, _ in ready)
-            ready = []
+        bucket = self.e._draft_verify.bucket
+        if len(ready) > bucket:
+            # One verify vector holds ``bucket`` streams. Foreground streams draft first, then streams whose draft
+            # window is current, in stream order; the others decode in this turn's ordinary batch and stay eligible.
+            def rank(i):
+                s = ready[i][0]
+                return s.background, getattr(s, "draft_stale", False), i
+
+            order = sorted(range(len(ready)), key=rank)
+            chosen = set(order[:bucket])
+            ordinary.extend(s for i, (s, _) in enumerate(ready) if i not in chosen)
+            ready = [r for i, r in enumerate(ready) if i in chosen]
         return ready, ordinary, cancelled
 
     def _launch(self, live, pending):
         for s in live:
-            # Ordinary continuation does not populate the draft ring.
-            if TRACE_DRAFT and s.draft_seed and getattr(s, "dspark_fallback", None) is None:
-                s.dspark_fallback = "ordinary_decode"
-            s.draft_seed = False
+            if s.draft_seed:
+                # Ordinary continuation writes no draft ring rows: the stream's next proposal restarts its window.
+                if TRACE_DRAFT and getattr(s, "dspark_fallback", None) is None:
+                    s.dspark_fallback = "ordinary_decode"
+                s.draft_stale = True
         super()._launch(live, pending)
+
+    def _restart_windows(self, ready):
+        """Before a vector: streams resuming after ordinary rounds read only ring rows from their anchor on."""
+        stale = [(s.slot, entry[1]) for s, entry in ready if getattr(s, "draft_stale", False)]
+        if stale:
+            self.e.announce(OP_DRAFT_WINDOW, len(stale), ids=[value for pair in stale for value in pair])
+            for s, _ in ready:
+                s.draft_stale = False
 
     def round(self):
         self._check()
@@ -2135,6 +2162,7 @@ class FixedDraftDecoder(Decoder):
                 done.extend(cancelled)
                 filling = bool(self.filling) or self.split is not None
                 if ready:
+                    self._restart_windows(ready)
                     live, entries = zip(*ready, strict=True)
                     start = time.perf_counter() if filling else None
                     done += self._fixed_round(live, entries)

@@ -178,11 +178,18 @@ rounds by the number of active requests in the vector. Greedy structured output
 and strict tool calls apply the reply grammar to the target's verification rows.
 Image requests use target-only decoding.
 Draft streams verify in one vector of up to three streams. When more streams
-are decoding than one vector holds, every stream decodes in one ordinary
-batch instead. A vector would otherwise leave the waiting streams idle or add
-a second forward each turn. A stream that decodes ordinarily retires its
-draft ring and does not draft again. Background decoding stays ordinary so a
-yielded request can replay the tokens it already delivered.
+are decoding, three of them draft and the others decode in that turn's
+ordinary batch. Foreground streams take the vector first, then streams whose
+draft window is current. Ordinary decode writes no draft ring rows, so a
+stream that drafts again after ordinary rounds restarts its window at its
+anchor. Its first proposals see only the query rows, and the window refills
+as each verification inserts its rows. This changes proposal quality only:
+verification still decides every emitted token. Background requests draft
+too. A yielded background request replays with target-only decoding, and
+because verification emits the serial decoder's tokens, the replay
+reproduces them. These policies (drafting three of four or more streams,
+restarting windows, background drafting) await an eight-GPU measurement
+against the previous all-ordinary policy above three streams.
 
 Sampled verification is coupled to serial decoding. Each verification row
 draws the target's own keyed token, using the serial sampler's seed, position

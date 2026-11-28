@@ -1693,9 +1693,12 @@ streaming checks. [Native-context profile](docs/recipes/deepseek-v41-v100.md#exp
 
 The same full-window profile supports the TP8 vision tower. The planner
 sizes the pool after loading the tower and drafter. Experimental D3 DSpark
-remains available for eligible greedy text requests, including grammar-constrained
-output. Eligible foreground streams retain drafting when sharing the scheduler
-with ordinary background, image or sampled requests. The eight-V100 vision deployment
+remains available for eligible greedy and sampled text requests, including
+grammar-constrained output and background requests. With more than three
+decoding streams, three draft (foreground first) and the rest decode
+ordinarily. A stream that decoded ordinarily drafts again when it regains a seat,
+with a restarted draft window. Image requests use target-only decoding. The
+eight-GPU measurement of this policy is pending. The eight-V100 vision deployment
 funded seven native-context lanes and passed a 25-image API smoke test with one
 shared context budget for image, text and reply tokens.
 [DSpark admission diagnostics](docs/recipes/deepseek-v41-v100.md#experimental-dspark-d3-at-native-context)

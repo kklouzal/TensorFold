@@ -810,7 +810,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
     assert joining.draft_seed and cancelled.done and decoder._draft_round_ms is None
 
 
-def test_more_decoding_streams_than_a_verify_vector_decode_ordinarily():
+def test_a_full_verify_vector_drafts_three_streams_and_the_others_resume_later():
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
@@ -818,17 +818,96 @@ def test_more_decoding_streams_than_a_verify_vector_decode_ordinarily():
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(bucket=3))
     decoder._draft_entry = lambda stream: stream.sid
     decoder.streams = {}
-    for sid in range(4):
-        value = Stream([1] * 10, count=8, sid=sid, out=[10])
+    for sid in range(5):
+        value = Stream([1] * 10, count=8, sid=sid, out=[10], background=sid == 0)
         value.forced = value.head = None
         value.pos = 0
         decoder._admitted(value)
+        assert value.draft_seed                     # background streams draft too
         decoder.streams[sid] = value
+    # Foreground streams take the vector first, in stream order; the rest decode ordinarily and stay eligible.
     ready, ordinary, cancelled = decoder._decode_groups()
-    assert not ready and not cancelled and [s.sid for s in ordinary] == [0, 1, 2, 3]
-    del decoder.streams[3]
+    assert [s.sid for s, _ in ready] == [1, 2, 3] and not cancelled
+    assert [s.sid for s in ordinary] == [0, 4]
+    decoder.streams[4].draft_stale = True           # it decoded ordinarily: its window must restart
+    del decoder.streams[2]
     ready, ordinary, _ = decoder._decode_groups()
-    assert [s.sid for s, _ in ready] == [0, 1, 2] and not ordinary
+    assert [s.sid for s, _ in ready] == [1, 3, 4] and [s.sid for s in ordinary] == [0]
+    # A current window outranks a stale one among foreground streams; background still comes last.
+    decoder.streams[5] = decoder.streams.pop(4)
+    decoder.streams[5].sid = 5
+    decoder.streams[6] = Stream([1] * 10, count=8, sid=6, out=[10])
+    decoder.streams[6].forced = decoder.streams[6].head = None
+    decoder.streams[6].pos = 0
+    decoder._admitted(decoder.streams[6])
+    ready, ordinary, _ = decoder._decode_groups()
+    assert [s.sid for s, _ in ready] == [1, 3, 6] and [s.sid for s in ordinary] == [0, 5]
+    # Back within one vector: every eligible stream drafts again, the background one included.
+    del decoder.streams[1], decoder.streams[3]
+    ready, ordinary, _ = decoder._decode_groups()
+    assert [s.sid for s, _ in ready] == [0, 5, 6] and not ordinary
+
+
+def test_a_stream_without_draft_room_stops_drafting_for_good():
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(bucket=3))
+    decoder._draft_entry = lambda stream: None
+    value = Stream([1] * 10, count=8, sid=0, out=[10])
+    value.forced = value.head = None
+    value.pos = 0
+    decoder._admitted(value)
+    decoder.streams = {0: value}
+    ready, ordinary, _ = decoder._decode_groups()
+    assert not ready and ordinary == [value] and not value.draft_seed
+
+
+def test_resumed_streams_restart_their_draft_windows_on_every_rank_before_the_vector():
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, OP_DRAFT_WINDOW
+
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    sent = []
+    decoder.e = SimpleNamespace(announce=lambda op, count, *, ids: sent.append((op, count, list(ids))))
+    current = SimpleNamespace(slot=0, draft_stale=False)
+    resumed = SimpleNamespace(slot=2, draft_stale=True)
+    decoder._restart_windows([(current, (0, 40, 7)), (resumed, (2, 300, 9))])
+    assert sent == [(OP_DRAFT_WINDOW, 1, [2, 300])] and not resumed.draft_stale
+    decoder._restart_windows([(current, (0, 41, 7)), (resumed, (2, 304, 9))])
+    assert len(sent) == 1                           # nothing stale: no extra control frame
+
+
+def test_draft_window_frame_is_validated_and_applied_on_each_rank():
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_WINDOW
+
+    engine = DS41Engine.__new__(DS41Engine)
+    applied = []
+    engine._draft_verify = SimpleNamespace(
+        pending=None, shape=SimpleNamespace(scratch=3),
+        head=SimpleNamespace(restart_window=lambda slots, starts: applied.append((slots, starts))))
+    assert engine._run(OP_DRAFT_WINDOW, 2, 0, 0, 0, [0, 40, 2, 300]) is None
+    assert applied == [([0, 2], [40, 300])]
+    for count, ids in ((1, [3, 10]), (1, [0, -1]), (2, [0, 1]), (0, [])):
+        with pytest.raises(ValueError, match="window frame"):
+            engine._run(OP_DRAFT_WINDOW, count, 0, 0, 0, ids)
+
+
+def test_draft_head_window_masks_rows_before_a_restart():
+    from tensorfold.families.deepseek_v4.cuda.dspark_head import WINDOW, DSparkHead
+
+    head = DSparkHead.__new__(DSparkHead)
+    head.device = torch.device("cpu")
+    head.window_start = torch.zeros(4, dtype=torch.int64)
+    head.ring = torch.ones(4, 3, 256, 1, dtype=torch.float16)
+    slots, anchors = torch.tensor([1, 2]), torch.tensor([200, 60])
+    at, live = head._window(slots, anchors)
+    assert at[0, 0] == 200 - WINDOW and live[0].all() and live[1].sum() == 60   # a short prompt: rows >= 0
+    head.restart_window([1], [190])
+    _, live = head._window(slots, anchors)
+    assert live[0].sum() == 10 and live[0, -10:].all() and live[1].sum() == 60
+    head.reset_slot(1)
+    assert head.window_start.tolist() == [0, 0, 0, 0] and not head.ring[1].any()
 
 
 def test_cold_long_prompt_seeds_the_whole_draft_window_across_singleton_tail():
@@ -941,7 +1020,8 @@ def test_draft_trace_distinguishes_shadow_admission_and_active_fallback(monkeypa
     assert "dspark_shadow" not in eligible.stats()
     monkeypatch.setattr(engine.Decoder, "_launch", lambda *_args: None)
     decoder._launch([eligible], {})
-    assert not eligible.draft_seed and eligible.stats()["dspark_fallback"] == "ordinary_decode"
+    assert eligible.draft_seed and eligible.draft_stale
+    assert eligible.stats()["dspark_fallback"] == "ordinary_decode"
 
 
 def test_paused_prefill_disjointness_is_checked_before_vector_transport():

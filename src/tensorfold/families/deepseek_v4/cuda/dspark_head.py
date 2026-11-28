@@ -102,6 +102,10 @@ class DSparkHead:
         self.rope = quant_rope.rope_table(device=self.device) if window_rope is None else window_rope
         self.stage0_frequencies = stage0.frequencies(self.device)
         self.ring = torch.zeros(slots, dw.STAGES, RING, 512, dtype=torch.float16, device=self.device)
+        # First position whose ring row a slot's proposals may read. Ordinary decode writes no ring rows, so a
+        # stream that resumes drafting after it masks the rows it did not refresh (proposal quality only: the
+        # verification decides every emitted token). Graph inputs read it in place.
+        self.window_start = torch.zeros(slots, dtype=torch.int64, device=self.device)
         self._proposal_embed = None
         if target_embed is not None:
             from .dspark_embedding import ProposalEmbedding
@@ -200,13 +204,24 @@ class DSparkHead:
 
     def reset_slot(self, slot):
         self.ring[slot].zero_()
+        self.window_start[slot] = 0
+
+    def restart_window(self, slots, starts):
+        """Proposals for each slot read only ring rows at or after its start position (a resumed stream's anchor)."""
+        self.window_start[torch.tensor(slots, dtype=torch.int64, device=self.device)] = torch.tensor(
+            starts, dtype=torch.int64, device=self.device)
+
+    def _window(self, slots, anchor_pos):
+        """Ring positions anchor-128 .. anchor-1 per request and which of them hold readable rows."""
+        at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=self.device)
+        return at, at >= self.window_start[slots][:, None]
 
     # ------------------------------------------------------------------ one stage
     def _requestwise_attention(self, s, inputs, positions, slots, anchor_pos):
-        at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=self.device)
+        at, live = self._window(slots, anchor_pos)
         windows = self.ring[slots[:, None], s.index, at % RING]
         partial = stage0.attention_partials(s, inputs, positions.split(dw.BLOCK), windows,
-                                            at >= 0, self.stage0_frequencies)
+                                            live, self.stage0_frequencies)
         return self.comm.sum(partial, torch.float16)
 
     def _attention(self, s, x, positions, slots, anchor_pos):
@@ -223,13 +238,13 @@ class DSparkHead:
         kv = qr.attention_qdq(qr.apply_rope(self._norm(self._linear(x, s.wkv), s.kv_norm), positions, self.rope),
                               group=128)
         b = slots.shape[0]
-        at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=x.device)        # [B, 128]
+        at, live = self._window(slots, anchor_pos)                                        # [B, 128]
         window = self.ring[slots[:, None], s.index, at % RING]                            # [B, 128, 512]
-        window = torch.where((at >= 0)[..., None], window, torch.zeros((), dtype=window.dtype, device=x.device))
+        window = torch.where(live[..., None], window, torch.zeros((), dtype=window.dtype, device=x.device))
         queries = kv.view(b, dw.BLOCK, 512)
         keys = torch.cat((window, queries), 1)                                            # [B, 133, 512]
         keys = keys[:, None].expand(b, dw.BLOCK, WINDOW + dw.BLOCK, 512).reshape(n, WINDOW + dw.BLOCK, 512)
-        unused = (at < 0)[:, None].expand(b, dw.BLOCK, WINDOW)
+        unused = (~live)[:, None].expand(b, dw.BLOCK, WINDOW)
         unused = torch.cat((unused, torch.zeros(b, dw.BLOCK, dw.BLOCK, dtype=torch.bool, device=x.device)), -1)
         unused = unused.reshape(n, WINDOW + dw.BLOCK).contiguous()
         scores = torch.empty(n, heads, WINDOW + dw.BLOCK, dtype=torch.float32, device=x.device)
