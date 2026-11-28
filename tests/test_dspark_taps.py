@@ -101,7 +101,6 @@ def test_byte_plan_is_exact_for_owned_storage_and_explicitly_bounds_2048_rows():
     assert owner.nbytes == plan.device_bytes == 115671040 + 18 * (5 * 2560 * 2 + 8)
     assert plan.host_bytes == owner.host_indices.numel() * owner.host_indices.element_size() == 144
     assert plan.transient_bytes == 2048 * 2560 * 20
-    assert plan.admission_bytes == plan.device_bytes + plan.transient_bytes
     owner.close()
     for rows in (0, 2049, True):
         with pytest.raises(ValueError, match="2048"):

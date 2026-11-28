@@ -10,7 +10,7 @@ from safetensors.torch import save_file
 
 from tensorfold.engine.exact_sampling import Sampling, choose_rows
 from tensorfold.families.qwen4_exp.cuda import forward
-from tensorfold.families.qwen4_exp.cuda.dspark_admission import inspect, is_dspark
+from tensorfold.families.qwen4_exp.cuda.dspark_admission import inspect
 from tensorfold.families.qwen4_exp.cuda.dspark_config import DSparkConfig
 from tensorfold.families.qwen4_exp.cuda.dspark_runtime import DSparkRuntime, prepare
 from tensorfold.families.qwen4_exp.cuda.dspark_weights import tensor_shapes
@@ -222,9 +222,8 @@ def test_runtime_uses_original_position_keyed_sampler_and_owns_no_stochastic_q(s
     assert st.pos == st.dspark.length == 2
 
 
-def test_admission_shared_slots_and_source_identity_mutation_guard(setup, tmp_path):
+def test_admission_shared_slots_and_source_identity_mutation_guard(setup):
     w, _, runtime, p = setup
-    assert is_dspark(p.directory) and not is_dspark(tmp_path / "absent")
     assert p.resident_bytes == runtime.nbytes
     one = p.capacity_bytes(64, main_rows=8, prompt_rows=8, slots=1)
     six = p.capacity_bytes(64, main_rows=8, prompt_rows=8, slots=6)

@@ -12,13 +12,6 @@ from .dspark_config import DSparkConfig
 from .dspark_weights import LOAD_CHUNK, SOURCE_BYTES, plan_weights
 
 
-def is_dspark(directory):
-    from tensorfold.tensor_file import read_metadata_json
-
-    file = Path(directory) / "config.json"
-    return file.is_file() and read_metadata_json(file).get("architectures") == ["DSparkDraftModel"]
-
-
 def _stat(path):
     value = path.stat()
     return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns
