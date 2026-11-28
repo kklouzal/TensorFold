@@ -4,7 +4,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 import functools
-import hashlib
 import inspect
 import json
 import math
@@ -30,6 +29,7 @@ from tensorfold.server.request_options import (
 )
 from tensorfold.server.request_limits import RequestLimit, optional_limit
 from tensorfold.server.segments import SegmentEncoder, UnsupportedSegmentOpener
+from tensorfold.server.stats import token_sha
 from tensorfold.server.stopping import matched_stop, stop_options
 from tensorfold.server import failure_capture
 from tensorfold.server.thinking_notes import ended_thinking, ended_thinking_note, unanswered
@@ -2368,12 +2368,6 @@ class App:
                                      thinking=thinking, decode=self.tok.decode,
                                      think_end=think[1], text=text, lead=lead or "", names=names, tail=tail or "",
                                      encode=lambda t: list(self.tok.encode(t, add_special_tokens=False).ids))
-
-
-def token_sha(tokens: list[int]) -> str:
-    """A reply's token ids, hashed as the Mac server does: drafted and ``"draft": false`` replies must match."""
-
-    return hashlib.sha256(",".join(str(int(t)) for t in tokens).encode()).hexdigest()[:12]
 
 
 STATS_VERSION = 2          # the ``tensorfold`` block's keys: 2 adds request_id, queue_s, prepare_s, ttft_s and decode_tps

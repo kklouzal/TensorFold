@@ -87,7 +87,7 @@ def maintained():
                      split_thinking=split_thinking, parse_harmony_output=parse_harmony_output,
                      strip_trailing_stops=strip_trailing_stops, reasoning_count=reasoning_count,
                      streaming_visible_text=streaming_visible_text, matched_stop=matched_stop, unanswered=unanswered,
-                     _token_sha=lambda ids: hashlib.sha256(",".join(str(t) for t in ids).encode()).hexdigest()[:12],
+                     token_sha=lambda ids: hashlib.sha256(",".join(str(t) for t in ids).encode()).hexdigest()[:12],
                      grammar=SimpleNamespace(FIELDS=(), SPECS=(), request_constraint=lambda *a: None))
     exec(compile(source, str(path), "exec"), namespace)
     return namespace["RequestApp"], local, metrics, counts

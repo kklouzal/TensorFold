@@ -17,6 +17,7 @@ name the serving process, whose prefix cache and counters a restart empties.
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 from tensorfold.server import json_output
@@ -215,3 +216,10 @@ def _model_type(model_dir: Any) -> str | None:
 
 __all__ = ["INSTANCE_ID", "ROUTES", "SCHEMA_VERSION", "SOURCE_REVISION_ENV", "STARTED_MONOTONIC", "STARTED_UNIX_S",
            "send", "snapshot"]
+
+
+def token_sha(tokens: list[int]) -> str:
+    """A short fingerprint of a reply's token ids, shared by the Mac and CUDA servers: two runs (drafted and
+    ``"draft": false`` replies included) match byte for byte iff these match."""
+
+    return hashlib.sha256(",".join(str(int(t)) for t in tokens).encode()).hexdigest()[:12]
