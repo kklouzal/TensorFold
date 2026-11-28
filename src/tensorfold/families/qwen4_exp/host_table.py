@@ -44,26 +44,6 @@ def ngrams_on_host(model_dir: Path, ssd: bool = False) -> bool:
     return size > 0.75 * int(info["max_recommended_working_set_size"])
 
 
-def windows_lock_pages(arrays, kernel32=None):
-    """Best effort page pinning on Windows: VirtualLock answers False when it refuses, and nothing stays pinned."""
-
-    import ctypes
-
-    try:
-        api = kernel32 if kernel32 is not None else ctypes.WinDLL("kernel32", use_last_error=True)
-        pinned = []
-        for array in arrays:
-            address, size = ctypes.c_void_p(array.ctypes.data), ctypes.c_size_t(array.nbytes)
-            if not api.VirtualLock(address, size):
-                for past, past_size in pinned:
-                    api.VirtualUnlock(past, past_size)
-                return False
-            pinned.append((address, size))
-        return True
-    except (AttributeError, OSError):      # no kernel32 here either: the tables simply stay unpinned
-        return False
-
-
 def _failure_roots(primary):
     return (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary),
             BaseException.__suppress_context__.__get__(primary))

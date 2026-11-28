@@ -23,10 +23,6 @@ class TapPlan:
     host_bytes: int
     transient_bytes: int
 
-    @property
-    def admission_bytes(self):
-        return self.device_bytes + self.transient_bytes
-
 
 def _geometry(config, rows, packed_rows):
     hidden = config.hidden
