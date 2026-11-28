@@ -14,7 +14,7 @@ from mlx.utils import tree_flatten
 import numpy as np
 
 from tensorfold.families.qwen4_exp.host_table import ngrams_on_host
-from tensorfold.families.qwen4_exp.ngram_hash import _nth_prime_after, layer_multipliers
+from tensorfold.families.qwen4_exp.ngram_hash import head_tables, layer_multipliers, ngram_rows
 from tensorfold.families.qwen4_exp.model_layers import (
     Config,
     CenteredRMSNorm,
@@ -46,14 +46,7 @@ class NGramEmbedding(nn.Module):
         self.per_ngram = cfg.heads_per_ngram
         self.heads = self.context * self.per_ngram
         self.eos = cfg.ple_eos
-        sizes, offsets, total = [], [], 0
-        for head in range(self.heads):
-            size = _nth_prime_after(cfg.ngram_vocab_size_base - 1, ple_index * self.heads + head + 1)
-            sizes.append(size)
-            offsets.append(total)
-            total += size
-        self.head_sizes = np.array(sizes, dtype=np.int64)
-        self.head_offsets = np.array(offsets, dtype=np.int64)
+        self.head_sizes, self.head_offsets, total = head_tables(cfg.ngram_vocab_size_base, self.heads, ple_index)
         self.multipliers = layer_multipliers(cfg.vocab_size, cfg.ngram_size, ple_index, cfg.seed)
         rows = math.ceil(total / cfg.ngram_vocab_divisor) * cfg.ngram_vocab_divisor
         base, extra = divmod(rows, cfg.ngram_shards)
@@ -73,25 +66,9 @@ class NGramEmbedding(nn.Module):
         """Row ids [B, L, heads] for ``tokens`` [B, L] after ``history`` [B, n-1] (EOS resets the n-grams)."""
 
         seq = np.concatenate([history, tokens], axis=1).astype(np.int64)
-        batch, width = seq.shape
-        pos = np.arange(width)
-        eos_at = np.where(seq == self.eos, pos[None], -1)
-        before = np.concatenate([np.full((batch, 1), -1), np.maximum.accumulate(eos_at, axis=1)[:, :-1]], axis=1)
-        in_segment = pos[None] - (before + 1)
-        shifted = []
-        for shift in range(self.n):
-            source = pos - shift
-            taken = np.take_along_axis(seq, np.broadcast_to(np.maximum(source, 0)[None], seq.shape), axis=1)
-            shifted.append(np.where((in_segment >= shift) & (source[None] >= 0), taken, self.eos))
-        blocks = []
-        for ngram in range(2, self.n + 1):
-            first = (ngram - 2) * self.per_ngram
-            mixed = shifted[0] * self.multipliers[0]
-            for p in range(1, ngram):
-                mixed = np.bitwise_xor(mixed, shifted[p] * self.multipliers[p])
-            sizes = self.head_sizes[first:first + self.per_ngram]
-            blocks.append(mixed[..., None] % sizes + self.head_offsets[first:first + self.per_ngram])
-        return np.concatenate(blocks, axis=-1)[:, -tokens.shape[1]:]
+        rows = ngram_rows(seq, eos=self.eos, n=self.n, per_ngram=self.per_ngram, multipliers=self.multipliers,
+                          head_sizes=self.head_sizes, head_offsets=self.head_offsets)
+        return rows[:, -tokens.shape[1]:]
 
     def __call__(self, ids: np.ndarray) -> mx.array:
         tables = self.__dict__.get("fused_tables")      # the fused decode's lookup: mx.dequantize's bits in one kernel
