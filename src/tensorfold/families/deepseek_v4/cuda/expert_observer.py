@@ -56,10 +56,12 @@ class ExpertObserver:
     def _record(self, snapshot, *, closing=False) -> None:
         if self.history.record(snapshot.tolist()) or closing:
             self.history.flush()
-            if not closing:
-                proposal = self.history.live_recommendation(minimum_routes=self.minimum_routes)
-                if proposal is not None:
-                    self.publish_live(proposal)
+        # Check the gate on every snapshot, not only on flushes: a flush follows a
+        # half-life of new routes, which the persisted gate may not need.
+        if not closing and self.publish_live is not None:
+            proposal = self.history.live_recommendation(minimum_routes=self.minimum_routes)
+            if proposal is not None:
+                self.publish_live(proposal)
 
     def pause_for_placement(self) -> None:
         """Finish old-epoch observations after the scheduler has fenced serving work."""
