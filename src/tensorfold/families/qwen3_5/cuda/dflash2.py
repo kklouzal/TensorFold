@@ -69,26 +69,6 @@ def _norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
             * weight.float()).to(torch.bfloat16)
 
 
-def _conv(x: torch.Tensor, dynamic: torch.Tensor, base: torch.Tensor,
-          branch: int, group_size: int) -> torch.Tensor:
-    """Two-tap grouped dynamic causal convolution on the masked block."""
-
-    prev = torch.cat((torch.zeros_like(x[:1]), x[:-1]), dim=0)
-    k0 = base[branch, 0] + dynamic[:, branch, 0].repeat_interleave(group_size, -1)
-    k1 = base[branch, 1] + dynamic[:, branch, 1].repeat_interleave(group_size, -1)
-    return (x.float() * k0.float() + prev.float() * k1.float()).to(torch.bfloat16)
-
-
-def _rope(x: torch.Tensor, positions: torch.Tensor, inv_freq: torch.Tensor) -> torch.Tensor:
-    """Qwen rotate-half RoPE; x is (heads, positions, head_dim)."""
-
-    half = x.shape[-1] // 2
-    phase = positions.float()[:, None] * inv_freq[None, :]
-    cos, sin = phase.cos()[None], phase.sin()[None]
-    a, b = x[..., :half].float(), x[..., half:].float()
-    return torch.cat((a * cos - b * sin, b * cos + a * sin), dim=-1).to(torch.bfloat16)
-
-
 def quantize4(w: torch.Tensor) -> QLinear:
     """bf16 (N, K) -> MLX-style affine 4-bit, groups of 64 along K: q = round((w - min) / scale)."""
 
@@ -142,14 +122,13 @@ def _exl3_sub_head(layer, spans: tuple[tuple[int, int], ...]):
 class DFlash2:
     """Five-layer DFlash2; context is the last 2,047 committed target taps."""
 
-    def __init__(self, draft_dir: str | Path, target: Weights, bits: int = 4, block: int = 16,
-                 fast: bool = True, rank: int = 0, world: int = 1):
+    def __init__(self, draft_dir: str | Path, target: Weights, rank: int = 0, world: int = 1):
         path = Path(draft_dir)
-        # Two-rank drafting requires both ranks to call propose_tree/add_taps together on the fused path with ordered partial sums.
-        if world not in (1, 2) or (world == 2 and not (fast and bits == 4)):
-            raise ValueError("a two-rank drafter needs world=2 with the fused 4-bit path")
+        # Two-rank drafting requires both ranks to call propose_tree/add_taps together with ordered partial sums.
+        if world not in (1, 2):
+            raise ValueError("DFlash2 drafts on one or two ranks")
         self.rank, self.world = rank, world
-        self.block = block          # masked positions drafted per round (the checkpoint trained with 8)
+        self.block = 16             # masked positions drafted per round (the checkpoint trained with 8)
         cfg = read_metadata_json(checkpoint_path(path, "config.json"))
         self.max_position = draft_limit(cfg)
         self.hidden = int(cfg["hidden_size"])
@@ -232,38 +211,35 @@ class DFlash2:
         # Quantized draft projections can change acceptance but never target output.
         self.q4: dict[str, QLinear] = {}
         # Fused projections, norms, rotary embeddings, and convolutions may round differently and change draft proposals.
-        self.fast = fast and bits == 4
         self.heads_local, self.kv_local = self.heads // world, self.kv_heads // world
-        if self.fast:
-            for layer in range(self.layers):
-                prefix = f"layers.{layer}.self_attn."
-                q, k, v = (self.weights[prefix + n] for n in ("q_proj.weight", "k_proj.weight", "v_proj.weight"))
-                if world == 2:
-                    hq, hk = self.heads_local * self.head_dim, self.kv_local * self.head_dim
-                    q, k, v = q[rank * hq:(rank + 1) * hq], k[rank * hk:(rank + 1) * hk], v[rank * hk:(rank + 1) * hk]
-                    o = self.weights[prefix + "o_proj.weight"]
-                    self.weights[prefix + "o_proj.weight"] = o[:, rank * hq:(rank + 1) * hq].contiguous()
-                    mlp = f"layers.{layer}.mlp."
-                    inter = self.weights[mlp + "gate_proj.weight"].shape[0] // 2
-                    for n in ("gate_proj.weight", "up_proj.weight"):
-                        self.weights[mlp + n] = self.weights[mlp + n][rank * inter:(rank + 1) * inter].contiguous()
-                    self.weights[mlp + "down_proj.weight"] = \
-                        self.weights[mlp + "down_proj.weight"][:, rank * inter:(rank + 1) * inter].contiguous()
-                self.weights[prefix + "qkv.weight"] = torch.cat((q, k, v)).contiguous()
-                self.weights[prefix + "kv.weight"] = torch.cat((k, v)).contiguous()
-                for n in ("q_proj.weight", "k_proj.weight", "v_proj.weight"):
-                    del self.weights[prefix + n]
-                for conv in ("attention_conv", "mlp_conv"):
-                    base = self.weights[f"layers.{layer}.{conv}.base_kernel"]
-                    if base.shape != (2, 2, self.hidden):
-                        raise ValueError(f"unexpected base kernel shape {tuple(base.shape)}")
-                    self.weights[f"layers.{layer}.{conv}.base_kernel"] = base.to(torch.bfloat16).contiguous()
-        if bits == 4:
-            for name in list(self.weights):
-                t = self.weights[name]
-                if isinstance(t, torch.Tensor) and packed_draft(name, t.shape):    # as admission counts it
-                    self.q4[name] = tile(quantize4(t.to(self.device, torch.bfloat16)))
-                    del self.weights[name]
+        for layer in range(self.layers):
+            prefix = f"layers.{layer}.self_attn."
+            q, k, v = (self.weights[prefix + n] for n in ("q_proj.weight", "k_proj.weight", "v_proj.weight"))
+            if world == 2:
+                hq, hk = self.heads_local * self.head_dim, self.kv_local * self.head_dim
+                q, k, v = q[rank * hq:(rank + 1) * hq], k[rank * hk:(rank + 1) * hk], v[rank * hk:(rank + 1) * hk]
+                o = self.weights[prefix + "o_proj.weight"]
+                self.weights[prefix + "o_proj.weight"] = o[:, rank * hq:(rank + 1) * hq].contiguous()
+                mlp = f"layers.{layer}.mlp."
+                inter = self.weights[mlp + "gate_proj.weight"].shape[0] // 2
+                for n in ("gate_proj.weight", "up_proj.weight"):
+                    self.weights[mlp + n] = self.weights[mlp + n][rank * inter:(rank + 1) * inter].contiguous()
+                self.weights[mlp + "down_proj.weight"] = \
+                    self.weights[mlp + "down_proj.weight"][:, rank * inter:(rank + 1) * inter].contiguous()
+            self.weights[prefix + "qkv.weight"] = torch.cat((q, k, v)).contiguous()
+            self.weights[prefix + "kv.weight"] = torch.cat((k, v)).contiguous()
+            for n in ("q_proj.weight", "k_proj.weight", "v_proj.weight"):
+                del self.weights[prefix + n]
+            for conv in ("attention_conv", "mlp_conv"):
+                base = self.weights[f"layers.{layer}.{conv}.base_kernel"]
+                if base.shape != (2, 2, self.hidden):
+                    raise ValueError(f"unexpected base kernel shape {tuple(base.shape)}")
+                self.weights[f"layers.{layer}.{conv}.base_kernel"] = base.to(torch.bfloat16).contiguous()
+        for name in list(self.weights):
+            t = self.weights[name]
+            if isinstance(t, torch.Tensor) and packed_draft(name, t.shape):    # as admission counts it
+                self.q4[name] = tile(quantize4(t.to(self.device, torch.bfloat16)))
+                del self.weights[name]
         for name, t in self.weights.items():
             if isinstance(t, torch.Tensor):
                 self.weights[name] = t.to(self.device)
@@ -299,25 +275,9 @@ class DFlash2:
             raise ValueError("DFlash2 expects five target layer taps per committed row")
         projected = _norm(self._lin(taps, "fc.weight"), self.weights["hidden_norm.weight"], self.eps)
         n = projected.shape[0]
-        if self.fast:
-            cos, sin = self._rotary(self.context_end, n)
-            for layer in range(self.layers):
-                _, k, v = self._prep(self._lin(projected, f"layers.{layer}.self_attn.kv.weight"), layer, cos, sin, 0)
-                kc, vc = self.kc[layer], self.vc[layer]
-                kc = k if kc is None else torch.cat((kc, k), dim=1)
-                vc = v if vc is None else torch.cat((vc, v), dim=1)
-                self.kc[layer] = kc[:, -self.window:].contiguous()
-                self.vc[layer] = vc[:, -self.window:].contiguous()
-            self.context_len = min(self.window, self.context_len + n)
-            self.context_end += n
-            return
-        pos = torch.arange(self.context_end, self.context_end + n, device=self.device)
+        cos, sin = self._rotary(self.context_end, n)
         for layer in range(self.layers):
-            prefix = f"layers.{layer}.self_attn."
-            k = self._lin(projected, prefix + "k_proj.weight").view(-1, self.kv_heads, self.head_dim)
-            v = self._lin(projected, prefix + "v_proj.weight").view(-1, self.kv_heads, self.head_dim)
-            k = _rope(_norm(k, self.weights[prefix + "k_norm.weight"], self.eps).transpose(0, 1), pos, self.inv_freq)
-            v = v.transpose(0, 1)
+            _, k, v = self._prep(self._lin(projected, f"layers.{layer}.self_attn.kv.weight"), layer, cos, sin, 0)
             kc, vc = self.kc[layer], self.vc[layer]
             kc = k if kc is None else torch.cat((kc, k), dim=1)
             vc = v if vc is None else torch.cat((vc, v), dim=1)
@@ -330,13 +290,6 @@ class DFlash2:
     def add_taps_streams(self, snaps: list, taps: list[torch.Tensor]) -> list:
         """``add_taps`` for several streams, each projection run once over all their rows; returns the new contexts (each snapshot's own lists updated in place, so a layer's old window goes as its new one lands)."""
 
-        if not self.fast:
-            out = []
-            for snap, t in zip(snaps, taps):
-                self.restore(snap)
-                self.add_taps(t)
-                out.append(self.snapshot())
-            return out
         sizes = [t.shape[0] for t in taps]
         projected = _norm(self._lin(torch.cat(taps) if len(taps) > 1 else taps[0], "fc.weight"),
                           self.weights["hidden_norm.weight"], self.eps)
@@ -351,59 +304,6 @@ class DFlash2:
                 for c, out in zip(cache, append(fresh, [c[layer] for c in cache], sizes, self.window)):
                     c[layer] = out
         return [(kc, vc, min(self.window, snap[2] + n), snap[3] + n) for kc, vc, snap, n in zip(kcs, vcs, snaps, sizes)]
-
-    def _attention(self, layer: int, x: torch.Tensor) -> torch.Tensor:
-        w = self.weights
-        prefix = f"layers.{layer}.self_attn."
-        kc, vc = self.kc[layer], self.vc[layer]
-        q = self._lin(x, prefix + "q_proj.weight").view(-1, self.heads, self.head_dim)
-        kn = self._lin(x, prefix + "k_proj.weight").view(-1, self.kv_heads, self.head_dim)
-        vn = self._lin(x, prefix + "v_proj.weight").view(-1, self.kv_heads, self.head_dim)
-        q = _norm(q, w[prefix + "q_norm.weight"], self.eps).transpose(0, 1)
-        kn = _norm(kn, w[prefix + "k_norm.weight"], self.eps).transpose(0, 1)
-        vn = vn.transpose(0, 1)
-        npos = torch.arange(self.context_end, self.context_end + len(x), device=self.device)
-        q = _rope(q, npos, self.inv_freq)
-        kn = _rope(kn, npos, self.inv_freq)
-        keys = torch.cat((kc, kn), dim=1).unsqueeze(0)
-        values = torch.cat((vc, vn), dim=1).unsqueeze(0)
-        keys = keys.repeat_interleave(self.heads // self.kv_heads, dim=1)
-        values = values.repeat_interleave(self.heads // self.kv_heads, dim=1)
-        s, length = kc.shape[1], len(x)
-        qidx = torch.arange(length, device=self.device)[:, None]
-        kidx = torch.arange(s + length, device=self.device)[None, :]
-        context_allowed = (kidx < s) & (s + qidx - kidx < self.window + 1)
-        block_allowed = kidx >= s
-        if self.is_causal:
-            block_allowed = block_allowed & (kidx <= s + qidx)
-        allowed = context_allowed | block_allowed
-        output = F.scaled_dot_product_attention(q.unsqueeze(0), keys, values,
-                                                attn_mask=allowed[None, None],
-                                                scale=self.head_dim ** -0.5)
-        output = output.squeeze(0).transpose(0, 1).reshape(length, self.heads * self.head_dim)
-        return self._lin(output, prefix + "o_proj.weight")
-
-    def _layer(self, i: int, x: torch.Tensor) -> torch.Tensor:
-        w = self.weights
-        base = f"layers.{i}."
-        residual = x
-        normed = _norm(x, w[base + "input_layernorm.weight"], self.eps)
-        cbase = base + "attention_conv."
-        dyn = self._lin(normed, cbase + "kernel_projection.weight")
-        dyn = dyn.view(len(x), 2, 2, self.hidden // self.group_size)
-        x = _conv(normed, dyn, w[cbase + "base_kernel"], 0, self.group_size)
-        x = (residual.float() + _conv(self._attention(i, x), dyn,
-                                     w[cbase + "base_kernel"], 1, self.group_size).float()).to(torch.bfloat16)
-        residual = x
-        normed = _norm(x, w[base + "post_attention_layernorm.weight"], self.eps)
-        cbase = base + "mlp_conv."
-        dyn = self._lin(normed, cbase + "kernel_projection.weight")
-        dyn = dyn.view(len(x), 2, 2, self.hidden // self.group_size)
-        x = _conv(normed, dyn, w[cbase + "base_kernel"], 0, self.group_size)
-        mlp = self._lin(F.silu(self._lin(x, base + "mlp.gate_proj.weight"))
-                        * self._lin(x, base + "mlp.up_proj.weight"), base + "mlp.down_proj.weight")
-        return (residual.float() + _conv(mlp, dyn, w[cbase + "base_kernel"],
-                                         1, self.group_size).float()).to(torch.bfloat16)
 
     def _rotary(self, start: int, rows: int) -> tuple[torch.Tensor, torch.Tensor]:
         phase = torch.arange(start, start + rows, device=self.device, dtype=torch.float32)[:, None] * self.inv_freq[None, :]
@@ -509,23 +409,13 @@ class DFlash2:
         tokens = torch.tensor([t for i in live for t in [pendings[i]] + [self.mask_id] * (length - 1)],
                               dtype=torch.int32, device=self.device)
         x = embedding(tokens, self.target_embed)
-        if self.fast:
-            ctx = [snaps[i] for i in live]
-            rot = [self._rotary(snap[3], length) for snap in ctx]
-            cos, sin = torch.cat([c for c, _ in rot]), torch.cat([s for _, s in rot])
-            for layer in range(self.layers):
-                x = self._layer_fast(layer, x, cos, sin, ctx, length)
-            h = F.rms_norm(x.view(len(live), length, -1)[:, 1:].reshape(-1, self.hidden), (self.hidden,),
-                           self.weights["norm.weight"], self.eps)
-        else:                                    # the reference path, one stream at a time
-            hs = []
-            for j, i in enumerate(live):
-                self.restore(snaps[i])
-                y = x[j * length:(j + 1) * length]
-                for layer in range(self.layers):
-                    y = self._layer(layer, y)
-                hs.append(_norm(y[1:], self.weights["norm.weight"], self.eps))
-            h = torch.cat(hs)
+        ctx = [snaps[i] for i in live]
+        rot = [self._rotary(snap[3], length) for snap in ctx]
+        cos, sin = torch.cat([c for c, _ in rot]), torch.cat([s for _, s in rot])
+        for layer in range(self.layers):
+            x = self._layer_fast(layer, x, cos, sin, ctx, length)
+        h = F.rms_norm(x.view(len(live), length, -1)[:, 1:].reshape(-1, self.hidden), (self.hidden,),
+                       self.weights["norm.weight"], self.eps)
         projected = self._lin(h, "candidate_selector.hidden_projection.weight").float()
         if self.sub_parts is not None:
             h = h.contiguous()
