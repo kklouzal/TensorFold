@@ -340,7 +340,7 @@ class PrefixOwner(_gemma.PrefixOwner):
 
     def prefix_reach(self, entry, prompt) -> int:
         """Where a resume from VRAM point ``entry`` lands for ``prompt`` (``_resumed`` then ``_resume_at``)."""
-        ids, snap, n = entry[0], entry[2], len(entry[0])
+        snap, n = entry[2], len(entry[0])
         end = snap.get("prompt_end")
         if end is not None and len(prompt) == n + 1 and prompt[-1] == end["token"]:
             return n + 1

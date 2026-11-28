@@ -378,7 +378,6 @@ class Loader:
         """dmv13 planes (``ds41_dense.Planes``) of a Q8_0 / Q5_K [rows, cols] slice, packed on the GPU from the
         original row bytes in bounded chunks; the only resident copy of the projection."""
         from tensorfold.cuda.sm70 import ds41_dense as dense
-        torch = self.torch
         t = self.s.tensors[name]
         if t.ggml_type not in dense.FORMAT:
             raise ValueError(f"{name}: dmv13 planes take Q8_0 / Q5_K, found {FORMATS[t.ggml_type][0]}")
