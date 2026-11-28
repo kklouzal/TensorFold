@@ -284,7 +284,6 @@ class TensorParallelDecoder:
                 "prefix_serial": prefix_serial,
                 "queue_bytes": max_waiting_input_bytes, "queue_count": max_pending_requests}
         self._invoke(body, source=stream)
-        return None
 
     def request_blocked_reason(self, stream):
         if getattr(self.decoder, "retention_catalog", None) is None:

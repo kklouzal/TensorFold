@@ -63,7 +63,6 @@ class RetentionCorrupt(RetentionError):
 
 class RetentionCapacity(RetentionError, CapacityError):
     """Same owned domain error and existing public 503 admission category."""
-    pass
 
 
 class RetentionMismatch(RetentionError):
