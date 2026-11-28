@@ -172,11 +172,6 @@ class NativeMLPGraphs:
             self._row_in_progress = rows if self._next_layer else None
         return output
 
-    def logical_buffer_bytes(self):
-        """Logical IO owners, not allocator/private-pool/workspace residency."""
-        tensors = [*self.inputs.values(), *(entry.output for entry in self.entries.values())]
-        return sum(value.numel()*value.element_size() for value in tensors)
-
     def close(self):
         if self.closed:
             return
