@@ -306,9 +306,11 @@ class ExpertBalanceState:
     def report(self, *, minimum_routes):
         """Bounded scalar summary for /stats: epoch, gate progress and EP-group imbalance."""
         with self._lock:
-            self._require_open()
+            # No _require_open: /stats must stay readable after close or a poisoned publication.
+            state = ("poisoned" if self._placement_poisoned else
+                     "closed" if self._history_fd is None else "open")
             loads, placement = self._loads, self._current
-            summary = {"epoch": self._epoch, "committed_at": self._committed_at,
+            summary = {"state": state, "epoch": self._epoch, "committed_at": self._committed_at,
                        "routes_since_commit": self._fresh_routes(), "routes_required": minimum_routes,
                        "seconds_until_eligible": round(self._interval_left(None), 1),
                        "decode_weight": DECODE_WEIGHT, "min_gain": MIN_GAIN}

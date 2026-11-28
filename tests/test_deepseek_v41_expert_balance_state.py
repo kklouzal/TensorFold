@@ -177,6 +177,7 @@ def test_live_commit_is_epoch_bound_and_resumes_exact_placement(tmp_path):
     expected_loads = live.snapshot()
     live.flush()
     live.close()
+    assert live.report(minimum_routes=4)["state"] == "closed"
 
     with pytest.raises(ValueError, match="conflicts with the committed epoch"):
         state(path, current=proposal.current)

@@ -390,7 +390,7 @@ placement, and at least one hour of wall time since that commit. Both counts
 persist in the sidecar, so restarts never reset them; version 1 and 2 sidecars
 count all saved routes toward the first proposal. When a proposal is eligible,
 the scheduler can apply it in the running server and logs the proposal and the
-commit. `/stats` reports `expert_balance`: epoch, gate progress, prefill,
+commit. `/stats` reports `expert_balance`: history state (open, closed or poisoned), epoch, gate progress, prefill,
 decode and objective imbalance (busiest group over the mean, per-layer mean and
 worst) and proposal, commit and refusal counts. It stores the committed placement and rolling history in
 `expert-balance-etpN.json` in the model directory, where `N` is the expert
