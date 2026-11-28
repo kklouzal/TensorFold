@@ -84,11 +84,8 @@ class NemotronH:
 
         from mlx import nn
 
-        from tensorfold.kernels.nemotron.lightning.v1.kernels import tensor_units
         from tensorfold.kernels.qwen.dense.v1 import lane_qmm
 
-        if not tensor_units():
-            return
         holder = nn.Module()
         holder.model = self.model
         holder.stacked = [stacked for stacked, _ in self.fused.qkv.values()]    # q/k/v, outside the model tree
