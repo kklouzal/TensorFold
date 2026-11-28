@@ -8,14 +8,17 @@ from pathlib import Path
 import stat
 import tempfile
 from threading import Lock
+import time
 
-from .expert_balance import plan_expert_placement, rolling_expert_load
+from .expert_balance import DECODE_WEIGHT, MIN_GAIN, balance_objective, imbalance, plan_expert_placement, rolling_expert_load
 from .expert_transfer import ExpertTransferPlan, plan_expert_transfers
 
 
 _PHASES = 2  # Prefill and decode, in the device snapshot's order.
 _MAX_EXPOSURE = (1 << 64) - 1
 _MAX_EPOCH = (1 << 64) - 1
+# At most one live rebalance per hour, measured in wall time across restarts.
+MIN_REBALANCE_INTERVAL_S = 3600.0
 
 
 def _positive(value):
@@ -86,8 +89,9 @@ class ExpertBalanceState:
     The recorder accepts a detached CPU snapshot of nonnegative route counts.
     It returns whether a flush is due, based on observed routes since the last
     save. The caller may retry a failed flush without recording the batch again.
-    Recommendations require a caller-selected minimum of fresh observations in
-    both phases. The scheduler commits a new live epoch only after all ranks
+    Recommendations require a caller-selected minimum of routes observed since
+    the last committed placement (across restarts, counting both phases) and
+    MIN_REBALANCE_INTERVAL_S of wall time since that commit. The scheduler commits a new live epoch only after all ranks
     have finished changing their expert banks and route tables.
     The stable companion lock is held until close, after the recorder and any
     final flush have finished.
@@ -110,29 +114,30 @@ class ExpertBalanceState:
         identity = (tuple(range(experts)),) * layers
         explicit = current is not None
         self._current = _placement(current, layers, experts) if explicit else identity
-        self._initial_placement = not explicit
         self._epoch = 0
+        self._committed_at = None
         self._placement_poisoned = False
         self._lock = Lock()
         self._history_fd = _claim_history(self.path)
         try:
             saved = self._read()
-            saved_epoch = None
             if saved is None:
                 self._loads = (((0.0,) * experts,) * layers,) * _PHASES
                 self._exposures = ((0,) * layers,) * _PHASES
+                basis = None
             else:
-                self._loads, self._exposures, saved_epoch, saved_placement = saved
+                self._loads, self._exposures, saved_epoch, saved_placement, basis, self._committed_at = saved
                 if saved_epoch is not None:
                     if explicit and self._current != saved_placement:
                         raise ValueError(f"startup expert placement conflicts with the committed epoch: {self.path}")
                     self._current = saved_placement
                     self._epoch = saved_epoch
-                    self._initial_placement = not explicit and saved_epoch == 0 and saved_placement == identity
-            self._initial_exposures = self._exposures
-            if saved_epoch is None:
+            if basis is None:
+                # New or version 1/2 history: every saved route counts toward the first proposal.
+                self._basis = ((0,) * layers,) * _PHASES
                 self._save(epoch=self._epoch, placement=self._current)
             else:
+                self._basis = basis
                 self._saved_exposures = self._exposures
         except BaseException as error:
             try:
@@ -160,21 +165,24 @@ class ExpertBalanceState:
                 fd, self._history_fd = self._history_fd, None
                 os.close(fd)
 
-    def _encode(self, loads, exposures, *, epoch, placement):
-        data = {"version": 2, **self._metadata, "loads": loads, "exposures": exposures,
-                "epoch": epoch, "placement": placement}
+    def _encode(self, loads, exposures, *, epoch, placement, basis=(), committed_at=None):
+        data = {"version": 3, **self._metadata, "loads": loads, "exposures": exposures,
+                "epoch": epoch, "placement": placement, "basis": basis, "committed_at": committed_at}
         return json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
 
-    def _save(self, *, epoch, placement):
-        _atomic_replace(self.path, self._encode(self._loads, self._exposures, epoch=epoch, placement=placement))
+    def _save(self, *, epoch, placement, basis=None, committed_at=None):
+        if basis is None:
+            basis, committed_at = self._basis, self._committed_at
+        _atomic_replace(self.path, self._encode(self._loads, self._exposures, epoch=epoch, placement=placement,
+                                                basis=basis, committed_at=committed_at))
         self._saved_exposures = self._exposures
 
     def _read(self):
         phases, layers, experts = self._shape
         # Finite binary64 proportions need at most 24 characters in JSON;
         # each saved exposure needs at most 20. Also budget the array delimiters.
-        limit = len(self._encode((), (), epoch=_MAX_EPOCH, placement=()))
-        limit += phases * (4 + layers * (26 * experts + 24))
+        limit = len(self._encode((), (), epoch=_MAX_EPOCH, placement=(), committed_at=-1.0e308))
+        limit += 2 * phases * (4 + layers * (26 * experts + 24))
         limit += layers * (3 + experts * (len(str(experts - 1)) + 1))
 
         def open_file(name, flags):
@@ -196,11 +204,13 @@ class ExpertBalanceState:
         except (ValueError, RecursionError) as exc:
             raise ValueError(f"invalid expert balance history JSON: {self.path}") from exc
         version = payload.get("version") if type(payload) is dict else None
-        if type(version) is not int or version not in (1, 2):
+        if type(version) is not int or version not in (1, 2, 3):
             raise ValueError(f"unsupported expert balance history version: {self.path}")
         fields = self._metadata.keys() | {"version", "loads", "exposures"}
-        if version == 2:
+        if version >= 2:
             fields |= {"epoch", "placement"}
+        if version == 3:
+            fields |= {"basis", "committed_at"}
         if (payload.keys() != fields
                 or any(type(payload[key]) is not type(expected) or payload[key] != expected
                        for key, expected in self._metadata.items())):
@@ -215,11 +225,22 @@ class ExpertBalanceState:
                 if (not total and mass) or (total and abs(mass - 1) > experts * ulp(1.0)):
                     raise ValueError("expert load history and route exposure disagree")
         if version == 1:
-            return loads, exposures, None, None
+            return loads, exposures, None, None, None, None
         epoch = payload["epoch"]
         if type(epoch) is not int or not 0 <= epoch <= _MAX_EPOCH:
             raise ValueError(f"invalid committed expert placement epoch: {self.path}")
-        return loads, exposures, epoch, _placement(payload["placement"], layers, experts)
+        placement = _placement(payload["placement"], layers, experts)
+        if version == 2:
+            return loads, exposures, epoch, placement, None, None
+        basis = _table(payload["basis"], (phases, layers),
+                       lambda v: type(v) is int and 0 <= v <= _MAX_EXPOSURE, "expert route basis")
+        if any(old > new for phase, start in zip(exposures, basis, strict=True)
+               for new, old in zip(phase, start, strict=True)):
+            raise ValueError(f"expert route basis exceeds the observed exposures: {self.path}")
+        committed_at = payload["committed_at"]
+        if committed_at is not None and (type(committed_at) is not float or not isfinite(committed_at)):
+            raise ValueError(f"invalid expert placement commit time: {self.path}")
+        return loads, exposures, epoch, placement, basis, committed_at
 
     def snapshot(self):
         """Return immutable load and cumulative exposure tables in phase order."""
@@ -252,22 +273,17 @@ class ExpertBalanceState:
             if self._saved_exposures != self._exposures:
                 self._save(epoch=self._epoch, placement=self._current)
 
-    def live_recommendation(self, *, minimum_routes):
-        """Plan a transfer after sufficient fresh routes in both phases."""
+    def live_recommendation(self, *, minimum_routes, now=None):
+        """Plan a transfer once enough routes and wall time have passed since the last commit."""
         if not _positive(minimum_routes):
             raise ValueError("minimum_routes must be finite and positive")
         with self._lock:
             self._require_open()
-            if any(
-                total - first < minimum_routes
-                for phase, start in zip(self._exposures, self._initial_exposures, strict=True)
-                for total, first in zip(phase, start, strict=True)
-            ):
+            if self._fresh_routes() < minimum_routes or self._interval_left(now) > 0:
                 return None
             loads, active, epoch = self._loads, self._current, self._epoch
-            current = None if self._initial_placement else active
         etp = self._metadata["etp"]
-        proposed = plan_expert_placement(loads, etp=etp, current=current)
+        proposed = plan_expert_placement(balance_objective(loads), etp=etp, current=active)
         if proposed == active:
             return None
         plan = plan_expert_transfers(active, proposed, etp=etp)
@@ -276,6 +292,35 @@ class ExpertBalanceState:
             if loads is not self._loads or epoch != self._epoch:
                 return None
             return epoch, plan
+
+    def _fresh_routes(self):
+        """Routes in the least observed layer since the last committed placement."""
+        return min(sum(totals) - sum(starts) for totals, starts in zip(
+            zip(*self._exposures), zip(*self._basis), strict=True))
+
+    def _interval_left(self, now):
+        if self._committed_at is None:
+            return 0.0
+        return max(0.0, self._committed_at + MIN_REBALANCE_INTERVAL_S - (time.time() if now is None else now))
+
+    def report(self, *, minimum_routes):
+        """Bounded scalar summary for /stats: epoch, gate progress and EP-group imbalance."""
+        with self._lock:
+            # No _require_open: /stats must stay readable after close or a poisoned publication.
+            state = ("poisoned" if self._placement_poisoned else
+                     "closed" if self._history_fd is None else "open")
+            loads, placement = self._loads, self._current
+            summary = {"state": state, "epoch": self._epoch, "committed_at": self._committed_at,
+                       "routes_since_commit": self._fresh_routes(), "routes_required": minimum_routes,
+                       "seconds_until_eligible": round(self._interval_left(None), 1),
+                       "decode_weight": DECODE_WEIGHT, "min_gain": MIN_GAIN}
+        groups = 8 // self._metadata["etp"]
+        for name, rows in (("prefill", loads[0]), ("decode", loads[1]), ("objective", balance_objective(loads))):
+            ratios = [r for r in (imbalance(row, slots, groups) for row, slots in zip(rows, placement, strict=True))
+                      if r is not None]
+            summary[f"{name}_imbalance"] = ({"mean": round(fsum(ratios) / len(ratios), 4), "worst": round(max(ratios), 4)}
+                                            if ratios else None)
+        return summary
 
     def _validate_live_placement(self, plan, expected_epoch):
         self._require_open()
@@ -306,12 +351,13 @@ class ExpertBalanceState:
             if not self._validate_live_placement(plan, expected_epoch):
                 return self._epoch
             next_epoch = self._epoch + 1
+            committed_at = time.time()
             try:
-                self._save(epoch=next_epoch, placement=plan.proposed)
+                self._save(epoch=next_epoch, placement=plan.proposed, basis=self._exposures, committed_at=committed_at)
                 self._epoch = next_epoch
                 self._current = plan.proposed
-                self._initial_placement = False
-                self._initial_exposures = self._exposures
+                self._basis = self._exposures
+                self._committed_at = committed_at
             except BaseException:
                 # A failed directory fsync can leave either version on disk.
                 # Further local writes could overwrite an already published epoch.

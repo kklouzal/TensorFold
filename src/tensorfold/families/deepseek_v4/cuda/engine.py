@@ -48,6 +48,7 @@ F_SAMPLE = 1 << 30         # OP_STEP appends every row's device_sampling words (
 OP_TOWER = 32
 OP_EXPERT_PLACEMENT = 33
 OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH = 35, 36
+OP_DRAFT_WINDOW = 37       # ids: (slot, start) pairs; each rank's draft head masks ring rows before start (a resume)
 _EXPERT_EPOCH = struct.Struct("<q")
 T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
 SCORE_TOP = 20
@@ -57,7 +58,10 @@ RESERVE = 3 << 30          # bytes left free per rank for prompt transients, aft
 H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 40 << 20 # decode graph memory per captured bucket (sizing bound; measured ~30 MiB)
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool (measured ~40 MiB)
-DRAFT_BUCKETS = (1, 2, 3)
+# DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
+# Above five decoding streams, five draft at depth one and the rest decode ordinarily.
+DRAFT_DEPTHS = (5, 4, 3, 2, 1)
+DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
 # Keep the catalogue independent of shape_keys so edits use the generic allowance
 # until requalified. See docs/recipes/deepseek-v41-v100.md.
@@ -77,8 +81,6 @@ def draft_blockers(s) -> tuple[str, ...]:
 
     return tuple(reason for blocked, reason in (
         (not s.draft, "draft_disabled"),
-        (s.vision is not None, "image_input"),
-        (s.background, "background"),
         (bool(s.owed), "replay"),
         (s.token_limit is not None, "token_limit"),
         (s.forced is not None, "forced_tokens"),
@@ -118,8 +120,10 @@ class DS41Engine:
             raise ValueError("DeepSeek-V4.1 supports only --kv-full-windows auto in CUDA serving")
         full_windows_auto = kv_full_windows == "auto"
         if ((draft_root is None) != (draft_depth is None)
-                or draft_depth is not None and (type(draft_depth) is not int or draft_depth != 3 or not full_windows_auto)):
-            raise ValueError("DeepSeek DSpark requires an FT bundle and depth 3 with --kv-full-windows auto")
+                or draft_depth is not None and (type(draft_depth) is not int or draft_depth != max(DRAFT_DEPTHS)
+                                                or not full_windows_auto)):
+            raise ValueError("DeepSeek DSpark requires an FT bundle, its stream-count depth schedule (deepest "
+                             f"{max(DRAFT_DEPTHS)}) and --kv-full-windows auto")
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
@@ -502,8 +506,8 @@ class DS41Engine:
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
 
-            draft_budget = dict(draft_graph_bytes=len(DRAFT_BUCKETS) * (GRAPH_BYTES + GRAPH_EACH_BYTES),
-                                draft_state_bytes=draft_state, min_lanes=DRAFT_BUCKETS[-1])
+            draft_budget = dict(draft_graph_bytes=len(DRAFT_SHAPES) * (GRAPH_BYTES + GRAPH_EACH_BYTES),
+                                draft_state_bytes=draft_state, min_lanes=len(DRAFT_SHAPES))
         if full_windows_auto:
             from .prefix import full_window_plan
 
@@ -598,7 +602,7 @@ class DS41Engine:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, DRAFT_BUCKETS, draft_depth)
+                self._draft_verify = prepare_verifier(self, draft_weights, DRAFT_SHAPES)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
@@ -650,6 +654,7 @@ class DS41Engine:
                 self._expert_proposal_lock = Lock()
                 self._expert_proposal = None
                 self._expert_refused = None
+                self._expert_events = {"proposed": 0, "committed": 0, "refused": 0, "superseded": 0}
                 options["worker_maintenance"] = self._expert_maintenance
                 self.expert_observer.publish_live = self._publish_expert_proposal
             self.scheduler = Scheduler(self.decoder, max_streams=slots, queue_timeout_s=queue_timeout_s, **options)
@@ -815,8 +820,10 @@ class DS41Engine:
 
             if (self._draft_verify is None or len(entries) != 1
                     or entries[0][2] != len(ids) or not 0 <= tap_from < len(ids)
-                    or len(ids) - tap_from > WINDOW or flags & (F_IMAGE | F_SCORE | F_COMPACT | F_FULL | F_AHEAD)):
-                raise ValueError("DeepSeek DSpark taps require an ordinary text prompt tail")
+                    or len(ids) - tap_from > WINDOW or flags & (F_SCORE | F_COMPACT | F_FULL | F_AHEAD)):
+                # Image chunks qualify: their span rows enter the layers with the tower features and are tapped
+                # at layers 37-39 like text rows.
+                raise ValueError("DeepSeek DSpark taps require an eager prompt tail")
         device = self.target.device
         pool = self.target.pool
         positions, token_req, qsl = [], [], [0]
@@ -1004,6 +1011,13 @@ class DS41Engine:
             return receipt
         if op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH):
             return self._run_draft_vector(op, a, b, c, d, ids)
+        if op == OP_DRAFT_WINDOW:
+            verifier = getattr(self, "_draft_verify", None)
+            if (verifier is None or a < 1 or len(ids) != 2 * a
+                    or any(not 0 <= ids[i] < verifier.shape.scratch or ids[i + 1] < 0 for i in range(0, 2 * a, 2))):
+                raise ValueError("invalid DeepSeek DSpark window frame")
+            verifier.head.restart_window(list(ids[0::2]), list(ids[1::2]))
+            return None
         if op in PREFIX_OPS:
             out = self.prefix.run(op, a, b, c, d, ids)
             if op == OP_GROW:                   # the slot gained pages: the graphs' device page table follows
@@ -1047,9 +1061,9 @@ class DS41Engine:
             output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, noise=noise.get(i))
                                                            for i, row in enumerate(rows)))
             if d:
-                output = self._sample_draft_rows(output, rows, d, ids[count * width:], verifier.depth + 1)
+                output = self._sample_draft_rows(output, rows, d, ids[count * width:], verifier.depth_for(count) + 1)
             if c:
-                width = verifier.depth + 1
+                width = verifier.depth_for(count) + 1
                 if c == (1 << count) - 1:
                     local = output.local_logits[:count * width]
                 else:
@@ -1158,6 +1172,11 @@ class DS41Engine:
             with self._expert_proposal_lock:
                 epoch, plan = proposal
                 if self._expert_refused != (epoch, plan.proposed):
+                    if self._expert_proposal is None:
+                        self._expert_events["proposed"] += 1
+                        moved = sum(len(step) for step in plan.rounds)
+                        print(f"[tensorfold] DeepSeek expert rebalance proposed from epoch {epoch}: "
+                              f"{moved} swaps in {len(plan.rounds)} rounds; waits for an idle batch", flush=True)
                     self._expert_proposal = proposal
 
         if not self._closed:
@@ -1181,6 +1200,8 @@ class DS41Engine:
             proposal, self._expert_proposal = self._expert_proposal, None
         epoch, plan = proposal
         if self.expert_live.epoch != epoch or self.expert_live.placement != plan.current:
+            with self._expert_proposal_lock:
+                self._expert_events["superseded"] += 1
             return False        # A previous successful application superseded this queued proposal.
 
         try:
@@ -1191,15 +1212,32 @@ class DS41Engine:
             except PeerRefusal as refusal:
                 with self._expert_proposal_lock:
                     self._expert_refused = (epoch, plan.proposed)
+                    self._expert_events["refused"] += 1
                 print(f"[tensorfold] {refusal}", flush=True)
             else:
                 if applied:
+                    with self._expert_proposal_lock:
+                        self._expert_events["committed"] += 1
                     print(f"[tensorfold] DeepSeek live expert placement epoch {self.expert_live.epoch} committed", flush=True)
             self.expert_observer.resume_after_placement()
         except BaseException as error:
             self.decoder.broken = error
             raise
         return False
+
+    def expert_balance_stats(self):
+        """Live expert-balance gate, imbalance and event counts for /stats; None when balancing is off."""
+        observer = getattr(self, "expert_observer", None)
+        if observer is None:
+            return None
+        report = observer.history.report(minimum_routes=observer.minimum_routes)
+        report["live"] = self.expert_live is not None
+        lock = getattr(self, "_expert_proposal_lock", None)
+        if lock is not None:
+            with lock:
+                report["pending"] = self._expert_proposal is not None
+                report["events"] = dict(self._expert_events)
+        return report
 
     def recapture_expert_graphs(self):
         """Rebuild the same optional decode catalogue while scheduler admission is held."""
@@ -1230,7 +1268,7 @@ class DS41Engine:
         spare = torch.cuda.mem_get_info()[0]
         used = before - spare - state
         if used > self._draft_graph_budget or spare < prompt_reserve:
-            raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: B1/B2/B3 captures took {used >> 20} MiB "
+            raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
                                f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "
                                f"{prompt_reserve >> 20} MiB required for prompt transients")
 
@@ -2044,7 +2082,10 @@ class FixedDraftDecoder(Decoder):
 
     def __init__(self, engine):
         super().__init__(engine)
-        self.verify_rounds_by_active = [0] * (engine._draft_verify.bucket + 1)
+        owner = engine._draft_verify
+        self.verify_rounds_by_active = [0] * (owner.bucket + 1)
+        # [width][k]: streams in vectors of ``width`` streams whose first k drafts were accepted (k <= that depth)
+        self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
         self._draft_round_ms = None
 
     def _admitted(self, s):
@@ -2052,6 +2093,7 @@ class FixedDraftDecoder(Decoder):
         # window must be recomputed for this slot before the first proposal.
         blockers = draft_blockers(s)
         s.draft_seed = not blockers
+        s.draft_stale = False
         if TRACE_DRAFT:
             s.dspark_admission = blockers
 
@@ -2086,26 +2128,45 @@ class FixedDraftDecoder(Decoder):
                 s.done, s.finished = True, time.perf_counter()
                 cancelled.append(s)
                 continue
-            entry = self._draft_entry(s) if s.draft_seed and s.out else None
+            entry = None
+            if s.draft_seed and s.out:
+                entry = self._draft_entry(s)
+                if entry is None:
+                    s.draft_seed = False            # the draft room only shrinks: target-only decoding from here
             if entry is None:
                 ordinary.append(s)
             else:
                 ready.append((s, entry))
-        if len(ready) + len(ordinary) > self.e._draft_verify.bucket:
-            # More decoding streams than one verify vector holds: a vector would idle the waiting lanes or add a
-            # second forward per turn, both slower than one batched ordinary round over every stream. Ordinary
-            # decode retires their draft rings (``_launch``).
-            ordinary.extend(s for s, _ in ready)
-            ready = []
+        bucket = self.e._draft_verify.bucket
+        if len(ready) > bucket:
+            # One verify vector holds ``bucket`` streams. Foreground streams draft first, then streams whose draft
+            # window is current, in stream order; the others decode in this turn's ordinary batch and stay eligible.
+            def rank(i):
+                s = ready[i][0]
+                return s.background, getattr(s, "draft_stale", False), i
+
+            order = sorted(range(len(ready)), key=rank)
+            chosen = set(order[:bucket])
+            ordinary.extend(s for i, (s, _) in enumerate(ready) if i not in chosen)
+            ready = [r for i, r in enumerate(ready) if i in chosen]
         return ready, ordinary, cancelled
 
     def _launch(self, live, pending):
         for s in live:
-            # Ordinary continuation does not populate the draft ring.
-            if TRACE_DRAFT and s.draft_seed and getattr(s, "dspark_fallback", None) is None:
-                s.dspark_fallback = "ordinary_decode"
-            s.draft_seed = False
+            if s.draft_seed:
+                # Ordinary continuation writes no draft ring rows: the stream's next proposal restarts its window.
+                if TRACE_DRAFT and getattr(s, "dspark_fallback", None) is None:
+                    s.dspark_fallback = "ordinary_decode"
+                s.draft_stale = True
         super()._launch(live, pending)
+
+    def _restart_windows(self, ready):
+        """Before a vector: streams resuming after ordinary rounds read only ring rows from their anchor on."""
+        stale = [(s.slot, entry[1]) for s, entry in ready if getattr(s, "draft_stale", False)]
+        if stale:
+            self.e.announce(OP_DRAFT_WINDOW, len(stale), ids=[value for pair in stale for value in pair])
+            for s, _ in ready:
+                s.draft_stale = False
 
     def round(self):
         self._check()
@@ -2135,6 +2196,7 @@ class FixedDraftDecoder(Decoder):
                 done.extend(cancelled)
                 filling = bool(self.filling) or self.split is not None
                 if ready:
+                    self._restart_windows(ready)
                     live, entries = zip(*ready, strict=True)
                     start = time.perf_counter() if filling else None
                     done += self._fixed_round(live, entries)
@@ -2165,7 +2227,7 @@ class FixedDraftDecoder(Decoder):
 
         e = self.e
         owner = e._draft_verify
-        sequence, depth = owner.next_sequence, owner.depth
+        sequence, depth = owner.next_sequence, owner.depth_for(len(entries))
         count, width = len(entries), depth + 1
         # Lanes whose grammar (if any) is idle at the anchor choose on the device: sampled lanes draw keyed tokens
         # (``device_sampling``), greedy lanes read the compact packet. Lanes with an active grammar and other
@@ -2221,12 +2283,17 @@ class FixedDraftDecoder(Decoder):
                    ids=(value for (slot, _, _), (chosen, _) in zip(entries, resolved, strict=True)
                         for value in (slot, len(chosen) if chosen is not None else 0)))
         self.verify_rounds_by_active[count] += 1
+        histogram = self.accepted_by_active[count]
 
         finished = []
         for s, (chosen, error), drafts in zip(live, resolved, proposals, strict=True):
             if chosen is None:
                 s.error, s.done, s.finished = error, True, time.perf_counter()
             else:
+                kept = 0
+                while kept < min(len(chosen), depth) and chosen[kept] == drafts[kept]:
+                    kept += 1
+                histogram[kept] += 1
                 if len(chosen) <= depth and chosen[-1] == drafts[len(chosen) - 1]:
                     s.accepted += 1
                 s.counted(width)

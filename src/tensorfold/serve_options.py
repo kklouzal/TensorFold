@@ -199,7 +199,8 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         from tensorfold.families.deepseek_v4 import DS41_CUDA_DSPARK_DEPTH, ROTOR_KV_DTYPE
 
         if getattr(args, "no_drafts", False) or getattr(args, "mtp_drafts", None) not in (None, DS41_CUDA_DSPARK_DEPTH):
-            raise ValueError("DeepSeek-V4.1 CUDA DSpark supports depth 3 and cannot use --no-drafts")
+            raise ValueError(f"DeepSeek-V4.1 CUDA DSpark uses its stream-count depth schedule (--mtp-drafts "
+                             f"{DS41_CUDA_DSPARK_DEPTH} or omitted) and cannot use --no-drafts")
         drafter = getattr(args, "drafter", "auto")
         if not drafter or drafter in ("auto", "none") or not Path(drafter).expanduser().is_dir():
             raise ValueError("DeepSeek-V4.1 CUDA DSpark requires --drafter with a local FT bundle directory")

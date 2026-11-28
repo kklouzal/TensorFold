@@ -1,6 +1,8 @@
 """CPU load estimates and balanced, non-replicated expert placement proposals."""
 from itertools import combinations
-from math import exp, expm1, fsum, isfinite, lcm, log
+from math import exp, expm1, fsum, isfinite, log
+
+import numpy as np
 
 
 _LN_2 = log(2.0)
@@ -62,149 +64,144 @@ def rolling_expert_load(previous, counts, *, half_life_routes):
     return tuple(result)
 
 
-def _scaled_loads(values):
-    # A common binary denominator makes comparisons of group sums exact.
-    # In particular, a mathematically tied swap cannot appear beneficial
-    # because it changes the rounding order of the old group totals.
-    _check_load(values)
-    ratios = [value.as_integer_ratio() for value in values]
-    scale = max(denominator for _, denominator in ratios)
-    return tuple(value * (scale // denominator) for value, denominator in ratios)
+# Decode carries this many times prefill's weight in the one placement objective:
+# a layer has a single expert layout, and decode (including DSpark verification)
+# is where an overloaded EP group stalls every active stream.
+DECODE_WEIGHT = 3.0
+# A layer moves only when its busiest EP group falls by at least this fraction of
+# the mean group load. It keeps ordinary sampling noise from swapping experts back
+# and forth between rebalances.
+MIN_GAIN = 0.02
 
 
-def _balanced_swap(placement, loads, groups):
-    size = len(placement) // groups
-    weights = [tuple(phase[expert] for expert in placement) for phase in loads]
-    totals = [tuple(sum(phase[i:i + size]) for i in range(0, len(placement), size)) for phase in weights]
-    worst = tuple(max(phase) for phase in totals)
-    mass = tuple(sum(phase) for phase in totals)
-    if all(high * groups == total for high, total in zip(worst, mass, strict=True)):
-        return placement
-    # Normalize every phase to one denominator. Integer keys retain close
-    # improvements without constructing fractions in the swap loop.
-    denominator = lcm(*(total for total in mass if total))
-    units = tuple(denominator // total if total else 0 for total in mass)
-    best = None
-    move = None
-    for left, right in combinations(range(groups), 2):
-        outside = tuple(max((value for group, value in enumerate(phase) if group not in (left, right)), default=0)
-                        for phase in totals)
-        for i in range(left * size, (left + 1) * size):
-            for j in range(right * size, (right + 1) * size):
-                updated = []
-                for phase, group_load, rest, limit in zip(weights, totals, outside, worst, strict=True):
-                    shift = phase[j] - phase[i]
-                    high = max(rest, group_load[left] + shift, group_load[right] - shift)
-                    if high > limit:
-                        break
-                    updated.append(high)
-                else:
-                    if not any(high < limit for high, limit in zip(updated, worst, strict=True)):
-                        continue
-                    score = tuple(sorted((high * unit for high, unit in zip(updated, units, strict=True) if unit),
-                                         reverse=True))
-                    if best is None or score < best:
-                        best = score
-                        move = i, j
-    if move is None:
-        return placement
-    i, j = move
-    slots = list(placement)
-    slots[i], slots[j] = slots[j], slots[i]
-    return tuple(slots)
+def balance_objective(loads, *, decode_weight=DECODE_WEIGHT):
+    """Combine (prefill, decode) proportion tables into one load row per layer.
 
-
-def _pack(placement, loads, groups):
-    """Pack heaviest experts first with a fixed number of slots per group."""
-    size = len(placement) // groups
-    assigned = [set() for _ in range(groups)]
-    totals = [(0,) * len(loads) for _ in range(groups)]
-    weights = tuple(zip(*loads, strict=True))
-    for expert in sorted(range(len(placement)), key=lambda e: -max(weights[e])):
-        def priority(group):
-            merged = (a + b for a, b in zip(totals[group], weights[expert], strict=True))
-            return tuple(sorted(merged, reverse=True)), group != expert // size, group
-
-        chosen = min((group for group in range(groups) if len(assigned[group]) < size), key=priority)
-        assigned[chosen].add(expert)
-        totals[chosen] = tuple(a + b for a, b in zip(totals[chosen], weights[expert], strict=True))
-    slots = []
-    for group, selected in enumerate(assigned):
-        incumbent = placement[group * size:(group + 1) * size]
-        # Keep the existing physical slots of every expert that stays local.
-        incoming = iter(sorted(selected.difference(incumbent)))
-        slots.extend(expert if expert in selected else next(incoming) for expert in incumbent)
-    return tuple(slots)
-
-
-def _worst_groups(placement, loads, groups):
-    size = len(placement) // groups
-    return tuple(max(sum(phase[expert] for expert in placement[start:start + size])
-                     for start in range(0, len(placement), size)) for phase in loads)
-
-
-def _initial_placement(placement, loads, groups):
-    active = [(phase, sum(phase)) for phase in loads]
-    active = [(phase, total) for phase, total in active if total]
-    denominator = lcm(*(total for _, total in active))
-    normalized = [tuple(weight * (denominator // total) for weight in phase) for phase, total in active]
-    baseline = _worst_groups(placement, normalized, groups)
-    if all(high * groups == denominator for high in baseline):
-        return placement
-
-    best = _balanced_swap(placement, loads, groups)
-    def key(slots, worst):
-        moves = sum(a != b for a, b in zip(placement, slots, strict=True))
-        return tuple(sorted(worst, reverse=True)), moves
-
-    best_key = key(best, _worst_groups(best, normalized, groups))
-    # Try each active phase on its own and a joint packing on the same scale.
-    seeds = [(phase,) for phase in normalized]
-    if len(normalized) > 1:
-        seeds.append(tuple(normalized))
-    for seed in seeds:
-        slots = _pack(placement, seed, groups)
-        worst = _worst_groups(slots, normalized, groups)
-        if worst == baseline or any(new > old for new, old in zip(worst, baseline, strict=True)):
+    Each phase is normalized per layer before weighting, so the objective does not
+    depend on how many routes each phase happened to observe. A phase without
+    routes in a layer drops out of that layer's objective.
+    """
+    if len(loads) != 2:
+        raise ValueError("expert balance objective requires prefill and decode loads")
+    prefill, decode = loads
+    if _shape(prefill) != _shape(decode):
+        raise ValueError("expert load phases must have matching shapes")
+    rows = []
+    for early, late in zip(prefill, decode, strict=True):
+        _check_load(early)
+        _check_load(late)
+        mass = fsum(early), fsum(late)
+        weights = (1.0 if mass[0] else 0.0, decode_weight if mass[1] else 0.0)
+        total = sum(weights)
+        if not total:
+            rows.append((0.0,) * len(early))
             continue
-        score = key(slots, worst)
-        if score < best_key:
-            best, best_key = slots, score
-    return best
+        rows.append(tuple((weights[0] * (a / mass[0] if mass[0] else 0.0)
+                           + weights[1] * (b / mass[1] if mass[1] else 0.0)) / total
+                          for a, b in zip(early, late, strict=True)))
+    return tuple(rows)
 
 
-def plan_expert_placement(loads, *, etp, current=None):
+def group_loads(row, placement, groups):
+    """Return each EP group's summed load for one layer, in group order."""
+    size = len(placement) // groups
+    return [fsum(row[expert] for expert in placement[start:start + size])
+            for start in range(0, len(placement), size)]
+
+
+def imbalance(row, placement, groups):
+    """Busiest group over the mean group load (1.0 is even); None for an unobserved layer."""
+    totals = group_loads(row, placement, groups)
+    mass = fsum(totals)
+    return max(totals) * groups / mass if mass else None
+
+
+def _refine(weights, groups, floor):
+    """Greedy cross-group swaps that most reduce the sum of squared group loads.
+
+    Exchanging slot i (group l) with slot j (group r) moves s = w_i - w_j from l
+    to r and reduces the sum of squares by 2 s (T_l - T_r) - 2 s^2. Stop when the
+    best swap gains less than `floor`. Each swap strictly lowers a bounded
+    quantity, and the slot count bounds the rounds.
+    """
+    size = len(weights) // groups
+    order = np.arange(len(weights))
+    for _ in range(len(weights)):
+        table = weights[order].reshape(groups, size)
+        totals = table.sum(axis=1)
+        best, move = floor, None
+        for left, right in combinations(range(groups), 2):
+            shift = table[left][:, None] - table[right][None, :]
+            gain = 2.0 * shift * (totals[left] - totals[right]) - 2.0 * shift * shift
+            index = int(np.argmax(gain))
+            if gain.flat[index] > best:
+                best = float(gain.flat[index])
+                move = left * size + index // size, right * size + index % size
+        if move is None:
+            break
+        a, b = move
+        order[a], order[b] = order[b], order[a]
+    return order
+
+
+def _canonical(incumbent, chosen, groups):
+    """Keep every expert that stays in its group on its existing physical slot."""
+    size = len(incumbent) // groups
+    slots = []
+    for start in range(0, len(incumbent), size):
+        selected = set(chosen[start:start + size])
+        old = incumbent[start:start + size]
+        incoming = iter(sorted(selected.difference(old)))
+        slots.extend(expert if expert in selected else next(incoming) for expert in old)
+    return tuple(slots)
+
+
+def _balance_layer(row, incumbent, groups, min_gain):
+    totals = group_loads(row, incumbent, groups)
+    mass = fsum(totals)
+    if not mass:
+        return incumbent
+    mean = mass / groups
+    weights = np.array([row[expert] for expert in incumbent], dtype=np.float64)
+    # Swaps that close a gap smaller than a tenth of the admission gain are not worth moving for.
+    floor = 0.5 * (0.1 * min_gain * mean) ** 2
+    order = _refine(weights, groups, floor)
+    chosen = _canonical(incumbent, tuple(incumbent[i] for i in order), groups)
+    if max(totals) - max(group_loads(row, chosen, groups)) < min_gain * mean:
+        return incumbent
+    return chosen
+
+
+def plan_expert_placement(rows, *, etp, current=None, min_gain=MIN_GAIN):
     """Return [layer][physical slot] global expert IDs for TP8 ETP1/2/4.
 
-    Each consecutive equal-size group of slots is one EP group. Initial
-    placement tries equal-cardinality packing for each phase and a joint
-    packing, with a single swap as a fallback. For an active map, consider
-    only one swap per layer. Every proposal improves at least one phase's
-    worst group without increasing any other phase's worst group. Minimize
-    the worst normalized phase first, then avoid unnecessary movement.
-    Movement costs and observed persistence are separate decisions.
+    `rows` is one objective load row per layer (see `balance_objective`). Each
+    consecutive equal-size group of slots is one EP group. A layer changes only
+    when its busiest group drops by `min_gain` of the mean group load. Experts that
+    stay in their group keep their physical slots.
     """
     if type(etp) is not int or etp not in (1, 2, 4):
         raise ValueError("expert placement requires TP8 ETP1, ETP2 or ETP4")
-    if not loads:
-        raise ValueError("expert placement requires at least one phase")
-    layers, experts = _shape(loads[0])
-    if any(_shape(phase) != (layers, experts) for phase in loads):
-        raise ValueError("expert load phases must have matching shapes")
+    if not _positive_gain(min_gain):
+        raise ValueError("min_gain must be finite and positive")
+    layers, experts = _shape(rows)
     groups = 8 // etp
     if experts % groups:
         raise ValueError("expert count must divide evenly across EP groups")
     identity = tuple(range(experts))
-    propose = _initial_placement if current is None else _balanced_swap
     if current is None:
         current = (identity,) * layers
     elif _shape(current) != (layers, experts):
         raise ValueError("current expert placement must match the load shape")
     expected = set(identity)
     result = []
-    for layer, row in enumerate(current):
-        if any(type(expert) is not int for expert in row) or set(row) != expected:
+    for row, incumbent in zip(rows, current, strict=True):
+        if any(type(expert) is not int for expert in incumbent) or set(incumbent) != expected:
             raise ValueError("each layer must contain every expert exactly once")
-        weights = [_scaled_loads(phase[layer]) for phase in loads]
-        result.append(propose(tuple(row), weights, groups))
+        _check_load(row)
+        result.append(_balance_layer(row, tuple(incumbent), groups, min_gain))
     return tuple(result)
+
+
+def _positive_gain(value):
+    return type(value) in (int, float) and value > 0 and isfinite(value)

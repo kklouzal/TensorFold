@@ -13,7 +13,7 @@ LANES = True
 CUDA_TP8 = True              # DeepSeek-V4.1 GGUF on eight V100s with TP8 attention and dense layers
 CUDA_DRAFT_METHODS = ("none", "dspark")
 CUDA_DRAFTER = ""            # CUDA DSpark requires an explicit local FT bundle.
-DS41_CUDA_DSPARK_DEPTH = 3
+DS41_CUDA_DSPARK_DEPTH = 5   # the deepest vector of the stream-count schedule (cuda.engine.DRAFT_DEPTHS)
 ROTOR_KV_DTYPE = "rotorquant-iso64-norm4-h64"
 NATIVE_KV_DTYPE = "fp8-window+fp4-compressed"
 CUDA_KV_DTYPES = (NATIVE_KV_DTYPE, "bf16", ROTOR_KV_DTYPE)
@@ -155,7 +155,8 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
         raise ValueError("the CUDA engine serves DeepSeek-V4.1-Flash GGUF (model_type deepseek_v41)")
     if draft_method == "dspark":
         if no_drafts or not drafter or mtp_drafts not in (None, DS41_CUDA_DSPARK_DEPTH):
-            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires an explicit draft bundle and depth 3")
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires an explicit draft bundle; its depth schedule is fixed "
+                             f"(--mtp-drafts {DS41_CUDA_DSPARK_DEPTH} or omitted)")
         options.update(draft_root=Path(drafter), draft_depth=DS41_CUDA_DSPARK_DEPTH)
     from .cuda.engine import DS41Engine
 

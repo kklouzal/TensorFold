@@ -457,7 +457,8 @@ def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
     def engine(rank):
         owner = DS41Engine.__new__(DS41Engine)
         owner.rank, owner.world, owner.part = rank, 8, None
-        owner._draft_verify = SimpleNamespace(bucket=3, depth=3, pending=None, verify_batch=verify)
+        owner._draft_verify = SimpleNamespace(bucket=3, depth=3, depth_for=lambda _count: 3, pending=None,
+                                              verify_batch=verify)
         owner.pipes = SimpleNamespace(send=frames.append)
         owner.coll = SimpleNamespace(gather=gather)
         return owner
@@ -504,6 +505,7 @@ def test_fixed_scheduler_cancels_a_lane_and_publishes_only_after_commit():
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.eos = (99,)
     decoder.verify_rounds_by_active = [0] * 4
+    decoder.accepted_by_active = [[], [0] * 4, [0] * 4, [0] * 4]
     sent, emitted = [], []
     cancel = Event()
     first = Stream([1] * 10, 3, cancel=Event(), out=[5],
@@ -525,7 +527,8 @@ def test_fixed_scheduler_cancels_a_lane_and_publishes_only_after_commit():
             cancel.set()
             return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [12, 13, 14]]))
 
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=7, depth=3, bucket=3), context=32,
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=7, depth=3, bucket=3,
+                                                                depth_for=lambda _count: 3), context=32,
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     lanes = [first, second]
@@ -537,6 +540,7 @@ def test_fixed_scheduler_cancels_a_lane_and_publishes_only_after_commit():
     assert emitted == [(OP_DRAFT_COMMIT_BATCH, [10, 11])]
     assert (first.drafted, first.accepted, second.drafted) == (3, 2, 0)
     assert decoder.verify_rounds_by_active == [0, 0, 1, 0]
+    assert decoder.accepted_by_active[2] == [0, 0, 1, 0]      # the live lane kept two drafts; the cancelled one none
 
 
 def test_strict_dsml_speculation_masks_only_reachable_rows_and_commits_selected_tokens():
@@ -605,6 +609,7 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.eos = (99,)
     decoder.verify_rounds_by_active = [0] * 4
+    decoder.accepted_by_active = [[], [0] * 4, [0] * 4, [0] * 4]
     sent, emitted, advanced = [], [], []
     first_constraint = SimpleNamespace(advance=lambda tokens: advanced.append((0, tokens)))
     cancel_event = Event()
@@ -644,7 +649,8 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
             )
 
     monkeypatch.setattr(serving, "decide_constrained", decision)
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=5, depth=3), announce=announce)
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=5, depth=3, depth_for=lambda _count: 3),
+                                announce=announce)
     assert decoder._fixed_round(streams, [(0, 10, 5), (1, 10, 6), (2, 10, 7)]) == streams
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 5, 3, 0b101, (0, 10, 5, 1, 10, 6, 2, 10, 7)),
                     (OP_DRAFT_COMMIT_BATCH, 5, 3, 0, (0, 1, 1, 1, 2, 0))]
@@ -719,7 +725,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     image = SimpleNamespace(sid=1, vision=object(), **options)
     decoder._admitted(text)
     decoder._admitted(image)
-    assert text.draft_seed and not image.draft_seed
+    assert text.draft_seed and image.draft_seed       # image requests draft too
     decoder.streams, decoder.filling = {0: text}, [image]
     calls = []
     decoder._draft_entry = lambda s: s.sid
@@ -810,7 +816,31 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
     assert joining.draft_seed and cancelled.done and decoder._draft_round_ms is None
 
 
-def test_more_decoding_streams_than_a_verify_vector_decode_ordinarily():
+def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_width():
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, VerifyEntry
+    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_DEPTHS, DRAFT_SHAPES
+
+    assert DRAFT_SHAPES == ((1, 5), (2, 4), (3, 3), (4, 2), (5, 1))
+    spec, head, ran, committed = SimpleNamespace(commit=lambda *_: None), object(), [], []
+    shapes = [SimpleNamespace(bucket=b, depth=d, rows=d + 1, spec=spec, head=head, index_context=64, scratch=7,
+                              target=SimpleNamespace(device=torch.device("cpu")),
+                              run=lambda entries, b=b: ran.append((b, len(entries))) or "output",
+                              commit_checked=lambda slots, counts: committed.append(counts[:2].tolist()))
+              for b, d in DRAFT_SHAPES]
+    owner = FixedVerifyOwner(shapes[-1], narrower=tuple(shapes[:-1]))
+    assert owner.bucket == 5 and owner.depth == max(DRAFT_DEPTHS) == 5
+    assert [owner.depth_for(width) for width in range(1, 6)] == list(DRAFT_DEPTHS)
+    entries = (VerifyEntry(0, 10, 1), VerifyEntry(1, 20, 2))
+    assert owner.verify_batch(0, entries) == "output" and ran == [(2, 2)]
+    with pytest.raises(ValueError, match="consumed counts"):
+        owner.commit_batch(0, ((0, 6), (1, 1)))            # a width-two vector verifies five rows per stream
+    owner.commit_batch(0, ((0, 5), (1, 1)))
+    assert committed == [[5, 1]] and owner.pending is None
+    with pytest.raises(ValueError, match="consecutive widths"):
+        FixedVerifyOwner(shapes[-1], narrower=(shapes[0], shapes[2]))
+
+
+def test_a_full_verify_vector_drafts_three_streams_and_the_others_resume_later():
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
@@ -818,17 +848,96 @@ def test_more_decoding_streams_than_a_verify_vector_decode_ordinarily():
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(bucket=3))
     decoder._draft_entry = lambda stream: stream.sid
     decoder.streams = {}
-    for sid in range(4):
-        value = Stream([1] * 10, count=8, sid=sid, out=[10])
+    for sid in range(5):
+        value = Stream([1] * 10, count=8, sid=sid, out=[10], background=sid == 0)
         value.forced = value.head = None
         value.pos = 0
         decoder._admitted(value)
+        assert value.draft_seed                     # background streams draft too
         decoder.streams[sid] = value
+    # Foreground streams take the vector first, in stream order; the rest decode ordinarily and stay eligible.
     ready, ordinary, cancelled = decoder._decode_groups()
-    assert not ready and not cancelled and [s.sid for s in ordinary] == [0, 1, 2, 3]
-    del decoder.streams[3]
+    assert [s.sid for s, _ in ready] == [1, 2, 3] and not cancelled
+    assert [s.sid for s in ordinary] == [0, 4]
+    decoder.streams[4].draft_stale = True           # it decoded ordinarily: its window must restart
+    del decoder.streams[2]
     ready, ordinary, _ = decoder._decode_groups()
-    assert [s.sid for s, _ in ready] == [0, 1, 2] and not ordinary
+    assert [s.sid for s, _ in ready] == [1, 3, 4] and [s.sid for s in ordinary] == [0]
+    # A current window outranks a stale one among foreground streams; background still comes last.
+    decoder.streams[5] = decoder.streams.pop(4)
+    decoder.streams[5].sid = 5
+    decoder.streams[6] = Stream([1] * 10, count=8, sid=6, out=[10])
+    decoder.streams[6].forced = decoder.streams[6].head = None
+    decoder.streams[6].pos = 0
+    decoder._admitted(decoder.streams[6])
+    ready, ordinary, _ = decoder._decode_groups()
+    assert [s.sid for s, _ in ready] == [1, 3, 6] and [s.sid for s in ordinary] == [0, 5]
+    # Back within one vector: every eligible stream drafts again, the background one included.
+    del decoder.streams[1], decoder.streams[3]
+    ready, ordinary, _ = decoder._decode_groups()
+    assert [s.sid for s, _ in ready] == [0, 5, 6] and not ordinary
+
+
+def test_a_stream_without_draft_room_stops_drafting_for_good():
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(bucket=3))
+    decoder._draft_entry = lambda stream: None
+    value = Stream([1] * 10, count=8, sid=0, out=[10])
+    value.forced = value.head = None
+    value.pos = 0
+    decoder._admitted(value)
+    decoder.streams = {0: value}
+    ready, ordinary, _ = decoder._decode_groups()
+    assert not ready and ordinary == [value] and not value.draft_seed
+
+
+def test_resumed_streams_restart_their_draft_windows_on_every_rank_before_the_vector():
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, OP_DRAFT_WINDOW
+
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    sent = []
+    decoder.e = SimpleNamespace(announce=lambda op, count, *, ids: sent.append((op, count, list(ids))))
+    current = SimpleNamespace(slot=0, draft_stale=False)
+    resumed = SimpleNamespace(slot=2, draft_stale=True)
+    decoder._restart_windows([(current, (0, 40, 7)), (resumed, (2, 300, 9))])
+    assert sent == [(OP_DRAFT_WINDOW, 1, [2, 300])] and not resumed.draft_stale
+    decoder._restart_windows([(current, (0, 41, 7)), (resumed, (2, 304, 9))])
+    assert len(sent) == 1                           # nothing stale: no extra control frame
+
+
+def test_draft_window_frame_is_validated_and_applied_on_each_rank():
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_WINDOW
+
+    engine = DS41Engine.__new__(DS41Engine)
+    applied = []
+    engine._draft_verify = SimpleNamespace(
+        pending=None, shape=SimpleNamespace(scratch=3),
+        head=SimpleNamespace(restart_window=lambda slots, starts: applied.append((slots, starts))))
+    assert engine._run(OP_DRAFT_WINDOW, 2, 0, 0, 0, [0, 40, 2, 300]) is None
+    assert applied == [([0, 2], [40, 300])]
+    for count, ids in ((1, [3, 10]), (1, [0, -1]), (2, [0, 1]), (0, [])):
+        with pytest.raises(ValueError, match="window frame"):
+            engine._run(OP_DRAFT_WINDOW, count, 0, 0, 0, ids)
+
+
+def test_draft_head_window_masks_rows_before_a_restart():
+    from tensorfold.families.deepseek_v4.cuda.dspark_head import WINDOW, DSparkHead
+
+    head = DSparkHead.__new__(DSparkHead)
+    head.device = torch.device("cpu")
+    head.window_start = torch.zeros(4, dtype=torch.int64)
+    head.ring = torch.ones(4, 3, 256, 1, dtype=torch.float16)
+    slots, anchors = torch.tensor([1, 2]), torch.tensor([200, 60])
+    at, live = head._window(slots, anchors)
+    assert at[0, 0] == 200 - WINDOW and live[0].all() and live[1].sum() == 60   # a short prompt: rows >= 0
+    head.restart_window([1], [190])
+    _, live = head._window(slots, anchors)
+    assert live[0].sum() == 10 and live[0, -10:].all() and live[1].sum() == 60
+    head.reset_slot(1)
+    assert head.window_start.tolist() == [0, 0, 0, 0] and not head.ring[1].any()
 
 
 def test_cold_long_prompt_seeds_the_whole_draft_window_across_singleton_tail():
@@ -911,6 +1020,42 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
     assert len(graph_calls) == 1
 
 
+def test_image_prompt_tail_taps_its_image_and_text_rows_into_the_draft_head():
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_IMAGE
+    from tensorfold.families.deepseek_v4.cuda.vision import IMAGE_TOKEN_ID, OUT_DIM
+
+    engine = DS41Engine.__new__(DS41Engine)
+    engine.rank, engine.world, engine.slots, engine.units, engine.vocab = 0, 8, 4, 80, 1000
+    engine.geometry = SimpleNamespace(hidden=8)
+    engine.expert_observer = None
+    engine.part = engine.layer_marks = None
+    engine.pipes = SimpleNamespace(send=lambda _frame: None)
+    engine.image_features = torch.zeros(2, OUT_DIM, dtype=torch.float16)
+    seen, seeded = {}, []
+
+    def begin(step):
+        seen.update(ids=step.ids.tolist(), image=step.image.tolist(), image_rows=step.image_rows.tolist())
+        return {"step": step}
+
+    def taps(state, stop, indices, out, marks):
+        assert indices.tolist() == [1, 2, 3] and stop == 80
+        out.fill_(3)
+
+    def insert_context(slots, values, positions):
+        seeded.append((slots.tolist(), positions.tolist()))
+
+    engine._draft_verify = SimpleNamespace(pending=None, head=SimpleNamespace(insert_context=insert_context))
+    engine.target = SimpleNamespace(device=torch.device("cpu"), pool=SimpleNamespace(owned={1: [0]}),
+                                    begin=begin, layers_with_draft_taps=taps, end=lambda _state, rows: rows.tolist())
+    engine.coll = SimpleNamespace(gather=lambda value: value)
+    engine.graphs = SimpleNamespace(sizes=(1,), run=lambda *args, **kwargs: pytest.fail("an image chunk replayed"))
+    # Rows 1 and 2 are image span rows (prompt-cache ids >= vocab); the tap window covers rows 1-3.
+    assert engine.step([(1, 10, 4)], [5, 1001, 1002, 7], [3], F_IMAGE, tap_from=1) == [3]
+    assert seen == {"ids": [5, IMAGE_TOKEN_ID, IMAGE_TOKEN_ID, 7], "image": [False, True, True, False],
+                    "image_rows": [1, 2]}
+    assert seeded == [([1, 1, 1], [11, 12, 13])]
+
+
 def test_draft_trace_distinguishes_shadow_admission_and_active_fallback(monkeypatch):
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda import engine
@@ -941,7 +1086,8 @@ def test_draft_trace_distinguishes_shadow_admission_and_active_fallback(monkeypa
     assert "dspark_shadow" not in eligible.stats()
     monkeypatch.setattr(engine.Decoder, "_launch", lambda *_args: None)
     decoder._launch([eligible], {})
-    assert not eligible.draft_seed and eligible.stats()["dspark_fallback"] == "ordinary_decode"
+    assert eligible.draft_seed and eligible.draft_stale
+    assert eligible.stats()["dspark_fallback"] == "ordinary_decode"
 
 
 def test_paused_prefill_disjointness_is_checked_before_vector_transport():
@@ -1058,6 +1204,7 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.eos = (99,)
     decoder.verify_rounds_by_active = [0] * 4
+    decoder.accepted_by_active = [[], [0] * 4, [0] * 4, [0] * 4]
     sent = []
     policy = Sampling(3, temperature=1.0, top_k=0, top_p=0.95)
     greedy = Stream([1] * 10, 8, out=[5])
@@ -1074,7 +1221,8 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
             return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [4, 4, 2]]),
                                    sampled=torch.tensor([4, 4, 9, 3]))
 
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=4, depth=3, bucket=3), context=64,
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=4, depth=3, bucket=3,
+                                                                depth_for=lambda _count: 3), context=64,
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     lanes = [greedy, sampled]

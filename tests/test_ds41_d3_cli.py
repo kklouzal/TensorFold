@@ -35,7 +35,7 @@ def test_full_window_d3_uses_the_local_draft_bundle(config, monkeypatch, vision_
     from tensorfold.families.deepseek_v4.cuda import engine
 
     model, draft = config
-    args = cli.build_parser().parse_args([*command(model, draft), "--mtp-drafts", "3", *vision_flags])
+    args = cli.build_parser().parse_args([*command(model, draft), "--mtp-drafts", "5", *vision_flags])
     cli._check_serve_options(args, families.detect(model), "cuda", model)
     monkeypatch.setattr(engine, "DS41Engine", lambda path, **options: (path, options))
     path, options = deepseek_v4.cuda_engine(model, drafter=args.drafter, draft_method=args.draft_method,
@@ -43,12 +43,12 @@ def test_full_window_d3_uses_the_local_draft_bundle(config, monkeypatch, vision_
                                             kv_full_windows=args.kv_full_windows, kv_dtype=args.kv_dtype,
                                             **cli._vision_options(args))
     assert path == model and options["context"] == 1048576
-    assert options["draft_root"] == draft and options["draft_depth"] == 3
+    assert options["draft_root"] == draft and options["draft_depth"] == 5
     assert options["kv_full_windows"] == "auto" and options.get("vision", False) == bool(vision_flags)
 
 
 @pytest.mark.parametrize(("opts", "message"), [
-    (["--mtp-drafts", "5"], "supports depth 3"),
+    (["--mtp-drafts", "3"], "stream-count depth schedule"),
     (["--no-drafts"], "cannot use --no-drafts"),
     (["--drafter", "auto"], "local FT bundle"),
     (["--drafter", "nonexistent-local-fixture"], "local FT bundle"),
