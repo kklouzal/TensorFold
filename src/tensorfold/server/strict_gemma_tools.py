@@ -331,11 +331,6 @@ class Plan(xml.Plan):
         content, calls, _ = self.parse_finished(answer, max_calls=max_calls)
         return content, calls
 
-    def content(self, answer, *, finished):
-        reader = self.reader()
-        reader.read(answer, finished=finished)
-        return "".join(reader.text)
-
 
 class Reader:
     """Incrementally transcode grammar-admitted calls; retain truncated raw markup as text."""
