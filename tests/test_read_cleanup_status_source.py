@@ -35,7 +35,7 @@ def controls():
     host = ROOT / 'src/tensorfold/cuda/exl3/host_experts.py'
     selected = [node for node in ast.parse(host.read_bytes()).body
                 if isinstance(node, (ast.FunctionDef, ast.ClassDef))
-                and node.name in ('CompactReadSession', '_finish_reads', '_joint_payloads')]
+                and node.name in ('CompactReadSession', '_finish_reads', '_joint_payloads', '_chain', '_restore_chain')]
     scope.update(contextmanager=contextmanager, nullcontext=nullcontext, _READ_RUN=16 << 20,
                  _PackRanges=lambda pk: NS(pk=pk))
     exec(compile(ast.fix_missing_locations(ast.Module([
