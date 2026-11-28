@@ -108,16 +108,6 @@ def _dconv(x: torch.Tensor, dyn: torch.Tensor, base: torch.Tensor, branch: int, 
     return out
 
 
-def _quantize4(w: torch.Tensor) -> qmm.Q4:
-    """bf16 (N, K) -> MLX-style affine 4-bit in groups of 64 along K, tiled (``qmm.quantize4``)."""
-
-    return qmm.quantize4(w)
-
-
-def _mm(x: torch.Tensor, w: qmm.Q4, xs: torch.Tensor | None = None, *, f32: bool = False) -> torch.Tensor:
-    return qmm.matmul(x, w, xs, f32=f32)
-
-
 @dataclass
 class DraftLayer:
     in_norm: torch.Tensor
@@ -138,7 +128,7 @@ class DraftLayer:
 class Drafter:
     """Draft one sequence from position-indexed context using device lengths and static buffers shared by eager execution and CUDA graphs."""
 
-    def __init__(self, draft_dir: str | Path, w: Weights, *, block: int | None = None, capacity: int = 2560,
+    def __init__(self, draft_dir: str | Path, w: Weights, *, capacity: int = 2560,
                  ring: bool = False) -> None:
         """``ring`` (TF_GLM_DRAFT_RING): the context in a ring of the window and block, the same drafts."""
 
@@ -160,7 +150,7 @@ class Drafter:
         self.gs = int(dc["conv_group_size"])
         if int(dc["conv_kernel_size"]) != 2:
             raise ValueError("only two-tap convolutions are ported")
-        self.block = int(block or dc["block_size"])
+        self.block = int(dc["block_size"])
         self.top_k = int(dc["selector_top_k"])
         self.tap_layers = tuple(int(i) for i in dc["target_layer_ids"])
         self.window = int(cfg["sliding_window"]) - 1
@@ -175,7 +165,7 @@ class Drafter:
         def gpu(t: torch.Tensor) -> torch.Tensor:
             return t.to(dev, torch.bfloat16).contiguous()
 
-        quantize4 = _quantize4
+        quantize4 = qmm.quantize4
 
         with safe_open(str(path / "model.safetensors"), framework="pt", device="cpu") as f:
             def get(name: str) -> torch.Tensor:
@@ -278,7 +268,7 @@ class Drafter:
     def _row(self, x: torch.Tensor, q: qmm.Q4, xs: torch.Tensor | None = None) -> torch.Tensor:
         """A projection whose input is split over the ranks: fp32 partials added in rank order, then bf16."""
 
-        part = _mm(x.contiguous(), q, xs, f32=True)
+        part = qmm.matmul(x.contiguous(), q, xs, f32=True)
         if self.world == 1 or self.w.comm is None:
             return part.to(torch.bfloat16)
         got = torch.empty((self.world * part.numel(),), dtype=torch.float32, device=self.dev)
@@ -293,8 +283,8 @@ class Drafter:
         L = self.layers[i]
         rows = x.shape[0]
         normed, xs = self._norm(x, L.in_norm)
-        dyn = _mm(normed, L.a_kp, xs)
-        q, k, v = self._prep(_mm(_dconv(normed, dyn, L.a_base, 0, self.gs), L.qkv), L, cos, sin, self.heads)
+        dyn = qmm.matmul(normed, L.a_kp, xs)
+        q, k, v = self._prep(qmm.matmul(_dconv(normed, dyn, L.a_base, 0, self.gs), L.qkv), L, cos, sin, self.heads)
         self.kc[i].index_copy_(1, idx, k)
         self.vc[i].index_copy_(1, idx, v)
         out = torch.empty((rows, self.heads * self.hd), dtype=torch.bfloat16, device=self.dev)
@@ -303,8 +293,8 @@ class Drafter:
                                    CAUSAL=self.causal, RING=bool(self.ring), num_warps=4)
         x = _dconv(self._row(out, L.o), dyn, L.a_base, 1, self.gs, x)
         normed, xs = self._norm(x, L.post_norm)
-        dyn = _mm(normed, L.m_kp, xs)
-        gu = _mm(_dconv(normed, dyn, L.m_base, 0, self.gs), L.gu)
+        dyn = qmm.matmul(normed, L.m_kp, xs)
+        gu = qmm.matmul(_dconv(normed, dyn, L.m_base, 0, self.gs), L.gu)
         act = torch.empty((rows, self.inter), dtype=torch.bfloat16, device=self.dev)
         axs = torch.empty((rows, self.inter // 64), dtype=torch.float32, device=self.dev)
         glue.swiglu(gu, act, axs, NO_LIMIT)
@@ -312,11 +302,11 @@ class Drafter:
 
     # -- the context --------------------------------------------------------------------------------------------
     def _taps_compute(self, n: int) -> None:
-        ctx, _ = self._norm(_mm(self.tap_in[:n], self.fc), self.hidden_norm)
+        ctx, _ = self._norm(qmm.matmul(self.tap_in[:n], self.fc), self.hidden_norm)
         cos, sin = self._rotary(n)
         idx = self._slots(n)
         for i, L in enumerate(self.layers):
-            _, k, v = self._prep(_mm(ctx, L.kv), L, cos, sin, 0)
+            _, k, v = self._prep(qmm.matmul(ctx, L.kv), L, cos, sin, 0)
             self.kc[i].index_copy_(1, idx, k)
             self.vc[i].index_copy_(1, idx, v)
         self.pos_dev += n
@@ -350,7 +340,7 @@ class Drafter:
         for i in range(len(self.layers)):
             x = self._layer(i, x, cos, sin, idx)
         h, hs = self._norm(x[1:], self.norm)
-        logits = _mm(h, self.w.draft_head if self.w.draft_head is not None else self.w.head, hs)
+        logits = qmm.matmul(h, self.w.draft_head if self.w.draft_head is not None else self.w.head, hs)
         vals, local = torch.topk(logits.float(), self.top_k, dim=-1)
         gids = (local + self.w.vocab_offset).to(torch.int32)
         packed = torch.cat([vals, gids.view(torch.float32)], dim=1).contiguous()

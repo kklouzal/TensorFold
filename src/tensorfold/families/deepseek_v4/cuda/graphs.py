@@ -187,7 +187,6 @@ class DecodeGraphs:
         self.shapes = {key: Shape(engine, *key) for key in self.keys}
         torch.cuda.synchronize()
         before = torch.cuda.mem_get_info()[0]
-        self.reserved_before = torch.cuda.memory_reserved()
         t0 = time.perf_counter()
         pool = torch.cuda.graph_pool_handle()
         stream = torch.cuda.Stream()            # one capture stream (one cuBLAS workspace) for every bucket

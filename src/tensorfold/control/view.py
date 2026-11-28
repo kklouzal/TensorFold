@@ -112,10 +112,6 @@ def _half_blocks(image: dict) -> Text:
     return text
 
 
-def logo_image(columns: int) -> Text:
-    return _half_blocks(_logo_table()["versions"][str(columns)])
-
-
 def logo(columns: int, *, truecolor: bool) -> Text:
     table = _logo_table()["versions"]
     if not truecolor or columns < MIN_LOGO_COLUMNS or str(columns) not in table:

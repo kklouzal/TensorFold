@@ -25,7 +25,7 @@ from tensorfold.server.decisions import DecisionError
 from tensorfold.server.failure_capture import redact_images
 from tensorfold.server.errors import (ModelNotFound, RequestError, error_body, invalid_request, retry_headers,
                                      server_error, status_of, unknown_route)
-from tensorfold.server.request_options import parse_numbers, thinking_fields
+from tensorfold.server.request_options import parse_logit_bias, parse_numbers, thinking_fields
 from tensorfold.server.probabilities import probability_options
 from tensorfold.server.messages import audio_capable, normalize_messages, validate_modalities
 from tensorfold.server.tool_policy import ToolCallPolicy
@@ -622,8 +622,6 @@ def make_handler(app: Any) -> type[BaseHTTPRequestHandler]:
                 else:
                     messages = [{"role": "user", "content": self._legacy_prompt_to_text(body.get("prompt", ""))}]
                     tools = []
-                from tensorfold.server.request_options import parse_logit_bias
-
                 if parse_logit_bias(body.get("logit_bias"), token_routes._vocab(getattr(app, "tokenizer", None))):
                     raise RequestError("logit_bias is applied by supported CUDA engines only; omit active bias "
                                        "on the Metal backend")
@@ -685,17 +683,10 @@ def make_handler(app: Any) -> type[BaseHTTPRequestHandler]:
                 }
                 if reply.get("stop_sequence") is not None:
                     extras["stop_sequence"] = reply["stop_sequence"]
-                if reply.get("batch_size"):
-                    extras["tensorfold"] = {
-                        "batch_size": reply["batch_size"],
-                        "seconds": reply["seconds"],
-                    }
                 if reply.get("runtime"):
                     extras["tensorfold"] = reply["runtime"]
                 if reply.get("speculative"):
                     extras["speculative"] = reply["speculative"]
-                if reply.get("pass_economics"):
-                    extras["pass_economics"] = reply["pass_economics"]
                 return extras
 
             def attach_tool_calls(reply: dict[str, Any]) -> dict[str, Any]:
@@ -849,7 +840,7 @@ def make_handler(app: Any) -> type[BaseHTTPRequestHandler]:
                     if not opened and is_chat_completion:
                         emit(stream_chunk({"role": "assistant"}))
                     counted = "prompt_tokens" in reply and "completion_tokens" in reply
-                    usage = usage_from_reply({"cached_tokens": 0, **reply}) if counted else None
+                    usage = usage_from_reply(reply) if counted else None
                     if usage is not None and not separate_usage:
                         # Clients that time the stream count tokens from here.
                         extras["usage"] = usage

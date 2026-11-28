@@ -42,6 +42,18 @@ _READ_RUN = _READ_WINDOW - 3 * 4096
 _READ_EXPERTS = 64
 
 
+def _chain(error):
+    """Native cause/context/suppression, read without exception attribute hooks."""
+    return (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
+            BaseException.__suppress_context__.__get__(error))
+
+
+def _restore_chain(error, chain):
+    BaseException.__cause__.__set__(error, chain[0])
+    BaseException.__context__.__set__(error, chain[1])
+    BaseException.__suppress_context__.__set__(error, chain[2])
+
+
 def _integer(value, name, minimum=1):
     if type(value) is not int or value < minimum:
         raise ValueError(f"{name} must be an integer >= {minimum}")
@@ -452,8 +464,7 @@ class Exl3HostExpertCache(HostExpertCache):
                 yield (layer.views, mapping)
             except BaseException as error:
                 primary = error
-                prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                         BaseException.__suppress_context__.__get__(error))
+                prior = _chain(error)
                 raise
             finally:
                 try:
@@ -461,16 +472,12 @@ class Exl3HostExpertCache(HostExpertCache):
                 except BaseException as error:
                     self._failure = 'expert last-use event publication failed'
                     if primary is not None:
-                        BaseException.__cause__.__set__(primary, prior[0])
-                        BaseException.__context__.__set__(primary, prior[1])
-                        BaseException.__suppress_context__.__set__(primary, prior[2])
+                        _restore_chain(primary, prior)
                         raise_failures(primary, [error])
                     raise
                 else:
                     if primary is not None:
-                        BaseException.__cause__.__set__(primary, prior[0])
-                        BaseException.__context__.__set__(primary, prior[1])
-                        BaseException.__suppress_context__.__set__(primary, prior[2])
+                        _restore_chain(primary, prior)
                 finally:
                     self._last_stream, self._active = (stream, False)
 
@@ -587,8 +594,7 @@ def _finish_reads(ahead, queued, *, close=True):
     def record(error):
         nonlocal prior
         if not errors:
-            prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                     BaseException.__suppress_context__.__get__(error))
+            prior = _chain(error)
         errors.append(error)
 
     for future in pending:
@@ -619,9 +625,7 @@ def _finish_reads(ahead, queued, *, close=True):
     queued.clear()
     queued.update(remaining)  # interrupted waits remain owned through final shutdown
     if errors:
-        BaseException.__cause__.__set__(errors[0], prior[0])
-        BaseException.__context__.__set__(errors[0], prior[1])
-        BaseException.__suppress_context__.__set__(errors[0], prior[2])
+        _restore_chain(errors[0], prior)
     return errors
 
 
@@ -655,16 +659,13 @@ class CompactReadSession:
             raise ValueError("EXL3 read session must borrow this checkpoint Pack")
 
     def __exit__(self, kind, primary, traceback):
-        prior = None if primary is None else (BaseException.__cause__.__get__(primary),
-            BaseException.__context__.__get__(primary), BaseException.__suppress_context__.__get__(primary))
+        prior = None if primary is None else _chain(primary)
         try:
             self.close()
         except BaseException as cleanup:
             if primary is None:
                 raise
-            BaseException.__cause__.__set__(primary, prior[0])
-            BaseException.__context__.__set__(primary, prior[1])
-            BaseException.__suppress_context__.__set__(primary, prior[2])
+            _restore_chain(primary, prior)
             raise_failures(primary, [cleanup])
 
     def close(self):
@@ -680,8 +681,7 @@ class CompactReadSession:
         def record(error):
             nonlocal prior
             if not errors:
-                prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                         BaseException.__suppress_context__.__get__(error))
+                prior = _chain(error)
             errors.append(error)
 
         try:
@@ -731,9 +731,7 @@ class CompactReadSession:
             record(RuntimeError("EXL3 reader shutdown or future status observation is incomplete"))
         if errors:
             primary = errors[0]
-            BaseException.__cause__.__set__(primary, prior[0])
-            BaseException.__context__.__set__(primary, prior[1])
-            BaseException.__suppress_context__.__set__(primary, prior[2])
+            _restore_chain(primary, prior)
             raise_failures(primary, errors)
 
 
@@ -841,8 +839,7 @@ def _joint_payloads(pk, metadata, reads=None):
             yield iterator
         except BaseException as error:
             primary = error
-            prior = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary),
-                     BaseException.__suppress_context__.__get__(primary))
+            prior = _chain(primary)
             raise
         finally:
             errors = []
@@ -851,30 +848,25 @@ def _joint_payloads(pk, metadata, reads=None):
             except BaseException as error:
                 if primary is None:
                     primary = error
-                    prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                             BaseException.__suppress_context__.__get__(error))
+                    prior = _chain(error)
                 errors.append(error)
             try:
                 for error in _finish_reads(session.ahead, session.queued, close=False):
                     if primary is None:
                         primary = error
-                        prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                                 BaseException.__suppress_context__.__get__(error))
+                        prior = _chain(error)
                     errors.append(error)
             except BaseException as error:
                 if primary is None:
                     primary = error
-                    prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                             BaseException.__suppress_context__.__get__(error))
+                    prior = _chain(error)
                 errors.append(error)
             finally:
                 session.active = False
                 session.poisoned |= primary is not None or bool(errors)
             if errors:
                 if primary is not None:
-                    BaseException.__cause__.__set__(primary, prior[0])
-                    BaseException.__context__.__set__(primary, prior[1])
-                    BaseException.__suppress_context__.__set__(primary, prior[2])
+                    _restore_chain(primary, prior)
                 raise_failures(primary, errors)
 
 

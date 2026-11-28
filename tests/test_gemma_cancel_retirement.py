@@ -68,7 +68,7 @@ def test_generator_consumer_close_does_not_poison_graph(request):
     engine = engine_for(graph_runtime)
     primary = GeneratorExit('consumer closed')
     with pytest.raises(GeneratorExit) as caught:
-        with engine._lane(False):
+        with engine._lane():
             raise primary
     assert caught.value is primary and graph_runtime.owner.failure is None and engine._owner is None
 

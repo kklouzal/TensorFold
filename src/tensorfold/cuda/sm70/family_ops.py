@@ -1188,6 +1188,14 @@ def prepare_owned_q8(device, *, window_dispatch='leaf-loop-v1'):
     return module
 
 
+def _owned_q8_eligible(projection, outputs, layer, frequency):
+    """Owned Q8 preparation needs no autograd tracking and no inference outputs outside inference mode."""
+    return not (torch.is_grad_enabled() or any(t.requires_grad for t in (projection, *outputs))
+                or (not torch.is_inference_mode_enabled() and any(t.is_inference() for t in outputs))
+                or any(t.requires_grad for t in (layer.attn.q_scale, layer.attn.k_scale, layer.attn.iq_scale,
+                                                 frequency)))
+
+
 def owned_q8_prepare_window(module, projection, coordinates, weights, cache, state, layer, query, iq, *,
                             frequency, sections, amplitude, start, dispatch='leaf-loop-v1'):
     """Bounded leaf-loop or grid window on the caller-owned current stream.
@@ -1199,12 +1207,9 @@ def owned_q8_prepare_window(module, projection, coordinates, weights, cache, sta
     if dispatch not in ('leaf-loop-v1', 'grid-v1'):
         raise ValueError('owned Q8 window requires its versioned dispatch')
     outputs = (query, iq, cache.k, cache.v, cache.ks, cache.vs, state.kv_status)
-    if (torch.is_grad_enabled() or any(t.requires_grad for t in (projection, *outputs))
-            or (not torch.is_inference_mode_enabled() and any(t.is_inference() for t in outputs))):
+    if not _owned_q8_eligible(projection, outputs, layer, frequency):
         return None
     c, a = weights.cfg, layer.attn
-    if any(t.requires_grad for t in (a.q_scale, a.k_scale, a.iq_scale, frequency)):
-        return None
     rows = projection.shape[0]
     if (projection.ndim != 2 or not 1 <= rows <= 256 or coordinates.shape != (rows, 3)
             or query.shape != (rows, c.heads, c.head_dim)
@@ -1253,12 +1258,9 @@ def owned_q8_prepare(module, projection, coordinates, weights, cache, state, lay
     stay with compact_indexer; this operation does not acquire/release that span.
     """
     outputs = (query, iq, cache.k, cache.v, cache.ks, cache.vs, state.kv_status)
-    if (torch.is_grad_enabled() or any(t.requires_grad for t in (projection, *outputs))
-            or (not torch.is_inference_mode_enabled() and any(t.is_inference() for t in outputs))):
+    if not _owned_q8_eligible(projection, outputs, layer, frequency):
         return None
     c, a = weights.cfg, layer.attn
-    if any(t.requires_grad for t in (a.q_scale, a.k_scale, a.iq_scale, frequency)):
-        return None
     at = 2 * c.heads * c.head_dim + 2 * c.head_dim + c.index_heads * c.index_dim
     ik = _guard(projection[:, at:at + c.index_dim], state.kv_status, 16, layer.index)
     module.owned_q8_prepare(projection, coordinates, a.q_scale, a.k_scale, a.iq_scale, frequency,

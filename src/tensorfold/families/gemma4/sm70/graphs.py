@@ -47,7 +47,6 @@ class Shape:
             self.proposal_rows = index[index % self.n != 0].contiguous()
             m = count * (self.n - 1)
             self.prop_arange = torch.arange(m, device=t.device)
-        self.row_arange = torch.arange(rows, device=t.device)
         # Plain serial shapes of one row tile (the sampled/grammar/penalty path) also gather every row's complete
         # vocabulary inside the graph, as the C1 engine did: no eager collective after the replay.
         self.gather_all = mode == MODE_SERIAL and rows <= 16

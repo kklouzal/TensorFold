@@ -1,4 +1,4 @@
-"""Private preparation of one DSpark verification owner on the measured profile."""
+"""DSpark speculative serving: preparation of the verification owner and the per-lane acceptance decisions."""
 
 import math
 
@@ -107,8 +107,6 @@ def decide_sampled(sampling, logits, anchor, proposed, position, room, eos, cons
 
 def _device_rows(sampler, rows, position, sampling):
     """[(token, error)] of full rows [n, vocab] drawn at positions position + 1 + j (one host read)."""
-    import torch
-
     from .device_sampling import row_words
 
     n = rows.shape[0]

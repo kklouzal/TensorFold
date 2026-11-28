@@ -559,8 +559,8 @@ class Decoder(PrefixOwner):
     A round runs at most one prompt chunk (the next foreground filling request's next prompt_rows rows, round-robin;
     fixed boundaries, so a prompt's numerics never depend on load), or while streams decode one layer group of it, and
     one batched round over every decoding stream (decode interleaves by scheduling: one round between chunks or
-    layer groups). Greedy requests
-    without grammar/penalties draft with DFlash (``block`` verify rows a stream) when the measured round costs
+    layer groups). Requests
+    without grammar/penalties (greedy or sampled) draft with DFlash (``block`` verify rows a stream) when the measured round costs
     and acceptance favour it over serial steps; other requests take one row a round. All decoding streams of a
     mode share one batched forward (graph shape padded to a bucket)."""
 
@@ -654,7 +654,7 @@ class Decoder(PrefixOwner):
                              f"KV per GPU; {e.budget >> 20} MiB is available")
         # Prompt reuse: drafting-eligible requests without media; a teacher-forcing sink only when it asks to borrow
         # (it scores the rows it computes). Sampling does not change prompt state (positive temperature reuses).
-        reuse = bool(s.draft and s.vision is None)
+        reuse = bool(s.draft)                   # media was refused above
         if hasattr(s.probabilities, "add_prompt") and not getattr(s.probabilities, "reuse", False):
             reuse = False
         try:

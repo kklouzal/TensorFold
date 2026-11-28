@@ -65,9 +65,9 @@ def test_logo_falls_back_to_the_wordmark(monkeypatch):
 def test_small_logo_escape_snapshot():
     import io
     from rich.console import Console
-    from tensorfold.control.view import _logo_table, logo_image
+    from tensorfold.control.view import _half_blocks, _logo_table
     image = _logo_table()["versions"]["8"]
-    text = logo_image(8)
+    text = _half_blocks(image)
     assert text.plain.count("▀") == image["width"] * (image["height"] // 2)
     buf = io.StringIO()
     Console(file=buf, width=image["width"], force_terminal=True, color_system="truecolor",

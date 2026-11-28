@@ -327,7 +327,7 @@ class Gemma4Engine:
             raise
 
     @contextmanager
-    def _lane(self, background: bool):
+    def _lane(self):
         """The server's Turns owns priority; direct engine calls are exclusive."""
         if self._owner == threading.get_ident():
             raise RuntimeError("Gemma4 generation cannot reenter its active request callback")
@@ -573,14 +573,17 @@ class Gemma4Engine:
             raise RuntimeError('Gemma4 prefill produced no next-token logits')
         return state, logits, cached
 
+    def _publication_record(self, mode, status, requested):
+        return {'schema': 'tensorfold.gemma-canonical-publication-v1', 'mode': mode,
+                'status': status, 'complete': False, 'requested_tokens': requested,
+                'matched_tokens': 0, 'computed_tokens': 0, 'materialized_tokens': 0,
+                'context_tokens': self.context_window, 'publication_s': 0.0}
+
     def _publish_canonical_locked(self, tokens, prepared_media, mode, cancelled):
         from tensorfold.server.cancellation import RequestCancelled
         started = time.perf_counter()
         archive = self._prefix_archive
-        record = {'schema': 'tensorfold.gemma-canonical-publication-v1', 'mode': mode,
-                  'status': 'disabled', 'complete': False, 'requested_tokens': len(tokens),
-                  'matched_tokens': 0, 'computed_tokens': 0, 'materialized_tokens': 0,
-                  'context_tokens': self.context_window, 'publication_s': 0.0}
+        record = self._publication_record(mode, 'disabled', len(tokens))
         if archive is None:
             return record
         if archive.metadata_failure is not None:
@@ -661,7 +664,7 @@ class Gemma4Engine:
             raise TypeError('canonical cancellation predicate must be callable')
         intent.closed = True
         import torch
-        with self._lane(False), torch.inference_mode(), torch.cuda.stream(self._stream):
+        with self._lane(), torch.inference_mode(), torch.cuda.stream(self._stream):
             return self._publish_canonical_locked(tokens, prepared_media, intent.mode, cancelled)
 
     def generate(self, prompt: list[int], max_tokens: int, sampling,
@@ -693,7 +696,7 @@ class Gemma4Engine:
         with (raw_work if raw_work is not None else nullcontext()):
             history = History(penalties, prompt) if penalties is not None and penalties.active else None
             queued = time.perf_counter()
-            with self._lane(background) as stream, torch.cuda.stream(stream), torch.inference_mode():
+            with self._lane() as stream, torch.cuda.stream(stream), torch.inference_mode():
                 started = time.perf_counter()
                 state, logits, cached = self._prefill(prompt, vision, progress, started, _input_checkpoint=True,
                                                       **({"cache_prompt": False} if not cache_prompt else {}))
@@ -796,23 +799,14 @@ class Gemma4Engine:
                     if archive is None or archive.metadata_failure is not None or not archive.metadata_complete(vision):
                         status = ('disabled' if archive is None else 'metadata_failed'
                                   if archive.metadata_failure is not None else 'media_metadata_unfunded')
-                        publication = {'schema': 'tensorfold.gemma-canonical-publication-v1', 'mode': 'raw_ids',
-                            'status': status, 'complete': False, 'requested_tokens': len(prompt) + len(out),
-                            'matched_tokens': 0, 'computed_tokens': 0, 'materialized_tokens': 0,
-                            'context_tokens': self.context_window, 'publication_s': 0.0}
+                        publication = self._publication_record('raw_ids', status, len(prompt) + len(out))
                     elif raw_work is None:
-                        publication = {'schema': 'tensorfold.gemma-canonical-publication-v1', 'mode': 'raw_ids',
-                            'status': 'metadata_unfunded', 'complete': False, 'requested_tokens': len(prompt) + len(out),
-                            'matched_tokens': 0, 'computed_tokens': 0, 'materialized_tokens': 0,
-                            'context_tokens': self.context_window, 'publication_s': 0.0}
+                        publication = self._publication_record('raw_ids', 'metadata_unfunded', len(prompt) + len(out))
                     elif vision is not None and any(token in vision.media_token_ids for token in out):
                         # A generated marker has no prepared frame authority;
                         # valid delivered output remains valid, but cannot be
                         # published as either prepared-media or text-only KV.
-                        publication = {'schema': 'tensorfold.gemma-canonical-publication-v1', 'mode': 'raw_ids',
-                            'status': 'generated_media_unprepared', 'complete': False, 'requested_tokens': len(prompt) + len(out),
-                            'matched_tokens': 0, 'computed_tokens': 0, 'materialized_tokens': 0,
-                            'context_tokens': self.context_window, 'publication_s': 0.0}
+                        publication = self._publication_record('raw_ids', 'generated_media_unprepared', len(prompt) + len(out))
                     else:
                         raw = raw_work.tokens(out)
                         canonical_media = vision

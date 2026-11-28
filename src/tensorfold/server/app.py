@@ -465,12 +465,11 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
         background: bool,
         preparing: "ChatApp._Preparing | None",
         reply_limit_explicit: bool = True,
-        cancellation: Cancellation | None = None,
+        cancellation: Cancellation,
         prompt: str | list[int] | None = None,
         request_id: str = "",
     ) -> dict[str, Any]:
         # a request's chat_template_kwargs.enable_thinking (via the sampling fields) overrides the server's
-        cancellation = cancellation or Cancellation()
         cancellation.check()
         fields = getattr(_REQUEST, "sampling", None) or {}
         stops = StopPolicy(fields, self.tokenizer, self.tokenizer_lock, self.stop_ids)

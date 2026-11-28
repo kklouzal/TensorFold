@@ -530,7 +530,7 @@ class E2BEngine(Gemma4Engine):
     def _prefill(self, prompt, vision, progress, started, *, cache_prompt=True):
         identity = self._media_identity(vision)
         blocks = tuple(vision.blocks) if vision is not None and self.target.config.bidirectional_vision else ()
-        hit = (self._find_prefix(prompt, identity, blocks=blocks) if blocks else self._find_prefix(prompt, identity))
+        hit = self._find_prefix(prompt, identity, blocks=blocks)
         state = self._state
         cached = hit.position if hit is not None else 0
         logits = None

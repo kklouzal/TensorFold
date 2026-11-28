@@ -215,14 +215,20 @@ def load(model_dir: str | Path, device: str = "cuda", *, mtp: bool = True, tp: t
             parts.append(b16(name + ".block_inject_weight"))
         return HC(stack_b16(parts), b16(name + ".input_mix_weight_up"), cscale(name + ".hc_norm.weight"), inject)
 
-    def gdn_nvfp4(name: str) -> GDNW:
-        """A rank's DeltaNet rows, conv and head vectors from bf16 or MXFP8 checkpoint linears."""
+    def gdn_channels() -> torch.Tensor:
+        """This rank's DeltaNet conv/qkv channel rows: its q and k head slices, then its v slice."""
 
         kl, vl = full.nk // world, full.nv // world
         dk, dv = full.dk, full.dv
         q_rows = torch.arange(rank * kl * dk, (rank + 1) * kl * dk, device=device)
         v_rows = 2 * full.nk * dk + torch.arange(rank * vl * dv, (rank + 1) * vl * dv, device=device)
-        channels = torch.cat([q_rows, full.nk * dk + q_rows, v_rows])
+        return torch.cat([q_rows, full.nk * dk + q_rows, v_rows])
+
+    def gdn_nvfp4(name: str) -> GDNW:
+        """A rank's DeltaNet rows, conv and head vectors from bf16 or MXFP8 checkpoint linears."""
+
+        vl, dv = full.nv // world, full.dv
+        channels = gdn_channels()
         one = world == 1
         proj = face((name + ".in_proj_qkv", None if one else channels),
                     (name + ".in_proj_z", None if one else slice(rank * vl * dv, (rank + 1) * vl * dv)),
@@ -427,11 +433,8 @@ def load(model_dir: str | Path, device: str = "cuda", *, mtp: bool = True, tp: t
                      make_q4(*o))
 
     def gdn(name: str) -> GDNW:
-        kl, vl = full.nk // world, full.nv // world
-        dk, dv = full.dk, full.dv
-        q_rows = torch.arange(rank * kl * dk, (rank + 1) * kl * dk, device=device)
-        v_rows = 2 * full.nk * dk + torch.arange(rank * vl * dv, (rank + 1) * vl * dv, device=device)
-        channels = torch.cat([q_rows, full.nk * dk + q_rows, v_rows])
+        vl, dv = full.nv // world, full.dv
+        channels = gdn_channels()
         qkv = _rows_at(triple(name + ".in_proj_qkv"), channels)
         z = _rows(triple(name + ".in_proj_z"), rank * vl * dv, (rank + 1) * vl * dv)
         bb = _rows(triple(name + ".in_proj_b"), rank * vl, (rank + 1) * vl)

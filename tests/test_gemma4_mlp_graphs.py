@@ -127,7 +127,6 @@ def test_prepare_handoff_complete_copy_replay_output_ownership_and_close(monkeyp
         assert first.data_ptr()!=second.data_ptr() and torch.equal(first,before)
     else:
         assert first is second is owner.entries[2,0].output
-    assert owner.logical_buffer_bytes()>0
     owner.close()
     owner.close()
     assert owner.closed and not owner.entries and not owner.inputs and not owner.modules

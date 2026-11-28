@@ -276,7 +276,7 @@ class Target:
         self.comm = comm
         self.rank, self.world = weights.rank, weights.world
         self.device = weights.embed.device
-        self.all_reduce = AllReduce(comm) if comm is not None else (lambda t: None)
+        self.all_reduce = AllReduce(comm)
         self.context = context
         self.alloc = -(-(context + DECODE_ROWS) // CHUNK) * CHUNK    # largest slot capacity (decode chunk bound)
         self.prompt_rows = prompt_rows
@@ -340,8 +340,6 @@ class Target:
         all-reduce from BULK_REDUCE_ROWS[name] where the communicator admits the shape, else all-gather the FP32
         partials (small-collective path when configured) for the tail to sum in rank order (bitwise the same
         sums); prompt rows all-reduce."""
-        if self.comm is None:
-            return part, 1
         if prompt:
             self.all_reduce(part)
             return part, 1

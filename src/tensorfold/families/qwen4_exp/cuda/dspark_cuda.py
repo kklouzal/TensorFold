@@ -806,6 +806,5 @@ class DSparkCUDA:
         qs = None if qs[0] is None else torch.cat(qs)
         ready = _event(self.device)
         _record(ready, self.device)
-        result = DeviceProposal(ids, verify, corrected, qs, confidence,
-                                state.length, state.version, self.identity, self.shard, state, ready)
-        return result
+        return DeviceProposal(ids, verify, corrected, qs, confidence,
+                              state.length, state.version, self.identity, self.shard, state, ready)

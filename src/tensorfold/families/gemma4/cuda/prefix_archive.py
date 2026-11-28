@@ -574,6 +574,13 @@ class GemmaPrefixArchive:
             self._capacity_declined(primary)
             return False
 
+    def _cold(self):
+        """A miss: restore nothing, empty target/companion state."""
+        self.state.reset()
+        if self.draft is not None:
+            self.draft.reset()
+        return 0, None
+
     def restore(self, tokens, prepared_media=None, *, project_logits=True, checkpoint_input=False):
         """Return (actual restored rows, optional raw exact-end logits)."""
         self.check_live()
@@ -582,20 +589,14 @@ class GemmaPrefixArchive:
         self._last = {'requested_tokens': len(tokens), 'matched_tokens': 0, 'materialized_tokens': 0}
         self.reap()
         if self.metadata_failure is not None or not self.metadata_complete(prepared_media):
-            self.state.reset()
-            if self.draft is not None:
-                self.draft.reset()
-            return 0, None
+            return self._cold()
         try:
             # Physical producer groups may contain1024 rows even though radix
             # labels have64 rows. Fund the actual largest import index batch.
             pending = self._credit(lambda: self._journal(2, self._scratch(min(self.state.rows, 1024))))
         except PrefixCapacity as primary:
             self._capacity_declined(primary)
-            self.state.reset()
-            if self.draft is not None:
-                self.draft.reset()
-            return 0, None
+            return self._cold()
         try:
             try:
                 read = self.store.match(tokens, self.windows, tags=self.tags(prepared_media))
@@ -604,26 +605,17 @@ class GemmaPrefixArchive:
                 # Lookup metadata/read pins are optional, just like capture
                 # payload. No native restore was accepted at this boundary.
                 self._no_effects(pending)
-                self.state.reset()
-                if self.draft is not None:
-                    self.draft.reset()
-                return 0, None
+                return self._cold()
             if read is None:
                 self._no_effects(pending)
-                self.state.reset()
-                if self.draft is not None:
-                    self.draft.reset()
-                return 0, None
+                return self._cold()
             pending.leases[1] = read
             cut = read.length
             if checkpoint_input and cut == len(tokens) and not self.checkpoint(tokens,prepared_media):
                 # No GPU consumer has started. Retire this actual CPU read pin
                 # before declining the optional funded restore boundary.
                 self._no_effects(pending)
-                self.state.reset()
-                if self.draft is not None:
-                    self.draft.reset()
-                return 0, None
+                return self._cold()
             selected_last = {'requested_tokens': len(tokens), 'matched_tokens': cut, 'materialized_tokens': cut}
             pending.effects = True
             self.state.poisoned = True
