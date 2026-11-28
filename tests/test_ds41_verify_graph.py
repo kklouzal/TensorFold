@@ -609,6 +609,7 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.eos = (99,)
     decoder.verify_rounds_by_active = [0] * 4
+    decoder.accepted_by_active = [[], [0] * 4, [0] * 4, [0] * 4]
     sent, emitted, advanced = [], [], []
     first_constraint = SimpleNamespace(advance=lambda tokens: advanced.append((0, tokens)))
     cancel_event = Event()
@@ -1203,6 +1204,7 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.eos = (99,)
     decoder.verify_rounds_by_active = [0] * 4
+    decoder.accepted_by_active = [[], [0] * 4, [0] * 4, [0] * 4]
     sent = []
     policy = Sampling(3, temperature=1.0, top_k=0, top_p=0.95)
     greedy = Stream([1] * 10, 8, out=[5])

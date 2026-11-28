@@ -2258,18 +2258,17 @@ class FixedDraftDecoder(Decoder):
                    ids=(value for (slot, _, _), (chosen, _) in zip(entries, resolved, strict=True)
                         for value in (slot, len(chosen) if chosen is not None else 0)))
         self.verify_rounds_by_active[count] += 1
-        histogram = getattr(self, "accepted_by_active", None)
+        histogram = self.accepted_by_active[count]
 
         finished = []
         for s, (chosen, error), drafts in zip(live, resolved, proposals, strict=True):
             if chosen is None:
                 s.error, s.done, s.finished = error, True, time.perf_counter()
             else:
-                if histogram is not None:
-                    kept = 0
-                    while kept < min(len(chosen), depth) and chosen[kept] == drafts[kept]:
-                        kept += 1
-                    histogram[count][kept] += 1
+                kept = 0
+                while kept < min(len(chosen), depth) and chosen[kept] == drafts[kept]:
+                    kept += 1
+                histogram[kept] += 1
                 if len(chosen) <= depth and chosen[-1] == drafts[len(chosen) - 1]:
                     s.accepted += 1
                 s.counted(width)
