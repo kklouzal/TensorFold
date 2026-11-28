@@ -37,6 +37,7 @@ def load():
         source = ast.parse((ROOT / "src/tensorfold/cuda/exl3/host_experts.py").read_text())
         exl = next(n for n in source.body if isinstance(n, ast.ClassDef) and n.name == "Exl3HostExpertCache")
         exl.body = [n for n in exl.body if isinstance(n, ast.FunctionDef) and n.name == "lease"]
+        functions += [n for n in source.body if isinstance(n, ast.FunctionDef) and n.name in {"_chain", "_restore_chain"}]
         module = ast.Module(
             body=[
                 ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
