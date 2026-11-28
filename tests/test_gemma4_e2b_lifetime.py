@@ -142,7 +142,7 @@ def test_warm_media_prefix_text_suffix_skips_encoders(media_id):
     engine._prefix_lock = threading.Lock()
     state = SimpleNamespace(position=512, restore=lambda _: None, rollback=lambda _: None)
     engine._state = state
-    engine._find_prefix = lambda *_: SimpleNamespace(position=512, state=object(), logits=None)
+    engine._find_prefix = lambda *_, **__: SimpleNamespace(position=512, state=object(), logits=None)
     engine._turn_boundary = lambda *_: 0
     engine._check_open = lambda: None
     engine._checkpoint = lambda state, logits=None: SimpleNamespace(position=state.position, logits=logits)

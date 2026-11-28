@@ -323,7 +323,7 @@ class E2BTarget:
     def _feature_kwargs(self, model_inputs):
         import torch
         kwargs = {}
-        for key, value in (model_inputs or {}).items():
+        for key, value in model_inputs.items():
             if not isinstance(value, torch.Tensor):
                 raise ValueError("Gemma E2B media model inputs must be prepared tensors")
             # The library owns preprocessing casts. In particular vision first
@@ -511,7 +511,7 @@ class E2BTarget:
         return torch.tanh(logits / self.config.softcap) * self.config.softcap
 
     def forward(self, ids, state: E2BState, *, output_taps=False, output_logits=True,
-                trusted_tokens=False, prompt=False, model_inputs=None,
+                trusted_tokens=False, prompt=False,
                 encoded: E2BEncodedMedia | None = None):
         import torch
 
@@ -533,13 +533,9 @@ class E2BTarget:
             raise RuntimeError("assistant target state requires commit before another forward")
         if state.position + len(ids) > state.limit:
             raise ValueError("Gemma E2B forward exceeds admitted context")
-        if model_inputs is not None:
-            raise ValueError("Gemma E2B media requires prepare_media and bounded encoded chunks")
         if self.config.profile == '31B' and prompt and len(ids) > 512:
             self._require_large_chunk_workspace(state, len(ids))
-        kwargs = self._feature_kwargs(model_inputs)
-        if state.assistant is not None:
-            kwargs["return_shared_kv_states"] = True
+        kwargs = {"return_shared_kv_states": True} if state.assistant is not None else {}
         tokens = torch.tensor([ids], dtype=torch.long, device=self.device)
         positions = torch.arange(state.position, state.position + len(ids), device=self.device).unsqueeze(0)
         self._row_policy.prompt = bool(prompt)
@@ -548,8 +544,8 @@ class E2BTarget:
         self._taps = {}
         try:
             if encoded is None:
-                mask = kwargs.get("attention_mask")
-                if mask is None and state.attention_mask is not None:
+                mask = None
+                if state.attention_mask is not None:
                     mask = torch.cat((state.attention_mask[:, :state.position],
                                       state.attention_mask.new_ones((1, len(ids)))), dim=-1)
                     kwargs["attention_mask"] = mask
