@@ -583,6 +583,7 @@ class DS41Engine:
         self.full_sampler = DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=device) if rank == 0 else None
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
+        self.graph_measured_bytes = self.startup_spare_bytes = None
         self._warm()
         self.host_per_rank, self.host_slab = slab.finish()
         self.prefix.slab = self.host_slab
@@ -606,10 +607,15 @@ class DS41Engine:
         # The Engram lookup trace (rank 0) reads ids on the host every forward, so tracing keeps the eager decode;
         # every rank decides from the same environment (all ranks capture, or none).
         if capture:
+            free_before = torch.cuda.mem_get_info()[0]
             with clock.phase("graphs") as note:
                 self.graphs = DecodeGraphs(self, slots)
                 note[0] = f"{len(self.graphs.keys)}, warm-up runs {self.graphs.warm_seconds:.1f}"
+            # Measured, for sizing the allowances from evidence (/stats kv.memory): the device memory the capture
+            # took (torch pool and graph/NCCL resources outside it) and what stayed free for prompt transients.
+            self.graph_measured_bytes = free_before - torch.cuda.mem_get_info()[0]
             spare = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            self.startup_spare_bytes = spare
             if self.graphs.bytes > graph_bytes or spare < prompt_reserve:
                 raise RuntimeError(f"DeepSeek-V4.1 SM70 rank {rank}: decode graphs took {self.graphs.bytes >> 20} MiB "
                                    f"(sized {graph_bytes >> 20} MiB); {spare >> 20} MiB left for prompt transients, "
@@ -827,6 +833,11 @@ class DS41Engine:
     def _detach(self, slot):
         self.target.pool.detach(slot)
         self.slot_pages.set(slot, ())
+
+    def free_device_bytes(self) -> int:
+        """Free device memory now (cudaMemGetInfo: a host query, no device synchronization)."""
+        import torch
+        return torch.cuda.mem_get_info()[0]
 
     def slot_bytes(self, capacity: int) -> int:
         """Ledger bytes of a slot holding ``capacity`` positions: its pages."""
@@ -1591,6 +1602,7 @@ class Decoder(PrefixOwner):
         self.filling: list = []
         self.next_id = 0
         self.memory_waits = 0                        # admissions refused for KV pages (usage())
+        self.device_free_min = None                  # rank 0's lowest free device bytes after a prompt chunk
         self._broken = None
         self.eos = tuple(engine.eos)
         self.inflight = None                         # the launched decode batch (``_launch``), oldest first
@@ -1685,7 +1697,12 @@ class Decoder(PrefixOwner):
                        "available_tokens": available // per_token,
                        "max_request_tokens": min(e.context, available // per_token),
                        "usage_ratio": round(active / budget, 6) if budget else None,
-                       "free_tokens_estimate": available // per_token},
+                       "free_tokens_estimate": available // per_token,
+                       # measured device memory, rank 0: what graph capture took, what stayed free after
+                       # startup, and the lowest free memory after any prompt chunk since
+                       "memory": {"graph_measured_bytes": e.graph_measured_bytes,
+                                  "startup_spare_bytes": e.startup_spare_bytes,
+                                  "device_free_min_bytes": self.device_free_min}},
                 "prefix_cache": self.prefix_usage(),
                 # Admission attempts refused for KV pages; a live stream never stops for memory (it owns its
                 # reservation), so stops stay 0.
@@ -1909,6 +1926,11 @@ class Decoder(PrefixOwner):
         """Prompt chunk ``chunk`` (start, stop, last, scoring sink, computed: False for an exact repeat's kept
         logits) of ``s`` is done (``out``: its result)."""
         start, stop, last, sink, computed = chunk
+        # Rank 0's low watermark of free device memory after prompt chunks: torch keeps its peak reservation, so
+        # this is the prompt reserve the transients never touched (one host query per chunk; usage()).
+        free = self.e.free_device_bytes()
+        if self.device_free_min is None or free < self.device_free_min:
+            self.device_free_min = free
         n = len(s.prompt)
         logits = out
         if sink is not None:                   # scored chunk: scores, or (scores, last row) for a last chunk
