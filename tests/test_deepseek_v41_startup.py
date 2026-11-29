@@ -475,3 +475,17 @@ def test_target_reuses_h64_current_window_in_qualified_shapes(monkeypatch):
         step = types.SimpleNamespace(prefill=[(0, 0, tokens, start + tokens - 1)], image=image,
                                num_reqs=requests, positions=None, req_slot=None)
         assert Target._attend(None, query, step, ring, ring, None, cache=cache) is expected
+
+
+def test_constructor_options_match_initialize_parameters(tmp_path, monkeypatch):
+    import inspect
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+    signature = inspect.signature(DS41Engine._initialize)
+    accepted = {name for name in signature.parameters if name not in ("self", "model_dir")}
+    options = []
+    monkeypatch.setattr(DS41Engine, "_initialize", lambda self, model, **kw: options.append(kw))
+    DS41Engine(tmp_path, rank=0, tp=8, serve=True, no_expert_balance=True, kv_full_windows=4, parallel=16)
+    passed = options.pop()
+    assert passed["guaranteed_windows"] == 4 and passed["full_windows_auto"] is True
+    assert set(passed) == accepted
