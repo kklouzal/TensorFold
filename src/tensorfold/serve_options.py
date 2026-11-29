@@ -195,12 +195,16 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         raise ValueError("--draft-method must be auto, none, mtp, dspark or dflash2")
     if method != "auto" and (backend != "cuda" or method not in getattr(family.package, "CUDA_DRAFT_METHODS", ())):
         raise ValueError("--draft-method requires a CUDA model with the selected proposal method")
-    if method == "dspark" and getattr(family, "model_type", "") == "deepseek_v41":
-        from tensorfold.families.deepseek_v4 import DS41_CUDA_DSPARK_DEPTH, ROTOR_KV_DTYPE
+    fixed_depth = getattr(args, "dspark_fixed_depth", None)
+    ds41_dspark = method == "dspark" and getattr(family, "model_type", "") == "deepseek_v41"
+    if fixed_depth is not None and not ds41_dspark:
+        raise ValueError("--dspark-fixed-depth requires DeepSeek-V4.1 CUDA --draft-method dspark")
+    if ds41_dspark:
+        from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE, check_cuda_dspark_depth
 
-        if getattr(args, "no_drafts", False) or getattr(args, "mtp_drafts", None) not in (None, DS41_CUDA_DSPARK_DEPTH):
-            raise ValueError(f"DeepSeek-V4.1 CUDA DSpark uses its stream-count depth schedule (--mtp-drafts "
-                             f"{DS41_CUDA_DSPARK_DEPTH} or omitted) and cannot use --no-drafts")
+        if getattr(args, "no_drafts", False):
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark cannot use --no-drafts")
+        check_cuda_dspark_depth(getattr(args, "mtp_drafts", None), fixed_depth)
         drafter = getattr(args, "drafter", "auto")
         if not drafter or drafter in ("auto", "none") or not Path(drafter).expanduser().is_dir():
             raise ValueError("DeepSeek-V4.1 CUDA DSpark requires --drafter with a local FT bundle directory")

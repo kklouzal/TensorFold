@@ -198,6 +198,13 @@ is a separately captured graph, five in all, which the full-window plan funds
 before it sizes the KV pool. With fewer than five funded lanes the drafter is
 refused.
 
+For fixed-depth calibration, replace `--mtp-drafts 5` with
+`--dspark-fixed-depth N` for `N` from 1 through 5. The verifier funds up to five
+streams per vector and limits the vector to 12 target rows, including one
+anchor per stream. Excess streams decode ordinarily in that turn. For the
+D0 control, omit `--dspark-fixed-depth`, `--drafter`, and `--mtp-drafts` and
+use `--no-drafts`. The fixed-depth settings are experimental.
+
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`
 lists, for each vector width, how many streams kept exactly k of their drafts

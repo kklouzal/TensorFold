@@ -246,8 +246,11 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="proposal method; none selects serial execution without loading a draft model; "
                             "auto detects the drafter architecture. Flash Next CUDA supports MTP, DSpark and "
                             "DFlash2; DFlash2 requires TP8 GGUF and an exact execution-profile pairing manifest. "
-                            "DeepSeek-V4.1 CUDA supports explicit D3 DSpark on the full-window RotorQuant profile. "
+                            "DeepSeek-V4.1 CUDA supports explicit DSpark on the full-window RotorQuant profile. "
                             "--drafter selects the checkpoint")
+    speed.add_argument("--dspark-fixed-depth", type=int, metavar="N",
+                       help="experimental DeepSeek-V4.1 CUDA DSpark: verify 1 to 5 proposals per stream; "
+                            "omit for the stream-count schedule. Incompatible with --mtp-drafts")
     speed.add_argument("--drafter-bits", type=int, default=None,
                        help="draft precision, proposals only (0: bf16). MLX: affine bits, default 4. "
                             "CUDA Qwen MoE DFlash: 0 or 16 (default), 8 (FP8), 4 (NVFP4); requantized drafts "

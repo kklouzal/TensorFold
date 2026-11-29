@@ -71,6 +71,7 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 # Above five decoding streams, five draft at depth one and the rest decode ordinarily.
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
+MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
 # Keep the catalogue independent of shape_keys so edits use the generic allowance
 # until requalified. See docs/recipes/deepseek-v41-v100.md.
@@ -127,10 +128,10 @@ class DS41Engine:
                  expert_balance_sample_every: int = 64, expert_balance_half_life: int = 262_144,
                  no_expert_balance: bool = False,
                  kv_full_windows: str | None = None,
-                 draft_root: Path | None = None, draft_depth: int | None = None,
+                 draft_root: Path | None = None, dspark_fixed_depth: int | None = None,
                  kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None,
                  **_options) -> None:
-        from .. import ROTOR_KV_DTYPE
+        from .. import ROTOR_KV_DTYPE, check_cuda_dspark_depth
 
         from tensorfold.families.qwen4_exp.cuda.prefix_index import checked_halflife
         self.prefix_value_halflife = checked_halflife(prefix_value_halflife)     # prefix retention (rank 0 decides)
@@ -144,11 +145,11 @@ class DS41Engine:
         # and lets the other lanes share the pool (each request reserves prompt + max_tokens at admission).
         full_windows_auto = kv_full_windows is not None
         guaranteed_windows = None if kv_full_windows in (None, "auto") else kv_full_windows
-        if ((draft_root is None) != (draft_depth is None)
-                or draft_depth is not None and (type(draft_depth) is not int or draft_depth != max(DRAFT_DEPTHS)
-                                                or not full_windows_auto)):
-            raise ValueError("DeepSeek DSpark requires an FT bundle, its stream-count depth schedule (deepest "
-                             f"{max(DRAFT_DEPTHS)}) and --kv-full-windows")
+        if dspark_fixed_depth is not None:
+            check_cuda_dspark_depth(None, dspark_fixed_depth)
+        if (draft_root is None and dspark_fixed_depth is not None
+                or draft_root is not None and not full_windows_auto):
+            raise ValueError("DeepSeek DSpark requires an FT bundle and --kv-full-windows")
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
@@ -175,7 +176,7 @@ class DS41Engine:
                        expert_balance_half_life=expert_balance_half_life, expert_balance_live=expert_balance_live,
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
-                       draft_root=draft_root, draft_depth=draft_depth, kv_persist_dir=kv_persist_dir,
+                       draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
@@ -194,7 +195,7 @@ class DS41Engine:
                     serve, queue_timeout_s, graphs, keep_slots, prefix_host_bytes, vision, vision_urls,
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
-                    w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, draft_depth,
+                    w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
                     kv_persist_dir, kv_persist_max_bytes, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
@@ -266,7 +267,7 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode]
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -539,8 +540,12 @@ class DS41Engine:
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
 
-            draft_budget = dict(draft_graph_bytes=len(DRAFT_SHAPES) * DRAFT_GRAPH_BYTES,
-                                draft_state_bytes=draft_state, min_lanes=len(DRAFT_SHAPES))
+            draft_shapes = DRAFT_SHAPES
+            if dspark_fixed_depth is not None:
+                width_limit = min(len(DRAFT_SHAPES), MAX_DRAFT_VERIFY_ROWS // (dspark_fixed_depth + 1))
+                draft_shapes = tuple((width, dspark_fixed_depth) for width in range(1, width_limit + 1))
+            draft_budget = dict(draft_graph_bytes=len(draft_shapes) * DRAFT_GRAPH_BYTES,
+                                draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
         if full_windows_auto:
             from .prefix import full_window_plan
 
@@ -650,13 +655,13 @@ class DS41Engine:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, DRAFT_SHAPES)
+                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
                     raise RuntimeError("DeepSeek DSpark state differs from the full-window plan")
                 self._capture_draft_graphs(prompt_reserve, before=before, state=state)
-            self.depth = draft_depth
+            self.depth = self._draft_verify.depth
         if expert_balance_live:
             from .expert_live import LiveExpertPlacement
 
