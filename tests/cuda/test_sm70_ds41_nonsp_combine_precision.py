@@ -49,8 +49,8 @@ def pad_routes(inverse, valid, tokens):
 
 
 def join_gate_up_slices(projections):
-    """Reassemble logical gate and up columns independently of the ETP width."""
-    return torch.cat([part.reshape(2, -1) for part in projections], dim=1).flatten()
+    """Join shards in logical channel order, keeping each native (gate, up) pair together."""
+    return torch.cat([part.reshape(-1, 2) for part in projections], dim=0).flatten()
 
 
 def first_difference(first, second):
@@ -121,9 +121,10 @@ def test_ordered_route_sum_and_short_padding_preserve_live_rows():
     assert padded.shape == (SP_MIN * TOP,) and torch.equal(padded[:12], indices)
     assert torch.all(padded[12:] == len(down))
     assert first_difference(value.half(), value)["first_index"] == (0, 0)
-    projection = torch.arange(8)
-    slices = [projection[[0, 1, 4, 5]], projection[[2, 3, 6, 7]]]
-    assert torch.equal(join_gate_up_slices(slices), join_gate_up_slices([projection]))
+    # The pinned SwiGLU reads gate at 2*c and up at 2*c + 1 in each shard.
+    projection = torch.tensor([101.0, 201.0, 102.0, 202.0, 103.0, 203.0, 104.0, 204.0])
+    for etp in (1, 2, 4):
+        assert torch.equal(join_gate_up_slices(projection.chunk(etp)), projection)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0)
