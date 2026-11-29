@@ -452,6 +452,97 @@ def stats_delta(before, after) -> dict | None:
             isinstance(b.get(key), (int, float)) else None for key in TOTAL_KEYS}
 
 
+_ABSENT = object()
+
+
+def _evidence_state(value, valid):
+    if value is _ABSENT:
+        return "absent"
+    if value is None:
+        return "null"
+    return "available" if valid(value) else "malformed"
+
+
+def _evidence_gap(before, after, valid):
+    a, b = (_evidence_state(value, valid) for value in (before, after))
+    if a == b == "available":
+        return None
+    status = "malformed" if "malformed" in (a, b) else a if a == b else "mismatched"
+    return {"status": status, "before": a, "after": b}
+
+
+def _counter(value):
+    return type(value) is int and value >= 0
+
+
+def _width_counters(value, histograms):
+    if type(value) is not dict or not value:
+        return False
+    for width, counts in value.items():
+        if type(width) is not str or not width.isascii() or not width.isdecimal() or width.startswith("0"):
+            return False
+        if histograms:
+            if type(counts) is not list or not counts or not all(map(_counter, counts)):
+                return False
+        elif not _counter(counts):
+            return False
+    return True
+
+
+def _width_counters_delta(before, after, *, histograms=False):
+    if gap := _evidence_gap(before, after, lambda value: _width_counters(value, histograms)):
+        return gap
+    if before.keys() != after.keys():
+        return {"status": "mismatched", "reason": "widths"}
+    if histograms:
+        if any(len(before[width]) != len(after[width]) for width in before):
+            return {"status": "mismatched", "reason": "histogram_lengths"}
+        delta = {width: [b - a for a, b in zip(counts, after[width], strict=True)]
+                 for width, counts in before.items()}
+        regressed = any(count < 0 for counts in delta.values() for count in counts)
+    else:
+        delta = {width: after[width] - count for width, count in before.items()}
+        regressed = any(count < 0 for count in delta.values())
+    return {"status": "regressed"} if regressed else {"status": "available", "delta": delta}
+
+
+def dspark_stats_delta(before, after):
+    """Diagnostic-only evidence from the same snapshots as the cell token totals."""
+    if before is None or after is None:
+        return {"status": "unavailable", "missing_snapshots":
+                [name for name, value in (("before", before), ("after", after)) if value is None]}
+    if server_session(before) != server_session(after):
+        return {"status": "mismatched", "reason": "server_session"}
+    a, b = (snapshot.get("dspark", _ABSENT) for snapshot in (before, after))
+    if gap := _evidence_gap(a, b, lambda value: type(value) is dict):
+        return gap
+
+    first_width, last_width = (side.get("bypass_width", _ABSENT) for side in (a, b))
+    width = _evidence_gap(first_width, last_width, lambda value: _counter(value) and value > 0)
+    if width is None:
+        width = ({"status": "available", "value": first_width} if first_width == last_width else
+                 {"status": "mismatched", "before": first_width, "after": last_width})
+
+    first_rounds, last_rounds = (side.get("bypass_rounds", _ABSENT) for side in (a, b))
+    rounds = _evidence_gap(first_rounds, last_rounds, _counter)
+    if rounds is None:
+        if last_rounds < first_rounds:
+            rounds = {"status": "regressed"}
+        elif width["status"] != "available":
+            rounds = {"status": "mismatched", "reason": "bypass_width"}
+        else:
+            rounds = {"status": "available", "delta": last_rounds - first_rounds}
+
+    verify, accepted = "verify_rounds_by_active", "accepted_by_active"
+    verification = _width_counters_delta(a.get(verify, _ABSENT), b.get(verify, _ABSENT))
+    acceptance = _width_counters_delta(a.get(accepted, _ABSENT), b.get(accepted, _ABSENT), histograms=True)
+    if (verification["status"] == acceptance["status"] == "available"
+            and verification["delta"].keys() != acceptance["delta"].keys()):
+        acceptance = {"status": "mismatched", "reason": "verify_widths"}
+    return {"status": "available", "bypass_width": width, "bypass_rounds": rounds,
+            verify: verification, accepted: acceptance}
+
+
 def settle_stats(base: str, before, expected: int):
     if before is None:
         return None
@@ -554,6 +645,7 @@ def run_cell(base: str, args, plan: dict, corpus: str, mode: str, arrival: str, 
     if errors:
         cell["status"] = "failed"
         cell["problems"] = errors
+        cell["server_dspark_delta"] = dspark_stats_delta(before, None)
         return cell
     problems = []
     for key, record in zip(keys, results):
@@ -596,6 +688,7 @@ def run_cell(base: str, args, plan: dict, corpus: str, mode: str, arrival: str, 
         if delta["cached_prompt_tokens"]:
             problems.append("server reports cached prompt tokens")
     cell["server_totals_delta"] = delta
+    cell["server_dspark_delta"] = dspark_stats_delta(before, after)
     cell["load_after"] = None if after is None else after.get("load")
     token_mismatch_only = all("prompt tokens" in p and "!= planned" in p for p in problems)
     if problems and not (token_mismatch_only and args.allow_prompt_token_drift):

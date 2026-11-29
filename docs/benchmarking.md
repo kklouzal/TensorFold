@@ -1532,7 +1532,13 @@ tokens / TTFT; decode tok/s = (completion tokens − 1) / (last piece − first
 piece). DFlash pieces can carry several tokens, so client decode is a
 text-arrival estimate; the TensorFold per-request `tensorfold` object (engine
 `prefill_s`, `decode_s`, `decode_tps`, rounds, drafted/accepted) is stored beside
-it, and `/stats` totals are differenced around each cell. Per cell repeat:
+it, and `/stats` totals are differenced around each cell. Newer receipts also
+include `server_dspark_delta` from those same snapshots. For a DSpark server,
+an available field records the stable bypass width or a nonnegative delta for
+the bypass rounds, verification rounds by active width, or acceptance
+histograms. The receipt identifies unavailable snapshots, absent or null
+fields, incompatible shapes and regressed counters without changing cell
+eligibility or scoring. Per cell repeat:
 
 - `prefill_agg_tps` = all prompt tokens / (last request's first piece − first send);
   at C1 this is prompt tokens / TTFT;
