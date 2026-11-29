@@ -73,9 +73,10 @@ def _unpack(offers, keys, ROWS: tl.constexpr, OFFER_STRIDE: tl.constexpr, QUOTA:
     rank, entry = i // QUOTA, i % QUOTA
     key = tl.load(offers + (rank * ROWS + row) * OFFER_STRIDE + entry, rank < WORLD_, 0).to(tl.int64)
     if LOCAL_ID:
-        local = ((1 << LOCAL_BITS) - 1) - ((key - 1) & ((1 << LOCAL_BITS) - 1))
+        data = tl.maximum(key - 1, 0)
+        local = ((1 << LOCAL_BITS) - 1) - (data & ((1 << LOCAL_BITS) - 1))
         absolute = (local // UNIT * WORLD_ + rank) * UNIT + local % UNIT
-        score_key = (key - 1) >> LOCAL_BITS
+        score_key = data >> LOCAL_BITS
         key = tl.where(key != 0, ((score_key << GLOBAL_BITS) | (((1 << GLOBAL_BITS) - 1) - absolute)) + 1, 0)
     tl.store(keys + row * KEY_STRIDE + i, key, rank < WORLD_)
 

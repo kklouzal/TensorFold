@@ -1,5 +1,6 @@
 """Native TP8 publisher oracle and an optional CPU interpreter control."""
 
+import os
 import socket
 from time import monotonic
 
@@ -110,12 +111,15 @@ def test_publisher_starts_from_real_retile_scores(width):
 def _nccl_publisher_worker(rank, port):
     from tensorfold.cleanup import raise_failures
     from tensorfold.cuda.comm import open_comm
+    from tensorfold.cuda.small_gather import ENV
 
     torch.set_num_threads(1)
     torch.cuda.set_device(rank)
+    os.environ[ENV] = "0"
     comm = open_comm(rank, ish.WORLD, "127.0.0.1", port, backend="nccl", timeout_s=60)
     primary, failures = None, []
     try:
+        assert comm.small_gather is None
         width, rows = 1 << 20, 3
         part = width // ish.WORLD
         local = torch.arange(part, device=comm.device)
