@@ -146,6 +146,7 @@ def worker(rank, args, out, lanes, fence, namespace):
                 policy = json.dumps({"shape": SHAPE, "nccl": graph_policy}, sort_keys=True).encode()
                 remaining = lambda: PipelineTransport._remaining(deadline)
                 _agree(world, prefix, 0, policy, remaining, mismatch="PP2 stage graphs disagree on their capture inputs")
+                torch.cuda.empty_cache()
                 before = cuda_memory(torch, world.device)
                 graph = owners["stage_graph"] = PipelineStageGraph(target)
                 graph.capture()
@@ -159,6 +160,7 @@ def worker(rank, args, out, lanes, fence, namespace):
                 deadline = monotonic() + 240
                 _agree(world, prefix, 1, policy, remaining, mismatch="PP2 stage graphs disagree on their ready profile")
                 report["stage_graph"] = {"shape": SHAPE, "before": before, "after": after,
+                                         "device_free_bytes_used": before["free_bytes"] - after["free_bytes"],
                                          "prompt_reserve_bytes": RESERVE, "startup_spare_bytes": spare,
                                          "graph_policy": graph_policy}
             execute(rank, target, world, fence, owners, namespace, lanes, args.output_tokens, args.top_p, report)
