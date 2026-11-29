@@ -10,6 +10,9 @@ torch = pytest.importorskip("torch")
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 
+# DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
+_RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False)
+
 
 def owners(device):
     events = []
@@ -457,7 +460,7 @@ def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
     def engine(rank):
         owner = DS41Engine.__new__(DS41Engine)
         owner.rank, owner.world, owner.part = rank, 8, None
-        owner._draft_verify = SimpleNamespace(bucket=3, depth=3, depth_for=lambda _count: 3, pending=None,
+        owner._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, depth=3, depth_for=lambda _count: 3, pending=None,
                                               verify_batch=verify)
         owner.pipes = SimpleNamespace(send=frames.append)
         owner.coll = SimpleNamespace(gather=gather)
@@ -527,7 +530,7 @@ def test_fixed_scheduler_cancels_a_lane_and_publishes_only_after_commit():
             cancel.set()
             return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [12, 13, 14]]))
 
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=7, depth=3, bucket=3,
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, next_sequence=7, depth=3, bucket=3,
                                                                 depth_for=lambda _count: 3), context=32,
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
@@ -649,7 +652,7 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
             )
 
     monkeypatch.setattr(serving, "decide_constrained", decision)
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=5, depth=3, depth_for=lambda _count: 3),
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, next_sequence=5, depth=3, depth_for=lambda _count: 3),
                                 announce=announce)
     assert decoder._fixed_round(streams, [(0, 10, 5), (1, 10, 6), (2, 10, 7)]) == streams
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 5, 3, 0b101, (0, 10, 5, 1, 10, 6, 2, 10, 7)),
@@ -664,7 +667,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
 
     calls = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(bucket=3))
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
     decoder._broken = decoder.inflight = decoder.split = None
     decoder.streams = {}
     decoder.filling = [SimpleNamespace(sid=i, draft_seed=True, done=False, cancel=None, out=[10])
@@ -716,7 +719,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(bucket=3))
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
     decoder._broken = decoder.inflight = decoder.finishing = decoder.split = None
     options = dict(draft=True, background=False, owed=False, token_limit=None, head=None, pos=0, prompt=[1, 2],
                    forced=None, constraint=None, history=None, probabilities=None, sampling=None,
@@ -759,7 +762,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
         estimate=lambda bucket: 13 if bucket == 2 else pytest.fail("wrong ordinary bucket"),
     )
     decoder.e = SimpleNamespace(
-        _draft_verify=SimpleNamespace(bucket=3, depth=3), context=128, graphs=None,
+        _draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3, depth=3), context=128, graphs=None,
         target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1], 2: [2]})),
     )
 
@@ -845,7 +848,7 @@ def test_a_full_verify_vector_drafts_three_streams_and_the_others_resume_later()
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(bucket=3))
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
     decoder._draft_entry = lambda stream: stream.sid
     decoder.streams = {}
     for sid in range(5):
@@ -883,7 +886,7 @@ def test_a_stream_without_draft_room_stops_drafting_for_good():
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(bucket=3))
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
     decoder._draft_entry = lambda stream: None
     value = Stream([1] * 10, count=8, sid=0, out=[10])
     value.forced = value.head = None
@@ -947,6 +950,7 @@ def test_draft_head_window_masks_rows_before_a_restart():
     head = DSparkHead.__new__(DSparkHead)
     head.device = torch.device("cpu")
     head.window_start = torch.zeros(4, dtype=torch.int64)
+    head.coverage = {}
     head.ring = torch.ones(4, 3, 256, 1, dtype=torch.float16)
     slots, anchors = torch.tensor([1, 2]), torch.tensor([200, 60])
     at, live = head._window(slots, anchors)
@@ -1013,7 +1017,7 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
         seeded.append((slots.tolist(), positions.tolist(), values.tolist()))
 
     engine._draft_verify = SimpleNamespace(
-        pending=None, head=SimpleNamespace(insert_context=insert_context),
+        pending=None, head=SimpleNamespace(insert_context=insert_context, note_rows=lambda *args: None),
     )
     engine.target = SimpleNamespace(
         device=torch.device("cpu"), pool=SimpleNamespace(owned={2: [12, 13]}),
@@ -1062,7 +1066,8 @@ def test_image_prompt_tail_taps_its_image_and_text_rows_into_the_draft_head():
     def insert_context(slots, values, positions):
         seeded.append((slots.tolist(), positions.tolist()))
 
-    engine._draft_verify = SimpleNamespace(pending=None, head=SimpleNamespace(insert_context=insert_context))
+    engine._draft_verify = SimpleNamespace(pending=None, head=SimpleNamespace(insert_context=insert_context,
+                                                                          note_rows=lambda *args: None))
     engine.target = SimpleNamespace(device=torch.device("cpu"), pool=SimpleNamespace(owned={1: [0]}),
                                     begin=begin, layers_with_draft_taps=taps, end=lambda _state, rows: rows.tolist())
     engine.coll = SimpleNamespace(gather=lambda value: value)
@@ -1113,7 +1118,7 @@ def test_paused_prefill_disjointness_is_checked_before_vector_transport():
 
     engine = DS41Engine.__new__(DS41Engine)
     engine.part = (object(), object(), (4, 8))
-    engine._draft_verify = SimpleNamespace(bucket=3, pending=None)
+    engine._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, pending=None)
     engine.pipes = SimpleNamespace(send=lambda _frame: pytest.fail("overlapping verify reached followers"))
     assert engine._check_draft_vector(OP_DRAFT_VERIFY_BATCH, 0, 2, 0, 0, (3, 14, 5, 7, 9, 2)) == (
         engine._draft_verify, 3,
@@ -1239,7 +1244,7 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
             return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [4, 4, 2]]),
                                    sampled=torch.tensor([4, 4, 9, 3]))
 
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(next_sequence=4, depth=3, bucket=3,
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, next_sequence=4, depth=3, bucket=3,
                                                                 depth_for=lambda _count: 3), context=64,
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
@@ -1301,3 +1306,47 @@ def test_unmasked_streams_and_run_ahead_with_an_idle_grammar():
     assert unmasked(stream(NS())) is False                       # a constraint without ``idle`` is always masked
     assert plain(stream(idle)) and device_decided(stream(idle)) and not needs_row(stream(idle))
     assert not plain(stream(busy)) and needs_row(stream(busy))
+
+
+def test_draft_ring_coverage_tracks_contiguous_rows_resets_and_wrap():
+    from tensorfold.families.deepseek_v4.cuda.dspark_head import RING, WINDOW, DSparkHead
+
+    head = DSparkHead.__new__(DSparkHead)
+    head.device = torch.device("cpu")
+    head.window_start = torch.zeros(4, dtype=torch.int64)
+    head.ring = torch.zeros(4, 1, RING, 1, dtype=torch.float16)
+    head.coverage = {}
+    head.note_rows(1, 1000, 1200)            # prompt tail tap
+    head.note_rows(1, 1200, 1210)            # verify commits extend it
+    head.note_rows(1, 1210, 1215)
+    # next turn resumes in place at 1215 with a 40-token tail: rows [n - WINDOW, 1215) are valid
+    n = 1255
+    assert head.covers(1, n - WINDOW, 1215, n)
+    assert not head.covers(1, n - WINDOW, 1220, n)         # rows past the chain's end were never written
+    head.note_rows(1, 1100, 1150)            # a rewrite (sibling resume) ends coverage at its own end
+    assert head.coverage[1][:2] == (1000, 1150)
+    head.note_rows(2, 0, 100)
+    head.note_rows(2, 300, 400)              # not contiguous: older rows dropped
+    assert head.coverage[2][:2] == (300, 400)
+    head.note_rows(3, 0, 300)                # rows wrapped: position 10's ring row was overwritten by 266
+    assert not head.covers(3, 10, 200, 210) and head.covers(3, 60, 300, 300)
+    head.restart_window([1], [1300])
+    assert head.coverage[1][:2] == (1300, 1300)
+    head.reset_slot(1)
+    assert 1 not in head.coverage
+
+
+def test_short_tail_drafts_when_the_slot_ring_holds_the_window():
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, draft_blockers
+
+    stream = SimpleNamespace(draft=True, owed=[], token_limit=None, forced=None, constraint=None, stop_eos=True,
+                             history=None, probabilities=None, sampling=None, head=None, pos=1215,
+                             prompt=list(range(1255)), vision=None, slot=1, background=False)
+    assert "short_uncached_tail" in draft_blockers(stream)
+    assert "short_uncached_tail" not in draft_blockers(stream, history=True)
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    covered = []
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=SimpleNamespace(
+        covers=lambda *args: covered.append(args) or True)))
+    decoder._admitted(stream)
+    assert stream.draft_seed and covered == [(1, 1255 - 128, 1215, 1255)]
