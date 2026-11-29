@@ -158,6 +158,8 @@ class Pool:
 class Target:
     def __init__(self, w: Weights, comm: Collectives, *, slots: int, pages: int, max_tokens: int, context: int,
                  engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False):
+        if w.stage is not None:
+            raise ValueError("DeepSeek-V4.1 TP4 stage weights require the local pipeline forward")
         from .kernels import quant_rope, mu_state
         self.w, self.c, self.g = w, comm, w.geometry
         self.device = device

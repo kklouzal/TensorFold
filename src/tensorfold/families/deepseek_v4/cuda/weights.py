@@ -6,6 +6,10 @@ the vocabulary). Routed experts use one, two or four tensor-parallel lanes per g
 an equal, contiguous range of expert IDs, and lane r % ETP owns its contiguous intermediate slice.
 Routed and shared partials meet in one eight-rank sum.
 
+The local TP4 pipeline importer assigns layers 0--19 and the token embedding to the input stage, and
+layers 20--39, the output head and its norm to the output stage. Each TP4 rank owns two original
+attention output groups. Expert tensor-parallel slices retain the original byte format in either layout.
+
 Names follow the ISTA-branch GGUF layout the 1Cat adapter (gguf_adapters/deepseek_v41.py at 1Cat-vLLM 4d57473d)
 was qualified on; the uncensored AtomicChat backbone uses it unchanged. The Engram table is the llama.cpp file
 (one ``per_layer_token_embd.weight``), split by the backbone's per-layer bucket sums (the friend's patch 221).
@@ -33,6 +37,8 @@ TP = 8                                   # attention/dense ranks
 ETP = 4                                  # default expert tensor-parallel ranks per expert group
 EXPERT_TP_SIZES = (1, 2, ETP)
 WORLD = TP
+LOCAL_PIPELINE_TP = 4
+LOCAL_PIPELINE_LAYERS = 20
 EXPERT_TYPES = (16, 17, 29)              # IQ2_XXS, IQ2_XS, IQ1_M
 IQ4_NL = 20
 ENGRAM_TABLE = "per_layer_token_embd.weight"
@@ -44,6 +50,56 @@ def checked_etp(degree: int | None) -> int:
     if type(degree) is not int or degree not in EXPERT_TP_SIZES:
         raise ValueError("DeepSeek-V4.1 CUDA expert tensor parallelism requires degree 1, 2 or 4")
     return degree
+
+
+@dataclass(frozen=True, slots=True)
+class LocalPipelineStage:
+    """One of the two fixed TP4 weight owners for DeepSeek-V4.1 Flash."""
+
+    index: int
+
+    def __post_init__(self) -> None:
+        if type(self.index) is not int or self.index not in (0, 1):
+            raise ValueError("DeepSeek-V4.1 local pipeline stage must be 0 or 1")
+
+    @property
+    def layer_ids(self) -> range:
+        start = self.index * LOCAL_PIPELINE_LAYERS
+        return range(start, start + LOCAL_PIPELINE_LAYERS)
+
+    @property
+    def owns_input(self) -> bool:
+        return self.index == 0
+
+    @property
+    def owns_output(self) -> bool:
+        return self.index == 1
+
+    def validate(self, geometry: Geometry, rank: int) -> None:
+        if type(rank) is not int or not 0 <= rank < LOCAL_PIPELINE_TP:
+            raise ValueError("DeepSeek-V4.1 local pipeline requires a TP4 local rank 0..3")
+        ratios = geometry.compress_ratios
+        if geometry.layers != 2 * LOCAL_PIPELINE_LAYERS or len(ratios) != geometry.layers:
+            raise ValueError("DeepSeek-V4.1 local pipeline requires exactly 40 decoder layers")
+        if (geometry.vocab < LOCAL_PIPELINE_TP or geometry.vocab % LOCAL_PIPELINE_TP
+                or geometry.heads != 64 or geometry.o_groups != 8
+                or geometry.index_heads != 32):
+            raise ValueError("DeepSeek-V4.1 local pipeline requires aligned vocabulary, attention and index shards")
+        layers = self.layer_ids
+        candidate = geometry.candidate_source
+        if (candidate >= 0 and any(candidate <= i for i in geometry.index_sources if i in layers)
+                and (candidate not in layers or candidate not in geometry.index_sources)):
+            raise ValueError("DeepSeek-V4.1 local pipeline requires a stage-local hierarchical index source")
+        for layer in layers:
+            ratio = ratios[layer]
+            if not ratio:
+                continue
+            kv_source = geometry.source_of(layer)
+            index_source = max((i for i in geometry.index_sources if i <= layer), default=-1)
+            if kv_source not in layers or index_source not in layers:
+                raise ValueError(f"DeepSeek-V4.1 layer {layer} needs compressed state from outside its stage")
+            if ratios[kv_source] != ratio or ratios[index_source] != ratio:
+                raise ValueError(f"DeepSeek-V4.1 layer {layer} needs matching KV and index compression ratios")
 
 
 @dataclass(frozen=True)
@@ -309,10 +365,14 @@ class Loader:
     CHUNK_BYTES = 64 << 20
 
     def __init__(self, shards: Shards, rank: int, device, staging, *,
-                 expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False):
+                 expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False,
+                 tp: int = TP):
         import torch
+        if type(tp) is not int or tp not in (TP, LOCAL_PIPELINE_TP) or type(rank) is not int or not 0 <= rank < tp:
+            raise ValueError("DeepSeek-V4.1 projection loader requires a valid TP8 or TP4 local rank")
         self.s, self.rank, self.device = shards, rank, device
         self.etp = checked_etp(expert_tensor_parallel_size)
+        self.tp = tp
         self.compact_expert_down = compact_expert_down and self.etp == ETP
         self.t, self.e, self.g = rank, rank % self.etp, rank // self.etp
         self.torch = torch
@@ -390,15 +450,19 @@ class Loader:
             out.pack(self._rows(t, first + at, n), t.ggml_type, c0 // 32, tile0=at // 32)
         return out
 
-    def column_planes(self, name, parts=TP):
-        t = self.s.tensors[name]
-        n = t.rows // parts
-        return self.planes(name, rows=(self.t * n, n))
+    def _part(self, width, parts):
+        n, remainder = divmod(width, self.tp if parts is None else parts)
+        if remainder:
+            raise ValueError(f"DeepSeek-V4.1 projection axis of width {width} does not divide evenly")
+        return self.t * n, n
 
-    def row_planes(self, name, parts=TP):
+    def column_planes(self, name, parts=None):
         t = self.s.tensors[name]
-        n = t.shape[-1] // parts
-        return self.planes(name, cols=(self.t * n, n))
+        return self.planes(name, rows=self._part(t.rows, parts))
+
+    def row_planes(self, name, parts=None):
+        t = self.s.tensors[name]
+        return self.planes(name, cols=self._part(t.shape[-1], parts))
 
     def router_gate(self, name):
         """The router gate in BF16 when that is exact (the GGUF stores it as BF16, so FP32 values widen from
@@ -410,17 +474,15 @@ class Loader:
             return narrow.contiguous()
         return value
 
-    def column(self, name, parts=TP):
+    def column(self, name, parts=None):
         """This rank's ColumnParallel rows (output features)."""
         t = self.s.tensors[name]
-        n = t.rows // parts
-        return self.dense(name, rows=(self.t * n, n))
+        return self.dense(name, rows=self._part(t.rows, parts))
 
-    def row(self, name, parts=TP):
+    def row(self, name, parts=None):
         """This rank's RowParallel columns (input features)."""
         t = self.s.tensors[name]
-        n = t.shape[-1] // parts
-        return self.dense(name, cols=(self.t * n, n))
+        return self.dense(name, cols=self._part(t.shape[-1], parts))
 
     # --- routed experts
     def expert_bank(self, name, geometry: Geometry, *, down: bool, expert_ids=None):
@@ -435,7 +497,7 @@ class Loader:
         if t.shape != (geometry.experts, *rows):
             raise ValueError(f"{name}: expert tensor shape {t.shape} does not match {(geometry.experts, *rows)}")
         experts, out_rows, k = t.shape
-        local = experts // (TP // self.etp)
+        local = experts // (self.tp // self.etp)
         first = self.g * local
         row = k // block * size                     # bytes of one output row of one expert
         if down:
@@ -499,9 +561,9 @@ class Layer:
     q_norm: object = None
     kv_norm: object = None
     wq_b: object = None
-    wo_a: object = None            # [1 group, 1024, 4096]
-    wo_b: object = None            # [5120, 1024]
-    sink: object = None            # [8] fp32
+    wo_a: object = None            # [1024, 4096] per group, tuple of two groups for a TP4 stage
+    wo_b: object = None            # [5120, 1024 * local groups]
+    sink: object = None            # [local heads] fp32
     comp_wkv: object = None        # ratio 2: fp32 [512, 5120]; ratio 1: fp16
     comp_wgate: object = None
     comp_norm: object = None
@@ -538,10 +600,10 @@ class Weights:
     geometry: Geometry
     rank: int
     layers: list
-    embed: object                  # Q5_K bytes of this rank's vocabulary rows [vocab / 8, row_bytes]
-    embed_type: int
-    embed_first: int               # first vocabulary row of ``embed``
-    head: object                   # dmv13 group of the head's [vocab / 8, 5120] rows
+    embed: object                  # Q5_K bytes [vocab / tp, row_bytes], or None on the output stage
+    embed_type: int | None
+    embed_first: int | None        # first vocabulary row of ``embed``
+    head: object                   # dmv13 group [vocab / tp, 5120], or None on the input stage
     norm: object
     engram_token_map: object
     engram_primes: object
@@ -550,6 +612,11 @@ class Weights:
     dense_scratch: object = None   # ds41_dense.Scratch shared by every dmv13 group of this rank
     expert_tensor_parallel_size: int = ETP
     compact_expert_down: bool = False
+    stage: LocalPipelineStage | None = None
+
+    @property
+    def tp(self) -> int:
+        return TP if self.stage is None else LOCAL_PIPELINE_TP
 
     @property
     def group(self):
@@ -557,16 +624,28 @@ class Weights:
 
     @property
     def local_experts(self) -> range:
-        count = self.geometry.experts // (TP // self.expert_tensor_parallel_size)
+        count = self.geometry.experts // (self.tp // self.expert_tensor_parallel_size)
         first = self.group * count
         return range(first, first + count)
 
 
 def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | None = None, *,
          expert_tensor_parallel_size: int | None = None, compact_expert_down: bool = False,
-         expert_placement: tuple[tuple[int, ...], ...] | None = None) -> Weights:
+         expert_placement: tuple[tuple[int, ...], ...] | None = None,
+         stage: LocalPipelineStage | None = None) -> Weights:
     from .staging import Staging
 
+    tp = TP
+    if stage is not None:
+        if type(stage) is not LocalPipelineStage or layers is not None or expert_placement is not None:
+            raise ValueError("DeepSeek-V4.1 local pipeline requires a fixed stage and identity expert order")
+        stage.validate(geometry, rank)
+        layers = stage.layer_ids
+        tp = LOCAL_PIPELINE_TP
+        name = "token_embd.weight" if stage.owns_input else "output.weight"
+        endpoint = shards.tensors[name]
+        if endpoint.shape != (geometry.vocab, geometry.hidden):
+            raise ValueError(f"{name}: vocabulary output and hidden dimensions must match the checkpoint configuration")
     if expert_placement is not None:
         expected = list(range(geometry.experts))
         if (type(expert_placement) is not tuple or len(expert_placement) != geometry.layers
@@ -577,13 +656,13 @@ def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | 
     staging = Staging(open_fd=shards.duplicate_file) if shards.bound_files else Staging()
     try:
         loader = Loader(shards, rank, device, staging, expert_tensor_parallel_size=expert_tensor_parallel_size,
-                        compact_expert_down=compact_expert_down)
-        return _load(loader, shards, geometry, rank, device, layers, expert_placement)
+                        compact_expert_down=compact_expert_down, tp=tp)
+        return _load(loader, shards, geometry, rank, device, layers, expert_placement, stage=stage)
     finally:
         staging.close()
 
 
-def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
+def _load(L, shards, geometry, rank, device, layers, expert_placement=None, *, stage=None):
     import torch
     from tensorfold.cuda.sm70 import ds41_dense as dense
     g = geometry
@@ -593,7 +672,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
     if expert_placement is not None:
         from .expert_transfer import expert_groups_changed, local_expert_layout
 
-        group_slots = g.experts // (TP // L.etp)
+        group_slots = g.experts // (L.tp // L.etp)
     out = []
     for i in (layers if layers is not None else range(g.layers)):
         p = f"blk.{i}."
@@ -603,15 +682,20 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
         ly.wq_a, ly.wkv, ly.qa_kv = group(wq_a), group(wkv), group(wq_a, wkv)
         ly.q_norm, ly.kv_norm = L.floating(p + "attn_q_a_norm.weight", f32), L.floating(p + "attn_kv_a_norm.weight", f32)
         ly.wq_b = group(L.column_planes(p + "attn_q_b.weight"))
-        groups = g.o_groups // TP
+        groups = g.o_groups // L.tp
         t = shards.tensors[p + "attn_output_a.weight"]
         if t.shape != (g.o_groups, g.o_lora, g.heads * g.head_dim // g.o_groups):
             raise ValueError(f"{p}attn_output_a: unexpected shape {t.shape}")
-        if groups != 1:
-            raise ValueError("TP8 holds exactly one output group per rank")
-        ly.wo_a = group(L.planes(p + "attn_output_a.weight", rows=(L.t * g.o_lora, g.o_lora)))
+        if stage is None:
+            if groups != 1:
+                raise ValueError("TP8 holds exactly one output group per rank")
+            ly.wo_a = group(L.planes(p + "attn_output_a.weight", rows=(L.t * g.o_lora, g.o_lora)))
+        else:
+            first = L.t * groups
+            ly.wo_a = tuple(group(L.planes(p + "attn_output_a.weight", rows=(i * g.o_lora, g.o_lora)))
+                            for i in range(first, first + groups))
         ly.wo_b = group(L.row_planes(p + "attn_output_b.weight"))
-        heads = g.heads // TP
+        heads = g.heads // L.tp
         ly.sink = L.floating(p + "attn_sinks.weight", f32)[L.t * heads:(L.t + 1) * heads].contiguous()
         ly.owns_kv = i in g.kv_sources
         ly.has_indexer = i in g.index_sources
@@ -654,25 +738,33 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
             ly.engram_k = L.floating(p + "engram_k.weight", f32)
         out.append(ly)
         torch.cuda.empty_cache()
-    vocab = g.vocab // TP
-    embed, embed_type = _embedding_shard(shards, L.t * vocab, vocab, device)
-    head = group(L.planes("output.weight", rows=(L.t * vocab, vocab)))
+    vocab = g.vocab // L.tp
+    embed = embed_type = embed_first = head = norm = None
+    if stage is None or stage.owns_input:
+        embed_first = L.t * vocab
+        embed, embed_type = _embedding_shard(shards, embed_first, vocab, device, tp=L.tp)
+    if stage is None or stage.owns_output:
+        head = group(L.planes("output.weight", rows=(L.t * vocab, vocab)))
+        norm = L.floating("output_norm.weight", f32)
+    token_map = primes = offsets = multipliers = None
+    if stage is None or any(i in stage.layer_ids for i in g.engram_layers):
+        token_map = L.integers("engram_token_map.weight", torch.int32)
+        primes = L.integers("engram_primes.weight", torch.int64)
+        offsets = L.integers("engram_offsets.weight", torch.int64)
+        multipliers = L.integers("engram_multipliers.weight", torch.int64)
     return Weights(geometry=g, rank=rank, layers=out, embed=embed, embed_type=embed_type,
                    expert_tensor_parallel_size=L.etp, compact_expert_down=L.compact_expert_down,
-                   embed_first=L.t * vocab, head=head, dense_scratch=scratch,
-                   norm=L.floating("output_norm.weight", f32),
-                   engram_token_map=L.integers("engram_token_map.weight", torch.int32),
-                   engram_primes=L.integers("engram_primes.weight", torch.int64),
-                   engram_offsets=L.integers("engram_offsets.weight", torch.int64),
-                   engram_multipliers=L.integers("engram_multipliers.weight", torch.int64))
+                   embed_first=embed_first, head=head, norm=norm, dense_scratch=scratch, stage=stage,
+                   engram_token_map=token_map, engram_primes=primes,
+                   engram_offsets=offsets, engram_multipliers=multipliers)
 
 
-def _embedding_shard(shards: Shards, first: int, count: int, device):
-    """Q5_K bytes of vocabulary rows [first, first + count) (the TP8 vocabulary shard of the embedding)."""
+def _embedding_shard(shards: Shards, first: int, count: int, device, *, tp=TP):
+    """Q5_K bytes of vocabulary rows [first, first + count)."""
     import torch
     t, data = shards.rows("token_embd.weight")
-    if t.ggml_type != 13 or t.rows % TP:
-        raise ValueError("token_embd must be a Q5_K table whose rows divide over the 8 ranks")
+    if t.ggml_type != 13 or count < 1 or t.rows != count * tp or first % count or not 0 <= first <= t.rows - count:
+        raise ValueError(f"token_embd must be a Q5_K table with {count} rows for each of the {tp} ranks")
     return torch.from_numpy(np.array(data[first:first + count])).to(device), t.ggml_type
 
 
