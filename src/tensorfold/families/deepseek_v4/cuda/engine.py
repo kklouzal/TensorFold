@@ -60,10 +60,10 @@ H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
                             # 490 MiB of device memory in all (kv.memory.graph_measured_bytes), so 800 MiB holds ~60%.
-DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound). The five shapes took 529 MiB
-                                # (2026-11-29), but this allowance also carries the startup prompt-reserve check after
-                                # the verify capture, which counts device-free memory only: at 136 MiB/shape that check
-                                # failed by 106 MiB on 8x V100 at 16 lanes, so it stays here.
+DRAFT_GRAPH_BYTES = 136 << 20   # DSpark verify capture per shape (sizing bound). Measured 2026-11-29: the five
+                                # shapes took 529 MiB (kv.memory.draft_graph_measured_bytes), so 680 MiB holds ~28%.
+                                # The reserve check after the capture counts torch's cached memory as the decode-graph
+                                # check does (with device-free memory only, 136 MiB/shape failed it by 106 MiB).
 # RESERVE stays 3 GiB: a 1.04M-token cold prefill on 8x V100 (2026-11-29) left 1.27 GiB of the 3.74 GiB free after
 # startup (kv.memory.device_free_min_bytes), so prompt transients peaked near 2.5 GiB.
 # DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
@@ -1337,9 +1337,12 @@ class DS41Engine:
             before = torch.cuda.mem_get_info()[0]
         self._draft_verify.capture()
         torch.cuda.empty_cache()
-        spare = torch.cuda.mem_get_info()[0]
-        used = before - spare - state
+        free = torch.cuda.mem_get_info()[0]
+        used = before - free - state
         self.draft_graph_measured_bytes = used
+        # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
+        # counts both, as the decode-graph check does.
+        spare = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
         if used > self._draft_graph_budget or spare < prompt_reserve:
             raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
                                f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "

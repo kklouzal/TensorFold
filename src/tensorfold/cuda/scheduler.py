@@ -1161,6 +1161,10 @@ class Scheduler:
             return
         box = self.boxes[id(stream)]
         stream.finished = time.perf_counter()     # close this decode segment before continued() carries its timings
+        # The stream may still have a launched row in the decoder's batch in flight. finish() releases its slot now;
+        # that row's device work precedes, in the ranks' one stream order, whatever a new owner of the slot announces
+        # later (attach/restore/rows), and collecting the batch skips a stream no longer live, so nothing is lost or
+        # overwritten out of order.
         self.decoder.finish([stream])
         self.waiting.put((stream.continued(), box))
         self.boxes.pop(id(stream))
