@@ -5,8 +5,9 @@ TP4+PP2. It reconstructs each scheduler-independent sync cell’s exact
 message and maps it through the native V4.1 chat template with thinking
 disabled. Plan, corpus, tokenizer and template identities, the pinned
 tokenizers version and every prompt’s 8,192 vocabulary IDs are checked
-before either stage opens CUDA work. Sampled cells retain the matrix
-tool’s per-request seeds. The default sampled policy uses temperature 1,
+before either stage opens CUDA work. The native checkpoint's read-only
+tokenizer must also match the frozen plan by SHA-256. Sampled cells retain
+the matrix tool’s per-request seeds. The default sampled policy uses temperature 1,
 top-k disabled and top-p 1. Supply `--top-p` to mirror another deployment
 setting.
 

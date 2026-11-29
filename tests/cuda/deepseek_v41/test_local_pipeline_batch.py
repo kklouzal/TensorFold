@@ -31,6 +31,26 @@ def test_exact_renderer_binds_matrix_key_span_hash_and_seed(monkeypatch):
         batch.render_lanes(plan, corpus.replace("selected", "intended"), "sampled", 1, 0, encode)
 
 
+def test_native_model_must_use_the_frozen_readonly_tokenizer(tmp_path, monkeypatch):
+    tokenizer = tmp_path / "tokenizer.json"
+    tokenizer.write_bytes(b"pinned matrix tokenizer")
+    want = sha256(tokenizer.read_bytes()).hexdigest()
+    flags = 0
+
+    def statvfs(path):
+        assert path == tokenizer
+        return SimpleNamespace(f_flag=flags)
+
+    monkeypatch.setattr(batch.os, "statvfs", statvfs)
+    with pytest.raises(ValueError, match="immutable model tokenizer"):
+        batch.bind_model_tokenizer(tmp_path, want)
+    flags = batch.os.ST_RDONLY
+    assert batch.bind_model_tokenizer(tmp_path, want) == want
+    tokenizer.write_bytes(b"other tokenizer with the same vocabulary size")
+    with pytest.raises(ValueError, match="differs from the frozen matrix plan"):
+        batch.bind_model_tokenizer(tmp_path, want)
+
+
 def test_feedback_rounds_use_each_prior_committed_token_and_distinct_pages(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda import pipeline_decode
 
