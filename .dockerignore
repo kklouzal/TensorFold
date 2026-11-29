@@ -1,9 +1,17 @@
 .git
+**/.claude
+**/.venv
+**/venv
 **/__pycache__
 **/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
 **/*.pyc
 **/*.so
 **/*.pyd
+**/.env
+**/.env.*
+!**/.env.example
 task-state.json
 task-artifacts
 *.egg-info
