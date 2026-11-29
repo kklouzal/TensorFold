@@ -303,7 +303,7 @@ def main():
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--mode", choices=("greedy", "sampled"), required=True)
-    parser.add_argument("--top-p", type=float, default=0.95)
+    parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4)
     parser.add_argument("--context", type=int, choices=(actor.CONTEXT, actor.FULL_CONTEXT), default=actor.FULL_CONTEXT)
     parser.add_argument("--order", default=",".join(ROLES))

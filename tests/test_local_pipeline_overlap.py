@@ -8,10 +8,10 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
-CAC = Path(__file__).resolve().parent / "cuda" / "deepseek_v41"
-sys.path.insert(0, str(CAC))
+ACTORS = Path(__file__).resolve().parent / "cuda" / "deepseek_v41"
+sys.path.insert(0, str(ACTORS))
 try:
-    spec = spec_from_file_location("local_pipeline_overlap", CAC / "local_pipeline_overlap.py")
+    spec = spec_from_file_location("local_pipeline_overlap", ACTORS / "local_pipeline_overlap.py")
     overlap = module_from_spec(spec)
     spec.loader.exec_module(overlap)
 finally:

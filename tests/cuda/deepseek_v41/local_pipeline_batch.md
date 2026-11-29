@@ -168,8 +168,9 @@ pending.
 The isolated `local_pipeline_overlap.py` actor implements that native
 comparison. Pass the frozen C8 plan, its SHA-256, corpus, checkpoint tokenizer,
 `--mode sampled` or `--mode greedy`, and the same ETP and context as the parity
-witness. `--describe` performs host-only plan/model binding. Native execution
-requires `--model`, a new `--out` directory, and three free rendezvous ports
+witness. `--describe` performs host-only plan/model binding. The default
+`--top-p 1.0` matches the native parity recipe. Native execution requires
+`--model`, a new `--out` directory, and three free rendezvous ports
 starting at `--port`. Reserve at least 12.71 GB of free artifact space and
 an outer watchdog of at least 5,550 s for the three 1,800 s worker limits.
 Each arm starts a fresh eight-rank cohort. The default arm order is
