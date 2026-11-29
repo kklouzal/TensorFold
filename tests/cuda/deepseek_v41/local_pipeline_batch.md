@@ -75,3 +75,29 @@ no reported rates. Prompt scheduling, HTTP admission and SSE, prompt and
 decode overlap, precise queue metrics, and native 512-token capacity and
 correctness for each cell still need integrated service tests. Multi-round
 speculative history and verification use separate gates.
+
+## Rank-zero dispatch companion
+
+The private `PipelineDispatch` owner takes an already initialized, empty local
+`Target` on each of the eight ranks and borrows the global communicator. Its
+rank-zero caller reserves each slot with `attach(slot, capacity)` and sends a
+whole prompt in one `PipelineInput`. The returned token is the input for that
+slot's next round. A command can decode one token for each of several slots,
+including a mix of greedy and sampled lanes. The physical page IDs are derived
+independently on each rank. The reservation includes the final emitted token,
+and a new attachment receives a new generation even when it reuses the slot.
+
+Every follower calls `follow()` once on its owning thread. Rank zero detaches
+finished or cancelled slots between rounds, issues `stop()` when the last
+slot is retired, then closes the dispatcher. On a partial command or a lost
+peer, the cohort owner must abort and fence the borrowed communicators before
+closing the dispatcher or reusing target storage. The same-host control pipes
+allow one private dispatcher per communicator Store. A follower that receives
+no operation within its configured timeout terminates with an error.
+
+The existing frozen batch executable is the separate native target oracle.
+The CPU dispatcher fixture exercises an 8,192-input, 512-output C32 command
+stream with actual control pipes, the target's page allocator, and modeled
+scores. CUDA stage execution through the new dispatcher, scheduler/HTTP
+admission, prefill larger than one step, and multi-round DSpark remain
+separate integration and verification steps.
