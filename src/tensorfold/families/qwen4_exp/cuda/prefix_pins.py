@@ -116,9 +116,6 @@ class Pins:
         self._expire()
         return set().union(*(pin.keys for pin in self._pins.values()))
 
-    def clear(self) -> None:
-        self._pins.clear()
-
     def record(self, owner) -> dict:
         """/stats fields (read on another thread: snapshots only, nothing dropped here)."""
         now = self.clock()

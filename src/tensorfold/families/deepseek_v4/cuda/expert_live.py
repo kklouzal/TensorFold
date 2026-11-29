@@ -59,7 +59,9 @@ class LiveExpertPlacement:
             except PeerRefusal:
                 self._round_trip(Phase.ABORTED, transaction)
                 raise
-            engine.decoder.retire_placement_prefixes()
+            # Retained prefixes (VRAM kept points/snapshots, host tier, persisted images) survive: their KV/C2/
+            # Engram/DSpark rows do not depend on the expert layout, and the new placement computes the same
+            # function with a different reduction order (numerically equivalent, not bit-identical).
             self._round_trip(Phase.APPLIED, transaction)
             committed = history.commit_live_placement(plan, expected_epoch=expected_epoch)
             if committed != self.epoch:
@@ -115,7 +117,6 @@ class LiveExpertPlacement:
         engine = self.engine
         if pending.movement is None:
             raise RuntimeError("expert placement apply requires a ready transfer")
-        engine.prefix.retire_placement_prefixes()
         # Release the previous captures only after the rank has fenced their readers in READY.
         engine.graphs = None
         if engine._draft_verify is not None:

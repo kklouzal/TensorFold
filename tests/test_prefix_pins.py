@@ -81,7 +81,7 @@ def test_pinned_chain_survives_16_lane_churn_within_ttl_and_unpinned_chains_go_f
 def test_pin_expires_after_ttl():
     o, clock = owner(budget=2 * CHAIN + 2048 * TOKEN, keep_slots=2, streams=1)
     turn(o, [7] * 1700)                                  # older and longer: worth more than the pinned chain
-    o.prefix_pins.clear()
+    o.prefix_pins._pins.clear()
     clock.now += 1
     turn(o, [5] * 1600, session="u1")                    # pinned
     small = id(slot_of(o, [5] * 1600))

@@ -347,48 +347,6 @@ class PrefixOwner(_gemma.PrefixOwner):
             raise
         return True
 
-    def retire_placement_prefixes(self) -> None:
-        """Retire the old placement's retained state on the drained scheduler owner.
-
-        Admission, running model work and the issuing stream must already be
-        fenced by the caller. Complete normal snapshot/slot releases before
-        asking every rank to retire its host reachability tables.
-        """
-        if self.streams or self.filling:
-            raise RuntimeError("DeepSeek placement retirement requires an idle prefix owner")
-        all_slots = {id(slot) for slot in self.slots}
-        free_slots = {id(slot) for slot in self.free}
-        kept_slots = {id(entry[1]) for entry in self.kept}
-        if (len(all_slots) != len(self.slots) or len(free_slots) != len(self.free)
-                or free_slots & kept_slots or free_slots | kept_slots != all_slots):
-            raise RuntimeError("DeepSeek placement retirement found inconsistent prefix slot ownership")
-        for _, slot, point, _ in self.kept:
-            end = point.get("prompt_end")
-            if (not slot.capacity or point["sid"] not in self.snap_ids
-                    or (end is not None and end["state"]["sid"] not in self.snap_ids)):
-                raise RuntimeError("DeepSeek placement retirement found an unowned retained prefix")
-        expected = sum(self._bytes(slot) for slot in self.slots) + len(self.snap_ids) * self.snap_bytes
-        if self.held != expected:
-            raise RuntimeError("DeepSeek placement retirement found inconsistent retained bytes")
-        # Regular eviction may leave attached pages in the free slot list.
-        # Drop every reachable point and release every attached slot.
-        self.kept.clear()
-        self._sweep()
-        for slot in self.slots:
-            if slot.capacity:
-                self._release(slot)
-            else:
-                slot.host_rows = None
-        self.free[:] = reversed(self.slots)
-        self.prefix_index.clear()
-        self.prefix_pins.clear()
-        self._counted = None
-        self._extent = 0
-        if self.host_tier is not None:
-            self.host_tier.retire_placement_prefixes()
-        if self.held or self.snap_ids or self.prefix_index.nodes:
-            raise RuntimeError("DeepSeek placement retirement did not release the GPU prefix ledger")
-
     def _cap(self, rows: int) -> int:
         return min(self.e.context, -(-rows // BLOCK) * BLOCK)
 
@@ -704,16 +662,6 @@ class HostTier(_gemma_host.HostTier):
         self.extents = len(extents)
         self.next_id = meta["next_id"]
 
-    def retire_placement_prefixes(self) -> None:
-        """Release every entry and its extent chain on the drained host-tier owner."""
-        for entry in tuple(self.entries):
-            self._drop(entry)
-        if self.extents or any(self.taken):
-            raise RuntimeError("DeepSeek placement retirement found an outstanding host extent")
-        self._plan = None
-        # The caller clears every rank's host namespace before new work.
-        self._gone.clear()
-
     def _rows_bytes(self, first: int, rows: int) -> int:
         return extent_bytes(self.owner.e.layout, first, rows)
 
@@ -874,13 +822,6 @@ class SlotState:
         return all(ok for ok, in self.gather([int(failure is None)]))
 
     # ---- KV rows by position (host extents)
-    def retire_placement_prefixes(self) -> None:
-        """Clear host reachability after ordered GPU retirement and a device fence."""
-        if self.snaps or self.pool.owned or len(self.pool.free) != self.pool.pages:
-            raise RuntimeError("DeepSeek placement retirement requires released rank-local KV borrowers")
-        self.host_layout.clear()
-        self.host_extents.clear()
-
     def _segments(self, first: int, end: int):
         """(region view [pages, rows per page, row bytes], first row, end row) of every source's latent and index
         rows of positions [first, end), in a fixed order."""

@@ -25,8 +25,8 @@ is skipped and counted (`index_collisions`), never served.
 
 The index is derived from the owner's `kept` list and its host tier's entries at each lookup (identity-keyed caches;
 no token work for points already seen). Every path that drops or rewrites points (eviction, resume in place,
-`_resume_at` truncation, failed-slot quarantine, host restore/drop/load, placement retirement) is therefore reflected
-without invalidation hooks; `retire_placement_prefixes` clears the index and checks it is empty. A flat key match
+`_resume_at` truncation, failed-slot quarantine, host restore/drop/load) is therefore reflected without
+invalidation hooks. A flat key match
 replaces the planned radix tree: with at most a few hundred points the per-point integer test is the walk, and there
 is no tree to keep consistent.
 
@@ -106,8 +106,7 @@ An eviction that must take a pinned victim does so and counts `pin_overrides`: p
 a request and never change which point a prompt resumes (lookup does not read pins). Bounds: at most
 `--prefix-pin-slots` pins (default keep_slots // 2) and pinned chains' ledger bytes (slot pages plus snapshots) at
 most `--prefix-pin-fraction` (default 0.25) of the KV budget; past either cap the oldest pin is dropped. Expired pins
-drop lazily at the next pin, eviction or lookup of the pin set. Rank 0 decides; pins are never announced or persisted
-and are cleared with a placement retirement. The clock is injectable (`Pins.clock`). CPU tests:
+drop lazily at the next pin, eviction or lookup of the pin set. Rank 0 decides; pins are never announced or persisted. The clock is injectable (`Pins.clock`). CPU tests:
 `tests/test_prefix_pins.py`. GPU effect (hit rate of returning sessions under churn, override counts) is unmeasured.
 
 ## Instrumentation (`/stats` `prefix_cache`)
@@ -133,3 +132,12 @@ and are cleared with a placement retirement. The clock is injectable (`Pins.cloc
 
 Prefetch (restoring host points ahead of admission) can attach to `PrefixIndex.hit` and the node table; it is not
 implemented.
+
+## Expert rebalances
+
+Retained prefixes (VRAM kept points and snapshots, host-tier entries, `--kv-persist-dir` images) survive a live expert
+rebalance and a restart on a different placement. The KV, C2, Engram and DSpark ring rows do not depend on the expert
+layout; the new placement computes the same experts with a different reduction order, so KV computed under the old
+placement is numerically equivalent (equally accurate, not bit-identical) to a fresh prefill under the new one. The
+rebalance only moves expert banks and recaptures graphs; the persisted image identity carries no placement (older
+images that still name one restore, the field is ignored).

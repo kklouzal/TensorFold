@@ -11,8 +11,7 @@ compared token by token (``longest``): a hash collision is skipped and counted, 
 
 The index is derived from the owner's ``kept`` list and its host tier's entries on every lookup (identity-keyed key
 cache, no token work for points already seen), so every path that drops or rewrites kept points (eviction, a resume
-in place, a failed slot, a placement retirement, host restore/drop/load) is reflected without hooks; ``clear``
-empties it with the owner (placement retirement). Nothing here is persisted.
+in place, a failed slot, host restore/drop/load) is reflected without hooks. Nothing here is persisted.
 
 Values. Each distinct point key is a node with a reuse count and last use (and ``refs``: forks copied from it). A
 kept point's retention value is saved_tokens x (0.5 if hits == 0 else 1 + hits) x 0.5^((now - last_use) / halflife):
@@ -238,13 +237,6 @@ class PrefixIndex:
             while len(self._history) > HISTORY_CAP:
                 self._history.popitem(last=False)
             self.nodes = {k: node for k, node in self.nodes.items() if k in keys}
-
-    def clear(self) -> None:
-        self._keys.clear()
-        self._verified.clear()
-        self._prompts.clear()
-        self.nodes.clear()
-        self._history.clear()
 
     # ------------------------------------------------------------------------------------------ lookup
     def longest(self, prompt, items, accept=None, *, limit=None, minimum=0, prefer=None):
