@@ -211,6 +211,10 @@ class DS41Engine:
         if tp != W.WORLD or not 0 <= rank < tp:
             raise ValueError("DeepSeek-V4.1 SM70 serving requires --tp 8")
         etp = W.checked_etp(expert_tensor_parallel_size)
+        lattice_mode = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_ETP4_LATTICE", "stock")
+        lattice_modes = ("stock", "shared", "wide")
+        if lattice_mode not in lattice_modes:
+            raise ValueError("DeepSeek experimental ETP4 lattice mode must be stock, shared or wide")
         self._experimental_w576_fp32 = w576_fp32
         experiment = w576_fp32 or sp_fp32
         if expert_balance_state is not None:
@@ -265,13 +269,14 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0]
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
+                        lattice_modes.index(lattice_mode)]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement and experimental math")
+                                 "ETP degree, expert placement, experimental math and lattice mode")
             del local, agreed
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
@@ -291,6 +296,8 @@ class DS41Engine:
         capture = graphs and not os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
         if full_windows_auto and (not capture or smoke > 0):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows requires all decoder layers and CUDA graph capture")
+        if lattice_mode != "stock" and not (serve and full_windows_auto and etp == W.ETP):
+            raise ValueError("DeepSeek experimental ETP4 lattice requires ETP4 native full-window serving")
         h64_text = rotorquant and not vision and capture and self.context <= 131_072 and max_tokens <= MAX_TOKENS
         from .graphs import shape_keys
         graph_keys = shape_keys(slots, self.context) if capture else ()
@@ -492,7 +499,8 @@ class DS41Engine:
         from tensorfold.cuda.sm70 import ds41_lattice_moe
         with clock.phase("lattice-ws"):
             if etp == W.ETP:
-                lattice = ds41_lattice_moe.Workspace(device)
+                tile = len(self.w.local_experts) if lattice_mode == "wide" else ds41_lattice_moe.TILE
+                lattice = ds41_lattice_moe.Workspace(device, tile=tile, shared_banks=lattice_mode != "stock")
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
                                                       intermediate=g.moe_inter // etp,

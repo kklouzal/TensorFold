@@ -72,6 +72,16 @@ def test_etp1_shared_lattice_workspace_counts_one_allocation():
         lattice.Workspace("meta", tile=96, intermediate=lattice.ETP2_ROWS, shared_banks=True)
 
 
+@pytest.mark.parametrize("tile,shared,expected_mib", [(128, False, 540), (128, True, 360), (192, True, 540)])
+def test_etp4_lattice_memory_budget(tile, shared, expected_mib):
+    pytest.importorskip("torch")
+    from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice
+
+    workspace = lattice.Workspace("meta", tile=tile, shared_banks=shared)
+    assert (workspace.banks["gu"] is workspace.banks["dn"]) is shared
+    assert workspace.nbytes == expected_mib << 20
+
+
 @pytest.mark.parametrize("degree", [None, 1, 2, 4])
 def test_deepseek_serving_selects_expert_degree(tmp_path, degree):
     from tensorfold import cli, families

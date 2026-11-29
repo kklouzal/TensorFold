@@ -126,15 +126,15 @@ class Workspace:
     construction so the KV pool can be sized after it), their TurboMind (pointer, ld) tables and the transcode
     error word. Owned by its Target; one forward at a time on the current stream.
 
-    At ETP1, the gate/up GEMMs can finish reading a shared bank before down
-    transcode writes it. Each role keeps separate pointer tables.
+    The gate/up GEMMs finish reading a shared bank before down transcode
+    writes it. Each role keeps separate pointer tables.
     """
 
     def __init__(self, device, tile=TILE, *, intermediate=ROWS, shared_banks=False):
         if type(intermediate) is not int or intermediate not in (ROWS, ETP2_ROWS, ETP1_ROWS):
             raise ValueError("lattice prefill workspace requires 576, 1152 or 2304 intermediate columns")
-        if shared_banks and intermediate != ETP1_ROWS:
-            raise ValueError("shared lattice banks require the 2304-column ETP1 workspace")
+        if shared_banks and intermediate not in (ROWS, ETP1_ROWS):
+            raise ValueError("shared lattice banks require the ETP4 or ETP1 workspace")
         self.tile, self.intermediate = tile, intermediate
         gu = max(sum(canonical(t, 2 * intermediate, HIDDEN)[1:]) for t in LATTICE)
         dn = max(sum(canonical(t, HIDDEN, intermediate)[1:]) for t in LATTICE)
