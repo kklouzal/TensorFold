@@ -16,12 +16,13 @@ from tensorfold.cleanup import raise_failures
 from tensorfold.cuda.sampling import sample_rows, validate_policy
 from tensorfold.engine.exact_sampling import Sampling
 
-from .pipeline_transport import PipelineTransport, _MAX_SEQUENCE
+from .pipeline_transport import PipelineTransport, _MAX_SEQUENCE, _PAIR_WIDTHS
 from .round_sampling import compact_packet, greedy_tokens
 from .weights import LOCAL_PIPELINE_TP
 
 _WORLD = 2 * LOCAL_PIPELINE_TP
 _HEADER = struct.Struct("<IIII")
+_FRAME_BYTES = struct.Struct("<I")
 _ROW = struct.Struct("<IQ?QdIdd")
 _CHOICE = struct.Struct("<If")
 
@@ -167,34 +168,67 @@ class PipelineDecode:
         store.set(verdict, stamp)
         return choices
 
+    def _callback(self, rows, compute):
+        source_rows = tuple(row.source for row in rows)
+
+        def callback(boundary):
+            if self._group is None:
+                return compute(boundary, ())
+            local = compute(boundary, source_rows)
+            shape = (len(rows), self._vocabulary // LOCAL_PIPELINE_TP)
+            if (not isinstance(local, torch.Tensor) or local.dtype != torch.float32 or local.shape != shape
+                    or local.device != self._world.device):
+                raise ValueError("DeepSeek PP2 output stage needs the ordered local FP32 score rows")
+            return _choose(local, rows, self._group)
+
+        return callback
+
     def execute(self, sequence: int, tokens: int, logical_frame: bytes, rows: tuple[DecodeRow, ...], compute,
                 *, observe=None):
+        return self._execute(sequence, logical_frame, ((tokens, rows, compute),), observe=observe)
+
+    def execute_pair(self, sequence, logical_frame, frames, after_frame):
+        first, second = frames
+        return self._execute(sequence, logical_frame, (first, second), after_frame=after_frame)
+
+    def _execute(self, sequence, logical_frame, frames, *, observe=None, after_frame=None):
         if not self._entry.acquire(blocking=False):
             raise RuntimeError("DeepSeek PP2 decode already has an owner")
         try:
             if self._closed or self._failed:
                 raise RuntimeError("DeepSeek PP2 decode is retired or poisoned")
             if (type(sequence) is not int or not 0 <= sequence <= _MAX_SEQUENCE
-                    or type(logical_frame) is not bytes or not logical_frame or type(rows) is not tuple
-                    or type(tokens) is not int or not 0 < tokens <= self._max_tokens
-                    or not 0 < len(rows) <= min(tokens, self._max_rows)
-                    or _HEADER.size + len(logical_frame) + _ROW.size * len(rows) > self._max_frame_bytes):
+                    or type(logical_frame) is not bytes or not logical_frame
+                    or any(type(tokens) is not int or not 0 < tokens <= self._max_tokens
+                           or type(rows) is not tuple or not 0 < len(rows) <= min(tokens, self._max_rows)
+                           for tokens, rows, _ in frames)):
                 raise ValueError("DeepSeek PP2 decode frame exceeds its sequence, row or byte bounds")
-            frame = _agree_frame(logical_frame, rows, tokens, self._vocabulary)
-            source_rows = tuple(row.source for row in rows)
+            count = sum(len(rows) for _, rows, _ in frames)
+            if len(frames) == 1:
+                tokens, rows, compute = frames[0]
+                if _HEADER.size + len(logical_frame) + _ROW.size * count > self._max_frame_bytes:
+                    raise ValueError("DeepSeek PP2 decode frame exceeds its sequence, row or byte bounds")
+                frame = _agree_frame(logical_frame, rows, tokens, self._vocabulary)
+                result = self._transport.execute(sequence, tokens, frame, self._callback(rows, compute), observe=observe)
+                return self._complete(sequence, sha256(frame).digest(), count, result)
 
-            def callback(boundary):
-                if self._group is None:
-                    return compute(boundary, ())
-                local = compute(boundary, source_rows)
-                shape = (len(rows), self._vocabulary // LOCAL_PIPELINE_TP)
-                if (not isinstance(local, torch.Tensor) or local.dtype != torch.float32 or local.shape != shape
-                        or local.device != self._world.device):
-                    raise ValueError("DeepSeek PP2 output stage needs the ordered local FP32 score rows")
-                return _choose(local, rows, self._group)
-
-            result = self._transport.execute(sequence, tokens, frame, callback, observe=observe)
-            return self._complete(sequence, sha256(frame).digest(), len(rows), result)
+            size = _PAIR_WIDTHS.size + _FRAME_BYTES.size + 2 * _HEADER.size + len(logical_frame) + _ROW.size * count
+            if (count > self._max_rows or any(tokens != len(rows) for tokens, rows, _ in frames)
+                    or size > self._max_frame_bytes):
+                raise ValueError("DeepSeek PP2 paired decode requires bounded continuation rows")
+            # The command contains both input frames. Each following self-delimiting
+            # score frame describes one stage batch and its own source-row order.
+            frame = (_FRAME_BYTES.pack(len(logical_frame)) + logical_frame
+                     + b"".join(_agree_frame(b"", rows, tokens, self._vocabulary)
+                                for tokens, rows, _ in frames))
+            callbacks = tuple((tokens, self._callback(rows, compute)) for tokens, rows, compute in frames)
+            replies = self._transport.execute_pair(sequence, frame, callbacks, after_frame)
+            result = replies[0] + replies[1] if self._rank == LOCAL_PIPELINE_TP else None
+            choices = self._complete(sequence, sha256(frame).digest(), count, result)
+            if self._rank == 0:
+                split = len(frames[0][1])
+                return choices[:split], choices[split:]
+            return None
         except BaseException:
             if not self._closed:
                 self._failed = True

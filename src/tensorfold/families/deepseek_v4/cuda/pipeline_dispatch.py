@@ -23,7 +23,7 @@ from .target import BLOCK, DECODE_MAX, Step
 from .weights import LOCAL_PIPELINE_TP
 
 _WORLD = 2 * LOCAL_PIPELINE_TP
-_ATTACH, _STEP, _DETACH, _STOP = range(4)
+_ATTACH, _STEP, _DETACH, _STOP, _STEP_PAIR = range(5)
 _COMMAND = struct.Struct("<QB")
 _HANDLE = struct.Struct("<IQ")
 _WIDTH = struct.Struct("<I")
@@ -84,7 +84,7 @@ class PipelineDispatch:
                                       max_frame_bytes=frame_bytes + 4096, vocabulary=vocabulary, timeout_s=timeout_s)
         try:
             self._pipes = ControlPipes(world.store, world.rank, _WORLD, timeout_s=timeout_s,
-                                       max_frame=frame_bytes, max_ack=32)
+                                       max_frame=frame_bytes + 2 * _WIDTH.size, max_ack=32)
         except BaseException:
             self._decode.close()
             raise
@@ -187,6 +187,14 @@ class PipelineDispatch:
             raise ValueError("invalid DeepSeek PP2 step length")
         return tuple(inputs)
 
+    def _pair(self, first, second):
+        a, b = self._step(first), self._step(second)
+        handles = {item.handle for item in (*first, *second)}
+        if (len(handles) != len(first) + len(second)
+                or any(self._live[handle].cursor == 0 for handle in handles)):
+            raise ValueError("DeepSeek PP2 overlap requires two disjoint ready decode cohorts")
+        return _WIDTH.pack(len(a[0])) + a[0] + b[0], (a, b)
+
     def _materialize(self, inputs, ends):
         target = self._target
         ids, positions, offsets, requests, slots, pages = [], [], [0], [], [], []
@@ -217,8 +225,7 @@ class PipelineDispatch:
                     decode_index=tensor(decode, torch.long) if prefill else None,
                     single_token_slots=self._live[inputs[0].handle].cursor > 0)
 
-    def _forward(self, wire, inputs, prepared):
-        _, rows, ends, total = prepared
+    def _compute(self, inputs, ends):
         target = self._target
 
         def compute(incoming, score_rows):
@@ -228,21 +235,40 @@ class PipelineDispatch:
             scores = torch.tensor(score_rows, dtype=torch.long, device=target.device)
             return target.forward_stage(step, scores, boundary=incoming)
 
-        result = self._decode.execute(self._step_sequence, total, wire, rows, compute)
-        # The decode fence completed GPU work. The outer command ACK still
-        # holds choices until every rank has checked its sticky device status.
+        return compute
+
+    def _check_target(self):
+        target = self._target
         target.lattice.check()
         if (target.rotor_cache is not None and int(target.rotor_cache.status[0])
                 or target.hash_state is not None and int(target.hash_state.err)
                 or any(int(state.err) for state in target.c2.values())):
             raise RuntimeError("DeepSeek PP2 target reported invalid device state")
-        self._step_sequence += 1
+
+    def _commit(self, inputs, ends, result):
         for i, (item, end) in enumerate(zip(inputs, ends, strict=True)):
             live = self._live[item.handle]
             live.cursor = end
             if self._world.rank == 0:
                 live.owed = result[i].token
+
+    def _forward(self, wire, inputs, prepared):
+        _, rows, ends, total = prepared
+        result = self._decode.execute(self._step_sequence, total, wire, rows, self._compute(inputs, ends))
+        # The outer ACK holds choices until every rank checked its sticky state.
+        self._check_target()
+        self._step_sequence += 1
+        self._commit(inputs, ends, result)
         return result
+
+    def _forward_pair(self, wire, cohorts, prepared):
+        frames = tuple((total, rows, self._compute(inputs, ends))
+                       for inputs, (_, rows, ends, total) in zip(cohorts, prepared, strict=True))
+        results = self._decode.execute_pair(self._step_sequence, wire, frames, self._check_target)
+        self._step_sequence += 1
+        for i, (inputs, (_, _, ends, _)) in enumerate(zip(cohorts, prepared, strict=True)):
+            self._commit(inputs, ends, None if results is None else results[i])
+        return results
 
     def _exchange(self, opcode, payload, apply):
         if self._sequence >= _MAX_SEQUENCE:
@@ -281,6 +307,14 @@ class PipelineDispatch:
             self._ready(leader=True)
             prepared = self._step(inputs)
             return self._exchange(_STEP, prepared[0], lambda wire: self._forward(wire, inputs, prepared))
+
+    def step_pair(self, first: tuple[PipelineInput, ...], second: tuple[PipelineInput, ...]):
+        """Opt-in D0 overlap. Both independent cohorts must already have their next inputs."""
+        with self._lock, torch.inference_mode():
+            self._ready(leader=True)
+            payload, prepared = self._pair(first, second)
+            return self._exchange(_STEP_PAIR, payload, lambda wire: self._forward_pair(
+                wire, (first, second), prepared))
 
     def detach(self, handle: PipelineSlot):
         with self._lock, torch.inference_mode():
@@ -323,6 +357,14 @@ class PipelineDispatch:
                         if prepared[0] != body:
                             raise ValueError("DeepSeek PP2 command must use canonical step bytes")
                         self._forward(wire, inputs, prepared)
+                    elif opcode == _STEP_PAIR:
+                        (first_bytes,) = _WIDTH.unpack_from(body)
+                        split = _WIDTH.size + first_bytes
+                        first, second = self._read_step(body[_WIDTH.size:split]), self._read_step(body[split:])
+                        canonical, prepared = self._pair(first, second)
+                        if canonical != body:
+                            raise ValueError("DeepSeek PP2 overlap must use canonical pair bytes")
+                        self._forward_pair(wire, (first, second), prepared)
                     elif opcode == _DETACH and len(body) == _HANDLE.size:
                         handle = PipelineSlot(*_HANDLE.unpack(body))
                         if handle not in self._live:

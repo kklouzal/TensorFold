@@ -27,7 +27,8 @@ from .weights import LOCAL_PIPELINE_TP
 
 _WORLD = 2 * LOCAL_PIPELINE_TP
 _HEADER = struct.Struct("<BQ")  # wire kind, logical token count
-_MHC, _EMBEDDING = 0, 1
+_PAIR_WIDTHS = struct.Struct("<II")
+_MHC, _EMBEDDING, _MHC_PAIR = range(3)
 _MAX_SEQUENCE = (1 << 64) - 1
 _MAX_STORE_TIMEOUT_S = ((1 << 31) - 1) / 1000  # Pinned TCPStore's socket poll takes signed int milliseconds.
 _LAYOUT = tuple((shape, dtype, prod(shape) * dtype.itemsize) for _, shape, dtype in PIPELINE_OPERANDS)
@@ -141,38 +142,69 @@ class PipelineTransport:
         """
         def move(world, device, stream, deadline):
             rows = tokens if tokens < SP_MIN else Shard.of(tokens, self._local, LOCAL_PIPELINE_TP).rows
-            sends = self._rank < LOCAL_PIPELINE_TP
-            if sends:
-                self._boundary = compute(None)
-                if type(self._boundary) is not PipelineBoundary:
-                    raise ValueError("DeepSeek PP2 input stage must produce its deferred mHC boundary")
-                operands = self._boundary.take(self._local, tokens, rows, device)
-                self._remaining(deadline)
-            self._packet = torch.empty(rows * _ROW_BYTES, dtype=torch.uint8, device=device)
-            views = _views(self._packet, rows)
-            if sends:
-                for dst, src in zip(views, operands, strict=True):
-                    dst.copy_(src)
-                self._remaining(deadline)
-                world.send(self._packet, self._peer)
-            else:
-                self._remaining(deadline)
-                world.recv(self._packet, self._peer)
-                if observe is not None:
-                    self._fence(stream, deadline)
-                    observe(self._packet)
-                    self._remaining(deadline)
-                self._boundary = PipelineBoundary(self._local, tokens, *views)
-                self._result = compute(self._boundary)
-                if not self._boundary._consumed:
-                    raise ValueError("DeepSeek PP2 output stage must consume its received boundary")
-
-            self._fence(stream, deadline)
-            if sends and observe is not None:
-                observe(self._packet)
-                self._remaining(deadline)
+            self._move_boundary(world, device, stream, deadline, tokens, rows, compute, observe=observe)
 
         return self._run(sequence, tokens, logical_frame, _MHC, move)
+
+    def _move_boundary(self, world, device, stream, deadline, tokens, rows, compute, *, packet=None, observe=None):
+        sends = self._rank < LOCAL_PIPELINE_TP
+        if sends:
+            self._boundary = compute(None)
+            if type(self._boundary) is not PipelineBoundary:
+                raise ValueError("DeepSeek PP2 input stage must produce its deferred mHC boundary")
+            operands = self._boundary.take(self._local, tokens, rows, device)
+            self._remaining(deadline)
+        if packet is None:
+            self._packet = packet = torch.empty(rows * _ROW_BYTES, dtype=torch.uint8, device=device)
+        views = _views(packet, rows)
+        if sends:
+            for dst, src in zip(views, operands, strict=True):
+                dst.copy_(src)
+            self._remaining(deadline)
+            world.send(packet, self._peer)
+        else:
+            self._remaining(deadline)
+            world.recv(packet, self._peer)
+            if observe is not None:
+                self._fence(stream, deadline)
+                observe(packet)
+                self._remaining(deadline)
+            self._boundary = PipelineBoundary(self._local, tokens, *views)
+            self._result = compute(self._boundary)
+            if not self._boundary._consumed:
+                raise ValueError("DeepSeek PP2 output stage must consume its received boundary")
+
+        self._fence(stream, deadline)
+        if sends and observe is not None:
+            observe(packet)
+            self._remaining(deadline)
+
+    def execute_pair(self, sequence, logical_frame, frames, after_frame):
+        """Run two admitted decode-only frames on one stream, with one packet credit.
+
+        The frame binds both row counts in order. Each stage consumes its own
+        local fence before reusing storage. No step waits for the other stage's
+        result before enqueueing the second handoff.
+        """
+        first, second = frames
+        tokens = (first[0], second[0])
+        if any(type(count) is not int or not 0 < count < SP_MIN for count in tokens):
+            raise ValueError("DeepSeek PP2 paired transport requires two bounded decode frames")
+        frame = _PAIR_WIDTHS.pack(*tokens) + logical_frame
+
+        def move(world, device, stream, deadline):
+            self._packet = torch.empty(max(tokens) * _ROW_BYTES, dtype=torch.uint8, device=device)
+            results = []
+            for count, compute in frames:
+                packet = self._packet[:count * _ROW_BYTES]
+                self._move_boundary(world, device, stream, deadline, count, count, compute, packet=packet)
+                after_frame()
+                self._remaining(deadline)
+                results.append(self._result)
+                self._boundary = self._result = None
+            self._result = tuple(results)
+
+        return self._run(sequence, sum(tokens), frame, _MHC_PAIR, move)
 
     def exchange_embeddings(self, sequence: int, tokens: int, logical_frame: bytes, *, embed, consume,
                             preflight=None):

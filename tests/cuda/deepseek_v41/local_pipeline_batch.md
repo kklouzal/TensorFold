@@ -132,3 +132,35 @@ failed and partial evidence and publishes `verdict.json` only if both arms
 complete, generated IDs and FP32 selected score bits match for every row,
 and checkpoint, target geometry, physical ownership, binaries and causal
 checksums agree. This is a same-layout eager correctness comparison.
+
+### Private two-cohort D0 overlap diagnostic
+
+On the isolated pair branch, `PipelineDispatch.step_pair(first, second)`
+takes two nonempty batches of already-ready decode lanes with disjoint
+slot generations. Use the same one-row-per-lane layout and sampling policy
+for a serial control that calls `step(first)` then `step(second)`. Feed a
+cohort's next token only after the pair returns. Prefill, attach, detach and
+stop keep their original commands. A caller with only one ready batch can
+call the ordinary step immediately.
+
+A single ordered command binds both frames before GPU work. Per rank one
+CUDA stream runs its two stage operations. Input ranks send the first
+boundary before computing the second. Output ranks consume the first
+boundary while input ranks can run the second. Each rank fences local
+packet consumers and checks device status before reusing its packet. The
+pair's choices remain private until both stages and all command
+acknowledgments complete. Failure poisons the cohort and requires the
+launcher to abort and fence both communicators before retiring pages or
+storage. This path has a two-frame bound and drains the pair before it
+admits another command.
+
+After the existing native parity gate, compare independently started
+serial and pair runs with the same two decode shapes over the frozen C8 8K
+cohort. Require the same chosen IDs, exact FP32 chosen logit bytes, per-lane
+committed positions and all eight rank retirements. A separate profile can
+locate first-frame output compute against second-frame input compute and
+measure transfer, feedback, and barriers. Then compare the paired result
+against the existing single C8 batch to account for the cost of splitting
+the row shape. This API does not carry speculative steps, continuation
+prefill or HTTP serving. Native overlap and serving measurements remain
+pending.

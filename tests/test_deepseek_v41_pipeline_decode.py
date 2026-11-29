@@ -184,3 +184,62 @@ def test_sequential_feedback_waits_for_both_stages_and_refuses_foreign_results(m
         actors[0].close()
     worlds[0].retired = True
     actors[0].close()
+
+
+def test_paired_decode_joins_all_ranks_and_separates_independent_choice_rows(monkeypatch):
+    store, second_waiting, permit = Store(), Event(), Event()
+    namespace = b"p" * 16
+    prefix = f"tensorfold/ds41/pp2-feedback/v1/{namespace.hex()}/0"
+
+    class Transport:
+        def __init__(self, world, *_args, **_kw):
+            self.rank = world.rank
+
+        def execute_pair(self, sequence, frame, callbacks, after_frame):
+            assert sequence == 0 and b"ordered pair" in frame
+            assert tuple(tokens for tokens, _ in callbacks) == (1, 2)
+            results = []
+            for index, (tokens, callback) in enumerate(callbacks):
+                if self.rank == 1 and index == 1:
+                    second_waiting.set()
+                    assert permit.wait(2)
+                results.append(callback(None if self.rank < 4 else index))
+                after_frame()
+            return tuple(results)
+
+    monkeypatch.setattr(decode, "PipelineTransport", Transport)
+    monkeypatch.setattr(
+        decode, "_choose", lambda local, rows, group: None if group.world.rank else
+        tuple(decode.DecodeChoice(row.position, float(local[index, 0])) for index, row in enumerate(rows)),
+    )
+
+    def run(rank):
+        world = SimpleNamespace(rank=rank, device=torch.device("cpu"), store=store, retired=False)
+        actor = decode.PipelineDecode(world, group(rank - 4) if rank >= 4 else None, namespace, max_tokens=3,
+                                     max_rows=3, max_frame_bytes=512, vocabulary=8, timeout_s=2)
+        rows = ((decode.DecodeRow(0, 4),), (decode.DecodeRow(0, 7), decode.DecodeRow(1, 2)))
+        seen = []
+
+        def compute(incoming, source_rows, stamp):
+            if rank < 4:
+                assert incoming is None and not source_rows
+                return None
+            assert incoming == stamp and source_rows == tuple(range(len(rows[stamp])))
+            return torch.full((len(source_rows), 2), stamp + 10, dtype=torch.float32)
+
+        frames = tuple((len(part), part, lambda boundary, source, i=i: compute(boundary, source, i))
+                       for i, part in enumerate(rows))
+        result = actor.execute_pair(0, b"ordered pair", frames, lambda: seen.append(len(seen)))
+        assert seen == [0, 1]
+        return result
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(run, rank) for rank in range(8)]
+        assert second_waiting.wait(2)
+        store.wait([f"{prefix}/4"], timedelta(seconds=2))
+        with store.changed:
+            assert not futures[0].done() and f"{prefix}/verdict" not in store.data
+        permit.set()
+        assert futures[0].result(timeout=2) == ((decode.DecodeChoice(4, 10.0),),
+                                               (decode.DecodeChoice(7, 11.0), decode.DecodeChoice(2, 11.0)))
+        assert all(f.result(timeout=2) is None for f in futures[1:])

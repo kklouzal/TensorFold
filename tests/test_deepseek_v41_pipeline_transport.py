@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from threading import Condition
+from queue import Queue
+from threading import Condition, Event
 from types import SimpleNamespace
 
 import pytest
@@ -79,6 +80,78 @@ def boundary(rank, salt):
         torch.full((1, 4), rank + salt + 3, dtype=torch.float32),
         torch.full((1, 4, 4), rank + salt + 4, dtype=torch.float32),
     )
+
+
+def test_two_decode_frames_overlap_compute_and_reuse_only_retired_packet(cohort):
+    worlds, transports, _ = cohort
+    queues = [Queue(maxsize=1) for _ in range(4)]
+    entering_second = [Event() for _ in range(4)]
+    entering_first_output = [Event() for _ in range(4)]
+    packets = [[] for _ in worlds]
+
+    def send(rank, packet, peer):
+        assert peer == rank + 4
+        packets[rank].append(packet.data_ptr())
+        queues[rank].put(packet.clone(), timeout=3)
+
+    def recv(rank, packet, peer):
+        assert peer == rank - 4
+        packets[rank].append(packet.data_ptr())
+        packet.copy_(queues[peer].get(timeout=3))
+
+    def run(rank):
+        world, transport, local = worlds[rank], transports[rank], rank % 4
+        ready = []
+
+        def compute(incoming, index):
+            assert ready == list(range(index))
+            if rank < 4:
+                assert incoming is None
+                if index == 1:
+                    assert entering_first_output[local].wait(3)
+                    entering_second[local].set()
+                return boundary(local, index * 10)
+            if index == 0:
+                entering_first_output[local].set()
+                assert entering_second[local].wait(3)
+            actual = incoming.take(local, 1, 1, world.device)
+            assert actual[0][0, 0, 0].item() == local + index * 10
+            actual[0].fill_(-1)
+            return index
+
+        world.send = lambda packet, peer: send(rank, packet, peer)
+        world.recv = lambda packet, peer: recv(rank, packet, peer)
+        frames = ((1, lambda incoming: compute(incoming, 0)), (1, lambda incoming: compute(incoming, 1)))
+        result = transport.execute_pair(0, b"two ordered frames", frames, lambda: ready.append(len(ready)))
+        assert ready == [0, 1]
+        return result
+
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(run, range(8))) == [(None, None)] * 4 + [(0, 1)] * 4
+    assert all(len(views) == 2 and views[0] == views[1] for views in packets)
+    assert all(queue.empty() for queue in queues)
+
+
+def test_paired_partial_failure_retains_packet_and_refuses_second_frame(cohort, monkeypatch):
+    worlds, transports, _ = cohort
+    world, transport = worlds[0], transports[0]
+    monkeypatch.setattr(transport, "_admit", lambda *_: None)
+    monkeypatch.setattr(world, "send", lambda *_: None)
+
+    def failed():
+        raise RuntimeError("sticky first-frame failure")
+
+    frames = ((1, lambda _: boundary(0, 0)), (1, lambda _: pytest.fail("ran the second frame after failure")))
+    with pytest.raises(RuntimeError, match="sticky first-frame"):
+        transport.execute_pair(0, b"two ordered frames", frames, failed)
+    assert transport._packet is not None
+    with pytest.raises(RuntimeError, match="poisoned"):
+        transport.execute_pair(0, b"two ordered frames", frames, failed)
+    with pytest.raises(RuntimeError, match="aborted and fenced"):
+        transport.close()
+    world.retired = True
+    transport.close()
+    assert transport._packet is None
 
 
 @pytest.mark.parametrize("observed", [False, True])

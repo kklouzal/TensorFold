@@ -96,6 +96,13 @@ def open_cohort(monkeypatch):
                 assert local is (None if self.rank >= 4 else input_boundary)
                 return result
 
+            def execute_pair(self, sequence, wire, frames, after_frame):
+                results = []
+                for total, rows, compute in frames:
+                    results.append(self.execute(sequence, total, wire, rows, compute))
+                    after_frame()
+                return tuple(results) if self.rank == 0 else None
+
             def close(self):
                 pass
 
@@ -154,6 +161,49 @@ def open_cohort(monkeypatch):
         return owners, ranks, calls, followers, errors
 
     return start
+
+
+def test_two_ready_cohorts_preserve_independent_frontiers_and_require_ack(open_cohort):
+    owners, ranks, calls, followers, errors = open_cohort(3, 8, timeout_s=1)
+    leader = owners[0]
+    handles = [leader.attach(i, 16) for i in range(3)]
+    initial = [dispatch.PipelineInput(handle, (i,) * (3 + i)) for i, handle in enumerate(handles)]
+    with pytest.raises(ValueError, match="disjoint ready decode"):
+        leader.step_pair((initial[0],), (initial[1],))
+    tokens = [leader.step((item,))[0].token for item in initial]
+    inputs = [dispatch.PipelineInput(handle, (token,)) for handle, token in zip(handles, tokens, strict=True)]
+    with pytest.raises(ValueError, match="disjoint ready decode"):
+        leader.step_pair((inputs[0],), (inputs[0],))
+    result = leader.step_pair((inputs[0],), (inputs[1], inputs[2]))
+    assert tuple(tuple(choice.token for choice in part) for part in result) == (
+        (expected_choice(tokens[0], 4, None),),
+        tuple(expected_choice(token, position, None) for token, position in zip(tokens[1:], (5, 6), strict=True)),
+    )
+    assert all([(row.slot, row.first) for row in rank_calls[-3:]] == [(0, 3), (1, 4), (2, 5)]
+               for rank_calls in calls)
+
+    def fail_last_frame():
+        if calls[7][-1].slot == 2:
+            raise RuntimeError("paired remote status failure")
+
+    ranks[7][1].lattice.check = fail_last_frame
+    first = (dispatch.PipelineInput(handles[0], (result[0][0].token,)),)
+    second = tuple(dispatch.PipelineInput(handle, (choice.token,))
+                   for handle, choice in zip(handles[1:], result[1], strict=True))
+    with pytest.raises(TimeoutError):
+        leader.step_pair(first, second)
+    with pytest.raises(RuntimeError, match="poisoned"):
+        leader.detach(handles[0])
+    with pytest.raises(RuntimeError, match="aborted and fenced"):
+        leader.close()
+    assert all(target.pool.owned for _, target in ranks)
+    for thread in followers:
+        thread.join(5)
+        assert not thread.is_alive()
+    assert str(errors[7]) == "paired remote status failure"
+    for owner, (world, target) in zip(owners, ranks, strict=True):
+        world.retired = target.c.world.retired = True
+        owner.close()
 
 
 def test_exact_8k_512_d0_uses_all_cohort_owners_and_rank_local_pages(open_cohort):
