@@ -1157,13 +1157,20 @@ class DS41Engine:
         p samples p + 1 + j, the serial decoder's key), from the vector's local logits and gathered packet."""
         from .device_sampling import WORDS
 
-        chosen = [i for i in range(len(entries)) if lanes >> i & 1]
-        index = self.sampler.upload([i * width + j for i in chosen for j in range(width)])
+        count = len(entries)
+        if lanes == (1 << count) - 1:
+            chosen = range(count)
+            local = output.local_logits[:count * width]
+            maxima = output.compact[:, :count * width, 0]
+        else:
+            chosen = [i for i in range(count) if lanes >> i & 1]
+            index = self.sampler.upload([i * width + j for i in chosen for j in range(width)])
+            local = output.local_logits.index_select(0, index)
+            maxima = output.compact[:, index, 0]
         positions = self.sampler.upload([entries[i][1] + 1 + j for i in chosen for j in range(width)])
         per_row = [w for k in range(len(chosen)) for _ in range(width) for w in words[k * WORDS:(k + 1) * WORDS]]
-        tokens = self.sampler.sample(output.local_logits.index_select(0, index).contiguous(),
-                                     output.compact[:, index, 0].max(0).values, positions,
-                                     self.sampler.words(per_row, len(index)))
+        tokens = self.sampler.sample(local, maxima.max(0).values, positions,
+                                     self.sampler.words(per_row, len(chosen) * width))
         return output._replace(sampled=tokens) if self.rank == 0 else output
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):

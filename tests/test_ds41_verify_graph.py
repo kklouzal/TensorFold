@@ -437,6 +437,36 @@ def test_engine_waits_for_exact_followers_before_completing_vector_commit(monkey
     assert all(row[2] == ((0, 0), (2, 3)) for row in commits)
 
 
+@pytest.mark.parametrize("lanes,chosen", [(0b111, (0, 1, 2)), (0b101, (0, 2))])
+def test_sampled_verify_uses_selected_rows_and_positions_in_lane_order(lanes, chosen):
+    from tensorfold.families.deepseek_v4.cuda.device_sampling import WORDS
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+    engine = DS41Engine.__new__(DS41Engine)
+    engine.rank = 0
+    width = 3
+    positions = (12, 33, 45)
+    logits = torch.arange(12 * 4, dtype=torch.float32).reshape(12, 4)
+    compact = torch.arange(8 * 12 * 3, dtype=torch.float32).reshape(8, 12, 3)
+    output = VerifyOutput(compact, torch.empty((4, width - 1), dtype=torch.long), logits)
+    words = list(range(len(chosen) * WORDS))
+    expected_rows = [i * width + j for i in chosen for j in range(width)]
+
+    def sample(local, maxima, keys, policy):
+        assert torch.equal(local, logits[expected_rows])
+        assert torch.equal(maxima, compact[:, expected_rows, 0].max(0).values)
+        assert keys.tolist() == [positions[i] + 1 + j for i in chosen for j in range(width)]
+        assert policy == ([word for k in range(len(chosen)) for _ in range(width)
+                           for word in words[k * WORDS:(k + 1) * WORDS]], len(expected_rows))
+        return torch.arange(len(expected_rows))
+
+    engine.sampler = SimpleNamespace(upload=torch.tensor, words=lambda packed, rows: (packed, rows), sample=sample)
+    entries = [(i, position, 7) for i, position in enumerate(positions)]
+    got = engine._sample_draft_rows(output, entries, lanes, words, width)
+    assert got.sampled.tolist() == list(range(len(expected_rows)))
+
+
 def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
     import array
 
