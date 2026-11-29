@@ -164,3 +164,35 @@ against the existing single C8 batch to account for the cost of splitting
 the row shape. This API does not carry speculative steps, continuation
 prefill or HTTP serving. Native overlap and serving measurements remain
 pending.
+
+The isolated `local_pipeline_overlap.py` actor implements that native
+comparison. Pass the frozen C8 plan, its SHA-256, corpus, checkpoint tokenizer,
+`--mode sampled` or `--mode greedy`, and the same ETP and context as the parity
+witness. `--describe` performs host-only plan/model binding. Native execution
+requires `--model`, a new `--out` directory, and three free rendezvous ports
+starting at `--port`. Reserve at least 12.71 GB of free artifact space and
+an outer watchdog of at least 5,550 s for the three 1,800 s worker limits.
+Each arm starts a fresh eight-rank cohort. The default arm order is
+`c8,serial,pair`; use `--order` on a separate run to reverse or rotate it.
+
+Each lane has 8,192 input tokens and 512 outputs. The actor times one visit,
+starting at generated ordinal 16, without per-frame CUDA events or raw
+score writes. The rank-zero interval includes dispatch, handoff, choice
+and acknowledgment. Peak allocator bytes come from this timed visit.
+A separate profiling visit records per-rank GPU forward durations and host
+submission intervals. GPU events use each rank's local clock. Host
+intervals provide submission order and cannot establish exact cross-GPU
+kernel overlap.
+
+In a third visit on reset slots, ranks 4–7 each write 529,530,880 bytes of
+little-endian FP32 logits to one file in generated-ordinal, lane, then
+local vocabulary order. Ranks 0–3 own no vocabulary rows and retain the
+same causal token trace. Full artifacts total 6,354,370,560 bytes across
+three arms. All visits must agree on causal IDs and exact chosen logit bits.
+Each selected logit is checked against its raw owner row.
+Serial and paired C4+C4 must agree on all raw shard digests, generated
+IDs, chosen scores and committed positions. C8 may differ because it
+changes shape. The first differing output is recorded per lane, and
+later raw rows can reflect different causal histories. This is an
+eager operator and dispatch diagnostic, with no PPL or serving-matrix
+claim. The actor reports a single fresh run per arm.
