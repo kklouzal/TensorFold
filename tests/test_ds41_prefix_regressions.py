@@ -127,3 +127,23 @@ def test_admission_lookup_hashes_only_the_new_prompt(monkeypatch):
     assert found[0] is kept[-1][0] and len(chains) == 1 and chains[0] == len(prompt) // 64
     assert len(index._verified) == 1
     print(f"admission index work: {elapsed * 1e6:.0f} us; recorded {index.record()['lookup_us_p50']} us")
+
+
+def test_a_shared_sub_agent_preamble_survives_one_shot_churn():
+    """Production (2026-11-29): sub-agent forks share a ~1.8K-token preamble but each sends ~20K tokens of its own;
+    their 8192-row cap-split points and ends (never reused) outranked the preamble, which was evicted, lost its hit
+    history, and could not rebuild value: later forks resumed 0 tokens. A never-reused point now counts half weight
+    and an evicted reused node's history is restored when its key returns, so every fork resumes the preamble."""
+    from tests.test_deepseek_v41_prefix import _owner, _serve, _toy_points
+    o = _owner(rows=8192)
+    o.e.context, o.e.budget, o.points = 1 << 16, 10 ** 8, _toy_points
+    _checked(o)
+    preamble = [1] + _msg(1, 647) + [U] + _msg(2, 562) + [U] + _msg(3, 637) + [U]
+    assert _toy_points(preamble + [5])[:3] == [648, 1211, 1849]
+    for i in range(12):
+        cached, _s = _serve(o, preamble + _msg(10 + i, 20000) + [A, T])
+        assert i == 0 or cached == len(preamble) - 1, (i, cached)
+        o.keep = 10                                      # the cap binds from the second fork on
+        _restores_live_snapshots(o)
+    assert any(len(k[0]) == len(preamble) - 1 for k in o.kept)
+    assert o.prefix_index.evicted_reused <= 2

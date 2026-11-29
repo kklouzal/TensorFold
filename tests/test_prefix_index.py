@@ -229,7 +229,7 @@ def test_value_weight_decays_by_the_half_life_and_hits_go_through_prefixes():
     root, turn = list(range(100)), list(range(300))
     index.kept(root)
     index.kept(turn, root)
-    assert index.weight(root) == index.weight(turn) == 1.0
+    assert index.weight(root) == index.weight(turn) == 0.5      # never reused: the half-weight prior
     index.hit(turn)                                           # a resume of the turn reused its system block too
     assert index.weight(root) == index.weight(turn) == 2.0
     clock.now = 10.0
@@ -240,6 +240,28 @@ def test_value_weight_decays_by_the_half_life_and_hits_go_through_prefixes():
     assert index.refs(turn) == 0
     index.hit(turn, fork=True)
     assert index.refs(turn) == 1 and index.refs(root) == 0
+
+
+def test_a_forgotten_reused_node_keeps_its_history_when_kept_again():
+    clock = Clock()
+    index = PrefixIndex(halflife=10, clock=clock)
+    shared, once = list(range(100)), list(range(1000, 1100))
+    index.kept(shared)
+    index.kept(once)
+    index.hit(shared)
+    index.hit(shared)
+    index.prune([])                                           # both evicted: no copy holds either key
+    assert not index.nodes and list(index._history) == [index.key(shared)]
+    clock.now = 10.0
+    index.kept(list(shared))                                  # kept again (a new list: re-keyed)
+    index.kept(list(once))
+    assert index.weight(shared) == pytest.approx(2.0)         # 1 + 2 hits * 0.5 (decayed by its age)
+    assert index.weight(once) == 0.5 and not index._history
+    for i in range(prefix_index.HISTORY_CAP + 1):             # bounded: least recently forgotten first
+        index.nodes[(i, i, ())] = prefix_index.Node(0.0)
+        index.nodes[(i, i, ())].hits = 1.0
+    index.prune([])
+    assert len(index._history) == prefix_index.HISTORY_CAP and (0, 0, ()) not in index._history
 
 
 @pytest.mark.parametrize("bad", [0, -1, float("inf"), float("nan"), True, "120"])

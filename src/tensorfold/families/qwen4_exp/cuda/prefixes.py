@@ -197,7 +197,9 @@ def _spare(kept, protected=lambda entry: False, weight=lambda entry: 0) -> list:
     the one most likely reused (the highest node ``weight``: the band already bounds the tokens a divergence inside
     it loses; a conversation's newest message start, kept last with its chain's reuse count, outweighs its older
     turns' points), equal weights the farthest (a prompt diverging inside the band resumes there rather than a band
-    farther out). Never its end, nor its root (its shortest point, as a rule the system block other conversations
+    farther out). A hit counts on every point the reused one extends, so an ancestor weighs at least as much as the
+    deeper points reused through it and in practice ties go to the shallower point; the never-reused half weight and
+    evicted-key history (``prefix_index``) keep shared preambles without changing this rule. Never its end, nor its root (its shortest point, as a rule the system block other conversations
     share), nor a ``protected`` point (it neither takes nor fills its band)."""
 
     ends: dict[int, tuple[int, int]] = {}

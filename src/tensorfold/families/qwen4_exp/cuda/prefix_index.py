@@ -15,9 +15,14 @@ in place, a failed slot, a placement retirement, host restore/drop/load) is refl
 empties it with the owner (placement retirement). Nothing here is persisted.
 
 Values. Each distinct point key is a node with a reuse count and last use (and ``refs``: forks copied from it). A
-kept point's retention value is saved_tokens x (1 + hits) x 0.5^((now - last_use) / halflife): ``hits`` decays with
-the same half-life and gains one per use (a resume, fork or host restore of the node or of a point extending it; a
-keep is a use with no hit; a newly kept point inherits its chain's previous point's count). ``clock`` is injectable for tests.
+kept point's retention value is saved_tokens x (0.5 if hits == 0 else 1 + hits) x 0.5^((now - last_use) / halflife):
+``hits`` decays with the same half-life and gains one per use (a resume, fork or host restore of the node or of a point
+extending it; a keep is a use with no hit; a newly kept point inherits its chain's previous point's count). A point
+never reused counts its tokens at half weight (a value prior), so one-shot checkpoints (a chunk split, a lone prompt's
+end) rank below proven shared prefixes of similar size. A reused node forgotten because no kept point or host entry holds
+its key any more (an eviction, a host drop) leaves its (hits, last use) in a bounded LRU (``HISTORY_CAP`` keys); a later
+node for the same key (the point kept again, or re-keyed by a host restore) starts from it, decayed by its age, instead of fresh: a shared preamble evicted by churn
+keeps its reuse history. ``clock`` is injectable for tests.
 
 Instrumentation (/stats ``prefix_cache``): admission lookup time (the index work of one placement: hashing, candidate
 matching, verification) over the last ``SAMPLES`` admissions, and points the VRAM cache evicted by value that a
@@ -37,6 +42,7 @@ BLOCK = 64                  # tokens per hashed block
 HALFLIFE = 120.0            # seconds: default value half-life (--prefix-value-halflife)
 REUSE_WINDOW = 60.0         # seconds: an evicted point a prompt extends within this counts as evicted-then-reused
 EVICTED_CAP = 4096          # evicted point hashes remembered
+HISTORY_CAP = 4096          # evicted nodes' reuse histories remembered (LRU)
 SAMPLES = 1024              # admission lookup times kept for the percentiles
 
 _M = 0x9E3779B97F4A7C15                       # odd: invertible mod 2^64
@@ -123,6 +129,7 @@ class PrefixIndex:
         self._prompts: OrderedDict = OrderedDict()   # id(prompt) -> _Hashed (a few recent prompts)
         self.nodes: dict[tuple, Node] = {}
         self._evicted: OrderedDict = OrderedDict()   # (blocks, hash) -> eviction time
+        self._history: OrderedDict = OrderedDict()   # key -> (hits, last use) of evicted reused nodes
         self._ring = [0.0] * SAMPLES                 # admission lookup times (seconds), a ring
         self._count = 0
         self._pending = 0.0
@@ -195,13 +202,19 @@ class PrefixIndex:
 
     def prune(self, live) -> None:
         """Forget keys and nodes of sequences not in ``live`` (every live sequence; after each placement, so the key
-        cache never holds a dropped point's token list)."""
+        cache never holds a dropped point's token list); a forgotten reused node's history goes to ``_history``."""
         live = list(live)
         keys = {self.key(seq) for seq in live}         # every live sequence's key is now cached
         ids = {id(seq) for seq in live}
         if len(self._keys) > len(ids):
             self._keys = {i: held for i, held in self._keys.items() if i in ids}
         if any(k not in keys for k in self.nodes):
+            for k, node in self.nodes.items():
+                if k not in keys and node.hits:        # a reused point no copy holds any more: remember its history
+                    self._history.pop(k, None)
+                    self._history[k] = (node.hits, node.last)
+            while len(self._history) > HISTORY_CAP:
+                self._history.popitem(last=False)
             self.nodes = {k: node for k, node in self.nodes.items() if k in keys}
 
     def clear(self) -> None:
@@ -209,6 +222,7 @@ class PrefixIndex:
         self._verified.clear()
         self._prompts.clear()
         self.nodes.clear()
+        self._history.clear()
 
     # ------------------------------------------------------------------------------------------ lookup
     def longest(self, prompt, items, accept=None, *, limit=None, minimum=0, prefer=None):
@@ -262,6 +276,9 @@ class PrefixIndex:
         node = self.nodes.get(key)
         if node is None:
             node = self.nodes[key] = Node(self.clock())
+            held = self._history.pop(key, None)
+            if held is not None:                       # an evicted node's reuse history (decayed by ``weight``/``kept``)
+                node.hits, node.last = held
         return node
 
     def kept(self, ids, previous=None) -> None:
@@ -299,12 +316,12 @@ class PrefixIndex:
         return 0 if node is None else node.refs
 
     def weight(self, ids) -> float:
-        """(1 + hits) x decay(now - last use): a point's value per token it saves."""
+        """(0.5 if never reused else 1 + hits) x decay(now - last use): a point's value per token it saves."""
         node = self.nodes.get(self.key(ids))
         if node is None:
             return 0.0
         d = self._decay(self.clock() - node.last)
-        return (1.0 + node.hits) * d
+        return (1.0 + node.hits if node.hits else 0.5) * d
 
     # ------------------------------------------------------------------------------------------ instrumentation
     def evicted(self, ids) -> None:

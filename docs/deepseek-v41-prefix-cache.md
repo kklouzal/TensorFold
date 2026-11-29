@@ -40,13 +40,19 @@ as its oracle): `_best` (busy, principal, resident-window filters), DeepSeek `pr
 Each distinct point key is a node with a reuse count, last use and `refs` (forks copied from it). A kept point's
 value is
 
-    value = saved_tokens x (1 + hits) x 0.5^((now - last_use) / halflife)
+    value = saved_tokens x (0.5 if hits == 0 else 1 + hits) x 0.5^((now - last_use) / halflife)
 
 - `saved_tokens`: the tokens past the next shorter point of its chain; all of its tokens for a chain's end, a lone
   point or a canonical home.
 - `hits`: decays with the same half-life; +1 per resume, fork or host restore of the node or of a point extending
   it (the reuse went through it, so a conversation's system block gains with each turn). A newly kept point starts
   with its chain's previous point's decayed count (a continuation of a reused conversation is as likely reused).
+- Value prior: a point never reused (`hits == 0`) counts its tokens at half weight, so one-shot checkpoints (8,192-row
+  chunk-split points, a lone prompt's end) rank below proven shared prefixes such as a sub-agent preamble.
+- Evicted-key history: when no kept point or host entry holds a reused node's key any more (an eviction or host
+  drop), its `(hits, last_use)` goes to a bounded LRU of 4,096 keys. A later node for the same key (the point kept
+  again, or re-keyed by a host restore) starts from that history, decayed by its age, rather than fresh, so a shared
+  preamble evicted by churn regains its rank on its next keep.
 - `halflife`: `--prefix-value-halflife` seconds (Gemma 4 and DeepSeek-V4.1 `--tp 8`; default 120; positive and
   finite; Flash Next uses the default).
 - Canonical home: a point with `refs >= 2`. It is never a ladder's spare point, worth all its tokens, forks of it
@@ -57,7 +63,10 @@ Eviction:
 
 - Past `keep` points: the chain ladder stays (one point a doubling of distance from each chain's end, from 4,096
   tokens); within a band the point with the highest node weight survives (ties: the farthest), so a conversation's
-  newest message start outlives its older turns' points. Spare ladder points go first, least valuable first; then
+  newest message start outlives its older turns' points. A hit also counts on every point the reused one extends,
+  so an ancestor weighs at least as much as deeper points reused through it and ties keep the shallower one; the
+  value prior and evicted-key history are enough for shared preambles to survive one-shot churn
+  (`test_a_shared_sub_agent_preamble_survives_one_shot_churn`), so the band rule is unchanged. Spare ladder points go first, least valuable first; then
   the least valuable point.
 - An idle slot chain (`evict`, `_idle`, Gemma/DeepSeek `_room`): the chain that costs least, the sum over its points
   no other slot holds of the tokens each saves past the chain's previous point x its node weight, halved where the
