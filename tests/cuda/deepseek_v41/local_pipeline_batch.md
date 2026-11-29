@@ -178,3 +178,27 @@ state. The adapter accepts plain text D0 prompts with greedy or keyed
 sampling. HTTP admission, native launcher binding, larger production
 profiles, vision, scoring, constrained decoding, and DSpark have separate
 integration gates.
+
+### Exercise the native FIFO worker
+
+Use `local_pipeline_scheduler_witness.py` with the same flags, model, frozen
+plan, and exclusive device window as the parity witness. Change the output
+directory. Each arm runs eight ranks with its own fresh namespace and
+900-second deadline. The first arm is the unchanged fixed direct batch.
+The second sends the same prompts, sampling policies and output allowances
+through the shared rank-zero FIFO worker. Submitting threads start together
+and receive tokens with a one-token output mailbox per request. Rank zero
+binds the CUDA device on scheduler startup. Followers wait for the
+scheduler's STOP, and affected communicators are aborted on failure before
+the target owners retire.
+
+The CPU `--describe` output binds the immutable plan, model and tokenizer.
+Native outputs include eight raw receipts each in `direct/` and
+`scheduler/`, a rank-zero scheduler footprint of lane order and scored
+frame widths, raw selected scores and callback IDs for each request, and
+a comparison `verdict.json`. The comparison requires complete and causal
+output, the same checkpoint and stage geometry, and successful retirement
+on all eight ranks in both arms. Schedules may differ in admission order,
+batch widths and prefill/decode order. An ID or selected score mismatch is
+preserved in the comparison and both raw transcripts. This witness makes
+no throughput or perplexity claim.
