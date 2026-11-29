@@ -8,7 +8,7 @@ from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import ROTOR_ROW
 from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import RING
 from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, PipelineInputSpeculation, PipelineWindowRollback
-from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+from tensorfold.families.deepseek_v4.cuda.target import BLOCK, Step, Target
 from tensorfold.families.deepseek_v4.cuda.weights import LocalPipelineStage
 
 
@@ -23,19 +23,20 @@ def output_target():
     return SimpleNamespace(w=SimpleNamespace(stage=stage, tp=4,
                                              layers=[SimpleNamespace(index=i) for i in stage.layer_ids]),
                            device=torch.device("cpu"), slots=3, max_tokens=32, context=1024,
-                           hash_state=None, c2={}, rotor_cache=object(),
+                           hash_state=None, c2={}, rotor_cache=SimpleNamespace(status=torch.tensor([0, -2])),
                            pool=SimpleNamespace(rings=rings, owned={0: [4], 1: [8, 9, 10]},
                                                 layout=SimpleNamespace(block_size=BLOCK)))
 
 
 def step_rows():
     qsl = [0, 3, 5, 6]
-    return SimpleNamespace(ids=torch.arange(6), positions=torch.tensor([RING - 1, RING, RING + 1, 20, 21, 0]),
-                           token_req=torch.tensor([0, 0, 0, 1, 1, -1], dtype=torch.int32),
-                           valid=torch.tensor([True, True, True, True, True, False]),
-                           qsl_cpu=qsl, qsl=torch.tensor(qsl, dtype=torch.int32), num_reqs=3,
-                           req_slot=torch.tensor([1, 0, 2], dtype=torch.int32),
-                           single_token_slots=False, image=None, prefill=[], decode_index=None, spec=None)
+    return Step(ids=torch.arange(6), positions=torch.tensor([RING - 1, RING, RING + 1, 20, 21, 0]),
+                token_req=torch.tensor([0, 0, 0, 1, 1, -1], dtype=torch.int32),
+                valid=torch.ones(6, dtype=torch.bool),
+                qsl_cpu=qsl, qsl=torch.tensor(qsl, dtype=torch.int32), num_reqs=3,
+                req_slot=torch.tensor([1, 0, 2], dtype=torch.int32),
+                block_table=torch.tensor([[8, 9, 10], [4, -1, -1], [-1, -1, -1]], dtype=torch.int32),
+                prefill=[], decode_index=None)
 
 
 def test_output_window_rollback_preserves_accepted_prefix_across_wrap():
@@ -47,7 +48,11 @@ def test_output_window_rollback_preserves_accepted_prefix_across_wrap():
     before = {layer: target.pool.rings[layer].clone() for layer in layers}
     with pytest.raises(ValueError, match="pending Step"):
         rollback.backup_ring(20, None)
-    rollback.begin(step)
+    original = step
+    step = rollback.begin(original)
+    assert original.valid[-1].item() and not step.valid[-1].item()
+    with pytest.raises(ValueError, match="pending Step"):
+        rollback.backup_ring(20, original)
     with pytest.raises(RuntimeError, match="pending PP2 window block"):
         rollback.begin(step)
     with pytest.raises(RuntimeError, match="complete pending block"):
@@ -103,7 +108,7 @@ def test_window_metadata_requires_a_live_serial_step(bad):
     elif bad == "pages":
         target.pool.owned[1].pop()
     else:
-        step.valid[-1] = True
+        step.token_req[-1] = 0  # Scratch span points at an actually live request.
     with pytest.raises(ValueError, match="verify offsets|distinct live slots"):
         rollback.begin(step)
     if bad == "pages":
@@ -130,8 +135,7 @@ def test_failed_backup_poisons_the_bound_window_without_releasing_its_step(monke
             return fail
 
     rollback = PipelineWindowRollback(output_target())
-    step = step_rows()
-    rollback.begin(step)
+    step = rollback.begin(step_rows())
     monkeypatch.setattr(speculation, "_ring_backup", FailedLaunch())
     with pytest.raises(RuntimeError, match="backup launch failure"):
         rollback.backup_ring(20, step)
@@ -141,14 +145,28 @@ def test_failed_backup_poisons_the_bound_window_without_releasing_its_step(monke
 
 
 def input_target():
-    target = output_target()
+    target = Target.__new__(Target)
+    target.__dict__.update(vars(output_target()))
     target.w.stage = LocalPipelineStage(0)
     target.pool.rings = target.pool.rings[20:]
-    target.hash_state = SimpleNamespace(slots=2, max_tokens=target.max_tokens,
-                                        history=torch.empty(2, 4, dtype=torch.int64))
-    target.c2 = {layer: object() for layer in (2, 8, 14)}
+
+    class Hash:
+        slots, max_tokens = 2, target.max_tokens
+        history = torch.empty(2, 4, dtype=torch.int64)
+        err = torch.zeros(1, dtype=torch.int32)
+
+        def __call__(self, ids, positions, valid, *_meta):
+            assert not valid[-1].item()
+            return None
+
+    target.hash_state = Hash()
+    target.c2 = {layer: SimpleNamespace(err=torch.zeros(1, dtype=torch.int32)) for layer in (2, 8, 14)}
     target.w.layers = [SimpleNamespace(index=i, owns_kv=i in target.c2, ratio=0 if i < 2 else 2)
                        for i in target.w.stage.layer_ids]
+    target.g = SimpleNamespace(hc=4)
+    target.engram_trace = None
+    target.embed = lambda ids: torch.zeros(ids.numel(), 2, dtype=torch.float16)
+    target._initial_state = lambda step, *_args: {"step": step}
     return target
 
 
@@ -188,10 +206,16 @@ def test_input_speculation_uses_the_existing_temporal_owners_in_layer_order(monk
     monkeypatch.setattr(speculation, "Speculation", StockOwner)
     owner = PipelineInputSpeculation(target)
     assert owner.nbytes == 42
-    owner.begin(step)
+    step.spec = owner
+    original = step
+    step = owner.begin(original)
     with pytest.raises(RuntimeError, match="PP2 C2 must snapshot"):
         owner.snapshot_c2(2, values, scores, step)
-    owner.snapshot_hash(step)
+    with pytest.raises(ValueError, match="pending Step"):
+        target.begin_pipeline_verify(original)
+    with pytest.raises(ValueError, match="requires begin_pipeline_verify"):
+        target.begin(step)
+    assert target.begin_pipeline_verify(step)["step"] is step
     with pytest.raises(RuntimeError, match="Engram must snapshot once"):
         owner.snapshot_hash(step)
     for layer in target.w.stage.layer_ids:
@@ -222,8 +246,7 @@ def test_input_window_requires_the_c2_snapshot_before_overwrite(monkeypatch):
 
     monkeypatch.setattr(speculation, "Speculation", backend)
     owner = PipelineInputSpeculation(input_target())
-    step = step_rows()
-    owner.begin(step)
+    step = owner.begin(step_rows())
     owner.snapshot_hash(step)
     for layer in (0, 1):
         owner.backup_ring(layer, step)
@@ -232,3 +255,44 @@ def test_input_window_requires_the_c2_snapshot_before_overwrite(monkeypatch):
     assert saved == [0, 1]
     with pytest.raises(RuntimeError, match="poisoned"):
         owner.validate_commit((2, 0, -1))
+
+
+@pytest.mark.parametrize("source", ["rotor", "engram", "c2"])
+@pytest.mark.parametrize("phase", ["pre-commit", "post-commit"])
+def test_sticky_stage_status_blocks_commit_or_completion(monkeypatch, source, phase):
+    from tensorfold.families.deepseek_v4.cuda import speculation
+
+    target = input_target()
+    flags = {"rotor": target.rotor_cache.status, "engram": target.hash_state.err,
+             "c2": target.c2[2].err}[source]
+    submitted = []
+
+    def commit(slots, counts):
+        submitted.append(counts.tolist())
+        if phase == "post-commit":
+            flags[0] = 4
+
+    backend = SimpleNamespace(snapshot_hash=lambda step: None, backup_ring=lambda layer, step: None,
+                              snapshot_c2=lambda layer, values, scores, step: None, commit=commit)
+    monkeypatch.setattr(speculation, "Speculation", lambda target: backend)
+    owner = PipelineInputSpeculation(target)
+    step = owner.begin(step_rows())
+    values = torch.zeros(step.ids.numel(), 512, dtype=torch.float32)
+    owner.snapshot_hash(step)
+    for layer in target.w.stage.layer_ids:
+        if layer in target.c2:
+            owner.snapshot_c2(layer, values, values, step)
+        owner.backup_ring(layer, step)
+    if phase == "pre-commit":
+        flags[0] = 4
+        with pytest.raises(RuntimeError, match="pre-commit rejected sticky"):
+            owner.validate_commit((2, 0, -1))
+        assert submitted == []
+    else:
+        owner.commit((2, 0, -1))
+        with pytest.raises(RuntimeError, match="post-commit rejected sticky"):
+            owner.commit_complete()
+        assert submitted == [[2, 0, -1]]
+    assert owner._step is step
+    with pytest.raises(RuntimeError, match="poisoned"):
+        owner.retire()

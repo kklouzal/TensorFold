@@ -227,6 +227,11 @@ class _PipelinePending:
         self._sizes = ()
         self._next = 0
         self._poisoned = False
+        self._complete = False
+        # Rotor has a two-word status (error bits, first offending layer).
+        self._rotor_status = target.rotor_cache.status
+        self._temporal_status = (() if target.hash_state is None else (target.hash_state.err,)) + tuple(
+            state.err for state in target.c2.values())
 
     def _current_stream(self):
         if self._device.type == "cuda":
@@ -243,7 +248,20 @@ class _PipelinePending:
         """Invalidate this owner after ambiguous submission or a partial forward and retain its buffers."""
         self._poisoned = True
 
+    def _check_status(self, phase):
+        try:
+            words = torch.cat((self._rotor_status, *self._temporal_status)).tolist()
+            if words[0] or any(words[2:]):
+                raise RuntimeError(f"PP2 {phase} rejected sticky RotorQuant/Engram/C2 status {words}")
+        except BaseException:
+            self.poison()
+            raise
+
     def _bind_rows(self, step):
+        from .target import Step, normalize_verify_step
+
+        if type(step) is not Step:
+            raise ValueError("PP2 window rollback requires a real target Step")
         tokens, requests = step.ids.numel(), step.num_reqs
         offsets = step.qsl_cpu
         if (step.image is not None or step.prefill or step.decode_index is not None
@@ -263,7 +281,9 @@ class _PipelinePending:
                 for t, dtype, count in rows) or slots.ndim != 1 or slots.numel() < requests
                 or slots.dtype != torch.int32 or slots.device != self._device or not slots.is_contiguous()):
             raise ValueError("PP2 window rollback requires contiguous target-device verify metadata")
-        # Check one compact host snapshot before making any backup state pending.
+        # The stock verify mask handles scratch rows. Still check their actual
+        # request bindings and all live page extents before leasing this Step.
+        step = normalize_verify_step(step, self._slots)
         metadata = torch.cat((step.qsl, slots[:requests], step.positions, step.token_req, step.valid)).tolist()
         at = requests + 1
         if metadata[:at] != list(offsets):
@@ -286,27 +306,35 @@ class _PipelinePending:
                 raise ValueError("PP2 window verify rows require distinct live slots and contiguous owned positions")
             live_slots.add(slot)
             sizes.append(count)
-        return tuple(sizes)
+        return step, tuple(sizes)
 
-    def begin(self, step) -> None:
+    def begin(self, step):
+        """Return the normalized Step; use this identity until local retirement."""
         self._require_live()
         if self._step is not None:
             raise RuntimeError("retire the pending PP2 window block before starting another")
         stream = self._current_stream()
-        sizes = self._bind_rows(step)
+        step, sizes = self._bind_rows(step)
         self._stream = stream
         self._step, self._sizes, self._next = step, sizes, 0
+        self._complete = False
         try:
             self._start_snapshots(step)
         except BaseException:
             self.poison()
             raise
+        return step
 
     def _require_step(self, step) -> None:
         self._require_live()
         if (self._step is None or step is not self._step or self._counts is not None
                 or self._current_stream() != self._stream):
             raise ValueError("PP2 speculative state must match the pending Step and its owning stream")
+
+    def validate_step(self, target, step) -> None:
+        if target is not self._target:
+            raise ValueError("PP2 speculative state belongs to another stage target")
+        self._require_step(step)
 
     def backup_ring(self, layer: int, step) -> None:
         self._require_step(step)
@@ -330,6 +358,7 @@ class _PipelinePending:
                 or any(type(count) is not int or not (count == -1 if n == -1 else 0 <= count <= n)
                        for count, n in zip(counts, self._sizes, strict=True))):
             raise ValueError("PP2 window commit counts do not match the live and scratch request rows")
+        self._check_status("pre-commit")
 
     def commit(self, counts: tuple[int, ...]) -> None:
         self.validate_commit(counts)
@@ -347,12 +376,18 @@ class _PipelinePending:
         self._require_live()
         if self._counts is None:
             raise RuntimeError("PP2 window retirement requires a submitted commit")
+        if self._complete:
+            return True
+        if self._current_stream() != self._stream:
+            raise RuntimeError("PP2 completion must be checked on the owning stream")
         try:
             if self._event is not None and not self._event.query():
                 return False
         except BaseException:
             self.poison()
             raise
+        self._check_status("post-commit")
+        self._complete = True
         return True
 
     def retire(self) -> bool:
