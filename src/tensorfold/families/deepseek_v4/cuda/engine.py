@@ -1106,7 +1106,9 @@ class DS41Engine:
             # A paused forward owns its activations and the KV/history
             # of these slots. The other slots' verify and commit may run
             # between groups on the same stream, as ordinary decode does.
-            if any(ids[i] in paused_slots for i in range(0, len(ids), width)):
+            # Only the entries' slot fields: the device-sampling words that
+            # follow them are not slots (top_p 1.0 puts a 0 in every row).
+            if any(ids[i] in paused_slots for i in range(0, count * width, width)):
                 raise RuntimeError("DeepSeek DSpark verification overlaps a paused prompt slot")
         return verifier, width
 
