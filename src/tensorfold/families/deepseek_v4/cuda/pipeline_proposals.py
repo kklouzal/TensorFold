@@ -2,9 +2,9 @@
 
 The caller binds the model and FT checkpoint identities in the startup
 frame and keeps the stage targets alive through cohort retirement. The
-output-stage caller supplies any committed context taps through the draft
-head's existing ring API before proposing. This owner neither verifies
-candidate tokens nor retires target or draft history.
+output-stage caller supplies committed context taps through the draft head's
+ring API or explicitly restarts a draft window at its anchor. This owner
+neither verifies candidate tokens nor retires target or draft history.
 """
 
 from __future__ import annotations
@@ -91,13 +91,39 @@ class PipelineProposals:
         self._pending_rows = None
         return rows
 
-    def _exchange(self, sequence, frame, ids, consume):
+    def _exchange(self, sequence, frame, ids, consume, *, preflight=None):
         # These fresh device IDs are identical on every input rank because
         # the caller included them in the exact host admission frame.
         embed = lambda: self._target.embed(torch.tensor(ids, dtype=torch.int64, device=self._target.device))
         return self._transport.exchange_embeddings(sequence, len(ids), frame,
                                                    embed=embed if self._input else None,
-                                                   consume=None if self._input else consume)
+                                                   consume=None if self._input else consume, preflight=preflight)
+
+    def _validate_owners(self, lanes, depth):
+        pool = self._target.pool
+        for lane in lanes:
+            pages = pool.owned.get(lane.slot, ())
+            if lane.position + depth >= len(pages) * pool.layout.block_size:
+                raise ValueError("DeepSeek PP2 proposal requires its attached stage pages through the last candidate")
+        if self._input:
+            return
+
+        from .dspark_head import WINDOW
+
+        head = self.head
+        # A full covered window needs no device read. Otherwise the actual
+        # draft cursor says which rows may be read after an explicit restart.
+        missing = [lane for lane in lanes if lane.position
+                   and not head.covers(lane.slot, max(0, lane.position - WINDOW), lane.position, lane.position)]
+        if not missing:
+            return
+        slots = torch.tensor([lane.slot for lane in missing], dtype=torch.int64, device=self._target.device)
+        starts = head.window_start.index_select(0, slots).tolist()
+        for lane, start in zip(missing, starts, strict=True):
+            first = max(start, lane.position - WINDOW)
+            if (not 0 <= start <= lane.position or first < lane.position
+                    and not head.covers(lane.slot, first, lane.position, lane.position)):
+                raise ValueError("DeepSeek PP2 proposal requires committed draft tap coverage or a restarted window")
 
     def prepare(self, logical_frame: bytes, weights=None):
         if self._prepared or (weights is None) != self._input:
@@ -168,7 +194,8 @@ class PipelineProposals:
             finally:
                 self._pending_ids = self._pending_rows = None
 
-        return self._exchange(sequence, bytes(frame), tuple(anchors), consume)
+        return self._exchange(sequence, bytes(frame), tuple(anchors), consume,
+                              preflight=lambda: self._validate_owners(lanes, depth))
 
     def close(self):
         """Release the local owner after caller-owned tap operations retire."""
