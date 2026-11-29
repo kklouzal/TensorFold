@@ -511,11 +511,16 @@ def dspark_stats_delta(before, after):
     if before is None or after is None:
         return {"status": "unavailable", "missing_snapshots":
                 [name for name, value in (("before", before), ("after", after)) if value is None]}
-    if server_session(before) != server_session(after):
-        return {"status": "mismatched", "reason": "server_session"}
     a, b = (snapshot.get("dspark", _ABSENT) for snapshot in (before, after))
     if gap := _evidence_gap(a, b, lambda value: type(value) is dict):
         return gap
+    first_session, last_session = (server_session(snapshot) if isinstance(snapshot.get("server"), dict) else None
+                                   for snapshot in (before, after))
+    if any(session is None or not isinstance(session["instance_id"], str)
+           for session in (first_session, last_session)):
+        return {"status": "unavailable", "reason": "server_session"}
+    if first_session != last_session:
+        return {"status": "mismatched", "reason": "server_session"}
 
     first_width, last_width = (side.get("bypass_width", _ABSENT) for side in (a, b))
     width = _evidence_gap(first_width, last_width, lambda value: _counter(value) and value > 0)

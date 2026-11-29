@@ -65,6 +65,15 @@ class DSparkStatsDeltaTest(unittest.TestCase):
         self.assertEqual(matrix.dspark_stats_delta(clean_a, clean_b),
                          {"status": "mismatched", "reason": "server_session"})
 
+    def test_numeric_evidence_requires_two_known_server_sessions(self):
+        a, b = snapshots()
+        del a["server"]
+        self.assertEqual(matrix.dspark_stats_delta(a, b), {"status": "unavailable", "reason": "server_session"})
+        del b["server"]
+        self.assertEqual(matrix.dspark_stats_delta(a, b), {"status": "unavailable", "reason": "server_session"})
+        a["server"] = b["server"] = {"instance_id": 123}
+        self.assertEqual(matrix.dspark_stats_delta(a, b), {"status": "unavailable", "reason": "server_session"})
+
     def test_malformed_and_regressed_sections_remain_visibly_invalid(self):
         a, b = snapshots()
         b["dspark"].update(bypass_rounds=-1, verify_rounds_by_active={"01": 9},
