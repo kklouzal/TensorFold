@@ -176,6 +176,18 @@ def etp2_banks(carriers, rank):
     return banks, reference, left
 
 
+def compact_etp2_down(em, carriers, lane):
+    ext = em.extension()
+    original = torch.from_numpy(carriers.raw[2].copy())
+    stride = ext.compact_down_row_bytes(carriers.kind, 36)
+    assert stride == {16: 298, 17: 336, 29: 256}[carriers.kind]
+    packed = torch.full((*original.shape[:-1], stride), 0xA5, dtype=torch.uint8)
+    ext.pack_down_fragments(original.flatten(), packed.flatten(), carriers.kind, lane * 36, 36)
+    if carriers.kind == 17:
+        assert not packed[..., -2:].any()
+    return packed.cuda()
+
+
 def wide_iq2_xxs_reference(dec, x, ids, probabilities, banks, left, columns):
     """Independent scalar full-width reduction at selected output columns."""
     q8 = dec.quantize_q8_1(x)
@@ -257,6 +269,36 @@ def test_etp2_raw_expert_slices_and_127_rows(ops, kind):
         with pytest.raises(RuntimeError, match="matching workspace"):
             ws.experts(x[:1], ids[:1], p[:1], banks[0][:, :576].contiguous(),
                        banks[1][:, :576].contiguous(), banks[2], kind, kind, left)
+
+
+@pytest.mark.parametrize("kind", [16, 17, 29])
+def test_etp2_compact_matches_raw_across_chunks_and_graph_replay(ops, kind):
+    em, _, _ = ops
+    workspace = em.Workspace("cuda", intermediate=1152)
+    carriers = Carriers(kind)
+    rng = torch.Generator().manual_seed(5600 + kind)
+    for lane in range(2):
+        raw, _, left = etp2_banks(carriers, lane)
+        compact = (*raw[:2], compact_etp2_down(em, carriers, lane))
+        x = torch.randn(127, 5120, generator=rng).half().cuda()
+        ids, p = routing(127, rng, hot=True)
+        ids[-1, 0], p[-1, 0] = LOCAL - 1, 0.25
+        got = workspace.experts(x, ids, p, *compact, kind, kind, left, fragment_down=True)
+        assert bits_equal(got, workspace.experts(x, ids, p, *raw, kind, kind, left))
+
+        rows = slice(0, 32)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            out = workspace.experts(x[rows], ids[rows], p[rows], *compact, kind, kind, left, fragment_down=True)
+        for hot in (True, False):
+            new_ids, new_p = routing(32, rng, hot=hot)
+            new_ids[0, 0], new_p[0, 0] = LOCAL - 1, 0.25
+            new_ids[-1], new_p[-1] = -1, -0.0
+            ids[rows].copy_(new_ids)
+            p[rows].copy_(new_p)
+            graph.replay()
+            assert bits_equal(out, workspace.experts(x[rows], ids[rows], p[rows], *raw, kind, kind, left))
+            assert not out[-1].view(torch.int16).any()
 
 
 def test_etp2_q8_group_workspace_replays_changed_routes(ops):

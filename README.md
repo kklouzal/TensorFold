@@ -1692,6 +1692,10 @@ regression. The complete 8K throughput comparison was deferred.
 
 The development profiler `tools/ds41_profile.py` takes its text input from `--corpus TEXT_FILE`.
 
+The full-window TP8/ETP2 profile has an opt-in compact expert down carrier
+for matched native experiments. It awaits native qualification on this
+source. [DeepSeek launch recipe](docs/recipes/deepseek-v41-v100.md#launch)
+
 The optional native-context RotorQuant profile at `20862048` funded nine
 1,048,576-token windows on eight V100s at 185 W with TP8/ETP4. The native
 engine completed a full history and the live API passed context and short

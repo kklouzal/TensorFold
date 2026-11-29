@@ -78,6 +78,14 @@ With DSpark enabled, these options change only the target's routed-expert
 layout. The FT drafter keeps its own ETP4 × EP2 layout and the same TP8
 vocabulary sharding. Lower-target-ETP DSpark serving is pending qualification.
 
+For a controlled TP8/ETP2 `--kv-full-windows` comparison, set
+`TENSORFOLD_DS41_EXPERIMENT_COMPACT_ETP2_DOWN=1` on every rank to store compact
+36-group down rows. Launch the raw control from the same source with the
+setting unset. Use identical history seeds, draft mode, context, lane count,
+and prompts in both arms. Each compact rank logs its resident down carrier
+bytes. Native kernel parity, live movement, capacity, quality, and timing for
+this setting are pending qualification.
+
 The container needs `--ipc host --ulimit memlock=-1:-1 --cap-add IPC_LOCK` for the host-mapped Engram table and the
 pinned prefix tier. With warm extension and page caches, the C24/C32 matrix server became ready in about 45 s.
 The C1/C8/C16 server took about 85 s with disk reads during startup. The earlier startup study measured 47-48 s

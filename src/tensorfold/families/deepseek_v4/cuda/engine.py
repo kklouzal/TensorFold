@@ -155,6 +155,7 @@ class DS41Engine:
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
+        compact_etp2_down = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_COMPACT_ETP2_DOWN") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
             raise ValueError("disabled expert balancing cannot accept a placement or history file")
         if not expert_balance_live and expert_balance_state is not None:
@@ -174,7 +175,8 @@ class DS41Engine:
                        expert_placement=expert_placement, expert_balance_state=expert_balance_state,
                        expert_balance_sample_every=expert_balance_sample_every,
                        expert_balance_half_life=expert_balance_half_life, expert_balance_live=expert_balance_live,
-                       w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
+                       w576_fp32=w576_fp32, sp_fp32=sp_fp32, compact_etp2_down=compact_etp2_down,
+                       full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes)
@@ -195,7 +197,8 @@ class DS41Engine:
                     serve, queue_timeout_s, graphs, keep_slots, prefix_host_bytes, vision, vision_urls,
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
-                    w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
+                    w576_fp32, sp_fp32, compact_etp2_down, full_windows_auto, guaranteed_windows, draft_root,
+                    dspark_fixed_depth,
                     kv_persist_dir, kv_persist_max_bytes, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
@@ -264,14 +267,14 @@ class DS41Engine:
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
-                    | (int(vision) << 6))
+                    | (int(vision) << 6) | (int(compact_etp2_down) << 7))
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement and experimental math")
+                                 "ETP degree, expert placement, compact down storage and experimental math")
             del local, agreed
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
@@ -304,6 +307,8 @@ class DS41Engine:
             raise ValueError("experimental W576 FP32 requires the native compact 128K H64 text serving profile")
         if sp_fp32 and not compact_profile:
             raise ValueError("experimental SP FP32 requires the native compact 128K H64 text profile")
+        if compact_etp2_down and (etp != 2 or not full_windows_auto):
+            raise ValueError("experimental compact ETP2 down weights require TP8 ETP2 with --kv-full-windows")
         if experiment and vision_offload:
             raise ValueError("DeepSeek-V4.1 SM70 keeps its vision tower in VRAM: --vision-offload is unsupported")
         entry = raw.get("gguf_file") or raw.get("gguf_entrypoint")
@@ -423,8 +428,13 @@ class DS41Engine:
         prebuild.wait()
         with clock.phase("weights"):
             self.w = W.load(shards, g, rank, device, layers=layers, expert_tensor_parallel_size=etp,
-                            compact_expert_down=h64_text and layers is None, **placement_options)
+                            compact_expert_down=h64_text and layers is None,
+                            compact_etp2_down=compact_etp2_down, **placement_options)
             torch.cuda.synchronize()
+        if compact_etp2_down:
+            carrier_bytes = sum(ly.exp_down.nbytes for ly in self.w.layers)
+            print(f"[tensorfold] rank {rank}: experimental compact ETP2 down carriers hold {carrier_bytes} bytes",
+                  flush=True)
         if mapping is not None or (startup is not None and startup.mapper is not None):
             self.engram = engram.result()
             if startup is not None:

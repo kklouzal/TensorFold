@@ -274,9 +274,10 @@ struct GroupExact<16> {
     return from_fields(b + 2 + ((k0 % 256) / 32) * 8, b, packets, error);
   }
 
+  template <int FragmentGroups>
   __device__ static uint32_t decode_fragment(const uint8_t* row, int column, int left,
                                              uint16_t (&packets)[4], int* error) {
-    const auto source = tensorfold::ds41_down_fragments::Layout<16>::group(row, column / 32, left / 32);
+    const auto source = tensorfold::ds41_down_fragments::Layout<16, FragmentGroups>::group(row, column / 32, left / 32);
     return from_fields(source.codes, source.block_scale, packets, error);
   }
 };
@@ -306,9 +307,10 @@ struct GroupExact<17> {
     return from_fields(b + 2 + 4 * sub, b, s, packets, error);
   }
 
+  template <int FragmentGroups>
   __device__ static uint32_t decode_fragment(const uint8_t* row, int column, int left,
                                              uint16_t (&packets)[2], int* error) {
-    const auto source = tensorfold::ds41_down_fragments::Layout<17>::group(row, column / 32, left / 32);
+    const auto source = tensorfold::ds41_down_fragments::Layout<17, FragmentGroups>::group(row, column / 32, left / 32);
     const int half = column / 16 % 2;
     const int s = (*source.local_scale >> (4 * half)) & 15;
     return from_fields(source.codes + 4 * half, source.block_scale, s, packets, error);
@@ -340,9 +342,10 @@ struct GroupExact<29> {
     return from_fields(b + 2 * sub, b[32 + sub], b + 48, sub, packets, error);
   }
 
+  template <int FragmentGroups>
   __device__ static uint16_t decode_fragment(const uint8_t* row, int column, int left,
                                              uint16_t (&packets)[2], int* error) {
-    const auto source = tensorfold::ds41_down_fragments::Layout<29>::group(row, column / 32, left / 32);
+    const auto source = tensorfold::ds41_down_fragments::Layout<29, FragmentGroups>::group(row, column / 32, left / 32);
     const int half = column / 16 % 2;
     return from_fields(source.low_codes + 2 * half, source.high_codes[half], source.scale_block,
                        2 * source.source_subgroup + half, packets, error);
@@ -420,6 +423,29 @@ struct Group<42> {  // Q2_0: 64-value blocks, value = code * d - d
   }
 };
 
+// Wide compact IQ1_M rows advance by 256 bytes in global memory. Add one
+// aligned word in shared memory to spread same-field row reads across banks.
+template <int Type, bool Fragment, int FragmentGroups>
+struct StagedSourceRows {
+  static constexpr int kWideGroups = tensorfold::ds41_down_fragments::wide_groups_per_fragment;
+  static constexpr bool kPad = Type == 29 && Fragment && FragmentGroups == kWideGroups;
+  static constexpr int kCompactBytes = tensorfold::ds41_down_fragments::Layout<29, kWideGroups>::compact_row_bytes;
+  static constexpr int kWordBytes = sizeof(uint64_t);
+  static_assert(kCompactBytes % kWordBytes == 0);
+
+  __host__ __device__ static constexpr int row_bytes(int src_stride) {
+    if constexpr (kPad)
+      return kCompactBytes + kWordBytes;
+    return src_stride;
+  }
+
+  __device__ static constexpr int word_index(int index) {
+    if constexpr (kPad)
+      return index + index / (kCompactBytes / kWordBytes);
+    return index;
+  }
+};
+
 // Persistent: the CTAs walk (expert, pack) items for the first `*count`
 // entries of `experts`; the count stays on the device so a launch can cover
 // a residency-dependent subset (e.g. only cold experts, with few CTAs that
@@ -428,7 +454,8 @@ struct Group<42> {  // Q2_0: 64-value blocks, value = code * d - d
 // bytes. Rows have `src_stride` bytes. src1 selects gate/up interleaving.
 // Output columns cover source columns
 // [k_offset, k_offset + k). dst_w/dst_s: stacked canonical banks.
-template <int Type, bool Exact = false, bool Fragment = false>
+template <int Type, bool Exact = false, bool Fragment = false,
+          int FragmentGroups = tensorfold::ds41_down_fragments::groups_per_fragment>
 __global__ void __launch_bounds__(kThreads)
     transcode_kernel(uint8_t* __restrict__ dst_w, uint8_t* __restrict__ dst_s,
                      int64_t w_stride, int64_t s_stride,
@@ -446,6 +473,8 @@ __global__ void __launch_bounds__(kThreads)
   const bool interleave = !Fragment && src1 != nullptr;
   const int sources = interleave ? 2 : 1;
   const int rows = kPack / sources;
+  using Stage = StagedSourceRows<Type, Fragment, FragmentGroups>;
+  const int stage_stride = Stage::row_bytes(src_stride);
   const int groups = k / F::kGroup;
   const int active = __ldg(count);
   if (active < 0 || active > slots || active > experts_n) {
@@ -466,9 +495,9 @@ __global__ void __launch_bounds__(kThreads)
       const auto* base = reinterpret_cast<const uint64_t*>(
           (s ? src1 : src0) + int64_t(expert) * expert_stride +
           int64_t(pack) * rows * src_stride);
-      auto* stage = reinterpret_cast<uint64_t*>(smem + s * rows * src_stride);
+      auto* stage = reinterpret_cast<uint64_t*>(smem + s * rows * stage_stride);
       const int words = rows * src_stride / 8;
-      for (int i = threadIdx.x; i < words; i += kThreads) stage[i] = base[i];
+      for (int i = threadIdx.x; i < words; i += kThreads) stage[Stage::word_index(i)] = base[i];
     }
     __syncthreads();
     auto* weight = reinterpret_cast<Packet*>(dst_w + expert * w_stride);
@@ -478,11 +507,12 @@ __global__ void __launch_bounds__(kThreads)
       const int lane = item % kPack, g = item / kPack;
       const int source = interleave ? lane % 2 : 0;
       const int r = interleave ? lane / 2 : lane;
-      const uint8_t* row = smem + (source * rows + r) * src_stride;
+      const uint8_t* row = smem + (source * rows + r) * stage_stride;
       Packet packets[octets];
       typename F::Stat stat;
       if constexpr (Fragment)
-        stat = GroupExact<Type>::decode_fragment(row, g * F::kGroup, k_offset, packets, error);
+        stat = GroupExact<Type>::template decode_fragment<FragmentGroups>(
+            row, g * F::kGroup, k_offset, packets, error);
       else if constexpr (Exact)
         stat = GroupExact<Type>::decode(row, k_offset + g * F::kGroup, packets, error);
       else

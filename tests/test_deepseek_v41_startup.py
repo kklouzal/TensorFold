@@ -111,6 +111,25 @@ def test_auto_full_windows_owns_startup_when_expert_balancing_is_disabled(tmp_pa
     assert not selected["expert_balance_live"] and selected["expert_balance_state"] is None
 
 
+def test_compact_etp2_mode_keeps_the_full_window_live_startup_owner(tmp_path, monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from tensorfold.families.deepseek_v4.cuda.startup import ExpertStartup
+
+    selected = []
+    monkeypatch.setattr(DS41Engine, "_initialize", lambda self, model, **kw: selected.append(kw))
+    env = "TENSORFOLD_DS41_EXPERIMENT_COMPACT_ETP2_DOWN"
+    monkeypatch.delenv(env, raising=False)
+    flags = dict(rank=0, tp=8, serve=True, expert_tensor_parallel_size=2, kv_full_windows="auto",
+                 kv_dtype="rotorquant-iso64-norm4-h64")
+    DS41Engine(tmp_path, **flags)
+    monkeypatch.setenv(env, "1")
+    DS41Engine(tmp_path, **flags)
+    assert [options.pop("compact_etp2_down") for options in selected] == [False, True]
+    assert all(isinstance(options.pop("startup"), ExpertStartup) for options in selected)
+    assert selected[0] == selected[1]
+    assert selected[1]["expert_balance_live"] and selected[1]["expert_balance_state"] is not None
+
+
 @pytest.mark.parametrize("degree,experts,width,offsets,blocks", [
     (1, 48, 2304, (0,), 9),
     (2, 96, 1152, (0, 128), 5),
@@ -147,14 +166,17 @@ def test_deepseek_expert_carriers_match_rank_ownership(degree, experts, width, o
         loader.expert_bank("down", geometry, down=True)
 
 
-@pytest.mark.parametrize("degree", (1, 2, 4))
-def test_deepseek_permutation_keeps_gate_up_and_down_experts_in_the_same_slots(monkeypatch, degree):
+@pytest.mark.parametrize("degree,compact_etp2", [(1, False), (2, False), (4, False), (2, True)])
+def test_deepseek_permutation_keeps_gate_up_and_down_experts_in_the_same_slots(monkeypatch, degree, compact_etp2):
     from tensorfold.cuda.sm70 import ds41_decode_moe
     from tensorfold.families.deepseek_v4.cuda.weights import Geometry, Loader
 
     geometry = Geometry()
     hidden, intermediate, experts = geometry.hidden, geometry.moe_inter, geometry.experts
-    kind, block_bytes, packed_bytes = 29, 56, 132
+    kind, block_bytes = 29, 56
+    packed_bytes = 256 if compact_etp2 else 132
+    compact = degree == 4 or compact_etp2
+    group_args = (36,) if compact_etp2 else ()
     gate_row, down_row = hidden // 256 * block_bytes, intermediate // 256 * block_bytes
     tensor = lambda name, shape, offset: types.SimpleNamespace(ggml_type=kind, shape=shape, path=name, offset=offset)
     gguf = types.SimpleNamespace(tensors={
@@ -163,8 +185,12 @@ def test_deepseek_permutation_keeps_gate_up_and_down_experts_in_the_same_slots(m
         "down": tensor("down", (experts, hidden, intermediate), 128),
     })
     packed_groups = []
-    ext = types.SimpleNamespace(compact_down_row_bytes=lambda codec: packed_bytes,
-                                pack_down_fragments=lambda _src, _dst, codec, group: packed_groups.append((codec, group)))
+    def compact_width(codec, *args):
+        assert (codec, args) == (kind, group_args)
+        return packed_bytes
+
+    ext = types.SimpleNamespace(compact_down_row_bytes=compact_width,
+                                pack_down_fragments=lambda _src, _dst, *args: packed_groups.append(args))
     monkeypatch.setattr(ds41_decode_moe, "extension", lambda: ext)
     reads = []
 
@@ -181,7 +207,8 @@ def test_deepseek_permutation_keeps_gate_up_and_down_experts_in_the_same_slots(m
     width = intermediate // degree
     group_size = experts // (8 // degree)
     for rank in range(8):
-        loader = Loader(gguf, rank, "meta", staging, expert_tensor_parallel_size=degree, compact_expert_down=degree == 4)
+        loader = Loader(gguf, rank, "meta", staging, expert_tensor_parallel_size=degree,
+                        compact_expert_down=degree == 4, compact_etp2_down=compact_etp2)
         first = rank // degree * group_size
         cut = rank % degree * width
         order = permutation[first:first + group_size]
@@ -193,12 +220,12 @@ def test_deepseek_permutation_keeps_gate_up_and_down_experts_in_the_same_slots(m
         result, _, left = loader.expert_bank("down", geometry, down=True, expert_ids=order)
         blocks = (cut % 256 + width + 255) // 256
         assert left == cut % 256
-        assert tuple(result.shape) == (group_size, hidden, packed_bytes if degree == 4 else blocks * block_bytes)
+        assert tuple(result.shape) == (group_size, hidden, packed_bytes if compact else blocks * block_bytes)
         spans = [(128 + expert * hidden * down_row, hidden * down_row) for expert in order]
-        expected = [("down", [span]) for span in spans] if degree == 4 else [("down", spans)]
+        expected = [("down", [span]) for span in spans] if compact else [("down", spans)]
         assert reads == expected
-        if degree == 4:
-            assert packed_groups == [(kind, cut // 32)] * group_size
+        if compact:
+            assert packed_groups == [(kind, cut // 32, *group_args)] * group_size
             packed_groups.clear()
         reads.clear()
 

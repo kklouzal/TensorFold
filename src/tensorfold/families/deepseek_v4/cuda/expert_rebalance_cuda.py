@@ -82,6 +82,11 @@ def prepare_movement(weights, workspace, comm, plan: ExpertTransferPlan, *, curr
     if (len(plan.current) != geometry.layers or len(weights.layers) != geometry.layers
             or plan.group_slots * (world // etp) != geometry.experts):
         raise ValueError("expert movement cannot change layer or expert geometry")
+    compact_width = None
+    if etp == 2 and weights.compact_expert_down:
+        from tensorfold.cuda.sm70.ds41_decode_moe import extension
+
+        compact_width = extension().compact_down_row_bytes
     scratch = workspace.banks["gu"]
     spans = [_byte_span(scratch, comm.device)]
     if scratch.ndim != 1:
@@ -94,6 +99,9 @@ def prepare_movement(weights, workspace, comm, plan: ExpertTransferPlan, *, curr
                 or banks[0].shape != banks[1].shape or banks[0].shape[1] != geometry.moe_inter // etp
                 or banks[2].shape[1] != geometry.hidden):
             raise ValueError("expert movement carrier shapes disagree with fixed model geometry")
+        if compact_width is not None and (layer.down_left != (rank % etp) * 128
+                                         or banks[2].shape[2] != compact_width(layer.down_type, 36)):
+            raise ValueError("expert movement requires the configured compact ETP2 row stride and rank cut")
         layers.append(banks)
         # TP peers compare this receipt with the same lane before allowing mutation.
         layout.append((layer.gate_up_type, layer.down_type, layer.down_left,

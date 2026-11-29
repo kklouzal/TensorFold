@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 import torch
 
-from test_sm70_ds41_decode_moe import pack_down_fragments
+from test_sm70_ds41_decode_moe import compact_etp2_down, etp2_banks, pack_down_fragments
 from test_sm70_onecat_ds41 import LOCAL, Carriers, bank, pytestmark  # noqa: F401
 
 SIZES = (65, 512, 2048, 8192)
@@ -164,14 +164,14 @@ def test_transcode_rejects_noncovering_destination_and_unaligned_group(ops):
                                   torch.zeros_like(count))
 
 
-def transcode_down(lat, operation, source, left, kind, selected, poison):
-    _, wbytes, sbytes = lat.canonical(kind, 5120, 576)
+def transcode_down(lat, operation, source, left, kind, selected, poison, *, width=576):
+    _, wbytes, sbytes = lat.canonical(kind, 5120, width)
     experts = source.shape[0]
     weight = torch.full((experts, wbytes), poison, dtype=torch.uint8, device=source.device)
     stats = torch.full((experts, sbytes), poison, dtype=torch.uint8, device=source.device)
     count = torch.tensor([len(selected)], dtype=torch.int32, device=source.device)
     error = torch.zeros_like(count)
-    operation(weight, stats, wbytes, sbytes, source, None, selected, count, 80, kind, 5120, 576, left, error)
+    operation(weight, stats, wbytes, sbytes, source, None, selected, count, 80, kind, 5120, width, left, error)
     return (weight, stats), error
 
 
@@ -205,6 +205,38 @@ def test_lattice_down_fragments_exact_banks_and_output(ops, kind):
             for fragment in alternatives:
                 got = lat.experts(x, ids, p, gate, up, fragment, kind, kind, left, workspace, fragment_down=True)
                 assert torch.equal(got.view(torch.int16), out.view(torch.int16)), (kind, left, m, fragment.shape[-1])
+    workspace.check()
+
+
+@pytest.mark.parametrize("kind", [16, 17, 29])
+def test_lattice_compact_etp2_matches_raw_packets_and_prefill(ops, kind):
+    from tensorfold.cuda.sm70 import ds41_decode_moe
+
+    lat, _, _ = ops
+    ext = lat.extension()
+    workspace = lat.Workspace("cuda", tile=LOCAL, intermediate=1152)
+    carriers = Carriers(kind)
+    selected = torch.tensor([LOCAL - 1, 0], dtype=torch.int32, device="cuda")
+    rng = torch.Generator().manual_seed(1152 + kind)
+    for lane in range(2):
+        raw, _, left = etp2_banks(carriers, lane)
+        packed = compact_etp2_down(ds41_decode_moe, carriers, lane)
+        before, before_error = transcode_down(lat, ext.transcode, raw[2], left, kind, selected, 0xE7, width=1152)
+        after, after_error = transcode_down(lat, ext.transcode_down_fragments, packed, left, kind, selected, 0xA5,
+                                            width=1152)
+        assert not before_error.item() and not after_error.item()
+        for old, new in zip(before, after, strict=True):
+            assert torch.equal(old[selected], new[selected])
+            assert (new[1:-1] == 0xA5).all()
+        x = torch.randn(1034, 5120, generator=rng).half().cuda()
+        ids, p = routes(len(x), LOCAL, rng)
+        ids[0, 0], p[0, 0] = LOCAL - 1, 0.25
+        p[1].zero_()
+        expected = lat.experts(x, ids, p, *raw, kind, kind, left, workspace)
+        got = lat.experts(x, ids, p, *raw[:2], packed, kind, kind, left, workspace, fragment_down=True)
+        assert torch.isfinite(got).all()
+        assert torch.equal(got.view(torch.int16), expected.view(torch.int16))
+        assert not got[1].view(torch.int16).any()
     workspace.check()
 
 
