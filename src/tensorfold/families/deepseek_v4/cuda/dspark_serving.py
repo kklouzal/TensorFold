@@ -32,6 +32,8 @@ def prepare_128k_verifier(engine, weights: dw.DSparkWeights, *, bucket: int, dep
 def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int, int], ...], *, short_c1=False):
     """Construct the shared head and rollback owner before capture and admission; ``shapes``: (vector width,
     drafts per stream) for consecutive widths from one."""
+    if type(short_c1) is not bool:
+        raise ValueError("DSpark requires a boolean short C1 selector")
     from .dspark_graph import FixedVerifyOwner, SHORT_C1_INDEX_CONTEXT, SpecShape
     from .dspark_head import DSparkHead
     from .speculation import Speculation

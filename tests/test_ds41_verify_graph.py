@@ -192,6 +192,25 @@ def test_refuses_invalid_frames_before_target_or_commit():
     assert events == []
 
 
+@pytest.mark.parametrize("short_c1", [False, True])
+def test_verify_shape_rejects_noninteger_geometry_before_equality_checks(short_c1):
+    engine, head, spec, _ = owners(torch.device("cpu"))
+    engine.context, engine.streams = 1_048_576, 32
+    width = SHORT_C1_INDEX_CONTEXT if short_c1 else engine.context
+    for args in ((torch.tensor([1, 1]), 5, width), (1, 5.0, width), (1, 5, torch.tensor([width, width]))):
+        with pytest.raises(ValueError, match="integer shape geometry"):
+            SpecShape(engine, head, spec, *args, short_c1=short_c1)
+
+
+def test_verify_shape_rejects_truthy_nonboolean_short_selector_before_preparation():
+    from tensorfold.families.deepseek_v4.cuda.dspark_serving import prepare_verifier
+
+    with pytest.raises(ValueError, match="boolean short C1 selector"):
+        SpecShape(None, None, None, 1, 5, SHORT_C1_INDEX_CONTEXT, short_c1=1)
+    with pytest.raises(ValueError, match="boolean short C1 selector"):
+        prepare_verifier(None, None, ((1, 5),), short_c1="1")
+
+
 def test_rejects_wrong_same_extent_owner_and_foreign_static_storage():
     device = torch.device("cpu")
     engine, head, spec, events = owners(device)
