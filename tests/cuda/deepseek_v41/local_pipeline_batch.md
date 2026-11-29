@@ -31,6 +31,31 @@ C1, C8, C16 and C32 as planned concurrency levels, and 5–512 generated
 tokens. Stage-local capacity and operator behavior at each of those
 native configurations still require measurement.
 
+## Native context geometry
+
+The default context is 131,072. Add `--context 1048576` to configure the
+same frozen 8K batch at the model's 1M limit. The model's native YaRN must
+support the requested context. Supplying the read-only `--model` to
+`--describe` checks the effective RoPE limit and binds that checkpoint's
+tokenizer before any GPU work.
+
+Both stages agree on the configured context during startup. Rank receipts
+record the actual target and index contexts, tensor sizes, and a checksum
+that binds the context to the causal frame trace. The forward bound stays
+at 8,192 rows, and the physical KV grants cover each short prompt plus its
+output budget. At C8 and 512 output tokens those grants use 1,088 pages
+per stage rank, or 35,512,320 bytes on stage 0 and 23,674,880 on stage 1.
+Both rotary tables remain 16,385×64 FP32, including their analytic tail.
+Stage 0 keeps a 1M Engram position bound with the same slot-indexed history
+and C2 sizes. The larger context can widen a temporary TP4 full FP32
+index score plane. At C8 its logical sizes can reach 16 MiB on stage 0
+and 32 MiB on stage 1 before later selection and buffer reuse. Actual
+allocator peaks remain a native gate.
+
+This option exercises 1M-configured target state at short positions. A
+near-1M prefill, full-context KV reservation, analytic RoPE beyond the
+table, and service behavior at that context require additional runs.
+
 Each stage allocates exact local pages for every prompt plus its requested
 output budget. A whole 8K prompt is handled at a time to stay within the
 target's 8,192-token forward bound, while all slots retain independent
