@@ -48,6 +48,7 @@ class HostTier:
         self.blocks = capacity_bytes // BLOCK_BYTES
         self.taken = bytearray(self.blocks)          # 1: block holds an entry's snapshots or a row extent
         self.entries: list[dict] = []
+        self.restoring = None                        # the entry a restore is preparing (``_evictable``)
         self.extents = 0                             # live row extents
         self.next_id = 0                             # entry and extent ids share one space (the ranks' layouts)
         self._gone: list[int] = []                   # freed ids the ranks drop with the next spill
@@ -81,10 +82,15 @@ class HostTier:
             self.extents -= 1
             extent = extent["parent"]
 
+    def _evictable(self, entries) -> list:
+        """``entries`` but the one a restore is preparing (``prefixes._restore_host`` sets ``restoring``: the room
+        it makes may spill, and that spill must not evict the entry being restored)."""
+        return [x for x in entries if x is not self.restoring]
+
     def _place(self, k: int) -> int | None:
         start = self._run(k)
-        while start is None and self.entries:
-            self._drop(self._victim(self.entries))
+        while start is None and self._evictable(self.entries):
+            self._drop(self._victim(self._evictable(self.entries)))
             self.counters["evictions"] += 1
             start = self._run(k)
         return start
@@ -100,19 +106,21 @@ class HostTier:
     def _victim(self, entries):
         """The entry to evict: the lowest ``_value`` among entries holding no pinned point (``prefix_pins``), else
         among all of them (counted as a pin override)."""
+        free = self._unpinned(entries)
+        victim = min(free or entries, key=self._value)
+        if not free:
+            self.owner.prefix_pins.overrides += 1
+        return victim
+
+    def _unpinned(self, entries) -> list:
+        """``entries`` holding no pinned point (``prefix_pins``; stale entries hold none)."""
         pins = getattr(self.owner, "prefix_pins", None)
         pinned = set() if pins is None else pins.keys()
         if not pinned:
-            return min(entries, key=self._value)
+            return list(entries)
         key = self.owner.prefix_index.key
-
-        def held(entry):
-            return not entry["stale"] and any(key(point[0]) in pinned for point in entry["points"])
-        free = [x for x in entries if not held(x)]
-        victim = min(free or entries, key=self._value)
-        if not free:
-            pins.overrides += 1
-        return victim
+        return [x for x in entries
+                if x["stale"] or not any(key(point[0]) in pinned for point in x["points"])]
 
     def _rows_bytes(self, first: int, rows: int) -> int:
         """Slab bytes of a row extent holding rows [first, rows) (per-row caches: every row the same size)."""

@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .prefix import OP_HPERSIST, OPS as PREFIX_OPS, PrefixOwner, chunk_end
+from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
 from .schedule import RoundCosts, UnitCosts
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
@@ -382,8 +382,8 @@ class DS41Engine:
                 placement_options.pop("expert_placement", None)
             else:
                 placement_options["expert_placement"] = active_placement
-        # The persisted KV image's identity (kv_persist): the checkpoint and the expert placement the KV was computed
-        # under (a placement change retires every prefix: PrefixOwner.retire_placement_prefixes).
+        # The persisted KV image's identity (kv_persist) names the checkpoint, not the expert placement: KV computed
+        # under another placement differs only by reduction order, so prefixes survive placement changes.
         if bind_files:
             self._kv_checkpoint = checkpoint
         else:
@@ -392,8 +392,6 @@ class DS41Engine:
                      for p in (entry, engram_file)]
             self._kv_checkpoint = placement_identity(files, raw)
         self._kv_dspark = draft_root is not None
-        self._kv_placement = placement_options.get("expert_placement") or tuple(
-            tuple(range(g.experts)) for _ in range(g.layers))
         layers = range(min(smoke, g.layers)) if smoke > 0 else None
         self.engram = None
         mapping = None
@@ -1077,10 +1075,6 @@ class DS41Engine:
             verifier.head.restart_window(list(ids[0::2]), list(ids[1::2]))
             return None
         if op in PREFIX_OPS:
-            if op == OP_HPERSIST:
-                # Every rank stamps its image with the placement it holds now (a live rebalance updates every
-                # rank's ``expert_live``), so the rank files agree with rank 0's manifest.
-                self._kv_persist.set_identity(self._kv_identity())
             out = self.prefix.run(op, a, b, c, d, ids)
             if self._draft_verify is not None:
                 # A slot that receives another conversation's rows drops its previous occupant's draft window
@@ -1508,13 +1502,11 @@ class DS41Engine:
 
     def _kv_identity(self) -> dict:
         """What a persisted KV image must match (kv_persist): checkpoint, KV writer format (target.KV_FORMAT), KV
-        dtype and geometry, TP/ETP, C2 sources, Engram, DSpark and the active expert placement."""
+        dtype and geometry, TP/ETP, C2 sources, Engram and DSpark. Not the expert placement: KV computed under any
+        placement is numerically equivalent (only the expert reduction order differs)."""
         from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
-        from .kv_persist import placement_digest
         from .target import KV_FORMAT
         layout, target = self.target.pool.layout, self.target
-        live = getattr(self, "expert_live", None)
-        placement = live.placement if live is not None else self._kv_placement
         return {"checkpoint": self._kv_checkpoint, "kv_format": KV_FORMAT, "kv_dtype": self.model_kv_dtype,
                 "tp": self.world, "etp": self.expert_tensor_parallel_size, "context": self.context,
                 "page_bytes": layout.page_bytes, "block_size": layout.block_size,
@@ -1524,8 +1516,7 @@ class DS41Engine:
                 "c2": sorted(target.c2), "engram": [list(self.geometry.engram_layers),
                                                     int(target.hash_state.history.shape[-1]),
                                                     int(target.hash_state.max_context)],
-                "dspark": self._kv_dspark, "block_bytes": BLOCK_BYTES,
-                "placement": placement_digest(placement)}
+                "dspark": self._kv_dspark, "block_bytes": BLOCK_BYTES}
 
     def before_close(self) -> bool:
         """Rank 0, after the scheduler stopped and before the ranks stop: persist the retained prefix KV

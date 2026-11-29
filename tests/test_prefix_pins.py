@@ -80,9 +80,8 @@ def test_pinned_chain_survives_16_lane_churn_within_ttl_and_unpinned_chains_go_f
 
 def test_pin_expires_after_ttl():
     o, clock = owner(budget=2 * CHAIN + 2048 * TOKEN, keep_slots=2, streams=1)
-    turn(o, [7] * 1700)                                  # older and longer: worth more than the pinned chain
-    o.prefix_pins.clear()
-    clock.now += 1
+    turn(o, [7] * 2000)                                  # older and longer: worth more than the pinned chain
+    clock.now += 31                                      # its own pin expires (expiry 1)
     turn(o, [5] * 1600, session="u1")                    # pinned
     small = id(slot_of(o, [5] * 1600))
     clock.now += 10
@@ -90,7 +89,7 @@ def test_pin_expires_after_ttl():
     assert small in chain_slots(o) and o.prefix_pins.overrides == 0
     clock.now += 31                                      # past the TTL: dropped lazily, by value again
     assert o.prefix_pins.slots_of(o) == set()
-    assert o.prefix_usage()["pin_expired"] == 1
+    assert o.prefix_usage()["pin_expired"] == 2
 
 
 def test_admission_overrides_pins_without_noroom_and_counts():

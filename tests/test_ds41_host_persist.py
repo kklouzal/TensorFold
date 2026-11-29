@@ -212,17 +212,20 @@ def test_spills_are_classified_whole_or_partial(monkeypatch):
     assert [e["whole"] for e in rig.tier.entries] == [True, False, True]
 
 
-def test_partial_spills_never_evict_whole_entries_and_whole_spills_evict_partials_first(monkeypatch):
+def test_partial_spills_evict_only_cheaper_whole_entries_and_whole_spills_evict_partials_first(monkeypatch):
     rig = _Rig(monkeypatch, cap=8 * MIB, chunk=8 * MIB)
     rig.arena.grow(8 * MIB)
     tier = rig.tier
 
     tier._value = lambda e: e["test_value"]                  # the classes' order, whatever the values
 
+    held = [1, 2]                                            # a partial entry's longer VRAM point, still kept
+    rig.owner.kept.append((held, rig, {}, None))
+
     def entry(hid, start, value, whole):
         tier.taken[start:start + 2] = bytes([1, 1])
         e = {"hid": hid, "start": start, "blocks": 2, "extent": None, "test_value": value, "stale": False,
-             "whole": whole, "points": []}
+             "whole": whole, "above": (rig, (held,)), "points": []}
         tier.entries.append(e)
         return e
 
@@ -230,16 +233,20 @@ def test_partial_spills_never_evict_whole_entries_and_whole_spills_evict_partial
     tier._whole = False
     assert tier._place(2) == 2 and tier.entries == [whole]       # the partial gave way, though worth more
     tier.taken[2:4] = bytes(2)
-    assert tier._place(4) is None and tier.entries == [whole]    # a partial spill never evicts a whole entry
+    tier._incoming = 1
+    assert tier._place(4) is None and tier.entries == [whole]    # a partial spill evicts no whole entry worth more
+    tier._incoming = 2
+    assert tier._place(4) == 0 and tier.entries == []            # ... and one worth less (a cheap one-shot chain)
+    tier.taken[0:4] = bytes(4)
+    whole = entry(4, 0, 1, True)
     partial = entry(3, 2, 9, False)
     tier._whole = True
     assert tier._place(2) == 2 and tier.entries == [whole]       # a whole spill: partial entries first
-    assert partial not in tier.entries and tier.counters["evictions"] == 2
+    assert partial not in tier.entries and tier.counters["evictions"] == 3
 
 
 # ------------------------------------------------------------------------------------------- persistence
 IDENTITY = {"checkpoint": "abc", "kv_format": 1, "kv_dtype": "q4", "tp": 8, "etp": 4, "page_bytes": 1,
-            "placement": "p0",
             "dspark": False, "engram": [1], "c2": [2, 8, 14], "snapshot_raw": 9}
 
 
@@ -410,7 +417,7 @@ def test_manifest_is_written_last_and_names_identity(monkeypatch, tmp_path):
     root = tmp_path / "kv"
     _write_image(monkeypatch, root)
     manifest = json.loads((root / "gen-1" / "MANIFEST").read_text())
-    assert manifest["identity"]["placement"] == "p0" and manifest["identity"]["format"] == 1
+    assert manifest["identity"]["checkpoint"] == "abc" and manifest["identity"]["format"] == 1
     assert set(manifest["files"]) == {"meta.json", "rank-0.json"}
 
 
@@ -445,29 +452,38 @@ def test_engine_identity_carries_the_kv_writer_format(monkeypatch):
     engine = SimpleNamespace(
         target=SimpleNamespace(pool=SimpleNamespace(layout=layout), c2={2: None},
                                hash_state=SimpleNamespace(history=torch.zeros(1, 4), max_context=8)),
-        _kv_placement=[[0]], _kv_checkpoint="abc", model_kv_dtype="q4", world=8, expert_tensor_parallel_size=4,
+        _kv_checkpoint="abc", model_kv_dtype="q4", world=8, expert_tensor_parallel_size=4,
         context=8, prefix=SimpleNamespace(raw=9, snap_bytes=64), geometry=SimpleNamespace(engram_layers=[1]),
         _kv_dspark=False)
     first = DS41Engine._kv_identity(engine)
+    assert "placement" not in first                     # prefixes survive expert placement changes
     assert first["kv_format"] == target_module.KV_FORMAT
     monkeypatch.setattr(target_module, "KV_FORMAT", target_module.KV_FORMAT + 1)
     assert DS41Engine._kv_identity(engine) != first
 
 
-def test_every_rank_stamps_the_image_with_its_current_placement_identity():
-    """A live rebalance changes every rank's placement; follower rank files must carry the same identity as rank 0's
-    manifest, so OP_HPERSIST refreshes the identity on every rank before writing."""
+def test_hpersist_does_not_restamp_the_identity_and_legacy_placement_images_restore(monkeypatch, tmp_path):
+    """The identity no longer names the expert placement: OP_HPERSIST runs without refreshing it, and an image
+    written before this change (its identity carries a ``placement`` digest) still restores."""
+    import json
+
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
     from tensorfold.families.deepseek_v4.cuda.prefix import OP_HPERSIST
 
-    stamped = []
+    calls = []
     engine = object.__new__(DS41Engine)
     engine._draft_verify = None
-    engine._kv_identity = lambda: {"placement": "live"}
-    engine._kv_persist = type("P", (), {"set_identity": lambda self, value: stamped.append(value)})()
-    engine.prefix = type("S", (), {"run": lambda self, *args: stamped.append("run") or True})()
+    engine.prefix = type("S", (), {"run": lambda self, *args: calls.append("run") or True})()
     assert engine._run(OP_HPERSIST, 1, 0, 0, 0, [0])
-    assert stamped == [{"placement": "live"}, "run"]
+    assert calls == ["run"]
+
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root, identity=dict(IDENTITY, placement="old-layout"))
+    meta, _ = _restore(monkeypatch, root)
+    assert meta is not None and len(meta["entries"]) == 3
+    gen = root / "gen-1"
+    manifest = json.loads((gen / "MANIFEST").read_text())
+    assert manifest["identity"]["placement"] == "old-layout"
 
 
 def test_metrics_export_the_on_demand_host_tier_counters(monkeypatch):

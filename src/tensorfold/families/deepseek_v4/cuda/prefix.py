@@ -347,48 +347,6 @@ class PrefixOwner(_gemma.PrefixOwner):
             raise
         return True
 
-    def retire_placement_prefixes(self) -> None:
-        """Retire the old placement's retained state on the drained scheduler owner.
-
-        Admission, running model work and the issuing stream must already be
-        fenced by the caller. Complete normal snapshot/slot releases before
-        asking every rank to retire its host reachability tables.
-        """
-        if self.streams or self.filling:
-            raise RuntimeError("DeepSeek placement retirement requires an idle prefix owner")
-        all_slots = {id(slot) for slot in self.slots}
-        free_slots = {id(slot) for slot in self.free}
-        kept_slots = {id(entry[1]) for entry in self.kept}
-        if (len(all_slots) != len(self.slots) or len(free_slots) != len(self.free)
-                or free_slots & kept_slots or free_slots | kept_slots != all_slots):
-            raise RuntimeError("DeepSeek placement retirement found inconsistent prefix slot ownership")
-        for _, slot, point, _ in self.kept:
-            end = point.get("prompt_end")
-            if (not slot.capacity or point["sid"] not in self.snap_ids
-                    or (end is not None and end["state"]["sid"] not in self.snap_ids)):
-                raise RuntimeError("DeepSeek placement retirement found an unowned retained prefix")
-        expected = sum(self._bytes(slot) for slot in self.slots) + len(self.snap_ids) * self.snap_bytes
-        if self.held != expected:
-            raise RuntimeError("DeepSeek placement retirement found inconsistent retained bytes")
-        # Regular eviction may leave attached pages in the free slot list.
-        # Drop every reachable point and release every attached slot.
-        self.kept.clear()
-        self._sweep()
-        for slot in self.slots:
-            if slot.capacity:
-                self._release(slot)
-            else:
-                slot.host_rows = None
-        self.free[:] = reversed(self.slots)
-        self.prefix_index.clear()
-        self.prefix_pins.clear()
-        self._counted = None
-        self._extent = 0
-        if self.host_tier is not None:
-            self.host_tier.retire_placement_prefixes()
-        if self.held or self.snap_ids or self.prefix_index.nodes:
-            raise RuntimeError("DeepSeek placement retirement did not release the GPU prefix ledger")
-
     def _cap(self, rows: int) -> int:
         return min(self.e.context, -(-rows // BLOCK) * BLOCK)
 
@@ -514,14 +472,16 @@ class HostTier(_gemma_host.HostTier):
 
     Eviction is value-aware by servability: an entry spilled while its slot still keeps, in VRAM, a point extending
     its longest point (a ladder's spare point or a point past ``keep``: the chain's end stays resident, so a
-    returning conversation resumes from VRAM, not from it) is partial; any other entry (a whole evicted chain,
-    ``prefixes.evict`` or the shutdown persist; the points a resume in place rewrites) is the only copy a returning
-    conversation can restore: whole. A partial spill evicts only partial entries, and any
-    spill evicts partial entries before whole ones (each class by value)."""
+    returning conversation resumes from VRAM, not from it) is partial while those VRAM points stay kept
+    (``_partial``); any other entry (a whole evicted chain, ``prefixes.evict`` or the shutdown persist; the points a
+    resume in place rewrites; a partial entry whose chain end has since left VRAM) is the only copy a returning
+    conversation can restore: whole. Any spill evicts partial entries before whole ones (each class by value); a
+    partial spill evicts only whole entries worth less than it."""
 
     def __init__(self, owner, capacity_bytes: int) -> None:
         super().__init__(owner, capacity_bytes)
         self._whole = True
+        self._incoming = 0.0                         # the spilling entry's value (``_place``)
         self._warned = False
         self.counters.update(grows=0, grow_refused=0)
 
@@ -564,7 +524,13 @@ class HostTier(_gemma_host.HostTier):
             start = self._run(k)
         largest = max((blocks for _, blocks in self.arena.spans()), default=0)
         while start is None and k <= largest:
-            victims = [x for x in self.entries if not x.get("whole", True)] or (self.entries if self._whole else [])
+            # A partial spill also displaces whole entries worth less than it (``_value``): its chain's end stays in
+            # VRAM, but that end may not serve from here (a reply end or an end resumed without its end), so a
+            # long conversation's only servable copy must not lose to a cheap one-shot session's whole chain. It never
+            # displaces a pinned whole entry (an active session's only copy; ``_victim`` would override the pin).
+            entries = self._evictable(self.entries)
+            victims = [x for x in entries if self._partial(x)] or (entries if self._whole else [
+                x for x in self._unpinned(entries) if self._value(x) < self._incoming])
             if not victims:
                 return None
             self._drop(self._victim(victims))
@@ -578,15 +544,29 @@ class HostTier(_gemma_host.HostTier):
             return
         st, top = points[0][1], max((k[0] for k in points), key=len)
         # (a slot's kept points are prefixes of its one history: a longer one extends ``top``)
-        self._whole = not any(k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top)
-                              for k in self.owner.kept)
-        count = len(self.entries)
+        above = tuple(k[0] for k in self.owner.kept
+                      if k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top))
+        self._whole = not above
+        self._incoming = len(top) * self.owner.prefix_index.weight(top)      # the new entry's ``_value``
+        last = self.entries[-1] if self.entries else None
         try:
             super().spill(points, principal)
         finally:
             whole, self._whole = self._whole, True
-        if len(self.entries) > count:
+        # (by identity: a spill that evicted entries leaves their count unchanged, and its entry was left unmarked,
+        # so a partial entry counted as whole)
+        if self.entries and self.entries[-1] is not last:
             self.entries[-1]["whole"] = whole
+            self.entries[-1]["above"] = (st, above)
+
+    def _partial(self, entry) -> bool:
+        """Whether VRAM still holds the chain end of ``entry``: a partial spill whose longer VRAM points (by identity,
+        in their slot) are still kept. Once they are gone (the chain evicted, or its end dropped unspilled: a reply
+        end or demoted end never serves from here) the entry is the conversation's only copy: whole."""
+        if entry.get("whole", True):
+            return False
+        st, above = entry["above"]
+        return any(k[1] is st and any(k[0] is ids for ids in above) for k in self.owner.kept)
 
     def record(self) -> dict:
         out = super().record()
@@ -599,7 +579,7 @@ class HostTier(_gemma_host.HostTier):
         per rank, as (metadata, merged block runs [[first, blocks]], their entry and extent ids). Exact ends' logits
         are recorded as arena offsets (they live in the entries' blocks on rank 0)."""
         chosen, extents, used = [], {}, 0
-        for entry in sorted(self.entries, key=lambda x: (x.get("whole", True), self._value(x)), reverse=True):
+        for entry in sorted(self.entries, key=lambda x: (not self._partial(x), self._value(x)), reverse=True):
             new, extent = [], entry["extent"]
             while extent is not None and extent["xid"] not in extents:
                 new.append(extent)
@@ -626,7 +606,7 @@ class HostTier(_gemma_host.HostTier):
                             for x in sorted(extents.values(), key=lambda x: x["depth"])],
                 "entries": [{"hid": e["hid"], "rows": e["rows"], "start": e["start"], "blocks": e["blocks"],
                              "extent": None if e["extent"] is None else e["extent"]["xid"],
-                             "value": self._value(e), "principal": e["principal"], "whole": e.get("whole", True),
+                             "value": self._value(e), "principal": e["principal"], "whole": not self._partial(e),
                              "points": [[list(ids), {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
                                                      "prompt_end": end_of(m)}] for ids, m in e["points"]]}
                             for e in chosen]}
@@ -672,7 +652,7 @@ class HostTier(_gemma_host.HostTier):
                 extent["refs"] += 1
             self.entries.append({"hid": e["hid"], "points": points, "rows": e["rows"], "start": e["start"],
                                  "blocks": e["blocks"], "extent": extent, "stale": not e["value"],
-                                 "principal": e["principal"], "whole": e["whole"]})
+                                 "principal": e["principal"], "whole": True})   # (nothing is in VRAM now)
             self.taken[e["start"]:e["start"] + e["blocks"]] = bytes([1]) * e["blocks"]
             if points:      # a restored entry's longest point starts with a fresh node (the index is not persisted)
                 self.owner.prefix_index.kept(max((ids for ids, _meta in points), key=len))
@@ -682,16 +662,6 @@ class HostTier(_gemma_host.HostTier):
             self.taken[x["start"]:x["start"] + x["blocks"]] = bytes([1]) * x["blocks"]
         self.extents = len(extents)
         self.next_id = meta["next_id"]
-
-    def retire_placement_prefixes(self) -> None:
-        """Release every entry and its extent chain on the drained host-tier owner."""
-        for entry in tuple(self.entries):
-            self._drop(entry)
-        if self.extents or any(self.taken):
-            raise RuntimeError("DeepSeek placement retirement found an outstanding host extent")
-        self._plan = None
-        # The caller clears every rank's host namespace before new work.
-        self._gone.clear()
 
     def _rows_bytes(self, first: int, rows: int) -> int:
         return extent_bytes(self.owner.e.layout, first, rows)
@@ -853,13 +823,6 @@ class SlotState:
         return all(ok for ok, in self.gather([int(failure is None)]))
 
     # ---- KV rows by position (host extents)
-    def retire_placement_prefixes(self) -> None:
-        """Clear host reachability after ordered GPU retirement and a device fence."""
-        if self.snaps or self.pool.owned or len(self.pool.free) != self.pool.pages:
-            raise RuntimeError("DeepSeek placement retirement requires released rank-local KV borrowers")
-        self.host_layout.clear()
-        self.host_extents.clear()
-
     def _segments(self, first: int, end: int):
         """(region view [pages, rows per page, row bytes], first row, end row) of every source's latent and index
         rows of positions [first, end), in a fixed order."""

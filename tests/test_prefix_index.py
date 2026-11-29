@@ -191,7 +191,7 @@ def test_the_index_selects_what_the_linear_scans_selected(seed):
 def test_a_hash_collision_is_verified_away_and_counted(monkeypatch):
     """Every block hashes alike: a point whose tokens differ from the prompt's matches by hash, is compared token by
     token once, skipped, and the true (shorter) prefix is served."""
-    monkeypatch.setattr(prefix_index, "chain", lambda tokens, blocks: [0] * blocks)
+    monkeypatch.setattr(prefix_index, "_chain", lambda values, blocks: [0] * blocks)
     index = PrefixIndex()
     slot = Slot(10**9)
     prompt = [1] * (2 * BLOCK) + [2] * 10
@@ -204,8 +204,8 @@ def test_a_hash_collision_is_verified_away_and_counted(monkeypatch):
 
 def test_a_held_retry_hashes_its_prompt_once(monkeypatch):
     calls = []
-    real = prefix_index.chain
-    monkeypatch.setattr(prefix_index, "chain", lambda tokens, blocks: calls.append(blocks) or real(tokens, blocks))
+    real = prefix_index._chain
+    monkeypatch.setattr(prefix_index, "_chain", lambda values, blocks: calls.append(blocks) or real(values, blocks))
     index = PrefixIndex()
     prompt = list(range(10 * BLOCK))
     owner = SimpleNamespace(kept=[(prompt[:3 * BLOCK], Slot(10**9), {}, None)], prefix_index=index)

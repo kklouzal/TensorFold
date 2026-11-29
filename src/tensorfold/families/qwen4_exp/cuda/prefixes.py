@@ -254,36 +254,41 @@ def _restore_host(owner, prompt, principal, extent):
     def usable(st):
         return host.restorable(entry, st) and fits(st, extent) and st.limit >= rows
 
-    dst = _take_free(owner, where=usable)
-    if dst is None:
-        dst = evict(owner, None, extent=extent, where=usable)
-    if dst is None:
-        return None
+    # Evicting a slot for the destination, growing it and the tier's own preparation may make room by spilling;
+    # those spills evict other entries, never this one (tiers that honor ``restoring``; with any other the entry may
+    # be gone, its blocks holding the new one: restore only an entry still present).
+    host.restoring = entry
     try:
-        # restore() copies the entry's rows below its LONGEST point (a chain's ladder can pass this prompt), so the
-        # slot's page table must already cover them.
-        prepare = getattr(host, "prepare", None)
-        # Growing (or the tier's own preparation) may make room by spilling, and the tier may evict this very
-        # entry for that spill (its blocks then hold the new one): restore only an entry still present.
-        if (not owner._grow(dst, rows) or (prepare is not None and not prepare(entry, index, dst))
-                or all(held is not entry for held in host.entries)):
-            owner.free.append(dst)
+        dst = _take_free(owner, where=usable)
+        if dst is None:
+            dst = evict(owner, None, extent=extent, where=usable)
+        if dst is None:
             return None
-        dst.begin_sequence_generation()
-        ids, snap, tail = host.restore(entry, index, dst)
-        point = (ids, dst, snap, tail)
-        state, resumed_tail, cached, end = _resumed(point, prompt)
-        if end is None:     # as a resume in place: this prompt rewrites the restored end's last row
-            _drop_end(snap)
-        host.hold(dst, host.held(dst), state["pos"], state["mtp_len"])     # the request writes from its resume row
-        remember(owner, ids, dst, snap, tail, principal=principal)    # kept in its new slot, as a resume in place
-    except BaseException as primary:  # retain the popped slot even on cancellation
         try:
-            owner._quarantine(dst)
-            owner._retire_failed_slot(dst)
-        except BaseException as cleanup:  # noqa: BLE001 - preserve restore and exclusive-retirement failures
-            raise_failures(primary, [cleanup])
-        raise
+            # restore() copies the entry's rows below its LONGEST point (a chain's ladder can pass this prompt), so
+            # the slot's page table must already cover them.
+            prepare = getattr(host, "prepare", None)
+            if not (owner._grow(dst, rows) and (prepare is None or prepare(entry, index, dst))
+                    and any(held is entry for held in host.entries)):
+                owner.free.append(dst)
+                return None
+            dst.begin_sequence_generation()
+            ids, snap, tail = host.restore(entry, index, dst)
+            point = (ids, dst, snap, tail)
+            state, resumed_tail, cached, end = _resumed(point, prompt)
+            if end is None:     # as a resume in place: this prompt rewrites the restored end's last row
+                _drop_end(snap)
+            host.hold(dst, host.held(dst), state["pos"], state["mtp_len"])     # the request writes from its resume row
+            remember(owner, ids, dst, snap, tail, principal=principal)    # kept in its new slot, as a resume in place
+        except BaseException as primary:  # retain the popped slot even on cancellation
+            try:
+                owner._quarantine(dst)
+                owner._retire_failed_slot(dst)
+            except BaseException as cleanup:  # noqa: BLE001 - preserve restore and exclusive-retirement failures
+                raise_failures(primary, [cleanup])
+            raise
+    finally:
+        host.restoring = None
     owner.prefix_counters["host_hits"] += 1
     owner.prefix_counters["host_tokens"] += cached
     owner.prefix_index.hit(ids, prompt=prompt)

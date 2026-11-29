@@ -20,7 +20,7 @@ def setup_transfer(etp):
     desired = (tuple(changed), *current[1:])
     plan = plan_expert_transfers(current, desired, etp=etp)
     actions = []
-    decoder = SimpleNamespace(broken=None, retire_placement_prefixes=lambda: actions.append("retire"))
+    decoder = SimpleNamespace(broken=None)   # no prefix hook: retained prefixes survive a rebalance
     engine = SimpleNamespace(rank=0, expert_tensor_parallel_size=etp, decoder=decoder)
     live = LiveExpertPlacement(engine, epoch=4, placement=current, operation=33)
 
@@ -73,7 +73,6 @@ def test_apply_rebuilds_with_cohort_wide_canonical_group_membership(monkeypatch)
         engine = SimpleNamespace(rank=rank, expert_tensor_parallel_size=4, graphs=object(),
                                  _draft_verify=SimpleNamespace(release_graphs=lambda: graph_actions.append("release")),
                                  w=SimpleNamespace(group=rank // 4, layers=layers),
-                                 prefix=SimpleNamespace(retire_placement_prefixes=lambda: None),
                                  comm=SimpleNamespace(device="cpu", check=lambda: None, barrier=lambda: None))
         live = LiveExpertPlacement(engine, epoch=0, placement=move.current, operation=33)
         observed = []
@@ -112,7 +111,7 @@ def test_live_placement_commits_only_after_all_rank_apply_receipts(etp):
 
     live._round_trip = round_trip
     assert live.apply(plan, expected_epoch=4, history=history)
-    assert actions == ["validate", Phase.READY, "retire", Phase.APPLIED, "commit"]
+    assert actions == ["validate", Phase.READY, Phase.APPLIED, "commit"]
     assert live.engine.decoder.broken is None
 
 
@@ -144,7 +143,7 @@ def test_live_placement_poisons_the_cohort_after_a_partial_apply():
     live._round_trip = round_trip
     with pytest.raises(RuntimeError, match="missing apply receipt"):
         live.apply(plan, expected_epoch=4, history=history)
-    assert actions == ["validate", Phase.READY, "retire", Phase.APPLIED]
+    assert actions == ["validate", Phase.READY, Phase.APPLIED]
     assert live.engine.decoder.broken is failure
 
 

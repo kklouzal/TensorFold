@@ -15,14 +15,16 @@ Layout (one image per directory; one directory per deployment)::
 Publication: the ranks write into ``gen-N.tmp`` and fsync; when every rank succeeded rank 0 writes ``meta.json`` and
 ``MANIFEST``, fsyncs, renames the directory to ``gen-N`` and fsyncs ``DIR``; older generations are then deleted. A
 ``.tmp`` directory (a torn write) is never read and is removed at the next startup. Restore validates the manifest's
-identity (checkpoint, KV format, TP/ETP, page and snapshot geometry, C2 set, Engram, DSpark, expert placement, format
-version) and every checksum, on every rank; any mismatch or failure on any rank discards the image on every rank.
+identity (checkpoint, KV format, TP/ETP, page and snapshot geometry, C2 set, Engram, DSpark, format version; not
+the expert placement) and every checksum, on every rank; any mismatch or failure on any rank discards the image on
+every rank.
 A restored image is deleted only once startup has fully succeeded (``retire_restored``, after the scheduler
 started), so a startup that fails after the restore keeps the image for the next attempt. If the process dies after
 serving started but before the deletion, a later startup restores that same older image: this is safe, because every
-entry is content-addressed by its exact token ids under an identical identity (checkpoint, KV format, layout,
-placement), so its KV is what a fresh prefill of those tokens would produce, independent of anything served since;
-it only lacks newer entries. The next graceful shutdown publishes a newer generation, which removes older ones.
+entry is content-addressed by its exact token ids under an identical identity (checkpoint, KV format, layout), so
+its KV is what a fresh prefill of those tokens would produce, independent of anything served since (under any expert
+placement: only the expert reduction order differs, numerically equivalent, not bit-identical); it only lacks newer
+entries. The next graceful shutdown publishes a newer generation, which removes older ones.
 
 Security: ``DIR`` is created 0700 and must be owned by this effective user with no group/other permissions (else
 startup fails); files are created 0600. Token ids are written to ``meta.json`` only, never logged.
@@ -40,10 +42,6 @@ from pathlib import Path
 FORMAT = 1
 MANIFEST = "MANIFEST"
 _READ = 64 << 20
-
-
-def placement_digest(placement) -> str:
-    return hashlib.sha256(json.dumps([list(row) for row in placement], separators=(",", ":")).encode()).hexdigest()
 
 
 def open_root(path) -> Path:
@@ -102,6 +100,15 @@ def _generations(root: Path) -> list[int]:
     return sorted(out)
 
 
+def _comparable(identity):
+    """An image identity as compared with the current one. Images written before prefixes survived expert
+    placement changes also carry a ``placement`` digest; the KV they hold is numerically equivalent under any
+    placement (only the expert reduction order differs), so that field is ignored and such images restore."""
+    if isinstance(identity, dict):
+        identity = {k: v for k, v in identity.items() if k != "placement"}
+    return identity
+
+
 class Persist:
     """One rank's view of the image directory (every rank holds the same ``identity``)."""
 
@@ -109,9 +116,6 @@ class Persist:
         self.root = open_root(root)
         self.rank, self.world, self.max_bytes = rank, world, max_bytes
         self.restored = None            # the generation restore() adopted, removed by retire_restored()
-        self.set_identity(identity)
-
-    def set_identity(self, identity: dict) -> None:
         self.identity = json.loads(json.dumps(dict(identity, format=FORMAT, world=self.world)))
 
     # ---- shutdown (rank 0 drives; every rank writes its part)
@@ -183,12 +187,12 @@ class Persist:
         gen = gens[-1]
         where = self.root / f"gen-{gen}"
         manifest = _read_json(where / MANIFEST, limit=1 << 20)
-        if manifest.get("identity") != self.identity or manifest.get("gen") != gen:
-            raise ValueError("the persisted KV image was written by a different model, KV format, layout or expert "
-                             "placement")
+        if _comparable(manifest.get("identity")) != self.identity or manifest.get("gen") != gen:
+            raise ValueError("the persisted KV image was written by a different model, KV format or layout")
         files = manifest["files"]
         tables = _read_json(where / f"rank-{self.rank}.json", files[f"rank-{self.rank}.json"])
-        if tables.get("identity") != self.identity or tables.get("rank") != self.rank or tables.get("gen") != gen:
+        if (_comparable(tables.get("identity")) != self.identity or tables.get("rank") != self.rank
+                or tables.get("gen") != gen):
             raise ValueError("a persisted KV rank file does not belong to this image")
         meta = _read_json(where / "meta.json", files["meta.json"]) if self.rank == 0 else None
         return gen, tables, meta
