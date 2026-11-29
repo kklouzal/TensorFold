@@ -255,7 +255,7 @@ def test_placement_retirement_releases_gpu_and_host_prefix_owners():
         def __init__(self):
             super().__init__()
             self.layout = target.pool.layout
-            self.host_per_rank, self.host_slab = slab.numel(), slab
+            self.host_per_rank, self.host_slab = slab.numel(), prefix.HostArena.of(slab)
             self.snap_bytes, self.budget = rank.snap_bytes, target.pool.pages * self.layout.page_bytes
             self.page_bytes = self.layout.page_bytes
 
@@ -530,7 +530,7 @@ def test_owner_extension_of_an_exact_end_and_of_its_ids_less_one():
 
 def _host_owner(mib=64):
     """An owner with the DeepSeek host tier over a real page layout (slab copies are the ranks' work: stubbed)."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import PrefixOwner
+    from tensorfold.families.deepseek_v4.cuda.prefix import HostArena, PrefixOwner
 
     class Owner(PrefixOwner):
         broken = None
@@ -540,7 +540,7 @@ def _host_owner(mib=64):
     o.e.context = 1 << 16
     o.e.layout = _target().pool.layout
     o.e.host_per_rank = mib << 20
-    o.e.host_slab = torch.zeros(mib << 20, dtype=torch.uint8)
+    o.e.host_slab = HostArena.of(torch.zeros(mib << 20, dtype=torch.uint8))
     o._init_prefix(o.e, _toy_points)
     return o
 

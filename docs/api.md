@@ -770,7 +770,7 @@ Times are seconds, sizes bytes.
 
 On CUDA, `kv`, `lanes.memory_wait`, `memory_waits` and `memory_stops` come from Flash Next's
 concurrent engine (`--parallel N`). Gemma publishes its byte-budget prefix archive accounting; other serial
-engines may leave `prefix_cache` null. The Mac fills `load` from its scheduler and leaves
+engines may leave `prefix_cache` null. Where a host prefix tier is on (Flash Next, Gemma 4 and DeepSeek-V4.1 TP8), `prefix_cache.host` reports `capacity_bytes_per_rank` (DeepSeek: lowered to what is pinned after a refused pin), `used_bytes_per_rank`, its entry counts and counters; DeepSeek-V4.1 pins on demand and adds `pinned_bytes_per_rank` (0 up to the capacity; Prometheus `prefix_host_pinned_bytes`), `grows` and `grow_refused`. The Mac fills `load` from its scheduler and leaves
 `kv` and `prefix_cache` null. Requests are counted when they finish, those whose client left (abort) or that failed
 included.
 

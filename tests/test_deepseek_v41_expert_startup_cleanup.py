@@ -83,81 +83,18 @@ def test_native_codec_skips_rotorquant_experiments_without_changing_live_balance
     assert observed == ["bf16"]
 
 
-def test_wrong_agreed_host_tier_refused_before_pin_can_start(monkeypatch):
-    import concurrent.futures
+def test_wrong_agreed_host_tier_refused_and_nothing_pinned_at_startup(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda import prefix
-    from tensorfold.families.deepseek_v4.cuda.startup import ExpertStartup
 
     tensor = lambda values, **options: values
     empty = lambda length, **options: SimpleNamespace(min=lambda: 1 << 30)
     monkeypatch.setattr(prefix, "torch", SimpleNamespace(tensor=tensor, empty=empty, int64=object()))
-    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", lambda *args, **kwargs: pytest.fail("pin started"))
+    monkeypatch.setattr(prefix, "_pin", lambda nbytes: pytest.fail("pinned at startup"))
     comm = SimpleNamespace(all_gather=lambda mine, agreed: None)
-    startup = ExpertStartup()
     with pytest.raises(ValueError, match="host prefix bytes per rank"):
-        prefix.HostSlab(comm, 0, 8, 16 << 30, required_per_rank=2 << 30, startup=startup)
-    assert startup.slab is None
-
-
-def test_abort_joins_experimental_pin_before_releasing_native_owners(monkeypatch):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.deepseek_v4.cuda.startup import ExpertStartup
-
-    startup, events = ExpertStartup(), []
-    failure = RuntimeError("asynchronous pin failed")
-
-    def outcome():
-        events.append("pin result")
-        raise failure
-
-    def join(*, cancel):
-        assert cancel
-        events.append("pin join")
-
-    startup.slab = SimpleNamespace(join_pin=join, report_pin_error=outcome)
-    startup.engram = SimpleNamespace(close=lambda: events.append("engram"))
-    monkeypatch.setattr(cohort, "notify_failure", lambda: events.append("notify"))
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(
-        synchronize=lambda: events.append("fence"))))
-    with pytest.raises(RuntimeError) as caught:
-        startup.abort(SimpleNamespace())
-    assert caught.value is failure and startup.slab is None
-    assert events == ["notify", "pin join", "pin result", "fence", "engram"]
-
-
-@pytest.mark.parametrize("interrupted", [False, True])
-def test_pin_wait_keeps_any_distinct_worker_failure_for_abort(monkeypatch, interrupted):
-    from concurrent.futures import Future
-    from tensorfold.families.deepseek_v4.cuda.prefix import HostSlab
-    from tensorfold.families.qwen4_exp.cuda import prefix_host
-
-    worker_failure = RuntimeError("pin worker failed")
-    interrupt = KeyboardInterrupt("pin wait interrupted")
-    future = Future()
-    future.set_exception(worker_failure)
-    if interrupted:
-        original = future.result
-
-        def interrupt_once():
-            future.result = original
-            raise interrupt
-
-        future.result = interrupt_once
-    slab = object.__new__(HostSlab)
-    slab._pin, slab._pin_worker, slab._pin_observed = future, object(), False
-    slab.tp, slab.rank, slab.total, slab.explicit, slab.per_rank = 8, 0, 16 << 30, True, 2 << 30
-    monkeypatch.setattr(prefix_host, "pin_agreed", lambda allocate, *args, **kwargs: allocate())
-    with pytest.raises((RuntimeError, KeyboardInterrupt)) as caught:
-        slab.finish()
-    assert caught.value is (interrupt if interrupted else worker_failure)
-    assert slab._pin_observed is not interrupted
-    if interrupted:
-        with pytest.raises(RuntimeError) as pending:
-            slab.report_pin_error()
-        assert pending.value is worker_failure
-    else:
-        slab.report_pin_error()
-    assert slab._pin is None
+        prefix.HostSlab(comm, 0, 8, 16 << 30, required_per_rank=2 << 30)
+    capacity, arena = prefix.HostSlab(comm, 0, 8, 16 << 30).finish()
+    assert capacity == 1 << 30 and arena.cap == 1 << 30 and arena.pinned == 0
 
 
 def test_mapper_can_duplicate_after_original_shards_close(monkeypatch, tmp_path):

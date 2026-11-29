@@ -1,0 +1,399 @@
+"""DeepSeek-V4.1 host prefix tier on CPU: the lazily pinned arena (growth on demand, capacity, all-rank pin agreement,
+no growth during capture), value-aware eviction, and the shutdown KV image (kv_persist) round trip and rejections."""
+
+import json
+import os
+import stat
+
+import pytest
+
+from tests.test_deepseek_v41_prefix import _Engine, _fill, _rows, _target
+
+torch = pytest.importorskip("torch")
+
+MIB = 1 << 20
+
+
+def _zeros(nbytes):
+    return torch.zeros(nbytes, dtype=torch.uint8)
+
+
+class _Rig:
+    """Rank 0's owner and tier over one real rank (SlotState) whose collectives see ``votes`` from the other ranks."""
+
+    def __init__(self, monkeypatch, cap=32 * MIB, chunk=4 * MIB, persist=None, restored=None, allocate=_zeros,
+                 arena=None, target=None, tables=None):
+        from tensorfold.families.deepseek_v4.cuda import prefix
+        from tensorfold.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH
+
+        monkeypatch.setattr(prefix, "CHUNK_BYTES", chunk)
+        self.target = target = target or _target(pages=200, rotorquant=True)
+        self.arena = arena or prefix.HostArena(cap, allocate=allocate)
+        self.votes = []                                   # other ranks' answers, consumed per collective
+        self.rank = rank = prefix.SlotState(target, self.arena, gather=self._gather, persist=persist)
+        if tables is not None:
+            rank.host_layout, rank.host_extents = tables
+
+        class Engine(_Engine):
+            def __init__(inner):
+                super().__init__()
+                inner.layout = target.pool.layout
+                inner.host_per_rank, inner.host_slab = cap, self.arena
+                inner.snap_bytes, inner.budget = rank.snap_bytes, target.pool.pages * inner.layout.page_bytes
+                inner.page_bytes = inner.layout.page_bytes
+                inner.kv_restored = restored
+
+            def announce(inner, op, a=0, b=0, c=0, d=0, ids=()):
+                _Engine.announce(inner, op, a, b, c, d, ids)
+                if op == OP_ATTACH:
+                    return target.pool.attach(a, b)
+                if op == OP_DETACH:
+                    return target.pool.detach(a)
+                return rank.run(op, a, b, c, d, list(ids))
+
+        class Owner(prefix.PrefixOwner):
+            broken = None
+
+        self.owner = o = Owner()
+        o.e, o.streams, o.filling = Engine(), {}, []
+        o._init_prefix(o.e, None)
+        self.tier = o.host_tier
+
+    def _gather(self, values):
+        others = self.votes.pop(0) if self.votes else [list(values)] * 7
+        return [list(values), *others]
+
+    def chain(self, rows, seed, *, base=0, exact=False):
+        """A slot holding ``rows`` filled rows and kept points (the last an exact end with logits when ``exact``)."""
+        o = self.owner
+        slot = o.free.pop()
+        assert o._grow(slot, rows + 64)
+        for page in self.target.pool.owned[slot.index]:
+            self.target.pool.cache[page] = torch.randint(0, 256, (self.target.pool.layout.page_bytes,),
+                                                         dtype=torch.uint8, generator=torch.Generator().manual_seed(seed))
+            seed += 1
+        _fill(self.target, slot.index, seed)
+        ids = [base + i for i in range(rows + 1)]
+        half = o._snapshot(slot, rows // 2)
+        o.kept.append((ids[:rows // 2], slot, {"sid": half, "pos": rows // 2}, None))
+        sid = o._snapshot(slot, rows)
+        if exact:
+            end = {"token": ids[rows], "state": {"sid": sid, "pos": rows}, "tail": None,
+                   "head": torch.arange(64, dtype=torch.float32) + seed, "last": None}
+            o.kept.append((ids[:rows - 1], slot, {"sid": sid, "pos": rows - 1, "exact": True, "at": rows,
+                                                   "next": ids[rows - 1], "prompt_end": end}, None))
+        else:
+            o.kept.append((ids[:rows], slot, {"sid": sid, "pos": rows}, None))
+        return slot
+
+    def spill(self, slot, points=None):
+        """``points`` of ``slot`` (default: its whole chain, as ``prefixes.evict``: the slot is then freed)."""
+        o = self.owner
+        whole = points is None
+        points = [k for k in o.kept if k[1] is slot] if whole else points
+        self.tier.spill(points, None)
+        o.kept = [k for k in o.kept if not any(k is p for p in points)]
+        o._sweep()
+        if whole:
+            o._release(slot)
+            o.free.append(slot)
+
+
+# ------------------------------------------------------------------------------------------------- arena
+def test_arena_pins_nothing_until_needed_and_grows_up_to_its_capacity(monkeypatch):
+    rig = _Rig(monkeypatch, cap=16 * MIB, chunk=4 * MIB)
+    assert rig.arena.pinned == 0 and rig.tier.record()["pinned_bytes_per_rank"] == 0
+    for i in range(12):
+        rig.spill(rig.chain(640, 10 * i, base=10_000 * i))
+        assert rig.arena.pinned <= rig.arena.cap == 16 * MIB
+    record = rig.tier.record()
+    assert record["capacity_bytes_per_rank"] == 16 * MIB and record["pinned_bytes_per_rank"] == rig.arena.pinned > 0
+    assert rig.tier.counters["grows"] == len(rig.arena.chunks) and rig.tier.counters["evictions"] > 0
+    assert all(t.numel() & (t.numel() - 1) == 0 for _, t in rig.arena.chunks)   # powers of two
+    assert record["used_bytes_per_rank"] <= rig.arena.pinned
+
+
+def test_arena_views_never_straddle_chunks_and_next_size_respects_the_cap(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import prefix
+
+    monkeypatch.setattr(prefix, "CHUNK_BYTES", 4 * MIB)
+    arena = prefix.HostArena(14 * MIB, allocate=_zeros)
+    assert arena.next_size(MIB) == 4 * MIB and arena.next_size(6 * MIB) == 8 * MIB
+    arena.grow(4 * MIB)
+    arena.grow(8 * MIB)
+    assert arena.next_size(4 * MIB) == 0 and arena.next_size(2 * MIB) == 2 * MIB    # 2 MiB of room left
+    assert arena[4 * MIB:5 * MIB].numel() == MIB and arena.offset_of(arena[5 * MIB:6 * MIB]) == 5 * MIB
+    with pytest.raises(IndexError):
+        arena[3 * MIB:5 * MIB]
+    with pytest.raises(ValueError):
+        arena.grow(4 * MIB)
+
+
+def test_a_refused_pin_on_any_rank_releases_the_chunk_everywhere_and_lowers_the_capacity(monkeypatch, capsys):
+    rig = _Rig(monkeypatch, cap=32 * MIB, chunk=4 * MIB)
+    rig.spill(rig.chain(640, 1))
+    pinned = rig.arena.pinned
+    assert pinned == 4 * MIB
+    rig.votes = [[[1]] * 6 + [[0]]] * 4                   # rank 7 refuses every further pin
+    for i in range(4):
+        rig.spill(rig.chain(640, 20 + i, base=1000 * (i + 1)))
+    assert rig.arena.pinned == pinned and rig.arena.cap == pinned and rig.tier.blocks * 2 * MIB == pinned
+    assert rig.tier.counters["grow_refused"] == 1
+    assert capsys.readouterr().out.count("pinning another") == 1   # warned once; no further growth attempts
+
+
+def test_a_local_pin_failure_is_agreed_before_anyone_keeps_the_chunk(monkeypatch):
+    def refuse(nbytes):
+        raise RuntimeError("cudaHostAlloc refused")
+
+    rig = _Rig(monkeypatch, allocate=refuse)
+    rig.spill(rig.chain(640, 1))
+    assert rig.arena.chunks == [] and rig.arena.cap == 0 and not rig.tier.entries
+    assert rig.tier.counters["spill_skipped"] == 1
+
+
+def test_growth_is_refused_during_a_graph_capture(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import prefix
+
+    rig = _Rig(monkeypatch)
+    monkeypatch.setattr(prefix, "_capturing", lambda: True)
+    with pytest.raises(RuntimeError, match="capture"):
+        rig.spill(rig.chain(640, 1))
+    with pytest.raises(RuntimeError, match="capture"):
+        rig.rank.hgrow(2)
+    with pytest.raises(RuntimeError, match="capture"):
+        rig.arena.grow(2 * MIB)
+    assert rig.arena.chunks == []
+
+
+def test_spill_and_restore_bytes_equal_in_a_later_chunk(monkeypatch):
+    rig = _Rig(monkeypatch, cap=32 * MIB, chunk=4 * MIB)
+    rig.arena.grow(2 * MIB)                               # a small first chunk the run cannot fit
+    slot = rig.chain(1500, 5)
+    want = _rows(rig.target, slot.index, 0, 1500)
+    rig.spill(slot)
+    entry = rig.tier.entries[0]
+    assert entry["extent"]["start"] >= 1 and len(rig.arena.chunks) == 2
+    dst = rig.owner.free.pop()
+    assert rig.owner._grow(dst, 1600)
+    rig.target.pool.cache[rig.target.pool.owned[dst.index]] = 0
+    rig.tier.restore(entry, 1, dst)
+    assert all(torch.equal(a, b) for a, b in zip(_rows(rig.target, dst.index, 0, 1500), want))
+
+
+# -------------------------------------------------------------------------------------- value-aware eviction
+def test_spills_are_classified_whole_or_partial(monkeypatch):
+    rig = _Rig(monkeypatch)
+    rig.spill(rig.chain(640, 1))                          # an evicted conversation (prefixes.evict): whole
+    slot = rig.chain(640, 30, base=5000)
+    rig.spill(slot, [rig.owner.kept[-2]])                 # one point only: the chain end stays in VRAM
+    rig.spill(slot, [rig.owner.kept[-1]])                 # the chain end (a resume rewrites it): the only copy
+    assert [e["whole"] for e in rig.tier.entries] == [True, False, True]
+
+
+def test_partial_spills_never_evict_whole_entries_and_whole_spills_evict_partials_first(monkeypatch):
+    rig = _Rig(monkeypatch, cap=8 * MIB, chunk=8 * MIB)
+    rig.arena.grow(8 * MIB)
+    tier = rig.tier
+
+    def entry(hid, start, value, whole):
+        tier.taken[start:start + 2] = bytes([1, 1])
+        e = {"hid": hid, "start": start, "blocks": 2, "extent": None, "value": value, "whole": whole, "points": []}
+        tier.entries.append(e)
+        return e
+
+    whole, partial = entry(1, 0, 1, True), entry(2, 2, 5, False)
+    tier._whole = False
+    assert tier._place(2) == 2 and tier.entries == [whole]       # the partial gave way, though worth more
+    tier.taken[2:4] = bytes(2)
+    assert tier._place(4) is None and tier.entries == [whole]    # a partial spill never evicts a whole entry
+    partial = entry(3, 2, 9, False)
+    tier._whole = True
+    assert tier._place(2) == 2 and tier.entries == [whole]       # a whole spill: partial entries first
+    assert partial not in tier.entries and tier.counters["evictions"] == 2
+
+
+# ------------------------------------------------------------------------------------------- persistence
+IDENTITY = {"checkpoint": "abc", "kv_dtype": "q4", "tp": 8, "etp": 4, "page_bytes": 1, "placement": "p0",
+            "dspark": False, "engram": [1], "c2": [2, 8, 14], "snapshot_raw": 9}
+
+
+def _persist(path, identity=IDENTITY, max_bytes=1 << 40):
+    from tensorfold.families.deepseek_v4.cuda.kv_persist import Persist
+    return Persist(path, identity, 0, 1, max_bytes)
+
+
+def _write_image(monkeypatch, path, **options):
+    rig = _Rig(monkeypatch, persist=_persist(path, **options))
+    slots = [rig.chain(640 + 64 * i, 7 * i + 1, base=987_000 + 1000 * i, exact=True) for i in range(3)]
+    wants = {s.index: _rows(rig.target, s.index, 0, 640) for s in slots}
+    rig.spill(slots[0])                                    # one chain already in host RAM, two still in VRAM
+    assert rig.owner.persist_prefixes(rig.rank.persist)
+    return rig, wants
+
+
+def _restore(monkeypatch, path, identity=IDENTITY):
+    from tensorfold.families.deepseek_v4.cuda import kv_persist
+    from tensorfold.families.deepseek_v4.cuda import prefix
+
+    monkeypatch.setattr(prefix, "CHUNK_BYTES", 4 * MIB)
+    persist = _persist(path, identity)
+    target = _target(pages=200, rotorquant=True)
+    state = prefix.SlotState(target, prefix.HostArena(32 * MIB, allocate=_zeros), gather=lambda v: [list(v)])
+    meta = kv_persist.restore(persist, state, state.gather)
+    return meta, state
+
+
+def test_round_trip_restores_every_chain_bytes_and_logits(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "kv"
+    rig, wants = _write_image(monkeypatch, root)
+    exported = {e["hid"]: e for e in rig.tier.entries}
+    runs = [(e["start"], e["blocks"]) for e in rig.tier.entries]
+    runs += [(x["start"], x["blocks"]) for x in {id(e["extent"]): e["extent"] for e in rig.tier.entries}.values()]
+    assert [p.name for p in root.iterdir()] == ["gen-1"]
+    assert stat.S_IMODE(os.stat(root).st_mode) == 0o700
+    assert all(stat.S_IMODE(os.stat(f).st_mode) == 0o600 for f in (root / "gen-1").iterdir())
+    meta, state = _restore(monkeypatch, root)
+    assert meta is not None and len(meta["entries"]) == len(exported) == 3
+    assert not any(root.iterdir())                         # a restored image is removed
+    for start, blocks in runs:                             # the arena bytes of every kept run
+        lo, hi = start * 2 * MIB, (start + blocks) * 2 * MIB
+        assert torch.equal(state.slab[lo:hi], rig.arena[lo:hi])
+    assert state.host_layout == {k: v for k, v in rig.rank.host_layout.items() if k in exported}
+    assert {k: v for k, v in state.host_extents.items()} == {
+        k: v for k, v in rig.rank.host_extents.items() if k in state.host_extents}
+
+    # a fresh owner over the restored rank adopts the table and restores each chain byte for byte
+    from tensorfold.families.gemma4.sm70 import prefix_host as gemma_host
+    monkeypatch.setattr(gemma_host.HostTier, "_snap", staticmethod(     # no device copy of the logits on CPU
+        lambda meta, sid: {"sid": sid, "pos": meta["pos"], "mtp_len": meta["pos"]}))
+    restored = _Rig(monkeypatch, restored=meta, arena=state.slab, target=state.target,
+                    tables=(state.host_layout, state.host_extents))
+    tier = restored.tier
+    assert sorted(e["hid"] for e in tier.entries) == sorted(exported)
+    assert tier.next_id == rig.tier.next_id and tier.extents == rig.tier.extents
+    assert bytes(tier.taken) == bytes(rig.tier.taken)
+    for entry in tier.entries:
+        old = exported[entry["hid"]]
+        assert entry["points"] == [(ids, {**m, "prompt_end": entry["points"][j][1]["prompt_end"]})
+                                   for j, (ids, m) in enumerate(old["points"])]
+        assert entry["whole"] and entry["principal"] is None
+        head, old_head = entry["points"][-1][1]["prompt_end"]["head"], old["points"][-1][1]["prompt_end"]["head"]
+        assert torch.equal(head, old_head)
+        chain = (entry["points"][-1][0][0] - 987_000) // 1000
+        dst = restored.owner.free.pop() if restored.owner.free else restored.owner.slots[0]
+        assert restored.owner._grow(dst, 1000)
+        restored.target.pool.cache[restored.target.pool.owned[dst.index]] = 0
+        tier.restore(entry, len(entry["points"]) - 1, dst)
+        got = _rows(restored.target, dst.index, 0, 640)
+        assert all(torch.equal(x, y) for x, y in zip(got, wants[[*wants][chain]]))
+        restored.owner._release(dst)
+        restored.owner.free.append(dst)
+    assert "987" not in capsys.readouterr().out            # no token ids in any log line
+
+
+@pytest.mark.parametrize("key", sorted(IDENTITY))
+def test_any_identity_mismatch_rejects_and_discards_the_image(monkeypatch, tmp_path, key):
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    other = dict(IDENTITY, **{key: "different"})
+    meta, state = _restore(monkeypatch, root, other)
+    assert meta is None and state.slab.chunks == [] and not state.host_layout
+    assert not any(root.iterdir())
+
+
+def test_a_torn_temporary_generation_is_ignored_and_removed(monkeypatch, tmp_path):
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    torn = root / "gen-9.tmp"
+    torn.mkdir(mode=0o700)
+    (torn / "rank-0.bin").write_bytes(b"partial")
+    meta, _state = _restore(monkeypatch, root)
+    assert meta is not None and not torn.exists()
+    # only a torn write: nothing to restore
+    torn.mkdir(mode=0o700)
+    assert _restore(monkeypatch, root)[0] is None and not torn.exists()
+
+
+@pytest.mark.parametrize("name", ["rank-0.bin", "rank-0.json", "meta.json"])
+def test_corruption_rejects_the_image(monkeypatch, tmp_path, name):
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    path = root / "gen-1" / name
+    os.chmod(path, 0o600)
+    data = bytearray(path.read_bytes())
+    data[len(data) // 2] ^= 0x40
+    path.write_bytes(bytes(data))
+    meta, state = _restore(monkeypatch, root)
+    assert meta is None and state.slab.chunks == [] and not state.host_layout and not any(root.iterdir())
+
+
+def test_another_rank_refusing_discards_on_every_rank(monkeypatch, tmp_path):
+    from tensorfold.families.deepseek_v4.cuda import kv_persist, prefix
+
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    state = prefix.SlotState(_target(pages=200, rotorquant=True), prefix.HostArena(32 * MIB, allocate=_zeros))
+    answers = iter([[[1, 1], [1, 1]], [[1, 1], [1, 0]]])      # rank 1 agrees on the image, then fails to load it
+    meta = kv_persist.restore(_persist(root), state, lambda v: next(answers))
+    assert meta is None and state.slab.chunks == [] and not state.host_layout
+
+
+def test_a_rank_write_failure_publishes_nothing(monkeypatch, tmp_path):
+    root = tmp_path / "kv"
+    rig = _Rig(monkeypatch, persist=_persist(root))
+    rig.spill(rig.chain(640, 1))
+    rig.votes = [[[0]] * 7]                                    # another rank's write failed
+    assert not rig.owner.persist_prefixes(rig.rank.persist)
+    assert not any(root.iterdir())
+
+
+def test_the_size_bound_keeps_whole_valuable_chains_first(monkeypatch, tmp_path):
+    rig = _Rig(monkeypatch)
+    for i in range(3):
+        rig.spill(rig.chain(640, i, base=1000 * i))
+    per = rig.tier.entries[0]["blocks"] + rig.tier.entries[0]["extent"]["blocks"]
+    meta, runs, keep = rig.tier.export(per * 2 * MIB)
+    assert len(meta["entries"]) == 1 and meta["entries"][0]["hid"] == max(
+        rig.tier.entries, key=lambda e: e["value"])["hid"]
+    assert sum(b for _, b in runs) == per and len(keep) == 2
+
+
+def test_the_directory_must_be_private_and_owned(tmp_path):
+    from tensorfold.families.deepseek_v4.cuda.kv_persist import open_root
+
+    loose = tmp_path / "loose"
+    loose.mkdir(mode=0o755)
+    os.chmod(loose, 0o755)
+    with pytest.raises(ValueError, match="mode 0700"):
+        open_root(loose)
+    target = tmp_path / "file"
+    target.write_text("x")
+    with pytest.raises(ValueError, match="not a directory"):
+        open_root(target)
+    assert stat.S_IMODE(os.stat(open_root(tmp_path / "new")).st_mode) == 0o700
+
+
+def test_manifest_is_written_last_and_names_identity(monkeypatch, tmp_path):
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    manifest = json.loads((root / "gen-1" / "MANIFEST").read_text())
+    assert manifest["identity"]["placement"] == "p0" and manifest["identity"]["format"] == 1
+    assert set(manifest["files"]) == {"meta.json", "rank-0.json"}
+
+
+def test_the_options_are_deepseek_tp8_only(tmp_path):
+    import argparse
+    from types import SimpleNamespace
+
+    from tensorfold import serve_options
+
+    ds41 = SimpleNamespace(model_type="deepseek_v41", package=SimpleNamespace(CUDA_TP8=True))
+    serve_options.check(argparse.Namespace(tp=8, master="127.0.0.1", kv_persist_dir=tmp_path,
+                                           kv_persist_max_bytes=1 << 30), ds41, "cuda")
+    for args, family in ((argparse.Namespace(tp=1, kv_persist_dir=tmp_path), ds41),
+                         (argparse.Namespace(tp=8, kv_persist_dir=tmp_path, prefix_host_bytes=0), ds41),
+                         (argparse.Namespace(tp=8, kv_persist_max_bytes=1 << 30), ds41),
+                         (argparse.Namespace(tp=8, kv_persist_dir=tmp_path, kv_persist_max_bytes=0), ds41)):
+        with pytest.raises(ValueError, match="--kv-persist"):
+            serve_options.check(args, family, "cuda")
