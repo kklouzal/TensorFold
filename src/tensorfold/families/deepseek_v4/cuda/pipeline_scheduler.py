@@ -28,16 +28,19 @@ class PipelineD0Decoder:
     is issued by the worker only at the drained FIFO shutdown boundary.
     """
 
-    def __init__(self, dispatch: PipelineDispatch, *, eos: tuple[int, ...] = (), chunk_tokens: int | None = None):
+    def __init__(self, dispatch: PipelineDispatch, *, eos: tuple[int, ...] = (), chunk_tokens: int | None = None,
+                 request_context: int | None = None):
         capacity = dispatch.capacity
         chunk_tokens = capacity.max_tokens if chunk_tokens is None else chunk_tokens
+        request_context = capacity.context if request_context is None else request_context
         if (type(chunk_tokens) is not int or not 0 < chunk_tokens <= capacity.max_tokens
+                or type(request_context) is not int or not 2 <= request_context <= capacity.context
                 or type(eos) is not tuple
                 or any(type(token) is not int or not 0 <= token < capacity.vocabulary for token in eos)):
-            raise ValueError("invalid DeepSeek PP2 FIFO prompt chunk or end tokens")
+            raise ValueError("invalid DeepSeek PP2 FIFO prompt chunk, request context or end tokens")
         self.dispatch, self.capacity = dispatch, capacity
-        self.eos, self.chunk_tokens = eos, chunk_tokens
-        self.streams: dict[int, Stream] = {}
+        self.eos, self.chunk_tokens, self.request_context = eos, chunk_tokens, request_context
+        self._active: dict[int, Stream] = {}
         self._pages = self._next_fill = 0
         self._failure: BaseException | None = None
         self.stopped = False
@@ -49,7 +52,7 @@ class PipelineD0Decoder:
                 or stream.token_limit is not None):
             raise ValueError("the DeepSeek PP2 FIFO decoder accepts plain text target-only requests")
         if (not stream.prompt or type(stream.count) is not int or stream.count < 1
-                or len(stream.prompt) + stream.count > self.capacity.context
+                or len(stream.prompt) + stream.count > self.request_context
                 or any(type(token) is not int or not 0 <= token < self.capacity.vocabulary for token in stream.prompt)):
             raise ValueError("invalid DeepSeek PP2 prompt or reply context")
         if -(-(len(stream.prompt) + stream.count) // BLOCK) > self.capacity.pages:
@@ -72,7 +75,27 @@ class PipelineD0Decoder:
             raise
 
     def live(self) -> int:
-        return len(self.streams)
+        return len(self._active)
+
+    @property
+    def streams(self):
+        """Decode lanes, disjoint from prefill on the scheduler worker."""
+        return {slot: stream for slot, stream in self._active.copy().items() if stream.out}
+
+    @property
+    def filling(self):
+        return tuple(stream for stream in self._active.copy().values() if not stream.out)
+
+    def kv_usage(self):
+        pool = self.capacity.pages * BLOCK
+        reserved = self._pages * BLOCK
+        free = pool - reserved
+        available = free if self.live() < self.capacity.slots else 0
+        return {"pool_tokens": pool, "reserved_tokens": reserved, "free_tokens": free,
+                "available_tokens": available, "max_request_tokens": min(self.request_context, available)}
+
+    def usage(self):
+        return {"kv": self.kv_usage()}
 
     def admit(self, stream: Stream) -> None:
         self._check()
@@ -80,12 +103,12 @@ class PipelineD0Decoder:
         pages = -(-capacity // BLOCK)
         if self.live() >= self.capacity.slots or self._pages + pages > self.capacity.pages:
             raise NoRoom("DeepSeek PP2 is waiting for a slot or its full KV page grant")
-        slot = next(i for i in range(self.capacity.slots) if i not in self.streams)
+        slot = next(i for i in range(self.capacity.slots) if i not in self._active)
         lane = _Lane(pages)
         # Keep the claim before ATTACH: an exception may leave rank-local
         # pages or a reset in progress even if rank zero got no handle.
         stream.sid, stream.st = slot, lane
-        self.streams[slot] = stream
+        self._active[slot] = stream
         self._pages += pages
         lane.handle = self._command(self.dispatch.attach, slot, capacity)
 
@@ -114,7 +137,7 @@ class PipelineD0Decoder:
     def round(self):
         self._check()
         generating, filling = [], []
-        for stream in self.streams.values():
+        for stream in self._active.values():
             # FIFO owns one output window even for a round with an
             # intermediate chunk. This decoder spends it only if it emits.
             if not stream.done and stream.production_budget:
@@ -129,7 +152,7 @@ class PipelineD0Decoder:
             stream = min(filling, key=lambda s: (s.sid - self._next_fill) % self.capacity.slots)
             self._prefill(stream)
             self._next_fill = (stream.sid + 1) % self.capacity.slots
-        return [s for s in self.streams.values() if s.done]
+        return [s for s in self._active.values() if s.done]
 
     def cancel(self, streams):
         self._check()
@@ -149,7 +172,7 @@ class PipelineD0Decoder:
         for stream in streams:
             lane = stream.st
             self._command(self.dispatch.detach, lane.handle)
-            del self.streams[stream.sid]
+            del self._active[stream.sid]
             self._pages -= lane.pages
             stream.st = None
 
@@ -158,14 +181,14 @@ class PipelineD0Decoder:
         # failure. When poisoned, leave requests, grants and handles owned
         # so Scheduler.close cannot report successful backend retirement.
         self._check()
-        streams = list(self.streams.values())
+        streams = list(self._active.values())
         self.finish(streams)
         return streams
 
     def retention_boundary(self, *, idle, needs_slot, shutdown):
         if shutdown and not self.stopped:
             self._check()
-            if self.streams or self._pages:
+            if self._active or self._pages:
                 raise RuntimeError("DeepSeek PP2 STOP requires an empty live page ledger")
             self._command(self.dispatch.stop)
             self.stopped = True

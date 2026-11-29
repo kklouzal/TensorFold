@@ -202,3 +202,34 @@ on all eight ranks in both arms. Schedules may differ in admission order,
 batch widths and prefill/decode order. An ID or selected score mismatch is
 preserved in the comparison and both raw transcripts. This witness makes
 no throughput or perplexity claim.
+
+### Private loopback HTTP witness
+
+`local_pipeline_http.py` binds stock CUDA App and Server on `127.0.0.1`.
+It uses the same immutable checkpoint and frozen matrix inputs as the
+batch actors with flags `--plan`, `--plan-sha256`, `--corpus`, `--tokenizer`
+and `--model`. Use `--describe` for a model-bound no-device preflight.
+A native visit also requires three free consecutive rendezvous ports
+starting at `--port`, a separate `--http-port`, a fresh absolute `--out`
+directory, the same source and image isolation, and exclusive eight-GPU
+ownership. The endpoint model ID is `deepseek-v4.1-flash`.
+
+The pool funds 32 independent 8,704-token maximum requests. Each reserves
+136 pages for 8,192 prompt tokens and 512 reply tokens, with 4,352 pages on
+each rank. The public context and reply default are 8,704 and 512. The
+configured target context, which defaults to 1,048,576, appears separately
+in the capacity plan. The App owns the single 32-request limit shared by
+FIFO. The Server has 33 connection slots, leaving one for status alongside
+32 generation clients. The route accepts the existing plain-text
+completion and chat inputs with target-only sampling.
+
+The witness writes `ready.json` after all ranks have their dispatchers and
+the loopback listener is bound. Verify the listener with the normal HTTP
+readiness probe before sending requests. The cohort owner sends SIGTERM
+to the rank-zero listener PID from that record, in its process namespace,
+when the workload has finished. The stock HTTP drain retires handlers,
+then the scheduler drains and sends STOP to the seven followers. The
+parent watchdog is 900 seconds and contains a cohort that fails to stop.
+A clean visit writes eight rank receipts and an atomic retirement verdict.
+The verdict does not attest that external requests were issued or completed.
+Capture request and quality receipts through a separate HTTP client.
