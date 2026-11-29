@@ -370,8 +370,8 @@ class PipelineWindowRollback:
             self.poison()
             raise
 
-    def retire(self) -> bool:
-        """Release the local Step and counts after restoration completes; false while work remains."""
+    def commit_complete(self) -> bool:
+        """Query local restore completion while retaining the pending block and all buffers."""
         self._require_live()
         if self._counts is None:
             raise RuntimeError("PP2 window retirement requires a submitted commit")
@@ -381,6 +381,12 @@ class PipelineWindowRollback:
         except BaseException:
             self.poison()
             raise
+        return True
+
+    def retire(self) -> bool:
+        """Release the local Step and counts after restoration completes; false while work remains."""
+        if not self.commit_complete():
+            return False
         self._step = self._counts = self._stream = None
         self._sizes = ()
         return True
