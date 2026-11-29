@@ -211,6 +211,12 @@ prompt reserve and ordinary graph policy. Leave both variables unset for the
 stock five-width catalogue or fixed-depth calibration. Native qualification is
 pending.
 
+For the private three-width allocator comparison, set
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARED_POOL=1` on the shared arm and leave it
+unset on the private arm. Both arms require the three-width setting and use
+the 504 MiB draft allowance. The comparison keeps the same KV plan so changes
+in graph residency can be measured before a lower allowance is evaluated.
+
 For fixed-depth calibration, replace `--mtp-drafts 5` with
 `--dspark-fixed-depth N` for `N` from 1 through 5. The verifier funds up to five
 streams per vector and limits the vector to 12 target rows, including one

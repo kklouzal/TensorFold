@@ -74,6 +74,7 @@ DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
 DRAFT_THREE_LANES_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_THREE_LANES"
 DRAFT_FOUR_LANES_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FOUR_LANES"
+DRAFT_SHARED_POOL_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARED_POOL"
 
 
 def _draft_catalogue(
@@ -176,6 +177,7 @@ class DS41Engine:
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
         draft_width_env = (os.environ.get(DRAFT_THREE_LANES_ENV), os.environ.get(DRAFT_FOUR_LANES_ENV))
+        draft_shared_pool_env = os.environ.get(DRAFT_SHARED_POOL_ENV)
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
@@ -200,10 +202,12 @@ class DS41Engine:
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, draft_width_env=draft_width_env,
+                       draft_shared_pool_env=draft_shared_pool_env,
                        kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes)
         if (expert_placement is None and expert_balance_state is None
-                and not (w576_fp32 or sp_fp32 or full_windows_auto or draft_width_env != (None, None))):
+                and not (w576_fp32 or sp_fp32 or full_windows_auto or draft_width_env != (None, None)
+                         or draft_shared_pool_env is not None)):
             self._initialize(model_dir, startup=None, **options)
             return
 
@@ -221,7 +225,7 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
-                    draft_width_env, kv_persist_dir, kv_persist_max_bytes, startup):
+                    draft_width_env, draft_shared_pool_env, kv_persist_dir, kv_persist_max_bytes, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -268,6 +272,9 @@ class DS41Engine:
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
         draft_shapes, catalogue_error = _draft_catalogue(dspark_fixed_depth, *draft_width_env)
         draft_width_override = draft_width_env != (None, None)
+        shared_pool = draft_shared_pool_env == "1"
+        invalid_shared_pool = (draft_shared_pool_env not in (None, "1")
+                               or shared_pool and draft_shapes != DRAFT_SHAPES[:3])
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -292,16 +299,21 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, len(draft_shapes)]
+            # An invalid pool option still joins agreement before either arm can capture.
+            pool_mode = -1 if invalid_shared_pool else int(shared_pool)
+            settings = [etp, int(expert_placement is not None), mode, pool_mode,
+                        dspark_fixed_depth or 0, len(draft_shapes)]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement, experimental math and draft catalogue")
+                                 "ETP degree, expert placement, experimental math, draft catalogue and graph pool")
             del local, agreed
         if catalogue_error is not None:
             raise ValueError(catalogue_error)
+        if invalid_shared_pool:
+            raise ValueError(f"{DRAFT_SHARED_POOL_ENV} only accepts 1 with the adaptive three-width catalogue")
         if draft_width_override and not (serve and etp == W.ETP and full_windows_auto and draft_root is not None
                                          and slots == MAX_STREAMS and self.context == 1_048_576):
             raise ValueError("experimental DSpark width cap requires ETP4 native 1M with 32 requested lanes")
@@ -684,7 +696,7 @@ class DS41Engine:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes)
+                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes, shared_pool=shared_pool)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
@@ -1360,7 +1372,8 @@ class DS41Engine:
     def _capture_draft_graphs(self, prompt_reserve, *, before=None, state=0):
         import torch
 
-        if before is None:
+        recapture = before is None
+        if recapture:
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
             before = torch.cuda.mem_get_info()[0]
@@ -1372,6 +1385,11 @@ class DS41Engine:
         # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
         # counts both, as the decode-graph check does.
         spare = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+        if self._draft_verify.bucket == 3 and self._draft_verify.depth == 5:
+            phase = "recapture" if recapture else "startup"
+            pool = "shared" if self._draft_verify.shared_pool else "private"
+            print(f"[tensorfold] DeepSeek DSpark rank {self.rank}: {phase} pool={pool} used_bytes={used} "
+                  f"allowance_bytes={self._draft_graph_budget} prompt_spare_bytes={spare}", flush=True)
         if used > self._draft_graph_budget or spare < prompt_reserve:
             raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
                                f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "

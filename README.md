@@ -1708,7 +1708,8 @@ rest decode ordinarily. A stream that decoded ordinarily drafts again when it
 regains a seat, with a restarted draft window. `/v1/stats` reports accepted
 draft counts per vector width. The eight-GPU measurement of this policy is
 pending. The [three- and four-width diagnostics](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context)
-test narrower verify vectors with the same depths at each retained width.
+test narrower verify vectors with the same depths at each retained width. The
+three-width diagnostic also supports a matched-budget graph allocator comparison.
 The eight-V100 vision deployment
 funded seven native-context lanes and passed a 25-image API smoke test with one
 shared context budget for image, text and reply tokens.

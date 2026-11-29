@@ -250,7 +250,7 @@ class FixedVerifyOwner:
     state. A failed CUDA submission poisons the cohort.
     """
 
-    def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = ()):
+    def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = (), shared_pool: bool = False):
         self.shape = shape
         self.shapes = (*narrower, shape)
         if any(not s.depth for s in self.shapes):
@@ -261,6 +261,7 @@ class FixedVerifyOwner:
                                 or s.index_context != shape.index_context for s in narrower)):
             raise ValueError("DSpark catalogue requires consecutive widths and shared device state")
         self.bucket, self.head = shape.bucket, shape.head
+        self.shared_pool = shared_pool
         self.depth = max(s.depth for s in self.shapes)        # the deepest vector: draft room and context checks
         self.next_sequence = 0
         self.pending: tuple[int, tuple[int, ...]] | None = None
@@ -288,10 +289,11 @@ class FixedVerifyOwner:
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
+        pool = torch.cuda.graph_pool_handle() if self.shared_pool else None
         for shape in self.shapes:
-            # Serving can replay the widths in any order. Each graph owns
-            # its private temporary storage, while its inputs share owners.
-            shape.capture(torch.cuda.graph_pool_handle(), stream)
+            # Shapes borrow persistent state, never one another's captured output. The engine consumes
+            # each replay on the same stream and settles its cross-rank commit before the next vector.
+            shape.capture(pool if self.shared_pool else torch.cuda.graph_pool_handle(), stream)
         torch.cuda.synchronize()
 
     def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...]) -> VerifyOutput:

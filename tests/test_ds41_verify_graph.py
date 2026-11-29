@@ -289,6 +289,59 @@ def test_captured_shape_replays_changed_live_slots_and_commits_once():
         assert first.local_logits.data_ptr() == second.local_logits.data_ptr()
 
 
+@pytest.mark.parametrize("shared_pool", (False, True))
+def test_capture_pool_scope_survives_release_and_recapture(monkeypatch, shared_pool):
+    engine, head, spec, _ = owners(torch.device("cpu"))
+    shapes = tuple(SpecShape(engine, head, spec, width, depth, engine.context)
+                   for width, depth in ((1, 5), (2, 4), (3, 3)))
+    owner = FixedVerifyOwner(shapes[-1], narrower=shapes[:-1], shared_pool=shared_pool)
+    calls = []
+    monkeypatch.setattr(torch.cuda, "Stream", object)
+    monkeypatch.setattr(torch.cuda, "graph_pool_handle", object)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: calls.append("synchronized"))
+    for shape in shapes:
+        monkeypatch.setattr(shape, "capture", lambda pool, stream, width=shape.bucket: calls.append((width, pool, stream)))
+
+    owner.capture()
+    owner.release_graphs()
+    owner.capture()
+    old, new = calls[:3], calls[4:7]
+    assert calls[3] == calls[7] == "synchronized"
+    for generation in (old, new):
+        assert [width for width, _, _ in generation] == [1, 2, 3]
+        assert len({stream for _, _, stream in generation}) == 1
+        assert len({pool for _, pool, _ in generation}) == (1 if shared_pool else 3)
+    assert {pool for _, pool, _ in old}.isdisjoint(pool for _, pool, _ in new)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph required")
+@pytest.mark.parametrize("shared_pool", (False, True))
+def test_capture_pool_replays_nonmonotone_widths_after_recapture(shared_pool):
+    with torch.inference_mode():
+        device = torch.device("cuda", torch.cuda.current_device())
+        engine, head, spec, _ = owners(device)
+        shapes = tuple(SpecShape(engine, head, spec, width, depth, engine.context)
+                       for width, depth in ((1, 5), (2, 4), (3, 3)))
+        owner = FixedVerifyOwner(shapes[-1], narrower=shapes[:-1], shared_pool=shared_pool)
+        owner.capture()
+        for sequence, width in enumerate((3, 1, 2, 1, 3, 2, 1, 3, 2)):
+            if sequence == 6:
+                owner.release_graphs()
+                owner.capture()
+            slots = (0, 2, 3)[:width]
+            entries = tuple(VerifyEntry(slot, sequence + 10, 17 + 11 * i) for i, slot in enumerate(slots))
+            output = owner.verify_batch(sequence, entries)
+            shape = shapes[width - 1]
+            ids = torch.tensor([entry.anchor for entry in entries])[:, None] + torch.arange(shape.rows)
+            positions = torch.tensor([entry.position for entry in entries])[:, None] + torch.arange(shape.rows)
+            logits = torch.stack((ids, positions, ids + positions), 2).flatten(0, 1).float()
+            assert torch.equal(output.local_logits.cpu(), logits)
+            assert torch.equal(output.drafts.cpu(), ids[:, 1:])
+            assert torch.equal(output.compact[0, :, 0].cpu(), logits[:, 2])
+            owner.commit_batch(sequence, tuple((slot, 1) for slot in slots))
+            del output
+
+
 @pytest.mark.parametrize("active", (1, 2, 3))
 def test_fixed_vector_owner_settles_once_and_omits_scratch_from_commit(active):
     engine, head, spec, events = owners(torch.device("cpu"))
@@ -884,26 +937,34 @@ def test_adaptive_width_cap_preserves_narrow_depths_and_spills_the_next_stream(t
     assert [entry for _, entry in ready] == list(range(1, count + 1)) and not ordinary and not cancelled
 
 
-@pytest.mark.parametrize(("three", "four", "depth", "local", "peer", "message"), [
-    (None, None, None, (0, 5), (0, 5), "after rank agreement"),
-    ("1", None, None, (0, 3), (0, 3), "after rank agreement"),
-    (None, "1", None, (0, 4), (0, 4), "after rank agreement"),
-    ("1", None, None, (0, 3), (0, 4), "ranks must agree"),
-    ("1", None, None, (0, 3), (3, 3), "ranks must agree"),
-    (None, "1", None, (0, 4), (2, 4), "ranks must agree"),
-    ("1", "1", None, (0, 0), (0, 0), "mutually exclusive"),
-    ("1", "0", None, (0, 0), (0, 4), "ranks must agree"),
-    ("0", None, None, (0, 0), (0, 0), "only accepts 1"),
-    (None, "1", 2, (2, 0), (2, 0), "adaptive depth schedule"),
+@pytest.mark.parametrize(("three", "four", "shared", "depth", "local", "peer", "message"), [
+    (None, None, None, None, (0, 0, 5), (0, 0, 5), "after rank agreement"),
+    ("1", None, None, None, (0, 0, 3), (0, 0, 3), "after rank agreement"),
+    ("1", None, "1", None, (1, 0, 3), (1, 0, 3), "after rank agreement"),
+    ("1", None, "1", None, (1, 0, 3), (0, 0, 3), "ranks must agree"),
+    ("1", None, "0", None, (-1, 0, 3), (1, 0, 3), "ranks must agree"),
+    ("1", None, "0", None, (-1, 0, 3), (-1, 0, 3), "only accepts 1"),
+    (None, None, "1", None, (-1, 0, 5), (-1, 0, 5), "three-width catalogue"),
+    (None, "1", "1", None, (-1, 0, 4), (-1, 0, 4), "three-width catalogue"),
+    (None, None, "1", 3, (-1, 3, 3), (-1, 3, 3), "three-width catalogue"),
+    (None, "1", None, None, (0, 0, 4), (0, 0, 4), "after rank agreement"),
+    ("1", None, None, None, (0, 0, 3), (0, 0, 4), "ranks must agree"),
+    ("1", None, None, None, (0, 0, 3), (0, 3, 3), "ranks must agree"),
+    (None, "1", None, None, (0, 0, 4), (0, 2, 4), "ranks must agree"),
+    ("1", "1", None, None, (0, 0, 0), (0, 0, 0), "mutually exclusive"),
+    ("1", "0", None, None, (0, 0, 0), (0, 0, 4), "ranks must agree"),
+    ("0", None, None, None, (0, 0, 0), (0, 0, 0), "only accepts 1"),
+    (None, "1", None, 2, (0, 2, 0), (0, 2, 0), "adaptive depth schedule"),
 ])
 def test_native_draft_width_cap_agrees_on_catalogue_before_capture(
-        monkeypatch, tmp_path, three, four, depth, local, peer, message):
+        monkeypatch, tmp_path, three, four, shared, depth, local, peer, message):
     from tensorfold import checkpoint_metadata
     from tensorfold.cuda import comm, small_gather
     from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
     from tensorfold.families.deepseek_v4.cuda import collectives, engine, startup, weights
 
-    for name, value in ((engine.DRAFT_THREE_LANES_ENV, three), (engine.DRAFT_FOUR_LANES_ENV, four)):
+    for name, value in ((engine.DRAFT_THREE_LANES_ENV, three), (engine.DRAFT_FOUR_LANES_ENV, four),
+                        ("TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARED_POOL", shared)):
         if value is None:
             monkeypatch.delenv(name, raising=False)
         else:
@@ -922,10 +983,10 @@ def test_native_draft_width_cap_agrees_on_catalogue_before_capture(
     gathered = []
 
     def all_gather(send, receive):
-        gathered.append(tuple(send[-2:].tolist()))
+        gathered.append(tuple(send[-3:].tolist()))
         ranks = receive.view(8, len(send))
         ranks.copy_(send)
-        ranks[0, -2:] = torch.tensor(peer, dtype=send.dtype)
+        ranks[0, -3:] = torch.tensor(peer, dtype=send.dtype)
 
     def reached_collectives(_):
         raise ValueError("after rank agreement")
