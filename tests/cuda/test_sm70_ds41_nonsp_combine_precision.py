@@ -48,6 +48,11 @@ def pad_routes(inverse, valid, tokens):
     return result
 
 
+def join_gate_up_slices(projections):
+    """Reassemble logical gate and up columns independently of the ETP width."""
+    return torch.cat([part.reshape(2, -1) for part in projections], dim=1).flatten()
+
+
 def first_difference(first, second):
     assert first.shape == second.shape
     delta = first.float() - second.float()
@@ -116,6 +121,9 @@ def test_ordered_route_sum_and_short_padding_preserve_live_rows():
     assert padded.shape == (SP_MIN * TOP,) and torch.equal(padded[:12], indices)
     assert torch.all(padded[12:] == len(down))
     assert first_difference(value.half(), value)["first_index"] == (0, 0)
+    projection = torch.arange(8)
+    slices = [projection[[0, 1, 4, 5]], projection[[2, 3, 6, 7]]]
+    assert torch.equal(join_gate_up_slices(slices), join_gate_up_slices([projection]))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0)
@@ -175,7 +183,7 @@ def test_nonsp_grouped_route_combine_emission_precision(monkeypatch, down_kind, 
         assert {item["first_route"] for item in local} == {local[0]["first_route"]}
         if scoped:
             assert local[0]["first_route"] == scoped[4][0]
-        scoped[etp] = local[0]["first_route"], torch.cat(gate_up), torch.cat(hidden), total_stock, total_exact
+        scoped[etp] = (local[0]["first_route"], join_gate_up_slices(gate_up), torch.cat(hidden), total_stock, total_exact)
         report["lanes"][etp] = {"local": local, "lane_fold_then_half": first_difference(
             total_stock.half(), total_exact.half())}
         del workspace
