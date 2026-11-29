@@ -97,6 +97,53 @@ def bind_model_tokenizer(model, expected_sha256):
     return digest
 
 
+def model_context_receipt(model, context, expected_tokenizer):
+    from tensorfold.checkpoint_metadata import read_config
+
+    config = model / "config.json"
+    if not os.statvfs(config).f_flag & os.ST_RDONLY:
+        raise ValueError("native PP2 batch requires an immutable model context configuration")
+    _, rope = actor.context_profile(read_config(model), context)
+    return {"model_config_sha256": actor.digest(config),
+            "model_tokenizer_sha256": bind_model_tokenizer(model, expected_tokenizer),
+            "model_context_limit": rope.context_limit, "rope_factor": rope.factor}
+
+
+def planned_state(context, slots, output_tokens, stage):
+    from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import C_DIM, ROTOR_ROW
+    from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import RING
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    pages = -(-(actor.PROMPT_ROWS + output_tokens) // BLOCK) * slots
+    rope = {"shape": [16385, 64], "dtype": "torch.float32", "bytes": 16385 * 64 * 4}
+    physical = slots + 1
+    return {"context": context, "index_context": context, "max_prompt_rows": actor.PROMPT_ROWS,
+            "physical_slots": physical, "page_tokens": BLOCK,
+            "packed_pool_bytes": pages * (32640 if stage == 0 else 21760),
+            "window_ring_bytes": 20 * physical * RING * ROTOR_ROW,
+            "window_rope": rope, "compressed_rope": rope,
+            "engram_context": context if stage == 0 else None,
+            "engram_history_bytes": physical * 4 * 8 if stage == 0 else 0,
+            "c2_partial_bytes": 3 * physical * 2 * C_DIM * 4 if stage == 0 else 0,
+            "c2_committed_bytes": 3 * physical * 8 if stage == 0 else 0}
+
+
+def state_receipt(target):
+    def tensor_geometry(table):
+        return {"shape": list(table.shape), "dtype": str(table.dtype), "bytes": table.nbytes}
+
+    history = target.hash_state
+    return {"context": target.context, "index_context": target.index_context, "max_prompt_rows": target.max_tokens,
+            "physical_slots": target.slots, "page_tokens": target.pool.layout.block_size,
+            "packed_pool_bytes": target.pool.cache.nbytes,
+            "window_ring_bytes": sum(ring.nbytes for ring in target.pool.rings if ring is not None),
+            "window_rope": tensor_geometry(target.window_rope), "compressed_rope": tensor_geometry(target.compressed_rope),
+            "engram_context": None if history is None else history.max_context,
+            "engram_history_bytes": 0 if history is None else history.history.nbytes,
+            "c2_partial_bytes": sum(state.partial.nbytes for state in target.c2.values()),
+            "c2_committed_bytes": sum(state.committed.nbytes for state in target.c2.values())}
+
+
 def prompt_frames(lanes):
     return tuple(actor.Frame(f"prefill-{slot}", ((slot, 0, actor.PROMPT_ROWS),), lane.ids,
                              ((actor.PROMPT_ROWS - 1, None),)) for slot, lane in enumerate(lanes))
@@ -111,6 +158,10 @@ def decode_frame(previous, position):
 def add_trace(digest, sequence, frame_bytes):
     digest.update(struct.pack("<II", sequence, len(frame_bytes)))
     digest.update(frame_bytes)
+
+
+def context_trace(context, trace_sha256):
+    return sha256(context.to_bytes(4, "little") + bytes.fromhex(trace_sha256)).hexdigest()
 
 
 def next_ids(world, fence, prefix, step, choices, slots):
@@ -191,7 +242,9 @@ def execute_batch(rank, target, stage, world, fence, owners, namespace, lanes, o
             selected_scores.append(tuple(choice.score for choice in choices))
     decode.close()
     del owners["decode"]
-    return {"tokens": tokens, "trace_sha256": trace.hexdigest(), "committed_input_frontiers": progress,
+    trace_sha256 = trace.hexdigest()
+    return {"tokens": tokens, "trace_sha256": trace_sha256,
+            "context_trace_sha256": context_trace(target.context, trace_sha256), "committed_input_frontiers": progress,
             "selected_scores": selected_scores if rank == 0 else None}
 
 
@@ -214,7 +267,9 @@ def worker(rank, args, out, lanes, fence, namespace):
             capacities = (actor.PROMPT_ROWS + args.output_tokens,) * len(lanes)
             torch.cuda.reset_peak_memory_stats(world.device)
             target, report = actor.build_target(rank, args.model, args.etp, world, stage, local, owners,
-                                                "pp2-batch", capacities=capacities)
+                                                "pp2-batch", capacities=capacities, context=args.context)
+            report["state"] = state_receipt(target)
+            report["model_config_sha256"] = actor.digest(args.model / "config.json")
             report["ready_free_bytes"] = torch.cuda.mem_get_info(world.device)[0]
             report.update(execute_batch(rank, target, stage, world, fence, owners, namespace, lanes,
                                         args.output_tokens, args.top_p))
@@ -251,7 +306,7 @@ def worker(rank, args, out, lanes, fence, namespace):
     actor.write(out / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), **report})
 
 
-def compare(records, lanes, output_tokens, degree):
+def compare(records, lanes, output_tokens, degree, *, context=actor.CONTEXT, model_binding=None):
     count = len(lanes)
     if ([r["rank"] for r in records] != list(range(8)) or len({r["pid"] for r in records}) != 8
             or len({r["checkpoint"] for r in records}) != 1):
@@ -273,6 +328,7 @@ def compare(records, lanes, output_tokens, degree):
         frame = decode_frame(tuple(previous), actor.PROMPT_ROWS + i)
         add_trace(trace, count + i, actor.logical_frame(frame))
     expected_trace = trace.hexdigest()
+    bound_trace = context_trace(context, expected_trace)
     grant_size = -(-(actor.PROMPT_ROWS + output_tokens) // 64)
     pages = grant_size * count
     frontiers = [actor.PROMPT_ROWS + output_tokens - 1] * count
@@ -281,18 +337,25 @@ def compare(records, lanes, output_tokens, degree):
         first = 0 if rank < 4 else 20
         sources = {"2": 2, "8": 2, "14": 2} if rank < 4 else {"20": 1}
         grants = record["slot_grants"]
+        rope = record["model"]["rope"]
+        wrong_model = model_binding is not None and (rope["context_limit"] != model_binding["model_context_limit"]
+                                                      or rope["factor"] != model_binding["rope_factor"]
+                                                      or record["model_config_sha256"] != model_binding["model_config_sha256"])
         if (any(record[key] != reference[key] for key in ("source_sha256", "model", "checkpoint_files"))
                 or record["pages_retired"] is not True or record["owned_layers"] != list(range(first, first + 20))
                 or record["engram_owner"] is not (rank < 4) or record["local_experts"] != 384 * degree // 4
                 or record["compact_w576"] is not (degree == 4)
                 or record["page_bytes"] != (32640 if rank < 4 else 21760) or record["pages"] != pages
                 or record["sources"] != sources
+                or record["state"] != planned_state(context, count, output_tokens, rank // 4)
+                or rope["context_limit"] < context or wrong_model
                 or len(grants) != count or any(len(row) != grant_size for row in grants)
                 or any(type(page) is not int or not 0 <= page < pages for row in grants for page in row)
                 or len({page for row in grants for page in row}) != pages):
             raise ValueError("PP2 batch changed stage ownership or retired incompletely")
         if ({name: (value["path"], value["sha256"]) for name, value in record["native"].items()} != native
                 or record["tokens"] != tokens or record["trace_sha256"] != expected_trace
+                or record["context_trace_sha256"] != bound_trace
                 or record["committed_input_frontiers"] != frontiers or (record["selected_scores"] is not None) != (rank == 0)):
             raise ValueError("PP2 batch trace or committed frontier disagrees across ranks")
     outputs = []
@@ -300,7 +363,8 @@ def compare(records, lanes, output_tokens, degree):
         ids = [row[slot] for row in tokens]
         outputs.append({"key": lane.key, "generated_ids": ids, "generated_sha256": token_digest(ids),
                         "scores": [row[slot] for row in scores]})
-    return {"checkpoint": reference["checkpoint"], "trace_sha256": expected_trace, "all_ranks_retired": True,
+    return {"checkpoint": reference["checkpoint"], "trace_sha256": expected_trace, "context_trace_sha256": bound_trace,
+            "target_context": context, "all_ranks_retired": True,
             "committed_input_frontiers": frontiers, "outputs": outputs}
 
 
@@ -326,6 +390,8 @@ def main():
     parser.add_argument("--output-tokens", type=int, default=16)
     parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4)
+    parser.add_argument("--context", type=int, choices=(actor.CONTEXT, actor.FULL_CONTEXT), default=actor.CONTEXT,
+                        help="configure target context without changing the frozen 8192-token prompt")
     parser.add_argument("--describe", action="store_true")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
@@ -336,9 +402,18 @@ def main():
     lanes, identities = frozen_cell(args)
     plan = {**identities, "concurrency": args.concurrency, "mode": args.mode, "repeat": args.repeat,
             "target_etp": args.etp, "output_tokens": args.output_tokens, "sampled_top_p": args.top_p,
+            "target_context": args.context,
+            "planned_rank_state_by_stage": [planned_state(args.context, args.concurrency, args.output_tokens, stage)
+                                            for stage in (0, 1)],
+            "full_decode_fp32_score_plane_bytes_by_stage": [args.concurrency * args.context // ratio * 4
+                                                            for ratio in (2, 1)],
             "prompt_rows": actor.PROMPT_ROWS, "prompt_batching": "serial whole 8K prompts, grouped eager decode",
             "lanes": [{"key": lane.key, "rows": len(lane.ids), "token_sha256": token_digest(lane.ids), "seed": lane.seed}
                       for lane in lanes]}
+    model_binding = (model_context_receipt(args.model, args.context, identities["tokenizer_sha256"])
+                     if args.model is not None else None)
+    if model_binding is not None:
+        plan.update(model_binding)
     if args.describe:
         print(json.dumps(plan, sort_keys=True))
         return
@@ -348,8 +423,6 @@ def main():
             or args.out.parent.resolve(strict=True) != args.out.parent or os.path.lexists(args.out)
             or any(not os.statvfs(path).f_flag & os.ST_RDONLY for path in (args.model, args.model / "config.json"))):
         parser.error("native batch requires native CUDA, fresh output and immutable checkpoint mounts")
-    plan["model_tokenizer_sha256"] = bind_model_tokenizer(args.model, identities["tokenizer_sha256"])
-
     import torch
 
     raw, topology = actor.hardware()
@@ -365,7 +438,7 @@ def main():
     if actor.hardware() != (raw, topology):
         raise RuntimeError("GPU roster, topology or power cap changed during native batch")
     records = [json.loads((args.out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
-    report = compare(records, lanes, args.output_tokens, args.etp)
+    report = compare(records, lanes, args.output_tokens, args.etp, context=args.context, model_binding=model_binding)
     report.update({"input_plan": plan, "actor_sha256": actor.digest(Path(actor.__file__)),
                    "witness_sha256": actor.digest(Path(__file__)), "torch": str(torch.__version__),
                    "torch_git": torch.version.git_version, "cuda": torch.version.cuda})

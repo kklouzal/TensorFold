@@ -21,6 +21,7 @@ from uuid import UUID
 
 VOCAB = 129280
 CONTEXT = 131072
+FULL_CONTEXT = 1048576
 PROMPT_ROWS = 8192
 SHORT = 33
 FORCED = 4
@@ -190,11 +191,22 @@ def handoff(world, target, step, boundary=None):
     return received, wire_receipt(packet, rank)
 
 
-def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *, capacities=None):
+def context_profile(raw, context):
+    from tensorfold.families.deepseek_v4.cuda.weights import Geometry
+
+    geometry = Geometry.from_config(raw)
+    rope = geometry.rope_parameters()
+    if geometry.vocab != VOCAB or rope.context_limit < context:
+        raise ValueError("unexpected ETP diagnostic checkpoint/RoPE profile for the requested context")
+    return geometry, rope
+
+
+def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *, capacities=None, context=CONTEXT):
     if capacities is None:
         capacities = (PROMPT_ROWS + FORCED, SHORT + FORCED)
-    if (type(capacities) is not tuple or not 0 < len(capacities) <= 32
-            or any(type(tokens) is not int or not 0 < tokens <= CONTEXT for tokens in capacities)):
+    if (type(context) is not int or context not in (CONTEXT, FULL_CONTEXT)
+            or type(capacities) is not tuple or not 0 < len(capacities) <= 32
+            or any(type(tokens) is not int or not 0 < tokens <= context for tokens in capacities)):
         raise ValueError("native PP2 target requires bounded live-slot capacities")
     import torch
 
@@ -207,10 +219,7 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *,
     from tensorfold.families.deepseek_v4.cuda.target import BLOCK, Target
 
     raw = read_config(model)
-    geometry = weights.Geometry.from_config(raw)
-    rope = geometry.rope_parameters()
-    if geometry.vocab != VOCAB or rope.context_limit < CONTEXT:
-        raise ValueError("unexpected ETP diagnostic checkpoint/RoPE profile")
+    geometry, rope = context_profile(raw, context)
     dev = world.device
     with_files = weights.Shards(model / (raw.get("gguf_file") or raw["gguf_entrypoint"]),
                                  model / raw["engram_file"], bind_files=True)
@@ -219,11 +228,11 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *,
     if any(not os.statvfs(path).f_flag & os.ST_RDONLY for path, *_ in checkpoint_files):
         raise ValueError("the GGUF and Engram mounts must be read-only")
     facts = placement_identity(checkpoint_files, raw)
-    token = torch.tensor(list(bytes.fromhex(facts)), dtype=torch.uint8, device=dev)
+    token = torch.tensor(list(bytes.fromhex(facts) + context.to_bytes(4, "little")), dtype=torch.uint8, device=dev)
     agree = torch.empty((8, token.numel()), dtype=torch.uint8, device=dev)
     world.all_gather(token, agree)
     if not torch.equal(agree, token.expand_as(agree)):
-        raise ValueError("checkpoint identity differs between ranks")
+        raise ValueError("checkpoint identity or configured context differs between ranks")
     tp = 8 if stage is None else 4
     local = rank % tp
     memory_owner = None
@@ -246,7 +255,7 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *,
     lattice = ds41_lattice_moe.Workspace(dev, **lattice_kwargs)
     pages = sum(-(-capacity // BLOCK) for capacity in capacities)
     target = Target(loaded, collectives.Collectives(stage_comm), slots=len(capacities) + 1, pages=pages,
-                    max_tokens=PROMPT_ROWS, context=CONTEXT, engram=memory_owner, device=dev,
+                    max_tokens=PROMPT_ROWS, context=context, engram=memory_owner, device=dev,
                     lattice=lattice, rope=rope, layout=layout)
     for slot, capacity in enumerate(capacities):
         target.pool.attach(slot, capacity)
@@ -273,7 +282,8 @@ def step_for(target, frame, progress):
     dev = target.device
     offsets, positions, token_req, slots, pages, prefill, decode = [0], [], [], [], [], [], []
     for request, (slot, start, count) in enumerate(frame.entries):
-        if start != progress[slot] or count <= 0 or start + count > 64 * len(target.pool.owned[slot]):
+        if (start != progress[slot] or count <= 0
+                or start + count > min(target.context, 64 * len(target.pool.owned[slot]))):
             raise ValueError("forcing a noncausal frame or an unowned KV row")
         end = start + count
         positions.extend(range(start, end))
