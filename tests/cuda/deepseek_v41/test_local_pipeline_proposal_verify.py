@@ -53,6 +53,39 @@ def test_exchange_refuses_disagreement_before_using_rank_receipts():
         witness.exchange_tokens(world, fence, "draft", (4, 5, 6, 7), None, 1, 2)
 
 
+@pytest.mark.parametrize("changed", [None, "loaded identity", "shard incarnation"])
+def test_stage_one_ft_reader_checks_loaded_identity_and_file_incarnation(monkeypatch, changed):
+    from tensorfold.families.deepseek_v4.cuda import dspark_weights as dw
+    from tensorfold.families.deepseek_v4.cuda.weights import LocalPipelineStage
+
+    stage = LocalPipelineStage(1)
+    target = SimpleNamespace(w=SimpleNamespace(rank=3, tp=4), g=SimpleNamespace(vocab=129280), device="test-device")
+    identity = "/fixture/ft:['one.safetensors']"
+    metadata = {"weights_identity": identity, "shards": [["/fixture/ft/one.safetensors", 1, 2, 3, 4, 5]]}
+    weights = SimpleNamespace(identity="other" if changed == "loaded identity" else identity)
+    seen = []
+
+    def load(root, geometry, **kwargs):
+        assert root == "/fixture" and geometry is target.g
+        assert kwargs == {"rank": 3, "world": 4, "vocab_first": 96960, "device": target.device, "stage": stage}
+        seen.append("load")
+        return weights
+
+    def check(root):
+        assert root == "/fixture" and seen == ["load"]
+        if changed == "shard incarnation":
+            return {**metadata, "shards": [["/fixture/ft/one.safetensors", 1, 6, 3, 4, 5]]}
+        return metadata
+
+    monkeypatch.setattr(dw, "load_ft", load)
+    monkeypatch.setattr(witness, "ft_metadata", check)
+    if changed is None:
+        assert witness.load_bound_ft("/fixture", target, stage, metadata) is weights
+    else:
+        with pytest.raises(ValueError, match="identity or file incarnation changed"):
+            witness.load_bound_ft("/fixture", target, stage, metadata)
+
+
 def test_native_prefix_uses_physical_tap_metadata_in_matching_slots(tmp_path, monkeypatch):
     from tensorfold.families.deepseek_v4.cuda import pipeline_decode
     from tensorfold.families.deepseek_v4.cuda.target import PipelineDraftOutput

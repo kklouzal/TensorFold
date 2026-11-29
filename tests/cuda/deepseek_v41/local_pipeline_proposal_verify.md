@@ -43,7 +43,9 @@ same-shape prefix and packed wire/logit bytes, and rederives each anchor and
 emitted token from complete independent vocabulary rows. The forced actor's
 window restoration and Engram/C2 ownership checks still apply. The accepted
 prefix replay may use a different lane shape, so its follow-up score
-differences are measured separately. The verdict retains actual FT shard
-identity, tap and ring hashes, candidate IDs and committed emitted IDs.
+differences are measured separately. Stage 1 checks the loaded FT identity
+and rechecks file incarnations before the first embedding exchange. The
+verdict retains the FT inventory, tap and ring hashes, candidate IDs and
+committed emitted IDs.
 This bounded witness leaves multi-round draft history and serving
 performance for subsequent gates.

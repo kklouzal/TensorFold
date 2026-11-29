@@ -87,8 +87,19 @@ def ft_metadata(root):
     if any(not os.statvfs(path).f_flag & os.ST_RDONLY for path in (*files, config, index)):
         raise ValueError("native proposal witness requires read-only FT mounts")
     return {"config_sha256": actor.digest(config), "index_sha256": actor.digest(index),
+            "weights_identity": f"{ck.directory}:{sorted({path.name for path in files})}",
             "shards": [[str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
                        for path in files for info in (path.stat(),)]}
+
+
+def load_bound_ft(draft, target, stage, metadata):
+    from tensorfold.families.deepseek_v4.cuda import dspark_weights as dw
+
+    weights = dw.load_ft(draft, target.g, rank=target.w.rank, world=target.w.tp,
+                         vocab_first=target.w.rank * (target.g.vocab // target.w.tp), device=target.device, stage=stage)
+    if weights.identity != metadata["weights_identity"] or ft_metadata(draft) != metadata:
+        raise ValueError("native PP2 FT identity or file incarnation changed during proposal loading")
+    return weights
 
 
 def width_grants(target, report, depth):
@@ -181,11 +192,7 @@ def propose(rank, out, target, report, stage, world, fence, owners, namespace, d
     owner = PipelineProposals(world, target, _namespace(namespace, "embed"), max_anchors=n,
                               max_frame_bytes=8192, timeout_s=240)
     owners["proposals"] = owner
-    weights = None
-    if stage.owns_output:
-        weights = dw.load_ft(draft, target.g, rank=target.w.rank, world=target.w.tp,
-                             vocab_first=target.w.rank * (target.g.vocab // target.w.tp), device=target.device,
-                             stage=stage)
+    weights = load_bound_ft(draft, target, stage, ft) if stage.owns_output else None
     owner.prepare(startup, weights)
     prefix, anchors, taps = native_prefix(rank, out, target, stage, world, fence, owners,
                                           _namespace(namespace, "prefix"), frame, owner.head, lane_policies)
@@ -202,6 +209,7 @@ def propose(rank, out, target, report, stage, world, fence, owners, namespace, d
         raise ValueError("same-layout and same-shape native DSpark proposal repeat differed")
     report["proposal"] = {"anchors": anchors, "ids": results[0], "same_shape_repeat_exact": True,
                           "ft": ft, "draft_weights_bytes": None if weights is None else weights.nbytes(),
+                          "draft_weights_identity": None if weights is None else weights.identity,
                           "prefix_taps": taps, "source_sha256": {module.__name__: actor.digest(Path(module.__file__))
                                                                 for module in (dw, pipeline_proposals)}}
     return prefix, anchors, results[0]
@@ -327,12 +335,13 @@ def compare(out, tape, depth, lanes, mode, degree, sampled_tokens):
                 or token_rows(trial["restore"]["emitted"], lanes, depth, exact=False) != emitted):
             raise ValueError("native PP2 proposal or committed feedback differs across ranks")
         if rank < 4:
-            if item["prefix_taps"] is not None or item["draft_weights_bytes"] is not None:
+            if any(item[key] is not None for key in ("prefix_taps", "draft_weights_bytes", "draft_weights_identity")):
                 raise ValueError("native PP2 input stage unexpectedly owned the draft head")
         elif (item["prefix_taps"] != taps or taps["rows"] != wanted_rows or taps["positions"] != wanted_positions
                 or any(not fullmatch(r"[0-9a-f]{64}", taps[key]) for key in ("taps_sha256", "ring_sha256"))
+                or item["draft_weights_identity"] != reference["ft"]["weights_identity"]
                 or type(item["draft_weights_bytes"]) is not int or item["draft_weights_bytes"] <= 0):
-            raise ValueError("native PP2 prefix tap and ring ownership receipts disagree")
+            raise ValueError("native PP2 draft identity, tap or ring ownership receipts disagree")
     prompt = prefix_frame(tape, lanes)
     packed = pack_frame(anchors, proposals, depth)
     accepted, continued, keep = accepted_frames(packed, emitted, tape)
