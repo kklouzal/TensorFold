@@ -192,7 +192,8 @@ def handoff(world, target, step, boundary=None, *, hash_wire=True, transfer_end=
                       "sha256": packet_sha(packet) if hash_wire else None}
 
 
-def build_target(rank, model, degree, world, stage, stage_comm, owners, *, expand_long_prefill=False):
+def build_target(rank, model, degree, world, stage, stage_comm, owners, *, expand_long_prefill=False,
+                 output_b_layer=None):
     import torch
 
     from tensorfold.checkpoint_metadata import read_config
@@ -232,6 +233,11 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, *, expan
         owners["engram"] = memory_owner
     loaded = weights.load(with_files, geometry, local, dev, stage=stage, expert_tensor_parallel_size=degree,
                           compact_expert_down=degree == 4)
+    parts = None
+    if output_b_layer is not None and stage is not None and stage.owns_input:
+        from local_pipeline_output_b import load_parts
+
+        parts = load_parts(with_files, loaded, output_b_layer, dev)
     with_files.verify_placement_files()
     with_files.close()
     del owners["files"]
@@ -256,7 +262,7 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, *, expan
                     "sources": sources, "pages": pages, "slot_grants": grants, "local_experts": len(loaded.local_experts),
                     "engram_owner": memory_owner is not None, "compact_w576": loaded.compact_expert_down,
                     "source_sha256": {module.__name__: digest(Path(module.__file__))
-                                      for module in (target_source, weights, collectives)}}
+                                      for module in (target_source, weights, collectives)}}, parts
 
 
 def step_for(target, frame, progress):
@@ -500,7 +506,7 @@ def overlap_profile_report(records):
 
 
 def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners, signals=None, *,
-            profile=False, expand_long_prefill=False):
+            profile=False, expand_long_prefill=False, output_b_layer=None):
     import torch
 
     baseline = stage is None
@@ -509,8 +515,11 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
     dev = world.device
     torch.cuda.reset_peak_memory_stats(dev)
     started = monotonic_ns()
-    target, report = build_target(rank, model, degree, world, stage, comm, owners,
-                                  expand_long_prefill=expand_long_prefill)
+    target, report, parts = build_target(rank, model, degree, world, stage, comm, owners,
+                                         expand_long_prefill=expand_long_prefill, output_b_layer=output_b_layer)
+    if parts is not None:
+        import local_pipeline_output_b as output_b
+
     ready = monotonic_ns()
     report["target_setup_ns"] = ready - started
     report["ready_free_bytes"] = torch.cuda.mem_get_info(dev)[0]
@@ -525,11 +534,14 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
             progress[slot] = 0
         step = step_for(target, frame, progress)
         logits_rows = torch.tensor([row for row, _ in frame.probes], dtype=torch.long, device=dev)
-        values = wire = None
+        values = wire = attribution = None
         if baseline:
             values = target.forward(step, logits_rows)
         elif stage.owns_input:
-            outgoing = target.forward_stage(step)
+            if parts is None:
+                outgoing = target.forward_stage(step)
+            else:
+                outgoing, attribution = output_b.capture(target, step, output_b_layer, parts, logits_rows)
             _, wire = handoff(world, target, step, outgoing, expand_long_prefill=expand_long_prefill)
             del outgoing
         else:
@@ -537,6 +549,10 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
             values = target.forward_stage(step, logits_rows, boundary=incoming)
             del incoming
         row = {"label": frame.label, "probes": frame.probes, "wire": wire}
+        if attribution is not None:
+            output_file = output_b.file_name(rank, output_b_layer, frame.label)
+            row["output_b"] = {"path": output_file, "probe_rows": [i for i, _ in frame.probes],
+                               "sha256": output_b.save(out / output_file, attribution)}
         if values is not None:
             expected = (len(frame.probes), VOCAB // (8 if baseline else 4))
             if values.shape != expected or values.dtype != torch.float32 or not bool(torch.isfinite(values).all()):
@@ -568,7 +584,8 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
     return report
 
 
-def worker(rank, model, degree, out, workload, port, fence, feedback, profile, compare_expanded=False):
+def worker(rank, model, degree, out, workload, port, fence, feedback, profile, compare_expanded=False,
+           output_b_layer=None):
     import torch
     from tensorfold.cleanup import raise_failures
     from tensorfold.cuda.comm import open_comm
@@ -599,7 +616,7 @@ def worker(rank, model, degree, out, workload, port, fence, feedback, profile, c
                     fence.wait()
                 results[arm] = execute(rank, model, degree, out, workload, world, local, stage, fence, ownership,
                                        None if feedback is None else feedback[rank % 4], profile=profile,
-                                       expand_long_prefill=arm == "pp2-expanded")
+                                       expand_long_prefill=arm == "pp2-expanded", output_b_layer=output_b_layer)
                 if "engram" in ownership:
                     ownership["engram"].close()
                     del ownership["engram"]
@@ -796,11 +813,15 @@ def main():
                         help="Separate CUDA event and host-credit visits after the native timing loop")
     parser.add_argument("--compare-expanded-long-prefill", action="store_true",
                         help="Compare deferred and expanded layer-19 boundaries for the 8192-token PP2 prompt")
+    parser.add_argument("--attribute-output-b-layer", type=int, choices=range(20), metavar="LAYER",
+                        help="record same-input TP4 output-B projection and its two TP8 groups in a stage-0 layer")
     args = parser.parse_args()
     if args.profile_two_cohort_overlap and not args.two_cohort_overlap:
         parser.error("--profile-two-cohort-overlap requires --two-cohort-overlap")
     if args.compare_expanded_long_prefill and (args.etp != 4 or args.two_cohort_overlap):
         parser.error("expanded long-prefill comparison requires serialized ETP4 PP2")
+    if args.attribute_output_b_layer is not None and (args.compare_expanded_long_prefill or args.two_cohort_overlap):
+        parser.error("output-B attribution requires the serialized TP8 and deferred PP2 tape")
     workload = frames(args.tape, args.tape_sha256)
     plan = describe(workload, args.etp)
     if args.two_cohort_overlap:
@@ -813,6 +834,9 @@ def main():
                                          "physical_rows_per_pair": PROMPT_ROWS // 4,
                                          "input_boundary_bytes_per_row": EXPANDED_ROW_BYTES,
                                          "qualifying_frames": ["prompt-8k"]}
+    if args.attribute_output_b_layer is not None:
+        plan["output_b_attribution"] = {"stage": 0, "layer": args.attribute_output_b_layer,
+                                        "timing_and_capacity_scope": "diagnostic only; auxiliary native projections"}
     if args.describe:
         print(json.dumps(plan, indent=2, sort_keys=True))
         return
@@ -834,13 +858,23 @@ def main():
     barrier = context.Barrier(8, timeout=300)
     feedback = tuple(tuple(context.Semaphore(0) for _ in range(2)) for _ in range(4)) if args.two_cohort_overlap else None
     torch.multiprocessing.spawn(worker, args=(args.model, args.etp, args.out, workload, args.port, barrier, feedback,
-                                               args.profile_two_cohort_overlap, args.compare_expanded_long_prefill),
+                                               args.profile_two_cohort_overlap, args.compare_expanded_long_prefill,
+                                               args.attribute_output_b_layer),
                                 nprocs=8)
     reduce = compare_long_prefill if args.compare_expanded_long_prefill else compare
     report = reduce(args.out, workload, args.etp)
     report.update({"etp": args.etp, "torch": str(torch.__version__), "torch_git": torch.version.git_version,
                    "cuda": torch.version.cuda, "tape_sha256": args.tape_sha256})
     write(args.out / "verdict.json", report)
+    if args.attribute_output_b_layer is not None:
+        import local_pipeline_output_b as attribution
+
+        records = [json.loads((args.out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
+        report = attribution.compare(args.out, workload, args.attribute_output_b_layer, records)
+        report["checkpoint"] = records[0]["pp2"]["checkpoint"]
+        report["tape_sha256"] = args.tape_sha256
+        report["source_sha256"] = {"actor": digest(Path(__file__)), "probe": digest(Path(attribution.__file__))}
+        write(args.out / "output-b-attribution.json", report)
     if args.two_cohort_overlap:
         records = [json.loads((args.out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
         write(args.out / "overlap.json", overlap_report(records))
