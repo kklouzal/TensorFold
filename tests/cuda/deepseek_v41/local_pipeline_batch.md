@@ -150,3 +150,31 @@ failed and partial evidence and publishes `verdict.json` only if both arms
 complete, generated IDs and FP32 selected score bits match for every row,
 and checkpoint, target geometry, physical ownership, binaries and causal
 checksums agree. This is a same-layout eager correctness comparison.
+
+### FIFO worker integration
+
+The private `PipelineD0Decoder` adapts the empty rank-zero dispatcher to the
+shared CUDA `Scheduler(admission_policy="fifo")`. Configure the scheduler
+with finite pending-request and waiting-input limits and no more active
+streams than `dispatch.capacity.slots`. Use the worker startup hook to bind
+its owning CUDA device before opening submission. Every other rank runs
+`dispatch.follow(wait_idle=True)` so an idle request queue does not time out
+the cohort. Partial pipe frames and in-flight native waits retain their
+existing deadlines.
+
+A request reserves enough whole KV pages for its prompt and maximum reply
+before any rank attaches its slot. The scheduler worker runs eligible decode
+groups and one prompt chunk per round. Nonterminal chunks yield progress
+without token output. Token callbacks consume the shared FIFO output credit
+on the submitting thread. Cancellation marks an admitted request at an
+operation boundary, and its pages are reusable only after all ranks detach.
+The worker sends STOP only after the scheduler's final drained boundary.
+
+The cohort launcher retains the dispatchers independently of
+`Scheduler.close()`. A partial attach, forward, detach or STOP fails the
+whole worker and leaves its page and request ownership intact. The launcher
+must abort and fence the local and global communicators before retiring that
+state. The adapter accepts plain text D0 prompts with greedy or keyed
+sampling. HTTP admission, native launcher binding, larger production
+profiles, vision, scoring, constrained decoding, and DSpark have separate
+integration gates.

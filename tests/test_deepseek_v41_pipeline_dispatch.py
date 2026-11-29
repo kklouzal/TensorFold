@@ -44,6 +44,7 @@ class LocalPool:
     attach, detach = Pool.attach, Pool.detach
 
     def __init__(self, pages, rotation):
+        self.pages = pages
         self.free = list(range(pages - 1, -1, -1))
         self.free = self.free[rotation:] + self.free[:rotation]
         self.owned = {}
@@ -69,7 +70,7 @@ def open_cohort(monkeypatch):
     monkeypatch.setattr(control_pipes, "RECEIVE_SPIN_SECONDS", 0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _: SimpleNamespace(synchronize=lambda: None))
 
-    def start(slots, pages, *, fail_rank=None, timeout_s=10):
+    def start(slots, pages, *, fail_rank=None, fail_on_reset=1, timeout_s=10, wait_idle=False):
         store, joined = Store(), Barrier(8, timeout=5)
         active_frames, calls = [None] * 8, [[] for _ in range(8)]
         ranks, owners, errors = [], [], {}
@@ -109,9 +110,9 @@ def open_cohort(monkeypatch):
             resets = Counter()
 
             def reset(slot):
-                if rank == fail_rank:
-                    raise RuntimeError("deliberate rank-local reset failure")
                 resets[slot] += 1
+                if rank == fail_rank and resets[slot] == fail_on_reset:
+                    raise RuntimeError("deliberate rank-local reset failure")
 
             def forward(step, score_rows=None, *, boundary=None):
                 stage = rank // 4
@@ -146,7 +147,7 @@ def open_cohort(monkeypatch):
 
         def follow(rank, owner):
             try:
-                owner.follow()
+                owner.follow(wait_idle=wait_idle)
             except BaseException as error:
                 errors[rank] = error
 

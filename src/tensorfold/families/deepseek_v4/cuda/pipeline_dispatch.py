@@ -44,6 +44,15 @@ class PipelineInput:
     sampling: Sampling | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PipelineCapacity:
+    slots: int
+    pages: int
+    context: int
+    max_tokens: int
+    vocabulary: int
+
+
 @dataclass(slots=True)
 class _Live:
     capacity: int
@@ -95,6 +104,13 @@ class PipelineDispatch:
         self._sequence = self._step_sequence = 0
         self._lock = Lock()
         self._failed = self._stopped = self._closed = False
+
+    @property
+    def capacity(self) -> PipelineCapacity:
+        if self._world.rank != 0:
+            raise RuntimeError("only the DeepSeek PP2 leader reserves scheduler capacity")
+        return PipelineCapacity(self._slot_count, self._target.pool.pages, self._target.context,
+                                self._max_tokens, self._vocabulary)
 
     def _handle(self, handle):
         if (type(handle) is not PipelineSlot or type(handle.slot) is not int
@@ -316,14 +332,20 @@ class PipelineDispatch:
             self._exchange(_STOP, b"", lambda _: self._decode.close())
             self._stopped = True
 
-    def follow(self):
+    def follow(self, *, wait_idle=False):
+        """Run the follower. A scheduler can permit idle waits between complete commands."""
         with self._lock, torch.inference_mode():
             self._ready(leader=False)
             try:
                 if not self._pipes.joined:
                     raise RuntimeError("DeepSeek PP2 follower must share the leader's control pipes")
                 while not self._stopped:
-                    wire = self._pipes.receive(self._timeout_s)
+                    try:
+                        wire = self._pipes.receive(self._timeout_s)
+                    except TimeoutError:
+                        if not wait_idle or self._pipes.broken:
+                            raise
+                        continue
                     if wire is None:
                         raise RuntimeError("DeepSeek PP2 leader departed without STOP")
                     sequence, opcode = _COMMAND.unpack_from(wire)
