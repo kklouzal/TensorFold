@@ -516,7 +516,9 @@ class NCCL:
             if type(root) is not int or not 0 <= root < self.world or not send.numel():
                 raise ValueError("root gather requires nonempty input and a valid root rank")
             send_ptr = send.data_ptr()
-            recv_ptr = None
+            # NCCL 2.32 debug checks expect a valid pointer even on a
+            # non-root Gather rank, where the receive buffer is unused.
+            recv_ptr = send_ptr
             if self.rank == root:
                 self._buffer(recv)
                 if recv.dtype != send.dtype or recv.numel() != self.world * send.numel():

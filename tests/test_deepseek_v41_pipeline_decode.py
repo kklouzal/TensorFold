@@ -134,7 +134,7 @@ def test_bound_nccl_gather_has_one_rank_major_destination(monkeypatch):
         comm.gather_to_root(send, recv[:3], 0)
     comm.rank = 1
     comm.gather_to_root(send, None, 0)
-    assert calls[-1][:3] == (send.data_ptr(), None, 2)
+    assert calls[-1][:3] == (send.data_ptr(), send.data_ptr(), 2)
     with pytest.raises(ValueError, match="only on the root"):
         comm.gather_to_root(send, recv, 0)
     assert len(calls) == 2
