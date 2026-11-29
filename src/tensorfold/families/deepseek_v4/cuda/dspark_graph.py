@@ -62,14 +62,16 @@ class SpecShape:
 
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
                  use_prepared_embedding: bool = False, short_c1: bool = False):
+        if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
+                or type(short_c1) is not bool):
+            raise ValueError("DSpark requires integer shape geometry and a boolean short C1 selector")
         target = engine.target
         if short_c1:
             admitted = ((bucket, depth, index_context) == (1, DRAFT_BLOCK, SHORT_C1_INDEX_CONTEXT)
                         and engine.context == 1_048_576 and engine.streams == 32)
         else:
             admitted = (bucket, index_context) in shape_keys(engine.streams, engine.context)
-        if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
-                or not admitted or not 0 <= depth <= DRAFT_BLOCK):
+        if not admitted or not 0 <= depth <= DRAFT_BLOCK:
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
         rows = depth + 1
         tokens = bucket * rows
