@@ -293,3 +293,67 @@ def test_an_evicting_spill_still_marks_its_entry(monkeypatch):
         slot = rig.chain(640, 31 + len(rig.tier.entries), base=9000 + 1000 * len(rig.tier.entries))
     assert rig.tier.counters["evictions"]
     assert rig.tier.entries[-1]["whole"] is False and "above" in rig.tier.entries[-1]
+
+
+def _restore_rig(monkeypatch):
+    """A host-held 301-token point, a warm VRAM chain, and a destination only ``evict`` can supply (no free slot);
+    that eviction first makes the host tier evict everything it may (its spill's room-making, ``_place``)."""
+    from tests.test_deepseek_v41_prefix import _host_owner, _serve
+    from tensorfold.families.gemma4.sm70 import prefix_host
+    from tensorfold.families.qwen4_exp.cuda import prefixes
+    monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
+    o = _checked(_host_owner())
+    p1 = [1] + _msg(1, 300) + [U] + _msg(2, 300) + [A, T]
+    _serve(o, p1)
+    point = next(k for k in o.kept if len(k[0]) == 301)
+    o.host_tier.spill([point], None)
+    o.kept = []
+    o._sweep()
+    for slot in o.slots:
+        if slot.capacity:
+            o._release(slot)
+    o.free[:] = reversed(o.slots)
+    _serve(o, [7] + _msg(3, 3000) + [U] + _msg(4, 3000) + [A, T])
+    tier, real_evict = o.host_tier, prefixes.evict
+    target = tier.entries[0]
+
+    def evict(owner, *args, **kwargs):
+        if kwargs.get("where") is not None:          # the restore's destination: its spill needs the whole arena
+            while tier._evictable(tier.entries):
+                tier._drop(tier._victim(tier._evictable(tier.entries)))
+        return real_evict(owner, *args, **kwargs)
+    monkeypatch.setattr(prefixes, "_take_free", lambda owner, extent=None, where=None: None)
+    monkeypatch.setattr(prefixes, "evict", evict)
+    real_restore = tier.restore
+
+    def restore(entry, index, dst):                  # OP_HRESTORE reads a live entry's blocks
+        assert any(held is entry for held in tier.entries)
+        return real_restore(entry, index, dst)
+    monkeypatch.setattr(tier, "restore", restore)
+    return o, tier, target, p1[:301] + _msg(5, 200) + [A, T], _serve
+
+
+def test_a_restore_keeps_its_entry_through_its_destination_eviction(monkeypatch):
+    """``restoring`` was set only after the destination slot was chosen, so the spill of the idle chain ``evict``
+    takes for that slot could evict the very entry being restored (a cold prompt). It now covers slot selection."""
+    o, tier, target, q, serve = _restore_rig(monkeypatch)
+    hits = o.prefix_counters["host_hits"]
+    cached, _s = serve(o, q)
+    assert o.prefix_counters["host_hits"] == hits + 1 and cached == 301
+    assert any(held is target for held in tier.entries) and tier.restoring is None
+    assert any(len(k[0]) == 301 for k in o.kept)
+    _restores_live_snapshots(o)
+
+
+def test_a_failed_restore_clears_restoring(monkeypatch):
+    """``restoring`` is cleared on every exit, an exception while growing the destination included."""
+    o, tier, _target, q, serve = _restore_rig(monkeypatch)
+
+    def grow(st, rows):
+        assert tier.restoring is not None
+        raise RuntimeError("injected")
+    monkeypatch.setattr(o, "_grow", grow)
+    from tensorfold.families.qwen4_exp.cuda import prefixes
+    with pytest.raises(RuntimeError, match="injected"):
+        prefixes._restore_host(o, q, prefixes._UNSCOPED, None)
+    assert tier.restoring is None
