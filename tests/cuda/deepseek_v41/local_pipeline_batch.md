@@ -99,8 +99,26 @@ The existing frozen batch executable is the separate native target oracle.
 The CPU dispatcher fixture exercises an 8,192-input, 512-output C32 command
 stream with actual control pipes, the target's page allocator, and modeled
 scores. CUDA stage execution through the new dispatcher, scheduler/HTTP
-admission, prefill larger than one step, and multi-round DSpark remain
-separate integration and verification steps.
+admission, and multi-round DSpark remain separate integration and verification
+steps.
+
+### Prefill in ordered chunks
+
+For a longer prompt, reserve capacity for the entire prompt and reply. Call
+`append_prompt(handle, ids)` for each nonterminal chunk with at most 8,192
+tokens per call. Leave at least one prompt token and room for its first output.
+Send the last prompt chunk, with its sampling policy, via `step()`. It scores
+the final prompt token and returns the first choice. Subsequent `step()` calls
+consume the committed continuation as usual. A nonterminal chunk cannot follow
+the first scored step on that slot.
+
+Nonterminal chunks use the existing ordered transport and require all eight
+ranks to agree on the chunk's absolute frontier. Stage 1 consumes the transferred
+boundary and completes its layer state without running the vocabulary head.
+The command returns after all eight ranks acknowledge completion, with no token
+sampling or feedback. The fixed parity actor below keeps its original whole-8K
+prompt shape. Native long-prompt and full-context correctness across chunk
+shapes remain to be measured.
 
 ### Compare the dispatcher with the direct actor
 

@@ -61,6 +61,7 @@ class ForwardRecord:
     last: int
     page: int
     ordinary: bool
+    scored: bool
 
 
 @pytest.fixture
@@ -79,13 +80,14 @@ def open_cohort(monkeypatch):
 
             def execute(self, sequence, total, wire, rows, compute):
                 active_frames[self.rank] = sequence, total, wire, rows
+                joined.wait()
+                if any(value != active_frames[0] for value in active_frames):
+                    raise ValueError("test transport refused foreign frame")
                 if self.rank >= 4:
                     local = compute(object(), tuple(r.source for r in rows))
                 else:
                     local = compute(None, ())
-                joined.wait()
-                assert all(value == active_frames[0] for value in active_frames)
-                if self.rank == 0:
+                if self.rank == 0 and rows:
                     selected = calls[0][-len(rows):]
                     result = tuple(DecodeChoice(expected_choice(lane.token, row.position,
                                                                 row.sampling.seed if row.sampling else None), 1.0)
@@ -113,7 +115,8 @@ def open_cohort(monkeypatch):
 
             def forward(step, score_rows=None, *, boundary=None):
                 stage = rank // 4
-                assert (score_rows is None) is (stage == 0)
+                if stage == 0:
+                    assert score_rows is None
                 assert (boundary is None) is (stage == 0)
                 ids, positions = step.ids.tolist(), step.positions.tolist()
                 req_slot, tables = step.req_slot.tolist(), step.block_table.tolist()
@@ -123,7 +126,7 @@ def open_cohort(monkeypatch):
                     if score_rows is not None:
                         assert int(score_rows[row]) == end - 1
                     calls[rank].append(ForwardRecord(slot, ids[end - 1], positions[start], positions[end - 1],
-                                                     tables[row][0], step.single_token_slots))
+                                                     tables[row][0], step.single_token_slots, score_rows is not None))
                 return None if stage else input_boundary
 
             group = SimpleNamespace(size=4, world=SimpleNamespace(rank=rank % 4, device=world.device,
@@ -207,16 +210,67 @@ def test_exact_8k_512_d0_uses_all_cohort_owners_and_rank_local_pages(open_cohort
         assert target.resets == Counter({slot: 4 if slot == 0 else 2 for slot in range(slots)})
 
 
-@pytest.mark.parametrize("operation", ["attach", "step"])
+def test_nonterminal_chunks_commit_positions_without_scoring_or_entering_decode(open_cohort):
+    owners, ranks, calls, followers, errors = open_cohort(1, 129)
+    leader = owners[0]
+    slot = leader.attach(0, 8196)
+    with pytest.raises(ValueError, match="input token row"):
+        leader.append_prompt(slot, (23,) * 8193)
+    assert leader.append_prompt(slot, (23,) * 8192) is None
+    assert leader.append_prompt(slot, (24,)) is None
+    with pytest.raises(ValueError, match="slot grant"):
+        leader.append_prompt(slot, (25, 26))
+    choice, = leader.step((dispatch.PipelineInput(slot, (27,), Sampling(7, top_k=0)),))
+    assert choice.token == expected_choice(27, 8194, 7)
+    with pytest.raises(ValueError, match="committed continuation"):
+        leader.append_prompt(slot, (choice.token,))
+    following, = leader.step((dispatch.PipelineInput(slot, (choice.token,)),))
+    assert following.token == expected_choice(choice.token, 8195, None)
+    with pytest.raises(ValueError, match="slot grant"):
+        leader.step((dispatch.PipelineInput(slot, (following.token,)),))
+    leader.detach(slot)
+    leader.stop()
+    for thread in followers:
+        thread.join(5)
+        assert not thread.is_alive()
+    for owner in owners:
+        owner.close()
+    assert not errors
+    for rank, (rank_calls, (_, target)) in enumerate(zip(calls, ranks, strict=True)):
+        assert [(r.first, r.last, r.ordinary) for r in rank_calls] == [
+            (0, 8191, False), (8192, 8192, False), (8193, 8193, False), (8194, 8194, True)]
+        assert [r.scored for r in rank_calls] == [False, False, rank >= 4, rank >= 4]
+        assert not target.pool.owned and len(target.pool.free) == 129
+
+
+def test_unscored_wire_detects_a_foreign_absolute_frontier_before_forward(open_cohort):
+    owners, ranks, calls, followers, errors = open_cohort(1, 2)
+    handle = owners[0].attach(0, 65)
+    owners[7]._live[handle].cursor = 1
+    with pytest.raises(ValueError, match="foreign frame"):
+        owners[0].append_prompt(handle, (7, 8))
+    for thread in followers:
+        thread.join(5)
+        assert not thread.is_alive()
+    assert len(errors) == 7 and not any(calls)
+    for owner, (world, target) in zip(owners, ranks, strict=True):
+        world.retired = target.c.world.retired = True
+        owner.close()
+
+
+@pytest.mark.parametrize("operation", ["attach", "step", "append_prompt"])
 def test_failed_remote_operation_prevents_publication_and_reuse_until_retired(open_cohort, operation):
     owners, ranks, _, followers, errors = open_cohort(2, 3, fail_rank=7 if operation == "attach" else None,
                                                     timeout_s=1)
     leader = owners[0]
-    if operation == "step":
+    if operation != "attach":
         handle = leader.attach(0, 65)
         ranks[7][1].rotor_cache = SimpleNamespace(status=[1])
         with pytest.raises(TimeoutError):
-            leader.step((dispatch.PipelineInput(handle, (4,)),))
+            if operation == "step":
+                leader.step((dispatch.PipelineInput(handle, (4,)),))
+            else:
+                leader.append_prompt(handle, (4,))
     else:
         with pytest.raises(TimeoutError):
             leader.attach(0, 65)

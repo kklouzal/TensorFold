@@ -53,6 +53,7 @@ def test_pipeline_stage_defers_the_actual_transition_to_the_output_owner(monkeyp
         assert state["shared"] == {"topk": None} and state["hashes"] is None
         assert state["step"] is step and state["next"] == 0 and stop == 2
         calls.append("layers")
+        state["next"] = stop
 
     monkeypatch.setattr(mhc_fused, "hc_transition", transition)
     b.layers = output_layers
@@ -62,6 +63,11 @@ def test_pipeline_stage_defers_the_actual_transition_to_the_output_owner(monkeyp
     assert (received.hidden == 7).all()
     with pytest.raises(ValueError, match="completed forward"):
         b.forward_stage(step, boundary=received)
+
+    del b.end  # Target.end has no logits tensor, output rows, or vocabulary head to read.
+    received = PipelineBoundary(1, 2, hidden.clone(), moe.clone(), pre.clone(), post.clone(), comb.clone())
+    assert b.forward_stage(step, logits_rows=None, boundary=received) is None
+    assert calls == ["layers", "layers"] and (received.hidden == 7).all()
 
     with pytest.raises(ValueError, match="input stage accepts tokens"):
         a.forward_stage(step, draft_taps=((0, 1),))

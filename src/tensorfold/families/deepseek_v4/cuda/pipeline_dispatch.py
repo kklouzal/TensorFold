@@ -23,7 +23,7 @@ from .target import BLOCK, DECODE_MAX, Step
 from .weights import LOCAL_PIPELINE_TP
 
 _WORLD = 2 * LOCAL_PIPELINE_TP
-_ATTACH, _STEP, _DETACH, _STOP = range(4)
+_ATTACH, _STEP, _DETACH, _STOP, _PREFILL = range(5)
 _COMMAND = struct.Struct("<QB")
 _HANDLE = struct.Struct("<IQ")
 _WIDTH = struct.Struct("<I")
@@ -48,16 +48,18 @@ class PipelineInput:
 class _Live:
     capacity: int
     cursor: int = 0
+    prefill_done: bool = False
     owed: int | None = None
 
 
 class PipelineDispatch:
     """One serialized leader or follower per rank, with exclusive use of a fresh target.
 
-    Whole prefill uses one lane and yields its first choice. Decode accepts one
-    owed token per lane. Capacity includes the last emitted token even though
-    that choice need not be fed back. Cancellation is an ordered detach at a
-    command boundary. STOP succeeds only after every attached slot retires.
+    A prompt uses one lane. It may span ordered unscored chunks before its
+    final, scored step. Decode accepts one owed token per lane. Capacity
+    includes the last emitted token even though that choice need not be fed
+    back. Cancellation is an ordered detach at a command boundary. STOP
+    succeeds only after every attached slot retires.
 
     The launcher must bind one checkpoint and geometry across the cohort
     before constructing this owner, including context, ETP, slots, page count
@@ -126,8 +128,9 @@ class PipelineDispatch:
         target.pool.detach(handle.slot)
         del self._live[handle]
 
-    def _step(self, inputs):
-        if type(inputs) is not tuple or not 0 < len(inputs) <= self._slot_count:
+    def _step(self, inputs, *, unscored=False):
+        if (type(inputs) is not tuple or not 0 < len(inputs) <= self._slot_count
+                or unscored and len(inputs) != 1):
             raise ValueError("invalid DeepSeek PP2 input row count")
         payload = bytearray(_WIDTH.pack(len(inputs)))
         seen, rows, ends = set(), [], []
@@ -141,19 +144,22 @@ class PipelineDispatch:
                     or not 0 < len(item.ids) <= self._max_tokens - total
                     or any(type(token) is not int or not 0 <= token < self._vocabulary for token in item.ids)):
                 raise ValueError("invalid DeepSeek PP2 input token row")
-            if (live.cursor == 0 and len(inputs) != 1 or live.cursor > 0 and len(item.ids) != 1
-                    or self._world.rank == 0 and live.cursor > 0 and item.ids[0] != live.owed):
-                raise ValueError("DeepSeek PP2 needs a whole prefill or a committed continuation token")
+            if (not live.prefill_done and len(inputs) != 1
+                    or live.prefill_done and (unscored or len(item.ids) != 1
+                                               or self._world.rank == 0 and item.ids[0] != live.owed)):
+                raise ValueError("DeepSeek PP2 needs a prompt chunk or a committed continuation token")
             seen.add(item.handle)
             count = len(item.ids)
             end = live.cursor + count
-            if end >= live.capacity:
+            if end + int(unscored) >= live.capacity:
                 raise ValueError("DeepSeek PP2 input or next token exceeds its slot grant")
             total += count
             policy = item.sampling
-            if policy is not None and type(policy) is not Sampling:
+            if policy is not None and (unscored or type(policy) is not Sampling):
                 raise ValueError("invalid DeepSeek PP2 sampling policy")
-            validate_policy((end,), policy)
+            if not unscored:
+                validate_policy((end,), policy)
+                rows.append(DecodeRow(total - 1, end, policy))
             controls = _NO_POLICY if policy is None else (
                 True, policy.seed & _MAX_SEQUENCE, policy.temperature, min(policy.top_k, self._vocabulary),
                 policy.top_p, policy.min_p)
@@ -161,7 +167,6 @@ class PipelineDispatch:
             payload.extend(_WIDTH.pack(count))
             payload.extend(_POLICY.pack(*controls))
             payload.extend(struct.pack(f"<{count}I", *item.ids))
-            rows.append(DecodeRow(total - 1, end, policy))
             ends.append(end)
         return bytes(payload), tuple(rows), tuple(ends), total
 
@@ -215,7 +220,7 @@ class PipelineDispatch:
                     num_reqs=len(slots), req_slot=tensor(slots + [target.slots - 1] * 8, torch.int32),
                     block_table=tensor(table, torch.int32), prefill=prefill,
                     decode_index=tensor(decode, torch.long) if prefill else None,
-                    single_token_slots=self._live[inputs[0].handle].cursor > 0)
+                    single_token_slots=self._live[inputs[0].handle].prefill_done)
 
     def _forward(self, wire, inputs, prepared):
         _, rows, ends, total = prepared
@@ -225,10 +230,13 @@ class PipelineDispatch:
             step = self._materialize(inputs, ends)
             if target.w.stage.owns_input:
                 return target.forward_stage(step)
-            scores = torch.tensor(score_rows, dtype=torch.long, device=target.device)
+            scores = torch.tensor(score_rows, dtype=torch.long, device=target.device) if rows else None
             return target.forward_stage(step, scores, boundary=incoming)
 
-        result = self._decode.execute(self._step_sequence, total, wire, rows, compute)
+        # Scored rows already bind their absolute positions. For an unscored
+        # chunk bind its locally derived end as part of transport agreement.
+        frame = wire if rows else wire + _WIDTH.pack(ends[0])
+        result = self._decode.execute(self._step_sequence, total, frame, rows, compute)
         # The decode fence completed GPU work. The outer command ACK still
         # holds choices until every rank has checked its sticky device status.
         target.lattice.check()
@@ -240,8 +248,10 @@ class PipelineDispatch:
         for i, (item, end) in enumerate(zip(inputs, ends, strict=True)):
             live = self._live[item.handle]
             live.cursor = end
-            if self._world.rank == 0:
-                live.owed = result[i].token
+            if rows:
+                live.prefill_done = True
+                if self._world.rank == 0:
+                    live.owed = result[i].token
         return result
 
     def _exchange(self, opcode, payload, apply):
@@ -282,6 +292,14 @@ class PipelineDispatch:
             prepared = self._step(inputs)
             return self._exchange(_STEP, prepared[0], lambda wire: self._forward(wire, inputs, prepared))
 
+    def append_prompt(self, handle: PipelineSlot, ids: tuple[int, ...]) -> None:
+        """Commit a nonterminal prompt chunk, leaving a token for final prefill."""
+        with self._lock, torch.inference_mode():
+            self._ready(leader=True)
+            inputs = (PipelineInput(handle, ids),)
+            prepared = self._step(inputs, unscored=True)
+            self._exchange(_PREFILL, prepared[0], lambda wire: self._forward(wire, inputs, prepared))
+
     def detach(self, handle: PipelineSlot):
         with self._lock, torch.inference_mode():
             self._ready(leader=True)
@@ -317,9 +335,9 @@ class PipelineDispatch:
                         (capacity,) = _WIDTH.unpack_from(body, _HANDLE.size)
                         self._attach(handle, capacity)
                         self._set_slot(handle, capacity)
-                    elif opcode == _STEP:
+                    elif opcode in (_STEP, _PREFILL):
                         inputs = self._read_step(body)
-                        prepared = self._step(inputs)
+                        prepared = self._step(inputs, unscored=opcode == _PREFILL)
                         if prepared[0] != body:
                             raise ValueError("DeepSeek PP2 command must use canonical step bytes")
                         self._forward(wire, inputs, prepared)

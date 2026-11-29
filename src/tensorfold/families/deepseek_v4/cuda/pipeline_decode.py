@@ -95,9 +95,12 @@ class PipelineDecode:
     compute. Each phase has the supplied timeout, with native call containment
     owned by the cohort as for ``PipelineTransport``.
 
-    No result is returned on global rank zero until all eight ranks have
-    completed the same frame. A failure poisons the decode owner. Its caller
-    aborts and retires the cohort before reusing any affected target storage.
+    No scored result is returned on global rank zero until all eight ranks
+    have completed the same frame. An empty row tuple requests an unscored
+    forward. Its output-stage callback returns None and the caller joins all
+    eight local fences. No feedback is published for that frame. A failure
+    poisons the owner. Its caller aborts and retires the cohort before reusing
+    any affected target storage.
     """
 
     def __init__(self, world, stage_group, namespace: bytes, *, max_tokens: int, max_rows: int,
@@ -121,6 +124,7 @@ class PipelineDecode:
         self._vocabulary, self._timeout_s = vocabulary, timeout_s
         self._entry = Lock()
         self._failed = self._closed = False
+        self._last_scored = None
 
     def _decode_choices(self, payload, count):
         if len(payload) != count * _CHOICE.size:
@@ -156,8 +160,10 @@ class PipelineDecode:
                     raise ValueError("DeepSeek PP2 decode completion belongs to another frame")
             for key in offers:
                 store.delete_key(key)
-            if sequence:
-                store.delete_key(f"{self._prefix}/{sequence - 1}/verdict")
+            if self._last_scored is not None:
+                # A later scored offer proves all followers received this
+                # verdict, even with intervening unscored transport frames.
+                store.delete_key(f"{self._prefix}/{self._last_scored}/verdict")
         except BaseException as primary:
             try:
                 store.set(verdict, b"rejected")
@@ -165,6 +171,7 @@ class PipelineDecode:
                 raise_failures(primary, [error])
             raise
         store.set(verdict, stamp)
+        self._last_scored = sequence
         return choices
 
     def execute(self, sequence: int, tokens: int, logical_frame: bytes, rows: tuple[DecodeRow, ...], compute,
@@ -177,7 +184,7 @@ class PipelineDecode:
             if (type(sequence) is not int or not 0 <= sequence <= _MAX_SEQUENCE
                     or type(logical_frame) is not bytes or not logical_frame or type(rows) is not tuple
                     or type(tokens) is not int or not 0 < tokens <= self._max_tokens
-                    or not 0 < len(rows) <= min(tokens, self._max_rows)
+                    or len(rows) > min(tokens, self._max_rows)
                     or _HEADER.size + len(logical_frame) + _ROW.size * len(rows) > self._max_frame_bytes):
                 raise ValueError("DeepSeek PP2 decode frame exceeds its sequence, row or byte bounds")
             frame = _agree_frame(logical_frame, rows, tokens, self._vocabulary)
@@ -187,6 +194,10 @@ class PipelineDecode:
                 if self._group is None:
                     return compute(boundary, ())
                 local = compute(boundary, source_rows)
+                if not rows:
+                    if local is not None:
+                        raise ValueError("DeepSeek PP2 unscored output stage must omit the vocabulary head")
+                    return None
                 shape = (len(rows), self._vocabulary // LOCAL_PIPELINE_TP)
                 if (not isinstance(local, torch.Tensor) or local.dtype != torch.float32 or local.shape != shape
                         or local.device != self._world.device):
@@ -194,7 +205,9 @@ class PipelineDecode:
                 return _choose(local, rows, self._group)
 
             result = self._transport.execute(sequence, tokens, frame, callback, observe=observe)
-            return self._complete(sequence, sha256(frame).digest(), len(rows), result)
+            if rows:
+                return self._complete(sequence, sha256(frame).digest(), len(rows), result)
+            return None
         except BaseException:
             if not self._closed:
                 self._failed = True

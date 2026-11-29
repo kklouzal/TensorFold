@@ -141,17 +141,19 @@ def test_sequential_feedback_waits_for_both_stages_and_refuses_foreign_results(m
                                    max_rows=2, max_frame_bytes=512, vocabulary=8, timeout_s=2)
               for rank, world in enumerate(worlds)]
 
-    def run(rank, sequence, frame=b"fixed Step"):
+    def run(rank, sequence, frame=b"fixed Step", rows=ROWS):
         def compute(boundary, score_rows):
             if rank < 4:
                 assert boundary is None and score_rows == ()
                 return object()
-            assert boundary is incoming and score_rows == (2, 0)
+            assert boundary is incoming and score_rows == ((2, 0) if rows else ())
+            if not rows:
+                return None
             first = 2 * (rank - 4)
             return FULL[:, first:first + 2]
 
         observed = []
-        result = actors[rank].execute(sequence, 3, frame, ROWS, compute, observe=observed.append)
+        result = actors[rank].execute(sequence, 3, frame, rows, compute, observe=observed.append)
         assert observed == [incoming]
         return result
 
@@ -166,12 +168,16 @@ def test_sequential_feedback_waits_for_both_stages_and_refuses_foreign_results(m
         assert result == (decode.DecodeChoice(1, 3.0), decode.DecodeChoice(6, -7.0))
         assert all(f.result(timeout=2) is None for f in futures[1:])
 
-        futures = [pool.submit(run, rank, 1) for rank in range(8)]
+        futures = [pool.submit(run, rank, 1, b"unscored prompt chunk", ()) for rank in range(8)]
+        assert all(f.result(timeout=2) is None for f in futures)
+        assert set(store.data) == {f"{root}/0/verdict"}
+
+        futures = [pool.submit(run, rank, 2) for rank in range(8)]
         assert futures[0].result(timeout=2) == result
         assert all(f.result(timeout=2) is None for f in futures[1:])
-        assert set(store.data) == {f"{root}/1/verdict"}
+        assert set(store.data) == {f"{root}/2/verdict"}
 
-        futures = [pool.submit(run, rank, 2, b"foreign Step" if rank == 4 else b"fixed Step") for rank in range(8)]
+        futures = [pool.submit(run, rank, 3, b"foreign Step" if rank == 4 else b"fixed Step") for rank in range(8)]
         with pytest.raises(ValueError, match="feedback belongs to another frame"):
             futures[0].result(timeout=2)
         for f in futures[1:]:
