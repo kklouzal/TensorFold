@@ -1133,6 +1133,25 @@ def test_paused_prefill_disjointness_is_checked_before_vector_transport():
         engine.announce(OP_DRAFT_VERIFY_BATCH, 0, 2, ids=(3, 14, 5, 8, 9, 2))
 
 
+def test_paused_prefill_check_reads_entry_slots_not_sampling_words():
+    """Production crash: a paused prompt in slot 0 while a top_p=1.0 sampled lane verifies. Its device-sampling
+    words (shift word 0) follow the entries and must not be read as slots."""
+    from tensorfold.families.deepseek_v4.cuda.device_sampling import WORDS, row_words
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_VERIFY_BATCH
+
+    engine = DS41Engine.__new__(DS41Engine)
+    engine.part = (object(), object(), (0,))
+    engine._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, pending=None)
+    sampling = SimpleNamespace(temperature=1.0, top_p=1.0, top_k=0, min_p=0.0, seed=12345, min_log=float("-inf"))
+    words = row_words(sampling)
+    assert len(words) == WORDS and 0 in words[::3]
+    assert engine._check_draft_vector(OP_DRAFT_VERIFY_BATCH, 0, 1, 0, 1, (3, 14, 5, *words)) == (
+        engine._draft_verify, 3,
+    )
+    with pytest.raises(RuntimeError, match="overlaps a paused prompt slot"):
+        engine._check_draft_vector(OP_DRAFT_VERIFY_BATCH, 0, 1, 0, 1, (0, 14, 5, *words))
+
+
 def test_engine_ordinary_announce_keeps_its_existing_wire(monkeypatch):
     import array
 
@@ -1359,3 +1378,22 @@ def test_short_tail_drafts_when_the_slot_ring_holds_the_window():
         covers=lambda *args: covered.append(args) or True)))
     decoder._admitted(stream)
     assert stream.draft_seed and covered == [(1, 1255 - 128, 1215, 1255)]
+
+
+def test_exact_repeat_drafts_when_the_slot_ring_holds_the_prompt_window():
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, draft_blockers
+
+    stream = SimpleNamespace(draft=True, owed=[], token_limit=None, forced=None, constraint=None, stop_eos=True,
+                             history=None, probabilities=None, sampling=None, head=object(), pos=1255,
+                             prompt=list(range(1255)), vision=None, slot=2, background=False)
+    assert "exact_cache_hit" in draft_blockers(stream)
+    assert "exact_cache_hit" not in draft_blockers(stream, history=True)
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    asked = []
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=SimpleNamespace(
+        covers=lambda *args: asked.append(args) or True)))
+    decoder._admitted(stream)
+    assert stream.draft_seed and asked == [(2, 1255 - 128, 1255, 1255)]
+    decoder.e._draft_verify.head.covers = lambda *args: False      # a fork into another slot: its ring is empty
+    decoder._admitted(stream)
+    assert not stream.draft_seed

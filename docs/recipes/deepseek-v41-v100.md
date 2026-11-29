@@ -464,10 +464,14 @@ qualification remain pending.
   protected from eviction. Evicted points spill to the host tier and are restored byte-exactly. On a 13-turn agent
   session (earlier rule: message boundaries only), total time was 16.3 s cached against 81.0 s cold; the new rule
   is not yet measured on the V100 host.
-- DSpark after a cached resume: a resume whose uncached tail is shorter than the 128-row draft window does not
-  draft that request (`short_uncached_tail`). The window needs the target's layer 37-39 hidden rows for the last
-  128 positions, which neither KV pages nor prefix snapshots hold; refilling it needs a forward over those rows
-  from an exact earlier state, so it is not done.
+- DSpark after a cached resume: the 128-row draft window needs the target's layer 37-39 hidden rows for the last
+  128 positions, which neither KV pages nor prefix snapshots hold. A resume in place of a slot's own chain keeps
+  the slot's draft ring (its rows below the resume point stay valid; the server tracks which positions they
+  cover), so a short uncached tail, or an exact repeat served from kept logits, still drafts. A resume that lands
+  on another slot (a fork, a host restore) starts with an empty ring: with a tail shorter than 128 rows it does
+  not draft that request (`short_uncached_tail`, or `exact_cache_hit` for an exact repeat). In production, short
+  tails that decoded without drafts ran at 25-45 tok/s near 390K context; with the kept ring they drafted at
+  83-164 tok/s.
 
 ## Measurements
 
