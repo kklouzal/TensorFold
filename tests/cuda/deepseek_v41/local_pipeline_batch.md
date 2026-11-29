@@ -253,6 +253,6 @@ The default scored path retains its separate Store feedback. The optional
 FIFO path does not change score selection, GPU transport, or standalone
 native witnesses. Native comparisons should keep context, prompt and output
 lengths, sampling settings, stage layout, and bootstrap fixed. First require
-exact output IDs and chosen FP32 logs on matching shapes, then compare the
+exact output IDs and chosen FP32 logit bits on matching shapes, then compare the
 frozen serving matrix with a separate measurement of the host feedback
 interval. Native evidence remains pending.

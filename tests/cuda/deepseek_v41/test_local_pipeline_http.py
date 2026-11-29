@@ -110,8 +110,9 @@ def test_prelisten_check_refuses_a_missing_eager_follower():
         endpoint.require_followers(dispatch)
 
 
-@pytest.mark.parametrize("requested, expected", [(None, 900), (3600, 3600), (3601, None)])
-def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected):
+@pytest.mark.parametrize("requested, expected, fifo", [(None, 900, False), (3600, 3600, False),
+                                                        (3601, None, False), (None, 900, True)])
+def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected, fifo):
     def cell(args):
         assert (args.mode, args.concurrency, args.repeat) == ("sampled", 32, 0)
         return [endpoint.batch.Lane(str(i), (i,) * 8192, 37 + i) for i in range(32)], {"tokenizer_sha256": "tok"}
@@ -123,6 +124,8 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
             "--corpus", "corpus", "--tokenizer", "tok", "--model", "model", "--describe"]
     if requested is not None:
         argv += ["--lifetime-s", str(requested)]
+    if fifo:
+        argv += ["--fifo-score-feedback"]
     monkeypatch.setattr(sys, "argv", argv)
     if expected is None:
         with pytest.raises(SystemExit) as error:
@@ -136,3 +139,6 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
     assert output["slots"] == 32 and output["pages_per_rank"] == 4352 and output["reply_default"] == 512
     assert output["max_http_connections"] == 33 and output["host"] == "127.0.0.1" and len(output["lanes"]) == 32
     assert output["lifetime_s"] == expected and output["topology"] == endpoint.Engine.topology(4)
+    assert ("fifo_score_feedback" in output) is fifo
+    if fifo:
+        assert output["fifo_score_feedback"] is True
