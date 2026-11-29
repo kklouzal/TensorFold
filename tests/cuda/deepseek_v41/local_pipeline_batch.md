@@ -267,7 +267,8 @@ outputs. Pass the same model, tokenizer, plan and plan hash, corpus, fresh
 absolute output directory, and three rendezvous ports as the parity
 witness. `--describe` validates the model and workload without a CUDA
 launch. The native run needs a 900 s worker limit and a separate outer
-watchdog with shutdown grace.
+watchdog with shutdown grace. The launcher must validate the campaign's
+absolute power setting. The actor checks that hardware and cap stay fixed.
 
 This is the C8 fixed actor's 1,088 stage-local pages and nine physical slots
 per rank. The HTTP witness allocates for 32 lanes or a mixed funded window.
@@ -275,7 +276,7 @@ Distinguish the fixed actor's allocation from either HTTP plan and from
 a full-length 1M workload.
 
 The diagnostic captures all eight prompt forwards and 16 settled C8 decode
-steps starting at output ordinal 16. The rank receipts retain individual
+steps starting at zero-based output ordinal 16. The rank receipts retain individual
 host monotonic intervals, CUDA stream-event intervals, actual boundary peer
 and bytes, target retirement, allocator allocated/reserved peaks and the
 existing context and causal trace. Measurements distinguish:
