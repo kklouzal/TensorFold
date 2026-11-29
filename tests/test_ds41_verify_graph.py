@@ -1359,3 +1359,22 @@ def test_short_tail_drafts_when_the_slot_ring_holds_the_window():
         covers=lambda *args: covered.append(args) or True)))
     decoder._admitted(stream)
     assert stream.draft_seed and covered == [(1, 1255 - 128, 1215, 1255)]
+
+
+def test_exact_repeat_drafts_when_the_slot_ring_holds_the_prompt_window():
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, draft_blockers
+
+    stream = SimpleNamespace(draft=True, owed=[], token_limit=None, forced=None, constraint=None, stop_eos=True,
+                             history=None, probabilities=None, sampling=None, head=object(), pos=1255,
+                             prompt=list(range(1255)), vision=None, slot=2, background=False)
+    assert "exact_cache_hit" in draft_blockers(stream)
+    assert "exact_cache_hit" not in draft_blockers(stream, history=True)
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    asked = []
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=SimpleNamespace(
+        covers=lambda *args: asked.append(args) or True)))
+    decoder._admitted(stream)
+    assert stream.draft_seed and asked == [(2, 1255 - 128, 1255, 1255)]
+    decoder.e._draft_verify.head.covers = lambda *args: False      # a fork into another slot: its ring is empty
+    decoder._admitted(stream)
+    assert not stream.draft_seed
