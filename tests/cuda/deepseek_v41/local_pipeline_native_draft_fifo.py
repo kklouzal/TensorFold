@@ -1,12 +1,15 @@
 """Private C1 native PP2 FIFO proposal, cancellation and slot reuse diagnostic."""
 
 from argparse import ArgumentParser
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import partial
 import json
 import os
 from pathlib import Path
 from secrets import token_bytes
 import sys
+from threading import Event
 
 import local_pipeline_actual as actor
 import local_pipeline_batch as batch
@@ -37,13 +40,25 @@ def run_requests(dispatch, lane, outputs, top_p, depth, device_binding):
         scheduler.start()
         for role in REQUESTS:
             ids = []
-
-            def emit(new):
-                ids.extend(new)
-                return role == "cancel" and bool(new)
-
             before = dispatch._draft_sequence
-            stats = scheduler.submit(lane.ids, outputs, policy, True, emit, stop_eos=False)
+            if role == "cancel":
+                prepared, release = dispatch.cancel_gate = (Event(), Event())
+                with ThreadPoolExecutor(max_workers=1) as caller:
+                    future = caller.submit(scheduler.submit, lane.ids, outputs, policy, True,
+                                           ids.extend, stop_eos=False)
+                    try:
+                        if not prepared.wait(120):
+                            raise TimeoutError("native PP2 cancellation never reached a prepared draft")
+                        stream = decoder.streams[0]
+                        if len(stream.out) != 1 or dispatch._generations != [2]:
+                            raise RuntimeError("native PP2 cancellation did not bind the first draft of generation two")
+                        scheduler._request_cancel(stream.cancel)
+                    finally:
+                        release.set()
+                    stats = future.result(timeout=120)
+                dispatch.cancel_gate = None
+            else:
+                stats = scheduler.submit(lane.ids, outputs, policy, True, ids.extend, stop_eos=False)
             result[role] = {"ids": ids, "stats": stats, "retired_draft_rounds": dispatch._draft_sequence - before}
     except BaseException as failure:
         primary = failure
@@ -60,7 +75,9 @@ def run_requests(dispatch, lane, outputs, top_p, depth, device_binding):
         if (len(visit["ids"]) != outputs or visit["stats"]["committed_output_tokens"] != outputs
                 or visit["retired_draft_rounds"] < 2 or visit["stats"]["drafted"] < 2):
             raise RuntimeError("native PP2 FIFO lacked two settled draft rounds and complete delivery")
-    if len(result["cancel"]["ids"]) != 1 or result["complete"]["ids"] != result["reuse"]["ids"]:
+    if (len(result["cancel"]["ids"]) != 1 or result["cancel"]["retired_draft_rounds"] != 1
+            or result["cancel"]["stats"]["committed_output_tokens"] != 1
+            or result["complete"]["ids"] != result["reuse"]["ids"]):
         raise RuntimeError("native PP2 cancellation or independent slot reuse changed delivery")
     return result
 
@@ -76,19 +93,40 @@ def execute(rank, target, world, fence, owners, namespace, lanes, outputs, top_p
     startup = json.dumps({"target": report["checkpoint"], "ft": ft}, sort_keys=True, separators=(",", ":")).encode()
     weights = None if owner.input_stage else proposal.load_bound_ft(args.draft, target, target.w.stage, ft)
     owner.prepare(startup, weights)
-    dispatch = PipelineDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240, native_draft=owner)
+    keeps = []
+
+    class WitnessDispatch(PipelineDispatch):
+        cancel_gate = None
+
+        def _prepare_native_draft(self, sequence, wire, request):
+            pending = super()._prepare_native_draft(sequence, wire, request)
+            if self.cancel_gate is not None:
+                prepared, release = self.cancel_gate
+                prepared.set()
+                if not release.wait(120):
+                    raise TimeoutError("native PP2 cancellation observer did not retire")
+
+            def retire(receipt):
+                pending.retire(receipt)
+                (_, kept), = receipt.decisions
+                keeps.append([request.handle.generation, kept])
+
+            return replace(pending, retire=retire)
+
+    dispatch = WitnessDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240, native_draft=owner)
     owners["dispatcher"] = dispatch
     result = None
     if rank == 0:
         result = run_requests(dispatch, lanes[0], outputs, top_p, args.depth, partial(torch.cuda.set_device, target.device))
     else:
         dispatch.follow(wait_idle=True)
-    if dispatch._generations != [3] or target.pool.owned or not owner.closed or owner.pending is not None:
+    if (dispatch._generations != [3] or target.pool.owned or not owner.closed or owner.pending is not None
+            or [row for row in keeps if row[0] == 2] != [[2, 0]]):
         raise RuntimeError("native PP2 draft lifecycle did not retire its three slot generations")
     dispatch.close()
     del owners["dispatcher"], owners["native_draft"]
     report.update({"fifo_visits": result, "draft_rounds": dispatch._draft_sequence, "generations": dispatch._generations,
-                   "ft": ft, "ft_loaded_identity": None if weights is None else weights.identity})
+                   "settlements": keeps, "ft": ft, "ft_loaded_identity": None if weights is None else weights.identity})
 
 
 def worker(rank, args, out, lanes, fence, namespace, ft):
@@ -147,6 +185,7 @@ def main():
             or first["fifo_visits"] is None or any(record["fifo_visits"] is not None for record in records[1:])
             or any(record["checkpoint"] != first["checkpoint"] or record["ft"] != ft
                    or record["draft_rounds"] != first["draft_rounds"] or record["generations"] != [3]
+                   or record["settlements"] != first["settlements"]
                    or record["pages_retired"] is not True
                    or record["state"] != batch.planned_state(args.context, 1, OUTPUTS, rank // 4)
                    or (record["ft_loaded_identity"] is None) != (rank < 4)

@@ -271,10 +271,11 @@ and rank retirement as the dispatch parity actor.
 The same frozen exact 8K prompt runs through three fresh generations of
 the one slot. The first and third must deliver 16 tokens, settle at least
 two native draft rounds each, and produce matching token IDs. The middle
-visit cancels when its first token arrives and must deliver no later token
-to that callback. The next attach must establish a fresh FT tap window.
-This check does not assert the device cancelled a particular pending
-round. A separate CPU fixture exercises cancellation's zero-kept commit.
+visit intentionally pauses rank zero after native preparation and before
+the commit decision. It cancels the scheduler's active request, then
+requires all eight ranks to retire that draft with zero kept inputs.
+Only the ordinary first token can be delivered. The next attach must
+establish a fresh FT tap window.
 
 The producer installs actual stage-input embedding/FT weights, seeds taps
 37–39 through ordinary target forwards, and uses the decided packed
