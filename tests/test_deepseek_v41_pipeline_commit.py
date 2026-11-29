@@ -94,6 +94,62 @@ def test_delayed_output_stage_keeps_receipts_and_scratch_lease_pending():
         assert [job.result() for job in jobs] == [PipelineCommitReceipt(0, _ACCEPTED)] * 8
 
 
+def test_cohort_receipts_preserve_the_real_output_ring_lease_through_its_fence():
+    from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
+    from tensorfold.families.deepseek_v4.cuda.speculation import PipelineWindowRollback, RING
+
+    from test_deepseek_v41_pipeline_window import output_target, step_rows
+
+    if not INTERPRET:
+        pytest.skip("requires the CPU Triton interpreter")
+    torch = pytest.importorskip("torch")
+    target, step = output_target(), step_rows()
+    rollback = PipelineWindowRollback(target)
+    layers = target.w.stage.layer_ids
+    expected = {layer: target.pool.rings[layer].clone() for layer in layers}
+    waiting, ready = Event(), Event()
+    rollback._event = SimpleNamespace(record=lambda _: None, query=ready.is_set)
+    rollback.begin(step)
+    for layer in layers:
+        rollback.backup_ring(layer, step)
+        target.pool.rings[layer][1, [RING - 1, 0, 1]] = layer + 120
+        target.pool.rings[layer][0, [20, 21]] = layer + 100
+        expected[layer][1, [RING - 1, 0]] = layer + 120
+
+    decisions = ((1, 2), (0, 0))
+    frame = PipelineVerifyFrame(0, b"output-window", ((1, 3), (0, 2)))
+    _, owners = cohort()
+
+    def check(prepared, chosen):
+        assert prepared == frame and chosen == decisions
+        rollback.validate_commit(tuple(count for _, count in chosen) + (-1,))
+
+    def apply(prepared, chosen):
+        assert prepared == frame and chosen == decisions
+        rollback.commit(tuple(count for _, count in chosen) + (-1,))
+
+    def fence(_deadline):
+        waiting.set()
+        return ready.wait(timeout=5) and rollback.commit_complete()
+
+    for owner in owners[:-1]:
+        owner.prepare(frame, check=lambda *_: None, apply=lambda *_: None, fence=lambda _: True)
+    owners[-1].prepare(frame, check=check, apply=apply, fence=fence)
+    with ThreadPoolExecutor(8) as pool:
+        jobs = [pool.submit(owner.commit, 0, decisions if rank == 0 else None) for rank, owner in enumerate(owners)]
+        try:
+            assert waiting.wait(timeout=5)
+            assert not any(job.done() for job in jobs)
+            assert not rollback.retire()
+        finally:
+            ready.set()
+        assert [job.result() for job in jobs] == [PipelineCommitReceipt(0, decisions)] * 8
+
+    assert rollback.retire()
+    for layer in layers:
+        assert torch.equal(target.pool.rings[layer], expected[layer])
+
+
 @pytest.mark.parametrize("decisions", [((1, 0), (3, 2)), ((3, 5), (1, 0)), ((3, -1), (1, 0)),
                                        ((3, True), (1, 0)), ((3, 2),), [(3, 2), (1, 0)]])
 def test_bad_rank_zero_counts_never_start_stage_work(decisions):
