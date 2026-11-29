@@ -175,7 +175,7 @@ def test_row_split_prefill_restores_candidate_rows_in_request_order(monkeypatch,
 
 
 def test_target_publish_consume_and_reset_per_forward(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.kernels import rope_qdq
+    from tensorfold.families.deepseek_v4.cuda.kernels import index_shard, rope_qdq
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
     monkeypatch.setattr(rope_qdq, "rope_qdq", lambda q, *args, **kwargs: q)
@@ -186,15 +186,16 @@ def test_target_publish_consume_and_reset_per_forward(monkeypatch):
         return None
 
     monkeypatch.setattr(mu_packed, "select_positions", selector)
+    monkeypatch.setattr(index_shard, "select_decode", selector)
     target = SimpleNamespace(
         g=SimpleNamespace(candidate_source=20, candidate_blocks=2048, candidate_block=8,
                           index_sources=(2, 8, 14, 20, 24, 28, 32, 36)),
         index_context=131072, pool=SimpleNamespace(cache=None, layout=None), _linear=lambda x, weight: x,
-        c=SimpleNamespace(world=SimpleNamespace(all_gather=None)), w=SimpleNamespace(rank=0),
+        c=SimpleNamespace(world=SimpleNamespace(all_gather=None)), w=SimpleNamespace(rank=0, tp=8),
         _sum_half=lambda x: x,
     )
     q = torch.zeros(1, 512, device=DEVICE)
-    step = SimpleNamespace(prefill=[], positions=None, block_table=None, decode_index=None)
+    step = SimpleNamespace(prefill=[], positions=None, valid=None, token_req=None, block_table=None, decode_index=None)
     layer = SimpleNamespace(index=20, ratio=1, source=20, idx_wq_b=None, idx_proj=None)
     shared = {}
     Target._select(target, layer, q, q, step, None, shared)

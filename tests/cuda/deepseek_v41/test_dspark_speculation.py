@@ -182,7 +182,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target.rotor_cache = target.rotor
     target.slots = slots + 1
     target.g = SimpleNamespace(hc=4, eps=1e-6)
-    target.w = SimpleNamespace(layers=tuple(range(layers)))
+    target.w = SimpleNamespace(layers=tuple(range(layers)), stage=None, rank=0, tp=8)
     target.engram_trace = None
     target.c = SimpleNamespace(sum=lambda x: x)
     target._norm = lambda x, _: x
