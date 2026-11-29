@@ -297,6 +297,7 @@ class FixedVerifyOwner:
         torch.cuda.synchronize()
 
     def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...]) -> VerifyOutput:
+        """Submit one vector. Consume its borrowed outputs before calling ``commit_batch``."""
         count = len(entries)
         if (self.pending is not None or type(sequence) is not int or sequence != self.next_sequence
                 or not 1 <= count <= self.bucket

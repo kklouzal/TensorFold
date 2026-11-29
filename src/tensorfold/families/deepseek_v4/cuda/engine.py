@@ -1389,7 +1389,8 @@ class DS41Engine:
             phase = "recapture" if recapture else "startup"
             pool = "shared" if self._draft_verify.shared_pool else "private"
             print(f"[tensorfold] DeepSeek DSpark rank {self.rank}: {phase} pool={pool} used_bytes={used} "
-                  f"allowance_bytes={self._draft_graph_budget} prompt_spare_bytes={spare}", flush=True)
+                  f"allowance_bytes={self._draft_graph_budget} device_free_bytes={free} "
+                  f"prompt_spare_bytes={spare}", flush=True)
         if used > self._draft_graph_budget or spare < prompt_reserve:
             raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
                                f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "
