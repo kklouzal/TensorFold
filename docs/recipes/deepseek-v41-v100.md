@@ -131,6 +131,13 @@ remain to be verified.
 
 ### Experimental native-context window funding
 
+The private `TENSORFOLD_DS41_EXPERIMENT_D0_SETUP_FIRST=1` diagnostic is for
+TP8 RotorQuant Q4 at native context with 32 lanes, decode graphs and no drafter
+or persisted KV. It warms the target on a small temporary cache, allocates the
+graph inputs, then sizes the serving cache from the measured free bytes on all
+ranks. The decode graphs capture against the final cache. The existing prompt
+reserve and graph budget still apply. Native qualification is pending.
+
 Use `--kv-dtype rotorquant-iso64-norm4-h64 --kv-full-windows auto` for TP8
 serving at the checkpoint's native context with native YaRN and decode graphs.
 Add `--vision` with the [vision artifacts](#image-input---vision) to serve images.

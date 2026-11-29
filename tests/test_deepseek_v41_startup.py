@@ -111,6 +111,59 @@ def test_auto_full_windows_owns_startup_when_expert_balancing_is_disabled(tmp_pa
     assert not selected["expert_balance_live"] and selected["expert_balance_state"] is None
 
 
+@pytest.mark.parametrize(("flag", "options", "local", "peer", "error"), [
+    (None, {}, 0, 0, "after startup agreement"),
+    ("1", {}, 1, 1, "after startup agreement"),
+    ("1", {}, 1, 0, "ranks must agree"),
+    ("0", {}, -1, 1, "ranks must agree"),
+    ("0", {}, -1, -1, "only accepts 1"),
+    ("1", {"parallel": 16}, -1, -1, "32 requested lanes"),
+    ("1", {"draft_root": "placeholder"}, -1, -1, "D0"),
+    ("1", {"kv_persist_dir": "placeholder"}, -1, -1, "no persisted KV"),
+])
+def test_d0_setup_order_agrees_before_loading_weights(tmp_path, monkeypatch, flag, options, local, peer, error):
+    torch = pytest.importorskip("torch")
+    from tensorfold import checkpoint_metadata
+    from tensorfold.cuda import comm, small_gather
+    from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
+    from tensorfold.families.deepseek_v4.cuda import collectives, engine, startup, weights
+
+    if flag is None:
+        monkeypatch.delenv(engine.D0_SETUP_FIRST_ENV, raising=False)
+    else:
+        monkeypatch.setenv(engine.D0_SETUP_FIRST_ENV, flag)
+    monkeypatch.setenv(small_gather.ENV, str(small_gather.MAX_CAPACITY))
+    monkeypatch.setattr(torch.cuda, "set_device", lambda _: None)
+    monkeypatch.setattr(torch.backends.cuda, "matmul", types.SimpleNamespace(allow_fp16_reduced_precision_reduction=True))
+    for name in ("tensor", "empty"):
+        create = getattr(torch, name)
+        monkeypatch.setattr(torch, name, lambda *args, device=None, create=create, **kw: create(*args, **kw))
+    monkeypatch.setattr(checkpoint_metadata, "read_config", lambda _: {})
+    geometry = types.SimpleNamespace(vocab=1, rope_parameters=lambda _: types.SimpleNamespace(
+        factor=16.0, context_limit=1_048_576))
+    monkeypatch.setattr(weights.Geometry, "from_config", lambda _: geometry)
+    monkeypatch.setattr(startup, "Prebuild", lambda _: types.SimpleNamespace(wait=lambda _: None))
+    monkeypatch.setattr(startup, "ExpertStartup", lambda: types.SimpleNamespace(abort=lambda *_: None))
+    seen = []
+
+    def all_gather(send, receive):
+        seen.append(send[-1].item())
+        rows = receive.view(8, send.numel())
+        rows.copy_(send)
+        rows[0, -1] = peer
+
+    def reached_collectives(_):
+        raise ValueError("after startup agreement")
+
+    monkeypatch.setattr(comm, "open_comm", lambda *_: types.SimpleNamespace(all_gather=all_gather))
+    monkeypatch.setattr(collectives, "Collectives", reached_collectives)
+    args = dict(parallel=32, kv_full_windows=1, kv_dtype=ROTOR_KV_DTYPE)
+    args.update(options)
+    with pytest.raises(ValueError, match=error):
+        engine.DS41Engine(tmp_path, rank=1, tp=8, serve=True, no_expert_balance=True, **args)
+    assert seen == [local]
+
+
 @pytest.mark.parametrize("degree,experts,width,offsets,blocks", [
     (1, 48, 2304, (0,), 9),
     (2, 96, 1152, (0, 128), 5),

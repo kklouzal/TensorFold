@@ -177,7 +177,7 @@ class Shape:
 class DecodeGraphs:
     """Every bucket's Shape, captured at startup on every rank in the same order."""
 
-    def __init__(self, engine, streams: int):
+    def __init__(self, engine, streams: int, *, defer_capture=False):
         self.e = engine
         self.sizes = buckets(streams)
         context = engine.target.context
@@ -185,6 +185,12 @@ class DecodeGraphs:
         self.classes = {b: sorted(c for k, c in self.keys if k == b) for b in self.sizes}
         self.last = None                        # (Shape, rows) of the last replay (run-ahead token source)
         self.shapes = {key: Shape(engine, *key) for key in self.keys}
+        if not defer_capture:
+            self.capture()
+
+    def capture(self) -> None:
+        if self.e.target.pool.cache is None or any(shape.graph is not None for shape in self.shapes.values()):
+            raise RuntimeError("DeepSeek decode capture needs its final KV storage and uncaptured shapes")
         torch.cuda.synchronize()
         before = torch.cuda.mem_get_info()[0]
         t0 = time.perf_counter()

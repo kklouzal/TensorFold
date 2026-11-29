@@ -141,10 +141,11 @@ def kept_points(keep_slots: int) -> int:
 
 def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_bytes_per_slot, c2_sources, *,
                      prompt_reserve, graph_fixed, graph_each, draft_graph_bytes=0, draft_state_bytes=None,
-                     min_lanes=1, windows=None):
+                     min_lanes=1, windows=None, resident_ring_bytes=0):
     """Choose the most lanes (up to ``ceiling``) whose shared pool funds the guaranteed full windows and the stable
     prefix points. ``windows`` None guarantees a window per lane; N guarantees N concurrent full windows, and the
-    remaining lanes share the pool through admission reservations (prompt + max_tokens per request)."""
+    remaining lanes share the pool through admission reservations (prompt + max_tokens per request).
+    Nonzero ``resident_ring_bytes`` describes already allocated rings for a fixed lane and keep-slot geometry."""
     from .graphs import shape_keys
 
     window_pages = -(-context // layout.block_size)
@@ -153,10 +154,13 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
     for lanes in range(ceiling, min_lanes - 1, -1):
         keep = default_keep_slots(lanes) if keep_slots is None else keep_slots
         ring_bytes = (lanes + keep + 1) * ring_bytes_per_slot
+        if resident_ring_bytes and resident_ring_bytes != ring_bytes:
+            continue   # a preallocated ring fixes the lane and keep-slot geometry
         keys = shape_keys(lanes, context)
         graph_bytes = graph_fixed + graph_each * len(keys)
         draft_state = draft_state_bytes(lanes + keep + 1) if draft_state_bytes is not None else 0
-        pages = (free_bytes - prompt_reserve - graph_bytes - ring_bytes - draft_graph_bytes - draft_state) // layout.page_bytes
+        pages = ((free_bytes - prompt_reserve - graph_bytes - (ring_bytes - resident_ring_bytes)
+                  - draft_graph_bytes - draft_state) // layout.page_bytes)
         points = kept_points(keep)
         guaranteed = lanes if windows is None else min(lanes, windows)
         if pages >= guaranteed * window_pages + points * snapshot_pages:
@@ -170,6 +174,8 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
                     "graph_allowance_bytes": graph_bytes, "graph_keys": keys}
             if draft_state_bytes is not None:
                 plan.update(draft_state_bytes=draft_state, draft_graph_allowance_bytes=draft_graph_bytes)
+            if resident_ring_bytes:
+                plan["resident_ring_bytes_at_sizing"] = resident_ring_bytes
             return plan
     target = "one" if min_lanes == 1 else str(min_lanes)
     raise ValueError(f"DeepSeek-V4.1 SM70 cannot fund {target} lane(s) with their guaranteed {context}-token window(s)")

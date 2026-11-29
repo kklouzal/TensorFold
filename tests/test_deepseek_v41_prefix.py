@@ -93,6 +93,75 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
         draft_plan(exact - 1)
 
 
+def test_setup_first_sizes_native_pool_without_charging_the_rings_twice():
+    from tensorfold.families.deepseek_v4.cuda.engine import GRAPH_BYTES, GRAPH_EACH_BYTES, RESERVE
+    from tensorfold.families.deepseek_v4.cuda.prefix import full_window_plan
+
+    layout = SimpleNamespace(block_size=64, page_bytes=54_400)
+    ring_per_slot = 1_392_640
+    rings = (32 + 32 + 1) * ring_per_slot
+    pages = 16_384 + 192 * 26       # one full window and the 32 kept slots' stable points
+    free = RESERVE + GRAPH_BYTES + 48 * GRAPH_EACH_BYTES + pages * layout.page_bytes
+
+    def plan(physical_free, resident):
+        return full_window_plan(physical_free, 1_048_576, 32, None, layout, ring_per_slot, 3,
+                                prompt_reserve=RESERVE, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
+                                windows=1, resident_ring_bytes=resident)
+
+    stock, measured = plan(free + rings, 0), plan(free, rings)
+    assert stock["funded_lanes"] == measured["funded_lanes"] == 32
+    assert measured["pool_pages"] == stock["pool_pages"] == pages
+    assert measured["resident_ring_bytes_at_sizing"] == measured["ring_bytes"] == rings
+    assert measured["rank_min_free_bytes"] == free and measured["prompt_reserve_bytes"] == 3 << 30
+    with pytest.raises(ValueError, match="cannot fund"):
+        plan(free - 1, rings)
+
+
+def test_setup_first_shapes_bind_only_the_final_pool_after_warm_pages_retire(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.engine import _warm_prompt_rows
+    from tensorfold.families.deepseek_v4.cuda.graphs import DecodeGraphs, Shape, SlotPages
+
+    warm_pages = -(-(_warm_prompt_rows() + 1) // 64)
+    assert warm_pages == 5
+    target = _target(pages=warm_pages, rotorquant=True)
+    target.device, target.rotor_cache, target.context = torch.device("cpu"), object(), 4096
+    pool = target.pool
+    warm_cache, rings = pool.cache, pool.rings
+    pool.attach(0, _warm_prompt_rows() + 1)
+    with pytest.raises(RuntimeError, match="still has page owners"):
+        pool.retire_warm_cache()
+    pool.detach(0)
+    pool.retire_warm_cache()
+    assert pool.cache is None and pool.rings is rings
+
+    engine = SimpleNamespace(target=target, rank=1, world=8, slots=4, geometry=SimpleNamespace(bos=0),
+                             slot_pages=SlotPages(4, 64, target.device))
+    graphs = DecodeGraphs(engine, 2, defer_capture=True)
+    with pytest.raises(RuntimeError, match="needs its final KV storage"):
+        graphs.capture()
+    pool.allocate_cache(64)
+    assert pool.cache.data_ptr() != warm_cache.data_ptr() and pool.rings is rings
+    captured = []
+
+    def capture(shape, _pool, _stream):
+        captured.append((shape.count, shape.e.target.pool.cache.data_ptr()))
+        shape.graph, shape.warm_seconds = object(), 0.0
+
+    monkeypatch.setattr(Shape, "capture", capture)
+    for name in ("synchronize", "empty_cache", "memory_reserved"):
+        monkeypatch.setattr(torch.cuda, name, lambda: 0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (1, 1))
+    monkeypatch.setattr(torch.cuda, "Stream", object)
+    monkeypatch.setattr(torch.cuda, "graph_pool_handle", object)
+    graphs.capture()
+    assert captured == [(2, pool.cache.data_ptr()), (1, pool.cache.data_ptr())]
+    pages = pool.attach(0, target.context)
+    engine.slot_pages.set(0, pages)
+    assert engine.slot_pages.table[0, -1].item() == 63
+    with pytest.raises(RuntimeError, match="uncaptured shapes"):
+        graphs.capture()
+
+
 def _fill(target, slot, seed):
     g = torch.Generator().manual_seed(seed)
     for ring in target.pool.rings:

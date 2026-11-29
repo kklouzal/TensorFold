@@ -72,6 +72,7 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
+D0_SETUP_FIRST_ENV = "TENSORFOLD_DS41_EXPERIMENT_D0_SETUP_FIRST"
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
 # Keep the catalogue independent of shape_keys so edits use the generic allowance
 # until requalified. See docs/recipes/deepseek-v41-v100.md.
@@ -82,6 +83,13 @@ H64_128K_GRAPH_KEYS = (
 H64_128K_GRAPH_BYTES = 1536 << 20
 TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the Decoder's group plans and costs
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
+
+
+def _warm_prompt_rows():
+    from tensorfold.cuda.sm70.ds41_lattice_moe import MIN_TOKENS
+    from .target import DECODE_MAX
+
+    return max(MIN_TOKENS, DECODE_MAX + 1) * 2
 
 
 def draft_blockers(s, history=False) -> tuple[str, ...]:
@@ -153,6 +161,7 @@ class DS41Engine:
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
+        setup_first_env = os.environ.get(D0_SETUP_FIRST_ENV)
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
@@ -177,8 +186,9 @@ class DS41Engine:
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
-                       kv_persist_max_bytes=kv_persist_max_bytes)
-        if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
+                       kv_persist_max_bytes=kv_persist_max_bytes, setup_first_env=setup_first_env)
+        if (expert_placement is None and expert_balance_state is None
+                and not (w576_fp32 or sp_fp32 or full_windows_auto or setup_first_env is not None)):
             self._initialize(model_dir, startup=None, **options)
             return
 
@@ -196,7 +206,7 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
-                    kv_persist_dir, kv_persist_max_bytes, startup):
+                    kv_persist_dir, kv_persist_max_bytes, setup_first_env, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -205,7 +215,6 @@ class DS41Engine:
         from . import weights as W
         from .engram import HostEngram
         from .collectives import Collectives
-        from .target import Target
         from .startup import Timeline
 
         if tp != W.WORLD or not 0 <= rank < tp:
@@ -241,6 +250,11 @@ class DS41Engine:
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
+        setup_first = setup_first_env == "1"
+        invalid_setup = (setup_first_env not in (None, "1")
+                         or setup_first and not (serve and full_windows_auto and self.context == 1_048_576
+                                                 and slots == MAX_STREAMS and draft_root is None
+                                                 and kv_persist_dir is None))
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -265,14 +279,18 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0]
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
+                        -1 if invalid_setup else int(setup_first)]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement and experimental math")
+                                 "ETP degree, expert placement, experimental math and setup order")
             del local, agreed
+        if invalid_setup:
+            raise ValueError(f"{D0_SETUP_FIRST_ENV} only accepts 1 for native 1M D0 with 32 requested lanes "
+                             "and no persisted KV")
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -516,11 +534,41 @@ class DS41Engine:
         mine = torch.tensor([free, *sizing_inputs], dtype=torch.int64, device=device)
         every = torch.empty(tp * mine.numel(), dtype=torch.int64, device=device)
         self.comm.all_gather(mine, every)
+        if full_windows_auto:
+            records = every.view(tp, mine.numel()).tolist()
+            if any(row[1:] != sizing_inputs for row in records):
+                raise ValueError("DeepSeek-V4.1 ranks must agree on full-window sizing inputs")
         from .target import BLOCK, window_ring_bytes
         from .kernels.mu_packed import PackedLayout
+        from .graphs import DecodeGraphs
+
         layout = PackedLayout({l: g.compress_ratios[l] for l in g.kv_sources}, BLOCK, rotorquant=rotorquant)
         page_bytes = layout.page_bytes
         ring_bytes_per_slot = g.layers * window_ring_bytes(rotorquant)
+        prepared_graphs = None
+        resident_rings = 0
+        if setup_first:
+            initial_free = free
+            warm_pages = -(-(_warm_prompt_rows() + 1) // BLOCK)
+            self._prepare_target(slots, keep_slots, warm_pages, device, lattice, rope, layout, sp_fp32)
+            self._warm()
+            if self.part is not None or self.graphs is not None or self.prefix.snaps:
+                raise RuntimeError("DeepSeek setup-first warm-up still owns KV readers")
+            pool = self.target.pool
+            resident_rings = sum(ring.nbytes for ring in pool.rings)
+            pool.retire_warm_cache()
+            torch.cuda.empty_cache()
+            free_before_shapes = torch.cuda.mem_get_info()[0]
+            # Shape construction owns page tables and static inputs only. It must succeed without a cache tensor.
+            prepared_graphs = DecodeGraphs(self, slots, defer_capture=True)
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            # The sizing buffers and their exact collective already ran before warm-up.
+            free = torch.cuda.mem_get_info()[0]
+            graph_input_bytes = free_before_shapes - free
+            mine[0].fill_(free)
+            self.comm.all_gather(mine, every)
+            records = every.view(tp, mine.numel()).tolist()
         # The decode graphs are captured after the KV pool exists, so their memory comes out of the free memory too:
         # ~30 MiB per captured graph outside the torch pool (graph/NCCL resources) + ~40 MiB pool (ds41-graphs g2:
         # 606 MiB for 18 buckets on one capture stream).
@@ -548,13 +596,11 @@ class DS41Engine:
         if full_windows_auto:
             from .prefix import full_window_plan
 
-            records = every.view(tp, mine.numel()).tolist()
-            if any(row[1:] != sizing_inputs for row in records):
-                raise ValueError("DeepSeek-V4.1 ranks must agree on full-window sizing inputs")
             funding = full_window_plan(min(row[0] for row in records), self.context, slots, requested_keep_slots,
                                        layout, ring_bytes_per_slot, c2_sources,
                                        prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
-                                       windows=guaranteed_windows, **draft_budget)
+                                       windows=guaranteed_windows, resident_ring_bytes=resident_rings,
+                                       **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
             self.streams, self.keep_slots = slots, keep_slots
             graph_keys, graph_bytes, pages = funding["graph_keys"], funding["graph_allowance_bytes"], funding["pool_pages"]
@@ -565,19 +611,13 @@ class DS41Engine:
                     graph_bytes = H64_128K_GRAPH_BYTES
             ring_bytes = (slots + keep_slots + 1) * ring_bytes_per_slot
             pages = max(1, (int(every.min()) - prompt_reserve - graph_bytes - ring_bytes) // page_bytes)
-        self.slots = slots + keep_slots + 1          # streams, kept chains, the scratch slot
-        target_started = time.perf_counter()
-        self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=max_tokens,
-                             context=self.context, engram=self.engram, device=device, lattice=lattice,
-                             bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32)
-        if self.expert_observer is not None:
-            self.target.expert_usage = self.expert_observer.usage
-        clock.add("target", target_started, time.perf_counter() - target_started)
-        self.image_features = None          # every rank: the next F_IMAGE step's image rows [n, 5120] FP16
-        self.layer_count = len(self.w.layers)
-        self.units = self.target.units      # pause points of a prompt forward (attention, experts per layer)
-        from .prefix import SlotState
-        self.prefix = SlotState(self.target)
+        if setup_first:
+            if slots != MAX_STREAMS or self.slots != slots + keep_slots + 1 or prepared_graphs.keys != graph_keys:
+                raise RuntimeError("DeepSeek setup-first plan differs from its warmed owners")
+            self.target.pool.allocate_cache(pages)
+            self.budget = pages * page_bytes
+        else:
+            self._prepare_target(slots, keep_slots, pages, device, lattice, rope, layout, sp_fp32)
         if funding is not None:
             pool = self.target.pool
             if (pool.cache.nbytes != pages * page_bytes
@@ -586,24 +626,8 @@ class DS41Engine:
                     or self.prefix.raw != funding["snapshot_raw_bytes"]
                     or sum(part.nbytes for part in self.prefix._parts(0)) != self.prefix.raw):
                 raise RuntimeError("DeepSeek-V4.1 actual KV rings or snapshot layout differs from the full-window plan")
-        self.layout = self.target.pool.layout
-        self.token_bytes = self.layout.bytes_per_token
-        self.snap_bytes = self.prefix.snap_bytes
-        self.budget = pages * page_bytes            # the prefix owner's ledger: slot pages and snapshot pages
-        # Prompt chunks split at most prompt_rows apart (no point kept there) and where prefix points are kept
-        # (prefix.chunk_splits: the prompt's first and last message boundary), independent of load.
-        self.prompt_rows = max_tokens
-        self.part = None                    # a paused prompt forward (state, logits rows, slots), same on all ranks
-        self.layer_marks = None             # rank 0: per-unit CUDA events of the prompt forward being timed
-        from .device_sampling import DeviceSampler
-        from .graphs import DecodeGraphs, SlotPages
-        self.sampler = DeviceSampler(self.comm, rank=rank, world=tp, shard=self.vocab // tp, device=device)
-        # rank 0: keyed draws of full gathered rows (grammar-masked verification rows)
-        self.full_sampler = DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=device) if rank == 0 else None
-        self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
-        self.graphs = None
-        self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
-        self._warm()
+        if not setup_first:
+            self._warm()
         self.host_per_rank, self.host_slab = slab.finish()
         self.prefix.slab = self.host_slab
         self.prefix.gather = self._gather_ints
@@ -628,13 +652,25 @@ class DS41Engine:
         if capture:
             free_before = torch.cuda.mem_get_info()[0]
             with clock.phase("graphs") as note:
-                self.graphs = DecodeGraphs(self, slots)
+                if prepared_graphs is None:
+                    self.graphs = DecodeGraphs(self, slots)
+                else:
+                    prepared_graphs.capture()
+                    self.graphs = prepared_graphs
                 note[0] = f"{len(self.graphs.keys)}, warm-up runs {self.graphs.warm_seconds:.1f}"
             # Measured, for sizing the allowances from evidence (/stats kv.memory): the device memory the capture
             # took (torch pool and graph/NCCL resources outside it) and what stayed free for prompt transients.
-            self.graph_measured_bytes = free_before - torch.cuda.mem_get_info()[0]
-            spare = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            free_after = torch.cuda.mem_get_info()[0]
+            self.graph_measured_bytes = free_before - free_after
+            spare = free_after + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
             self.startup_spare_bytes = spare
+            if setup_first:
+                self.graph_measured_bytes += graph_input_bytes
+                print(f"[tensorfold] DeepSeek D0 setup-first rank {rank}: initial_free_bytes={initial_free} "
+                      f"sizing_free_bytes={free} resident_ring_bytes={resident_rings} "
+                      f"graph_input_bytes={graph_input_bytes} pages={pages} cache_bytes={self.target.pool.cache.nbytes} "
+                      f"pre_capture_free_bytes={free_before} post_capture_free_bytes={free_after} "
+                      f"graph_bytes={self.graphs.bytes} prompt_spare_bytes={spare}", flush=True)
             if self.graphs.bytes > graph_bytes or spare < prompt_reserve:
                 raise RuntimeError(f"DeepSeek-V4.1 SM70 rank {rank}: decode graphs took {self.graphs.bytes >> 20} MiB "
                                    f"(sized {graph_bytes >> 20} MiB); {spare >> 20} MiB left for prompt transients, "
@@ -724,6 +760,39 @@ class DS41Engine:
         if self._kv_persist is not None:
             self._kv_persist.retire_restored()      # startup succeeded: the restored image is now live state
 
+    def _prepare_target(self, slots, keep_slots, pages, device, lattice, rope, layout, sp_fp32):
+        from .device_sampling import DeviceSampler
+        from .graphs import SlotPages
+        from .prefix import SlotState
+        from .target import BLOCK, Target
+
+        self.slots = slots + keep_slots + 1  # serving slots, kept chains, and the capture scratch slot
+        started = time.perf_counter()
+        self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=self.max_tokens,
+                             context=self.context, engram=self.engram, device=device, lattice=lattice,
+                             bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32)
+        if self.expert_observer is not None:
+            self.target.expert_usage = self.expert_observer.usage
+        self.timeline.add("target", started, time.perf_counter() - started)
+        self.image_features = None
+        self.layer_count = len(self.w.layers)
+        self.units = self.target.units
+        self.prefix = SlotState(self.target)
+        self.layout = self.target.pool.layout
+        self.token_bytes = self.layout.bytes_per_token
+        self.snap_bytes = self.prefix.snap_bytes
+        self.budget = pages * self.layout.page_bytes
+        self.prompt_rows = self.max_tokens
+        self.part = None           # a paused prompt forward, same on all ranks
+        self.layer_marks = None    # rank 0: per-unit CUDA events of the prompt forward being timed
+        self.sampler = DeviceSampler(self.comm, rank=self.rank, world=self.world, shard=self.vocab // self.world,
+                                     device=device)
+        self.full_sampler = (DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=device)
+                             if self.rank == 0 else None)
+        self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
+        self.graphs = None
+        self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
+
     def _warm(self):
         """Startup, every rank, no control frames: build the native extensions and compile the forward's Triton
         kernels on slot 0 (a prompt chunk past the grouped-experts and prefill-indexer thresholds, then one decode
@@ -736,14 +805,13 @@ class DS41Engine:
         group (``Decoder._stop``): a whole 4096-row chunk between two decode rounds."""
         import torch
         from tensorfold.cuda.sm70 import ds41_lattice_moe, ds41_sparse_attention, onecat_ds41
-        from .target import DECODE_MAX
         clock = self.timeline
         with clock.phase("warm-ext"):
             ds41_lattice_moe.prepare()
             ds41_sparse_attention.prepare()
             onecat_ds41.prepare()
         warm_started = time.perf_counter()
-        rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
+        rows = _warm_prompt_rows()
         with torch.inference_mode():
             self._attach(0, rows + 1)
             self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])

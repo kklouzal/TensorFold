@@ -124,13 +124,26 @@ class Pool:
             sources = {layer: geometry.compress_ratios[layer] for layer in geometry.kv_sources}
             layout = PackedLayout(sources, BLOCK)
         self.layout = layout
-        self.pages = pages
-        self.cache = torch.zeros(pages, self.layout.page_bytes, dtype=torch.uint8, device=device)
+        self.device = device
+        self.cache = None
+        self.owned: dict[int, list[int]] = {}
+        self.allocate_cache(pages)
         width, dtype = (ROTOR_ROW, torch.uint8) if layout.rotorquant else (C_DIM, torch.float16)
         self.rings = [torch.zeros(slots, RING, width, dtype=dtype, device=device)
                       for _ in range(geometry.layers)]
+
+    def allocate_cache(self, pages: int) -> None:
+        if self.cache is not None or self.owned:
+            raise RuntimeError("DeepSeek KV cache storage is already owned")
+        self.cache = torch.zeros(pages, self.layout.page_bytes, dtype=torch.uint8, device=self.device)
+        self.pages = pages
         self.free = list(range(pages - 1, -1, -1))    # lowest page first (pop from the end)
-        self.owned: dict[int, list[int]] = {}
+
+    def retire_warm_cache(self) -> None:
+        """Discard startup-only pages after every eager reader finishes and before any capture."""
+        if self.cache is None or self.owned or len(self.free) != self.pages:
+            raise RuntimeError("DeepSeek warm KV cache still has page owners")
+        self.cache, self.pages, self.free = None, 0, []
 
     def token_bytes(self) -> int:
         return self.layout.bytes_per_token
