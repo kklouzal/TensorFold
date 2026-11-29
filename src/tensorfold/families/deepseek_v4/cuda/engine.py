@@ -709,6 +709,8 @@ class DS41Engine:
                 raise
             if self.expert_observer is not None:
                 self.expert_observer.active = True
+        if self._kv_persist is not None:
+            self._kv_persist.retire_restored()      # startup succeeded: the restored image is now live state
 
     def _warm(self):
         """Startup, every rank, no control frames: build the native extensions and compile the forward's Triton
@@ -1682,6 +1684,13 @@ class Decoder(PrefixOwner):
         Called from HTTP threads while the scheduler thread mutates the decoder: each shared field is read once
         (C-level copies of ``streams``/``filling``/``kept``, one read of each ``st``/``capacity``), and the
         derived figures are clamped, so a reading taken mid-update is momentarily inexact but never fails."""
+        return {"kv": self.kv_usage(), "prefix_cache": self.prefix_usage(),
+                # Admission attempts refused for KV pages; a live stream never stops for memory (it owns its
+                # reservation), so stops stay 0.
+                "memory_waits": self.memory_waits, "memory_stops": 0}
+
+    def kv_usage(self) -> dict:
+        """usage()'s ``kv`` record alone (every finished reply's usage.kv reads it: no prefix-cache walk)."""
         e = self.e
         budget, per_token = e.budget, e.token_bytes
         live = [(st, s.pos) for s in (*self.streams.values(), *self.filling) if (st := s.st) is not None]
@@ -1698,7 +1707,7 @@ class Decoder(PrefixOwner):
         cached = max(0, held - active)
         free = max(0, budget - held)
         available = max(0, budget - active)
-        return {"kv": {"budget_bytes": budget, "held_bytes": held, "active_bytes": active,
+        return {"budget_bytes": budget, "held_bytes": held, "active_bytes": active,
                        "bytes_per_token": per_token, "pool_tokens": budget // per_token,
                        "reserved_tokens": active // per_token, "context_tokens": sum(pos for _st, pos in live),
                        "prefix_cache_tokens": cached // per_token, "free_tokens": free // per_token,
@@ -1711,11 +1720,7 @@ class Decoder(PrefixOwner):
                        "memory": {"graph_measured_bytes": e.graph_measured_bytes,
                                   "draft_graph_measured_bytes": e.draft_graph_measured_bytes,
                                   "startup_spare_bytes": e.startup_spare_bytes,
-                                  "device_free_min_bytes": self.device_free_min}},
-                "prefix_cache": self.prefix_usage(),
-                # Admission attempts refused for KV pages; a live stream never stops for memory (it owns its
-                # reservation), so stops stay 0.
-                "memory_waits": self.memory_waits, "memory_stops": 0}
+                                  "device_free_min_bytes": self.device_free_min}}
 
     def _check(self):
         if self._broken is not None:

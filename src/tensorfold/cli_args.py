@@ -345,7 +345,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "retained conversation prefix, spilled from VRAM first) to DIR and restore it at the next "
                             "startup when the checkpoint, KV format, geometry and expert placement match; off by "
                             "default. DIR is created 0700 and must be owned by this user; the image is deleted once "
-                            "restored. Allow the shutdown time to write it (docker stop -t 120 recommended)")
+                            "a startup that restored it succeeds. Allow the shutdown time to write it (docker stop -t 160 "
+                            "with the default drain)")
     speed.add_argument("--kv-persist-max-bytes", type=int, default=None, metavar="BYTES",
                        help="With --kv-persist-dir: at most BYTES per rank written (whole conversations first, most "
                             "valuable first; default: the host prefix tier's capacity)")

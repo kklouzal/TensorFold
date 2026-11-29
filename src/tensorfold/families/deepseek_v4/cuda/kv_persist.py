@@ -17,7 +17,12 @@ Publication: the ranks write into ``gen-N.tmp`` and fsync; when every rank succe
 ``.tmp`` directory (a torn write) is never read and is removed at the next startup. Restore validates the manifest's
 identity (checkpoint, KV format, TP/ETP, page and snapshot geometry, C2 set, Engram, DSpark, expert placement, format
 version) and every checksum, on every rank; any mismatch or failure on any rank discards the image on every rank.
-A restored image is deleted (the next graceful shutdown writes a new one).
+A restored image is deleted only once startup has fully succeeded (``retire_restored``, after the scheduler
+started), so a startup that fails after the restore keeps the image for the next attempt. If the process dies after
+serving started but before the deletion, a later startup restores that same older image: this is safe, because every
+entry is content-addressed by its exact token ids under an identical identity (checkpoint, KV format, layout,
+placement), so its KV is what a fresh prefill of those tokens would produce, independent of anything served since;
+it only lacks newer entries. The next graceful shutdown publishes a newer generation, which removes older ones.
 
 Security: ``DIR`` is created 0700 and must be owned by this effective user with no group/other permissions (else
 startup fails); files are created 0600. Token ids are written to ``meta.json`` only, never logged.
@@ -103,6 +108,7 @@ class Persist:
     def __init__(self, root, identity: dict, rank: int, world: int, max_bytes: int) -> None:
         self.root = open_root(root)
         self.rank, self.world, self.max_bytes = rank, world, max_bytes
+        self.restored = None            # the generation restore() adopted, removed by retire_restored()
         self.set_identity(identity)
 
     def set_identity(self, identity: dict) -> None:
@@ -209,6 +215,12 @@ class Persist:
         if size != tables["bytes"] or digest.hexdigest() != tables["sha256"]:
             raise ValueError("a persisted KV rank payload checksum mismatch")
 
+    def retire_restored(self) -> None:
+        """Rank 0, once startup fully succeeded: remove the image restore() adopted (kept until then)."""
+        gen, self.restored = self.restored, None
+        if gen is not None and self.rank == 0:
+            shutil.rmtree(self.root / f"gen-{gen}", ignore_errors=True)
+
     def discard(self) -> None:
         """Rank 0: remove every generation (restored, or rejected)."""
         for gen in _generations(self.root):
@@ -222,7 +234,8 @@ def _why(failure) -> str:
 def restore(persist: Persist, state, gather):
     """Startup, every rank, before any CUDA graph capture: the newest image into ``state``'s arena and host tables.
     ``gather(values)`` is one collective -> every rank's values. Returns rank 0's host-tier metadata (None on other
-    ranks, or when nothing was restored). Every rank restores, or none does; the image is removed either way."""
+    ranks, or when nothing was restored). Every rank restores, or none does; a rejected image is removed now, an
+    adopted one by ``retire_restored`` once startup succeeded."""
     arena = state.slab
     found, failure = None, None
     if persist.rank == 0:
@@ -258,8 +271,8 @@ def restore(persist: Persist, state, gather):
         return None
     state.host_layout.update(layout)
     state.host_extents.update(extents)
+    persist.restored = gen
     if persist.rank == 0:
-        persist.discard()
         print(f"[tensorfold] DeepSeek-V4.1 SM70: restored {len(meta['entries'])} persisted host prefix entries "
               f"({tables['bytes'] >> 20} MiB/rank, {arena.pinned >> 20} MiB/rank pinned)", flush=True)
     return meta

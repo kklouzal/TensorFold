@@ -840,29 +840,31 @@ class SlotState:
         failure = None
         try:
             self.slab.grow(blocks * BLOCK_BYTES)
-        except RuntimeError as error:                # cudaHostAlloc refused (host memory / locking limits)
+        except Exception as error:                   # every failure still reaches the vote (no rank left waiting)
             failure = error
         if all(ok for ok, in self.gather([int(failure is None)])):
             return True
         if failure is None:
             self.slab.drop_last()
         self.slab.lower_cap()
+        if failure is not None and not isinstance(failure, (RuntimeError, MemoryError)):
+            raise failure                            # an invalid growth is a defect, not a refused pin
         return False
 
     def hpersist(self, gen: int, ids) -> bool:
         """Write this rank's arena image of generation ``gen``; ids: n runs, the runs' (first block, blocks) pairs,
         then the kept entry and extent ids. Every rank's outcome is agreed; returns whether all succeeded."""
-        n = ids[0]
-        runs = [[ids[1 + 2 * i], ids[2 + 2 * i]] for i in range(n)]
-        keep = set(ids[1 + 2 * n:])
         failure = None
         try:
+            n = ids[0]
+            runs = [[ids[1 + 2 * i], ids[2 + 2 * i]] for i in range(n)]
+            keep = set(ids[1 + 2 * n:])
             if torch.cuda.is_available():
                 torch.cuda.synchronize()             # the spills' device-to-host copies are complete
             self.persist.write_rank(gen, self.slab, runs,
                                     {k: v for k, v in self.host_layout.items() if k in keep},
                                     {k: v for k, v in self.host_extents.items() if k in keep})
-        except (OSError, ValueError, RuntimeError, IndexError, KeyError) as error:
+        except Exception as error:                   # every failure still reaches the vote (no rank left waiting)
             failure = error
             print(f"[tensorfold] DeepSeek-V4.1 SM70: writing this rank's KV image failed: "
                   f"{type(error).__name__}: {error}", flush=True)

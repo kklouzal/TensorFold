@@ -152,6 +152,27 @@ def test_a_local_pin_failure_is_agreed_before_anyone_keeps_the_chunk(monkeypatch
     assert rig.tier.counters["spill_skipped"] == 1
 
 
+def test_every_hgrow_and_hpersist_failure_reaches_the_vote(monkeypatch, tmp_path):
+    from tensorfold.families.deepseek_v4.cuda import prefix
+
+    votes = []
+    def gather(values):
+        votes.append(list(values))
+        return [list(values)]
+
+    def oom(nbytes):
+        raise MemoryError
+
+    state = prefix.SlotState(_target(pages=8), prefix.HostArena(32 * MIB, allocate=oom), gather=gather)
+    assert state.hgrow(2) is False and votes == [[0]] and state.slab.cap == 0
+    state = prefix.SlotState(_target(pages=8), prefix.HostArena(4 * MIB, allocate=_zeros), gather=gather)
+    with pytest.raises(ValueError):                          # an invalid growth: voted, then raised
+        state.hgrow(4)
+    assert votes[-1] == [0]
+    state.persist = _persist(tmp_path / "kv")
+    assert state.hpersist(1, [5]) is False and votes[-1] == [0]   # a malformed frame still votes
+
+
 def test_growth_is_refused_during_a_graph_capture(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda import prefix
 
@@ -242,6 +263,7 @@ def _restore(monkeypatch, path, identity=IDENTITY):
     target = _target(pages=200, rotorquant=True)
     state = prefix.SlotState(target, prefix.HostArena(32 * MIB, allocate=_zeros), gather=lambda v: [list(v)])
     meta = kv_persist.restore(persist, state, state.gather)
+    state.persist = persist
     return meta, state
 
 
@@ -256,7 +278,12 @@ def test_round_trip_restores_every_chain_bytes_and_logits(monkeypatch, tmp_path,
     assert all(stat.S_IMODE(os.stat(f).st_mode) == 0o600 for f in (root / "gen-1").iterdir())
     meta, state = _restore(monkeypatch, root)
     assert meta is not None and len(meta["entries"]) == len(exported) == 3
-    assert not any(root.iterdir())                         # a restored image is removed
+    assert [p.name for p in root.iterdir()] == ["gen-1"]   # kept until startup succeeds
+    _persist(root, IDENTITY).retire_restored()             # a view that adopted nothing removes nothing
+    assert [p.name for p in root.iterdir()] == ["gen-1"]
+    assert _restore(monkeypatch, root)[0] is not None      # a failed startup's image restores again
+    state.persist.retire_restored()                        # startup succeeded: removed
+    assert not any(root.iterdir())
     for start, blocks in runs:                             # the arena bytes of every kept run
         lo, hi = start * 2 * MIB, (start + blocks) * 2 * MIB
         assert torch.equal(state.slab[lo:hi], rig.arena[lo:hi])
@@ -309,8 +336,9 @@ def test_a_torn_temporary_generation_is_ignored_and_removed(monkeypatch, tmp_pat
     torn = root / "gen-9.tmp"
     torn.mkdir(mode=0o700)
     (torn / "rank-0.bin").write_bytes(b"partial")
-    meta, _state = _restore(monkeypatch, root)
+    meta, state = _restore(monkeypatch, root)
     assert meta is not None and not torn.exists()
+    state.persist.retire_restored()
     # only a torn write: nothing to restore
     torn.mkdir(mode=0o700)
     assert _restore(monkeypatch, root)[0] is None and not torn.exists()

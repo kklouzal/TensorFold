@@ -722,10 +722,10 @@ class App:
     def _kv_reading(self, context_tokens: int):
         """Shared KV-pool figures for a finished reply's usage (a harness manages each lane's compaction from them):
         this conversation's context, the pool, what a request can reserve now and the largest request that fits.
-        None when the engine's decoder publishes no KV usage."""
+        None when the engine's decoder publishes no KV usage (``kv_usage``: usage()'s kv record alone)."""
         decoder = getattr(getattr(self.engine, "scheduler", None), "decoder", None)
-        usage = decoder.usage() if callable(getattr(decoder, "usage", None)) else None
-        kv = (usage or {}).get("kv")
+        reader = getattr(decoder, "kv_usage", None)
+        kv = reader() if callable(reader) else None
         if not kv or "available_tokens" not in kv:
             return None
         return {"context_tokens": context_tokens, "pool_tokens": kv["pool_tokens"],
