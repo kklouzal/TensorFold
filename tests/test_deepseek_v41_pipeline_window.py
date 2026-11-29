@@ -8,6 +8,7 @@ from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import ROTOR_ROW
 from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import RING
 from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, PipelineWindowRollback
+from tensorfold.families.deepseek_v4.cuda.target import BLOCK
 from tensorfold.families.deepseek_v4.cuda.weights import LocalPipelineStage
 
 
@@ -23,7 +24,8 @@ def output_target():
                                              layers=[SimpleNamespace(index=i) for i in stage.layer_ids]),
                            device=torch.device("cpu"), slots=3, max_tokens=32, context=1024,
                            hash_state=None, c2={}, rotor_cache=object(),
-                           pool=SimpleNamespace(rings=rings, owned={0: [4], 1: [8, 9, 10]}))
+                           pool=SimpleNamespace(rings=rings, owned={0: [4], 1: [8, 9, 10]},
+                                                layout=SimpleNamespace(block_size=BLOCK)))
 
 
 def step_rows():
@@ -73,9 +75,10 @@ def test_output_window_rollback_preserves_accepted_prefix_across_wrap():
         rollback.retire()
 
 
-@pytest.mark.parametrize("bad", ["offsets", "owners", "slots", "positions", "scratch"])
+@pytest.mark.parametrize("bad", ["offsets", "owners", "slots", "positions", "pages", "scratch"])
 def test_window_metadata_requires_a_live_serial_step(bad):
-    rollback = PipelineWindowRollback(output_target())
+    target = output_target()
+    rollback = PipelineWindowRollback(target)
     step = step_rows()
     if bad == "offsets":
         step.qsl[1] = 2
@@ -85,8 +88,20 @@ def test_window_metadata_requires_a_live_serial_step(bad):
         step.req_slot[1] = 1
     elif bad == "positions":
         step.positions[1] += 1
+    elif bad == "pages":
+        target.pool.owned[1].pop()
     else:
         step.valid[-1] = True
     with pytest.raises(ValueError, match="verify offsets|distinct live slots"):
         rollback.begin(step)
+    if bad == "pages":
+        target.pool.owned[1].append(10)
     rollback.begin(step_rows())
+
+
+def test_rollback_refuses_a_foreign_current_device(monkeypatch):
+    rollback = PipelineWindowRollback(output_target())
+    rollback._device = torch.device("cuda:1")
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    with pytest.raises(RuntimeError, match="owning CUDA device to be current"):
+        rollback.begin(step_rows())

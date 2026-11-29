@@ -209,6 +209,8 @@ class PipelineWindowRollback:
     def __init__(self, target):
         stage = target.w.stage
         device = torch.device(target.device)
+        if device.type == "cuda" and device.index is None:
+            device = torch.device("cuda", torch.cuda.current_device())
         if (type(stage) is not LocalPipelineStage or not stage.owns_output or target.w.tp != 4
                 or target.hash_state is not None or target.c2 or target.rotor_cache is None
                 or type(target.slots) is not int or target.slots <= 1
@@ -231,6 +233,7 @@ class PipelineWindowRollback:
             raise ValueError("PP2 window rings must be aligned and disjoint")
         self._target, self._device = target, device
         self._layers, self._slots = layers, target.slots - 1
+        self._page_size = target.pool.layout.block_size
         self._rings = tuple(ring.view(torch.int32) for ring in rings)
         self._addresses = torch.tensor(addresses, dtype=torch.int64, device=device)
         self._lengths = torch.zeros(target.slots, dtype=torch.int64, device=device)
@@ -251,7 +254,11 @@ class PipelineWindowRollback:
         return sum(tensor.nbytes for tensor in (self._addresses, self._lengths, self._saved, self._backup))
 
     def _current_stream(self):
-        return torch.cuda.current_stream(self._device) if self._device.type == "cuda" else None
+        if self._device.type == "cuda":
+            if torch.cuda.current_device() != self._device.index:
+                raise RuntimeError("PP2 window rollback requires its owning CUDA device to be current")
+            return torch.cuda.current_stream(self._device)
+        return None
 
     def _require_live(self):
         if self._poisoned:
@@ -295,11 +302,13 @@ class PipelineWindowRollback:
                 sizes.append(-1)
                 continue
             position, count = positions[start], end - start
-            if (not 0 <= slot < self._slots or slot in live_slots or slot not in self._target.pool.owned
+            pages = self._target.pool.owned.get(slot, ())
+            if (not 0 <= slot < self._slots or slot in live_slots
                     or not all(valid[start:end]) or any(owner != request for owner in owners[start:end])
                     or not 0 <= position < position + count <= self._target.context
+                    or position + count > len(pages) * self._page_size
                     or positions[start:end] != list(range(position, position + count))):
-                raise ValueError("PP2 window verify rows require distinct live slots and contiguous positions")
+                raise ValueError("PP2 window verify rows require distinct live slots and contiguous owned positions")
             live_slots.add(slot)
             sizes.append(count)
         return tuple(sizes)
@@ -308,8 +317,9 @@ class PipelineWindowRollback:
         self._require_live()
         if self._step is not None:
             raise RuntimeError("retire the pending PP2 window block before starting another")
+        stream = self._current_stream()
         sizes = self._bind_rows(step)
-        self._stream = self._current_stream()
+        self._stream = stream
         self._step, self._sizes, self._next = step, sizes, 0
         try:
             _mu_snapshot_lengths[(step.num_reqs,)](step.qsl, step.req_slot, step.token_req,
