@@ -1,0 +1,549 @@
+"""Private V100 model diagnostic for DeepSeek TP8 and local TP4 + PP2."""
+
+from argparse import ArgumentParser
+import csv
+from dataclasses import asdict, dataclass
+from hashlib import file_digest, sha256
+from math import isfinite, log
+import gc
+import json
+import os
+from pathlib import Path
+import re
+from stat import S_ISREG
+from subprocess import check_output
+from time import monotonic_ns
+from uuid import UUID
+
+
+VOCAB = 129280
+CONTEXT = 131072
+PROMPT_ROWS = 8192
+SHORT = 33
+FORCED = 4
+PAIRS = tuple((rank, rank + 4) for rank in range(4))
+WIRE_FIELDS = (
+    ("hidden", (4, 5120), "float32", 4),
+    ("y", (5120,), "float16", 2),
+    ("pre", (4,), "float32", 4),
+    ("post", (4,), "float32", 4),
+    ("comb", (4, 4), "float32", 4),
+)
+WIRE_ROW_BYTES = 92256
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    label: str
+    entries: tuple         # (logical slot, first position, count), exact order
+    ids: tuple
+    probes: tuple          # (flat row, next forced token)
+    reset: tuple = ()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def write(path, value):
+    with path.open("x") as stream:
+        json.dump(value, stream, indent=2, sort_keys=True, allow_nan=False)
+        stream.write("\n")
+
+
+def frames(path, sha):
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("requires an ordinary tape file")
+    with path.open("rb") as stream:
+        raw = stream.read(131073)
+    if len(raw) > 131072 or sha256(raw).hexdigest() != sha:
+        raise ValueError("unexpected fixed token tape bytes")
+    value = json.loads(raw)
+    if set(value) != {"schema", "long", "short", "forced"} or value["schema"] != "tensorfold.ds41.local-pp2.v1":
+        raise ValueError("wrong local pipeline tape schema")
+    long, short, forced = (value[key] for key in ("long", "short", "forced"))
+    for row, length in ((long, PROMPT_ROWS), (short, SHORT + FORCED), (forced, FORCED)):
+        if (type(row) is not list or len(row) != length or
+                any(type(token) is not int or not 0 <= token < VOCAB for token in row)):
+            raise ValueError("wrong local pipeline tape shape or token")
+    result = [
+        Frame("prompt-8k", ((0, 0, PROMPT_ROWS),), tuple(long), ((PROMPT_ROWS - 1, forced[0]),)),
+        Frame("prompt-33", ((1, 0, SHORT),), tuple(short[:SHORT]), ((SHORT - 1, short[SHORT]),)),
+    ]
+    for i in range(FORCED - 1):
+        result.append(Frame(f"forced-{i}", ((0, PROMPT_ROWS + i, 1), (1, SHORT + i, 1)),
+                            (forced[i], short[SHORT + i]), ((0, forced[i + 1]), (1, short[SHORT + i + 1]))))
+    result.append(Frame("reset-33", result[1].entries, result[1].ids, result[1].probes, (1,)))
+    return tuple(result)
+
+
+def describe(workload, degree):
+    return {
+        "scope": "eager target-only forced tape, serialized TP8 then same-host TP4+PP2",
+        "stage_layers": [[0, 20], [20, 40]], "context": CONTEXT, "kv": "rotorquant-iso64-norm4-h64",
+        "peer_pairs": PAIRS, "etp": degree, "deferred_hc_bytes_per_row": WIRE_ROW_BYTES,
+        "frames": [{"label": f.label, "entries": f.entries, "targets": f.probes, "reset": f.reset,
+                     "ids_sha256": sha256(",".join(map(str, f.ids)).encode()).hexdigest()} for f in workload],
+    }
+
+
+def hardware():
+    import torch
+
+    query = "index,name,uuid,compute_cap,driver_version,power.limit"
+    raw = check_output(("nvidia-smi", f"--query-gpu={query}", "--format=csv,noheader"), text=True, timeout=5)
+    devices = list(csv.reader(raw.splitlines(), skipinitialspace=True))
+    if len(devices) != 8 or torch.cuda.device_count() != 8:
+        raise ValueError("this diagnostic requires eight visible V100 devices")
+    for rank, (index, name, uuid, major_minor, _, _) in enumerate(devices):
+        visible = "GPU-" + str(UUID(str(torch.cuda.get_device_properties(rank).uuid).removeprefix("GPU-")))
+        if (int(index) != rank or "V100" not in name or uuid != visible or major_minor != "7.0"
+                or torch.cuda.get_device_capability(rank) != (7, 0)):
+            raise ValueError("CUDA rank order or V100 capability differs from the physical roster")
+    topo = check_output(("nvidia-smi", "topo", "-m"), text=True, timeout=5)
+    matrix = {}
+    for line in topo.splitlines():
+        cols = line.split()
+        if len(cols) >= 9 and re.fullmatch(r"GPU[0-7]", cols[0]) and "X" in cols[1:9]:
+            rank = int(cols[0][-1])
+            if rank in matrix or cols[1 + rank] != "X":
+                raise ValueError("malformed topology")
+            matrix[rank] = cols[1:9]
+    links = (*PAIRS, *((a, b) for a in range(8) for b in range(a + 1, 8) if a // 4 == b // 4))
+    if len(matrix) != 8 or any(matrix[a][b] != matrix[b][a] or not re.fullmatch(r"NV[1-9]\d*", matrix[a][b])
+                               for a, b in links):
+        raise ValueError("expected an NVLink for every local stage and paired peer connection")
+    return raw, topo
+
+
+def byte_views(packet, rows):
+    """One contiguous uint8 message with disjoint, aligned typed field views."""
+    import torch
+
+    if (not 0 < rows <= PROMPT_ROWS or packet.dtype != torch.uint8
+            or packet.shape != (rows * WIRE_ROW_BYTES,) or not packet.is_contiguous()):
+        raise ValueError("wrong mHC packet geometry")
+    at, views = 0, []
+    for name, shape, dtype, width in WIRE_FIELDS:
+        count = rows
+        for dimension in shape:
+            count *= dimension
+        size = count * width
+        view = packet[at:at + size].view(getattr(torch, dtype)).reshape(rows, *shape)
+        views.append((name, view))
+        at += size
+    if at != packet.numel():
+        raise RuntimeError("mHC packet fields do not cover the declared wire")
+    return views
+
+
+def packet_sha(packet):
+    checksum = sha256()
+    for start in range(0, packet.numel(), 8 << 20):
+        checksum.update(memoryview(packet[start:start + (8 << 20)].cpu().numpy()))
+    return checksum.hexdigest()
+
+
+def handoff(world, target, step, boundary=None):
+    """Serialized in-fixture transport witness. Each rank visits the same fixed frame order."""
+    import torch
+    from tensorfold.families.deepseek_v4.cuda.target import PipelineBoundary, SP_MIN, Shard
+
+    rank, tokens = world.rank, step.ids.shape[0]
+    local = rank % 4
+    rows = tokens if tokens < SP_MIN else Shard.of(tokens, local, 4).rows
+    packet = torch.empty(rows * WIRE_ROW_BYTES, dtype=torch.uint8, device=target.device)
+    views = byte_views(packet, rows)
+    if rank < 4:
+        exact = boundary.take(local, tokens, rows, target.device)
+        for (_, view), operand in zip(views, exact, strict=True):
+            view.copy_(operand)
+        world.send(packet, rank + 4)
+        received = None
+    else:
+        world.recv(packet, rank - 4)
+        received = PipelineBoundary(local, tokens, *(view for _, view in views))
+    torch.cuda.current_stream(target.device).synchronize()
+    return received, {"peer": rank ^ 4, "rows": rows, "bytes": packet.numel(),
+                      "sha256": packet_sha(packet)}
+
+
+def build_target(rank, model, degree, world, stage, stage_comm, owners):
+    import torch
+
+    from tensorfold.checkpoint_metadata import read_config
+    from tensorfold.cuda.sm70 import ds41_lattice_moe
+    from tensorfold.families.deepseek_v4.cuda import collectives, engram, target as target_source, weights
+    from tensorfold.families.deepseek_v4.cuda.expert_placement import placement_identity
+    from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops, index_shard, mu_packed, mu_reindex
+    from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK, Target
+
+    raw = read_config(model)
+    geometry = weights.Geometry.from_config(raw)
+    rope = geometry.rope_parameters()
+    if geometry.vocab != VOCAB or rope.context_limit < CONTEXT:
+        raise ValueError("unexpected ETP diagnostic checkpoint/RoPE profile")
+    dev = world.device
+    with_files = weights.Shards(model / (raw.get("gguf_file") or raw["gguf_entrypoint"]),
+                                 model / raw["engram_file"], bind_files=True)
+    owners["files"] = with_files
+    checkpoint_files = with_files.placement_files()
+    if any(not os.statvfs(path).f_flag & os.ST_RDONLY for path, *_ in checkpoint_files):
+        raise ValueError("the GGUF and Engram mounts must be read-only")
+    facts = placement_identity(checkpoint_files, raw)
+    token = torch.tensor(list(bytes.fromhex(facts)), dtype=torch.uint8, device=dev)
+    agree = torch.empty((8, token.numel()), dtype=torch.uint8, device=dev)
+    world.all_gather(token, agree)
+    if not torch.equal(agree, token.expand_as(agree)):
+        raise ValueError("checkpoint identity differs between ranks")
+    tp = 8 if stage is None else 4
+    local = rank % tp
+    memory_owner = None
+    if stage is None or stage.owns_input:
+        entry = with_files.engram
+        memory_owner = engram.HostEngram(
+            entry.path, entry.offset, weights.engram_split(with_files, geometry),
+            local, stage_comm.store, key="ds41/diagnostic-engram",
+            open_fd=with_files.duplicate_file)
+        owners["engram"] = memory_owner
+    loaded = weights.load(with_files, geometry, local, dev, stage=stage, expert_tensor_parallel_size=degree,
+                          compact_expert_down=degree == 4)
+    with_files.verify_placement_files()
+    with_files.close()
+    del owners["files"]
+    local_layers = range(40) if stage is None else stage.layer_ids
+    sources = {i: geometry.compress_ratios[i] for i in geometry.kv_sources if i in local_layers}
+    layout = PackedLayout(sources, BLOCK, rotorquant=True)
+    lattice_kwargs = {} if degree == 4 else {"tile": len(loaded.local_experts), "intermediate": geometry.moe_inter // degree}
+    lattice = ds41_lattice_moe.Workspace(dev, **lattice_kwargs)
+    capacities = (PROMPT_ROWS + FORCED, SHORT + FORCED)
+    pages = sum(-(-capacity // BLOCK) for capacity in capacities)
+    target = Target(loaded, collectives.Collectives(stage_comm), slots=3, pages=pages,
+                    max_tokens=PROMPT_ROWS, context=CONTEXT, engram=memory_owner, device=dev,
+                    lattice=lattice, rope=rope, layout=layout)
+    for slot, capacity in enumerate(capacities):
+        target.pool.attach(slot, capacity)
+        target.reset_slot(slot)
+    torch.cuda.synchronize(dev)
+    grants = [list(target.pool.owned[slot]) for slot in range(len(capacities))]
+    if len(set(grants[0] + grants[1])) != pages or target.pool.free:
+        raise RuntimeError("diagnostic slots do not own the funded pages disjointly")
+    return target, {"checkpoint": facts, "checkpoint_files": [[str(path), *stamp] for path, *stamp in checkpoint_files],
+                    "model": {"rope": asdict(rope), "candidate_geometry": [geometry.candidate_source,
+                               geometry.candidate_blocks, geometry.candidate_block]},
+                    "owned_layers": list(local_layers), "page_bytes": layout.page_bytes,
+                    "sources": sources, "pages": pages, "slot_grants": grants, "local_experts": len(loaded.local_experts),
+                    "engram_owner": memory_owner is not None, "compact_w576": loaded.compact_expert_down,
+                    "source_sha256": {module.__name__: digest(Path(module.__file__))
+                                      for module in (target_source, weights, collectives, attention_ops,
+                                                     index_shard, mu_packed, mu_reindex)}}
+
+
+def step_for(target, frame, progress):
+    import torch
+    from tensorfold.families.deepseek_v4.cuda.target import DECODE_MAX, Step
+
+    dev = target.device
+    offsets, positions, token_req, slots, pages, prefill, decode = [0], [], [], [], [], [], []
+    for request, (slot, start, count) in enumerate(frame.entries):
+        if start != progress[slot] or count <= 0 or start + count > 64 * len(target.pool.owned[slot]):
+            raise ValueError("forcing a noncausal frame or an unowned KV row")
+        end = start + count
+        positions.extend(range(start, end))
+        low = offsets[-1]
+        token_req.extend([request] * count)
+        offsets.append(low + count)
+        slots.append(slot)
+        pages.append(target.pool.owned[slot])
+        if count > DECODE_MAX:
+            prefill.append((request, low, low + count, end - 1))
+        else:
+            decode.extend(range(low, low + count))
+    if offsets[-1] != len(frame.ids):
+        raise ValueError("frame token and request row counts differ")
+    tensor = lambda data, kind: torch.tensor(data, dtype=kind, device=dev)  # noqa: E731
+    width = max(map(len, pages))
+    positions = tensor(positions, torch.long)
+    table = [row + [-1] * (width - len(row)) for row in pages]
+    return Step(ids=tensor(frame.ids, torch.long), positions=positions,
+                valid=torch.ones_like(positions, dtype=torch.bool), token_req=tensor(token_req, torch.int32),
+                qsl=tensor(offsets, torch.int32), qsl_cpu=offsets, num_reqs=len(slots),
+                req_slot=tensor(slots + [target.slots - 1] * 8, torch.int32), block_table=tensor(table, torch.int32),
+                prefill=prefill, decode_index=tensor(decode, torch.long) if prefill else None)
+
+
+def native_files():
+    from tensorfold.cuda.sm70 import (ds41_decode_moe, ds41_dense, ds41_lattice_moe, ds41_sparse_attention,
+                                      onecat_ds41, rotorquant_q4_native)
+
+    result = {}
+    maps = [line.split(maxsplit=5) for line in Path("/proc/self/maps").read_text().splitlines()]
+    for source in (ds41_decode_moe, ds41_dense, ds41_lattice_moe, ds41_sparse_attention,
+                   onecat_ds41, rotorquant_q4_native):
+        extension = source.extension()
+        path = Path(extension.__file__).resolve(strict=True)
+        info = path.stat()
+        matches = [m[0] for m in maps if len(m) == 6 and m[5] == str(path) and "x" in m[1] and int(m[4]) == info.st_ino]
+        if not matches:
+            raise RuntimeError(f"no executable model extension mapping for {path}")
+        result[source.__name__.rsplit(".", 1)[-1]] = {"path": str(path), "sha256": digest(path), "segments": matches}
+    return result
+
+
+def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners):
+    import torch
+
+    baseline = stage is None
+    dev = world.device
+    torch.cuda.reset_peak_memory_stats(dev)
+    started = monotonic_ns()
+    target, report = build_target(rank, model, degree, world, stage, comm, owners)
+    ready = monotonic_ns()
+    report["target_setup_ns"] = ready - started
+    report["ready_free_bytes"] = torch.cuda.mem_get_info(dev)[0]
+    role = "tp8" if baseline else "pp2"
+    report["frames"] = []
+    progress = [0, 0]
+    for frame in workload:
+        for slot in frame.reset:
+            target.pool.detach(slot)
+            target.pool.attach(slot, SHORT + FORCED)
+            target.reset_slot(slot)
+            progress[slot] = 0
+        step = step_for(target, frame, progress)
+        logits_rows = torch.tensor([row for row, _ in frame.probes], dtype=torch.long, device=dev)
+        values = wire = None
+        if baseline:
+            values = target.forward(step, logits_rows)
+        elif stage.owns_input:
+            outgoing = target.forward_stage(step)
+            _, wire = handoff(world, target, step, outgoing)
+            del outgoing
+        else:
+            incoming, wire = handoff(world, target, step)
+            values = target.forward_stage(step, logits_rows, boundary=incoming)
+            del incoming
+        row = {"label": frame.label, "probes": frame.probes, "wire": wire}
+        if values is not None:
+            expected = (len(frame.probes), VOCAB // (8 if baseline else 4))
+            if values.shape != expected or values.dtype != torch.float32 or not bool(torch.isfinite(values).all()):
+                raise ValueError("invalid vocabulary shard in forced target tape")
+            file = f"{role}-{rank}-{frame.label}.f32"
+            with (out / file).open("xb") as stream:
+                stream.write(memoryview(values.cpu().contiguous().numpy().astype("<f4", copy=False)).cast("B"))
+            row["logits"] = {"path": file, "shape": list(expected), "sha256": digest(out / file)}
+        torch.cuda.synchronize(dev)
+        for slot, start, count in frame.entries:
+            progress[slot] = start + count
+        report["frames"].append(row)
+        fence.wait()
+    for slot in (0, 1):
+        target.pool.detach(slot)
+        target.reset_slot(slot)
+    torch.cuda.synchronize(dev)
+    target.lattice.check()
+    if int(target.rotor_cache.status[0]) != 0:
+        raise RuntimeError("RotorQuant reported invalid operands in the diagnostic")
+    if (target.hash_state is not None and int(target.hash_state.err)
+            or any(int(state.err) for state in target.c2.values())):
+        raise RuntimeError("Engram or C2 reported invalid state in the diagnostic")
+    if target.pool.owned or len(target.pool.free) != target.pool.pages:
+        raise RuntimeError("target did not retire both diagnostic slots")
+    report["pages_retired"] = True
+    report["peak_allocated_bytes"] = torch.cuda.max_memory_allocated(dev)
+    report["peak_reserved_bytes"] = torch.cuda.max_memory_reserved(dev)
+    report["native"] = native_files()
+    return report
+
+
+def worker(rank, model, degree, out, workload, port, fence):
+    import torch
+    from tensorfold.cleanup import raise_failures
+    from tensorfold.cuda.comm import open_comm
+    from tensorfold.families.deepseek_v4.cuda.weights import LocalPipelineStage
+
+    torch.set_num_threads(1)
+    torch.cuda.set_device(rank)
+    torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
+    local = world = primary = None
+    ownership = {}
+    results = {}
+    try:
+        with torch.inference_mode():
+            world = open_comm(rank, 8, "127.0.0.1", port, backend="nccl", timeout_s=240)
+            results["tp8"] = execute(rank, model, degree, out, workload, world, world, None, fence, ownership)
+            ownership["engram"].close()
+            del ownership["engram"]
+            gc.collect()
+            torch.cuda.empty_cache()
+            fence.wait()
+            stage = LocalPipelineStage(rank // 4)
+            local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl", timeout_s=240)
+            results["pp2"] = execute(rank, model, degree, out, workload, world, local, stage, fence, ownership)
+            if stage.owns_input:
+                ownership["engram"].close()
+                del ownership["engram"]
+            fence.wait()
+    except BaseException as error:
+        primary = error
+    failures = []
+    for comm in (local, world):
+        if comm is not None:
+            try:
+                comm.close(abort=primary is not None)
+            except BaseException as error:
+                failures.append(error)
+    fenced = True
+    if primary is not None:
+        # Abort unmatched peer operations before waiting for native borrowers.
+        try:
+            torch.cuda.synchronize()
+        except BaseException as error:
+            fenced = False
+            failures.append(error)
+    for kind, owner in ownership.items():
+        if kind == "engram" and not fenced:
+            # Failed device retirement leaves the mapping owned until process exit.
+            continue
+        try:
+            owner.close()
+        except BaseException as error:
+            failures.append(error)
+    raise_failures(primary, failures)
+    write(out / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), **results})
+
+
+def compare(out, workload, degree):
+    import numpy as np
+
+    records = [json.loads((out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
+    if ([record["rank"] for record in records] != list(range(8)) or len({r["pid"] for r in records}) != 8
+            or len({arm["checkpoint"] for record in records for arm in (record["tp8"], record["pp2"])}) != 1):
+        raise ValueError("incompatible diagnostic worker identities")
+    reference = records[0]["tp8"]
+    native_identity = {key: (value["path"], value["sha256"]) for key, value in reference["native"].items()}
+    for rank, record in enumerate(records):
+        first = 20 * (rank // 4)
+        for role, expected in (("tp8", list(range(40))), ("pp2", list(range(first, first + 20)))):
+            arm = record[role]
+            width = 8 if role == "tp8" else 4
+            page = 54400 if role == "tp8" else 32640 if rank < 4 else 21760
+            sources = {str(layer): ratio for layer, ratio in ((2, 2), (8, 2), (14, 2), (20, 1))
+                       if layer in expected}
+            if (arm["owned_layers"] != expected or arm["pages_retired"] is not True or arm["page_bytes"] != page
+                    or arm["sources"] != sources
+                    or arm["pages"] != 130 or len(arm["frames"]) != len(workload)
+                    or list(map(len, arm["slot_grants"])) != [129, 1]
+                    or sorted(arm["slot_grants"][0] + arm["slot_grants"][1]) != list(range(130))
+                    or arm["checkpoint_files"] != reference["checkpoint_files"] or arm["model"] != reference["model"]
+                    or arm["source_sha256"] != reference["source_sha256"]
+                    or arm["engram_owner"] is not (role == "tp8" or rank < 4)
+                    or arm["local_experts"] != 384 * degree // width or arm["compact_w576"] is not (degree == 4)):
+                raise ValueError("mismatched stage-owned payload or retirement")
+            modules = {key: (value["path"], value["sha256"]) for key, value in arm["native"].items()}
+            if modules != native_identity:
+                raise ValueError("mismatched executable extension identity")
+    observations = []
+    for i, frame in enumerate(workload):
+        groups = {}
+        for role, ranks in (("tp8", range(8)), ("pp2", range(4, 8))):
+            shards = []
+            for rank in ranks:
+                result = records[rank][role]["frames"][i]
+                item = result["logits"]
+                file = f"{role}-{rank}-{frame.label}.f32"
+                path = out / file
+                columns = VOCAB // (8 if role == "tp8" else 4)
+                if (result["label"] != frame.label or result["probes"] != list(map(list, frame.probes))
+                        or item["path"] != file or item["shape"] != [len(frame.probes), columns]
+                        or path.is_symlink() or not path.is_file() or path.stat().st_size != len(frame.probes) * columns * 4
+                        or digest(path) != item["sha256"]):
+                    raise ValueError("a matching forced score shard is missing")
+                values = np.fromfile(path, dtype="<f4").reshape(item["shape"])
+                shards.append(values)
+            groups[role] = np.concatenate(shards, axis=1)
+        for rank in range(4):
+            sent, received = (records[r]["pp2"]["frames"][i] for r in (rank, rank + 4))
+            a, b = sent["wire"], received["wire"]
+            rows = len(frame.ids)
+            if rows == PROMPT_ROWS:
+                rows //= 4
+            if ("logits" in sent or sent["label"] != frame.label or sent["probes"] != list(map(list, frame.probes))
+                    or (a["peer"], b["peer"]) != (rank + 4, rank)
+                    or a["rows"] != rows or a["bytes"] != WIRE_ROW_BYTES * rows
+                    or not re.fullmatch(r"[0-9a-f]{64}", a["sha256"])
+                    or any(a[k] != b[k] for k in ("rows", "bytes", "sha256"))):
+                raise ValueError("the exact deferred mHC byte handoff differs")
+        for j, (_, token) in enumerate(frame.probes):
+            metrics = {}
+            for role, all_rows in groups.items():
+                row = all_rows[j].astype(np.float64)
+                if row.shape != (VOCAB,) or not np.isfinite(row).all():
+                    raise ValueError("invalid complete vocabulary at comparison")
+                peak = float(row.max())
+                lp = float(row[token]) - (peak + log(float(np.exp(row - peak).sum())))
+                if not isfinite(lp):
+                    raise ValueError("invalid forced log probability")
+                metrics[role] = {"logprob": lp, "greedy": int(row.argmax())}
+            observations.append({"frame": frame.label, "target": token, **metrics,
+                                 "exact_fp32_values": int(np.count_nonzero(groups["tp8"][j].view("u4") ==
+                                                                          groups["pp2"][j].view("u4")))})
+    for rank in range(8):
+        for role in ("tp8", "pp2"):
+            initial, reset = (records[rank][role]["frames"][i].get("logits") for i in (1, len(workload) - 1))
+            if initial != reset and (initial is None or reset is None or initial["sha256"] != reset["sha256"]):
+                raise ValueError("short-prompt replay after slot retirement changed the same-layout output")
+    return {"checkpoint": reference["checkpoint"], "model": reference["model"],
+            "checkpoint_files": reference["checkpoint_files"], "source_sha256": reference["source_sha256"],
+            "scores": observations, "all_paired_boundaries_exact": True, "same_layout_short_reuse_exact": True}
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--tape", type=Path, required=True)
+    parser.add_argument("--tape-sha256", required=True)
+    parser.add_argument("--describe", action="store_true")
+    parser.add_argument("--model", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--etp", type=int, choices=(4, 2, 1), default=4)
+    args = parser.parse_args()
+    workload = frames(args.tape, args.tape_sha256)
+    plan = describe(workload, args.etp)
+    if args.describe:
+        print(json.dumps(plan, indent=2, sort_keys=True))
+        return
+    if args.model is None or args.out is None or args.port is None or not 1024 <= args.port <= 65533:
+        parser.error("native diagnostic needs the pinned model, fresh absolute output and three rendezvous ports")
+    if os.environ.get("TRITON_INTERPRET", "0") != "0":
+        parser.error("native diagnostic requires TRITON_INTERPRET=0")
+    if (not args.out.is_absolute() or args.out.parent.resolve(strict=True) != args.out.parent
+            or os.path.lexists(args.out)
+            or any(not os.statvfs(path).f_flag & os.ST_RDONLY for path in (args.model, args.model / "config.json"))):
+        parser.error("native diagnostic requires fresh output and an immutable checkpoint mount")
+
+    import torch
+
+    raw, topo = hardware()
+    os.environ.update(TF_SMALL_GATHER_BYTES="262144", TF_SMALL_ALLREDUCE="1")
+    plan["collectives"] = {"tp8_small_gather_bytes": 262144, "tp8_small_allreduce": True, "tp4_reduction": "nccl"}
+    args.out.mkdir(mode=0o700)
+    (args.out / "hardware.csv").write_text(raw)
+    (args.out / "topology.txt").write_text(topo)
+    write(args.out / "plan.json", plan)
+    context = torch.multiprocessing.get_context("spawn")
+    barrier = context.Barrier(8, timeout=300)
+    torch.multiprocessing.spawn(worker, args=(args.model, args.etp, args.out, workload, args.port, barrier), nprocs=8)
+    if hardware() != (raw, topo):
+        raise RuntimeError("GPU roster, topology or power cap changed during the diagnostic")
+    report = compare(args.out, workload, args.etp)
+    report.update({"etp": args.etp, "torch": str(torch.__version__), "torch_git": torch.version.git_version,
+                   "cuda": torch.version.cuda, "tape_sha256": args.tape_sha256,
+                   "actor_sha256": digest(Path(__file__))})
+    write(args.out / "verdict.json", report)
+
+
+if __name__ == "__main__":
+    main()
