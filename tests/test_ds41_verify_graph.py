@@ -843,6 +843,39 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
         FixedVerifyOwner(shapes[-1], narrower=(shapes[0], shapes[2]))
 
 
+def test_adaptive_four_lane_catalogue_preserves_narrow_depths_and_spills_the_fifth_stream():
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner
+    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_SHAPES, FixedDraftDecoder, _draft_shapes
+
+    assert _draft_shapes(None, False) == DRAFT_SHAPES
+    for depth, count in enumerate((5, 4, 3, 2, 2), start=1):
+        assert _draft_shapes(depth, False) == tuple((width, depth) for width in range(1, count + 1))
+
+    spec = SimpleNamespace(commit=lambda *_: None)
+    shapes = [SimpleNamespace(bucket=width, depth=depth, rows=depth + 1, spec=spec, head=_RING_HEAD,
+                              index_context=64, scratch=7, target=SimpleNamespace(device=torch.device("cpu")))
+              for width, depth in _draft_shapes(None, True)]
+    owner = FixedVerifyOwner(shapes[-1], narrower=tuple(shapes[:-1]))
+    assert (owner.bucket, owner.depth) == (4, 5)
+    assert [owner.depth_for(width) for width in range(1, 5)] == [5, 4, 3, 2]
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.e = SimpleNamespace(_draft_verify=owner)
+    decoder._draft_entry = lambda stream: stream.sid
+    decoder.streams = {sid: Stream([1] * 10, count=8, sid=sid, out=[10]) for sid in range(5)}
+    for stream in decoder.streams.values():
+        stream.forced = stream.head = None
+        stream.pos = 0
+        decoder._admitted(stream)
+    ready, ordinary, cancelled = decoder._decode_groups()
+    assert [entry for _, entry in ready] == [0, 1, 2, 3] and not cancelled
+    (spill,) = ordinary
+    assert spill.sid == 4 and spill.draft_seed
+    del decoder.streams[0]
+    ready, ordinary, cancelled = decoder._decode_groups()
+    assert [entry for _, entry in ready] == [1, 2, 3, 4] and not ordinary and not cancelled
+
+
 @pytest.mark.parametrize(("depth", "context", "at", "admitted"), [
     (5, 63, 57, True),      # anchor and five target verification rows fit
     (5, 63, 58, False),     # the page rounds up past the context limit

@@ -1707,7 +1707,9 @@ Above five decoding streams, five draft at depth 1 (foreground first) and the
 rest decode ordinarily. A stream that decoded ordinarily drafts again when it
 regains a seat, with a restarted draft window. `/v1/stats` reports accepted
 draft counts per vector width. The eight-GPU measurement of this policy is
-pending. The eight-V100 vision deployment
+pending. The [four-width diagnostic](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context)
+tests a narrower verify vector with the same depths at widths one through four.
+The eight-V100 vision deployment
 funded seven native-context lanes and passed a 25-image API smoke test with one
 shared context budget for image, text and reply tokens.
 [DSpark admission diagnostics](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context)

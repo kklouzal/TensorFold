@@ -72,6 +72,16 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
+DRAFT_FOUR_LANES_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FOUR_LANES"
+
+
+def _draft_shapes(fixed_depth: int | None, four_lanes: bool) -> tuple[tuple[int, int], ...]:
+    if fixed_depth is None:
+        return DRAFT_SHAPES[:4] if four_lanes else DRAFT_SHAPES
+    width_limit = min(len(DRAFT_SHAPES), MAX_DRAFT_VERIFY_ROWS // (fixed_depth + 1))
+    return tuple((width, fixed_depth) for width in range(1, width_limit + 1))
+
+
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
 # Keep the catalogue independent of shape_keys so edits use the generic allowance
 # until requalified. See docs/recipes/deepseek-v41-v100.md.
@@ -178,7 +188,8 @@ class DS41Engine:
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes)
-        if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
+        if (expert_placement is None and expert_balance_state is None
+                and not (w576_fp32 or sp_fp32 or full_windows_auto or DRAFT_FOUR_LANES_ENV in os.environ)):
             self._initialize(model_dir, startup=None, **options)
             return
 
@@ -241,6 +252,11 @@ class DS41Engine:
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
+        four_draft_lanes_env = os.environ.get(DRAFT_FOUR_LANES_ENV)
+        four_draft_lanes = four_draft_lanes_env == "1"
+        draft_shapes = _draft_shapes(dspark_fixed_depth, four_draft_lanes)
+        invalid_catalogue = (four_draft_lanes_env not in (None, "1")
+                             or four_draft_lanes and dspark_fixed_depth is not None)
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -265,14 +281,21 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0]
+            # Invalid overrides still participate so peers cannot proceed to graph capture.
+            catalogue_width = 0 if invalid_catalogue else len(draft_shapes)
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, catalogue_width]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement and experimental math")
+                                 "ETP degree, expert placement, experimental math and draft catalogue")
             del local, agreed
+        if invalid_catalogue:
+            raise ValueError(f"{DRAFT_FOUR_LANES_ENV} only accepts 1 with the adaptive depth schedule")
+        if four_draft_lanes and not (serve and etp == W.ETP and full_windows_auto and draft_root is not None
+                                     and slots == MAX_STREAMS and self.context == 1_048_576):
+            raise ValueError("experimental four-lane DSpark requires ETP4 native 1M with 32 requested lanes")
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -539,10 +562,6 @@ class DS41Engine:
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
 
-            draft_shapes = DRAFT_SHAPES
-            if dspark_fixed_depth is not None:
-                width_limit = min(len(DRAFT_SHAPES), MAX_DRAFT_VERIFY_ROWS // (dspark_fixed_depth + 1))
-                draft_shapes = tuple((width, dspark_fixed_depth) for width in range(1, width_limit + 1))
             draft_budget = dict(draft_graph_bytes=len(draft_shapes) * DRAFT_GRAPH_BYTES,
                                 draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
         if full_windows_auto:
@@ -556,6 +575,8 @@ class DS41Engine:
                                        prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
                                        windows=guaranteed_windows, **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
+            if four_draft_lanes and slots != MAX_STREAMS:
+                raise ValueError("experimental four-lane DSpark requires 32 funded lanes")
             self.streams, self.keep_slots = slots, keep_slots
             graph_keys, graph_bytes, pages = funding["graph_keys"], funding["graph_allowance_bytes"], funding["pool_pages"]
         else:
