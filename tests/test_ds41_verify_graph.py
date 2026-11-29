@@ -933,11 +933,17 @@ def test_prefix_ops_that_refill_a_slot_clear_its_draft_window(op, slot_arg):
 
     engine = DS41Engine.__new__(DS41Engine)
     reset, ran = [], []
-    engine._draft_verify = SimpleNamespace(pending=None, head=SimpleNamespace(reset_slot=reset.append))
-    engine.prefix = SimpleNamespace(run=lambda *frame: ran.append(frame))
+    truncated = []
+    engine._draft_verify = SimpleNamespace(pending=None, head=SimpleNamespace(
+        reset_slot=reset.append, truncate=lambda slot, position: truncated.append((slot, position))))
+    engine.prefix = SimpleNamespace(run=lambda *frame: ran.append(frame) or 900)
     code = getattr(module, op)
-    engine._run(code, 4, 6, 1, 0, [])
-    assert ran and reset == [4 if slot_arg == "a" else 6]
+    engine._run(code, 4, 6, 0, 0, [])
+    assert ran and reset == [4 if slot_arg == "a" else 6] and not truncated
+    if op == "OP_RESTORE":                    # the slot's own chain (c=1): rows below the snapshot stay
+        reset.clear()
+        engine._run(code, 4, 6, 1, 0, [])
+        assert reset == [] and truncated == [(4, 900)]
     reset.clear()
     from tensorfold.families.gemma4.sm70.ops import OP_SNAP
     engine._run(OP_SNAP, 4, 6, 1, 0, [])     # a snapshot only reads the slot
@@ -1330,6 +1336,9 @@ def test_draft_ring_coverage_tracks_contiguous_rows_resets_and_wrap():
     assert head.coverage[2][:2] == (300, 400)
     head.note_rows(3, 0, 300)                # rows wrapped: position 10's ring row was overwritten by 266
     assert not head.covers(3, 10, 200, 210) and head.covers(3, 60, 300, 300)
+    head.coverage[1] = (1000, 1215, 1215)
+    head.truncate(1, 1150)                   # an in-place resume rewinds to its own snapshot
+    assert head.coverage[1][:2] == (1000, 1150)
     head.restart_window([1], [1300])
     assert head.coverage[1][:2] == (1300, 1300)
     head.reset_slot(1)

@@ -830,6 +830,8 @@ def test_owner_resumes_a_next_turn_at_the_previous_reply_end(fed):
     cached, s = _serve(o, p2)
     assert cached == end + fed and _restored(o) == end + fed
     assert s.chunks[0] == cached
+    restore = [x for x in o.e.ops if x[0] == OP_RESTORE][-1]
+    assert restore[3] == 1 and restore[1] == s.slot      # its own slot's point: the draft ring stays valid
     # a re-rendered reply (reasoning dropped): token comparison fails past the prompt; the prompt end serves
     o2 = _owner(rows=8192)
     o2.e.context, o2.e.budget, o2.points = 1 << 16, 10 ** 8, _toy_points

@@ -211,6 +211,13 @@ class DSparkHead:
         self.window_start[slot] = 0
         self.coverage.pop(slot, None)
 
+    def truncate(self, slot, position):
+        """The slot's chain resumed at ``position`` (its own snapshot): rows past it may belong to the abandoned
+        continuation, so coverage ends there."""
+        old = self.coverage.get(slot)
+        if old is not None:
+            self.coverage[slot] = (old[0], max(old[0], min(old[1], position)), old[2])
+
     def note_rows(self, slot, lo, hi):
         """Rows for positions [lo, hi) of the slot's current chain were written. Rows past ``hi`` from an earlier
         write may belong to a diverged continuation, so a write never extends coverage beyond its own end."""
