@@ -74,7 +74,7 @@ class Proposal:
 class DSparkHead:
     """One rank's DSpark head: the per-slot draft window ring and the batched proposal forward.
 
-    ``comm``: the lane's ``Collectives`` (FP32 sums rounded once, rank-order gathers) for TP8, ``LocalComm`` for
+    ``comm``: the lane's ``Collectives`` (FP32 sums rounded once, rank-order gathers) for TP4 or TP8, ``LocalComm`` for
     world 1. ``vocab_first``: this rank's first vocabulary row (the target head's shard).
     ``target_embed`` optionally prepares one NOISE row from the installed target before graph capture."""
 
@@ -83,7 +83,7 @@ class DSparkHead:
         from .kernels import quant_rope
         self.w, self.comm = w, comm or LocalComm()
         if w.layout.world > 1 and comm is None:
-            raise ValueError("a TP8 DSpark head needs the lane's 8-rank FP32 communicator")
+            raise ValueError("a tensor-parallel DSpark head needs its lane's FP32 communicator")
         self.device = torch.device(device)
         self.q8 = bool(q8_experts)
         self._use_stage0_exact_loop = False
@@ -259,7 +259,7 @@ class DSparkHead:
 
     def _attention(self, s, x, positions, slots, anchor_pos):
         # The TP8 trace finds same-input attention drift in both later stages.
-        if s.index in (1, 2) and self.w.layout.world == 8:
+        if s.index in (1, 2) and self.w.layout.world > 1:
             return self._requestwise_attention(s, x.split(dw.BLOCK), positions, slots, anchor_pos)
 
         from .kernels import quant_rope as qr
@@ -297,7 +297,7 @@ class DSparkHead:
         local = ids - self.first
         mine = (local >= 0) & (local < self.local)
         local = torch.where(mine, local, torch.full_like(local, -1)).to(torch.int32).contiguous()
-        if s.index == 0 and self.w.layout.world == 8 and not self.q8:
+        if s.index == 0 and self.w.layout.world > 1 and not self.q8:
             partials = torch.empty((dw.TOP_K + 1, x.shape[0], s.exp_down.shape[1]), dtype=torch.float32,
                                    device=x.device)
             mx.experts_partials(x.contiguous(), local, s.exp_gate, s.exp_gate_scale, s.exp_up, s.exp_up_scale,
@@ -388,7 +388,7 @@ class DSparkHead:
     def _sharded(self):
         from .dspark_markov import ShardedMarkov
         if getattr(self, "_markov_sharded", None) is None:
-            gather = self.comm.gather_rank_major if self.w.layout.world == 8 else None
+            gather = self.comm.gather_rank_major if self.w.layout.world > 1 else None
             self._markov_sharded = ShardedMarkov(self.w.markov_head, self.w.markov_embed, self.vocab_first,
                                                  gather, self.w.layout.world)
         return self._markov_sharded

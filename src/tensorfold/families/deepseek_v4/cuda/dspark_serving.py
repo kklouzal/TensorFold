@@ -39,13 +39,9 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int,
     target = engine.target
     vocab_first = target.w.embed_first
     layout = dw.ft_layout(target.g, rank=engine.rank, world=engine.world, vocab_first=vocab_first)
-    if (weights.layout != layout or len(target.w.layers) != target.g.layers
-            or [stage.index for stage in weights.stages] != list(range(dw.STAGES))
-            or weights.markov_head.shape != (dw.VOCAB // layout.world, dw.MARKOV_RANK)
-            or weights.markov_embed.shape != (dw.VOCAB, dw.MARKOV_RANK)
-            or any(tensor.device != target.device or tensor.dtype != torch.bfloat16
-                   for tensor in (weights.markov_head, weights.markov_embed))):
+    if len(target.w.layers) != target.g.layers:
         raise ValueError("DSpark weights must match the loaded 1017 target and this rank's head")
+    _check_head_weights(target, weights, layout)
     head = DSparkHead(weights, slots=engine.slots, comm=engine.coll, device=target.device,
                      vocab_first=vocab_first, target_embed=target.embed, window_rope=target.window_rope)
     spec = Speculation(target)
@@ -54,6 +50,40 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int,
     if len(shapes) == 1:
         return FixedVerifyOwner(shapes[0])
     return FixedVerifyOwner(shapes[-1], narrower=shapes[:-1])
+
+
+def prepare_pipeline_draft_head(target, weights: dw.DSparkWeights, *, target_embed):
+    """Prepare a private eager draft head on the PP2 output stage.
+
+    ``target_embed`` is an input-stage producer adapter. For each requested
+    ID it must return the completed original target embedding row in owned
+    CUDA storage, ready for use on the output lane's current stream. The head
+    retains the NOISE row from startup and requests anchor rows on each draft.
+    The caller supplies this output stage's vocabulary projection when it
+    invokes the head. Stage transport, verification and graph capture are
+    outside this preparation contract.
+    """
+    from .dspark_head import DSparkHead
+
+    w = target.w
+    if w.tp != 4 or w.head is None or w.embed is not None or target.rotor_cache is None:
+        raise ValueError("DSpark pipeline preparation requires the TP4 RotorQuant output owner")
+    if not callable(target_embed) or getattr(target_embed, "__self__", None) is target:
+        raise ValueError("DSpark pipeline preparation needs the input-stage producer's ready embedding adapter")
+    vocab_first = w.rank * (target.g.vocab // w.tp)
+    layout = dw.ft_layout(target.g, rank=w.rank, world=w.tp, vocab_first=vocab_first, stage=w.stage)
+    _check_head_weights(target, weights, layout)
+    return DSparkHead(weights, slots=target.slots, comm=target.c, device=target.device, vocab_first=vocab_first,
+                      target_embed=target_embed, window_rope=target.window_rope)
+
+
+def _check_head_weights(target, weights, layout):
+    if (weights.layout != layout or [stage.index for stage in weights.stages] != list(range(dw.STAGES))
+            or weights.markov_head.shape != (dw.VOCAB // layout.world, dw.MARKOV_RANK)
+            or weights.markov_embed.shape != (dw.VOCAB, dw.MARKOV_RANK)
+            or any(tensor.device != target.device or tensor.dtype != torch.bfloat16
+                   for tensor in (weights.markov_head, weights.markov_embed))):
+        raise ValueError("DSpark weights must match the loaded 1017 target and this rank's head")
 
 
 def decide(choices, anchor, proposed, room, eos):

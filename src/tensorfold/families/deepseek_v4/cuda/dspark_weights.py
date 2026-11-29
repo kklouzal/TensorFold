@@ -1,4 +1,4 @@
-"""DeepSeek-V4.1-Flash-1017 DSpark head (``mtp.0..2``) weights for one rank of the SM70 TP8 x (ETP4 x EP2) lane.
+"""DeepSeek-V4.1-Flash-1017 DSpark head (``mtp.0..2``) weights for one SM70 rank.
 
 Sources: the official release (``deepseek-ai/DeepSeek-V4.1-Flash-1017`` rev 1bae0e10, shards 44-46) or the drop-in
 fine-tune (``Avifenesh/DeepSeek-V4.1-Flash-DSpark-drafter-ft`` ``fp8/mtp-ft.safetensors``); both are read through
@@ -22,7 +22,9 @@ Layout (TP8 attention/dense like ``weights.py``): rank r holds 8 query heads (wq
 [288 r, +288), main_proj output rows [640 r, +640) and Markov head vocabulary rows [16160 r, +16160) (the target
 head's vocabulary shard); wq_a, wkv, norms, gate, HC, the Markov embedding and the confidence head are replicated. Experts are
 ETP4 x EP2: group g = r // ETP holds experts [64 g, +64), slice t = r % ETP holds gate/up rows [576 t, +576) and
-down input columns [576 t, +576). ``world == 1`` (rank 0) holds everything (unit tests, single-GPU checks).
+down input columns [576 t, +576). The private TP4 output-stage draft uses two output groups, 16 query heads and
+32320 vocabulary rows per rank. Its ETP4 shards each of the 128 experts across the four ranks. ``world == 1``
+(rank 0) holds everything (unit tests, single-GPU checks).
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ import numpy as np
 import torch
 
 if TYPE_CHECKING:
-    from .weights import Geometry
+    from .weights import Geometry, LocalPipelineStage
 
 STAGES = 3
 HIDDEN = 5120
@@ -251,9 +253,9 @@ class Layout:
     etp: int = 1
 
     def __post_init__(self):
-        if self.world not in (1, 8) or not 0 <= self.rank < self.world or self.etp not in (1, 4) \
+        if self.world not in (1, 4, 8) or not 0 <= self.rank < self.world or self.etp not in (1, 4) \
                 or (self.world == 1) != (self.etp == 1):
-            raise ValueError("DSpark head layouts: world 1 (etp 1) or TP8 x (ETP4 x EP2)")
+            raise ValueError("DSpark head layouts: world 1 (ETP1), TP4/ETP4 or TP8/ETP4")
 
     @property
     def ep(self):
@@ -279,7 +281,7 @@ class Layout:
 
 @dataclass
 class Stage:
-    # TP8 serving may retain widened FP16 values for the four requestwise attention banks.
+    # Tensor-parallel heads may retain widened FP16 values for the requestwise attention banks.
     index: int
     wq_a: torch.Tensor          # [1280, 5120]
     q_norm: torch.Tensor        # FP32 [1280]
@@ -345,7 +347,8 @@ def check_config(directory: str | Path) -> dict:
     return c
 
 
-def ft_layout(target: Geometry, *, rank: int, world: int, vocab_first: int) -> Layout:
+def ft_layout(target: Geometry, *, rank: int, world: int, vocab_first: int,
+              stage: LocalPipelineStage | None = None) -> Layout:
     """Bind the FT draft layout to the current target's trained taps and vocabulary shard."""
     if type(rank) is not int or type(world) is not int:
         raise ValueError("DSpark FT rank and world must be integers")
@@ -355,13 +358,21 @@ def ft_layout(target: Geometry, *, rank: int, world: int, vocab_first: int) -> L
     if (dimensions != (HIDDEN, 40, HEADS, HEAD_DIM, Q_LORA, O_GROUPS, O_LORA, VOCAB, 128, 4, TAPS)
             or type(vocab_first) is not int or vocab_first != layout.rows(VOCAB).start):
         raise ValueError("DSpark FT bundle requires the complete 1017 target and its matching vocabulary ownership")
+    if world == 4:
+        from .weights import LocalPipelineStage
+
+        if type(stage) is not LocalPipelineStage or not stage.owns_output:
+            raise ValueError("TP4 DSpark FT requires the pipeline output stage")
+        stage.validate(target, rank)
+    elif stage is not None:
+        raise ValueError("TP8 DSpark FT requires an unstaged target")
     return layout
 
 
 def load_ft(root: str | Path, target: Geometry, *, rank: int, world: int, vocab_first: int,
-            device: torch.device) -> DSparkWeights:
+            device: torch.device, stage: LocalPipelineStage | None = None) -> DSparkWeights:
     """Load the tested FT shard on its owning rank before later pool sizing."""
-    layout = ft_layout(target, rank=rank, world=world, vocab_first=vocab_first)
+    layout = ft_layout(target, rank=rank, world=world, vocab_first=vocab_first, stage=stage)
     root = Path(root).resolve(strict=True)
     weights = (root / "ft").resolve(strict=True)
     config = (root / "official").resolve(strict=True)
@@ -374,8 +385,8 @@ def load_ft(root: str | Path, target: Geometry, *, rank: int, world: int, vocab_
 def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", config_dir: str | Path | None = None,
          audit_only: bool = False, keep_requestwise_fp32: bool = False) -> DSparkWeights | Audit:
     """Load one rank's DSpark head, or audit the full dense banks on CPU with ``audit_only``."""
-    if keep_requestwise_fp32 and (audit_only or layout.world != 8):
-        raise ValueError("widened requestwise banks require a TP8 DSpark serving load")
+    if keep_requestwise_fp32 and (audit_only or layout.world == 1):
+        raise ValueError("widened requestwise banks require a tensor-parallel DSpark load")
     check_config(config_dir or directory)
     ck = Checkpoint(directory)
     audit = Audit()

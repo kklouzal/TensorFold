@@ -107,8 +107,8 @@ def test_audit_counts_fp16_effects():
 
 
 @pytest.mark.parametrize(("layout", "audit_only"), [(dw.Layout(), False), (dw.Layout(0, 8, 4), True)])
-def test_widened_requestwise_banks_require_tp8_serving_load(tmp_path, layout, audit_only):
-    with pytest.raises(ValueError, match="require a TP8 DSpark serving load"):
+def test_widened_requestwise_banks_require_tensor_parallel_load(tmp_path, layout, audit_only):
+    with pytest.raises(ValueError, match="require a tensor-parallel DSpark load"):
         dw.load(tmp_path, layout=layout, audit_only=audit_only, keep_requestwise_fp32=True)
 
 
@@ -135,6 +135,24 @@ def test_layout_partitions_every_rank():
     assert one.heads == 64 and len(one.experts) == 128 and len(one.expert_rows) == 2304
     with pytest.raises(ValueError):
         dw.Layout(0, 8, 1)
+
+
+@pytest.mark.parametrize("world", [4, 8])
+def test_markov_rank_merge_matches_score_then_rank_ties(world):
+    from tensorfold.families.deepseek_v4.cuda.dspark_markov import merge_rank_major
+    from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
+
+    if not INTERPRET:
+        pytest.skip("requires the CPU Triton interpreter")
+    values = torch.full((world, 4), -float("inf"), dtype=torch.float32)
+    values[:, 0] = 3
+    values[-1, 1] = float("inf")
+    values[-1, 2] = float("nan")
+    token_ids = torch.arange(world * 4, dtype=torch.float32).view(world, 4)
+    maxima = values.max(dim=0).values
+    winners = (values == maxima).to(torch.int32).argmax(dim=0)
+    expected = token_ids[winners, torch.arange(4)].to(torch.int64)
+    assert torch.equal(merge_rank_major(torch.stack((values, token_ids), dim=2)), expected)
 
 
 def write_checkpoint(tmp_path, tensors):

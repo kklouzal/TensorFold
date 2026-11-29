@@ -88,13 +88,13 @@ def _markov_local(best_val, best_idx, first, packet, BLOCKS: tl.constexpr, PB: t
 
 
 @jit
-def _markov_tp8(every, tokens, B: tl.constexpr):
+def _markov_merge(every, tokens, B: tl.constexpr, WORLD: tl.constexpr):
     b = tl.program_id(0)
-    rank = tl.arange(0, 8)
+    rank = tl.arange(0, WORLD)
     value = tl.load(every + 2 * (rank * B + b))
     nan = value != value
     maximum = tl.max(tl.where(nan, float("-inf"), value), 0)
-    first = tl.min(tl.where(value == maximum, rank, 8), 0)
+    first = tl.min(tl.where(value == maximum, rank, WORLD), 0)
     # Torch max propagates NaN, so the old equality mask is all false and
     # its argmax selects rank zero, even when the NaN belongs to another rank.
     owner = tl.where(tl.sum(nan.to(tl.int32), 0) != 0, 0, first)
@@ -103,15 +103,15 @@ def _markov_tp8(every, tokens, B: tl.constexpr):
 
 
 def merge_rank_major(every):
-    """Select one int64 ID per request from contiguous FP32 [8, B, 2] packets."""
-    b = every.shape[1]
+    """Select one int64 ID per request from the admitted group's contiguous FP32 [TP, B, 2] packets."""
+    world, b, _ = every.shape
     tokens = torch.empty(b, dtype=torch.int64, device=every.device)
-    _markov_tp8[(b,)](every, tokens, B=b, num_warps=1)
+    _markov_merge[(b,)](every, tokens, B=b, WORLD=world, num_warps=1)
     return tokens
 
 
 class ShardedMarkov:
-    """Greedy Markov steps per shard. For TP8, gather [B, 2] packets into contiguous [8, B, 2]."""
+    """Markov steps per shard, gathering [B, 2] packets into contiguous [TP, B, 2]."""
 
     def __init__(self, weight_bf16, embed_bf16, first: int, gather_rank_major, world: int):
         self.weight = weight_bf16.contiguous().view(torch.int16)
