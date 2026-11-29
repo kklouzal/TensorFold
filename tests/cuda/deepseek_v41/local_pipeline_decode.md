@@ -37,3 +37,40 @@ arguments, delayed input-stage completion, consecutive results and a
 mismatched rank-4 feedback frame. The real sampler and native collectives
 still require the eight-GPU gate. This is the eager correctness reference for
 testing faster sampling or feedback paths.
+
+## Native closed-loop tape
+
+Use the [same eager actor, pinned tape, mounts and native image](local_pipeline_actual.md).
+Add the two options below with fresh output and rendezvous ports:
+
+```sh
+--compare-transports --continuation-rounds 4
+```
+
+The bounded continuation accepts 2–4 rounds. It uses the original 33-token
+prompt in two fresh slots. Slot 0 chooses greedily. Slot 1 samples at
+temperature 1 with `top_p=0.95`, all vocabulary candidates admitted before
+the nucleus cut, and seed `20261129`. After each nonterminal result, rank 0
+publishes the two selected IDs and all ranks build the next causal frame
+from them. Its absolute position and logical identity are checked during
+the independent reduction. The fixture generates a fixed number of tokens
+through any model stop tokens.
+
+The added feedback and replay arms each build fresh stage-local targets.
+Replay follows the generated transcript using the donor peer handoff and
+does no token selection in the worker ranks. `continuation.json` is emitted
+only after matching both arms' raw logit shards and wire digests, checking
+the typed feedback for each round against replay's complete score rows,
+and observing both slots retired on all ranks. The reducer checks greedy
+with an independent full-vocabulary argmax and sampled choices with the
+canonical CUDA sampler over complete replay rows after worker retirement.
+The original two or three tape arms run without the additional work when
+the continuation selector is absent. This fixed-loop diagnostic supplies
+correctness evidence on its tape and leaves serving integration and
+performance qualification to separate runs.
+
+The two host-only transcript checks run from the same project environment:
+
+```sh
+python -B -m pytest -q tests/cuda/deepseek_v41/test_local_pipeline_continuation.py
+```
