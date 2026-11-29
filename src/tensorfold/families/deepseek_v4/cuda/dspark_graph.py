@@ -290,13 +290,14 @@ class FixedVerifyOwner:
         stream = torch.cuda.Stream()
         pool = torch.cuda.graph_pool_handle()
         for shape in self.shapes:
-            # One vector is replayed and settled at a time. Widths do not read
-            # each other's outputs, and _graph_out retains each capture's own
-            # outputs for its lifetime. Only temporary storage can be reused.
+            # Widths have no cross-graph output dependencies. A later replay
+            # can overwrite another width's outputs, so consume them before
+            # settling the vector and permitting another submission.
             shape.capture(pool, stream)
         torch.cuda.synchronize()
 
     def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...]) -> VerifyOutput:
+        """Submit the next vector. Consume its outputs before calling ``commit_batch``."""
         count = len(entries)
         if (self.pending is not None or type(sequence) is not int or sequence != self.next_sequence
                 or not 1 <= count <= self.bucket
