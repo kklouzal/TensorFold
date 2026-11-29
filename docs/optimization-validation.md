@@ -18,6 +18,46 @@ the numerical contract before comparing speed. Quantization options have their
 own explicit quality tradeoffs; changing an optimization must not silently
 change the user's selected precision or sampling policy.
 
+## DeepSeek V4.1 RotorQuant Q4 layout qualification plan
+
+The single-host campaign covers layouts that can meet DeepSeek V4.1's
+correctness and capacity requirements on eight 32 GiB V100s. Qualify and
+optimize each feasible layout so users can choose for aggregate decode,
+single-request latency, sustained prefill, or usable context capacity. Use
+aggregate decode throughput as the highest-weighted metric for the production
+default, subject to the quality and capacity requirements.
+
+The starting matrix uses all eight GPUs and places each expert group within
+one pipeline stage. ETP and EP are shown per stage. These are candidates for
+qualification. See the [V100 serving recipe](recipes/deepseek-v41-v100.md)
+for current launch options.
+
+| Target layout | Routed-expert layouts per stage |
+| --- | --- |
+| TP8 × PP1 | ETP1 × EP8, ETP2 × EP4, ETP4 × EP2, ETP8 × EP1 |
+| TP4 × PP2 | ETP1 × EP4, ETP2 × EP2, ETP4 × EP1 |
+| TP2 × PP4 | ETP1 × EP2, ETP2 × EP1 |
+| TP1 × PP8 | ETP1 × EP1 |
+
+Assess other feasible layouts, including mixed attention and expert groups and
+independent DSpark and vision placement, against the same requirements. Exclude
+layouts that require substantial duplication of weights in VRAM. Small
+replicated tensors such as norms and routing metadata are acceptable. Check the
+actual tensor placement and account for replicated weights in both total and
+worst-rank non-KV VRAM, including any overlap during loading or execution.
+
+For each feasible layout, verify native correctness and compare against a
+production-equivalent reference with matched usable KV capacity. Use the
+DeepSeek eight-cell matrix at C1, C8, C16, and C32 in greedy and sampled modes,
+with 8,192 rendered prompt tokens and 512 generated tokens per request. Cover
+DSpark D0–D5 where feasible and record any unsupported or capacity-limited
+cells with their reasons. Report aggregate decode, sustained prefill, paired
+teacher-forced perplexity, and peak non-KV VRAM together. Measure maximum usable
+KV capacity separately and check applicable context boundaries. Record the
+evidence for retaining or ruling out each candidate, and reprofile and check
+interactions after meaningful changes. Publish the measured tradeoffs for the
+layouts that pass qualification.
+
 ## DeepSeek V4.1 TP8 vision
 
 The [DeepSeek V4.1 vision qualification](recipes/deepseek-v41-v100.md#tp8-serving-qualification) records the
