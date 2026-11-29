@@ -196,8 +196,8 @@ class Speculation(MuSpeculation):
             K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)
 
 
-class PipelineWindowRollback:
-    """One private eager output-stage verify block's window state.
+class _PipelinePending:
+    """A private eager stage's lease of one verify block.
 
     A serialized caller holds the target and immutable Step metadata through
     local retirement. On one stream it calls begin, backs up each owned layer
@@ -206,52 +206,27 @@ class PipelineWindowRollback:
     A partial or failed forward must poison the owner and retire the cohort.
     """
 
-    def __init__(self, target):
+    def __init__(self, target, *, owns_input: bool):
         stage = target.w.stage
         device = torch.device(target.device)
         if device.type == "cuda" and device.index is None:
             device = torch.device("cuda", torch.cuda.current_device())
-        if (type(stage) is not LocalPipelineStage or not stage.owns_output or target.w.tp != 4
-                or target.hash_state is not None or target.c2 or target.rotor_cache is None
+        if (type(stage) is not LocalPipelineStage or stage.owns_input != owns_input or target.w.tp != 4
+                or target.rotor_cache is None
                 or type(target.slots) is not int or target.slots <= 1
                 or not (device.type == "cuda" or INTERPRET and device.type == "cpu")):
-            raise ValueError("PP2 window rollback requires the TP4 RotorQuant output owner")
+            raise ValueError("PP2 speculation requires the matching TP4 RotorQuant stage owner")
         layers = stage.layer_ids
         if [layer.index for layer in target.w.layers] != list(layers) or len(target.pool.rings) != layers.stop:
-            raise ValueError("PP2 window rollback requires the full output-stage layer ownership")
-        rings = tuple(target.pool.rings[layer] for layer in layers)
-        if any(ring is not None for ring in target.pool.rings[:layers.start]) or any(
-            ring is None or ring.device != device or ring.dtype != torch.uint8 or not ring.is_contiguous()
-            or ring.shape != (target.slots, RING, ROTOR_ROW) for ring in rings
-        ):
-            raise ValueError("PP2 window rollback requires matching contiguous owned H64 rings")
-        addresses = tuple(ring.data_ptr() for ring in rings)
-        ordered = sorted(addresses)
-        if any(addr <= 0 or addr % 16 for addr in addresses) or any(
-            left + rings[0].nbytes > right for left, right in zip(ordered, ordered[1:])
-        ):
-            raise ValueError("PP2 window rings must be aligned and disjoint")
+            raise ValueError("PP2 speculation requires the full stage-local layer ownership")
         self._target, self._device = target, device
         self._layers, self._slots = layers, target.slots - 1
         self._page_size = target.pool.layout.block_size
-        self._rings = tuple(ring.view(torch.int32) for ring in rings)
-        self._addresses = torch.tensor(addresses, dtype=torch.int64, device=device)
-        self._lengths = torch.zeros(target.slots, dtype=torch.int64, device=device)
-        self._saved = torch.full((target.slots, MAX_ROWS), -1, dtype=torch.int64, device=device)
-        self._row_words = ROTOR_ROW // _WORD_BYTES
-        self._block = 1 << (self._row_words - 1).bit_length()
-        self._backup = torch.empty((len(layers), target.slots, MAX_ROWS, self._row_words),
-                                   dtype=torch.int32, device=device)
         self._step = self._counts = self._stream = None
         self._event = torch.cuda.Event() if device.type == "cuda" else None
         self._sizes = ()
         self._next = 0
         self._poisoned = False
-
-    @property
-    def nbytes(self) -> int:
-        """Persistent device scratch payload; the transaction adds one int64 count per request."""
-        return sum(tensor.nbytes for tensor in (self._addresses, self._lengths, self._saved, self._backup))
 
     def _current_stream(self):
         if self._device.type == "cuda":
@@ -322,25 +297,24 @@ class PipelineWindowRollback:
         self._stream = stream
         self._step, self._sizes, self._next = step, sizes, 0
         try:
-            _mu_snapshot_lengths[(step.num_reqs,)](step.qsl, step.req_slot, step.token_req,
-                                                  self._lengths, S=self._slots)
+            self._start_snapshots(step)
         except BaseException:
             self.poison()
             raise
 
-    def backup_ring(self, layer: int, step) -> None:
+    def _require_step(self, step) -> None:
         self._require_live()
-        local = self._next
         if (self._step is None or step is not self._step or self._counts is not None
-                or self._current_stream() != self._stream
-                or type(layer) is not int or local >= len(self._layers) or layer != self._layers[local]):
+                or self._current_stream() != self._stream):
+            raise ValueError("PP2 speculative state must match the pending Step and its owning stream")
+
+    def backup_ring(self, layer: int, step) -> None:
+        self._require_step(step)
+        local = self._next
+        if type(layer) is not int or local >= len(self._layers) or layer != self._layers[local]:
             raise ValueError("PP2 window backups must match the pending Step and local layer order")
         try:
-            _ring_backup[(step.ids.numel(),)](
-                self._rings[local], self._backup[local], self._saved, step.positions, step.valid,
-                step.token_req, step.qsl, step.req_slot, S=self._slots, REQUESTS=step.num_reqs,
-                K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block,
-                RECORD_POSITIONS=local == 0)
+            self._save_window(local, step)
         except BaseException:
             self.poison()
             raise
@@ -361,9 +335,7 @@ class PipelineWindowRollback:
         self.validate_commit(counts)
         try:
             self._counts = torch.tensor(counts, dtype=torch.int64, device=self._device)
-            _ring_restore[(len(counts), len(self._layers), MAX_ROWS)](
-                self._addresses, self._backup, self._saved, self._lengths, self._step.req_slot, self._counts,
-                S=self._slots, K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)
+            self._restore_accepted(self._step.req_slot[:len(counts)], self._counts)
             if self._event is not None:
                 self._event.record(self._stream)
         except BaseException:
@@ -390,3 +362,116 @@ class PipelineWindowRollback:
         self._step = self._counts = self._stream = None
         self._sizes = ()
         return True
+
+
+class PipelineWindowRollback(_PipelinePending):
+    """Output-stage window owner, with candidate lengths but no Engram or C2 state."""
+
+    def __init__(self, target):
+        super().__init__(target, owns_input=False)
+        if target.hash_state is not None or target.c2:
+            raise ValueError("PP2 output stage requires window-only rollback")
+        layers, device = self._layers, self._device
+        rings = tuple(target.pool.rings[layer] for layer in layers)
+        if any(ring is not None for ring in target.pool.rings[:layers.start]) or any(
+            ring is None or ring.device != device or ring.dtype != torch.uint8 or not ring.is_contiguous()
+            or ring.shape != (target.slots, RING, ROTOR_ROW) for ring in rings
+        ):
+            raise ValueError("PP2 window rollback requires matching contiguous owned H64 rings")
+        addresses = tuple(ring.data_ptr() for ring in rings)
+        ordered = sorted(addresses)
+        if any(addr <= 0 or addr % 16 for addr in addresses) or any(
+            left + rings[0].nbytes > right for left, right in zip(ordered, ordered[1:])
+        ):
+            raise ValueError("PP2 window rings must be aligned and disjoint")
+        self._rings = tuple(ring.view(torch.int32) for ring in rings)
+        self._addresses = torch.tensor(addresses, dtype=torch.int64, device=device)
+        self._lengths = torch.zeros(target.slots, dtype=torch.int64, device=device)
+        self._saved = torch.full((target.slots, MAX_ROWS), -1, dtype=torch.int64, device=device)
+        self._row_words = ROTOR_ROW // _WORD_BYTES
+        self._block = 1 << (self._row_words - 1).bit_length()
+        self._backup = torch.empty((len(layers), target.slots, MAX_ROWS, self._row_words),
+                                   dtype=torch.int32, device=device)
+
+    @property
+    def nbytes(self) -> int:
+        """Persistent tensor payload. The transaction adds one int64 count per request."""
+        return sum(tensor.nbytes for tensor in (self._addresses, self._lengths, self._saved, self._backup))
+
+    def _start_snapshots(self, step):
+        _mu_snapshot_lengths[(step.num_reqs,)](step.qsl, step.req_slot, step.token_req, self._lengths, S=self._slots)
+
+    def _save_window(self, local, step):
+        _ring_backup[(step.ids.numel(),)](
+            self._rings[local], self._backup[local], self._saved, step.positions, step.valid,
+            step.token_req, step.qsl, step.req_slot, S=self._slots, REQUESTS=step.num_reqs,
+            K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block,
+            RECORD_POSITIONS=local == 0)
+
+    def _restore_accepted(self, slots, counts):
+        _ring_restore[(counts.numel(), len(self._layers), MAX_ROWS)](
+            self._addresses, self._backup, self._saved, self._lengths, slots, counts, S=self._slots,
+            K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)
+
+
+class PipelineInputSpeculation(_PipelinePending):
+    """The input stage's existing Engram, C2 and window arithmetic behind the PP2 lease."""
+
+    def __init__(self, target):
+        super().__init__(target, owns_input=True)
+        hs = target.hash_state
+        c2_layers = frozenset(target.c2)
+        expected_c2 = {layer.index for layer in target.w.layers if layer.owns_kv and layer.ratio == 2}
+        if (hs is None or hs.history.device != self._device or hs.slots != self._slots
+                or hs.max_tokens < target.max_tokens or c2_layers != expected_c2
+                or any(ring is None or ring.dtype != torch.uint8 for ring in target.pool.rings)):
+            raise ValueError("PP2 input speculation requires its own Engram, C2 and H64 rings")
+        # Input owns absolute layer zero and its pool has no holes. The stock
+        # owner's ring indexing and position recording already match this stage.
+        self._backend = Speculation(target)
+        self._c2_layers = c2_layers
+        self._c2_ready = set()
+        self._hash_ready = False
+
+    @property
+    def nbytes(self) -> int:
+        return self._backend.nbytes
+
+    def _start_snapshots(self, _step):
+        self._hash_ready = False
+        self._c2_ready.clear()
+
+    def snapshot_hash(self, step) -> None:
+        self._require_step(step)
+        if self._hash_ready or self._next:
+            raise RuntimeError("PP2 Engram must snapshot once before layer execution")
+        try:
+            self._backend.snapshot_hash(step)
+        except BaseException:
+            self.poison()
+            raise
+        self._hash_ready = True
+
+    def snapshot_c2(self, layer: int, values, scores, step) -> None:
+        self._require_step(step)
+        if (not self._hash_ready or type(layer) is not int or layer not in self._c2_layers
+                or layer in self._c2_ready or self._next >= len(self._layers) or layer != self._layers[self._next]):
+            raise RuntimeError("PP2 C2 must snapshot once before its owning layer's window overwrite")
+        if any(t.shape != (step.ids.numel(), C_DIM) or t.dtype != torch.float32 or t.device != self._device
+               for t in (values, scores)):
+            raise ValueError("PP2 C2 snapshots require target-device FP32 values and scores for every row")
+        try:
+            self._backend.snapshot_c2(layer, values, scores, step)
+            self._c2_ready.add(layer)
+        except BaseException:
+            self.poison()
+            raise
+
+    def _save_window(self, local, step):
+        layer = self._layers[local]
+        if not self._hash_ready or layer in self._c2_layers and layer not in self._c2_ready:
+            raise RuntimeError("PP2 input window backup requires its Engram and C2 snapshots")
+        self._backend.backup_ring(layer, step)
+
+    def _restore_accepted(self, slots, counts):
+        self._backend.commit(slots, counts)
