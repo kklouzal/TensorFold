@@ -265,9 +265,10 @@ class HostArena:
         already, so the pinned total doubles and the largest chunk stays at least half of it. A run lies inside one
         chunk, so smallest-size chunks for many small spills would leave no chunk a long chain fits, for the life of
         the process (and the shutdown image replays the layout); doubling keeps every run up to half the capacity
-        placeable (a power-of-two capacity)."""
+        placeable (a power-of-two capacity). The size is a power of two even when what is pinned is not (a run
+        larger than the chunk grew it): the pinned allocator rounds a request up to one."""
         room = self.cap - self.pinned
-        size = max(CHUNK_BYTES, 1 << max(0, need - 1).bit_length(), self.pinned)
+        size = max(CHUNK_BYTES, 1 << max(0, need - 1, self.pinned - 1).bit_length())   # a power of two
         if size > room:
             size = 1 << (room.bit_length() - 1) if room > 0 else 0
         return size if size >= max(need, BLOCK_BYTES) else 0

@@ -125,7 +125,7 @@ class PrefixIndex:
         self.halflife = checked_halflife(halflife)
         self.clock = clock
         self._keys: dict[int, tuple] = {}             # id(sequence) -> (sequence, key)
-        self._verified: dict[tuple, tuple] = {}       # (id(prompt), id(ids)) -> (prompt, ids): verified this admission
+        self._verified: dict[tuple, tuple] = {}       # (id(prompt), id(ids)) -> (prompt, ids): verified since the admission began
         self._prompts: OrderedDict = OrderedDict()   # id(prompt) -> _Hashed (a few recent prompts)
         self.nodes: dict[tuple, Node] = {}
         self._evicted: OrderedDict = OrderedDict()   # (blocks, hash) -> eviction time
@@ -258,14 +258,14 @@ class PrefixIndex:
         """An admission's lookup starts: index work since the last one (keys of points kept while prefilling) is
         not its time."""
         self._pending = 0.0
+        self._verified.clear()
 
     def admitted(self) -> None:
         """One admission's lookup is done: record its index time."""
         self._ring[self._count % SAMPLES] = self._pending
         self._count += 1
         self._pending = 0.0
-        if len(self._verified) > 256:                  # (held token lists: bounded)
-            self._verified.clear()
+        self._verified.clear()          # a pair serves one admission's prompt only: no prompt list outlives it
 
     # ------------------------------------------------------------------------------------------ values
     def _decay(self, age: float) -> float:

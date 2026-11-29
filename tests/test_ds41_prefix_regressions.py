@@ -88,6 +88,7 @@ def test_arena_growth_keeps_room_for_a_long_chain(monkeypatch):
     assert rig.tier.counters["spill_skipped"] == skipped, chunks
     assert any(max(len(p[0]) for p in e["points"]) == big for e in rig.tier.entries)
     assert max(chunks) * 2 >= sum(chunks), chunks
+    assert all(c & (c - 1) == 0 for c in chunks), chunks          # powers of two (the pinned allocator's sizes)
 
 
 def test_admission_lookup_hashes_only_the_new_prompt(monkeypatch):
@@ -122,10 +123,11 @@ def test_admission_lookup_hashes_only_the_new_prompt(monkeypatch):
     index.longest(prompt, kept, minimum=1)
     index.hit(found[0], prompt=prompt)
     index.prune([ids for ids, _n in kept])
+    verified = len(index._verified)
     index.admitted()
     elapsed = time.perf_counter() - start
     assert found[0] is kept[-1][0] and len(chains) == 1 and chains[0] == len(prompt) // 64
-    assert len(index._verified) == 1
+    assert verified == 1 and not index._verified            # one comparison; no prompt list held after
     print(f"admission index work: {elapsed * 1e6:.0f} us; recorded {index.record()['lookup_us_p50']} us")
 
 
@@ -147,3 +149,80 @@ def test_a_shared_sub_agent_preamble_survives_one_shot_churn():
         _restores_live_snapshots(o)
     assert any(len(k[0]) == len(preamble) - 1 for k in o.kept)
     assert o.prefix_index.evicted_reused <= 2
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_traffic_keeps_every_point_true_to_its_slot_and_every_restore_live(monkeypatch, seed):
+    """Random conversations (continuations, reply ends, divergences, forks of a shared preamble, exact repeats,
+    aging) through a small points cap, ledger and host tier. After every request: each kept point's tokens are its
+    slot's actual history (a shadow of what each slot's rows hold: the resume filter, a host restore's shorter
+    points and ``HostTier._shorter`` rely on one history per slot with no token comparison), each host entry's
+    points prefix its longest, and every OP_RESTORE named a live snapshot and every OP_COPY a slot holding the
+    rows it copies (the production ``KeyError: ('snap', N)``)."""
+    import random
+    from tests.test_deepseek_v41_prefix import _age, _host_owner, _serve
+    from tensorfold.families.deepseek_v4.cuda.prefix import OP_COPY
+    from tensorfold.families.gemma4.sm70 import prefix_host
+    monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
+    rng = random.Random(seed)
+    o = _checked(_host_owner(mib=24))
+    o.e.budget = 900 * o.e.page_bytes
+    o.keep = 4
+    announce, dead_copies = o.e.announce, []
+
+    def checked(op, a=0, b=0, c=0, d=0, ids=()):
+        if op == OP_COPY and o.slots[a].capacity < c:
+            dead_copies.append((a, b, c))
+        return announce(op, a, b, c, d, ids)
+    o.e.announce = checked
+    preamble = [1] + _msg(1, 700) + [U]
+    convs, rows = [], {}                                 # conversations' latest full text; slot -> its history
+    for step in range(40):
+        kind = rng.random()
+        if not convs or kind < 0.2:                     # a new fork of the shared preamble
+            prompt = preamble + _msg(1000 + step, rng.randrange(50, 3000)) + [A, T]
+        elif kind < 0.6:                                # the next turn of a conversation
+            prompt = rng.choice(convs) + [U] + _msg(2000 + step, rng.randrange(20, 900)) + [A, T]
+        elif kind < 0.8:                                # an edit: diverges inside an earlier turn
+            base = rng.choice(convs)
+            prompt = base[:rng.randrange(2, len(base))] + _msg(3000 + step, rng.randrange(20, 600)) + [A, T]
+        else:                                           # an exact repeat of a conversation's last prompt
+            prompt = list(rng.choice(convs))
+        prompt = prompt[:8000]
+        reply = _msg(4000 + step, rng.randrange(2, 80)) if rng.random() < 0.7 else None
+        fed = rng.choice((-1, 0))
+        cached, s = _serve(o, prompt, reply=reply, fed=fed)
+        assert cached < len(prompt) or s.head is not None
+        full = prompt + (reply or [])
+        rows[s.slot] = full if reply is not None and fed == 0 else full[:len(full) - 1] if reply else prompt
+        if reply is not None:
+            convs.append(prompt + reply)
+        else:
+            convs.append(prompt)
+        convs = convs[-6:]
+        for ids, st, _snap, _tail in o.kept:
+            assert ids == rows[st.index][:len(ids)], (step, st.index, len(ids))
+        for entry in o.host_tier.entries:
+            top = max((p[0] for p in entry["points"]), key=len)
+            assert all(top[:len(p[0])] == p[0] for p in entry["points"]), step
+        _restores_live_snapshots(o)
+        assert not dead_copies, dead_copies
+        assert set(o.e.snaps) == o.snap_ids
+        if rng.random() < 0.3:
+            _age(o, rng.choice((5.0, 60.0, 400.0)))
+    assert o.prefix_counters["resume_hits"] + o.prefix_counters["fork_hits"] + o.prefix_counters["host_hits"]
+
+
+def test_arena_growth_sizes_are_powers_of_two_within_the_capacity(monkeypatch):
+    """Each chunk is at least what is pinned, rounded up to a power of two (a run larger than the smallest chunk
+    leaves a pinned total that is not one), and never past the capacity."""
+    from tensorfold.families.deepseek_v4.cuda import prefix
+    monkeypatch.setattr(prefix, "CHUNK_BYTES", 4 * MIB)
+    arena = prefix.HostArena(64 * MIB, allocate=lambda n: torch.empty(n, dtype=torch.uint8))
+    sizes = []
+    for need in (1 * MIB, 20 * MIB, 1 * MIB, 1 * MIB):
+        size = arena.next_size(need)
+        if size:
+            arena.grow(size)
+        sizes.append(size >> 20)
+    assert sizes == [4, 32, 16, 8] and arena.pinned <= arena.cap
