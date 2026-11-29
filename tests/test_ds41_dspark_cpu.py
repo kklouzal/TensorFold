@@ -196,15 +196,14 @@ def test_greedy_accept():
     assert greedy_accept(drafts, target).tolist() == [5, 1, 0]
 
 
-def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
+def test_draft_depth_keeps_bidirectional_forward_and_projects_only_markov_prefix():
     from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
     b, vocab = 3, 13
     anchors = torch.arange(2 * b)[::2]
     positions = torch.arange(2 * b)[1::2]
     slots = torch.arange(2 * b)[::2]
-    hidden = torch.full((b * dw.BLOCK, dw.HIDDEN), 0.12345, dtype=torch.float32)
-    normalized = hidden * 1.25
+    hidden = torch.arange(b * dw.BLOCK, dtype=torch.float32)[:, None].expand(-1, dw.HIDDEN).contiguous()
     base = torch.arange(b * dw.BLOCK * (vocab + 1), dtype=torch.float32).view(-1, vocab + 1)[:, 1:]
     norm_weight, embed = object(), object()
     state = DSparkHead.__new__(DSparkHead)
@@ -219,19 +218,22 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
         return hidden
 
     def norm(h, weight):
-        assert h is hidden and weight is norm_weight
+        assert weight is norm_weight
         calls.append("norm")
-        return normalized
+        return h * 1.25
 
     def head(h):
-        assert h.dtype == torch.float16 and h.shape == (b * dw.BLOCK, dw.HIDDEN)
-        assert torch.equal(h, normalized.half())
+        assert h.dtype == torch.float16 and h.shape[1] == dw.HIDDEN
+        depth = h.shape[0] // b
+        expected_rows = torch.arange(b * dw.BLOCK).view(b, dw.BLOCK)[:, :depth].flatten()
+        assert torch.equal(h[:, 0], (expected_rows * 1.25).half())
         calls.append("head")
-        return base
+        if depth == dw.BLOCK:
+            return base
+        return base.index_select(0, expected_rows)
 
     def step(rows, previous, noise=None):
-        assert rows.shape == (b, vocab) and rows.stride() == ((vocab + 1) * dw.BLOCK, 1)
-        assert not rows.is_contiguous()
+        assert rows.shape == (b, vocab) and rows.stride(1) == 1
         calls.append("markov")
         steps.append((rows.clone(), previous.clone()))
         return (rows[:, 0].to(torch.int64) + previous * 3) % 97
