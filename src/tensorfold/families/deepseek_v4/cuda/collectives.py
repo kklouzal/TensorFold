@@ -1,7 +1,6 @@
-"""Cross-rank sums and gathers of the DeepSeek-V4.1 SM70 lane over its one 8-rank communicator (TP8 attention/dense
-and the ETP4 x EP2 experts).
+"""Cross-rank sums and gathers over the local DeepSeek-V4.1 tensor-parallel group.
 
-The communicator carries the Flash Next / Gemma 4 NVLink small all-gather mailbox (``engine.py`` sets
+The TP8 communicator carries the Flash Next / Gemma 4 NVLink small all-gather mailbox (``engine.py`` sets
 ``TF_SMALL_GATHER_BYTES``): every all-gather up to its capacity per rank (decode logits rows, Engram projections,
 control exchanges) takes it instead of NCCL (exact copies either way). ``Collectives.sum(partial, torch.float16)``
 (attention output, MoE output, indexer scores) and ``exact_sum_half`` (embedding rows) select by the partial's
@@ -20,6 +19,8 @@ same bytes on every rank). The rank-ordered bulk row all-reduce was slower than 
 (5120 x 1..96 rows, 32768 / 65536 x 1..32), so its mailbox is not opened. Selection depends only on the shape and
 the communicator's configuration (identical on every rank, checked at open), so every rank submits the same
 collective sequence, eager and inside the startup CUDA graphs.
+
+The private TP4 stage uses the NCCL reduction path. The measured TP8 crossover thresholds apply only at TP8.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from __future__ import annotations
 import torch
 
 from .kernels.triton_utils import jit, tl, triton
-from .weights import WORLD
+from .weights import LOCAL_PIPELINE_TP, WORLD
 
 _NCCL_SUM = 0
 _NCCL_TYPES = {torch.float32: 7, torch.float16: 6}
@@ -56,12 +57,16 @@ LL_MAX = 11 * 5120         # elements per rank
 
 
 class Collectives:
-    """FP32 sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP4 x EP2 experts)."""
+    """FP32 sums and gathers over the target's stage-local TP group."""
 
     def __init__(self, world):
+        self.size = world.world
+        if self.size not in (WORLD, LOCAL_PIPELINE_TP):
+            raise ValueError("DeepSeek-V4.1 collectives require TP8 or TP4")
         self.world = world
         from tensorfold.cuda import comm
-        self.small = getattr(world, "small_gather", None) is not None
+        # Existing crossover measurements apply to the TP8 engine.
+        self.small = self.size == WORLD and getattr(world, "small_gather", None) is not None
         self.reduce = self.small and comm._SMALL_ALLREDUCE          # TF_SMALL_ALLREDUCE=0: no LL row all-reduce
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
@@ -92,7 +97,7 @@ class Collectives:
         rows, dims = send.shape
         recv = torch.empty(rows, dims, dtype=torch.float16, device=send.device)
         if path == "gather":
-            parts = torch.empty((WORLD, rows, dims), dtype=torch.float32, device=send.device)
+            parts = torch.empty((self.size, rows, dims), dtype=torch.float32, device=send.device)
             self.world.all_gather(send, parts)
             return rank_sum(parts, recv)
         if not self.world.all_reduce_rows_ll(send, recv):
@@ -100,7 +105,7 @@ class Collectives:
         return recv
 
     def sum(self, partial: torch.Tensor, dtype=None) -> torch.Tensor:
-        """8-rank sum of [rows, dims] partials, accumulated in FP32 and rounded once to ``dtype`` (default: the
+        """Stage-local sum of [rows, dims] partials, accumulated in FP32 and rounded once to ``dtype`` (default: the
         partial's); FP16 results take the path ``path`` selects."""
         dtype = dtype or partial.dtype
         if dtype == torch.float16:
@@ -126,7 +131,7 @@ class Collectives:
         [rows, dims] of its shard, rounded once to FP16 (the FP32 sum ``sum`` rounds, on 1 / W of the rows)."""
         import ctypes
         rows, dims = padded.shape
-        if padded.dtype != torch.float32 or not padded.is_contiguous() or rows != WORLD * shard.size:
+        if padded.dtype != torch.float32 or not padded.is_contiguous() or rows != self.size * shard.size:
             raise ValueError("scatter_sum needs contiguous FP32 [world x shard size, dims] partials")
         out = torch.empty(shard.size, dims, dtype=torch.float32, device=padded.device)
         comm = self.world
@@ -146,17 +151,17 @@ class Collectives:
             padded = torch.empty((shard.size,) + tuple(part.shape[1:]), dtype=part.dtype, device=part.device)
             padded[:part.shape[0]].copy_(part)
             part = padded
-        recv = torch.empty((WORLD * shard.size,) + tuple(part.shape[1:]), dtype=part.dtype, device=part.device)
+        recv = torch.empty((self.size * shard.size,) + tuple(part.shape[1:]), dtype=part.dtype, device=part.device)
         self.world.all_gather(part, recv)
         return recv[:shard.tokens]
 
     def gather_rank_major(self, part: torch.Tensor) -> torch.Tensor:
-        """Return the eight rank-ordered parts on a leading rank dimension."""
+        """Return the local group's rank-ordered parts on a leading rank dimension."""
         part = part.contiguous()
-        recv = torch.empty((WORLD,) + tuple(part.shape), dtype=part.dtype, device=part.device)
+        recv = torch.empty((self.size,) + tuple(part.shape), dtype=part.dtype, device=part.device)
         self.world.all_gather(part, recv)
         return recv
 
     def gather(self, part: torch.Tensor) -> torch.Tensor:
-        """Concatenate the eight ranks' parts along the last dimension, rank order."""
+        """Concatenate local rank parts along the last dimension, in rank order."""
         return torch.cat(list(self.gather_rank_major(part).unbind(0)), dim=-1)

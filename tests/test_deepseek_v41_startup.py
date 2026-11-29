@@ -247,13 +247,13 @@ def test_local_pipeline_refuses_a_foreign_compressed_state_or_physical_rank():
         LocalPipelineStage(True)
 
 
-def test_tp8_target_refuses_local_stage_weights_before_initialization():
+def test_tp8_communicator_refuses_local_stage_weights_before_initialization():
     from tensorfold.families.deepseek_v4.cuda.target import Target
     from tensorfold.families.deepseek_v4.cuda.weights import LocalPipelineStage
 
-    stage_weights = types.SimpleNamespace(stage=LocalPipelineStage(1))
-    with pytest.raises(ValueError, match="require the local pipeline forward"):
-        Target(stage_weights, None, slots=0, pages=0, max_tokens=0, context=0,
+    stage_weights = types.SimpleNamespace(stage=LocalPipelineStage(1), tp=4)
+    with pytest.raises(ValueError, match="different TP widths"):
+        Target(stage_weights, types.SimpleNamespace(size=8), slots=0, pages=0, max_tokens=0, context=0,
                engram=None, device=None, lattice=None, rope=None, layout=None)
 
 

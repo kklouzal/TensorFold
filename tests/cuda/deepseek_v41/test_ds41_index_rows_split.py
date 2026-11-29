@@ -1,4 +1,4 @@
-"""Row-split prefill indexer (patch 180 at TP8, attention_ops.select_rows_split): the eight simulated ranks' merged
+"""Row-split prefill indexer (patch 180, attention_ops.select_rows_split): the simulated TP4 or TP8 ranks' merged
 selections equal index_topk over the TP8 reference scores (per-rank FP16 4-head sums of relu(q.k) * w, then the
 FP32 rank-ordered sum rounded to FP16). Runs on CUDA, or on CPU under TRITON_INTERPRET=1."""
 
@@ -27,11 +27,11 @@ def _reference(q, w, keys, positions, valid, ratio):
     return ops.index_topk(out, total.half().contiguous(), positions, valid, ratio, 512)
 
 
-@pytest.mark.parametrize("tokens,first,ratio,key_tile", [
-    (300, 2000, 4, False), (256, 2100, 4, False), (700, 1500, 2, False),
-    (257, 2500, 1, True),
+@pytest.mark.parametrize("world,tokens,first,ratio,key_tile", [
+    (8, 300, 2000, 4, False), (8, 256, 2100, 4, False), (8, 700, 1500, 2, False),
+    (8, 257, 2500, 1, True), (4, 300, 2000, 4, False), (4, 257, 2500, 1, True),
 ])
-def test_row_split_selections_equal_the_tp8_reference(tokens, first, ratio, key_tile, monkeypatch):
+def test_row_split_selections_equal_the_tp8_reference(world, tokens, first, ratio, key_tile, monkeypatch):
     g = torch.Generator(device="cpu").manual_seed(tokens)
     # FP4-like grid values: every FP32 dot is exact (as for the model's FP4-QDQ'd queries and keys), so scores do
     # not depend on the GEMM's blocking
@@ -46,23 +46,25 @@ def test_row_split_selections_equal_the_tp8_reference(tokens, first, ratio, key_
     want = _reference(q, w, keys, positions, valid, ratio)
 
     picks = {}
+    heads = 32 // world
 
     def run(rank, phase):
         def all_gather(send, recv):
             calls.append(send.shape)
             if len(calls) <= 2:       # queries, then weights: every rank's heads of every row
                 full = q if len(calls) == 1 else w
-                for src in range(WORLD):
-                    part = full[:, 4 * src:4 * src + 4]
+                for src in range(world):
+                    part = full[:, heads * src:heads * (src + 1)]
                     recv[src][:tokens].copy_(part)
                     recv[src][tokens:].zero_()
             else:                     # selections: the other ranks' picks from the first phase
                 picks[rank] = send.clone()
-                for src in range(WORLD):
+                for src in range(world):
                     recv[src].copy_(picks.get(src, send) if phase else send)
         calls = []
-        return ops.select_rows_split(q[:, 4 * rank:4 * rank + 4].contiguous(), w[:, 4 * rank:4 * rank + 4].contiguous(),
-                                     keys, positions, valid, ratio, first_position=first, rank=rank, world=WORLD,
+        columns = slice(heads * rank, heads * (rank + 1))
+        return ops.select_rows_split(q[:, columns].contiguous(), w[:, columns].contiguous(),
+                                     keys, positions, valid, ratio, first_position=first, rank=rank, world=world,
                                      all_gather=all_gather)
 
     if key_tile:
@@ -84,13 +86,17 @@ def test_row_split_selections_equal_the_tp8_reference(tokens, first, ratio, key_
             scoped.setattr(ops, "_ROW_TILE_BYTES", 1 << 20)
             scoped.setattr(ops, "index_topk", capture(bounded))
             run(0, 0)
-            assert len(stock) == 1 and len(bounded) == 2
-            assert torch.equal(stock[0][:32, :bounded[0].shape[1]], bounded[0])
-            assert torch.equal(stock[0][32:, :], bounded[1])
+            assert len(stock) == 1 and len(bounded) > 1
+            start = 0
+            for scores in bounded:
+                end = start + scores.shape[0]
+                assert torch.equal(stock[0][start:end, :scores.shape[1]], scores)
+                start = end
+            assert start == stock[0].shape[0]
         monkeypatch.setattr(ops, "_ROW_TILE_BYTES", 1 << 20)
 
-    for rank in range(WORLD):
+    for rank in range(world):
         run(rank, 0)
-    for rank in range(WORLD):
+    for rank in range(world):
         got = run(rank, 1)
         assert torch.equal(got, want), rank

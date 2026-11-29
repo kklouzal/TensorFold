@@ -8,6 +8,7 @@ NCCL and the gathered rank-order oracle is the K3 microbenchmark (ledger).
 """
 
 import os
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -49,6 +50,7 @@ class _Small:
 
 
 class _Comm:
+    world = 8
     small_gather = _Small()
     small_gather_bytes = 5120 * 4
 
@@ -59,5 +61,9 @@ def test_path_selection_by_elements_and_admission():
     assert [c.path(r * d, d) for r, d in shapes] == ["gather", "ll", "ll", "nccl", "nccl", "nccl", "ll", "nccl", "gather"]
     c.reduce = False                                     # TF_SMALL_ALLREDUCE=0
     assert [c.path(r * 5120, 5120) for r in (1, 2)] == ["gather", "nccl"]
-    c = C.Collectives(object())                          # no small collectives: NCCL everywhere
+    c = C.Collectives(SimpleNamespace(world=8))           # no small collectives: NCCL everywhere
     assert c.path(5120, 5120) == "nccl"
+    quartet = _Comm()
+    quartet.world = 4
+    c = C.Collectives(quartet)
+    assert all(c.path(r * d, d) == "nccl" for r, d in shapes)

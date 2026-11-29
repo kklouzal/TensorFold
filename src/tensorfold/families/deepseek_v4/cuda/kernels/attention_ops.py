@@ -254,19 +254,21 @@ def _pf_combine(scores, weights, out, L, OUT_STRIDE, GROUPS: tl.constexpr, BLOCK
 def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_position, rank, world, all_gather,
                       top_k=512, hierarchy=None):
     """select_compressed_positions for one prefill request with its rows split over the ``world`` ranks instead
-    of its heads (patch 180): each rank receives every rank's 4 index heads for its rows (one all-gather of the
-    [rows, 4, 128] queries and [rows, 4] weights), scores all 32 heads for its rows only, trimmed to each tile's
+    of its heads (patch 180): each rank receives all 32 index heads for its rows (one all-gather of the
+    local query heads and weights), scores all 32 heads for its rows only, trimmed to each tile's
     longest causal row, combines them in one pass (``_pf_combine``) and takes the same index_topk; the [rows,
     512] selections are all-gathered. No [rows, keys] score all-reduce. Rows are interleaved over the ranks in
     groups of 32. The positions of the request's rows are ``first_position + i`` (a prompt chunk).
 
-    Arithmetic: each head's FP16 score, relu and FP16 weight product as the reference; per-rank 4-head sums as
-    Tensor.sum(1); the cross-rank sum of the FP16 partials in FP32 rank order (the reference sums them by the
-    NCCL FP32 all-reduce: equal whenever the eight-term FP32 sum is exact, i.e. the partials span <= 13
-    binades)."""
+    Arithmetic: eight ordered four-head sums retain the TP8 FP16 group boundaries, independent of the
+    physical owner of the heads. The final FP32 sum rounds once to FP16."""
     tokens, heads = q.shape[0], q.shape[1]
     if q.dtype != torch.float16 or q.shape[2] != 128 or weights.shape != (tokens, heads) or keys.shape[1] != 128:
         raise ValueError("V4.1 row-split indexer requires FP16 [rows, heads, 128] queries")
+    all_heads = world * heads
+    if all_heads != 32:
+        raise ValueError("V4.1 row-split indexer requires all 32 heads in local rank order")
+    head_groups = all_heads // 4
     unit = _ROW_GROUP * world
     padded = -(-tokens // unit) * unit
     groups = padded // unit
@@ -300,7 +302,6 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
             mine_candidates = candidates.new_empty((len(rows), candidates.shape[1]))
         else:
             mine_candidates = candidates.index_select(0, index.clamp_max(tokens - 1))
-    all_heads = world * heads
     first = 0
     while first < len(rows):
         last = min(first + 1024, len(rows))
@@ -317,7 +318,7 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
             scores = torch.mm(queries, keys[:width].T).view(n, all_heads, width)
             combined = torch.empty(n, width, dtype=torch.float16, device=q.device)
             _pf_combine[(n, triton.cdiv(width, 1024))](scores, head_weights, combined, width, combined.stride(0),
-                                                        GROUPS=world, BLOCK=1024, num_warps=4)
+                                                        GROUPS=head_groups, BLOCK=1024, num_warps=4)
             del scores
         else:
             # Keep one global score plane for hierarchy and Top-K selection.
@@ -329,7 +330,7 @@ def select_rows_split(q, weights, keys, positions, valid, ratio, *, first_positi
                 scores = torch.mm(queries, keys[start:stop].T).view(n, all_heads, columns)
                 _pf_combine[(n, triton.cdiv(columns, 1024))](
                     scores, head_weights, combined[:, start:stop], columns, combined.stride(0),
-                    GROUPS=world, BLOCK=1024, num_warps=4,
+                    GROUPS=head_groups, BLOCK=1024, num_warps=4,
                 )
                 del scores
         if hierarchy is None:
