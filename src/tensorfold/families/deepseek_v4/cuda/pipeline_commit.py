@@ -47,8 +47,8 @@ class PipelineCommit:
     and release of the associated speculative scratch on every rank.
 
     Callers hold the same stage owner and scratch from prepare through the
-    receipt. Any commit error poisons the cohort. It may already have partial
-    state changes, so callers abort and fence the communicators before
+    receipt. A failed commit poisons this owner. It may already have partial
+    state changes, so callers abort and fence the cohort before
     releasing retained owners. Native blocking calls still need process
     containment owned by the cohort.
     """
@@ -77,9 +77,11 @@ class PipelineCommit:
     def prepare(self, frame: PipelineVerifyFrame, *, check, apply, fence):
         """Hold the frame until its commit and every peer's receipt completes.
 
-        ``check(frame, decisions)`` validates the local owner without mutation.
-        ``apply(frame, decisions)`` submits its local commit. ``fence(deadline)``
-        must return True only after proving completion, without releasing scratch.
+        ``check(frame, decisions)`` validates the local owner and rejects a
+        poisoned preparation without mutation. ``apply(frame, decisions)``
+        submits its local commit. ``fence(deadline)`` must return True only
+        after proving completion and checking sticky device errors. It must
+        keep scratch leased through cohort acknowledgement.
         The deadline is absolute monotonic seconds. Keep ownership until the
         receipt returns, even if the delegate's local work has completed.
         """
