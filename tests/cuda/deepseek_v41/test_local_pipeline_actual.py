@@ -106,14 +106,15 @@ def test_comparator_validates_exact_score_and_wire_receipts(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("admitted", [True, False])
-def test_agreed_frame_prepares_slots_only_inside_the_admitted_callback(monkeypatch, admitted):
+@pytest.mark.parametrize("input_probe", [False, True])
+def test_agreed_frame_prepares_slots_only_inside_the_admitted_callback(monkeypatch, admitted, input_probe):
     frame = actor.Frame("reset", ((1, 0, 1),), (23,), ((0, 24),), (1,))
     calls = []
     packet = torch.zeros(actor.WIRE_ROW_BYTES, dtype=torch.uint8)
     incoming = object()
 
     def prepare(target, observed_frame, progress, *, score):
-        assert observed_frame is frame and progress == [0, 8] and score
+        assert observed_frame is frame and progress == [0, 8] and score is not input_probe
         calls.append("retire then build")
         progress[1] = 0
         return 11, 12
@@ -121,6 +122,11 @@ def test_agreed_frame_prepares_slots_only_inside_the_admitted_callback(monkeypat
     def forward(step, logits, *, boundary):
         assert (step, logits, boundary) == (11, 12, incoming)
         calls.append("forward")
+        return 13
+
+    def probe(step, observed_frame):
+        assert step == 11 and observed_frame is frame
+        calls.append("projection probe")
         return 13
 
     def execute(sequence, tokens, data, compute, *, observe):
@@ -131,19 +137,23 @@ def test_agreed_frame_prepares_slots_only_inside_the_admitted_callback(monkeypat
         if not admitted:
             raise ValueError("rejected fixture frame")
         observe(packet)
-        return compute(incoming)
+        return compute(None if input_probe else incoming)
 
     monkeypatch.setattr(actor, "frame_inputs", prepare)
-    target, stage = SimpleNamespace(forward_stage=forward), SimpleNamespace(owns_output=True)
+    target = SimpleNamespace(forward_stage=forward)
+    stage = SimpleNamespace(owns_input=input_probe, owns_output=not input_probe)
     transport = SimpleNamespace(execute=execute)
     progress = [0, 8]
+    rank = 0 if input_probe else 4
     if admitted:
-        logits, receipt = actor.agreed_step(4, target, frame, 4, progress, stage, transport)
-        assert calls == ["agreement", "retire then build", "forward"] and logits == 13
-        assert receipt == actor.wire_receipt(packet, 4)
+        logits, receipt = actor.agreed_step(rank, target, frame, 4, progress, stage, transport,
+                                            input_probe=probe if input_probe else None)
+        assert calls == ["agreement", "retire then build", "projection probe" if input_probe else "forward"]
+        assert logits == 13 and receipt == actor.wire_receipt(packet, rank)
     else:
         with pytest.raises(ValueError, match="rejected fixture frame"):
-            actor.agreed_step(4, target, frame, 4, progress, stage, transport)
+            actor.agreed_step(rank, target, frame, 4, progress, stage, transport,
+                              input_probe=probe if input_probe else None)
         assert calls == ["agreement"] and progress == [0, 8]
 
 

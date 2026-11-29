@@ -180,7 +180,7 @@ def handoff(world, target, step, boundary=None):
     return received, wire_receipt(packet, rank)
 
 
-def build_target(rank, model, degree, world, stage, stage_comm, owners, role):
+def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *, output_b_layer=None):
     import torch
 
     from tensorfold.checkpoint_metadata import read_config
@@ -221,6 +221,11 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, role):
         owners["engram"] = memory_owner
     loaded = weights.load(with_files, geometry, local, dev, stage=stage, expert_tensor_parallel_size=degree,
                           compact_expert_down=degree == 4)
+    projection_parts = None
+    if output_b_layer is not None and stage is not None and stage.owns_input:
+        from local_pipeline_output_b import load_parts
+
+        projection_parts = load_parts(with_files, loaded, output_b_layer, dev)
     with_files.verify_placement_files()
     with_files.close()
     del owners["files"]
@@ -249,7 +254,7 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, role):
                     "engram_owner": memory_owner is not None, "compact_w576": loaded.compact_expert_down,
                     "source_sha256": {module.__name__: digest(Path(module.__file__))
                                       for module in (target_source, weights, collectives, pipeline_transport, attention_ops,
-                                                     index_shard, mu_packed, mu_reindex)}}
+                                                     index_shard, mu_packed, mu_reindex)}}, projection_parts
 
 
 def step_for(target, frame, progress):
@@ -321,7 +326,9 @@ def frame_inputs(target, frame, progress, *, score):
     return step, logits
 
 
-def agreed_step(rank, target, frame, sequence, progress, stage, transport):
+def agreed_step(rank, target, frame, sequence, progress, stage, transport, *, input_probe=None):
+    if input_probe is not None and not stage.owns_input:
+        raise ValueError("the attribution probe requires an input-stage frame")
     wire = None
 
     def inspect(packet):
@@ -331,30 +338,46 @@ def agreed_step(rank, target, frame, sequence, progress, stage, transport):
     def compute(incoming):
         # Build stage-local page tables and apply reset only after agreement.
         step, logits = frame_inputs(target, frame, progress, score=stage.owns_output)
+        if input_probe is not None:
+            return input_probe(step, frame)
         return target.forward_stage(step, logits, boundary=incoming)
 
     values = transport.execute(sequence, len(frame.ids), logical_frame(frame), compute, observe=inspect)
     return values, wire
 
 
-def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners, *, transport=None):
+def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners, *, transport=None,
+            output_b_layer=None):
     import torch
 
     baseline = stage is None
     role = "tp8" if baseline else "pp2" if transport is None else "pp2-agreed"
+    if output_b_layer is not None and role != "pp2-agreed":
+        raise ValueError("output-B attribution belongs only to the agreed-frame arm")
     dev = world.device
     torch.cuda.reset_peak_memory_stats(dev)
     started = monotonic_ns()
-    target, report = build_target(rank, model, degree, world, stage, comm, owners, role)
+    target, report, parts = build_target(rank, model, degree, world, stage, comm, owners, role,
+                                         output_b_layer=output_b_layer)
+    if parts is not None:
+        import local_pipeline_output_b as output_b
+
+        def inspect_output_b(step, frame):
+            nonlocal attribution
+            rows = torch.tensor([row for row, _ in frame.probes], dtype=torch.long, device=dev)
+            boundary, attribution = output_b.capture(target, step, output_b_layer, parts, rows)
+            return boundary
+
     ready = monotonic_ns()
     report["target_setup_ns"] = ready - started
     report["ready_free_bytes"] = torch.cuda.mem_get_info(dev)[0]
     report["frames"] = []
     progress = [0, 0]
     for sequence, frame in enumerate(workload):
-        values = wire = None
+        values = wire = attribution = None
         if transport is not None:
-            values, wire = agreed_step(rank, target, frame, sequence, progress, stage, transport)
+            values, wire = agreed_step(rank, target, frame, sequence, progress, stage, transport,
+                                       input_probe=inspect_output_b if parts is not None else None)
         else:
             step, logits = frame_inputs(target, frame, progress, score=baseline or stage.owns_output)
             if baseline:
@@ -368,6 +391,10 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
         torch.cuda.synchronize(dev)
         fence.wait()
         row = {"label": frame.label, "probes": frame.probes, "wire": wire}
+        if attribution is not None:
+            output_file = output_b.file_name(rank, output_b_layer, frame.label)
+            row["output_b"] = {"path": output_file, "probe_rows": [i for i, _ in frame.probes],
+                               "sha256": output_b.save(out / output_file, attribution)}
         if values is not None:
             expected = (len(frame.probes), VOCAB // (8 if baseline else 4))
             if values.shape != expected or values.dtype != torch.float32 or not bool(torch.isfinite(values).all()):
@@ -399,7 +426,7 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
     return report
 
 
-def worker(rank, model, degree, out, workload, port, fence, namespace):
+def worker(rank, model, degree, out, workload, port, fence, namespace, output_b_layer=None):
     import torch
     from tensorfold.cleanup import raise_failures
     from tensorfold.cuda.comm import open_comm
@@ -435,7 +462,7 @@ def worker(rank, model, degree, out, workload, port, fence, namespace):
                 transport = PipelineTransport(world, namespace, max_tokens=PROMPT_ROWS, timeout_s=240,
                                               max_frame_bytes=max(len(logical_frame(frame)) for frame in workload))
                 results["pp2-agreed"] = execute(rank, model, degree, out, workload, world, local, stage, fence,
-                                                ownership, transport=transport)
+                                                ownership, transport=transport, output_b_layer=output_b_layer)
                 transport.close()
                 transport = None
                 if stage.owns_input:
@@ -609,13 +636,20 @@ def main():
     parser.add_argument("--tape-sha256", required=True)
     parser.add_argument("--describe", action="store_true")
     parser.add_argument("--compare-transports", action="store_true", help="compare donor and agreed-frame PP2")
+    parser.add_argument("--attribute-output-b-layer", type=int, choices=range(20), metavar="LAYER",
+                        help="compare one stage-0 TP4 output-B projection with its two original TP8 groups")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int)
     parser.add_argument("--etp", type=int, choices=(4, 2, 1), default=4)
     args = parser.parse_args()
+    if args.attribute_output_b_layer is not None and not args.compare_transports:
+        parser.error("output-B attribution requires --compare-transports for the independent donor control")
     workload = frames(args.tape, args.tape_sha256)
     plan = describe(workload, args.etp, args.compare_transports)
+    if args.attribute_output_b_layer is not None:
+        plan["output_b_attribution"] = {"stage": 0, "layer": args.attribute_output_b_layer,
+                                        "arm": "pp2-agreed", "control": "pp2", "scope": "diagnostic only"}
     if args.describe:
         print(json.dumps(plan, indent=2, sort_keys=True))
         return
@@ -641,7 +675,7 @@ def main():
     barrier = context.Barrier(8, timeout=300)
     namespace = token_bytes(16) if args.compare_transports else None
     workers = torch.multiprocessing.spawn(worker, args=(args.model, args.etp, args.out, workload, args.port, barrier,
-                                                       namespace), nprocs=8, join=False)
+                                                       namespace, args.attribute_output_b_layer), nprocs=8, join=False)
     join_workers(workers, plan["worker_timeout_s"])
     if hardware() != (raw, topo):
         raise RuntimeError("GPU roster, topology or power cap changed during the diagnostic")
@@ -649,6 +683,15 @@ def main():
     report.update({"etp": args.etp, "torch": str(torch.__version__), "torch_git": torch.version.git_version,
                    "cuda": torch.version.cuda, "tape_sha256": args.tape_sha256,
                    "actor_sha256": digest(Path(__file__))})
+    if args.attribute_output_b_layer is not None:
+        import local_pipeline_output_b as output_b
+
+        records = [json.loads((args.out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
+        result = output_b.compare(args.out, workload, args.attribute_output_b_layer, records, arm="pp2-agreed")
+        result.update({"checkpoint": report["checkpoint"], "etp": args.etp, "tape_sha256": args.tape_sha256,
+                       "actor_sha256": report["actor_sha256"], "probe_sha256": digest(Path(output_b.__file__)),
+                       "agreed_frame_matches_donor_wire_and_logits": report["agreed_frame_matches_donor_wire_and_logits"]})
+        write(args.out / "output-b-attribution.json", result)
     write(args.out / "verdict.json", report)
 
 
