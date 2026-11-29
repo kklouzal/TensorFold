@@ -30,6 +30,10 @@ class Store:
         with self.changed:
             return self.values[key]
 
+    def multi_get(self, keys):
+        with self.changed:
+            return [self.values[key] for key in keys]
+
     def wait(self, keys, timeout):
         with self.changed:
             if not self.changed.wait_for(lambda: all(key in self.values for key in keys), timeout.total_seconds()):
@@ -63,6 +67,7 @@ class ForwardRecord:
     page: int
     ordinary: bool
     scored: bool
+    decode_index_context: int | None
 
 
 @pytest.fixture
@@ -70,10 +75,11 @@ def open_cohort(monkeypatch):
     monkeypatch.setattr(control_pipes, "RECEIVE_SPIN_SECONDS", 0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _: SimpleNamespace(synchronize=lambda: None))
 
-    def start(slots, pages, *, fail_rank=None, fail_on_reset=1, timeout_s=10, wait_idle=False):
+    def start(slots, pages, *, fail_rank=None, fail_on_reset=1, timeout_s=10, wait_idle=False,
+              short_decode_index=False, different_mode_rank=None):
         store, joined = Store(), Barrier(8, timeout=5)
         active_frames, calls = [None] * 8, [[] for _ in range(8)]
-        ranks, owners, errors = [], [], {}
+        ranks, owners, errors = [], [None] * 8, {}
 
         class Decode:
             def __init__(self, world, *_args, **_kwargs):
@@ -127,7 +133,8 @@ def open_cohort(monkeypatch):
                     if score_rows is not None:
                         assert int(score_rows[row]) == end - 1
                     calls[rank].append(ForwardRecord(slot, ids[end - 1], positions[start], positions[end - 1],
-                                                     tables[row][0], step.single_token_slots, score_rows is not None))
+                                                     tables[row][0], step.single_token_slots, score_rows is not None,
+                                                     step.decode_index_context))
                 return None if stage else input_boundary
 
             group = SimpleNamespace(size=4, world=SimpleNamespace(rank=rank % 4, device=world.device,
@@ -143,7 +150,24 @@ def open_cohort(monkeypatch):
             world = SimpleNamespace(rank=rank, world=8, device=torch.device("cpu"), store=store, retired=False)
             target = make_target(rank, world)
             ranks.append((world, target))
-            owners.append(dispatch.PipelineDispatch(world, target, bytes(16), vocabulary=64, timeout_s=timeout_s))
+
+        def connect(rank, world, target):
+            try:
+                choice = not short_decode_index if rank == different_mode_rank else short_decode_index
+                owners[rank] = dispatch.PipelineDispatch(world, target, bytes(16), vocabulary=64, timeout_s=timeout_s,
+                                                         short_decode_index=choice)
+            except BaseException as error:
+                errors[rank] = error
+
+        constructors = [Thread(target=connect, args=(rank, world, target), daemon=True)
+                        for rank, (world, target) in enumerate(ranks)]
+        for thread in constructors:
+            thread.start()
+        for thread in constructors:
+            thread.join(timeout_s + 1)
+        assert not any(thread.is_alive() for thread in constructors)
+        if errors:
+            return owners, ranks, calls, [], errors
 
         def follow(rank, owner):
             try:
@@ -158,6 +182,41 @@ def open_cohort(monkeypatch):
         return owners, ranks, calls, followers, errors
 
     return start
+
+
+def test_short_decode_index_agrees_before_any_rank_can_dispatch(open_cohort):
+    owners, ranks, calls, followers, errors = open_cohort(1, 1, short_decode_index=True, different_mode_rank=7)
+    assert owners == [None] * 8 and not followers and set(errors) == set(range(8))
+    assert all(isinstance(error, ValueError) and "disagree on the decode index" in str(error)
+               for error in errors.values())
+    assert not any(calls) and all(not target.pool.owned for _, target in ranks)
+
+
+def test_short_decode_index_uses_exclusive_cursor_and_recovers_after_long_lane(open_cohort):
+    cap = dispatch.PP2_SHORT_DECODE_CONTEXT
+    owners, _, calls, followers, errors = open_cohort(2, cap // 64 + 4, short_decode_index=True)
+    assert not errors
+    leader = owners[0]
+    long = leader.attach(0, cap + 32)
+    short = leader.attach(1, 32)
+    for count in (8192, 8192, 8192, 8190):
+        leader.append_prompt(long, (3,) * count)
+    long_choice, = leader.step((dispatch.PipelineInput(long, (4,)),))
+    short_choice, = leader.step((dispatch.PipelineInput(short, (5,)),))
+    assert all(not any(row.decode_index_context is not None for row in entries) for entries in calls)
+    for position, expected in ((cap - 1, cap), (cap, None)):
+        long_choice, short_choice = leader.step((dispatch.PipelineInput(long, (long_choice.token,)),
+                                                  dispatch.PipelineInput(short, (short_choice.token,))))
+        assert all(entries[-2].last == position and entries[-1].last < position
+                   and all(row.decode_index_context == expected for row in entries[-2:]) for entries in calls)
+    leader.detach(long)
+    leader.step((dispatch.PipelineInput(short, (short_choice.token,)),))
+    assert all(entries[-1].decode_index_context == cap for entries in calls)
+    leader.detach(short)
+    leader.stop()
+    for thread in followers:
+        thread.join(5)
+    assert not errors and all(owner.short_decode_index_steps == 2 for owner in owners)
 
 
 def test_exact_8k_512_d0_uses_all_cohort_owners_and_rank_local_pages(open_cohort):

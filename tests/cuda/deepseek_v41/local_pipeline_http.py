@@ -214,7 +214,8 @@ def worker(rank, args, fence, namespace):
             batch.publish(args.out / f"startup-rank-{rank}.json", report["startup"])
             for slot in range(_SLOTS):
                 target.pool.detach(slot)
-            dispatch = PipelineDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240)
+            dispatch = PipelineDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
+                                        short_decode_index=args.short_decode_index)
             owners["dispatch"] = dispatch
             fence.wait()  # A listener cannot publish readiness while another rank is loading the model.
             if rank == 0:
@@ -227,6 +228,8 @@ def worker(rank, args, fence, namespace):
                 dispatch.follow(wait_idle=True)
             if target.pool.owned or len(target.pool.free) != target.pool.pages:
                 raise RuntimeError("DeepSeek PP2 HTTP STOP left owned pages")
+            if args.short_decode_index:
+                report["short_decode_index_steps"] = dispatch.short_decode_index_steps
             dispatch.close()
             del owners["dispatch"]
             actor.retire_target(target, report)
@@ -283,8 +286,12 @@ def main():
                         help="bound startup, service and retirement together (default 900, up to 3600)")
     parser.add_argument("--fund-one-native-window", action="store_true",
                         help="fund one 1,048,576-token request plus 31 short requests")
+    parser.add_argument("--short-decode-index", action="store_true",
+                        help="try the 32,768-token index class for short native-context D0 continuations")
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
+    if args.short_decode_index and args.context != 1_048_576:
+        parser.error("--short-decode-index requires native 1,048,576-token target context")
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
         parser.error("native HTTP lifetime must be in 1–3600 seconds")
     try:
@@ -302,6 +309,10 @@ def main():
                 "host": _HOST, "prompt_tokens": actor.PROMPT_ROWS, "lifetime_s": args.lifetime_s,
                 "topology": Engine.topology(args.etp),
                 "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids)} for lane in lanes]}
+    if args.short_decode_index:
+        from tensorfold.families.deepseek_v4.cuda.target import PP2_SHORT_DECODE_CONTEXT
+
+        manifest["short_decode_index_context"] = PP2_SHORT_DECODE_CONTEXT
     if args.describe:
         print(json.dumps(manifest, sort_keys=True))
         return
@@ -334,6 +345,10 @@ def main():
                    or r["model_config_sha256"] != manifest["model_config_sha256"]
                    or r["local_experts"] != 384 * args.etp // 4 for rank, r in enumerate(records))):
         raise RuntimeError("PP2 HTTP did not retire one complete eight-rank service")
+    if args.short_decode_index:
+        count = records[0].get("short_decode_index_steps")
+        if type(count) is not int or any(r.get("short_decode_index_steps") != count for r in records):
+            raise RuntimeError("PP2 ranks did not report the same short decode index use")
     batch.publish(args.out / "verdict.json", {"input_plan": manifest, "all_ranks_retired": True,
                                               "startup_by_stage": startup,
                                               "witness_sha256": actor.digest(Path(__file__)),

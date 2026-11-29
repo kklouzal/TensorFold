@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import struct
 from threading import Lock
+import time
 
 import torch
 
@@ -18,8 +19,8 @@ from tensorfold.cuda.sampling import validate_policy
 from tensorfold.engine.exact_sampling import Sampling
 
 from .pipeline_decode import DecodeRow, PipelineDecode
-from .pipeline_transport import _MAX_SEQUENCE
-from .target import BLOCK, DECODE_MAX, Step
+from .pipeline_transport import _MAX_SEQUENCE, _agree, PipelineTransport
+from .target import BLOCK, DECODE_MAX, PP2_SHORT_DECODE_CONTEXT, Step
 from .weights import LOCAL_PIPELINE_TP
 
 _WORLD = 2 * LOCAL_PIPELINE_TP
@@ -75,7 +76,8 @@ class PipelineDispatch:
     and token bounds. It also owns the worker watchdog and communicator abort.
     """
 
-    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float):
+    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float,
+                 short_decode_index: bool = False):
         stage = target.w.stage
         group = target.c
         slots, max_tokens = target.slots - 1, target.max_tokens
@@ -94,12 +96,22 @@ class PipelineDispatch:
                                       max_tokens=max_tokens, max_rows=slots,
                                       max_frame_bytes=frame_bytes + 4096, vocabulary=vocabulary, timeout_s=timeout_s)
         try:
+            mode = (int(short_decode_index) if type(short_decode_index) is bool
+                    and (not short_decode_index or target.context == 1_048_576) else 2)
+            deadline = time.monotonic() + timeout_s
+            _agree(world, f"tensorfold/ds41/pp2/decode-index/v1/{namespace.hex()}", 0, bytes([mode]),
+                   lambda: PipelineTransport._remaining(deadline),
+                   mismatch="DeepSeek PP2 ranks disagree on the decode index class option")
+            if mode == 2:
+                raise ValueError("DeepSeek PP2 short decode index requires native 1M context")
             self._pipes = ControlPipes(world.store, world.rank, _WORLD, timeout_s=timeout_s,
                                        max_frame=frame_bytes, max_ack=32)
         except BaseException:
             self._decode.close()
             raise
         self._live: dict[PipelineSlot, _Live] = {}
+        self._short_decode_index = short_decode_index
+        self.short_decode_index_steps = 0
         self._generations = [0] * slots
         self._sequence = self._step_sequence = 0
         self._lock = Lock()
@@ -208,7 +220,7 @@ class PipelineDispatch:
             raise ValueError("invalid DeepSeek PP2 step length")
         return tuple(inputs)
 
-    def _materialize(self, inputs, ends):
+    def _materialize(self, inputs, ends, decode_index_context):
         target = self._target
         ids, positions, offsets, requests, slots, pages = [], [], [0], [], [], []
         prefill, decode = [], []
@@ -236,14 +248,21 @@ class PipelineDispatch:
                     num_reqs=len(slots), req_slot=tensor(slots + [target.slots - 1] * 8, torch.int32),
                     block_table=tensor(table, torch.int32), prefill=prefill,
                     decode_index=tensor(decode, torch.long) if prefill else None,
-                    single_token_slots=self._live[inputs[0].handle].prefill_done)
+                    single_token_slots=self._live[inputs[0].handle].prefill_done,
+                    decode_index_context=decode_index_context)
 
     def _forward(self, wire, inputs, prepared):
         _, rows, ends, total = prepared
         target = self._target
+        # _step admits either a single prompt or only one owed token from each already-filled slot.
+        # ``ends`` are agreed exclusive host positions. No padded device row can extend them.
+        decode_index_context = None
+        if (self._short_decode_index and self._live[inputs[0].handle].prefill_done
+                and max(ends) <= PP2_SHORT_DECODE_CONTEXT):
+            decode_index_context = PP2_SHORT_DECODE_CONTEXT
 
         def compute(incoming, score_rows):
-            step = self._materialize(inputs, ends)
+            step = self._materialize(inputs, ends, decode_index_context)
             if target.w.stage.owns_input:
                 return target.forward_stage(step)
             scores = torch.tensor(score_rows, dtype=torch.long, device=target.device) if rows else None
@@ -260,6 +279,8 @@ class PipelineDispatch:
                 or target.hash_state is not None and int(target.hash_state.err)
                 or any(int(state.err) for state in target.c2.values())):
             raise RuntimeError("DeepSeek PP2 target reported invalid device state")
+        if decode_index_context is not None:
+            self.short_decode_index_steps += 1
         self._step_sequence += 1
         for i, (item, end) in enumerate(zip(inputs, ends, strict=True)):
             live = self._live[item.handle]

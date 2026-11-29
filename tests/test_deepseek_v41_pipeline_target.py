@@ -247,7 +247,8 @@ def test_pipeline_pool_owns_only_local_packed_pages_and_rings(stage, sources, pa
     assert pool.owned == {} and pool.free == [1, 0]
 
 
-def test_pipeline_index_candidate_source_and_consumers_stay_with_stage_one(monkeypatch):
+@pytest.mark.parametrize(("hint", "extent"), [(None, 131072), (32768, 32768)])
+def test_pipeline_index_candidate_source_and_consumers_stay_with_stage_one(monkeypatch, hint, extent):
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed, rope_qdq
 
     geometry = Geometry()
@@ -258,7 +259,7 @@ def test_pipeline_index_candidate_source_and_consumers_stay_with_stage_one(monke
     target.pool = SimpleNamespace(cache=object(), layout=object())
     target._linear = lambda _value, weight: weight
     step = SimpleNamespace(positions=object(), valid=object(), token_req=object(), prefill=[], decode_index=None,
-                           block_table=object())
+                           block_table=object(), decode_index_context=hint)
     hidden = torch.zeros(2, geometry.hidden, dtype=torch.float16)
     query = torch.zeros(2, 8 * 128, dtype=torch.float16)
     weights = torch.zeros(2, 8, dtype=torch.float16)
@@ -267,7 +268,7 @@ def test_pipeline_index_candidate_source_and_consumers_stay_with_stage_one(monke
     def select(_query, _weights, _positions, received, _pool, _table, **kw):
         assert received is step
         assert kw["row_split"] == (2, 4, target.c.world.all_gather)
-        calls.append(kw["hierarchy"])
+        calls.append((kw["width"], kw["hierarchy"]))
 
     monkeypatch.setattr(mu_packed, "select_positions", select)
     monkeypatch.setattr(rope_qdq, "rope_qdq", lambda q, *_args, **_kw: q)
@@ -275,6 +276,8 @@ def test_pipeline_index_candidate_source_and_consumers_stay_with_stage_one(monke
         ly = SimpleNamespace(index=layer, ratio=2 if layer == 14 else 1, source=geometry.source_of(layer),
                              idx_wq_b=query, idx_proj=weights)
         target._select(ly, hidden, hidden, step, None, shared)
+    assert [width for width, _ in calls] == [extent // 2, extent, extent, extent]
+    calls = [hierarchy for _, hierarchy in calls]
     assert calls[0] is None
     candidate_rows, block, publish = calls[1]
     assert publish and block == 8 and candidate_rows.shape == (2, 2048)

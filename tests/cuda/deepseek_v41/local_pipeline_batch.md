@@ -255,3 +255,13 @@ receipts include the minimum free bytes and fitted pool per stage.
 `--describe` reports the planned allocation without allocating CUDA
 memory. Actual startup fit and long-prefill scratch headroom are gates
 for the native workload. The witness does not reuse prompt prefixes.
+
+The private HTTP witness accepts `--short-decode-index` at native
+1,048,576-token target context. The ranks agree on this option before
+readiness. A D0 continuation uses the 32,768-token index class when every
+validated host cursor fits. A longer lane sends the whole step through the
+full index width. Prompt chunks and verification keep their original index
+policy. The retired ranks report their count of short-class decode steps.
+The dispatcher parity actor accepts the same flag to compare with the
+independent full-width direct replay at identical token and score rows.
+Native numerical parity and throughput qualification are pending.

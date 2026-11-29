@@ -57,7 +57,8 @@ def drive(leader, lanes, output_tokens, top_p):
     return choices, scores
 
 
-def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens, top_p, report):
+def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens, top_p, report, *,
+            short_decode_index=False):
     from tensorfold.families.deepseek_v4.cuda.pipeline_dispatch import PipelineDispatch
 
     trace = DispatchTrace(len(lanes))
@@ -82,7 +83,8 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
             raise ValueError("dispatcher setup lost its bound pool")
         target.pool.detach(slot)
 
-    controller = TracedDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240)
+    controller = TracedDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
+                                short_decode_index=short_decode_index)
     owners["dispatcher"] = controller
     terminal = scores = None
     if rank == 0:
@@ -93,6 +95,10 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
         raise ValueError("dispatcher did not complete the planned attach/prefill/decode/detach/STOP sequence")
     if granted != report["slot_grants"] or target.pool.owned or len(target.pool.free) != target.pool.pages:
         raise ValueError("dispatcher changed its physical grants or STOP left live local pages")
+    if short_decode_index:
+        if controller.short_decode_index_steps != output_tokens - 1:
+            raise ValueError("PP2 parity did not exercise the short class on every continuation step")
+        report["short_decode_index_steps"] = controller.short_decode_index_steps
     # Every preceding result was independently observed as the next input
     # by each rank. Only the final result has no subsequent STEP to record.
     final = batch.next_ids(world, fence, f"native-dispatch/{namespace.hex()}/terminal", 0, terminal, len(lanes))
@@ -130,7 +136,8 @@ def worker(rank, args, out, lanes, fence, namespace):
             report["state"] = batch.state_receipt(target)
             report["model_config_sha256"] = actor.digest(args.model / "config.json")
             report["ready_free_bytes"] = torch.cuda.mem_get_info(world.device)[0]
-            execute(rank, target, world, fence, owners, namespace, lanes, args.output_tokens, args.top_p, report)
+            execute(rank, target, world, fence, owners, namespace, lanes, args.output_tokens, args.top_p, report,
+                    short_decode_index=args.short_decode_index)
             actor.retire_target(target, report)
             del target
             if stage.owns_input:
@@ -219,17 +226,25 @@ def main():
     parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4)
     parser.add_argument("--context", type=int, choices=(actor.CONTEXT, actor.FULL_CONTEXT), default=actor.CONTEXT)
+    parser.add_argument("--short-decode-index", action="store_true",
+                        help="compare full direct decode with the short index class in the dispatcher")
     parser.add_argument("--describe", action="store_true")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
+    if args.short_decode_index and args.context != actor.FULL_CONTEXT:
+        parser.error("--short-decode-index requires native 1,048,576-token target context")
     if args.repeat < 0 or not 5 <= args.output_tokens <= 512 or not 0 <= args.top_p <= 1.0:
         parser.error("requires a frozen repeat, 5–512 output tokens and top-p within [0, 1]")
     lanes, identities = batch.frozen_cell(args)
     binding = (batch.model_context_receipt(args.model, args.context, identities["tokenizer_sha256"])
                if args.model is not None else None)
     plan = plan_for(args, lanes, identities, binding)
+    if args.short_decode_index:
+        from tensorfold.families.deepseek_v4.cuda.target import PP2_SHORT_DECODE_CONTEXT
+
+        plan["short_decode_index_context"] = PP2_SHORT_DECODE_CONTEXT
     if args.describe:
         print(json.dumps(plan, sort_keys=True))
         return

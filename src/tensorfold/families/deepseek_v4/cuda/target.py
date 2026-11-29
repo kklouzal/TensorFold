@@ -46,6 +46,7 @@ FUSED_MIN_WINDOW = 2
 # Fewest step tokens for sequence-parallel HC (Shard): prompt chunks from here keep the FP32 HC residual, its
 # transitions, the Engram gate and routing on 1/8 of the rows per rank; decode rows and graphs never take it.
 SP_MIN = 1024
+PP2_SHORT_DECODE_CONTEXT = 32_768
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -106,6 +107,8 @@ class Step:
     expert_sample: torch.Tensor | None = None  # device scalar: 0 off, 1 prefill, 2 decode
     expert_prefill_phase: int | None = None   # eager sampled phase for sequence/vision routing (0 prefill, 1 decode)
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
+    # Optional PP2 eager class. The dispatcher proves every live position plus one fits before CUDA work.
+    decode_index_context: int | None = None
 
 
 def normalize_verify_step(step: Step, live_slots: int) -> Step:
@@ -454,14 +457,14 @@ class Target:
         query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
         weights = self._linear(x, ly.idx_proj) * (1.0 / 64.0)
-        width = self.index_context // ly.ratio
+        index_context = getattr(step, "decode_index_context", None) or self.index_context
+        width = index_context // ly.ratio
         hierarchy = None
         block = self.g.candidate_block
         blocks = self.g.candidate_blocks
         candidate_source = self.g.candidate_source
         if 0 <= candidate_source <= ly.index:
-            # Prefill uses the host-known extent. Decode uses its fixed
-            # graph width because per-replay positions remain device-owned.
+            # Prefill uses the host-known extent. Decode uses its graph or host-admitted eager class.
             prefill_rows = sum(s1 - s0 for _, s0, s1, _ in step.prefill)
             extent = max((last + 1 for _, _, _, last in step.prefill), default=0) // ly.ratio
             if prefill_rows < tokens:
@@ -651,6 +654,12 @@ class Target:
         tokens = step.ids.shape[0]
         if not 0 < tokens <= self.max_tokens:
             raise ValueError("DeepSeek-V4.1 pipeline forward exceeds its planned row capacity")
+        if step.decode_index_context is not None and (
+                type(step.decode_index_context) is not int
+                or step.decode_index_context != PP2_SHORT_DECODE_CONTEXT or self.context != 1_048_576
+                or not step.single_token_slots or step.num_reqs != tokens or step.prefill
+                or step.decode_index is not None or draft_taps is not None):
+            raise ValueError("DeepSeek PP2 short index class requires one live continuation row per request")
         if stage.owns_input:
             if boundary is not None or logits_rows is not None or draft_taps is not None:
                 raise ValueError("DeepSeek-V4.1 input stage accepts tokens and produces only the mHC boundary")
