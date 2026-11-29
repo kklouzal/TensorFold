@@ -27,6 +27,11 @@ single-request latency, sustained prefill, or usable context capacity. Use
 aggregate decode throughput as the highest-weighted metric for the production
 default, subject to the quality and capacity requirements.
 
+Resume the existing optimization work from its checkpoint, carrying forward
+its pending checks and usable evidence. Expand into additional layouts as the
+measurements, profiles, or capacity findings make each relevant. The full
+matrix is a coverage plan for the campaign.
+
 The starting matrix uses all eight GPUs and places each expert group within
 one pipeline stage. ETP and EP are shown per stage. These are candidates for
 qualification. See the [V100 serving recipe](recipes/deepseek-v41-v100.md)
