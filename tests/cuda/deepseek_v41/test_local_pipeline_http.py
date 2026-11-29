@@ -39,11 +39,12 @@ def test_shared_app_admits_plain_text_through_its_own_fifo_limit(open_cohort, mo
     deltas = []
     try:
         result = app.run(body, False, lambda delta: deltas.append(delta) or True)
-        assert result["usage"]["prompt_tokens"] == 3 and result["usage"]["completion_tokens"] == 5
-        assert result["usage"]["kv"]["pool_tokens"] == 278528
-        assert result["usage"]["kv"]["max_request_tokens"] == 8704
+        assert result["prompt_tokens"] == 3 and result["completion_tokens"] == 5
+        assert result["kv"]["pool_tokens"] == 278528
+        assert result["kv"]["max_request_tokens"] == 8704
         assert app.pending_requests == 0 and engine.scheduler.pending_requests == 0
-        for extra, message in (({"draft": True}, "requires D0"), ({"tools": [{"type": "function"}]}, "without tools")):
+        tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+        for extra, message in (({"draft": True}, "requires D0"), ({"tools": tools}, "without tools")):
             with pytest.raises(RequestError, match=message):
                 app.prepare({**body, **extra}, False)
         with pytest.raises(RequestError, match="8704"):
