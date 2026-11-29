@@ -526,10 +526,11 @@ class HostTier(_gemma_host.HostTier):
         while start is None and k <= largest:
             # A partial spill also displaces whole entries worth less than it (``_value``): its chain's end stays in
             # VRAM, but that end may not serve from here (a reply end or an end resumed without its end), so a
-            # long conversation's only servable copy must not lose to a cheap one-shot session's whole chain.
+            # long conversation's only servable copy must not lose to a cheap one-shot session's whole chain. It never
+            # displaces a pinned whole entry (an active session's only copy; ``_victim`` would override the pin).
             entries = self._evictable(self.entries)
-            victims = [x for x in entries if self._partial(x)] or (
-                entries if self._whole else [x for x in entries if self._value(x) < self._incoming])
+            victims = [x for x in entries if self._partial(x)] or (entries if self._whole else [
+                x for x in self._unpinned(entries) if self._value(x) < self._incoming])
             if not victims:
                 return None
             self._drop(self._victim(victims))

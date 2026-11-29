@@ -23,7 +23,8 @@ started), so a startup that fails after the restore keeps the image for the next
 serving started but before the deletion, a later startup restores that same older image: this is safe, because every
 entry is content-addressed by its exact token ids under an identical identity (checkpoint, KV format, layout), so
 its KV is what a fresh prefill of those tokens would produce, independent of anything served since (under any expert
-placement: only the expert reduction order differs, numerically equivalent, not bit-identical); it only lacks newer entries. The next graceful shutdown publishes a newer generation, which removes older ones.
+placement: only the expert reduction order differs, numerically equivalent, not bit-identical); it only lacks newer
+entries. The next graceful shutdown publishes a newer generation, which removes older ones.
 
 Security: ``DIR`` is created 0700 and must be owned by this effective user with no group/other permissions (else
 startup fails); files are created 0600. Token ids are written to ``meta.json`` only, never logged.
@@ -190,7 +191,8 @@ class Persist:
             raise ValueError("the persisted KV image was written by a different model, KV format or layout")
         files = manifest["files"]
         tables = _read_json(where / f"rank-{self.rank}.json", files[f"rank-{self.rank}.json"])
-        if _comparable(tables.get("identity")) != self.identity or tables.get("rank") != self.rank or tables.get("gen") != gen:
+        if (_comparable(tables.get("identity")) != self.identity or tables.get("rank") != self.rank
+                or tables.get("gen") != gen):
             raise ValueError("a persisted KV rank file does not belong to this image")
         meta = _read_json(where / "meta.json", files["meta.json"]) if self.rank == 0 else None
         return gen, tables, meta

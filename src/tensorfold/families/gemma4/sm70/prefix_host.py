@@ -106,19 +106,21 @@ class HostTier:
     def _victim(self, entries):
         """The entry to evict: the lowest ``_value`` among entries holding no pinned point (``prefix_pins``), else
         among all of them (counted as a pin override)."""
+        free = self._unpinned(entries)
+        victim = min(free or entries, key=self._value)
+        if not free:
+            self.owner.prefix_pins.overrides += 1
+        return victim
+
+    def _unpinned(self, entries) -> list:
+        """``entries`` holding no pinned point (``prefix_pins``; stale entries hold none)."""
         pins = getattr(self.owner, "prefix_pins", None)
         pinned = set() if pins is None else pins.keys()
         if not pinned:
-            return min(entries, key=self._value)
+            return list(entries)
         key = self.owner.prefix_index.key
-
-        def held(entry):
-            return not entry["stale"] and any(key(point[0]) in pinned for point in entry["points"])
-        free = [x for x in entries if not held(x)]
-        victim = min(free or entries, key=self._value)
-        if not free:
-            pins.overrides += 1
-        return victim
+        return [x for x in entries
+                if x["stale"] or not any(key(point[0]) in pinned for point in x["points"])]
 
     def _rows_bytes(self, first: int, rows: int) -> int:
         """Slab bytes of a row extent holding rows [first, rows) (per-row caches: every row the same size)."""
