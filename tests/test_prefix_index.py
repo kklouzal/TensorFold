@@ -211,7 +211,7 @@ def test_a_held_retry_hashes_its_prompt_once(monkeypatch):
     owner = SimpleNamespace(kept=[(prompt[:3 * BLOCK], Slot(10**9), {}, None)], prefix_index=index)
     for _ in range(5):
         assert prefixes._best(owner, prompt) is owner.kept[0]
-    assert calls.count(10) == 1 and calls.count(3) == 1       # the prompt once, the point once
+    assert calls == [10]            # the prompt once; the point (a prefix of it) keyed from its chain, never rehashed
 
 
 # ----------------------------------------------------------------------------------- values
@@ -334,3 +334,15 @@ def test_lookup_times_and_evicted_then_reused_points_are_recorded():
     record = prefixes.usage(owner, owner.kept)
     assert record["evicted_reused"] == 1 and record["lookup_samples"] == 4
     assert record["lookup_us_p99"] >= record["lookup_us_p50"]
+
+
+def test_point_keys_from_a_hashed_prompt_equal_fresh_keys():
+    """Points kept from a looked-up prompt take their keys from its chain: the same keys as hashing them afresh."""
+    rng = random.Random(7)
+    prompt = [rng.randrange(1000) for _ in range(5 * BLOCK + 9)]
+    index = PrefixIndex()
+    index.longest(prompt, [])
+    for n in (0, 1, BLOCK - 1, BLOCK, 3 * BLOCK + 5, len(prompt)):
+        assert index.key(prompt[:n]) == prefix_index.key_of(prompt[:n])
+    other = prompt[:2 * BLOCK] + [1001] * 3                  # not a prefix of the prompt: hashed afresh
+    assert index.key(other) == prefix_index.key_of(other)

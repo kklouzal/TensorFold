@@ -134,10 +134,26 @@ class PrefixIndex:
         if held is not None and held[0] is tokens:
             return held[1]
         start = time.perf_counter()
-        key = key_of(tokens)
+        cover = self._covering(tokens)
+        if cover is None:
+            key = key_of(tokens)
+        else:                                          # a prefix of a hashed prompt: its chain, no rehash
+            n = len(tokens)
+            k = n // BLOCK
+            key = n, cover.chain[k - 1] if k else 0, tuple(tokens[k * BLOCK:])
         self._pending += time.perf_counter() - start
         self._keys[id(tokens)] = (tokens, key)
         return key
+
+    def _covering(self, tokens):
+        """A recently hashed prompt ``tokens`` is a prefix of (verified token by token), or None: the kept points a
+        request keeps are prefixes of its prompt, so their keys and hit paths reuse its chain (a 650K-token chain
+        costs tens of milliseconds of scheduler-thread time; the comparison a few)."""
+        n = len(tokens)
+        for hashed in reversed(self._prompts.values()):
+            if len(hashed.tokens) == hashed.length >= n and (not n or hashed.tokens[n - 1] == tokens[-1]) and hashed.tokens[:n] == tokens:
+                return hashed
+        return None
 
     def _prompt(self, prompt) -> _Hashed:
         hashed = self._prompts.get(id(prompt))
@@ -229,7 +245,7 @@ class PrefixIndex:
         node, now = self.node(ids), self.clock()
         if fork:
             node.refs += 1
-        path = self._prompt(ids)
+        path = self._covering(ids) or self._prompt(ids)
         for key, other in self.nodes.items():
             if other is node or key[0] < len(ids) and path.extends(key):
                 other.hits = other.hits * self._decay(now - other.last) + 1.0
