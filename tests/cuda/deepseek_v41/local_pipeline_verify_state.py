@@ -228,6 +228,25 @@ def read_rows(actor, out, rank, role, record, shapes):
     return values
 
 
+def differing_groups(left, right, shapes, frontiers):
+    import numpy as np
+
+    differences = []
+    for key, shape in shapes.items():
+        if left[key] == right[key]:
+            continue
+        plane, layer, slot = key
+        different = (np.frombuffer(left[key], dtype=np.uint8)
+                     != np.frombuffer(right[key], dtype=np.uint8)).reshape(shape)
+        row, byte = np.argwhere(different)[0]
+        first = historical(frontiers[slot]).start if plane == "ring" else 0
+        differences.append({"plane": plane, "source_layer": layer, "slot": slot,
+                            "first_logical_row": first + int(row), "first_row_byte": int(byte),
+                            "differing_rows": int(different.any(axis=1).sum()),
+                            "differing_bytes": int(different.sum())})
+    return differences
+
+
 def compare(actor, read_frame, out, plan, roles):
     import json
     import numpy as np
@@ -259,8 +278,8 @@ def compare(actor, read_frame, out, plan, roles):
                 raise ValueError("typed intervention did not retain the exact speculative source and replay inputs")
         per_rank.append({"rank": rank,
                          "same_prefix": all(states[r]["prefix"] == states[a]["prefix"] for r in roles),
-                         "rollback_live_differs_from_packed": [key for key in actual if actual[key] != ordinary[key]],
-                         "accepted_only_live_differs_from_packed": [key for key in accepted if accepted[key] != ordinary[key]],
+                         "rollback_live_differs_from_packed": differing_groups(actual, ordinary, shapes, frontiers),
+                         "accepted_only_live_differs_from_packed": differing_groups(accepted, ordinary, shapes, frontiers),
                          "temporal_matches_accepted_only": states[a]["temporal"] == states[c]["temporal"],
                          "packed_prefix_unchanged": {role: states[role]["unchanged_packed_prefix"] for role in roles}})
     base_a, base_c = (read_frame(out, original, role, "continued", continued) for role in (roles[0], roles[2]))

@@ -73,3 +73,14 @@ def test_foreign_typed_plane_fails_before_writing_any_bytes():
     with pytest.raises(ValueError, match="typed stage/slot footprint"):
         state.cache_rows(target, (0, 0), (132, 127), bad)
     assert not target.pool.cache.any()
+
+
+def test_first_difference_uses_absolute_historical_ring_row():
+    key = "ring", 2, 0
+    old = bytes(127 * 272)
+    changed = bytearray(old)
+    changed[2 * 272 + 11] = 4
+    changed[2 * 272 + 12] = 8
+    assert state.differing_groups({key: old}, {key: changed}, {key: (127, 272)}, (132,)) == [
+        {"plane": "ring", "source_layer": 2, "slot": 0, "first_logical_row": 7, "first_row_byte": 11,
+         "differing_rows": 1, "differing_bytes": 2}]
