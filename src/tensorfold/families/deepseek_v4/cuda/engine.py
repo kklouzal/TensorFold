@@ -1078,7 +1078,10 @@ class DS41Engine:
                 # A slot that receives another conversation's rows drops its previous occupant's draft window
                 # restart, as OP_ATTACH does; otherwise drafts would mask that conversation's ring rows.
                 target = {OP_RESTORE: a, OP_COPY: b, OP_HRESTORE: b}.get(op)
-                if target is not None:
+                if op == OP_RESTORE and c:
+                    # the slot's own chain rewound to the snapshot's position: rows below it stay valid
+                    self._draft_verify.head.truncate(a, out)
+                elif target is not None:
                     self._draft_verify.head.reset_slot(target)
             if op == OP_GROW:                   # the slot gained pages: the graphs' device page table follows
                 self.slot_pages.set(a, self.target.pool.owned[a])
