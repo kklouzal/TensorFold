@@ -108,6 +108,15 @@ class Step:
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
 
 
+def normalize_verify_step(step: Step, live_slots: int) -> Step:
+    """Mask dead verify rows after the caller admits the request and slot tensors."""
+    req = step.token_req
+    slot = step.req_slot.index_select(0, req.clamp(0, step.num_reqs - 1))
+    valid = step.valid if step.image is None else step.valid & ~step.image
+    valid = valid & (req >= 0) & (req < step.num_reqs) & (slot >= 0) & (slot < live_slots)
+    return replace(step, valid=valid)
+
+
 # Field order, trailing extents and dtypes of one deferred pipeline row.
 PIPELINE_OPERANDS = (
     ("hidden", (4, 5120), torch.float32),
@@ -687,20 +696,31 @@ class Target:
         """Hash and embed ``step``'s tokens; the returned state runs through ``layers`` then ``end``. A paused
         state holds only its own tensors: per-slot KV, rings, Engram history and C2 partials are written in layer
         order, so other forwards may run between its layers (they touch other slots)."""
-        g = self.g
         spec = step.spec
         if spec is not None:
             spec.validate_step(self, step)
-        tokens = step.ids.shape[0]
+            if getattr(getattr(self, "w", None), "stage", None) is not None:
+                raise ValueError("PP2 input verification requires begin_pipeline_verify with the normalized lease")
+            step = normalize_verify_step(step, self.slots - 1)
         # Image-span rows are dead Engram n-gram members (upstream: valid & ~image into the hash state, its commit
         # and the Engram gate); KV and attention keep every row.
         valid = step.valid if step.image is None else step.valid & ~step.image
-        if spec is not None:
-            # Graph padding can occupy a whole multirow request at the scratch slot.
-            req = step.token_req
-            slot = step.req_slot.index_select(0, req.clamp(0, step.num_reqs - 1))
-            valid = valid & (req >= 0) & (req < step.num_reqs) & (slot >= 0) & (slot < self.slots - 1)
-            step = replace(step, valid=valid)
+        return self._begin_step(step, valid)
+
+    def begin_pipeline_verify(self, step: Step) -> dict:
+        """Enter the private input verify from the owner's already-normalized Step lease."""
+        from .speculation import PipelineInputSpeculation
+
+        spec = step.spec
+        if type(spec) is not PipelineInputSpeculation:
+            raise ValueError("PP2 input verification requires its prepared local speculation owner")
+        spec.validate_step(self, step)
+        return self._begin_step(step, step.valid)
+
+    def _begin_step(self, step: Step, valid: torch.Tensor) -> dict:
+        g = self.g
+        spec = step.spec
+        tokens = step.ids.shape[0]
         if step.single_token_slots and spec is None:
             hashes = self.hash_state(step.ids, step.positions, valid, step.token_req, step.qsl, step.req_slot,
                                      commit_single=True)
