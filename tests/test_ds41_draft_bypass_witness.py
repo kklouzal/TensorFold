@@ -74,10 +74,15 @@ class BypassWitnessTest(unittest.TestCase):
             self.read_stream(lambda events: events[-1].update(id="other"))
         with self.assertRaisesRegex(ValueError, "text arrived after"):
             self.read_stream(lambda events: events.insert(2, events[0]))
+        with self.assertRaisesRegex(ValueError, "event arrived after final usage"):
+            self.read_stream(lambda events: events.append({"id": "r1", "choices": []}))
         with self.assertRaisesRegex(ValueError, "exact cold"):
             self.read_stream(lambda events: events[-1]["usage"]["prompt_tokens_details"].update(cached_tokens=64))
         with self.assertRaisesRegex(ValueError, "completion token IDs"):
             self.read_stream(lambda events: events[1]["tensorfold"].update(token_ids=[42, 8]))
+        with self.assertRaisesRegex(ValueError, "invalid completion token IDs"):
+            self.read_stream(lambda events: events[1]["tensorfold"].update(
+                token_ids=[42, diagnostic.VOCAB_SIZE], token_sha=diagnostic.matrix.sha256(b"42,129280")[:12]))
 
     def test_coordinator_releases_burst_and_retains_three_distinct_phases(self):
         records = [{"pieces": []} for _ in range(8)]

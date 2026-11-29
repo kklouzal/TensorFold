@@ -18,6 +18,7 @@ from .benchmark_output import write_json
 
 WIDTH = 8
 PROMPT_TOKENS = 8192
+VOCAB_SIZE = 129_280  # DeepSeek-V4.1 CUDA target and DSpark FT bundle
 INCUMBENT_TOKENS = 2048
 PEER_TOKENS = 48
 DEADLINE_S = 240
@@ -136,6 +137,8 @@ def stream(base, body, gate, deadline, stop, record, lock):
             now = time.monotonic()
             if now >= deadline:
                 raise TimeoutError("SSE event arrived after the witness deadline")
+            if usage is not None:
+                raise ValueError("SSE event arrived after final usage")
             identity = chunk.get("id")
             if not isinstance(identity, str) or not identity or completion_id not in (None, identity):
                 raise ValueError("missing or changed SSE completion ID")
@@ -157,7 +160,7 @@ def stream(base, body, gate, deadline, stop, record, lock):
                     raise ValueError("expected exactly one length terminal choice")
                 finish = now
             if included is not None:
-                if usage is not None or finish is None or choices:
+                if finish is None or choices:
                     raise ValueError("unexpected final usage event")
                 usage = included
             if extras is not None:
@@ -173,7 +176,8 @@ def stream(base, body, gate, deadline, stop, record, lock):
             or natural(usage["prompt_tokens_details"]["cached_tokens"]) != 0):
         raise ValueError("request did not serve the exact cold prompt and reply budgets")
     tokens = runtime["token_ids"]
-    if type(tokens) is not list or len(tokens) != cap or any(type(x) is not int or x < 0 for x in tokens):
+    if (type(tokens) is not list or len(tokens) != cap
+            or any(type(x) is not int or not 0 <= x < VOCAB_SIZE for x in tokens)):
         raise ValueError("missing or invalid completion token IDs")
     digest = matrix.sha256(",".join(map(str, tokens)).encode())
     if (runtime["token_sha"] != digest[:12] or natural(runtime["committed_output_tokens"]) != cap
