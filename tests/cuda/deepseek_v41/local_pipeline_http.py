@@ -84,6 +84,11 @@ def make_app(engine, model, startup_owner=None):
                  max_pending_requests=_SLOTS, max_http_connections=_CONNECTIONS, startup_owner=startup_owner)
 
 
+def require_followers(dispatch):
+    if dispatch._pipes.piped() != frozenset(range(1, Engine.tp * Engine.pp)):
+        raise RuntimeError("DeepSeek PP2 HTTP cannot publish a listener without all seven local followers")
+
+
 def serve_rank(args, target, service, engine):
     from tensorfold.cli import _close_serving
     from tensorfold.cuda.server import Server, make_handler, serve
@@ -92,6 +97,7 @@ def serve_rank(args, target, service, engine):
     owned = {"engine": engine}
     service["owners"] = owned
     try:
+        require_followers(engine.decoder.dispatch)
         app = make_app(engine, args.model, lambda partial_app: owned.update(app=partial_app))
         engine.scheduler.start()
         server = Server((_HOST, args.http_port), make_handler(app), max_connections=_CONNECTIONS)

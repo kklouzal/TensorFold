@@ -30,6 +30,7 @@ def test_shared_app_admits_plain_text_through_its_own_fifo_limit(open_cohort, mo
     controllers, ranks, _, followers, errors = open_cohort(32, 4352, wait_idle=True)
     engine = endpoint.Engine(controllers[0], (), 4, lambda: None)
     assert engine.scheduler._request_limit is None
+    endpoint.require_followers(controllers[0])
     app = endpoint.make_app(engine, model_dir)
     assert engine.scheduler._request_limit is app._request_limit
     assert app.max_model_len == 8704 and app.max_tokens == 512
@@ -101,6 +102,12 @@ def test_abort_needs_released_handler_and_worker_scopes():
     assert not endpoint.can_abort(state)
     worker.set()
     assert endpoint.can_abort(state) and endpoint.can_abort({})
+
+
+def test_prelisten_check_refuses_a_missing_eager_follower():
+    dispatch = SimpleNamespace(_pipes=SimpleNamespace(piped=lambda: frozenset(range(1, 7))))
+    with pytest.raises(RuntimeError, match="all seven"):
+        endpoint.require_followers(dispatch)
 
 
 @pytest.mark.parametrize("requested, expected", [(None, 900), (3600, 3600), (3601, None)])
