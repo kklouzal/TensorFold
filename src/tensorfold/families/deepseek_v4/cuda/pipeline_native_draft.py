@@ -6,7 +6,6 @@ from time import monotonic, sleep
 
 import torch
 
-from tensorfold.cuda.sampling import sample_rows
 from tensorfold.cleanup import finish
 
 from . import dspark_serving
@@ -16,6 +15,7 @@ from .pipeline_dispatch import PipelinePreparedDraft
 from .pipeline_draft_receipts import PipelineDraftReceipts
 from .pipeline_proposals import PipelineProposalLane, PipelineProposals
 from .pipeline_transport import PipelineTransport
+from .round_sampling import compact_packet, greedy_tokens
 from .speculation import PipelineInputSpeculation, PipelineWindowRollback
 
 
@@ -102,6 +102,7 @@ class PipelineNativeDraft:
             pending = self.pending = {}
             slot, at, depth = request.handle.slot, request.position, request.depth
             policy = request.sampling
+            sampled = dspark_serving.sampled_draftable(policy)
             head = self.proposals.head
             if head is not None and not head.covers(slot, max(0, at - WINDOW), at, at):
                 raise ValueError("native PP2 draft requires the complete latest FT tap window")
@@ -127,18 +128,20 @@ class PipelineNativeDraft:
                 taps = pending["taps"] = torch.empty((width, 3 * target.g.hidden), dtype=torch.float16,
                                                        device=target.device)
                 target.layers_with_draft_taps(state, target.units, rows, taps)
-                return target.c.gather(target.end(state, rows))
+                scores = target.end(state, rows)
+                if sampled:
+                    return target.c.gather(scores)
+                return target.c.gather_rank_major(compact_packet(scores, target.w.rank))
 
-            full = self.verify.execute(sequence, width, frame, compute)
+            scores = self.verify.execute(sequence, width, frame, compute)
             local = None
             if self.world.rank == 4:
                 eos = self.eos if request.stop_eos else ()
-                if dspark_serving.sampled_draftable(policy):
-                    local = tuple(dspark_serving.decide_sampled(policy, full, ids[0], proposed, at, request.room, eos))
+                if sampled:
+                    local = tuple(dspark_serving.decide_sampled(policy, scores, ids[0], proposed, at, request.room, eos))
                 else:
-                    draws = sample_rows(full, tuple(range(at + 1, at + width + 1)), None)
-                    local = tuple(dspark_serving.decide([(token, None) for token in draws],
-                                                        ids[0], proposed, request.room, eos))
+                    choices = greedy_tokens(scores.cpu(), width)
+                    local = tuple(dspark_serving.decide(choices, ids[0], proposed, request.room, eos))
             emitted = self.receipts.verdict(sequence, local)
             ft_done = torch.cuda.Event() if head is not None else None
 
