@@ -201,7 +201,7 @@ class _Engine:
     def __init__(self, rows=64, pages=400):
         self.context, self.prompt_rows, self.streams, self.keep_slots = 4096, rows, 2, 2
         self.host_per_rank, self.host_slab, self.page_bytes = 0, None, 100
-        self.graph_measured_bytes = self.startup_spare_bytes = None
+        self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
         self.free_device_bytes = lambda: 1 << 30
         self.snap_bytes = 3 * self.page_bytes
         self.budget = pages * self.page_bytes
@@ -725,7 +725,8 @@ def test_decoder_usage_splits_reserved_cached_and_free_pool():
     page, per_token = 54_400, 850
     engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576,
                              slot_bytes=lambda capacity: -(-capacity // 64) * page,
-                             graph_measured_bytes=500 << 20, startup_spare_bytes=4 << 30)
+                             graph_measured_bytes=500 << 20, startup_spare_bytes=4 << 30,
+                             draft_graph_measured_bytes=700 << 20)
     decoder = object.__new__(Decoder)
     decoder.e, decoder.memory_waits, decoder.device_free_min = engine, 3, 2 << 30
     live = SimpleNamespace(st=SimpleNamespace(capacity=640), pos=500)     # 10 pages reserved, 500 rows written
@@ -740,7 +741,8 @@ def test_decoder_usage_splits_reserved_cached_and_free_pool():
     assert kv["context_tokens"] == 564 and kv["usage_ratio"] == 0.3
     usage = decoder.usage()
     assert (usage["memory_waits"], usage["memory_stops"]) == (3, 0)
-    assert kv["memory"] == {"graph_measured_bytes": 500 << 20, "startup_spare_bytes": 4 << 30,
+    assert kv["memory"] == {"graph_measured_bytes": 500 << 20, "draft_graph_measured_bytes": 700 << 20,
+                            "startup_spare_bytes": 4 << 30,
                             "device_free_min_bytes": 2 << 30}
 
 
@@ -752,7 +754,8 @@ def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
     page, per_token = 54_400, 850
     engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576,
                              slot_bytes=lambda capacity: -(-capacity // 64) * page,
-                             graph_measured_bytes=500 << 20, startup_spare_bytes=4 << 30)
+                             graph_measured_bytes=500 << 20, startup_spare_bytes=4 << 30,
+                             draft_graph_measured_bytes=700 << 20)
     decoder = object.__new__(Decoder)
     decoder.e, decoder.memory_waits, decoder.snap_bytes, decoder.device_free_min = engine, 0, 2 * page, None
     busy, idle = SimpleNamespace(capacity=640), SimpleNamespace(capacity=640)

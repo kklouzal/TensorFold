@@ -57,8 +57,11 @@ MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-
 MAX_STREAMS = 32
 RESERVE = 3 << 30          # bytes left free per rank for prompt transients, after the KV pool
 H64_TEXT_RESERVE = 5 << 29
-GRAPH_EACH_BYTES = 40 << 20 # decode graph memory per captured bucket (sizing bound; measured ~30 MiB)
-GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool (measured ~40 MiB)
+GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
+GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
+                            # 490 MiB of device memory in all (kv.memory.graph_measured_bytes), so 800 MiB holds ~60%.
+DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape: the earlier generic bound, kept until measured
+                                # (kv.memory.draft_graph_measured_bytes)
 # DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
 # Above five decoding streams, five draft at depth one and the rest decode ordinarily.
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
@@ -524,7 +527,7 @@ class DS41Engine:
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
 
-            draft_budget = dict(draft_graph_bytes=len(DRAFT_SHAPES) * (GRAPH_BYTES + GRAPH_EACH_BYTES),
+            draft_budget = dict(draft_graph_bytes=len(DRAFT_SHAPES) * DRAFT_GRAPH_BYTES,
                                 draft_state_bytes=draft_state, min_lanes=len(DRAFT_SHAPES))
         if full_windows_auto:
             from .prefix import full_window_plan
@@ -583,7 +586,7 @@ class DS41Engine:
         self.full_sampler = DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=device) if rank == 0 else None
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
-        self.graph_measured_bytes = self.startup_spare_bytes = None
+        self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
         self._warm()
         self.host_per_rank, self.host_slab = slab.finish()
         self.prefix.slab = self.host_slab
@@ -1315,6 +1318,7 @@ class DS41Engine:
         torch.cuda.empty_cache()
         spare = torch.cuda.mem_get_info()[0]
         used = before - spare - state
+        self.draft_graph_measured_bytes = used
         if used > self._draft_graph_budget or spare < prompt_reserve:
             raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
                                f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "
@@ -1701,6 +1705,7 @@ class Decoder(PrefixOwner):
                        # measured device memory, rank 0: what graph capture took, what stayed free after
                        # startup, and the lowest free memory after any prompt chunk since
                        "memory": {"graph_measured_bytes": e.graph_measured_bytes,
+                                  "draft_graph_measured_bytes": e.draft_graph_measured_bytes,
                                   "startup_spare_bytes": e.startup_spare_bytes,
                                   "device_free_min_bytes": self.device_free_min}},
                 "prefix_cache": self.prefix_usage(),
