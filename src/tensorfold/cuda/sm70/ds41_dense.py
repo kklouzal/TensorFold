@@ -6,7 +6,7 @@ launch, split-K choice), ``quantization/gguf_dmv13_dense.py`` (plane layout and 
 112 (9..32 rows in one weight pass, 2 or 4 8-row tiles; each row bit-identical to its 8-row dmv13 piece) and
 patch 184 (large M: dequantize + cuBLAS HGEMM). Kernels: ``ds41_dense.cu``.
 
-One resident copy per projection: the planes (Q8_0 9 bits/weight incl. the duplicated FP16 scale word, Q5_K
+One resident copy per projection: the planes (Q8_0 8.5 bits/weight including its FP16 scale, Q5_K
 6 bits/weight plus its 16-byte super-block headers, 0.5 bit/weight). dense_rows multiplies what the 1Cat route
 multiplies: Q8_0 ``fp16(q * d)`` (identical to the ggml FP16 decode), Q5_K ``fp16(q * fp16(d * sc) + fp16(-dmin
 * m))`` (one FP16 FMA over FP16-rounded coefficients). The restore (prefill GEMMs) decodes the ggml FP16 weights
@@ -68,11 +68,11 @@ def prepare():
 
 
 def plane_bytes(fmt: int, n: int, k: int) -> tuple[int, int, int]:
-    """(codes, high, scale) bytes of an [n, k] projection (gguf_dmv13_dense.pack layout)."""
+    """Bytes of an [n, k] dmv13 projection's codes, high bits and scale planes."""
     tiles, groups = -(-n // 32), -(-(k // 32) // 4)
     codes = tiles * groups * 4 * 32 * 16 * (2 if fmt == Q8 else 1)
     high = tiles * groups * 32 * 16 if fmt == Q5K else 0
-    return codes, high, tiles * groups * 32 * 16
+    return codes, high, tiles * groups * 32 * (8 if fmt == Q8 else 16)
 
 
 class Planes:

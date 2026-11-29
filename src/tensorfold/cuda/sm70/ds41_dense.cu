@@ -118,7 +118,10 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
                            (static_cast<uint32_t>(q[4 * c + 3]) << 24);
         codes[(((static_cast<long long>(t) * Sp + sidx) * 2 + c / 4) * 32 + lane) * 4 + c % 4] = w;
       }
-      scale[sw] = static_cast<uint32_t>(s16) | (static_cast<uint32_t>(s16) << 16);
+      // Each producer owns one raw half-scale word in the compact Q8 plane.
+      // The byte store expresses the on-device format without a typed alias.
+      const auto bytes = reinterpret_cast<uint8_t*>(scale) + sw * sizeof(uint16_t);
+      asm volatile("st.global.b16 [%0], %1;" :: "l"(__cvta_generic_to_global(bytes)), "h"(s16) : "memory");
     } else {
       uint32_t h = 0;
 #pragma unroll
@@ -137,6 +140,29 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
       high[sw] = h;
       scale[sw] = static_cast<uint32_t>(s16) | (static_cast<uint32_t>(m16) << 16);
     }
+  }
+}
+
+template <int FMT>
+__device__ __forceinline__ void load_planes(Ld<FMT>& weights, const Seg& seg, int tile, int group,
+                                           int steps, int groups, int lane) {
+  if constexpr (FMT == Q8) {
+    const size_t group_id = static_cast<size_t>(tile) * groups + group;
+    const auto bytes = reinterpret_cast<const uint8_t*>(seg.scale) + (group_id * 32 + lane) * 8;
+    uint32_t first, second;
+    // Each lane owns four consecutive half words. Decode broadcasts each
+    // original low word through lo2(), with no floating conversion here.
+    asm volatile("ld.global.cs.v2.b32 {%0, %1}, [%2];"
+                 : "=r"(first), "=r"(second) : "l"(__cvta_generic_to_global(bytes)) : "memory");
+    weights.sc = make_uint4(first, first >> 16, second, second >> 16);
+#pragma unroll
+    for (int step = 0; step < 4; ++step) {
+      const size_t code = ((group_id * 4 + step) * 2) * 32 + lane;
+      weights.c[step][0] = __ldcs(seg.codes + code);
+      weights.c[step][1] = __ldcs(seg.codes + code + 32);
+    }
+  } else {
+    load<FMT>(weights, seg, tile, group, steps, groups, lane);
   }
 }
 
@@ -178,7 +204,7 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
     const int g = static_cast<int>(it % G);
     const int t = tile0 + static_cast<int>(it / G);
     Ld<FMT> A;
-    load<FMT>(A, sg, t, g, S, G, lane);
+    load_planes<FMT>(A, sg, t, g, S, G, lane);
     const int r = rowmap(lane);
 #pragma unroll
     for (int st = 0; st < 4; ++st) {
@@ -254,7 +280,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
       __syncwarp();
   };
   if (g < g1) {
-    if (on) load<FMT>(A, sg, t, g, S, G, lane);
+    if (on) load_planes<FMT>(A, sg, t, g, S, G, lane);
     xload(g);
   }
   __syncthreads();
@@ -267,7 +293,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
     const int gn = g + KW;
     const bool more = gn < g1;
     if (more) {
-      if (on) load<FMT>(B, sg, t, gn, S, G, lane);
+      if (on) load_planes<FMT>(B, sg, t, gn, S, G, lane);
       xload(gn);
     }
     if (on) {
@@ -402,10 +428,10 @@ void check_plane(const torch::Tensor& t, const char* what) {
 }
 
 int64_t plane_bytes(int64_t fmt, int64_t tiles, int64_t G, int which) {
-  // which: 0 codes, 1 high, 2 scale (gguf_dmv13_dense.pack layout)
+  // which: 0 codes, 1 high, 2 scale (Q8 stores one FP16 word per step)
   if (which == 0) return tiles * G * 4 * 32 * 16 * (fmt == Q8 ? 2 : 1);
   if (which == 1) return fmt == Q5K ? tiles * G * 32 * 16 : 0;
-  return tiles * G * 32 * 16;
+  return tiles * G * 32 * (fmt == Q8 ? 8 : 16);
 }
 
 }  // namespace ds41_dense
