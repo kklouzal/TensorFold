@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
+from .prefix import OP_HPERSIST, OPS as PREFIX_OPS, PrefixOwner, chunk_end
 from .schedule import RoundCosts, UnitCosts
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
@@ -1043,6 +1043,10 @@ class DS41Engine:
             verifier.head.restart_window(list(ids[0::2]), list(ids[1::2]))
             return None
         if op in PREFIX_OPS:
+            if op == OP_HPERSIST:
+                # Every rank stamps its image with the placement it holds now (a live rebalance updates every
+                # rank's ``expert_live``), so the rank files agree with rank 0's manifest.
+                self._kv_persist.set_identity(self._kv_identity())
             out = self.prefix.run(op, a, b, c, d, ids)
             if self._draft_verify is not None:
                 # A slot that receives another conversation's rows drops its previous occupant's draft window
@@ -1486,7 +1490,6 @@ class DS41Engine:
                 or decoder.split is not None):
             print("[tensorfold] DeepSeek-V4.1 SM70: KV image not persisted (the decoder is not idle)", flush=True)
             return False
-        persist.set_identity(self._kv_identity())          # a live placement change since startup counts
         started = time.perf_counter()
         published = decoder.persist_prefixes(persist)
         if published:

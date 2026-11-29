@@ -397,3 +397,39 @@ def test_the_options_are_deepseek_tp8_only(tmp_path):
                          (argparse.Namespace(tp=8, kv_persist_dir=tmp_path, kv_persist_max_bytes=0), ds41)):
         with pytest.raises(ValueError, match="--kv-persist"):
             serve_options.check(args, family, "cuda")
+
+
+def test_every_rank_stamps_the_image_with_its_current_placement_identity():
+    """A live rebalance changes every rank's placement; follower rank files must carry the same identity as rank 0's
+    manifest, so OP_HPERSIST refreshes the identity on every rank before writing."""
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from tensorfold.families.deepseek_v4.cuda.prefix import OP_HPERSIST
+
+    stamped = []
+    engine = object.__new__(DS41Engine)
+    engine._draft_verify = None
+    engine._kv_identity = lambda: {"placement": "live"}
+    engine._kv_persist = type("P", (), {"set_identity": lambda self, value: stamped.append(value)})()
+    engine.prefix = type("S", (), {"run": lambda self, *args: stamped.append("run") or True})()
+    assert engine._run(OP_HPERSIST, 1, 0, 0, 0, [0])
+    assert stamped == [{"placement": "live"}, "run"]
+
+
+def test_metrics_export_the_on_demand_host_tier_counters(monkeypatch):
+    from tensorfold.server import metrics, stats
+
+    real = stats.snapshot
+
+    def snapshot(*args, **kwargs):
+        snap = real(*args, **kwargs)
+        snap["prefix_cache"] = {"entries": 0, "capacity": 0, "tokens": 0, "host": {"capacity_bytes_per_rank": 8, "used_bytes_per_rank": 4, "entries": 1,
+                                         "spills": 2, "restores": 3, "evictions": 4, "pinned_bytes_per_rank": 6,
+                                         "grows": 5, "grow_refused": 1}}
+        return snap
+
+    monkeypatch.setattr(stats, "snapshot", snapshot)
+    from types import SimpleNamespace
+    app = SimpleNamespace()
+    text = metrics.render(app)
+    for line in ("prefix_host_pinned_bytes 6", "prefix_host_grows_total 5", "prefix_host_grow_refused_total 1"):
+        assert line in text

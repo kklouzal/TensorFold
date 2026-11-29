@@ -419,6 +419,12 @@ def render(app: Any, *, server: Any = None) -> str:
             if "pinned_bytes_per_rank" in host:          # tiers that pin on demand (DeepSeek-V4.1)
                 _family(lines, "prefix_host_pinned_bytes", "gauge", "Host prefix tier bytes pinned so far per rank.",
                         [f"{PREFIX}prefix_host_pinned_bytes {host['pinned_bytes_per_rank']}"])
+            for name, key, help_text in (
+                    ("prefix_host_grows_total", "grows", "Host prefix chunks pinned on demand (every rank agreed)."),
+                    ("prefix_host_grow_refused_total", "grow_refused",
+                     "Host prefix chunk pins a rank refused; the tier's capacity drops to what is pinned.")):
+                if key in host:
+                    _family(lines, name, "counter", help_text, [f"{PREFIX}{name} {host[key]}"])
         for name, key, help_text in (
                 ("prefix_cache_blocks", "chunks", "Retained cache chunks, not a count of conversations."),
                 ("prefix_cache_indexed_tokens", "indexed_tokens", "Tokens indexed by cache metadata; not proof of reusable state."),

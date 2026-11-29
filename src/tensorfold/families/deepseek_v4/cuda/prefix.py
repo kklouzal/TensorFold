@@ -808,7 +808,7 @@ class SlotState:
             self.persist.write_rank(gen, self.slab, runs,
                                     {k: v for k, v in self.host_layout.items() if k in keep},
                                     {k: v for k, v in self.host_extents.items() if k in keep})
-        except (OSError, ValueError, RuntimeError) as error:
+        except (OSError, ValueError, RuntimeError, IndexError, KeyError) as error:
             failure = error
             print(f"[tensorfold] DeepSeek-V4.1 SM70: writing this rank's KV image failed: "
                   f"{type(error).__name__}: {error}", flush=True)
