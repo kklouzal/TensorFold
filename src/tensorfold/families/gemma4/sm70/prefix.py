@@ -194,7 +194,12 @@ class PrefixOwner:
             if sid is None:
                 self.e.announce(OP_ATTACH, st.index, st.capacity)          # same capacity: empty rings only
             else:
-                self.e.announce(OP_RESTORE, st.index, sid)
+                # c: the snapshot is one of ``st``'s own kept points (a resume in place of the same chain), so state
+                # tied to the slot's positions below it (DeepSeek's draft ring) stays valid
+                same = any(k[1] is st and (k[2].get("sid") == sid
+                                           or ((k[2].get("prompt_end") or {}).get("state") or {}).get("sid") == sid)
+                           for k in self.kept)
+                self.e.announce(OP_RESTORE, st.index, sid, int(same))
         s.st, s.slot, s.cached, s.pos = st, st.index, cached, cached
         s.stops = self._stops(s) if reuse else []
         s.keep_end = reuse

@@ -82,8 +82,10 @@ TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the 
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
 
 
-def draft_blockers(s) -> tuple[str, ...]:
-    """Request-local reasons D3 cannot seed a draft ring from this prompt."""
+def draft_blockers(s, history=False) -> tuple[str, ...]:
+    """Request-local reasons D3 cannot seed a draft ring from this prompt. ``history``: the slot's ring already
+    holds valid rows for the window before the uncached tail (a resume in place of the same chain), so a tail
+    shorter than WINDOW, or none at all (an exact repeat served from kept logits), still yields a full window."""
     from .dspark_head import WINDOW
     from .dspark_serving import sampled_draftable
 
@@ -97,10 +99,10 @@ def draft_blockers(s) -> tuple[str, ...]:
         (s.history is not None, "penalties"),
         (s.probabilities is not None, "probabilities"),
         (s.sampling is not None and not sampled_draftable(s.sampling), "sampling"),
-        (s.head is not None, "exact_cache_hit"),
+        (s.head is not None and not history, "exact_cache_hit"),
         # The window needs the target's tapped hidden rows of the last WINDOW positions, which neither the KV pages
         # nor prefix snapshots hold: refilling them would take a forward over those rows from an exact earlier state.
-        (s.head is None and s.pos > max(0, len(s.prompt) - WINDOW), "short_uncached_tail"),
+        (s.head is None and s.pos > max(0, len(s.prompt) - WINDOW) and not history, "short_uncached_tail"),
     ) if blocked)
 
 
@@ -944,6 +946,7 @@ class DS41Engine:
             taps = torch.empty((len(indices), len(DRAFT_TAP_LAYERS) * self.geometry.hidden), dtype=torch.float16,
                                device=device)
             state["draft_context"] = (entries[0][0], indices, taps)
+            self._draft_verify.head.note_rows(entries[0][0], entries[0][1] + tap_from, entries[0][1] + len(ids))
         if flags & F_SCORE:                # logits_rows carries each row's next token: score all rows
             rows = (logits_rows, bool(flags & F_LAST))
         else:
@@ -1077,7 +1080,10 @@ class DS41Engine:
                 # A slot that receives another conversation's rows drops its previous occupant's draft window
                 # restart, as OP_ATTACH does; otherwise drafts would mask that conversation's ring rows.
                 target = {OP_RESTORE: a, OP_COPY: b, OP_HRESTORE: b}.get(op)
-                if target is not None:
+                if op == OP_RESTORE and c:
+                    # the slot's own chain rewound to the snapshot's position: rows below it stay valid
+                    self._draft_verify.head.truncate(a, out)
+                elif target is not None:
                     self._draft_verify.head.reset_slot(target)
             if op == OP_GROW:                   # the slot gained pages: the graphs' device page table follows
                 self.slot_pages.set(a, self.target.pool.owned[a])
@@ -1102,7 +1108,9 @@ class DS41Engine:
             # A paused forward owns its activations and the KV/history
             # of these slots. The other slots' verify and commit may run
             # between groups on the same stream, as ordinary decode does.
-            if any(ids[i] in paused_slots for i in range(0, len(ids), width)):
+            # Only the entries' slot fields: the device-sampling words that
+            # follow them are not slots (top_p 1.0 puts a 0 in every row).
+            if any(ids[i] in paused_slots for i in range(0, count * width, width)):
                 raise RuntimeError("DeepSeek DSpark verification overlaps a paused prompt slot")
         return verifier, width
 
@@ -2256,7 +2264,15 @@ class FixedDraftDecoder(Decoder):
     def _admitted(self, s):
         # A kept prefix has target state only. Every row of the last draft
         # window must be recomputed for this slot before the first proposal.
-        blockers = draft_blockers(s)
+        from .dspark_head import WINDOW
+
+        n = len(s.prompt)
+        # An exact repeat (kept logits, no prompt forward) needs ring rows up to the prompt end; a short tail needs
+        # them up to where its own taps start.
+        upto = n if s.head is not None else s.pos
+        history = ((s.head is not None or s.pos > max(0, n - WINDOW))
+                   and self.e._draft_verify.head.covers(s.slot, max(0, n - WINDOW), upto, n))
+        blockers = draft_blockers(s, history)
         s.draft_seed = not blockers
         s.draft_stale = False
         if TRACE_DRAFT:
@@ -2447,8 +2463,9 @@ class FixedDraftDecoder(Decoder):
         e.announce(OP_DRAFT_COMMIT_BATCH, sequence, count,
                    ids=(value for (slot, _, _), (chosen, _) in zip(entries, resolved, strict=True)
                         for value in (slot, len(chosen) if chosen is not None else 0)))
-        for s, (_, at, _), (chosen, _) in zip(live, entries, resolved, strict=True):
+        for s, (slot, at, _), (chosen, _) in zip(live, entries, resolved, strict=True):
             s.fed = at + (len(chosen) if chosen is not None else 0)   # the anchor and accepted drafts are committed
+            self.e._draft_verify.head.note_rows(slot, at, s.fed)   # their ring rows (the verify block's kept rows)
         self.verify_rounds_by_active[count] += 1
         histogram = self.accepted_by_active[count]
 

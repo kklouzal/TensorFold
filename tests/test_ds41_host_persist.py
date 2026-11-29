@@ -488,3 +488,17 @@ def test_metrics_export_the_on_demand_host_tier_counters(monkeypatch):
     text = metrics.render(app)
     for line in ("prefix_host_pinned_bytes 6", "prefix_host_grows_total 5", "prefix_host_grow_refused_total 1"):
         assert line in text
+
+
+def test_arena_chunks_grown_in_inference_mode_accept_later_copies():
+    import torch
+    from tensorfold.families.deepseek_v4.cuda.prefix import _pin
+
+    with torch.inference_mode():
+        chunk = _pin(4096) if torch.cuda.is_available() else None
+    if chunk is None:          # CPU runner: the same rule without pinning
+        with torch.inference_mode():
+            with torch.inference_mode(False):
+                chunk = torch.empty(4096, dtype=torch.uint8)
+    assert not chunk.is_inference()
+    chunk[:16].copy_(torch.arange(16, dtype=torch.uint8))

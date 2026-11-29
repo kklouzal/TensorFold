@@ -106,6 +106,10 @@ class DSparkHead:
         # stream that resumes drafting after it masks the rows it did not refresh (proposal quality only: the
         # verification decides every emitted token). Graph inputs read it in place.
         self.window_start = torch.zeros(slots, dtype=torch.int64, device=self.device)
+        # Host bookkeeping per slot of the ring rows its current chain holds: (lo, hi, top) = rows for positions
+        # [lo, hi) are valid and readable (lo >= window_start), and top is the highest position written since the
+        # last reset (rows wrap modulo RING, so a later write can overwrite an older valid row).
+        self.coverage = {}
         self._proposal_embed = None
         if target_embed is not None:
             from .dspark_embedding import ProposalEmbedding
@@ -205,11 +209,40 @@ class DSparkHead:
     def reset_slot(self, slot):
         self.ring[slot].zero_()
         self.window_start[slot] = 0
+        self.coverage.pop(slot, None)
+
+    def truncate(self, slot, position):
+        """The slot's chain resumed at ``position`` (its own snapshot): rows past it may belong to the abandoned
+        continuation, so coverage ends there."""
+        old = self.coverage.get(slot)
+        if old is not None:
+            self.coverage[slot] = (old[0], max(old[0], min(old[1], position)), old[2])
+
+    def note_rows(self, slot, lo, hi):
+        """Rows for positions [lo, hi) of the slot's current chain were written. Rows past ``hi`` from an earlier
+        write may belong to a diverged continuation, so a write never extends coverage beyond its own end."""
+        if hi <= lo:
+            return
+        old = self.coverage.get(slot)
+        top = hi if old is None else max(old[2], hi)
+        if old is not None and old[0] <= lo <= old[1]:
+            self.coverage[slot] = (old[0], hi, top)
+        else:
+            self.coverage[slot] = (lo, hi, top)
+
+    def covers(self, slot, lo, hi, end):
+        """Do valid rows cover positions [lo, hi) for a window ending at ``end`` (no newer write wrapped onto
+        them: every write since the reset lies below lo + RING)?"""
+        c = self.coverage.get(slot)
+        return c is not None and c[0] <= lo and c[1] >= hi and c[2] <= lo + RING and hi <= end
 
     def restart_window(self, slots, starts):
         """Proposals for each slot read only ring rows at or after its start position (a resumed stream's anchor)."""
         self.window_start[torch.tensor(slots, dtype=torch.int64, device=self.device)] = torch.tensor(
             starts, dtype=torch.int64, device=self.device)
+        for slot, start in zip(slots, starts):
+            old = self.coverage.get(slot)
+            self.coverage[slot] = (start, start, start if old is None else old[2])
 
     def _window(self, slots, anchor_pos):
         """Ring positions anchor-128 .. anchor-1 per request and which of them hold readable rows."""
