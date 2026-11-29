@@ -101,6 +101,14 @@ class Pins:
         self._expire()
         return {id(pin.slot) for pin in self._pins.values() if self._holds(owner, pin)}
 
+    def points(self) -> set[tuple[int, int]]:
+        """(id(slot), id(token list)) of every live pin's VRAM points: the pinned slot's own points, by identity (a
+        point of another slot with an equal key, say a shared system-prompt root, is not pinned)."""
+        if not self._pins:
+            return set()
+        self._expire()
+        return {(id(pin.slot), i) for pin in self._pins.values() for i in pin.ids}
+
     def keys(self) -> set:
         """Index keys of every live pin's points (VRAM or spilled)."""
         if not self._pins:

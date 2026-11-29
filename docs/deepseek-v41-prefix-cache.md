@@ -76,7 +76,8 @@ Gemma 4 and DeepSeek-V4.1 `--tp 8` (Flash Next creates no pins; its `/stats` rep
 finishes (after DeepSeek's `keep_reply`, in `retire_slot`) and its slot still keeps points, that slot chain is pinned
 for `--prefix-pin-ttl` seconds (default 30; 0 disables). The pin is keyed by the request's session: the OpenAI `user`
 field or the `X-Session-Id` header (which wins), carried on the stream (`Stream.session`); without one, by the slot
-chain itself. A later finish of the same session (or, implicitly, on the same chain) refreshes it; a session that
+chain itself. Only chat and text completions carry a session id; Responses and Anthropic Messages requests get
+the implicit chain pin. A later finish of the same session (or, implicitly, on the same chain) refreshes it; a session that
 finishes on another chain moves its pin there. A failed request pins nothing.
 
 A pin records its chain's points at pin time (their token lists by identity and their index keys). A slot is pinned
@@ -87,7 +88,8 @@ Pins only reorder the single eviction order, value within each group:
 
 - Idle slot chains (`_idle`, so `evict`, `_room`, `_restore_host`'s room and the cold-cost estimate): unpinned chains
   by cost first, then pinned chains by cost.
-- Points past `keep` (`remember`): unpinned spare ladder points, then unpinned points, then pinned spares, then any.
+- Points past `keep` (`remember`): unpinned spare ladder points, then unpinned points, then pinned spares, then any
+  (a pinned point is a pinned slot's own point, by identity: an equal point in another slot is not pinned).
 - Host entries (`HostTier._victim`, Gemma and DeepSeek; DeepSeek within its whole/partial classes): entries without a
   pinned point first; a stale entry is never pinned.
 

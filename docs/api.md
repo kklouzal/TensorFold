@@ -158,7 +158,7 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `priority` | `background` yields to foreground requests | Both |
 | `service_tier` | `flex` is `priority: "background"` when the request sends no `priority`; other tiers change nothing | Both |
 | `return_progress` | With `stream`, llama.cpp's `prompt_progress` frames while the prompt prefills (see Responses) | CUDA Flash Next `--parallel`, Gemma 4 |
-| `user` (or header `X-Session-Id`, which wins) | Session id of the request's conversation: when the request finishes its kept prefix chain is evicted last for `--prefix-pin-ttl` seconds, and the session's next request refreshes the pin (without one, a request finishing on the same chain refreshes it). Grants no authority; never changes a reply | CUDA Gemma 4 and DeepSeek-V4.1 `--tp 8` |
+| `user` (or header `X-Session-Id`, which wins) | Session id of the request's conversation: when the request finishes its kept prefix chain is evicted last for `--prefix-pin-ttl` seconds, and the session's next request refreshes the pin (without one, a request finishing on the same chain refreshes it). Grants no authority; never changes a reply. Chat and text completions only (Responses and Messages requests pin by chain) | CUDA Gemma 4 and DeepSeek-V4.1 `--tp 8` |
 
 `n` must be 1; multiple choices receive HTTP 400.
 

@@ -452,9 +452,9 @@ def remember(owner, ids, st, snap, tail, *, principal=_UNSCOPED) -> None:
     pins = getattr(owner, "prefix_pins", None)
     while len(owner.kept) > owner.keep:
         spare = _spare(owner.kept, lambda k: _home(owner, k), lambda k: owner.prefix_index.weight(k[0]))
-        pinned = set() if pins is None else pins.keys()
+        pinned = set() if pins is None else pins.points()
         def held(k):
-            return owner.prefix_index.key(k[0]) in pinned
+            return (id(k[1]), id(k[0])) in pinned
         # spare ladder points first, then any point; pinned points after every unpinned one (``prefix_pins``)
         group = next(g for g in ([k for k in spare if not held(k)], [k for k in owner.kept if not held(k)],
                                  spare, owner.kept) if g)

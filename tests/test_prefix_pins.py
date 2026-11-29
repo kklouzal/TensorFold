@@ -242,3 +242,16 @@ def test_serve_options_validate_the_pin_flags(tmp_path, model_type, tp, pin, err
     else:
         with pytest.raises(ValueError, match=error):
             check(args, family, "cuda")
+
+
+def test_a_pinned_point_is_its_slots_own_not_an_equal_point_elsewhere():
+    from types import SimpleNamespace
+    from tensorfold.families.qwen4_exp.cuda.prefix_pins import Pins
+    a, b = object(), object()
+    root_a, root_b = [1] * 8, [1] * 8                     # equal keys, different slots
+    o = SimpleNamespace(kept=[(root_a, a, {}, None), (root_b, b, {}, None)], e=SimpleNamespace(budget=1),
+                        prefix_index=SimpleNamespace(key=tuple), _chain_bytes=lambda st: 0)
+    pins = Pins(ttl=30.0, slots=2, fraction=1.0, clock=lambda: 0.0)
+    pins.pin(o, a)
+    assert pins.points() == {(id(a), id(root_a))}
+    assert tuple(root_b) in pins.keys()                   # host entries still match by key (a spilled chain)
