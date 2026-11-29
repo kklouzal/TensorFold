@@ -239,7 +239,8 @@ class PipelineWindowRollback:
         self._block = 1 << (self._row_words - 1).bit_length()
         self._backup = torch.empty((len(layers), target.slots, MAX_ROWS, self._row_words),
                                    dtype=torch.int32, device=device)
-        self._step = self._counts = self._event = self._stream = None
+        self._step = self._counts = self._stream = None
+        self._event = torch.cuda.Event() if device.type == "cuda" else None
         self._sizes = ()
         self._next = 0
         self._poisoned = False
@@ -349,8 +350,7 @@ class PipelineWindowRollback:
             _ring_restore[(len(counts), len(self._layers), MAX_ROWS)](
                 self._addresses, self._backup, self._saved, self._lengths, self._step.req_slot, self._counts,
                 S=self._slots, K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)
-            if self._stream is not None:
-                self._event = torch.cuda.Event()
+            if self._event is not None:
                 self._event.record(self._stream)
         except BaseException:
             self.poison()
@@ -367,6 +367,6 @@ class PipelineWindowRollback:
         except BaseException:
             self.poison()
             raise
-        self._step = self._counts = self._event = self._stream = None
+        self._step = self._counts = self._stream = None
         self._sizes = ()
         return True
