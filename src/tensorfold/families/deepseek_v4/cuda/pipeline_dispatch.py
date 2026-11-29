@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import struct
 from threading import Lock
+from typing import Callable
 
 import torch
 
@@ -17,6 +18,7 @@ from tensorfold.cuda.control_pipes import ControlPipes
 from tensorfold.cuda.sampling import validate_policy
 from tensorfold.engine.exact_sampling import Sampling
 
+from .pipeline_commit import PipelineCommit, PipelineVerifyFrame
 from .pipeline_decode import DecodeRow, PipelineDecode
 from .pipeline_transport import _MAX_SEQUENCE
 from .target import BLOCK, DECODE_MAX, Step
@@ -24,6 +26,8 @@ from .weights import LOCAL_PIPELINE_TP
 
 _WORLD = 2 * LOCAL_PIPELINE_TP
 _ATTACH, _STEP, _DETACH, _STOP, _PREFILL = range(5)
+_VERIFY = 6  # 5 is reserved by the independent two-ready D0 diagnostic.
+_DRAFT = struct.Struct("<IQII?")
 _COMMAND = struct.Struct("<QB")
 _HANDLE = struct.Struct("<IQ")
 _WIDTH = struct.Struct("<I")
@@ -42,6 +46,29 @@ class PipelineInput:
     handle: PipelineSlot
     ids: tuple[int, ...]
     sampling: Sampling | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineDraftRequest:
+    handle: PipelineSlot
+    position: int
+    anchor: int
+    depth: int
+    room: int
+    stop_eos: bool
+    sampling: Sampling | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PipelinePreparedDraft:
+    """One borrowed stage lease. Its owner retains it through retire or cohort abort."""
+
+    proposed: tuple[int, ...]
+    emitted: tuple[int, ...]
+    check: Callable[[int], None]
+    apply: Callable[[int], None]
+    fence: Callable[[float], bool]
+    retire: Callable[[], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +102,7 @@ class PipelineDispatch:
     and token bounds. It also owns the worker watchdog and communicator abort.
     """
 
-    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float):
+    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float, prepare_draft=None):
         stage = target.w.stage
         group = target.c
         slots, max_tokens = target.slots - 1, target.max_tokens
@@ -86,19 +113,28 @@ class PipelineDispatch:
                 or not 0 < slots <= 32 or not slots <= max_tokens <= 8192 or target.pool.owned
                 or not 1 <= target.context <= 1_048_576 or target.index_context != target.context):
             raise ValueError("DeepSeek PP2 dispatch requires a fresh stage target and bounded same-host geometry")
+        if prepare_draft is not None and (not callable(prepare_draft) or max_tokens < 2):
+            raise ValueError("DeepSeek PP2 needs an explicit stage-local draft preparation owner")
         self._world, self._target, self._slot_count = world, target, slots
         self._max_tokens, self._vocabulary, self._timeout_s = max_tokens, vocabulary, timeout_s
         step_bytes = _WIDTH.size + slots * (_HANDLE.size + _WIDTH.size + _POLICY.size) + max_tokens * 4
         frame_bytes = _COMMAND.size + step_bytes
+        if prepare_draft is not None:
+            frame_bytes = max(frame_bytes, _COMMAND.size + _HANDLE.size + _DRAFT.size + _POLICY.size)
         self._decode = PipelineDecode(world, group if stage.owns_output else None, namespace,
                                       max_tokens=max_tokens, max_rows=slots,
                                       max_frame_bytes=frame_bytes + 4096, vocabulary=vocabulary, timeout_s=timeout_s)
         try:
+            self._draft_commit = (PipelineCommit(world, namespace, slots=slots, max_inputs=6,
+                                                 max_frame_bytes=frame_bytes + 64, timeout_s=timeout_s)
+                                  if prepare_draft is not None else None)
             self._pipes = ControlPipes(world.store, world.rank, _WORLD, timeout_s=timeout_s,
                                        max_frame=frame_bytes, max_ack=32)
         except BaseException:
             self._decode.close()
             raise
+        self._prepare_draft = prepare_draft
+        self._draft_sequence = 0
         self._live: dict[PipelineSlot, _Live] = {}
         self._generations = [0] * slots
         self._sequence = self._step_sequence = 0
@@ -270,6 +306,100 @@ class PipelineDispatch:
                     live.owed = result[i].token
         return result
 
+    @property
+    def draft_settlement_enabled(self) -> bool:
+        return self._draft_commit is not None
+
+    def _draft_payload(self, request):
+        if type(request) is not PipelineDraftRequest or self._draft_commit is None:
+            raise ValueError("DeepSeek PP2 requires a bound speculative owner and request")
+        handle = self._handle(request.handle)
+        live = self._live.get(request.handle)
+        p, anchor, depth, room = request.position, request.anchor, request.depth, request.room
+        if (live is None or not live.prefill_done or type(p) is not int or p != live.cursor
+                or type(anchor) is not int or not 0 <= anchor < self._vocabulary
+                or self._world.rank == 0 and anchor != live.owed):
+            raise ValueError("DeepSeek PP2 speculative request has stale slot, cursor or owed anchor")
+        if (type(depth) is not int or not 1 <= depth <= min(5, self._max_tokens - 1)
+                or type(room) is not int or not 1 <= room <= depth + 1
+                or type(request.stop_eos) is not bool or p + max(depth, room) >= live.capacity
+                or p + max(depth, 4) >= self._target.context
+                or p + depth >= BLOCK * len(self._target.pool.owned[request.handle.slot])):
+            raise ValueError("DeepSeek PP2 speculative request exceeds depth, paid room or owned positions")
+        policy = request.sampling
+        if policy is not None and type(policy) is not Sampling:
+            raise ValueError("invalid DeepSeek PP2 speculative sampling policy")
+        validate_policy(tuple(range(p + 1, p + depth + 2)), policy)
+        controls = _NO_POLICY if policy is None else (
+            True, policy.seed & _MAX_SEQUENCE, policy.temperature, min(policy.top_k, self._vocabulary),
+            policy.top_p, policy.min_p)
+        return handle + _DRAFT.pack(anchor, p, depth, room, request.stop_eos) + _POLICY.pack(*controls)
+
+    def _read_draft(self, body):
+        if len(body) != _HANDLE.size + _DRAFT.size + _POLICY.size:
+            raise ValueError("invalid DeepSeek PP2 speculative command size")
+        handle = PipelineSlot(*_HANDLE.unpack_from(body))
+        anchor, p, depth, room, stop_eos = _DRAFT.unpack_from(body, _HANDLE.size)
+        present, *policy = _POLICY.unpack_from(body, _HANDLE.size + _DRAFT.size)
+        request = PipelineDraftRequest(handle, p, anchor, depth, room, stop_eos, Sampling(*policy) if present else None)
+        if self._draft_payload(request) != body:
+            raise ValueError("DeepSeek PP2 speculative command must use canonical bytes")
+        return request
+
+    def _settle_draft(self, wire, request, cancelled=None):
+        # The producer returns the same bounded verdict and holds its own
+        # prepared stage until retire; no stage may commit from preparation.
+        sequence = self._draft_sequence
+        pending = self._prepare_draft(sequence, wire, request)
+        if (type(pending) is not PipelinePreparedDraft or type(pending.proposed) is not tuple
+                or len(pending.proposed) != request.depth or type(pending.emitted) is not tuple
+                or not 0 < len(pending.emitted) <= request.room or pending.emitted[:-1] != pending.proposed[:len(pending.emitted) - 1]
+                or any(type(token) is not int or not 0 <= token < self._vocabulary
+                       for token in (*pending.proposed, *pending.emitted))
+                or not all(callable(callback) for callback in (pending.check, pending.apply, pending.fence, pending.retire))):
+            raise ValueError("DeepSeek PP2 prepared draft exceeds its agreed emission limits")
+        slot = request.handle.slot
+        count = len(pending.emitted)
+        # The ready offers bind every emitted ID as well as the kept count.
+        # A follower cannot advance using a foreign stage-one verdict.
+        logical = wire + struct.pack(f"<I{request.depth + count}I", count, *pending.proposed, *pending.emitted)
+        frame = PipelineVerifyFrame(sequence, logical, ((slot, request.depth + 1),))
+
+        def check(_frame, decisions):
+            (owner, kept), = decisions
+            if owner != slot or kept not in (0, count):
+                raise ValueError("DeepSeek PP2 received a foreign speculative settlement")
+            pending.check(kept)
+
+        def apply(_frame, decisions):
+            pending.apply(decisions[0][1])
+
+        self._draft_commit.prepare(frame, check=check, apply=apply, fence=pending.fence)
+        decision = None if self._world.rank else ((slot, 0 if cancelled() else count),)
+        receipt = self._draft_commit.commit(sequence, decision)
+        pending.retire()
+        kept = receipt.decisions[0][1]
+        result = pending.emitted[:kept]
+        live = self._live[request.handle]
+        live.cursor += kept
+        live.owed = result[-1] if result else None
+        self._draft_sequence += 1
+        return result
+
+    def speculate(self, request: PipelineDraftRequest, cancelled):
+        """Private synchronous settlement. Expose no tokens until the outer eight-rank ACK."""
+        with self._lock, torch.inference_mode():
+            self._ready(leader=True)
+            if not callable(cancelled):
+                raise ValueError("DeepSeek PP2 speculative requests need a rank-zero cancellation observation")
+            payload = self._draft_payload(request)
+            return self._exchange(_VERIFY, payload, lambda wire: self._settle_draft(wire, request, cancelled))
+
+    def _retire_protocols(self):
+        self._decode.close()
+        if self._draft_commit is not None:
+            self._draft_commit.close()
+
     def _exchange(self, opcode, payload, apply):
         if self._sequence >= _MAX_SEQUENCE:
             raise OverflowError("DeepSeek PP2 command sequence exhausted")
@@ -329,7 +459,7 @@ class PipelineDispatch:
             self._ready(leader=True)
             if self._live:
                 raise RuntimeError("DeepSeek PP2 cannot stop with live slots")
-            self._exchange(_STOP, b"", lambda _: self._decode.close())
+            self._exchange(_STOP, b"", lambda _: self._retire_protocols())
             self._stopped = True
 
     def follow(self, *, wait_idle=False):
@@ -369,8 +499,10 @@ class PipelineDispatch:
                             raise ValueError("DeepSeek PP2 slot is no longer owned")
                         self._drop_slot(handle)
                     elif opcode == _STOP and not body and not self._live:
-                        self._decode.close()
+                        self._retire_protocols()
                         self._stopped = True
+                    elif opcode == _VERIFY and self._draft_commit is not None:
+                        self._settle_draft(wire, self._read_draft(body))
                     else:
                         raise ValueError("invalid DeepSeek PP2 command")
                     self._pipes.acknowledge(sha256(wire).digest())
@@ -387,6 +519,6 @@ class PipelineDispatch:
             if not self._stopped or self._failed:
                 if not self._world.retired or not self._target.c.world.retired:
                     raise RuntimeError("DeepSeek PP2 needs STOP or an aborted and fenced cohort before retirement")
-                self._decode.close()
+                self._retire_protocols()
             self._pipes.close()
             self._closed = True

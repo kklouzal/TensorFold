@@ -1,6 +1,6 @@
 """Rank-zero text D0 decoder for the shared CUDA FIFO scheduler."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
 
 from tensorfold.cuda.memory_gate import NoRoom
@@ -8,7 +8,7 @@ from tensorfold.cuda.sampling import validate_policy
 from tensorfold.cuda.streams import Stream
 from tensorfold.engine.exact_sampling import Sampling
 
-from .pipeline_dispatch import PipelineDispatch, PipelineInput, PipelineSlot
+from .pipeline_dispatch import PipelineDispatch, PipelineDraftRequest, PipelineInput, PipelineSlot
 from .target import BLOCK
 
 
@@ -193,3 +193,50 @@ class PipelineD0Decoder:
             self._command(self.dispatch.stop)
             self.stopped = True
         return {"drained": True, "changed": False}
+
+
+class PipelineSpeculativeDecoder(PipelineD0Decoder):
+    """Private C1 FIFO settlement with an explicitly bound stage producer.
+
+    The launcher owns the producer, FT staging/reset, and poisoned target
+    resources through communicator abort. This adapter has no native default.
+    """
+
+    def __init__(self, dispatch, *, depth, **options):
+        if (type(depth) is not int or not 1 <= depth <= 5 or dispatch.capacity.slots != 1
+                or not dispatch.draft_settlement_enabled):
+            raise ValueError("DeepSeek PP2 speculative FIFO requires one slot, a bound producer and depth 1–5")
+        super().__init__(dispatch, **options)
+        self.depth = depth
+
+    def validate_request(self, stream: Stream) -> None:
+        if type(stream.draft) is not bool:
+            raise ValueError("DeepSeek PP2 speculative admission requires an explicit boolean draft policy")
+        super().validate_request(replace(stream, draft=False) if stream.draft else stream)
+
+    def output_need(self, stream: Stream) -> int:
+        if (not stream.draft or not stream.out
+                or len(stream.prompt) + len(stream.out) - 1 + 4 >= self.capacity.context):
+            return 1
+        return min(self.depth + 1, stream.count - len(stream.out), self.capacity.max_tokens)
+
+    def round(self):
+        self._check()
+        stream = self._active.get(0)
+        if stream is None or stream.done or not stream.out:
+            return super().round()
+        cancelled = stream.cancel.is_set
+        if cancelled():
+            return self.cancel([stream])
+        room = min(self.output_need(stream), stream.production_budget)
+        if room <= 1:
+            return super().round()
+        position = len(stream.prompt) + len(stream.out) - 1
+        request = PipelineDraftRequest(stream.st.handle, position, stream.out[-1], room - 1, room,
+                                       stream.stop_eos, stream.sampling)
+        result = self._command(self.dispatch.speculate, request, cancelled)
+        if cancelled():
+            return self.cancel([stream])
+        stream.counted(room)
+        stream.take(list(result), self.eos if stream.stop_eos else ())
+        return [stream] if stream.done else []

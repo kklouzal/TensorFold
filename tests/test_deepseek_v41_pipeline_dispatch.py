@@ -30,6 +30,10 @@ class Store:
         with self.changed:
             return self.values[key]
 
+    def multi_get(self, keys):
+        with self.changed:
+            return [self.values[key] for key in keys]
+
     def wait(self, keys, timeout):
         with self.changed:
             if not self.changed.wait_for(lambda: all(key in self.values for key in keys), timeout.total_seconds()):
@@ -70,7 +74,7 @@ def open_cohort(monkeypatch):
     monkeypatch.setattr(control_pipes, "RECEIVE_SPIN_SECONDS", 0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _: SimpleNamespace(synchronize=lambda: None))
 
-    def start(slots, pages, *, fail_rank=None, fail_on_reset=1, timeout_s=10, wait_idle=False):
+    def start(slots, pages, *, fail_rank=None, fail_on_reset=1, timeout_s=10, wait_idle=False, draft_factory=None):
         store, joined = Store(), Barrier(8, timeout=5)
         active_frames, calls = [None] * 8, [[] for _ in range(8)]
         ranks, owners, errors = [], [], {}
@@ -143,7 +147,9 @@ def open_cohort(monkeypatch):
             world = SimpleNamespace(rank=rank, world=8, device=torch.device("cpu"), store=store, retired=False)
             target = make_target(rank, world)
             ranks.append((world, target))
-            owners.append(dispatch.PipelineDispatch(world, target, bytes(16), vocabulary=64, timeout_s=timeout_s))
+            draft = None if draft_factory is None else draft_factory(rank, target)
+            owners.append(dispatch.PipelineDispatch(world, target, bytes(16), vocabulary=64, timeout_s=timeout_s,
+                                                    prepare_draft=draft))
 
         def follow(rank, owner):
             try:
