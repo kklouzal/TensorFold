@@ -12,6 +12,7 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 
 import local_pipeline_actual as actor
+import local_pipeline_multiround_8k as long_prefix
 import local_pipeline_proposal_verify as proposal
 import local_pipeline_verify as verify
 
@@ -21,10 +22,18 @@ ROLES = (verify.ROLES[0], "pp2-no-tap-control")
 FRAME_BYTES = 4096
 
 
-def capacity(depth):
+def capacity(depth, prefix_rows=verify.PREFIX_ROWS):
     # Include two possible full commits, their unconsumed last output, and
     # the second proposal's five-row FT position range even at D1.
-    return verify.PREFIX_ROWS + max(ROUNDS * (depth + 1) + 1, depth + 1 + 5)
+    return prefix_rows + max(ROUNDS * (depth + 1) + 1, depth + 1 + 5)
+
+
+def policy_for(args):
+    policy, = proposal.policies(1, args.policy)
+    frozen = getattr(args, "frozen_8k", None)
+    if policy is not None and frozen is not None:
+        return replace(policy, seed=frozen["seed"], top_p=args.top_p)
+    return policy
 
 
 def packed_frame(sequence, position, anchor, drafts):
@@ -103,12 +112,17 @@ def install_head(rank, out, target, report, stage, world, fence, owners, namespa
     owners["proposals"] = owner
     weights = proposal.load_bound_ft(draft, target, stage, ft) if stage.owns_output else None
     owner.prepare(startup, weights)
-    receipt, anchors, taps = proposal.native_prefix(rank, out, target, stage, world, fence, owners,
-                                                    proposal._namespace(namespace, "multiround-prefix"),
-                                                    prefix, owner.head, (policy,))
+    prefix_namespace = proposal._namespace(namespace, "multiround-prefix")
+    if len(prefix.ids) == actor.PROMPT_ROWS:
+        receipt, anchor, taps = long_prefix.candidate_prefix(world, target, stage, out, fence, owners,
+                                                             prefix_namespace, prefix, owner.head, policy)
+    else:
+        receipt, anchors, taps = proposal.native_prefix(rank, out, target, stage, world, fence, owners,
+                                                        prefix_namespace, prefix, owner.head, (policy,))
+        anchor, = anchors
     report["ft"] = {"files": ft, "loaded_identity": None if weights is None else weights.identity,
                     "loaded_bytes": None if weights is None else weights.nbytes(), "prefix_taps": taps}
-    return owner, receipt, anchors[0]
+    return owner, receipt, anchor
 
 
 def draft_next(world, fence, owner, namespace, sequence, position, anchor, policy, depth):
@@ -265,7 +279,7 @@ def execute_role(world, local, stage, args, prefix, namespace, fence, owners, ro
     from tensorfold.families.deepseek_v4.cuda.speculation import PipelineInputSpeculation, PipelineWindowRollback
 
     target, report = actor.build_target(world.rank, args.model, args.etp, world, stage, local, owners, role,
-                                        capacities=(capacity(args.depth),))
+                                        capacities=(capacity(args.depth, len(prefix.ids)),))
     import torch
 
     progress = [0]
@@ -274,9 +288,14 @@ def execute_role(world, local, stage, args, prefix, namespace, fence, owners, ro
     if role == ROLES[0]:
         prop, report["prefix"], anchor = install_head(world.rank, args.out, target, report, stage, world, fence,
                                                        owners, namespace, args.draft, prefix, policy)
-        progress[0] = verify.PREFIX_ROWS
+        progress[0] = len(prefix.ids)
     else:
-        report["prefix"] = verify.donor_step(world.rank, args.out, role, target, stage, world, prefix, progress, fence)
+        if len(prefix.ids) == actor.PROMPT_ROWS:
+            report["prefix"], report["prefix_owner_taps_sha256"] = long_prefix.control_prefix(
+                world, target, stage, args.out, fence, role, prefix)
+            progress[0] = len(prefix.ids)
+        else:
+            report["prefix"] = verify.donor_step(world.rank, args.out, role, target, stage, world, prefix, progress, fence)
         anchor = plans[0][0].ids[0]
     owner = PipelineInputSpeculation(target) if stage.owns_input else PipelineWindowRollback(target)
     transport = PipelineTransport(world, namespace, max_tokens=args.depth + 1, max_frame_bytes=FRAME_BYTES,
@@ -330,7 +349,7 @@ def worker(rank, args, prefix, namespace, fence):
     torch.cuda.set_device(rank)
     torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
     stage = LocalPipelineStage(rank // 4)
-    policy, = proposal.policies(1, args.policy)
+    policy = policy_for(args)
     world = local = primary = None
     owners, result, tape = {}, {}, []
     try:
@@ -386,7 +405,9 @@ def verify_receipts(args, prefix, sample):
     binaries = {key: (value["path"], value["sha256"]) for key, value in origin["native"].items()}
     stage_ft = ranks[4][teams[0]]["ft"]
     initial = stage_ft["prefix_taps"]
-    if initial["rows"] != list(range(verify.PREFIX_ROWS)) or initial["positions"] != initial["rows"]:
+    is_long = len(prefix.ids) == actor.PROMPT_ROWS
+    wanted = list(long_prefix.tail(len(prefix.ids))) if is_long else list(range(verify.PREFIX_ROWS))
+    if initial["rows"] != wanted or initial["positions"] != wanted:
         raise ValueError("PP2 multi-round prefix did not retain exact draft tap rows")
     for rank, item in enumerate(ranks):
         first = 20 * (rank // 4)
@@ -400,7 +421,7 @@ def verify_receipts(args, prefix, sample):
                     or entry["local_experts"] != 384 * args.etp // 4
                     or entry["page_bytes"] != (32640 if rank < 4 else 21760)
                     or entry["compact_w576"] is not (args.etp == 4)
-                    or entry["pages"] != -(-capacity(args.depth) // verify.PAGE_TOKENS)
+                    or entry["pages"] != -(-capacity(args.depth, len(prefix.ids)) // verify.PAGE_TOKENS)
                     or len(entry["slot_grants"]) != 1 or sorted(entry["slot_grants"][0]) != list(range(entry["pages"]))
                     or {key: (value["path"], value["sha256"]) for key, value in entry["native"].items()} != binaries):
                 raise ValueError("PP2 multi-round source, device, model or slot retirement differs")
@@ -410,11 +431,17 @@ def verify_receipts(args, prefix, sample):
                                   or ft["loaded_bytes"] <= 0)
                 or rank < 4 and any(ft[k] is not None for k in ("loaded_identity", "loaded_bytes", "prefix_taps"))):
             raise ValueError("PP2 multi-round FT ownership or file bindings differ")
-    (a_key, _), (b_key, prefix_scores) = (verify._read_frame(args.out, ranks, role, "prefix", prefix) for role in teams)
+    if is_long:
+        (a_key, _), (b_key, prefix_scores) = (long_prefix.prefix_receipt(args.out, ranks, role, prefix)
+                                                   for role in teams)
+        oracle = [item[teams[1]]["prefix_owner_taps_sha256"] for item in ranks]
+        long_prefix.check_tail_owner(initial, oracle)
+    else:
+        (a_key, _), (b_key, prefix_scores) = (verify._read_frame(args.out, ranks, role, "prefix", prefix) for role in teams)
     if a_key != b_key:
         raise ValueError("PP2 context taps changed same-shape prefix target bytes")
-    policy, = proposal.policies(1, args.policy)
-    position = verify.PREFIX_ROWS
+    policy = policy_for(args)
+    position = len(prefix.ids)
     anchor = int(prefix_scores[0].argmax()) if policy is None else sample(prefix_scores, (position,), policy)[0]
     previous_ft = initial["ring_sha256"]
     outcomes = []
@@ -454,6 +481,7 @@ def verify_receipts(args, prefix, sample):
         previous_ft = native_ft["after"]
         position, anchor = expected["next_position"], expected["next_anchor"]
     return {"rounds": outcomes, "exact_no_tap_packed_control": True, "same_lane_retained_ft": True,
+            **({"prefix_taps": initial, "independent_sequence_owner_taps_match": True} if is_long else {}),
             "checkpoint": origin["checkpoint"], "ft": stage_ft["files"],
             "natural_rejections": sum(r["natural_rejection"] for r in outcomes), "etp": args.etp,
             "depth": args.depth, "policy": args.policy, "forced_first_suffix_discard": args.discard_first_suffix}
@@ -461,8 +489,15 @@ def verify_receipts(args, prefix, sample):
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--tape", type=Path, required=True)
-    parser.add_argument("--tape-sha256", required=True)
+    input_kind = parser.add_mutually_exclusive_group(required=True)
+    input_kind.add_argument("--tape", type=Path)
+    input_kind.add_argument("--plan", type=Path, help="opt in to a frozen 8192-token C1 prompt")
+    parser.add_argument("--tape-sha256")
+    parser.add_argument("--plan-sha256")
+    parser.add_argument("--corpus", type=Path)
+    parser.add_argument("--tokenizer", type=Path)
+    parser.add_argument("--repeat", type=int)
+    parser.add_argument("--top-p", type=float)
     parser.add_argument("--depth", type=int, choices=(1, 2, 3, 4, 5), default=3)
     parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4)
     parser.add_argument("--policy", choices=("greedy", "sampled"), default="greedy")
@@ -474,10 +509,29 @@ def main():
     parser.add_argument("--port", type=int)
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
-    tape = actor.frames(args.tape, args.tape_sha256)[0].ids
-    prefix = proposal.prefix_frame(tape, 1)
+    args.frozen_8k = None
+    if args.plan is not None:
+        if None in (args.plan_sha256, args.corpus, args.tokenizer) or args.tape_sha256 is not None:
+            parser.error("frozen 8K prefix requires plan SHA, corpus and tokenizer")
+        args.repeat = 0 if args.repeat is None else args.repeat
+        args.top_p = 1.0 if args.top_p is None else args.top_p
+        if args.repeat < 0 or not 0 <= args.top_p <= 1:
+            parser.error("invalid frozen C1 repeat or top-p")
+        prefix, args.frozen_8k = long_prefix.frozen_prefix(args)
+        if args.model is not None:
+            args.frozen_8k["model_config_sha256"] = long_prefix.bind_model_tokenizer(
+                args.model, args.frozen_8k["tokenizer_sha256"])
+    else:
+        if args.tape_sha256 is None or any(value is not None for value in (
+                args.plan_sha256, args.corpus, args.tokenizer, args.repeat, args.top_p)):
+            parser.error("127-row witness requires its tape SHA and no frozen-plan options")
+        tape = actor.frames(args.tape, args.tape_sha256)[0].ids
+        prefix = proposal.prefix_frame(tape, 1)
     plan = {"roles": ROLES, "depth": args.depth, "target_etp": args.etp, "policy": args.policy,
-            "rounds": ROUNDS, "capacity": capacity(args.depth), "prefix_sha256": sha256(actor.logical_frame(prefix)).hexdigest(),
+            "rounds": ROUNDS, "capacity": capacity(args.depth, len(prefix.ids)),
+            "prefix_sha256": sha256(actor.logical_frame(prefix)).hexdigest(),
+            **({"frozen_8k": args.frozen_8k, "prefix_rows": len(prefix.ids), "sampled_top_p": args.top_p}
+               if args.frozen_8k is not None else {}),
             "forced_first_suffix_discard": args.discard_first_suffix, "worker_timeout_s": actor._ARM_TIMEOUT_S * len(ROLES)}
     if args.describe:
         print(json.dumps(plan, sort_keys=True))
@@ -500,14 +554,24 @@ def main():
     fence = torch.multiprocessing.get_context("spawn").Barrier(8, timeout=300)
     workers = torch.multiprocessing.spawn(worker, args=(args, prefix, token_bytes(16), fence), nprocs=8, join=False)
     actor.join_workers(workers, plan["worker_timeout_s"])
-    if actor.hardware() != hardware or actor.digest(args.tape) != args.tape_sha256:
-        raise ValueError("PP2 native source tape or hardware identity changed")
+    if actor.hardware() != hardware:
+        raise ValueError("PP2 native hardware identity changed")
+    if args.tape is not None:
+        if actor.digest(args.tape) != args.tape_sha256:
+            raise ValueError("PP2 source tape changed")
+    else:
+        check_prefix, binding = long_prefix.frozen_prefix(args)
+        binding["model_config_sha256"] = long_prefix.bind_model_tokenizer(args.model, binding["tokenizer_sha256"])
+        if check_prefix != prefix or binding != args.frozen_8k:
+            raise ValueError("PP2 frozen 8K source or model binding changed")
 
     def sample(rows, positions, policy):
         return sample_rows(torch.from_numpy(rows).to("cuda:0"), positions, policy)
 
     report = verify_receipts(args, prefix, sample)
-    report.update({"actor_sha256": actor.digest(Path(__file__)), "tape_sha256": args.tape_sha256,
+    report.update({"actor_sha256": actor.digest(Path(__file__)),
+                   **({"tape_sha256": args.tape_sha256} if args.tape is not None else
+                      {"frozen_8k": args.frozen_8k, "prefix_helper_sha256": actor.digest(Path(long_prefix.__file__))}),
                    "torch": str(torch.__version__), "torch_git": torch.version.git_version, "cuda": torch.version.cuda})
     actor.write(args.out / "verdict.json", report)
 
