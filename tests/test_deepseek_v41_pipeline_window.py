@@ -170,6 +170,39 @@ def input_target():
     return target
 
 
+@pytest.mark.parametrize("input_stage", [False, True])
+@pytest.mark.parametrize("bad", ["foreign", "reordered", "padding", "scratch", "dtype", "short", "rows", "stride"])
+def test_verify_page_table_must_match_attached_stage_slots(monkeypatch, input_stage, bad):
+    from tensorfold.families.deepseek_v4.cuda import speculation
+
+    if input_stage:
+        monkeypatch.setattr(speculation, "Speculation", lambda _target: object())
+        owner = PipelineInputSpeculation(input_target())
+    else:
+        owner = PipelineWindowRollback(output_target())
+    step = step_rows()
+    if bad == "foreign":
+        step.block_table[0, 1] = 4  # Page 4 belongs to the other live slot.
+    elif bad == "reordered":
+        step.block_table[0] = torch.tensor([9, 8, 10], dtype=torch.int32)
+    elif bad == "padding":
+        step.block_table[1, 2] = 8
+    elif bad == "scratch":
+        step.block_table[2, 0] = 4
+    elif bad == "dtype":
+        step.block_table = step.block_table.to(torch.int64)
+    elif bad == "short":
+        step.block_table = step.block_table[:, :2].contiguous()
+    elif bad == "rows":
+        step.block_table = step.block_table[:2]
+    else:
+        step.block_table = step.block_table.T
+    with pytest.raises(ValueError, match="page table"):
+        owner.begin(step)
+    correct = step_rows()
+    assert owner.begin(correct).block_table is correct.block_table
+
+
 def test_input_speculation_uses_the_existing_temporal_owners_in_layer_order(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda import speculation
 

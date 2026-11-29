@@ -200,10 +200,12 @@ class _PipelinePending:
     """A private eager stage's lease of one verify block.
 
     A serialized caller holds the target and immutable Step metadata through
-    local retirement. On one stream it calls begin, backs up each owned layer
-    immediately before that layer overwrites its window rows, then commits an
-    accepted input count per request. Retirement covers local CUDA work.
-    A partial or failed forward must poison the owner and retire the cohort.
+    local retirement. Live table rows list the slot's owned pages in order
+    with -1 padding. A scratch table row contains only -1. On one stream the
+    caller begins, backs up each owned layer before it overwrites its window
+    rows, then commits an accepted input count per request. Retirement covers
+    local CUDA work. A partial or failed forward poisons the owner and requires
+    cohort retirement.
     """
 
     def __init__(self, target, *, owns_input: bool):
@@ -276,15 +278,20 @@ class _PipelinePending:
         rows = ((step.ids, torch.int64, tokens), (step.positions, torch.int64, tokens),
                 (step.valid, torch.bool, tokens), (step.token_req, torch.int32, tokens),
                 (step.qsl, torch.int32, requests + 1))
-        slots = step.req_slot
+        slots, table = step.req_slot, step.block_table
         if (any(t.shape != (count,) or t.dtype != dtype or t.device != self._device or not t.is_contiguous()
                 for t, dtype, count in rows) or slots.ndim != 1 or slots.numel() < requests
                 or slots.dtype != torch.int32 or slots.device != self._device or not slots.is_contiguous()):
             raise ValueError("PP2 window rollback requires contiguous target-device verify metadata")
+        max_pages = -(-self._target.context // self._page_size)
+        if (table.ndim != 2 or table.shape[0] != requests or not 0 < table.shape[1] <= max_pages
+                or table.dtype != torch.int32 or table.device != self._device or not table.is_contiguous()):
+            raise ValueError("PP2 window rollback requires a bounded stage-local page table")
         # The stock verify mask handles scratch rows. Still check their actual
         # request bindings and all live page extents before leasing this Step.
         step = normalize_verify_step(step, self._slots)
-        metadata = torch.cat((step.qsl, slots[:requests], step.positions, step.token_req, step.valid)).tolist()
+        metadata = torch.cat((step.qsl, slots[:requests], step.positions, step.token_req, step.valid,
+                              table.view(-1))).tolist()
         at = requests + 1
         if metadata[:at] != list(offsets):
             raise ValueError("PP2 window verify offsets do not match the agreed host rows")
@@ -292,20 +299,27 @@ class _PipelinePending:
         at += requests
         positions, owners, valid = (metadata[at + i * tokens:at + (i + 1) * tokens] for i in range(3))
         live_slots, sizes = set(), []
+        at += 3 * tokens
+        width = table.shape[1]
         for request, (start, end, slot) in enumerate(zip(offsets[:-1], offsets[1:], physical, strict=True)):
             if slot == self._slots and not any(valid[start:end]):
+                pages = ()
                 sizes.append(-1)
-                continue
-            position, count = positions[start], end - start
-            pages = self._target.pool.owned.get(slot, ())
-            if (not 0 <= slot < self._slots or slot in live_slots
-                    or not all(valid[start:end]) or any(owner != request for owner in owners[start:end])
-                    or not 0 <= position < position + count <= self._target.context
-                    or position + count > len(pages) * self._page_size
-                    or positions[start:end] != list(range(position, position + count))):
-                raise ValueError("PP2 window verify rows require distinct live slots and contiguous owned positions")
-            live_slots.add(slot)
-            sizes.append(count)
+            else:
+                position, count = positions[start], end - start
+                pages = self._target.pool.owned.get(slot, ())
+                if (not 0 <= slot < self._slots or slot in live_slots
+                        or not all(valid[start:end]) or any(owner != request for owner in owners[start:end])
+                        or not 0 <= position < position + count <= self._target.context
+                        or position + count > len(pages) * self._page_size
+                        or positions[start:end] != list(range(position, position + count))):
+                    raise ValueError("PP2 window verify rows require distinct live slots and contiguous owned positions")
+                live_slots.add(slot)
+                sizes.append(count)
+            first = at + request * width
+            row = metadata[first:first + width]
+            if len(pages) > width or row[:len(pages)] != list(pages) or any(page != -1 for page in row[len(pages):]):
+                raise ValueError("PP2 window verify page table does not match its stage-local slot owner")
         return step, tuple(sizes)
 
     def begin(self, step):
