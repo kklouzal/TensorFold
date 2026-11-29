@@ -1,8 +1,10 @@
 """DeepSeek-V4.1 device decode sampling: policy eligibility and control words (CPU)."""
 
+from random import Random
+
 import pytest
 
-pytest.importorskip("torch")
+torch = pytest.importorskip("torch")
 
 from tensorfold.engine.exact_sampling import Sampling
 from tensorfold.families.deepseek_v4.cuda import device_sampling as ds
@@ -33,3 +35,24 @@ def test_words_round_trip_seed_and_temperature():
         assert struct.unpack("<d", struct.pack("<q", inverse))[0] == 1.0 / 0.7
         num, den = (0.95).as_integer_ratio()
         assert (words[4] & 0xFFFFFFFF) | (words[5] << 32) == num and 1 << words[6] == den
+
+
+@pytest.mark.parametrize("rows", [0, 1, 12, 32])
+def test_policy_word_packing_matches_host_tensor_arithmetic(rows):
+    rng = Random(37)
+    words = [rng.randrange(-(1 << 31), 1 << 31) for _ in range(rows * ds.WORDS)]
+    if rows:
+        words[:ds.WORDS] = [-(1 << 31), -1, -1, (1 << 31) - 1, 0, 0, 0, 0, -(1 << 31)]
+    w = torch.tensor(words, dtype=torch.int64).view(rows, ds.WORDS)
+
+    def pair(i):
+        return (w[:, i] & 0xFFFFFFFF) | (w[:, i + 1] << 32)
+
+    expected = torch.stack((pair(0), pair(2), pair(4), w[:, 6], pair(7)), dim=1)
+    actual = torch.tensor(ds._policy_rows(words, rows), dtype=torch.int64).view(rows, 5)
+    assert torch.equal(actual, expected)
+
+
+def test_policy_word_packing_rejects_truncated_rows():
+    with pytest.raises(ValueError, match="word count"):
+        ds._policy_rows([0] * (ds.WORDS - 1), 1)

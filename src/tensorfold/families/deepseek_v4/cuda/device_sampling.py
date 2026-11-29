@@ -82,10 +82,26 @@ def row_words(sampling) -> list[int]:
             *_split(_bits(sampling.min_log))]
 
 
+def _join(low: int, high: int) -> int:
+    return (low & 0xFFFFFFFF) | (high << 32)
+
+
 def lane_noise(words) -> tuple[int, int]:
     """A row's (keyed seed, inverse temperature FP64 bits) as signed64, from its words (draft proposals)."""
-    pair = lambda i: _signed((words[i] & 0xFFFFFFFF) | (words[i + 1] << 32))
-    return pair(0), pair(2)
+    return _join(words[0], words[1]), _join(words[2], words[3])
+
+
+def _policy_rows(words, rows: int):
+    """Pack the signed int32 control words into the sampler's int64 row layout."""
+    if len(words) != rows * WORDS:
+        raise ValueError("device sampling policy word count differs from the row count")
+
+    packed = []
+    for start in range(0, len(words), WORDS):
+        seed_lo, seed_hi, inv_lo, inv_hi, p_lo, p_hi, shift, min_lo, min_hi = words[start:start + WORDS]
+        packed.append((_join(seed_lo, seed_hi), _join(inv_lo, inv_hi), _join(p_lo, p_hi), shift,
+                       _join(min_lo, min_hi)))
+    return packed
 
 
 BLOCK = 1024
@@ -293,10 +309,9 @@ class DeviceSampler:
     def words(self, words, rows: int):
         """Host words [rows * WORDS] -> the device policy int64 [rows, 5]: seed, inverse temperature FP64 bits,
         top_p numerator, its denominator's log2, min_log FP64 bits."""
-        w = torch.tensor(words, dtype=torch.int64).view(rows, WORDS)
-        pair = lambda i: (w[:, i] & 0xFFFFFFFF) | (w[:, i + 1] << 32)
-        packed = torch.stack([pair(0), pair(2), pair(4), w[:, 6], pair(7)], 1).contiguous()
-        return packed.pin_memory().to(self.device, non_blocking=True)
+        packed = _policy_rows(words, rows)
+        staging = torch.tensor(packed, dtype=torch.int64, pin_memory=True).view(rows, 5)
+        return staging.to(self.device, non_blocking=True)
 
     def sample(self, local, top, positions, policy):
         """local FP32 [rows, shard] (contiguous); top FP32 [rows] (global row maxima); positions int64 [rows] (the
