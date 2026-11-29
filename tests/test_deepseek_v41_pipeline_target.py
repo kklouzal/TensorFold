@@ -155,6 +155,7 @@ def test_pipeline_index_candidate_source_and_consumers_stay_with_stage_one(monke
     target._linear = lambda _value, weight: weight
     step = SimpleNamespace(positions=object(), valid=object(), token_req=object(), prefill=[], decode_index=None,
                            block_table=object())
+    hidden = torch.zeros(2, geometry.hidden, dtype=torch.float16)
     query = torch.zeros(2, 8 * 128, dtype=torch.float16)
     weights = torch.zeros(2, 8, dtype=torch.float16)
     shared, calls = {}, []
@@ -169,9 +170,39 @@ def test_pipeline_index_candidate_source_and_consumers_stay_with_stage_one(monke
     for layer in (14, 20, 24, 36):
         ly = SimpleNamespace(index=layer, ratio=2 if layer == 14 else 1, source=geometry.source_of(layer),
                              idx_wq_b=query, idx_proj=weights)
-        target._select(ly, None, None, step, None, shared)
+        target._select(ly, hidden, hidden, step, None, shared)
     assert calls[0] is None
     candidate_rows, block, publish = calls[1]
     assert publish and block == 8 and candidate_rows.shape == (2, 2048)
     assert all(rows is candidate_rows and b == block and not pub for rows, b, pub in calls[2:])
     assert "index_candidates" not in shared
+
+
+def test_packed_index_reduce_receives_initialized_causal_tails(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
+
+    query = torch.empty(2, 8, 128, dtype=torch.float16)
+    weights = torch.empty(2, 8, dtype=torch.float16)
+    positions = torch.tensor([1, 7])
+    step = SimpleNamespace(prefill=[], decode_index=None, valid=torch.tensor([True, False]), token_req=None)
+
+    def score(*args, out, **kwargs):
+        out[0, :2] = torch.tensor([-3.0, 8.0], dtype=out.dtype)
+
+    def reduce(scores):
+        assert scores.dtype == torch.float32 and scores.shape == (2, 512)
+        assert scores[0, :2].tolist() == [-3.0, 8.0]
+        assert not torch.count_nonzero(scores[0, 2:]) and not torch.count_nonzero(scores[1])
+        return scores
+
+    empty = torch.empty
+
+    def allocate_with_poison(*shape, **kwargs):
+        out = empty(*shape, **kwargs)
+        return out.fill_(float("nan")) if out.shape == (2, 512) and out.dtype == torch.float32 else out
+
+    monkeypatch.setattr(torch, "empty", allocate_with_poison)
+    monkeypatch.setattr(mu_packed, "index_scores", score)
+    monkeypatch.setattr(mu_packed, "_topk", lambda *_args: None)
+    mu_packed.select_positions(query, weights, positions, step, None, None, layout=None, source=20,
+                               ratio=1, width=512, all_reduce=reduce, score_dtype=torch.float32)
