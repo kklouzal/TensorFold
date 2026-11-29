@@ -109,7 +109,7 @@ def test_cohort_receipts_preserve_the_real_output_ring_lease_through_its_fence()
     expected = {layer: target.pool.rings[layer].clone() for layer in layers}
     waiting, ready = Event(), Event()
     rollback._event = SimpleNamespace(record=lambda _: None, query=ready.is_set)
-    rollback.begin(step)
+    step = rollback.begin(step)
     for layer in layers:
         rollback.backup_ring(layer, step)
         target.pool.rings[layer][1, [RING - 1, 0, 1]] = layer + 120
