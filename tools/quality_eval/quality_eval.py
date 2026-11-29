@@ -285,7 +285,9 @@ def cachecheck(args) -> None:
         cached = _score_rows(args.url, doc, args.top, args.model, True)
         cold = _score_rows(args.url, doc, args.top, args.model, False)
         n = int(cached.get("cached_tokens") or 0)
-        expected = {"extend": len(prime) - 1, "repeat": len(doc["prompt"]),
+        # extend: the prime's exact end resumes one row early with its last token as ``next``, so a prompt that
+        # continues it reuses every prime row
+        expected = {"extend": len(prime), "repeat": len(doc["prompt"]),
                     "reply": expected_reply}.get(args.mode, doc.get("cached"))
         if args.align and args.mode == "extend":
             expected = expected // args.align * args.align
