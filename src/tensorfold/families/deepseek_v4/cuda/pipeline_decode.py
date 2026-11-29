@@ -65,18 +65,17 @@ def _choose(local, rows, group):
     greedy, sampled = [], []
     for i, row in enumerate(rows):
         (greedy if row.sampling is None or row.sampling.temperature <= 0 else sampled).append(i)
-    compact = group.gather_rank_major(compact_packet(local[greedy], rank)) if greedy else None
-    complete = group.gather(local[sampled]) if sampled else None
+    compact = group.gather_rank_major(compact_packet(local[greedy] if sampled else local, rank)) if greedy else None
+    complete = group.gather(local[sampled] if greedy else local) if sampled else None
     if rank:
         return None                 # The enclosing eager transport fences every submitted operation.
     choices = [None] * len(rows)
     if greedy:
         host = compact.cpu()
-        maxima = host[:, :, 0].max(dim=0).values.tolist()
-        for i, (token, error), score in zip(greedy, greedy_tokens(host, len(greedy)), maxima, strict=True):
+        for index, (i, (token, error)) in enumerate(zip(greedy, greedy_tokens(host, len(greedy)), strict=True)):
             if error is not None:
                 raise error
-            choices[i] = DecodeChoice(token, score)
+            choices[i] = DecodeChoice(token, float(host[token // local.shape[1], index, 0]))
     for index, i in enumerate(sampled):
         row = rows[i]
         token, = sample_rows(complete[index:index + 1], (row.position,), row.sampling)

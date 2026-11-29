@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from math import copysign
 from threading import Condition, Event
 from types import SimpleNamespace
 
@@ -79,7 +80,7 @@ def test_stage_one_reuses_greedy_ties_and_sampling_position(monkeypatch):
     assert calls == [((77,), ROWS[1].sampling)]
 
 
-def test_greedy_refuses_invalid_shard_before_returning_token():
+def test_greedy_refuses_invalid_shards_and_preserves_chosen_score_bits():
     for value, message in ((float("nan"), "NaN"), (float("inf"), "positive infinity"),
                            (float("-inf"), "one finite score")):
         full = torch.full((1, 8), value, dtype=torch.float32)
@@ -87,6 +88,10 @@ def test_greedy_refuses_invalid_shard_before_returning_token():
         collectives = SimpleNamespace(world=SimpleNamespace(rank=0), gather_rank_major=lambda _: all_parts)
         with pytest.raises(ValueError, match=message):
             decode._choose(full[:, :2], ROWS[:1], collectives)
+    parts = torch.tensor([[[-0.0, 0.0, 0.0]], [[0.0, 2.0, 0.0]], [[0.0, 4.0, 0.0]], [[0.0, 6.0, 0.0]]])
+    collectives = SimpleNamespace(world=SimpleNamespace(rank=0), gather_rank_major=lambda _: parts)
+    choice, = decode._choose(torch.zeros(1, 2), ROWS[:1], collectives)
+    assert choice.token == 0 and copysign(1.0, choice.score) == -1.0
 
 
 def test_agreed_bytes_bind_scored_locations_and_sampling_controls():
