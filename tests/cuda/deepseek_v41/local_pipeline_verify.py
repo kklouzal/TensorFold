@@ -123,7 +123,21 @@ def donor_step(rank, out, role, target, stage, world, frame, progress, fence):
     return _record(out, role, rank, frame, wire, values)
 
 
-def speculative_step(rank, out, target, stage, world, frame, progress, fence, owners, namespace, keep):
+def emitted_counts(frame, emitted):
+    if type(emitted) is not tuple or len(emitted) != len(frame.entries):
+        raise ValueError("PP2 verdict must name each verified request in order")
+    start, keep = 0, []
+    for (_, _, count), tokens in zip(frame.entries, emitted, strict=True):
+        if (type(tokens) is not tuple or not 0 < len(tokens) <= count
+                or any(type(token) is not int or not 0 <= token < actor.VOCAB for token in tokens)
+                or tokens[:-1] != frame.ids[start + 1:start + len(tokens)]):
+            raise ValueError("PP2 verdict may keep only the anchor and matching proposal prefix")
+        start += count
+        keep.append(len(tokens))
+    return tuple(keep)
+
+
+def speculative_step(rank, out, target, stage, world, frame, progress, fence, owners, namespace, keep, *, verdict=None):
     import torch
     from tensorfold.families.deepseek_v4.cuda.pipeline_commit import PipelineCommit, PipelineVerifyFrame
     from tensorfold.families.deepseek_v4.cuda.pipeline_transport import PipelineTransport
@@ -131,7 +145,8 @@ def speculative_step(rank, out, target, stage, world, frame, progress, fence, ow
 
     frame_bytes = actor.logical_frame(frame)
     inputs = tuple((slot, count) for slot, _, count in frame.entries)
-    decisions = tuple((slot, count) for (slot, _), count in zip(inputs, keep, strict=True))
+    if (keep is None) == (verdict is None):
+        raise ValueError("supply either forced keeps or a private target verdict")
     width = inputs[0][1]
     owner = PipelineInputSpeculation(target) if stage.owns_input else PipelineWindowRollback(target)
     owners["speculation"] = owner
@@ -163,6 +178,11 @@ def speculative_step(rank, out, target, stage, world, frame, progress, fence, ow
     proposed = _window(target)
     if temporal_state(target) != previous:
         raise ValueError("packed PP2 verify changed committed Engram/C2 state before acceptance")
+    emitted = None
+    if verdict is not None:
+        emitted = verdict(logits)
+        keep = emitted_counts(frame, emitted)
+    decisions = tuple((slot, count) for (slot, _), count in zip(inputs, keep, strict=True))
     commit.prepare(PipelineVerifyFrame(0, frame_bytes, inputs), **commit_callbacks(owner, world))
     receipt = commit.commit(0, decisions if rank == 0 else None)
     if (receipt.sequence, receipt.decisions) != (0, decisions) or not owner.retire():
@@ -179,9 +199,11 @@ def speculative_step(rank, out, target, stage, world, frame, progress, fence, ow
     for kind in ("transport", "commit", "speculation"):
         del owners[kind]
     fence.wait()
-    return (_record(out, ROLES[0], rank, frame, wire, logits),
-            {"sequence": receipt.sequence, "decisions": decisions, "changed_rejected_bytes": changed,
-             "exact_window_restore": True, "temporal": current})
+    restored = {"sequence": receipt.sequence, "decisions": decisions, "changed_rejected_bytes": changed,
+                "exact_window_restore": True, "temporal": current}
+    if emitted is not None:
+        restored["emitted"] = emitted
+    return _record(out, ROLES[0], rank, frame, wire, logits), restored
 
 
 def worker(rank, model, degree, out, plan, keep, port, fence, namespace):
@@ -331,8 +353,14 @@ def compare(out, plan, keep, degree):
         history = temporal["history"]
         valid_history = (type(history) is str and fullmatch(r"[0-9a-f]{64}", history) is not None
                          if rank < 4 else history is None)
-        c2_committed = {layer: [PREFIX_ROWS + count for count in keep] for layer, ratio in sources.items() if ratio == 2}
-        if (restore["sequence"] != 0 or restore["decisions"] != [[slot, n] for slot, n in enumerate(keep)]
+        progress = [0, 0]
+        for slot, position, count in prompt.entries:
+            progress[slot] = position + count
+        expected_decisions = [[slot, n] for (slot, _, _), n in zip(packed.entries, keep, strict=True)]
+        for slot, count in expected_decisions:
+            progress[slot] += count
+        c2_committed = {layer: progress for layer, ratio in sources.items() if ratio == 2}
+        if (restore["sequence"] != 0 or restore["decisions"] != expected_decisions
                 or restore["exact_window_restore"] is not True or type(restore["changed_rejected_bytes"]) is not int
                 or restore["changed_rejected_bytes"] <= 0 or not valid_history or history != replay["history"]
                 or temporal["c2_committed"] != c2_committed or replay["c2_committed"] != c2_committed):
