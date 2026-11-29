@@ -208,6 +208,16 @@ anchor per stream. Excess streams decode ordinarily in that turn. For the
 D0 control, omit `--dspark-fixed-depth`, `--drafter`, and `--mtp-drafts` and
 use `--no-drafts`. The fixed-depth settings are experimental.
 
+The private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` setting (1–32)
+tests switching to ordinary scheduling at `N` admitted requests, counting
+prompt fills and decoding requests whose clients are still present. At the
+threshold it uses the ordinary prefill/decode scheduler, including graph
+run-ahead where eligible. Below the threshold it uses the configured DSpark
+depth policy. The drafter and its memory remain resident. Test runs can check
+`dspark.bypass_width`, `dspark.bypass_rounds` and
+`dspark.verify_rounds_by_active` in `/v1/stats`. This candidate requires
+an explicit setting and awaits native comparison.
+
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`
 lists, for each vector width, how many streams kept exactly k of their drafts

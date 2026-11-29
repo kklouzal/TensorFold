@@ -21,6 +21,7 @@ import array
 import os
 import struct
 import time
+from itertools import chain
 from pathlib import Path
 from typing import Any, Callable
 
@@ -82,6 +83,15 @@ H64_128K_GRAPH_KEYS = (
 H64_128K_GRAPH_BYTES = 1536 << 20
 TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the Decoder's group plans and costs
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
+
+
+def _experiment_draft_bypass_width():
+    value = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
+    if value is None:
+        return None
+    if value not in map(str, range(1, MAX_STREAMS + 1)):
+        raise ValueError(f"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH must be an integer from 1 to {MAX_STREAMS}")
+    return int(value)
 
 
 def draft_blockers(s, history=False) -> tuple[str, ...]:
@@ -153,6 +163,9 @@ class DS41Engine:
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
+        draft_bypass_width = _experiment_draft_bypass_width() if rank == 0 else None
+        if draft_bypass_width is not None and (not serve or not rotorquant or draft_root is None):
+            raise ValueError("experimental DeepSeek DSpark draft bypass requires RotorQuant Q4 CUDA serving with DSpark")
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
@@ -177,7 +190,7 @@ class DS41Engine:
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
-                       kv_persist_max_bytes=kv_persist_max_bytes)
+                       kv_persist_max_bytes=kv_persist_max_bytes, draft_bypass_width=draft_bypass_width)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -196,7 +209,7 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
-                    kv_persist_dir, kv_persist_max_bytes, startup):
+                    kv_persist_dir, kv_persist_max_bytes, draft_bypass_width, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -697,7 +710,12 @@ class DS41Engine:
             from tensorfold.token_metadata import load_tokenizer
             from ..prompts_v41 import message_points
             self.points = message_points(load_tokenizer(model_dir).token_to_id)
-            self.decoder = FixedDraftDecoder(self) if self._draft_verify is not None else Decoder(self)
+            if draft_bypass_width is not None:
+                self.decoder = LoadAdaptiveDraftDecoder(self, draft_bypass_width)
+                print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental ordinary rounds at admitted width "
+                      f"{draft_bypass_width} or higher", flush=True)
+            else:
+                self.decoder = FixedDraftDecoder(self) if self._draft_verify is not None else Decoder(self)
             # Requests beyond --parallel wait in the scheduler's queue; --queue-timeout-s bounds that wait (503 after).
             options = {}
             if self.expert_live is not None:
@@ -2492,3 +2510,26 @@ class FixedDraftDecoder(Decoder):
             if s.done:
                 finished.append(s)
         return finished
+
+
+class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
+    """Use the ordinary scheduler for a loaded cohort while retaining its DSpark state."""
+
+    def __init__(self, engine, bypass_width):
+        super().__init__(engine)
+        self.draft_bypass_width = bypass_width
+        self.draft_bypass_rounds = 0
+
+    def round(self):
+        # Filling includes the paused/finishing prompt, so a cold wave uses ordinary scheduling
+        # from admission. The scheduler owns both collections, with no pending verify across turns.
+        if self.live() >= self.draft_bypass_width:
+            width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
+                        for s in chain(self.streams.values(), self.filling))
+            if width >= self.draft_bypass_width:
+                # _launch still marks draft windows stale. Run-ahead uses those same lanes.
+                done = Decoder.round(self)
+                self.draft_bypass_rounds += 1
+                return done
+        # The fixed scheduler collects any ordinary replay before restarting windows and verifying.
+        return super().round()

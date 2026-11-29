@@ -715,6 +715,167 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
     assert calls[-2:] == [("verify-and-commit", 3), ("one-prompt-group", 3)]
 
 
+@pytest.mark.parametrize(("sampled", "commit_fails"), [(False, False), (True, False), (False, True)])
+def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifying(
+        monkeypatch, sampled, commit_fails):
+    from threading import Event
+
+    from tensorfold.cuda import cohort
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.engine.exact_sampling import Sampling
+    from tensorfold.families.deepseek_v4.cuda.engine import (
+        F_AHEAD, F_COMPACT, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH, OP_DRAFT_WINDOW,
+        LoadAdaptiveDraftDecoder,
+    )
+    from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts
+
+    calls = []
+    decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
+    decoder._broken = decoder.inflight = decoder.ahead = decoder.finishing = decoder.split = None
+    decoder._draft_round_ms = None
+    decoder.eos, decoder.decode_math = (99,), 0
+    decoder.flip, decoder.rounds = 0, RoundCosts()
+    decoder.draft_bypass_width, decoder.draft_bypass_rounds = 3, 0
+    decoder.verify_rounds_by_active = [0, 0]
+    decoder.accepted_by_active = [[], [0] * 6]
+    decoder.events = [
+        (SimpleNamespace(record=lambda: None, elapsed_time=lambda _event: 10),
+         SimpleNamespace(record=lambda: None, synchronize=lambda: calls.append("drain")))
+        for _ in range(2)
+    ]
+
+    def stream(slot, anchor, *, cancel=None):
+        policy = Sampling(4 + slot, temperature=1.0, top_k=0, top_p=0.95) if sampled else None
+        s = Stream([1] * 12, 30, sampling=policy, sid=slot, out=[anchor], cancel=cancel,
+                   emit=lambda values: calls.append(("emit", slot, tuple(values))))
+        s.slot, s.forced, s.draft_seed, s.draft_stale = slot, None, True, False
+        return s
+
+    first, second, prompt = stream(0, 10), stream(1, 30), stream(2, 50, cancel=Event())
+    decoder.streams, decoder.filling = {0: first}, []
+    owner = SimpleNamespace(head=_RING_HEAD, bucket=1, depth=5, depth_for=lambda n: 5, next_sequence=0,
+                            pending=None)
+    last = []
+
+    def packet(tokens):
+        # Keyed decisions deliberately differ from the compact packet's argmax.
+        return torch.tensor([[[1, 95 if sampled else token, 0] for token in tokens]], dtype=torch.float32)
+
+    def step(entries, ids, rows, flags, sample):
+        assert owner.pending is None and rows == list(range(len(entries)))
+        assert bool(sample) == sampled
+        if flags & F_AHEAD:
+            assert flags == F_AHEAD | F_COMPACT and ids == [0, 0]
+            ids = last[:]
+            calls.append(("ahead", tuple(entries), tuple(ids)))
+        else:
+            assert flags == F_COMPACT
+            calls.append(("ordinary", tuple(entries), tuple(ids)))
+        last[:] = [token + 1 for token in ids]
+        return packet(last), None, torch.tensor(last) if sampled else None
+
+    failed = RuntimeError("missing all-rank commit acknowledgment")
+
+    def announce(op, sequence, count=0, full=0, draw=0, ids=()):
+        ids = tuple(ids)
+        if op == OP_DRAFT_WINDOW:
+            assert owner.pending is None and sequence == 1
+            calls.append(("window", ids))
+            return None
+        if op == OP_DRAFT_VERIFY_BATCH:
+            assert owner.pending is None and sequence == owner.next_sequence
+            assert count == 1 and full == 0 and draw == int(sampled) and ids[0] == first.slot
+            owner.pending = sequence
+            calls.append(("verify", sequence, ids[:3]))
+            target = list(range(ids[2] + 1, ids[2] + 7))
+            return SimpleNamespace(compact=packet(target), drafts=torch.tensor([[90, 91, 92, 93, 94]]),
+                                   sampled=torch.tensor(target) if sampled else None)
+        assert op == OP_DRAFT_COMMIT_BATCH and owner.pending == sequence and ids == (first.slot, 1)
+        calls.append(("commit", sequence))
+        if commit_fails and sequence == 1:
+            raise failed
+        owner.pending = None
+        owner.next_sequence += 1
+        return None
+
+    def fill():
+        assert owner.pending is None
+        decoder.split = (prompt, (), 8)
+        calls.append("prompt group")
+        return []
+
+    decoder.e = SimpleNamespace(graphs=SimpleNamespace(sizes=(1, 2)), _draft_verify=owner, announce=announce,
+                                step=step, context=64, target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})))
+    decoder._fill = fill
+    monkeypatch.setattr(cohort, "notify_failure", lambda: calls.append("retire cohort"))
+    assert decoder.round() == []
+    assert calls == [("verify", 0, (0, 12, 10)), ("commit", 0), ("emit", 0, (11,))]
+
+    # Two decoding requests plus a filling request are enough to bypass. The paused
+    # prompt is carried into the resumed draft turn and owns a different slot.
+    decoder.streams[1] = second
+    decoder.filling.append(prompt)
+    calls.clear()
+    assert decoder.round() == []
+    assert decoder.round() == []
+    assert calls == [("ordinary", ((0, 13, 1), (1, 12, 1)), (11, 30)), "prompt group",
+                     ("ahead", ((0, 14, 1), (1, 13, 1)), (12, 31)), "drain",
+                     ("emit", 0, (12,)), ("emit", 1, (31,)), "prompt group"]
+    assert first.draft_stale and second.draft_stale and decoder.draft_bypass_rounds == 2
+    second.done = True  # A client-side stop retired its lane after the ahead replay launched.
+    calls.clear()
+    expected = ["drain", ("emit", 0, (13,)), ("window", (0, 15)), ("verify", 1, (0, 15, 13)), ("commit", 1)]
+    if commit_fails:
+        with pytest.raises(RuntimeError, match="missing all-rank commit acknowledgment"):
+            decoder.round()
+        assert calls == expected + ["retire cohort"]
+        assert first.out == [10, 11, 12, 13] and first.fed == 15 and owner.pending == 1
+        with pytest.raises(RuntimeError, match="out of step") as broken:
+            decoder.round()
+        assert broken.value.__cause__ is failed and calls == expected + ["retire cohort"]
+    else:
+        assert decoder.round() == []
+        assert calls == expected + [("emit", 0, (14,)), "prompt group"]
+        assert first.out == [10, 11, 12, 13, 14] and first.fed == 16 and not first.draft_stale
+        assert owner.pending is None and decoder.verify_rounds_by_active == [0, 2]
+    assert second.out == [30, 31] and decoder.draft_bypass_rounds == 2
+
+
+def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
+    from threading import Event
+
+    from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder, LoadAdaptiveDraftDecoder
+
+    cancelled = Event()
+    cancelled.set()
+    decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
+    decoder.draft_bypass_width, decoder.draft_bypass_rounds = 2, 0
+    decoder.streams = {0: SimpleNamespace(done=False, cancel=None)}
+    decoder.filling = [SimpleNamespace(done=False, cancel=cancelled)]
+    monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
+    monkeypatch.setattr(FixedDraftDecoder, "round", lambda self: ["draft"])
+    assert decoder.round() == ["draft"] and decoder.draft_bypass_rounds == 0
+    cancelled.clear()
+    assert decoder.round() == ["ordinary"] and decoder.draft_bypass_rounds == 1
+
+
+@pytest.mark.parametrize(("value", "width"), [(None, None), ("1", 1), ("32", 32), ("33", -1), ("0", -1),
+                                              ("", -1), ("7.0", -1)])
+def test_experimental_draft_bypass_width_environment(monkeypatch, value, width):
+    from tensorfold.families.deepseek_v4.cuda.engine import _experiment_draft_bypass_width
+
+    key = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"
+    if value is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, value)
+    if width == -1:
+        with pytest.raises(ValueError, match="must be an integer from 1 to 32"):
+            _experiment_draft_bypass_width()
+    else:
+        assert _experiment_draft_bypass_width() == width
+
+
 def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
 

@@ -1681,6 +1681,8 @@ measured 85.0 tok/s at 4K and 77.7 at 1M context (base 83.8 and 64.7), and
 single-row decode measured 62.0 tok/s at 1M. Strict-tool requests no longer
 take the host sampling path while their grammar is idle; one measured 30.7 to
 112.5 tok/s. See the [DeepSeek recipe](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context).
+The recipe also records a private DSpark scheduler comparison setting with
+native qualification pending.
 
 The SM70 target follows the checkpoint's hierarchical decoder indexer.
 Layer 20 publishes candidate blocks for later reindexing layers. Source

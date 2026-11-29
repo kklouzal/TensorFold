@@ -338,8 +338,13 @@ def test_dspark_stats_include_committed_rounds_by_active_count(tmp_path):
     assert reading["dspark"]["verify_rounds_by_active"] == {"1": 9, "2": 6, "3": 3}
     assert stats.snapshot(app)["dspark"]["verify_rounds_by_active"]["3"] == 4
     assert "accepted_by_active" not in reading["dspark"]
+    assert "bypass_width" not in reading["dspark"] and "bypass_rounds" not in reading["dspark"]
     app.engine.scheduler.decoder.accepted_by_active = [[], [1, 0, 2, 0, 0, 5], [0, 1, 0, 0, 3]]
     assert stats.snapshot(app)["dspark"]["accepted_by_active"] == {"1": [1, 0, 2, 0, 0, 5], "2": [0, 1, 0, 0, 3]}
+    decoder = app.engine.scheduler.decoder
+    decoder.draft_bypass_width, decoder.draft_bypass_rounds = 8, 2
+    bypass = stats.snapshot(app)["dspark"]
+    assert bypass["bypass_width"] == 8 and bypass["bypass_rounds"] == 2
 
 
 def test_a_concurrent_engine_s_load_memory_and_prefix_cache(tmp_path):
