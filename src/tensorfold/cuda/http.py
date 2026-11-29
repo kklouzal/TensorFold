@@ -463,7 +463,7 @@ def make_handler(app: App):
     return handler(json_output.bind_handler(Handler, app), app)
 
 
-def _drain(server: Server, drain_s: float, finished: threading.Event) -> None:
+def _drain(server: Server, drain_s: float) -> None:
     """Wait for admitted generation to finish or the deadline, abort the rest, then stop serving."""
 
     try:
@@ -481,7 +481,6 @@ def _drain(server: Server, drain_s: float, finished: threading.Event) -> None:
             print(f"[tensorfold] drain deadline: aborted {aborted} generation request(s)", flush=True)
         else:
             print(f"[tensorfold] drained in {time.monotonic() - at:.1f}s", flush=True)
-        finished.set()
     finally:
         server.shutdown()
 
@@ -495,7 +494,6 @@ def serve(app: App, host: str, port: int, *, server: Server | None = None, drain
     if isinstance(drain_s, bool) or not isinstance(drain_s, (int, float)) or not math.isfinite(drain_s) or drain_s < 0:
         raise ValueError("the shutdown drain must be a finite nonnegative number of seconds")
     drainer: list[threading.Thread] = []
-    drained = threading.Event()
 
     def _terminate(signum: int, frame: Any) -> None:
         owner = server
@@ -503,7 +501,7 @@ def serve(app: App, host: str, port: int, *, server: Server | None = None, drain
             raise KeyboardInterrupt                 # a second signal (or no drain support): close now
         owner.drain_deadline = time.monotonic() + drain_s
         owner.draining.set()
-        drainer.append(threading.Thread(target=_drain, args=(owner, drain_s, drained),
+        drainer.append(threading.Thread(target=_drain, args=(owner, drain_s),
                                         name="tensorfold-drain", daemon=True))
         drainer[0].start()
 
@@ -517,11 +515,6 @@ def serve(app: App, host: str, port: int, *, server: Server | None = None, drain
         auth = getattr(app, "auth", None)
         with auth.signals() if auth is not None else nullcontext():
             server.serve_forever()
-        if drained.is_set():
-            # Persistence hook point (e.g. KV caches) after a completed drain, before the close path.
-            before_close = getattr(getattr(app, "engine", None), "before_close", None)
-            if before_close is not None:
-                before_close()
     except KeyboardInterrupt:
         pass
     except BaseException as error:

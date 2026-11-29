@@ -101,6 +101,8 @@ def test_tp_launcher_wires_rank_channel_and_restores_process_policy(monkeypatch)
     assert captured["options"]["grace"] == 60.0              # default 45 s rank-0 drain + 15 s close margin
     assert module.main(["--gpus", "0,1", "--", "model", "--shutdown-drain-s=100"]) == 19
     assert captured["options"]["grace"] == 115.0
+    assert module.main(["--gpus", "0,1", "--", "model", "--kv-persist-dir", "/kv"]) == 19
+    assert captured["options"]["grace"] == 150.0             # + 90 s for the KV image write
     assert [signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)] == before
     with pytest.raises(OSError):
         os.fstat(captured["options"]["pass_fds"][0])

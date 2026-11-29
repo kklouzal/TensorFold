@@ -470,6 +470,9 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         options["kv_short_window"] = args.kv_short_window
     if getattr(args, "prefix_host_bytes", None) is not None:
         options["prefix_host_bytes"] = args.prefix_host_bytes
+    for name in ("kv_persist_dir", "kv_persist_max_bytes"):
+        if (value := getattr(args, name, None)) is not None:
+            options[name] = value
     if getattr(args, "serving_profile_root", None) is not None:
         options["serving_profile_root"] = args.serving_profile_root
     if getattr(args, "execution_profile_manifest", None) is not None:

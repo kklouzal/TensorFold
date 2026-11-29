@@ -80,7 +80,10 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
                 parser.error("--shutdown-drain-s takes a number of seconds")
             if not math.isfinite(drain) or drain < 0:
                 parser.error("--shutdown-drain-s must be finite and nonnegative")
-    grace = max(_retirement_grace, drain + 15.0)
+    # --kv-persist-dir writes the retained KV image after the drain, inside close. 90 s covers the estimated
+    # 11-27 s for a worst-case ~6.7 GB/rank image on NVMe with margin; provisional until measured on the host.
+    persist = 90.0 if any(option.partition("=")[0] == "--kv-persist-dir" for option in tail) else 0.0
+    grace = max(_retirement_grace, drain + 15.0 + persist)
     try:
         commands, environments = [], []
         for rank in [*range(1, len(devices)), 0]:

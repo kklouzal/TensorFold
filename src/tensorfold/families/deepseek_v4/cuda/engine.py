@@ -113,6 +113,7 @@ class DS41Engine:
                  no_expert_balance: bool = False,
                  kv_full_windows: str | None = None,
                  draft_root: Path | None = None, draft_depth: int | None = None,
+                 kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None,
                  **_options) -> None:
         from .. import ROTOR_KV_DTYPE
 
@@ -154,7 +155,8 @@ class DS41Engine:
                        expert_balance_sample_every=expert_balance_sample_every,
                        expert_balance_half_life=expert_balance_half_life, expert_balance_live=expert_balance_live,
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
-                       draft_root=draft_root, draft_depth=draft_depth)
+                       draft_root=draft_root, draft_depth=draft_depth, kv_persist_dir=kv_persist_dir,
+                       kv_persist_max_bytes=kv_persist_max_bytes)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -172,7 +174,8 @@ class DS41Engine:
                     serve, queue_timeout_s, graphs, keep_slots, prefix_host_bytes, vision, vision_urls,
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
-                    w576_fp32, sp_fp32, full_windows_auto, draft_root, draft_depth, startup):
+                    w576_fp32, sp_fp32, full_windows_auto, draft_root, draft_depth, kv_persist_dir,
+                    kv_persist_max_bytes, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -359,6 +362,18 @@ class DS41Engine:
                 placement_options.pop("expert_placement", None)
             else:
                 placement_options["expert_placement"] = active_placement
+        # The persisted KV image's identity (kv_persist): the checkpoint and the expert placement the KV was computed
+        # under (a placement change retires every prefix: PrefixOwner.retire_placement_prefixes).
+        if bind_files:
+            self._kv_checkpoint = checkpoint
+        else:
+            from .expert_placement import placement_identity
+            files = [(str(resolve(p).resolve()), os.stat(resolve(p)).st_size, os.stat(resolve(p)).st_mtime_ns)
+                     for p in (entry, engram_file)]
+            self._kv_checkpoint = placement_identity(files, raw)
+        self._kv_dspark = draft_root is not None
+        self._kv_placement = placement_options.get("expert_placement") or tuple(
+            tuple(range(g.experts)) for _ in range(g.layers))
         layers = range(min(smoke, g.layers)) if smoke > 0 else None
         self.engram = None
         mapping = None
@@ -451,16 +466,10 @@ class DS41Engine:
                       f"sha256 {'matches' if digest == V.BIAS_VL_SHA256 else 'DIFFERS from'} upstream's", flush=True)
         with clock.phase("barrier"):
             self._barrier()
-        # The host tier's pinned slab (Gemma 4 SM70 sizing, on by default) pins on its own thread from here (every
-        # rank's Engram registration is done: pinning while the Engram table registers slowed m-pf1's registration
-        # 4x) until before the graph capture.
-        slab_started = time.perf_counter()
-        if experiment:
-            slab = HostSlab(self.comm, rank, tp, prefix_host_bytes, required_per_rank=2 << 30, startup=startup)
-        elif full_windows_auto:
-            slab = HostSlab(self.comm, rank, tp, prefix_host_bytes, startup=startup)
-        else:
-            slab = HostSlab(self.comm, rank, tp, prefix_host_bytes)
+        # The host tier's capacity (Gemma 4 SM70 sizing, on by default); its arena pins chunks on demand at runtime
+        # (prefix.HostArena), so startup pins nothing unless a persisted KV image is restored.
+        slab = HostSlab(self.comm, rank, tp, prefix_host_bytes,
+                        required_per_rank=2 << 30 if experiment else None)
         # The lattice prefill experts' persistent canonical-bank workspace exists before the KV pool is
         # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
@@ -572,15 +581,24 @@ class DS41Engine:
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
         self._warm()
-        with clock.phase("slab-join"):
-            self.host_per_rank, self.host_slab = slab.finish()
-            if experiment or full_windows_auto:
-                startup.retire_slab()
-        clock.add("slab", slab_started, time.perf_counter() - slab_started)
+        self.host_per_rank, self.host_slab = slab.finish()
         self.prefix.slab = self.host_slab
+        self.prefix.gather = self._gather_ints
+        self.kv_restored = None
+        self._kv_persist = None
+        if kv_persist_dir is not None:
+            # Before any graph capture: restoring pins arena chunks (no pinned allocation during a capture).
+            from .kv_persist import Persist, restore
+            if not self.host_per_rank or not serve:
+                raise ValueError("--kv-persist-dir requires serving with the host prefix tier (--prefix-host-bytes)")
+            limit = self.host_per_rank if kv_persist_max_bytes is None else min(kv_persist_max_bytes, self.host_per_rank)
+            self._kv_persist = self.prefix.persist = Persist(kv_persist_dir, self._kv_identity(), rank, tp, limit)
+            with clock.phase("kv-restore"):
+                self.kv_restored = restore(self._kv_persist, self.prefix, self._gather_ints)
         if rank == 0:
-            print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier {self.host_per_rank >> 20} MiB/rank pinned "
-                  f"(beside the warm-up: {time.perf_counter() - slab_started:.1f} s)", flush=True)
+            print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier up to {self.host_per_rank >> 20} MiB/rank, "
+                  f"pinned on demand ({self.host_slab.pinned >> 20 if self.host_slab is not None else 0} MiB now)",
+                  flush=True)
         # Decode forwards replay startup CUDA graphs (every rank, same order, no control frames; never lazily).
         # The Engram lookup trace (rank 0) reads ids on the host every forward, so tracing keeps the eager decode;
         # every rank decides from the same environment (all ranks capture, or none).
@@ -1431,8 +1449,50 @@ class DS41Engine:
             self.announce(OP_DETACH, slot)
         return out
 
-    def before_close(self) -> None:
-        """Hook after a completed graceful shutdown drain, before ``close`` (rank 0 only); nothing persists yet."""
+    def _gather_ints(self, values):
+        """One collective (every rank, same order): this rank's ints -> every rank's."""
+        import torch
+        mine = torch.tensor(list(values), dtype=torch.int64, device="cuda")
+        every = torch.empty(self.world * mine.numel(), dtype=torch.int64, device="cuda")
+        self.comm.all_gather(mine, every)
+        return [row.tolist() for row in every.view(self.world, -1)]
+
+    def _kv_identity(self) -> dict:
+        """What a persisted KV image must match (kv_persist): checkpoint, KV format and geometry, TP/ETP, C2 sources,
+        Engram, DSpark and the active expert placement."""
+        from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
+        from .kv_persist import placement_digest
+        layout, target = self.target.pool.layout, self.target
+        live = getattr(self, "expert_live", None)
+        placement = live.placement if live is not None else self._kv_placement
+        return {"checkpoint": self._kv_checkpoint, "kv_dtype": self.model_kv_dtype, "tp": self.world,
+                "etp": self.expert_tensor_parallel_size, "context": self.context, "page_bytes": layout.page_bytes,
+                "block_size": layout.block_size, "compressed_row_bytes": layout.compressed_row_bytes,
+                "regions": {str(k): list(v) for k, v in sorted(layout.regions.items())},
+                "snapshot_raw": self.prefix.raw, "snapshot_bytes": self.prefix.snap_bytes,
+                "c2": sorted(target.c2), "engram": [list(self.geometry.engram_layers),
+                                                    int(target.hash_state.history.shape[-1]),
+                                                    int(target.hash_state.max_context)],
+                "dspark": self._kv_dspark, "block_bytes": BLOCK_BYTES,
+                "placement": placement_digest(placement)}
+
+    def before_close(self) -> bool:
+        """Rank 0, after the scheduler stopped and before the ranks stop: persist the retained prefix KV
+        (``--kv-persist-dir``; kv_persist). Returns whether an image was published."""
+        persist, decoder = getattr(self, "_kv_persist", None), getattr(self, "decoder", None)   # a partial startup
+        if persist is None or decoder is None:
+            return False
+        if (decoder.broken is not None or self.pipes.broken or decoder.inflight is not None
+                or decoder.split is not None):
+            print("[tensorfold] DeepSeek-V4.1 SM70: KV image not persisted (the decoder is not idle)", flush=True)
+            return False
+        persist.set_identity(self._kv_identity())          # a live placement change since startup counts
+        started = time.perf_counter()
+        published = decoder.persist_prefixes(persist)
+        if published:
+            print(f"[tensorfold] DeepSeek-V4.1 SM70: KV image persisted in {time.perf_counter() - started:.1f} s",
+                  flush=True)
+        return published
 
     def close(self) -> None:
         import torch
@@ -1468,6 +1528,10 @@ class DS41Engine:
             scheduler.close()
             joined = True
 
+        def persist():
+            if joined:
+                self.before_close()
+
         def stop():
             nonlocal stopped
             verifier = getattr(self, "_draft_verify", None)
@@ -1490,7 +1554,7 @@ class DS41Engine:
                 self.scheduler = None
                 retire_device()
 
-        finish((lambda: finish((join, stop) if scheduler is not None else (stop,)), retire_if_quiescent))
+        finish((lambda: finish((join, persist, stop) if scheduler is not None else (stop,)), retire_if_quiescent))
 
 
 class Decoder(PrefixOwner):

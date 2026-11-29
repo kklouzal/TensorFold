@@ -27,7 +27,6 @@ class Engine:
     def __init__(self):
         self.started = threading.Event()
         self.release = threading.Event()
-        self.closed = []
 
     def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True):
         self.started.set()
@@ -38,9 +37,6 @@ class Engine:
                 break
             time.sleep(0.01)
         return {}
-
-    def before_close(self):
-        self.closed.append("before_close")
 
 
 @pytest.fixture
@@ -114,7 +110,7 @@ def test_draining_refuses_new_generation_and_inflight_request_completes(served):
     status, _, payload = out[0]
     assert status == 200 and payload.rstrip().endswith("data: [DONE]") and '"error"' not in payload
     assert done.wait(10)
-    assert engine.closed == ["before_close"] and httpd.handlers_drained
+    assert httpd.handlers_drained
 
 
 def test_deadline_aborts_stream_with_error_event_and_done(served):
