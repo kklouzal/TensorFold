@@ -250,7 +250,10 @@ class FixedVerifyOwner:
     state. A failed CUDA submission poisons the cohort.
     """
 
-    def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = ()):
+    def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = (), shared_pool: bool = False):
+        if type(shared_pool) is not bool:
+            raise ValueError("DSpark verifier graph pool policy must be explicit")
+        self.shared_pool = shared_pool
         self.shape = shape
         self.shapes = (*narrower, shape)
         if any(not s.depth for s in self.shapes):
@@ -288,13 +291,15 @@ class FixedVerifyOwner:
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
+        pool = torch.cuda.graph_pool_handle() if self.shared_pool else None
         for shape in self.shapes:
-            # Serving can replay the widths in any order. Each graph owns
-            # its private temporary storage, while its inputs share owners.
-            shape.capture(torch.cuda.graph_pool_handle(), stream)
+            # Only the verifier widths share this pool. Their outputs are
+            # borrowed until settlement, before any other width can replay.
+            shape.capture(torch.cuda.graph_pool_handle() if pool is None else pool, stream)
         torch.cuda.synchronize()
 
     def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...]) -> VerifyOutput:
+        """Submit one vector with outputs borrowed only until it settles."""
         count = len(entries)
         if (self.pending is not None or type(sequence) is not int or sequence != self.next_sequence
                 or not 1 <= count <= self.bucket

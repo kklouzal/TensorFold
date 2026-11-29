@@ -715,3 +715,18 @@ the 3 GiB prompt reserve. This was a functional run with a CPU suite in flight.
 - `TENSORFOLD_DS41_SCHED_TRACE=1`: prints the Decoder's layer-group plans and costs.
 - `TENSORFOLD_DS41_SMOKE_LAYERS=N`: loads only the first N layers (N=1 skips the Engram mapping) for plumbing
   checks. Outputs are meaningless.
+
+The private W8 and shared verifier combination uses the existing
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=8` together with
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB=552`.
+The allowance is limited to native-1M RotorQuant Q4 ETP4 serving with
+all 32 lanes funded and the adaptive verifier catalogue. Only those
+five verifier widths share capture storage. Ordinary run-ahead retains
+its existing separate graph pool. The original private-pool catalogue
+stays active when the allowance is absent.
+
+A combined timing run requires independently qualified constituent
+profiles, low→high→low transitions in both decoding modes, exact
+capacity and paired quality receipts, and separate live recapture and
+persistence checks when those features are enabled. A 16-lane profile
+requires separate sizing and qualification.

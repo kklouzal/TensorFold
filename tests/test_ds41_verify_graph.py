@@ -14,6 +14,61 @@ from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 _RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False)
 
 
+@pytest.mark.parametrize("override", [{"slots": 16}, {"etp": 2}, {"context": 131072}, {"full_windows": False},
+                                       {"fixed_depth": 3}, {"draft": False}, {"serve": False}])
+def test_shared_verifier_allowance_preserves_default_and_refuses_unqualified_shape(override):
+    from tensorfold.families.deepseek_v4.cuda.engine import _shared_draft_graph_allowance
+
+    profile = dict(serve=True, etp=4, slots=32, context=1_048_576, full_windows=True, draft=True, fixed_depth=None)
+    assert _shared_draft_graph_allowance("552", **profile) == 552 << 20
+    invalid = {**profile, **override}
+    assert _shared_draft_graph_allowance(None, **invalid) is None
+    with pytest.raises(ValueError, match="32 requested lanes"):
+        _shared_draft_graph_allowance("552", **invalid)
+    with pytest.raises(ValueError, match="552 MiB"):
+        _shared_draft_graph_allowance("840", **profile)
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_verifier_capture_keeps_ordinary_pool_separate_and_recaptures_fresh(monkeypatch, shared):
+    shape_events = []
+    spec = SimpleNamespace(commit=lambda *_: None)
+    head = object()
+
+    def make(w, depth):
+        shape = SimpleNamespace(bucket=w, depth=depth, spec=spec, head=head, index_context=1_048_576, scratch=2,
+                                target=SimpleNamespace(device="cpu"), graph=None, _graph_out=None)
+
+        def capture(pool, stream):
+            assert shape.graph is None and shape._graph_out is None
+            shape.graph, shape._graph_out = pool, object()
+            shape_events.append((shape.bucket, pool, stream))
+
+        shape.capture = capture
+        return shape
+
+    monkeypatch.setattr(torch.cuda, "Stream", object)
+    monkeypatch.setattr(torch.cuda, "graph_pool_handle", object)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    shapes = tuple(make(w, d) for w, d in enumerate((5, 4, 3, 2, 1), 1))
+    owner = FixedVerifyOwner(shapes[-1], narrower=shapes[:-1], shared_pool=shared)
+    ordinary_pool = torch.cuda.graph_pool_handle()
+    owner.capture()
+    first = {pool for _, pool, _ in shape_events}
+    assert len(first) == (1 if shared else 5) and ordinary_pool not in first
+    assert [width for width, _, _ in shape_events] == [1, 2, 3, 4, 5]
+    assert len({stream for _, _, stream in shape_events}) == 1
+    owner.pending = (7, (0,))
+    with pytest.raises(RuntimeError, match="pending verification"):
+        owner.release_graphs()
+    owner.pending = None
+    owner.release_graphs()
+    shape_events.clear()
+    owner.capture()
+    assert not first.intersection(pool for _, pool, _ in shape_events)
+    assert [owner.depth_for(w) for w in range(1, 6)] == [5, 4, 3, 2, 1]
+
+
 def owners(device):
     events = []
     slots, width, context = 6, 3, 16_384

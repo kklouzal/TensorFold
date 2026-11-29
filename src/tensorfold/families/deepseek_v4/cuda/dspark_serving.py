@@ -29,7 +29,7 @@ def prepare_128k_verifier(engine, weights: dw.DSparkWeights, *, bucket: int, dep
     return prepare_verifier(engine, weights, ((bucket, depth),))
 
 
-def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int, int], ...]):
+def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int, int], ...], *, shared_pool=False):
     """Construct the shared head and rollback owner before capture and admission; ``shapes``: (vector width,
     drafts per stream) for consecutive widths from one."""
     from .dspark_graph import FixedVerifyOwner, SpecShape
@@ -51,9 +51,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int,
     spec = Speculation(target)
     shapes = tuple(SpecShape(engine, head, spec, bucket, depth, engine.context, use_prepared_embedding=True)
                    for bucket, depth in shapes)
-    if len(shapes) == 1:
-        return FixedVerifyOwner(shapes[0])
-    return FixedVerifyOwner(shapes[-1], narrower=shapes[:-1])
+    return FixedVerifyOwner(shapes[-1], narrower=shapes[:-1], shared_pool=shared_pool)
 
 
 def decide(choices, anchor, proposed, room, eos):

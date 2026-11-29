@@ -73,6 +73,21 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
+SHARED_DRAFT_GRAPH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB"
+SHARED_DRAFT_GRAPH_MIB = 552
+
+
+def _shared_draft_graph_allowance(value, *, serve, etp, slots, context, full_windows, draft, fixed_depth):
+    if value is None:
+        return None
+    if value != str(SHARED_DRAFT_GRAPH_MIB):
+        raise ValueError("this shared DSpark verifier profile requires the 552 MiB allowance")
+    if not (serve and etp == 4 and slots == MAX_STREAMS and context == 1_048_576
+            and full_windows and draft and fixed_depth is None):
+        raise ValueError("shared DSpark verifier funding requires adaptive ETP4 native 1M serving with 32 requested lanes")
+    return SHARED_DRAFT_GRAPH_MIB << 20
+
+
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
 # Keep the catalogue independent of shape_keys so edits use the generic allowance
 # until requalified. See docs/recipes/deepseek-v41-v100.md.
@@ -254,6 +269,9 @@ class DS41Engine:
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
+        shared_allowance = _shared_draft_graph_allowance(
+            os.environ.get(SHARED_DRAFT_GRAPH_ENV), serve=serve, etp=etp, slots=slots, context=self.context,
+            full_windows=full_windows_auto, draft=draft_root is not None, fixed_depth=dspark_fixed_depth)
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -278,13 +296,13 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0]
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, shared_allowance or 0]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement and experimental math")
+                                 "ETP degree, expert placement, experimental math and shared verifier funding")
             del local, agreed
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
@@ -556,7 +574,8 @@ class DS41Engine:
             if dspark_fixed_depth is not None:
                 width_limit = min(len(DRAFT_SHAPES), MAX_DRAFT_VERIFY_ROWS // (dspark_fixed_depth + 1))
                 draft_shapes = tuple((width, dspark_fixed_depth) for width in range(1, width_limit + 1))
-            draft_budget = dict(draft_graph_bytes=len(draft_shapes) * DRAFT_GRAPH_BYTES,
+            draft_budget = dict(draft_graph_bytes=(len(draft_shapes) * DRAFT_GRAPH_BYTES
+                                                   if shared_allowance is None else shared_allowance),
                                 draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
         if full_windows_auto:
             from .prefix import full_window_plan
@@ -569,6 +588,10 @@ class DS41Engine:
                                        prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
                                        windows=guaranteed_windows, **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
+            if shared_allowance is not None:
+                if slots != MAX_STREAMS:
+                    raise ValueError("shared DSpark verifier funding requires all 32 lanes to fit")
+                funding["draft_graph_pool"] = "shared"
             self.streams, self.keep_slots = slots, keep_slots
             graph_keys, graph_bytes, pages = funding["graph_keys"], funding["graph_allowance_bytes"], funding["pool_pages"]
         else:
@@ -663,16 +686,19 @@ class DS41Engine:
             from .dspark_serving import prepare_verifier
 
             self._draft_graph_budget = funding["draft_graph_allowance_bytes"]
-            with clock.phase("dspark-capture"):
+            with clock.phase("dspark-capture") as note:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes)
+                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes,
+                                                       shared_pool=shared_allowance is not None)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
                     raise RuntimeError("DeepSeek DSpark state differs from the full-window plan")
                 self._capture_draft_graphs(prompt_reserve, before=before, state=state)
+                if shared_allowance is not None:
+                    note[0] = f"{self.draft_graph_measured_bytes} graph bytes"
             self.depth = self._draft_verify.depth
         if expert_balance_live:
             from .expert_live import LiveExpertPlacement
