@@ -346,7 +346,8 @@ class PipelineWindowRollback:
             raise
         self._next += 1
 
-    def commit(self, counts: tuple[int, ...]) -> None:
+    def validate_commit(self, counts: tuple[int, ...]) -> None:
+        """Check this stage's ordered commit counts before the coordinator admits mutation."""
         self._require_live()
         if (self._step is None or self._counts is not None or self._current_stream() != self._stream
                 or self._next != len(self._layers)):
@@ -355,6 +356,9 @@ class PipelineWindowRollback:
                 or any(type(count) is not int or not (count == -1 if n == -1 else 0 <= count <= n)
                        for count, n in zip(counts, self._sizes, strict=True))):
             raise ValueError("PP2 window commit counts do not match the live and scratch request rows")
+
+    def commit(self, counts: tuple[int, ...]) -> None:
+        self.validate_commit(counts)
         try:
             self._counts = torch.tensor(counts, dtype=torch.int64, device=self._device)
             _ring_restore[(len(counts), len(self._layers), MAX_ROWS)](

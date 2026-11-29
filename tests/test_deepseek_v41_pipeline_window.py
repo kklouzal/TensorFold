@@ -61,10 +61,14 @@ def test_output_window_rollback_preserves_accepted_prefix_across_wrap():
         ring[0, [20, 21]] = layer + 100
     for counts in ((3, -1, -1), (4, 0, -1), (2, 0, 0)):
         with pytest.raises(ValueError, match="commit counts"):
+            rollback.validate_commit(counts)
+        with pytest.raises(ValueError, match="commit counts"):
             rollback.commit(counts)
     recorded = []
     ready = False
     rollback._event = SimpleNamespace(record=recorded.append, query=lambda: ready)
+    rollback.validate_commit((2, 0, -1))
+    assert recorded == [] and rollback._counts is None
     rollback.commit((2, 0, -1))
     assert recorded == [None] and not rollback.retire()
     with pytest.raises(RuntimeError, match="pending PP2 window block"):
