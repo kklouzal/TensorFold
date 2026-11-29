@@ -86,6 +86,17 @@ def frozen_cell(args):
     return lanes, identities
 
 
+def bind_model_tokenizer(model, expected_sha256):
+    """Require the native model to interpret the frozen plan's exact token IDs."""
+    tokenizer = model / "tokenizer.json"
+    if not os.statvfs(tokenizer).f_flag & os.ST_RDONLY:
+        raise ValueError("native PP2 batch requires an immutable model tokenizer")
+    digest = actor.digest(tokenizer)
+    if digest != expected_sha256:
+        raise ValueError("native PP2 model tokenizer differs from the frozen matrix plan")
+    return digest
+
+
 def prompt_frames(lanes):
     return tuple(actor.Frame(f"prefill-{slot}", ((slot, 0, actor.PROMPT_ROWS),), lane.ids,
                              ((actor.PROMPT_ROWS - 1, None),)) for slot, lane in enumerate(lanes))
@@ -337,6 +348,7 @@ def main():
             or args.out.parent.resolve(strict=True) != args.out.parent or os.path.lexists(args.out)
             or any(not os.statvfs(path).f_flag & os.ST_RDONLY for path in (args.model, args.model / "config.json"))):
         parser.error("native batch requires native CUDA, fresh output and immutable checkpoint mounts")
+    plan["model_tokenizer_sha256"] = bind_model_tokenizer(args.model, identities["tokenizer_sha256"])
 
     import torch
 
