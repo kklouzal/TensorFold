@@ -161,11 +161,14 @@ def test_dspark_projection_prefix_preserves_logits():
         hidden = torch.randn(width * dw.BLOCK, dw.HIDDEN, device="cuda", generator=generator)
         head.forward = lambda *args: hidden
         positions = torch.arange(width, device="cuda")
-        expected = Target._linear(head.head_input(hidden), group).float().view(width, dw.BLOCK, -1)
+        full_inputs = head.head_input(hidden)
+        expected = Target._linear(full_inputs, group).float().view(width, dw.BLOCK, -1)
         for depth in range(1, dw.BLOCK + 1):
             def project(inputs):
+                full_prefix = full_inputs.view(width, dw.BLOCK, -1)[:, :depth].reshape_as(inputs)
+                assert torch.equal(inputs, full_prefix), (width, depth, "projection inputs changed")
                 logits = Target._linear(inputs, group).float()
-                assert torch.equal(logits.view(width, depth, -1), expected[:, :depth])
+                assert torch.equal(logits.view(width, depth, -1), expected[:, :depth]), (width, depth, "logits changed")
                 return logits
 
             tokens = head.draft(positions, positions, positions, None, project, depth=depth)

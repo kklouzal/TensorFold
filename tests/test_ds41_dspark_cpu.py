@@ -218,12 +218,12 @@ def test_draft_depth_keeps_bidirectional_forward_and_projects_only_markov_prefix
         return hidden
 
     def norm(h, weight):
-        assert weight is norm_weight
+        assert h is hidden and weight is norm_weight
         calls.append("norm")
         return h * 1.25
 
     def head(h):
-        assert h.dtype == torch.float16 and h.shape[1] == dw.HIDDEN
+        assert h.dtype == torch.float16 and h.shape[1] == dw.HIDDEN and h.is_contiguous()
         depth = h.shape[0] // b
         expected_rows = torch.arange(b * dw.BLOCK).view(b, dw.BLOCK)[:, :depth].flatten()
         assert torch.equal(h[:, 0], (expected_rows * 1.25).half())
