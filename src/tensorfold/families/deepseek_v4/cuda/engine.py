@@ -2300,8 +2300,9 @@ class FixedDraftDecoder(Decoder):
 
         e = self.e
         at = len(s.prompt) + len(s.out) - 1
-        if (at + DRAFT_BLOCK > e.context
-                or at + e._draft_verify.depth + 1 > len(e.target.pool.owned[s.slot]) * BLOCK):
+        verify_end = at + e._draft_verify.depth + 1
+        if (max(at + DRAFT_BLOCK, verify_end) > e.context
+                or verify_end > len(e.target.pool.owned[s.slot]) * BLOCK):
             if TRACE_DRAFT:
                 s.dspark_fallback = "insufficient_draft_room"
             return None

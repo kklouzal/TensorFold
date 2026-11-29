@@ -843,6 +843,25 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
         FixedVerifyOwner(shapes[-1], narrower=(shapes[0], shapes[2]))
 
 
+@pytest.mark.parametrize(("depth", "context", "at", "admitted"), [
+    (5, 63, 57, True),      # anchor and five target verification rows fit
+    (5, 63, 58, False),     # the page rounds up past the context limit
+    (4, 63, 58, True),      # both the draft and verification fit exactly
+    (1, 63, 59, False),     # the drafter still computes five bidirectional rows
+    (5, 128, 58, True),     # the last verification row fits the only owned page
+    (5, 128, 59, False),    # the context fits the block but the owned page does not
+])
+def test_draft_admission_respects_context_and_owned_page_edges(depth, context, at, admitted):
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.e = SimpleNamespace(context=context, _draft_verify=SimpleNamespace(depth=depth),
+                                target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})))
+    stream = SimpleNamespace(prompt=[1] * at, out=[2], slot=0)
+
+    assert decoder._draft_entry(stream) == ((0, at, 2) if admitted else None)
+
+
 def test_a_full_verify_vector_drafts_three_streams_and_the_others_resume_later():
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
