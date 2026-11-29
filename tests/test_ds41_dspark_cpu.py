@@ -84,13 +84,16 @@ def e4m3fn(code):
     return sign * (m / 8 * 2.0 ** -6 if e == 0 else (1 + m / 8) * 2.0 ** (e - 7))
 
 
-def test_fp8_block_decode_every_code_and_scale():
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_fp8_block_decode_every_code_and_scale(order):
     valid = np.array([c for c in range(256) if (c & 0x7F) != 0x7F], dtype=np.uint8)
-    codes = np.resize(valid, (32, 64))                           # every finite code, in two 32x32 blocks
-    scales = np.array([[0, 140]], dtype=np.uint8)
+    codes = np.array(np.resize(valid, (64, 96)), order=order)
+    scales = np.array([[0, 140, 127], [81, 130, 94]], dtype=np.uint8)
     got = dw.fp8_block_decode(codes, scales)
+    expected = np.empty(codes.shape, dtype=np.float32)
     for (r, c), code in np.ndenumerate(codes):
-        assert float(got[r, c]) == e4m3fn(int(code)) * 2.0 ** (int(scales[r // 32, c // 32]) - 127)
+        expected[r, c] = e4m3fn(int(code)) * 2.0 ** (int(scales[r // 32, c // 32]) - 127)
+    assert np.array_equal(got.numpy().view(np.uint32), expected.view(np.uint32))
     with pytest.raises(ValueError):
         dw.fp8_block_decode(np.full((32, 32), 0x7F, dtype=np.uint8), np.zeros((1, 1), dtype=np.uint8))
 
