@@ -7,7 +7,7 @@ import torch
 from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import ROTOR_ROW
 from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import RING
 from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
-from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, PipelineWindowRollback
+from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, PipelineInputSpeculation, PipelineWindowRollback
 from tensorfold.families.deepseek_v4.cuda.target import BLOCK
 from tensorfold.families.deepseek_v4.cuda.weights import LocalPipelineStage
 
@@ -138,3 +138,97 @@ def test_failed_backup_poisons_the_bound_window_without_releasing_its_step(monke
     assert rollback._step is step
     with pytest.raises(RuntimeError, match="poisoned"):
         rollback.begin(step_rows())
+
+
+def input_target():
+    target = output_target()
+    target.w.stage = LocalPipelineStage(0)
+    target.pool.rings = target.pool.rings[20:]
+    target.hash_state = SimpleNamespace(slots=2, max_tokens=target.max_tokens,
+                                        history=torch.empty(2, 4, dtype=torch.int64))
+    target.c2 = {layer: object() for layer in (2, 8, 14)}
+    target.w.layers = [SimpleNamespace(index=i, owns_kv=i in target.c2, ratio=0 if i < 2 else 2)
+                       for i in target.w.stage.layer_ids]
+    return target
+
+
+def test_input_speculation_uses_the_existing_temporal_owners_in_layer_order(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import speculation
+
+    target = input_target()
+    step = step_rows()
+    # The agreed Step can have trailing page-table padding after its request slots.
+    step.req_slot = torch.cat((step.req_slot, torch.full((8,), 2, dtype=torch.int32)))
+    values = torch.zeros(step.ids.numel(), 512, dtype=torch.float32)
+    scores = torch.ones_like(values)
+    calls = []
+
+    class StockOwner:
+        def __init__(self, actual):
+            assert actual is target and actual.hash_state is target.hash_state and actual.c2 is target.c2
+            self.nbytes = 42
+
+        def snapshot_hash(self, actual):
+            assert actual is step
+            calls.append("hash")
+
+        def snapshot_c2(self, layer, actual_values, actual_scores, actual_step):
+            assert actual_values is values and actual_scores is scores and actual_step is step
+            calls.append(("c2", layer))
+
+        def backup_ring(self, layer, actual):
+            assert actual is step
+            calls.append(("window", layer))
+
+        def commit(self, slots, counts):
+            assert slots.data_ptr() == step.req_slot.data_ptr() and slots.tolist() == [1, 0, 2]
+            assert counts.tolist() == [2, 0, -1]
+            calls.append("commit")
+
+    monkeypatch.setattr(speculation, "Speculation", StockOwner)
+    owner = PipelineInputSpeculation(target)
+    assert owner.nbytes == 42
+    owner.begin(step)
+    with pytest.raises(RuntimeError, match="PP2 C2 must snapshot"):
+        owner.snapshot_c2(2, values, scores, step)
+    owner.snapshot_hash(step)
+    with pytest.raises(RuntimeError, match="Engram must snapshot once"):
+        owner.snapshot_hash(step)
+    for layer in target.w.stage.layer_ids:
+        if layer in target.c2:
+            with pytest.raises(ValueError, match="FP32 values and scores"):
+                owner.snapshot_c2(layer, values.half(), scores, step)
+            owner.snapshot_c2(layer, values, scores, step)
+        owner.backup_ring(layer, step)
+    ordered = ["hash"]
+    for layer in target.w.stage.layer_ids:
+        if layer in target.c2:
+            ordered.append(("c2", layer))
+        ordered.append(("window", layer))
+    owner.validate_commit((2, 0, -1))
+    assert calls == ordered
+    owner.commit((2, 0, -1))
+    assert owner.commit_complete() and owner.retire()
+    assert calls == [*ordered, "commit"]
+
+
+def test_input_window_requires_the_c2_snapshot_before_overwrite(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import speculation
+
+    saved = []
+
+    def backend(target):
+        return SimpleNamespace(snapshot_hash=lambda step: None, backup_ring=lambda layer, step: saved.append(layer))
+
+    monkeypatch.setattr(speculation, "Speculation", backend)
+    owner = PipelineInputSpeculation(input_target())
+    step = step_rows()
+    owner.begin(step)
+    owner.snapshot_hash(step)
+    for layer in (0, 1):
+        owner.backup_ring(layer, step)
+    with pytest.raises(RuntimeError, match="requires its Engram and C2 snapshots"):
+        owner.backup_ring(2, step)
+    assert saved == [0, 1]
+    with pytest.raises(RuntimeError, match="poisoned"):
+        owner.validate_commit((2, 0, -1))
