@@ -211,3 +211,18 @@ def test_completion_timeout_poisoning_and_exclusive_callback_ownership(cohort, m
         transport.execute(0, 1, b"step", compute)
     with pytest.raises(RuntimeError, match="aborted and fenced"):
         transport.close()
+
+
+def test_native_store_timeout_envelope_and_late_admission(cohort, monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import pipeline_transport as source
+
+    worlds, transports, _ = cohort
+    with pytest.raises(ValueError, match="signed-millisecond Store envelope"):
+        PipelineTransport(worlds[0], bytes(16), max_tokens=1, max_frame_bytes=8, timeout_s=(1 << 31) / 1000)
+
+    transport = transports[0]
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(source, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(transport, "_admit", lambda *_: setattr(clock, "now", 6.0))
+    with pytest.raises(TimeoutError, match="forward timed out"):
+        transport.execute(0, 1, b"step", lambda _: pytest.fail("expired admission reached a stage"))

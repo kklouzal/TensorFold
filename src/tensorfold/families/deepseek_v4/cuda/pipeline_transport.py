@@ -5,13 +5,13 @@ rank, a bound checkpoint, and the canonical logical Step frame. The callback
 uses only the current CUDA stream on the communicator device. Its stage-local
 page table can differ across stages, but its logical Step must derive from the
 agreed frame. The caller joins all rank results before publication and provides
-process containment for a stuck native NCCL call.
+process containment for a stuck native Store or NCCL call.
 """
 
 from __future__ import annotations
 
 from datetime import timedelta
-from math import isfinite, prod
+from math import prod
 import struct
 import sys
 from threading import Lock
@@ -28,6 +28,7 @@ from .weights import LOCAL_PIPELINE_TP
 _WORLD = 2 * LOCAL_PIPELINE_TP
 _HEADER = struct.Struct("<Q")
 _MAX_SEQUENCE = (1 << 64) - 1
+_MAX_STORE_TIMEOUT_S = ((1 << 31) - 1) / 1000  # Pinned TCPStore's socket poll takes signed int milliseconds.
 _LAYOUT = tuple((shape, dtype, prod(shape) * dtype.itemsize) for _, shape, dtype in PIPELINE_OPERANDS)
 _ROW_BYTES = sum(width for _, _, width in _LAYOUT)
 
@@ -60,10 +61,8 @@ class PipelineTransport:
         if (type(max_tokens) is not int or not 0 < max_tokens <= sys.maxsize // _ROW_BYTES
                 or type(max_frame_bytes) is not int or not 0 < max_frame_bytes <= MAX_MESSAGE_BYTES - _HEADER.size):
             raise ValueError("DeepSeek PP2 transport requires positive bounded token and frame capacities")
-        if type(timeout_s) not in (float, int) or not isfinite(timeout_s) or timeout_s <= 0:
-            raise ValueError("DeepSeek PP2 transport requires a positive finite timeout")
-        # Reject deadlines outside the Store argument's representable range.
-        timedelta(seconds=timeout_s)
+        if type(timeout_s) not in (float, int) or not 0 < timeout_s <= _MAX_STORE_TIMEOUT_S:
+            raise ValueError("DeepSeek PP2 timeout exceeds the positive signed-millisecond Store envelope")
         self._world = world
         self._prefix = f"tensorfold/ds41/pp2/v1/{namespace.hex()}"
         self._rank = world.rank
@@ -137,6 +136,7 @@ class PipelineTransport:
                     raise RuntimeError("DeepSeek PP2 eager transport cannot run during capture")
                 deadline = time.monotonic() + self._timeout_s
                 self._admit(sequence, _HEADER.pack(tokens) + logical_frame, deadline)
+                self._remaining(deadline)
                 rows = tokens if tokens < SP_MIN else Shard.of(tokens, self._local, LOCAL_PIPELINE_TP).rows
                 sends = self._rank < LOCAL_PIPELINE_TP
                 if sends:
@@ -144,7 +144,7 @@ class PipelineTransport:
                     if type(self._boundary) is not PipelineBoundary:
                         raise ValueError("DeepSeek PP2 input stage must produce its deferred mHC boundary")
                     operands = self._boundary.take(self._local, tokens, rows, device)
-                self._remaining(deadline)
+                    self._remaining(deadline)
                 self._packet = torch.empty(rows * _ROW_BYTES, dtype=torch.uint8, device=device)
                 views = _views(self._packet, rows)
                 if sends:
