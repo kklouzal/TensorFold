@@ -202,7 +202,10 @@ CHUNK_BYTES = 256 << 20      # the arena's smallest pinned chunk per rank (a pow
 
 
 def _pin(nbytes: int):
-    return torch.empty(nbytes, dtype=torch.uint8, pin_memory=True)
+    # A normal tensor even when growth runs inside the forward's inference mode (OP_HGROW in the op loop, the
+    # startup restore): an inference tensor refuses the in-place spill copies made later outside that mode.
+    with torch.inference_mode(False):
+        return torch.empty(nbytes, dtype=torch.uint8, pin_memory=True)
 
 
 def _capturing() -> bool:
