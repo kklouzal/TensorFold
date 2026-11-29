@@ -47,6 +47,10 @@ grammar = ["xgrammar>=0.2.8,<0.3"]
 [project.scripts]
 tensorfold = "tensorfold.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/kklouzal/TensorFold"
+Documentation = "https://github.com/kklouzal/TensorFold/tree/python-0.6/docs"
+
 [tool.setuptools]
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "LICENSES/*"]
 

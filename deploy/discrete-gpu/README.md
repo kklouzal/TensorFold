@@ -46,7 +46,7 @@ full configured window and completed ordinary and streaming generations.
 Same-container restart and subsequent complete generations also passed, with
 `unless-stopped` restart behavior configured.
 The selected image and measured settings are recorded in the
-[root README](../../docs/fork-reference.md#full-native-context-deployment).
+[fork reference](../../docs/fork-reference.md#full-native-context-deployment).
 Startup reserves the full configured KV capacity and service workspace; short
 successful generations do not establish performance or quality at a filled
 262,144-token window. Earlier shipping API results used a different context,

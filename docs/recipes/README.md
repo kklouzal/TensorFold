@@ -84,8 +84,8 @@ concurrent reply with a solo run and check those solo runs against `draft: false
 measurements also need a public prompt fixture and its exact rendered-token count. Separate cold, resumed
 and post-restart requests.
 
-All 0.3.5 decode, prefill, concurrency and peak-memory results are TBD [release-0.3.5]. Older public-fixture
-results in the CUDA family pages are historical measurements, not release qualification.
+The upstream 0.3.5 notes did not record decode, prefill, concurrency, or peak-memory results.
+For this fork, see [benchmarking](../benchmarking.md) and [validation evidence](../optimization-validation.md).
 
 ## Kernel checks
 
