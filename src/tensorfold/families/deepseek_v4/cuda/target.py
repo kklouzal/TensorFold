@@ -669,8 +669,14 @@ class Target:
         indices = torch.tensor(rows, dtype=torch.int64, device=self.device)
         positions = step.positions.index_select(0, indices)
         expected = torch.tensor(expected, dtype=torch.int64, device=self.device)
+        if type(step.num_reqs) is not int or not 0 < step.num_reqs <= step.req_slot.numel():
+            raise ValueError("DeepSeek-V4.1 pipeline taps require a valid Step request owner map")
+        requests = step.token_req.index_select(0, indices).to(torch.int64)
+        owners = (requests >= 0) & (requests < step.num_reqs)
+        slots = step.req_slot.index_select(0, requests.clamp(0, step.num_reqs - 1))
+        live = step.valid.index_select(0, indices) & owners & (slots >= 0) & (slots < self.slots - 1)
         # This eager binding rejects a foreign or dead row before consuming the one-shot boundary.
-        if not (step.valid.index_select(0, indices) & (positions == expected)).all().item():
+        if not (live & (positions == expected)).all().item():
             raise ValueError("DeepSeek-V4.1 pipeline tap rows do not match live Step positions")
         out = torch.empty((len(rows), len(cuts) * self.g.hidden), dtype=torch.float16, device=self.device)
         state = self._resume_stage(step, boundary)

@@ -76,9 +76,11 @@ def test_output_stage_binds_live_tap_positions_before_consuming_boundary(monkeyp
                                layers=[SimpleNamespace(index=i, engram_wkv=None) for i in range(20, 40)])
     target.g = SimpleNamespace(hidden=2)
     target.device, target.max_tokens, target.context = torch.device("cpu"), 4, 1048576
+    target.slots = 4
     step = SimpleNamespace(ids=torch.arange(4), positions=torch.tensor([100, 12, 750, 100]),
                            valid=torch.tensor([True, False, True, True]), spec=None, image=None,
-                           expert_sample=None, expert_prefill_phase=None, round_w576_routed=None)
+                           expert_sample=None, expert_prefill_phase=None, round_w576_routed=None,
+                           token_req=torch.tensor([0, 0, 1, 2]), req_slot=torch.tensor([0, 1, 2]), num_reqs=3)
     boundary = PipelineBoundary(0, 4, None, None, None, None, None)
     calls = []
 
@@ -108,6 +110,10 @@ def test_output_stage_binds_live_tap_positions_before_consuming_boundary(monkeyp
     for pairs, error in ((((0, 100), (0, 100)), "distinct"), (((4, 100),), "row and position pairs")):
         with pytest.raises(ValueError, match=error):
             target.forward_stage(step, boundary=boundary, draft_taps=pairs)
+    step.req_slot[2] = 3
+    with pytest.raises(ValueError, match="live Step positions"):
+        target.forward_stage(step, boundary=boundary, draft_taps=((3, 100),))
+    step.req_slot[2] = 2
     assert calls == []
 
     result = target.forward_stage(step, logits_rows=torch.tensor([2]), boundary=boundary,
