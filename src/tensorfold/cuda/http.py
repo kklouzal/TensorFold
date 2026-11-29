@@ -40,7 +40,9 @@ def usage_of(result: dict[str, Any]) -> dict[str, Any]:
     return {"prompt_tokens": result["prompt_tokens"], "completion_tokens": result["completion_tokens"],
             "total_tokens": result["prompt_tokens"] + result["completion_tokens"],
             "prompt_tokens_details": {"cached_tokens": result.get("cached_tokens", 0)},
-            "completion_tokens_details": {"reasoning_tokens": result.get("reasoning_tokens", 0)}}
+            "completion_tokens_details": {"reasoning_tokens": result.get("reasoning_tokens", 0)},
+            # the shared KV pool when the engine reports it (DeepSeek-V4.1: App._kv_reading)
+            **({"kv": result["kv"]} if result.get("kv") is not None else {})}
 
 
 def _error_message(exc: BaseException) -> str:
