@@ -119,6 +119,7 @@ class PrefixIndex:
         self.halflife = checked_halflife(halflife)
         self.clock = clock
         self._keys: dict[int, tuple] = {}             # id(sequence) -> (sequence, key)
+        self._verified: dict[tuple, tuple] = {}       # (id(prompt), id(ids)) -> (prompt, ids): verified this admission
         self._prompts: OrderedDict = OrderedDict()   # id(prompt) -> _Hashed (a few recent prompts)
         self.nodes: dict[tuple, Node] = {}
         self._evicted: OrderedDict = OrderedDict()   # (blocks, hash) -> eviction time
@@ -144,6 +145,32 @@ class PrefixIndex:
         self._pending += time.perf_counter() - start
         self._keys[id(tokens)] = (tokens, key)
         return key
+
+    def share(self, ids, source) -> None:
+        """Key ``ids`` from ``source``'s hashed chain, no token comparison: the caller guarantees ``ids`` equals
+        ``source[:len(ids)]`` or extends ``source`` (a kept point cut from a request's prompt, a reply end: prompt +
+        reply), ``source`` being a prompt this index hashed (an admission's lookup); otherwise ``key`` hashes it.
+        Only the blocks past ``source``'s are hashed (a reply end: its reply's blocks)."""
+        held = self._keys.get(id(ids))
+        if held is not None and held[0] is ids:
+            return
+        hashed = self._prompts.get(id(source))
+        if hashed is None or hashed.tokens is not source or hashed.length != len(source):
+            self.key(ids)
+            return
+        start = time.perf_counter()
+        n = len(ids)
+        k = n // BLOCK
+        have = min(k, len(hashed.chain))
+        if k == 0:
+            h = 0
+        elif have == k:
+            h = hashed.chain[k - 1]
+        else:                                          # h_k = h_have * M^(k - have) + the chain of the blocks past it
+            rest = chain(ids[have * BLOCK:], k - have)[-1]
+            h = ((hashed.chain[have - 1] if have else 0) * pow(_M, k - have, 1 << 64) + rest) % (1 << 64)
+        self._keys[id(ids)] = (ids, (n, h, tuple(ids[k * BLOCK:])))
+        self._pending += time.perf_counter() - start
 
     def _covering(self, tokens):
         """A recently hashed prompt ``tokens`` is a prefix of (verified token by token), or None: the kept points a
@@ -179,6 +206,7 @@ class PrefixIndex:
 
     def clear(self) -> None:
         self._keys.clear()
+        self._verified.clear()
         self._prompts.clear()
         self.nodes.clear()
 
@@ -200,19 +228,30 @@ class PrefixIndex:
         for neg, _p, _o, ids, payload in found:
             if accept is not None and not accept(payload):
                 continue
-            if prompt[:-neg] != ids:
-                self.collisions += 1
-                continue
+            pair = (id(prompt), id(ids))
+            held = self._verified.get(pair)
+            if held is None or held[0] is not prompt or held[1] is not ids:
+                if prompt[:-neg] != ids:
+                    self.collisions += 1
+                    continue
+                self._verified[pair] = (prompt, ids)
             chosen = (ids, payload)
             break
         self._pending += time.perf_counter() - start
         return chosen
+
+    def admitting(self) -> None:
+        """An admission's lookup starts: index work since the last one (keys of points kept while prefilling) is
+        not its time."""
+        self._pending = 0.0
 
     def admitted(self) -> None:
         """One admission's lookup is done: record its index time."""
         self._ring[self._count % SAMPLES] = self._pending
         self._count += 1
         self._pending = 0.0
+        if len(self._verified) > 256:                  # (held token lists: bounded)
+            self._verified.clear()
 
     # ------------------------------------------------------------------------------------------ values
     def _decay(self, age: float) -> float:
@@ -237,15 +276,18 @@ class PrefixIndex:
             if before is not None:
                 node.hits = max(node.hits, before.hits * self._decay(now - before.last))
 
-    def hit(self, ids, *, fork: bool = False) -> None:
+    def hit(self, ids, *, fork: bool = False, prompt=None) -> None:
         """A prompt reused the point (``fork``: copied it into another slot): a hit on its node and on every node it
         extends (the reuse went through them: a conversation's system block gains with each of its turns). Prefix
-        nodes are matched by hash alone (a collision misattributes a hit, never a served state)."""
+        nodes are matched by hash alone (a collision misattributes a hit, never a served state). ``prompt``: the
+        admission's prompt ``ids`` prefixes (its chain, hashed by the lookup, serves; no token comparison)."""
         start = time.perf_counter()
         node, now = self.node(ids), self.clock()
         if fork:
             node.refs += 1
-        path = self._covering(ids) or self._prompt(ids)
+        path = None if prompt is None else self._prompts.get(id(prompt))   # ``ids`` is a prefix of the prompt
+        if path is None or path.tokens is not prompt or path.length != len(prompt):
+            path = self._covering(ids) or self._prompt(ids)
         for key, other in self.nodes.items():
             if other is node or key[0] < len(ids) and path.extends(key):
                 other.hits = other.hits * self._decay(now - other.last) + 1.0

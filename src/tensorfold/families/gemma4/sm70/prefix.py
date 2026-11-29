@@ -258,7 +258,9 @@ class PrefixOwner:
         s.stops.pop(0)
         sid = self._snapshot(s.st, start)
         if sid is not None:
-            prefixes.remember(self, list(s.prompt[:start]), s.st, {"sid": sid, "pos": start, "mtp_len": start}, None)
+            ids = s.prompt[:start]
+            self.prefix_index.share(ids, s.prompt)
+            prefixes.remember(self, ids, s.st, {"sid": sid, "pos": start, "mtp_len": start}, None)
             self._sweep()
 
     def keep_end(self, s, logits) -> None:
@@ -274,7 +276,9 @@ class PrefixOwner:
         snap = {"sid": sid, "pos": n - 1, "mtp_len": n - 1, "exact": True,
                 "prompt_end": {"token": s.prompt[-1], "state": {"sid": sid, "pos": n, "mtp_len": n},
                                "tail": None, "head": logits.clone(), "last": None}}
-        prefixes.remember(self, list(s.prompt[:n - 1]), s.st, snap, None)
+        ids = s.prompt[:n - 1]
+        self.prefix_index.share(ids, s.prompt)
+        prefixes.remember(self, ids, s.st, snap, None)
         self._sweep()
 
     def _aligned(self, prompt, cached: int):
