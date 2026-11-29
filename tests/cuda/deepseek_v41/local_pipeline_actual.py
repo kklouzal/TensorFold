@@ -190,7 +190,12 @@ def handoff(world, target, step, boundary=None):
     return received, wire_receipt(packet, rank)
 
 
-def build_target(rank, model, degree, world, stage, stage_comm, owners, role):
+def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *, capacities=None):
+    if capacities is None:
+        capacities = (PROMPT_ROWS + FORCED, SHORT + FORCED)
+    if (type(capacities) is not tuple or not 0 < len(capacities) <= 32
+            or any(type(tokens) is not int or not 0 < tokens <= CONTEXT for tokens in capacities)):
+        raise ValueError("native PP2 target requires bounded live-slot capacities")
     import torch
 
     from tensorfold.checkpoint_metadata import read_config
@@ -239,9 +244,8 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, role):
     layout = PackedLayout(sources, BLOCK, rotorquant=True)
     lattice_kwargs = {} if degree == 4 else {"tile": len(loaded.local_experts), "intermediate": geometry.moe_inter // degree}
     lattice = ds41_lattice_moe.Workspace(dev, **lattice_kwargs)
-    capacities = (PROMPT_ROWS + FORCED, SHORT + FORCED)
     pages = sum(-(-capacity // BLOCK) for capacity in capacities)
-    target = Target(loaded, collectives.Collectives(stage_comm), slots=3, pages=pages,
+    target = Target(loaded, collectives.Collectives(stage_comm), slots=len(capacities) + 1, pages=pages,
                     max_tokens=PROMPT_ROWS, context=CONTEXT, engram=memory_owner, device=dev,
                     lattice=lattice, rope=rope, layout=layout)
     for slot, capacity in enumerate(capacities):
@@ -249,7 +253,7 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, role):
         target.reset_slot(slot)
     torch.cuda.synchronize(dev)
     grants = [list(target.pool.owned[slot]) for slot in range(len(capacities))]
-    if len(set(grants[0] + grants[1])) != pages or target.pool.free:
+    if len({page for row in grants for page in row}) != pages or target.pool.free:
         raise RuntimeError("diagnostic slots do not own the funded pages disjointly")
     return target, {"checkpoint": facts, "checkpoint_files": [[str(path), *stamp] for path, *stamp in checkpoint_files],
                     "model": {"rope": asdict(rope), "candidate_geometry": [geometry.candidate_source,
@@ -361,7 +365,7 @@ def score_record(out, role, rank, label, values, expected):
 def retire_target(target, report):
     import torch
 
-    for slot in (0, 1):
+    for slot in range(target.slots - 1):
         target.pool.detach(slot)
         target.reset_slot(slot)
     torch.cuda.synchronize(target.device)
@@ -372,7 +376,7 @@ def retire_target(target, report):
             or any(int(state.err) for state in target.c2.values())):
         raise RuntimeError("Engram or C2 reported invalid state in the diagnostic")
     if target.pool.owned or len(target.pool.free) != target.pool.pages:
-        raise RuntimeError("target did not retire both diagnostic slots")
+        raise RuntimeError("target did not retire all diagnostic slots")
     report["pages_retired"] = True
     report["peak_allocated_bytes"] = torch.cuda.max_memory_allocated(target.device)
     report["peak_reserved_bytes"] = torch.cuda.max_memory_reserved(target.device)
