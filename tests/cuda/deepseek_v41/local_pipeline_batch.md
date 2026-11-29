@@ -150,3 +150,16 @@ failed and partial evidence and publishes `verdict.json` only if both arms
 complete, generated IDs and FP32 selected score bits match for every row,
 and checkpoint, target geometry, physical ownership, binaries and causal
 checksums agree. This is a same-layout eager correctness comparison.
+
+Add `--prompt-split-at 8191` to the same command with a fresh output path to
+exercise 8191 unscored rows and a one-token scored terminal prompt chunk. The
+option accepts any first-chunk length from 1 to 8191 and requires 512 output
+tokens. The external prompt, render, policy, context and direct actor stay
+the same. The dispatcher follows the split with the ordinary closed-loop
+decode. Each rank verifies the prompt `Step` positions, request row, slot,
+page table and prefill layout before its stage runs. The verifier checks each
+arm's causal frame digest against its own expected schedule and verifies
+every local grant retires. The split witness writes `segmentation.json` with
+both raw output sequences and selected FP32 logits, whether or not their bits
+match. `verdict.json` remains the whole-prompt exact gate. Selected logits
+alone cannot establish teacher-forced NLL or perplexity.

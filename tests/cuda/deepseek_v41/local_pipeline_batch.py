@@ -306,7 +306,7 @@ def worker(rank, args, out, lanes, fence, namespace):
     actor.write(out / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), **report})
 
 
-def compare(records, lanes, output_tokens, degree, *, context=actor.CONTEXT, model_binding=None):
+def compare(records, lanes, output_tokens, degree, *, context=actor.CONTEXT, model_binding=None, expected_prompt_frames=None):
     count = len(lanes)
     if ([r["rank"] for r in records] != list(range(8)) or len({r["pid"] for r in records}) != 8
             or len({r["checkpoint"] for r in records}) != 1):
@@ -322,11 +322,12 @@ def compare(records, lanes, output_tokens, degree, *, context=actor.CONTEXT, mod
         raise ValueError("PP2 rank-zero score receipt is incomplete or nonfinite")
 
     trace = sha256()
-    for slot, frame in enumerate(prompt_frames(lanes)):
-        add_trace(trace, slot, actor.logical_frame(frame))
+    prompts = prompt_frames(lanes) if expected_prompt_frames is None else expected_prompt_frames
+    for sequence, frame in enumerate(prompts):
+        add_trace(trace, sequence, actor.logical_frame(frame))
     for i, previous in enumerate(tokens[:-1]):
         frame = decode_frame(tuple(previous), actor.PROMPT_ROWS + i)
-        add_trace(trace, count + i, actor.logical_frame(frame))
+        add_trace(trace, len(prompts) + i, actor.logical_frame(frame))
     expected_trace = trace.hexdigest()
     bound_trace = context_trace(context, expected_trace)
     grant_size = -(-(actor.PROMPT_ROWS + output_tokens) // 64)
