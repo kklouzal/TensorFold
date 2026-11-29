@@ -229,7 +229,9 @@ readiness probe before sending requests. The cohort owner sends SIGTERM
 to the rank-zero listener PID from that record, in its process namespace,
 when the workload has finished. The stock HTTP drain retires handlers,
 then the scheduler drains and sends STOP to the seven followers. The
-parent watchdog is 900 seconds and contains a cohort that fails to stop.
+parent watchdog defaults to 900 seconds and contains a cohort that fails to
+stop. Set `--lifetime-s` up to 3,600 seconds for an extended visit. The plan
+and readiness receipt bind that value to startup, service and retirement.
 A clean visit writes eight rank receipts and an atomic retirement verdict.
 The verdict does not attest that external requests were issued or completed.
 Capture request and quality receipts through a separate HTTP client.

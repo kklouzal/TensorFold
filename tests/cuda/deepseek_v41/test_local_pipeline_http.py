@@ -77,6 +77,8 @@ def test_stats_split_prefill_and_decode_and_report_exact_funded_pool(model_dir):
     stats = snapshot(app)
     assert stats["model"]["context_length"] == 8704
     assert stats["capacity_plan"]["target_context"] == 1_048_576
+    assert stats["capacity_plan"]["topology"] == {"tensor_parallel_size": 4, "pipeline_parallel_size": 2,
+                                                    "expert_tensor_parallel_size": 2, "world_size": 8}
     assert stats["load"]["lanes"] == {"decode": 0, "prefill": 1, "memory_wait": 0}
     assert stats["kv"]["reserved_tokens"] == 128 and stats["kv"]["available_tokens"] == 278400
     stream.take([11])
@@ -100,7 +102,8 @@ def test_abort_needs_released_handler_and_worker_scopes():
     assert endpoint.can_abort(state) and endpoint.can_abort({})
 
 
-def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys):
+@pytest.mark.parametrize("requested, expected", [(None, 900), (3600, 3600), (3601, None)])
+def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected):
     def cell(args):
         assert (args.mode, args.concurrency, args.repeat) == ("sampled", 32, 0)
         return [endpoint.batch.Lane(str(i), (i,) * 8192, 37 + i) for i in range(32)], {"tokenizer_sha256": "tok"}
@@ -108,10 +111,20 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
     monkeypatch.setattr(endpoint.batch, "frozen_cell", cell)
     monkeypatch.setattr(endpoint.batch, "model_context_receipt", lambda *_args: {"model_bound": True})
     monkeypatch.setattr(endpoint.actor, "hardware", lambda: pytest.fail("describe cannot inspect GPUs"))
-    monkeypatch.setattr(sys, "argv", ["local_pipeline_http.py", "--plan", "plan", "--plan-sha256", "digest",
-                                     "--corpus", "corpus", "--tokenizer", "tok", "--model", "model", "--describe"])
+    argv = ["local_pipeline_http.py", "--plan", "plan", "--plan-sha256", "digest",
+            "--corpus", "corpus", "--tokenizer", "tok", "--model", "model", "--describe"]
+    if requested is not None:
+        argv += ["--lifetime-s", str(requested)]
+    monkeypatch.setattr(sys, "argv", argv)
+    if expected is None:
+        with pytest.raises(SystemExit) as error:
+            endpoint.main()
+        assert error.value.code == 2
+        assert "lifetime" in capsys.readouterr().err
+        return
     endpoint.main()
     output = json.loads(capsys.readouterr().out)
     assert output["target_context"] == 1_048_576 and output["funded_context"] == 8704
     assert output["slots"] == 32 and output["pages_per_rank"] == 4352 and output["reply_default"] == 512
     assert output["max_http_connections"] == 33 and output["host"] == "127.0.0.1" and len(output["lanes"]) == 32
+    assert output["lifetime_s"] == expected and output["topology"] == endpoint.Engine.topology(4)

@@ -15,6 +15,7 @@ _HOST = "127.0.0.1"
 _SLOTS, _REPLY, _BLOCK = 32, 512, 64
 _CONNECTIONS = _SLOTS + 1  # one local status connection while all generation lanes are occupied
 _MODEL_NAME = "deepseek-v4.1-flash"
+_MAX_LIFETIME_S = 3600
 
 
 def funded_window(capacity):
@@ -29,6 +30,11 @@ class Engine:
     concurrent = True
     tp, pp, depth = 4, 2, 0
 
+    @classmethod
+    def topology(cls, etp):
+        return {"tensor_parallel_size": cls.tp, "pipeline_parallel_size": cls.pp,
+                "expert_tensor_parallel_size": etp, "world_size": cls.tp * cls.pp}
+
     def __init__(self, dispatch, eos, etp, device_binding):
         from tensorfold.cuda.scheduler import Scheduler
         from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
@@ -40,6 +46,7 @@ class Engine:
         self.model_kv_dtype = ROTOR_KV_DTYPE
         self.expert_tensor_parallel_size = etp
         self.capacity_plan = {"target_context": capacity.context,
+                              "topology": self.topology(etp),
                               "session_capacity": {"resident_capacity": _SLOTS, "context_tokens": self.limit},
                               "logical_pool_pages_per_rank": capacity.pages, "page_tokens": _BLOCK}
         self.decoder = PipelineD0Decoder(dispatch, eos=eos, request_context=self.limit)
@@ -93,7 +100,9 @@ def serve_rank(args, target, service, engine):
                                                  "target_context": target.context, "funded_context": app.max_model_len,
                                                  "model_config_sha256": actor.digest(args.model / "config.json"),
                                                  "slots": _SLOTS, "pages_per_rank": target.pool.pages,
-                                                 "pending_requests": app.max_pending_requests})
+                                                 "pending_requests": app.max_pending_requests,
+                                                 "topology": engine.capacity_plan["topology"],
+                                                 "lifetime_s": args.lifetime_s})
         serve(app, _HOST, args.http_port, server=server)
     except BaseException as error:
         primary = error
@@ -203,8 +212,12 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int, help="base port for the three native rendezvous listeners")
     parser.add_argument("--http-port", type=int, help="separate loopback HTTP port")
+    parser.add_argument("--lifetime-s", type=int, default=actor._ARM_TIMEOUT_S,
+                        help="bound startup, service and retirement together (default 900, up to 3600)")
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
+    if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
+        parser.error("native HTTP lifetime must be in 1–3600 seconds")
     args.mode, args.concurrency, args.repeat = "sampled", _SLOTS, 0
     lanes, identities = batch.frozen_cell(args)
     binding = batch.model_context_receipt(args.model, args.context, identities["tokenizer_sha256"])
@@ -212,7 +225,8 @@ def main():
     manifest = {**identities, **binding, "target_context": args.context, "funded_context": committed,
                 "slots": _SLOTS, "reply_default": _REPLY, "pages_per_rank": _SLOTS * -(-committed // _BLOCK),
                 "pending_requests": _SLOTS, "max_http_connections": _CONNECTIONS, "target_etp": args.etp,
-                "host": _HOST, "prompt_tokens": actor.PROMPT_ROWS, "lifetime_s": actor._ARM_TIMEOUT_S,
+                "host": _HOST, "prompt_tokens": actor.PROMPT_ROWS, "lifetime_s": args.lifetime_s,
+                "topology": Engine.topology(args.etp),
                 "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids)} for lane in lanes]}
     if args.describe:
         print(json.dumps(manifest, sort_keys=True))
@@ -234,7 +248,7 @@ def main():
     actor.write(args.out / "plan.json", manifest)
     fence = torch.multiprocessing.get_context("spawn").Barrier(8, timeout=300)
     workers = torch.multiprocessing.spawn(worker, args=(args, fence, token_bytes(16)), nprocs=8, join=False)
-    actor.join_workers(workers, actor._ARM_TIMEOUT_S)
+    actor.join_workers(workers, args.lifetime_s)
     if actor.hardware() != hardware:
         raise RuntimeError("GPU roster, topology or power cap changed during PP2 HTTP")
     records = [json.loads((args.out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
