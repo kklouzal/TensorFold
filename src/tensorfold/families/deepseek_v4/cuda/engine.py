@@ -60,8 +60,10 @@ H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
                             # 490 MiB of device memory in all (kv.memory.graph_measured_bytes), so 800 MiB holds ~60%.
-DRAFT_GRAPH_BYTES = 136 << 20   # DSpark verify capture per shape (sizing bound). Measured 2026-11-29: the five
-                                # shapes took 529 MiB (kv.memory.draft_graph_measured_bytes), so 680 MiB holds ~28%.
+DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound). The five shapes took 529 MiB
+                                # (2026-11-29), but this allowance also carries the startup prompt-reserve check after
+                                # the verify capture, which counts device-free memory only: at 136 MiB/shape that check
+                                # failed by 106 MiB on 8x V100 at 16 lanes, so it stays here.
 # RESERVE stays 3 GiB: a 1.04M-token cold prefill on 8x V100 (2026-11-29) left 1.27 GiB of the 3.74 GiB free after
 # startup (kv.memory.device_free_min_bytes), so prompt transients peaked near 2.5 GiB.
 # DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
