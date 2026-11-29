@@ -23,7 +23,8 @@ from .target import BLOCK, DECODE_MAX, Step
 from .weights import LOCAL_PIPELINE_TP
 
 _WORLD = 2 * LOCAL_PIPELINE_TP
-_ATTACH, _STEP, _DETACH, _STOP, _STEP_PAIR = range(5)
+_ATTACH, _STEP, _DETACH, _STOP = range(4)
+_STEP_PAIR = 5  # Opcode 4 is used by the separate unscored-prefill experiment.
 _COMMAND = struct.Struct("<QB")
 _HANDLE = struct.Struct("<IQ")
 _WIDTH = struct.Struct("<I")
