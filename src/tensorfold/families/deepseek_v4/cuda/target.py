@@ -654,9 +654,10 @@ class Target:
         tokens = step.ids.shape[0]
         if not 0 < tokens <= self.max_tokens:
             raise ValueError("DeepSeek-V4.1 pipeline forward exceeds its planned row capacity")
-        if step.decode_index_context is not None and (
-                type(step.decode_index_context) is not int
-                or step.decode_index_context != PP2_SHORT_DECODE_CONTEXT or self.context != 1_048_576
+        decode_index_context = getattr(step, "decode_index_context", None)
+        if decode_index_context is not None and (
+                type(decode_index_context) is not int
+                or decode_index_context != PP2_SHORT_DECODE_CONTEXT or self.context != 1_048_576
                 or not step.single_token_slots or step.num_reqs != tokens or step.prefill
                 or step.decode_index is not None or draft_taps is not None):
             raise ValueError("DeepSeek PP2 short index class requires one live continuation row per request")
