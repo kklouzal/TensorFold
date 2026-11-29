@@ -2036,10 +2036,10 @@ class Decoder(PrefixOwner):
 
     def _stop(self, rows, at) -> int:
         """The unit after which the prompt chunk of ``rows`` rows, now at unit ``at``, pauses next: every remaining
-        unit with no stream decoding; otherwise the first of equal-cost groups of the rest, each at most a gap
-        less the next decode round (``layer_groups``), planned again every round from the measured costs, this
-        chunk's measured progress and the batch now decoding. The pause changes no kernel, so it may follow load."""
-        from tensorfold.cuda.geometry import group_target, layer_groups
+        unit with no stream decoding; otherwise the longest next group within the predicted gap budget. Each
+        round recomputes that budget from the chunk's measured progress and the live decode batch. An indivisible
+        unit can exceed the budget on its own. The pause changes no kernel, so it may follow load."""
+        from tensorfold.cuda.geometry import group_target
         e = self.e
         if not self.streams:
             return e.units
@@ -2051,9 +2051,17 @@ class Decoder(PrefixOwner):
             if planned > 0:
                 cost = [c * spent / planned for c in cost]
         round_ms = self._prefill_round_ms()
-        stop = at + layer_groups(cost[at:], group_target(self.GAP_MS, round_ms))[0]
+        target = group_target(self.GAP_MS, round_ms)
+        stop = at + 1
+        group_ms = cost[at]
+        while stop < len(cost):
+            next_ms = group_ms + cost[stop]
+            if next_ms > target:
+                break
+            group_ms = next_ms
+            stop += 1
         if TRACE:
-            print(f"[ds41 sched] rows {rows} units {at}-{stop} predicted {sum(cost[at:stop]):.1f} ms round "
+            print(f"[ds41 sched] rows {rows} units {at}-{stop} predicted {group_ms:.1f} ms round "
                   f"{round_ms:.1f} ms streams {len(self.streams)}", flush=True)
         return stop
 

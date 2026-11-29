@@ -248,6 +248,15 @@ def test_cut_follows_the_gap_and_this_chunks_measured_progress():
     assert d._stop(100, 0) == 1                        # 25 ms units under a 43.75 ms target
 
 
+def test_cut_uses_available_gap_budget_and_isolates_over_budget_units():
+    d = _decoder(units=5)
+    d.costs.add(100, [20.0, 20.0, 60.0, 75.0, 30.0])
+    assert (d._stop(100, 0), d._stop(100, 3), d._stop(100, 4)) == (3, 4, 5)
+
+    d.costs.add(100, [101.0, 20.0, 80.0, 0.0, 10.0])
+    assert (d._stop(100, 0), d._stop(100, 1)) == (1, 4)
+
+
 def test_bucket():
     d = _decoder()
     assert [d._bucket(n) for n in (1, 3, 9, 17, 32)] == [1, 4, 16, 24, 32]
