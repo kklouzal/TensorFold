@@ -1,12 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import struct
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import pytest
 import torch
 
 from tensorfold.families.deepseek_v4.cuda import dspark_weights as dw, pipeline_proposals as source
+from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
 from tensorfold.families.deepseek_v4.cuda.weights import LocalPipelineStage
 
 from test_deepseek_v41_pipeline_transport import Mailboxes
@@ -46,6 +47,8 @@ def cohort(monkeypatch):
                             embed_first=local * (dw.VOCAB // 4) if rank < 4 else None)
         target = SimpleNamespace(w=w, g=SimpleNamespace(vocab=dw.VOCAB, hidden=dw.HIDDEN), device=device,
                                  c=SimpleNamespace(world=SimpleNamespace(rank=local, world=4, device=device)),
+                                 pool=SimpleNamespace(owned={0: [3], 2: [0, 1, 2]},
+                                                      layout=SimpleNamespace(block_size=64)),
                                  slots=4, context=256, rotor_cache=object(), rank=rank)
 
         def embed(ids):
@@ -77,7 +80,12 @@ def cohort(monkeypatch):
                                    None if noise is None else (noise[0].tolist(), noise[1].tolist())))
             return (ids[:, None] + torch.arange(1, depth + 1)).contiguous()
 
-        return SimpleNamespace(draft=draft)
+        head = SimpleNamespace(draft=draft, device=device,
+                               window_start=torch.zeros(target.slots, dtype=torch.int64),
+                               coverage={0: (0, 52, 52), 2: (0, 127, 127)})
+        for method in ("covers", "restart_window", "note_rows"):
+            setattr(head, method, MethodType(getattr(DSparkHead, method), head))
+        return head
 
     monkeypatch.setattr(source.dspark_serving, "prepare_pipeline_draft_head", load_head)
     pairs = [owner(rank) for rank in range(8)]
@@ -124,6 +132,50 @@ def test_anchor_disagreement_precedes_target_lookup_or_output_head(cohort):
                 task.result()
     assert lookups == [[[dw.NOISE]]] * 4 + [[] for _ in range(4)]
     assert not any(projections)
+
+
+@pytest.mark.parametrize(("rank", "fault", "message"), [
+    (0, "detached", "attached stage pages"),
+    (4, "short grant", "attached stage pages"),
+    (7, "stale draft window", "committed draft tap coverage"),
+])
+def test_owner_failure_prevents_any_payload_or_proposal_and_poisons_the_operation(cohort, rank, fault, message):
+    pairs, ops, lookups, projections, _ = cohort
+    with ThreadPoolExecutor(8) as pool:
+        _prepare(pool, ops)
+        if fault == "detached":
+            del pairs[rank][1].pool.owned[2]
+        elif fault == "short grant":
+            pairs[rank][1].pool.owned[2].pop()
+        else:
+            ops[rank].head.coverage[2] = (0, 127, 257)  # Wrapped past the readable row zero.
+        for op in ops:
+            op._transport._timeout_s = 0.25
+        jobs = [pool.submit(op.draft, 1, b"lanes", _mixed(), depth=3) for op in ops]
+        for peer, job in enumerate(jobs):
+            if peer == rank:
+                with pytest.raises(ValueError, match=message):
+                    job.result()
+            else:
+                with pytest.raises(TimeoutError):
+                    job.result()
+    assert lookups == [[[dw.NOISE]]] * 4 + [[] for _ in range(4)]
+    assert not any(projections)
+    for op in ops:
+        with pytest.raises(RuntimeError, match="poisoned"):
+            op.draft(1, b"lanes", _mixed(), depth=3)
+
+
+def test_proposal_accepts_an_explicit_restart_or_its_covered_suffix(cohort):
+    _, ops, _, _, _ = cohort
+    with ThreadPoolExecutor(8) as pool:
+        _prepare(pool, ops)
+        for op in ops[4:]:
+            op.head.restart_window([2, 0], [127, 51])
+            op.head.note_rows(0, 51, 52)
+        result = list(pool.map(lambda op: op.draft(1, b"lanes", _mixed(), depth=3), ops))
+    assert result[:4] == [None] * 4
+    assert all(value.tolist() == [[46, 47, 48], [8, 9, 10]] for value in result[4:])
 
 
 def test_wire_kind_disagreement_refuses_before_either_native_payload(cohort):
