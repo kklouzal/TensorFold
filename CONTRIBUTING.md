@@ -9,7 +9,7 @@ instructions before changing code. Keep unrelated working-tree changes intact.
 ## Governing implementation contract
 
 Read the [canonical ProviderOne design](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md)
-(Section1 and the affected contracts) and [current implementation status](docs/providerone/implementation-status.md)
+(Section 1 and the affected contracts) and [current implementation status](docs/providerone/implementation-status.md)
 before selecting work. The five files in `ProviderOne Implementation Docs/`
 are the single maintained canonical bundle; their relative companion links
 remain intact. `docs/v100-adaptive-inference-design.md` is only a pointer.
@@ -24,20 +24,18 @@ loader success, historical CPU suite or another device's result cannot qualify
 the current target. Source/status maps must be refreshed when their baseline
 changes. Keep third-party attribution and historical evidence names intact.
 
-This authority checkpoint does not rename packages, native modules, caches,
-entrypoints, deployment images or remotes. Rebranding remains a coherent owned
-implementation/release change with affected installed-artifact and profile
-gates; do not use aliases, an extra legacy serving stack or string replacement
-of historical receipts as a substitute. User `!` drafts and unrelated B16 work
-stay outside this checkpoint. The already-deleted old root full design is
-intentionally retired so a fresh checkout has one governing contract.
+Keep package names, native modules, caches, entry points, deployment images,
+and remotes aligned during any release migration. Validate installed artifacts
+and affected serving profiles before changing their identities. Preserve the
+original identities in historical receipts.
 
 ## Documentation and evidence
 
 Update `README.md` in the same change whenever capabilities, supported models
 or platforms, CLI flags, defaults, build inputs, deployment commands, performance
 results, or validation status change. Update the corresponding CLI help, recipe,
-API documentation, and deployment guide when affected. Keep usage examples
+API documentation, and deployment guide when affected. Use the
+[documentation index](docs/README.md) to find the maintained guide. Keep usage examples
 consistent with the actual parser and supported model/backend combinations.
 
 Performance claims must identify the model revision, hardware, runtime pins,
@@ -96,7 +94,6 @@ integration branch:
 
 ```bash
 git switch python-0.6
-git fetch origin
 git pull --ff-only origin python-0.6
 git remote add upstream https://github.com/ashhart/TensorFold.git
 git fetch upstream
@@ -104,8 +101,8 @@ git switch -c integrate-upstream-YYYYMMDD
 git merge upstream/python-0.6
 ```
 
-The `remote add` command is needed only once. Use `upstream/python-0.6` explicitly. Upstream `main` is the native Zig engine
-and does not define this fork's Python model, runtime or deployment contracts. Resolve changes
+The `remote add` command is needed only once. Use `upstream/python-0.6`
+explicitly. Upstream `main` is the separate native Zig engine. Resolve changes
 against the fork's current contracts, update generated inputs and documentation,
 and run the affected checks before merging the integration branch into
 `python-0.6`. Build a new image from the resulting commit; update deployed

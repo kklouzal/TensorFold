@@ -7,8 +7,31 @@ Source `4fc31cf2` was tested on SC117 with eight 32 GiB V100s at 185 W per GPU,
 using image `tensorfold-v100:py315-app-48c51356-pillow13` (`67b43e682057`). Both
 KV modes passed the same-image startup and API checks at TP8/ETP4, 128K context,
 and 32 lanes. The held-out RotorQuant quality comparison returned seven
-equivalent and five inconclusive results. The complete throughput matrix and
-native 1M serving remain unqualified by these checks.
+equivalent and five inconclusive results. These checks cover that 128K
+configuration. The later W8 profile has its own source and workload below.
+
+## Verified 16-lane W8 profile
+
+The verified deployment used source `0a1888de` in image `67b43e682057` on
+eight 32 GiB V100s at 185 W each. It used TP8/ETP4, RotorQuant Q4,
+16 lanes, a 1,048,576-token configured context, and one guaranteed full-window
+reservation. The deployment set
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=8` to select ordinary decode
+run-ahead at an admitted width of eight or more. Narrower loads use adaptive DSpark.
+
+Two independent stock visits and two W8 visits completed the six funded
+greedy and sampled matrix cells at C1, C8 and C16. Each request used an 8,192-token
+cold prompt, a 512-token reply, and thinking disabled. Greedy runs set
+temperature to 0. Sampled runs used temperature 1.0, top-p 1.0, and a
+deterministic seed for each request. C32 exceeded the configured lane count.
+Across the six cells, W8 improved aggregate decode by **36.6%** (95% interval
+35.4–37.7%) and aggregate prefill by **45.7%** (44.5–47.0%). Both paired
+comparisons matched all 7,167 standard teacher-forced scores, sampled peak VRAM,
+and the 114,443-page KV pool.
+
+The deployment checks covered vision, strict-tool output, expert relocation,
+and startup restoration of 23 saved prefix-cache entries. The separate
+causal concurrent-scoring witness remained pending at this checkpoint.
 
 ## The model
 
@@ -215,8 +238,9 @@ threshold it uses the ordinary prefill/decode scheduler, including graph
 run-ahead where eligible. Below the threshold it uses the configured DSpark
 depth policy. The drafter and its memory remain resident. Test runs can check
 `dspark.bypass_width`, `dspark.bypass_rounds` and
-`dspark.verify_rounds_by_active` in `/v1/stats`. This candidate requires
-an explicit setting and awaits native comparison.
+`dspark.verify_rounds_by_active` in `/v1/stats`. The selector requires
+an explicit setting. See the [verified W8 profile](#verified-16-lane-w8-profile)
+for the measured width-eight configuration.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`

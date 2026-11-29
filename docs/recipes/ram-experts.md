@@ -145,9 +145,9 @@ speedup, general answer quality, HTTP performance or sustained four-full-context
 capacity. The original notification policy remains selected; its guarded
 alternative did not establish repeatable superiority across independent
 starts. The current normal installed CLI/API baseline also passed its seven functional groups;
-see the [README API qualification](../../README.md#earlier-installed-cliapi-qualification).
+see the [README API qualification](../fork-reference.md#earlier-installed-cliapi-qualification).
 Final candidate decisions and changed shipping-runtime requalification remain separate.
-See the [current reference in the README](../../README.md#current-default-prefetch-reference).
+See the [current reference in the README](../fork-reference.md#current-default-prefetch-reference).
 
 A separate earlier batch of four simultaneous requests with 1,805–1,808
 prompt tokens and 64 output tokens also completed. The GPU-thread observer saw all four slots active; minimum

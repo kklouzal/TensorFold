@@ -31,7 +31,7 @@ no swap allowance. Select a checkpoint-specific limit before launch. `--vram-exp
 state and scratch before sizing the shared expert pool, including its safety
 margin. It does not allocate every reported free GPU byte. See the
 [RAM expert contract](../../docs/recipes/ram-experts.md) and
-[KV formats](../../README.md#kv-cache-formats).
+[KV formats](../../docs/fork-reference.md#kv-cache-formats).
 
 The profile's limits above are deployment defaults. Dedicated-host validation can
 remove the container memory, CPU and PID caps and set
@@ -46,7 +46,7 @@ full configured window and completed ordinary and streaming generations.
 Same-container restart and subsequent complete generations also passed, with
 `unless-stopped` restart behavior configured.
 The selected image and measured settings are recorded in the
-[root README](../../README.md#full-native-context-deployment).
+[root README](../../docs/fork-reference.md#full-native-context-deployment).
 Startup reserves the full configured KV capacity and service workspace; short
 successful generations do not establish performance or quality at a filled
 262,144-token window. Earlier shipping API results used a different context,

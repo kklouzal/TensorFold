@@ -186,7 +186,7 @@ rates and remaining final-composition/performance gates.
 The normal public constructor was exercised on `RishabhSinha/Qwen3.5-9B-NVFP4` revision
 `d51f8fa57a09df7d91a2d84017b7f7cb310887da`, a compressed-tensors `nvfp4-pack-quantized` export,
 on the RTX PRO 2000 Blackwell with 16 GB VRAM and 64 GB RAM. The Source06 image identified in the
-[README](../../README.md#additional-exercised-checkpoints) completed nine 64-token generations each for
+[README](../fork-reference.md#additional-exercised-checkpoints) completed nine 64-token generations each for
 `full` and `checkpoint`, exactly matching each mode's prior teacher. The runs used context 512, one stream,
 max row width 16, BF16 KV, drafts off, `--prefill-fp8` disabled and the default 4 GiB reserve, through the
 public constructor without admission, loader or precision hooks. Checkpoint/model bytes remained unchanged,

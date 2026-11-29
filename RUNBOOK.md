@@ -9,7 +9,7 @@ and check disk space and available memory before downloading it.
 Create an environment and install the package:
 
 ```bash
-python3 -m venv .venv
+python3.15 -m venv .venv
 source .venv/bin/activate
 python -m pip install git+https://github.com/kklouzal/TensorFold.git@python-0.6
 tensorfold --version
@@ -19,9 +19,9 @@ tensorfold models
 Choose a model explicitly. This example uses Nemotron with its included MTP head:
 
 ```bash
-tensorfold info TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit
-tensorfold pull TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit
-tensorfold serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --name local-model --context 8192
+tensorfold info Vontra/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit
+tensorfold pull Vontra/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit
+tensorfold serve Vontra/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --name local-model --context 8192
 ```
 
 `info` reads configuration only. `pull` downloads weights; `serve` completes a missing download.
@@ -52,17 +52,11 @@ See [API fields](docs/api.md) for streaming and tool calls.
 
 ## NVIDIA GPUs
 
-For the reproducible fork deployment, use the [pinned NVIDIA build and run instructions](README.md#build-and-run-the-nvidia-container).
-The generic source-install examples below use a different container or PyPI stack; they do not reproduce the
-recorded NGC/nightly image or its qualification. Start NVIDIA's container, then install and serve inside it:
-
-```bash
-nvidia-smi
-docker run -it --gpus all --ipc=host --network host nvcr.io/nvidia/pytorch:26.07-py3
-python -m pip install git+https://github.com/kklouzal/TensorFold.git@python-0.6
-tensorfold pull Vontra/Qwen3.8-27B-MLX-4bit z-lab/Qwen3.8-27B-DFlash2
-tensorfold serve Vontra/Qwen3.8-27B-MLX-4bit --name local-model --host 0.0.0.0 --port 8080
-```
+Use the [pinned NVIDIA build and run instructions](README.md#build-and-run-the-nvidia-container)
+for your GPU and host architecture. The deployment guide supplies the runtime
+and build inputs, and the [model recipe](docs/recipes/README.md) supplies the
+checkpoint and launch options. A source install requires CPython 3.15 and a
+compatible CUDA, Torch, Triton, and extension compiler environment.
 
 The first start compiles kernels. Container removal discards an unpersisted installation and cache;
 use a retained container or configure persistent storage when downloads should survive removal.
@@ -176,8 +170,8 @@ buffers, which startup checks on its own.
 Requested replies need cache space too. Reduce context, reply length, retained prefixes on MLX, or
 checkpoint size after a memory refusal. The MLX process budget reserves 3 GiB outside the allocator.
 The fork's bounded Source06 generation and API evidence is recorded in the
-[measured-results guide](README.md#current-default-prefetch-reference); it is not universal release-qualified memory or speed. The tested notification and full-request optional expert-arena alternatives retained the original notification and fixed-cache policies. The seven-bit lookup decoder was selected only for the [controlled serial/MTP region](README.md#controlled-rotorquant7-decoder-comparison), with the original decoder retained elsewhere and no new public flag. Aggregate-room clipping was inapplicable in the measured diagnostic workload; no arena-lending/clipping path is retained. Frozen selected-source shipping qualification is complete: both images passed 15 installed native controls without skips, the baked packaging batch passed 343 cases with eight explicit skips and no checkout mount, and the fresh serving API passed all seven groups with clean SIGINT/retirement. Exact frozen commit/image identities and the original measurement scopes are in the [shipping results](README.md#frozen-source-shipping-qualification). See the
-[memory/context guide](README.md#context-rope-and-yarn). Do not assume model-file size is the whole process
+[measured-results guide](docs/fork-reference.md#current-default-prefetch-reference); it is not universal release-qualified memory or speed. The tested notification and full-request optional expert-arena alternatives retained the original notification and fixed-cache policies. The seven-bit lookup decoder was selected only for the [controlled serial/MTP region](docs/fork-reference.md#controlled-rotorquant7-decoder-comparison), with the original decoder retained elsewhere and no new public flag. Aggregate-room clipping was inapplicable in the measured diagnostic workload; no arena-lending/clipping path is retained. Frozen selected-source shipping qualification is complete: both images passed 15 installed native controls without skips, the baked packaging batch passed 343 cases with eight explicit skips and no checkout mount, and the fresh serving API passed all seven groups with clean SIGINT/retirement. Exact frozen commit/image identities and the original measurement scopes are in the [shipping results](docs/fork-reference.md#frozen-source-shipping-qualification). See the
+[memory/context guide](docs/fork-reference.md#context-rope-and-yarn). Do not assume model-file size is the whole process
 footprint. Prompt caching uses token-derived message boundaries; `--prefill-grid` is no longer an option.
 
 ## Updating

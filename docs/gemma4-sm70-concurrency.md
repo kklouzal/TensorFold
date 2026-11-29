@@ -198,6 +198,8 @@ Evidence in the claude-perf ledger section "Gemma 4 V100 parity (g4p)"; one serv
 - Robustness: three queued requests at `--parallel 1`, client disconnects during a 30K-token prefill and during
   decode, then a greedy reply equal to the reference; `/stats`, `/metrics` and `/v1/tokenize` respond.
 
+<a id="validation"></a>
+
 ## Validation (source of the 2026-11-15 change, image `cf8c0ff6`, eight V100-SXM2-32GB)
 
 - Native kernel tests (`tests/cuda/test_sm70_gemma4_kernels.py`, 55 passed): row tiles beyond 16 rows equal

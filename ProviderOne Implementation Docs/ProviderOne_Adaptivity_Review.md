@@ -254,10 +254,10 @@ Prepare the simplest winning choices first. Only then test optional online fits,
 
 The four current governing files are the requirements baseline:
 
-- [ProviderOne V100 Adaptive Inference Design](https://chatgpt.com/library?file_id=libfile_409ab65a4194819194b7337392258936&account_id=personal)
-- [Experimental Optimization Candidates](https://chatgpt.com/library?file_id=libfile_f592a45084988191a3072db8ec831c85&account_id=personal)
-- [ProviderOne V100 Parallelism Research](https://chatgpt.com/library?file_id=libfile_03ac2f10310081919a03e292e09f3b8e&account_id=personal)
-- [SC117 Memory and Parallelism Options](https://chatgpt.com/library?file_id=libfile_024132db763081918939c76377983933&account_id=personal)
+- [ProviderOne V100 Adaptive Inference Design](ProviderOne_V100_Adaptive_Inference_Design.md)
+- [Experimental Optimization Candidates](Experimental_Optimization_Candidates.md)
+- [ProviderOne V100 Parallelism Research](ProviderOne_V100_Parallelism_Research.md)
+- [SC117 Memory and Parallelism Options](SC117_Memory_and_Parallelism_Options.md)
 
 External research supports mechanism-level decisions. Reported hardware/model speedups retain their own scope. The transfer calculations and equal expert-stride check use the pinned SC117 geometry and the inspected 144 routed tensor records, not measurements of executed ProviderOne kernels.
 

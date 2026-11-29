@@ -1003,7 +1003,7 @@ The current design's first packed candidate is the Unsloth shared-Q8 companion
 at the revision and complete-file identity in the current source recipe above.
 The distinct SC117 companion and BF16-derived controls require independent
 qualification. Verify size and SHA256 in the
-[specification](../../docs/v100-adaptive-inference-design.md#stock-mtp).
+[specification](../../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md#stock-mtp).
 Reads and decode staging are bounded. Routed GGUF banks retain their packed
 bytes, small projections execute in FP16, and the target embedding/head remain
 shared. This importer explicitly selects QSA compression four and token budget

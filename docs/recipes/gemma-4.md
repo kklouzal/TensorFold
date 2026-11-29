@@ -106,7 +106,7 @@ verify blocks use 256-key attention chunks). On the C1 greedy serving matrix (4K
 scored with the server session as the unit, `--draft-rows 3` decoded 3.8% faster in aggregate than 5 with
 identical replies and no prefill regression, and 0.5% faster than 4; 4 rows decoded 3.3% faster than 5 but one
 4K prefill cell scored 1.3% slower, and 2 rows were slower (see the
-[README results](../../README.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15)). A 2026-11-19 sweep on the current engine
+[README results](../fork-reference.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15)). A 2026-11-19 sweep on the current engine
 (`--parallel 8`, 4K prompts, two repeats, greedy / sampled per-request decode tok/s at C1 and C8) confirmed 3:
 2 rows 261/234 and 82/66, 3 rows 284/252 and 80/67, 4 rows 283/244 and 76/64, 5 rows 269/241 and 67/57,
 6 rows 241/217 and 60/52. Greedy and sampled requests draft: every verify row is sampled from the target with the
@@ -148,7 +148,7 @@ Refused on this provider:
 `--vision`, `--parallel` above 32, `--kv-key-dtype`/`--kv-value-dtype`, and the GB10-only options
 `--delta4-head`, `--prepare-global-prompt`, `--dflash-head-w4a16`, `--clip-sampled-verification`,
 `--lossless-head`, `--prefix-cache-bytes` (the GB10 archive; this provider's cache is automatic),
-`--spark-global-gqa` and `--spark-sampled-q`. See [the README results](../../README.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15)
+`--spark-global-gqa` and `--spark-sampled-q`. See [the README results](../fork-reference.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15)
 for the measured scope.
 
 The [2026-11-15 throughput checkpoint](../gemma4-sm70-throughput-20261115.md)
