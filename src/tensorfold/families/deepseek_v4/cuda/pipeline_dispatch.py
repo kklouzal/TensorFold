@@ -18,7 +18,7 @@ from tensorfold.cuda.control_pipes import ControlPipes
 from tensorfold.cuda.sampling import validate_policy
 from tensorfold.engine.exact_sampling import Sampling
 
-from .pipeline_commit import PipelineCommit, PipelineVerifyFrame
+from .pipeline_commit import PipelineCommit, PipelineCommitReceipt, PipelineVerifyFrame
 from .pipeline_decode import DecodeRow, PipelineDecode
 from .pipeline_transport import _MAX_SEQUENCE
 from .target import BLOCK, DECODE_MAX, Step
@@ -73,7 +73,7 @@ class PipelinePreparedDraft:
     check: Callable[[int], None]
     apply: Callable[[int], None]
     fence: Callable[[float], bool]
-    retire: Callable[[], None]
+    retire: Callable[[PipelineCommitReceipt], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,7 +398,7 @@ class PipelineDispatch:
         # publishing the decision. Later cancellation cannot change the count.
         decision = None if self._world.rank else ((slot, 0 if cancelled() else count),)
         receipt = self._draft_commit.commit(sequence, decision)
-        pending.retire()
+        pending.retire(receipt)
         kept = receipt.decisions[0][1]
         result = pending.emitted[:kept]
         live = self._live[request.handle]

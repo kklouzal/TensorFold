@@ -11,6 +11,7 @@ from tensorfold.engine.exact_sampling import Sampling
 from tensorfold.families.deepseek_v4.cuda.pipeline_dispatch import (
     PipelineDraftRequest, PipelineInput, PipelinePreparedDraft,
 )
+from tensorfold.families.deepseek_v4.cuda.pipeline_draft_receipts import PipelineDraftReceipts
 from tensorfold.families.deepseek_v4.cuda.pipeline_scheduler import PipelineSpeculativeDecoder
 
 from test_deepseek_v41_pipeline_dispatch import expected_choice, open_cohort
@@ -18,8 +19,10 @@ from test_deepseek_v41_pipeline_scheduler import retire
 
 
 def stage_model(records, *, gate=None, phase="prepare", foreign=None, eos=()):
-    def factory(rank, target):
-        def prepare(sequence, _wire, request):
+    def factory(rank, target, world):
+        receipts = PipelineDraftReceipts(world, bytes(16), slots=target.slots - 1, vocabulary=64, timeout_s=1)
+
+        def prepare(sequence, wire, request):
             r = request
             assert r.handle.slot in target.pool.owned
             assert r.position + r.depth < len(target.pool.owned[r.handle.slot]) * 64
@@ -35,12 +38,15 @@ def stage_model(records, *, gate=None, phase="prepare", foreign=None, eos=()):
                 previous = expected_choice(previous, at, seed)
                 expected.append(previous)
             proposed = tuple(expected[:-1])
-            if rank == foreign:
-                expected[-1] = (expected[-1] + 1) % 64
+            proposed = receipts.proposals(sequence, wire, slot=r.handle.slot, depth=r.depth, room=r.room,
+                                          local=proposed if rank >= 4 else None)
             emitted = tuple(expected[:r.room])
             if r.stop_eos:
                 stop = next((i + 1 for i, token in enumerate(emitted) if token in eos), len(emitted))
                 emitted = emitted[:stop]
+            emitted = receipts.verdict(sequence, emitted if rank == 4 else None)
+            if rank == foreign:
+                emitted = (*emitted[:-1], (emitted[-1] + 1) % 64)
 
             def check(count):
                 assert count in (0, len(emitted))
@@ -57,7 +63,9 @@ def stage_model(records, *, gate=None, phase="prepare", foreign=None, eos=()):
                 records[rank].append(("fenced", sequence, None))
                 return True
 
-            def release():
+            def release(receipt):
+                assert receipt.sequence == sequence
+                receipts.retire(receipt)
                 records[rank].append(("retired", sequence, None))
 
             return PipelinePreparedDraft(proposed, emitted, check, apply, fence, release)
@@ -208,6 +216,7 @@ def test_second_round_clamps_requested_depth_to_remaining_room(open_cohort):
                 for action, sequence, request in events[0] if action == "prepared"]
     assert requests == [(0, 5, 6, 32, outputs[0]), (1, 1, 2, 38, outputs[6])]
     assert all(rank == events[0] for rank in events)
+    assert not any("pp2-draft-ids" in key for key in ranks[0][0].store.values)
     assert all(len(rank) == 1 for rank in calls)
     assert result["committed_output_tokens"] == 9 and decoder.live() == 0 and not errors
 

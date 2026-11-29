@@ -147,7 +147,7 @@ def open_cohort(monkeypatch):
             world = SimpleNamespace(rank=rank, world=8, device=torch.device("cpu"), store=store, retired=False)
             target = make_target(rank, world)
             ranks.append((world, target))
-            draft = None if draft_factory is None else draft_factory(rank, target)
+            draft = None if draft_factory is None else draft_factory(rank, target, world)
             owners.append(dispatch.PipelineDispatch(world, target, bytes(16), vocabulary=64, timeout_s=timeout_s,
                                                     prepare_draft=draft, draft_eos=draft_eos))
 
