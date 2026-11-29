@@ -15,12 +15,16 @@ Past ``keep``, a chain's spare points go before any value: a chain keeps one poi
 Canonical homes are never a ladder's spare, forks of one copy from an idle home when one holds it, and a prompt that
 would resume one in place forks it instead when a free slot can hold the copy.
 
+An owner may carry session pins (``prefix_pins``, ``owner.prefix_pins``): pinned chains and points are evicted after
+every unpinned one (value order within each group) and taken, counted, only when nothing else is left.
 One optional owner hook: ``prefix_reach(entry, prompt)`` is how far a resume from a VRAM point actually reaches (the
 host tier's ``MIN_GAIN`` comparison).
 """
 
 from tensorfold.cleanup import raise_failures
 from tensorfold.cuda.memory_gate import NoRoom
+
+from .prefix_pins import OFF
 
 LADDER = 4096          # tokens: the nearest band of a chain's ladder, each farther band twice as wide
 _UNSCOPED = object()   # Legacy policy only; None is the explicit local/no-auth domain in selected FIFO profiles.
@@ -45,6 +49,7 @@ def usage(owner, kept, **extra) -> dict:
         ends[id(slot)] = max(ends.get(id(slot), 0), len(ids))
     return {"entries": len(kept), "capacity": owner.keep, "slots": len(ends), "tokens": sum(ends.values()), **extra,
             **dict(owner.prefix_counters), **owner.prefix_index.record(),
+            **(OFF if getattr(owner, "prefix_pins", None) is None else owner.prefix_pins.record(owner)),
             "host": None if owner.host_tier is None else owner.host_tier.record()}
 
 
@@ -163,8 +168,10 @@ def _idle(owner, busy, *spared, extent=None, where=None):
     for k in owner.kept:
         homes.setdefault(index.key(k[0]), set()).add(id(k[1]))
     host = _host_keys(owner)
+    pins = getattr(owner, "prefix_pins", None)
+    pinned = set() if pins is None else pins.slots_of(owner)
     best, low = None, None
-    for points in chains.values():
+    for slot, points in chains.items():
         points = sorted(points, key=lambda k: len(k[0]))
         cost, previous = 0.0, 0
         for k in points:
@@ -172,9 +179,17 @@ def _idle(owner, busy, *spared, extent=None, where=None):
             if len(homes[key]) == 1:            # no other slot holds this point
                 cost += (len(k[0]) - previous) * index.weight(k[0]) * (0.5 if key in host else 1.0)
             previous = len(k[0])
+        cost = (slot in pinned, cost)                # pinned chains last (``prefix_pins``)
         if low is None or cost < low:
             best, low = points[-1], cost
     return best
+
+
+def pinned_victim(owner, slot) -> None:
+    """An eviction took a pinned slot chain (no unpinned victim was left): count the override."""
+    pins = getattr(owner, "prefix_pins", None)
+    if pins is not None and id(slot) in pins.slots_of(owner):
+        pins.overrides += 1
 
 
 def _spare(kept, protected=lambda entry: False, weight=lambda entry: 0) -> list:
@@ -407,6 +422,7 @@ def evict(owner, keep, protect=None, *, new_sequence=False, extent=None, where=N
     idle = _idle(owner, owner._busy(), keep, protect, extent=extent, where=where)
     if idle is None:
         return None
+    pinned_victim(owner, idle[1])
     chain = [k for k in owner.kept if k[1] is idle[1]]
     _spill(owner, chain)
     if new_sequence:
@@ -433,9 +449,18 @@ def remember(owner, ids, st, snap, tail, *, principal=_UNSCOPED) -> None:
         owner.kept = [entry for entry in owner.kept if not same(entry)] + [(ids, st, snap, tail)]
     shorter = [k[0] for k in owner.kept if k[1] is st and len(k[0]) < len(ids)]
     owner.prefix_index.kept(ids, max(shorter, key=len) if shorter else None)
+    pins = getattr(owner, "prefix_pins", None)
     while len(owner.kept) > owner.keep:
         spare = _spare(owner.kept, lambda k: _home(owner, k), lambda k: owner.prefix_index.weight(k[0]))
-        entry = min(spare or owner.kept, key=lambda k: _point_value(owner, k))
+        pinned = set() if pins is None else pins.keys()
+        def held(k):
+            return owner.prefix_index.key(k[0]) in pinned
+        # spare ladder points first, then any point; pinned points after every unpinned one (``prefix_pins``)
+        group = next(g for g in ([k for k in spare if not held(k)], [k for k in owner.kept if not held(k)],
+                                 spare, owner.kept) if g)
+        entry = min(group, key=lambda k: _point_value(owner, k))
+        if pinned and held(entry):
+            pins.overrides += 1
         owner.prefix_index.evicted(entry[0])
         _spill(owner, [entry])
         owner.kept = [k for k in owner.kept if k is not entry]      # by identity: entries hold tensors

@@ -117,7 +117,9 @@ class DS41Engine:
                  context: int | None = None, slots: int = 4, max_tokens: int = MAX_TOKENS, parallel: int | None = None,
                  serve: bool = False, queue_timeout_s: float | None = None, graphs: bool = True,
                  keep_slots: int | None = None, prefix_host_bytes: int | None = None,
-                 prefix_value_halflife: float | None = None, vision: bool = False, vision_urls: bool = False,
+                 prefix_value_halflife: float | None = None,
+                 prefix_pin_ttl: float | None = None, prefix_pin_slots: int | None = None,
+                 prefix_pin_fraction: float | None = None, vision: bool = False, vision_urls: bool = False,
                  vision_offload: bool = False, yarn_factor: float | None = None,
                  kv_dtype: str = "bf16", expert_tensor_parallel_size: int | None = None,
                  expert_placement: Path | None = None, expert_balance_state: Path | None = None,
@@ -131,6 +133,8 @@ class DS41Engine:
 
         from tensorfold.families.qwen4_exp.cuda.prefix_index import checked_halflife
         self.prefix_value_halflife = checked_halflife(prefix_value_halflife)     # prefix retention (rank 0 decides)
+        from tensorfold.families.qwen4_exp.cuda.prefix_pins import checked_pins
+        self.prefix_pin = checked_pins(prefix_pin_ttl, prefix_pin_slots, prefix_pin_fraction)   # session pins
         expert_balance_live = serve and not no_expert_balance
         if kv_full_windows is not None and (not serve or kv_full_windows != "auto" and (
                 type(kv_full_windows) is not int or kv_full_windows < 1)):
@@ -1389,7 +1393,7 @@ class DS41Engine:
     def generate(self, prompt: list[int], max_tokens: int, sampling, on_tokens: Callable[[list[int]], Any],
                  draft: bool = True, stop_eos: bool = True, *, vision=None, constraint=None,
                  background: bool = False, progress=None, penalties=None, cache_prompt: bool = True,
-                 probabilities=None, **_ignored) -> dict[str, Any]:
+                 probabilities=None, session: str | None = None, **_ignored) -> dict[str, Any]:
         if self.rank != 0:
             raise RuntimeError("only rank 0 generates")
         if vision is not None:
@@ -1408,6 +1412,8 @@ class DS41Engine:
         if self._closed or self.scheduler is None:
             raise RuntimeError("DeepSeek-V4.1 SM70 engine is not serving")
         options = {"background": True} if background else {}
+        if session is not None:
+            options["session"] = session                 # prefix pins (prefix_pins)
         if penalties is not None and penalties.active:
             options["penalties"] = penalties
         # This flag carries both draft and prompt reuse eligibility in the CUDA scheduler.

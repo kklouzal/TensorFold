@@ -302,6 +302,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.free = list(reversed(self.slots))          # prefixes pops from the end
         self.kept: list = []
         self.prefix_index = PrefixIndex(halflife=engine.prefix_value_halflife)
+        self.prefix_pins = _gemma.pins_for(engine)
         self.keep = kept_points(engine.keep_slots)      # kept points (a prompt: its splits and its end)
         self.depth = 0                                   # no drafter rows past the prompt
         self.prefix_counters = dict.fromkeys(prefixes.COUNTERS, 0)
@@ -374,6 +375,7 @@ class PrefixOwner(_gemma.PrefixOwner):
                 slot.host_rows = None
         self.free[:] = reversed(self.slots)
         self.prefix_index.clear()
+        self.prefix_pins.clear()
         self._counted = None
         self._extent = 0
         if self.host_tier is not None:
@@ -557,7 +559,7 @@ class HostTier(_gemma_host.HostTier):
             victims = [x for x in self.entries if not x.get("whole", True)] or (self.entries if self._whole else [])
             if not victims:
                 return None
-            self._drop(min(victims, key=self._value))
+            self._drop(self._victim(victims))
             self.counters["evictions"] += 1
             start = self._run(k)
         return start

@@ -158,12 +158,13 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `priority` | `background` yields to foreground requests | Both |
 | `service_tier` | `flex` is `priority: "background"` when the request sends no `priority`; other tiers change nothing | Both |
 | `return_progress` | With `stream`, llama.cpp's `prompt_progress` frames while the prompt prefills (see Responses) | CUDA Flash Next `--parallel`, Gemma 4 |
+| `user` (or header `X-Session-Id`, which wins) | Session id of the request's conversation: when the request finishes its kept prefix chain is evicted last for `--prefix-pin-ttl` seconds, and the session's next request refreshes the pin (without one, a request finishing on the same chain refreshes it). Grants no authority; never changes a reply | CUDA Gemma 4 and DeepSeek-V4.1 `--tp 8` |
 
 `n` must be 1; multiple choices receive HTTP 400.
 
 These fields are accepted and ignored: the reply is the one the request would get without them. Chat: `verbosity`, `functions` and `function_call`,
-`web_search_options`, `moderation` (no moderation result is returned), `prediction`, `store`, `metadata`, `user`,
-`safety_identifier`, `prompt_cache_key`, `prompt_cache_retention` and `stream_options.include_obfuscation`;
+`web_search_options`, `moderation` (no moderation result is returned), `prediction`, `store`, `metadata`, `user`
+(except as the session id above), `safety_identifier`, `prompt_cache_key`, `prompt_cache_retention` and `stream_options.include_obfuscation`;
 `tool_choice: {"type": "allowed_tools", ...}` runs as `auto` over every offered tool (the Responses API applies the
 allowed list). Completions: `echo`, `suffix` and `best_of`. The prefix cache is automatic, and replies do not depend on
 it.
@@ -752,6 +753,7 @@ Times are seconds, sizes bytes.
 | `kv.pool_tokens`, `.reserved_tokens`, `.context_tokens`, `.prefix_cache_tokens`, `.free_tokens`, `.available_tokens`, `.max_request_tokens` | DeepSeek-V4.1 shared page pool, in tokens (ledger bytes over `bytes_per_token`, page rounding included): the pool; what live requests reserved at admission (prompt + `max_tokens`) plus the prefix snapshots kept on their slots (not evictable until they finish); the rows they have written; the evictable prefix cache; unused pages; what a new request can reserve now (pool less reservations, evicting cached prefixes); and the largest request (prompt + `max_tokens`) that fits now, capped at the context window. `free_tokens_estimate` equals `available_tokens` and `usage_ratio` is reserved over pool |
 | `prefix_cache.entries`, `.capacity`, `.slots`, `.tokens`, `.max_entries` | Legacy kept-point/slot counts and limits where available. Gemma's block archive reports null: indexed tokens are not a count of fully reusable histories, and bytes govern retention |
 | `prefix_cache.lookup_us_p50`, `.lookup_us_p99`, `.lookup_samples` | Kept-point caches (Flash Next concurrent, Gemma 4 and DeepSeek-V4.1 TP8): index time of one admission lookup (prompt hashing, candidate matching, the chosen point's token verification; each held retry is an admission), in microseconds, over the last 1,024 admissions (null before the first), and admissions looked up so far. Placement copies and restores are not included |
+| `prefix_cache.session_pins`, `.pin_expired`, `.pin_overrides`, `.pinned_slots`, `.pinned_bytes` | Session pins (Gemma 4 and DeepSeek-V4.1 TP8; zeros elsewhere): pins made or refreshed, pins that expired (dropped lazily at their next use), evictions that had to take a pinned chain, point or host entry because no unpinned victim was left (an admission is never refused for a pin), and the slots whose chains are pinned now with those chains' ledger bytes (slot KV pages plus snapshots) |
 | `prefix_cache.evicted_reused`, `.index_collisions` | Kept points the GPU cache evicted by value that a later prompt extended within 60 s (matched at 64-token block granularity; each eviction counts once; at most 4,096 remembered), and lookup candidates whose block hash matched but whose tokens did not (skipped, never served) |
 | `prefix_cache.store_schema`, `.scope` | Backend cache representation and accounting scope; `gemma-canonical-block-archive-v1` identifies independent canonical payload groups |
 | `prefix_cache.bytes`, `.reserved_payload_bytes`, `.uncertain_payload_bytes` | Published owned logical tensor payload, funded unpublished payload, and uncertain payload obligations after a native failure. These are not physical allocator/RSS measurements |

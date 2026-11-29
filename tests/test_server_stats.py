@@ -23,6 +23,7 @@ from tests.test_cuda_server_errors import HI, app_for
 from tests.test_openai_compliance import exchange, frames, mac_server
 from tests.test_token_routes import MacApp
 from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from tensorfold.families.qwen4_exp.cuda.prefix_pins import OFF as PINS_OFF
 
 SECTIONS = {"object", "schema_version", "time", "server", "model", "limits", "load", "kv", "prefix_cache", "totals", "capacity_plan"}
 LOAD = {"requests_in_flight", "requests_running", "requests_waiting", "lanes", "held_for_memory",
@@ -309,7 +310,8 @@ class Decoder:
     def usage(self):
         return {"kv": {"budget_bytes": 1000, "held_bytes": 600, "active_bytes": 400, "usage_ratio": 0.4,
                        "bytes_per_token": 10, "free_tokens_estimate": 60},
-                "prefix_cache": {"entries": 3, "capacity": 8, "slots": 2, "tokens": 70, **PrefixIndex().record()},
+                "prefix_cache": {"entries": 3, "capacity": 8, "slots": 2, "tokens": 70, **PrefixIndex().record(),
+                                 **PINS_OFF},
                 "memory_waits": 5, "memory_stops": 1}
 
 

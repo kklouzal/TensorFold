@@ -17,6 +17,7 @@ class FakeEngine:
     def __init__(self, budget, streams=1, keep_slots=2):
         self.streams, self.keep_slots, self.block, self.budget = streams, keep_slots, 3, budget
         self.prefix_value_halflife = 120.0
+        self.prefix_pin = (30.0, None, 0.25)          # the serving defaults (prefix_pins)
         self.prompt_rows = 1024
         self.target = SimpleNamespace(alloc=1 << 20, pool=SimpleNamespace(snapshot_bytes=lambda: SNAP))
         self.head = None

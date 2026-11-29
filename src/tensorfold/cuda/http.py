@@ -219,6 +219,9 @@ def make_handler(app: App):
                 body = json_nesting.loads(
                     read_body(self, limit=TOKENIZER_BODY_LIMIT if tokenizer else GENERATION_BODY_LIMIT) or b"{}")
                 model = requested_model(app, body)          # an id this endpoint does not serve: 404
+                session = self.headers.get("X-Session-Id")
+                if session and isinstance(body, dict):      # the session the prefix cache pins (``user``'s role)
+                    body["user"] = session
                 # llama.cpp's opt-in prefill progress frames, on a stream
                 progress = isinstance(body, dict) and flag(body, "return_progress", False) and bool(body.get("stream"))
             except RequestError as error:

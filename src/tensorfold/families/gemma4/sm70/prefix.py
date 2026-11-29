@@ -6,8 +6,9 @@ point (rows past it are rewritten before any read) and a snapshot holds the slid
 (``cuda.markers.resume_points``: the second message, the last assistant and the last other message) and the prompt's
 end less one token (``entry_end``: a next turn re-renders the generation prompt's tail), which also keeps the exact
 prompt end with its last-row logits, so an exact repeat resumes with no prompt row at all and replies exactly as the
-original request did. Placement (resume in place, fork into a free slot, cold), the lookup index, retention values
-and the chain ladder are ``prefixes``' own; this mixin supplies the owner surface it reads (``kept``, ``free``,
+original request did. Placement (resume in place, fork into a free slot, cold), the lookup index, retention values,
+session pins (``prefix_pins``: a finished request's chain is evicted last for ``--prefix-pin-ttl`` seconds) and the
+chain ladder are ``prefixes``' own; this mixin supplies the owner surface it reads (``kept``, ``free``,
 ``prefix_index``, ``keep``, ``depth``, ``_busy``, ``_grow``, ``_drop_kept`` ...) and the memory ledger: full caches and
 snapshots are charged to the engine's KV budget; a request that needs room first releases free slots' caches,
 then evicts the least valuable idle chains.
@@ -20,8 +21,15 @@ from __future__ import annotations
 from tensorfold.cuda.memory_gate import NoRoom
 from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from tensorfold.families.qwen4_exp.cuda.prefix_pins import Pins
 
 from .ops import OP_ATTACH, OP_COPY, OP_DETACH, OP_DROP, OP_GROW, OP_RESTORE, OP_SNAP
+
+
+def pins_for(engine) -> Pins:
+    """The engine's session pins (``prefix_pins``): ``engine.prefix_pin`` = (ttl, slots or None, fraction)."""
+    ttl, slots, fraction = engine.prefix_pin
+    return Pins(ttl=ttl, slots=engine.keep_slots // 2 if slots is None else slots, fraction=fraction)
 
 
 class Slot:
@@ -58,6 +66,7 @@ class PrefixOwner:
         self.free = list(reversed(self.slots))          # prefixes pops from the end
         self.kept: list = []
         self.prefix_index = PrefixIndex(halflife=engine.prefix_value_halflife)
+        self.prefix_pins = pins_for(engine)
         self.keep = 4 * max(1, engine.keep_slots)        # kept points (a prompt keeps up to four)
         self.depth = engine.block - 1
         self.host_tier = None
@@ -97,6 +106,17 @@ class PrefixOwner:
                 idle = victim
             self._release(idle)
         return True
+
+    def _chain_bytes(self, st: Slot) -> int:
+        """Ledger bytes a kept chain holds: its slot's caches and its points' snapshots (``prefix_pins`` caps)."""
+        sids = set()
+        for _ids, slot, snap, _tail in self.kept:
+            if slot is st:
+                sids.add(snap["sid"])
+                end = snap.get("prompt_end")
+                if end is not None:
+                    sids.add(end["state"]["sid"])
+        return self._bytes(st) + len(sids) * self.snap_bytes
 
     def _release(self, st: Slot) -> None:
         self.held -= self._bytes(st)
@@ -272,6 +292,8 @@ class PrefixOwner:
         if st is None:
             return
         if any(k[1] is st for k in self.kept):
+            if getattr(s, "error", None) is None:     # its next turn resumes here: evicted last for a while
+                self.prefix_pins.pin(self, st, getattr(s, "session", None))
             return
         if all(x is not st for x in self.free):
             self.free.append(st)

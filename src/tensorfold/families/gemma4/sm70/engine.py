@@ -68,6 +68,8 @@ class Gemma4SM70Engine:
                  eos_token_ids=None, chat_template_file=None, chat_template_name=None, graphs: bool = True,
                  keep_slots: int | None = None, prefix_host_bytes: int | None = None,
                  prefix_value_halflife: float | None = None,
+                 prefix_pin_ttl: float | None = None, prefix_pin_slots: int | None = None,
+                 prefix_pin_fraction: float | None = None,
                  queue_timeout_s: float | None = None, kv_format: str = "fp16") -> None:
         import torch
 
@@ -107,6 +109,8 @@ class Gemma4SM70Engine:
             raise ValueError("prefix_host_bytes must be a nonnegative byte count")
         from tensorfold.families.qwen4_exp.cuda.prefix_index import checked_halflife
         self.prefix_value_halflife = checked_halflife(prefix_value_halflife)     # prefix retention (rank 0 decides)
+        from tensorfold.families.qwen4_exp.cuda.prefix_pins import checked_pins
+        self.prefix_pin = checked_pins(prefix_pin_ttl, prefix_pin_slots, prefix_pin_fraction)   # session pins
         # Per rank, a power of two (pinned_slab_bytes: the pinned allocator rounds up to one, so this is the bytes
         # actually pinned) of at least one 2 MiB block.
         from tensorfold.families.qwen4_exp.cuda.prefix_host import default_bytes, pin_agreed, pinned_slab_bytes
@@ -520,7 +524,7 @@ class Gemma4SM70Engine:
     def generate(self, prompt: list[int], max_tokens: int, sampling, on_tokens: Callable[[list[int]], Any],
                  draft: bool = True, stop_eos: bool = True, *, vision=None, constraint=None,
                  background: bool = False, progress=None, penalties=None, cache_prompt: bool = True,
-                 probabilities=None, **_ignored) -> dict[str, Any]:
+                 probabilities=None, session: str | None = None, **_ignored) -> dict[str, Any]:
         if self.rank != 0:
             raise RuntimeError("only rank 0 generates")
         if vision is not None:
@@ -535,6 +539,8 @@ class Gemma4SM70Engine:
         if self._closed or self.scheduler is None:
             raise RuntimeError("Gemma 4 SM70 engine is closed")
         options = {"background": True} if background else {}
+        if session is not None:
+            options["session"] = session                 # prefix pins (prefix_pins)
         if penalties is not None and penalties.active:
             options["penalties"] = penalties
         return self.scheduler.submit(list(prompt), max_tokens, sampling, draft, on_tokens, stop_eos=stop_eos,

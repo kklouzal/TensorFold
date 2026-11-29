@@ -1858,6 +1858,9 @@ class App:
             turns = None if concurrent else self._turns()
             if concurrent and background and "background" in inspect.signature(self.engine.generate).parameters:
                 options["background"] = True            # the engine's scheduler orders its lanes and prompts
+            session = body.get("user")                  # OpenAI's end-user id (X-Session-Id sets it): prefix pins
+            if isinstance(session, str) and session and "session" in inspect.signature(self.engine.generate).parameters:
+                options["session"] = session
             # one engine at a time: a background reply yields between rounds (not on two ranks, which decode to the end)
             yielding = background and turns is not None and getattr(self.engine, "tp", 1) == 1
             gates = [g for g in (gate, budget, Yield(turns) if yielding else None) if g is not None]

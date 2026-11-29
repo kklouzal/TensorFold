@@ -602,7 +602,8 @@ class Scheduler:
                progress: Callable[[int, int, int, float], bool] | None = None, penalties: Any = None,
                token_limit: Callable[[list[int], list[int]], tuple[int, bool]] | None = None,
                profile_epoch: int | None = None, _error_retired=None,
-               eligibility: Callable[[], str | None] | None = None, output_funding: Any = None) -> dict:
+               eligibility: Callable[[], str | None] | None = None, output_funding: Any = None,
+               session: str | None = None) -> dict:
         """Decode one request; ``emit`` runs on the calling thread and returns True to stop. Returns its stats.
         While no tokens come (queued, or a long prompt filling) ``emit([])`` ticks every TICK_S: the caller keeps its
         connection alive and says whether its client left, and a request whose client left stops even mid-prompt.
@@ -636,7 +637,7 @@ class Scheduler:
         cancel = threading.Event()
         stream = Stream(list(prompt), max(1, count), sampling, draft=draft, stop_eos=stop_eos, vision=vision,
                         constraint=constraint, background=background, probabilities=probabilities, cancel=cancel,
-                        penalties=penalties, token_limit=token_limit, profile_epoch=profile_epoch)
+                        penalties=penalties, token_limit=token_limit, profile_epoch=profile_epoch, session=session)
         if self.admission_policy == "fifo":
             stream.principal = self._request_limit.current_principal()
             if self.max_waiting_input_bytes_per_principal is not None and stream.principal is None:

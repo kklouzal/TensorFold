@@ -201,6 +201,7 @@ class _Engine:
     def __init__(self, rows=64, pages=400):
         self.context, self.prompt_rows, self.streams, self.keep_slots = 4096, rows, 2, 2
         self.prefix_value_halflife = 120.0
+        self.prefix_pin = (30.0, None, 0.25)          # the serving defaults (prefix_pins)
         self.host_per_rank, self.host_slab, self.page_bytes = 0, None, 100
         self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
         self.free_device_bytes = lambda: 1 << 30

@@ -70,6 +70,35 @@ Eviction:
 The values replace GreedyDual-Size clock values (`used`, `clock`, `_worth`), DeepSeek's `prefix_protected` (forked
 snapshot ids and each chain's latest turn) and `shared`. The clock is injectable (`PrefixIndex(clock=...)`) for tests.
 
+## Session pins (`prefix_pins.Pins`)
+
+Gemma 4 and DeepSeek-V4.1 `--tp 8` (Flash Next creates no pins; its `/stats` reports zeros). When a request
+finishes (after DeepSeek's `keep_reply`, in `retire_slot`) and its slot still keeps points, that slot chain is pinned
+for `--prefix-pin-ttl` seconds (default 30; 0 disables). The pin is keyed by the request's session: the OpenAI `user`
+field or the `X-Session-Id` header (which wins), carried on the stream (`Stream.session`); without one, by the slot
+chain itself. A later finish of the same session (or, implicitly, on the same chain) refreshes it; a session that
+finishes on another chain moves its pin there. A failed request pins nothing.
+
+A pin records its chain's points at pin time (their token lists by identity and their index keys). A slot is pinned
+while a live pin names it and it still keeps one of those points; a host-tier entry is pinned while it holds one of
+the pinned keys (the chain was spilled).
+
+Pins only reorder the single eviction order, value within each group:
+
+- Idle slot chains (`_idle`, so `evict`, `_room`, `_restore_host`'s room and the cold-cost estimate): unpinned chains
+  by cost first, then pinned chains by cost.
+- Points past `keep` (`remember`): unpinned spare ladder points, then unpinned points, then pinned spares, then any.
+- Host entries (`HostTier._victim`, Gemma and DeepSeek; DeepSeek within its whole/partial classes): entries without a
+  pinned point first; a stale entry is never pinned.
+
+An eviction that must take a pinned victim does so and counts `pin_overrides`: pins never cause `NoRoom`, never hold
+a request and never change which point a prompt resumes (lookup does not read pins). Bounds: at most
+`--prefix-pin-slots` pins (default keep_slots // 2) and pinned chains' ledger bytes (slot pages plus snapshots) at
+most `--prefix-pin-fraction` (default 0.25) of the KV budget; past either cap the oldest pin is dropped. Expired pins
+drop lazily at the next pin, eviction or lookup of the pin set. Rank 0 decides; pins are never announced or persisted
+and are cleared with a placement retirement. The clock is injectable (`Pins.clock`). CPU tests:
+`tests/test_prefix_pins.py`. GPU effect (hit rate of returning sessions under churn, override counts) is unmeasured.
+
 ## Instrumentation (`/stats` `prefix_cache`)
 
 | Field | Meaning |
@@ -78,6 +107,7 @@ snapshot ids and each chain's latest turn) and `shared`. The clock is injectable
 | `lookup_samples` | Admissions looked up so far |
 | `evicted_reused` | Points the GPU cache evicted by value that a later prompt extended within 60 s (64-token block granularity; each eviction counts once; 4,096 remembered) |
 | `index_collisions` | Hash-matched candidates whose tokens differed (skipped) |
+| `session_pins`, `pin_expired`, `pin_overrides`, `pinned_slots`, `pinned_bytes` | Session pins made or refreshed, expired, evictions forced onto a pinned victim, slots pinned now and their chains' ledger bytes |
 
 ## Exactness invariants
 
@@ -90,5 +120,5 @@ snapshot ids and each chain's latest turn) and `shared`. The clock is injectable
 
 ## Not in scope
 
-Pinning (keeping chosen nodes resident) and prefetch (restoring host points ahead of admission) can attach to
-`PrefixIndex.hit` and the node table; neither is implemented.
+Prefetch (restoring host points ahead of admission) can attach to `PrefixIndex.hit` and the node table; it is not
+implemented.
