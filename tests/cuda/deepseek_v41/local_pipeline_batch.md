@@ -101,3 +101,34 @@ stream with actual control pipes, the target's page allocator, and modeled
 scores. CUDA stage execution through the new dispatcher, scheduler/HTTP
 admission, prefill larger than one step, and multi-round DSpark remain
 separate integration and verification steps.
+
+### Compare the dispatcher with the direct actor
+
+The opt-in companion `local_pipeline_dispatch_parity.py` takes the same frozen
+plan, corpus, native model and tokenizer inputs. It runs the unchanged direct
+actor first, then restarts all eight ranks for the dispatcher arm using the
+same physical GPUs, model, ETP, context, prompts and policy. Each arm has a
+900-second native worker deadline. Use the exclusive eight-GPU maintenance
+window, the same immutable source/image/model bindings and three otherwise
+unused loopback rendezvous ports. Joining the first arm retires its ranks
+before the second opens those ports. Do not run the two arms concurrently.
+
+```sh
+/opt/venv/bin/python -B -u /source/tests/cuda/deepseek_v41/local_pipeline_dispatch_parity.py \
+  --plan /fixture/plan.json --plan-sha256 "$PLAN_SHA256" \
+  --corpus /fixture/corpus.txt --tokenizer /fixture/tokenizer \
+  --mode sampled --concurrency 8 --repeat 0 --output-tokens 512 --top-p 1 \
+  --model /home/kklouzal/models/ds41-tf --out /out/pp2-dispatch-parity --port 30420 \
+  --context 1048576 --etp 4
+```
+
+Use `--describe` to verify the actual frozen batch and weight/tokenizer
+binding on CPU. The native witness preserves both arms' eight rank receipts.
+Each dispatcher rank records the frames it executed, agreed STEP wire hash,
+committed frontiers, and the exact local page grants and retirement. Only the
+last output has no following STEP. Rank zero shares that terminal token
+vector after STOP for a complete per-rank receipt. The controller keeps
+failed and partial evidence and publishes `verdict.json` only if both arms
+complete, generated IDs and FP32 selected score bits match for every row,
+and checkpoint, target geometry, physical ownership, binaries and causal
+checksums agree. This is a same-layout eager correctness comparison.
