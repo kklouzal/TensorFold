@@ -562,19 +562,14 @@ class HostPrefixTier:
         self.counters["shared_bytes"] += full - row_need
 
     # ------------------------------------------------------------------------------------------- lookup/restore
-    def best(self, prompt, principal):
-        """The (entry, point index) with the longest point the prompt extends, or None."""
+    def best(self, prompt, principal, index):
+        """The (entry, point index) with the longest point the prompt extends (``index``: the owner's
+        ``prefix_index``; ties: entry then point order), or None."""
         self.counters["lookups"] += 1
-        found, length = None, 0
-        for entry in self.entries:
-            if entry["principal"] != principal:
-                continue
-            for index, (ids, _snap, _tail) in enumerate(entry["points"]):
-                n = len(ids)
-                # The O(1) end/start checks reject almost every other prompt before the full comparison.
-                if length < n < len(prompt) and prompt[n - 1] == ids[-1] and prompt[0] == ids[0] and prompt[:n] == ids:
-                    found, length = (entry, index), n
-        return found
+        points = [(point[0], (entry, i)) for entry in self.entries if entry["principal"] == principal
+                  for i, point in enumerate(entry["points"])]
+        found = index.longest(prompt, points, minimum=1)
+        return None if found is None else found[1]
 
     def restorable(self, entry, st):
         return (st.kv_identity == entry["kv_identity"] and st.limit >= entry["rows"]

@@ -8,6 +8,7 @@ was fully kept, and a long tool loop pushed out every point before the user mess
 import pytest
 
 from tensorfold.families.qwen4_exp.cuda import prefixes
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 
 class Slot:
@@ -30,7 +31,8 @@ class Owner:
 
     def __init__(self, slots=4, keep=8, room=True):
         self.free = [Slot(f"S{i}") for i in range(slots)]
-        self.kept, self.keep, self.depth, self.used, self.clock = [], keep, 3, {}, 0
+        self.kept, self.keep, self.depth, self.prefix_index = [], keep, 3, PrefixIndex(clock=lambda: self.now)
+        self.now = 0.0
         self.busy, self.room = set(), room
 
     def _busy(self):
@@ -105,7 +107,7 @@ def test_a_chain_a_cold_prefill_would_evict_anyway_is_resumed_in_place():
     owner = Owner(slots=2, room=False)
     system = tokens(3_000, 1)
     old, _ = serve(owner, system + tokens(60_000, 2), points=[3_000])
-    owner.clock = 100_000                                    # evictions since raised the clock
+    owner.now = 600.0                                        # five value half-lives later
     new, _ = serve(owner, tokens(5_000, 9))                  # worth more than the old chain now
     assert serve(owner, system + tokens(500, 3)) == (old, 3_000)
     assert any(k[1] is new and len(k[0]) == 4_999 for k in owner.kept)
@@ -131,11 +133,11 @@ def test_past_keep_a_chain_keeps_its_end_its_root_and_a_ladder_a_divergence_resu
         assert diverged - resume <= 4 * (end - diverged), (diverged, resume)
 
 
-def test_evict_frees_the_least_valuable_idle_chain_and_raises_the_clock():
+def test_evict_frees_the_least_valuable_idle_chain():
     owner = Owner()
     big, small = serve(owner, tokens(9_000, 1))[0], serve(owner, tokens(300, 2))[0]
     owner.busy.add(id(big))
-    assert prefixes.evict(owner, None) is small and owner.clock == 299
+    assert prefixes.evict(owner, None) is small
     assert prefixes.evict(owner, None) is None               # the big chain is busy
     owner.busy.clear()
     assert prefixes.evict(owner, big) is None                # and never the slot being grown

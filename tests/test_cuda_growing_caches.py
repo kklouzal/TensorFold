@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.test_cuda_geometry import allocations  # noqa: F401  (fixture: fake triton, so the module imports)
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 pytestmark = pytest.mark.torch
 
@@ -61,7 +62,7 @@ def decoder(multi, state, torch, room: int):
     dec.graphs = dec._failed_graphs = dec._memory_error = None
     dec.failed_slots = []
     dec.controller, dec.retained, dec.retain_sessions = None, {}, False
-    dec.used, dec.clock = {}, 0
+    dec.prefix_index = PrefixIndex()
     dec.filling, dec.fills, dec.held = [], {}, {}
     dec.memory_gate = importlib.import_module("tensorfold.cuda.memory_gate").MemoryGate(room, reserve=0)
     return dec

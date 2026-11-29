@@ -217,9 +217,12 @@ def test_partial_spills_never_evict_whole_entries_and_whole_spills_evict_partial
     rig.arena.grow(8 * MIB)
     tier = rig.tier
 
+    tier._value = lambda e: e["test_value"]                  # the classes' order, whatever the values
+
     def entry(hid, start, value, whole):
         tier.taken[start:start + 2] = bytes([1, 1])
-        e = {"hid": hid, "start": start, "blocks": 2, "extent": None, "value": value, "whole": whole, "points": []}
+        e = {"hid": hid, "start": start, "blocks": 2, "extent": None, "test_value": value, "stale": False,
+             "whole": whole, "points": []}
         tier.entries.append(e)
         return e
 
@@ -384,7 +387,7 @@ def test_the_size_bound_keeps_whole_valuable_chains_first(monkeypatch, tmp_path)
     per = rig.tier.entries[0]["blocks"] + rig.tier.entries[0]["extent"]["blocks"]
     meta, runs, keep = rig.tier.export(per * 2 * MIB)
     assert len(meta["entries"]) == 1 and meta["entries"][0]["hid"] == max(
-        rig.tier.entries, key=lambda e: e["value"])["hid"]
+        rig.tier.entries, key=rig.tier._value)["hid"]
     assert sum(b for _, b in runs) == per and len(keep) == 2
 
 

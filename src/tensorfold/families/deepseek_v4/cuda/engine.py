@@ -60,10 +60,10 @@ H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
                             # 490 MiB of device memory in all (kv.memory.graph_measured_bytes), so 800 MiB holds ~60%.
-DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound). The five shapes took 529 MiB
-                                # (2026-11-29), but this allowance also carries the startup prompt-reserve check after
-                                # the verify capture, which counts device-free memory only: at 136 MiB/shape that check
-                                # failed by 106 MiB on 8x V100 at 16 lanes, so it stays here.
+DRAFT_GRAPH_BYTES = 136 << 20   # DSpark verify capture per shape (sizing bound). Measured 2026-11-29: the five
+                                # shapes took 529 MiB (kv.memory.draft_graph_measured_bytes), so 680 MiB holds ~28%.
+                                # The reserve check after the capture counts torch's cached memory as the decode-graph
+                                # check does (with device-free memory only, 136 MiB/shape failed it by 106 MiB).
 # RESERVE stays 3 GiB: a 1.04M-token cold prefill on 8x V100 (2026-11-29) left 1.27 GiB of the 3.74 GiB free after
 # startup (kv.memory.device_free_min_bytes), so prompt transients peaked near 2.5 GiB.
 # DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
@@ -116,8 +116,11 @@ class DS41Engine:
     def __init__(self, model_dir: Path, *, rank: int, tp: int, master: str = "", master_port: int = 29551,
                  context: int | None = None, slots: int = 4, max_tokens: int = MAX_TOKENS, parallel: int | None = None,
                  serve: bool = False, queue_timeout_s: float | None = None, graphs: bool = True,
-                 keep_slots: int | None = None, prefix_host_bytes: int | None = None, vision: bool = False,
-                 vision_urls: bool = False, vision_offload: bool = False, yarn_factor: float | None = None,
+                 keep_slots: int | None = None, prefix_host_bytes: int | None = None,
+                 prefix_value_halflife: float | None = None,
+                 prefix_pin_ttl: float | None = None, prefix_pin_slots: int | None = None,
+                 prefix_pin_fraction: float | None = None, vision: bool = False, vision_urls: bool = False,
+                 vision_offload: bool = False, yarn_factor: float | None = None,
                  kv_dtype: str = "bf16", expert_tensor_parallel_size: int | None = None,
                  expert_placement: Path | None = None, expert_balance_state: Path | None = None,
                  expert_balance_sample_every: int = 64, expert_balance_half_life: int = 262_144,
@@ -128,6 +131,10 @@ class DS41Engine:
                  **_options) -> None:
         from .. import ROTOR_KV_DTYPE
 
+        from tensorfold.families.qwen4_exp.cuda.prefix_index import checked_halflife
+        self.prefix_value_halflife = checked_halflife(prefix_value_halflife)     # prefix retention (rank 0 decides)
+        from tensorfold.families.qwen4_exp.cuda.prefix_pins import checked_pins
+        self.prefix_pin = checked_pins(prefix_pin_ttl, prefix_pin_slots, prefix_pin_fraction)   # session pins
         expert_balance_live = serve and not no_expert_balance
         if kv_full_windows is not None and (not serve or kv_full_windows != "auto" and (
                 type(kv_full_windows) is not int or kv_full_windows < 1)):
@@ -1330,9 +1337,12 @@ class DS41Engine:
             before = torch.cuda.mem_get_info()[0]
         self._draft_verify.capture()
         torch.cuda.empty_cache()
-        spare = torch.cuda.mem_get_info()[0]
-        used = before - spare - state
+        free = torch.cuda.mem_get_info()[0]
+        used = before - free - state
         self.draft_graph_measured_bytes = used
+        # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
+        # counts both, as the decode-graph check does.
+        spare = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
         if used > self._draft_graph_budget or spare < prompt_reserve:
             raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
                                f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "
@@ -1386,7 +1396,7 @@ class DS41Engine:
     def generate(self, prompt: list[int], max_tokens: int, sampling, on_tokens: Callable[[list[int]], Any],
                  draft: bool = True, stop_eos: bool = True, *, vision=None, constraint=None,
                  background: bool = False, progress=None, penalties=None, cache_prompt: bool = True,
-                 probabilities=None, **_ignored) -> dict[str, Any]:
+                 probabilities=None, session: str | None = None, **_ignored) -> dict[str, Any]:
         if self.rank != 0:
             raise RuntimeError("only rank 0 generates")
         if vision is not None:
@@ -1405,6 +1415,8 @@ class DS41Engine:
         if self._closed or self.scheduler is None:
             raise RuntimeError("DeepSeek-V4.1 SM70 engine is not serving")
         options = {"background": True} if background else {}
+        if session is not None:
+            options["session"] = session                 # prefix pins (prefix_pins)
         if penalties is not None and penalties.active:
             options["penalties"] = penalties
         # This flag carries both draft and prompt reuse eligibility in the CUDA scheduler.

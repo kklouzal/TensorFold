@@ -6,6 +6,7 @@ import torch
 
 from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.prefix_host import HostPrefixTier
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 PAGE = 4
 
@@ -79,7 +80,7 @@ def test_spilled_point_restores_bit_identical_rows_pool_and_snapshot_into_a_same
     ids = list(range(17))
     snap, tail = snapshot(17), torch.arange(6.0)
     host.spill([(ids, source, snap, tail)], None)
-    entry, index = host.best(ids + [99, 100], None)
+    entry, index = host.best(ids + [99, 100], None, PrefixIndex())
     assert host.restorable(entry, target) and not host.restorable(entry, other)
     got_ids, got_snap, got_tail = host.restore(entry, index, target)
     assert got_ids == ids and torch.equal(got_tail, tail)
@@ -99,10 +100,10 @@ def test_lookup_is_longest_extending_point_scoped_by_principal_and_never_the_who
     source = state(0, rank=0)
     host.spill([(list(range(8)), source, snapshot(8, "a"), None),
                 (list(range(16)), source, snapshot(16, "a"), None)], "a")
-    assert host.best(list(range(16)), "a")[0]["points"][host.best(list(range(16)), "a")[1]][0] == list(range(8))
-    entry, index = host.best(list(range(20)), "a")
+    assert host.best(list(range(16)), "a", PrefixIndex())[0]["points"][host.best(list(range(16)), "a", PrefixIndex())[1]][0] == list(range(8))
+    entry, index = host.best(list(range(20)), "a", PrefixIndex())
     assert len(entry["points"][index][0]) == 16
-    assert host.best(list(range(20)), "b") is None and host.best([5] * 20, "a") is None
+    assert host.best(list(range(20)), "b", PrefixIndex()) is None and host.best([5] * 20, "a", PrefixIndex()) is None
 
 
 def test_capacity_is_bounded_and_eviction_drops_the_lowest_value_entry():
@@ -135,7 +136,7 @@ def test_identical_points_are_not_copied_twice():
 
 
 def owner(states, host):
-    decoder = NS(kept=[], free=list(states), used={}, clock=0, keep=8, depth=0, host_tier=host,
+    decoder = NS(kept=[], free=list(states), prefix_index=PrefixIndex(), keep=8, depth=0, host_tier=host,
                  prefix_counters=dict.fromkeys(("lookups", "resume_hits", "resume_tokens", "fork_hits", "fork_tokens",
                                                 "host_hits", "host_tokens"), 0))
     decoder._busy = lambda: set()
@@ -338,7 +339,7 @@ def test_a_chain_spilled_point_by_point_stores_its_shared_rows_once_and_restores
     assert host.counters["spill_bytes"] - sum(e["point_bytes"] for e in host.entries) < sum(full)
     for n in (33, 20, 30):
         target = state(8, rank=0, rows=48, seed=100 + n)
-        entry, index = host.best(list(range(n)) + [999], None)
+        entry, index = host.best(list(range(n)) + [999], None, PrefixIndex())
         host.restore(entry, index, target)
         same_rows(source, target, n)
 
@@ -356,7 +357,7 @@ def test_evicting_a_point_keeps_rows_its_sharers_still_restore_and_frees_them_wi
     host._evict_one()
     assert root["alive"] and root["users"] == 2 and len(host.free) == free + len(victim["blocks"])
     target = state(8, rank=0, rows=48, seed=7)
-    entry, index = host.best(list(range(40)) + [1], None)
+    entry, index = host.best(list(range(40)) + [1], None, PrefixIndex())
     host.restore(entry, index, target)
     same_rows(source, target, 40)
     while host.entries:
@@ -455,7 +456,7 @@ def test_mtp_rows_share_and_restore_as_their_own_dimension():
     assert host.entries[-1]["extent"]["start"] == (36, 32) and host.entries[-1]["mtp_rows"] == 38
     target = state(8, rank=0, rows=48, seed=5)
     target.mtp_kc, target.mtp_pooled = cache(48, 0, 8, 4, 78), torch.randn((12, 3))
-    entry, index = host.best(list(range(40)) + [1], None)
+    entry, index = host.best(list(range(40)) + [1], None, PrefixIndex())
     host.restore(entry, index, target)
     same_rows(source, target, 40)
     a, b = source.mtp_kc, target.mtp_kc                             # rank 0 owns these MTP pages
@@ -483,7 +484,7 @@ def test_chains_merge_so_a_restore_reads_few_extents_and_rows_are_copied_a_logar
     assert copied < 4 * host._history_bound(source, ends[-1], 0), copied / host._history_bound(source, ends[-1], 0)
     for n in (ends[-1], ends[MAX_CHAIN], ends[3]):
         target = state(8, rank=0, rows=rows, seed=200 + n)
-        entry, index = host.best(list(range(n)) + [999], None)
+        entry, index = host.best(list(range(n)) + [999], None, PrefixIndex())
         host.restore(entry, index, target)
         same_rows(source, target, n)
 

@@ -12,6 +12,7 @@ from tests.test_flashnext_prefix_copy import slot as state_slot
 from tensorfold.cuda.memory_gate import NoRoom
 from tensorfold.cuda.streams import Stream
 from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 
 def slot():
@@ -27,7 +28,7 @@ def slot():
 
 def decoder(*, busy=False, room=True):
     dec = object.__new__(MultiDecoder)
-    dec.used, dec.clock = {}, 0
+    dec.prefix_index = PrefixIndex()
     dec.retain_sessions, dec.retained = False, {}
     dec.retention_retirements, dec.last_retirement = 0, None
     dec.w = SimpleNamespace(comm=None, meta={"execution_provider": "cuda"})

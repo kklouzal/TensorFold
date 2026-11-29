@@ -414,8 +414,9 @@ or tool result that a client may rewrite next time), and its prompt passes hold 
 extra pass (a fourth ends the pass); in the single-request engine each point ends a prefill chunk. Past its eight kept
 states, the concurrent decoder first drops the points a conversation's ladder does not need (it keeps the chain's
 end, its first point and one point a doubling of distance from the end, from 4,096 tokens), then the least valuable:
-a slot is worth the clock at its last use plus the tokens a state saves (GreedyDual-Size), so a long conversation
-outlives short side requests while an unused one still ages out. A prompt whose client leaves while it prefills keeps
+a state is worth the tokens it saves x (1 + its decayed reuse count) x 0.5^(age / 120 s) (the shared prefix index,
+docs/deepseek-v41-prefix-cache.md), so a reused conversation outlives short side requests while an unused one still
+ages out. A prompt whose client leaves while it prefills keeps
 the state its passes committed. Stream caches grow within the startup window as memory allows;
 inspect the reported capacity.
 

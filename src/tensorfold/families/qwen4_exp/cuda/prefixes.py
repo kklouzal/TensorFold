@@ -1,21 +1,30 @@
 """Select and retain prompt prefixes without consuming a longer chain when a spare slot can hold a copy.
 
-Kept entries are ordered by value, lowest first (GreedyDual-Size over prompt tokens): an entry is worth the clock at its
-slot's last use plus the tokens it saves. What must go (an entry past ``keep``, a slot for a new prompt, room for a
-growing stream) is the lowest value, and the clock rises to it, so a long chain outlives many short requests while an
-unused one still ages out. A slot is used when a prompt keeps a point in it or resumes from one of its entries.
+Lookup goes through the owner's ``prefix_index`` (``prefix_index.PrefixIndex``: chained block hashes, one token
+verification of the chosen point), with the selection rules unchanged: the longest kept point the prompt extends.
+
+Retention values come from the index's nodes (``prefix_index``): a point is worth the tokens it saves x (1 + its
+decayed reuse count) x 0.5^(age since its last use / half-life). The tokens it saves are those past the next shorter
+point of its chain, or all of them for a chain's end, a lone point or a canonical home (a point two or more forks
+copied from: a shared preamble). Past ``keep`` the least valuable point goes; a slot for a new prompt (or room for a
+growing stream) comes from the idle chain that costs least: the sum, over its points no other slot also holds, of the
+tokens each saves past the chain's previous point x its node weight, halved where the host tier also holds it.
 
 Past ``keep``, a chain's spare points go before any value: a chain keeps one point a doubling of distance from its end
 (its ``LADDER``), so a prompt that diverges anywhere in it resumes within about that distance again, not cold.
+Canonical homes are never a ladder's spare, forks of one copy from an idle home when one holds it, and a prompt that
+would resume one in place forks it instead when a free slot can hold the copy.
 
-Two optional owner hooks refine this for lanes whose points are not all equally resumable (absent: the policy above):
-``prefix_protected(entry)`` marks points (DeepSeek-V4.1: those its chain's latest request kept) that are never a
-ladder's spare and are worth all their tokens, as a chain's end; ``prefix_reach(entry, prompt)`` is how far a resume
-from a VRAM point actually reaches (the host tier's ``MIN_GAIN`` comparison).
+An owner may carry session pins (``prefix_pins``, ``owner.prefix_pins``): pinned chains and points are evicted after
+every unpinned one (value order within each group) and taken, counted, only when nothing else is left.
+One optional owner hook: ``prefix_reach(entry, prompt)`` is how far a resume from a VRAM point actually reaches (the
+host tier's ``MIN_GAIN`` comparison).
 """
 
 from tensorfold.cleanup import raise_failures
 from tensorfold.cuda.memory_gate import NoRoom
+
+from .prefix_pins import OFF
 
 LADDER = 4096          # tokens: the nearest band of a chain's ladder, each farther band twice as wide
 _UNSCOPED = object()   # Legacy policy only; None is the explicit local/no-auth domain in selected FIFO profiles.
@@ -39,7 +48,9 @@ def usage(owner, kept, **extra) -> dict:
     for ids, slot, _snap, _tail in kept:
         ends[id(slot)] = max(ends.get(id(slot), 0), len(ids))
     return {"entries": len(kept), "capacity": owner.keep, "slots": len(ends), "tokens": sum(ends.values()), **extra,
-            **dict(owner.prefix_counters), "host": None if owner.host_tier is None else owner.host_tier.record()}
+            **dict(owner.prefix_counters), **owner.prefix_index.record(),
+            **(OFF if getattr(owner, "prefix_pins", None) is None else owner.prefix_pins.record(owner)),
+            "host": None if owner.host_tier is None else owner.host_tier.record()}
 
 
 def fits(st, extent) -> bool:
@@ -67,12 +78,16 @@ def has_room(owner, extent, busy=None) -> bool:
     return any(fits(st, extent) for st in owner.free) or _idle(owner, busy, extent=extent) is not None
 
 
-def _best(kept, prompt, busy=(), *, principal=_UNSCOPED, extent=None):
-    if principal is not _UNSCOPED:
-        kept = (entry for entry in kept if "prefix_principal" in entry[2] and entry[2]["prefix_principal"] == principal)
-    return max((k for k in kept if id(k[1]) not in busy and len(k[0]) < len(prompt)
-                and prompt[:len(k[0])] == k[0] and (extent is None or fits(k[1], extent))),
-               key=lambda k: len(k[0]), default=None)
+def _best(owner, prompt, busy=(), *, principal=_UNSCOPED, extent=None, prefer=None):
+    """The longest kept point (first in ``kept`` order among equal lengths; ``prefer`` orders ties first) shorter
+    than the prompt that it extends, in no ``busy`` slot, of ``principal`` and in a slot that holds ``extent``."""
+
+    def accept(k):
+        return (id(k[1]) not in busy and (extent is None or fits(k[1], extent))
+                and (principal is _UNSCOPED or "prefix_principal" in k[2] and k[2]["prefix_principal"] == principal))
+
+    found = owner.prefix_index.longest(prompt, [(k[0], k) for k in owner.kept], accept, prefer=prefer)
+    return None if found is None else found[1]
 
 
 def _resumed(entry, prompt):
@@ -111,55 +126,95 @@ def _lost(kept, entry) -> int:
     return max(len(k[0]) for k in kept if k[1] is entry[1]) - len(entry[0])
 
 
-def _protected(owner, entry) -> bool:
-    hook = getattr(owner, "prefix_protected", None)
-    return hook is not None and hook(entry)
+def _home(owner, entry) -> bool:
+    """Whether ``entry`` is a canonical home: two or more forks copied from its point (a shared preamble)."""
+    return owner.prefix_index.refs(entry[0]) >= 2
 
 
-def _value(owner, entry) -> int:
-    return owner.used.get(id(entry[1]), 0) + len(entry[0])
+def _point_value(owner, entry) -> float:
+    """What dropping one kept point loses: the tokens it saves past the next shorter point of its chain (all of them
+    for a chain's end, a lone point or a canonical home) x its node weight (``prefix_index``)."""
+
+    n = len(entry[0])
+    if not _home(owner, entry):
+        lengths = [len(k[0]) for k in owner.kept if k[1] is entry[1]]
+        shorter = [m for m in lengths if m < n]
+        if shorter and n < max(lengths):
+            n -= max(shorter)
+    return n * owner.prefix_index.weight(entry[0])
 
 
-def _use(owner, st) -> None:
-    owner.used[id(st)] = owner.clock
-    # stable: equal values keep their order. A new list, published by one store: a /stats scrape on another thread
-    # reads ``kept`` whole (sorting in place empties a list while it sorts)
-    owner.kept = sorted(owner.kept, key=lambda k: _value(owner, k))
+def _host_keys(owner) -> set:
+    host = getattr(owner, "host_tier", None)
+    if host is None:
+        return set()
+    index = owner.prefix_index
+    return {index.key(point[0]) for entry in host.entries for point in entry["points"]}
 
 
 def _idle(owner, busy, *spared, extent=None, where=None):
-    """The idle kept slot (none of ``spared``; one that holds ``extent``; one ``where`` accepts) whose chain is worth
-    least, as its most valuable entry, or None."""
+    """The idle kept slot (none of ``spared``; one that holds ``extent``; one ``where`` accepts) whose chain costs
+    least to drop (the module docstring), as its longest entry, or None."""
 
-    chains: dict[int, tuple] = {}
-    for k in owner.kept:                     # ascending: a slot's last entry is its most valuable
+    chains: dict[int, list] = {}
+    for k in owner.kept:
         if id(k[1]) not in busy and all(k[1] is not s for s in spared) and (extent is None or fits(k[1], extent)) \
                 and (where is None or where(k[1])):
-            chains[id(k[1])] = k
-    return min(chains.values(), key=lambda k: _value(owner, k), default=None)
+            chains.setdefault(id(k[1]), []).append(k)
+    if not chains:
+        return None
+    index = owner.prefix_index
+    homes: dict[tuple, set] = {}
+    for k in owner.kept:
+        homes.setdefault(index.key(k[0]), set()).add(id(k[1]))
+    host = _host_keys(owner)
+    pins = getattr(owner, "prefix_pins", None)
+    pinned = set() if pins is None else pins.slots_of(owner)
+    best, low = None, None
+    for slot, points in chains.items():
+        points = sorted(points, key=lambda k: len(k[0]))
+        cost, previous = 0.0, 0
+        for k in points:
+            key = index.key(k[0])
+            if len(homes[key]) == 1:            # no other slot holds this point
+                cost += (len(k[0]) - previous) * index.weight(k[0]) * (0.5 if key in host else 1.0)
+            previous = len(k[0])
+        cost = (slot in pinned, cost)                # pinned chains last (``prefix_pins``)
+        if low is None or cost < low:
+            best, low = points[-1], cost
+    return best
 
 
-def _spare(kept, protected=lambda entry: False) -> list:
+def pinned_victim(owner, slot) -> None:
+    """An eviction took a pinned slot chain (no unpinned victim was left): count the override."""
+    pins = getattr(owner, "prefix_pins", None)
+    if pins is not None and id(slot) in pins.slots_of(owner):
+        pins.overrides += 1
+
+
+def _spare(kept, protected=lambda entry: False, weight=lambda entry: 0) -> list:
     """Points a chain's ladder does not need: in each band of distance from its end, [2^b, 2^(b+1)) * LADDER, all but
-    the farthest (a prompt diverging inside the band resumes there rather than a band farther out). Never its end, nor
-    its root (its shortest point, as a rule the system block other conversations share), nor a ``protected`` point
-(it neither takes nor fills its band). ``kept`` ascends by value, as
-    ``remember`` sorts it, so a chain's points come shortest first."""
+    the one most likely reused (the highest node ``weight``: the band already bounds the tokens a divergence inside
+    it loses; a conversation's newest message start, kept last with its chain's reuse count, outweighs its older
+    turns' points), equal weights the farthest (a prompt diverging inside the band resumes there rather than a band
+    farther out). Never its end, nor its root (its shortest point, as a rule the system block other conversations
+    share), nor a ``protected`` point (it neither takes nor fills its band)."""
 
     ends: dict[int, tuple[int, int]] = {}
     for k in kept:
         low, high = ends.get(id(k[1]), (len(k[0]), len(k[0])))
         ends[id(k[1])] = (min(low, len(k[0])), max(high, len(k[0])))
-    bands, spare = set(), []
-    for k in kept:
+    bands: dict[tuple, list] = {}
+    for k in sorted(kept, key=lambda k: len(k[0])):    # a chain's points shortest first
         root, end = ends[id(k[1])]
         gap = end - len(k[0])
         if gap == 0 or len(k[0]) == root or protected(k):
             continue
-        band = (id(k[1]), (gap // LADDER).bit_length())
-        if band in bands:                            # its band's farthest point came first
-            spare.append(k)
-        bands.add(band)
+        bands.setdefault((id(k[1]), (gap // LADDER).bit_length()), []).append(k)
+    spare = []
+    for points in bands.values():
+        keep = max(points, key=weight)               # first (farthest) among equal weights
+        spare.extend(k for k in points if k is not keep)
     return spare
 
 
@@ -183,11 +238,11 @@ def _restore_host(owner, prompt, principal, extent):
     from .prefix_host import MIN_GAIN
 
     host = owner.host_tier
-    found = host.best(prompt, None if principal is _UNSCOPED else principal)
+    found = host.best(prompt, None if principal is _UNSCOPED else principal, owner.prefix_index)
     if found is None:
         return None
     entry, index = found
-    vram = _best(owner.kept, prompt, principal=principal)
+    vram = _best(owner, prompt, principal=principal)
     reach = getattr(owner, "prefix_reach", None)
     if vram is not None and len(entry["points"][index][0]) - (
             len(vram[0]) if reach is None else reach(vram, prompt)) < MIN_GAIN:
@@ -229,6 +284,7 @@ def _restore_host(owner, prompt, principal, extent):
         raise
     owner.prefix_counters["host_hits"] += 1
     owner.prefix_counters["host_tokens"] += cached
+    owner.prefix_index.hit(ids)
     return dst, _resume(state, resumed_tail, end, point), cached
 
 
@@ -240,14 +296,30 @@ def _count(owner, kind, cached):
 
 
 def slot_for(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent=None):
-    """``_place`` a request; the slot's writes then wait (GPU-side) for any host-tier spill still reading its rows."""
+    """``_place`` a request; the slot's writes then wait (GPU-side) for any host-tier spill still reading its rows.
+    A reusing placement is one admission lookup of the index's instrumentation."""
 
-    placed = _place(owner, prompt, reuse, principal=principal, extent=extent)
+    index = owner.prefix_index
+    if reuse:
+        index.note_reuse(prompt)
+    try:
+        placed = _place(owner, prompt, reuse, principal=principal, extent=extent)
+    finally:
+        if reuse:
+            index.admitted()
+        _tidy(owner)
     if getattr(owner, "host_tier", None) is not None:
         from .prefix_host import await_spill
 
         await_spill(placed[0])
     return placed
+
+
+def _tidy(owner) -> None:
+    """Forget index keys (and their references to token lists) and nodes no kept or host point holds any more."""
+    host = getattr(owner, "host_tier", None)
+    owner.prefix_index.prune([*(k[0] for k in owner.kept),
+                              *(() if host is None else (p[0] for entry in host.entries for p in entry["points"]))])
 
 
 def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent=None):
@@ -264,8 +336,11 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
         if restored is not None:
             return restored
     busy = owner._busy()
-    best = _best(owner.kept, prompt, principal=principal) if reuse else None
-    if best is not None and (id(best[1]) in busy or _longer(owner.kept, best) or not fits(best[1], extent)):
+    index = owner.prefix_index
+    best = _best(owner, prompt, principal=principal,      # a canonical home's forks copy from an idle home
+                 prefer=lambda k: id(k[1]) not in busy or not _home(owner, k)) if reuse else None
+    if best is not None and (id(best[1]) in busy or _longer(owner.kept, best) or not fits(best[1], extent)
+                             or _home(owner, best)):
         spare = _take_free(owner, extent)
     else:
         spare = None
@@ -283,7 +358,7 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
                        if spare.compact_indexer is not None else {}))
                 if getattr(owner, "host_tier", None) is not None:   # the copied rows equal the source's host rows
                     owner.host_tier.hold(spare, owner.host_tier.held(best[1]), n, state["mtp_len"])
-                _use(owner, best[1])
+                index.hit(best[0], fork=True)
                 state = state if restored is None else {**state, "compact_indexer": restored}
                 _count(owner, "fork", n)
                 return spare, _resume(state, tail, end, best), n
@@ -295,7 +370,7 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
                 raise_failures(primary, [cleanup])
             raise
         owner.free.append(spare)        # no room for the copy: a cold prefill would need as much, so resume in place
-    best = _best(owner.kept, prompt, busy, principal=principal, extent=extent) if reuse else None
+    best = _best(owner, prompt, busy, principal=principal, extent=extent) if reuse else None
     if best is not None:
         # resume in place unless that discards more kept tokens than going cold costs: the reused tokens prefilled
         # again, and with no free slot the whole chain a cold prefill evicts (best's own, if it is worth least)
@@ -316,7 +391,7 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
                        and not (len(k[0]) <= n and best[0][:len(k[0])] == k[0])])
         owner.kept = [k for k in owner.kept if k[1] is not best[1]
                       or len(k[0]) <= n and best[0][:len(k[0])] == k[0]]
-        _use(owner, best[1])
+        index.hit(best[0])
         state, tail, cached, end = _resumed(best, prompt)
         if host is not None:
             host.hold(best[1], host.held(best[1]), state["pos"], state["mtp_len"])
@@ -341,35 +416,26 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
 
 
 def evict(owner, keep, protect=None, *, new_sequence=False, extent=None, where=None):
-    """The lowest-valued idle kept slot (never ``keep`` or ``protect``; one that holds ``extent``; one ``where``
-    accepts), its entries spilled to the host tier (if any) and dropped, the clock risen to its value, or None."""
+    """The idle kept slot whose chain costs least (never ``keep`` or ``protect``; one that holds ``extent``; one
+    ``where`` accepts), its entries spilled to the host tier (if any) and dropped, or None."""
 
     idle = _idle(owner, owner._busy(), keep, protect, extent=extent, where=where)
     if idle is None:
         return None
-    _spill(owner, [k for k in owner.kept if k[1] is idle[1]])
+    pinned_victim(owner, idle[1])
+    chain = [k for k in owner.kept if k[1] is idle[1]]
+    _spill(owner, chain)
     if new_sequence:
         idle[1].begin_sequence_generation()
-    owner.clock = max(owner.clock, _value(owner, idle))
+    for k in chain:
+        owner.prefix_index.evicted(k[0])
     owner._drop_kept(idle[1])
     return idle[1]
 
 
-def _worth(owner, entry) -> int:
-    """What dropping one entry loses: its slot's clock plus the tokens it saves past the next shorter point of its chain
-    (all of them for a chain's end, which a prompt that extends it resumes from, a lone point or a protected one)."""
-
-    if _protected(owner, entry):
-        return owner.used.get(id(entry[1]), 0) + len(entry[0])
-    lengths = [len(k[0]) for k in owner.kept if k[1] is entry[1]]
-    shorter = [n for n in lengths if n < len(entry[0])]
-    saved = len(entry[0]) - max(shorter) if shorter and len(entry[0]) < max(lengths) else len(entry[0])
-    return owner.used.get(id(entry[1]), 0) + saved
-
-
 def remember(owner, ids, st, snap, tail, *, principal=_UNSCOPED) -> None:
-    """Keep a point of ``st``'s chain; past ``keep`` entries, spare ladder points go first, then the one worth least
-    (near-end ladder points before deep history), displaced idle slots back to the free list."""
+    """Keep a point of ``st``'s chain; past ``keep`` entries, the least valuable spare ladder point goes first, then
+    the least valuable point, displaced idle slots back to the free list."""
 
     if principal is _UNSCOPED:
         gone = [k[1] for k in owner.kept if k[0] == ids]
@@ -381,14 +447,21 @@ def remember(owner, ids, st, snap, tail, *, principal=_UNSCOPED) -> None:
             return entry[0] == ids and "prefix_principal" in entry[2] and entry[2]["prefix_principal"] == principal
         gone = [entry[1] for entry in owner.kept if same(entry)]
         owner.kept = [entry for entry in owner.kept if not same(entry)] + [(ids, st, snap, tail)]
-    _use(owner, st)
+    shorter = [k[0] for k in owner.kept if k[1] is st and len(k[0]) < len(ids)]
+    owner.prefix_index.kept(ids, max(shorter, key=len) if shorter else None)
+    pins = getattr(owner, "prefix_pins", None)
     while len(owner.kept) > owner.keep:
-        spare = _spare(owner.kept, lambda k: _protected(owner, k))
-        if spare:                                                   # a ladder's spare point: the clock stays
-            entry = min(spare, key=lambda k: _value(owner, k))
-        else:
-            entry = min(owner.kept, key=lambda k: _worth(owner, k))
-            owner.clock = max(owner.clock, _worth(owner, entry))
+        spare = _spare(owner.kept, lambda k: _home(owner, k), lambda k: owner.prefix_index.weight(k[0]))
+        pinned = set() if pins is None else pins.points()
+        def held(k):
+            return (id(k[1]), id(k[0])) in pinned
+        # spare ladder points first, then any point; pinned points after every unpinned one (``prefix_pins``)
+        group = next(g for g in ([k for k in spare if not held(k)], [k for k in owner.kept if not held(k)],
+                                 spare, owner.kept) if g)
+        entry = min(group, key=lambda k: _point_value(owner, k))
+        if pinned and held(entry):
+            pins.overrides += 1
+        owner.prefix_index.evicted(entry[0])
         _spill(owner, [entry])
         owner.kept = [k for k in owner.kept if k is not entry]      # by identity: entries hold tensors
         gone.append(entry[1])

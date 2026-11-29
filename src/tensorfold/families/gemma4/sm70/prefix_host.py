@@ -14,7 +14,9 @@ Restored rows and snapshots are byte copies, so a restored point resumes exactly
 
 A restore also keeps the entry's shorter points along the restored one (a conversation's system block and earlier
 message starts), so they travel with the chain to its next spill; the entry, left holding only older requests' exact
-ends, drops to the lowest value and is evicted before any other entry.
+ends, is stale: evicted before any other entry. Otherwise entries holding no pinned point (``prefix_pins``) go
+first, each group in order of value: their longest point's tokens x its ``prefix_index`` node weight (decayed reuse x
+recency, the VRAM cache's own values).
 
 Rank 0 owns the entry table and decides; every rank executes the same copies (``OP_HSPILL``/``OP_HRESTORE``) and
 derives identical slab offsets from identical tensor shapes. Nothing is persisted.
@@ -82,11 +84,35 @@ class HostTier:
     def _place(self, k: int) -> int | None:
         start = self._run(k)
         while start is None and self.entries:
-            victim = min(self.entries, key=lambda x: x["value"])
-            self._drop(victim)
+            self._drop(self._victim(self.entries))
             self.counters["evictions"] += 1
             start = self._run(k)
         return start
+
+    def _value(self, entry) -> float:
+        """Eviction order (lowest first): 0 for a stale entry (``restore``), else its longest point's tokens x its
+        node weight in the owner's ``prefix_index``."""
+        if entry["stale"]:
+            return 0.0
+        ids = max((point[0] for point in entry["points"]), key=len)
+        return len(ids) * self.owner.prefix_index.weight(ids)
+
+    def _victim(self, entries):
+        """The entry to evict: the lowest ``_value`` among entries holding no pinned point (``prefix_pins``), else
+        among all of them (counted as a pin override)."""
+        pins = getattr(self.owner, "prefix_pins", None)
+        pinned = set() if pins is None else pins.keys()
+        if not pinned:
+            return min(entries, key=self._value)
+        key = self.owner.prefix_index.key
+
+        def held(entry):
+            return not entry["stale"] and any(key(point[0]) in pinned for point in entry["points"])
+        free = [x for x in entries if not held(x)]
+        victim = min(free or entries, key=self._value)
+        if not free:
+            pins.overrides += 1
+        return victim
 
     def _rows_bytes(self, first: int, rows: int) -> int:
         """Slab bytes of a row extent holding rows [first, rows) (per-row caches: every row the same size)."""
@@ -230,24 +256,27 @@ class HostTier:
         if first is not None:
             st.host_rows = (self, extent, rows, st.slot_generation)
         self.entries.append({"hid": hid, "points": metas, "rows": rows, "start": start + xk, "blocks": k,
-                             "extent": extent, "value": o.clock + max(len(ids) for ids, _ in metas),
+                             "extent": extent, "stale": False,
                              "principal": principal})
         self.counters["spills"] += 1
         self.counters["spill_bytes"] += x_bytes + need
         self.counters["shared_bytes"] += self._rows_bytes(0, rows) - x_bytes
 
-    def best(self, prompt, principal):
-        found, length = None, 0
-        for entry in self.entries:
-            if entry["principal"] != principal:
-                continue
-            for index, (ids, meta) in enumerate(entry["points"]):
-                n = len(ids)
-                if meta["exact"] and not (len(prompt) == n + 1 and prompt[-1] == meta["prompt_end"]["token"]):
-                    continue                    # an exact end serves only exact repeats (aligned points the rest)
-                if length < n < len(prompt) and prompt[n - 1] == ids[-1] and prompt[:n] == ids:
-                    found, length = (entry, index), n
-        return found
+    def _points(self, principal):
+        """Every (ids, (entry, index)) of ``principal``'s entries, in entry then point order (``best``'s ties)."""
+        return [(ids, (entry, index)) for entry in self.entries if entry["principal"] == principal
+                for index, (ids, _meta) in enumerate(entry["points"])]
+
+    def best(self, prompt, principal, index):
+        """The (entry, point index) with the longest point the prompt extends (``index``: the owner's
+        ``prefix_index``), an exact end only for an exact repeat (aligned points serve the rest), or None."""
+
+        def accept(found):
+            ids, meta = found[0]["points"][found[1]]
+            return not meta["exact"] or len(prompt) == len(ids) + 1 and prompt[-1] == meta["prompt_end"]["token"]
+
+        found = index.longest(prompt, self._points(principal), accept, minimum=1)
+        return None if found is None else found[1]
 
     def restorable(self, entry, st) -> bool:
         """Every slot can hold any entry (uniform slots). A pure check: ``prefixes`` calls it while scanning the
@@ -309,9 +338,9 @@ class HostTier:
         rest = [m for j, (_ids, m) in enumerate(entry["points"]) if j not in points]
         if len(points) > 1 and all(m["exact"] for m in rest):
             # Everything else this entry holds serves only exact repeats of its older requests: evicted first.
-            entry["value"] = 0
+            entry["stale"] = True
         else:
-            entry["value"] = o.clock + len(entry["points"][index][0])
+            entry["stale"] = False
         ids, meta = entry["points"][index]
         self.counters["restores"] += 1
         self.counters["restore_bytes"] += self._rows_bytes(0, entry["rows"]) + len(sids) * o.snap_bytes

@@ -33,6 +33,7 @@ from tensorfold.engine.grammar import GrammarError
 
 from ..cuda import CONFIDENCE, DEPTH
 from . import attn_multi, gdn_multi, image_rows, media_requests, multi_graphs, prefixes
+from .prefix_index import PrefixIndex
 from .decode import (
     PREFILL_ROWS, WARM_TAIL, Engine, SamplingShard, _gathered_fits, choose_gathered,
     draft, entry_end, prefill_begin, tp_sample_rows,
@@ -365,8 +366,7 @@ class MultiDecoder:
         self.draft_host = self._draft_map.ids(int(w.draft_ids.numel())) if self._draft_map is not None else None
         self._kept: list[tuple[list[int], State, dict, torch.Tensor | None]] = []  # legacy until catalog authority binds
         self.keep = keep
-        self.used: dict[int, int] = {}                   # retention (prefixes.py): id(slot) -> clock at its last use
-        self.clock = 0
+        self.prefix_index = PrefixIndex()                # lookup and retention values (prefixes.py)
         self.host_tier = None                            # prefix_host.HostPrefixTier: spilled points (engine binds)
         # prefixes.COUNTERS (worker thread; /stats reads ints).
         self.prefix_counters = dict.fromkeys(prefixes.COUNTERS, 0)
@@ -947,8 +947,8 @@ class MultiDecoder:
         ``extent`` (mixed windows only) restricts placement to slots whose resident window holds it."""
 
         fifo = getattr(self, "admission_policy", "legacy") == "fifo"
-        best = (prefixes._best(self.kept, prompt, principal=principal) if fifo else
-                prefixes._best(self.kept, prompt)) if reuse else None
+        best = (prefixes._best(self, prompt, principal=principal) if fifo else
+                prefixes._best(self, prompt)) if reuse else None
         if best is not None:
             source, snap = best[1:3]
             if source.compact_indexer is not None:

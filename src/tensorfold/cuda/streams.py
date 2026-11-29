@@ -88,6 +88,7 @@ class Stream:
     on_fill: Callable[[int], None] | None = None         # prompt rows its state holds, after each prefill pass
     token_limit: Callable[[Sequence[int], Sequence[int]], tuple[int, bool]] | None = None
     profile_epoch: int | None = None  # identity only; ProfileGate/queue own the request lifetime
+    session: str | None = None        # the client's session id (OpenAI user / X-Session-Id): prefix pins only
     committed_output_tokens: int = 0                 # unique accepted output; replay and delivery do not advance it
 
     def take(self, new: list[int], eos: Sequence[int] = ()) -> None:
@@ -145,7 +146,7 @@ class Stream:
                       background=self.background, probabilities=self.probabilities, penalties=self.penalties,
                       constraint=self.constraint.fresh() if self.constraint is not None else None,
                       carry=self.stats(), owed=[*self.out, *self.owed], cancel=self.cancel,
-                      profile_epoch=self.profile_epoch, committed_output_tokens=self.committed_output_tokens)
+                      profile_epoch=self.profile_epoch, session=self.session, committed_output_tokens=self.committed_output_tokens)
 
 
 def next_fill(filling: list[Stream]) -> Stream:
