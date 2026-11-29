@@ -1,4 +1,4 @@
-"""Batched DSpark Markov greedy steps over a vocabulary shard (TP8: the target head's rows of this rank).
+"""Batched DSpark Markov steps over this rank's target-head vocabulary shard.
 
 One step for B requests: ``value[b, v] = logits[b, v] + W_bf16[v] . embed(prev_b)`` over this rank's rows v, the
 local maximum with its lowest index (block maxima, then one reduce), then the ranks' (maximum, global index) pairs

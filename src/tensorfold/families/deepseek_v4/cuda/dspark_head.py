@@ -1,4 +1,4 @@
-"""DeepSeek-V4.1-Flash-1017 DSpark head (3 stages, block 5) on one SM70 rank of the TP8 x (ETP4 x EP2) lane.
+"""DeepSeek-V4.1-Flash-1017 DSpark head (3 stages, block 5) on one SM70 rank.
 
 Port of 1Cat-vLLM 4d57473d ``vllm/models/deepseek_v41/dspark.py`` (V41DraftModel / V41DraftAttention /
 V41DraftMoE / DSparkDeepseekV41ForCausalLM), ``markov_fused.py`` and the DSpark parts of
@@ -258,7 +258,7 @@ class DSparkHead:
         return self.comm.sum(partial, torch.float16)
 
     def _attention(self, s, x, positions, slots, anchor_pos):
-        # The TP8 trace finds same-input attention drift in both later stages.
+        # Keep the requestwise policy in both later stages on the sharded layouts.
         if s.index in (1, 2) and self.w.layout.world > 1:
             return self._requestwise_attention(s, x.split(dw.BLOCK), positions, slots, anchor_pos)
 
