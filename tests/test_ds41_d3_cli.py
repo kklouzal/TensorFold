@@ -31,24 +31,32 @@ def command(model, draft):
 
 
 @pytest.mark.parametrize("vision_flags", [[], ["--vision"]])
-def test_full_window_d3_uses_the_local_draft_bundle(config, monkeypatch, vision_flags):
+@pytest.mark.parametrize("fixed_depth", [None, 1, 2, 3, 4, 5])
+def test_full_window_dspark_uses_the_local_draft_bundle(config, monkeypatch, vision_flags, fixed_depth):
     from tensorfold.families.deepseek_v4.cuda import engine
 
     model, draft = config
-    args = cli.build_parser().parse_args([*command(model, draft), "--mtp-drafts", "5", *vision_flags])
+    depth_flags = (["--mtp-drafts", "5"] if fixed_depth is None
+                   else ["--dspark-fixed-depth", str(fixed_depth)])
+    args = cli.build_parser().parse_args([*command(model, draft), *depth_flags, *vision_flags])
     cli._check_serve_options(args, families.detect(model), "cuda", model)
     monkeypatch.setattr(engine, "DS41Engine", lambda path, **options: (path, options))
     path, options = deepseek_v4.cuda_engine(model, drafter=args.drafter, draft_method=args.draft_method,
-                                            mtp_drafts=args.mtp_drafts, tp=8, context=args.context,
+                                            mtp_drafts=args.mtp_drafts, dspark_fixed_depth=args.dspark_fixed_depth,
+                                            tp=8, context=args.context,
                                             kv_full_windows=args.kv_full_windows, kv_dtype=args.kv_dtype,
                                             **cli._vision_options(args))
     assert path == model and options["context"] == 1048576
-    assert options["draft_root"] == draft and options["draft_depth"] == 5
+    assert options["draft_root"] == draft and options["dspark_fixed_depth"] == fixed_depth
     assert options["kv_full_windows"] == "auto" and options.get("vision", False) == bool(vision_flags)
 
 
 @pytest.mark.parametrize(("opts", "message"), [
     (["--mtp-drafts", "3"], "stream-count depth schedule"),
+    (["--dspark-fixed-depth", "0"], "requires an integer from 1 through 5"),
+    (["--dspark-fixed-depth", "6"], "requires an integer from 1 through 5"),
+    (["--dspark-fixed-depth", "5", "--mtp-drafts", "5"], "cannot be combined"),
+    (["--dspark-fixed-depth", "2", "--draft-method", "none"], "requires DeepSeek-V4.1 CUDA"),
     (["--no-drafts"], "cannot use --no-drafts"),
     (["--drafter", "auto"], "local FT bundle"),
     (["--drafter", "nonexistent-local-fixture"], "local FT bundle"),
@@ -70,4 +78,4 @@ def test_ordinary_deepseek_does_not_construct_a_draft_owner(config, monkeypatch)
     model, draft = config
     monkeypatch.setattr(engine, "DS41Engine", lambda path, **options: options)
     options = deepseek_v4.cuda_engine(model, drafter=str(draft), tp=8)
-    assert "draft_root" not in options and "draft_depth" not in options
+    assert "draft_root" not in options and "dspark_fixed_depth" not in options

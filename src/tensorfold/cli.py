@@ -446,6 +446,8 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
     options.update(_model_overrides(args))
     if getattr(args, "draft_method", "auto") != "auto":
         options["draft_method"] = args.draft_method
+    if getattr(args, "dspark_fixed_depth", None) is not None:
+        options["dspark_fixed_depth"] = args.dspark_fixed_depth
     for option, capability in _CUDA_HEAD_OPTIONS:
         if getattr(args, option, False) and getattr(family.package, capability, False):
             options[option] = True

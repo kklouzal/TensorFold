@@ -145,19 +145,33 @@ def rope_parameters(model_dir: str | Path, yarn_factor: float | None = None):
     return Geometry.from_config(config).rope_parameters(yarn_factor)
 
 
+def check_cuda_dspark_depth(mtp_drafts: int | None, fixed_depth: int | None) -> None:
+    if fixed_depth is None:
+        if mtp_drafts not in (None, DS41_CUDA_DSPARK_DEPTH):
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark uses its stream-count depth schedule "
+                             f"(--mtp-drafts {DS41_CUDA_DSPARK_DEPTH} or omitted)")
+    elif mtp_drafts is not None:
+        raise ValueError("--dspark-fixed-depth cannot be combined with --mtp-drafts")
+    elif type(fixed_depth) is not int or not 1 <= fixed_depth <= DS41_CUDA_DSPARK_DEPTH:
+        raise ValueError(f"--dspark-fixed-depth requires an integer from 1 through {DS41_CUDA_DSPARK_DEPTH}")
+
+
 def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: int = 0, master: str = "",
                 master_port: int = 29551, no_drafts: bool = False, context: int | None = None,
-                draft_method: str = "auto", mtp_drafts: int | None = None, **options: Any):
+                draft_method: str = "auto", mtp_drafts: int | None = None,
+                dspark_fixed_depth: int | None = None, **options: Any):
     """DeepSeek-V4.1-Flash GGUF on eight V100s with selectable routed-expert tensor parallelism."""
     from tensorfold.families import read_config
 
     if read_config(model_dir).get("model_type") != V41:
         raise ValueError("the CUDA engine serves DeepSeek-V4.1-Flash GGUF (model_type deepseek_v41)")
     if draft_method == "dspark":
-        if no_drafts or not drafter or mtp_drafts not in (None, DS41_CUDA_DSPARK_DEPTH):
-            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires an explicit draft bundle; its depth schedule is fixed "
-                             f"(--mtp-drafts {DS41_CUDA_DSPARK_DEPTH} or omitted)")
-        options.update(draft_root=Path(drafter), draft_depth=DS41_CUDA_DSPARK_DEPTH)
+        if no_drafts or not drafter:
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires an explicit draft bundle and cannot use --no-drafts")
+        check_cuda_dspark_depth(mtp_drafts, dspark_fixed_depth)
+        options.update(draft_root=Path(drafter), dspark_fixed_depth=dspark_fixed_depth)
+    elif dspark_fixed_depth is not None:
+        raise ValueError("--dspark-fixed-depth requires DeepSeek-V4.1 CUDA --draft-method dspark")
     from .cuda.engine import DS41Engine
 
     return DS41Engine(Path(model_dir), rank=rank, tp=tp, master=master, master_port=master_port, context=context,
