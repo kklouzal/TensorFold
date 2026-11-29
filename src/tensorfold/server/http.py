@@ -95,7 +95,31 @@ class Server(ThreadingHTTPServer):
         self._serving_thread = None
         self._handler_failure = None
         self.handlers_drained = False
+        # Graceful shutdown drain (tensorfold.cuda.http.serve): while draining,
+        # new generation requests are refused with 503; drain_abort cancels the
+        # admitted ones at the deadline. ``drain_deadline`` is a monotonic time.
+        self.draining = threading.Event()
+        self.drain_abort = threading.Event()
+        self.drain_deadline: float | None = None
+        self._generations = 0
         super().__init__(*args, **kwargs)
+
+    def begin_generation(self) -> bool:
+        """Count one admitted generation request; False (nothing counted) once draining."""
+        with self._connection_lock:
+            if self.draining.is_set():
+                return False
+            self._generations += 1
+            return True
+
+    def end_generation(self) -> None:
+        with self._connection_lock:
+            self._generations -= 1
+
+    def generations(self) -> int:
+        """Admitted generation requests whose handlers have not yet returned."""
+        with self._connection_lock:
+            return self._generations
 
     def serve_forever(self, poll_interval: float = 0.5) -> None:
         if self.max_connections is not None:

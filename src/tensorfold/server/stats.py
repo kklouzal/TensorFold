@@ -98,6 +98,7 @@ def snapshot(app: Any, *, server: Any = None,
                  "held_for_memory": (sched.held_for_memory() if callable(getattr(sched, "held_for_memory", None))
                                      else getattr(sched, "held", None) is not None) if decoder is not None else None,
                  "http_connections_in_use": transport["in_use"] if transport is not None else None,
+                 "draining": bool(getattr(getattr(server, "draining", None), "is_set", lambda: False)()),
                  "stream_tokens": metrics.stream_tokens(app)},
         "capacity_plan": deepcopy(plan),
         "kv": memory.get("kv"),

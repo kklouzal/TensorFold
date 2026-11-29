@@ -623,7 +623,8 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         server = Server((args.host, int(args.port)), make_handler(app),
                         max_connections=getattr(args, "max_http_connections", None))
         owners["server"] = server
-        serve(app, args.host, int(args.port), server=server)
+        serve(app, args.host, int(args.port), server=server,
+              drain_s=getattr(args, "shutdown_drain_s", 45.0))
         return 0
     except BaseException as error:
         primary = error

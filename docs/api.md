@@ -741,6 +741,7 @@ Times are seconds, sizes bytes.
 | `load.lanes` | `{decode, prefill, memory_wait}`: lanes decoding, prefilling, and held out of rounds until memory frees (null where not counted) |
 | `load.held_for_memory` | A request waits, first in line, for memory to admit it |
 | `load.http_connections_in_use` | Accepted HTTP connections |
+| `load.draining` | True once SIGTERM began a graceful shutdown drain: new generation requests get 503 with `Retry-After` |
 | `load.stream_tokens` | Tokens each live stream's cache holds |
 | `capacity_plan` | Backend startup admission and allocation receipt, or null when unavailable. Resident full-window reservations include each tensor-parallel rank's cache capacities and allocated bytes. DeepSeek's `deepseek-full-windows-auto-v1` records the rank-min free bytes, selected lanes, shared pool pages, stable snapshot charge, ring bytes and graph allowance. |
 | `runtime` (adaptive engines only) | Host snapshot of configured/pending/effective execution settings, retained/active/queued sessions, actual fixed owner-map status and profile-manifest status; see the runtime control contract below |

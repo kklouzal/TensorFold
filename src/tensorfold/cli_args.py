@@ -126,6 +126,10 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                           help="optional positive cap on simultaneous HTTP connections; excess connections wait in the "
                                "listen backlog until an owner retires (required for adaptive V100 serving; "
                                "otherwise default: no worker cap)")
+    endpoint.add_argument("--shutdown-drain-s", type=float, default=45.0,
+                          help="CUDA: on the first SIGTERM refuse new generation (503) and let in-flight requests "
+                               "finish for up to this many seconds before aborting them; a second signal closes at "
+                               "once (default: 45; give docker stop -t at least this plus 15)")
     endpoint.add_argument("--max-pending-requests", type=int, default=None,
                           help="optional positive cap on unfinished generation requests, including waiting, "
                                "running and canceled engine work; excess requests receive HTTP 503 "

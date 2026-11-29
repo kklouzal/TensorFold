@@ -25,7 +25,7 @@ from tests.test_token_routes import MacApp
 
 SECTIONS = {"object", "schema_version", "time", "server", "model", "limits", "load", "kv", "prefix_cache", "totals", "capacity_plan"}
 LOAD = {"requests_in_flight", "requests_running", "requests_waiting", "lanes", "held_for_memory",
-        "http_connections_in_use", "stream_tokens"}
+        "http_connections_in_use", "draining", "stream_tokens"}
 TOTALS = {"requests", "finished", "cancelled", "failed", "prompt_tokens", "cached_prompt_tokens", "generated_tokens",
           "generated_tokens_live", "queue_seconds", "prefill_seconds", "decode_seconds", "rounds", "drafted",
           "accepted", "preemptions", "memory_waits", "memory_stops"}

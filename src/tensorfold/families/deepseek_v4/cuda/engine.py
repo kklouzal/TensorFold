@@ -1431,6 +1431,9 @@ class DS41Engine:
             self.announce(OP_DETACH, slot)
         return out
 
+    def before_close(self) -> None:
+        """Hook after a completed graceful shutdown drain, before ``close`` (rank 0 only); nothing persists yet."""
+
     def close(self) -> None:
         import torch
         from tensorfold.cleanup import finish
