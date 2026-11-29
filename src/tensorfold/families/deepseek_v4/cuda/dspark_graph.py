@@ -14,6 +14,9 @@ from .round_sampling import compact_packet
 from .target import BLOCK, DRAFT_TAP_LAYERS, Step
 
 
+SHORT_C1_INDEX_CONTEXT = 32_768
+
+
 @dataclass(frozen=True)
 class VerifyCommit:
     """Host owner's resolved preceding block, consumed once before the next use of its slot."""
@@ -58,11 +61,15 @@ class SpecShape:
     """
 
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
-                 use_prepared_embedding: bool = False):
+                 use_prepared_embedding: bool = False, short_c1: bool = False):
         target = engine.target
+        if short_c1:
+            admitted = ((bucket, depth, index_context) == (1, DRAFT_BLOCK, SHORT_C1_INDEX_CONTEXT)
+                        and engine.context == 1_048_576 and engine.streams == 32)
+        else:
+            admitted = (bucket, index_context) in shape_keys(engine.streams, engine.context)
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
-                or (bucket, index_context) not in shape_keys(engine.streams, engine.context)
-                or not 0 <= depth <= DRAFT_BLOCK):
+                or not admitted or not 0 <= depth <= DRAFT_BLOCK):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
         rows = depth + 1
         tokens = bucket * rows
@@ -250,7 +257,7 @@ class FixedVerifyOwner:
     state. A failed CUDA submission poisons the cohort.
     """
 
-    def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = ()):
+    def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = (), short_c1: SpecShape | None = None):
         self.shape = shape
         self.shapes = (*narrower, shape)
         if any(not s.depth for s in self.shapes):
@@ -260,6 +267,15 @@ class FixedVerifyOwner:
                          or any(s.spec is not shape.spec or s.head is not shape.head
                                 or s.index_context != shape.index_context for s in narrower)):
             raise ValueError("DSpark catalogue requires consecutive widths and shared device state")
+        if short_c1 is not None:
+            full = self.shapes[0]
+            if (full.bucket != 1 or short_c1.bucket != 1 or short_c1.depth != full.depth
+                    or short_c1.index_context != SHORT_C1_INDEX_CONTEXT or full.index_context <= short_c1.index_context
+                    or short_c1.spec is not full.spec or short_c1.head is not full.head
+                    or short_c1.target is not full.target or short_c1.engine is not full.engine):
+                raise ValueError("short C1 DSpark requires the same full-context C1 depth and device owners")
+        self._short_c1 = short_c1
+        self._captures = self.shapes if short_c1 is None else (*self.shapes, short_c1)
         self.bucket, self.head = shape.bucket, shape.head
         self.depth = max(s.depth for s in self.shapes)        # the deepest vector: draft room and context checks
         self.next_sequence = 0
@@ -283,13 +299,13 @@ class FixedVerifyOwner:
         """Release drained captures while retaining per-slot draft context."""
         if self.pending is not None:
             raise RuntimeError("cannot release DSpark graphs with a pending verification")
-        for shape in self.shapes:
+        for shape in self._captures:
             shape.graph = shape._graph_out = None
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
         pool = torch.cuda.graph_pool_handle()
-        for shape in self.shapes:
+        for shape in self._captures:
             # Widths have no cross-graph output dependencies. A later replay
             # can overwrite another width's outputs, so consume them before
             # settling the vector and permitting another submission.
@@ -304,6 +320,10 @@ class FixedVerifyOwner:
                 or any(type(entry) is not VerifyEntry or entry.pending is not None for entry in entries)):
             raise ValueError("invalid fixed DSpark verify sequence or owner count")
         shape = self._shape_for(count)
+        if count == 1 and (short := self._short_c1) is not None:
+            position = entries[0].position
+            if type(position) is int and 0 <= position <= short.index_context - short.rows:
+                shape = short
         output = shape.run(entries)
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self._pending_rows = shape.rows

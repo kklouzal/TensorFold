@@ -72,6 +72,7 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 DRAFT_GRAPH_ALLOWANCE_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB"
+DRAFT_SHORT_C1_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHORT_C1"
 
 
 def _draft_graph_allowance(value: str | None) -> int:
@@ -258,6 +259,7 @@ class DS41Engine:
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
         draft_allowance_config = os.environ.get(DRAFT_GRAPH_ALLOWANCE_ENV)
         draft_allowance = _draft_graph_allowance(draft_allowance_config)
+        short_draft_c1 = os.environ.get(DRAFT_SHORT_C1_ENV) == "1"
         if draft_allowance_config is not None and not (serve and etp == W.ETP and full_windows_auto
                                                          and draft_root is not None and slots == MAX_STREAMS
                                                          and self.context == 1_048_576):
@@ -286,15 +288,17 @@ class DS41Engine:
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
-                    | (int(vision) << 6))
+                    | (int(vision) << 6) | (int(short_draft_c1) << 7))
             settings = [etp, int(expert_placement is not None), mode, draft_allowance]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement, experimental math and draft graph allowance")
+                                 "ETP degree, expert placement, experimental math, short C1 and draft graph allowance")
             del local, agreed
+        if short_draft_c1 and draft_allowance != 552 << 20:
+            raise ValueError("experimental short C1 DSpark requires the matched explicit 552 MiB allowance")
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -573,6 +577,8 @@ class DS41Engine:
                                        prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
                                        windows=guaranteed_windows, **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
+            if short_draft_c1 and slots != MAX_STREAMS:
+                raise ValueError("experimental short C1 DSpark requires 32 funded lanes")
             self.streams, self.keep_slots = slots, keep_slots
             graph_keys, graph_bytes, pages = funding["graph_keys"], funding["graph_allowance_bytes"], funding["pool_pages"]
         else:
@@ -664,6 +670,7 @@ class DS41Engine:
             print("[tensorfold] DeepSeek-V4.1 SM70: eager decode (" +
                   ("graphs disabled)" if not graphs else "TENSORFOLD_DS41_ENGRAM_TRACE set)"), flush=True)
         if draft_weights is not None:
+            from .dspark_graph import SHORT_C1_INDEX_CONTEXT
             from .dspark_serving import prepare_verifier
 
             self._draft_graph_budget = funding["draft_graph_allowance_bytes"]
@@ -671,13 +678,14 @@ class DS41Engine:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, DRAFT_SHAPES)
+                self._draft_verify = prepare_verifier(self, draft_weights, DRAFT_SHAPES, short_c1=short_draft_c1)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
                     raise RuntimeError("DeepSeek DSpark state differs from the full-window plan")
                 self._capture_draft_graphs(prompt_reserve, before=before, state=state)
-                note[0] = f"{self.draft_graph_measured_bytes} graph bytes"
+                short_note = f", C1 index class {SHORT_C1_INDEX_CONTEXT}" if short_draft_c1 else ""
+                note[0] = f"{self.draft_graph_measured_bytes} graph bytes{short_note}"
             self.depth = draft_depth
         if expert_balance_live:
             from .expert_live import LiveExpertPlacement

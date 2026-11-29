@@ -126,6 +126,36 @@ def test_position_sharded_reindex_uses_globally_gathered_scores():
     assert torch.equal(got.cpu(), picks)
 
 
+@pytest.mark.skipif(DEVICE != "cuda", reason="native full-width index graph comparison")
+@pytest.mark.parametrize("ratio", [1, 2])
+def test_short_c1_verify_width_preserves_full_context_rank_and_candidate_ids(ratio):
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import SHORT_C1_INDEX_CONTEXT
+
+    ranks, block, candidates_count = 8, 8, 2048
+    short_width = SHORT_C1_INDEX_CONTEXT // ratio
+    full_width = 1_048_576 // ratio
+    positions = torch.tensor([0, 0, 511, 16383, 32762, 32767], device=DEVICE)
+    valid = torch.tensor([False, True, True, True, True, True], device=DEVICE)
+    tokens = len(positions)
+    # Repeated values exercise low-position ties and the pinned newest candidate block.
+    short = (torch.arange(short_width, device=DEVICE) % 97).half().expand(tokens, -1).contiguous()
+    full = torch.full((tokens, full_width), float("nan"), dtype=short.dtype, device=DEVICE)
+    full[:, :short_width].copy_(short)
+
+    def rank(scores):
+        rows = scores.view(tokens, -1, ranks, index_shard.BN).permute(2, 0, 1, 3).reshape(ranks, tokens, -1)
+        pool = torch.empty((tokens, candidates_count), dtype=torch.int32, device=DEVICE) if ratio == 1 else None
+        hierarchy = (pool, block, True) if pool is not None else None
+        result = index_shard.select_gathered(rows, positions, valid, ratio, hierarchy=hierarchy)
+        return result, pool
+
+    indices, blocks = rank(short)
+    reference_indices, reference_blocks = rank(full)
+    assert torch.equal(indices, reference_indices)
+    if blocks is not None:
+        assert torch.equal(blocks, reference_blocks)
+
+
 @pytest.mark.parametrize("key_tiled", [False, True])
 def test_row_split_prefill_restores_candidate_rows_in_request_order(monkeypatch, key_tiled):
     if key_tiled:

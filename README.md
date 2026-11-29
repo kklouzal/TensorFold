@@ -1696,6 +1696,9 @@ The optional native-context RotorQuant profile at `20862048` funded nine
 engine completed a full history and the live API passed context and short
 streaming checks. [Native-context profile](docs/recipes/deepseek-v41-v100.md#experimental-native-context-window-funding)
 
+An experimental short C1 DSpark capture uses the same graph allowance as its
+32-lane native-context control. Native qualification is pending. [Short C1 launch](docs/recipes/deepseek-v41-v100.md#experimental-short-c1-dspark-capture)
+
 The same full-window profile supports the TP8 vision tower. The planner
 sizes the pool after loading the tower and drafter. Experimental DSpark
 remains available for eligible greedy and sampled requests, including

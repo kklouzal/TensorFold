@@ -7,7 +7,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry
+from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
+    FixedVerifyOwner, SHORT_C1_INDEX_CONTEXT, SpecShape, VerifyCommit, VerifyEntry,
+)
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
@@ -867,6 +869,49 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
     assert committed == [[5, 1]] and owner.pending is None
     with pytest.raises(ValueError, match="consecutive widths"):
         FixedVerifyOwner(shapes[-1], narrower=(shapes[0], shapes[2]))
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_short_c1_switches_at_verify_end_and_recaptures_both_classes(replay):
+    if replay and not torch.cuda.is_available():
+        pytest.skip("CUDA graph replay requires a CUDA device")
+    device = torch.device("cuda", torch.cuda.current_device()) if replay else torch.device("cpu")
+    engine, head, spec, events = owners(device)
+    engine.context, engine.streams = 1_048_576, 32
+    width = SHORT_C1_INDEX_CONTEXT // 64 + 1
+    engine.slot_pages = SlotPages(engine.slots, width, device)
+    engine.target.pool.owned[0] = list(range(width))
+    engine.slot_pages.set(0, engine.target.pool.owned[0])
+    full = SpecShape(engine, head, spec, 1, 5, engine.context)
+    with pytest.raises(ValueError, match="admitted bucket"):
+        SpecShape(engine, head, spec, 1, 5, SHORT_C1_INDEX_CONTEXT)
+    short = SpecShape(engine, head, spec, 1, 5, SHORT_C1_INDEX_CONTEXT, short_c1=True)
+    mismatched = SpecShape(engine, head, spec, 1, 4, engine.context)
+    with pytest.raises(ValueError, match="same full-context C1 depth"):
+        FixedVerifyOwner(mismatched, short_c1=short)
+    owner = FixedVerifyOwner(full, short_c1=short)
+    if replay:
+        owner.capture()
+    edge = short.index_context - short.rows
+    for sequence, (position, expected) in enumerate(((edge, short), (edge + 1, full), (12, short))):
+        events.clear()
+        output = owner.verify_batch(sequence, (VerifyEntry(0, position, 7),))
+        assert output.local_logits[:, 1].tolist() == list(range(position, position + 6))
+        if replay:
+            assert output is expected._graph_out
+        else:
+            assert ("begin", expected.index_context, [0, 6]) in events
+        assert owner.depth_for(1) == 5
+        owner.commit_batch(sequence, ((0, 1),))
+    with pytest.raises(ValueError, match="integer slot, position and token"):
+        owner.verify_batch(3, (VerifyEntry(0, "invalid", 7),))
+    if replay:
+        owner.release_graphs()
+        assert full.graph is None and short.graph is None
+        owner.capture()
+        assert full.graph is not None and short.graph is not None
+        assert owner.verify_batch(3, (VerifyEntry(0, edge, 7),)) is short._graph_out
+        owner.commit_batch(3, ((0, 1),))
 
 
 def test_a_full_verify_vector_drafts_three_streams_and_the_others_resume_later():

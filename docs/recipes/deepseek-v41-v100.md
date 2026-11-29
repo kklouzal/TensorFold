@@ -339,6 +339,18 @@ to seven. A fixed-prefix comparison found that the four-row verifier and
 ordinary decode could select different greedy tokens. Full-length D3
 validation and paired perplexity and 8K throughput measurements are pending.
 
+### Experimental short C1 DSpark capture
+
+For a matched TP8/ETP4, 32-lane native 1M RotorQuant comparison, set
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB=552` in both arms.
+Set `TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHORT_C1=1` on all ranks of the candidate.
+The extra D5 graph covers a single verification vector whose anchor and
+five verify positions fit within 32,768 positions. Other vectors use their
+full-context graph. Both C1 captures share the existing rollback state and
+graph pool. Startup and recapture must fit the same allowance. Native graph
+fit, selector parity, quality and serving performance for this setting are
+pending qualification.
+
 ### Experimental decode graph memory allowance
 
 The integrated candidate reserves 1,536 MiB per GPU for the exact ordered
