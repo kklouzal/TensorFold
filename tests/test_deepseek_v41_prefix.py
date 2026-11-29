@@ -730,3 +730,25 @@ def test_decoder_usage_splits_reserved_cached_and_free_pool():
     assert kv["context_tokens"] == 564 and kv["usage_ratio"] == 0.3
     usage = decoder.usage()
     assert (usage["memory_waits"], usage["memory_stops"]) == (3, 0)
+
+
+def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
+    """Snapshots kept on a live stream's slot are not evictable (``prefixes.evict`` skips busy slots), so they are
+    reserved, not prefix cache; an idle chain's snapshots stay cache."""
+    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
+
+    page, per_token = 54_400, 850
+    engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576,
+                             slot_bytes=lambda capacity: -(-capacity // 64) * page)
+    decoder = object.__new__(Decoder)
+    decoder.e, decoder.memory_waits, decoder.snap_bytes = engine, 0, 2 * page
+    busy, idle = SimpleNamespace(capacity=640), SimpleNamespace(capacity=640)
+    decoder.streams, decoder.filling = {1: SimpleNamespace(st=busy, pos=100)}, []
+    end = {"state": {"sid": 2}}
+    decoder.kept = [([1], busy, {"sid": 1, "prompt_end": end}, None), ([2], idle, {"sid": 3}, None)]
+    decoder.held = 10 * page + 10 * page + 3 * 2 * page          # two slots + three snapshots
+    decoder.prefix_usage = lambda: {"entries": 2}
+    kv = decoder.usage()["kv"]
+    assert kv["reserved_tokens"] == (10 + 4) * 64                  # the live slot and its two snapshots
+    assert kv["prefix_cache_tokens"] == (10 + 2) * 64              # the idle chain's slot and snapshot
+    assert kv["available_tokens"] == 86 * 64 and kv["free_tokens"] == 74 * 64

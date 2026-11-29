@@ -1580,18 +1580,32 @@ class Decoder(PrefixOwner):
         The page ledger (``held``) is every attached slot cache plus every snapshot. Live requests (decoding or
         filling) reserve their slot's pages at admission (prompt + max_tokens); the rest of ``held`` is the prefix
         cache (idle kept chains, released slots' caches, snapshots), which admission evicts on demand. So a new
-        request can reserve up to ``available_tokens`` = pool - reserved. Token counts are ledger bytes over the
-        per-token bytes (page bytes / 64), so they include page rounding."""
+        request can reserve up to ``available_tokens`` = pool - reserved. Snapshots kept on a live stream's slot are
+        not evictable (``prefixes.evict`` skips busy slots) until it finishes, so they count as reserved, not cache.
+        Token counts are ledger bytes over the per-token bytes (page bytes / 64), so they include page rounding.
+
+        Called from HTTP threads while the scheduler thread mutates the decoder: each shared field is read once
+        (C-level copies of ``streams``/``filling``/``kept``, one read of each ``st``/``capacity``), and the
+        derived figures are clamped, so a reading taken mid-update is momentarily inexact but never fails."""
         e = self.e
         budget, per_token = e.budget, e.token_bytes
-        live = [s for s in (*self.streams.values(), *self.filling) if s.st is not None]
-        active = sum(self._bytes(s.st) for s in live)
-        cached = max(0, self.held - active)
-        free = max(0, budget - self.held)
+        live = [(st, s.pos) for s in (*self.streams.values(), *self.filling) if (st := s.st) is not None]
+        busy = {id(st) for st, _pos in live}
+        pinned = set()
+        for _ids, st, snap, _tail in list(getattr(self, "kept", ())):
+            if id(st) in busy:
+                pinned.add(snap["sid"])
+                if (end := snap.get("prompt_end")) is not None:
+                    pinned.add(end["state"]["sid"])
+        active = sum(e.slot_bytes(cap) for st, _pos in live if (cap := st.capacity))
+        active = min(budget, active + len(pinned) * getattr(self, "snap_bytes", 0))
+        held = self.held
+        cached = max(0, held - active)
+        free = max(0, budget - held)
         available = max(0, budget - active)
-        return {"kv": {"budget_bytes": budget, "held_bytes": self.held, "active_bytes": active,
+        return {"kv": {"budget_bytes": budget, "held_bytes": held, "active_bytes": active,
                        "bytes_per_token": per_token, "pool_tokens": budget // per_token,
-                       "reserved_tokens": active // per_token, "context_tokens": sum(s.pos for s in live),
+                       "reserved_tokens": active // per_token, "context_tokens": sum(pos for _st, pos in live),
                        "prefix_cache_tokens": cached // per_token, "free_tokens": free // per_token,
                        "available_tokens": available // per_token,
                        "max_request_tokens": min(e.context, available // per_token),
