@@ -72,6 +72,7 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 DRAFT_GRAPH_ALLOWANCE_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB"
+DRAFT_SIX_LANES_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_SIX_LANES"
 
 
 def _draft_graph_allowance(value: str | None) -> int:
@@ -83,6 +84,15 @@ def _draft_graph_allowance(value: str | None) -> int:
         if 0 < amount <= stock:
             return amount
     raise ValueError("experimental draft graph allowance must be a positive MiB value within the stock budget")
+
+
+def _draft_shapes(value: str | None, allowance: str | None) -> tuple[tuple[int, int], ...]:
+    if value is None:
+        return DRAFT_SHAPES
+    if value != "1" or allowance is None:
+        raise ValueError("six-lane DSpark requires an explicit shared draft graph allowance")
+    # Six anchor/proposal pairs use the same twelve verification rows as widths three and four.
+    return (*DRAFT_SHAPES, (6, 1))
 
 
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
@@ -258,6 +268,7 @@ class DS41Engine:
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
         draft_allowance_config = os.environ.get(DRAFT_GRAPH_ALLOWANCE_ENV)
         draft_allowance = _draft_graph_allowance(draft_allowance_config)
+        draft_shapes = _draft_shapes(os.environ.get(DRAFT_SIX_LANES_ENV), draft_allowance_config)
         if draft_allowance_config is not None and not (serve and etp == W.ETP and full_windows_auto
                                                          and draft_root is not None and slots == MAX_STREAMS
                                                          and self.context == 1_048_576):
@@ -287,13 +298,13 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, draft_allowance]
+            settings = [etp, int(expert_placement is not None), mode, draft_allowance, len(draft_shapes)]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement, experimental math and draft graph allowance")
+                                 "ETP degree, expert placement, experimental math and draft graph configuration")
             del local, agreed
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
@@ -561,7 +572,7 @@ class DS41Engine:
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
 
             draft_budget = dict(draft_graph_bytes=draft_allowance,
-                                draft_state_bytes=draft_state, min_lanes=len(DRAFT_SHAPES))
+                                draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
         if full_windows_auto:
             from .prefix import full_window_plan
 
@@ -671,7 +682,7 @@ class DS41Engine:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, DRAFT_SHAPES)
+                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:

@@ -14,12 +14,12 @@ from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 _RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False)
 
 
-def owners(device):
+def owners(device, *, streams=4):
     events = []
-    slots, width, context = 6, 3, 16_384
+    slots, width, context = max(6, streams + 1), 3, 16_384
     scratch = slots - 1
     pages = SlotPages(slots, width, device)
-    owned = {0: [0, 1, 2], 2: [9, 10, 11], 3: [12]}
+    owned = {0: [0, 1, 2], 2: [9, 10, 11], 3: [12]} if streams == 4 else {i: [i] for i in range(streams)}
     for slot, row in owned.items():
         pages.set(slot, row)
 
@@ -91,10 +91,36 @@ def owners(device):
     def gather(packet, out):
         out.copy_(packet[None].expand_as(out))
 
-    engine = SimpleNamespace(target=target, rank=0, world=8, streams=4, slots=slots, context=context,
+    engine = SimpleNamespace(target=target, rank=0, world=8, streams=streams, slots=slots, context=context,
                              slot_pages=pages, geometry=SimpleNamespace(bos=1, vocab=101),
                              comm=SimpleNamespace(all_gather=gather))
     return engine, Head(), spec, events
+
+
+def test_six_lane_verify_preserves_existing_shapes_and_commits_each_slot():
+    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_SHAPES, _draft_shapes
+
+    assert _draft_shapes(None, '552') == DRAFT_SHAPES
+    with pytest.raises(ValueError, match='explicit shared draft graph allowance'):
+        _draft_shapes('1', None)
+    with pytest.raises(ValueError, match='explicit shared draft graph allowance'):
+        _draft_shapes('0', '552')
+    candidates = _draft_shapes('1', '552')
+    assert candidates[:-1] == DRAFT_SHAPES
+    assert candidates[-1] == (6, 1)
+    assert max(n * (k + 1) for n, k in candidates) == 12
+
+    engine, head, spec, events = owners(torch.device('cpu'), streams=6)
+    shapes = tuple(SpecShape(engine, head, spec, n, k, engine.context) for n, k in candidates)
+    owner = FixedVerifyOwner(shapes[-1], narrower=shapes[:-1])
+    entries = tuple(VerifyEntry(i, 12 + i, 30 + i) for i in range(6))
+    out = owner.verify_batch(0, entries)
+    assert out.drafts[:, 0].tolist() == list(range(31, 37))
+    assert out.local_logits.shape[0] == 12
+    counts = (0, 1, 2, 1, 0, 2)
+    owner.commit_batch(0, tuple(enumerate(counts)))
+    assert events[-1] == ('commit', list(range(6)), list(counts))
+    assert owner.pending is None and owner.next_sequence == 1
 
 
 def inspect(shape, output, head, wanted_ids, wanted_positions):
@@ -290,19 +316,22 @@ def test_captured_shape_replays_changed_live_slots_and_commits_once():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph required")
-def test_shared_capture_pool_replays_nonmonotone_widths():
+@pytest.mark.parametrize('six_lane', (False, True))
+def test_shared_capture_pool_replays_nonmonotone_widths(six_lane):
     with torch.inference_mode():
         device = torch.device("cuda", torch.cuda.current_device())
-        engine, head, spec, _ = owners(device)
+        engine, head, spec, _ = owners(device, streams=6 if six_lane else 4)
+        catalogue = ((1, 5), (2, 4), (3, 3), (4, 2), (5, 1), (6, 1)) if six_lane else ((1, 5), (2, 4), (3, 3))
         shapes = [SpecShape(engine, head, spec, width, depth, engine.context)
-                  for width, depth in ((1, 5), (2, 4), (3, 3))]
+                  for width, depth in catalogue]
         owner = FixedVerifyOwner(shapes[-1], narrower=tuple(shapes[:-1]))
         owner.capture()
-        for sequence, width in enumerate((3, 1, 2, 1, 3, 2, 1)):
+        widths = (6, 5, 1, 6, 2, 5, 6) if six_lane else (3, 1, 2, 1, 3, 2, 1)
+        for sequence, width in enumerate(widths):
             if sequence == 6:
                 owner.release_graphs()
                 owner.capture()
-            slots = (0, 2, 3)[:width]
+            slots = tuple(range(width)) if six_lane else (0, 2, 3)[:width]
             entries = tuple(VerifyEntry(slot, sequence + 10, 17 + 11 * i) for i, slot in enumerate(slots))
             output = owner.verify_batch(sequence, entries)
             shape = shapes[width - 1]
