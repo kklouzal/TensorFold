@@ -240,19 +240,32 @@ def cachecheck(args) -> None:
                 separators=(",", ":")) + "\n", encoding="utf-8")
 
     def primed(doc):
-        prime = {"extend": doc["prompt"][:len(doc["prompt"]) // 2 + 1], "repeat": doc["prompt"]}.get(args.mode)
+        prime = {"extend": doc["prompt"][:len(doc["prompt"]) // 2 + 1], "repeat": doc["prompt"],
+                 "reply": doc["prompt"][:len(doc["prompt"]) // 2 + 1]}.get(args.mode)
         if args.mode == "prime":                 # the document's own prime (an earlier turn) and expected hit
             prime = doc["prime"]
         return prime
 
     def post_prime(prime):
-        body = {"prompt": prime, "max_tokens": 1, "temperature": 0}
+        # reply: a multi-token greedy reply, whose finished request keeps a reply-end point; its ids come back
+        reply_mode = args.mode == "reply"
+        body = {"prompt": prime, "max_tokens": args.reply_tokens if reply_mode else 1, "temperature": 0}
+        if reply_mode:
+            body.update(return_token_ids=True, ignore_eos=True)
         if args.model:
             body["model"] = args.model
-        _post(base + "/v1/completions", body)
+        out = _post(base + "/v1/completions", body)
+        if reply_mode:
+            ids = (out.get("tensorfold") or {}).get("token_ids")
+            if not ids or len(ids) < 2:
+                raise SystemExit("reply mode: the prime returned no reply token ids (return_token_ids)")
+            return [int(t) for t in ids]
+        return None
 
     skipped = [doc["id"] for doc in documents if len(doc["prompt"]) < args.min_prompt]
     documents = [doc for doc in documents if len(doc["prompt"]) >= args.min_prompt]
+    if args.prime_first and args.mode == "reply":
+        raise SystemExit("reply mode primes each document right before scoring it")
     if args.prime_first:
         for doc in documents:
             post_prime(primed(doc))
@@ -264,11 +277,18 @@ def cachecheck(args) -> None:
             doc = {**doc, "continuation": doc["continuation"][:limit]}
         prime = primed(doc)
         if not args.prime_first:
-            post_prime(prime)
+            reply = post_prime(prime)
+            if reply is not None:              # the scored prompt continues the conversation after the reply
+                doc = {**doc, "prompt": prime + reply + doc["prompt"][len(prime):]}
+                prime = prime + reply
+        expected_reply = len(prime) - 1 if args.mode == "reply" else None
         cached = _score_rows(args.url, doc, args.top, args.model, True)
         cold = _score_rows(args.url, doc, args.top, args.model, False)
         n = int(cached.get("cached_tokens") or 0)
-        expected = {"extend": len(prime) - 1, "repeat": len(doc["prompt"])}.get(args.mode, doc.get("cached"))
+        # extend: the prime's exact end resumes one row early with its last token as ``next``, so a prompt that
+        # continues it reuses every prime row
+        expected = {"extend": len(prime), "repeat": len(doc["prompt"]),
+                    "reply": expected_reply}.get(args.mode, doc.get("cached"))
         if args.align and args.mode == "extend":
             expected = expected // args.align * args.align
         if n != expected or not expected:       # (an aligned prime shorter than ROWS reuses nothing)
@@ -470,7 +490,10 @@ def main(argv=None) -> None:
     p.set_defaults(run=score)
     p = sub.add_parser("cachecheck")
     p.add_argument("--tokens", required=True)
-    p.add_argument("--mode", choices=("extend", "repeat", "prime"), required=True)
+    p.add_argument("--mode", choices=("extend", "repeat", "prime", "reply"), required=True,
+                   help="reply: prime with a --reply-tokens greedy reply, then score prime + reply + the rest, which "
+                        "resumes at the reply-end point (prime + reply - 1)")
+    p.add_argument("--reply-tokens", type=int, default=32)
     p.add_argument("--out-cold", required=True)
     p.add_argument("--out-cached", required=True)
     p.add_argument("--url", default="http://127.0.0.1:8000")

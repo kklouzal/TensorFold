@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import stat
 import sys
+import traceback
 import json
 from collections import deque
 from contextlib import contextmanager
@@ -110,7 +111,11 @@ def notify_failure() -> bool:
     error = sys.exception()
     if error is not None:
         try:
-            report_startup_failure(error)
+            # Print before notifying: the supervisor stops every rank, this one included, once it reads the
+            # notification, so a traceback left to interpreter exit is lost.
+            if not report_startup_failure(error):
+                traceback.print_exception(error)
+                sys.stderr.flush()
         except BaseException as failure:
             diagnostic = failure
     # One writer per rank emits once after poisoning. Eight bytes fit within a

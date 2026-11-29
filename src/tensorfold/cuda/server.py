@@ -719,6 +719,19 @@ class App:
             self._thinking_markers = CHANNEL_MARKERS if self.tok.token_to_id(CHANNEL_MARKERS[1]) is not None else THINK_MARKERS
         return self._thinking_markers
 
+    def _kv_reading(self, context_tokens: int):
+        """Shared KV-pool figures for a finished reply's usage (a harness manages each lane's compaction from them):
+        this conversation's context, the pool, what a request can reserve now and the largest request that fits.
+        None when the engine's decoder publishes no KV usage (``kv_usage``: usage()'s kv record alone)."""
+        decoder = getattr(getattr(self.engine, "scheduler", None), "decoder", None)
+        reader = getattr(decoder, "kv_usage", None)
+        kv = reader() if callable(reader) else None
+        if not kv or "available_tokens" not in kv:
+            return None
+        return {"context_tokens": context_tokens, "pool_tokens": kv["pool_tokens"],
+                "reserved_tokens": kv["reserved_tokens"], "available_tokens": kv["available_tokens"],
+                "max_request_tokens": kv["max_request_tokens"]}
+
     def _fixed_thinking(self, tools):
         """The selected immutable template's unconditional switch, cached by route."""
         if self.thinking_markers != CHANNEL_MARKERS:
@@ -2224,7 +2237,8 @@ class App:
                         if chat and thinking and grammar_state[0] is not None and grammar_state[0].answer_offset is not None
                         else 0 if gemma and grammar_state[0] is not None and not grammar_state[0].opened_thought
                         else reasoning_count(out, self.tok.token_to_id(markers[1]) if chat and thinking else None)),
-                    "stats": stats, "calls_streamed": streamed}
+                    "stats": stats, "calls_streamed": streamed,
+                    **({"kv": kv} if (kv := self._kv_reading(len(prompt) + len(out))) is not None else {})}
         except BaseException as error:
             _media_primary = error
             capture = canonical_capture if canonical_capture is not None else getattr(prepared, "canonical", None)

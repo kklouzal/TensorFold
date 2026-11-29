@@ -24,12 +24,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .prefix import OPS as PREFIX_OPS, PrefixOwner, chunk_end
+from .prefix import OP_HPERSIST, OPS as PREFIX_OPS, PrefixOwner, chunk_end
 from .schedule import RoundCosts, UnitCosts
 
 # The Gemma 4 SM70 operation codes (the prefix owner announces them; prefix.SlotState runs the prefix ones); OP_STEP
 # (this provider's batched forward) takes Gemma's OP_FORWARD code.
-from tensorfold.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH, OP_FORWARD as OP_STEP, OP_GROW, OP_LAYERS, OP_STOP
+from tensorfold.families.gemma4.sm70.ops import (OP_ATTACH, OP_COPY, OP_DETACH, OP_FORWARD as OP_STEP, OP_GROW, OP_HRESTORE,
+                                               OP_LAYERS, OP_RESTORE, OP_STOP)
 _HEAD = struct.Struct("<qqqqq")
 PIPE_TIMEOUT = 600.0
 # An idle follower with outstanding RotorQuant work must surface a device trap
@@ -56,8 +57,15 @@ MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-
 MAX_STREAMS = 32
 RESERVE = 3 << 30          # bytes left free per rank for prompt transients, after the KV pool
 H64_TEXT_RESERVE = 5 << 29
-GRAPH_EACH_BYTES = 40 << 20 # decode graph memory per captured bucket (sizing bound; measured ~30 MiB)
-GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool (measured ~40 MiB)
+GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
+GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
+                            # 490 MiB of device memory in all (kv.memory.graph_measured_bytes), so 800 MiB holds ~60%.
+DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound). The five shapes took 529 MiB
+                                # (2026-11-29), but this allowance also carries the startup prompt-reserve check after
+                                # the verify capture, which counts device-free memory only: at 136 MiB/shape that check
+                                # failed by 106 MiB on 8x V100 at 16 lanes, so it stays here.
+# RESERVE stays 3 GiB: a 1.04M-token cold prefill on 8x V100 (2026-11-29) left 1.27 GiB of the 3.74 GiB free after
+# startup (kv.memory.device_free_min_bytes), so prompt transients peaked near 2.5 GiB.
 # DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
 # Above five decoding streams, five draft at depth one and the rest decode ordinarily.
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
@@ -90,6 +98,8 @@ def draft_blockers(s) -> tuple[str, ...]:
         (s.probabilities is not None, "probabilities"),
         (s.sampling is not None and not sampled_draftable(s.sampling), "sampling"),
         (s.head is not None, "exact_cache_hit"),
+        # The window needs the target's tapped hidden rows of the last WINDOW positions, which neither the KV pages
+        # nor prefix snapshots hold: refilling them would take a forward over those rows from an exact earlier state.
         (s.head is None and s.pos > max(0, len(s.prompt) - WINDOW), "short_uncached_tail"),
     ) if blocked)
 
@@ -112,18 +122,23 @@ class DS41Engine:
                  no_expert_balance: bool = False,
                  kv_full_windows: str | None = None,
                  draft_root: Path | None = None, draft_depth: int | None = None,
+                 kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None,
                  **_options) -> None:
         from .. import ROTOR_KV_DTYPE
 
         expert_balance_live = serve and not no_expert_balance
-        if kv_full_windows is not None and (kv_full_windows != "auto" or not serve):
-            raise ValueError("DeepSeek-V4.1 supports only --kv-full-windows auto in CUDA serving")
-        full_windows_auto = kv_full_windows == "auto"
+        if kv_full_windows is not None and (not serve or kv_full_windows != "auto" and (
+                type(kv_full_windows) is not int or kv_full_windows < 1)):
+            raise ValueError("DeepSeek-V4.1 supports --kv-full-windows auto or N >= 1 in CUDA serving")
+        # Planned capacity: "auto" funds a full context window for every lane; N guarantees N concurrent full windows
+        # and lets the other lanes share the pool (each request reserves prompt + max_tokens at admission).
+        full_windows_auto = kv_full_windows is not None
+        guaranteed_windows = None if kv_full_windows in (None, "auto") else kv_full_windows
         if ((draft_root is None) != (draft_depth is None)
                 or draft_depth is not None and (type(draft_depth) is not int or draft_depth != max(DRAFT_DEPTHS)
                                                 or not full_windows_auto)):
             raise ValueError("DeepSeek DSpark requires an FT bundle, its stream-count depth schedule (deepest "
-                             f"{max(DRAFT_DEPTHS)}) and --kv-full-windows auto")
+                             f"{max(DRAFT_DEPTHS)}) and --kv-full-windows")
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
@@ -149,7 +164,9 @@ class DS41Engine:
                        expert_balance_sample_every=expert_balance_sample_every,
                        expert_balance_half_life=expert_balance_half_life, expert_balance_live=expert_balance_live,
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
-                       draft_root=draft_root, draft_depth=draft_depth)
+                       guaranteed_windows=guaranteed_windows,
+                       draft_root=draft_root, draft_depth=draft_depth, kv_persist_dir=kv_persist_dir,
+                       kv_persist_max_bytes=kv_persist_max_bytes)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -167,7 +184,8 @@ class DS41Engine:
                     serve, queue_timeout_s, graphs, keep_slots, prefix_host_bytes, vision, vision_urls,
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
-                    w576_fp32, sp_fp32, full_windows_auto, draft_root, draft_depth, startup):
+                    w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, draft_depth,
+                    kv_persist_dir, kv_persist_max_bytes, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -212,7 +230,7 @@ class DS41Engine:
             raise ValueError(f"DeepSeek-V4.1 context must be within the {rope.context_limit}-token YaRN window")
         if full_windows_auto and (not rotorquant or vision_offload or not graphs or yarn_factor is not None
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
-            raise ValueError("DeepSeek-V4.1 --kv-full-windows auto requires RotorQuant Q4 at native context "
+            raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
@@ -263,7 +281,7 @@ class DS41Engine:
             raise ValueError("DeepSeek expert balancing requires all model layers")
         capture = graphs and not os.environ.get("TENSORFOLD_DS41_ENGRAM_TRACE")
         if full_windows_auto and (not capture or smoke > 0):
-            raise ValueError("DeepSeek-V4.1 --kv-full-windows auto requires all decoder layers and CUDA graph capture")
+            raise ValueError("DeepSeek-V4.1 --kv-full-windows requires all decoder layers and CUDA graph capture")
         h64_text = rotorquant and not vision and capture and self.context <= 131_072 and max_tokens <= MAX_TOKENS
         from .graphs import shape_keys
         graph_keys = shape_keys(slots, self.context) if capture else ()
@@ -354,6 +372,18 @@ class DS41Engine:
                 placement_options.pop("expert_placement", None)
             else:
                 placement_options["expert_placement"] = active_placement
+        # The persisted KV image's identity (kv_persist): the checkpoint and the expert placement the KV was computed
+        # under (a placement change retires every prefix: PrefixOwner.retire_placement_prefixes).
+        if bind_files:
+            self._kv_checkpoint = checkpoint
+        else:
+            from .expert_placement import placement_identity
+            files = [(str(resolve(p).resolve()), os.stat(resolve(p)).st_size, os.stat(resolve(p)).st_mtime_ns)
+                     for p in (entry, engram_file)]
+            self._kv_checkpoint = placement_identity(files, raw)
+        self._kv_dspark = draft_root is not None
+        self._kv_placement = placement_options.get("expert_placement") or tuple(
+            tuple(range(g.experts)) for _ in range(g.layers))
         layers = range(min(smoke, g.layers)) if smoke > 0 else None
         self.engram = None
         mapping = None
@@ -446,16 +476,10 @@ class DS41Engine:
                       f"sha256 {'matches' if digest == V.BIAS_VL_SHA256 else 'DIFFERS from'} upstream's", flush=True)
         with clock.phase("barrier"):
             self._barrier()
-        # The host tier's pinned slab (Gemma 4 SM70 sizing, on by default) pins on its own thread from here (every
-        # rank's Engram registration is done: pinning while the Engram table registers slowed m-pf1's registration
-        # 4x) until before the graph capture.
-        slab_started = time.perf_counter()
-        if experiment:
-            slab = HostSlab(self.comm, rank, tp, prefix_host_bytes, required_per_rank=2 << 30, startup=startup)
-        elif full_windows_auto:
-            slab = HostSlab(self.comm, rank, tp, prefix_host_bytes, startup=startup)
-        else:
-            slab = HostSlab(self.comm, rank, tp, prefix_host_bytes)
+        # The host tier's capacity (Gemma 4 SM70 sizing, on by default); its arena pins chunks on demand at runtime
+        # (prefix.HostArena), so startup pins nothing unless a persisted KV image is restored.
+        slab = HostSlab(self.comm, rank, tp, prefix_host_bytes,
+                        required_per_rank=2 << 30 if experiment else None)
         # The lattice prefill experts' persistent canonical-bank workspace exists before the KV pool is
         # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
@@ -479,7 +503,8 @@ class DS41Engine:
         free = torch.cuda.mem_get_info()[0]
         sizing_inputs = []
         if full_windows_auto:
-            sizing_inputs = [self.context, slots, -1 if requested_keep_slots is None else requested_keep_slots]
+            sizing_inputs = [self.context, slots, -1 if requested_keep_slots is None else requested_keep_slots,
+                             -1 if guaranteed_windows is None else guaranteed_windows]
         mine = torch.tensor([free, *sizing_inputs], dtype=torch.int64, device=device)
         every = torch.empty(tp * mine.numel(), dtype=torch.int64, device=device)
         self.comm.all_gather(mine, every)
@@ -506,7 +531,7 @@ class DS41Engine:
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
 
-            draft_budget = dict(draft_graph_bytes=len(DRAFT_SHAPES) * (GRAPH_BYTES + GRAPH_EACH_BYTES),
+            draft_budget = dict(draft_graph_bytes=len(DRAFT_SHAPES) * DRAFT_GRAPH_BYTES,
                                 draft_state_bytes=draft_state, min_lanes=len(DRAFT_SHAPES))
         if full_windows_auto:
             from .prefix import full_window_plan
@@ -517,7 +542,7 @@ class DS41Engine:
             funding = full_window_plan(min(row[0] for row in records), self.context, slots, requested_keep_slots,
                                        layout, ring_bytes_per_slot, c2_sources,
                                        prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
-                                       **draft_budget)
+                                       windows=guaranteed_windows, **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
             self.streams, self.keep_slots = slots, keep_slots
             graph_keys, graph_bytes, pages = funding["graph_keys"], funding["graph_allowance_bytes"], funding["pool_pages"]
@@ -565,24 +590,39 @@ class DS41Engine:
         self.full_sampler = DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=device) if rank == 0 else None
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
+        self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
         self._warm()
-        with clock.phase("slab-join"):
-            self.host_per_rank, self.host_slab = slab.finish()
-            if experiment or full_windows_auto:
-                startup.retire_slab()
-        clock.add("slab", slab_started, time.perf_counter() - slab_started)
+        self.host_per_rank, self.host_slab = slab.finish()
         self.prefix.slab = self.host_slab
+        self.prefix.gather = self._gather_ints
+        self.kv_restored = None
+        self._kv_persist = None
+        if kv_persist_dir is not None:
+            # Before any graph capture: restoring pins arena chunks (no pinned allocation during a capture).
+            from .kv_persist import Persist, restore
+            if not self.host_per_rank or not serve:
+                raise ValueError("--kv-persist-dir requires serving with the host prefix tier (--prefix-host-bytes)")
+            limit = self.host_per_rank if kv_persist_max_bytes is None else min(kv_persist_max_bytes, self.host_per_rank)
+            self._kv_persist = self.prefix.persist = Persist(kv_persist_dir, self._kv_identity(), rank, tp, limit)
+            with clock.phase("kv-restore"):
+                self.kv_restored = restore(self._kv_persist, self.prefix, self._gather_ints)
         if rank == 0:
-            print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier {self.host_per_rank >> 20} MiB/rank pinned "
-                  f"(beside the warm-up: {time.perf_counter() - slab_started:.1f} s)", flush=True)
+            print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier up to {self.host_per_rank >> 20} MiB/rank, "
+                  f"pinned on demand ({self.host_slab.pinned >> 20 if self.host_slab is not None else 0} MiB now)",
+                  flush=True)
         # Decode forwards replay startup CUDA graphs (every rank, same order, no control frames; never lazily).
         # The Engram lookup trace (rank 0) reads ids on the host every forward, so tracing keeps the eager decode;
         # every rank decides from the same environment (all ranks capture, or none).
         if capture:
+            free_before = torch.cuda.mem_get_info()[0]
             with clock.phase("graphs") as note:
                 self.graphs = DecodeGraphs(self, slots)
                 note[0] = f"{len(self.graphs.keys)}, warm-up runs {self.graphs.warm_seconds:.1f}"
+            # Measured, for sizing the allowances from evidence (/stats kv.memory): the device memory the capture
+            # took (torch pool and graph/NCCL resources outside it) and what stayed free for prompt transients.
+            self.graph_measured_bytes = free_before - torch.cuda.mem_get_info()[0]
             spare = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            self.startup_spare_bytes = spare
             if self.graphs.bytes > graph_bytes or spare < prompt_reserve:
                 raise RuntimeError(f"DeepSeek-V4.1 SM70 rank {rank}: decode graphs took {self.graphs.bytes >> 20} MiB "
                                    f"(sized {graph_bytes >> 20} MiB); {spare >> 20} MiB left for prompt transients, "
@@ -669,6 +709,8 @@ class DS41Engine:
                 raise
             if self.expert_observer is not None:
                 self.expert_observer.active = True
+        if self._kv_persist is not None:
+            self._kv_persist.retire_restored()      # startup succeeded: the restored image is now live state
 
     def _warm(self):
         """Startup, every rank, no control frames: build the native extensions and compile the forward's Triton
@@ -800,6 +842,11 @@ class DS41Engine:
     def _detach(self, slot):
         self.target.pool.detach(slot)
         self.slot_pages.set(slot, ())
+
+    def free_device_bytes(self) -> int:
+        """Free device memory now (cudaMemGetInfo: a host query, no device synchronization)."""
+        import torch
+        return torch.cuda.mem_get_info()[0]
 
     def slot_bytes(self, capacity: int) -> int:
         """Ledger bytes of a slot holding ``capacity`` positions: its pages."""
@@ -1019,7 +1066,17 @@ class DS41Engine:
             verifier.head.restart_window(list(ids[0::2]), list(ids[1::2]))
             return None
         if op in PREFIX_OPS:
+            if op == OP_HPERSIST:
+                # Every rank stamps its image with the placement it holds now (a live rebalance updates every
+                # rank's ``expert_live``), so the rank files agree with rank 0's manifest.
+                self._kv_persist.set_identity(self._kv_identity())
             out = self.prefix.run(op, a, b, c, d, ids)
+            if self._draft_verify is not None:
+                # A slot that receives another conversation's rows drops its previous occupant's draft window
+                # restart, as OP_ATTACH does; otherwise drafts would mask that conversation's ring rows.
+                target = {OP_RESTORE: a, OP_COPY: b, OP_HRESTORE: b}.get(op)
+                if target is not None:
+                    self._draft_verify.head.reset_slot(target)
             if op == OP_GROW:                   # the slot gained pages: the graphs' device page table follows
                 self.slot_pages.set(a, self.target.pool.owned[a])
             return out
@@ -1267,6 +1324,7 @@ class DS41Engine:
         torch.cuda.empty_cache()
         spare = torch.cuda.mem_get_info()[0]
         used = before - spare - state
+        self.draft_graph_measured_bytes = used
         if used > self._draft_graph_budget or spare < prompt_reserve:
             raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
                                f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "
@@ -1419,6 +1477,52 @@ class DS41Engine:
             self.announce(OP_DETACH, slot)
         return out
 
+    def _gather_ints(self, values):
+        """One collective (every rank, same order): this rank's ints -> every rank's."""
+        import torch
+        mine = torch.tensor(list(values), dtype=torch.int64, device="cuda")
+        every = torch.empty(self.world * mine.numel(), dtype=torch.int64, device="cuda")
+        self.comm.all_gather(mine, every)
+        return [row.tolist() for row in every.view(self.world, -1)]
+
+    def _kv_identity(self) -> dict:
+        """What a persisted KV image must match (kv_persist): checkpoint, KV writer format (target.KV_FORMAT), KV
+        dtype and geometry, TP/ETP, C2 sources, Engram, DSpark and the active expert placement."""
+        from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
+        from .kv_persist import placement_digest
+        from .target import KV_FORMAT
+        layout, target = self.target.pool.layout, self.target
+        live = getattr(self, "expert_live", None)
+        placement = live.placement if live is not None else self._kv_placement
+        return {"checkpoint": self._kv_checkpoint, "kv_format": KV_FORMAT, "kv_dtype": self.model_kv_dtype,
+                "tp": self.world, "etp": self.expert_tensor_parallel_size, "context": self.context,
+                "page_bytes": layout.page_bytes, "block_size": layout.block_size,
+                "compressed_row_bytes": layout.compressed_row_bytes,
+                "regions": {str(k): list(v) for k, v in sorted(layout.regions.items())},
+                "snapshot_raw": self.prefix.raw, "snapshot_bytes": self.prefix.snap_bytes,
+                "c2": sorted(target.c2), "engram": [list(self.geometry.engram_layers),
+                                                    int(target.hash_state.history.shape[-1]),
+                                                    int(target.hash_state.max_context)],
+                "dspark": self._kv_dspark, "block_bytes": BLOCK_BYTES,
+                "placement": placement_digest(placement)}
+
+    def before_close(self) -> bool:
+        """Rank 0, after the scheduler stopped and before the ranks stop: persist the retained prefix KV
+        (``--kv-persist-dir``; kv_persist). Returns whether an image was published."""
+        persist, decoder = getattr(self, "_kv_persist", None), getattr(self, "decoder", None)   # a partial startup
+        if persist is None or decoder is None:
+            return False
+        if (decoder.broken is not None or self.pipes.broken or decoder.inflight is not None
+                or decoder.split is not None):
+            print("[tensorfold] DeepSeek-V4.1 SM70: KV image not persisted (the decoder is not idle)", flush=True)
+            return False
+        started = time.perf_counter()
+        published = decoder.persist_prefixes(persist)
+        if published:
+            print(f"[tensorfold] DeepSeek-V4.1 SM70: KV image persisted in {time.perf_counter() - started:.1f} s",
+                  flush=True)
+        return published
+
     def close(self) -> None:
         import torch
         from tensorfold.cleanup import finish
@@ -1453,6 +1557,10 @@ class DS41Engine:
             scheduler.close()
             joined = True
 
+        def persist():
+            if joined:
+                self.before_close()
+
         def stop():
             nonlocal stopped
             verifier = getattr(self, "_draft_verify", None)
@@ -1475,7 +1583,7 @@ class DS41Engine:
                 self.scheduler = None
                 retire_device()
 
-        finish((lambda: finish((join, stop) if scheduler is not None else (stop,)), retire_if_quiescent))
+        finish((lambda: finish((join, persist, stop) if scheduler is not None else (stop,)), retire_if_quiescent))
 
 
 class Decoder(PrefixOwner):
@@ -1503,6 +1611,8 @@ class Decoder(PrefixOwner):
         self.streams: dict = {}
         self.filling: list = []
         self.next_id = 0
+        self.memory_waits = 0                        # admissions refused for KV pages (usage())
+        self.device_free_min = None                  # rank 0's lowest free device bytes after a prompt chunk
         self._broken = None
         self.eos = tuple(engine.eos)
         self.inflight = None                         # the launched decode batch (``_launch``), oldest first
@@ -1562,14 +1672,55 @@ class Decoder(PrefixOwner):
             raise RuntimeError("expert placement found unread prompt events after the device fence")
 
     def usage(self) -> dict:
-        """/stats' KV-memory and prefix-cache readings."""
-        budget = self.e.budget
-        active = sum(self._bytes(s.st) for s in (*self.streams.values(), *self.filling) if s.st is not None)
-        per_token = self.e.token_bytes
-        return {"kv": {"budget_bytes": budget, "held_bytes": self.held, "active_bytes": active,
-                       "usage_ratio": round(active / budget, 6) if budget else None, "bytes_per_token": per_token,
-                       "free_tokens_estimate": max(0, budget - active) // per_token},
-                "prefix_cache": self.prefix_usage()}
+        """/stats' KV-memory, prefix-cache and memory-wait readings.
+
+        The page ledger (``held``) is every attached slot cache plus every snapshot. Live requests (decoding or
+        filling) reserve their slot's pages at admission (prompt + max_tokens); the rest of ``held`` is the prefix
+        cache (idle kept chains, released slots' caches, snapshots), which admission evicts on demand. So a new
+        request can reserve up to ``available_tokens`` = pool - reserved. Snapshots kept on a live stream's slot are
+        not evictable (``prefixes.evict`` skips busy slots) until it finishes, so they count as reserved, not cache.
+        Token counts are ledger bytes over the per-token bytes (page bytes / 64), so they include page rounding.
+
+        Called from HTTP threads while the scheduler thread mutates the decoder: each shared field is read once
+        (C-level copies of ``streams``/``filling``/``kept``, one read of each ``st``/``capacity``), and the
+        derived figures are clamped, so a reading taken mid-update is momentarily inexact but never fails."""
+        return {"kv": self.kv_usage(), "prefix_cache": self.prefix_usage(),
+                # Admission attempts refused for KV pages; a live stream never stops for memory (it owns its
+                # reservation), so stops stay 0.
+                "memory_waits": self.memory_waits, "memory_stops": 0}
+
+    def kv_usage(self) -> dict:
+        """usage()'s ``kv`` record alone (every finished reply's usage.kv reads it: no prefix-cache walk)."""
+        e = self.e
+        budget, per_token = e.budget, e.token_bytes
+        live = [(st, s.pos) for s in (*self.streams.values(), *self.filling) if (st := s.st) is not None]
+        busy = {id(st) for st, _pos in live}
+        pinned = set()
+        for _ids, st, snap, _tail in list(getattr(self, "kept", ())):
+            if id(st) in busy:
+                pinned.add(snap["sid"])
+                if (end := snap.get("prompt_end")) is not None:
+                    pinned.add(end["state"]["sid"])
+        active = sum(e.slot_bytes(cap) for st, _pos in live if (cap := st.capacity))
+        active = min(budget, active + len(pinned) * getattr(self, "snap_bytes", 0))
+        held = self.held
+        cached = max(0, held - active)
+        free = max(0, budget - held)
+        available = max(0, budget - active)
+        return {"budget_bytes": budget, "held_bytes": held, "active_bytes": active,
+                       "bytes_per_token": per_token, "pool_tokens": budget // per_token,
+                       "reserved_tokens": active // per_token, "context_tokens": sum(pos for _st, pos in live),
+                       "prefix_cache_tokens": cached // per_token, "free_tokens": free // per_token,
+                       "available_tokens": available // per_token,
+                       "max_request_tokens": min(e.context, available // per_token),
+                       "usage_ratio": round(active / budget, 6) if budget else None,
+                       "free_tokens_estimate": available // per_token,
+                       # measured device memory, rank 0: what graph capture took, what stayed free after
+                       # startup, and the lowest free memory after any prompt chunk since
+                       "memory": {"graph_measured_bytes": e.graph_measured_bytes,
+                                  "draft_graph_measured_bytes": e.draft_graph_measured_bytes,
+                                  "startup_spare_bytes": e.startup_spare_bytes,
+                                  "device_free_min_bytes": self.device_free_min}}
 
     def _check(self):
         if self._broken is not None:
@@ -1602,7 +1753,8 @@ class Decoder(PrefixOwner):
         if e.slot_bytes(capacity) > e.budget:
             raise ValueError(f"a {len(s.prompt)}-token prompt with {s.count} reply tokens needs "
                              f"{-(-capacity // 64)} KV pages per GPU; {e.pages} exist")
-        # Prompt reuse: eligible requests without media; a teacher-forcing sink only when it asks to borrow (it
+        # Prompt reuse: eligible requests, image prompts included (their content-derived span ids key the cache);
+        # a teacher-forcing sink only when it asks to borrow (it
         # scores the rows it computes). Sampling does not change prompt state.
         reuse = bool(s.draft)
         if hasattr(s.probabilities, "add_prompt") and not getattr(s.probabilities, "reuse", False):
@@ -1610,6 +1762,7 @@ class Decoder(PrefixOwner):
         try:
             self.place(s, capacity, reuse)
         except NoRoom:
+            self.memory_waits += 1
             raise
         except BaseException as error:
             self.broken = error
@@ -1662,6 +1815,7 @@ class Decoder(PrefixOwner):
             s.slot = None
             if self._broken is None:
                 try:
+                    self.keep_reply(s)
                     self.retire_slot(s)
                 except BaseException as error:
                     self.broken = error
@@ -1786,6 +1940,11 @@ class Decoder(PrefixOwner):
         """Prompt chunk ``chunk`` (start, stop, last, scoring sink, computed: False for an exact repeat's kept
         logits) of ``s`` is done (``out``: its result)."""
         start, stop, last, sink, computed = chunk
+        # Rank 0's low watermark of free device memory after prompt chunks: torch keeps its peak reservation, so
+        # this is the prompt reserve the transients never touched (one host query per chunk; usage()).
+        free = self.e.free_device_bytes()
+        if self.device_free_min is None or free < self.device_free_min:
+            self.device_free_min = free
         n = len(s.prompt)
         logits = out
         if sink is not None:                   # scored chunk: scores, or (scores, last row) for a last chunk
@@ -1795,7 +1954,7 @@ class Decoder(PrefixOwner):
                 sink.add_prompt([pos], [s.prompt[pos]], [tl[r]], [ti[r][:sink.top]], [tv[r][:sink.top]])
         if last and computed and s.keep_end:
             self.keep_end(s, logits)
-        s.pos = stop
+        s.pos = s.fed = stop                           # ``fed``: positions the slot's state holds (keep_reply)
         self.filling.remove(s)
         if s.on_fill is not None:
             s.on_fill(stop)
@@ -1935,6 +2094,7 @@ class Decoder(PrefixOwner):
             token = extra[-1] if extra else s.out[-1]
             entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, 1))
             ids.append(token)
+            s.fed = entries[-1][1] + 1
         graph = e.graphs is not None and len(entries) <= e.graphs.sizes[-1]
         need = [g for g, s in enumerate(live) if needs_row(s, graph)]
         started, done = self._events()
@@ -1973,7 +2133,8 @@ class Decoder(PrefixOwner):
         tokens left (no count-based end after this batch), the batch a graph replay and no stream added since its
         launch. A stream that ends on an end token in the batch in flight wastes its run-ahead row: that row writes the
         stream's state one position past its reply, inside its admitted pages, as a reply token would (the slot is
-        retired behind it in stream order; prefix points never lie past a prompt end)."""
+        retired behind it in stream order; ``s.fed`` counts that row, so ``keep_reply`` keeps the state there
+        exactly)."""
         from .round_sampling import device_decided
         live, compact = self.inflight[0], self.inflight[2]
         if compact is None or self.e.graphs is None:
@@ -1989,6 +2150,8 @@ class Decoder(PrefixOwner):
         e = self.e
         live, positions, old_entries = self.inflight[0], self.inflight[1], self.inflight[7]
         entries = [(slot, position, 1) for (slot, _, _), position in zip(old_entries, positions)]
+        for s, (_, position, _) in zip(live, entries):
+            s.fed = position + 1
         started, done = self._events()
         started.record()
         t0 = time.perf_counter()
@@ -2282,6 +2445,8 @@ class FixedDraftDecoder(Decoder):
         e.announce(OP_DRAFT_COMMIT_BATCH, sequence, count,
                    ids=(value for (slot, _, _), (chosen, _) in zip(entries, resolved, strict=True)
                         for value in (slot, len(chosen) if chosen is not None else 0)))
+        for s, (_, at, _), (chosen, _) in zip(live, entries, resolved, strict=True):
+            s.fed = at + (len(chosen) if chosen is not None else 0)   # the anchor and accepted drafts are committed
         self.verify_rounds_by_active[count] += 1
         histogram = self.accepted_by_active[count]
 

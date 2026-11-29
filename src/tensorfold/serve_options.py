@@ -205,10 +205,10 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         if not drafter or drafter in ("auto", "none") or not Path(drafter).expanduser().is_dir():
             raise ValueError("DeepSeek-V4.1 CUDA DSpark requires --drafter with a local FT bundle directory")
         if (getattr(args, "tp", 1) != 8 or etp not in (None, 4) or getattr(args, "kv_dtype", None) != ROTOR_KV_DTYPE
-                or getattr(args, "kv_full_windows", None) != "auto" or getattr(args, "no_graphs", False)
+                or getattr(args, "kv_full_windows", None) is None or getattr(args, "no_graphs", False)
                 or getattr(args, "yarn_factor", None) is not None):
             raise ValueError("DeepSeek-V4.1 CUDA DSpark requires TP8/ETP4 RotorQuant Q4, "
-                             "native YaRN, CUDA graphs and --kv-full-windows auto")
+                             "native YaRN, CUDA graphs and --kv-full-windows (auto or N)")
     draft_rows = getattr(args, "draft_rows", None)
     if draft_rows is not None:
         if (backend != "cuda" or not getattr(family.package, "CUDA_DRAFT_ROWS", False)
@@ -306,6 +306,14 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
             or history != "gpu" or getattr(args, "vram_experts", None) is not None):
         raise ValueError("--prefix-host-bytes requires Flash Next CUDA GGUF GPU histories, or Gemma 4 or DeepSeek-V4.1 "
                          "on eight V100s (--tp 8)")
+    persist_dir, persist_bytes = getattr(args, "kv_persist_dir", None), getattr(args, "kv_persist_max_bytes", None)
+    if persist_bytes is not None and (persist_dir is None or type(persist_bytes) is not int
+                                      or not 0 < persist_bytes <= sys.maxsize):
+        raise ValueError("--kv-persist-max-bytes requires --kv-persist-dir and a positive byte count")
+    if persist_dir is not None and (backend != "cuda" or getattr(family, "model_type", "") != "deepseek_v41"
+                                    or getattr(args, "tp", 1) != 8 or host_bytes == 0):
+        raise ValueError("--kv-persist-dir requires DeepSeek-V4.1 CUDA serving on eight V100s (--tp 8) with the host "
+                         "prefix tier")
     windows = getattr(args, "kv_full_windows", None)
     if getattr(args, "kv_short_window", None) is not None and (
             backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
@@ -315,8 +323,11 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         raise ValueError("--kv-short-window requires Flash Next CUDA GGUF GPU histories with --parallel P above "
                          "--kv-full-windows N")
     if windows is not None and backend == "cuda" and getattr(family, "model_type", "") == "deepseek_v41":
-        if windows != "auto" or getattr(args, "tp", 1) != 8:
-            raise ValueError("DeepSeek-V4.1 supports only --kv-full-windows auto on CUDA --tp 8")
+        if getattr(args, "tp", 1) != 8 or windows != "auto" and (type(windows) is not int or windows < 1):
+            raise ValueError("DeepSeek-V4.1 supports --kv-full-windows auto or N >= 1 on CUDA --tp 8")
+        if (type(windows) is int and str(getattr(args, "parallel", "auto")).strip().lower() != "auto"
+                and windows > _cuda_streams(getattr(args, "parallel", "auto"))):
+            raise ValueError("DeepSeek-V4.1 --kv-full-windows N cannot exceed --parallel")
     elif windows is not None:
         if backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next"):
             raise ValueError("--kv-full-windows requires Flash Next CUDA or DeepSeek-V4.1 CUDA with auto")

@@ -31,6 +31,12 @@ if TYPE_CHECKING:
 
 DECODE_MAX = 8                 # patch 85: requests with more tokens take the single-request prefill indexer
 BLOCK = 64                     # KV page: tokens per page (the friend's production --block-size 64)
+# Version of the stored KV representation: the packed latent/indexer page rows, the window rings, the C2 partials, the
+# Engram history and the prefix snapshot layout (prefix.SlotState) as written by this lane's kernels. It is part of a
+# persisted KV image's identity (engine._kv_identity, kv_persist), so bump it whenever a change alters what any of
+# them stores for the same tokens (encoding, quantization, row order, layout, semantics); a deploy that keeps the
+# representation keeps it and restores its images. The source revision is deliberately not part of the identity.
+KV_FORMAT = 1
 # Fewest step tokens for the fused sparse attention (ds41_sparse_attention), from single-GPU timings at 180 W
 # (attn-1 eager, attn-2 inside CUDA graphs): compressed layers keep patch 87's gather + bmm for graph-replayed decode
 # buckets (<= 32 rows: 19-140 us vs the fused 43-147 us split / 108-168 us unsplit) and take the fused kernel above

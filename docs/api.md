@@ -741,12 +741,15 @@ Times are seconds, sizes bytes.
 | `load.lanes` | `{decode, prefill, memory_wait}`: lanes decoding, prefilling, and held out of rounds until memory frees (null where not counted) |
 | `load.held_for_memory` | A request waits, first in line, for memory to admit it |
 | `load.http_connections_in_use` | Accepted HTTP connections |
+| `load.draining` | True once SIGTERM began a graceful shutdown drain: new generation requests get 503 with `Retry-After` |
 | `load.stream_tokens` | Tokens each live stream's cache holds |
 | `capacity_plan` | Backend startup admission and allocation receipt, or null when unavailable. Resident full-window reservations include each tensor-parallel rank's cache capacities and allocated bytes. DeepSeek's `deepseek-full-windows-auto-v1` records the rank-min free bytes, selected lanes, shared pool pages, stable snapshot charge, ring bytes and graph allowance. |
 | `runtime` (adaptive engines only) | Host snapshot of configured/pending/effective execution settings, retained/active/queued sessions, actual fixed owner-map status and profile-manifest status; see the runtime control contract below |
 | `kv.budget_bytes`, `kv.held_bytes` | The memory the stream caches may grow into (less the reserve) and what they hold, kept prefix-cache slots included |
 | `kv.active_bytes`, `kv.usage_ratio` | What the running requests' slots hold beyond their first rows, and its share of the budget (vLLM's KV usage: kept entries count as free, as a request that needs room evicts them; one stream alone may pass 1) |
 | `kv.bytes_per_token`, `kv.free_tokens_estimate` | Cache bytes a token takes; the context the budget less the running requests' share would hold (host memory and the resize copy can still refuse it) |
+| `kv.memory.graph_measured_bytes`, `.draft_graph_measured_bytes`, `.startup_spare_bytes`, `.device_free_min_bytes` | DeepSeek-V4.1, rank 0: device memory the decode-graph capture and the DSpark verify capture took, what stayed free for prompt transients after startup, and the lowest free device memory after any prompt chunk since (torch keeps its peak reservation, so this is the prompt reserve never touched). Evidence for sizing the graph allowance and prompt reserve |
+| `kv.pool_tokens`, `.reserved_tokens`, `.context_tokens`, `.prefix_cache_tokens`, `.free_tokens`, `.available_tokens`, `.max_request_tokens` | DeepSeek-V4.1 shared page pool, in tokens (ledger bytes over `bytes_per_token`, page rounding included): the pool; what live requests reserved at admission (prompt + `max_tokens`) plus the prefix snapshots kept on their slots (not evictable until they finish); the rows they have written; the evictable prefix cache; unused pages; what a new request can reserve now (pool less reservations, evicting cached prefixes); and the largest request (prompt + `max_tokens`) that fits now, capped at the context window. `free_tokens_estimate` equals `available_tokens` and `usage_ratio` is reserved over pool |
 | `prefix_cache.entries`, `.capacity`, `.slots`, `.tokens`, `.max_entries` | Legacy kept-point/slot counts and limits where available. Gemma's block archive reports null: indexed tokens are not a count of fully reusable histories, and bytes govern retention |
 | `prefix_cache.store_schema`, `.scope` | Backend cache representation and accounting scope; `gemma-canonical-block-archive-v1` identifies independent canonical payload groups |
 | `prefix_cache.bytes`, `.reserved_payload_bytes`, `.uncertain_payload_bytes` | Published owned logical tensor payload, funded unpublished payload, and uncertain payload obligations after a native failure. These are not physical allocator/RSS measurements |
@@ -765,12 +768,14 @@ Times are seconds, sizes bytes.
 | `totals.queue_seconds`, `.prefill_seconds`, `.decode_seconds` | Summed over finished requests |
 | `totals.rounds`, `.drafted`, `.accepted` | Rounds, draft rows verified and drafts kept, summed |
 | `totals.preemptions` | Background requests that gave up their lane to a later one |
-| `totals.memory_waits`, `totals.memory_stops` | Rounds a stream sat out for memory; streams stopped when memory ran out |
+| `totals.memory_waits`, `totals.memory_stops` | Rounds a stream sat out for memory; streams stopped when memory ran out. DeepSeek-V4.1 reserves a request's pages at admission, so its `memory_waits` counts admission attempts refused for KV pages (a held head retries once per scheduler pass, about once per decode round, so it approximates rounds the head waited) and `memory_stops` is always 0 |
 | `mlx` (Mac only) | `memory` (as `/health`'s, without a peak reset) and `live` (connections, waiting, decode and prefill tokens a second) |
 
 On CUDA, `kv`, `lanes.memory_wait`, `memory_waits` and `memory_stops` come from Flash Next's
-concurrent engine (`--parallel N`). Gemma publishes its byte-budget prefix archive accounting; other serial
-engines may leave `prefix_cache` null. The Mac fills `load` from its scheduler and leaves
+concurrent engine (`--parallel N`) and DeepSeek-V4.1, whose `lanes.memory_wait` counts queued requests blocked on KV
+memory. DeepSeek-V4.1 replies also carry `usage.kv` (`context_tokens` of this conversation, `pool_tokens`,
+`reserved_tokens`, `available_tokens`, `max_request_tokens`) so a client can compact each lane against the shared pool. Gemma publishes its byte-budget prefix archive accounting; other serial
+engines may leave `prefix_cache` null. Where a host prefix tier is on (Flash Next, Gemma 4 and DeepSeek-V4.1 TP8), `prefix_cache.host` reports `capacity_bytes_per_rank` (DeepSeek: lowered to what is pinned after a refused pin), `used_bytes_per_rank`, its entry counts and counters; DeepSeek-V4.1 pins on demand and adds `pinned_bytes_per_rank` (0 up to the capacity; Prometheus `prefix_host_pinned_bytes`), `grows` and `grow_refused` (`prefix_host_grows_total`, `prefix_host_grow_refused_total`). The Mac fills `load` from its scheduler and leaves
 `kv` and `prefix_cache` null. Requests are counted when they finish, those whose client left (abort) or that failed
 included.
 
@@ -873,8 +878,8 @@ The scrape carries `requests_running`, `requests_waiting`, `prompt_tokens_total`
 `kv_cache_usage_ratio` (one `pool` label per live stream: its tokens over its context window), `mtp_drafted_total` and `mtp_accepted_total`
 (draft tokens verified and kept on finished requests; the engines keep one draft counter, so copies and chain
 drafts share it), `request_latency_seconds`, `time_to_first_token_seconds` and `request_decode_seconds` (each
-finished request's decode time: the CUDA engine's own figure, or first token to end on the Mac server; its `_sum`
-over `generation_tokens_total` is the decode rate), all under the `tensorfold:` prefix. Readings are repeated under
+finished request's decode time: the CUDA engine's own figure, or first token to end on the Mac server; `generation_tokens_total`
+over its `_sum` is the decode rate), all under the `tensorfold:` prefix. Readings are repeated under
 vLLM's names with vLLM's meanings (`num_requests_running`, `num_requests_waiting`,
 `spec_decode_num_draft_tokens_total`, `spec_decode_num_accepted_tokens_total`, `e2e_request_latency_seconds`,
 `request_decode_time_seconds`, `num_preemptions_total`), so a dashboard copied from vLLM fills by swapping the

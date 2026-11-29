@@ -923,6 +923,24 @@ def test_draft_window_frame_is_validated_and_applied_on_each_rank():
             engine._run(OP_DRAFT_WINDOW, count, 0, 0, 0, ids)
 
 
+@pytest.mark.parametrize("op,slot_arg", [("OP_RESTORE", "a"), ("OP_COPY", "b"), ("OP_HRESTORE", "b")])
+def test_prefix_ops_that_refill_a_slot_clear_its_draft_window(op, slot_arg):
+    from tensorfold.families.deepseek_v4.cuda import engine as module
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+    engine = DS41Engine.__new__(DS41Engine)
+    reset, ran = [], []
+    engine._draft_verify = SimpleNamespace(pending=None, head=SimpleNamespace(reset_slot=reset.append))
+    engine.prefix = SimpleNamespace(run=lambda *frame: ran.append(frame))
+    code = getattr(module, op)
+    engine._run(code, 4, 6, 1, 0, [])
+    assert ran and reset == [4 if slot_arg == "a" else 6]
+    reset.clear()
+    from tensorfold.families.gemma4.sm70.ops import OP_SNAP
+    engine._run(OP_SNAP, 4, 6, 1, 0, [])     # a snapshot only reads the slot
+    assert reset == []
+
+
 def test_draft_head_window_masks_rows_before_a_restart():
     from tensorfold.families.deepseek_v4.cuda.dspark_head import WINDOW, DSparkHead
 

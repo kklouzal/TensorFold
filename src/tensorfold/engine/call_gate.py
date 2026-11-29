@@ -256,6 +256,10 @@ def generate_gated(generate: Callable[[list[int], int, Callable[[list[int]], boo
     stats = dict(runs[0] or {})
     for run in runs[1:]:
         for key, value in (run or {}).items():
+            if key == "cached":
+                # The reply counts its prompt once (usage and metrics): a continuation re-reading its own prompt
+                # from the cache is not a further cached prompt token, so only the first run's hit is kept.
+                continue
             number = isinstance(value, (int, float)) and not isinstance(value, bool)
             summed = number and isinstance(stats.get(key), (int, float))
             stats[key] = stats[key] + value if summed else stats.get(key, value)     # times and rounds of every run

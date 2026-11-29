@@ -126,6 +126,10 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                           help="optional positive cap on simultaneous HTTP connections; excess connections wait in the "
                                "listen backlog until an owner retires (required for adaptive V100 serving; "
                                "otherwise default: no worker cap)")
+    endpoint.add_argument("--shutdown-drain-s", type=float, default=45.0,
+                          help="CUDA: on the first SIGTERM refuse new generation (503) and let in-flight requests "
+                               "finish for up to this many seconds before aborting them; a second signal closes at "
+                               "once (default: 45; give docker stop -t at least this plus 15)")
     endpoint.add_argument("--max-pending-requests", type=int, default=None,
                           help="optional positive cap on unfinished generation requests, including waiting, "
                                "running and canceled engine work; excess requests receive HTTP 503 "
@@ -323,7 +327,9 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "(with --parallel P above N: N full windows plus P-N shorter resident windows). "
                             "Other Flash Next resident GGUF/RAM-expert modes reserve N full KV windows across slots. "
                             "DeepSeek-V4.1 TP8 RotorQuant Q4 at native context: auto selects only full-window lanes "
-                            "up to --parallel (default ceiling 32), after loading any enabled vision tower")
+                            "up to --parallel (default ceiling 32), after loading any enabled vision tower; N keeps "
+                            "--parallel lanes and guarantees N concurrent full windows, the rest sharing the KV pool "
+                            "(each request reserves prompt + max_tokens when admitted)")
     speed.add_argument("--kv-short-window", type=_short_window, default=None, metavar="TOKENS|auto",
                        help="Flash Next GGUF GPU histories with --parallel P above --kv-full-windows N: the "
                             "prompt-plus-reply window of the other P-N resident slots (auto: the largest that fits); "
@@ -332,7 +338,18 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="Flash Next concurrent SM70 unique TP8 GPU histories, or Gemma 4 on eight V100s (--tp 8): "
                             "pinned host RAM (all ranks together) "
                             "that keeps prompt points the GPU prefix cache evicts, restored on a hit instead of "
-                            "prefilled again; never written to disk; each rank's share is rounded down to a power of two (the pinned allocator's granularity). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
+                            "prefilled again; written to disk only with --kv-persist-dir (DeepSeek-V4.1); DeepSeek-V4.1 "
+                            "pins it on demand in 256 MiB+ chunks up to this size; each rank's share is rounded down to a power of two (the pinned allocator's granularity). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
+    speed.add_argument("--kv-persist-dir", type=Path, default=None, metavar="DIR",
+                       help="DeepSeek-V4.1 --tp 8 serving: on a graceful shutdown write the host prefix tier (every "
+                            "retained conversation prefix, spilled from VRAM first) to DIR and restore it at the next "
+                            "startup when the checkpoint, KV format, geometry and expert placement match; off by "
+                            "default. DIR is created 0700 and must be owned by this user; the image is deleted once "
+                            "a startup that restored it succeeds. Allow the shutdown time to write it (docker stop -t 160 "
+                            "with the default drain)")
+    speed.add_argument("--kv-persist-max-bytes", type=int, default=None, metavar="BYTES",
+                       help="With --kv-persist-dir: at most BYTES per rank written (whole conversations first, most "
+                            "valuable first; default: the host prefix tier's capacity)")
     speed.add_argument("--execution-profile-manifest", type=Path, default=None, metavar="PATH",
                        help="Flash Next GGUF GPU-history SM70: load measured execution profiles only after their "
                             "checkpoint, codec, runtime, kernel and hardware identities match this deployment")

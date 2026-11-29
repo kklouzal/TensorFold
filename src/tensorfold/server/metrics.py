@@ -340,7 +340,7 @@ def render(app: Any, *, server: Any = None) -> str:
     _histogram(lines, "time_to_first_token_seconds", "Seconds from arrival to the first generated token.",
                reading.ttft)
     _histogram(lines, "request_decode_seconds",
-               "Seconds a finished request spent decoding. Its sum over generation_tokens_total is the decode rate.",
+               "Seconds a finished request spent decoding. generation_tokens_total over its sum is the decode rate.",
                reading.decode)
     # the process's own footprint, where the platform counts it (macOS): weights, caches and streams as one number
     footprint = process_footprint()
@@ -409,13 +409,22 @@ def render(app: Any, *, server: Any = None) -> str:
         host = prefix.get("host")
         if host is not None:
             for name, key, kind, help_text in (
-                    ("prefix_host_capacity_bytes", "capacity_bytes_per_rank", "gauge", "Pinned host prefix tier bytes per rank."),
+                    ("prefix_host_capacity_bytes", "capacity_bytes_per_rank", "gauge", "Host prefix tier capacity bytes per rank."),
                     ("prefix_host_used_bytes", "used_bytes_per_rank", "gauge", "Host prefix tier bytes in use per rank."),
                     ("prefix_host_entries", "entries", "gauge", "Spilled slot chains in the host prefix tier."),
                     ("prefix_host_spills_total", "spills", "counter", "Kept points copied to host RAM instead of dropped."),
                     ("prefix_host_restores_total", "restores", "counter", "Host prefix points restored into a slot."),
                     ("prefix_host_evictions_total", "evictions", "counter", "Host prefix entries evicted by value.")):
                 _family(lines, name, kind, help_text, [f"{PREFIX}{name} {host[key]}"])
+            if "pinned_bytes_per_rank" in host:          # tiers that pin on demand (DeepSeek-V4.1)
+                _family(lines, "prefix_host_pinned_bytes", "gauge", "Host prefix tier bytes pinned so far per rank.",
+                        [f"{PREFIX}prefix_host_pinned_bytes {host['pinned_bytes_per_rank']}"])
+            for name, key, help_text in (
+                    ("prefix_host_grows_total", "grows", "Host prefix chunks pinned on demand (every rank agreed)."),
+                    ("prefix_host_grow_refused_total", "grow_refused",
+                     "Host prefix chunk pins a rank refused; the tier's capacity drops to what is pinned.")):
+                if key in host:
+                    _family(lines, name, "counter", help_text, [f"{PREFIX}{name} {host[key]}"])
         for name, key, help_text in (
                 ("prefix_cache_blocks", "chunks", "Retained cache chunks, not a count of conversations."),
                 ("prefix_cache_indexed_tokens", "indexed_tokens", "Tokens indexed by cache metadata; not proof of reusable state."),
@@ -458,7 +467,8 @@ def render(app: Any, *, server: Any = None) -> str:
         _family(lines, "num_preemptions_total", "counter",
                 "vLLM's preemptions: lanes given up to a later request, replayed later. A mirror of "
                 "tensorfold:preemptions_total.", [f"{PREFIX}num_preemptions_total {totals['preemptions']}"])
-    for name, key, help_text in (("memory_waits_total", "memory_waits", "Rounds a stream sat out waiting for memory."),
+    for name, key, help_text in (("memory_waits_total", "memory_waits", "Rounds a stream sat out waiting for memory (where admission "
+                                  "reserves memory: admissions refused for it, retried about once a round)."),
                                  ("memory_stops_total", "memory_stops", "Streams stopped because memory ran out.")):
         if totals[key] is not None:
             _family(lines, name, "counter", help_text, [f"{PREFIX}{name} {totals[key]}"])

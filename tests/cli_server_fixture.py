@@ -116,7 +116,7 @@ def install_cli_server(monkeypatch, request, module, *, on_serve=None):
             self.close_calls += 1
             self.stopping.set()
 
-    def serve(app, host, port, *, server):
+    def serve(app, host, port, *, server, drain_s=45.0):
         assert any(server is owner for owner in owners)
         assert server.address == (host, port)
         assert server.close_calls == 0 and not server.stopping.is_set()

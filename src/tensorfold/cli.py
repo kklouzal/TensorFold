@@ -470,6 +470,9 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         options["kv_short_window"] = args.kv_short_window
     if getattr(args, "prefix_host_bytes", None) is not None:
         options["prefix_host_bytes"] = args.prefix_host_bytes
+    for name in ("kv_persist_dir", "kv_persist_max_bytes"):
+        if (value := getattr(args, name, None)) is not None:
+            options[name] = value
     if getattr(args, "serving_profile_root", None) is not None:
         options["serving_profile_root"] = args.serving_profile_root
     if getattr(args, "execution_profile_manifest", None) is not None:
@@ -515,7 +518,7 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
     adaptive_sessions = getattr(family.package, "CUDA_ADAPTIVE_SESSIONS", False)
     if parallel_auto and adaptive_sessions:
         options["parallel_auto"] = True
-    deepseek_full_windows = family.model_type == "deepseek_v41" and options.get("kv_full_windows") == "auto"
+    deepseek_full_windows = family.model_type == "deepseek_v41" and options.get("kv_full_windows") is not None
     if streams > 1 or (not parallel_auto and (adaptive_sessions or deepseek_full_windows)):
         options["parallel"] = streams
     if getattr(args, "checkpoint_slots", None) is not None and getattr(family.package, "CUDA_CHECKPOINT_SLOTS", False):
@@ -623,7 +626,8 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         server = Server((args.host, int(args.port)), make_handler(app),
                         max_connections=getattr(args, "max_http_connections", None))
         owners["server"] = server
-        serve(app, args.host, int(args.port), server=server)
+        serve(app, args.host, int(args.port), server=server,
+              drain_s=getattr(args, "shutdown_drain_s", 45.0))
         return 0
     except BaseException as error:
         primary = error

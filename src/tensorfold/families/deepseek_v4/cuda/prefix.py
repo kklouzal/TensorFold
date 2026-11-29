@@ -18,25 +18,29 @@ of its first h tokens only (patch 85's slot semantics; every kernel resolves its
   * No other per-slot state: the decode/prefill indexers read only the pages (Full mode, no patch-170 reuse
     state); DeepSeek-V4.1's compress ratios are 0/1/2 (no ratio 4 / 128 groups to align to).
 
-So the state at any forward boundary of a slot is exact, and a point may be kept wherever a prompt chunk ends.
-Points are kept only at natural breaks (the user's rule): message boundaries (``message_points``) and the exact prompt
-end. Where chunks end is a cost choice: a prompt forward costs about 0.21 s plus 0.45 ms per row at TP8 (pfx2-a), so a
-prompt is split only where a later request is likely to resume (``chunk_splits``), each split keeping a point: the
-system prompt's end (the first of the renderer's ``message_points``: a prefix other conversations share) and the last
-message's start (a regenerated or re-rendered turn -- thinking without tools re-renders the previous header --
-resumes there); a next turn that extends the prompt resumes at its exact end. ``prompt_rows`` (8192) only caps a
-chunk's rows: those splits keep no point. Chunking every message boundary instead (bitwise cached == cold by
-construction, pfx2-a cachecheck 22/22 identical) cost 1.28-1.85x the one-chunk cold prefill on multi-turn prompts.
+So the state at any forward boundary of a slot is exact, and a point may be kept wherever a forward ends.
+Where chunks end is a cost choice: a prompt forward costs about 0.21 s plus 0.45 ms per row at TP8 (pfx2-a), so a
+prompt is split only where a later request is likely to resume (``chunk_splits``, ``wanted_points``), and every
+split keeps a point: the first EARLY_POINTS message points within the first EARLY_ROWS tokens (the system prompt's end
+and a shared preamble's boundaries: agent sub-sessions share tens of thousands of tokens of system prompt, tools and
+instructions, and fork at the last shared message), the last TAIL_POINTS message points (a regenerated or
+re-rendered turn -- thinking without tools re-renders the previous header -- resumes there) and the ``prompt_rows``
+(8192) chunk caps (a forward ends there anyway: a prompt diverging inside a long message recomputes at most a cap's
+rows). A next turn that extends the prompt resumes at its exact end (``keep_end``) or, when it re-renders the
+previous reply's tokens identically, at that reply's end (``keep_reply``: the state after the reply's last fed
+token, kept when the request finishes). Chunking every message boundary instead (bitwise cached == cold by
+construction, pfx2-a cachecheck 22/22 identical) cost 1.28-1.85x the one-chunk cold prefill on multi-turn prompts,
+hence the bounded early and tail counts.
 
-Cached vs cold: the capped splits continue from the previous split, so a resume from the system prompt's end or a
-last message's start computes exactly the chunks a cold prefill of its prompt computes from there (bitwise equal).
-A next turn resumed at the previous prompt's exact end computes its rows in other chunks than its cold prefill would:
-equal up to the reductions' rounding, gated by tools/quality_eval cachecheck compare (cached vs cold NLL). An exact
-repeat computes no prompt row at all (its reply is the cold reply).
+Cached vs cold: the splits are a function of the prompt alone and the caps continue from the previous split, so a
+resume from any kept split computes exactly the chunks a cold prefill of its prompt computes from there (bitwise
+equal). A next turn resumed at the previous prompt's exact end or reply end computes its rows in other chunks than its
+cold prefill would: equal up to the reductions' rounding, gated by tools/quality_eval cachecheck compare (cached vs
+cold NLL). An exact repeat computes no prompt row at all (its reply is the cold reply).
 
-Retention (``prefixes``' GreedyDual with this lane's hooks): the points a chain's latest request kept (its last
-message's start, its exact end, a cold prompt's system point) are ``prefix_protected``: never a ladder's spare and
-worth all their tokens, so a conversation's newest points outlive its older ones and other chains' history points;
+Retention (``prefixes``' GreedyDual with this lane's hooks): the points a chain's latest request kept and every point
+another slot forked from (a shared preamble) are ``prefix_protected``: never a ladder's spare and worth all their
+tokens, so a conversation's newest points and the preambles other conversations reuse outlive older history points;
 ``prefix_reach`` lets the host tier compare against where a VRAM point actually resumes (an exact end a prompt does
 not continue reaches only the point below it).
 
@@ -60,7 +64,9 @@ from .kernels.kv_pack import I_ROW
 from .target import BLOCK
 
 WIDTH = 512
-OPS = (OP_SNAP, OP_RESTORE, OP_DROP, OP_COPY, OP_GROW, OP_HSPILL, OP_HRESTORE)
+OP_HGROW = 38               # every rank pins one more host arena chunk (a: blocks) and agrees (all ranks or none)
+OP_HPERSIST = 39            # every rank writes its host arena image (kv_persist) and agrees
+OPS = (OP_SNAP, OP_RESTORE, OP_DROP, OP_COPY, OP_GROW, OP_HSPILL, OP_HRESTORE, OP_HGROW, OP_HPERSIST)
 
 
 def snapshot_bytes(ring_bytes: int, c2_sources: int) -> int:
@@ -76,20 +82,36 @@ def extent_bytes(layout, first: int, end: int) -> int:
 
 
 MIN_CHUNK = 256          # rows: no split closer than this to the previous one (a forward costs ~470 rows' work)
+EARLY_ROWS = 32768       # the early part of a prompt: conversations (agent sub-sessions) share long preambles here
+EARLY_POINTS = 8         # message points kept there (the system prompt's end among them), MIN_CHUNK apart
+TAIL_POINTS = 3          # the last message points of a prompt (a regenerated or re-rendered turn resumes there)
+
+
+def wanted_points(points, n: int) -> list[int]:
+    """The message points (``points`` sorted) a prompt of ``n`` tokens splits at and keeps: the first EARLY_POINTS
+    at least MIN_CHUNK rows into the prompt and MIN_CHUNK apart within its first EARLY_ROWS tokens (the system
+    prompt's end and the shared preamble's message boundaries other conversations fork from), and its last
+    TAIL_POINTS points. A function of the prompt alone (never of where a request resumes), so a resume from any of
+    them computes the same later splits as a cold prefill."""
+    early, prev = [], 0
+    for p in points:
+        if p > EARLY_ROWS or p >= n or len(early) == EARLY_POINTS:
+            break
+        if p >= MIN_CHUNK and p - prev >= MIN_CHUNK:
+            early.append(p)
+            prev = p
+    return sorted({*early, *[p for p in points if p < n][-TAIL_POINTS:]})
 
 
 def chunk_splits(points, start: int, n: int, rows: int) -> list[int]:
-    """Where a prompt computed from ``start`` splits its chunks in (start, n): its first message point at least
-    MIN_CHUNK rows into the prompt (the system prompt's end, when past ``start``) and its last one (``points``
-    sorted), each at least MIN_CHUNK rows past the previous split (``PrefixOwner._stops`` keeps points there), and
-    every ``rows`` rows past the previous split (a chunk cap only). The caps continue from the previous split, so the
-    splits past a kept message point are the same whether a prompt starts cold or resumes there."""
-    first = next((p for p in points if p >= MIN_CHUNK), None)
-    ahead = [p for p in points if start < p < n]
-    wanted = sorted({first, ahead[-1]}) if ahead and first is not None and start < first < n else ahead[-1:]
+    """Where a prompt computed from ``start`` splits its chunks in (start, n): its ``wanted_points`` past ``start``,
+    each at least MIN_CHUNK rows past the previous split, and every ``rows`` rows past the previous split (the chunk
+    cap). ``PrefixOwner._stops`` keeps a point at every split: a cap split bounds what a prompt diverging inside a
+    long message recomputes, at no extra forward. The caps continue from the previous split, so the splits past a
+    kept split are the same whether a prompt starts cold or resumes there."""
     out: list[int] = []
     prev = start
-    for p in (*wanted, n):
+    for p in (*(p for p in wanted_points(points, n) if start < p), n):
         while p - prev > rows:
             prev += rows
             out.append(prev)
@@ -119,8 +141,10 @@ def kept_points(keep_slots: int) -> int:
 
 def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_bytes_per_slot, c2_sources, *,
                      prompt_reserve, graph_fixed, graph_each, draft_graph_bytes=0, draft_state_bytes=None,
-                     min_lanes=1):
-    """Choose the highest ceiling whose shared pool funds every window and stable prefix points."""
+                     min_lanes=1, windows=None):
+    """Choose the most lanes (up to ``ceiling``) whose shared pool funds the guaranteed full windows and the stable
+    prefix points. ``windows`` None guarantees a window per lane; N guarantees N concurrent full windows, and the
+    remaining lanes share the pool through admission reservations (prompt + max_tokens per request)."""
     from .graphs import shape_keys
 
     window_pages = -(-context // layout.block_size)
@@ -134,8 +158,10 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
         draft_state = draft_state_bytes(lanes + keep + 1) if draft_state_bytes is not None else 0
         pages = (free_bytes - prompt_reserve - graph_bytes - ring_bytes - draft_graph_bytes - draft_state) // layout.page_bytes
         points = kept_points(keep)
-        if pages >= lanes * window_pages + points * snapshot_pages:
-            plan = {"policy": "deepseek-full-windows-auto-v1", "context_window": context, "requested_lanes": ceiling,
+        guaranteed = lanes if windows is None else min(lanes, windows)
+        if pages >= guaranteed * window_pages + points * snapshot_pages:
+            plan = {"policy": "deepseek-full-windows-auto-v1" if windows is None else "deepseek-shared-windows-v1",
+                    "context_window": context, "requested_lanes": ceiling, "guaranteed_windows": guaranteed,
                     "funded_lanes": lanes, "keep_slots": keep, "rank_min_free_bytes": free_bytes,
                     "page_tokens": layout.block_size, "page_bytes": layout.page_bytes, "pool_pages": pages,
                     "window_pages_each": window_pages, "stable_snapshot_points": points,
@@ -146,17 +172,15 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
                 plan.update(draft_state_bytes=draft_state, draft_graph_allowance_bytes=draft_graph_bytes)
             return plan
     target = "one" if min_lanes == 1 else str(min_lanes)
-    raise ValueError(f"DeepSeek-V4.1 SM70 cannot fund {target} {context}-token window(s) with --kv-full-windows auto")
+    raise ValueError(f"DeepSeek-V4.1 SM70 cannot fund {target} lane(s) with their guaranteed {context}-token window(s)")
 
 
 class HostSlab:
-    """The host tier's pinned slab of this rank (Gemma 4 SM70's sizing: ``requested`` bytes across the ranks, unset:
-    Flash Next's ``default_bytes``; a power of two per rank, agreed as the smallest rank's). The size is agreed at
-    construction (one collective); the pinning then runs on its own thread (host and driver work only) so it overlaps
-    the rest of the startup, until ``finish`` (one collective, every rank) -> (bytes, slab). No CUDA graph may be
-    captured in between (a pinned allocation is not allowed during a global-mode capture)."""
+    """The host tier's per-rank capacity (Gemma 4 SM70's sizing: ``requested`` bytes across the ranks, unset: Flash
+    Next's ``default_bytes``; a power of two per rank, agreed as the smallest rank's by one collective). Nothing is
+    pinned here: ``finish`` -> (capacity, ``HostArena``), which pins on demand (``HostTier._grow``)."""
 
-    def __init__(self, comm, rank: int, tp: int, requested: int | None, *, required_per_rank=None, startup=None):
+    def __init__(self, comm, rank: int, tp: int, requested: int | None, *, required_per_rank=None) -> None:
         from tensorfold.families.qwen4_exp.cuda.prefix_host import default_bytes, pinned_slab_bytes
         if requested is not None and (type(requested) is not int or requested < 0):
             raise ValueError("prefix_host_bytes must be a nonnegative byte count")
@@ -169,56 +193,90 @@ class HostSlab:
         self.per_rank = int(agreed.min())
         if required_per_rank is not None and self.per_rank != required_per_rank:
             raise ValueError(f"experimental FP32 requires {required_per_rank} host prefix bytes per rank")
-        self._pin = None
-        self._pin_worker = None
-        self._pin_observed = False
-        if startup is not None:
-            startup.slab = self
-        if self.per_rank:
-            from concurrent.futures import ThreadPoolExecutor
-            pool = ThreadPoolExecutor(1, thread_name_prefix="ds41-slab")
-            if startup is not None:
-                self._pin_worker = pool
-            self._pin = pool.submit(lambda: torch.empty(self.per_rank, dtype=torch.uint8, pin_memory=True))
-            pool.shutdown(wait=False)
-
-    def join_pin(self, *, cancel=False):
-        if self._pin_worker is not None:
-            self._pin_worker.shutdown(wait=True, cancel_futures=cancel)
-            self._pin_worker = None
-
-    def report_pin_error(self):
-        """Publish an unobserved pin failure after the worker has been joined."""
-        job, self._pin = self._pin, None
-        if job is not None and not self._pin_observed and not job.cancelled():
-            job.result()
 
     def finish(self):
-        from tensorfold.families.qwen4_exp.cuda.prefix_host import pin_agreed
-        if not self.per_rank:
-            return 0, None
-        tp = self.tp
+        return (self.per_rank, HostArena(self.per_rank)) if self.per_rank else (0, None)
 
-        def every_rank(ok):
-            flags = torch.empty(tp, dtype=torch.int64, device="cuda")
-            self.comm.all_gather(torch.tensor([ok], dtype=torch.int64, device="cuda"), flags)
-            return flags.tolist()
 
-        allocate = self._pin.result
-        if self._pin_worker is not None:
-            def allocate():
-                try:
-                    slab = self._pin.result()
-                except BaseException as error:
-                    if self._pin.done() and not self._pin.cancelled() and self._pin.exception() is error:
-                        self._pin_observed = True
-                    raise
-                self._pin_observed = True
-                return slab
+CHUNK_BYTES = 256 << 20      # the arena's smallest pinned chunk per rank (a power of two of 2 MiB blocks)
 
-        slab = pin_agreed(allocate, every_rank, self.per_rank, explicit=self.explicit, requested=self.total,
-                          rank=self.rank, lane="DeepSeek-V4.1 SM70: ")
-        return (self.per_rank, slab) if slab is not None else (0, None)
+
+def _pin(nbytes: int):
+    return torch.empty(nbytes, dtype=torch.uint8, pin_memory=True)
+
+
+def _capturing() -> bool:
+    return torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
+
+
+class HostArena:
+    """One rank's host prefix memory, pinned lazily in chunks up to ``cap`` bytes (the tier's capacity).
+
+    Byte offsets address one virtual range: chunk i covers [its start, start + size), the chunks back to back from 0,
+    each a power of two (the pinned allocator's granularity) of at least ``CHUNK_BYTES`` or the run that needed it.
+    Every view (``arena[a:b]``) lies inside one chunk: ``HostTier._run`` never places a run across a chunk boundary.
+    Chunks are added only by ``grow`` on every rank alike (``OP_HGROW`` in the ordered op stream, or the startup
+    restore), never during a CUDA graph capture (a pinned allocation is not allowed in a global-mode capture), and
+    are kept until the process ends (no shrink: a released pinned block stays in torch's host cache anyway)."""
+
+    def __init__(self, cap: int, *, allocate=_pin) -> None:
+        if cap % BLOCK_BYTES:
+            raise ValueError("the host prefix arena capacity must be whole 2 MiB blocks")
+        self.cap = cap
+        self.chunks: list = []                       # [(start byte, pinned uint8 tensor)]
+        self._allocate = allocate
+
+    @classmethod
+    def of(cls, tensor):
+        """A fully pinned arena over one existing buffer (tests, fixed slabs)."""
+        arena = cls(tensor.numel())
+        arena.chunks.append((0, tensor))
+        return arena
+
+    @property
+    def pinned(self) -> int:
+        return sum(t.numel() for _, t in self.chunks)
+
+    def spans(self):
+        """(first block, blocks) of every chunk."""
+        return [(base // BLOCK_BYTES, t.numel() // BLOCK_BYTES) for base, t in self.chunks]
+
+    def __getitem__(self, key: slice):
+        start, stop = key.start, key.stop
+        for base, t in self.chunks:
+            if base <= start and stop <= base + t.numel():
+                return t[start - base:stop - base]
+        raise IndexError(f"host prefix range [{start}, {stop}) is not inside one pinned chunk")
+
+    def offset_of(self, tensor) -> int:
+        """The arena offset of a view ``__getitem__`` returned."""
+        pointer = tensor.data_ptr()
+        for base, t in self.chunks:
+            if t.data_ptr() <= pointer < t.data_ptr() + t.numel():
+                return base + pointer - t.data_ptr()
+        raise ValueError("the tensor is not a view of the host prefix arena")
+
+    def next_size(self, need: int) -> int:
+        """The chunk bytes a ``need``-byte run grows by (0: the capacity does not allow it)."""
+        room = self.cap - self.pinned
+        size = max(CHUNK_BYTES, 1 << max(0, need - 1).bit_length())
+        if size > room:
+            size = 1 << (room.bit_length() - 1) if room > 0 else 0
+        return size if size >= max(need, BLOCK_BYTES) else 0
+
+    def grow(self, nbytes: int) -> None:
+        if _capturing():
+            raise RuntimeError("the host prefix arena cannot pin memory during a CUDA graph capture")
+        if nbytes % BLOCK_BYTES or nbytes <= 0 or self.pinned + nbytes > self.cap:
+            raise ValueError(f"invalid host prefix arena growth by {nbytes} B")
+        self.chunks.append((self.pinned, self._allocate(nbytes)))
+
+    def drop_last(self) -> None:
+        self.chunks.pop()
+
+    def lower_cap(self) -> None:
+        """A refused growth: the capacity becomes what is pinned (runtime capacity, for the rest of the process)."""
+        self.cap = self.pinned
 
 
 # ---------------------------------------------------------------------------------------------- rank 0: the owner
@@ -252,9 +310,36 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.next_snap = 0
         self.turns = 0                                   # requests placed (``Slot.turn``: a chain's latest)
         self.turn_of: dict[int, int] = {}                # snapshot id -> the request (turn) that kept it
+        self.shared: set[int] = set()                    # snapshot ids of points another slot forked from
         self._extent = 0
         self._counted = None
         self.host_tier = HostTier(self, engine.host_per_rank) if engine.host_per_rank else None
+        restored = getattr(engine, "kv_restored", None)    # kv_persist.restore's table (startup)
+        if restored is not None:
+            engine.kv_restored = None
+            self.host_tier.load(restored)
+
+    def persist_prefixes(self, persist) -> bool:
+        """Graceful shutdown, rank 0, the owner idle: every kept chain is spilled whole into the host tier, then the
+        tier's entries (whole chains first, most valuable first, up to ``persist.max_bytes`` per rank) are written by
+        every rank (``OP_HPERSIST``) and published. Returns whether an image was published."""
+        tier = self.host_tier
+        if tier is None or self.streams or self.filling:
+            return False
+        prefixes._spill(self, list(self.kept))
+        meta, runs, keep = tier.export(persist.max_bytes)
+        if not meta["entries"]:
+            return False
+        gen = persist.begin()
+        try:
+            if not self.e.announce(OP_HPERSIST, gen, ids=[len(runs), *(v for run in runs for v in run), *keep]):
+                persist.abandon(gen)
+                return False
+            persist.publish(gen, meta)
+        except BaseException:
+            persist.abandon(gen)
+            raise
+        return True
 
     def retire_placement_prefixes(self) -> None:
         """Retire the old placement's retained state on the drained scheduler owner.
@@ -313,11 +398,10 @@ class PrefixOwner(_gemma.PrefixOwner):
         return chunk_splits(s.message_points, s.cached, len(s.prompt), self.e.prompt_rows)
 
     def _stops(self, s) -> list[int]:
-        """The splits of this request's chunks (``s.bounds``) that are message boundaries keep a point; the
-        ``prompt_rows`` cap's splits do not (points only at natural breaks)."""
+        """Every split of this request's chunks (``s.bounds``: its wanted message points and the ``prompt_rows``
+        caps) keeps a point: the state there is exact and costs no extra forward."""
         s.bounds = self._splits(s)
-        marks = set(s.message_points)
-        return [b for b in s.bounds if b in marks]
+        return list(s.bounds)
 
     # ---- retention hooks (``prefixes``)
     def _snapshot(self, st, pos: int):
@@ -330,10 +414,14 @@ class PrefixOwner(_gemma.PrefixOwner):
         super()._sweep()
         for sid in [sid for sid in self.turn_of if sid not in self.snap_ids]:
             del self.turn_of[sid]
+        self.shared &= self.snap_ids
 
     def prefix_protected(self, entry) -> bool:
-        """Whether ``entry`` is one of the points its chain's latest request kept (a host restore's snapshots carry
-        no request: older)."""
+        """Whether ``entry`` is a point another conversation forked from (a shared preamble: its value is every
+        conversation that starts with it, not one chain's recency) or one of the points its chain's latest request
+        kept (a host restore's snapshots carry no request: older)."""
+        if entry[2]["sid"] in self.shared:
+            return True
         turn = self.turn_of.get(entry[2]["sid"])
         return turn is not None and turn == max(self.turn_of.get(k[2]["sid"], -1) for k in self.kept
                                                  if k[1] is entry[1])
@@ -360,6 +448,10 @@ class PrefixOwner(_gemma.PrefixOwner):
         state is not at its length is resumed there. (``prefixes`` demotes an end it resumes without its end:
         ``at`` and ``next`` stay; such a point never spills, ``HostTier._servable``.)"""
         state = resume["state"]
+        source = next((k for k in self.kept if k[2] is state or (k[2].get("prompt_end") or {}).get("state") is state),
+                      None)
+        if source is not None and source[1] is not st:   # a fork: the point serves more than its own chain
+            self.shared.add(source[2]["sid"])
         if s.head is not None or state_at(state) == cached:
             return cached, sid
         if state_at(state) == cached + 1 < len(s.prompt) and state.get("next") == s.prompt[cached]:
@@ -396,6 +488,32 @@ class PrefixOwner(_gemma.PrefixOwner):
                                             "next": s.prompt[-1], "prompt_end": end}, None)
         self._sweep()
 
+    def keep_reply(self, s) -> None:
+        """A finished request's reply end: its slot holds the state of its first ``s.fed`` tokens of prompt + reply
+        (every token fed back; the last reply token is fed only when a run-ahead row or a cancelled batch fed it).
+        Kept as an ordinary point at len - 1 (the last token unfed) or, when it was fed, as the point one token
+        early whose state is at the end (``at``, ``next``: the exact prompt end's convention), so a next turn that
+        re-renders the reply's tokens identically resumes past it; one that does not matches the prompt's own
+        points (``_best`` compares tokens). Nothing is kept for a failed, replaying or one-token reply, or when the
+        fed count is not one of those two (rows past the reply: tokens the host never chose)."""
+        st, fed = s.st, getattr(s, "fed", None)
+        full = [*s.prompt, *getattr(s, "out", ())]
+        n = len(full)
+        if (not s.keep_end or st is None or getattr(s, "error", None) is not None or getattr(s, "owed", None)
+                or n - 1 <= len(s.prompt) or fed not in (n - 1, n)):
+            return
+        ids = full[:n - 1]
+        if any(k[1] is st and k[0] == ids for k in self.kept):
+            return
+        sid = self._snapshot(st, fed)
+        if sid is None:
+            return
+        snap = {"sid": sid, "pos": n - 1, "mtp_len": n - 1}
+        if fed == n:
+            snap.update(at=n, next=full[-1])
+        prefixes.remember(self, ids, st, snap, None)
+        self._sweep()
+
 
 def state_at(snap) -> int:
     """The position a kept point's snapshot holds the state of (an exact end's ``at``, else its ``pos``)."""
@@ -403,7 +521,181 @@ def state_at(snap) -> int:
 
 
 class HostTier(_gemma_host.HostTier):
-    """Gemma 4 SM70's host tier; a row extent [first, end) holds every source's rows first // r .. end // r."""
+    """Gemma 4 SM70's host tier; a row extent [first, end) holds every source's rows first // r .. end // r.
+
+    Memory: ``self.blocks`` is the capacity (blocks per rank); only the arena's pinned chunks hold runs. A run that
+    fits no pinned chunk first grows the arena (``OP_HGROW``: every rank pins one chunk and all agree, or every rank
+    releases it and the capacity drops to what is pinned, warned once), then evicts. Growing pins inline on the
+    scheduler thread (~50-100 ms per 256 MiB chunk, once per chunk for the life of the process).
+
+    Eviction is value-aware by servability: an entry spilled while its slot still keeps, in VRAM, a point extending
+    its longest point (a ladder's spare point or a point past ``keep``: the chain's end stays resident, so a
+    returning conversation resumes from VRAM, not from it) is partial; any other entry (a whole evicted chain,
+    ``prefixes.evict`` or the shutdown persist; the points a resume in place rewrites) is the only copy a returning
+    conversation can restore: whole. A partial spill evicts only partial entries, and any
+    spill evicts partial entries before whole ones (each class by value)."""
+
+    def __init__(self, owner, capacity_bytes: int) -> None:
+        super().__init__(owner, capacity_bytes)
+        self._whole = True
+        self._warned = False
+        self.counters.update(grows=0, grow_refused=0)
+
+    @property
+    def arena(self):
+        return self.owner.e.host_slab
+
+    def _run(self, k: int) -> int | None:
+        taken = self.taken
+        for first, blocks in self.arena.spans():
+            run = 0
+            for i in range(first, first + blocks):
+                run = 0 if taken[i] else run + 1
+                if run == k:
+                    return i - k + 1
+        return None
+
+    def _grow(self, k: int) -> bool:
+        arena = self.arena
+        size = arena.next_size(k * BLOCK_BYTES)
+        if not size:
+            return False
+        if _capturing():
+            raise RuntimeError("the host prefix tier cannot grow during a CUDA graph capture")
+        if self.owner.e.announce(OP_HGROW, size // BLOCK_BYTES):
+            self.counters["grows"] += 1
+            return True
+        arena.lower_cap()
+        self.blocks = arena.cap // BLOCK_BYTES
+        self.counters["grow_refused"] += 1
+        if not self._warned:
+            self._warned = True
+            print(f"[tensorfold] DeepSeek-V4.1 SM70: pinning another {size >> 20} MiB host prefix chunk failed on a "
+                  f"rank; the host prefix tier stays at {arena.pinned >> 20} MiB/rank", flush=True)
+        return False
+
+    def _place(self, k: int) -> int | None:
+        start = self._run(k)
+        if start is None and self._grow(k):
+            start = self._run(k)
+        largest = max((blocks for _, blocks in self.arena.spans()), default=0)
+        while start is None and k <= largest:
+            victims = [x for x in self.entries if not x.get("whole", True)] or (self.entries if self._whole else [])
+            if not victims:
+                return None
+            self._drop(min(victims, key=lambda x: x["value"]))
+            self.counters["evictions"] += 1
+            start = self._run(k)
+        return start
+
+    def spill(self, points, principal) -> None:
+        """Gemma's spill, its entry marked whole or partial (the class docstring)."""
+        if not points:
+            return
+        st, top = points[0][1], max((k[0] for k in points), key=len)
+        self._whole = not any(k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top)
+                              and k[0][:len(top)] == top for k in self.owner.kept)
+        count = len(self.entries)
+        try:
+            super().spill(points, principal)
+        finally:
+            whole, self._whole = self._whole, True
+        if len(self.entries) > count:
+            self.entries[-1]["whole"] = whole
+
+    def record(self) -> dict:
+        out = super().record()
+        out["pinned_bytes_per_rank"] = self.arena.pinned
+        return out
+
+    # ---- shutdown persistence (kv_persist): rank 0's table as plain data, and back
+    def export(self, max_bytes: int):
+        """The entries (whole before partial, most valuable first) whose blocks and extent chains fit ``max_bytes``
+        per rank, as (metadata, merged block runs [[first, blocks]], their entry and extent ids). Exact ends' logits
+        are recorded as arena offsets (they live in the entries' blocks on rank 0)."""
+        chosen, extents, used = [], {}, 0
+        for entry in sorted(self.entries, key=lambda x: (x.get("whole", True), x["value"]), reverse=True):
+            new, extent = [], entry["extent"]
+            while extent is not None and extent["xid"] not in extents:
+                new.append(extent)
+                extent = extent["parent"]
+            cost = (entry["blocks"] + sum(x["blocks"] for x in new)) * BLOCK_BYTES
+            if used + cost > max_bytes:
+                continue
+            used += cost
+            chosen.append(entry)
+            extents.update((x["xid"], x) for x in new)
+
+        def end_of(meta):
+            end = meta["prompt_end"]
+            if end is None:
+                return None
+            head = end["head"]
+            return {"token": end["token"], "pos": end["pos"],
+                    "head": [self.arena.offset_of(head), str(head.dtype).removeprefix("torch."), list(head.shape)]}
+
+        clock = self.owner.clock
+        meta = {"next_id": self.next_id,
+                "extents": [{"xid": x["xid"], "parent": None if x["parent"] is None else x["parent"]["xid"],
+                             "first": x["first"], "end": x["end"], "start": x["start"], "blocks": x["blocks"],
+                             "depth": x["depth"], "ids": list(x["ids"])}
+                            for x in sorted(extents.values(), key=lambda x: x["depth"])],
+                "entries": [{"hid": e["hid"], "rows": e["rows"], "start": e["start"], "blocks": e["blocks"],
+                             "extent": None if e["extent"] is None else e["extent"]["xid"],
+                             "value": e["value"] - clock, "principal": e["principal"], "whole": e.get("whole", True),
+                             "points": [[list(ids), {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
+                                                     "prompt_end": end_of(m)}] for ids, m in e["points"]]}
+                            for e in chosen]}
+        spans = sorted([(e["start"], e["blocks"]) for e in chosen]
+                       + [(x["start"], x["blocks"]) for x in extents.values() if x["blocks"]])
+        chunk_of = lambda block: next(i for i, (lo, n) in enumerate(self.arena.spans()) if lo <= block < lo + n)
+        runs: list = []                              # merged within a chunk (an arena view never spans two)
+        for first, blocks in spans:
+            if runs and runs[-1][0] + runs[-1][1] == first and chunk_of(runs[-1][0]) == chunk_of(first):
+                runs[-1][1] += blocks
+            else:
+                runs.append([first, blocks])
+        return meta, runs, [e["hid"] for e in chosen] + list(extents)
+
+    def load(self, meta) -> None:
+        """Adopt a restored table (``export``'s metadata) over an arena already holding its blocks."""
+        if self.entries or self.extents or any(self.taken):
+            raise RuntimeError("a restored host prefix table needs an empty tier")
+        extents = {}
+        for x in meta["extents"]:
+            parent = None if x["parent"] is None else extents[x["parent"]]
+            extents[x["xid"]] = {"xid": x["xid"], "parent": parent, "first": x["first"], "end": x["end"],
+                                 "start": x["start"], "blocks": x["blocks"], "depth": x["depth"], "refs": 0,
+                                 "alive": True, "ids": list(x["ids"])}
+            if parent is not None:
+                parent["refs"] += 1
+        for e in meta["entries"]:
+            points = []
+            for ids, m in e["points"]:
+                end = m["prompt_end"]
+                if end is not None:
+                    offset, name, shape = end["head"]
+                    dtype = getattr(torch, name)
+                    size = dtype.itemsize
+                    for n in shape:
+                        size *= n
+                    end = {"token": end["token"], "pos": end["pos"],
+                           "head": self.arena[offset:offset + size].view(dtype).view(shape)}
+                points.append((list(ids), {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
+                                           "prompt_end": end}))
+            extent = None if e["extent"] is None else extents[e["extent"]]
+            if extent is not None:
+                extent["refs"] += 1
+            self.entries.append({"hid": e["hid"], "points": points, "rows": e["rows"], "start": e["start"],
+                                 "blocks": e["blocks"], "extent": extent, "value": self.owner.clock + e["value"],
+                                 "principal": e["principal"], "whole": e["whole"]})
+            self.taken[e["start"]:e["start"] + e["blocks"]] = bytes([1]) * e["blocks"]
+        for x in extents.values():
+            if not x["refs"]:
+                raise ValueError("a restored host prefix extent has no referrer")
+            self.taken[x["start"]:x["start"] + x["blocks"]] = bytes([1]) * x["blocks"]
+        self.extents = len(extents)
+        self.next_id = meta["next_id"]
 
     def retire_placement_prefixes(self) -> None:
         """Release every entry and its extent chain on the drained host-tier owner."""
@@ -451,8 +743,10 @@ class SlotState:
     """One rank's prefix copies over ``target`` (its pool pages, rings, C2 partials, Engram history) and the host
     tier's pinned ``slab``. Snapshot ``sid`` occupies pool pages owned under the key ("snap", sid)."""
 
-    def __init__(self, target, slab=None) -> None:
+    def __init__(self, target, slab=None, *, gather=None, persist=None) -> None:
         self.target, self.pool, self.slab = target, target.pool, slab
+        self.gather = gather            # one collective: this rank's int list -> every rank's (OP_HGROW, OP_HPERSIST)
+        self.persist = persist          # kv_persist.Persist (OP_HPERSIST), or None
         ring_bytes = sum(ring.nbytes // ring.shape[0] for ring in self.pool.rings)
         self.raw = snapshot_bytes(ring_bytes, len(target.c2))
         self.pages = -(-self.raw // self.pool.layout.page_bytes)     # pool pages per snapshot
@@ -479,6 +773,10 @@ class SlotState:
             return self.hspill(a, b, c, d, ids)
         if op == OP_HRESTORE:
             return self.hrestore(a, b, c, d, ids)
+        if op == OP_HGROW:
+            return self.hgrow(a)
+        if op == OP_HPERSIST:
+            return self.hpersist(a, ids)
         raise RuntimeError(f"unknown DeepSeek-V4.1 prefix operation {op}")
 
     # ---- slot state
@@ -531,6 +829,46 @@ class SlotState:
         if k:
             cache = self.pool.cache
             cache[self._index(want[:k])] = cache[self._index(have[:k])]
+
+    # ---- the host arena (every rank alike, in announcement order)
+    def hgrow(self, blocks: int) -> bool:
+        """Pin one more arena chunk of ``blocks`` blocks; every rank keeps it, or (any rank refused) every rank
+        releases it and lowers its capacity. A capture in progress is an invariant failure, identical on every rank
+        (no rank enters the collective)."""
+        if _capturing():
+            raise RuntimeError("the host prefix arena cannot grow during a CUDA graph capture")
+        failure = None
+        try:
+            self.slab.grow(blocks * BLOCK_BYTES)
+        except Exception as error:                   # every failure still reaches the vote (no rank left waiting)
+            failure = error
+        if all(ok for ok, in self.gather([int(failure is None)])):
+            return True
+        if failure is None:
+            self.slab.drop_last()
+        self.slab.lower_cap()
+        if failure is not None and not isinstance(failure, (RuntimeError, MemoryError)):
+            raise failure                            # an invalid growth is a defect, not a refused pin
+        return False
+
+    def hpersist(self, gen: int, ids) -> bool:
+        """Write this rank's arena image of generation ``gen``; ids: n runs, the runs' (first block, blocks) pairs,
+        then the kept entry and extent ids. Every rank's outcome is agreed; returns whether all succeeded."""
+        failure = None
+        try:
+            n = ids[0]
+            runs = [[ids[1 + 2 * i], ids[2 + 2 * i]] for i in range(n)]
+            keep = set(ids[1 + 2 * n:])
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()             # the spills' device-to-host copies are complete
+            self.persist.write_rank(gen, self.slab, runs,
+                                    {k: v for k, v in self.host_layout.items() if k in keep},
+                                    {k: v for k, v in self.host_extents.items() if k in keep})
+        except Exception as error:                   # every failure still reaches the vote (no rank left waiting)
+            failure = error
+            print(f"[tensorfold] DeepSeek-V4.1 SM70: writing this rank's KV image failed: "
+                  f"{type(error).__name__}: {error}", flush=True)
+        return all(ok for ok, in self.gather([int(failure is None)]))
 
     # ---- KV rows by position (host extents)
     def retire_placement_prefixes(self) -> None:

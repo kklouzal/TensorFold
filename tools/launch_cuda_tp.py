@@ -66,6 +66,24 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
     read_fd, write_fd = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
     primary, result = None, None
     stopping = False
+    signals = 0
+    # Rank 0 drains in-flight generation for --shutdown-drain-s after the first
+    # SIGTERM; retirement grace covers that drain plus close.
+    drain = 45.0
+    for index, option in enumerate(tail):
+        name, _, value = option.partition("=")
+        if name == "--shutdown-drain-s":
+            value = value if _ else (tail[index + 1] if index + 1 < len(tail) else "")
+            try:
+                drain = float(value)
+            except ValueError:
+                parser.error("--shutdown-drain-s takes a number of seconds")
+            if not math.isfinite(drain) or drain < 0:
+                parser.error("--shutdown-drain-s must be finite and nonnegative")
+    # --kv-persist-dir writes the retained KV image after the drain, inside close. 90 s covers the estimated
+    # 11-27 s for a worst-case ~6.7 GB/rank image on NVMe with margin; provisional until measured on the host.
+    persist = 90.0 if any(option.partition("=")[0] == "--kv-persist-dir" for option in tail) else 0.0
+    grace = max(_retirement_grace, drain + 15.0 + persist)
     try:
         commands, environments = [], []
         for rank in [*range(1, len(devices)), 0]:
@@ -91,8 +109,9 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
             return worker_failed or client_failed
 
         def stop(signum, _frame):
-            nonlocal stopping
+            nonlocal stopping, signals
             stopping = True
+            signals += 1
 
         def normal_stop():
             client_done = False if _shutdown_probe is None else _shutdown_probe(stopping)
@@ -103,8 +122,8 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
         for index, signum in enumerate((signal.SIGINT, signal.SIGTERM)):
             previous[index] = signal.getsignal(signum)
             signal.signal(signum, stop)
-        result = supervise(commands, environments, grace=_retirement_grace, failure_probe=failed,
-                           pass_fds=(write_fd,), shutdown_probe=normal_stop,
+        result = supervise(commands, environments, grace=grace, failure_probe=failed,
+                           pass_fds=(write_fd,), shutdown_probe=normal_stop, escalate_probe=lambda: signals > 1,
                            shutdown_rank=len(commands) - 1)
     except BaseException as error:
         primary = error

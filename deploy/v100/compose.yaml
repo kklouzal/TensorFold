@@ -15,7 +15,7 @@ services:
       - "seccomp=${TF_NUMA_SECCOMP:?Set TF_NUMA_SECCOMP to the worker-purpose derived seccomp.json}"
     ipc: host
     restart: unless-stopped
-    stop_grace_period: 45s
+    stop_grace_period: 60s   # --shutdown-drain-s (45) + 15 s close margin
     ulimits:
       core: 0
       memlock: -1
