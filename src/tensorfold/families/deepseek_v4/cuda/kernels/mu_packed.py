@@ -647,7 +647,9 @@ def select_positions(
         pick = (lambda t: t) if rows is None else (lambda t: t.index_select(0, rows))
         q_d, w_d, pos_d = pick(query), pick(weights), pick(positions)
         valid_d, req_d = pick(step.valid), pick(step.token_req)
-        scores = torch.empty(q_d.shape[0], width, dtype=score_dtype, device=query.device)
+        # The scorer writes only each row's causal prefix. The collective
+        # performs a numeric sum over the entire score plane.
+        scores = torch.zeros(q_d.shape[0], width, dtype=score_dtype, device=query.device)
         index_scores(
             q_d, w_d, cache, block_table, pos_d, valid_d, req_d,
             layout=layout, layer=source, out=scores,

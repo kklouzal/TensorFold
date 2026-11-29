@@ -175,7 +175,7 @@ def test_row_split_prefill_restores_candidate_rows_in_request_order(monkeypatch,
 
 
 def test_target_publish_consume_and_reset_per_forward(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.kernels import index_shard, rope_qdq
+    from tensorfold.families.deepseek_v4.cuda.kernels import rope_qdq
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
     monkeypatch.setattr(rope_qdq, "rope_qdq", lambda q, *args, **kwargs: q)
