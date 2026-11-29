@@ -72,6 +72,7 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
+MATCHED_D0_POOL_ENV = "TENSORFOLD_DS41_EXPERIMENT_D0_MAX_POOL_PAGES"
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
 # Keep the catalogue independent of shape_keys so edits use the generic allowance
 # until requalified. See docs/recipes/deepseek-v41-v100.md.
@@ -82,6 +83,16 @@ H64_128K_GRAPH_KEYS = (
 H64_128K_GRAPH_BYTES = 1536 << 20
 TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the Decoder's group plans and costs
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
+
+
+def _matched_d0_pool_pages(value):
+    if value is None:
+        return None
+    if 0 < len(value) <= 19 and value.isascii() and value.isdecimal():
+        pages = int(value)
+        if 0 < pages < 1 << 63:
+            return pages
+    raise ValueError("the matched D0 KV ceiling must be a positive int64 page count")
 
 
 def draft_blockers(s, history=False) -> tuple[str, ...]:
@@ -241,6 +252,12 @@ class DS41Engine:
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
+        max_pool_pages = _matched_d0_pool_pages(os.environ.get(MATCHED_D0_POOL_ENV))
+        if max_pool_pages is not None and not (serve and full_windows_auto and guaranteed_windows == 1
+                                               and slots == MAX_STREAMS and self.context == 1_048_576
+                                               and draft_root is None and kv_persist_dir is None):
+            raise ValueError("the matched D0 KV ceiling requires native 1M serving with 32 requested lanes, "
+                             "one guaranteed window, no drafter and no persisted KV")
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -512,7 +529,8 @@ class DS41Engine:
         sizing_inputs = []
         if full_windows_auto:
             sizing_inputs = [self.context, slots, -1 if requested_keep_slots is None else requested_keep_slots,
-                             -1 if guaranteed_windows is None else guaranteed_windows]
+                             -1 if guaranteed_windows is None else guaranteed_windows,
+                             -1 if max_pool_pages is None else max_pool_pages]
         mine = torch.tensor([free, *sizing_inputs], dtype=torch.int64, device=device)
         every = torch.empty(tp * mine.numel(), dtype=torch.int64, device=device)
         self.comm.all_gather(mine, every)
@@ -554,7 +572,11 @@ class DS41Engine:
             funding = full_window_plan(min(row[0] for row in records), self.context, slots, requested_keep_slots,
                                        layout, ring_bytes_per_slot, c2_sources,
                                        prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
-                                       windows=guaranteed_windows, **draft_budget)
+                                       windows=guaranteed_windows, max_pool_pages=max_pool_pages, **draft_budget)
+            if max_pool_pages is not None:
+                if funding["pool_pages"] != max_pool_pages or funding["funded_lanes"] != slots:
+                    raise RuntimeError("the matched D0 KV ceiling did not fund the requested pool and all lanes")
+                funding["matched_d0_pool_pages"] = max_pool_pages
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
             self.streams, self.keep_slots = slots, keep_slots
             graph_keys, graph_bytes, pages = funding["graph_keys"], funding["graph_allowance_bytes"], funding["pool_pages"]

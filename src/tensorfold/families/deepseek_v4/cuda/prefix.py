@@ -141,12 +141,15 @@ def kept_points(keep_slots: int) -> int:
 
 def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_bytes_per_slot, c2_sources, *,
                      prompt_reserve, graph_fixed, graph_each, draft_graph_bytes=0, draft_state_bytes=None,
-                     min_lanes=1, windows=None):
+                     min_lanes=1, windows=None, max_pool_pages=None):
     """Choose the most lanes (up to ``ceiling``) whose shared pool funds the guaranteed full windows and the stable
     prefix points. ``windows`` None guarantees a window per lane; N guarantees N concurrent full windows, and the
-    remaining lanes share the pool through admission reservations (prompt + max_tokens per request)."""
+    remaining lanes share the pool through admission reservations (prompt + max_tokens per request). An optional
+    page ceiling bounds the pool before allocation and still has to fund the same guarantees."""
     from .graphs import shape_keys
 
+    if max_pool_pages is not None and (type(max_pool_pages) is not int or max_pool_pages <= 0):
+        raise ValueError("maximum full-window pool pages must be a positive integer")
     window_pages = -(-context // layout.block_size)
     snapshot_raw = snapshot_bytes(ring_bytes_per_slot, c2_sources)
     snapshot_pages = -(-snapshot_raw // layout.page_bytes)
@@ -157,6 +160,8 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
         graph_bytes = graph_fixed + graph_each * len(keys)
         draft_state = draft_state_bytes(lanes + keep + 1) if draft_state_bytes is not None else 0
         pages = (free_bytes - prompt_reserve - graph_bytes - ring_bytes - draft_graph_bytes - draft_state) // layout.page_bytes
+        if max_pool_pages is not None:
+            pages = min(pages, max_pool_pages)
         points = kept_points(keep)
         guaranteed = lanes if windows is None else min(lanes, windows)
         if pages >= guaranteed * window_pages + points * snapshot_pages:

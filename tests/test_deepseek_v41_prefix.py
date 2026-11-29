@@ -93,6 +93,37 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
         draft_plan(exact - 1)
 
 
+def test_matched_d0_pool_keeps_prompt_and_native_window_guarantees():
+    from tensorfold.families.deepseek_v4.cuda.engine import _matched_d0_pool_pages
+    from tensorfold.families.deepseek_v4.cuda.prefix import full_window_plan
+
+    target = _target(slots=2, pages=1, layers=40, rotorquant=True)
+    layout = target.pool.layout
+    ring = sum(item[0].nbytes for item in target.pool.rings)
+
+    def plan(limit=None):
+        return full_window_plan(13 << 30, 1_048_576, 32, 32, layout, ring, len(target.c2),
+                                prompt_reserve=3 << 30, graph_fixed=128 << 20, graph_each=16 << 20,
+                                windows=1, max_pool_pages=limit)
+
+    baseline = plan()
+    capped = plan(_matched_d0_pool_pages("111187"))
+    assert baseline["pool_pages"] > capped["pool_pages"] == 111_187
+    assert capped["funded_lanes"] == 32 and capped["guaranteed_windows"] == 1
+    assert {k: v for k, v in baseline.items() if k != "pool_pages"} == {
+        k: v for k, v in capped.items() if k != "pool_pages"
+    }
+    required = capped["window_pages_each"] + capped["stable_snapshot_points"] * capped["snapshot_pages_each"]
+    assert plan(required)["pool_pages"] == required
+    with pytest.raises(ValueError, match="cannot fund"):
+        plan(required - 1)
+    with pytest.raises(ValueError, match="positive integer"):
+        plan(True)
+    for invalid in ("", "0", "-1", "20.5", "１２", "9223372036854775808"):
+        with pytest.raises(ValueError, match="positive int64"):
+            _matched_d0_pool_pages(invalid)
+
+
 def _fill(target, slot, seed):
     g = torch.Generator().manual_seed(seed)
     for ring in target.pool.rings:
