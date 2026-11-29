@@ -636,13 +636,17 @@ class Target:
 
     def forward_stage(self, step: Step, logits_rows: torch.Tensor | None = None, *,
                       boundary: PipelineBoundary | None = None,
-                      draft_taps: tuple[tuple[int, int], ...] | None = None
+                      draft_taps: tuple[tuple[int, int], ...] | None = None,
+                      vision_rows: tuple[int, ...] | None = None, vision_features: torch.Tensor | None = None
                       ) -> PipelineBoundary | PipelineDraftOutput | torch.Tensor | None:
         """Private eager TP4 stage. The caller matches Step identity and retires both stages' slots.
 
         Output-stage ``draft_taps`` names distinct live full-step rows and their expected positions,
         in agreed caller order on all four ranks. It returns a ``PipelineDraftOutput`` with tensors
         owned by the caller and ready on the current stream. No draft ring or transaction is updated.
+
+        The private vision witness supplies agreed full-Step image rows; only
+        the input stage receives its borrowed, immutable FP16 feature span.
         """
         stage = self.w.stage
         if (stage is None or step.spec is not None or step.image is not None or step.expert_sample is not None
@@ -651,6 +655,12 @@ class Target:
         tokens = step.ids.shape[0]
         if not 0 < tokens <= self.max_tokens:
             raise ValueError("DeepSeek-V4.1 pipeline forward exceeds its planned row capacity")
+        if vision_rows is not None:
+            if draft_taps is not None:
+                raise ValueError("DeepSeek PP2 image prefill cannot request draft taps")
+            step = self._stage_image(step, vision_rows, vision_features)
+        elif vision_features is not None:
+            raise ValueError("DeepSeek PP2 image features require agreed image rows")
         if stage.owns_input:
             if boundary is not None or logits_rows is not None or draft_taps is not None:
                 raise ValueError("DeepSeek-V4.1 input stage accepts tokens and produces only the mHC boundary")
@@ -663,6 +673,30 @@ class Target:
             state = self._resume_stage(step, boundary)
         self.layers(state, self.units)
         return state["boundary"] if stage.owns_input else self.end(state, logits_rows)
+
+    def _stage_image(self, step, rows, features):
+        from .vision import MAX_TOKENS, OUT_DIM
+
+        tokens = step.ids.shape[0]
+        if (step.single_token_slots or step.num_reqs != 1 or type(rows) is not tuple
+                or not 0 < len(rows) <= min(tokens, MAX_TOKENS)
+                or any(type(row) is not int or not 0 <= row < tokens for row in rows)
+                or any(i >= j for i, j in zip(rows, rows[1:]))):
+            raise ValueError("DeepSeek PP2 image prefill needs ordered distinct live rows")
+        bias = self.bias_vl
+        if (not isinstance(bias, torch.Tensor) or bias.shape != (self.g.layers, self.g.experts)
+                or bias.device != self.device or bias.dtype != torch.float32):
+            raise ValueError("DeepSeek PP2 image prefill needs local vision routing bias")
+        if self.w.stage.owns_input:
+            if (not isinstance(features, torch.Tensor) or features.shape != (len(rows), OUT_DIM)
+                    or features.device != self.device or features.dtype != torch.float16 or not features.is_contiguous()):
+                raise ValueError("DeepSeek PP2 input stage needs its ordered contiguous FP16 vision span")
+        elif features is not None:
+            raise ValueError("DeepSeek PP2 output stage consumes the image mask without features")
+        indices = torch.tensor(rows, dtype=torch.long, device=self.device)
+        mask = torch.zeros(tokens, dtype=torch.bool, device=self.device)
+        mask[indices] = True
+        return replace(step, image=mask, image_rows=indices if self.w.stage.owns_input else None, features=features)
 
     def _forward_stage_with_draft_taps(self, step, boundary, logits_rows, requested):
         tokens = step.ids.shape[0]

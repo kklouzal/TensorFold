@@ -255,3 +255,23 @@ receipts include the minimum free bytes and fitted pool per stage.
 `--describe` reports the planned allocation without allocating CUDA
 memory. Actual startup fit and long-prefill scratch headroom are gates
 for the native workload. The witness does not reuse prompt prefixes.
+
+### Prepared vision-span prefill
+
+The private `local_pipeline_vision_prefill` companion binds one expanded
+`PreparedVision` prompt to a frozen, independently rendered FP16 span.
+Use a dedicated cold slot and the existing paired decoder on all eight
+ranks. The wire binds the absolute visual interval, prompt IDs, reply
+grant, source image, exact span bytes and vision routing-bias SHA. Only
+stage 0 supplies the FP16 span. Both stages derive the same mask from
+the agreed host rows. Stage 0 substitutes the embeddings and excludes
+those rows from Engram. Both stages route image rows with the vision
+bias, and KV and attention retain every prompt position.
+
+For native attribution, feed the same frozen span to the TP8 eager
+backbone and the private TP4+PP2 forward. The tower is an independent
+test of the input. Run the existing tower oracle on the same assets and
+frames when qualifying a TP4 tower, including the largest supported
+patch grid. GEMM widths and attention-head group shapes change with TP.
+Native numerical quality, CUDA resource fit, and changes to media
+admission or request lifetime require their own evidence.
