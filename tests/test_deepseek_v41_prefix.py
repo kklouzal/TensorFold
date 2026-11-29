@@ -93,6 +93,31 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
         draft_plan(exact - 1)
 
 
+def test_shared_draft_allowance_funds_pages_without_cutting_prompt_reserve():
+    from tensorfold.families.deepseek_v4.cuda.engine import _draft_graph_allowance
+    from tensorfold.families.deepseek_v4.cuda.prefix import full_window_plan
+
+    target = _target(slots=2, pages=1, layers=40, rotorquant=True)
+    layout = target.pool.layout
+    ring_bytes = sum(ring[0].nbytes for ring in target.pool.rings)
+    stock, reduced = (_draft_graph_allowance(value) for value in (None, "552"))
+    for value in ("0", "841", "-1", "not-a-number"):
+        with pytest.raises(ValueError, match="experimental draft graph allowance"):
+            _draft_graph_allowance(value)
+
+    def plan(allowance):
+        return full_window_plan(11_245_453_312, 1_048_576, 32, None, layout, ring_bytes, len(target.c2),
+                                prompt_reserve=3 << 30, graph_fixed=128 << 20, graph_each=16 << 20,
+                                draft_graph_bytes=allowance, draft_state_bytes=lambda slots: 64_804_280,
+                                min_lanes=5, windows=1)
+
+    before, after = plan(stock), plan(reduced)
+    assert (before["funded_lanes"], before["guaranteed_windows"]) == (32, 1)
+    assert after["pool_pages"] - before["pool_pages"] == (stock - reduced) // layout.page_bytes
+    for key in before.keys() - {"pool_pages", "draft_graph_allowance_bytes"}:
+        assert before[key] == after[key]
+
+
 def _fill(target, slot, seed):
     g = torch.Generator().manual_seed(seed)
     for ring in target.pool.rings:
