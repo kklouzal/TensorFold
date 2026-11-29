@@ -62,9 +62,14 @@ def test_output_window_rollback_preserves_accepted_prefix_across_wrap():
     for counts in ((3, -1, -1), (4, 0, -1), (2, 0, 0)):
         with pytest.raises(ValueError, match="commit counts"):
             rollback.commit(counts)
+    recorded = []
+    ready = False
+    rollback._event = SimpleNamespace(record=recorded.append, query=lambda: ready)
     rollback.commit((2, 0, -1))
+    assert recorded == [None] and not rollback.retire()
     with pytest.raises(RuntimeError, match="pending PP2 window block"):
         rollback.begin(step)
+    ready = True
     assert rollback.retire()
     for layer in layers:
         before[layer][1, [RING - 1, 0]] = layer + 120
@@ -104,4 +109,25 @@ def test_rollback_refuses_a_foreign_current_device(monkeypatch):
     rollback._device = torch.device("cuda:1")
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     with pytest.raises(RuntimeError, match="owning CUDA device to be current"):
+        rollback.begin(step_rows())
+
+
+def test_failed_backup_poisons_the_bound_window_without_releasing_its_step(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import speculation
+
+    class FailedLaunch:
+        def __getitem__(self, grid):
+            def fail(*args, **kw):
+                raise RuntimeError("test backup launch failure")
+
+            return fail
+
+    rollback = PipelineWindowRollback(output_target())
+    step = step_rows()
+    rollback.begin(step)
+    monkeypatch.setattr(speculation, "_ring_backup", FailedLaunch())
+    with pytest.raises(RuntimeError, match="backup launch failure"):
+        rollback.backup_ring(20, step)
+    assert rollback._step is step
+    with pytest.raises(RuntimeError, match="poisoned"):
         rollback.begin(step_rows())
