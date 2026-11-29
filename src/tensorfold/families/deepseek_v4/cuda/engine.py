@@ -72,19 +72,24 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
-DRAFT_THREE_LANES_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_THREE_LANES"
-DRAFT_FOUR_LANES_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FOUR_LANES"
+DRAFT_WIDTH_ENVS = (
+    (2, "TENSORFOLD_DS41_EXPERIMENT_DRAFT_TWO_LANES"),
+    (3, "TENSORFOLD_DS41_EXPERIMENT_DRAFT_THREE_LANES"),
+    (4, "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FOUR_LANES"),
+)
 
 
 def _draft_catalogue(
-    fixed_depth: int | None, three_lanes: str | None, four_lanes: str | None,
+    fixed_depth: int | None, width_env: tuple[str | None, ...],
 ) -> tuple[tuple[tuple[int, int], ...], str | None]:
     # Return an empty catalogue on invalid input so every rank still joins startup agreement.
-    if three_lanes is not None and four_lanes is not None:
-        return (), f"{DRAFT_THREE_LANES_ENV} and {DRAFT_FOUR_LANES_ENV} are mutually exclusive"
-    if three_lanes is not None or four_lanes is not None:
-        width, name, value = ((3, DRAFT_THREE_LANES_ENV, three_lanes) if three_lanes is not None
-                              else (4, DRAFT_FOUR_LANES_ENV, four_lanes))
+    selected = [(width, name, value) for (width, name), value in zip(DRAFT_WIDTH_ENVS, width_env, strict=True)
+                if value is not None]
+    if len(selected) > 1:
+        names = ", ".join(name for _, name, _ in selected)
+        return (), f"DSpark width options are mutually exclusive ({names})"
+    if selected:
+        (width, name, value), = selected
         if value != "1" or fixed_depth is not None:
             return (), f"{name} only accepts 1 with the adaptive depth schedule"
         return DRAFT_SHAPES[:width], None
@@ -175,7 +180,8 @@ class DS41Engine:
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
-        draft_width_env = (os.environ.get(DRAFT_THREE_LANES_ENV), os.environ.get(DRAFT_FOUR_LANES_ENV))
+        draft_width_env = tuple(os.environ.get(name) for _, name in DRAFT_WIDTH_ENVS)
+        draft_width_override = any(value is not None for value in draft_width_env)
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
@@ -200,10 +206,11 @@ class DS41Engine:
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, draft_width_env=draft_width_env,
+                       draft_width_override=draft_width_override,
                        kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes)
         if (expert_placement is None and expert_balance_state is None
-                and not (w576_fp32 or sp_fp32 or full_windows_auto or draft_width_env != (None, None))):
+                and not (w576_fp32 or sp_fp32 or full_windows_auto or draft_width_override)):
             self._initialize(model_dir, startup=None, **options)
             return
 
@@ -221,7 +228,7 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
-                    draft_width_env, kv_persist_dir, kv_persist_max_bytes, startup):
+                    draft_width_env, draft_width_override, kv_persist_dir, kv_persist_max_bytes, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -266,8 +273,7 @@ class DS41Engine:
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
-        draft_shapes, catalogue_error = _draft_catalogue(dspark_fixed_depth, *draft_width_env)
-        draft_width_override = draft_width_env != (None, None)
+        draft_shapes, catalogue_error = _draft_catalogue(dspark_fixed_depth, draft_width_env)
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens

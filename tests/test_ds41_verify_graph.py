@@ -843,22 +843,24 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
         FixedVerifyOwner(shapes[-1], narrower=(shapes[0], shapes[2]))
 
 
-@pytest.mark.parametrize(("three", "four", "depths"), [
-    ("1", None, [5, 4, 3]),
-    (None, "1", [5, 4, 3, 2]),
+@pytest.mark.parametrize(("width_env", "depths"), [
+    (("1", None, None), [5, 4]),
+    ((None, "1", None), [5, 4, 3]),
+    ((None, None, "1"), [5, 4, 3, 2]),
 ])
-def test_adaptive_width_cap_preserves_narrow_depths_and_spills_the_next_stream(three, four, depths):
+def test_adaptive_width_cap_preserves_narrow_depths_and_spills_the_next_stream(width_env, depths):
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner
     from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_SHAPES, FixedDraftDecoder, _draft_catalogue
 
-    assert _draft_catalogue(None, None, None) == (DRAFT_SHAPES, None)
+    default_env = (None, None, None)
+    assert _draft_catalogue(None, default_env) == (DRAFT_SHAPES, None)
     for depth, count in enumerate((5, 4, 3, 2, 2), start=1):
-        assert _draft_catalogue(depth, None, None) == (
+        assert _draft_catalogue(depth, default_env) == (
             tuple((width, depth) for width in range(1, count + 1)), None)
 
     spec = SimpleNamespace(commit=lambda *_: None)
-    catalogue, error = _draft_catalogue(None, three, four)
+    catalogue, error = _draft_catalogue(None, width_env)
     assert error is None
     shapes = [SimpleNamespace(bucket=width, depth=depth, rows=depth + 1, spec=spec, head=_RING_HEAD,
                               index_context=64, scratch=7, target=SimpleNamespace(device=torch.device("cpu")))
@@ -884,26 +886,35 @@ def test_adaptive_width_cap_preserves_narrow_depths_and_spills_the_next_stream(t
     assert [entry for _, entry in ready] == list(range(1, count + 1)) and not ordinary and not cancelled
 
 
-@pytest.mark.parametrize(("three", "four", "depth", "local", "peer", "message"), [
-    (None, None, None, (0, 5), (0, 5), "after rank agreement"),
-    ("1", None, None, (0, 3), (0, 3), "after rank agreement"),
-    (None, "1", None, (0, 4), (0, 4), "after rank agreement"),
-    ("1", None, None, (0, 3), (0, 4), "ranks must agree"),
-    ("1", None, None, (0, 3), (3, 3), "ranks must agree"),
-    (None, "1", None, (0, 4), (2, 4), "ranks must agree"),
-    ("1", "1", None, (0, 0), (0, 0), "mutually exclusive"),
-    ("1", "0", None, (0, 0), (0, 4), "ranks must agree"),
-    ("0", None, None, (0, 0), (0, 0), "only accepts 1"),
-    (None, "1", 2, (2, 0), (2, 0), "adaptive depth schedule"),
+@pytest.mark.parametrize(("width_env", "depth", "local", "peer", "message"), [
+    ((None, None, None), None, (0, 5), (0, 5), "after rank agreement"),
+    (("1", None, None), None, (0, 2), (0, 2), "after rank agreement"),
+    ((None, "1", None), None, (0, 3), (0, 3), "after rank agreement"),
+    ((None, None, "1"), None, (0, 4), (0, 4), "after rank agreement"),
+    (("1", None, None), None, (0, 2), (0, 3), "ranks must agree"),
+    (("1", None, None), None, (0, 2), (4, 2), "ranks must agree"),
+    (("1", None, None), None, (0, 2), (5, 2), "ranks must agree"),
+    ((None, "1", None), None, (0, 3), (0, 4), "ranks must agree"),
+    ((None, "1", None), None, (0, 3), (3, 3), "ranks must agree"),
+    ((None, None, "1"), None, (0, 4), (2, 4), "ranks must agree"),
+    (("1", "1", None), None, (0, 0), (0, 0), "mutually exclusive"),
+    (("1", None, "1"), None, (0, 0), (0, 0), "mutually exclusive"),
+    ((None, "1", "1"), None, (0, 0), (0, 0), "mutually exclusive"),
+    ((None, "1", "0"), None, (0, 0), (0, 4), "ranks must agree"),
+    (("0", None, None), None, (0, 0), (0, 0), "only accepts 1"),
+    ((None, "0", None), None, (0, 0), (0, 0), "only accepts 1"),
+    (("1", None, None), 4, (4, 0), (4, 0), "adaptive depth schedule"),
+    ((None, None, "1"), 2, (2, 0), (2, 0), "adaptive depth schedule"),
 ])
 def test_native_draft_width_cap_agrees_on_catalogue_before_capture(
-        monkeypatch, tmp_path, three, four, depth, local, peer, message):
+        monkeypatch, tmp_path, width_env, depth, local, peer, message):
     from tensorfold import checkpoint_metadata
     from tensorfold.cuda import comm, small_gather
     from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
     from tensorfold.families.deepseek_v4.cuda import collectives, engine, startup, weights
 
-    for name, value in ((engine.DRAFT_THREE_LANES_ENV, three), (engine.DRAFT_FOUR_LANES_ENV, four)):
+    names = tuple(f"TENSORFOLD_DS41_EXPERIMENT_DRAFT_{width}_LANES" for width in ("TWO", "THREE", "FOUR"))
+    for name, value in zip(names, width_env, strict=True):
         if value is None:
             monkeypatch.delenv(name, raising=False)
         else:

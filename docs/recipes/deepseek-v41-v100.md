@@ -203,13 +203,14 @@ refused.
 
 The private width-cap diagnostics require TP8/ETP4 RotorQuant Q4 serving at
 1,048,576 tokens, 32 funded lanes and the adaptive depth schedule.
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_THREE_LANES=1` captures widths one through three
-with depths 5, 4 and 3. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FOUR_LANES=1` adds width
-four with depth 2. Use one setting per run. Extra ready streams use the ordinary
-batch. The sizing planner reserves 168 MiB per verify graph and keeps the same
-prompt reserve and ordinary graph policy. Leave both variables unset for the
-stock five-width catalogue or fixed-depth calibration. Native qualification is
-pending.
+Select one of `TENSORFOLD_DS41_EXPERIMENT_DRAFT_TWO_LANES=1`,
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_THREE_LANES=1` or
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_FOUR_LANES=1`. The verifier keeps the first
+two, three or four widths of the stock schedule. Extra ready streams use the
+ordinary batch. The sizing planner reserves 168 MiB per verify graph and
+retains the prompt reserve and ordinary graph policy. Leave all three variables
+unset for the stock five-width catalogue or fixed-depth calibration. Native
+qualification is pending.
 
 For fixed-depth calibration, replace `--mtp-drafts 5` with
 `--dspark-fixed-depth N` for `N` from 1 through 5. The verifier funds up to five

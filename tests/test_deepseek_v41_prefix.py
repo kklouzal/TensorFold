@@ -101,8 +101,8 @@ def test_adaptive_width_cap_funding_preserves_native_prompt_and_ordinary_graph_b
 
     layout = SimpleNamespace(block_size=64, page_bytes=54_400)
 
-    def plan(three, four):
-        catalogue, error = _draft_catalogue(None, three, four)
+    def plan(width_env):
+        catalogue, error = _draft_catalogue(None, width_env)
         assert error is None
         captures = len(catalogue)
         return full_window_plan(11_245_453_312, 1_048_576, 32, 32, layout, 1_392_640, 3,
@@ -110,10 +110,12 @@ def test_adaptive_width_cap_funding_preserves_native_prompt_and_ordinary_graph_b
                                 draft_graph_bytes=captures * DRAFT_GRAPH_BYTES,
                                 draft_state_bytes=lambda _: 64_804_280, min_lanes=captures, windows=1)
 
-    stock = plan(None, None)
+    stock = plan((None, None, None))
     assert stock["pool_pages"] == 111_187
     assert stock["funded_lanes"] == 32 and stock["guaranteed_windows"] == 1
-    for capped, captures, pages in ((plan(None, "1"), 4, 114_425), (plan("1", None), 3, 117_663)):
+    for width_env, captures, pages in (((None, None, "1"), 4, 114_425), ((None, "1", None), 3, 117_663),
+                                       (("1", None, None), 2, 120_901)):
+        capped = plan(width_env)
         assert capped["pool_pages"] == pages
         assert capped["draft_graph_allowance_bytes"] == (168 * captures) << 20
         for key in stock.keys() - {"pool_pages", "draft_graph_allowance_bytes"}:
