@@ -108,7 +108,7 @@ class PipelineDispatch:
     """
 
     def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float, prepare_draft=None,
-                 draft_eos: tuple[int, ...] = ()):
+                 draft_eos: tuple[int, ...] = (), native_draft=None):
         stage = target.w.stage
         group = target.c
         slots, max_tokens = target.slots - 1, target.max_tokens
@@ -119,6 +119,15 @@ class PipelineDispatch:
                 or not 0 < slots <= 32 or not slots <= max_tokens <= 8192 or target.pool.owned
                 or not 1 <= target.context <= 1_048_576 or target.index_context != target.context):
             raise ValueError("DeepSeek PP2 dispatch requires a fresh stage target and bounded same-host geometry")
+        self._native_draft = native_draft
+        if native_draft is not None:
+            from .pipeline_native_draft import PipelineNativeDraft
+
+            if (type(native_draft) is not PipelineNativeDraft or not native_draft.ready
+                    or native_draft.target is not target or native_draft.world is not world
+                    or native_draft.eos != draft_eos or slots != 1 or prepare_draft is not None):
+                raise ValueError("DeepSeek PP2 native draft setup does not own this dispatcher")
+            prepare_draft = self._prepare_native_draft
         if prepare_draft is not None and (not callable(prepare_draft) or max_tokens < 2):
             raise ValueError("DeepSeek PP2 needs an explicit stage-local draft preparation owner")
         if (type(draft_eos) is not tuple or draft_eos and prepare_draft is None
@@ -181,6 +190,8 @@ class PipelineDispatch:
         target = self._target
         target.pool.attach(handle.slot, capacity)
         target.reset_slot(handle.slot)
+        if self._native_draft is not None:
+            self._native_draft.reset_slot(handle.slot)
         torch.cuda.current_stream(target.device).synchronize()
         self._generations[handle.slot] = handle.generation
         self._live[handle] = _Live(capacity)
@@ -188,6 +199,8 @@ class PipelineDispatch:
     def _drop_slot(self, handle):
         target = self._target
         target.reset_slot(handle.slot)
+        if self._native_draft is not None:
+            self._native_draft.reset_slot(handle.slot)
         torch.cuda.current_stream(target.device).synchronize()
         target.pool.detach(handle.slot)
         del self._live[handle]
@@ -295,6 +308,8 @@ class PipelineDispatch:
             if target.w.stage.owns_input:
                 return target.forward_stage(step)
             scores = torch.tensor(score_rows, dtype=torch.long, device=target.device) if rows else None
+            if self._native_draft is not None:
+                return self._native_draft.ordinary_output(step, scores, incoming, ends[0])
             return target.forward_stage(step, scores, boundary=incoming)
 
         # Scored rows already bind their absolute positions. For an unscored
@@ -407,6 +422,12 @@ class PipelineDispatch:
         self._draft_sequence += 1
         return result
 
+    def _prepare_native_draft(self, sequence, wire, request):
+        def materialize(ids):
+            return self._materialize((PipelineInput(request.handle, ids),), (request.position + len(ids),))
+
+        return self._native_draft.prepare_draft(sequence, wire, request, materialize)
+
     def speculate(self, request: PipelineDraftRequest, cancelled):
         """Private synchronous settlement. Expose no tokens until the outer eight-rank ACK."""
         with self._lock, torch.inference_mode():
@@ -420,6 +441,8 @@ class PipelineDispatch:
         self._decode.close()
         if self._draft_commit is not None:
             self._draft_commit.close()
+        if self._native_draft is not None:
+            self._native_draft.close()
 
     def _exchange(self, opcode, payload, apply):
         if self._sequence >= _MAX_SEQUENCE:

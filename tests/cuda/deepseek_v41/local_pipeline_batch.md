@@ -255,3 +255,32 @@ receipts include the minimum free bytes and fitted pool per stage.
 `--describe` reports the planned allocation without allocating CUDA
 memory. Actual startup fit and long-prefill scratch headroom are gates
 for the native workload. The witness does not reuse prompt prefixes.
+
+### Private native C1 DSpark FIFO bridge
+
+`local_pipeline_native_draft_fifo.py` is a private, single-slot ETP4
+diagnostic for the real FT proposal head and FIFO dispatcher. Supply the
+frozen C1 plan and corpus, their required digests, the immutable target
+tokenizer/model and FT bundle, and use `--mode greedy` or `--mode sampled`
+with an explicit depth 1–5. The default configured context is 1M. Use
+`--describe` for host-only model and FT binding. Native launch requires an
+exclusive eight-GPU cohort, a fresh absolute output directory and three
+rendezvous ports. The native bootstrap retains the same outer watchdog
+and rank retirement as the dispatch parity actor.
+
+The same frozen exact 8K prompt runs through three fresh generations of
+the one slot. The first and third must deliver 16 tokens, settle at least
+two native draft rounds each, and produce matching token IDs. The middle
+visit cancels when its first token arrives and must deliver no later token
+to that callback. The next attach must establish a fresh FT tap window.
+This check does not assert the device cancelled a particular pending
+round. A separate CPU fixture exercises cancellation's zero-kept commit.
+
+The producer installs actual stage-input embedding/FT weights, seeds taps
+37–39 through ordinary target forwards, and uses the decided packed
+verification frontier to retain only accepted rows. Rank 4 publishes the
+target verdict with the unchanged keyed sampler. The owning callbacks
+retain speculative and FT state until the all-rank fenced commit. The
+shared FIFO remains responsible for cancel, output credit and rank-zero
+publication. This actor does not lift the one-slot limit or expose HTTP,
+512-token throughput, different-phase PPL, or PP2 production support.
