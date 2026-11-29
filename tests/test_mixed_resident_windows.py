@@ -14,6 +14,7 @@ from tensorfold.families.qwen4_exp.cuda.history_placement import HistoryPlacemen
 from tensorfold.families.qwen4_exp.cuda.service_memory import (
     MIXED_SESSION_POLICY, context_reservation, full_window_headroom_required, materialized_graph_room,
     mixed_slot_capacities)
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 GIB = 1 << 30
 
@@ -215,7 +216,7 @@ class Slot:
 
 
 def owner(free=(), kept=(), busy=()):
-    o = NS(free=list(free), kept=list(kept), used={}, clock=0, depth=4, keep=8, grown=[])
+    o = NS(free=list(free), kept=list(kept), prefix_index=PrefixIndex(), depth=4, keep=8, grown=[])
     o._busy = lambda: {id(st) for st in busy}
     o._drop_kept = lambda st: setattr(o, "kept", [k for k in o.kept if k[1] is not st])
 
@@ -444,7 +445,7 @@ def test_decoder_reports_window_waits_and_one_short_pool_turnover_as_the_bypass_
     full, short = Slot("full", 1000), Slot("short", 300)
     dec = object.__new__(MultiDecoder)
     dec.slot_limits, dec.depth, dec.capacity = (1000, 1000, 300, 300, 300), 4, 1000
-    dec.free, dec.kept, dec.used, dec.clock = [short], [], {}, 0
+    dec.free, dec.kept, dec.prefix_index = [short], [], PrefixIndex()
     dec._busy = lambda: {id(full)}
     assert dec.window_bypass_limit == 3
     assert dec.window_blocked(NS(prompt=[1] * 400, count=10))            # a free slot, none long enough

@@ -200,6 +200,7 @@ class _Engine:
 
     def __init__(self, rows=64, pages=400):
         self.context, self.prompt_rows, self.streams, self.keep_slots = 4096, rows, 2, 2
+        self.prefix_value_halflife = 120.0
         self.host_per_rank, self.host_slab, self.page_bytes = 0, None, 100
         self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
         self.free_device_bytes = lambda: 1 << 30
@@ -319,7 +320,7 @@ def test_placement_retirement_releases_gpu_and_host_prefix_owners():
         (prefix.OP_DROP, first, 0, 0), (prefix.OP_DROP, later, 0, 0),
         (OP_DETACH, kept.index, 0, 0), (OP_DETACH, attached_free.index, 0, 0),
     ]
-    assert owner.free == list(reversed(owner.slots)) and not owner.kept and not owner.turn_of and owner.held == 0
+    assert owner.free == list(reversed(owner.slots)) and not owner.kept and not owner.prefix_index.nodes and owner.held == 0
     assert all(slot.capacity == 0 and slot.host_rows is None for slot in owner.slots)
     assert not tier.entries and not tier._gone and tier.extents == 0 and not any(tier.taken)
     assert owner.host_tier is tier and tier.counters == counters and (owner.next_snap, tier.next_id) == ids
@@ -570,6 +571,12 @@ def _host_owner(mib=64):
     return o
 
 
+def _age(o, seconds):
+    """Advance the owner's prefix value clock (an injected clock, started at the real one) by ``seconds``."""
+    now = o.prefix_index.clock() + seconds
+    o.prefix_index.clock = lambda: now
+
+
 def test_owner_extension_spill_restore_and_dead_exact_points(monkeypatch):
     """A conversation's chain is extended (in place), superseded by others until it spills to the host tier, then
     continued from host RAM on a boundary; exact points whose end a resume removed never stay kept or spill."""
@@ -587,6 +594,7 @@ def test_owner_extension_spill_restore_and_dead_exact_points(monkeypatch):
     for k in o.kept:
         assert not (k[2].get("exact") and k[2].get("prompt_end") is None)
     for i in range(12):                                                      # longer conversations take every slot
+        _age(o, 60.0)                                                        # a minute apart: p3's chain ages out
         _serve(o, [1] + _msg(100 + i, 2500) + [U] + _msg(200 + i, 300) + [A, T])
     assert all(len(k[0]) < 1000 or k[0][:20] != p3[:20] for k in o.kept)    # p3's chain left VRAM
     spilled = [m for e in o.host_tier.entries for _ids, m in e["points"]]
@@ -631,6 +639,7 @@ def test_owner_extension_demotion_spill_and_repeats(monkeypatch):
     assert cached < len(a) - 1 and (cached == 0 or _restored(o) == cached)
     _honest(o)
     for i in range(12):
+        _age(o, 60.0)
         _serve(o, [1] + _msg(100 + i, 2500) + [U] + _msg(200 + i, 300) + [A, T])
         _honest(o)
     hits = o.prefix_counters["host_hits"]
@@ -790,7 +799,8 @@ def test_wanted_points_early_ladder_and_tail():
 
 def test_owner_keeps_early_message_points_and_a_fork_protects_the_shared_preamble():
     """A sub-agent session shares a long preamble (several messages) with an earlier one: it forks at the last shared
-    message boundary, not at the system prompt's end, and that point stays protected after the first chain moves on."""
+    message boundary, not at the system prompt's end, and that point stays kept after the first chain moves on (every
+turn of either chain reuses it: its value grows)."""
     o = _owner(rows=8192)
     o.e.context, o.e.budget, o.points = 1 << 16, 10 ** 8, _toy_points
     preamble = [1] + _msg(1, 300) + [U] + _msg(2, 2000) + [U] + _msg(3, 3000)      # system, tools, instructions
@@ -802,15 +812,14 @@ def test_owner_keeps_early_message_points_and_a_fork_protects_the_shared_preambl
     cached, _ = _serve(o, b)
     assert cached == shared
     point = next(k for k in o.kept if len(k[0]) == shared and k[0] == preamble)
-    assert point[2]["sid"] in o.shared and o.prefix_protected(point)
+    assert o.prefix_index.refs(point[0]) == 1                  # one fork copied it
     for turn in range(3):                                       # chain a moves on; its early points age
         a = a + _msg(10 + turn, 300) + [E, U] + _msg(20 + turn, 300) + [A, T]
         _serve(o, a)
-    point = next(k for k in o.kept if k[0] == preamble)
-    assert o.prefix_protected(point)
+    assert any(k[0] == preamble for k in o.kept)              # each of a's turns reused it too: it stays
     assert _serve(o, preamble + [U] + _msg(6, 500) + [A, T])[0] == shared
     assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
-    assert set(o.e.snaps) == o.snap_ids and o.shared <= o.snap_ids
+    assert set(o.e.snaps) == o.snap_ids
 
 
 @pytest.mark.parametrize("fed", (-1, 0))

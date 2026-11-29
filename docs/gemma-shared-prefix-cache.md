@@ -445,3 +445,17 @@ The user-approved feature priority and all reported serving-cost limitations
 continue to apply. Public deployment is not a claim of whole-feature performance
 superiority, statistical equivalence, reboot testing or qualification of every
 manually configured positive cache budget.
+
+## Scoring note: the `--tp 8` slot cache (2026-11-29)
+
+The byte-budget archive above (serial Gemma CUDA) keeps its own retention policy
+(`prefix_cache.eviction_policy`). The eight-V100 `--tp 8` lane's slot cache is a
+different store: it shares Flash Next's kept-point placement
+(`families/qwen4_exp/cuda/prefixes.py`) and, since source branch
+`claude/prefix-index`, its block-hash lookup index and node value scoring
+(tokens saved x (1 + decayed reuse count) x 0.5^(age / `--prefix-value-halflife`),
+canonical homes for points two forks copied, host-tier entries evicted by the
+same node values) in place of GreedyDual-Size clock values. The index, formula,
+counters and exactness invariants are documented in
+[deepseek-v41-prefix-cache.md](deepseek-v41-prefix-cache.md). GPU qualification
+of the new scoring is pending.

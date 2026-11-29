@@ -114,8 +114,8 @@ class DS41Engine:
     def __init__(self, model_dir: Path, *, rank: int, tp: int, master: str = "", master_port: int = 29551,
                  context: int | None = None, slots: int = 4, max_tokens: int = MAX_TOKENS, parallel: int | None = None,
                  serve: bool = False, queue_timeout_s: float | None = None, graphs: bool = True,
-                 keep_slots: int | None = None, prefix_host_bytes: int | None = None, vision: bool = False,
-                 vision_urls: bool = False, vision_offload: bool = False, yarn_factor: float | None = None,
+                 keep_slots: int | None = None, prefix_host_bytes: int | None = None,
+                 prefix_value_halflife: float | None = None, vision: bool = False, vision_urls: bool = False, vision_offload: bool = False, yarn_factor: float | None = None,
                  kv_dtype: str = "bf16", expert_tensor_parallel_size: int | None = None,
                  expert_placement: Path | None = None, expert_balance_state: Path | None = None,
                  expert_balance_sample_every: int = 64, expert_balance_half_life: int = 262_144,
@@ -126,6 +126,8 @@ class DS41Engine:
                  **_options) -> None:
         from .. import ROTOR_KV_DTYPE
 
+        from tensorfold.families.qwen4_exp.cuda.prefix_index import checked_halflife
+        self.prefix_value_halflife = checked_halflife(prefix_value_halflife)     # prefix retention (rank 0 decides)
         expert_balance_live = serve and not no_expert_balance
         if kv_full_windows is not None and (not serve or kv_full_windows != "auto" and (
                 type(kv_full_windows) is not int or kv_full_windows < 1)):

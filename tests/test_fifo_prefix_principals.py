@@ -1,8 +1,11 @@
 """Selected FIFO prefix authorization; numerical/state copy is the existing controlled boundary."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from tensorfold.families.qwen4_exp.cuda import prefixes
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 from test_flashnext_adaptive_retention import owner
 
 
@@ -19,18 +22,19 @@ def test_fifo_scope_does_not_borrow_another_principal_and_identical_ids_do_not_r
     destination.cache_principal = "trusted-b"
     decoder._remember([7] * 31, destination, {"pos": 31, "mtp_len": 30}, None)
     assert len(decoder.kept) == 2
-    assert prefixes._best(decoder.kept, [7] * 32, principal="trusted-a")[1] is source
-    assert prefixes._best(decoder.kept, [7] * 32, principal="trusted-b")[1] is destination
-    assert prefixes._best(decoder.kept, [7] * 32, principal=None) is None
+    assert prefixes._best(decoder, [7] * 32, principal="trusted-a")[1] is source
+    assert prefixes._best(decoder, [7] * 32, principal="trusted-b")[1] is destination
+    assert prefixes._best(decoder, [7] * 32, principal=None) is None
 
 
 def test_explicit_no_auth_domain_does_not_reinterpret_untagged_legacy_entries():
     legacy = ([1] * 8, object(), {"pos": 8}, None)
     local = ([1] * 4, object(), {"pos": 4, "prefix_principal": None}, None)
     other = ([1] * 7, object(), {"pos": 7, "prefix_principal": "trusted-a"}, None)
-    assert prefixes._best([legacy, local, other], [1] * 9) is legacy  # Unchanged legacy policy.
-    assert prefixes._best([legacy, local, other], [1] * 9, principal=None) is local
-    assert prefixes._best([legacy, local, other], [1] * 9, principal="trusted-a") is other
+    kept = SimpleNamespace(kept=[legacy, local, other], prefix_index=PrefixIndex())
+    assert prefixes._best(kept, [1] * 9) is legacy  # Unchanged legacy policy.
+    assert prefixes._best(kept, [1] * 9, principal=None) is local
+    assert prefixes._best(kept, [1] * 9, principal="trusted-a") is other
 
 
 def test_scoped_publication_requires_the_same_actual_snapshot_principal():

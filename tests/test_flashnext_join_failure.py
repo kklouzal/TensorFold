@@ -17,6 +17,7 @@ from tensorfold.cuda.streams import Stream  # noqa: E402
 from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
 from tensorfold.families.qwen4_exp.cuda import multi  # noqa: E402
 from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 VOCAB = 8
 
@@ -43,7 +44,7 @@ def decoder(streams):
     dec.w = SimpleNamespace(meta={}, comm=None)
     dec.eos, dec.depth, dec.confidence = (VOCAB - 1,), 0, 0.0
     dec.streams, dec.kept, dec.free, dec._shrink = {}, [], [], lambda st: None
-    dec.used, dec.clock = {}, 0
+    dec.prefix_index = PrefixIndex()
     dec.filling = list(streams)
     dec.fills = {s.sid: [Engine(), False, 0, [], None] for s in streams}   # [engine, drafts?, next row, kept, tail]
     dec._rotor_lookup = lambda *args: False

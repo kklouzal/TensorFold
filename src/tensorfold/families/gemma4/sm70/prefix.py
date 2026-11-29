@@ -6,9 +6,9 @@ point (rows past it are rewritten before any read) and a snapshot holds the slid
 (``cuda.markers.resume_points``: the second message, the last assistant and the last other message) and the prompt's
 end less one token (``entry_end``: a next turn re-renders the generation prompt's tail), which also keeps the exact
 prompt end with its last-row logits, so an exact repeat resumes with no prompt row at all and replies exactly as the
-original request did. Placement (resume in place, fork into a free slot, cold), GreedyDual-Size values and the
-chain ladder are ``prefixes``' own; this mixin supplies the owner surface it reads (``kept``, ``free``, ``used``,
-``clock``, ``keep``, ``depth``, ``_busy``, ``_grow``, ``_drop_kept`` ...) and the memory ledger: full caches and
+original request did. Placement (resume in place, fork into a free slot, cold), the lookup index, retention values
+and the chain ladder are ``prefixes``' own; this mixin supplies the owner surface it reads (``kept``, ``free``,
+``prefix_index``, ``keep``, ``depth``, ``_busy``, ``_grow``, ``_drop_kept`` ...) and the memory ledger: full caches and
 snapshots are charged to the engine's KV budget; a request that needs room first releases free slots' caches,
 then evicts the least valuable idle chains.
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from tensorfold.cuda.memory_gate import NoRoom
 from tensorfold.families.qwen4_exp.cuda import prefixes
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 from .ops import OP_ATTACH, OP_COPY, OP_DETACH, OP_DROP, OP_GROW, OP_RESTORE, OP_SNAP
 
@@ -56,8 +57,7 @@ class PrefixOwner:
         self.slots = [Slot(self, i) for i in range(engine.streams + engine.keep_slots)]
         self.free = list(reversed(self.slots))          # prefixes pops from the end
         self.kept: list = []
-        self.used: dict[int, int] = {}
-        self.clock = 0
+        self.prefix_index = PrefixIndex(halflife=engine.prefix_value_halflife)
         self.keep = 4 * max(1, engine.keep_slots)        # kept points (a prompt keeps up to four)
         self.depth = engine.block - 1
         self.host_tier = None
@@ -123,7 +123,6 @@ class PrefixOwner:
     def _drop_kept(self, st: Slot) -> None:
         self.kept = [k for k in self.kept if k[1] is not st]
         st.host_rows = None                              # prefix_host.held: no host rows are known to equal it
-        self.used.pop(id(st), None)
         self._sweep()
 
     def _quarantine(self, st: Slot) -> None:
@@ -256,12 +255,11 @@ class PrefixOwner:
     def _aligned(self, prompt, cached: int):
         """The longest kept chunk-boundary point at or below ``cached`` that prefixes ``prompt`` (its length and
         snapshot id), or (0, None)."""
-        best = (0, None)
-        for ids, _st, snap, _tail in self.kept:
-            n = len(ids)
-            if best[0] < n <= cached and n % self.e.prompt_rows == 0 and not snap.get("exact") and prompt[:n] == ids:
-                best = (n, snap["sid"])
-        return best
+        rows = self.e.prompt_rows
+        found = self.prefix_index.longest(prompt, [(k[0], k) for k in self.kept],
+                                          lambda k: len(k[0]) % rows == 0 and not k[2].get("exact"),
+                                          limit=cached, minimum=1)
+        return (0, None) if found is None else (len(found[0]), found[1][2]["sid"])
 
     def retire_slot(self, s) -> None:
         """A finished stream's slot: idle kept when it holds points, else free (its caches released)."""

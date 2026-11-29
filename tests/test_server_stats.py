@@ -22,6 +22,7 @@ from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import HI, app_for
 from tests.test_openai_compliance import exchange, frames, mac_server
 from tests.test_token_routes import MacApp
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 SECTIONS = {"object", "schema_version", "time", "server", "model", "limits", "load", "kv", "prefix_cache", "totals", "capacity_plan"}
 LOAD = {"requests_in_flight", "requests_running", "requests_waiting", "lanes", "held_for_memory",
@@ -308,7 +309,7 @@ class Decoder:
     def usage(self):
         return {"kv": {"budget_bytes": 1000, "held_bytes": 600, "active_bytes": 400, "usage_ratio": 0.4,
                        "bytes_per_token": 10, "free_tokens_estimate": 60},
-                "prefix_cache": {"entries": 3, "capacity": 8, "slots": 2, "tokens": 70},
+                "prefix_cache": {"entries": 3, "capacity": 8, "slots": 2, "tokens": 70, **PrefixIndex().record()},
                 "memory_waits": 5, "memory_stops": 1}
 
 
@@ -659,16 +660,18 @@ def test_a_replayed_stream_sums_its_queue_time():
     assert again.stats()["queue_s"] == 0.75 and again.on_fill is None      # a replay reports no progress
 
 
-def test_a_prefix_cache_use_publishes_a_new_sorted_list():
+def test_keeping_a_prefix_publishes_a_new_list():
+    """A /stats scrape on another thread reads ``kept`` whole: a store publishes a new list, never mutates it."""
     from tensorfold.families.qwen4_exp.cuda import prefixes
+    from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
     slot_a, slot_b = object(), object()
-    owner = SimpleNamespace(used={}, clock=0, kept=[([1, 2, 3], slot_a, None, None), ([1], slot_b, None, None)])
+    owner = SimpleNamespace(prefix_index=PrefixIndex(), keep=4, free=[], _busy=set,
+                            kept=[([1, 2, 3], slot_a, None, None)])
     before = owner.kept
-    owner.clock = 5
-    prefixes._use(owner, slot_b)
-    assert owner.kept is not before and before == [([1, 2, 3], slot_a, None, None), ([1], slot_b, None, None)]
-    assert [k[0] for k in owner.kept] == [[1, 2, 3], [1]]          # values 3 and 5+1, ascending
+    prefixes.remember(owner, [1], slot_b, None, None)
+    assert owner.kept is not before and before == [([1, 2, 3], slot_a, None, None)]
+    assert [k[0] for k in owner.kept] == [[1, 2, 3], [1]]
 
 
 def test_the_footprint_reader_is_resolved_once_and_never_loads_a_library_off_macos(monkeypatch):

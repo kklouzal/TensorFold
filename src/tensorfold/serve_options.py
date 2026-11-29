@@ -306,6 +306,12 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
             or history != "gpu" or getattr(args, "vram_experts", None) is not None):
         raise ValueError("--prefix-host-bytes requires Flash Next CUDA GGUF GPU histories, or Gemma 4 or DeepSeek-V4.1 "
                          "on eight V100s (--tp 8)")
+    halflife = getattr(args, "prefix_value_halflife", None)
+    if halflife is not None:
+        from tensorfold.families.qwen4_exp.cuda.prefix_index import checked_halflife
+        checked_halflife(halflife)
+        if not gemma_tp8:
+            raise ValueError("--prefix-value-halflife requires Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8)")
     persist_dir, persist_bytes = getattr(args, "kv_persist_dir", None), getattr(args, "kv_persist_max_bytes", None)
     if persist_bytes is not None and (persist_dir is None or type(persist_bytes) is not int
                                       or not 0 < persist_bytes <= sys.maxsize):

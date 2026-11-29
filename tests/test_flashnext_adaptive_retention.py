@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from tensorfold.families.qwen4_exp.cuda import prefixes
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 
 class Slot:
@@ -42,7 +43,7 @@ def owner(count):
     decoder.states = tuple(Slot(i) for i in range(count))
     decoder.free = list(decoder.states)
     decoder.streams, decoder.filling, decoder.held = {}, [], {}
-    decoder.kept, decoder.keep, decoder.used, decoder.clock, decoder.depth = [], 8, {}, 0, 3
+    decoder.kept, decoder.keep, decoder.prefix_index, decoder.depth = [], 8, PrefixIndex(), 3
     decoder._grow = lambda *_args, **_kwargs: True
     decoder._shrink = lambda state, **_kwargs: state.reset()
     return decoder

@@ -1,0 +1,289 @@
+"""Hash index and retention values for the automatic prefix cache's kept prompt points (``prefixes``).
+
+Lookup. A token sequence is keyed by its chained block hashes: blocks of ``BLOCK`` tokens, block j hashed to b_j and
+h_i = sum_{j<=i} b_j * M^(i-j) (mod 2^64, M odd), so h_i identifies the whole prefix through block i. A point of n
+tokens is keyed (n, h_{n//B}, its tail tokens past the last whole block). A prompt is hashed once (vectorized, cached
+by identity across a held request's retries: callers pass the same list), and a point is a candidate prefix of it when
+its block hash equals the prompt's at the same block and its tail tokens equal the prompt's there: one integer and at
+most B - 1 token comparisons per point, not a slice comparison of up to the point's whole length. The candidates are
+ordered longest first (ties: the caller's order, as the scans this replaced) and only the one a caller selects is
+compared token by token (``longest``): a hash collision is skipped and counted, never served.
+
+The index is derived from the owner's ``kept`` list and its host tier's entries on every lookup (identity-keyed key
+cache, no token work for points already seen), so every path that drops or rewrites kept points (eviction, a resume
+in place, a failed slot, a placement retirement, host restore/drop/load) is reflected without hooks; ``clear``
+empties it with the owner (placement retirement). Nothing here is persisted.
+
+Values. Each distinct point key is a node with a reuse count and last use (and ``refs``: forks copied from it). A
+kept point's retention value is saved_tokens x (1 + hits) x 0.5^((now - last_use) / halflife): ``hits`` decays with
+the same half-life and gains one per use (a resume, fork or host restore of the node or of a point extending it; a
+keep is a use with no hit; a newly kept point inherits its chain's previous point's count). ``clock`` is injectable for tests.
+
+Instrumentation (/stats ``prefix_cache``): admission lookup time (the index work of one placement: hashing, candidate
+matching, verification) over the last ``SAMPLES`` admissions, and points the VRAM cache evicted by value that a
+later prompt extends within ``REUSE_WINDOW`` seconds (whole-block granularity: the point's block hash; at most
+``EVICTED_CAP`` remembered).
+"""
+
+from __future__ import annotations
+
+import time
+from array import array
+from collections import OrderedDict
+
+import numpy as np
+
+BLOCK = 64                  # tokens per hashed block
+HALFLIFE = 120.0            # seconds: default value half-life (--prefix-value-halflife)
+REUSE_WINDOW = 60.0         # seconds: an evicted point a prompt extends within this counts as evicted-then-reused
+EVICTED_CAP = 4096          # evicted point hashes remembered
+SAMPLES = 1024              # admission lookup times kept for the percentiles
+
+_M = 0x9E3779B97F4A7C15                       # odd: invertible mod 2^64
+_M_INV = pow(_M, -1, 1 << 64)
+_MIX = np.uint64(0xBF58476D1CE4E5B9)
+# Fixed per-position block coefficients (odd), deterministic across processes and ranks.
+_R = (np.random.default_rng(0x7F4A7C15).integers(0, 1 << 63, size=BLOCK, dtype=np.uint64) << np.uint64(1)) | \
+    np.uint64(1)
+
+
+def chain(tokens, blocks: int) -> list[int]:
+    """h_1..h_blocks of ``tokens`` (whole blocks only)."""
+    if blocks <= 0:
+        return []
+    flat = np.frombuffer(array("q", tokens[:blocks * BLOCK]), dtype=np.int64).view(np.uint64)
+    with np.errstate(over="ignore"):
+        b = (flat.reshape(blocks, BLOCK) * _R).sum(axis=1, dtype=np.uint64)
+        b ^= b >> np.uint64(31)
+        b *= _MIX
+        b ^= b >> np.uint64(29)
+        down = _powers(_M_INV, blocks)
+        up = _powers(_M, blocks)
+        h = up * np.cumsum(b * down, dtype=np.uint64)
+    return h.tolist()
+
+
+def _powers(base: int, n: int) -> np.ndarray:
+    """base^0 .. base^(n-1) mod 2^64: a wrapping cumulative product."""
+    out = np.full(n, base, dtype=np.uint64)
+    out[0] = 1
+    with np.errstate(over="ignore"):
+        return np.cumprod(out, dtype=np.uint64)
+
+
+def key_of(tokens) -> tuple:
+    """(n, h_{n//B} or 0, tail tokens) of a whole sequence."""
+    n = len(tokens)
+    k = n // BLOCK
+    return n, chain(tokens, k)[-1] if k else 0, tuple(tokens[k * BLOCK:])
+
+
+def checked_halflife(value) -> float:
+    """``--prefix-value-halflife`` seconds (None: ``HALFLIFE``), a positive finite number."""
+    if value is None:
+        return HALFLIFE
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+        raise ValueError("--prefix-value-halflife must be a positive finite number of seconds")
+    return float(value)
+
+
+class Node:
+    __slots__ = ("hits", "last", "refs")
+
+    def __init__(self, now: float) -> None:
+        self.hits, self.last, self.refs = 0.0, now, 0
+
+
+class _Hashed:
+    """A prompt's block chain, computed once (held by reference so its identity stays valid)."""
+
+    __slots__ = ("tokens", "length", "chain")
+
+    def __init__(self, tokens) -> None:
+        self.tokens, self.length = tokens, len(tokens)
+        self.chain = chain(tokens, self.length // BLOCK)
+
+    def extends(self, key) -> bool:
+        """Whether a point keyed ``key`` may be a prefix of this prompt (hash equality; ``longest`` verifies)."""
+        n, h, tail = key
+        if n > self.length:
+            return False
+        k = n // BLOCK
+        if k and self.chain[k - 1] != h:
+            return False
+        return not tail or tuple(self.tokens[k * BLOCK:n]) == tail
+
+
+class PrefixIndex:
+    def __init__(self, *, halflife: float = HALFLIFE, clock=time.monotonic) -> None:
+        self.halflife = checked_halflife(halflife)
+        self.clock = clock
+        self._keys: dict[int, tuple] = {}             # id(sequence) -> (sequence, key)
+        self._prompts: OrderedDict = OrderedDict()   # id(prompt) -> _Hashed (a few recent prompts)
+        self.nodes: dict[tuple, Node] = {}
+        self._evicted: OrderedDict = OrderedDict()   # (blocks, hash) -> eviction time
+        self._ring = [0.0] * SAMPLES                 # admission lookup times (seconds), a ring
+        self._count = 0
+        self._pending = 0.0
+        self.evicted_reused = 0
+        self.collisions = 0
+
+    # ------------------------------------------------------------------------------------------ keys
+    def key(self, tokens) -> tuple:
+        held = self._keys.get(id(tokens))
+        if held is not None and held[0] is tokens:
+            return held[1]
+        start = time.perf_counter()
+        key = key_of(tokens)
+        self._pending += time.perf_counter() - start
+        self._keys[id(tokens)] = (tokens, key)
+        return key
+
+    def _prompt(self, prompt) -> _Hashed:
+        hashed = self._prompts.get(id(prompt))
+        if hashed is not None and hashed.tokens is prompt and hashed.length == len(prompt):
+            self._prompts.move_to_end(id(prompt))
+            return hashed
+        hashed = _Hashed(prompt)
+        self._prompts[id(prompt)] = hashed
+        while len(self._prompts) > 8:
+            self._prompts.popitem(last=False)
+        return hashed
+
+    def prune(self, live) -> None:
+        """Forget keys and nodes of sequences not in ``live`` (every live sequence; after each placement, so the key
+        cache never holds a dropped point's token list)."""
+        live = list(live)
+        keys = {self.key(seq) for seq in live}         # every live sequence's key is now cached
+        ids = {id(seq) for seq in live}
+        if len(self._keys) > len(ids):
+            self._keys = {i: held for i, held in self._keys.items() if i in ids}
+        if any(k not in keys for k in self.nodes):
+            self.nodes = {k: node for k, node in self.nodes.items() if k in keys}
+
+    def clear(self) -> None:
+        self._keys.clear()
+        self._prompts.clear()
+        self.nodes.clear()
+
+    # ------------------------------------------------------------------------------------------ lookup
+    def longest(self, prompt, items, accept=None, *, limit=None, minimum=0, prefer=None):
+        """The (ids, payload) of ``items`` (in tie order) whose ids is the longest prefix of ``prompt`` with
+        ``minimum <= len(ids) <= limit`` (default: shorter than the prompt) that ``accept(payload)`` takes, verified
+        token by token, or None. ``prefer(payload)`` true orders a payload first among equal lengths."""
+        start = time.perf_counter()
+        hashed = self._prompt(prompt)
+        top = len(prompt) - 1 if limit is None else limit
+        found = []
+        for order, (ids, payload) in enumerate(items):
+            n = len(ids)
+            if minimum <= n <= top and hashed.extends(self.key(ids)):
+                found.append((-n, 0 if prefer is None or prefer(payload) else 1, order, ids, payload))
+        found.sort(key=lambda c: c[:3])
+        chosen = None
+        for neg, _p, _o, ids, payload in found:
+            if accept is not None and not accept(payload):
+                continue
+            if prompt[:-neg] != ids:
+                self.collisions += 1
+                continue
+            chosen = (ids, payload)
+            break
+        self._pending += time.perf_counter() - start
+        return chosen
+
+    def admitted(self) -> None:
+        """One admission's lookup is done: record its index time."""
+        self._ring[self._count % SAMPLES] = self._pending
+        self._count += 1
+        self._pending = 0.0
+
+    # ------------------------------------------------------------------------------------------ values
+    def _decay(self, age: float) -> float:
+        return 0.5 ** (max(0.0, age) / self.halflife)
+
+    def node(self, ids) -> Node:
+        key = self.key(ids)
+        node = self.nodes.get(key)
+        if node is None:
+            node = self.nodes[key] = Node(self.clock())
+        return node
+
+    def kept(self, ids, previous=None) -> None:
+        """A point was kept: a use without a hit. A point extending ``previous`` (its chain's next shorter point)
+        inherits that point's decayed reuse count when larger: a continuation of a reused conversation is as likely
+        reused as the point it continued (its newest message start then outlives the older turns' points)."""
+        node, now = self.node(ids), self.clock()
+        node.hits *= self._decay(now - node.last)
+        node.last = now
+        if previous is not None:
+            before = self.nodes.get(self.key(previous))
+            if before is not None:
+                node.hits = max(node.hits, before.hits * self._decay(now - before.last))
+
+    def hit(self, ids, *, fork: bool = False) -> None:
+        """A prompt reused the point (``fork``: copied it into another slot): a hit on its node and on every node it
+        extends (the reuse went through them: a conversation's system block gains with each of its turns). Prefix
+        nodes are matched by hash alone (a collision misattributes a hit, never a served state)."""
+        start = time.perf_counter()
+        node, now = self.node(ids), self.clock()
+        if fork:
+            node.refs += 1
+        path = self._prompt(ids)
+        for key, other in self.nodes.items():
+            if other is node or key[0] < len(ids) and path.extends(key):
+                other.hits = other.hits * self._decay(now - other.last) + 1.0
+                other.last = now
+        self._pending += time.perf_counter() - start
+
+    def refs(self, ids) -> int:
+        node = self.nodes.get(self.key(ids))
+        return 0 if node is None else node.refs
+
+    def weight(self, ids) -> float:
+        """(1 + hits) x decay(now - last use): a point's value per token it saves."""
+        node = self.nodes.get(self.key(ids))
+        if node is None:
+            return 0.0
+        d = self._decay(self.clock() - node.last)
+        return (1.0 + node.hits) * d
+
+    # ------------------------------------------------------------------------------------------ instrumentation
+    def evicted(self, ids) -> None:
+        """The VRAM cache dropped this point by value (whole-block key; shorter points are not tracked)."""
+        n, h, _tail = self.key(ids)
+        k = n // BLOCK
+        if not k:
+            return
+        self._evicted.pop((k, h), None)
+        self._evicted[(k, h)] = self.clock()
+        while len(self._evicted) > EVICTED_CAP:
+            self._evicted.popitem(last=False)
+
+    def note_reuse(self, prompt) -> None:
+        """Count remembered evictions this prompt extends (within ``REUSE_WINDOW``); each counts once."""
+        if not self._evicted:
+            return
+        start = time.perf_counter()
+        now = self.clock()
+        while self._evicted:
+            first = next(iter(self._evicted.values()))
+            if now - first <= REUSE_WINDOW:
+                break
+            self._evicted.popitem(last=False)
+        chain_ = self._prompt(prompt).chain
+        for k, h in [kh for kh in self._evicted if kh[0] <= len(chain_) and chain_[kh[0] - 1] == kh[1]]:
+            del self._evicted[(k, h)]
+            self.evicted_reused += 1
+        self._pending += time.perf_counter() - start
+
+    def record(self) -> dict:
+        """/stats fields (read on another thread: one list slice of the ring)."""
+        count = self._count
+        samples = sorted(self._ring[:min(count, SAMPLES)])
+
+        def pct(q):
+            return None if not samples else round(samples[min(len(samples) - 1, int(q * len(samples)))] * 1e6, 1)
+
+        return {"lookup_us_p50": pct(0.5), "lookup_us_p99": pct(0.99), "lookup_samples": count,
+                "evicted_reused": self.evicted_reused, "index_collisions": self.collisions}

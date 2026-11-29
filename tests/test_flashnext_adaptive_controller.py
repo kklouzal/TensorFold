@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 
 def controller(slots=40, rows=32, proposals=3):
@@ -582,7 +583,7 @@ def test_request_lifecycle_keeps_enabled_zero_proposal_mtp_warm_only_until_retir
     decoder.controller.boundary()
     decoder.points = decoder.vision = decoder._draft_map = None
     decoder.streams, decoder.filling, decoder.fills, decoder.passed = {}, [], {}, {}
-    decoder.keep, decoder.used, decoder.clock = 0, {}, 0
+    decoder.keep, decoder.prefix_index = 0, PrefixIndex()
     decoder.buf.rows, decoder.buf.streams = 6, torch.zeros((6, 1))
     decoder.pbuf.rows, decoder.pbuf.streams = 2, torch.zeros((2, 1))
     decoder.mbuf = SimpleNamespace(h=torch.zeros((6, 1), dtype=torch.float16), rows=6)

@@ -1,0 +1,336 @@
+"""prefix_index: the hash index selects exactly what the linear scans it replaced selected (a differential test against
+those scans, kept here as the oracle), never serves a hash collision, and its values, instrumentation and flag."""
+
+import random
+from types import SimpleNamespace
+
+import pytest
+
+from tensorfold.families.deepseek_v4.cuda import prefix as ds41
+from tensorfold.families.gemma4.sm70 import prefix as gemma
+from tensorfold.families.gemma4.sm70 import prefix_host as gemma_host
+from tensorfold.families.qwen4_exp.cuda import prefix_host as qwen_host
+from tensorfold.families.qwen4_exp.cuda import prefix_index, prefixes
+from tensorfold.families.qwen4_exp.cuda.prefix_index import BLOCK, PrefixIndex, checked_halflife
+
+_UNSCOPED = prefixes._UNSCOPED
+
+
+# ----------------------------------------------------------------------------------- oracle: the replaced scans
+def old_best(kept, prompt, busy=(), *, principal=_UNSCOPED, extent=None):
+    if principal is not _UNSCOPED:
+        kept = (entry for entry in kept if "prefix_principal" in entry[2] and entry[2]["prefix_principal"] == principal)
+    return max((k for k in kept if id(k[1]) not in busy and len(k[0]) < len(prompt)
+                and prompt[:len(k[0])] == k[0] and (extent is None or prefixes.fits(k[1], extent))),
+               key=lambda k: len(k[0]), default=None)
+
+
+def old_reach(kept, entry, prompt):
+    snap, n = entry[2], len(entry[0])
+    end = snap.get("prompt_end")
+    if end is not None and len(prompt) == n + 1 and prompt[-1] == end["token"]:
+        return n + 1
+    if ds41.state_at(snap) == n:
+        return n
+    if ds41.state_at(snap) == n + 1 < len(prompt) and snap.get("next") == prompt[n]:
+        return n + 1
+    return max((len(k[0]) for k in kept if len(k[0]) <= n and ds41.state_at(k[2]) == len(k[0])
+                and prompt[:len(k[0])] == k[0]), default=0)
+
+
+def old_aligned_ds41(kept, prompt, cached):
+    aligned, sid = 0, None
+    for ids, _st, snap, _tail in kept:
+        n = len(ids)
+        if aligned < n <= cached and ds41.state_at(snap) == n and prompt[:n] == ids:
+            aligned, sid = n, snap["sid"]
+    return aligned, sid
+
+
+def old_aligned_gemma(kept, prompt, cached, rows):
+    best = (0, None)
+    for ids, _st, snap, _tail in kept:
+        n = len(ids)
+        if best[0] < n <= cached and n % rows == 0 and not snap.get("exact") and prompt[:n] == ids:
+            best = (n, snap["sid"])
+    return best
+
+
+def old_host_gemma(entries, prompt, principal):
+    found, length = None, 0
+    for entry in entries:
+        if entry["principal"] != principal:
+            continue
+        for index, (ids, meta) in enumerate(entry["points"]):
+            n = len(ids)
+            if meta["exact"] and not (len(prompt) == n + 1 and prompt[-1] == meta["prompt_end"]["token"]):
+                continue
+            if length < n < len(prompt) and prompt[n - 1] == ids[-1] and prompt[:n] == ids:
+                found, length = (entry, index), n
+    return found
+
+
+def old_host_ds41(entries, prompt, principal):
+    found, length = None, 0
+    for entry in entries:
+        if entry["principal"] != principal:
+            continue
+        for index, (ids, meta) in enumerate(entry["points"]):
+            n = len(ids)
+            if meta["exact"] and (len(prompt) <= n or prompt[n] != meta["prompt_end"]["token"]):
+                continue
+            if length < n < len(prompt) and prompt[n - 1] == ids[-1] and prompt[:n] == ids:
+                found, length = (entry, index), n
+    return found
+
+
+def old_host_qwen(entries, prompt, principal):
+    found, length = None, 0
+    for entry in entries:
+        if entry["principal"] != principal:
+            continue
+        for index, (ids, _snap, _tail) in enumerate(entry["points"]):
+            n = len(ids)
+            if length < n < len(prompt) and prompt[n - 1] == ids[-1] and prompt[0] == ids[0] and prompt[:n] == ids:
+                found, length = (entry, index), n
+    return found
+
+
+# ----------------------------------------------------------------------------------- randomized corpora
+class Slot:
+    def __init__(self, limit):
+        self.limit = limit
+
+
+def corpus(rng):
+    """Shared preambles, multi-turn chains (several points per slot), exact ends (demoted or not), next-extensions,
+    principals and host entries, over a three-token alphabet so prompts share long prefixes."""
+    preambles = [[rng.randrange(1, 4) for _ in range(rng.randrange(1, 3 * BLOCK))] for _ in range(3)]
+    slots = [Slot(rng.choice((10**9, 400, 900))) for _ in range(5)]
+    kept, convs, sid = [], [], 0
+    for _ in range(rng.randrange(1, 14)):
+        conv = list(rng.choice(preambles))
+        for _turn in range(rng.randrange(1, 4)):
+            conv += [rng.randrange(1, 4) for _ in range(rng.randrange(1, 2 * BLOCK))]
+            convs.append(list(conv))
+        slot = rng.choice(slots)
+        principal = rng.choice((_UNSCOPED, None, "a"))
+        for c in convs[-3:]:
+            cut = rng.randrange(1, len(c) + 1)
+            ids = c[:cut]
+            snap = {"sid": sid, "pos": cut}
+            sid += 1
+            kind = rng.random()
+            if kind < 0.25:                                   # an exact end (its prompt one token past it)
+                end = {"token": rng.randrange(1, 4), "state": {"sid": sid}}
+                snap.update(exact=True, at=cut + 1, next=end["token"], prompt_end=end)
+            elif kind < 0.4:                                  # an exact end resumed without its end: demoted
+                snap.update(at=cut + 1, next=rng.randrange(1, 4))
+            elif kind < 0.5:                                  # a Gemma aligned point
+                snap["pos"] = cut
+            if principal is not _UNSCOPED:
+                snap["prefix_principal"] = principal
+            kept.append((ids, slot, snap, None))
+    host = []
+    for h in range(rng.randrange(0, 5)):
+        points = []
+        for c in rng.sample(convs, min(len(convs), rng.randrange(1, 4))):
+            ids = c[:rng.randrange(1, len(c) + 1)]
+            exact = rng.random() < 0.3
+            meta = {"exact": exact, "prompt_end": {"token": rng.randrange(1, 4)} if exact else None, "pos": len(ids)}
+            points.append((ids, meta))
+        host.append({"hid": h, "principal": rng.choice((None, "a")), "points": points})
+    return preambles, convs, slots, kept, host
+
+
+def prompts(rng, preambles, convs):
+    out = []
+    for _ in range(12):
+        base = list(rng.choice(convs + preambles))
+        cut = rng.randrange(0, len(base) + 1)
+        tail = [rng.randrange(1, 4) for _ in range(rng.randrange(0, BLOCK + 3))]
+        out.append(base[:cut] + tail if rng.random() < 0.8 else tail or [1])
+    return out
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_the_index_selects_what_the_linear_scans_selected(seed):
+    rng = random.Random(seed)
+    preambles, convs, slots, kept, host = corpus(rng)
+    index = PrefixIndex()
+    owner = SimpleNamespace(kept=kept, prefix_index=index)
+    owner._at_length = lambda prompt, limit: ds41.PrefixOwner._at_length(owner, prompt, limit)
+    owner.e = SimpleNamespace(prompt_rows=rng.choice((1, 16, 64)))
+    tier = SimpleNamespace(entries=host)
+    tier._points = lambda principal: gemma_host.HostTier._points(tier, principal)
+    qwen = SimpleNamespace(entries=[{**e, "points": [(ids, None, None) for ids, _m in e["points"]]} for e in host],
+                           counters={"lookups": 0})
+    for prompt in prompts(rng, preambles, convs):
+        busy = {id(s) for s in slots if rng.random() < 0.3}
+        extent = rng.choice((None, 300, 800))
+        for principal in (_UNSCOPED, None, "a"):
+            want = old_best(kept, prompt, busy, principal=principal, extent=extent)
+            assert prefixes._best(owner, prompt, busy, principal=principal, extent=extent) is want
+        best = old_best(kept, prompt)
+        if best is not None:
+            assert ds41.PrefixOwner.prefix_reach(owner, best, prompt) == old_reach(kept, best, prompt)
+        cached = rng.randrange(0, len(prompt) + 1)
+        below = ds41.PrefixOwner._at_length(owner, prompt, cached)
+        assert ((0, None) if below is None else (len(below[0]), below[2]["sid"])) == \
+            old_aligned_ds41(kept, prompt, cached)
+        assert gemma.PrefixOwner._aligned(owner, prompt, cached) == \
+            old_aligned_gemma(kept, prompt, cached, owner.e.prompt_rows)
+        for principal in (None, "a"):
+            assert gemma_host.HostTier.best(tier, prompt, principal, index) == old_host_gemma(host, prompt, principal)
+            assert ds41.HostTier.best(tier, prompt, principal, index) == old_host_ds41(host, prompt, principal)
+            got = qwen_host.HostPrefixTier.best(qwen, prompt, principal, index)
+            want = old_host_qwen(qwen.entries, prompt, principal)
+            assert got == want
+
+
+def test_a_hash_collision_is_verified_away_and_counted(monkeypatch):
+    """Every block hashes alike: a point whose tokens differ from the prompt's matches by hash, is compared token by
+    token once, skipped, and the true (shorter) prefix is served."""
+    monkeypatch.setattr(prefix_index, "chain", lambda tokens, blocks: [0] * blocks)
+    index = PrefixIndex()
+    slot = Slot(10**9)
+    prompt = [1] * (2 * BLOCK) + [2] * 10
+    impostor = ([3] * (2 * BLOCK), slot, {}, None)           # same length, same (forced) hash, other tokens
+    true = ([1] * BLOCK, slot, {}, None)
+    owner = SimpleNamespace(kept=[impostor, true], prefix_index=index)
+    assert prefixes._best(owner, prompt) is true
+    assert index.collisions == 1 and index.record()["index_collisions"] == 1
+
+
+def test_a_held_retry_hashes_its_prompt_once(monkeypatch):
+    calls = []
+    real = prefix_index.chain
+    monkeypatch.setattr(prefix_index, "chain", lambda tokens, blocks: calls.append(blocks) or real(tokens, blocks))
+    index = PrefixIndex()
+    prompt = list(range(10 * BLOCK))
+    owner = SimpleNamespace(kept=[(prompt[:3 * BLOCK], Slot(10**9), {}, None)], prefix_index=index)
+    for _ in range(5):
+        assert prefixes._best(owner, prompt) is owner.kept[0]
+    assert calls.count(10) == 1 and calls.count(3) == 1       # the prompt once, the point once
+
+
+# ----------------------------------------------------------------------------------- values
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_value_weight_decays_by_the_half_life_and_hits_go_through_prefixes():
+    clock = Clock()
+    index = PrefixIndex(halflife=10, clock=clock)
+    root, turn = list(range(100)), list(range(300))
+    index.kept(root)
+    index.kept(turn, root)
+    assert index.weight(root) == index.weight(turn) == 1.0
+    index.hit(turn)                                           # a resume of the turn reused its system block too
+    assert index.weight(root) == index.weight(turn) == 2.0
+    clock.now = 10.0
+    assert index.weight(turn) == pytest.approx(1.0)           # (1 + 1) * 0.5
+    later = list(range(400))
+    index.kept(later, turn)                                   # inherits its chain's decayed reuse count
+    assert index.weight(later) == pytest.approx(1.5)         # 1 + 1 * 0.5, used now
+    assert index.refs(turn) == 0
+    index.hit(turn, fork=True)
+    assert index.refs(turn) == 1 and index.refs(root) == 0
+
+
+@pytest.mark.parametrize("bad", [0, -1, float("inf"), float("nan"), True, "120"])
+def test_the_half_life_must_be_a_positive_finite_number(bad):
+    with pytest.raises(ValueError, match="prefix-value-halflife"):
+        checked_halflife(bad)
+    assert checked_halflife(None) == prefix_index.HALFLIFE and checked_halflife(30) == 30.0
+
+
+class Owner:
+    """The decoder surface prefixes reads (as test_flashnext_prefix_retention's), with an injected value clock."""
+
+    class Slot:
+        limit = 10**9
+        slot_generation = 0
+        compact_indexer = None
+
+        def begin_sequence_generation(self):
+            self.slot_generation += 1
+
+        def copy_prefix(self, source, pos, mtp_len):
+            self.copied = (source, pos)
+
+    def __init__(self, slots=4, keep=8):
+        self.clock = Clock()
+        self.free = [self.Slot() for _ in range(slots)]
+        self.kept, self.keep, self.depth = [], keep, 3
+        self.prefix_index = PrefixIndex(clock=self.clock)
+        self.busy = set()
+        self.host_tier, self.prefix_counters = None, dict.fromkeys(prefixes.COUNTERS, 0)
+
+    def _busy(self):
+        return set(self.busy)
+
+    def _drop_kept(self, st):
+        self.kept = [k for k in self.kept if k[1] is not st]
+
+    def _grow(self, st, rows, *, protect=None):
+        return True
+
+
+def serve(owner, prompt):
+    st, _, cached = prefixes.slot_for(owner, prompt, True)
+    if len(prompt) - 1 > cached:
+        prefixes.remember(owner, list(prompt[:-1]), st, {"pos": len(prompt) - 1, "mtp_len": len(prompt) - 2}, None)
+    if not any(k[1] is st for k in owner.kept) and all(f is not st for f in owner.free):
+        owner.free.append(st)
+    return st, cached
+
+
+def test_a_canonical_home_is_forked_rather_than_resumed_in_place():
+    """Two forks copied the shared preamble: it is a canonical home, so a third prompt extending it copies it into
+    a free slot instead of rewriting the home's slot, and the home stays a ladder's non-spare point."""
+    owner = Owner(slots=4)
+    preamble = list(range(1000))
+    home, _ = serve(owner, preamble + [1])
+    for i in range(2):                                        # the home's own chain is longer: these fork
+        owner.kept.append((preamble + [5000 + i] * 10, home, {"pos": 1010, "mtp_len": 1009}, None))
+        st, cached = serve(owner, preamble + [7000 + i] * 20)
+        assert st is not home and cached == 1000
+        owner.kept = [k for k in owner.kept if not (k[1] is home and len(k[0]) > 1000)]
+    assert owner.prefix_index.refs(preamble) == 2
+    st, cached = serve(owner, preamble + [9] * 30)            # nothing longer on the home: still a fork
+    assert st is not home and cached == 1000 and st.copied == (home, 1000)
+
+
+def test_an_idle_chain_held_elsewhere_or_in_host_costs_less_to_evict():
+    owner = Owner(slots=2)
+    a, _ = serve(owner, list(range(500)))
+    b, _ = serve(owner, list(range(10_000, 10_400)))
+    assert prefixes._idle(owner, set())[1] is b               # 399 tokens against 499
+    owner.host_tier = SimpleNamespace(entries=[{"points": [(list(range(499)),)]}])
+    assert prefixes._idle(owner, set())[1] is a               # a's point is also in host RAM: half its cost
+
+
+# ----------------------------------------------------------------------------------- instrumentation
+def test_lookup_times_and_evicted_then_reused_points_are_recorded():
+    owner = Owner(slots=1)
+    first = list(range(3 * BLOCK))
+    serve(owner, first + [1])
+    record = prefixes.usage(owner, owner.kept)
+    assert record["lookup_samples"] == 1 and record["lookup_us_p50"] >= 0 and record["evicted_reused"] == 0
+    owner.free.append(prefixes.evict(owner, None))            # the point goes by value
+    owner.clock.now = 30.0
+    serve(owner, first + [2, 3])                              # extends it within 60 s: counted once
+    serve(owner, first + [2, 4])
+    assert prefixes.usage(owner, owner.kept)["evicted_reused"] == 1
+    other = list(range(5000, 5000 + 2 * BLOCK))
+    owner.prefix_index.evicted(other)
+    owner.clock.now = 200.0                                   # past the window: not counted
+    serve(owner, other + [1, 2])
+    record = prefixes.usage(owner, owner.kept)
+    assert record["evicted_reused"] == 1 and record["lookup_samples"] == 4
+    assert record["lookup_us_p99"] >= record["lookup_us_p50"]

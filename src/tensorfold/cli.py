@@ -470,6 +470,8 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         options["kv_short_window"] = args.kv_short_window
     if getattr(args, "prefix_host_bytes", None) is not None:
         options["prefix_host_bytes"] = args.prefix_host_bytes
+    if getattr(args, "prefix_value_halflife", None) is not None:
+        options["prefix_value_halflife"] = args.prefix_value_halflife
     for name in ("kv_persist_dir", "kv_persist_max_bytes"):
         if (value := getattr(args, name, None)) is not None:
             options[name] = value

@@ -67,6 +67,7 @@ class Gemma4SM70Engine:
                  drafter_bits: int = 8, depth: int | None = None, no_drafts: bool = False, streams: int = 1,
                  eos_token_ids=None, chat_template_file=None, chat_template_name=None, graphs: bool = True,
                  keep_slots: int | None = None, prefix_host_bytes: int | None = None,
+                 prefix_value_halflife: float | None = None,
                  queue_timeout_s: float | None = None, kv_format: str = "fp16") -> None:
         import torch
 
@@ -104,6 +105,8 @@ class Gemma4SM70Engine:
         # identical blocks).
         if prefix_host_bytes is not None and (type(prefix_host_bytes) is not int or prefix_host_bytes < 0):
             raise ValueError("prefix_host_bytes must be a nonnegative byte count")
+        from tensorfold.families.qwen4_exp.cuda.prefix_index import checked_halflife
+        self.prefix_value_halflife = checked_halflife(prefix_value_halflife)     # prefix retention (rank 0 decides)
         # Per rank, a power of two (pinned_slab_bytes: the pinned allocator rounds up to one, so this is the bytes
         # actually pinned) of at least one 2 MiB block.
         from tensorfold.families.qwen4_exp.cuda.prefix_host import default_bytes, pin_agreed, pinned_slab_bytes

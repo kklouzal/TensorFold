@@ -334,6 +334,9 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="Flash Next GGUF GPU histories with --parallel P above --kv-full-windows N: the "
                             "prompt-plus-reply window of the other P-N resident slots (auto: the largest that fits); "
                             "requests longer than it wait for a full window")
+    speed.add_argument("--prefix-value-halflife", type=float, default=None, metavar="SECONDS",
+                       help="Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8): half-life of a kept prompt point's "
+                            "retention value (tokens saved x decayed reuse count x recency; default 120)")
     speed.add_argument("--prefix-host-bytes", type=int, default=None, metavar="BYTES",
                        help="Flash Next concurrent SM70 unique TP8 GPU histories, or Gemma 4 on eight V100s (--tp 8): "
                             "pinned host RAM (all ranks together) "

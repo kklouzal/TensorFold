@@ -8,6 +8,7 @@ import pytest
 from tests.test_flashnext_prefix_copy import slot as state_slot
 
 from tests.test_cuda_geometry import allocations  # noqa: F401  (fixture: fake triton, so the module imports)
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 pytestmark = pytest.mark.torch
 
@@ -15,7 +16,7 @@ pytestmark = pytest.mark.torch
 def decoder(module, free, kept, keep=8):
     dec = module.MultiDecoder.__new__(module.MultiDecoder)
     dec.streams, dec.free, dec.kept, dec.keep = {}, list(free), list(kept), keep
-    dec.used, dec.clock = {}, 0
+    dec.prefix_index = PrefixIndex()
     dec.filling, dec.fills = [], {}
     dec.solo = None
     return dec

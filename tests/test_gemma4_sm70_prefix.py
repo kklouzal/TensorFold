@@ -16,6 +16,7 @@ SNAP = 1000           # ledger bytes per snapshot
 class FakeEngine:
     def __init__(self, budget, streams=1, keep_slots=2):
         self.streams, self.keep_slots, self.block, self.budget = streams, keep_slots, 3, budget
+        self.prefix_value_halflife = 120.0
         self.prompt_rows = 1024
         self.target = SimpleNamespace(alloc=1 << 20, pool=SimpleNamespace(snapshot_bytes=lambda: SNAP))
         self.head = None
@@ -254,7 +255,7 @@ def test_host_record_feeds_the_metrics_families():
 def test_host_tier_keeps_one_copy_per_conversation(monkeypatch):
     # Two conversations alternate through one VRAM chain: each turn restores the other's host entry with its
     # shorter points (the system block stays resumable and is spilled again with the chain); the entry left behind
-    # holds only an older request's exact end and is worth least.
+    # holds only an older request's exact end and is stale (evicted first).
     from tensorfold.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     e = FakeEngine(budget=6144 * TOKEN + 8 * SNAP)            # one conversation at a time in VRAM
@@ -270,11 +271,11 @@ def test_host_tier_keeps_one_copy_per_conversation(monkeypatch):
                 assert s.cached >= 1024 * (turn + 1) - 1024, (turn, c, s.cached)
             fill(o, s)
             finish(o, s)
-    live = [x for x in tier.entries if x["value"] > 0]
+    live = [x for x in tier.entries if not x["stale"]]
     assert len(live) <= 2                                    # one valued copy per conversation, not one per turn
     held = [ids for y in live for ids, _ in y["points"]] + [k[0] for k in o.kept]
     for x in tier.entries:                                   # the rest hold only older requests' exact ends
-        if x["value"] == 0:
+        if x["stale"]:
             assert all(ids in held for ids, m in x["points"] if not m["exact"])
     edit = stream(hist["a"][:1100] + [5] * 700)              # an edit after a's system block: resumes at it
     o.place(edit, 2048, True)
@@ -341,6 +342,7 @@ def test_gemma_conversation_turns_share_host_rows_and_restore_them_byte_exact(mo
     from tensorfold.families.gemma4.sm70 import engine, prefix_host
     assert engine._to_slab is prefix_host._to_slab        # bound before the stub: the engine's slab copies stay real
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
+    from tensorfold.families.qwen4_exp.cuda import prefixes
     e = SlabEngine(budget=3 * 4096 * 12 + 16 * SNAP, keep_slots=1)
     e.head = None
     o = Owner(e, points=lambda ids: [1100], host=64 << 20)
@@ -349,13 +351,20 @@ def test_gemma_conversation_turns_share_host_rows_and_restore_them_byte_exact(mo
     hist = list(range(1100))
     expect = {}
     for turn in range(3):
-        hist = hist + [turn + 1] * 1000
+        hist = hist + [turn + 1] * 900                 # every row within the fake caches' 4,096
         s = stream(hist)
         o.place(s, len(s.prompt) + 16, True)
         fill(o, s)
         expect[turn] = e.target.pool.full[s.slot][:, :, :len(hist)].clone()
+        conversation = s.st
         finish(o, s)
-        other = stream([7 + turn] * 1500)              # evicts the conversation: spilled to host
+        # the conversation's chain is evicted (spilled to host), as _room does once it is worth least
+        victim = prefixes.evict(o, None, where=lambda st: st is conversation)
+        assert victim is conversation
+        o._sweep()
+        o.free.append(victim)
+        o._release(victim)
+        other = stream([7 + turn] * 1500)              # other rows into the slots
         o.place(other, 2048, True)
         fill(o, other)
         finish(o, other)
@@ -363,7 +372,6 @@ def test_gemma_conversation_turns_share_host_rows_and_restore_them_byte_exact(mo
     assert tier.counters["shared_bytes"] >= 4 * 1024 * e.token_bytes
     copied = {id(x["extent"]): x["extent"] for x in tier.entries}
     assert all(x["first"] < x["end"] for x in copied.values())
-    from tensorfold.families.qwen4_exp.cuda import prefixes
     while (victim := prefixes.evict(o, None)) is not None:     # every idle chain to host, as _room does
         o._sweep()
         o.free.append(victim)

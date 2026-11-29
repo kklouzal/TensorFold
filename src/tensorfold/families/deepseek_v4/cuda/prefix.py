@@ -38,11 +38,10 @@ equal). A next turn resumed at the previous prompt's exact end or reply end comp
 cold prefill would: equal up to the reductions' rounding, gated by tools/quality_eval cachecheck compare (cached vs
 cold NLL). An exact repeat computes no prompt row at all (its reply is the cold reply).
 
-Retention (``prefixes``' GreedyDual with this lane's hooks): the points a chain's latest request kept and every point
-another slot forked from (a shared preamble) are ``prefix_protected``: never a ladder's spare and worth all their
-tokens, so a conversation's newest points and the preambles other conversations reuse outlive older history points;
-``prefix_reach`` lets the host tier compare against where a VRAM point actually resumes (an exact end a prompt does
-not continue reaches only the point below it).
+Retention: ``prefixes``' index node values (tokens saved x decayed reuse x recency, ``--prefix-value-halflife``;
+a point two or more forks copied from, a shared preamble, is a canonical home: never a ladder's spare and worth all
+its tokens; docs/deepseek-v41-prefix-cache.md). ``prefix_reach`` lets the host tier compare against where a VRAM point
+actually resumes (an exact end a prompt does not continue reaches only the point below it).
 
 Ranks: rank 0's owner decides and announces the Gemma ``ops`` codes; every rank runs ``SlotState`` on its own
 tensors in announcement order (identical shapes and page ids, so snapshot ids and slab offsets are rank-replicated).
@@ -59,6 +58,7 @@ from tensorfold.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_H
                                                  OP_SNAP)
 from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 from .kernels.kv_pack import I_ROW
 from .target import BLOCK
@@ -298,8 +298,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.slots = [Slot(self, i) for i in range(engine.streams + engine.keep_slots)]
         self.free = list(reversed(self.slots))          # prefixes pops from the end
         self.kept: list = []
-        self.used: dict[int, int] = {}
-        self.clock = 0
+        self.prefix_index = PrefixIndex(halflife=engine.prefix_value_halflife)
         self.keep = kept_points(engine.keep_slots)      # kept points (a prompt: its splits and its end)
         self.depth = 0                                   # no drafter rows past the prompt
         self.prefix_counters = dict.fromkeys(prefixes.COUNTERS, 0)
@@ -308,9 +307,6 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.snap_bytes = engine.snap_bytes
         self.snap_ids: set[int] = set()
         self.next_snap = 0
-        self.turns = 0                                   # requests placed (``Slot.turn``: a chain's latest)
-        self.turn_of: dict[int, int] = {}                # snapshot id -> the request (turn) that kept it
-        self.shared: set[int] = set()                    # snapshot ids of points another slot forked from
         self._extent = 0
         self._counted = None
         self.host_tier = HostTier(self, engine.host_per_rank) if engine.host_per_rank else None
@@ -374,12 +370,12 @@ class PrefixOwner(_gemma.PrefixOwner):
             else:
                 slot.host_rows = None
         self.free[:] = reversed(self.slots)
-        self.used.clear()
+        self.prefix_index.clear()
         self._counted = None
         self._extent = 0
         if self.host_tier is not None:
             self.host_tier.retire_placement_prefixes()
-        if self.held or self.snap_ids or self.turn_of:
+        if self.held or self.snap_ids or self.prefix_index.nodes:
             raise RuntimeError("DeepSeek placement retirement did not release the GPU prefix ledger")
 
     def _cap(self, rows: int) -> int:
@@ -387,8 +383,6 @@ class PrefixOwner(_gemma.PrefixOwner):
 
     def place(self, s, capacity: int, reuse: bool) -> None:
         super().place(s, capacity, reuse)
-        self.turns += 1
-        s.st.turn = self.turns                           # the points this request keeps: its chain's latest
         if not reuse:
             s.bounds = self._splits(s)
 
@@ -403,28 +397,12 @@ class PrefixOwner(_gemma.PrefixOwner):
         s.bounds = self._splits(s)
         return list(s.bounds)
 
-    # ---- retention hooks (``prefixes``)
-    def _snapshot(self, st, pos: int):
-        sid = super()._snapshot(st, pos)
-        if sid is not None:
-            self.turn_of[sid] = getattr(st, "turn", 0)
-        return sid
-
-    def _sweep(self) -> None:
-        super()._sweep()
-        for sid in [sid for sid in self.turn_of if sid not in self.snap_ids]:
-            del self.turn_of[sid]
-        self.shared &= self.snap_ids
-
-    def prefix_protected(self, entry) -> bool:
-        """Whether ``entry`` is a point another conversation forked from (a shared preamble: its value is every
-        conversation that starts with it, not one chain's recency) or one of the points its chain's latest request
-        kept (a host restore's snapshots carry no request: older)."""
-        if entry[2]["sid"] in self.shared:
-            return True
-        turn = self.turn_of.get(entry[2]["sid"])
-        return turn is not None and turn == max(self.turn_of.get(k[2]["sid"], -1) for k in self.kept
-                                                 if k[1] is entry[1])
+    # ---- lookup hook (``prefixes``)
+    def _at_length(self, prompt, limit: int):
+        """The longest kept point of at most ``limit`` tokens the prompt extends whose state is at its length."""
+        found = self.prefix_index.longest(prompt, [(k[0], k) for k in self.kept],
+                                          lambda k: state_at(k[2]) == len(k[0]), limit=limit, minimum=1)
+        return None if found is None else found[1]
 
     def prefix_reach(self, entry, prompt) -> int:
         """Where a resume from VRAM point ``entry`` lands for ``prompt`` (``_resumed`` then ``_resume_at``)."""
@@ -436,8 +414,8 @@ class PrefixOwner(_gemma.PrefixOwner):
             return n
         if state_at(snap) == n + 1 < len(prompt) and snap.get("next") == prompt[n]:
             return n + 1
-        return max((len(k[0]) for k in self.kept if len(k[0]) <= n and state_at(k[2]) == len(k[0])
-                    and prompt[:len(k[0])] == k[0]), default=0)
+        below = self._at_length(prompt, n)
+        return 0 if below is None else len(below[0])
 
     def _resume_at(self, s, st, resume, cached: int, sid):
         """A kept point's state is exact at its length, except an exact end's: kept one token early (``prefixes``'
@@ -448,10 +426,6 @@ class PrefixOwner(_gemma.PrefixOwner):
         state is not at its length is resumed there. (``prefixes`` demotes an end it resumes without its end:
         ``at`` and ``next`` stay; such a point never spills, ``HostTier._servable``.)"""
         state = resume["state"]
-        source = next((k for k in self.kept if k[2] is state or (k[2].get("prompt_end") or {}).get("state") is state),
-                      None)
-        if source is not None and source[1] is not st:   # a fork: the point serves more than its own chain
-            self.shared.add(source[2]["sid"])
         if s.head is not None or state_at(state) == cached:
             return cached, sid
         if state_at(state) == cached + 1 < len(s.prompt) and state.get("next") == s.prompt[cached]:
@@ -460,11 +434,8 @@ class PrefixOwner(_gemma.PrefixOwner):
                 self.e.announce(OP_COPY, src.index, st.index, cached + 1)
             self._recount(-1)
             return cached + 1, sid
-        aligned, sid = 0, None
-        for ids, _st, snap, _tail in self.kept:
-            n = len(ids)
-            if aligned < n <= cached and state_at(snap) == n and s.prompt[:n] == ids:
-                aligned, sid = n, snap["sid"]
+        below = self._at_length(s.prompt, cached)
+        aligned, sid = (0, None) if below is None else (len(below[0]), below[2]["sid"])
         self._recount(cached - aligned)
         if any(k[1] is st and len(k[0]) > aligned for k in self.kept):
             self.kept = [k for k in self.kept if not (k[1] is st and len(k[0]) > aligned)]
@@ -583,7 +554,7 @@ class HostTier(_gemma_host.HostTier):
             victims = [x for x in self.entries if not x.get("whole", True)] or (self.entries if self._whole else [])
             if not victims:
                 return None
-            self._drop(min(victims, key=lambda x: x["value"]))
+            self._drop(min(victims, key=self._value))
             self.counters["evictions"] += 1
             start = self._run(k)
         return start
@@ -614,7 +585,7 @@ class HostTier(_gemma_host.HostTier):
         per rank, as (metadata, merged block runs [[first, blocks]], their entry and extent ids). Exact ends' logits
         are recorded as arena offsets (they live in the entries' blocks on rank 0)."""
         chosen, extents, used = [], {}, 0
-        for entry in sorted(self.entries, key=lambda x: (x.get("whole", True), x["value"]), reverse=True):
+        for entry in sorted(self.entries, key=lambda x: (x.get("whole", True), self._value(x)), reverse=True):
             new, extent = [], entry["extent"]
             while extent is not None and extent["xid"] not in extents:
                 new.append(extent)
@@ -634,7 +605,6 @@ class HostTier(_gemma_host.HostTier):
             return {"token": end["token"], "pos": end["pos"],
                     "head": [self.arena.offset_of(head), str(head.dtype).removeprefix("torch."), list(head.shape)]}
 
-        clock = self.owner.clock
         meta = {"next_id": self.next_id,
                 "extents": [{"xid": x["xid"], "parent": None if x["parent"] is None else x["parent"]["xid"],
                              "first": x["first"], "end": x["end"], "start": x["start"], "blocks": x["blocks"],
@@ -642,7 +612,7 @@ class HostTier(_gemma_host.HostTier):
                             for x in sorted(extents.values(), key=lambda x: x["depth"])],
                 "entries": [{"hid": e["hid"], "rows": e["rows"], "start": e["start"], "blocks": e["blocks"],
                              "extent": None if e["extent"] is None else e["extent"]["xid"],
-                             "value": e["value"] - clock, "principal": e["principal"], "whole": e.get("whole", True),
+                             "value": self._value(e), "principal": e["principal"], "whole": e.get("whole", True),
                              "points": [[list(ids), {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
                                                      "prompt_end": end_of(m)}] for ids, m in e["points"]]}
                             for e in chosen]}
@@ -687,9 +657,11 @@ class HostTier(_gemma_host.HostTier):
             if extent is not None:
                 extent["refs"] += 1
             self.entries.append({"hid": e["hid"], "points": points, "rows": e["rows"], "start": e["start"],
-                                 "blocks": e["blocks"], "extent": extent, "value": self.owner.clock + e["value"],
+                                 "blocks": e["blocks"], "extent": extent, "stale": not e["value"],
                                  "principal": e["principal"], "whole": e["whole"]})
             self.taken[e["start"]:e["start"] + e["blocks"]] = bytes([1]) * e["blocks"]
+            if points:      # a restored entry's longest point starts with a fresh node (the index is not persisted)
+                self.owner.prefix_index.kept(max((ids for ids, _meta in points), key=len))
         for x in extents.values():
             if not x["refs"]:
                 raise ValueError("a restored host prefix extent has no referrer")
@@ -716,19 +688,15 @@ class HostTier(_gemma_host.HostTier):
         snap = point[2]
         return snap.get("prompt_end") is not None if snap.get("exact") else state_at(snap) == len(point[0])
 
-    def best(self, prompt, principal):
+    def best(self, prompt, principal, index):
         """Gemma 4 SM70's lookup, where an exact end also serves a prompt continuing it (``_resume_at``)."""
-        found, length = None, 0
-        for entry in self.entries:
-            if entry["principal"] != principal:
-                continue
-            for index, (ids, meta) in enumerate(entry["points"]):
-                n = len(ids)
-                if meta["exact"] and (len(prompt) <= n or prompt[n] != meta["prompt_end"]["token"]):
-                    continue
-                if length < n < len(prompt) and prompt[n - 1] == ids[-1] and prompt[:n] == ids:
-                    found, length = (entry, index), n
-        return found
+
+        def accept(found):
+            ids, meta = found[0]["points"][found[1]]
+            return not meta["exact"] or prompt[len(ids)] == meta["prompt_end"]["token"]
+
+        found = index.longest(prompt, self._points(principal), accept, minimum=1)
+        return None if found is None else found[1]
 
     @staticmethod
     def _snap(meta, sid) -> dict:

@@ -16,6 +16,7 @@ from tensorfold.cuda.streams import Stream, mark_error_state_retired
 from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.service_memory import cache_resize_overlap
 from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 GIB = capacity.GIB
 ROOT = Path(__file__).resolve().parents[1]
@@ -155,7 +156,7 @@ class AbsoluteGrowthTests(unittest.TestCase):
         # the mixed_windows property's value for uniform slots (slot_limits None); sourced methods lose decorators
         self.dec.controller, self.dec.mixed_windows = None, False
         self.dec.next_id, self.dec.keep = 0, 8
-        self.dec.used, self.dec.clock = {}, 0
+        self.dec.prefix_index = PrefixIndex()
         self.dec.w, self.dec.buf, self.dec.mbuf, self.dec.pbuf = SimpleNamespace(comm=None, meta={"execution_provider": "cuda"}), None, None, None
         self.dec._draft_map = None
         self.dec.copy = False

@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from tensorfold.families.qwen4_exp.cuda.execution_observations import ExecutionObservations, indexer_counts
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 
 @pytest.mark.parametrize("ratio,budget", [(3, 8), (4, 8), (4, 11), (4, 2048), (7, 23)])
@@ -194,7 +195,7 @@ def test_failed_admission_observation_retires_its_borrowed_state_and_preserves_f
     decoder.kv_pair = state.kv_pair
     decoder.free, decoder.states, decoder.failed_slots = [state], (state,), []
     decoder.streams, decoder.filling, decoder.fills, decoder.held = {}, [], {}, {}
-    decoder.kept, decoder.used, decoder.clock = [], {}, 0
+    decoder.kept, decoder.prefix_index = [], PrefixIndex()
     decoder.graphs, decoder.full_resident = None, True
     decoder.buf, decoder.pbuf, decoder.mbuf = NS(rows=4), NS(rows=2), None
     decoder._draft_map = decoder.points = decoder.vision = None
