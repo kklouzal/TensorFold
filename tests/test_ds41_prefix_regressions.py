@@ -114,8 +114,8 @@ def test_admission_lookup_hashes_only_the_new_prompt(monkeypatch):
     for ids, _n in kept:
         index.kept(ids)
     prompt = [int(str(t)) for t in base] + [5, 6, 7]       # the next turn: a new list, distinct int objects
-    chains, real_chain = [], prefix_index.chain
-    monkeypatch.setattr(prefix_index, "chain", lambda tokens, n: chains.append(n) or real_chain(tokens, n))
+    chains, real_chain = [], prefix_index._chain
+    monkeypatch.setattr(prefix_index, "_chain", lambda values, n: chains.append(n) or real_chain(values, n))
     start = time.perf_counter()
     index.admitting()
     index.note_reuse(prompt)
@@ -226,3 +226,70 @@ def test_arena_growth_sizes_are_powers_of_two_within_the_capacity(monkeypatch):
             arena.grow(size)
         sizes.append(size >> 20)
     assert sizes == [4, 32, 16, 8] and arena.pinned <= arena.cap
+
+
+def _bare_tier(monkeypatch, blocks=8):
+    """A DS41 host tier over one pinned chunk whose entries are table rows only (``_place`` decisions)."""
+    from tests.test_ds41_host_persist import _Rig
+    rig = _Rig(monkeypatch, cap=blocks * 2 * MIB, chunk=blocks * 2 * MIB)
+    rig.arena.grow(blocks * 2 * MIB)
+    tier = rig.tier
+    tier._value = lambda e: e["test_value"]
+
+    def entry(start, value, *, whole=True, above=None):
+        tier.taken[start:start + 2] = bytes([1, 1])
+        e = {"hid": start, "start": start, "blocks": 2, "extent": None, "test_value": value, "stale": False,
+             "whole": whole, "above": above, "points": []}
+        tier.entries.append(e)
+        return e
+    return rig, tier, entry
+
+
+def test_a_restore_keeps_its_entry_while_making_room(monkeypatch):
+    """Production ``prompt=709953 cached=0`` with the conversation in the host tier: ``_restore_host`` grows its
+    slot, which evicts idle VRAM chains, whose spills evicted host entries by value, the restoring entry among them
+    (a whole spill takes partial entries first); the restore then found its entry gone and the prompt went cold. The
+    entry being restored is not a victim (``HostTier.restoring``)."""
+    rig, tier, entry = _bare_tier(monkeypatch, blocks=4)
+    target = entry(0, 1.0)
+    entry(2, 5.0)
+    tier.restoring = target
+    assert tier._place(2) == 2 and tier.entries == [target]      # the cheaper entry is spared, the other goes
+    tier.taken[2:4] = bytes([1, 1])
+    assert tier._place(2) is None and tier.entries == [target]   # nothing else to evict: the spill is skipped
+    tier.restoring = None
+    assert tier._place(2) == 0 and tier.entries == []
+
+
+def test_a_partial_entry_becomes_whole_once_its_chain_leaves_vram(monkeypatch):
+    """A partial entry (spilled while its chain's longer points stayed in VRAM) was evicted before every whole entry
+    for good, even after the VRAM chain was evicted or its unservable end dropped: the conversation's only copy lost
+    to one-shot sessions' chains. Partiality is now live: the longer VRAM points, by identity, still kept."""
+    rig, tier, entry = _bare_tier(monkeypatch)
+    longer = [7] * 3
+    rig.owner.kept.append((longer, rig, {}, None))
+    partial = entry(0, 9.0, whole=False, above=(rig, (longer,)))
+    assert tier._partial(partial)
+    rig.owner.kept.clear()                                    # the chain left VRAM
+    assert not tier._partial(partial)
+    cheap = entry(2, 1.0)
+    for start in (4, 6):
+        entry(start, 5.0)
+    tier._whole = True
+    assert tier._place(2) == 2 and partial in tier.entries and cheap not in tier.entries
+
+
+def test_an_evicting_spill_still_marks_its_entry(monkeypatch):
+    """``spill`` marked the new entry whole/partial only when the entry count grew; a spill that evicted an entry to
+    place itself left its entry unmarked (read as whole)."""
+    from tests.test_ds41_host_persist import _Rig
+    rig = _Rig(monkeypatch, cap=8 * MIB, chunk=8 * MIB)
+    rig.spill(rig.chain(640, 1))
+    slot = rig.chain(640, 30, base=5000)
+    for _ in range(8):
+        if rig.tier.counters["evictions"]:
+            break
+        rig.spill(slot, [rig.owner.kept[-2]])                # partial: the chain end stays in VRAM
+        slot = rig.chain(640, 31 + len(rig.tier.entries), base=9000 + 1000 * len(rig.tier.entries))
+    assert rig.tier.counters["evictions"]
+    assert rig.tier.entries[-1]["whole"] is False and "above" in rig.tier.entries[-1]

@@ -48,6 +48,7 @@ class HostTier:
         self.blocks = capacity_bytes // BLOCK_BYTES
         self.taken = bytearray(self.blocks)          # 1: block holds an entry's snapshots or a row extent
         self.entries: list[dict] = []
+        self.restoring = None                        # the entry a restore is preparing (``_evictable``)
         self.extents = 0                             # live row extents
         self.next_id = 0                             # entry and extent ids share one space (the ranks' layouts)
         self._gone: list[int] = []                   # freed ids the ranks drop with the next spill
@@ -81,10 +82,15 @@ class HostTier:
             self.extents -= 1
             extent = extent["parent"]
 
+    def _evictable(self, entries) -> list:
+        """``entries`` but the one a restore is preparing (``prefixes._restore_host`` sets ``restoring``: the room
+        it makes may spill, and that spill must not evict the entry being restored)."""
+        return [x for x in entries if x is not self.restoring]
+
     def _place(self, k: int) -> int | None:
         start = self._run(k)
-        while start is None and self.entries:
-            self._drop(self._victim(self.entries))
+        while start is None and self._evictable(self.entries):
+            self._drop(self._victim(self._evictable(self.entries)))
             self.counters["evictions"] += 1
             start = self._run(k)
         return start

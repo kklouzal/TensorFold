@@ -57,7 +57,14 @@ def chain(tokens, blocks: int) -> list[int]:
     """h_1..h_blocks of ``tokens`` (whole blocks only)."""
     if blocks <= 0:
         return []
-    flat = np.frombuffer(array("q", tokens[:blocks * BLOCK]), dtype=np.int64).view(np.uint64)
+    return _chain(np.frombuffer(array("q", tokens[:blocks * BLOCK]), dtype=np.int64), blocks)
+
+
+def _chain(values, blocks: int) -> list[int]:
+    """``chain`` of the int64 token array ``values`` (at least ``blocks`` whole blocks)."""
+    if blocks <= 0:
+        return []
+    flat = values[:blocks * BLOCK].view(np.uint64)
     with np.errstate(over="ignore"):
         b = (flat.reshape(blocks, BLOCK) * _R).sum(axis=1, dtype=np.uint64)
         b ^= b >> np.uint64(31)
@@ -100,14 +107,25 @@ class Node:
         self.hits, self.last, self.refs = 0.0, now, 0
 
 
-class _Hashed:
-    """A prompt's block chain, computed once (held by reference so its identity stays valid)."""
+def _int32(values):
+    """``values`` (int64) as int32 when every token fits (always, for token ids below 2^31), else None."""
+    if not len(values) or 0 <= int(values.min()) and int(values.max()) < 1 << 31:
+        return values.astype(np.int32)
+    return None
 
-    __slots__ = ("tokens", "length", "chain")
+
+class _Hashed:
+    """A prompt's block chain and its tokens as an int32 array, computed once (held by reference so its identity
+    stays valid). The array verifies candidates (``longest``): comparing two arrays of 680K tokens takes well under a
+    millisecond, slicing and comparing the lists ~20 ms."""
+
+    __slots__ = ("tokens", "length", "chain", "array")
 
     def __init__(self, tokens) -> None:
         self.tokens, self.length = tokens, len(tokens)
-        self.chain = chain(tokens, self.length // BLOCK)
+        values = np.frombuffer(array("q", tokens), dtype=np.int64)
+        self.chain = _chain(values, self.length // BLOCK)
+        self.array = _int32(values)
 
     def extends(self, key) -> bool:
         """Whether a point keyed ``key`` may be a prefix of this prompt (hash equality; ``longest`` verifies)."""
@@ -124,7 +142,7 @@ class PrefixIndex:
     def __init__(self, *, halflife: float = HALFLIFE, clock=time.monotonic) -> None:
         self.halflife = checked_halflife(halflife)
         self.clock = clock
-        self._keys: dict[int, tuple] = {}             # id(sequence) -> (sequence, key)
+        self._keys: dict[int, tuple] = {}             # id(sequence) -> (sequence, key, int32 tokens or None)
         self._verified: dict[tuple, tuple] = {}       # (id(prompt), id(ids)) -> (prompt, ids): verified since the admission began
         self._prompts: OrderedDict = OrderedDict()   # id(prompt) -> _Hashed (a few recent prompts)
         self.nodes: dict[tuple, Node] = {}
@@ -150,7 +168,7 @@ class PrefixIndex:
             k = n // BLOCK
             key = n, cover.chain[k - 1] if k else 0, tuple(tokens[k * BLOCK:])
         self._pending += time.perf_counter() - start
-        self._keys[id(tokens)] = (tokens, key)
+        self._keys[id(tokens)] = (tokens, key, None)
         return key
 
     def share(self, ids, source) -> None:
@@ -176,7 +194,11 @@ class PrefixIndex:
         else:                                          # h_k = h_have * M^(k - have) + the chain of the blocks past it
             rest = chain(ids[have * BLOCK:], k - have)[-1]
             h = ((hashed.chain[have - 1] if have else 0) * pow(_M, k - have, 1 << 64) + rest) % (1 << 64)
-        self._keys[id(ids)] = (ids, (n, h, tuple(ids[k * BLOCK:])))
+        values = hashed.array                          # a view of the source's tokens (a prefix), no copy
+        if values is not None and n > hashed.length:   # an extension: the source's tokens and the rest
+            rest = _int32(np.frombuffer(array("q", ids[hashed.length:]), dtype=np.int64))
+            values = None if rest is None else np.concatenate((values, rest))
+        self._keys[id(ids)] = (ids, (n, h, tuple(ids[k * BLOCK:])), None if values is None else values[:n])
         self._pending += time.perf_counter() - start
 
     def _covering(self, tokens):
@@ -245,7 +267,7 @@ class PrefixIndex:
             pair = (id(prompt), id(ids))
             held = self._verified.get(pair)
             if held is None or held[0] is not prompt or held[1] is not ids:
-                if prompt[:-neg] != ids:
+                if not self._equal(hashed, ids):
                     self.collisions += 1
                     continue
                 self._verified[pair] = (prompt, ids)
@@ -259,6 +281,15 @@ class PrefixIndex:
         not its time."""
         self._pending = 0.0
         self._verified.clear()
+
+    def _equal(self, hashed, ids) -> bool:
+        """Whether ``ids`` equals the hashed prompt's first ``len(ids)`` tokens, token by token: by their int32
+        arrays when both are known (``share``), else by the lists."""
+        held = self._keys.get(id(ids))
+        values = None if held is None or held[0] is not ids else held[2]
+        if values is not None and hashed.array is not None:
+            return bool(np.array_equal(hashed.array[:len(ids)], values))
+        return hashed.tokens[:len(ids)] == ids
 
     def admitted(self) -> None:
         """One admission's lookup is done: record its index time."""

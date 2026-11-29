@@ -514,14 +514,16 @@ class HostTier(_gemma_host.HostTier):
 
     Eviction is value-aware by servability: an entry spilled while its slot still keeps, in VRAM, a point extending
     its longest point (a ladder's spare point or a point past ``keep``: the chain's end stays resident, so a
-    returning conversation resumes from VRAM, not from it) is partial; any other entry (a whole evicted chain,
-    ``prefixes.evict`` or the shutdown persist; the points a resume in place rewrites) is the only copy a returning
-    conversation can restore: whole. A partial spill evicts only partial entries, and any
-    spill evicts partial entries before whole ones (each class by value)."""
+    returning conversation resumes from VRAM, not from it) is partial while those VRAM points stay kept
+    (``_partial``); any other entry (a whole evicted chain, ``prefixes.evict`` or the shutdown persist; the points a
+    resume in place rewrites; a partial entry whose chain end has since left VRAM) is the only copy a returning
+    conversation can restore: whole. Any spill evicts partial entries before whole ones (each class by value); a
+    partial spill evicts only whole entries worth less than it."""
 
     def __init__(self, owner, capacity_bytes: int) -> None:
         super().__init__(owner, capacity_bytes)
         self._whole = True
+        self._incoming = 0.0                         # the spilling entry's value (``_place``)
         self._warned = False
         self.counters.update(grows=0, grow_refused=0)
 
@@ -564,7 +566,12 @@ class HostTier(_gemma_host.HostTier):
             start = self._run(k)
         largest = max((blocks for _, blocks in self.arena.spans()), default=0)
         while start is None and k <= largest:
-            victims = [x for x in self.entries if not x.get("whole", True)] or (self.entries if self._whole else [])
+            # A partial spill also displaces whole entries worth less than it (``_value``): its chain's end stays in
+            # VRAM, but that end may not serve from here (a reply end or an end resumed without its end), so a
+            # long conversation's only servable copy must not lose to a cheap one-shot session's whole chain.
+            entries = self._evictable(self.entries)
+            victims = [x for x in entries if self._partial(x)] or (
+                entries if self._whole else [x for x in entries if self._value(x) < self._incoming])
             if not victims:
                 return None
             self._drop(self._victim(victims))
@@ -578,15 +585,29 @@ class HostTier(_gemma_host.HostTier):
             return
         st, top = points[0][1], max((k[0] for k in points), key=len)
         # (a slot's kept points are prefixes of its one history: a longer one extends ``top``)
-        self._whole = not any(k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top)
-                              for k in self.owner.kept)
-        count = len(self.entries)
+        above = tuple(k[0] for k in self.owner.kept
+                      if k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top))
+        self._whole = not above
+        self._incoming = len(top) * self.owner.prefix_index.weight(top)      # the new entry's ``_value``
+        last = self.entries[-1] if self.entries else None
         try:
             super().spill(points, principal)
         finally:
             whole, self._whole = self._whole, True
-        if len(self.entries) > count:
+        # (by identity: a spill that evicted entries leaves their count unchanged, and its entry was left unmarked,
+        # so a partial entry counted as whole)
+        if self.entries and self.entries[-1] is not last:
             self.entries[-1]["whole"] = whole
+            self.entries[-1]["above"] = (st, above)
+
+    def _partial(self, entry) -> bool:
+        """Whether VRAM still holds the chain end of ``entry``: a partial spill whose longer VRAM points (by identity,
+        in their slot) are still kept. Once they are gone (the chain evicted, or its end dropped unspilled: a reply
+        end or demoted end never serves from here) the entry is the conversation's only copy: whole."""
+        if entry.get("whole", True):
+            return False
+        st, above = entry["above"]
+        return any(k[1] is st and any(k[0] is ids for ids in above) for k in self.owner.kept)
 
     def record(self) -> dict:
         out = super().record()
@@ -599,7 +620,7 @@ class HostTier(_gemma_host.HostTier):
         per rank, as (metadata, merged block runs [[first, blocks]], their entry and extent ids). Exact ends' logits
         are recorded as arena offsets (they live in the entries' blocks on rank 0)."""
         chosen, extents, used = [], {}, 0
-        for entry in sorted(self.entries, key=lambda x: (x.get("whole", True), self._value(x)), reverse=True):
+        for entry in sorted(self.entries, key=lambda x: (not self._partial(x), self._value(x)), reverse=True):
             new, extent = [], entry["extent"]
             while extent is not None and extent["xid"] not in extents:
                 new.append(extent)
@@ -626,7 +647,7 @@ class HostTier(_gemma_host.HostTier):
                             for x in sorted(extents.values(), key=lambda x: x["depth"])],
                 "entries": [{"hid": e["hid"], "rows": e["rows"], "start": e["start"], "blocks": e["blocks"],
                              "extent": None if e["extent"] is None else e["extent"]["xid"],
-                             "value": self._value(e), "principal": e["principal"], "whole": e.get("whole", True),
+                             "value": self._value(e), "principal": e["principal"], "whole": not self._partial(e),
                              "points": [[list(ids), {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
                                                      "prompt_end": end_of(m)}] for ids, m in e["points"]]}
                             for e in chosen]}
@@ -672,7 +693,7 @@ class HostTier(_gemma_host.HostTier):
                 extent["refs"] += 1
             self.entries.append({"hid": e["hid"], "points": points, "rows": e["rows"], "start": e["start"],
                                  "blocks": e["blocks"], "extent": extent, "stale": not e["value"],
-                                 "principal": e["principal"], "whole": e["whole"]})
+                                 "principal": e["principal"], "whole": True})   # (nothing is in VRAM now)
             self.taken[e["start"]:e["start"] + e["blocks"]] = bytes([1]) * e["blocks"]
             if points:      # a restored entry's longest point starts with a fresh node (the index is not persisted)
                 self.owner.prefix_index.kept(max((ids for ids, _meta in points), key=len))

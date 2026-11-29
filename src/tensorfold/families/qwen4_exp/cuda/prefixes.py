@@ -265,8 +265,13 @@ def _restore_host(owner, prompt, principal, extent):
         prepare = getattr(host, "prepare", None)
         # Growing (or the tier's own preparation) may make room by spilling, and the tier may evict this very
         # entry for that spill (its blocks then hold the new one): restore only an entry still present.
-        if (not owner._grow(dst, rows) or (prepare is not None and not prepare(entry, index, dst))
-                or all(held is not entry for held in host.entries)):
+        host.restoring = entry          # spills the room-making below makes evict other entries (tiers that honor it)
+        try:
+            ready = (owner._grow(dst, rows) and (prepare is None or prepare(entry, index, dst))
+                     and any(held is entry for held in host.entries))
+        finally:
+            host.restoring = None
+        if not ready:
             owner.free.append(dst)
             return None
         dst.begin_sequence_generation()

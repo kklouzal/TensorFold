@@ -212,17 +212,20 @@ def test_spills_are_classified_whole_or_partial(monkeypatch):
     assert [e["whole"] for e in rig.tier.entries] == [True, False, True]
 
 
-def test_partial_spills_never_evict_whole_entries_and_whole_spills_evict_partials_first(monkeypatch):
+def test_partial_spills_evict_only_cheaper_whole_entries_and_whole_spills_evict_partials_first(monkeypatch):
     rig = _Rig(monkeypatch, cap=8 * MIB, chunk=8 * MIB)
     rig.arena.grow(8 * MIB)
     tier = rig.tier
 
     tier._value = lambda e: e["test_value"]                  # the classes' order, whatever the values
 
+    held = [1, 2]                                            # a partial entry's longer VRAM point, still kept
+    rig.owner.kept.append((held, rig, {}, None))
+
     def entry(hid, start, value, whole):
         tier.taken[start:start + 2] = bytes([1, 1])
         e = {"hid": hid, "start": start, "blocks": 2, "extent": None, "test_value": value, "stale": False,
-             "whole": whole, "points": []}
+             "whole": whole, "above": (rig, (held,)), "points": []}
         tier.entries.append(e)
         return e
 
@@ -230,11 +233,16 @@ def test_partial_spills_never_evict_whole_entries_and_whole_spills_evict_partial
     tier._whole = False
     assert tier._place(2) == 2 and tier.entries == [whole]       # the partial gave way, though worth more
     tier.taken[2:4] = bytes(2)
-    assert tier._place(4) is None and tier.entries == [whole]    # a partial spill never evicts a whole entry
+    tier._incoming = 1
+    assert tier._place(4) is None and tier.entries == [whole]    # a partial spill evicts no whole entry worth more
+    tier._incoming = 2
+    assert tier._place(4) == 0 and tier.entries == []            # ... and one worth less (a cheap one-shot chain)
+    tier.taken[0:4] = bytes(4)
+    whole = entry(4, 0, 1, True)
     partial = entry(3, 2, 9, False)
     tier._whole = True
     assert tier._place(2) == 2 and tier.entries == [whole]       # a whole spill: partial entries first
-    assert partial not in tier.entries and tier.counters["evictions"] == 2
+    assert partial not in tier.entries and tier.counters["evictions"] == 3
 
 
 # ------------------------------------------------------------------------------------------- persistence
