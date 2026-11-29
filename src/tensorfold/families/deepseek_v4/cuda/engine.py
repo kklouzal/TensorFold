@@ -495,7 +495,8 @@ class DS41Engine:
                 lattice = ds41_lattice_moe.Workspace(device)
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
-                                                      intermediate=g.moe_inter // etp)
+                                                      intermediate=g.moe_inter // etp,
+                                                      shared_banks=etp == 1 and rotorquant and layers is None)
             torch.cuda.synchronize()
         draft_weights = None
         if draft_root is not None:

@@ -59,6 +59,19 @@ def test_prebuild_reraises_a_build_failure():
         prebuild.wait()
 
 
+def test_etp1_shared_lattice_workspace_counts_one_allocation():
+    pytest.importorskip("torch")
+    from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice
+
+    separated = lattice.Workspace("meta", tile=48, intermediate=lattice.ETP1_ROWS)
+    shared = lattice.Workspace("meta", tile=48, intermediate=lattice.ETP1_ROWS, shared_banks=True)
+    assert separated.banks["gu"] is not separated.banks["dn"]
+    assert shared.banks["gu"] is shared.banks["dn"]
+    assert (separated.nbytes, shared.nbytes) == (810 << 20, 540 << 20)
+    with pytest.raises(ValueError, match="ETP1 workspace"):
+        lattice.Workspace("meta", tile=96, intermediate=lattice.ETP2_ROWS, shared_banks=True)
+
+
 @pytest.mark.parametrize("degree", [None, 1, 2, 4])
 def test_deepseek_serving_selects_expert_degree(tmp_path, degree):
     from tensorfold import cli, families

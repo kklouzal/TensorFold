@@ -340,6 +340,7 @@ def _check_partitioned_lattice(ops, kind, etp):
     selected_ids = torch.tensor(selected, dtype=torch.int32, device="cuda")
     generator = torch.Generator().manual_seed(932 + kind)
     workspace = lat.Workspace("cuda", tile=local, intermediate=width)
+    shared = lat.Workspace("cuda", tile=local, intermediate=width, shared_banks=True) if etp == 1 else None
     size = BYTES[kind]
     for shard in range(etp):
         # Exercise the tail EP groups and every intra-ETP input window.
@@ -369,6 +370,9 @@ def _check_partitioned_lattice(ops, kind, etp):
             expected = oracle(x, ids, probabilities, decoded)
             emulated = oracle(x, ids, probabilities, decoded, half_projections=True).half()
             output = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
+            if shared is not None:
+                reused = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, shared)
+                assert torch.equal(output.view(torch.int16), reused.view(torch.int16))
             repeated = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, workspace)
             assert torch.equal(output.view(torch.int16), repeated.view(torch.int16))
             assert torch.isfinite(output).all() and error(output, expected)[0] <= error(emulated, expected)[0]
@@ -376,11 +380,15 @@ def _check_partitioned_lattice(ops, kind, etp):
             assert torch.equal(output.view(torch.int16), lat.experts(
                 x, dropped, probabilities, *banks, kind, kind, left, workspace).view(torch.int16))
         if etp == 1:
-            none = lat.experts(x[:128], local_ids[:128], torch.zeros_like(probabilities[:128]),
-                               *banks, kind, kind, left, workspace)
+            zeros = torch.zeros_like(probabilities[:128])
+            none = lat.experts(x[:128], local_ids[:128], zeros, *banks, kind, kind, left, workspace)
+            reused = lat.experts(x[:128], local_ids[:128], zeros, *banks, kind, kind, left, shared)
             assert not none.view(torch.int16).any()
+            assert torch.equal(none.view(torch.int16), reused.view(torch.int16))
         del banks, decoded
     workspace.check()
+    if shared is not None:
+        shared.check()
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
