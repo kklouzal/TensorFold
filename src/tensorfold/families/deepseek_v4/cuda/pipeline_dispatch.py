@@ -28,6 +28,7 @@ _WORLD = 2 * LOCAL_PIPELINE_TP
 _ATTACH, _STEP, _DETACH, _STOP, _PREFILL = range(5)
 _VERIFY = 6  # 5 is reserved by the independent two-ready D0 diagnostic.
 _DRAFT = struct.Struct("<IQII?")
+_EOS_DIGEST_BYTES = 32
 _COMMAND = struct.Struct("<QB")
 _HANDLE = struct.Struct("<IQ")
 _WIDTH = struct.Struct("<I")
@@ -61,7 +62,11 @@ class PipelineDraftRequest:
 
 @dataclass(frozen=True, slots=True)
 class PipelinePreparedDraft:
-    """One borrowed stage lease. Its owner retains it through retire or cohort abort."""
+    """One borrowed stage lease, retained through retire or cohort abort.
+
+    Each producer returns the reachable emission prefix, stopping at the first
+    EOS when requested under the cohort's admitted EOS table.
+    """
 
     proposed: tuple[int, ...]
     emitted: tuple[int, ...]
@@ -102,7 +107,8 @@ class PipelineDispatch:
     and token bounds. It also owns the worker watchdog and communicator abort.
     """
 
-    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float, prepare_draft=None):
+    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float, prepare_draft=None,
+                 draft_eos: tuple[int, ...] = ()):
         stage = target.w.stage
         group = target.c
         slots, max_tokens = target.slots - 1, target.max_tokens
@@ -115,12 +121,18 @@ class PipelineDispatch:
             raise ValueError("DeepSeek PP2 dispatch requires a fresh stage target and bounded same-host geometry")
         if prepare_draft is not None and (not callable(prepare_draft) or max_tokens < 2):
             raise ValueError("DeepSeek PP2 needs an explicit stage-local draft preparation owner")
+        if (type(draft_eos) is not tuple or draft_eos and prepare_draft is None
+                or any(type(token) is not int or not 0 <= token < vocabulary for token in draft_eos)):
+            raise ValueError("DeepSeek PP2 requires the bound draft producer's EOS token table")
+        self._draft_eos = draft_eos
+        self._draft_eos_stamp = (sha256(struct.pack(f"<{len(draft_eos)}I", *draft_eos)).digest()
+                                 if prepare_draft is not None else None)
         self._world, self._target, self._slot_count = world, target, slots
         self._max_tokens, self._vocabulary, self._timeout_s = max_tokens, vocabulary, timeout_s
         step_bytes = _WIDTH.size + slots * (_HANDLE.size + _WIDTH.size + _POLICY.size) + max_tokens * 4
         frame_bytes = _COMMAND.size + step_bytes
         if prepare_draft is not None:
-            frame_bytes = max(frame_bytes, _COMMAND.size + _HANDLE.size + _DRAFT.size + _POLICY.size)
+            frame_bytes = max(frame_bytes, _COMMAND.size + _HANDLE.size + _DRAFT.size + _POLICY.size + _EOS_DIGEST_BYTES)
         self._decode = PipelineDecode(world, group if stage.owns_output else None, namespace,
                                       max_tokens=max_tokens, max_rows=slots,
                                       max_frame_bytes=frame_bytes + 4096, vocabulary=vocabulary, timeout_s=timeout_s)
@@ -310,6 +322,10 @@ class PipelineDispatch:
     def draft_settlement_enabled(self) -> bool:
         return self._draft_commit is not None
 
+    @property
+    def draft_eos(self) -> tuple[int, ...]:
+        return self._draft_eos
+
     def _draft_payload(self, request):
         if type(request) is not PipelineDraftRequest or self._draft_commit is None:
             raise ValueError("DeepSeek PP2 requires a bound speculative owner and request")
@@ -333,17 +349,18 @@ class PipelineDispatch:
         controls = _NO_POLICY if policy is None else (
             True, policy.seed & _MAX_SEQUENCE, policy.temperature, min(policy.top_k, self._vocabulary),
             policy.top_p, policy.min_p)
-        return handle + _DRAFT.pack(anchor, p, depth, room, request.stop_eos) + _POLICY.pack(*controls)
+        return (handle + _DRAFT.pack(anchor, p, depth, room, request.stop_eos) + _POLICY.pack(*controls)
+                + self._draft_eos_stamp)
 
     def _read_draft(self, body):
-        if len(body) != _HANDLE.size + _DRAFT.size + _POLICY.size:
+        if len(body) != _HANDLE.size + _DRAFT.size + _POLICY.size + _EOS_DIGEST_BYTES:
             raise ValueError("invalid DeepSeek PP2 speculative command size")
         handle = PipelineSlot(*_HANDLE.unpack_from(body))
         anchor, p, depth, room, stop_eos = _DRAFT.unpack_from(body, _HANDLE.size)
         present, *policy = _POLICY.unpack_from(body, _HANDLE.size + _DRAFT.size)
         request = PipelineDraftRequest(handle, p, anchor, depth, room, stop_eos, Sampling(*policy) if present else None)
         if self._draft_payload(request) != body:
-            raise ValueError("DeepSeek PP2 speculative command must use canonical bytes")
+            raise ValueError("DeepSeek PP2 speculative command or EOS table differs from its canonical receipt")
         return request
 
     def _settle_draft(self, wire, request, cancelled=None):
@@ -358,6 +375,8 @@ class PipelineDispatch:
                        for token in (*pending.proposed, *pending.emitted))
                 or not all(callable(callback) for callback in (pending.check, pending.apply, pending.fence, pending.retire))):
             raise ValueError("DeepSeek PP2 prepared draft exceeds its agreed emission limits")
+        if request.stop_eos and any(token in self._draft_eos for token in pending.emitted[:-1]):
+            raise ValueError("DeepSeek PP2 prepared draft includes outputs after its first EOS")
         slot = request.handle.slot
         count = len(pending.emitted)
         # The ready offers bind every emitted ID as well as the kept count.
@@ -375,6 +394,8 @@ class PipelineDispatch:
             pending.apply(decisions[0][1])
 
         self._draft_commit.prepare(frame, check=check, apply=apply, fence=pending.fence)
+        # Rank zero's observation linearizes cancellation immediately before
+        # publishing the decision. Later cancellation cannot change the count.
         decision = None if self._world.rank else ((slot, 0 if cancelled() else count),)
         receipt = self._draft_commit.commit(sequence, decision)
         pending.retire()

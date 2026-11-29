@@ -207,6 +207,8 @@ class PipelineSpeculativeDecoder(PipelineD0Decoder):
                 or not dispatch.draft_settlement_enabled):
             raise ValueError("DeepSeek PP2 speculative FIFO requires one slot, a bound producer and depth 1–5")
         super().__init__(dispatch, **options)
+        if self.eos != dispatch.draft_eos:
+            raise ValueError("DeepSeek PP2 speculative FIFO and stage producer require the same EOS table")
         self.depth = depth
 
     def validate_request(self, stream: Stream) -> None:
@@ -218,7 +220,7 @@ class PipelineSpeculativeDecoder(PipelineD0Decoder):
         if (not stream.draft or not stream.out
                 or len(stream.prompt) + len(stream.out) - 1 + 4 >= self.capacity.context):
             return 1
-        return min(self.depth + 1, stream.count - len(stream.out), self.capacity.max_tokens)
+        return min(self.depth + 1, stream.count - len(stream.out), self.capacity.max_tokens, stream.output_capacity)
 
     def round(self):
         self._check()

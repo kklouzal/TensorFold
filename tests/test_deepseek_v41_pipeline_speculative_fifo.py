@@ -17,7 +17,7 @@ from test_deepseek_v41_pipeline_dispatch import expected_choice, open_cohort
 from test_deepseek_v41_pipeline_scheduler import retire
 
 
-def stage_model(records, *, gate=None, phase="prepare", foreign=None):
+def stage_model(records, *, gate=None, phase="prepare", foreign=None, eos=()):
     def factory(rank, target):
         def prepare(sequence, _wire, request):
             r = request
@@ -38,6 +38,9 @@ def stage_model(records, *, gate=None, phase="prepare", foreign=None):
             if rank == foreign:
                 expected[-1] = (expected[-1] + 1) % 64
             emitted = tuple(expected[:r.room])
+            if r.stop_eos:
+                stop = next((i + 1 for i, token in enumerate(emitted) if token in eos), len(emitted))
+                emitted = emitted[:stop]
 
             def check(count):
                 assert count in (0, len(emitted))
@@ -62,12 +65,14 @@ def stage_model(records, *, gate=None, phase="prepare", foreign=None):
     return factory
 
 
-def start(open_cohort, depth, *, gate=None, phase="prepare"):
+def start(open_cohort, depth, *, gate=None, phase="prepare", output_capacity=None, eos=()):
     records = [[] for _ in range(8)]
-    cohort = open_cohort(1, 2, wait_idle=True, draft_factory=stage_model(records, gate=gate, phase=phase))
-    decoder = PipelineSpeculativeDecoder(cohort[0][0], depth=depth)
+    cohort = open_cohort(1, 2, wait_idle=True, draft_eos=eos,
+                         draft_factory=stage_model(records, gate=gate, phase=phase, eos=eos))
+    decoder = PipelineSpeculativeDecoder(cohort[0][0], depth=depth, eos=eos)
+    capacity = depth + 1 if output_capacity is None else output_capacity
     scheduler = Scheduler(decoder, max_streams=1, max_pending_requests=2, admission_policy="fifo",
-                          max_waiting_input_bytes=1 << 20, output_queue_tokens=depth + 1).start()
+                          max_waiting_input_bytes=1 << 20, output_queue_tokens=capacity).start()
     return scheduler, decoder, cohort, records
 
 
@@ -205,3 +210,62 @@ def test_second_round_clamps_requested_depth_to_remaining_room(open_cohort):
     assert all(rank == events[0] for rank in events)
     assert all(len(rank) == 1 for rank in calls)
     assert result["committed_output_tokens"] == 9 and decoder.live() == 0 and not errors
+
+
+@pytest.mark.parametrize("output_capacity, widths", [(1, [1, 1, 1, 1, 1, 1]), (2, [1, 2, 2, 1])])
+def test_narrow_mailbox_does_not_park_a_valid_d5_request(open_cohort, output_capacity, widths):
+    scheduler, decoder, (owners, ranks, _calls, followers, errors), events = start(
+        open_cohort, 5, output_capacity=output_capacity)
+    chunks = []
+    try:
+        with ThreadPoolExecutor(max_workers=1) as app:
+            future = app.submit(scheduler.submit, [7] * 16, 6, None, True,
+                                lambda new: chunks.append(tuple(new)), False)
+            try:
+                result = future.result(timeout=4)
+            finally:
+                if not future.done():
+                    scheduler._request_cancel(decoder.streams[0].cancel)
+    finally:
+        scheduler.close()
+    retire(owners, ranks, followers)
+    assert [len(chunk) for chunk in chunks if chunk] == widths
+    assert result["committed_output_tokens"] == 6 and decoder.live() == 0 and not errors
+    requests = [request for phase, _, request in events[0] if phase == "prepared"]
+    if output_capacity == 1:
+        assert not requests
+    else:
+        assert [(r.depth, r.room, r.position) for r in requests] == [(1, 2, 16), (1, 2, 18)]
+
+
+def test_requested_eos_commits_only_through_first_terminal_draw(open_cohort):
+    eos = (18,)
+    scheduler, decoder, (owners, ranks, _calls, followers, errors), events = start(open_cohort, 5, eos=eos)
+    outputs = []
+    try:
+        result = scheduler.submit([7] * 16, 8, None, True, outputs.extend, True)
+    finally:
+        scheduler.close()
+    retire(owners, ranks, followers)
+    assert outputs == [37, 0, 18]
+    assert result["committed_output_tokens"] == 3
+    assert all(("applied", 0, 2) in rank for rank in events)
+    assert decoder.live() == 0 and not errors
+
+
+def test_producer_eos_violation_poisoned_before_any_apply(open_cohort):
+    records = [[] for _ in range(8)]
+    owners, ranks, _calls, followers, errors = open_cohort(
+        1, 2, timeout_s=1, draft_factory=stage_model(records), draft_eos=(18,))
+    leader = owners[0]
+    slot = leader.attach(0, 32)
+    choice, = leader.step((PipelineInput(slot, (7,) * 16),))
+    request = PipelineDraftRequest(slot, 16, choice.token, 5, 6, True)
+    with pytest.raises(ValueError, match="after its first EOS"):
+        leader.speculate(request, lambda: False)
+    assert all(not any(item[0] == "applied" for item in rank) for rank in records)
+    assert all(owner._live[slot].cursor == 16 for owner in owners)
+    with pytest.raises(RuntimeError, match="aborted and fenced"):
+        leader.close()
+    retire(owners, ranks, followers, abort=True)
+    assert errors
