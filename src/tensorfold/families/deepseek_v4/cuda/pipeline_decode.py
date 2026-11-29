@@ -24,6 +24,7 @@ _WORLD = 2 * LOCAL_PIPELINE_TP
 _HEADER = struct.Struct("<IIII")
 _ROW = struct.Struct("<IQ?QdIdd")
 _CHOICE = struct.Struct("<If")
+_ROOT_SAMPLING = b"\x01"
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,14 +60,20 @@ def _agree_frame(frame, rows, tokens, vocabulary):
     return bytes(payload)
 
 
-def _choose(local, rows, group):
+def _choose(local, rows, group, root_gather=None):
     """Stage-one peer collective. Only its first rank makes host decisions."""
     rank = group.world.rank
     greedy, sampled = [], []
     for i, row in enumerate(rows):
         (greedy if row.sampling is None or row.sampling.temperature <= 0 else sampled).append(i)
     compact = group.gather_rank_major(compact_packet(local[greedy] if sampled else local, rank)) if greedy else None
-    complete = group.gather(local[sampled] if greedy else local) if sampled else None
+    complete = None
+    if sampled:
+        fixed = root_gather is not None and all(
+            rows[i].sampling.temperature == 1.0 and rows[i].sampling.top_p == 1.0
+            and rows[i].sampling.top_k == 0 and rows[i].sampling.min_p == 0.0 for i in sampled)
+        gather = root_gather if fixed else group.gather
+        complete = gather(local[sampled] if greedy else local)
     if rank:
         return None                 # The enclosing eager transport fences every submitted operation.
     choices = [None] * len(rows)
@@ -104,12 +111,13 @@ class PipelineDecode:
     """
 
     def __init__(self, world, stage_group, namespace: bytes, *, max_tokens: int, max_rows: int,
-                 max_frame_bytes: int, vocabulary: int, timeout_s: float):
+                 max_frame_bytes: int, vocabulary: int, timeout_s: float, leader_only_sampling: bool = False):
         self._transport = PipelineTransport(world, namespace, max_tokens=max_tokens, max_frame_bytes=max_frame_bytes,
                                             timeout_s=timeout_s)
         if (type(vocabulary) is not int or not 0 < vocabulary <= 1 << 24 or vocabulary % LOCAL_PIPELINE_TP
                 or max_tokens > (1 << 32) - 1 or type(max_rows) is not int or not 0 < max_rows <= max_tokens
-                or _HEADER.size + max_rows * _ROW.size >= max_frame_bytes):
+                or type(leader_only_sampling) is not bool
+                or _HEADER.size + max_rows * _ROW.size + int(leader_only_sampling) >= max_frame_bytes):
             raise ValueError("DeepSeek PP2 decode requires a bounded frame and exactly sharded vocabulary")
         rank = world.rank
         if rank < LOCAL_PIPELINE_TP:
@@ -125,6 +133,19 @@ class PipelineDecode:
         self._entry = Lock()
         self._failed = self._closed = False
         self._last_scored = None
+        self._leader_only_sampling = leader_only_sampling
+        self._sample_borrow = None
+        if leader_only_sampling and stage_group is not None:
+            stage_group.world.prepare_root_gather()
+
+    def _root_gather(self, part):
+        comm = self._group.world
+        sent = part.contiguous()
+        receive = sent.new_empty((self._group.size, *sent.shape)) if comm.rank == 0 else None
+        # No rank drops staging storage before the outer transport fence.
+        self._sample_borrow = (sent, receive)
+        comm.gather_to_root(sent, receive, 0)
+        return torch.cat(list(receive.unbind(0)), dim=-1) if receive is not None else None
 
     def _decode_choices(self, payload, count):
         if len(payload) != count * _CHOICE.size:
@@ -185,9 +206,14 @@ class PipelineDecode:
                     or type(logical_frame) is not bytes or not logical_frame or type(rows) is not tuple
                     or type(tokens) is not int or not 0 < tokens <= self._max_tokens
                     or len(rows) > min(tokens, self._max_rows)
-                    or _HEADER.size + len(logical_frame) + _ROW.size * len(rows) > self._max_frame_bytes):
+                    or _HEADER.size + len(logical_frame) + _ROW.size * len(rows) + int(self._leader_only_sampling)
+                    > self._max_frame_bytes):
                 raise ValueError("DeepSeek PP2 decode frame exceeds its sequence, row or byte bounds")
             frame = _agree_frame(logical_frame, rows, tokens, self._vocabulary)
+            if self._leader_only_sampling:
+                # All eight ranks must take the same collective before the
+                # stage callback is admitted. Preserve the reference wire.
+                frame += _ROOT_SAMPLING
             source_rows = tuple(row.source for row in rows)
 
             def callback(boundary):
@@ -202,9 +228,12 @@ class PipelineDecode:
                 if (not isinstance(local, torch.Tensor) or local.dtype != torch.float32 or local.shape != shape
                         or local.device != self._world.device):
                     raise ValueError("DeepSeek PP2 output stage needs the ordered local FP32 score rows")
-                return _choose(local, rows, self._group)
+                return _choose(local, rows, self._group, self._root_gather if self._leader_only_sampling else None)
 
             result = self._transport.execute(sequence, tokens, frame, callback, observe=observe)
+            if self._sample_borrow is not None:
+                self._group.world.check()
+                self._sample_borrow = None
             if rows:
                 return self._complete(sequence, sha256(frame).digest(), len(rows), result)
             return None
@@ -221,7 +250,10 @@ class PipelineDecode:
         try:
             if self._failed and not self._world.retired:
                 raise RuntimeError("DeepSeek PP2 poisoned decode needs an aborted and fenced communicator")
+            if self._sample_borrow is not None and not self._group.world.retired:
+                raise RuntimeError("DeepSeek PP2 sampling storage still belongs to its stage communicator")
             self._transport.close()
+            self._sample_borrow = None
             self._closed = True
         finally:
             self._entry.release()

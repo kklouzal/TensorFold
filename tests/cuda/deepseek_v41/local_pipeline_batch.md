@@ -235,3 +235,20 @@ and readiness receipt bind that value to startup, service and retirement.
 A clean visit writes eight rank receipts and an atomic retirement verdict.
 The verdict does not attest that external requests were issued or completed.
 Capture request and quality receipts through a separate HTTP client.
+
+### Sample on the stage leader
+
+`--leader-only-sampling` is an opt-in transport candidate for the loopback
+witness. It uses the active library's `ncclGather` to assemble full FP32
+sampled rows on stage-one local rank zero only. Enable it with the pinned
+V100 runtime. The profile is bound in the agreed logical frame before any
+rank computes. Greedy handling and batches containing sampled policies
+outside temperature 1, top-p 1, top-k 0, min-p 0 keep the existing path.
+The stage leader runs the same host keyed sampler and reads the selected
+raw score from the same rank-ordered FP32 row. Buffers remain owned until
+the common transport fence or retirement of both communicators.
+
+The optional device-side keyed sampler's nested logarithms can differ at
+the last bits from the host sampler. The root-gather candidate preserves
+those host computations. Native bit parity, allocator impact and rates
+remain to be measured.

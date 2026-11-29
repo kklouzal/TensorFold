@@ -75,7 +75,8 @@ class PipelineDispatch:
     and token bounds. It also owns the worker watchdog and communicator abort.
     """
 
-    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float):
+    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float,
+                 leader_only_sampling: bool = False):
         stage = target.w.stage
         group = target.c
         slots, max_tokens = target.slots - 1, target.max_tokens
@@ -92,7 +93,8 @@ class PipelineDispatch:
         frame_bytes = _COMMAND.size + step_bytes
         self._decode = PipelineDecode(world, group if stage.owns_output else None, namespace,
                                       max_tokens=max_tokens, max_rows=slots,
-                                      max_frame_bytes=frame_bytes + 4096, vocabulary=vocabulary, timeout_s=timeout_s)
+                                      max_frame_bytes=frame_bytes + 4096, vocabulary=vocabulary, timeout_s=timeout_s,
+                                      leader_only_sampling=leader_only_sampling)
         try:
             self._pipes = ControlPipes(world.store, world.rank, _WORLD, timeout_s=timeout_s,
                                        max_frame=frame_bytes, max_ack=32)

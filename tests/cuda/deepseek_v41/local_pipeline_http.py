@@ -35,7 +35,7 @@ class Engine:
         return {"tensor_parallel_size": cls.tp, "pipeline_parallel_size": cls.pp,
                 "expert_tensor_parallel_size": etp, "world_size": cls.tp * cls.pp}
 
-    def __init__(self, dispatch, eos, etp, device_binding):
+    def __init__(self, dispatch, eos, etp, device_binding, *, leader_only_sampling=False):
         from tensorfold.cuda.scheduler import Scheduler
         from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
         from tensorfold.families.deepseek_v4.cuda.pipeline_scheduler import PipelineD0Decoder
@@ -48,7 +48,8 @@ class Engine:
         self.capacity_plan = {"target_context": capacity.context,
                               "topology": self.topology(etp),
                               "session_capacity": {"resident_capacity": _SLOTS, "context_tokens": self.limit},
-                              "logical_pool_pages_per_rank": capacity.pages, "page_tokens": _BLOCK}
+                              "logical_pool_pages_per_rank": capacity.pages, "page_tokens": _BLOCK,
+                              "leader_only_sampling": leader_only_sampling}
         self.decoder = PipelineD0Decoder(dispatch, eos=eos, request_context=self.limit)
         input_bytes = _SLOTS * (sys.getsizeof([0] * self.limit) + self.limit * sys.getsizeof(0))
         # App installs its exact RequestLimit before the worker accepts anything.
@@ -108,6 +109,7 @@ def serve_rank(args, target, service, engine):
                                                  "slots": _SLOTS, "pages_per_rank": target.pool.pages,
                                                  "pending_requests": app.max_pending_requests,
                                                  "topology": engine.capacity_plan["topology"],
+                                                 "leader_only_sampling": args.leader_only_sampling,
                                                  "lifetime_s": args.lifetime_s})
         serve(app, _HOST, args.http_port, server=server)
     except BaseException as error:
@@ -154,13 +156,15 @@ def worker(rank, args, fence, namespace):
             report["model_config_sha256"] = actor.digest(args.model / "config.json")
             for slot in range(_SLOTS):
                 target.pool.detach(slot)
-            dispatch = PipelineDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240)
+            dispatch = PipelineDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
+                                        leader_only_sampling=args.leader_only_sampling)
             owners["dispatch"] = dispatch
             fence.wait()  # A listener cannot publish readiness while another rank is loading the model.
             if rank == 0:
                 config = read_config(args.model)
                 eos = resolve_eos(args.model, config.get("eos_token_id"), vocab_size=actor.VOCAB)
-                engine = Engine(dispatch, eos, args.etp, partial(torch.cuda.set_device, target.device))
+                engine = Engine(dispatch, eos, args.etp, partial(torch.cuda.set_device, target.device),
+                                leader_only_sampling=args.leader_only_sampling)
                 serve_rank(args, target, service, engine)
             else:
                 dispatch.follow(wait_idle=True)
@@ -220,6 +224,8 @@ def main():
     parser.add_argument("--http-port", type=int, help="separate loopback HTTP port")
     parser.add_argument("--lifetime-s", type=int, default=actor._ARM_TIMEOUT_S,
                         help="bound startup, service and retirement together (default 900, up to 3600)")
+    parser.add_argument("--leader-only-sampling", action="store_true",
+                        help="use NCCL root gather for fixed-policy sampled rows")
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
@@ -232,7 +238,7 @@ def main():
                 "slots": _SLOTS, "reply_default": _REPLY, "pages_per_rank": _SLOTS * -(-committed // _BLOCK),
                 "pending_requests": _SLOTS, "max_http_connections": _CONNECTIONS, "target_etp": args.etp,
                 "host": _HOST, "prompt_tokens": actor.PROMPT_ROWS, "lifetime_s": args.lifetime_s,
-                "topology": Engine.topology(args.etp),
+                "topology": Engine.topology(args.etp), "leader_only_sampling": args.leader_only_sampling,
                 "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids)} for lane in lanes]}
     if args.describe:
         print(json.dumps(manifest, sort_keys=True))

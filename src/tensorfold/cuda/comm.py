@@ -495,6 +495,41 @@ class NCCL:
                 raise RuntimeError("all_gather: communicator admission is closed")
             self._all_gather(send, recv)
 
+    def prepare_root_gather(self) -> None:
+        """Bind the optional NCCL root-only gather before collective use."""
+        with self._close_lock:
+            if self.closed or not self._opened:
+                raise RuntimeError("root gather: communicator admission is closed")
+            try:
+                function = self.lib.ncclGather
+            except AttributeError as error:
+                raise RuntimeError("root gather requires the active NCCL library's ncclGather") from error
+            function.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+            function.restype = ctypes.c_int
+            self._root_gather = function
+
+    def gather_to_root(self, send: torch.Tensor, recv: torch.Tensor | None, root: int) -> None:
+        """Gather into disjoint rank-major storage. Borrow buffers through current-stream completion."""
+        with self._close_lock:
+            self._buffer(send)
+            if type(root) is not int or not 0 <= root < self.world or not send.numel():
+                raise ValueError("root gather requires nonempty input and a valid root rank")
+            send_ptr = send.data_ptr()
+            recv_ptr = None
+            if self.rank == root:
+                self._buffer(recv)
+                if recv.dtype != send.dtype or recv.numel() != self.world * send.numel():
+                    raise ValueError("root gather needs exactly one complete receive segment per rank")
+                recv_ptr = recv.data_ptr()
+                if send_ptr < recv_ptr + recv.nbytes and recv_ptr < send_ptr + send.nbytes:
+                    raise ValueError("root gather send and receive storage must be disjoint")
+            elif recv is not None:
+                raise ValueError("root gather accepts receive storage only on the root")
+            stream = torch.cuda.current_stream(self.device).cuda_stream
+            self._check(self._root_gather(send_ptr, recv_ptr, send.numel(), _DTYPES[send.dtype],
+                                          root, self.comm, stream))
+
     def all_reduce_rows(self, send: torch.Tensor, recv: torch.Tensor, bulk: bool = True) -> bool:
         """Rank-ordered FP32 sums of every rank's [rows, dims] partials, rounded once to FP16 into recv.
 
