@@ -267,7 +267,8 @@ def worker(rank, args, documents, plan, fence, namespace):
     raise_failures(primary, failures)
     if scores is not None:
         actor.write(args.out / "score-owner.json", scores)
-    report.update({"rank": rank, "score_owner": scores is not None, "causal_sha256": plan["causal_sha256"],
+    report.update({"rank": rank, "pid": os.getpid(), "actor_sha256": actor.digest(Path(__file__)),
+                   "score_owner": scores is not None, "causal_sha256": plan["causal_sha256"],
                    "frames": plan["frames"], "tokens_sha256": TOKENS_SHA256,
                    "score_sha256": actor.digest(args.out / "score-owner.json") if scores is not None else None})
     actor.write(args.out / f"rank-{rank}.json", report)
@@ -293,14 +294,32 @@ def check_docs(documents, scores):
 
 def publish(args, plan, documents, seconds):
     records = [json.loads((args.out / f"rank-{r}.json").read_bytes()) for r in range(8)]
-    owner = 0 if plan["layout"] == "tp8-eager" else 4
+    tp8 = plan["layout"] == "tp8-eager"
+    owner = 0 if tp8 else 4
     score_path = args.out / "score-owner.json"
-    identity = records[0]["checkpoint"]
+    reference = records[0]
+    identity = reference["checkpoint"]
+    if len({record["pid"] for record in records}) != 8 or not reference["source_sha256"] or not reference["native"]:
+        raise ValueError("teacher scoring lacks eight distinct worker identities or executable provenance")
+    native = {key: (value["path"], value["sha256"]) for key, value in reference["native"].items()}
     score_bytes = score_path.read_bytes()
     score_sha = sha256(score_bytes).hexdigest()
     for rank, record in enumerate(records):
-        if (record["rank"] != rank or record["checkpoint"] != identity or not record["pages_retired"]
-                or record["checkpoint_files"] != records[0]["checkpoint_files"]
+        start = 20 * (rank // 4)
+        layers = list(range(40)) if tp8 else list(range(start, start + 20))
+        page_bytes = 54400 if tp8 else 32640 if rank < 4 else 21760
+        mapped = {key: (value["path"], value["sha256"]) for key, value in record["native"].items()}
+        if (record["rank"] != rank or record["checkpoint"] != identity or record["pages_retired"] is not True
+                or record["checkpoint_files"] != reference["checkpoint_files"] or record["model"] != reference["model"]
+                or record["source_sha256"] != reference["source_sha256"] or mapped != native
+                or record["actor_sha256"] != plan["actor_sha256"]
+                or any(not value["segments"] for value in record["native"].values())
+                or record["owned_layers"] != layers or record["page_bytes"] != page_bytes
+                or record["engram_owner"] is not (tp8 or rank < 4)
+                or record["local_experts"] != 384 * plan["etp"] // (8 if tp8 else 4)
+                or record["compact_w576"] is not (plan["etp"] == 4)
+                or record["pages"] != 11 or len(record["slot_grants"]) != 1
+                or sorted(record["slot_grants"][0]) != list(range(11))
                 or record["frames"] != plan["frames"] or record["causal_sha256"] != plan["causal_sha256"]
                 or record["tokens_sha256"] != TOKENS_SHA256 or record["score_owner"] != (rank == owner)
                 or record["score_sha256"] != (score_sha if rank == owner else None)):
@@ -311,6 +330,7 @@ def publish(args, plan, documents, seconds):
            "top": TOP, "tokens_file": args.tokens.name, "tokens_sha256": TOKENS_SHA256, "decode_mode": "serial",
            "execution": plan["execution"], "causal_sha256": plan["causal_sha256"], "checkpoint": identity,
            "score_sha256": score_sha, "etp": plan["etp"], "context": plan["context"],
+           "source_sha256": reference["source_sha256"], "native": native, "actor_sha256": plan["actor_sha256"],
            "runs": [{"seconds": round(seconds, 3), "documents": scores}]}
     actor.write(args.out / "quality.json", run)
 

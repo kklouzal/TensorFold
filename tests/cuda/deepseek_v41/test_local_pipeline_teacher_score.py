@@ -43,6 +43,7 @@ class TeacherCorpus(unittest.TestCase):
 
     def test_publication_needs_exact_rows_and_all_eight_rank_receipts(self):
         plan = teacher.describe(self.docs, "pp2", 2, teacher.actor.FULL_CONTEXT)
+        plan["actor_sha256"] = "actor-source"
         with TemporaryDirectory() as work:
             out = Path(work)
             args = SimpleNamespace(out=out, tokens=TOKENS)
@@ -62,19 +63,30 @@ class TeacherCorpus(unittest.TestCase):
             teacher.actor.write(out / "score-owner.json", scores)
             score_sha = teacher.actor.digest(out / "score-owner.json")
             for rank in range(8):
-                record = {"rank": rank, "checkpoint": "bound-model", "checkpoint_files": [], "pages_retired": True,
+                first = rank // 4 * 20
+                record = {"rank": rank, "pid": 1000 + rank, "checkpoint": "bound-model", "checkpoint_files": [],
+                          "model": {"identity": "bound"}, "actor_sha256": plan["actor_sha256"], "pages_retired": True,
+                          "source_sha256": {"transport": "source"},
+                          "native": {"dense": {"path": "/ext/dense", "sha256": "binary",
+                                               "segments": [f"exec-{rank}"]}},
+                          "owned_layers": list(range(first, first + 20)), "engram_owner": rank < 4,
+                          "page_bytes": 32640 if rank < 4 else 21760, "local_experts": 192, "compact_w576": False,
+                          "pages": 11, "slot_grants": [list(range(11))],
                           "frames": plan["frames"], "causal_sha256": plan["causal_sha256"],
                           "tokens_sha256": teacher.TOKENS_SHA256, "score_owner": rank == 4,
                           "score_sha256": score_sha if rank == 4 else None}
                 teacher.actor.write(out / f"rank-{rank}.json", record)
             broken = out / "rank-7.json"
             valid = broken.read_text()
-            witness = json.loads(valid)
-            witness["causal_sha256"] = "foreign"
-            broken.write_text(json.dumps(witness))
-            with self.assertRaisesRegex(ValueError, "all eight matching rank"):
-                teacher.publish(args, plan, self.docs, 42)
-            self.assertFalse((out / "quality.json").exists())
+            for field, value in (("causal_sha256", "foreign"), ("owned_layers", [0]),
+                                 ("source_sha256", {"transport": "foreign"}),
+                                 ("native", {"dense": {"path": "/ext/dense", "sha256": "different", "segments": ["x"]}})):
+                witness = json.loads(valid)
+                witness[field] = value
+                broken.write_text(json.dumps(witness))
+                with self.assertRaisesRegex(ValueError, "all eight matching rank"):
+                    teacher.publish(args, plan, self.docs, 42)
+                self.assertFalse((out / "quality.json").exists())
 
             broken.write_text(valid)
             teacher.publish(args, plan, self.docs, 42)
