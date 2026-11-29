@@ -197,7 +197,9 @@ def _spare(kept, protected=lambda entry: False, weight=lambda entry: 0) -> list:
     the one most likely reused (the highest node ``weight``: the band already bounds the tokens a divergence inside
     it loses; a conversation's newest message start, kept last with its chain's reuse count, outweighs its older
     turns' points), equal weights the farthest (a prompt diverging inside the band resumes there rather than a band
-    farther out). Never its end, nor its root (its shortest point, as a rule the system block other conversations
+    farther out). A hit counts on every point the reused one extends, so an ancestor weighs at least as much as the
+    deeper points reused through it and in practice ties go to the shallower point; the never-reused half weight and
+    evicted-key history (``prefix_index``) keep shared preambles without changing this rule. Never its end, nor its root (its shortest point, as a rule the system block other conversations
     share), nor a ``protected`` point (it neither takes nor fills its band)."""
 
     ends: dict[int, tuple[int, int]] = {}
@@ -284,7 +286,7 @@ def _restore_host(owner, prompt, principal, extent):
         raise
     owner.prefix_counters["host_hits"] += 1
     owner.prefix_counters["host_tokens"] += cached
-    owner.prefix_index.hit(ids)
+    owner.prefix_index.hit(ids, prompt=prompt)
     return dst, _resume(state, resumed_tail, end, point), cached
 
 
@@ -301,13 +303,14 @@ def slot_for(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, exte
 
     index = owner.prefix_index
     if reuse:
+        index.admitting()
         index.note_reuse(prompt)
     try:
         placed = _place(owner, prompt, reuse, principal=principal, extent=extent)
     finally:
+        _tidy(owner)
         if reuse:
             index.admitted()
-        _tidy(owner)
     if getattr(owner, "host_tier", None) is not None:
         from .prefix_host import await_spill
 
@@ -358,7 +361,7 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
                        if spare.compact_indexer is not None else {}))
                 if getattr(owner, "host_tier", None) is not None:   # the copied rows equal the source's host rows
                     owner.host_tier.hold(spare, owner.host_tier.held(best[1]), n, state["mtp_len"])
-                index.hit(best[0], fork=True)
+                index.hit(best[0], fork=True, prompt=prompt)
                 state = state if restored is None else {**state, "compact_indexer": restored}
                 _count(owner, "fork", n)
                 return spare, _resume(state, tail, end, best), n
@@ -387,11 +390,12 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
         if host is not None:
             host.hold(best[1], held)        # a resume keeps the slot's rows: they stay until the request writes
         n = len(best[0])
-        _spill(owner, [k for k in owner.kept if k[1] is best[1]          # the resume rewrites their rows past n
-                       and not (len(k[0]) <= n and best[0][:len(k[0])] == k[0])])
-        owner.kept = [k for k in owner.kept if k[1] is not best[1]
-                      or len(k[0]) <= n and best[0][:len(k[0])] == k[0]]
-        index.hit(best[0])
+        # A slot's kept points are prefixes of its one history (every keep cuts the slot's running request; a resume
+        # drops the points past it), so its points up to n are best's prefixes: no token comparison (each would
+        # cost milliseconds at 680K tokens on the scheduler thread).
+        _spill(owner, [k for k in owner.kept if k[1] is best[1] and len(k[0]) > n])   # the resume rewrites them
+        owner.kept = [k for k in owner.kept if k[1] is not best[1] or len(k[0]) <= n]
+        index.hit(best[0], prompt=prompt)
         state, tail, cached, end = _resumed(best, prompt)
         if host is not None:
             host.hold(best[1], host.held(best[1]), state["pos"], state["mtp_len"])
@@ -450,14 +454,21 @@ def remember(owner, ids, st, snap, tail, *, principal=_UNSCOPED) -> None:
     shorter = [k[0] for k in owner.kept if k[1] is st and len(k[0]) < len(ids)]
     owner.prefix_index.kept(ids, max(shorter, key=len) if shorter else None)
     pins = getattr(owner, "prefix_pins", None)
+    new = owner.kept[-1]
     while len(owner.kept) > owner.keep:
-        spare = _spare(owner.kept, lambda k: _home(owner, k), lambda k: owner.prefix_index.weight(k[0]))
+        # Never the point just kept: its caller resumes it next (a host restore's ``place`` restores its snapshot,
+        # which ``_sweep`` would drop with it) or has just paid for its snapshot.
+        others = [k for k in owner.kept if k is not new]
+        spare = [k for k in _spare(owner.kept, lambda k: _home(owner, k), lambda k: owner.prefix_index.weight(k[0]))
+                 if k is not new]
         pinned = set() if pins is None else pins.points()
         def held(k):
             return (id(k[1]), id(k[0])) in pinned
         # spare ladder points first, then any point; pinned points after every unpinned one (``prefix_pins``)
-        group = next(g for g in ([k for k in spare if not held(k)], [k for k in owner.kept if not held(k)],
-                                 spare, owner.kept) if g)
+        group = next((g for g in ([k for k in spare if not held(k)], [k for k in others if not held(k)],
+                                  spare, others) if g), None)
+        if group is None:
+            break
         entry = min(group, key=lambda k: _point_value(owner, k))
         if pinned and held(entry):
             pins.overrides += 1

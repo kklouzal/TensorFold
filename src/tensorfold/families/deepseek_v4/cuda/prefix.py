@@ -216,7 +216,8 @@ class HostArena:
     """One rank's host prefix memory, pinned lazily in chunks up to ``cap`` bytes (the tier's capacity).
 
     Byte offsets address one virtual range: chunk i covers [its start, start + size), the chunks back to back from 0,
-    each a power of two (the pinned allocator's granularity) of at least ``CHUNK_BYTES`` or the run that needed it.
+    each a power of two (the pinned allocator's granularity) of at least ``CHUNK_BYTES``, the run that needed it and
+    the bytes already pinned (``next_size``).
     Every view (``arena[a:b]``) lies inside one chunk: ``HostTier._run`` never places a run across a chunk boundary.
     Chunks are added only by ``grow`` on every rank alike (``OP_HGROW`` in the ordered op stream, or the startup
     restore), never during a CUDA graph capture (a pinned allocation is not allowed in a global-mode capture), and
@@ -260,9 +261,14 @@ class HostArena:
         raise ValueError("the tensor is not a view of the host prefix arena")
 
     def next_size(self, need: int) -> int:
-        """The chunk bytes a ``need``-byte run grows by (0: the capacity does not allow it)."""
+        """The chunk bytes a ``need``-byte run grows by (0: the capacity does not allow it): at least what is pinned
+        already, so the pinned total doubles and the largest chunk stays at least half of it. A run lies inside one
+        chunk, so smallest-size chunks for many small spills would leave no chunk a long chain fits, for the life of
+        the process (and the shutdown image replays the layout); doubling keeps every run up to half the capacity
+        placeable (a power-of-two capacity). The size is a power of two even when what is pinned is not (a run
+        larger than the chunk grew it): the pinned allocator rounds a request up to one."""
         room = self.cap - self.pinned
-        size = max(CHUNK_BYTES, 1 << max(0, need - 1).bit_length())
+        size = max(CHUNK_BYTES, 1 << max(0, need - 1, self.pinned - 1).bit_length())   # a power of two
         if size > room:
             size = 1 << (room.bit_length() - 1) if room > 0 else 0
         return size if size >= max(need, BLOCK_BYTES) else 0
@@ -460,6 +466,7 @@ class PrefixOwner(_gemma.PrefixOwner):
             return
         end = {"token": s.prompt[-1], "state": {"sid": sid, "pos": n, "mtp_len": n}, "tail": None,
                "head": logits.clone(), "last": None}
+        self.prefix_index.share(ids, s.prompt)
         prefixes.remember(self, ids, s.st, {"sid": sid, "pos": n - 1, "mtp_len": n - 1, "exact": True, "at": n,
                                             "next": s.prompt[-1], "prompt_end": end}, None)
         self._sweep()
@@ -487,6 +494,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         snap = {"sid": sid, "pos": n - 1, "mtp_len": n - 1}
         if fed == n:
             snap.update(at=n, next=full[-1])
+        self.prefix_index.share(ids, s.prompt)          # prompt + reply: only the reply's blocks are hashed
         prefixes.remember(self, ids, st, snap, None)
         self._sweep()
 
@@ -569,8 +577,9 @@ class HostTier(_gemma_host.HostTier):
         if not points:
             return
         st, top = points[0][1], max((k[0] for k in points), key=len)
+        # (a slot's kept points are prefixes of its one history: a longer one extends ``top``)
         self._whole = not any(k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top)
-                              and k[0][:len(top)] == top for k in self.owner.kept)
+                              for k in self.owner.kept)
         count = len(self.entries)
         try:
             super().spill(points, principal)

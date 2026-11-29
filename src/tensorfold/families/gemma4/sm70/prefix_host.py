@@ -206,7 +206,7 @@ class HostTier:
             rows = max(rows, len(ids), end["state"]["pos"] if end is not None else 0)
             if snap["sid"] not in sids:
                 sids.append(snap["sid"])
-            metas.append((list(ids), {"pos": snap["pos"], "snap": sids.index(snap["sid"]), "exact": bool(snap.get("exact")),
+            metas.append((ids, {"pos": snap["pos"], "snap": sids.index(snap["sid"]), "exact": bool(snap.get("exact")),
                                       "prompt_end": None if end is None else
                                       {"token": end["token"], "pos": end["state"]["pos"], "head": None}}))
             if end is not None:
@@ -287,7 +287,7 @@ class HostTier:
         """The entry's other points the restored point extends (their rows are below it): kept again with it."""
         ids = entry["points"][index][0]
         return [j for j, (other, _meta) in enumerate(entry["points"])
-                if j != index and len(other) < len(ids) and ids[:len(other)] == other]
+                if j != index and len(other) < len(ids)]         # one chain's points: prefixes of its longest
 
     def prepare(self, entry, index, st) -> bool:
         """After ``st`` grew: room for the snapshots ``restore`` charges, the restored point's and those of the
@@ -334,7 +334,7 @@ class HostTier:
         o.held += len(sids) * o.snap_bytes
         for j in points[1:]:
             ids, meta = entry["points"][j]
-            remember(o, list(ids), st, self._snap(meta, sids[meta["snap"]]), None)
+            remember(o, ids, st, self._snap(meta, sids[meta["snap"]]), None)
         rest = [m for j, (_ids, m) in enumerate(entry["points"]) if j not in points]
         if len(points) > 1 and all(m["exact"] for m in rest):
             # Everything else this entry holds serves only exact repeats of its older requests: evicted first.
@@ -344,7 +344,7 @@ class HostTier:
         ids, meta = entry["points"][index]
         self.counters["restores"] += 1
         self.counters["restore_bytes"] += self._rows_bytes(0, entry["rows"]) + len(sids) * o.snap_bytes
-        return list(ids), self._snap(meta, sids[meta["snap"]]), None
+        return ids, self._snap(meta, sids[meta["snap"]]), None
 
     @staticmethod
     def _snap(meta, sid) -> dict:
