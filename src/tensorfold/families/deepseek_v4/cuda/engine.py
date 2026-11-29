@@ -269,9 +269,15 @@ class DS41Engine:
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
-        shared_allowance = _shared_draft_graph_allowance(
-            os.environ.get(SHARED_DRAFT_GRAPH_ENV), serve=serve, etp=etp, slots=slots, context=self.context,
-            full_windows=full_windows_auto, draft=draft_root is not None, fixed_depth=dspark_fixed_depth)
+        shared_allowance = shared_error = None
+        try:
+            shared_allowance = _shared_draft_graph_allowance(
+                os.environ.get(SHARED_DRAFT_GRAPH_ENV), serve=serve, etp=etp, slots=slots, context=self.context,
+                full_windows=full_windows_auto, draft=draft_root is not None, fixed_depth=dspark_fixed_depth)
+        except ValueError as error:
+            # Preserve collective participation when only this rank's
+            # option is malformed. Every rank rejects after the same vote.
+            shared_error = error
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -296,13 +302,16 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, shared_allowance or 0]
+            shared_vote = -1 if shared_error is not None else shared_allowance or 0
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, shared_vote]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement, experimental math and shared verifier funding")
+                                 "ETP degree, expert placement, experimental math and shared verifier funding") from shared_error
+            if shared_error is not None:
+                raise shared_error
             del local, agreed
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
