@@ -187,3 +187,27 @@ def test_wire_matches_donor_field_order_and_reports_deferred_failure(cohort, mon
         transport.execute(0, 1, b"step", lambda _: outgoing)
     with pytest.raises(RuntimeError, match="aborted and fenced"):
         transport.close()
+
+
+def test_completion_timeout_poisoning_and_exclusive_callback_ownership(cohort, monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import pipeline_transport as source
+
+    _, transports, _ = cohort
+    transport = transports[0]
+    monkeypatch.setattr(transport, "_admit", lambda *_: None)
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(source, "time", SimpleNamespace(monotonic=lambda: clock.now,
+                                                       sleep=lambda _: setattr(clock, "now", 6.0)))
+    monkeypatch.setattr(torch.cuda, "Event", lambda: SimpleNamespace(record=lambda _: None, query=lambda: False))
+
+    def compute(_):
+        with pytest.raises(RuntimeError, match="still owned"):
+            transport.close()
+        with pytest.raises(RuntimeError, match="already has an owner"):
+            transport.execute(0, 1, b"step", lambda _: pytest.fail("recursive frame ran"))
+        return boundary(0, 1)
+
+    with pytest.raises(TimeoutError, match="forward timed out"):
+        transport.execute(0, 1, b"step", compute)
+    with pytest.raises(RuntimeError, match="aborted and fenced"):
+        transport.close()
