@@ -57,7 +57,7 @@ def drive(leader, lanes, output_tokens, top_p):
     return choices, scores
 
 
-def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens, top_p, report):
+def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens, top_p, report, *, observe_step=None):
     from tensorfold.families.deepseek_v4.cuda.pipeline_dispatch import PipelineDispatch
 
     trace = DispatchTrace(len(lanes))
@@ -70,7 +70,11 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
 
         def _forward(self, wire, inputs, prepared):
             sequence = self._step_sequence
-            result = super()._forward(wire, inputs, prepared)
+            forward = super()._forward
+            if observe_step is None:
+                result = forward(wire, inputs, prepared)
+            else:
+                result = observe_step(sequence, inputs, prepared, lambda: forward(wire, inputs, prepared))
             trace.record(sequence, wire, inputs, prepared[2])
             return result
 
@@ -106,7 +110,7 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
                    "dispatch_slots_retired": True})
 
 
-def worker(rank, args, out, lanes, fence, namespace):
+def worker(rank, args, out, lanes, fence, namespace, *, execute_dispatch=execute):
     """Same native cohort bootstrap as the direct oracle, with live slot dispatch."""
     import torch
     from tensorfold.cleanup import raise_failures
@@ -130,7 +134,8 @@ def worker(rank, args, out, lanes, fence, namespace):
             report["state"] = batch.state_receipt(target)
             report["model_config_sha256"] = actor.digest(args.model / "config.json")
             report["ready_free_bytes"] = torch.cuda.mem_get_info(world.device)[0]
-            execute(rank, target, world, fence, owners, namespace, lanes, args.output_tokens, args.top_p, report)
+            execute_dispatch(rank, target, world, fence, owners, namespace, lanes, args.output_tokens,
+                             args.top_p, report)
             actor.retire_target(target, report)
             del target
             if stage.owns_input:

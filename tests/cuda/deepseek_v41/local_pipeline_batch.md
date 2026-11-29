@@ -255,3 +255,43 @@ receipts include the minimum free bytes and fitted pool per stage.
 `--describe` reports the planned allocation without allocating CUDA
 memory. Actual startup fit and long-prefill scratch headroom are gates
 for the native workload. The witness does not reuse prompt prefixes.
+
+### Fixed-cut stage profile
+
+Use `local_pipeline_stage_profile.py` to inspect the existing 20/20 cut in
+a separate private diagnostic. It reuses the same immutable native
+bootstrap, dispatcher, exact frozen C8 cell, and retiring worker as the
+dispatch parity actor. The defaults are sampled ETP4, top-p 1, and 1M
+configured context. Each lane receives exactly 8,192 input tokens and 512
+outputs. Pass the same model, tokenizer, plan and plan hash, corpus, fresh
+absolute output directory, and three rendezvous ports as the parity
+witness. `--describe` validates the model and workload without a CUDA
+launch. The native run needs a 900 s worker limit and a separate outer
+watchdog with shutdown grace.
+
+This is the C8 fixed actor's 1,088 stage-local pages and nine physical slots
+per rank. The HTTP witness allocates for 32 lanes or a mixed funded window.
+Distinguish the fixed actor's allocation from either HTTP plan and from
+a full-length 1M workload.
+
+The diagnostic captures all eight prompt forwards and 16 settled C8 decode
+steps starting at output ordinal 16. The rank receipts retain individual
+host monotonic intervals, CUDA stream-event intervals, actual boundary peer
+and bytes, target retirement, allocator allocated/reserved peaks and the
+existing context and causal trace. Measurements distinguish:
+
+- Stage-zero target forward, including embedding and Engram, followed by
+  source packet preparation and the actual NCCL send.
+- Stage-one NCCL receive, then target forward excluding its nested head
+  phase. The head interval includes any final sequence-parallel row gather.
+- Stage-one score exchange and decision, with host sampling only on global
+  rank 4.
+
+Receive duration may contain waiting for a producer. CUDA events around
+Python dispatch can include local stream idle time. Host intervals are
+submission or blocking-call intervals. Durations from separate GPU clocks
+cannot prove exact cross-GPU overlap. The local dispatch interval excludes
+the initial control command broadcast and final FIFO acknowledgments. This
+diagnostic runs outside the standard performance matrix and supplies no
+timing, PPL, or allocation claim for default serving. Native evidence is
+pending.
