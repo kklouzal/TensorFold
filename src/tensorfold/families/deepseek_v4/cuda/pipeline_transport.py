@@ -174,7 +174,8 @@ class PipelineTransport:
 
         return self._run(sequence, tokens, logical_frame, _MHC, move)
 
-    def exchange_embeddings(self, sequence: int, tokens: int, logical_frame: bytes, *, embed, consume):
+    def exchange_embeddings(self, sequence: int, tokens: int, logical_frame: bytes, *, embed, consume,
+                            preflight=None):
         """Move the original target's ordered FP16 rows without a packed copy.
 
         Only the input-stage producer evaluates ``embed()``. Its CUDA rows
@@ -182,14 +183,23 @@ class PipelineTransport:
         receives owned rows produced by the corresponding input rank and
         uses them on the current stream. Its work completes before return.
         The agreed frame must identify the exact input token IDs and policy.
+        Any local slot or tap checks run under the same lease before admission.
         """
+        sends = self._rank < LOCAL_PIPELINE_TP
+
+        def check():
+            if sends and (not callable(embed) or consume is not None):
+                raise ValueError("DeepSeek PP2 embedding input rank requires only its local producer")
+            if not sends and (embed is not None or not callable(consume)):
+                raise ValueError("DeepSeek PP2 embedding output rank requires only its local consumer")
+            if preflight is not None:
+                preflight()
+
         def move(world, device, stream, deadline):
             from .dspark_weights import HIDDEN
 
             shape = (tokens, HIDDEN)
-            if self._rank < LOCAL_PIPELINE_TP:
-                if not callable(embed) or consume is not None:
-                    raise ValueError("DeepSeek PP2 embedding input rank requires only its local producer")
+            if sends:
                 self._packet = embed()
                 rows = self._packet
                 if (not isinstance(rows, torch.Tensor) or rows.shape != shape or rows.dtype != torch.float16
@@ -198,17 +208,15 @@ class PipelineTransport:
                 self._remaining(deadline)
                 world.send(rows, self._peer)
             else:
-                if embed is not None or not callable(consume):
-                    raise ValueError("DeepSeek PP2 embedding output rank requires only its local consumer")
                 self._packet = torch.empty(shape, dtype=torch.float16, device=device)
                 self._remaining(deadline)
                 world.recv(self._packet, self._peer)
                 self._result = consume(self._packet)
             self._fence(stream, deadline)
 
-        return self._run(sequence, tokens, logical_frame, _EMBEDDING, move)
+        return self._run(sequence, tokens, logical_frame, _EMBEDDING, move, preflight=check)
 
-    def _run(self, sequence, tokens, logical_frame, kind, move):
+    def _run(self, sequence, tokens, logical_frame, kind, move, *, preflight=None):
         if not self._entry.acquire(blocking=False):
             raise RuntimeError("DeepSeek PP2 transport already has an owner")
         try:
@@ -226,6 +234,9 @@ class PipelineTransport:
                 if torch.cuda.is_current_stream_capturing():
                     raise RuntimeError("DeepSeek PP2 eager transport cannot run during capture")
                 deadline = time.monotonic() + self._timeout_s
+                if preflight is not None:
+                    preflight()
+                    self._remaining(deadline)
                 self._admit(sequence, _HEADER.pack(kind, tokens) + logical_frame, deadline)
                 self._remaining(deadline)
                 move(world, device, stream, deadline)
