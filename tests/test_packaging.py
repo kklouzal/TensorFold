@@ -4,7 +4,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SHIPPED = {".cu", ".cuh", ".cpp", ".json", ".txt"}       # what the engines read or build at run time
+SHIPPED = {".c", ".cu", ".cuh", ".cpp", ".h", ".json", ".txt"}
 
 
 def unlisted(pyproject: str, src: Path) -> list[str]:
