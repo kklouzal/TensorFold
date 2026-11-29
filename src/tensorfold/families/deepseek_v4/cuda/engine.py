@@ -699,8 +699,8 @@ class DS41Engine:
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
-                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes,
-                                                       shared_pool=shared_allowance is not None)
+                share = {"shared_pool": True} if shared_allowance is not None else {}
+                self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes, **share)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:

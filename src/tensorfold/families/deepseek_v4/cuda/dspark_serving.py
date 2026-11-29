@@ -51,7 +51,11 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int,
     spec = Speculation(target)
     shapes = tuple(SpecShape(engine, head, spec, bucket, depth, engine.context, use_prepared_embedding=True)
                    for bucket, depth in shapes)
-    return FixedVerifyOwner(shapes[-1], narrower=shapes[:-1], shared_pool=shared_pool)
+    if shared_pool is not False:
+        return FixedVerifyOwner(shapes[-1], narrower=shapes[:-1], shared_pool=shared_pool)
+    if len(shapes) == 1:
+        return FixedVerifyOwner(shapes[0])
+    return FixedVerifyOwner(shapes[-1], narrower=shapes[:-1])
 
 
 def decide(choices, anchor, proposed, room, eos):
