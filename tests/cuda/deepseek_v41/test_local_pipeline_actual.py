@@ -1,5 +1,8 @@
 """Host-only witnesses for the private eager pipeline actor's wire and receipts."""
 
+import json
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
@@ -24,21 +27,22 @@ def test_deferred_packet_retains_independent_typed_views():
 
 
 @pytest.mark.parametrize("degree", [1, 2, 4])
-def test_comparator_validates_exact_score_and_wire_receipts(tmp_path, monkeypatch, degree):
+@pytest.mark.parametrize("compare_transports", [False, True])
+def test_comparator_validates_exact_score_and_wire_receipts(tmp_path, monkeypatch, degree, compare_transports):
     monkeypatch.setattr(actor, "VOCAB", 16)
     frames = tuple(actor.Frame(label, ((0, 0, 1),), (3,), ((0, 3),))
                    for label in ("prefill", "short", "reset"))
     workers = []
     for rank in range(8):
         record = {"rank": rank, "pid": rank + 100}
-        for role in ("tp8", "pp2"):
+        for role in actor.roles(compare_transports):
             width = 8 if role == "tp8" else 4
             first = 0 if role == "tp8" else 20 * (rank // 4)
             layers = range(first, first + (40 if role == "tp8" else 20))
             records = []
             for frame in frames:
                 wire = None
-                if role == "pp2":
+                if role != "tp8":
                     wire = {"peer": rank ^ 4, "rows": 1, "bytes": actor.WIRE_ROW_BYTES, "sha256": "a" * 64}
                 details = {"label": frame.label, "probes": frame.probes, "wire": wire}
                 if role == "tp8" or rank >= 4:
@@ -59,20 +63,110 @@ def test_comparator_validates_exact_score_and_wire_receipts(tmp_path, monkeypatc
             }
         workers.append(record)
         actor.write(tmp_path / f"rank-{rank}.json", record)
-    verdict = actor.compare(tmp_path, frames, degree)
+    verdict = actor.compare(tmp_path, frames, degree, compare_transports)
     assert verdict["all_paired_boundaries_exact"] and verdict["same_layout_short_reuse_exact"]
     assert all(score["exact_fp32_values"] == 16 and score["tp8"] == score["pp2"] for score in verdict["scores"])
+    assert verdict.get("agreed_frame_matches_donor_wire_and_logits", False) is compare_transports
 
     rank_receipt = tmp_path / "rank-4.json"
     rank_receipt.unlink()
     workers[4]["pp2"]["frames"][0]["wire"]["sha256"] = "b" * 64
     actor.write(rank_receipt, workers[4])
     with pytest.raises(ValueError, match="exact deferred mHC byte handoff"):
-        actor.compare(tmp_path, frames, degree)
+        actor.compare(tmp_path, frames, degree, compare_transports)
 
     rank_receipt.unlink()
     workers[4]["pp2"]["frames"][0]["wire"]["sha256"] = "a" * 64
     actor.write(rank_receipt, workers[4])
+    if compare_transports:
+        # The new arm has valid per-peer hashes that still differ from the donor.
+        for rank in (0, 4):
+            path = tmp_path / f"rank-{rank}.json"
+            path.unlink()
+            workers[rank]["pp2-agreed"]["frames"][0]["wire"]["sha256"] = "b" * 64
+            actor.write(path, workers[rank])
+        with pytest.raises(ValueError, match="changed the donor wire bytes"):
+            actor.compare(tmp_path, frames, degree, True)
+
+        for rank in (0, 4):
+            path = tmp_path / f"rank-{rank}.json"
+            path.unlink()
+            workers[rank]["pp2-agreed"]["frames"][0]["wire"]["sha256"] = "a" * 64
+        agreed_score = tmp_path / "pp2-agreed-4-prefill.f32"
+        np.arange(1, 5, dtype="<f4").tofile(agreed_score)
+        workers[4]["pp2-agreed"]["frames"][0]["logits"]["sha256"] = actor.digest(agreed_score)
+        actor.write(tmp_path / "rank-0.json", workers[0])
+        actor.write(rank_receipt, workers[4])
+        with pytest.raises(ValueError, match="changed the donor logits bytes"):
+            actor.compare(tmp_path, frames, degree, True)
+
     (tmp_path / "pp2-4-prefill.f32").write_bytes(b"wrong size")
     with pytest.raises(ValueError, match="matching forced score shard"):
-        actor.compare(tmp_path, frames, degree)
+        actor.compare(tmp_path, frames, degree, compare_transports)
+
+
+@pytest.mark.parametrize("admitted", [True, False])
+def test_agreed_frame_prepares_slots_only_inside_the_admitted_callback(monkeypatch, admitted):
+    frame = actor.Frame("reset", ((1, 0, 1),), (23,), ((0, 24),), (1,))
+    calls = []
+    packet = torch.zeros(actor.WIRE_ROW_BYTES, dtype=torch.uint8)
+    incoming = object()
+
+    def prepare(target, observed_frame, progress, *, score):
+        assert observed_frame is frame and progress == [0, 8] and score
+        calls.append("retire then build")
+        progress[1] = 0
+        return 11, 12
+
+    def forward(step, logits, *, boundary):
+        assert (step, logits, boundary) == (11, 12, incoming)
+        calls.append("forward")
+        return 13
+
+    def execute(sequence, tokens, data, compute, *, observe):
+        assert (sequence, tokens) == (4, 1)
+        assert json.loads(data) == {"label": "reset", "entries": [[1, 0, 1]], "ids": [23],
+                                   "probes": [[0, 24]], "reset": [1]}
+        calls.append("agreement")
+        if not admitted:
+            raise ValueError("rejected fixture frame")
+        observe(packet)
+        return compute(incoming)
+
+    monkeypatch.setattr(actor, "frame_inputs", prepare)
+    target, stage = SimpleNamespace(forward_stage=forward), SimpleNamespace(owns_output=True)
+    transport = SimpleNamespace(execute=execute)
+    progress = [0, 8]
+    if admitted:
+        logits, receipt = actor.agreed_step(4, target, frame, 4, progress, stage, transport)
+        assert calls == ["agreement", "retire then build", "forward"] and logits == 13
+        assert receipt == actor.wire_receipt(packet, 4)
+    else:
+        with pytest.raises(ValueError, match="rejected fixture frame"):
+            actor.agreed_step(4, target, frame, 4, progress, stage, transport)
+        assert calls == ["agreement"] and progress == [0, 8]
+
+
+def test_timed_out_worker_group_is_killed_then_joined(monkeypatch):
+    ticks = iter([0.0, 0.0, 6.0])
+    monkeypatch.setattr(actor, "monotonic", lambda: next(ticks))
+    calls = []
+
+    class Process:
+        pid = 42
+        alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def kill(self):
+            calls.append("kill")
+            self.alive = False
+
+        def join(self, *, timeout):
+            calls.append(("join", timeout))
+
+    workers = SimpleNamespace(processes=[Process()], join=lambda *, timeout: False)
+    with pytest.raises(TimeoutError, match="worker group exceeded"):
+        actor.join_workers(workers, 5)
+    assert calls == ["kill", ("join", 10)]

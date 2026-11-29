@@ -10,9 +10,10 @@ import json
 import os
 from pathlib import Path
 import re
+from secrets import token_bytes
 from stat import S_ISREG
 from subprocess import check_output
-from time import monotonic_ns
+from time import monotonic, monotonic_ns
 from uuid import UUID
 
 
@@ -30,6 +31,7 @@ WIRE_FIELDS = (
     ("comb", (4, 4), "float32", 4),
 )
 WIRE_ROW_BYTES = 92256
+_ARM_TIMEOUT_S = 900  # The archived two-arm worker deadline was 1,800 seconds.
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,11 +80,16 @@ def frames(path, sha):
     return tuple(result)
 
 
-def describe(workload, degree):
+def roles(compare_transports):
+    return ("tp8", "pp2", "pp2-agreed") if compare_transports else ("tp8", "pp2")
+
+
+def describe(workload, degree, compare_transports=False):
     return {
         "scope": "eager target-only forced tape, serialized TP8 then same-host TP4+PP2",
         "stage_layers": [[0, 20], [20, 40]], "context": CONTEXT, "kv": "rotorquant-iso64-norm4-h64",
         "peer_pairs": PAIRS, "etp": degree, "deferred_hc_bytes_per_row": WIRE_ROW_BYTES,
+        "arms": roles(compare_transports), "worker_timeout_s": _ARM_TIMEOUT_S * len(roles(compare_transports)),
         "frames": [{"label": f.label, "entries": f.entries, "targets": f.probes, "reset": f.reset,
                      "ids_sha256": sha256(",".join(map(str, f.ids)).encode()).hexdigest()} for f in workload],
     }
@@ -145,6 +152,11 @@ def packet_sha(packet):
     return checksum.hexdigest()
 
 
+def wire_receipt(packet, rank):
+    return {"peer": rank ^ 4, "rows": packet.numel() // WIRE_ROW_BYTES, "bytes": packet.numel(),
+            "sha256": packet_sha(packet)}
+
+
 def handoff(world, target, step, boundary=None):
     """Serialized in-fixture transport witness. Each rank visits the same fixed frame order."""
     import torch
@@ -165,16 +177,15 @@ def handoff(world, target, step, boundary=None):
         world.recv(packet, rank - 4)
         received = PipelineBoundary(local, tokens, *(view for _, view in views))
     torch.cuda.current_stream(target.device).synchronize()
-    return received, {"peer": rank ^ 4, "rows": rows, "bytes": packet.numel(),
-                      "sha256": packet_sha(packet)}
+    return received, wire_receipt(packet, rank)
 
 
-def build_target(rank, model, degree, world, stage, stage_comm, owners):
+def build_target(rank, model, degree, world, stage, stage_comm, owners, role):
     import torch
 
     from tensorfold.checkpoint_metadata import read_config
     from tensorfold.cuda.sm70 import ds41_lattice_moe
-    from tensorfold.families.deepseek_v4.cuda import collectives, engram, target as target_source, weights
+    from tensorfold.families.deepseek_v4.cuda import collectives, engram, pipeline_transport, target as target_source, weights
     from tensorfold.families.deepseek_v4.cuda.expert_placement import placement_identity
     from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops, index_shard, mu_packed, mu_reindex
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
@@ -205,7 +216,7 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners):
         entry = with_files.engram
         memory_owner = engram.HostEngram(
             entry.path, entry.offset, weights.engram_split(with_files, geometry),
-            local, stage_comm.store, key="ds41/diagnostic-engram",
+            local, stage_comm.store, key=f"ds41/diagnostic-engram/{role}",
             open_fd=with_files.duplicate_file)
         owners["engram"] = memory_owner
     loaded = weights.load(with_files, geometry, local, dev, stage=stage, expert_tensor_parallel_size=degree,
@@ -237,7 +248,7 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners):
                     "sources": sources, "pages": pages, "slot_grants": grants, "local_experts": len(loaded.local_experts),
                     "engram_owner": memory_owner is not None, "compact_w576": loaded.compact_expert_down,
                     "source_sha256": {module.__name__: digest(Path(module.__file__))
-                                      for module in (target_source, weights, collectives, attention_ops,
+                                      for module in (target_source, weights, collectives, pipeline_transport, attention_ops,
                                                      index_shard, mu_packed, mu_reindex)}}
 
 
@@ -292,39 +303,70 @@ def native_files():
     return result
 
 
-def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners):
+def logical_frame(frame):
+    """Canonical host identity includes reset intent, slots, positions, tokens and probes."""
+    return json.dumps(asdict(frame), separators=(",", ":"), sort_keys=True, allow_nan=False).encode("utf-8")
+
+
+def frame_inputs(target, frame, progress, *, score):
+    import torch
+
+    for slot in frame.reset:
+        target.pool.detach(slot)
+        target.pool.attach(slot, SHORT + FORCED)
+        target.reset_slot(slot)
+        progress[slot] = 0
+    step = step_for(target, frame, progress)
+    logits = torch.tensor([row for row, _ in frame.probes], dtype=torch.long, device=target.device) if score else None
+    return step, logits
+
+
+def agreed_step(rank, target, frame, sequence, progress, stage, transport):
+    wire = None
+
+    def inspect(packet):
+        nonlocal wire
+        wire = wire_receipt(packet, rank)
+
+    def compute(incoming):
+        # Build stage-local page tables and apply reset only after agreement.
+        step, logits = frame_inputs(target, frame, progress, score=stage.owns_output)
+        return target.forward_stage(step, logits, boundary=incoming)
+
+    values = transport.execute(sequence, len(frame.ids), logical_frame(frame), compute, observe=inspect)
+    return values, wire
+
+
+def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners, *, transport=None):
     import torch
 
     baseline = stage is None
+    role = "tp8" if baseline else "pp2" if transport is None else "pp2-agreed"
     dev = world.device
     torch.cuda.reset_peak_memory_stats(dev)
     started = monotonic_ns()
-    target, report = build_target(rank, model, degree, world, stage, comm, owners)
+    target, report = build_target(rank, model, degree, world, stage, comm, owners, role)
     ready = monotonic_ns()
     report["target_setup_ns"] = ready - started
     report["ready_free_bytes"] = torch.cuda.mem_get_info(dev)[0]
-    role = "tp8" if baseline else "pp2"
     report["frames"] = []
     progress = [0, 0]
-    for frame in workload:
-        for slot in frame.reset:
-            target.pool.detach(slot)
-            target.pool.attach(slot, SHORT + FORCED)
-            target.reset_slot(slot)
-            progress[slot] = 0
-        step = step_for(target, frame, progress)
-        logits_rows = torch.tensor([row for row, _ in frame.probes], dtype=torch.long, device=dev)
+    for sequence, frame in enumerate(workload):
         values = wire = None
-        if baseline:
-            values = target.forward(step, logits_rows)
-        elif stage.owns_input:
-            outgoing = target.forward_stage(step)
-            _, wire = handoff(world, target, step, outgoing)
-            del outgoing
+        if transport is not None:
+            values, wire = agreed_step(rank, target, frame, sequence, progress, stage, transport)
         else:
-            incoming, wire = handoff(world, target, step)
-            values = target.forward_stage(step, logits_rows, boundary=incoming)
-            del incoming
+            step, logits = frame_inputs(target, frame, progress, score=baseline or stage.owns_output)
+            if baseline:
+                values = target.forward(step, logits)
+            elif stage.owns_input:
+                _, wire = handoff(world, target, step, target.forward_stage(step))
+            else:
+                incoming, wire = handoff(world, target, step)
+                values = target.forward_stage(step, logits, boundary=incoming)
+                del incoming
+        torch.cuda.synchronize(dev)
+        fence.wait()
         row = {"label": frame.label, "probes": frame.probes, "wire": wire}
         if values is not None:
             expected = (len(frame.probes), VOCAB // (8 if baseline else 4))
@@ -334,7 +376,6 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
             with (out / file).open("xb") as stream:
                 stream.write(memoryview(values.cpu().contiguous().numpy().astype("<f4", copy=False)).cast("B"))
             row["logits"] = {"path": file, "shape": list(expected), "sha256": digest(out / file)}
-        torch.cuda.synchronize(dev)
         for slot, start, count in frame.entries:
             progress[slot] = start + count
         report["frames"].append(row)
@@ -358,7 +399,7 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
     return report
 
 
-def worker(rank, model, degree, out, workload, port, fence):
+def worker(rank, model, degree, out, workload, port, fence, namespace):
     import torch
     from tensorfold.cleanup import raise_failures
     from tensorfold.cuda.comm import open_comm
@@ -367,7 +408,7 @@ def worker(rank, model, degree, out, workload, port, fence):
     torch.set_num_threads(1)
     torch.cuda.set_device(rank)
     torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
-    local = world = primary = None
+    local = world = transport = primary = None
     ownership = {}
     results = {}
     try:
@@ -386,6 +427,21 @@ def worker(rank, model, degree, out, workload, port, fence):
                 ownership["engram"].close()
                 del ownership["engram"]
             fence.wait()
+            if namespace is not None:
+                from tensorfold.families.deepseek_v4.cuda.pipeline_transport import PipelineTransport
+
+                gc.collect()
+                torch.cuda.empty_cache()
+                transport = PipelineTransport(world, namespace, max_tokens=PROMPT_ROWS, timeout_s=240,
+                                              max_frame_bytes=max(len(logical_frame(frame)) for frame in workload))
+                results["pp2-agreed"] = execute(rank, model, degree, out, workload, world, local, stage, fence,
+                                                ownership, transport=transport)
+                transport.close()
+                transport = None
+                if stage.owns_input:
+                    ownership["engram"].close()
+                    del ownership["engram"]
+                fence.wait()
     except BaseException as error:
         primary = error
     failures = []
@@ -395,6 +451,11 @@ def worker(rank, model, degree, out, workload, port, fence):
                 comm.close(abort=primary is not None)
             except BaseException as error:
                 failures.append(error)
+    if transport is not None:
+        try:
+            transport.close()
+        except BaseException as error:
+            failures.append(error)
     fenced = True
     if primary is not None:
         # Abort unmatched peer operations before waiting for native borrowers.
@@ -415,18 +476,21 @@ def worker(rank, model, degree, out, workload, port, fence):
     write(out / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), **results})
 
 
-def compare(out, workload, degree):
+def compare(out, workload, degree, compare_transports=False):
     import numpy as np
 
     records = [json.loads((out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
+    arm_roles = roles(compare_transports)
     if ([record["rank"] for record in records] != list(range(8)) or len({r["pid"] for r in records}) != 8
-            or len({arm["checkpoint"] for record in records for arm in (record["tp8"], record["pp2"])}) != 1):
+            or any(set(record) != {"rank", "pid", *arm_roles} for record in records)
+            or len({record[role]["checkpoint"] for record in records for role in arm_roles}) != 1):
         raise ValueError("incompatible diagnostic worker identities")
     reference = records[0]["tp8"]
     native_identity = {key: (value["path"], value["sha256"]) for key, value in reference["native"].items()}
     for rank, record in enumerate(records):
         first = 20 * (rank // 4)
-        for role, expected in (("tp8", list(range(40))), ("pp2", list(range(first, first + 20)))):
+        for role in arm_roles:
+            expected = list(range(40)) if role == "tp8" else list(range(first, first + 20))
             arm = record[role]
             width = 8 if role == "tp8" else 4
             page = 54400 if role == "tp8" else 32640 if rank < 4 else 21760
@@ -448,7 +512,8 @@ def compare(out, workload, degree):
     observations = []
     for i, frame in enumerate(workload):
         groups = {}
-        for role, ranks in (("tp8", range(8)), ("pp2", range(4, 8))):
+        for role in arm_roles:
+            ranks = range(8) if role == "tp8" else range(4, 8)
             shards = []
             for rank in ranks:
                 result = records[rank][role]["frames"][i]
@@ -464,18 +529,23 @@ def compare(out, workload, degree):
                 values = np.fromfile(path, dtype="<f4").reshape(item["shape"])
                 shards.append(values)
             groups[role] = np.concatenate(shards, axis=1)
-        for rank in range(4):
-            sent, received = (records[r]["pp2"]["frames"][i] for r in (rank, rank + 4))
-            a, b = sent["wire"], received["wire"]
-            rows = len(frame.ids)
-            if rows == PROMPT_ROWS:
-                rows //= 4
-            if ("logits" in sent or sent["label"] != frame.label or sent["probes"] != list(map(list, frame.probes))
-                    or (a["peer"], b["peer"]) != (rank + 4, rank)
-                    or a["rows"] != rows or a["bytes"] != WIRE_ROW_BYTES * rows
-                    or not re.fullmatch(r"[0-9a-f]{64}", a["sha256"])
-                    or any(a[k] != b[k] for k in ("rows", "bytes", "sha256"))):
-                raise ValueError("the exact deferred mHC byte handoff differs")
+        for role in arm_roles[1:]:
+            for rank, peer in PAIRS:
+                sent, received = (records[r][role]["frames"][i] for r in (rank, peer))
+                a, b = sent["wire"], received["wire"]
+                rows = len(frame.ids)
+                if rows == PROMPT_ROWS:
+                    rows //= 4
+                if ("logits" in sent or sent["label"] != frame.label or sent["probes"] != list(map(list, frame.probes))
+                        or (a["peer"], b["peer"]) != (peer, rank)
+                        or a["rows"] != rows or a["bytes"] != WIRE_ROW_BYTES * rows
+                        or not re.fullmatch(r"[0-9a-f]{64}", a["sha256"])
+                        or any(a[k] != b[k] for k in ("rows", "bytes", "sha256"))):
+                    raise ValueError("the exact deferred mHC byte handoff differs")
+                if role == "pp2-agreed" and a != records[rank]["pp2"]["frames"][i]["wire"]:
+                    raise ValueError("the agreed-frame transport changed the donor wire bytes")
+        if compare_transports and not np.array_equal(groups["pp2"].view("<u4"), groups["pp2-agreed"].view("<u4")):
+            raise ValueError("the agreed-frame transport changed the donor logits bytes")
         for j, (_, token) in enumerate(frame.probes):
             metrics = {}
             for role, all_rows in groups.items():
@@ -491,13 +561,46 @@ def compare(out, workload, degree):
                                  "exact_fp32_values": int(np.count_nonzero(groups["tp8"][j].view("u4") ==
                                                                           groups["pp2"][j].view("u4")))})
     for rank in range(8):
-        for role in ("tp8", "pp2"):
+        for role in arm_roles:
             initial, reset = (records[rank][role]["frames"][i].get("logits") for i in (1, len(workload) - 1))
             if initial != reset and (initial is None or reset is None or initial["sha256"] != reset["sha256"]):
                 raise ValueError("short-prompt replay after slot retirement changed the same-layout output")
-    return {"checkpoint": reference["checkpoint"], "model": reference["model"],
-            "checkpoint_files": reference["checkpoint_files"], "source_sha256": reference["source_sha256"],
-            "scores": observations, "all_paired_boundaries_exact": True, "same_layout_short_reuse_exact": True}
+    result = {"checkpoint": reference["checkpoint"], "model": reference["model"],
+              "checkpoint_files": reference["checkpoint_files"], "source_sha256": reference["source_sha256"],
+              "scores": observations, "all_paired_boundaries_exact": True, "same_layout_short_reuse_exact": True}
+    if compare_transports:
+        result["agreed_frame_matches_donor_wire_and_logits"] = True
+    return result
+
+
+def join_workers(workers, timeout_s):
+    """Bound the worker group, including ranks stopped inside native calls."""
+    from tensorfold.cleanup import raise_failures
+
+    deadline = monotonic() + timeout_s
+    try:
+        while True:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("DeepSeek diagnostic worker group exceeded its deadline")
+            if workers.join(timeout=remaining):
+                return
+    except BaseException as primary:
+        failures = []
+        for process in workers.processes:
+            try:
+                if process.is_alive():
+                    process.kill()
+            except BaseException as error:
+                failures.append(error)
+        for process in workers.processes:
+            try:
+                process.join(timeout=10)
+                if process.is_alive():
+                    raise RuntimeError(f"DeepSeek diagnostic worker {process.pid} did not retire")
+            except BaseException as error:
+                failures.append(error)
+        raise_failures(primary, failures)
 
 
 def main():
@@ -505,13 +608,14 @@ def main():
     parser.add_argument("--tape", type=Path, required=True)
     parser.add_argument("--tape-sha256", required=True)
     parser.add_argument("--describe", action="store_true")
+    parser.add_argument("--compare-transports", action="store_true", help="compare donor and agreed-frame PP2")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int)
     parser.add_argument("--etp", type=int, choices=(4, 2, 1), default=4)
     args = parser.parse_args()
     workload = frames(args.tape, args.tape_sha256)
-    plan = describe(workload, args.etp)
+    plan = describe(workload, args.etp, args.compare_transports)
     if args.describe:
         print(json.dumps(plan, indent=2, sort_keys=True))
         return
@@ -535,10 +639,13 @@ def main():
     write(args.out / "plan.json", plan)
     context = torch.multiprocessing.get_context("spawn")
     barrier = context.Barrier(8, timeout=300)
-    torch.multiprocessing.spawn(worker, args=(args.model, args.etp, args.out, workload, args.port, barrier), nprocs=8)
+    namespace = token_bytes(16) if args.compare_transports else None
+    workers = torch.multiprocessing.spawn(worker, args=(args.model, args.etp, args.out, workload, args.port, barrier,
+                                                       namespace), nprocs=8, join=False)
+    join_workers(workers, plan["worker_timeout_s"])
     if hardware() != (raw, topo):
         raise RuntimeError("GPU roster, topology or power cap changed during the diagnostic")
-    report = compare(args.out, workload, args.etp)
+    report = compare(args.out, workload, args.etp, args.compare_transports)
     report.update({"etp": args.etp, "torch": str(torch.__version__), "torch_git": torch.version.git_version,
                    "cuda": torch.version.cuda, "tape_sha256": args.tape_sha256,
                    "actor_sha256": digest(Path(__file__))})

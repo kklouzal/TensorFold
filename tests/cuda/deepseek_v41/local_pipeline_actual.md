@@ -41,6 +41,20 @@ current CUDA UUID order, SM70 capability, peer NVLink layout, and driver and
 power metadata. It reads the model’s native YaRN and candidate hierarchy
 configuration. The tape uses a fixed 131,072-token target context.
 
+Add `--compare-transports` and use a fresh `--out` directory to run three
+arms in order: TP8, the original paired TP4 PP2 transfer, and TP4 PP2 with
+all-rank host frame agreement. The third arm agrees the token count and
+canonical bytes for each logical step. It prepares stage-local tables and
+applies slot resets only after admission. The packet observer hashes the
+actual receiver bytes before the mHC transition mutates the residual in
+place. Both PP2 arms retain the exact role-local checkpoint load.
+
+The process supervisor uses one deadline for the worker group. The archived
+two-arm deadline is 1,800 seconds and the three-arm deadline is 2,700
+seconds. The launch harness also needs an outer container deadline to
+contain failures during spawn or uninterruptible native retirement.
+Reserve an exclusive GPU window for a real run.
+
 ## Receipts
 
 Keep `plan.json`, `hardware.csv`, `topology.txt`, all eight `rank-*.json`
@@ -50,6 +64,12 @@ retirement of stage-owned state, and 24 matching sender/receiver wire
 digests. It records all nine rows’ forced log probability and argmax,
 actual checkpoint file incarnations and source identities. Verify the
 archive commit and image ID recorded by the launcher alongside it.
+
+With `--compare-transports`, keep all 96 vocabulary shards and all three
+arm receipts per rank. `agreed_frame_matches_donor_wire_and_logits` is
+emitted only after verifying all 24 paired transfers in each PP2 arm, the
+donor and agreed-frame packet hashes for each pair and frame, and bitwise
+agreement of both PP2 arms' complete forced score rows.
 
 Driver free bytes at setup and allocator peaks scope the observed tape.
 The result is a native compute and transport witness for an eager,

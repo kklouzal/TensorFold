@@ -110,13 +110,27 @@ class PipelineTransport:
             store.delete_key(f"{self._prefix}/{sequence - 1}/verdict")
         store.set(verdict, b"accepted")
 
-    def execute(self, sequence: int, tokens: int, logical_frame: bytes, compute):
+    def _fence(self, stream, deadline):
+        fence = torch.cuda.Event()
+        fence.record(stream)
+        while not fence.query():
+            self._world.check()
+            self._remaining(deadline)
+            time.sleep(0)
+        self._world.check()
+        self._remaining(deadline)
+
+    def execute(self, sequence: int, tokens: int, logical_frame: bytes, compute, *, observe=None):
         """Admit one immutable logical Step, then run the rank's eager callback.
 
         Stage zero calls ``compute(None)`` to produce its PipelineBoundary.
         Stage one calls ``compute(boundary)`` on the same stream as receipt and
         consumes the boundary exactly once. A successful return fences local
         work including callback consumers. It does not attest peer completion.
+
+        An optional diagnostic observer may read the completed packed bytes.
+        It must neither mutate nor retain the packet. On the receiver the
+        observation precedes the in-place residual transition.
         """
         if not self._entry.acquire(blocking=False):
             raise RuntimeError("DeepSeek PP2 transport already has an owner")
@@ -155,19 +169,19 @@ class PipelineTransport:
                 else:
                     self._remaining(deadline)
                     world.recv(self._packet, self._peer)
+                    if observe is not None:
+                        self._fence(stream, deadline)
+                        observe(self._packet)
+                        self._remaining(deadline)
                     self._boundary = PipelineBoundary(self._local, tokens, *views)
                     self._result = compute(self._boundary)
                     if not self._boundary._consumed:
                         raise ValueError("DeepSeek PP2 output stage must consume its received boundary")
 
-                fence = torch.cuda.Event()
-                fence.record(stream)
-                while not fence.query():
-                    world.check()
+                self._fence(stream, deadline)
+                if sends and observe is not None:
+                    observe(self._packet)
                     self._remaining(deadline)
-                    time.sleep(0)
-                world.check()
-                self._remaining(deadline)
             result = self._result
             self._packet = self._boundary = self._result = None
             self._next += 1

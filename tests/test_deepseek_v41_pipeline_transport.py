@@ -81,24 +81,36 @@ def boundary(rank, salt):
     )
 
 
-def test_paired_transport_preserves_all_operand_bytes_and_retires_previous_verdict(cohort):
+@pytest.mark.parametrize("observed", [False, True])
+def test_paired_transport_preserves_all_operand_bytes_and_retires_previous_verdict(cohort, observed):
     worlds, transports, wire = cohort
 
     def run(rank, sequence):
         local = rank % 4
         expected = boundary(local, sequence * 9)
+        seen = False
+
+        def observe(packet):
+            nonlocal seen
+            payload = torch.cat([value.reshape(-1).view(torch.uint8) for value in
+                                 (expected.hidden, expected.y, expected.pre, expected.post, expected.comb)])
+            assert not seen and torch.equal(packet, payload)
+            seen = True
 
         def compute(incoming):
             if rank < 4:
                 assert incoming is None
                 return expected
+            assert seen == observed
             for actual, reference in zip(incoming.take(local, 1, 1, worlds[rank].device),
                                          expected.take(local, 1, 1, worlds[rank].device), strict=True):
                 assert torch.equal(actual.view(torch.uint8), reference.view(torch.uint8))
                 actual.zero_()
             return rank + 100
 
-        return transports[rank].execute(sequence, 1, b"step", compute)
+        result = transports[rank].execute(sequence, 1, b"step", compute, observe=observe if observed else None)
+        assert seen == observed
+        return result
 
     with ThreadPoolExecutor(8) as pool:
         for sequence in (0, 1):
