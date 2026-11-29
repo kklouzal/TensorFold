@@ -910,7 +910,7 @@ def test_native_draft_width_cap_agrees_on_catalogue_before_capture(
             monkeypatch.setenv(name, value)
     monkeypatch.setenv(small_gather.ENV, str(small_gather.MAX_CAPACITY))
     monkeypatch.setattr(torch.cuda, "set_device", lambda _: None)
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction", False)
+    monkeypatch.setattr(torch.backends.cuda, "matmul", SimpleNamespace(allow_fp16_reduced_precision_reduction=True))
     for name in ("tensor", "empty"):
         create = getattr(torch, name)
         monkeypatch.setattr(torch, name, lambda *args, device=None, create=create, **kw: create(*args, **kw))
