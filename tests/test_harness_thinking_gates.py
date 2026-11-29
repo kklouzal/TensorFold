@@ -91,3 +91,17 @@ def test_reply_cap_before_forced_close_does_not_invent_an_activation_event():
     generate_gated(generate, [], 1, [gate], lambda tokens: published.extend(tokens) or False,
                    on_think_close=events.append)
     assert published == [NL] and events == []
+
+
+def test_continuation_run_sums_times_but_keeps_first_runs_cached_prompt():
+    from tensorfold.engine.call_gate import generate_gated
+    gate = budget(2)
+    calls = []
+    def generate(prompt, count, callback):
+        calls.append(len(prompt))
+        callback([WHY, WHY] if len(calls) == 1 else [DATA])
+        return {"cached": len(prompt) - 1, "prefill_s": 1.0, "rounds": 2}
+    stats = generate_gated(generate, [DATA] * 10, 8, [gate], lambda tokens: False)
+    assert len(calls) == 2
+    # cached_prompt_tokens must stay <= prompt_tokens (the prompt is counted once per reply)
+    assert stats == {"cached": 9, "prefill_s": 2.0, "rounds": 4}

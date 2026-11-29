@@ -877,8 +877,8 @@ The scrape carries `requests_running`, `requests_waiting`, `prompt_tokens_total`
 `kv_cache_usage_ratio` (one `pool` label per live stream: its tokens over its context window), `mtp_drafted_total` and `mtp_accepted_total`
 (draft tokens verified and kept on finished requests; the engines keep one draft counter, so copies and chain
 drafts share it), `request_latency_seconds`, `time_to_first_token_seconds` and `request_decode_seconds` (each
-finished request's decode time: the CUDA engine's own figure, or first token to end on the Mac server; its `_sum`
-over `generation_tokens_total` is the decode rate), all under the `tensorfold:` prefix. Readings are repeated under
+finished request's decode time: the CUDA engine's own figure, or first token to end on the Mac server; `generation_tokens_total`
+over its `_sum` is the decode rate), all under the `tensorfold:` prefix. Readings are repeated under
 vLLM's names with vLLM's meanings (`num_requests_running`, `num_requests_waiting`,
 `spec_decode_num_draft_tokens_total`, `spec_decode_num_accepted_tokens_total`, `e2e_request_latency_seconds`,
 `request_decode_time_seconds`, `num_preemptions_total`), so a dashboard copied from vLLM fills by swapping the

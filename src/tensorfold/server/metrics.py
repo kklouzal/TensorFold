@@ -340,7 +340,7 @@ def render(app: Any, *, server: Any = None) -> str:
     _histogram(lines, "time_to_first_token_seconds", "Seconds from arrival to the first generated token.",
                reading.ttft)
     _histogram(lines, "request_decode_seconds",
-               "Seconds a finished request spent decoding. Its sum over generation_tokens_total is the decode rate.",
+               "Seconds a finished request spent decoding. generation_tokens_total over its sum is the decode rate.",
                reading.decode)
     # the process's own footprint, where the platform counts it (macOS): weights, caches and streams as one number
     footprint = process_footprint()
@@ -458,7 +458,8 @@ def render(app: Any, *, server: Any = None) -> str:
         _family(lines, "num_preemptions_total", "counter",
                 "vLLM's preemptions: lanes given up to a later request, replayed later. A mirror of "
                 "tensorfold:preemptions_total.", [f"{PREFIX}num_preemptions_total {totals['preemptions']}"])
-    for name, key, help_text in (("memory_waits_total", "memory_waits", "Rounds a stream sat out waiting for memory."),
+    for name, key, help_text in (("memory_waits_total", "memory_waits", "Rounds a stream sat out waiting for memory (where admission "
+                                  "reserves memory: admissions refused for it, retried about once a round)."),
                                  ("memory_stops_total", "memory_stops", "Streams stopped because memory ran out.")):
         if totals[key] is not None:
             _family(lines, name, "counter", help_text, [f"{PREFIX}{name} {totals[key]}"])
