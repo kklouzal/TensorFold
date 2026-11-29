@@ -206,6 +206,16 @@ class Pool:
             ring[slot].zero_()
 
 
+@dataclass(frozen=True, slots=True)
+class PipelineDraftOutput:
+    """Output-stage logits and owned device taps for the caller's ordered full-step rows."""
+
+    logits: torch.Tensor | None
+    tap_rows: tuple[int, ...]
+    tap_positions: torch.Tensor
+    taps: torch.Tensor
+
+
 # ------------------------------------------------------------------------------------------------ the model
 class Target:
     def __init__(self, w: Weights, comm: Collectives, *, slots: int, pages: int, max_tokens: int, context: int,
@@ -616,8 +626,15 @@ class Target:
         return self.end(state, logits_rows)
 
     def forward_stage(self, step: Step, logits_rows: torch.Tensor | None = None, *,
-                      boundary: PipelineBoundary | None = None) -> PipelineBoundary | torch.Tensor | None:
-        """Private eager TP4 stage. The caller matches Step identity and retires both stages' slots."""
+                      boundary: PipelineBoundary | None = None,
+                      draft_taps: tuple[tuple[int, int], ...] | None = None
+                      ) -> PipelineBoundary | PipelineDraftOutput | torch.Tensor | None:
+        """Private eager TP4 stage. The caller matches Step identity and retires both stages' slots.
+
+        Output-stage ``draft_taps`` names distinct live full-step rows and their expected positions,
+        in agreed caller order on all four ranks. It returns a ``PipelineDraftOutput`` with tensors
+        owned by the caller and ready on the current stream. No draft ring or transaction is updated.
+        """
         stage = self.w.stage
         if (stage is None or step.spec is not None or step.image is not None or step.expert_sample is not None
                 or step.expert_prefill_phase is not None or step.round_w576_routed is not None):
@@ -626,15 +643,39 @@ class Target:
         if not 0 < tokens <= self.max_tokens:
             raise ValueError("DeepSeek-V4.1 pipeline forward exceeds its planned row capacity")
         if stage.owns_input:
-            if boundary is not None or logits_rows is not None:
+            if boundary is not None or logits_rows is not None or draft_taps is not None:
                 raise ValueError("DeepSeek-V4.1 input stage accepts tokens and produces only the mHC boundary")
             state = self.begin(step)
         else:
             if type(boundary) is not PipelineBoundary:
                 raise ValueError("DeepSeek-V4.1 output stage requires its incoming mHC boundary")
+            if draft_taps is not None:
+                return self._forward_stage_with_draft_taps(step, boundary, logits_rows, draft_taps)
             state = self._resume_stage(step, boundary)
         self.layers(state, self.units)
         return state["boundary"] if stage.owns_input else self.end(state, logits_rows)
+
+    def _forward_stage_with_draft_taps(self, step, boundary, logits_rows, requested):
+        tokens = step.ids.shape[0]
+        if (type(requested) is not tuple or not 0 < len(requested) <= tokens
+                or any(type(pair) is not tuple or len(pair) != 2
+                       or type(pair[0]) is not int or not 0 <= pair[0] < tokens
+                       or type(pair[1]) is not int or not 0 <= pair[1] < self.context for pair in requested)):
+            raise ValueError("DeepSeek-V4.1 pipeline taps require valid full-step row and position pairs")
+        rows, expected = zip(*requested, strict=True)
+        if len(set(rows)) != len(rows):
+            raise ValueError("DeepSeek-V4.1 pipeline tap rows must be distinct")
+        cuts = self._draft_tap_cuts()
+        indices = torch.tensor(rows, dtype=torch.int64, device=self.device)
+        positions = step.positions.index_select(0, indices)
+        expected = torch.tensor(expected, dtype=torch.int64, device=self.device)
+        # This eager binding rejects a foreign or dead row before consuming the one-shot boundary.
+        if not (step.valid.index_select(0, indices) & (positions == expected)).all().item():
+            raise ValueError("DeepSeek-V4.1 pipeline tap rows do not match live Step positions")
+        out = torch.empty((len(rows), len(cuts) * self.g.hidden), dtype=torch.float16, device=self.device)
+        state = self._resume_stage(step, boundary)
+        self._advance_with_draft_taps(state, self.units, indices, out, cuts, None)
+        return PipelineDraftOutput(self.end(state, logits_rows), rows, positions, out)
 
     def begin(self, step: Step) -> dict:
         """Hash and embed ``step``'s tokens; the returned state runs through ``layers`` then ``end``. A paused
@@ -797,11 +838,7 @@ class Target:
         crosses a tap and keep the same rows and output through the last one. Buffers must stay valid,
         nonaliasing and stream-ordered until consumed. The target keeps no tap state.
         """
-        layers = self.w.layers
-        if len(layers) <= DRAFT_TAP_LAYERS[-1] or any(
-            layers[i].index != i or layers[i].engram_wkv is not None for i in DRAFT_TAP_LAYERS
-        ):
-            raise ValueError("DSpark taps require the full trained DeepSeek-V4.1 target layers")
+        cuts = self._draft_tap_cuts()
         if not st["next"] <= stop <= self.units:
             raise ValueError("DSpark tap segment is outside the remaining forward")
         hidden_size = self.g.hidden
@@ -813,9 +850,25 @@ class Target:
         tokens = st["step"].ids.numel()
         torch._assert_async(((tap_rows >= 0) & (tap_rows < tokens)).all(),
                             "DSpark tap row is outside the forward")
+        self._advance_with_draft_taps(st, stop, tap_rows, out, cuts, marks)
+
+    def _draft_tap_cuts(self):
+        layers = self.w.layers
+        stage = getattr(self.w, "stage", None)
+        first = 0 if stage is None else stage.layer_ids.start
+        local = tuple(layer - first for layer in DRAFT_TAP_LAYERS)
+        if (stage is not None and not stage.owns_output) or any(
+            not 0 <= i < len(layers) or layers[i].index != layer or layers[i].engram_wkv is not None
+            for i, layer in zip(local, DRAFT_TAP_LAYERS, strict=True)
+        ):
+            raise ValueError("DSpark taps require the trained DeepSeek-V4.1 target layers on this owner")
+        return tuple(2 * i for i in local)
+
+    def _advance_with_draft_taps(self, st, stop, tap_rows, out, cuts, marks):
+        rows = tap_rows.numel()
+        hidden_size = self.g.hidden
         shard = st["shard"]
-        for column, layer in enumerate(DRAFT_TAP_LAYERS):
-            cut = 2 * layer
+        for column, cut in enumerate(cuts):
             if st["next"] <= cut < stop:
                 if st["next"] < cut:
                     self.layers(st, cut, marks)
@@ -830,7 +883,7 @@ class Target:
                     selected = hidden.index_select(0, local_rows)
                 tap = selected.mean(1).mul_(2.0 ** -6).half()
                 if shard is not None:
-                    gathered = torch.empty((WORLD, rows, hidden_size), device=self.device, dtype=torch.float16)
+                    gathered = torch.empty((shard.world, rows, hidden_size), device=self.device, dtype=torch.float16)
                     self.c.world.all_gather(tap, gathered)
                     tap = gathered[tap_rows // shard.size, torch.arange(rows, device=self.device)]
                 out[:, column * hidden_size:(column + 1) * hidden_size].copy_(tap)

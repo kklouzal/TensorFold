@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.target import BLOCK, PipelineBoundary, Pool, Shard, Target
+from tensorfold.families.deepseek_v4.cuda.target import BLOCK, PipelineBoundary, PipelineDraftOutput, Pool, Shard, Target
 from tensorfold.families.deepseek_v4.cuda.weights import Geometry, LocalPipelineStage
 
 
@@ -63,9 +63,101 @@ def test_pipeline_stage_defers_the_actual_transition_to_the_output_owner(monkeyp
     with pytest.raises(ValueError, match="completed forward"):
         b.forward_stage(step, boundary=received)
 
+    with pytest.raises(ValueError, match="input stage accepts tokens"):
+        a.forward_stage(step, draft_taps=((0, 1),))
     step.spec = object()
     with pytest.raises(ValueError, match="fixed text stage"):
         a.forward_stage(step)
+
+
+def test_output_stage_binds_live_tap_positions_before_consuming_boundary(monkeypatch):
+    target = Target.__new__(Target)
+    target.w = SimpleNamespace(stage=LocalPipelineStage(1),
+                               layers=[SimpleNamespace(index=i, engram_wkv=None) for i in range(20, 40)])
+    target.g = SimpleNamespace(hidden=2)
+    target.device, target.max_tokens, target.context = torch.device("cpu"), 4, 1048576
+    step = SimpleNamespace(ids=torch.arange(4), positions=torch.tensor([100, 12, 750, 100]),
+                           valid=torch.tensor([True, False, True, True]), spec=None, image=None,
+                           expert_sample=None, expert_prefill_phase=None, round_w576_routed=None)
+    boundary = PipelineBoundary(0, 4, None, None, None, None, None)
+    calls = []
+
+    def resume(received_step, received_boundary):
+        assert received_step is step and received_boundary is boundary
+        calls.append("resume")
+        return {"next": 0, "shard": None}
+
+    def hidden_at(stop):
+        return torch.arange(4 * 4 * 2, dtype=torch.float32).reshape(4, 4, 2) + stop
+
+    def layers(state, stop, marks=None):
+        calls.append(stop)
+        state.update(next=stop, hidden=hidden_at(stop))
+
+    def end(state, rows):
+        assert state["next"] == 40 and rows.tolist() == [2]
+        return logits
+
+    logits = torch.tensor([[17.0, 20.0]])
+    monkeypatch.setattr(target, "_resume_stage", resume)
+    monkeypatch.setattr(target, "layers", layers)
+    monkeypatch.setattr(target, "end", end)
+    for pairs in (((3, 101),), ((1, 12),)):
+        with pytest.raises(ValueError, match="live Step positions"):
+            target.forward_stage(step, boundary=boundary, draft_taps=pairs)
+    for pairs, error in ((((0, 100), (0, 100)), "distinct"), (((4, 100),), "row and position pairs")):
+        with pytest.raises(ValueError, match=error):
+            target.forward_stage(step, boundary=boundary, draft_taps=pairs)
+    assert calls == []
+
+    result = target.forward_stage(step, logits_rows=torch.tensor([2]), boundary=boundary,
+                                  draft_taps=((3, 100), (0, 100), (2, 750)))
+    assert isinstance(result, PipelineDraftOutput) and result.logits is logits
+    assert calls == ["resume", 34, 36, 38, 40]
+    assert result.tap_rows == (3, 0, 2)
+    step.positions.fill_(0)
+    assert result.tap_positions.tolist() == [100, 100, 750]
+    expected = torch.cat([hidden_at(u)[[3, 0, 2]].sum(dim=1) / 256 for u in (34, 36, 38)], dim=1).half()
+    assert result.taps.is_contiguous() and torch.equal(result.taps, expected)
+
+
+@pytest.mark.parametrize("world", [4, 8])
+def test_sharded_taps_keep_the_original_owner_across_uneven_shards(world):
+    target = Target.__new__(Target)
+    stage = LocalPipelineStage(1) if world == 4 else None
+    first = stage.layer_ids.start if stage is not None else 0
+    target.w = SimpleNamespace(stage=stage, layers=[SimpleNamespace(index=i, engram_wkv=None) for i in range(first, 40)])
+    target.g = SimpleNamespace(hidden=2)
+    target.device = torch.device("cpu")
+    tokens = 1025
+    owned = [Shard.of(tokens, rank, world) for rank in range(world)]
+    shard = owned[-1]
+    state = {"next": 0, "shard": shard, "step": SimpleNamespace(ids=torch.arange(tokens))}
+    rows = torch.tensor([1024, owned[1].first, 0, owned[0].rows - 1])
+    cuts = tuple(2 * (i - first) for i in (37, 38, 39))
+    values = torch.arange(tokens * 8, dtype=torch.float32).reshape(tokens, 4, 2)
+    transfers = []
+
+    def layers(st, stop, marks):
+        assert st is state and marks is None
+        st.update(next=stop, hidden=shard.take(values + stop).clone())
+
+    def gather(part, out):
+        assert out.shape == (world, rows.numel(), 2) and out.dtype == torch.float16
+        cut = state["next"]
+        for rank, owner in enumerate(owned):
+            full_rows = rows.clamp(owner.first, owner.first + owner.rows - 1)
+            out[rank].copy_(((values[full_rows] + cut).sum(1) / 256).half())
+        assert torch.equal(part, out[-1])
+        transfers.append(cut)
+
+    target.layers = layers
+    target.c = SimpleNamespace(world=SimpleNamespace(all_gather=gather))
+    result = torch.empty(rows.numel(), 6, dtype=torch.float16)
+    target.layers_with_draft_taps(state, target.units, rows, result)
+    expected = torch.cat([((values[rows] + cut).sum(1) / 256).half() for cut in cuts], dim=1)
+    assert transfers == list(cuts) and state["next"] == target.units
+    assert torch.equal(result, expected)
 
 
 def test_pipeline_boundary_refuses_aliases_and_foreign_rank():
