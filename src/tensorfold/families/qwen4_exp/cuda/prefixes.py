@@ -450,14 +450,21 @@ def remember(owner, ids, st, snap, tail, *, principal=_UNSCOPED) -> None:
     shorter = [k[0] for k in owner.kept if k[1] is st and len(k[0]) < len(ids)]
     owner.prefix_index.kept(ids, max(shorter, key=len) if shorter else None)
     pins = getattr(owner, "prefix_pins", None)
+    new = owner.kept[-1]
     while len(owner.kept) > owner.keep:
-        spare = _spare(owner.kept, lambda k: _home(owner, k), lambda k: owner.prefix_index.weight(k[0]))
+        # Never the point just kept: its caller resumes it next (a host restore's ``place`` restores its snapshot,
+        # which ``_sweep`` would drop with it) or has just paid for its snapshot.
+        others = [k for k in owner.kept if k is not new]
+        spare = [k for k in _spare(owner.kept, lambda k: _home(owner, k), lambda k: owner.prefix_index.weight(k[0]))
+                 if k is not new]
         pinned = set() if pins is None else pins.points()
         def held(k):
             return (id(k[1]), id(k[0])) in pinned
         # spare ladder points first, then any point; pinned points after every unpinned one (``prefix_pins``)
-        group = next(g for g in ([k for k in spare if not held(k)], [k for k in owner.kept if not held(k)],
-                                 spare, owner.kept) if g)
+        group = next((g for g in ([k for k in spare if not held(k)], [k for k in others if not held(k)],
+                                  spare, others) if g), None)
+        if group is None:
+            break
         entry = min(group, key=lambda k: _point_value(owner, k))
         if pinned and held(entry):
             pins.overrides += 1
