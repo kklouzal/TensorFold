@@ -67,12 +67,14 @@ def test_comparator_requires_exact_packed_receipts_and_measures_continuation(tmp
             "checkpoint": "same", "checkpoint_files": [], "model": {}, "source_sha256": {},
             "owned_layers": list(range(0, 20) if rank < 4 else range(20, 40)), "engram_owner": rank < 4,
             "compact_w576": True, "page_bytes": 32640 if rank < 4 else 21760,
-            "sources": {}, "pages": 130, "slot_grants": [[0, 1, 2], [3, 4, 5]],
+            "sources": {"2": 2, "8": 2, "14": 2} if rank < 4 else {"20": 1},
+            "pages": 130, "slot_grants": [[0, 1, 2], [3, 4, 5]],
             "local_experts": 384, "native": {}, "pages_retired": True,
         }
         for role in verify.ROLES:
             arm = {**stage_identity}
-            temporal = {"history": "logical history", "c2_committed": {}}
+            temporal = {"history": "a" * 64 if rank < 4 else None,
+                        "c2_committed": {layer: [129, 127] for layer in ("2", "8", "14")} if rank < 4 else {}}
             if role == verify.ROLES[0]:
                 arm["restore"] = {"sequence": 0, "decisions": [[0, 2], [1, 0]], "changed_rejected_bytes": 1,
                                   "exact_window_restore": True, "temporal": temporal}
@@ -104,6 +106,29 @@ def test_comparator_requires_exact_packed_receipts_and_measures_continuation(tmp
     assert verdict["accepted_ids"] == accepted.ids
     assert all(row["max_abs_logit_delta"] == 0.25 for row in verdict["continuation"])
 
+    target = tmp_path / "rank-0.json"
+    target.unlink()
+    for role in verify.ROLES:
+        records[0][role]["slot_grants"] = [[0, 1, 2], [2, 4, 5]]
+    verify.actor.write(target, records[0])
+    with pytest.raises(ValueError, match="stage ownership"):
+        verify.compare(tmp_path, plan, keep, 4)
+
+    target.unlink()
+    for role in verify.ROLES:
+        records[0][role]["slot_grants"] = [[0, 1, 2], [3, 4, 5]]
+    wrong = {layer: [130, 127] for layer in ("2", "8", "14")}
+    records[0][verify.ROLES[0]]["restore"]["temporal"]["c2_committed"] = wrong
+    records[0][verify.ROLES[2]]["temporal"]["c2_committed"] = wrong
+    verify.actor.write(target, records[0])
+    with pytest.raises(ValueError, match="committed logical history"):
+        verify.compare(tmp_path, plan, keep, 4)
+
+    target.unlink()
+    correct = {layer: [129, 127] for layer in ("2", "8", "14")}
+    records[0][verify.ROLES[0]]["restore"]["temporal"]["c2_committed"] = correct
+    records[0][verify.ROLES[2]]["temporal"]["c2_committed"] = correct
+    verify.actor.write(target, records[0])
     target = tmp_path / "rank-4.json"
     target.unlink()
     records[4][verify.ROLES[0]]["restore"]["temporal"]["history"] = "rejected candidate leaked"

@@ -16,6 +16,7 @@ import local_pipeline_actual as actor
 
 
 PREFIX_ROWS = 127                 # verify crosses the 128-row window's wrap and a ratio-two cut
+PAGE_TOKENS = 64
 ROLES = ("pp2-verify", "pp2-packed", "pp2-accepted")
 
 
@@ -297,29 +298,44 @@ def compare(out, plan, keep, degree):
     prompt, packed, accepted, continued = plan
     ranks = [json.loads((out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
     if ([record["rank"] for record in ranks] != list(range(8)) or len({r["pid"] for r in ranks}) != 8
+            or any(set(record) != {"rank", "pid", *ROLES} for record in ranks)
             or len({r[role]["checkpoint"] for r in ranks for role in ROLES}) != 1):
         raise ValueError("forced verify did not retire one same-checkpoint eight-rank cohort")
     fields = ("checkpoint_files", "model", "source_sha256", "owned_layers", "engram_owner", "compact_w576",
               "page_bytes", "sources", "pages", "slot_grants", "local_experts")
     origin = ranks[0][ROLES[1]]
     native = {key: (value["path"], value["sha256"]) for key, value in origin["native"].items()}
+    pages = sum(-(-tokens // PAGE_TOKENS) for tokens in (actor.PROMPT_ROWS + actor.FORCED, actor.SHORT + actor.FORCED))
+    grant_pages = -(-(PREFIX_ROWS + packed.entries[0][2] + 1) // PAGE_TOKENS)
     for rank, record in enumerate(ranks):
         reference = record[ROLES[1]]
         first = 0 if rank < 4 else 20
+        sources = {"2": 2, "8": 2, "14": 2} if rank < 4 else {"20": 1}
         for role in ROLES:
             arm = record[role]
+            grants = arm["slot_grants"]
             if (any(arm[key] != reference[key] for key in fields) or arm["pages_retired"] is not True
                     or any(arm[key] != origin[key] for key in ("checkpoint_files", "model", "source_sha256"))
                     or arm["owned_layers"] != list(range(first, first + 20)) or arm["engram_owner"] is not (rank < 4)
                     or arm["local_experts"] != 384 * degree // 4
                     or arm["page_bytes"] != (32640 if rank < 4 else 21760)
+                    or arm["sources"] != sources or arm["pages"] != pages or arm["compact_w576"] is not (degree == 4)
+                    or type(grants) is not list or len(grants) != 2
+                    or any(type(row) is not list or len(row) != grant_pages for row in grants)
+                    or any(type(page) is not int or not 0 <= page < pages for row in grants for page in row)
+                    or len({page for row in grants for page in row}) != 2 * grant_pages
                     or {key: (value["path"], value["sha256"]) for key, value in arm["native"].items()} != native):
                 raise ValueError("forced verify changed stage ownership, ABI or retirement")
         restore = record[ROLES[0]]["restore"]
         temporal, replay = restore["temporal"], record[ROLES[2]]["temporal"]
+        history = temporal["history"]
+        valid_history = (type(history) is str and fullmatch(r"[0-9a-f]{64}", history) is not None
+                         if rank < 4 else history is None)
+        c2_committed = {layer: [PREFIX_ROWS + count for count in keep] for layer, ratio in sources.items() if ratio == 2}
         if (restore["sequence"] != 0 or restore["decisions"] != [[slot, n] for slot, n in enumerate(keep)]
-                or restore["exact_window_restore"] is not True or restore["changed_rejected_bytes"] <= 0
-                or temporal["history"] != replay["history"] or temporal["c2_committed"] != replay["c2_committed"]):
+                or restore["exact_window_restore"] is not True or type(restore["changed_rejected_bytes"]) is not int
+                or restore["changed_rejected_bytes"] <= 0 or not valid_history or history != replay["history"]
+                or temporal["c2_committed"] != c2_committed or replay["c2_committed"] != c2_committed):
             raise ValueError("forced verify did not retain the replay's committed logical history")
 
     prefixes = [_read_frame(out, ranks, role, "prefix", prompt)[0] for role in ROLES]
