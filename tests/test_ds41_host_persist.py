@@ -214,7 +214,8 @@ def test_partial_spills_never_evict_whole_entries_and_whole_spills_evict_partial
 
 
 # ------------------------------------------------------------------------------------------- persistence
-IDENTITY = {"checkpoint": "abc", "kv_dtype": "q4", "tp": 8, "etp": 4, "page_bytes": 1, "placement": "p0",
+IDENTITY = {"checkpoint": "abc", "kv_format": 1, "kv_dtype": "q4", "tp": 8, "etp": 4, "page_bytes": 1,
+            "placement": "p0",
             "dspark": False, "engram": [1], "c2": [2, 8, 14], "snapshot_raw": 9}
 
 
@@ -397,6 +398,29 @@ def test_the_options_are_deepseek_tp8_only(tmp_path):
                          (argparse.Namespace(tp=8, kv_persist_dir=tmp_path, kv_persist_max_bytes=0), ds41)):
         with pytest.raises(ValueError, match="--kv-persist"):
             serve_options.check(args, family, "cuda")
+
+
+def test_engine_identity_carries_the_kv_writer_format(monkeypatch):
+    """The persisted identity names the KV writer format (target.KV_FORMAT, bumped when the stored representation
+    changes), not the source revision: a format bump rejects old images (the mismatch test above covers the key)."""
+    from types import SimpleNamespace
+
+    import torch
+
+    from tensorfold.families.deepseek_v4.cuda import target as target_module
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+    layout = SimpleNamespace(page_bytes=1, block_size=64, compressed_row_bytes=288, regions={2: (2, 0, 0, 0)})
+    engine = SimpleNamespace(
+        target=SimpleNamespace(pool=SimpleNamespace(layout=layout), c2={2: None},
+                               hash_state=SimpleNamespace(history=torch.zeros(1, 4), max_context=8)),
+        _kv_placement=[[0]], _kv_checkpoint="abc", model_kv_dtype="q4", world=8, expert_tensor_parallel_size=4,
+        context=8, prefix=SimpleNamespace(raw=9, snap_bytes=64), geometry=SimpleNamespace(engram_layers=[1]),
+        _kv_dspark=False)
+    first = DS41Engine._kv_identity(engine)
+    assert first["kv_format"] == target_module.KV_FORMAT
+    monkeypatch.setattr(target_module, "KV_FORMAT", target_module.KV_FORMAT + 1)
+    assert DS41Engine._kv_identity(engine) != first
 
 
 def test_every_rank_stamps_the_image_with_its_current_placement_identity():

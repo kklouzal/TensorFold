@@ -94,7 +94,7 @@ registered Engram table.
 | `--kv-full-windows N` | As `auto`, but keeps `--parallel` lanes and funds only N concurrent full windows; the lanes share the page pool. |
 | `--context N` | Admitted context per stream (default: the model's maximum). The text-only matrix at `--context 65536 --parallel 32` reported 7,775,360 tokens in the shared KV pool. |
 | `--prefix-host-bytes B` | Host tier for evicted prefix points, shared across ranks (Gemma 4 SM70 sizing; `0` disables). It holds conversations beyond what the GPU slots keep. B is a cap: each rank pins memory on demand in power-of-two chunks of at least 256 MiB, so an idle server pins nothing. A chunk pins inline on the scheduler thread, an estimated 50-100 ms decode stall once per chunk (not measured). If any rank refuses a pin, every rank releases that chunk and the cap drops to what is already pinned (warned once). Eviction prefers whole evicted conversations over intermediate points whose chain end is still in VRAM. |
-| `--kv-persist-dir DIR` | Off by default. On a graceful shutdown, every retained conversation prefix (VRAM chains spilled first) is written to DIR and restored into the host tier at the next startup, before graph capture. The restore requires the same checkpoint, KV format, page/snapshot geometry, TP/ETP, C2 set, Engram, DSpark mode and active expert placement. A live rebalance retires the retained prefixes at runtime; the image written at shutdown carries the placement active then, which the next startup restores from the balance state. Every rank restores or none does: checksums are verified, a torn `.tmp` write is ignored, and the image is deleted after it is restored. DIR is created 0700 and must be owned by the server user; files are 0600. Writing takes roughly 11-27 s per 6.7 GB/rank on NVMe (estimate), and `tools/launch_cuda_tp.py` then waits drain + 15 + 90 s for its ranks: use `docker stop -t 150` (default drain) rather than 60. This is user-authorized conversation KV, not a disk cache of prepared weights or graphs. |
+| `--kv-persist-dir DIR` | Off by default. On a graceful shutdown, every retained conversation prefix (VRAM chains spilled first) is written to DIR and restored into the host tier at the next startup, before graph capture. The restore requires the same checkpoint, KV writer format (`target.KV_FORMAT`, bumped only when the stored KV representation changes), KV dtype, page/snapshot geometry, TP/ETP, C2 set, Engram, DSpark mode and active expert placement. A live rebalance retires the retained prefixes at runtime; the image written at shutdown carries the placement active then, which the next startup restores from the balance state. Every rank restores or none does: checksums are verified, a torn `.tmp` write is ignored, and the image is deleted after it is restored. DIR is created 0700 and must be owned by the server user; files are 0600. Writing takes roughly 11-27 s per 6.7 GB/rank on NVMe (estimate), and `tools/launch_cuda_tp.py` then waits drain + 15 + 90 s for its ranks: use `docker stop -t 150` (default drain) rather than 60. This is user-authorized conversation KV, not a disk cache of prepared weights or graphs. |
 | `--kv-persist-max-bytes B` | Per-rank bound for that image: whole conversations first, then by value. The default is the host tier's capacity. |
 | `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant Q4 for both sliding-window and compressed attention latents. DeepSeek stores one 272-byte row for shared K and V. The learned index rows retain their separate format. |
 | `--kv-dtype fp8-window+fp4-compressed` | DeepSeek's native cache path uses FP8-quantized sliding-window values and packed FP4 compressed attention latents. The historical `bf16` value selects this same path. |
@@ -453,9 +453,21 @@ qualification remain pending.
 - Sequence-parallel prefill: at 1,024 forward rows and above, ranks exchange global expert IDs and their
   probabilities before translating the routes to their own expert banks. The routing correction in `1d763a3d`
   applies to text and mixed image prompts. A rank that owns a sequence shard can belong to either expert group.
-- Prefix cache: points are kept only at V4.1 message boundaries; 8192-token chunk ends are not kept. The newest
-  conversation's last-message point is protected. Evicted points spill to the host tier and are restored
-  byte-exactly. On a 13-turn agent session, total time was 16.3 s cached against 81.0 s cold.
+- Prefix cache: a prompt keeps points at its first eight V4.1 message boundaries within its first 32,768 tokens
+  (at least 256 tokens apart; a shared preamble such as an agent sub-session's system prompt, tools and instructions
+  can be forked at its last shared message, not only at the system prompt's end), at its last three message
+  boundaries, at every 8192-token chunk end (bounding what an edit inside a long message recomputes; no extra
+  forward), and at its exact end. A finished request also keeps its reply end, so a next turn whose prompt
+  re-renders the generated tokens identically resumes after the reply instead of prefilling it again; otherwise
+  token comparison falls back to the prompt's points. Each early message point costs one extra prompt forward
+  (about 0.21 s) on a cold prefill. The newest turn's points and any point another conversation forked from are
+  protected from eviction. Evicted points spill to the host tier and are restored byte-exactly. On a 13-turn agent
+  session (earlier rule: message boundaries only), total time was 16.3 s cached against 81.0 s cold; the new rule
+  is not yet measured on the V100 host.
+- DSpark after a cached resume: a resume whose uncached tail is shorter than the 128-row draft window does not
+  draft that request (`short_uncached_tail`). The window needs the target's layer 37-39 hidden rows for the last
+  128 positions, which neither KV pages nor prefix snapshots hold; refilling it needs a forward over those rows
+  from an exact earlier state, so it is not done.
 
 ## Measurements
 

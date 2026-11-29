@@ -18,25 +18,29 @@ of its first h tokens only (patch 85's slot semantics; every kernel resolves its
   * No other per-slot state: the decode/prefill indexers read only the pages (Full mode, no patch-170 reuse
     state); DeepSeek-V4.1's compress ratios are 0/1/2 (no ratio 4 / 128 groups to align to).
 
-So the state at any forward boundary of a slot is exact, and a point may be kept wherever a prompt chunk ends.
-Points are kept only at natural breaks (the user's rule): message boundaries (``message_points``) and the exact prompt
-end. Where chunks end is a cost choice: a prompt forward costs about 0.21 s plus 0.45 ms per row at TP8 (pfx2-a), so a
-prompt is split only where a later request is likely to resume (``chunk_splits``), each split keeping a point: the
-system prompt's end (the first of the renderer's ``message_points``: a prefix other conversations share) and the last
-message's start (a regenerated or re-rendered turn -- thinking without tools re-renders the previous header --
-resumes there); a next turn that extends the prompt resumes at its exact end. ``prompt_rows`` (8192) only caps a
-chunk's rows: those splits keep no point. Chunking every message boundary instead (bitwise cached == cold by
-construction, pfx2-a cachecheck 22/22 identical) cost 1.28-1.85x the one-chunk cold prefill on multi-turn prompts.
+So the state at any forward boundary of a slot is exact, and a point may be kept wherever a forward ends.
+Where chunks end is a cost choice: a prompt forward costs about 0.21 s plus 0.45 ms per row at TP8 (pfx2-a), so a
+prompt is split only where a later request is likely to resume (``chunk_splits``, ``wanted_points``), and every
+split keeps a point: the first EARLY_POINTS message points within the first EARLY_ROWS tokens (the system prompt's end
+and a shared preamble's boundaries: agent sub-sessions share tens of thousands of tokens of system prompt, tools and
+instructions, and fork at the last shared message), the last TAIL_POINTS message points (a regenerated or
+re-rendered turn -- thinking without tools re-renders the previous header -- resumes there) and the ``prompt_rows``
+(8192) chunk caps (a forward ends there anyway: a prompt diverging inside a long message recomputes at most a cap's
+rows). A next turn that extends the prompt resumes at its exact end (``keep_end``) or, when it re-renders the
+previous reply's tokens identically, at that reply's end (``keep_reply``: the state after the reply's last fed
+token, kept when the request finishes). Chunking every message boundary instead (bitwise cached == cold by
+construction, pfx2-a cachecheck 22/22 identical) cost 1.28-1.85x the one-chunk cold prefill on multi-turn prompts,
+hence the bounded early and tail counts.
 
-Cached vs cold: the capped splits continue from the previous split, so a resume from the system prompt's end or a
-last message's start computes exactly the chunks a cold prefill of its prompt computes from there (bitwise equal).
-A next turn resumed at the previous prompt's exact end computes its rows in other chunks than its cold prefill would:
-equal up to the reductions' rounding, gated by tools/quality_eval cachecheck compare (cached vs cold NLL). An exact
-repeat computes no prompt row at all (its reply is the cold reply).
+Cached vs cold: the splits are a function of the prompt alone and the caps continue from the previous split, so a
+resume from any kept split computes exactly the chunks a cold prefill of its prompt computes from there (bitwise
+equal). A next turn resumed at the previous prompt's exact end or reply end computes its rows in other chunks than its
+cold prefill would: equal up to the reductions' rounding, gated by tools/quality_eval cachecheck compare (cached vs
+cold NLL). An exact repeat computes no prompt row at all (its reply is the cold reply).
 
-Retention (``prefixes``' GreedyDual with this lane's hooks): the points a chain's latest request kept (its last
-message's start, its exact end, a cold prompt's system point) are ``prefix_protected``: never a ladder's spare and
-worth all their tokens, so a conversation's newest points outlive its older ones and other chains' history points;
+Retention (``prefixes``' GreedyDual with this lane's hooks): the points a chain's latest request kept and every point
+another slot forked from (a shared preamble) are ``prefix_protected``: never a ladder's spare and worth all their
+tokens, so a conversation's newest points and the preambles other conversations reuse outlive older history points;
 ``prefix_reach`` lets the host tier compare against where a VRAM point actually resumes (an exact end a prompt does
 not continue reaches only the point below it).
 
@@ -78,20 +82,36 @@ def extent_bytes(layout, first: int, end: int) -> int:
 
 
 MIN_CHUNK = 256          # rows: no split closer than this to the previous one (a forward costs ~470 rows' work)
+EARLY_ROWS = 32768       # the early part of a prompt: conversations (agent sub-sessions) share long preambles here
+EARLY_POINTS = 8         # message points kept there (the system prompt's end among them), MIN_CHUNK apart
+TAIL_POINTS = 3          # the last message points of a prompt (a regenerated or re-rendered turn resumes there)
+
+
+def wanted_points(points, n: int) -> list[int]:
+    """The message points (``points`` sorted) a prompt of ``n`` tokens splits at and keeps: the first EARLY_POINTS
+    at least MIN_CHUNK rows into the prompt and MIN_CHUNK apart within its first EARLY_ROWS tokens (the system
+    prompt's end and the shared preamble's message boundaries other conversations fork from), and its last
+    TAIL_POINTS points. A function of the prompt alone (never of where a request resumes), so a resume from any of
+    them computes the same later splits as a cold prefill."""
+    early, prev = [], 0
+    for p in points:
+        if p > EARLY_ROWS or p >= n or len(early) == EARLY_POINTS:
+            break
+        if p >= MIN_CHUNK and p - prev >= MIN_CHUNK:
+            early.append(p)
+            prev = p
+    return sorted({*early, *[p for p in points if p < n][-TAIL_POINTS:]})
 
 
 def chunk_splits(points, start: int, n: int, rows: int) -> list[int]:
-    """Where a prompt computed from ``start`` splits its chunks in (start, n): its first message point at least
-    MIN_CHUNK rows into the prompt (the system prompt's end, when past ``start``) and its last one (``points``
-    sorted), each at least MIN_CHUNK rows past the previous split (``PrefixOwner._stops`` keeps points there), and
-    every ``rows`` rows past the previous split (a chunk cap only). The caps continue from the previous split, so the
-    splits past a kept message point are the same whether a prompt starts cold or resumes there."""
-    first = next((p for p in points if p >= MIN_CHUNK), None)
-    ahead = [p for p in points if start < p < n]
-    wanted = sorted({first, ahead[-1]}) if ahead and first is not None and start < first < n else ahead[-1:]
+    """Where a prompt computed from ``start`` splits its chunks in (start, n): its ``wanted_points`` past ``start``,
+    each at least MIN_CHUNK rows past the previous split, and every ``rows`` rows past the previous split (the chunk
+    cap). ``PrefixOwner._stops`` keeps a point at every split: a cap split bounds what a prompt diverging inside a
+    long message recomputes, at no extra forward. The caps continue from the previous split, so the splits past a
+    kept split are the same whether a prompt starts cold or resumes there."""
     out: list[int] = []
     prev = start
-    for p in (*wanted, n):
+    for p in (*(p for p in wanted_points(points, n) if start < p), n):
         while p - prev > rows:
             prev += rows
             out.append(prev)
@@ -290,6 +310,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.next_snap = 0
         self.turns = 0                                   # requests placed (``Slot.turn``: a chain's latest)
         self.turn_of: dict[int, int] = {}                # snapshot id -> the request (turn) that kept it
+        self.shared: set[int] = set()                    # snapshot ids of points another slot forked from
         self._extent = 0
         self._counted = None
         self.host_tier = HostTier(self, engine.host_per_rank) if engine.host_per_rank else None
@@ -377,11 +398,10 @@ class PrefixOwner(_gemma.PrefixOwner):
         return chunk_splits(s.message_points, s.cached, len(s.prompt), self.e.prompt_rows)
 
     def _stops(self, s) -> list[int]:
-        """The splits of this request's chunks (``s.bounds``) that are message boundaries keep a point; the
-        ``prompt_rows`` cap's splits do not (points only at natural breaks)."""
+        """Every split of this request's chunks (``s.bounds``: its wanted message points and the ``prompt_rows``
+        caps) keeps a point: the state there is exact and costs no extra forward."""
         s.bounds = self._splits(s)
-        marks = set(s.message_points)
-        return [b for b in s.bounds if b in marks]
+        return list(s.bounds)
 
     # ---- retention hooks (``prefixes``)
     def _snapshot(self, st, pos: int):
@@ -394,10 +414,14 @@ class PrefixOwner(_gemma.PrefixOwner):
         super()._sweep()
         for sid in [sid for sid in self.turn_of if sid not in self.snap_ids]:
             del self.turn_of[sid]
+        self.shared &= self.snap_ids
 
     def prefix_protected(self, entry) -> bool:
-        """Whether ``entry`` is one of the points its chain's latest request kept (a host restore's snapshots carry
-        no request: older)."""
+        """Whether ``entry`` is a point another conversation forked from (a shared preamble: its value is every
+        conversation that starts with it, not one chain's recency) or one of the points its chain's latest request
+        kept (a host restore's snapshots carry no request: older)."""
+        if entry[2]["sid"] in self.shared:
+            return True
         turn = self.turn_of.get(entry[2]["sid"])
         return turn is not None and turn == max(self.turn_of.get(k[2]["sid"], -1) for k in self.kept
                                                  if k[1] is entry[1])
@@ -424,6 +448,10 @@ class PrefixOwner(_gemma.PrefixOwner):
         state is not at its length is resumed there. (``prefixes`` demotes an end it resumes without its end:
         ``at`` and ``next`` stay; such a point never spills, ``HostTier._servable``.)"""
         state = resume["state"]
+        source = next((k for k in self.kept if k[2] is state or (k[2].get("prompt_end") or {}).get("state") is state),
+                      None)
+        if source is not None and source[1] is not st:   # a fork: the point serves more than its own chain
+            self.shared.add(source[2]["sid"])
         if s.head is not None or state_at(state) == cached:
             return cached, sid
         if state_at(state) == cached + 1 < len(s.prompt) and state.get("next") == s.prompt[cached]:
@@ -458,6 +486,32 @@ class PrefixOwner(_gemma.PrefixOwner):
                "head": logits.clone(), "last": None}
         prefixes.remember(self, ids, s.st, {"sid": sid, "pos": n - 1, "mtp_len": n - 1, "exact": True, "at": n,
                                             "next": s.prompt[-1], "prompt_end": end}, None)
+        self._sweep()
+
+    def keep_reply(self, s) -> None:
+        """A finished request's reply end: its slot holds the state of its first ``s.fed`` tokens of prompt + reply
+        (every token fed back; the last reply token is fed only when a run-ahead row or a cancelled batch fed it).
+        Kept as an ordinary point at len - 1 (the last token unfed) or, when it was fed, as the point one token
+        early whose state is at the end (``at``, ``next``: the exact prompt end's convention), so a next turn that
+        re-renders the reply's tokens identically resumes past it; one that does not matches the prompt's own
+        points (``_best`` compares tokens). Nothing is kept for a failed, replaying or one-token reply, or when the
+        fed count is not one of those two (rows past the reply: tokens the host never chose)."""
+        st, fed = s.st, getattr(s, "fed", None)
+        full = [*s.prompt, *getattr(s, "out", ())]
+        n = len(full)
+        if (not s.keep_end or st is None or getattr(s, "error", None) is not None or getattr(s, "owed", None)
+                or n - 1 <= len(s.prompt) or fed not in (n - 1, n)):
+            return
+        ids = full[:n - 1]
+        if any(k[1] is st and k[0] == ids for k in self.kept):
+            return
+        sid = self._snapshot(st, fed)
+        if sid is None:
+            return
+        snap = {"sid": sid, "pos": n - 1, "mtp_len": n - 1}
+        if fed == n:
+            snap.update(at=n, next=full[-1])
+        prefixes.remember(self, ids, st, snap, None)
         self._sweep()
 
 

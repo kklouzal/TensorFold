@@ -345,9 +345,11 @@ class _Head:
         return 4
 
 
-def _serve(o, prompt, reuse=True):
+def _serve(o, prompt, reuse=True, reply=None, fed=-1):
     """A request through admission, its chunks (keep_before / keep_end as the Decoder calls them) and retirement;
-    returns (cached tokens, request) with ``s.chunks`` the chunk starts it computed."""
+    returns (cached tokens, request) with ``s.chunks`` the chunk starts it computed. ``reply``: the tokens it
+    generated, its slot's state holding prompt + reply up to ``fed`` positions past the end (-1: the last reply
+    token unfed) when it finishes (``keep_reply``, as ``Decoder.finish`` calls it)."""
     from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end
     s = SimpleNamespace(prompt=list(prompt), count=4, draft=True)
     o.place(s, o._cap(len(prompt) + 4), reuse)
@@ -364,6 +366,10 @@ def _serve(o, prompt, reuse=True):
         o.filling.remove(s)
         if s.keep_end:
             o.keep_end(s, _Head())
+    if reply is not None:
+        s.out, s.error, s.owed = list(reply), None, []
+        s.fed = len(prompt) + len(reply) + fed
+        o.keep_reply(s)
     o.retire_slot(s)
     return cached, s
 
@@ -382,7 +388,7 @@ def test_owner_exact_repeat_extension_and_boundary_end():
     assert _restored(o) == 200                           # (a fork: the chain keeps its end at 200 too)
     cached, _ = _serve(o, p + [7, 8, 9])                 # an extension resumes the exact end's state
     assert cached == 200 and _restored(o) == 200
-    assert not any(len(k[0]) % 64 == 0 for k in o.kept)  # the 64-row cap's splits keep no point
+    assert {64, 128, 192} <= {len(k[0]) for k in o.kept}  # the 64-row cap's splits keep points too
     assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
     # n - 1 on a kept (message) split: that point serves the exact repeat (no resume of the state at n at n - 1)
     o = _owner(rows=8192)
@@ -512,7 +518,7 @@ def test_owner_resumes_at_message_boundaries():
     cached, s = _serve(o, p2)
     assert cached == n1 and _restored(o) == n1
     assert s.chunks == [n1, n1 + 281]                                        # and at the tool result's start
-    assert _cold_chunks(p2) == [0, 301, n1 + 281]
+    assert _cold_chunks(p2) == [0, 301, n1, n1 + 281]                      # early message points all split
     # an exact repeat computes nothing; a regenerated last turn resumes at that message's start
     assert _serve(o, p2)[0] == len(p2)
     p3 = p2[:n1 + 282] + _msg(5, 500) + [A, T]
@@ -648,23 +654,23 @@ def test_owner_fork_of_an_exact_end_copies_its_last_row():
     assert copies[-2][3] == len(a) - 1 and copies[-1][1:] == (copies[-2][1], copies[-2][2], len(a))
 
 
-def test_owner_cap_splits_keep_no_point_and_resumes_compute_the_cold_chunks():
-    """Points only at natural breaks: a 20K-token message splits its chunks at the 8192-row cap but keeps no point
-    there; a resume from the system prompt's end computes exactly the chunks its cold prefill computes from there."""
+def test_owner_cap_splits_keep_points_and_resumes_compute_the_cold_chunks():
+    """A 20K-token message splits its chunks at the 8192-row cap and keeps a point at each (no extra forward); a
+    resume from the system prompt's end or a cap split computes exactly the chunks its cold prefill computes."""
     o = _owner(rows=8192)
     o.e.context, o.e.budget, o.keep, o.points = 1 << 16, 10 ** 8, 64, _toy_points
     system = [1] + _msg(1, 300)
     p1 = system + [U] + _msg(2, 20000) + [A, T]
     _, s = _serve(o, p1)
     assert s.chunks == [0, 301, 301 + 8192, 301 + 2 * 8192] == _cold_chunks(p1)
-    assert sorted(len(k[0]) for k in o.kept) == [301, len(p1) - 1]
+    assert sorted(len(k[0]) for k in o.kept) == [301, 301 + 8192, 301 + 2 * 8192, len(p1) - 1]
     p2 = system + [U] + _msg(3, 20000) + [A, T]
     cached, s = _serve(o, p2)
     assert cached == 301 and s.chunks == _cold_chunks(p2)[1:]
-    # an edit inside the long message (a capped split at 8493 would have served it: a mid-message point) resumes
-    # at the system prompt's end
+    # an edit inside the long message resumes at the cap split below it (mid-message loss bounded by the cap)
     p3 = p1[:12000] + [5] + p1[12001:]
-    assert _serve(o, p3)[0] == 301
+    cached, s = _serve(o, p3)
+    assert cached == 301 + 8192 and s.chunks == [c for c in _cold_chunks(p3) if c >= cached]
 
 
 def test_owner_keeps_the_newest_turns_last_message_point():
@@ -752,3 +758,99 @@ def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
     assert kv["reserved_tokens"] == (10 + 4) * 64                  # the live slot and its two snapshots
     assert kv["prefix_cache_tokens"] == (10 + 2) * 64              # the idle chain's slot and snapshot
     assert kv["available_tokens"] == 86 * 64 and kv["free_tokens"] == 74 * 64
+
+
+def test_wanted_points_early_ladder_and_tail():
+    from tensorfold.families.deepseek_v4.cuda.prefix import (EARLY_POINTS, EARLY_ROWS, MIN_CHUNK, TAIL_POINTS,
+                                                             chunk_splits, wanted_points)
+    points = list(range(300, 40000, 1000))                       # a message every 1000 tokens
+    wanted = wanted_points(points, 50000)
+    assert wanted[:EARLY_POINTS] == points[:EARLY_POINTS]        # the first several message points, then the tail
+    assert wanted[EARLY_POINTS:] == points[-TAIL_POINTS:]
+    assert len(wanted) == EARLY_POINTS + TAIL_POINTS
+    close = [300, 400, 700, 800]                                 # MIN_CHUNK apart: 400 and 800 are too close
+    assert wanted_points(close + [5000], 6000)[:2] == [300, 700]
+    assert wanted_points([EARLY_ROWS + 1, EARLY_ROWS + 5000], 60000) == [EARLY_ROWS + 1, EARLY_ROWS + 5000]
+    assert all(b - a >= MIN_CHUNK for a, b in zip(wanted, wanted[1:]))
+    # independent of where a request resumes: a resume at a split computes the cold splits past it
+    cold = chunk_splits(points, 0, 50000, 8192)
+    for split in cold:
+        assert chunk_splits(points, split, 50000, 8192) == [b for b in cold if b > split]
+
+
+def test_owner_keeps_early_message_points_and_a_fork_protects_the_shared_preamble():
+    """A sub-agent session shares a long preamble (several messages) with an earlier one: it forks at the last shared
+    message boundary, not at the system prompt's end, and that point stays protected after the first chain moves on."""
+    o = _owner(rows=8192)
+    o.e.context, o.e.budget, o.points = 1 << 16, 10 ** 8, _toy_points
+    preamble = [1] + _msg(1, 300) + [U] + _msg(2, 2000) + [U] + _msg(3, 3000)      # system, tools, instructions
+    shared = len(preamble)
+    a = preamble + [U] + _msg(4, 600) + [A, T]
+    _serve(o, a)
+    assert {301, 2302, shared} <= {len(k[0]) for k in o.kept}
+    b = preamble + [U] + _msg(5, 700) + [A, T]
+    cached, _ = _serve(o, b)
+    assert cached == shared
+    point = next(k for k in o.kept if len(k[0]) == shared and k[0] == preamble)
+    assert point[2]["sid"] in o.shared and o.prefix_protected(point)
+    for turn in range(3):                                       # chain a moves on; its early points age
+        a = a + _msg(10 + turn, 300) + [E, U] + _msg(20 + turn, 300) + [A, T]
+        _serve(o, a)
+    point = next(k for k in o.kept if k[0] == preamble)
+    assert o.prefix_protected(point)
+    assert _serve(o, preamble + [U] + _msg(6, 500) + [A, T])[0] == shared
+    assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
+    assert set(o.e.snaps) == o.snap_ids and o.shared <= o.snap_ids
+
+
+@pytest.mark.parametrize("fed", (-1, 0))
+def test_owner_resumes_a_next_turn_at_the_previous_reply_end(fed):
+    """A finished request keeps its reply end; a next turn that re-renders the reply's tokens resumes past them (the
+    last reply token's state included when it was fed); one whose rendering differs falls back to the prompt end."""
+    from tensorfold.families.deepseek_v4.cuda.prefix import state_at
+    o = _owner(rows=8192)
+    o.e.context, o.e.budget, o.points = 1 << 16, 10 ** 8, _toy_points
+    p1 = [1] + _msg(1, 300) + [U] + _msg(2, 300) + [A, T]
+    reply = _msg(3, 120) + [E]
+    _serve(o, p1, reply=reply, fed=fed)
+    end = len(p1) + len(reply)
+    point = next(k for k in o.kept if len(k[0]) == end - 1)
+    assert state_at(point[2]) == end + fed and o.e.snaps[point[2]["sid"]] == end + fed
+    p2 = p1 + reply + [U] + _msg(4, 200) + [A, T]
+    cached, s = _serve(o, p2)
+    assert cached == end + fed and _restored(o) == end + fed
+    assert s.chunks[0] == cached
+    # a re-rendered reply (reasoning dropped): token comparison fails past the prompt; the prompt end serves
+    o2 = _owner(rows=8192)
+    o2.e.context, o2.e.budget, o2.points = 1 << 16, 10 ** 8, _toy_points
+    _serve(o2, p1, reply=reply, fed=fed)
+    p3 = p1 + _msg(7, 50) + [E, U] + _msg(4, 200) + [A, T]
+    assert _serve(o2, p3)[0] == len(p1)
+    assert o2.held == sum(o2._bytes(st) for st in o2.slots) + len(o2.snap_ids) * o2.snap_bytes
+
+
+def test_owner_keeps_no_reply_end_without_an_exact_state():
+    o = _owner(rows=8192)
+    o.e.context, o.e.budget, o.points = 1 << 16, 10 ** 8, _toy_points
+    p1 = [1] + _msg(1, 300) + [U] + _msg(2, 300) + [A, T]
+    lengths = lambda: sorted(len(k[0]) for k in o.kept)
+    _serve(o, p1)
+    before = lengths()
+    for fed in (1, -2):                                         # rows past the reply, or a token short: no point
+        _serve(o, p1, reply=_msg(3, 20), fed=fed)
+        assert lengths() == before
+    _serve(o, p1, reply=[5])                                    # a one-token reply: the prompt end serves
+    assert lengths() == before
+
+
+def test_owner_keeps_the_last_three_message_points():
+    o = _owner(rows=8192)
+    o.e.context, o.e.budget, o.points = 1 << 16, 10 ** 8, _toy_points
+    p = [1] + _msg(1, 300)
+    for i in range(12):                                        # 12 messages past the early region's 8 points
+        p = p + [U] + _msg(10 + i, 4000 if i < 9 else 400)
+    p = p + [A, T]
+    _serve(o, p)
+    marks = [m for m in _toy_points(p) if m < len(p)]
+    kept = {len(k[0]) for k in o.kept}
+    assert set(marks[-3:]) <= kept

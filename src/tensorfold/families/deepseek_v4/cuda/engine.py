@@ -91,6 +91,8 @@ def draft_blockers(s) -> tuple[str, ...]:
         (s.probabilities is not None, "probabilities"),
         (s.sampling is not None and not sampled_draftable(s.sampling), "sampling"),
         (s.head is not None, "exact_cache_hit"),
+        # The window needs the target's tapped hidden rows of the last WINDOW positions, which neither the KV pages
+        # nor prefix snapshots hold: refilling them would take a forward over those rows from an exact earlier state.
         (s.head is None and s.pos > max(0, len(s.prompt) - WINDOW), "short_uncached_tail"),
     ) if blocked)
 
@@ -1462,16 +1464,18 @@ class DS41Engine:
         return [row.tolist() for row in every.view(self.world, -1)]
 
     def _kv_identity(self) -> dict:
-        """What a persisted KV image must match (kv_persist): checkpoint, KV format and geometry, TP/ETP, C2 sources,
-        Engram, DSpark and the active expert placement."""
+        """What a persisted KV image must match (kv_persist): checkpoint, KV writer format (target.KV_FORMAT), KV
+        dtype and geometry, TP/ETP, C2 sources, Engram, DSpark and the active expert placement."""
         from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
         from .kv_persist import placement_digest
+        from .target import KV_FORMAT
         layout, target = self.target.pool.layout, self.target
         live = getattr(self, "expert_live", None)
         placement = live.placement if live is not None else self._kv_placement
-        return {"checkpoint": self._kv_checkpoint, "kv_dtype": self.model_kv_dtype, "tp": self.world,
-                "etp": self.expert_tensor_parallel_size, "context": self.context, "page_bytes": layout.page_bytes,
-                "block_size": layout.block_size, "compressed_row_bytes": layout.compressed_row_bytes,
+        return {"checkpoint": self._kv_checkpoint, "kv_format": KV_FORMAT, "kv_dtype": self.model_kv_dtype,
+                "tp": self.world, "etp": self.expert_tensor_parallel_size, "context": self.context,
+                "page_bytes": layout.page_bytes, "block_size": layout.block_size,
+                "compressed_row_bytes": layout.compressed_row_bytes,
                 "regions": {str(k): list(v) for k, v in sorted(layout.regions.items())},
                 "snapshot_raw": self.prefix.raw, "snapshot_bytes": self.prefix.snap_bytes,
                 "c2": sorted(target.c2), "engram": [list(self.geometry.engram_layers),
@@ -1717,7 +1721,8 @@ class Decoder(PrefixOwner):
         if e.slot_bytes(capacity) > e.budget:
             raise ValueError(f"a {len(s.prompt)}-token prompt with {s.count} reply tokens needs "
                              f"{-(-capacity // 64)} KV pages per GPU; {e.pages} exist")
-        # Prompt reuse: eligible requests without media; a teacher-forcing sink only when it asks to borrow (it
+        # Prompt reuse: eligible requests, image prompts included (their content-derived span ids key the cache);
+        # a teacher-forcing sink only when it asks to borrow (it
         # scores the rows it computes). Sampling does not change prompt state.
         reuse = bool(s.draft)
         if hasattr(s.probabilities, "add_prompt") and not getattr(s.probabilities, "reuse", False):
@@ -1778,6 +1783,7 @@ class Decoder(PrefixOwner):
             s.slot = None
             if self._broken is None:
                 try:
+                    self.keep_reply(s)
                     self.retire_slot(s)
                 except BaseException as error:
                     self.broken = error
@@ -1911,7 +1917,7 @@ class Decoder(PrefixOwner):
                 sink.add_prompt([pos], [s.prompt[pos]], [tl[r]], [ti[r][:sink.top]], [tv[r][:sink.top]])
         if last and computed and s.keep_end:
             self.keep_end(s, logits)
-        s.pos = stop
+        s.pos = s.fed = stop                           # ``fed``: positions the slot's state holds (keep_reply)
         self.filling.remove(s)
         if s.on_fill is not None:
             s.on_fill(stop)
@@ -2051,6 +2057,7 @@ class Decoder(PrefixOwner):
             token = extra[-1] if extra else s.out[-1]
             entries.append((s.slot, len(s.prompt) + len(s.out) + len(extra) - 1, 1))
             ids.append(token)
+            s.fed = entries[-1][1] + 1
         graph = e.graphs is not None and len(entries) <= e.graphs.sizes[-1]
         need = [g for g, s in enumerate(live) if needs_row(s, graph)]
         started, done = self._events()
@@ -2089,7 +2096,8 @@ class Decoder(PrefixOwner):
         tokens left (no count-based end after this batch), the batch a graph replay and no stream added since its
         launch. A stream that ends on an end token in the batch in flight wastes its run-ahead row: that row writes the
         stream's state one position past its reply, inside its admitted pages, as a reply token would (the slot is
-        retired behind it in stream order; prefix points never lie past a prompt end)."""
+        retired behind it in stream order; ``s.fed`` counts that row, so ``keep_reply`` keeps the state there
+        exactly)."""
         from .round_sampling import device_decided
         live, compact = self.inflight[0], self.inflight[2]
         if compact is None or self.e.graphs is None:
@@ -2105,6 +2113,8 @@ class Decoder(PrefixOwner):
         e = self.e
         live, positions, old_entries = self.inflight[0], self.inflight[1], self.inflight[7]
         entries = [(slot, position, 1) for (slot, _, _), position in zip(old_entries, positions)]
+        for s, (_, position, _) in zip(live, entries):
+            s.fed = position + 1
         started, done = self._events()
         started.record()
         t0 = time.perf_counter()
@@ -2398,6 +2408,8 @@ class FixedDraftDecoder(Decoder):
         e.announce(OP_DRAFT_COMMIT_BATCH, sequence, count,
                    ids=(value for (slot, _, _), (chosen, _) in zip(entries, resolved, strict=True)
                         for value in (slot, len(chosen) if chosen is not None else 0)))
+        for s, (_, at, _), (chosen, _) in zip(live, entries, resolved, strict=True):
+            s.fed = at + (len(chosen) if chosen is not None else 0)   # the anchor and accepted drafts are committed
         self.verify_rounds_by_active[count] += 1
         histogram = self.accepted_by_active[count]
 
