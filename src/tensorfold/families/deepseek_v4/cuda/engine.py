@@ -85,7 +85,7 @@ TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
 def draft_blockers(s, history=False) -> tuple[str, ...]:
     """Request-local reasons D3 cannot seed a draft ring from this prompt. ``history``: the slot's ring already
     holds valid rows for the window before the uncached tail (a resume in place of the same chain), so a tail
-    shorter than WINDOW still yields a full window."""
+    shorter than WINDOW, or none at all (an exact repeat served from kept logits), still yields a full window."""
     from .dspark_head import WINDOW
     from .dspark_serving import sampled_draftable
 
@@ -99,7 +99,7 @@ def draft_blockers(s, history=False) -> tuple[str, ...]:
         (s.history is not None, "penalties"),
         (s.probabilities is not None, "probabilities"),
         (s.sampling is not None and not sampled_draftable(s.sampling), "sampling"),
-        (s.head is not None, "exact_cache_hit"),
+        (s.head is not None and not history, "exact_cache_hit"),
         # The window needs the target's tapped hidden rows of the last WINDOW positions, which neither the KV pages
         # nor prefix snapshots hold: refilling them would take a forward over those rows from an exact earlier state.
         (s.head is None and s.pos > max(0, len(s.prompt) - WINDOW) and not history, "short_uncached_tail"),
@@ -2265,8 +2265,11 @@ class FixedDraftDecoder(Decoder):
         from .dspark_head import WINDOW
 
         n = len(s.prompt)
-        history = (s.head is None and s.pos > max(0, n - WINDOW)
-                   and self.e._draft_verify.head.covers(s.slot, max(0, n - WINDOW), s.pos, n))
+        # An exact repeat (kept logits, no prompt forward) needs ring rows up to the prompt end; a short tail needs
+        # them up to where its own taps start.
+        upto = n if s.head is not None else s.pos
+        history = ((s.head is not None or s.pos > max(0, n - WINDOW))
+                   and self.e._draft_verify.head.covers(s.slot, max(0, n - WINDOW), upto, n))
         blockers = draft_blockers(s, history)
         s.draft_seed = not blockers
         s.draft_stale = False
