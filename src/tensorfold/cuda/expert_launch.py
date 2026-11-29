@@ -93,13 +93,15 @@ def _retire(process, deadline):
 
 
 def supervise(commands, environments, *, grace=10.0, failure_probe=None, pass_fds=(), stop_on_departure=False,
-              shutdown_probe=None, shutdown_rank=0):
+              shutdown_probe=None, shutdown_rank=0, escalate_probe=None):
     """Own unreaped rank sessions through retirement.
 
     An optional normal-stop probe signals only shutdown_rank once, then waits
     for every rank to exit zero within grace. Failure probes/nonzero exits still
     terminate the cohort. The same deadline bounds escalation after normal stop;
     repeated requests never renew it. Other callers retain their departure policy.
+    After that signal, a true escalate_probe (a repeated stop request) signals
+    shutdown_rank once more so it can skip its graceful drain.
     """
     if len(commands) != len(environments) or not commands:
         raise ValueError("one environment per expert-rank command is required")
@@ -107,6 +109,8 @@ def supervise(commands, environments, *, grace=10.0, failure_probe=None, pass_fd
         raise ValueError("expert rank retirement grace must be a finite nonnegative duration")
     if failure_probe is not None and not callable(failure_probe):
         raise ValueError("rank failure probe must be callable")
+    if escalate_probe is not None and not callable(escalate_probe):
+        raise ValueError("rank escalation probe must be callable")
     if shutdown_probe is not None and not callable(shutdown_probe):
         raise ValueError("rank shutdown probe must be callable")
     if type(shutdown_rank) is not int or not 0 <= shutdown_rank < len(commands):
@@ -127,6 +131,7 @@ def supervise(commands, environments, *, grace=10.0, failure_probe=None, pass_fd
     unresolved = [False] * len(commands)
     primary, result = None, 1
     shutdown_deadline = None
+    escalated = False
 
     def retain_unresolved(index, child, failure):
         # Publish the authoritative failure first. If diagnostic construction
@@ -166,6 +171,14 @@ def supervise(commands, environments, *, grace=10.0, failure_probe=None, pass_fd
                         os.killpg(children[shutdown_rank].pid, signal.SIGTERM)
                     except ProcessLookupError:
                         pass  # coordinator departed after the unreaped status observation
+            elif (shutdown_deadline is not None and not escalated and escalate_probe is not None
+                  and escalate_probe()):
+                escalated = True
+                if statuses[shutdown_rank] is None:
+                    try:
+                        os.killpg(children[shutdown_rank].pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
             if shutdown_deadline is not None and time.monotonic() >= shutdown_deadline:
                 break  # incomplete normal stop is failure, never a forced zero
             if shutdown_deadline is None and stop_on_departure and any(code is not None for code in statuses):

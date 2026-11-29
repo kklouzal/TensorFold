@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import threading
 import time
 import traceback
 import uuid
@@ -13,7 +15,8 @@ from tensorfold import json_nesting
 from tensorfold.server import anthropic, conversations, json_output, metrics, request_body, responses, runtime, stats, token_routes
 from tensorfold.server.cancellation import RequestCancelled, socket_cancellation
 from tensorfold.server.decisions import DecisionError
-from tensorfold.server.errors import (RequestError, error_body, invalid_request, retry_headers, server_error, status_of,
+from tensorfold.server.anthropic_translate import error as anthropic_error
+from tensorfold.server.errors import (CapacityError, RequestError, error_body, invalid_request, retry_headers, server_error, status_of,
                                      unknown_route)
 from tensorfold.server.http import Server, model_route, models_reply, requested_model, wants_usage_chunk
 from tensorfold.server.request_body import read_body
@@ -26,6 +29,9 @@ if TYPE_CHECKING:
 
 GENERATION_BODY_LIMIT = 96 << 20
 TOKENIZER_BODY_LIMIT = 32 << 20
+DRAIN_S = 45.0              # --shutdown-drain-s default: how long SIGTERM waits for in-flight generation
+DRAIN_ABORT_S = 5.0         # after the deadline, how long aborted handlers get to write their terminal event
+DRAIN_MESSAGE = "the server is shutting down; retry shortly"
 
 
 def usage_of(result: dict[str, Any]) -> dict[str, Any]:
@@ -54,7 +60,8 @@ def make_handler(app: App):
         def log_message(self, fmt, *args):    # one line a request (none for a successful poll), as on the Mac
             print(f"[tensorfold] {self.address_string()} {fmt % args}", flush=True)
 
-        def _json(self, code: int, payload: dict[str, Any], *, encoded: bytes | None = None) -> None:
+        def _json(self, code: int, payload: dict[str, Any], *, encoded: bytes | None = None,
+                  retry_after: int | None = None) -> None:
             # Owned serializers may supply a complete immutable JSON snapshot,
             # encoded AFTER all payload augmentation. Headers/auth/metrics and
             # write failure handling remain exactly the native path below.
@@ -65,7 +72,8 @@ def make_handler(app: App):
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
-                for name, value in retry_headers(code):        # a capacity refusal: when to retry
+                for name, value in (retry_headers(code) if retry_after is None
+                                    else (("Retry-After", str(retry_after)),)):   # a capacity refusal: when to retry
                     self.send_header(name, value)
                 if self.close_connection:                # so a pooling client does not reuse the socket
                     self.send_header("Connection", "close")
@@ -140,7 +148,39 @@ def make_handler(app: App):
                 return self._json(404, {"error": unknown_route("DELETE", self.path)})
             responses.delete(self, app, rid)
 
+        def _drain_retry_after(self) -> int:
+            """Whole seconds until the drain deadline, at least 1 (the server is gone after it)."""
+            deadline = getattr(self.server, "drain_deadline", None)
+            return max(1, math.ceil(deadline - time.monotonic())) if deadline is not None else 1
+
+        def _drain_refusal(self, anthropic_route: bool) -> None:
+            self.close_connection = True
+            payload = (anthropic_error(DRAIN_MESSAGE, 503) if anthropic_route
+                       else {"error": error_body(CapacityError(DRAIN_MESSAGE))})
+            self._json(503, payload, retry_after=self._drain_retry_after())
+
         def do_POST(self):
+            """Count generation requests for the shutdown drain; refuse new ones (503) once it began."""
+            if getattr(self, "_generation_admitted", False):    # a translated route's inner chat run
+                return self._post()
+            path = self.path.split("?", 1)[0].rstrip("/")
+            anthropic_route = anthropic.route(self.path) and not path.endswith("/count_tokens")
+            begin = getattr(self.server, "begin_generation", None)
+            if begin is None or not (anthropic_route or responses.route(self.path) == ""
+                                     or path.endswith("/completions")):
+                return self._post()
+            if not begin():
+                if self._discard_body():
+                    self._drain_refusal(anthropic_route)
+                return None
+            self._generation_admitted = True
+            try:
+                return self._post()
+            finally:
+                self._generation_admitted = False
+                self.server.end_generation()
+
+        def _post(self):
             if conversations.dispatch(self, app, "POST"):
                 return
             path = self.path.split("?", 1)[0].rstrip("/")
@@ -215,7 +255,11 @@ def make_handler(app: App):
             separate_usage = wants_usage_chunk(body)          # usage then rides its own chunk before [DONE]
             kind = "chat.completion.chunk" if chat else "text_completion"
             gone = socket_cancellation(self.connection, stopping=getattr(self.server, "stopping", None))          # the Mac server's check: the client has closed
-            cancelled = lambda: gone.cancelled                  # noqa: E731
+            abort = getattr(self.server, "drain_abort", None) or threading.Event()   # the drain deadline passed
+            cancelled = lambda: gone.cancelled or abort.is_set()   # noqa: E731
+
+            def drain_aborted() -> bool:
+                return abort.is_set() and not self.server.stopping.is_set()
 
             def chunk(delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
                 choice = ({"index": 0, "delta": delta, "finish_reason": finish} if chat else
@@ -288,6 +332,10 @@ def make_handler(app: App):
                                      **({"progress": show_progress} if progress else {}))
                 except RequestCancelled:
                     self.close_connection = True
+                    if drain_aborted():             # a terminal error event and [DONE], not a cut stream
+                        if not opened:
+                            return self._drain_refusal(False)
+                        return self._stream_error(error_body(CapacityError(DRAIN_MESSAGE)))
                     return
                 except RequestError as exc:
                     if not opened:
@@ -337,6 +385,8 @@ def make_handler(app: App):
                                  request_id=self.request_id, arrived=self.arrived)
             except RequestCancelled:
                 self.close_connection = True
+                if drain_aborted():
+                    return self._drain_refusal(False)
                 return
             except RequestError as exc:
                 return self._refuse(exc, field)
@@ -413,13 +463,49 @@ def make_handler(app: App):
     return handler(json_output.bind_handler(Handler, app), app)
 
 
-def serve(app: App, host: str, port: int, *, server: Server | None = None) -> None:
-    """Serve until interrupted (SIGTERM included)."""
+def _drain(server: Server, drain_s: float, finished: threading.Event) -> None:
+    """Wait for admitted generation to finish or the deadline, abort the rest, then stop serving."""
+
+    try:
+        at = time.monotonic()
+        print(f"[tensorfold] draining: {server.generations()} generation request(s) in flight, "
+              f"deadline {drain_s:g}s", flush=True)
+        while server.generations() and time.monotonic() < at + drain_s:
+            time.sleep(0.05)
+        aborted = server.generations()
+        if aborted:
+            server.drain_abort.set()               # handlers end their streams with an error event and [DONE]
+            until = time.monotonic() + DRAIN_ABORT_S
+            while server.generations() and time.monotonic() < until:
+                time.sleep(0.05)
+            print(f"[tensorfold] drain deadline: aborted {aborted} generation request(s)", flush=True)
+        else:
+            print(f"[tensorfold] drained in {time.monotonic() - at:.1f}s", flush=True)
+        finished.set()
+    finally:
+        server.shutdown()
+
+
+def serve(app: App, host: str, port: int, *, server: Server | None = None, drain_s: float = DRAIN_S) -> None:
+    """Serve until interrupted. The first SIGTERM drains (new generation gets 503, admitted generation runs up to
+    ``drain_s`` seconds, then is aborted); a second SIGTERM or SIGINT closes at once."""
 
     import signal
 
+    if isinstance(drain_s, bool) or not isinstance(drain_s, (int, float)) or not math.isfinite(drain_s) or drain_s < 0:
+        raise ValueError("the shutdown drain must be a finite nonnegative number of seconds")
+    drainer: list[threading.Thread] = []
+    drained = threading.Event()
+
     def _terminate(signum: int, frame: Any) -> None:
-        raise KeyboardInterrupt
+        owner = server
+        if drainer or not hasattr(owner, "draining"):
+            raise KeyboardInterrupt                 # a second signal (or no drain support): close now
+        owner.drain_deadline = time.monotonic() + drain_s
+        owner.draining.set()
+        drainer.append(threading.Thread(target=_drain, args=(owner, drain_s, drained),
+                                        name="tensorfold-drain", daemon=True))
+        drainer[0].start()
 
     signal.signal(signal.SIGTERM, _terminate)
     server = server if server is not None else Server((host, port), make_handler(app),
@@ -431,6 +517,11 @@ def serve(app: App, host: str, port: int, *, server: Server | None = None) -> No
         auth = getattr(app, "auth", None)
         with auth.signals() if auth is not None else nullcontext():
             server.serve_forever()
+        if drained.is_set():
+            # Persistence hook point (e.g. KV caches) after a completed drain, before the close path.
+            before_close = getattr(getattr(app, "engine", None), "before_close", None)
+            if before_close is not None:
+                before_close()
     except KeyboardInterrupt:
         pass
     except BaseException as error:

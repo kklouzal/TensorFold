@@ -97,6 +97,10 @@ def test_tp_launcher_wires_rank_channel_and_restores_process_policy(monkeypatch)
     assert [env["CUDA_VISIBLE_DEVICES"] for env in captured["environments"]] == ["1", "0"]
     assert captured["options"]["shutdown_rank"] == 1
     assert captured["options"]["shutdown_probe"]() is False
+    assert captured["options"]["escalate_probe"]() is False
+    assert captured["options"]["grace"] == 60.0              # default 45 s rank-0 drain + 15 s close margin
+    assert module.main(["--gpus", "0,1", "--", "model", "--shutdown-drain-s=100"]) == 19
+    assert captured["options"]["grace"] == 115.0
     assert [signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)] == before
     with pytest.raises(OSError):
         os.fstat(captured["options"]["pass_fds"][0])
@@ -110,7 +114,7 @@ def test_invalid_supervisor_callbacks_and_capabilities_fail_before_spawn(monkeyp
 
     monkeypatch.setattr(launcher.subprocess, "Popen", forbidden)
     for options in ({"failure_probe": True}, {"pass_fds": (-1,)}, {"stop_on_departure": 1},
-                    {"shutdown_probe": True}, {"shutdown_rank": True}, {"shutdown_rank": 1}):
+                    {"shutdown_probe": True}, {"escalate_probe": True}, {"shutdown_rank": True}, {"shutdown_rank": 1}):
         with pytest.raises(ValueError):
             supervise([["unused"]], [dict(os.environ)], **options)
 
