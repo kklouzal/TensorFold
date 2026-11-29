@@ -23,7 +23,8 @@ import torch
 from .kernels.kv_pack import C_DIM, ROTOR_ROW
 from .kernels.mu_packed import RING
 from .kernels.mu_state import MuSpeculation, _mu_c2_candidates, _mu_history_candidates, _mu_snapshot_lengths
-from .kernels.triton_utils import jit, tl
+from .kernels.triton_utils import INTERPRET, jit, tl
+from .weights import LocalPipelineStage
 
 
 MAX_ROWS = 8  # anchor and up to five drafts, with room for the power-of-two verify block
@@ -193,3 +194,179 @@ class Speculation(MuSpeculation):
         _ring_restore[(e, len(self._rings), MAX_ROWS)](
             self._addresses, self._backup, self._saved, self.cand_n, slots, counts, S=self.slots,
             K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)
+
+
+class PipelineWindowRollback:
+    """One private eager output-stage verify block's window state.
+
+    A serialized caller holds the target and immutable Step metadata through
+    local retirement. On one stream it calls begin, backs up each owned layer
+    immediately before that layer overwrites its window rows, then commits an
+    accepted input count per request. Retirement covers local CUDA work.
+    A partial or failed forward must poison the owner and retire the cohort.
+    """
+
+    def __init__(self, target):
+        stage = target.w.stage
+        device = torch.device(target.device)
+        if (type(stage) is not LocalPipelineStage or not stage.owns_output or target.w.tp != 4
+                or target.hash_state is not None or target.c2 or target.rotor_cache is None
+                or type(target.slots) is not int or target.slots <= 1
+                or not (device.type == "cuda" or INTERPRET and device.type == "cpu")):
+            raise ValueError("PP2 window rollback requires the TP4 RotorQuant output owner")
+        layers = stage.layer_ids
+        if [layer.index for layer in target.w.layers] != list(layers) or len(target.pool.rings) != layers.stop:
+            raise ValueError("PP2 window rollback requires the full output-stage layer ownership")
+        rings = tuple(target.pool.rings[layer] for layer in layers)
+        if any(ring is not None for ring in target.pool.rings[:layers.start]) or any(
+            ring is None or ring.device != device or ring.dtype != torch.uint8 or not ring.is_contiguous()
+            or ring.shape != (target.slots, RING, ROTOR_ROW) for ring in rings
+        ):
+            raise ValueError("PP2 window rollback requires matching contiguous owned H64 rings")
+        addresses = tuple(ring.data_ptr() for ring in rings)
+        ordered = sorted(addresses)
+        if any(addr <= 0 or addr % 16 for addr in addresses) or any(
+            left + rings[0].nbytes > right for left, right in zip(ordered, ordered[1:])
+        ):
+            raise ValueError("PP2 window rings must be aligned and disjoint")
+        self._target, self._device = target, device
+        self._layers, self._slots = layers, target.slots - 1
+        self._rings = tuple(ring.view(torch.int32) for ring in rings)
+        self._addresses = torch.tensor(addresses, dtype=torch.int64, device=device)
+        self._lengths = torch.zeros(target.slots, dtype=torch.int64, device=device)
+        self._saved = torch.full((target.slots, MAX_ROWS), -1, dtype=torch.int64, device=device)
+        self._row_words = ROTOR_ROW // _WORD_BYTES
+        self._block = 1 << (self._row_words - 1).bit_length()
+        self._backup = torch.empty((len(layers), target.slots, MAX_ROWS, self._row_words),
+                                   dtype=torch.int32, device=device)
+        self._step = self._counts = self._event = self._stream = None
+        self._sizes = ()
+        self._next = 0
+        self._poisoned = False
+
+    @property
+    def nbytes(self) -> int:
+        """Persistent device scratch payload; the transaction adds one int64 count per request."""
+        return sum(tensor.nbytes for tensor in (self._addresses, self._lengths, self._saved, self._backup))
+
+    def _current_stream(self):
+        return torch.cuda.current_stream(self._device) if self._device.type == "cuda" else None
+
+    def _require_live(self):
+        if self._poisoned:
+            raise RuntimeError("PP2 window rollback is poisoned; retire the cohort")
+
+    def poison(self) -> None:
+        """Invalidate this owner after ambiguous submission or a partial forward and retain its buffers."""
+        self._poisoned = True
+
+    def _bind_rows(self, step):
+        tokens, requests = step.ids.numel(), step.num_reqs
+        offsets = step.qsl_cpu
+        if (step.image is not None or step.prefill or step.decode_index is not None
+                or step.spec is not None and step.spec is not self
+                or not 0 < tokens <= self._target.max_tokens or type(requests) is not int
+                or not 0 < requests <= self._slots + 1 or len(offsets) != requests + 1
+                or any(type(offset) is not int for offset in offsets)
+                or offsets[0] != 0 or offsets[-1] != tokens
+                or any(not 1 <= end - start <= MAX_ROWS for start, end in zip(offsets, offsets[1:]))
+                or step.single_token_slots and requests != tokens):
+            raise ValueError("PP2 window rollback requires a bounded text verify step")
+        rows = ((step.ids, torch.int64, tokens), (step.positions, torch.int64, tokens),
+                (step.valid, torch.bool, tokens), (step.token_req, torch.int32, tokens),
+                (step.qsl, torch.int32, requests + 1))
+        slots = step.req_slot
+        if (any(t.shape != (count,) or t.dtype != dtype or t.device != self._device or not t.is_contiguous()
+                for t, dtype, count in rows) or slots.ndim != 1 or slots.numel() < requests
+                or slots.dtype != torch.int32 or slots.device != self._device or not slots.is_contiguous()):
+            raise ValueError("PP2 window rollback requires contiguous target-device verify metadata")
+        # Check one compact host snapshot before making any backup state pending.
+        metadata = torch.cat((step.qsl, slots[:requests], step.positions, step.token_req, step.valid)).tolist()
+        at = requests + 1
+        if metadata[:at] != list(offsets):
+            raise ValueError("PP2 window verify offsets do not match the agreed host rows")
+        physical = metadata[at:at + requests]
+        at += requests
+        positions, owners, valid = (metadata[at + i * tokens:at + (i + 1) * tokens] for i in range(3))
+        live_slots, sizes = set(), []
+        for request, (start, end, slot) in enumerate(zip(offsets[:-1], offsets[1:], physical, strict=True)):
+            if slot == self._slots and not any(valid[start:end]):
+                sizes.append(-1)
+                continue
+            position, count = positions[start], end - start
+            if (not 0 <= slot < self._slots or slot in live_slots or slot not in self._target.pool.owned
+                    or not all(valid[start:end]) or any(owner != request for owner in owners[start:end])
+                    or not 0 <= position < position + count <= self._target.context
+                    or positions[start:end] != list(range(position, position + count))):
+                raise ValueError("PP2 window verify rows require distinct live slots and contiguous positions")
+            live_slots.add(slot)
+            sizes.append(count)
+        return tuple(sizes)
+
+    def begin(self, step) -> None:
+        self._require_live()
+        if self._step is not None:
+            raise RuntimeError("retire the pending PP2 window block before starting another")
+        sizes = self._bind_rows(step)
+        self._stream = self._current_stream()
+        self._step, self._sizes, self._next = step, sizes, 0
+        try:
+            _mu_snapshot_lengths[(step.num_reqs,)](step.qsl, step.req_slot, step.token_req,
+                                                  self._lengths, S=self._slots)
+        except BaseException:
+            self.poison()
+            raise
+
+    def backup_ring(self, layer: int, step) -> None:
+        self._require_live()
+        local = self._next
+        if (self._step is None or step is not self._step or self._counts is not None
+                or self._current_stream() != self._stream
+                or type(layer) is not int or local >= len(self._layers) or layer != self._layers[local]):
+            raise ValueError("PP2 window backups must match the pending Step and local layer order")
+        try:
+            _ring_backup[(step.ids.numel(),)](
+                self._rings[local], self._backup[local], self._saved, step.positions, step.valid,
+                step.token_req, step.qsl, step.req_slot, S=self._slots, REQUESTS=step.num_reqs,
+                K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block,
+                RECORD_POSITIONS=local == 0)
+        except BaseException:
+            self.poison()
+            raise
+        self._next += 1
+
+    def commit(self, counts: tuple[int, ...]) -> None:
+        self._require_live()
+        if (self._step is None or self._counts is not None or self._current_stream() != self._stream
+                or self._next != len(self._layers)):
+            raise RuntimeError("PP2 window commit requires the complete pending block on its owning stream")
+        if (type(counts) is not tuple or len(counts) != len(self._sizes)
+                or any(type(count) is not int or not (count == -1 if n == -1 else 0 <= count <= n)
+                       for count, n in zip(counts, self._sizes, strict=True))):
+            raise ValueError("PP2 window commit counts do not match the live and scratch request rows")
+        try:
+            self._counts = torch.tensor(counts, dtype=torch.int64, device=self._device)
+            _ring_restore[(len(counts), len(self._layers), MAX_ROWS)](
+                self._addresses, self._backup, self._saved, self._lengths, self._step.req_slot, self._counts,
+                S=self._slots, K=MAX_ROWS, RING_ROWS=RING, ROW_WORDS=self._row_words, BLOCK=self._block)
+            if self._stream is not None:
+                self._event = torch.cuda.Event()
+                self._event.record(self._stream)
+        except BaseException:
+            self.poison()
+            raise
+
+    def retire(self) -> bool:
+        """Release the local Step and counts after restoration completes; false while work remains."""
+        self._require_live()
+        if self._counts is None:
+            raise RuntimeError("PP2 window retirement requires a submitted commit")
+        try:
+            if self._event is not None and not self._event.query():
+                return False
+        except BaseException:
+            self.poison()
+            raise
+        self._step = self._counts = self._event = self._stream = None
+        self._sizes = ()
+        return True
