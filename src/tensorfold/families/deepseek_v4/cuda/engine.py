@@ -211,8 +211,6 @@ class DS41Engine:
         if tp != W.WORLD or not 0 <= rank < tp:
             raise ValueError("DeepSeek-V4.1 SM70 serving requires --tp 8")
         etp = W.checked_etp(expert_tensor_parallel_size)
-        if draft_root is not None and etp != W.ETP:
-            raise ValueError("DeepSeek DSpark requires ETP4 × EP2")
         self._experimental_w576_fp32 = w576_fp32
         experiment = w576_fp32 or sp_fp32
         if expert_balance_state is not None:
@@ -504,6 +502,7 @@ class DS41Engine:
             from .dspark_weights import load_ft
 
             with clock.phase("dspark-weights"):
+                # The drafter keeps its own ETP4 placement; target ETP changes no TP head or tap ownership.
                 draft_weights = load_ft(draft_root, g, rank=rank, world=tp, vocab_first=self.w.embed_first,
                                         device=device)
                 torch.cuda.synchronize()

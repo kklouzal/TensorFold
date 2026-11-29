@@ -208,10 +208,10 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         drafter = getattr(args, "drafter", "auto")
         if not drafter or drafter in ("auto", "none") or not Path(drafter).expanduser().is_dir():
             raise ValueError("DeepSeek-V4.1 CUDA DSpark requires --drafter with a local FT bundle directory")
-        if (getattr(args, "tp", 1) != 8 or etp not in (None, 4) or getattr(args, "kv_dtype", None) != ROTOR_KV_DTYPE
+        if (getattr(args, "tp", 1) != 8 or getattr(args, "kv_dtype", None) != ROTOR_KV_DTYPE
                 or getattr(args, "kv_full_windows", None) is None or getattr(args, "no_graphs", False)
                 or getattr(args, "yarn_factor", None) is not None):
-            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires TP8/ETP4 RotorQuant Q4, "
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires TP8 RotorQuant Q4, "
                              "native YaRN, CUDA graphs and --kv-full-windows (auto or N)")
     draft_rows = getattr(args, "draft_rows", None)
     if draft_rows is not None:

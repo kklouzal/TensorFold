@@ -60,8 +60,7 @@ def test_full_window_dspark_uses_the_local_draft_bundle(config, monkeypatch, vis
     (["--no-drafts"], "cannot use --no-drafts"),
     (["--drafter", "auto"], "local FT bundle"),
     (["--drafter", "nonexistent-local-fixture"], "local FT bundle"),
-    (["--kv-dtype", "bf16"], "requires TP8/ETP4 RotorQuant"),
-    (["--expert-tensor-parallel-size", "2"], "requires TP8/ETP4 RotorQuant"),
+    (["--kv-dtype", "bf16"], "requires TP8 RotorQuant"),
     (["--no-graphs"], "CUDA graphs"),
     (["--yarn-factor", "2"], "native YaRN"),
 ])
@@ -79,3 +78,10 @@ def test_ordinary_deepseek_does_not_construct_a_draft_owner(config, monkeypatch)
     monkeypatch.setattr(engine, "DS41Engine", lambda path, **options: options)
     options = deepseek_v4.cuda_engine(model, drafter=str(draft), tp=8)
     assert "draft_root" not in options and "dspark_fixed_depth" not in options
+
+
+@pytest.mark.parametrize("etp", [1, 2])
+def test_dspark_admits_lower_target_etp(config, etp):
+    model, draft = config
+    args = cli.build_parser().parse_args([*command(model, draft), "--expert-tensor-parallel-size", str(etp)])
+    cli._check_serve_options(args, families.detect(model), "cuda", model)

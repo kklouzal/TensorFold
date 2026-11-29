@@ -74,6 +74,9 @@ Use `--expert-tensor-parallel-size 4` or omit the option to choose the default.
 All eight ranks must use the same degree. Check the effective value in
 `model.expert_tensor_parallel_size` from `/v1/stats`.
 ETP1 and ETP2 are experimental while native quality, memory, and throughput qualification is in progress.
+With DSpark enabled, these options change only the target's routed-expert
+layout. The FT drafter keeps its own ETP4 × EP2 layout and the same TP8
+vocabulary sharding. Lower-target-ETP DSpark serving is pending qualification.
 
 The container needs `--ipc host --ulimit memlock=-1:-1 --cap-add IPC_LOCK` for the host-mapped Engram table and the
 pinned prefix tier. With warm extension and page caches, the C24/C32 matrix server became ready in about 45 s.
