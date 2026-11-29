@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from secrets import token_bytes
 import struct
+from time import monotonic
 
 import local_pipeline_batch as batch
 import local_pipeline_actual as actor
@@ -82,7 +83,8 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
             raise ValueError("dispatcher setup lost its bound pool")
         target.pool.detach(slot)
 
-    controller = TracedDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240)
+    controller = TracedDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
+                                stage_graph=owners.get("stage_graph"))
     owners["dispatcher"] = controller
     terminal = scores = None
     if rank == 0:
@@ -119,6 +121,9 @@ def worker(rank, args, out, lanes, fence, namespace):
     local = world = primary = None
     owners = {}
     try:
+        if args.stage_graph:
+            from tensorfold.cuda.sm70.execution_policy import graph_inputs, verify_graph_inputs
+            graph_policy = graph_inputs()
         with torch.inference_mode():
             world = open_comm(rank, 8, "127.0.0.1", args.port, backend="nccl", timeout_s=240)
             stage = LocalPipelineStage(rank // 4)
@@ -130,7 +135,38 @@ def worker(rank, args, out, lanes, fence, namespace):
             report["state"] = batch.state_receipt(target)
             report["model_config_sha256"] = actor.digest(args.model / "config.json")
             report["ready_free_bytes"] = torch.cuda.mem_get_info(world.device)[0]
+            if args.stage_graph:
+                from local_pipeline_http import cuda_memory
+                from tensorfold.families.deepseek_v4.cuda.engine import RESERVE
+                from tensorfold.families.deepseek_v4.cuda.pipeline_graph import PipelineStageGraph, SHAPE
+                from tensorfold.families.deepseek_v4.cuda.pipeline_transport import PipelineTransport, _agree
+
+                prefix = f"tensorfold/ds41/pp2-stage-graph/v1/{namespace.hex()}"
+                deadline = monotonic() + 240
+                policy = json.dumps({"shape": SHAPE, "nccl": graph_policy}, sort_keys=True).encode()
+                remaining = lambda: PipelineTransport._remaining(deadline)
+                _agree(world, prefix, 0, policy, remaining, mismatch="PP2 stage graphs disagree on their capture inputs")
+                before = cuda_memory(torch, world.device)
+                graph = owners["stage_graph"] = PipelineStageGraph(target)
+                graph.capture()
+                verify_graph_inputs(graph_policy)
+                torch.cuda.empty_cache()
+                after = cuda_memory(torch, world.device)
+                # Graph-private reserved blocks are not prompt headroom.
+                spare = after["free_bytes"]
+                if spare < RESERVE:
+                    raise MemoryError("private PP2 stage graph leaves less than the native prompt reserve")
+                deadline = monotonic() + 240
+                _agree(world, prefix, 1, policy, remaining, mismatch="PP2 stage graphs disagree on their ready profile")
+                report["stage_graph"] = {"shape": SHAPE, "before": before, "after": after,
+                                         "prompt_reserve_bytes": RESERVE, "startup_spare_bytes": spare,
+                                         "graph_policy": graph_policy}
             execute(rank, target, world, fence, owners, namespace, lanes, args.output_tokens, args.top_p, report)
+            if args.stage_graph:
+                graph.close()
+                report["stage_graph"].update(replays=graph.replays, retired=graph.closed)
+                del owners["stage_graph"]
+                del graph
             actor.retire_target(target, report)
             del target
             if stage.owns_input:
@@ -139,6 +175,10 @@ def worker(rank, args, out, lanes, fence, namespace):
             fence.wait()
     except BaseException as error:
         primary = error
+    if primary is not None and "stage_graph" in owners:
+        # The parent watchdog contains the whole cohort. Queued replays or
+        # unresolved capture may still borrow the saved graph and comms.
+        raise primary
     failures = []
     for comm in (local, world):
         if comm is not None:
@@ -219,6 +259,7 @@ def main():
     parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4)
     parser.add_argument("--context", type=int, choices=(actor.CONTEXT, actor.FULL_CONTEXT), default=actor.CONTEXT)
+    parser.add_argument("--stage-graph", action="store_true", help="capture stage-local C1 continuation only")
     parser.add_argument("--describe", action="store_true")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
@@ -226,10 +267,16 @@ def main():
     args = parser.parse_args()
     if args.repeat < 0 or not 5 <= args.output_tokens <= 512 or not 0 <= args.top_p <= 1.0:
         parser.error("requires a frozen repeat, 5–512 output tokens and top-p within [0, 1]")
+    if args.stage_graph and (args.concurrency, args.output_tokens, args.context) != (1, 512, actor.FULL_CONTEXT):
+        parser.error("stage graph parity requires C1, 512 outputs and configured context 1048576")
     lanes, identities = batch.frozen_cell(args)
     binding = (batch.model_context_receipt(args.model, args.context, identities["tokenizer_sha256"])
                if args.model is not None else None)
     plan = plan_for(args, lanes, identities, binding)
+    if args.stage_graph:
+        from tensorfold.families.deepseek_v4.cuda.pipeline_graph import SHAPE
+
+        plan["stage_graph"] = {"shape": SHAPE, "expected_replays_per_rank": args.output_tokens - 1}
     if args.describe:
         print(json.dumps(plan, sort_keys=True))
         return
@@ -259,6 +306,14 @@ def main():
             raise RuntimeError("GPU roster, topology or power cap changed during dispatcher parity")
         arms.append([json.loads((out / f"rank-{rank}.json").read_bytes()) for rank in range(8)])
     report = compare(*arms, lanes, args.output_tokens, args.etp, args.context, binding)
+    if args.stage_graph:
+        from tensorfold.families.deepseek_v4.cuda import pipeline_graph
+
+        receipts = [r["stage_graph"] for r in arms[1]]
+        if any(r["shape"] != list(SHAPE) or r["replays"] != args.output_tokens - 1 or r["retired"] is not True
+               or r["startup_spare_bytes"] < r["prompt_reserve_bytes"] for r in receipts):
+            raise ValueError("PP2 stage graph parity lacks an exact replay or retirement receipt")
+        report["stage_graph"] = {"ranks": receipts, "source_sha256": actor.digest(Path(pipeline_graph.__file__))}
     report.update({"input_plan": plan, "actor_sha256": actor.digest(Path(actor.__file__)),
                    "direct_sha256": actor.digest(Path(batch.__file__)), "parity_sha256": actor.digest(Path(__file__)),
                    "dispatcher_sha256": actor.digest(Path(pipeline_dispatch.__file__)), "torch": str(torch.__version__),

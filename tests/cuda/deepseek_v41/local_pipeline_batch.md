@@ -255,3 +255,16 @@ receipts include the minimum free bytes and fitted pool per stage.
 `--describe` reports the planned allocation without allocating CUDA
 memory. Actual startup fit and long-prefill scratch headroom are gates
 for the native workload. The witness does not reuse prompt prefixes.
+
+### Stage-local decode graph parity
+
+Add `--stage-graph` to the private dispatch parity witness with
+`--concurrency 1 --output-tokens 512 --context 1048576`. The eager
+direct arm stays the oracle. The other arm captures exactly one
+ordinary continuation per rank with a 136-page grant. Expect 511
+graph replays per rank after the eager prompt choice. Stage-local
+NCCL work stays inside its owning stage graph. Existing transfer,
+fresh boundary ownership, host sampling, fences and results remain
+outside capture. Each rank records raw before/after memory and
+retirement. Wider batches and alternate window widths require
+independent exactness and allocation checks before any timing claim.

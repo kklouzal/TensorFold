@@ -104,7 +104,8 @@ def test_parity_certifies_exact_scores_and_requires_independent_complete_rank_ev
             parity.compare(*args)
 
 
-def test_parity_describe_is_opt_in_and_defaults_to_512(monkeypatch, capsys):
+@pytest.mark.parametrize("graph", [False, True])
+def test_parity_describe_is_opt_in_and_defaults_to_512(monkeypatch, capsys, graph):
     def binding(model, context, tokenizer):
         assert context == parity.actor.FULL_CONTEXT and tokenizer == "pinned"
         return {"bound": True}
@@ -113,12 +114,16 @@ def test_parity_describe_is_opt_in_and_defaults_to_512(monkeypatch, capsys):
                         lambda args: ((parity.batch.Lane("frozen", (31,) * 8192, 7),), {"tokenizer_sha256": "pinned"}))
     monkeypatch.setattr(parity.batch, "model_context_receipt", binding)
     monkeypatch.setattr(parity.actor, "hardware", lambda: pytest.fail("describe cannot inspect GPUs"))
-    monkeypatch.setattr(sys, "argv", ["local_pipeline_dispatch_parity.py", "--plan", "plan", "--plan-sha256", "digest",
-                                      "--corpus", "corpus", "--tokenizer", "tokenizer", "--model", "model",
-                                      "--mode", "sampled", "--concurrency", "1", "--etp", "1",
-                                      "--context", "1048576", "--describe"])
+    argv = ["local_pipeline_dispatch_parity.py", "--plan", "plan", "--plan-sha256", "digest",
+            "--corpus", "corpus", "--tokenizer", "tokenizer", "--model", "model", "--mode", "sampled",
+            "--concurrency", "1", "--etp", "1", "--context", "1048576", "--describe"]
+    monkeypatch.setattr(sys, "argv", argv + (["--stage-graph"] if graph else []))
     parity.main()
     result = json.loads(capsys.readouterr().out)
     assert result["output_tokens"] == 512 and result["workers_per_arm"] == 8
     assert result["arms"] == ["direct", "dispatch"] and result["target_etp"] == 1 and result["bound"]
     assert result["lanes"][0]["rows"] == 8192 and result["lanes"][0]["seed"] == 7
+    if graph:
+        assert result["stage_graph"] == {"shape": [1, 136, 1048576], "expected_replays_per_rank": 511}
+    else:
+        assert "stage_graph" not in result

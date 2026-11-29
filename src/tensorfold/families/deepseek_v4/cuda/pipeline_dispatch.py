@@ -75,7 +75,7 @@ class PipelineDispatch:
     and token bounds. It also owns the worker watchdog and communicator abort.
     """
 
-    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float):
+    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float, stage_graph=None):
         stage = target.w.stage
         group = target.c
         slots, max_tokens = target.slots - 1, target.max_tokens
@@ -87,6 +87,10 @@ class PipelineDispatch:
                 or not 1 <= target.context <= 1_048_576 or target.index_context != target.context):
             raise ValueError("DeepSeek PP2 dispatch requires a fresh stage target and bounded same-host geometry")
         self._world, self._target, self._slot_count = world, target, slots
+        if stage_graph is not None and (stage_graph.target is not target or stage_graph.graph is None
+                                        or stage_graph.failed or stage_graph.closed or stage_graph.pending):
+            raise ValueError("DeepSeek PP2 dispatch requires its own primed local target graph")
+        self._stage_graph = stage_graph
         self._max_tokens, self._vocabulary, self._timeout_s = max_tokens, vocabulary, timeout_s
         step_bytes = _WIDTH.size + slots * (_HANDLE.size + _WIDTH.size + _POLICY.size) + max_tokens * 4
         frame_bytes = _COMMAND.size + step_bytes
@@ -241,8 +245,19 @@ class PipelineDispatch:
     def _forward(self, wire, inputs, prepared):
         _, rows, ends, total = prepared
         target = self._target
+        graph = self._stage_graph
+        replay = False
+        if graph is not None:
+            from .pipeline_graph import PAGES
+
+            replay = (total == len(inputs) == len(rows) == 1 and rows[0].source == 0
+                      and self._live[inputs[0].handle].prefill_done
+                      and len(target.pool.owned[inputs[0].handle.slot]) == PAGES)
 
         def compute(incoming, score_rows):
+            if replay:
+                item = inputs[0]
+                return graph.run(item.handle.slot, ends[0] - 1, item.ids[0], incoming)
             step = self._materialize(inputs, ends)
             if target.w.stage.owns_input:
                 return target.forward_stage(step)
@@ -252,6 +267,9 @@ class PipelineDispatch:
         # Scored rows already bind their absolute positions. For an unscored
         # chunk bind its locally derived end as part of transport agreement.
         frame = wire if rows else wire + _WIDTH.pack(ends[0])
+        if graph is not None:
+            # The experimental profile and this replay decision are collective.
+            frame += b"DS41-G1" + bytes([replay])
         result = self._decode.execute(self._step_sequence, total, frame, rows, compute)
         # The decode fence completed GPU work. The outer command ACK still
         # holds choices until every rank has checked its sticky device status.
@@ -260,6 +278,8 @@ class PipelineDispatch:
                 or target.hash_state is not None and int(target.hash_state.err)
                 or any(int(state.err) for state in target.c2.values())):
             raise RuntimeError("DeepSeek PP2 target reported invalid device state")
+        if replay:
+            graph.complete()
         self._step_sequence += 1
         for i, (item, end) in enumerate(zip(inputs, ends, strict=True)):
             live = self._live[item.handle]
