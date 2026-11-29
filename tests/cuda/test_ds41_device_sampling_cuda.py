@@ -74,6 +74,7 @@ def host_tokens(logits, positions, policy):
 POLICIES = [
     Sampling(11, temperature=1.0, top_k=0, top_p=0.95),
     Sampling(12, temperature=1.0, top_k=0, top_p=1.0),
+    Sampling(16, temperature=0.8, top_k=0, top_p=1.0, min_p=0.05),
     Sampling(13, temperature=0.6, top_k=0, top_p=0.5),
     Sampling(14, temperature=1.3, top_k=0, top_p=0.9999),
     Sampling(15, temperature=1.0, top_k=0, top_p=0.95, min_p=0.05),

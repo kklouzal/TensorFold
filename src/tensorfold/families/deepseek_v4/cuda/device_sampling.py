@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import math
 import struct
+from typing import NamedTuple
 
 import torch
 
@@ -189,35 +190,37 @@ def _ties(local, state, counts, V: tl.constexpr, BLOCK: tl.constexpr, BLOCKS: tl
 @jit
 def _draw(local, top, inverse, policy, positions, state, every_counts, best, RANK: tl.constexpr, WORLD: tl.constexpr,
           FIRST_ID: tl.constexpr, V: tl.constexpr, BLOCK: tl.constexpr, BLOCKS: tl.constexpr,
-          PB: tl.constexpr):
+          PB: tl.constexpr, NUCLEUS: tl.constexpr):
     """Each block's lexicographic best (keyed score, key, lowest id) over the row's support."""
     pid, b = tl.program_id(0), tl.program_id(1)
-    rows = tl.num_programs(1)
     v = pid * BLOCK + tl.arange(0, BLOCK)
     valid = v < V
     scaled, _, key = _element(local, top, inverse, b, v, valid, V)
-    boundary = tl.load(state + b * 4 + 2)
-    need = tl.load(state + b * 4)
-    above = tl.load(state + b * 4 + 1)
-    tie_mass = tl.load(state + b * 4 + 3)
-    i = tl.arange(0, PB)
-    tie_count = 0
-    before = 0
-    for r in tl.static_range(WORLD):
-        c = tl.sum(tl.load(every_counts + (r * rows + b) * BLOCKS + i, i < BLOCKS, 0), 0)
-        tie_count += c
-        if r < RANK:
-            before += c
-    before += tl.sum(tl.load(every_counts + (RANK * rows + b) * BLOCKS + i, i < pid, 0), 0)
-    tie_count = tl.maximum(tie_count, 1)
-    each = tie_mass // tie_count                                     # equal scores: equal masses
-    quota = tl.where(each > 0, (need - above + tl.maximum(each, 1) - 1) // tl.maximum(each, 1), tie_count)
-    tie = valid & (key == boundary)
-    rank = before + tl.cumsum(tie.to(tl.int64), 0)
-    nucleus = (key > boundary) | (tie & (rank <= quota))
-    num = tl.load(policy + b * 5 + 2)
+    if NUCLEUS:
+        rows = tl.num_programs(1)
+        boundary = tl.load(state + b * 4 + 2)
+        need = tl.load(state + b * 4)
+        above = tl.load(state + b * 4 + 1)
+        tie_mass = tl.load(state + b * 4 + 3)
+        i = tl.arange(0, PB)
+        tie_count = 0
+        before = 0
+        for r in tl.static_range(WORLD):
+            c = tl.sum(tl.load(every_counts + (r * rows + b) * BLOCKS + i, i < BLOCKS, 0), 0)
+            tie_count += c
+            if r < RANK:
+                before += c
+        before += tl.sum(tl.load(every_counts + (RANK * rows + b) * BLOCKS + i, i < pid, 0), 0)
+        tie_count = tl.maximum(tie_count, 1)
+        each = tie_mass // tie_count                                 # equal scores: equal masses
+        quota = tl.where(each > 0, (need - above + tl.maximum(each, 1) - 1) // tl.maximum(each, 1), tie_count)
+        tie = valid & (key == boundary)
+        rank = before + tl.cumsum(tie.to(tl.int64), 0)
+        nucleus = (key > boundary) | (tie & (rank <= quota))
+        num = tl.load(policy + b * 5 + 2)
+        valid = valid & ((num == 0) | nucleus)
     min_log = tl.load(policy + b * 5 + 4).to(tl.float64, bitcast=True)
-    support = valid & ((num == 0) | nucleus) & (scaled >= min_log)
+    support = valid & (scaled >= min_log)
     seed = tl.load(policy + b * 5).to(tl.uint64, bitcast=True)
     pos = tl.load(positions + b).to(tl.uint64, bitcast=True)
     x = _mix64(seed + 0x9E3779B97F4A7C15)
@@ -270,6 +273,11 @@ def _merge(every, tokens, WORLD: tl.constexpr, PW: tl.constexpr):
     tl.store(tokens + b, tl.min(tl.where(hit & (key == k), ids, 9223372036854775807), 0))
 
 
+class _Policy(NamedTuple):
+    rows: torch.Tensor
+    has_nucleus: bool
+
+
 class DeviceSampler:
     """One rank's part of the keyed draw over its contiguous vocabulary shard (every rank, the same calls)."""
 
@@ -290,17 +298,18 @@ class DeviceSampler:
         allocator keeps the block until the copy completes), queued behind the stream's work."""
         return torch.tensor(values, dtype=torch.int64).pin_memory().to(self.device, non_blocking=True)
 
-    def words(self, words, rows: int):
+    def words(self, words, rows: int) -> _Policy:
         """Host words [rows * WORDS] -> the device policy int64 [rows, 5]: seed, inverse temperature FP64 bits,
-        top_p numerator, its denominator's log2, min_log FP64 bits."""
+        top_p numerator, its denominator's log2, min_log FP64 bits. The denominator's log2 is positive only
+        for a nucleus cut, so every rank can choose the same collective sequence from the wire words."""
         w = torch.tensor(words, dtype=torch.int64).view(rows, WORDS)
         pair = lambda i: (w[:, i] & 0xFFFFFFFF) | (w[:, i + 1] << 32)
         packed = torch.stack([pair(0), pair(2), pair(4), w[:, 6], pair(7)], 1).contiguous()
-        return packed.pin_memory().to(self.device, non_blocking=True)
+        return _Policy(packed.pin_memory().to(self.device, non_blocking=True), any(words[6::WORDS]))
 
-    def sample(self, local, top, positions, policy):
+    def sample(self, local, top, positions, policy: _Policy):
         """local FP32 [rows, shard] (contiguous); top FP32 [rows] (global row maxima); positions int64 [rows] (the
-        drawn token's position); policy int64 [rows, 5] (``words``). -> int64 [rows] tokens, identical on every
+        drawn token's position); policy from ``words``. -> int64 [rows] tokens, identical on every
         rank (rows with zero inverse temperature: arbitrary)."""
         rows, width = local.shape
         if width != self.shard or not local.is_contiguous() or local.dtype != torch.float32:
@@ -308,22 +317,24 @@ class DeviceSampler:
         dev = local.device
         top = top.contiguous()
         positions = positions.contiguous()
-        inverse = policy[:, 1].contiguous().view(torch.float64)
-        state = torch.empty((rows, 4), dtype=torch.int64, device=dev)
+        inverse = policy.rows[:, 1].contiguous().view(torch.float64)
         grid = (self.blocks, rows)
-        for n, shift in enumerate((24, 16, 8, 0)):
-            hist = torch.zeros((rows, 256), dtype=torch.int64, device=dev)
-            _histogram[grid](local, top, inverse, state, hist, SHIFT=shift, V=width, BLOCK=BLOCK,
-                             num_warps=8)
-            _select[(rows,)](self._gather(hist), policy, state, WORLD=self.world, FIRST=n == 0, LAST=n == 3,
-                             num_warps=4)
-        counts = torch.empty((rows, self.blocks), dtype=torch.int64, device=dev)
-        _ties[grid](local, state, counts, V=width, BLOCK=BLOCK, BLOCKS=self.blocks, num_warps=8)
+        state = every_counts = None
+        if policy.has_nucleus:
+            state = torch.empty((rows, 4), dtype=torch.int64, device=dev)
+            for n, shift in enumerate((24, 16, 8, 0)):
+                hist = torch.zeros((rows, 256), dtype=torch.int64, device=dev)
+                _histogram[grid](local, top, inverse, state, hist, SHIFT=shift, V=width, BLOCK=BLOCK, num_warps=8)
+                _select[(rows,)](self._gather(hist), policy.rows, state, WORLD=self.world, FIRST=n == 0, LAST=n == 3,
+                                 num_warps=4)
+            counts = torch.empty((rows, self.blocks), dtype=torch.int64, device=dev)
+            _ties[grid](local, state, counts, V=width, BLOCK=BLOCK, BLOCKS=self.blocks, num_warps=8)
+            every_counts = self._gather(counts)
         best = torch.empty((rows, self.blocks, 3), dtype=torch.int64, device=dev)
         pb = triton.next_power_of_2(self.blocks)
-        _draw[grid](local, top, inverse, policy, positions, state, self._gather(counts), best, RANK=self.rank,
+        _draw[grid](local, top, inverse, policy.rows, positions, state, every_counts, best, RANK=self.rank,
                     WORLD=self.world, FIRST_ID=self.rank * width, V=width, BLOCK=BLOCK, BLOCKS=self.blocks, PB=pb,
-                    num_warps=8)
+                    NUCLEUS=policy.has_nucleus, num_warps=8)
         packet = torch.empty((rows, 3), dtype=torch.int64, device=dev)
         _row_best[(rows,)](best, packet, BLOCKS=self.blocks, PB=pb, num_warps=1)
         tokens = torch.empty(rows, dtype=torch.int64, device=dev)

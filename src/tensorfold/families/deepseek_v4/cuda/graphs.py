@@ -242,7 +242,7 @@ class DecodeGraphs:
             sampler = self.e.sampler
             policy = sampler.words(sample, n)
             tokens = sampler.sample(shape.local[:n], packet[:, :n, 0].max(0).values, shape.staged[1, :n] + 1, policy)
-            shape.next_ids[:n] = torch.where(policy[:, 1] != 0, tokens, shape.next_ids[:n])
+            shape.next_ids[:n] = torch.where(policy.rows[:, 1] != 0, tokens, shape.next_ids[:n])
         rows = self.e.coll.gather(shape.local[:n]) if full else None
         if self.e.rank != 0:
             return None
