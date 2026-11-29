@@ -33,6 +33,36 @@ _LAYOUT = tuple((shape, dtype, prod(shape) * dtype.itemsize) for _, shape, dtype
 _ROW_BYTES = sum(width for _, _, width in _LAYOUT)
 
 
+def _agree(world, prefix, sequence, frame, remaining, *, mismatch):
+    """Join exact control bytes from all eight ranks for one private phase."""
+    root = f"{prefix}/{sequence}"
+    store = world.store
+    verdict = root + "/verdict"
+    if world.rank:
+        store.set(f"{root}/{world.rank}", frame)
+        store.wait([verdict], timedelta(seconds=remaining()))
+        if store.get(verdict) != b"accepted":
+            raise ValueError(mismatch)
+        return
+
+    offers = [f"{root}/{rank}" for rank in range(1, _WORLD)]
+    store.wait(offers, timedelta(seconds=remaining()))
+    if any(offer != frame for offer in store.multi_get(offers)):
+        primary = ValueError(mismatch)
+        try:
+            store.set(verdict, b"rejected")
+        except BaseException as error:
+            raise_failures(primary, [error])
+        raise primary
+    for key in offers:
+        store.delete_key(key)
+    if sequence:
+        # All peers must have consumed the previous verdict to offer this one.
+        store.delete_key(f"{prefix}/{sequence - 1}/verdict")
+    remaining()
+    store.set(verdict, b"accepted")
+
+
 def _views(packet, rows):
     """The donor's field-major byte layout, including native FP32 residuals."""
     offset = 0
@@ -83,32 +113,8 @@ class PipelineTransport:
         return remaining
 
     def _admit(self, sequence, frame, deadline):
-        # Old verdicts cannot authorize a new frame. Rank zero deletes the
-        # previous verdict only after every peer publishes its next offer.
-        root = f"{self._prefix}/{sequence}"
-        store = self._world.store
-        verdict = root + "/verdict"
-        if self._rank:
-            store.set(f"{root}/{self._rank}", frame)
-            store.wait([verdict], timedelta(seconds=self._remaining(deadline)))
-            if store.get(verdict) != b"accepted":
-                raise ValueError("DeepSeek PP2 ranks disagree on logical frame")
-            return
-
-        offers = [f"{root}/{rank}" for rank in range(1, _WORLD)]
-        store.wait(offers, timedelta(seconds=self._remaining(deadline)))
-        if any(offer != frame for offer in store.multi_get(offers)):
-            primary = ValueError("DeepSeek PP2 ranks disagree on logical frame")
-            try:
-                store.set(verdict, b"rejected")
-            except BaseException as error:
-                raise_failures(primary, [error])
-            raise primary
-        for key in offers:
-            store.delete_key(key)
-        if sequence:
-            store.delete_key(f"{self._prefix}/{sequence - 1}/verdict")
-        store.set(verdict, b"accepted")
+        _agree(self._world, self._prefix, sequence, frame, lambda: self._remaining(deadline),
+               mismatch="DeepSeek PP2 ranks disagree on logical frame")
 
     def _fence(self, stream, deadline):
         fence = torch.cuda.Event()
