@@ -17,7 +17,7 @@ from tensorfold.cuda.control_pipes import ControlPipes
 from tensorfold.cuda.sampling import validate_policy
 from tensorfold.engine.exact_sampling import Sampling
 
-from .pipeline_decode import DecodeRow, PipelineDecode
+from .pipeline_decode import DecodeRow, PipelineDecode, _CHOICE, _pack_choices
 from .pipeline_transport import _MAX_SEQUENCE
 from .target import BLOCK, DECODE_MAX, Step
 from .weights import LOCAL_PIPELINE_TP
@@ -29,6 +29,7 @@ _HANDLE = struct.Struct("<IQ")
 _WIDTH = struct.Struct("<I")
 _POLICY = struct.Struct("<?QdIdd")
 _NO_POLICY = (False, 0, 0.0, 0, 0.0, 0.0)
+_ACK_BYTES = sha256().digest_size
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +76,8 @@ class PipelineDispatch:
     and token bounds. It also owns the worker watchdog and communicator abort.
     """
 
-    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float):
+    def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float,
+                 fifo_score_feedback=False):
         stage = target.w.stage
         group = target.c
         slots, max_tokens = target.slots - 1, target.max_tokens
@@ -86,6 +88,9 @@ class PipelineDispatch:
                 or not 0 < slots <= 32 or not slots <= max_tokens <= 8192 or target.pool.owned
                 or not 1 <= target.context <= 1_048_576 or target.index_context != target.context):
             raise ValueError("DeepSeek PP2 dispatch requires a fresh stage target and bounded same-host geometry")
+        if type(fifo_score_feedback) is not bool:
+            raise ValueError("DeepSeek PP2 FIFO score feedback requires a boolean setting")
+        self._fifo_score_feedback = fifo_score_feedback
         self._world, self._target, self._slot_count = world, target, slots
         self._max_tokens, self._vocabulary, self._timeout_s = max_tokens, vocabulary, timeout_s
         step_bytes = _WIDTH.size + slots * (_HANDLE.size + _WIDTH.size + _POLICY.size) + max_tokens * 4
@@ -95,7 +100,8 @@ class PipelineDispatch:
                                       max_frame_bytes=frame_bytes + 4096, vocabulary=vocabulary, timeout_s=timeout_s)
         try:
             self._pipes = ControlPipes(world.store, world.rank, _WORLD, timeout_s=timeout_s,
-                                       max_frame=frame_bytes, max_ack=32)
+                                       max_frame=frame_bytes,
+                                       max_ack=_ACK_BYTES + (slots * _CHOICE.size if fifo_score_feedback else 0))
         except BaseException:
             self._decode.close()
             raise
@@ -252,7 +258,9 @@ class PipelineDispatch:
         # Scored rows already bind their absolute positions. For an unscored
         # chunk bind its locally derived end as part of transport agreement.
         frame = wire if rows else wire + _WIDTH.pack(ends[0])
-        result = self._decode.execute(self._step_sequence, total, frame, rows, compute)
+        local_result = self._fifo_score_feedback and bool(rows)
+        execute = self._decode.execute_local if local_result else self._decode.execute
+        result = execute(self._step_sequence, total, frame, rows, compute)
         # The decode fence completed GPU work. The outer command ACK still
         # holds choices until every rank has checked its sticky device status.
         target.lattice.check()
@@ -261,6 +269,11 @@ class PipelineDispatch:
                 or any(int(state.err) for state in target.c2.values())):
             raise RuntimeError("DeepSeek PP2 target reported invalid device state")
         self._step_sequence += 1
+        if not local_result or self._world.rank != 0:
+            self._commit_step(inputs, ends, rows, result)
+        return result
+
+    def _commit_step(self, inputs, ends, rows, result):
         for i, (item, end) in enumerate(zip(inputs, ends, strict=True)):
             live = self._live[item.handle]
             live.cursor = end
@@ -268,9 +281,20 @@ class PipelineDispatch:
                 live.prefill_done = True
                 if self._world.rank == 0:
                     live.owed = result[i].token
-        return result
 
-    def _exchange(self, opcode, payload, apply):
+    def _finish_fifo_step(self, receipt, acknowledgments, inputs, prepared):
+        _, rows, ends, _ = prepared
+        stamp = receipt.stamp
+        if len(acknowledgments) != _WORLD - 1 or any(
+                (ack[:_ACK_BYTES] if rank == LOCAL_PIPELINE_TP else ack) != stamp
+                for rank, ack in enumerate(acknowledgments, start=1)):
+            raise ValueError("DeepSeek PP2 scored acknowledgment differs from the admitted frame")
+        payload = acknowledgments[LOCAL_PIPELINE_TP - 1][_ACK_BYTES:]
+        choices = self._decode._decode_choices(payload, len(rows))
+        self._commit_step(inputs, ends, rows, choices)
+        return choices
+
+    def _exchange(self, opcode, payload, apply, *, finish=None):
         if self._sequence >= _MAX_SEQUENCE:
             raise OverflowError("DeepSeek PP2 command sequence exhausted")
         wire = _COMMAND.pack(self._sequence, opcode) + payload
@@ -279,7 +303,10 @@ class PipelineDispatch:
                 raise RuntimeError("DeepSeek PP2 dispatch needs all seven local followers")
             self._pipes.send(wire)
             result = apply(wire)
-            if self._pipes.acknowledgments() != [sha256(wire).digest()] * (_WORLD - 1):
+            acknowledgments = self._pipes.acknowledgments()
+            if finish is not None:
+                result = finish(result, acknowledgments)
+            elif acknowledgments != [sha256(wire).digest()] * (_WORLD - 1):
                 raise ValueError("DeepSeek PP2 dispatch acknowledgment differs from the command")
             self._sequence += 1
             return result
@@ -306,7 +333,10 @@ class PipelineDispatch:
         with self._lock, torch.inference_mode():
             self._ready(leader=True)
             prepared = self._step(inputs)
-            return self._exchange(_STEP, prepared[0], lambda wire: self._forward(wire, inputs, prepared))
+            finish = None
+            if self._fifo_score_feedback:
+                finish = lambda receipt, acks: self._finish_fifo_step(receipt, acks, inputs, prepared)
+            return self._exchange(_STEP, prepared[0], lambda wire: self._forward(wire, inputs, prepared), finish=finish)
 
     def append_prompt(self, handle: PipelineSlot, ids: tuple[int, ...]) -> None:
         """Commit a nonterminal prompt chunk, leaving a token for final prefill."""
@@ -352,6 +382,7 @@ class PipelineDispatch:
                     if sequence != self._sequence:
                         raise ValueError("DeepSeek PP2 command arrived out of order")
                     body = wire[_COMMAND.size:]
+                    ack = None
                     if opcode == _ATTACH and len(body) == _HANDLE.size + _WIDTH.size:
                         handle = PipelineSlot(*_HANDLE.unpack_from(body))
                         (capacity,) = _WIDTH.unpack_from(body, _HANDLE.size)
@@ -362,7 +393,11 @@ class PipelineDispatch:
                         prepared = self._step(inputs, unscored=opcode == _PREFILL)
                         if prepared[0] != body:
                             raise ValueError("DeepSeek PP2 command must use canonical step bytes")
-                        self._forward(wire, inputs, prepared)
+                        result = self._forward(wire, inputs, prepared)
+                        if opcode == _STEP and self._fifo_score_feedback:
+                            ack = result.stamp
+                            if self._world.rank == LOCAL_PIPELINE_TP:
+                                ack += _pack_choices(result.choices)
                     elif opcode == _DETACH and len(body) == _HANDLE.size:
                         handle = PipelineSlot(*_HANDLE.unpack(body))
                         if handle not in self._live:
@@ -373,7 +408,7 @@ class PipelineDispatch:
                         self._stopped = True
                     else:
                         raise ValueError("invalid DeepSeek PP2 command")
-                    self._pipes.acknowledge(sha256(wire).digest())
+                    self._pipes.acknowledge(sha256(wire).digest() if ack is None else ack)
                     self._sequence += 1
             except BaseException:
                 self._failed = True

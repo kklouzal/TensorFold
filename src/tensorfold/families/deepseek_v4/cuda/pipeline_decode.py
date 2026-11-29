@@ -40,6 +40,15 @@ class DecodeChoice(NamedTuple):
     score: float                     # selected token's raw FP32 target logit
 
 
+class LocalDecodeReceipt(NamedTuple):
+    stamp: bytes
+    choices: tuple[DecodeChoice, ...] | None
+
+
+def _pack_choices(choices):
+    return b"".join(_CHOICE.pack(*item) for item in choices)
+
+
 def _agree_frame(frame, rows, tokens, vocabulary):
     # The policy and score-row order participate in the existing transport's
     # all-rank agreement before either stage may mutate its target state.
@@ -141,7 +150,7 @@ class PipelineDecode:
         if self._rank:
             payload = stamp
             if self._rank == LOCAL_PIPELINE_TP:
-                payload += b"".join(_CHOICE.pack(*item) for item in result)
+                payload += _pack_choices(result)
             store.set(f"{root}/{self._rank}", payload)
             store.wait([verdict], timedelta(seconds=self._timeout_s))
             if store.get(verdict) != stamp:
@@ -176,6 +185,13 @@ class PipelineDecode:
 
     def execute(self, sequence: int, tokens: int, logical_frame: bytes, rows: tuple[DecodeRow, ...], compute,
                 *, observe=None):
+        return self._execute(sequence, tokens, logical_frame, rows, compute, observe=observe)
+
+    def execute_local(self, sequence, tokens, logical_frame, rows, compute):
+        """Return a fenced local receipt to a dispatcher that owns the all-rank ACK."""
+        return self._execute(sequence, tokens, logical_frame, rows, compute, result_in_ack=True)
+
+    def _execute(self, sequence, tokens, logical_frame, rows, compute, *, observe=None, result_in_ack=False):
         if not self._entry.acquire(blocking=False):
             raise RuntimeError("DeepSeek PP2 decode already has an owner")
         try:
@@ -185,8 +201,13 @@ class PipelineDecode:
                     or type(logical_frame) is not bytes or not logical_frame or type(rows) is not tuple
                     or type(tokens) is not int or not 0 < tokens <= self._max_tokens
                     or len(rows) > min(tokens, self._max_rows)
-                    or _HEADER.size + len(logical_frame) + _ROW.size * len(rows) > self._max_frame_bytes):
+                    or result_in_ack and not rows
+                    or _HEADER.size + len(logical_frame) + result_in_ack + _ROW.size * len(rows)
+                    > self._max_frame_bytes):
                 raise ValueError("DeepSeek PP2 decode frame exceeds its sequence, row or byte bounds")
+            if result_in_ack:
+                # Different feedback modes must disagree during precompute admission.
+                logical_frame += b"\x01"
             frame = _agree_frame(logical_frame, rows, tokens, self._vocabulary)
             source_rows = tuple(row.source for row in rows)
 
@@ -206,7 +227,10 @@ class PipelineDecode:
 
             result = self._transport.execute(sequence, tokens, frame, callback, observe=observe)
             if rows:
-                return self._complete(sequence, sha256(frame).digest(), len(rows), result)
+                stamp = sha256(frame).digest()
+                if result_in_ack:
+                    return LocalDecodeReceipt(stamp, result)
+                return self._complete(sequence, stamp, len(rows), result)
             return None
         except BaseException:
             if not self._closed:

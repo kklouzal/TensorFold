@@ -154,7 +154,8 @@ def worker(rank, args, fence, namespace):
             report["model_config_sha256"] = actor.digest(args.model / "config.json")
             for slot in range(_SLOTS):
                 target.pool.detach(slot)
-            dispatch = PipelineDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240)
+            dispatch = PipelineDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
+                                        fifo_score_feedback=args.fifo_score_feedback)
             owners["dispatch"] = dispatch
             fence.wait()  # A listener cannot publish readiness while another rank is loading the model.
             if rank == 0:
@@ -221,6 +222,8 @@ def main():
     parser.add_argument("--lifetime-s", type=int, default=actor._ARM_TIMEOUT_S,
                         help="bound startup, service and retirement together (default 900, up to 3600)")
     parser.add_argument("--describe", action="store_true")
+    parser.add_argument("--fifo-score-feedback", action="store_true",
+                        help="return scored choices in the all-rank FIFO acknowledgment")
     args = parser.parse_args()
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
         parser.error("native HTTP lifetime must be in 1–3600 seconds")
@@ -234,6 +237,8 @@ def main():
                 "host": _HOST, "prompt_tokens": actor.PROMPT_ROWS, "lifetime_s": args.lifetime_s,
                 "topology": Engine.topology(args.etp),
                 "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids)} for lane in lanes]}
+    if args.fifo_score_feedback:
+        manifest["fifo_score_feedback"] = True
     if args.describe:
         print(json.dumps(manifest, sort_keys=True))
         return

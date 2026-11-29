@@ -235,3 +235,24 @@ and readiness receipt bind that value to startup, service and retirement.
 A clean visit writes eight rank receipts and an atomic retirement verdict.
 The verdict does not attest that external requests were issued or completed.
 Capture request and quality receipts through a separate HTTP client.
+
+### Private FIFO score feedback comparison
+
+The native HTTP witness accepts `--fifo-score-feedback` as an opt-in. All
+ranks in the cohort must use the same setting. For scored steps the mode,
+canonical command, rows, absolute positions and sampling policies are bound
+during the existing Store agreement ahead of CUDA work. The output stage
+returns choices through its existing per-rank FIFO acknowledgments after
+local forward completion and sticky-state checks. Rank 4 appends the decoded
+token IDs and raw FP32 chosen scores. The other peers return only the
+admitted frame digest. Rank zero validates all seven acknowledgments before
+it advances the cursor, sets the next owed token, or returns choices.
+
+Unscored chunks and non-step commands retain their original acknowledgments.
+The default scored path retains its separate Store feedback. The optional
+FIFO path does not change score selection, GPU transport, or standalone
+native witnesses. Native comparisons should keep context, prompt and output
+lengths, sampling settings, stage layout, and bootstrap fixed. First require
+exact output IDs and chosen FP32 logs on matching shapes, then compare the
+frozen serving matrix with a separate measurement of the host feedback
+interval. Native evidence remains pending.

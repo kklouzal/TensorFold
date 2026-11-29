@@ -1,8 +1,10 @@
 """CPU control-pipe tests for the private DeepSeek stage dispatcher."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from threading import Barrier, Condition, Thread
+import struct
+from threading import Barrier, Condition, Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +12,7 @@ import torch
 
 from tensorfold.cuda import control_pipes
 from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.deepseek_v4.cuda import pipeline_dispatch as dispatch
+from tensorfold.families.deepseek_v4.cuda import pipeline_decode as decode, pipeline_dispatch as dispatch
 from tensorfold.families.deepseek_v4.cuda.pipeline_decode import DecodeChoice
 from tensorfold.families.deepseek_v4.cuda.target import Pool
 from tensorfold.families.deepseek_v4.cuda.weights import LocalPipelineStage
@@ -29,6 +31,10 @@ class Store:
     def get(self, key):
         with self.changed:
             return self.values[key]
+
+    def multi_get(self, keys):
+        with self.changed:
+            return [self.values[key] for key in keys]
 
     def wait(self, keys, timeout):
         with self.changed:
@@ -70,7 +76,8 @@ def open_cohort(monkeypatch):
     monkeypatch.setattr(control_pipes, "RECEIVE_SPIN_SECONDS", 0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _: SimpleNamespace(synchronize=lambda: None))
 
-    def start(slots, pages, *, fail_rank=None, fail_on_reset=1, timeout_s=10, wait_idle=False):
+    def start(slots, pages, *, fail_rank=None, fail_on_reset=1, timeout_s=10, wait_idle=False,
+              real_decoder=False, fifo_score_feedback=False):
         store, joined = Store(), Barrier(8, timeout=5)
         active_frames, calls = [None] * 8, [[] for _ in range(8)]
         ranks, owners, errors = [], [], {}
@@ -103,7 +110,35 @@ def open_cohort(monkeypatch):
                 pass
 
         input_boundary = object()
-        monkeypatch.setattr(dispatch, "PipelineDecode", Decode)
+        if real_decoder:
+            class Transport:
+                def __init__(self, world, *_args, **_kwargs):
+                    self.rank = world.rank
+
+                def execute(self, sequence, total, frame, callback, *, observe=None):
+                    active_frames[self.rank] = sequence, total, frame
+                    joined.wait()
+                    if any(value != active_frames[0] for value in active_frames):
+                        raise ValueError("test transport refused foreign frame")
+                    result = callback(None if self.rank < 4 else object())
+                    joined.wait()
+                    return None if self.rank < 4 else result
+
+                def close(self):
+                    pass
+
+            def choose(_local, rows, group):
+                if group.world.rank:
+                    return None
+                return tuple(DecodeChoice(expected_choice(lane.token, row.position,
+                                                            row.sampling.seed if row.sampling else None), -0.0)
+                             for lane, row in zip(calls[4][-len(rows):], rows, strict=True))
+
+            monkeypatch.setattr(decode, "PipelineTransport", Transport)
+            monkeypatch.setattr(decode, "_choose", choose)
+            monkeypatch.setattr(dispatch, "PipelineDecode", decode.PipelineDecode)
+        else:
+            monkeypatch.setattr(dispatch, "PipelineDecode", Decode)
 
         def make_target(rank, world):
             pool = LocalPool(pages, rank if pages > rank else 0)
@@ -128,6 +163,8 @@ def open_cohort(monkeypatch):
                         assert int(score_rows[row]) == end - 1
                     calls[rank].append(ForwardRecord(slot, ids[end - 1], positions[start], positions[end - 1],
                                                      tables[row][0], step.single_token_slots, score_rows is not None))
+                if stage and real_decoder and score_rows is not None:
+                    return torch.zeros(len(score_rows), 16, dtype=torch.float32)
                 return None if stage else input_boundary
 
             group = SimpleNamespace(size=4, world=SimpleNamespace(rank=rank % 4, device=world.device,
@@ -143,7 +180,9 @@ def open_cohort(monkeypatch):
             world = SimpleNamespace(rank=rank, world=8, device=torch.device("cpu"), store=store, retired=False)
             target = make_target(rank, world)
             ranks.append((world, target))
-            owners.append(dispatch.PipelineDispatch(world, target, bytes(16), vocabulary=64, timeout_s=timeout_s))
+            feedback = fifo_score_feedback[rank] if isinstance(fifo_score_feedback, tuple) else fifo_score_feedback
+            owners.append(dispatch.PipelineDispatch(world, target, bytes(16), vocabulary=64, timeout_s=timeout_s,
+                                                    fifo_score_feedback=feedback))
 
         def follow(rank, owner):
             try:
@@ -291,4 +330,119 @@ def test_failed_remote_operation_prevents_publication_and_reuse_until_retired(op
         with pytest.raises(RuntimeError, match="aborted and fenced"):
             owner.close()
         target.c.world.retired = True
+        owner.close()
+
+
+def test_fifo_choices_match_store_and_wait_for_all_post_fence_acks(open_cohort, monkeypatch):
+    results = []
+    for fifo in (False, True):
+        owners, ranks, _, followers, errors = open_cohort(2, 2, real_decoder=True, fifo_score_feedback=fifo)
+        leader = owners[0]
+        first, second = (leader.attach(i, 16) for i in range(2))
+        leader.append_prompt(first, (3, 5))
+        a = leader.step((dispatch.PipelineInput(first, (8,)),))[0]
+        b = leader.step((dispatch.PipelineInput(second, (9,), Sampling(7)),))[0]
+        inputs = (dispatch.PipelineInput(first, (a.token,)),
+                  dispatch.PipelineInput(second, (b.token,), Sampling(7)))
+        if fifo:
+            delayed, permit = Event(), Event()
+            saved_ack = owners[7]._pipes.acknowledge
+
+            def hold(payload):
+                delayed.set()
+                assert permit.wait(3)
+                saved_ack(payload)
+
+            monkeypatch.setattr(owners[7]._pipes, "acknowledge", hold)
+            with ThreadPoolExecutor(1) as pool:
+                future = pool.submit(leader.step, inputs)
+                try:
+                    assert delayed.wait(3)
+                    assert not future.done()
+                    assert leader._live[first].cursor == 3 and leader._live[first].owed == a.token
+                    assert leader._live[second].cursor == 1 and leader._live[second].owed == b.token
+                finally:
+                    permit.set()
+                decoded = future.result(timeout=3)
+            monkeypatch.setattr(owners[7]._pipes, "acknowledge", saved_ack)
+        else:
+            decoded = leader.step(inputs)
+        assert leader._live[first].cursor == 4 and leader._live[second].cursor == 2
+        assert any("pp2-feedback" in key for key in ranks[0][0].store.values) is (not fifo)
+        results.append((a, b, *decoded))
+        for handle in (first, second):
+            leader.detach(handle)
+        leader.stop()
+        for thread in followers:
+            thread.join(3)
+            assert not thread.is_alive()
+        for owner in owners:
+            owner.close()
+        assert not errors
+        assert not any(target.pool.owned for _, target in ranks)
+    assert tuple(struct.pack("<If", *row) for row in results[0]) == tuple(
+        struct.pack("<If", *row) for row in results[1])
+
+
+@pytest.mark.parametrize(("fault", "error", "match"), [
+    ("stamp", ValueError, "differs from the admitted frame"),
+    ("width", ValueError, "wrong row count"),
+    ("score", ValueError, "invalid token or logit"),
+    ("unexpected-sender", ValueError, "differs from the admitted frame"),
+    ("sticky", TimeoutError, None),
+])
+def test_fifo_feedback_fault_never_advances_leader_or_releases_pages(open_cohort, monkeypatch, fault, error, match):
+    owners, ranks, _, followers, errors = open_cohort(1, 1, real_decoder=True, fifo_score_feedback=True, timeout_s=1)
+    leader = owners[0]
+    handle = leader.attach(0, 16)
+    if fault == "sticky":
+        ranks[7][1].rotor_cache = SimpleNamespace(status=[1])
+    else:
+        rank = 7 if fault == "unexpected-sender" else 4
+        original = owners[rank]._pipes.acknowledge
+
+        def modified(payload):
+            if fault == "stamp":
+                payload = bytes([payload[0] ^ 1]) + payload[1:]
+            elif fault == "width":
+                payload = payload[:-1]
+            elif fault == "score":
+                payload = payload[:-4] + struct.pack("<f", float("nan"))
+            else:
+                payload += b"extra"
+            original(payload)
+
+        monkeypatch.setattr(owners[rank]._pipes, "acknowledge", modified)
+    with pytest.raises(error, match=match):
+        leader.step((dispatch.PipelineInput(handle, (8,)),))
+    assert leader._live[handle].cursor == 0 and leader._live[handle].owed is None
+    with pytest.raises(RuntimeError, match="poisoned"):
+        leader.detach(handle)
+    with pytest.raises(RuntimeError, match="aborted and fenced"):
+        leader.close()
+    assert all(target.pool.owned for _, target in ranks)
+    for thread in followers:
+        thread.join(3)
+        assert not thread.is_alive()
+    if fault == "sticky":
+        assert str(errors[7]) == "DeepSeek PP2 target reported invalid device state"
+    for owner, (world, target) in zip(owners, ranks, strict=True):
+        world.retired = target.c.world.retired = True
+        owner.close()
+
+
+def test_mixed_feedback_modes_disagree_before_stage_compute(open_cohort):
+    owners, ranks, calls, followers, errors = open_cohort(
+        1, 1, real_decoder=True, fifo_score_feedback=(True,) * 7 + (False,), timeout_s=1)
+    leader = owners[0]
+    handle = leader.attach(0, 16)
+    with pytest.raises(ValueError, match="foreign frame"):
+        leader.step((dispatch.PipelineInput(handle, (8,)),))
+    assert not any(calls)
+    for thread in followers:
+        thread.join(3)
+        assert not thread.is_alive()
+    assert set(errors) == set(range(1, 8))
+    for owner, (world, target) in zip(owners, ranks, strict=True):
+        world.retired = target.c.world.retired = True
         owner.close()
