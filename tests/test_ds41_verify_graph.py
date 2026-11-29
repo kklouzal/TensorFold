@@ -289,6 +289,32 @@ def test_captured_shape_replays_changed_live_slots_and_commits_once():
         assert first.local_logits.data_ptr() == second.local_logits.data_ptr()
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph required")
+def test_shared_capture_pool_replays_nonmonotone_widths():
+    with torch.inference_mode():
+        device = torch.device("cuda", torch.cuda.current_device())
+        engine, head, spec, _ = owners(device)
+        shapes = [SpecShape(engine, head, spec, width, depth, engine.context)
+                  for width, depth in ((1, 5), (2, 4), (3, 3))]
+        owner = FixedVerifyOwner(shapes[-1], narrower=tuple(shapes[:-1]))
+        owner.capture()
+        for sequence, width in enumerate((3, 1, 2, 1, 3, 2, 1)):
+            if sequence == 6:
+                owner.release_graphs()
+                owner.capture()
+            slots = (0, 2, 3)[:width]
+            entries = tuple(VerifyEntry(slot, sequence + 10, 17 + 11 * i) for i, slot in enumerate(slots))
+            output = owner.verify_batch(sequence, entries)
+            shape = shapes[width - 1]
+            ids = torch.tensor([entry.anchor for entry in entries])[:, None] + torch.arange(shape.rows)
+            positions = torch.tensor([entry.position for entry in entries])[:, None] + torch.arange(shape.rows)
+            logits = torch.stack((ids, positions, ids + positions), 2).flatten(0, 1).float()
+            assert torch.equal(output.local_logits.cpu(), logits)
+            assert torch.equal(output.drafts.cpu(), ids[:, 1:])
+            assert torch.equal(output.compact[0, :, 0].cpu(), logits[:, 2])
+            owner.commit_batch(sequence, tuple((slot, 1) for slot in slots))
+
+
 @pytest.mark.parametrize("active", (1, 2, 3))
 def test_fixed_vector_owner_settles_once_and_omits_scratch_from_commit(active):
     engine, head, spec, events = owners(torch.device("cpu"))

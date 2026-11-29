@@ -288,10 +288,12 @@ class FixedVerifyOwner:
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
+        pool = torch.cuda.graph_pool_handle()
         for shape in self.shapes:
-            # Serving can replay the widths in any order. Each graph owns
-            # its private temporary storage, while its inputs share owners.
-            shape.capture(torch.cuda.graph_pool_handle(), stream)
+            # One vector is replayed and settled at a time. Widths do not read
+            # each other's outputs, and _graph_out retains each capture's own
+            # outputs for its lifetime. Only temporary storage can be reused.
+            shape.capture(pool, stream)
         torch.cuda.synchronize()
 
     def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...]) -> VerifyOutput:
