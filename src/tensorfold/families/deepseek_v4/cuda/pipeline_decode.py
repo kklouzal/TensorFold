@@ -167,7 +167,8 @@ class PipelineDecode:
         store.set(verdict, stamp)
         return choices
 
-    def execute(self, sequence: int, tokens: int, logical_frame: bytes, rows: tuple[DecodeRow, ...], compute):
+    def execute(self, sequence: int, tokens: int, logical_frame: bytes, rows: tuple[DecodeRow, ...], compute,
+                *, observe=None):
         if not self._entry.acquire(blocking=False):
             raise RuntimeError("DeepSeek PP2 decode already has an owner")
         try:
@@ -192,7 +193,7 @@ class PipelineDecode:
                     raise ValueError("DeepSeek PP2 output stage needs the ordered local FP32 score rows")
                 return _choose(local, rows, self._group)
 
-            result = self._transport.execute(sequence, tokens, frame, callback)
+            result = self._transport.execute(sequence, tokens, frame, callback, observe=observe)
             return self._complete(sequence, sha256(frame).digest(), len(rows), result)
         except BaseException:
             if not self._closed:

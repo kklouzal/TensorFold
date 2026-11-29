@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 import csv
 from dataclasses import asdict, dataclass
+from datetime import timedelta
 from hashlib import file_digest, sha256
 from math import isfinite, log
 import gc
@@ -12,6 +13,7 @@ from pathlib import Path
 import re
 from secrets import token_bytes
 from stat import S_ISREG
+import struct
 from subprocess import check_output
 from time import monotonic, monotonic_ns
 from uuid import UUID
@@ -22,6 +24,9 @@ CONTEXT = 131072
 PROMPT_ROWS = 8192
 SHORT = 33
 FORCED = 4
+CONTINUATION_SEED = 20261129
+CONTINUATION_ROLES = ("pp2-feedback", "pp2-replay")
+_NEXT_TOKENS = struct.Struct("<II")
 PAIRS = tuple((rank, rank + 4) for rank in range(4))
 WIRE_FIELDS = (
     ("hidden", (4, 5120), "float32", 4),
@@ -39,7 +44,7 @@ class Frame:
     label: str
     entries: tuple         # (logical slot, first position, count), exact order
     ids: tuple
-    probes: tuple          # (flat row, next forced token)
+    probes: tuple          # (flat row, next forced token or None for closed-loop decode)
     reset: tuple = ()
 
 
@@ -84,8 +89,8 @@ def roles(compare_transports):
     return ("tp8", "pp2", "pp2-agreed") if compare_transports else ("tp8", "pp2")
 
 
-def describe(workload, degree, compare_transports=False):
-    return {
+def describe(workload, degree, compare_transports=False, continuation_rounds=None):
+    plan = {
         "scope": "eager target-only forced tape, serialized TP8 then same-host TP4+PP2",
         "stage_layers": [[0, 20], [20, 40]], "context": CONTEXT, "kv": "rotorquant-iso64-norm4-h64",
         "peer_pairs": PAIRS, "etp": degree, "deferred_hc_bytes_per_row": WIRE_ROW_BYTES,
@@ -93,6 +98,11 @@ def describe(workload, degree, compare_transports=False):
         "frames": [{"label": f.label, "entries": f.entries, "targets": f.probes, "reset": f.reset,
                      "ids_sha256": sha256(",".join(map(str, f.ids)).encode()).hexdigest()} for f in workload],
     }
+    if continuation_rounds is not None:
+        plan["continuation"] = {"rounds": continuation_rounds, "arms": CONTINUATION_ROLES, "prompt_rows": SHORT,
+                                "sampled_seed": CONTINUATION_SEED, "top_p": 0.95}
+        plan["worker_timeout_s"] += _ARM_TIMEOUT_S * len(CONTINUATION_ROLES)
+    return plan
 
 
 def hardware():
@@ -337,6 +347,38 @@ def agreed_step(rank, target, frame, sequence, progress, stage, transport):
     return values, wire
 
 
+def score_record(out, role, rank, label, values, expected):
+    import torch
+
+    if values.shape != expected or values.dtype != torch.float32 or not bool(torch.isfinite(values).all()):
+        raise ValueError("invalid vocabulary shard in diagnostic tape")
+    file = f"{role}-{rank}-{label}.f32"
+    with (out / file).open("xb") as stream:
+        stream.write(memoryview(values.cpu().contiguous().numpy().astype("<f4", copy=False)).cast("B"))
+    return {"path": file, "shape": list(expected), "sha256": digest(out / file)}
+
+
+def retire_target(target, report):
+    import torch
+
+    for slot in (0, 1):
+        target.pool.detach(slot)
+        target.reset_slot(slot)
+    torch.cuda.synchronize(target.device)
+    target.lattice.check()
+    if int(target.rotor_cache.status[0]) != 0:
+        raise RuntimeError("RotorQuant reported invalid operands in the diagnostic")
+    if (target.hash_state is not None and int(target.hash_state.err)
+            or any(int(state.err) for state in target.c2.values())):
+        raise RuntimeError("Engram or C2 reported invalid state in the diagnostic")
+    if target.pool.owned or len(target.pool.free) != target.pool.pages:
+        raise RuntimeError("target did not retire both diagnostic slots")
+    report["pages_retired"] = True
+    report["peak_allocated_bytes"] = torch.cuda.max_memory_allocated(target.device)
+    report["peak_reserved_bytes"] = torch.cuda.max_memory_reserved(target.device)
+    report["native"] = native_files()
+
+
 def execute(rank, model, degree, out, workload, world, comm, stage, fence, owners, *, transport=None):
     import torch
 
@@ -369,37 +411,130 @@ def execute(rank, model, degree, out, workload, world, comm, stage, fence, owner
         fence.wait()
         row = {"label": frame.label, "probes": frame.probes, "wire": wire}
         if values is not None:
-            expected = (len(frame.probes), VOCAB // (8 if baseline else 4))
-            if values.shape != expected or values.dtype != torch.float32 or not bool(torch.isfinite(values).all()):
-                raise ValueError("invalid vocabulary shard in forced target tape")
-            file = f"{role}-{rank}-{frame.label}.f32"
-            with (out / file).open("xb") as stream:
-                stream.write(memoryview(values.cpu().contiguous().numpy().astype("<f4", copy=False)).cast("B"))
-            row["logits"] = {"path": file, "shape": list(expected), "sha256": digest(out / file)}
+            row["logits"] = score_record(out, role, rank, frame.label, values,
+                                         (len(frame.probes), VOCAB // (8 if baseline else 4)))
         for slot, start, count in frame.entries:
             progress[slot] = start + count
         report["frames"].append(row)
         fence.wait()
-    for slot in (0, 1):
-        target.pool.detach(slot)
-        target.reset_slot(slot)
-    torch.cuda.synchronize(dev)
-    target.lattice.check()
-    if int(target.rotor_cache.status[0]) != 0:
-        raise RuntimeError("RotorQuant reported invalid operands in the diagnostic")
-    if (target.hash_state is not None and int(target.hash_state.err)
-            or any(int(state.err) for state in target.c2.values())):
-        raise RuntimeError("Engram or C2 reported invalid state in the diagnostic")
-    if target.pool.owned or len(target.pool.free) != target.pool.pages:
-        raise RuntimeError("target did not retire both diagnostic slots")
-    report["pages_retired"] = True
-    report["peak_allocated_bytes"] = torch.cuda.max_memory_allocated(dev)
-    report["peak_reserved_bytes"] = torch.cuda.max_memory_reserved(dev)
-    report["native"] = native_files()
+    retire_target(target, report)
     return report
 
 
-def worker(rank, model, degree, out, workload, port, fence, namespace):
+def continuation_frame(prompt, sequence, previous=None):
+    if type(prompt) is not tuple or len(prompt) != SHORT or type(sequence) is not int or not 0 <= sequence < FORCED:
+        raise ValueError("continuation requires the short pinned prompt and bounded sequence")
+    if sequence == 0:
+        if previous is not None:
+            raise ValueError("the first continuation frame starts from the prompt")
+        return Frame("continuation-0", ((0, 0, SHORT), (1, 0, SHORT)), prompt + prompt,
+                     ((SHORT - 1, None), (2 * SHORT - 1, None)))
+    if (type(previous) is not tuple or len(previous) != 2
+            or any(type(token) is not int or not 0 <= token < VOCAB for token in previous)):
+        raise ValueError("continuation frame needs two prior vocabulary tokens")
+    position = SHORT + sequence - 1
+    return Frame(f"continuation-{sequence}", ((0, position, 1), (1, position, 1)), previous, ((0, None), (1, None)))
+
+
+def continuation_policy():
+    from tensorfold.engine.exact_sampling import Sampling
+
+    return Sampling(seed=CONTINUATION_SEED, top_k=0, top_p=0.95)
+
+
+def continuation_tokens(world, key, choices):
+    # Rank zero reaches this handoff only after PipelineDecode has joined all
+    # eight frame receipts. The following frame still goes through admission.
+    if world.rank == 0:
+        if (choices is None or len(choices) != 2
+                or any(type(choice.token) is not int or not 0 <= choice.token < VOCAB for choice in choices)):
+            raise ValueError("missing or invalid continuation choices")
+        tokens = tuple(choice.token for choice in choices)
+        world.store.set(key, _NEXT_TOKENS.pack(*tokens))
+    else:
+        world.store.wait([key], timedelta(seconds=240))
+        raw = world.store.get(key)
+        if len(raw) != _NEXT_TOKENS.size:
+            raise ValueError("invalid continuation handoff size")
+        tokens = _NEXT_TOKENS.unpack(raw)
+        if any(token >= VOCAB for token in tokens):
+            raise ValueError("invalid continuation vocabulary token")
+    return tokens
+
+
+def execute_continuation(rank, model, degree, out, prompt, rounds, world, comm, stage, fence, owners, namespace,
+                         *, replay=None):
+    import torch
+    from tensorfold.families.deepseek_v4.cuda.pipeline_decode import DecodeRow, PipelineDecode
+
+    feedback = replay is None
+    role = CONTINUATION_ROLES[0 if feedback else 1]
+    torch.cuda.reset_peak_memory_stats(world.device)
+    target, report = build_target(rank, model, degree, world, stage, comm, owners, role)
+    report["frames"] = []
+    progress = [0, 0]
+    transcript = []
+    previous = None
+    prefix = f"tensorfold/ds41/pp2-continuation/v1/{namespace.hex()}"
+    if feedback:
+        decode = PipelineDecode(world, target.c if stage.owns_output else None, namespace, max_tokens=2 * SHORT,
+                                max_rows=2, max_frame_bytes=4096, vocabulary=VOCAB, timeout_s=240)
+        owners["decode"] = decode
+    for sequence in range(rounds):
+        frame = continuation_frame(prompt, sequence, previous) if feedback else replay[sequence]
+        frame_bytes = logical_frame(frame)
+        values = wire = choices = None
+        if feedback:
+            position = SHORT + sequence
+            rows = (DecodeRow(frame.probes[0][0], position),
+                    DecodeRow(frame.probes[1][0], position, continuation_policy()))
+
+            def compute(incoming, score_rows):
+                nonlocal values
+                step = step_for(target, frame, progress)
+                if stage.owns_input:
+                    return target.forward_stage(step)
+                logits = torch.tensor(score_rows, dtype=torch.long, device=world.device)
+                values = target.forward_stage(step, logits, boundary=incoming)
+                return values
+
+            def inspect(packet):
+                nonlocal wire
+                wire = wire_receipt(packet, rank)
+
+            choices = decode.execute(sequence, len(frame.ids), frame_bytes, rows, compute, observe=inspect)
+            if sequence + 1 < rounds:
+                previous = continuation_tokens(world, f"{prefix}/{sequence}", choices)
+        else:
+            step, logits = frame_inputs(target, frame, progress, score=stage.owns_output)
+            if stage.owns_input:
+                _, wire = handoff(world, target, step, target.forward_stage(step))
+            else:
+                incoming, wire = handoff(world, target, step)
+                values = target.forward_stage(step, logits, boundary=incoming)
+                del incoming
+        torch.cuda.synchronize(world.device)
+        record = {"logical_sha256": sha256(frame_bytes).hexdigest(), "wire": wire}
+        if stage.owns_output:
+            record["logits"] = score_record(out, role, rank, frame.label, values, (2, VOCAB // 4))
+        if choices is not None:
+            record["choices"] = choices
+        report["frames"].append(record)
+        transcript.append(frame)
+        for slot, start, count in frame.entries:
+            progress[slot] = start + count
+        fence.wait()
+    if feedback:
+        decode.close()
+        del owners["decode"]
+        if rank == 0:
+            for sequence in range(rounds - 1):
+                world.store.delete_key(f"{prefix}/{sequence}")
+    retire_target(target, report)
+    return report, tuple(transcript)
+
+
+def worker(rank, model, degree, out, workload, port, fence, namespace, continuation):
     import torch
     from tensorfold.cleanup import raise_failures
     from tensorfold.cuda.comm import open_comm
@@ -442,6 +577,20 @@ def worker(rank, model, degree, out, workload, port, fence, namespace):
                     ownership["engram"].close()
                     del ownership["engram"]
                 fence.wait()
+            if continuation is not None:
+                rounds, continuation_namespace = continuation
+                prompt = workload[1].ids
+                replay = None
+                for role in CONTINUATION_ROLES:
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                    results[role], replay = execute_continuation(
+                        rank, model, degree, out, prompt, rounds, world, local, stage, fence, ownership,
+                        continuation_namespace, replay=replay)
+                    if stage.owns_input:
+                        ownership["engram"].close()
+                        del ownership["engram"]
+                    fence.wait()
     except BaseException as error:
         primary = error
     failures = []
@@ -465,7 +614,7 @@ def worker(rank, model, degree, out, workload, port, fence, namespace):
             fenced = False
             failures.append(error)
     for kind, owner in ownership.items():
-        if kind == "engram" and not fenced:
+        if kind in ("engram", "decode") and not fenced:
             # Failed device retirement leaves the mapping owned until process exit.
             continue
         try:
@@ -573,6 +722,80 @@ def compare(out, workload, degree, compare_transports=False):
     return result
 
 
+def compare_continuation(out, prompt, rounds, sampled_token):
+    """Prove each generated frame and each selected token against donor replay."""
+    import numpy as np
+
+    records = [json.loads((out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
+    identity = ("checkpoint", "checkpoint_files", "model", "source_sha256", "owned_layers", "engram_owner",
+                "local_experts", "compact_w576", "page_bytes", "sources", "pages", "slot_grants")
+    for record in records:
+        donor = record["pp2"]
+        for role in CONTINUATION_ROLES:
+            arm = record[role]
+            if (any(arm[key] != donor[key] for key in identity) or arm["pages_retired"] is not True
+                    or len(arm["frames"]) != rounds
+                    or {key: (value["path"], value["sha256"]) for key, value in arm["native"].items()}
+                    != {key: (value["path"], value["sha256"]) for key, value in donor["native"].items()}):
+                raise ValueError("continuation changed stage identity, scope or retirement")
+
+    result = []
+    previous = None
+    columns = VOCAB // 4
+    for sequence in range(rounds):
+        expected = continuation_frame(prompt, sequence, previous)
+        identity_bytes = sha256(logical_frame(expected)).hexdigest()
+        for role in CONTINUATION_ROLES:
+            for rank, record in enumerate(records):
+                frame = record[role]["frames"][sequence]
+                if (frame["logical_sha256"] != identity_bytes or ("logits" in frame) != (rank >= 4)
+                        or ("choices" in frame) != (rank == 0 and role == CONTINUATION_ROLES[0])):
+                    raise ValueError("continuation frame or feedback ownership disagrees with the prior token")
+        for left, right in PAIRS:
+            outgoing = records[left][CONTINUATION_ROLES[1]]["frames"][sequence]["wire"]
+            incoming = records[right][CONTINUATION_ROLES[1]]["frames"][sequence]["wire"]
+            rows = len(expected.ids)  # this short tape never enters the sequence-parallel row split
+            if (outgoing["peer"] != right or incoming["peer"] != left or outgoing["rows"] != rows
+                    or outgoing["bytes"] != WIRE_ROW_BYTES * rows or not re.fullmatch(r"[0-9a-f]{64}", outgoing["sha256"])
+                    or any(outgoing[key] != incoming[key] for key in ("rows", "bytes", "sha256"))
+                    or outgoing != records[left][CONTINUATION_ROLES[0]]["frames"][sequence]["wire"]
+                    or incoming != records[right][CONTINUATION_ROLES[0]]["frames"][sequence]["wire"]):
+                raise ValueError("continuation feedback and replay changed the paired boundary")
+
+        replayed = []
+        for rank in range(4, 8):
+            scores, digests = [], []
+            for role in CONTINUATION_ROLES:
+                item = records[rank][role]["frames"][sequence]["logits"]
+                file = f"{role}-{rank}-{expected.label}.f32"
+                path = out / file
+                if (item["path"] != file or item["shape"] != [2, columns] or path.is_symlink()
+                        or not path.is_file() or path.stat().st_size != 2 * columns * 4
+                        or digest(path) != item["sha256"]):
+                    raise ValueError("invalid continuation score shard")
+                scores.append(np.fromfile(path, dtype="<f4").reshape(2, columns))
+                digests.append(item["sha256"])
+            if digests[0] != digests[1] or not np.isfinite(scores[1]).all():
+                raise ValueError("continuation feedback and replay changed the raw logits")
+            replayed.append(scores[1])
+        full = np.concatenate(replayed, axis=1)
+        position = SHORT + sequence
+        picked = (int(full[0].argmax()), sampled_token(full[1], position))
+        choices = records[0][CONTINUATION_ROLES[0]]["frames"][sequence]["choices"]
+        if (type(choices) is not list or len(choices) != 2 or any(
+                type(choice) is not list or len(choice) != 2 or type(choice[0]) is not int or type(choice[1]) is not float
+                or type(token) is not int or not 0 <= token < VOCAB or choice[0] != token
+                or not abs(choice[1]) <= np.finfo(np.float32).max
+                or struct.pack("<f", choice[1]) != struct.pack("<f", float(full[i, token]))
+                for i, (token, choice) in enumerate(zip(picked, choices, strict=True)))):
+            raise ValueError("continuation feedback differs from replay token or score")
+        result.append({"position": position, "tokens": picked, "scores": [choice[1] for choice in choices],
+                       "logical_sha256": identity_bytes})
+        previous = picked
+    return {"rank_zero_choices_match_replay": True, "feedback_and_replay_wire_and_logits_exact": True,
+            "rounds": result, "sampling_seed": CONTINUATION_SEED}
+
+
 def join_workers(workers, timeout_s):
     """Bound the worker group, including ranks stopped inside native calls."""
     from tensorfold.cleanup import raise_failures
@@ -609,13 +832,17 @@ def main():
     parser.add_argument("--tape-sha256", required=True)
     parser.add_argument("--describe", action="store_true")
     parser.add_argument("--compare-transports", action="store_true", help="compare donor and agreed-frame PP2")
+    parser.add_argument("--continuation-rounds", type=int, choices=range(2, FORCED + 1), metavar="N",
+                        help="also exercise bounded closed-loop TP4+PP2 decode and donor replay")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int)
     parser.add_argument("--etp", type=int, choices=(4, 2, 1), default=4)
     args = parser.parse_args()
+    if args.continuation_rounds is not None and not args.compare_transports:
+        parser.error("continuation requires --compare-transports before its independent replay")
     workload = frames(args.tape, args.tape_sha256)
-    plan = describe(workload, args.etp, args.compare_transports)
+    plan = describe(workload, args.etp, args.compare_transports, args.continuation_rounds)
     if args.describe:
         print(json.dumps(plan, indent=2, sort_keys=True))
         return
@@ -640,8 +867,14 @@ def main():
     context = torch.multiprocessing.get_context("spawn")
     barrier = context.Barrier(8, timeout=300)
     namespace = token_bytes(16) if args.compare_transports else None
+    continuation = None
+    if args.continuation_rounds is not None:
+        continuation_namespace = token_bytes(16)
+        if continuation_namespace == namespace:
+            raise RuntimeError("continuation requires a distinct cohort namespace")
+        continuation = args.continuation_rounds, continuation_namespace
     workers = torch.multiprocessing.spawn(worker, args=(args.model, args.etp, args.out, workload, args.port, barrier,
-                                                       namespace), nprocs=8, join=False)
+                                                       namespace, continuation), nprocs=8, join=False)
     join_workers(workers, plan["worker_timeout_s"])
     if hardware() != (raw, topo):
         raise RuntimeError("GPU roster, topology or power cap changed during the diagnostic")
@@ -649,6 +882,17 @@ def main():
     report.update({"etp": args.etp, "torch": str(torch.__version__), "torch_git": torch.version.git_version,
                    "cuda": torch.version.cuda, "tape_sha256": args.tape_sha256,
                    "actor_sha256": digest(Path(__file__))})
+    if continuation is not None:
+        from tensorfold.cuda.sampling import sample_rows
+
+        def oracle(row, position):
+            token, = sample_rows(torch.from_numpy(row).view(1, -1).to("cuda:0"), (position,), continuation_policy())
+            return token
+
+        result = compare_continuation(args.out, workload[1].ids, args.continuation_rounds, oracle)
+        result.update({"checkpoint": report["checkpoint"], "tape_sha256": args.tape_sha256, "etp": args.etp})
+        write(args.out / "continuation.json", result)
+        report["continuation_replay_verified"] = True
     write(args.out / "verdict.json", report)
 
 

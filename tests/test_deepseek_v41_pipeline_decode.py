@@ -118,13 +118,17 @@ def test_sequential_feedback_waits_for_both_stages_and_refuses_foreign_results(m
         def __init__(self, world, _namespace, **_bounds):
             self.rank, self.next = world.rank, 0
 
-        def execute(self, sequence, tokens, wire, compute):
+        def execute(self, sequence, tokens, wire, compute, *, observe=None):
             assert sequence == self.next and tokens == 3 and wire
             self.next += 1
             if sequence == 0 and self.rank == 1:
                 delayed.set()
                 assert permit.wait(2)
+            if observe is not None and self.rank >= 4:
+                observe(incoming)
             result = compute(None if self.rank < 4 else incoming)
+            if observe is not None and self.rank < 4:
+                observe(incoming)
             return None if self.rank < 4 else result
 
         def close(self):
@@ -146,7 +150,10 @@ def test_sequential_feedback_waits_for_both_stages_and_refuses_foreign_results(m
             first = 2 * (rank - 4)
             return FULL[:, first:first + 2]
 
-        return actors[rank].execute(sequence, 3, frame, ROWS, compute)
+        observed = []
+        result = actors[rank].execute(sequence, 3, frame, ROWS, compute, observe=observed.append)
+        assert observed == [incoming]
+        return result
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         futures = [pool.submit(run, rank, 0) for rank in range(8)]
