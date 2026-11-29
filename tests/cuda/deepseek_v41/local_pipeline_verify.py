@@ -184,7 +184,7 @@ def speculative_step(rank, out, target, stage, world, frame, progress, fence, ow
              "exact_window_restore": True, "temporal": current})
 
 
-def worker(rank, model, degree, out, plan, keep, port, fence, namespace):
+def worker(rank, model, degree, out, plan, keep, port, fence, namespace, typed_state=False):
     import torch
     from tensorfold.cleanup import raise_failures
     from tensorfold.cuda.comm import open_comm
@@ -196,12 +196,23 @@ def worker(rank, model, degree, out, plan, keep, port, fence, namespace):
     local = world = primary = None
     owners, results = {}, {}
     prompt, packed, accepted, continued = plan
+    if typed_state:
+        import local_pipeline_verify_state as typed
+        projected, diagnostics = {}, {}
+        frontiers = tuple(start for _, start, _ in continued.entries)
+        packed_end = tuple(start + count for _, start, count in packed.entries)
+        roles = (*ROLES, "dead-suffix", "accepted-live")
+    else:
+        roles = ROLES
     try:
         with torch.inference_mode():
             world = open_comm(rank, 8, "127.0.0.1", port, backend="nccl", timeout_s=240)
             stage = LocalPipelineStage(rank // 4)
             local = open_comm(rank % 4, 4, "127.0.0.1", port + 1 + stage.index, backend="nccl", timeout_s=240)
-            for role in ROLES:
+            for role in roles:
+                intervention = role not in ROLES
+                receipt_role = ROLES[0] if intervention else role
+                directory = out / role if intervention else out
                 torch.cuda.reset_peak_memory_stats(world.device)
                 target, report = actor.build_target(rank, model, degree, world, stage, local, owners, role)
                 for slot in (0, 1):
@@ -209,20 +220,52 @@ def worker(rank, model, degree, out, plan, keep, port, fence, namespace):
                 capacity = PREFIX_ROWS + packed.entries[0][2] + 1
                 report["slot_grants"] = [list(target.pool.attach(slot, capacity)) for slot in (0, 1)]
                 progress = [0, 0]
-                report["prefix"] = donor_step(rank, out, role, target, stage, world, prompt, progress, fence)
-                if role == ROLES[0]:
+                report["prefix"] = donor_step(rank, directory, receipt_role, target, stage, world, prompt, progress,
+                                               fence)
+                if typed_state:
+                    prefix_state = typed.capture(target, tuple(progress))
+                if receipt_role == ROLES[0]:
+                    identity = sha256(namespace + role.encode()).digest()[:16] if intervention else namespace
                     report["packed"], report["restore"] = speculative_step(
-                        rank, out, target, stage, world, packed, progress, fence, owners, namespace, keep)
+                        rank, directory, target, stage, world, packed, progress, fence, owners, identity, keep)
                 elif role == ROLES[1]:
                     report["packed"] = donor_step(rank, out, role, target, stage, world, packed, progress, fence)
                 else:
                     if accepted.ids:
                         report["accepted"] = donor_step(rank, out, role, target, stage, world, accepted, progress, fence)
                     report["temporal"] = temporal_state(target)
+                if typed_state:
+                    if tuple(progress) != (packed_end if role == ROLES[1] else frontiers):
+                        raise ValueError("typed witness projected the wrong committed/packed frontier")
+                    shadow = role == ROLES[1]
+                    state = typed.capture(target, frontiers, prefix=prefix_state if shadow else None,
+                                          prefix_cut=PREFIX_ROWS if shadow else None)
+                    baseline_pages = typed.cache_rows(target, frontiers, packed_end) if receipt_role == ROLES[0] else None
+                    projected[role] = {"prefix": prefix_state, "live": state, "dead": baseline_pages,
+                                       "temporal": temporal_state(target)}
+                    if intervention:
+                        original = projected[ROLES[0]]
+                        if (not typed.equal_rows(state, original["live"])
+                                or not typed.equal_rows(baseline_pages, original["dead"])
+                                or projected[role]["temporal"] != original["temporal"]):
+                            raise ValueError("typed intervention did not independently replay the speculative state")
+                        if role == "dead-suffix":
+                            changes = typed.change_dead(target, frontiers, packed_end, prefix_state)
+                            if not typed.equal_rows(typed.capture(target, frontiers), state):
+                                raise ValueError("dead-suffix change touched committed logical rows")
+                        else:
+                            changes = typed.transplant(target, frontiers, projected[ROLES[2]]["live"])
+                            if not typed.equal_rows(typed.cache_rows(target, frontiers, packed_end), baseline_pages):
+                                raise ValueError("accepted-live transplant touched dead packed rows")
+                        projected[role]["changes"] = changes
                 if role != ROLES[1]:
-                    report["continued"] = donor_step(rank, out, role, target, stage, world, continued, progress, fence)
+                    report["continued"] = donor_step(rank, directory, receipt_role, target, stage, world, continued,
+                                                     progress, fence)
                 actor.retire_target(target, report)
-                results[role] = report
+                if intervention:
+                    diagnostics[role] = report
+                else:
+                    results[role] = report
                 del target
                 if stage.owns_input:
                     owners["engram"].close()
@@ -256,6 +299,8 @@ def worker(rank, model, degree, out, plan, keep, port, fence, namespace):
             failures.append(error)
     raise_failures(primary, failures)
     actor.write(out / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), **results})
+    if typed_state:
+        typed.write_rank(actor, out, rank, projected, diagnostics, ROLES)
 
 
 def _read_frame(out, ranks, role, label, frame):
@@ -375,6 +420,7 @@ def main():
     parser.add_argument("--verify-keep", type=int, nargs=2, metavar=("SLOT0", "SLOT1"))
     parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4)
     parser.add_argument("--describe", action="store_true")
+    parser.add_argument("--typed-state", action="store_true", help="run isolated typed live/dead packed state controls")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int)
@@ -387,7 +433,9 @@ def main():
         parser.error(str(error))
     description = {"roles": ROLES, "prefix_rows": PREFIX_ROWS, "etp": args.etp, "depth": args.verify_depth,
                    "keep": keep, "frames": [json.loads(actor.logical_frame(frame)) for frame in plan],
-                   "worker_timeout_s": actor._ARM_TIMEOUT_S * len(ROLES)}
+                   "worker_timeout_s": actor._ARM_TIMEOUT_S * (len(ROLES) + (2 if args.typed_state else 0))}
+    if args.typed_state:
+        description["typed_state"] = ["ordinary-full-packed-projected", "dead-suffix", "accepted-live"]
     if args.describe:
         print(json.dumps(description, sort_keys=True))
         return
@@ -406,9 +454,12 @@ def main():
     (args.out / "hardware.csv").write_text(raw)
     (args.out / "topology.txt").write_text(topology)
     actor.write(args.out / "plan.json", description)
+    if args.typed_state:
+        for label in ("dead-suffix", "accepted-live"):
+            (args.out / label).mkdir(mode=0o700)
     fence = torch.multiprocessing.get_context("spawn").Barrier(8, timeout=300)
     workers = torch.multiprocessing.spawn(worker, args=(args.model, args.etp, args.out, plan, keep, args.port, fence,
-                                                       token_bytes(16)), nprocs=8, join=False)
+                                                       token_bytes(16), args.typed_state), nprocs=8, join=False)
     actor.join_workers(workers, description["worker_timeout_s"])
     if actor.hardware() != (raw, topology):
         raise RuntimeError("GPU roster, topology or power cap changed during verification")
@@ -417,6 +468,11 @@ def main():
                    "witness_sha256": actor.digest(Path(__file__)), "torch": str(torch.__version__),
                    "torch_git": torch.version.git_version, "cuda": torch.version.cuda})
     actor.write(args.out / "verdict.json", report)
+    if args.typed_state:
+        import local_pipeline_verify_state as typed
+
+        result = typed.compare(actor, _read_frame, args.out, plan, ROLES)
+        actor.write(args.out / "typed-state.json", result)
 
 
 if __name__ == "__main__":
