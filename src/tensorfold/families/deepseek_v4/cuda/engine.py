@@ -72,14 +72,26 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
+DRAFT_THREE_LANES_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_THREE_LANES"
 DRAFT_FOUR_LANES_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_FOUR_LANES"
 
 
-def _draft_shapes(fixed_depth: int | None, four_lanes: bool) -> tuple[tuple[int, int], ...]:
+def _draft_catalogue(
+    fixed_depth: int | None, three_lanes: str | None, four_lanes: str | None,
+) -> tuple[tuple[tuple[int, int], ...], str | None]:
+    # Return an empty catalogue on invalid input so every rank still joins startup agreement.
+    if three_lanes is not None and four_lanes is not None:
+        return (), f"{DRAFT_THREE_LANES_ENV} and {DRAFT_FOUR_LANES_ENV} are mutually exclusive"
+    if three_lanes is not None or four_lanes is not None:
+        width, name, value = ((3, DRAFT_THREE_LANES_ENV, three_lanes) if three_lanes is not None
+                              else (4, DRAFT_FOUR_LANES_ENV, four_lanes))
+        if value != "1" or fixed_depth is not None:
+            return (), f"{name} only accepts 1 with the adaptive depth schedule"
+        return DRAFT_SHAPES[:width], None
     if fixed_depth is None:
-        return DRAFT_SHAPES[:4] if four_lanes else DRAFT_SHAPES
+        return DRAFT_SHAPES, None
     width_limit = min(len(DRAFT_SHAPES), MAX_DRAFT_VERIFY_ROWS // (fixed_depth + 1))
-    return tuple((width, fixed_depth) for width in range(1, width_limit + 1))
+    return tuple((width, fixed_depth) for width in range(1, width_limit + 1)), None
 
 
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
@@ -163,6 +175,7 @@ class DS41Engine:
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
+        draft_width_env = (os.environ.get(DRAFT_THREE_LANES_ENV), os.environ.get(DRAFT_FOUR_LANES_ENV))
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
@@ -186,10 +199,11 @@ class DS41Engine:
                        expert_balance_half_life=expert_balance_half_life, expert_balance_live=expert_balance_live,
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
-                       draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
+                       draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, draft_width_env=draft_width_env,
+                       kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes)
         if (expert_placement is None and expert_balance_state is None
-                and not (w576_fp32 or sp_fp32 or full_windows_auto or DRAFT_FOUR_LANES_ENV in os.environ)):
+                and not (w576_fp32 or sp_fp32 or full_windows_auto or draft_width_env != (None, None))):
             self._initialize(model_dir, startup=None, **options)
             return
 
@@ -207,7 +221,7 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
-                    kv_persist_dir, kv_persist_max_bytes, startup):
+                    draft_width_env, kv_persist_dir, kv_persist_max_bytes, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -252,11 +266,8 @@ class DS41Engine:
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
-        four_draft_lanes_env = os.environ.get(DRAFT_FOUR_LANES_ENV)
-        four_draft_lanes = four_draft_lanes_env == "1"
-        draft_shapes = _draft_shapes(dspark_fixed_depth, four_draft_lanes)
-        invalid_catalogue = (four_draft_lanes_env not in (None, "1")
-                             or four_draft_lanes and dspark_fixed_depth is not None)
+        draft_shapes, catalogue_error = _draft_catalogue(dspark_fixed_depth, *draft_width_env)
+        draft_width_override = draft_width_env != (None, None)
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -281,9 +292,7 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            # Invalid overrides still participate so peers cannot proceed to graph capture.
-            catalogue_width = 0 if invalid_catalogue else len(draft_shapes)
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, catalogue_width]
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, len(draft_shapes)]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -291,11 +300,11 @@ class DS41Engine:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
                                  "ETP degree, expert placement, experimental math and draft catalogue")
             del local, agreed
-        if invalid_catalogue:
-            raise ValueError(f"{DRAFT_FOUR_LANES_ENV} only accepts 1 with the adaptive depth schedule")
-        if four_draft_lanes and not (serve and etp == W.ETP and full_windows_auto and draft_root is not None
-                                     and slots == MAX_STREAMS and self.context == 1_048_576):
-            raise ValueError("experimental four-lane DSpark requires ETP4 native 1M with 32 requested lanes")
+        if catalogue_error is not None:
+            raise ValueError(catalogue_error)
+        if draft_width_override and not (serve and etp == W.ETP and full_windows_auto and draft_root is not None
+                                         and slots == MAX_STREAMS and self.context == 1_048_576):
+            raise ValueError("experimental DSpark width cap requires ETP4 native 1M with 32 requested lanes")
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -575,8 +584,8 @@ class DS41Engine:
                                        prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
                                        windows=guaranteed_windows, **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
-            if four_draft_lanes and slots != MAX_STREAMS:
-                raise ValueError("experimental four-lane DSpark requires 32 funded lanes")
+            if draft_width_override and slots != MAX_STREAMS:
+                raise ValueError("experimental DSpark width cap requires 32 funded lanes")
             self.streams, self.keep_slots = slots, keep_slots
             graph_keys, graph_bytes, pages = funding["graph_keys"], funding["graph_allowance_bytes"], funding["pool_pages"]
         else:

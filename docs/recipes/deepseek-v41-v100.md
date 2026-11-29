@@ -201,14 +201,15 @@ is a separately captured graph, five in all, which the full-window plan funds
 before it sizes the KV pool. With fewer than five funded lanes the drafter is
 refused.
 
-The private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FOUR_LANES=1` diagnostic requires
-TP8/ETP4 RotorQuant Q4 serving at 1,048,576 tokens, 32 funded lanes and the
-adaptive depth schedule. It captures widths one through four with depths 5, 4,
-3 and 2. When five or more streams are ready, four verify and the rest run in
-the ordinary batch. The sizing planner reserves four 168 MiB verify graph
-allowances and keeps the same prompt reserve and ordinary graph policy. Leave
-the variable unset for the stock five-width catalogue or fixed-depth calibration.
-Native qualification is pending.
+The private width-cap diagnostics require TP8/ETP4 RotorQuant Q4 serving at
+1,048,576 tokens, 32 funded lanes and the adaptive depth schedule.
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_THREE_LANES=1` captures widths one through three
+with depths 5, 4 and 3. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FOUR_LANES=1` adds width
+four with depth 2. Use one setting per run. Extra ready streams use the ordinary
+batch. The sizing planner reserves 168 MiB per verify graph and keeps the same
+prompt reserve and ordinary graph policy. Leave both variables unset for the
+stock five-width catalogue or fixed-depth calibration. Native qualification is
+pending.
 
 For fixed-depth calibration, replace `--mtp-drafts 5` with
 `--dspark-fixed-depth N` for `N` from 1 through 5. The verifier funds up to five

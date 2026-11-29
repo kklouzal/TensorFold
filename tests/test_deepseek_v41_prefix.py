@@ -93,27 +93,31 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
         draft_plan(exact - 1)
 
 
-def test_adaptive_four_lane_funding_preserves_native_prompt_and_ordinary_graph_budgets():
+def test_adaptive_width_cap_funding_preserves_native_prompt_and_ordinary_graph_budgets():
     from tensorfold.families.deepseek_v4.cuda.engine import (
-        DRAFT_GRAPH_BYTES, GRAPH_BYTES, GRAPH_EACH_BYTES, RESERVE, _draft_shapes,
+        DRAFT_GRAPH_BYTES, GRAPH_BYTES, GRAPH_EACH_BYTES, RESERVE, _draft_catalogue,
     )
     from tensorfold.families.deepseek_v4.cuda.prefix import full_window_plan
 
     layout = SimpleNamespace(block_size=64, page_bytes=54_400)
 
-    def plan(four_lanes):
-        captures = len(_draft_shapes(None, four_lanes))
+    def plan(three, four):
+        catalogue, error = _draft_catalogue(None, three, four)
+        assert error is None
+        captures = len(catalogue)
         return full_window_plan(11_245_453_312, 1_048_576, 32, 32, layout, 1_392_640, 3,
                                 prompt_reserve=RESERVE, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
                                 draft_graph_bytes=captures * DRAFT_GRAPH_BYTES,
                                 draft_state_bytes=lambda _: 64_804_280, min_lanes=captures, windows=1)
 
-    stock, four = plan(False), plan(True)
-    assert stock["pool_pages"] == 111_187 and four["pool_pages"] == 114_425
-    assert stock["draft_graph_allowance_bytes"] - four["draft_graph_allowance_bytes"] == 168 << 20
-    for key in stock.keys() - {"pool_pages", "draft_graph_allowance_bytes"}:
-        assert stock[key] == four[key]
-    assert four["funded_lanes"] == 32 and four["guaranteed_windows"] == 1
+    stock = plan(None, None)
+    assert stock["pool_pages"] == 111_187
+    assert stock["funded_lanes"] == 32 and stock["guaranteed_windows"] == 1
+    for capped, captures, pages in ((plan(None, "1"), 4, 114_425), (plan("1", None), 3, 117_663)):
+        assert capped["pool_pages"] == pages
+        assert capped["draft_graph_allowance_bytes"] == (168 * captures) << 20
+        for key in stock.keys() - {"pool_pages", "draft_graph_allowance_bytes"}:
+            assert stock[key] == capped[key]
 
 
 def _fill(target, slot, seed):

@@ -843,37 +843,99 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
         FixedVerifyOwner(shapes[-1], narrower=(shapes[0], shapes[2]))
 
 
-def test_adaptive_four_lane_catalogue_preserves_narrow_depths_and_spills_the_fifth_stream():
+@pytest.mark.parametrize(("three", "four", "depths"), [
+    ("1", None, [5, 4, 3]),
+    (None, "1", [5, 4, 3, 2]),
+])
+def test_adaptive_width_cap_preserves_narrow_depths_and_spills_the_next_stream(three, four, depths):
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner
-    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_SHAPES, FixedDraftDecoder, _draft_shapes
+    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_SHAPES, FixedDraftDecoder, _draft_catalogue
 
-    assert _draft_shapes(None, False) == DRAFT_SHAPES
+    assert _draft_catalogue(None, None, None) == (DRAFT_SHAPES, None)
     for depth, count in enumerate((5, 4, 3, 2, 2), start=1):
-        assert _draft_shapes(depth, False) == tuple((width, depth) for width in range(1, count + 1))
+        assert _draft_catalogue(depth, None, None) == (
+            tuple((width, depth) for width in range(1, count + 1)), None)
 
     spec = SimpleNamespace(commit=lambda *_: None)
+    catalogue, error = _draft_catalogue(None, three, four)
+    assert error is None
     shapes = [SimpleNamespace(bucket=width, depth=depth, rows=depth + 1, spec=spec, head=_RING_HEAD,
                               index_context=64, scratch=7, target=SimpleNamespace(device=torch.device("cpu")))
-              for width, depth in _draft_shapes(None, True)]
+              for width, depth in catalogue]
     owner = FixedVerifyOwner(shapes[-1], narrower=tuple(shapes[:-1]))
-    assert (owner.bucket, owner.depth) == (4, 5)
-    assert [owner.depth_for(width) for width in range(1, 5)] == [5, 4, 3, 2]
+    count = len(depths)
+    assert (owner.bucket, owner.depth) == (count, 5)
+    assert [owner.depth_for(width) for width in range(1, count + 1)] == depths
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.e = SimpleNamespace(_draft_verify=owner)
     decoder._draft_entry = lambda stream: stream.sid
-    decoder.streams = {sid: Stream([1] * 10, count=8, sid=sid, out=[10]) for sid in range(5)}
+    decoder.streams = {sid: Stream([1] * 10, count=8, sid=sid, out=[10]) for sid in range(count + 1)}
     for stream in decoder.streams.values():
         stream.forced = stream.head = None
         stream.pos = 0
         decoder._admitted(stream)
     ready, ordinary, cancelled = decoder._decode_groups()
-    assert [entry for _, entry in ready] == [0, 1, 2, 3] and not cancelled
+    assert [entry for _, entry in ready] == list(range(count)) and not cancelled
     (spill,) = ordinary
-    assert spill.sid == 4 and spill.draft_seed
+    assert spill.sid == count and spill.draft_seed
     del decoder.streams[0]
     ready, ordinary, cancelled = decoder._decode_groups()
-    assert [entry for _, entry in ready] == [1, 2, 3, 4] and not ordinary and not cancelled
+    assert [entry for _, entry in ready] == list(range(1, count + 1)) and not ordinary and not cancelled
+
+
+@pytest.mark.parametrize(("three", "four", "depth", "local", "peer", "message"), [
+    (None, None, None, (0, 5), (0, 5), "after rank agreement"),
+    ("1", None, None, (0, 3), (0, 3), "after rank agreement"),
+    (None, "1", None, (0, 4), (0, 4), "after rank agreement"),
+    ("1", None, None, (0, 3), (0, 4), "ranks must agree"),
+    ("1", None, None, (0, 3), (3, 3), "ranks must agree"),
+    (None, "1", None, (0, 4), (2, 4), "ranks must agree"),
+    ("1", "1", None, (0, 0), (0, 0), "mutually exclusive"),
+    ("1", "0", None, (0, 0), (0, 4), "ranks must agree"),
+    ("0", None, None, (0, 0), (0, 0), "only accepts 1"),
+    (None, "1", 2, (2, 0), (2, 0), "adaptive depth schedule"),
+])
+def test_native_draft_width_cap_agrees_on_catalogue_before_capture(
+        monkeypatch, tmp_path, three, four, depth, local, peer, message):
+    from tensorfold import checkpoint_metadata
+    from tensorfold.cuda import comm, small_gather
+    from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
+    from tensorfold.families.deepseek_v4.cuda import collectives, engine, startup, weights
+
+    for name, value in ((engine.DRAFT_THREE_LANES_ENV, three), (engine.DRAFT_FOUR_LANES_ENV, four)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    monkeypatch.setenv(small_gather.ENV, str(small_gather.MAX_CAPACITY))
+    monkeypatch.setattr(torch.cuda, "set_device", lambda _: None)
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction", False)
+    for name in ("tensor", "empty"):
+        create = getattr(torch, name)
+        monkeypatch.setattr(torch, name, lambda *args, device=None, create=create, **kw: create(*args, **kw))
+    monkeypatch.setattr(checkpoint_metadata, "read_config", lambda _: {})
+    geometry = SimpleNamespace(vocab=1, rope_parameters=lambda _: SimpleNamespace(factor=1, context_limit=1_048_576))
+    monkeypatch.setattr(weights.Geometry, "from_config", lambda _: geometry)
+    monkeypatch.setattr(startup, "Prebuild", lambda _: SimpleNamespace(wait=lambda _: None))
+    monkeypatch.setattr(startup, "ExpertStartup", lambda: SimpleNamespace(abort=lambda *_: None))
+    gathered = []
+
+    def all_gather(send, receive):
+        gathered.append(tuple(send[-2:].tolist()))
+        ranks = receive.view(8, len(send))
+        ranks.copy_(send)
+        ranks[0, -2:] = torch.tensor(peer, dtype=send.dtype)
+
+    def reached_collectives(_):
+        raise ValueError("after rank agreement")
+
+    monkeypatch.setattr(comm, "open_comm", lambda *_: SimpleNamespace(all_gather=all_gather))
+    monkeypatch.setattr(collectives, "Collectives", reached_collectives)
+    with pytest.raises(ValueError, match=message):
+        engine.DS41Engine(tmp_path, rank=1, tp=8, serve=True, no_expert_balance=True, parallel=32,
+                          kv_dtype=ROTOR_KV_DTYPE, kv_full_windows=1, draft_root=tmp_path, dspark_fixed_depth=depth)
+    assert gathered == [local]
 
 
 @pytest.mark.parametrize(("depth", "context", "at", "admitted"), [
