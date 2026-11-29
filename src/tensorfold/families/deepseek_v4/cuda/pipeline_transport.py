@@ -1,0 +1,192 @@
+"""Private eager transport for the fixed DeepSeek TP4+PP2 lane map.
+
+The cohort owner provides a fresh shared namespace, one serialized caller per
+rank, a bound checkpoint, and the canonical logical Step frame. The callback
+uses only the current CUDA stream on the communicator device. Its stage-local
+page table can differ across stages, but its logical Step must derive from the
+agreed frame. The caller joins all rank results before publication and provides
+process containment for a stuck native NCCL call.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from math import isfinite, prod
+import struct
+import sys
+from threading import Lock
+import time
+
+import torch
+
+from tensorfold.cleanup import raise_failures
+from tensorfold.cuda.rank_protocol import MAX_MESSAGE_BYTES
+
+from .target import PIPELINE_OPERANDS, SP_MIN, PipelineBoundary, Shard
+from .weights import LOCAL_PIPELINE_TP
+
+_WORLD = 2 * LOCAL_PIPELINE_TP
+_HEADER = struct.Struct("<Q")
+_MAX_SEQUENCE = (1 << 64) - 1
+_LAYOUT = tuple((shape, dtype, prod(shape) * dtype.itemsize) for _, shape, dtype in PIPELINE_OPERANDS)
+_ROW_BYTES = sum(width for _, _, width in _LAYOUT)
+
+
+def _views(packet, rows):
+    """The donor's field-major byte layout, including native FP32 residuals."""
+    offset = 0
+    views = []
+    for shape, dtype, width in _LAYOUT:
+        end = offset + rows * width
+        views.append(packet[offset:end].view(dtype).view(rows, *shape))
+        offset = end
+    return views
+
+
+class PipelineTransport:
+    """One operation per rank, with all-rank host admission and one NCCL pair.
+
+    The global communicator and its Store are borrowed. A failure poisons this
+    transport. Keep it alive until the cohort owner aborts and fences its
+    communicators, or until process containment retires the worker.
+    """
+
+    def __init__(self, world, namespace: bytes, *, max_tokens: int, max_frame_bytes: int, timeout_s: float):
+        if type(world.world) is not int or world.world != _WORLD or type(world.rank) is not int \
+                or not 0 <= world.rank < _WORLD:
+            raise ValueError("DeepSeek PP2 transport requires one of eight ordered global ranks")
+        if type(namespace) is not bytes or len(namespace) != 16:
+            raise ValueError("DeepSeek PP2 transport requires a fresh 16-byte cohort identity")
+        if (type(max_tokens) is not int or not 0 < max_tokens <= sys.maxsize // _ROW_BYTES
+                or type(max_frame_bytes) is not int or not 0 < max_frame_bytes <= MAX_MESSAGE_BYTES - _HEADER.size):
+            raise ValueError("DeepSeek PP2 transport requires positive bounded token and frame capacities")
+        if type(timeout_s) not in (float, int) or not isfinite(timeout_s) or timeout_s <= 0:
+            raise ValueError("DeepSeek PP2 transport requires a positive finite timeout")
+        # Reject deadlines outside the Store argument's representable range.
+        timedelta(seconds=timeout_s)
+        self._world = world
+        self._prefix = f"tensorfold/ds41/pp2/v1/{namespace.hex()}"
+        self._rank = world.rank
+        self._local = world.rank % LOCAL_PIPELINE_TP
+        self._peer = world.rank ^ LOCAL_PIPELINE_TP
+        self._max_tokens, self._max_frame_bytes = max_tokens, max_frame_bytes
+        self._timeout_s = timeout_s
+        self._next = 0
+        self._entry = Lock()
+        self._failed = self._closed = False
+        self._packet = self._boundary = self._result = None
+
+    @staticmethod
+    def _remaining(deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("DeepSeek PP2 forward timed out")
+        return remaining
+
+    def _admit(self, sequence, frame, deadline):
+        # Old verdicts cannot authorize a new frame. Rank zero deletes the
+        # previous verdict only after every peer publishes its next offer.
+        root = f"{self._prefix}/{sequence}"
+        store = self._world.store
+        verdict = root + "/verdict"
+        if self._rank:
+            store.set(f"{root}/{self._rank}", frame)
+            store.wait([verdict], timedelta(seconds=self._remaining(deadline)))
+            if store.get(verdict) != b"accepted":
+                raise ValueError("DeepSeek PP2 ranks disagree on logical frame")
+            return
+
+        offers = [f"{root}/{rank}" for rank in range(1, _WORLD)]
+        store.wait(offers, timedelta(seconds=self._remaining(deadline)))
+        if any(offer != frame for offer in store.multi_get(offers)):
+            primary = ValueError("DeepSeek PP2 ranks disagree on logical frame")
+            try:
+                store.set(verdict, b"rejected")
+            except BaseException as error:
+                raise_failures(primary, [error])
+            raise primary
+        for key in offers:
+            store.delete_key(key)
+        if sequence:
+            store.delete_key(f"{self._prefix}/{sequence - 1}/verdict")
+        store.set(verdict, b"accepted")
+
+    def execute(self, sequence: int, tokens: int, logical_frame: bytes, compute):
+        """Admit one immutable logical Step, then run the rank's eager callback.
+
+        Stage zero calls ``compute(None)`` to produce its PipelineBoundary.
+        Stage one calls ``compute(boundary)`` on the same stream as receipt and
+        consumes the boundary exactly once. A successful return fences local
+        work including callback consumers. It does not attest peer completion.
+        """
+        if not self._entry.acquire(blocking=False):
+            raise RuntimeError("DeepSeek PP2 transport already has an owner")
+        try:
+            if self._closed or self._failed:
+                raise RuntimeError("DeepSeek PP2 transport is retired or poisoned")
+            if (type(sequence) is not int or sequence != self._next or sequence > _MAX_SEQUENCE
+                    or type(tokens) is not int or not 0 < tokens <= self._max_tokens
+                    or type(logical_frame) is not bytes or not 0 < len(logical_frame) <= self._max_frame_bytes):
+                raise ValueError("DeepSeek PP2 invalid sequence, token count or logical frame")
+
+            world = self._world
+            device = world.device
+            stream = torch.cuda.current_stream(device)
+            with torch.cuda.stream(stream):
+                if torch.cuda.is_current_stream_capturing():
+                    raise RuntimeError("DeepSeek PP2 eager transport cannot run during capture")
+                deadline = time.monotonic() + self._timeout_s
+                self._admit(sequence, _HEADER.pack(tokens) + logical_frame, deadline)
+                rows = tokens if tokens < SP_MIN else Shard.of(tokens, self._local, LOCAL_PIPELINE_TP).rows
+                sends = self._rank < LOCAL_PIPELINE_TP
+                if sends:
+                    self._boundary = compute(None)
+                    if type(self._boundary) is not PipelineBoundary:
+                        raise ValueError("DeepSeek PP2 input stage must produce its deferred mHC boundary")
+                    operands = self._boundary.take(self._local, tokens, rows, device)
+                self._remaining(deadline)
+                self._packet = torch.empty(rows * _ROW_BYTES, dtype=torch.uint8, device=device)
+                views = _views(self._packet, rows)
+                if sends:
+                    for dst, src in zip(views, operands, strict=True):
+                        dst.copy_(src)
+                    self._remaining(deadline)
+                    world.send(self._packet, self._peer)
+                else:
+                    self._remaining(deadline)
+                    world.recv(self._packet, self._peer)
+                    self._boundary = PipelineBoundary(self._local, tokens, *views)
+                    self._result = compute(self._boundary)
+                    if not self._boundary._consumed:
+                        raise ValueError("DeepSeek PP2 output stage must consume its received boundary")
+
+                fence = torch.cuda.Event()
+                fence.record(stream)
+                while not fence.query():
+                    world.check()
+                    self._remaining(deadline)
+                    time.sleep(0)
+                world.check()
+                self._remaining(deadline)
+            result = self._result
+            self._packet = self._boundary = self._result = None
+            self._next += 1
+            return result
+        except BaseException:
+            if not self._closed:
+                self._failed = True
+            raise
+        finally:
+            self._entry.release()
+
+    def close(self):
+        """Release retained buffers after normal completion or fenced owner retirement."""
+        if not self._entry.acquire(blocking=False):
+            raise RuntimeError("DeepSeek PP2 operation is still owned by a caller")
+        try:
+            if self._failed and not self._world.retired:
+                raise RuntimeError("DeepSeek PP2 poisoned transport needs an aborted and fenced communicator")
+            self._closed = True
+            self._packet = self._boundary = self._result = None
+        finally:
+            self._entry.release()

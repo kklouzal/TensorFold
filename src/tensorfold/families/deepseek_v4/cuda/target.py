@@ -108,6 +108,16 @@ class Step:
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
 
 
+# Field order, trailing extents and dtypes of one deferred pipeline row.
+PIPELINE_OPERANDS = (
+    ("hidden", (4, 5120), torch.float32),
+    ("y", (5120,), torch.float16),
+    ("pre", (4,), torch.float32),
+    ("post", (4,), torch.float32),
+    ("comb", (4, 4), torch.float32),
+)
+
+
 @dataclass(slots=True)
 class PipelineBoundary:
     """Deferred layer-19 FFN transition, in that TP4 lane's original row order.
@@ -130,25 +140,21 @@ class PipelineBoundary:
         if (self._consumed or type(self.rank) is not int or self.rank != rank
                 or type(self.tokens) is not int or self.tokens != tokens):
             raise ValueError("DeepSeek-V4.1 pipeline boundary belongs to another rank, step size or completed forward")
-        expected = (
-            (self.hidden, (rows, 4, 5120), torch.float32),
-            (self.y, (rows, 5120), torch.float16),
-            (self.pre, (rows, 4), torch.float32),
-            (self.post, (rows, 4), torch.float32),
-            (self.comb, (rows, 4, 4), torch.float32),
-        )
+        operands = []
         spans = []
-        for tensor, shape, dtype in expected:
-            if (not isinstance(tensor, torch.Tensor) or tensor.shape != shape or tensor.dtype != dtype
+        for name, shape, dtype in PIPELINE_OPERANDS:
+            tensor = getattr(self, name)
+            if (not isinstance(tensor, torch.Tensor) or tensor.shape != (rows, *shape) or tensor.dtype != dtype
                     or tensor.device != device or not tensor.is_contiguous() or tensor.is_neg()):
                 raise ValueError("DeepSeek-V4.1 pipeline boundary requires exact contiguous mHC operands")
+            operands.append(tensor)
             start = tensor.data_ptr()
             spans.append((start, start + tensor.numel() * tensor.element_size()))
         spans.sort()
         if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
             raise ValueError("DeepSeek-V4.1 pipeline boundary operands overlap")
         self._consumed = True
-        return self.hidden, self.y, self.pre, self.post, self.comb
+        return tuple(operands)
 
 
 def window_ring_bytes(rotorquant: bool) -> int:
