@@ -161,7 +161,7 @@ class SpecShape:
         return pending_any
 
     def _head_logits(self, value):
-        return self.target._linear(value, self.target.w.head).float()
+        return self.target._linear(value, self.target.w.head)
 
     def _body(self):
         target, step = self.target, self.step

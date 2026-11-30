@@ -28,7 +28,8 @@ def _markov_rows(weight, embed_rows, logits, stride, best_val, best_idx, V: tl.c
     w = (raw.to(tl.int32) << 16).to(tl.float32, bitcast=True)
     e = (tl.load(embed_rows + b * K + k).to(tl.int32) << 16).to(tl.float32, bitcast=True)   # BF16 bits (SM70)
     bias = tl.sum(w * e[None, :], 1)
-    value = tl.where(valid, tl.load(logits + b * stride + v, valid, float("-inf")) + bias, float("-inf"))
+    base = tl.load(logits + b * stride + v, valid, float("-inf")).to(tl.float32)
+    value = tl.where(valid, base + bias, float("-inf"))
     m = tl.max(value, 0)
     idx = tl.min(tl.where(value == m, v, 2147483647), 0)
     tl.store(best_val + b * BLOCKS + pid, m)
@@ -58,7 +59,8 @@ def _markov_rows_keyed(weight, embed_rows, logits, stride, best_val, best_idx, s
     w = (raw.to(tl.int32) << 16).to(tl.float32, bitcast=True)
     e = (tl.load(embed_rows + b * K + k).to(tl.int32) << 16).to(tl.float32, bitcast=True)   # BF16 bits (SM70)
     bias = tl.sum(w * e[None, :], 1)
-    value = tl.where(valid, tl.load(logits + b * stride + v, valid, float("-inf")) + bias, float("-inf"))
+    base = tl.load(logits + b * stride + v, valid, float("-inf")).to(tl.float32)
+    value = tl.where(valid, base + bias, float("-inf"))
     inv = tl.load(inverse + b)
     seed = tl.load(seeds + b).to(tl.uint64, bitcast=True)
     pos = tl.load(positions + b).to(tl.uint64, bitcast=True)
@@ -122,7 +124,7 @@ class ShardedMarkov:
         self.blocks = triton.cdiv(self.vocab, ROWS)
 
     def local_packet(self, logits, prev, noise=None):
-        """This rank's FP32 [B, 2] (local maximum, its lowest global index) of logits FP32 [B, V_local] (row stride
+        """This rank's FP32 [B, 2] (local maximum, its lowest global index) of FP16/FP32 logits [B, V_local] (row stride
         ``logits.stride(0)``) plus the Markov bias of prev int64 [B]. ``noise``: (seeds int64 [B], inverse
         temperatures FP64 [B], positions int64 [B]): rows with a positive inverse take the keyed Gumbel maximum."""
         b = prev.shape[0]
@@ -144,7 +146,7 @@ class ShardedMarkov:
         return packet
 
     def step(self, logits, prev, noise=None):
-        """logits FP32 [B, V_local], prev int64 [B] -> int64 [B] tokens (identical on every rank)."""
+        """FP16/FP32 logits [B, V_local], int64 prev [B] -> int64 tokens [B] (identical on every rank)."""
         packet = self.local_packet(logits, prev, noise)
         if self.world == 1:
             return packet[:, 1].long()

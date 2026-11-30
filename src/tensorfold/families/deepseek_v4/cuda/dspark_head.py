@@ -399,7 +399,7 @@ class DSparkHead:
 
         Depth is fixed for the graph and shared by every rank. The bidirectional forward and target head use
         the configured proposal width. Only the sequential Markov steps are limited to the requested prefix.
-        ``head(fp16 [B*K, 5120]) -> FP32 [B*K, V_local]`` is this rank's vocabulary shard of the target head.
+        ``head(fp16 [B*K, 5120]) -> FP16 or FP32 [B*K, V_local]`` is this rank's target vocabulary shard.
         ``noise``: (seeds int64 [B], inverse temperatures FP64 [B]): rows with a positive inverse temperature propose
         the keyed Gumbel maximum the target's sampler draws at each draft position (coupled proposals).
         """

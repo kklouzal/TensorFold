@@ -50,3 +50,17 @@ def test_keyed_markov_rows_follow_the_reference_and_keep_greedy_rows():
             assert torch.equal(keyed[r], greedy[r])
         else:
             assert int(keyed[r, 1]) == first + int(reference[r].argmax())
+
+    # Match the draft graph's logits for one proposal across strided request rows.
+    half_logits = torch.empty((b, 7, vocab), dtype=torch.float16, device="cuda")[:, 3]
+    half_logits.copy_(logits)
+    markov.embed[5].zero_()
+    half_logits[0].fill_(-1)
+    half_logits[0, -1] = 2 ** -24
+    half_logits[1, -1] = float("inf")
+    for noise in (None, (seeds, inverse, positions)):
+        packet = markov.local_packet(half_logits, prev, noise)
+        expected = markov.local_packet(half_logits.float(), prev, noise)
+        assert torch.equal(packet.view(torch.int32), expected.view(torch.int32))
+        assert packet[0].tolist() == [2 ** -24, first + vocab - 1]
+        assert packet[1].tolist() == [float("inf"), first + vocab - 1]
