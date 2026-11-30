@@ -1,4 +1,4 @@
-"""Private target-state cuts on the frozen natural sampled FastRUA D7 request."""
+"""Private target-state cuts on the frozen natural greedy FastRUA D7 request."""
 
 import json
 
@@ -24,13 +24,13 @@ class StateSweep:
             raise ValueError("state sweep admits only one frozen cold foreground text request")
         # This probe validates before the decoder's usual post-placement initialization.
         stream.forced = getattr(stream.probabilities, "forced", None)
-        frozen_request("sampled", stream)
+        frozen_request("greedy", stream)
 
     def before_ordinary(self, engine, entries, *, compact, sampled, full):
         if not any(SWEEP_FIRST <= position <= SWEEP_LAST for _, position, _ in entries):
             return
-        if self.role != "serial" or len(entries) != 1 or not compact or not sampled or full:
-            raise ValueError("state sweep ordinary path must be the serial C1 keyed decode graph")
+        if self.role != "serial" or len(entries) != 1 or not compact or sampled or full:
+            raise ValueError("state sweep ordinary path must be the serial C1 greedy decode graph")
         [(slot, frontier, count)] = entries
         if frontier != self.next_frontier or count != 1 or (self.slot is not None and self.slot != slot):
             raise ValueError("state sweep ordinary frontier skipped, repeated or changed slot")
@@ -42,8 +42,8 @@ class StateSweep:
         if self.next_frontier > SWEEP_LAST:
             return
         if (self.role != "draft" or self.pending is not None or len(rows) != 1
-                or sampled != 1 or full or depth != 7 or sequence != self.next_sequence):
-            raise ValueError("state sweep expected one natural keyed D7 verification frame")
+                or sampled != 0 or full or depth != 7 or sequence != self.next_sequence):
+            raise ValueError("state sweep expected one natural greedy D7 verification frame")
         [(slot, anchor, _)] = rows
         if anchor != self.next_frontier or (self.slot is not None and self.slot != slot):
             raise ValueError("state sweep draft frontier skipped, repeated or changed slot")

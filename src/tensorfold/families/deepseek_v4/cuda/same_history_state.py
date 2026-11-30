@@ -10,7 +10,7 @@ MARKER = "[ds41 same-history state] "
 SERIAL_MARKER = "[ds41 same-history serial row] "
 LAYER_MARKER = "[ds41 same-history layer] "
 SWEEP_MARKER = "[ds41 state sweep] "
-SWEEP_FIRST, SWEEP_LAST = 8192, 8596
+SWEEP_FIRST, SWEEP_LAST = 8192, 8471
 
 
 def _fingerprint(tensor):

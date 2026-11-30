@@ -3,7 +3,6 @@ import json
 import unittest
 from contextlib import redirect_stdout
 from hashlib import sha256
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from tensorfold.cuda.streams import Stream
@@ -13,25 +12,24 @@ from tensorfold.families.deepseek_v4.cuda import state_sweep, verify_row_trace
 class StateSweepTests(unittest.TestCase):
     def test_frozen_sweep_accepts_a_real_unplaced_stream(self):
         prompt = [0] * 8192
-        sampling = SimpleNamespace(seed=verify_row_trace.SAMPLED_SEED, temperature=1.0, top_k=0, top_p=1.0, min_p=0.0)
-        stream = Stream(prompt, 512, sampling=sampling, stop_eos=False)
+        stream = Stream(prompt, 512, stop_eos=False)
         self.assertFalse(hasattr(stream, "forced"))
         checksum = sha256(",".join(map(str, prompt)).encode()).hexdigest()
-        with patch.dict(verify_row_trace.PROMPT_SHA256, {"sampled": checksum}):
+        with patch.dict(verify_row_trace.PROMPT_SHA256, {"greedy": checksum}):
             state_sweep.StateSweep("serial").check_request(stream, 0)
         self.assertIsNone(stream.forced)
 
     @patch.object(state_sweep, "capture_sweep_state")
-    def test_serial_cuts_are_contiguous_bounded_and_require_keyed_graph(self, capture):
+    def test_serial_cuts_are_contiguous_bounded_and_require_greedy_graph(self, capture):
         probe = state_sweep.StateSweep("serial")
         engine = object()
 
-        def take(frontier, slot=0, sampled=True):
+        def take(frontier, slot=0, sampled=False):
             probe.before_ordinary(engine, [(slot, frontier, 1)], compact=True, sampled=sampled, full=False)
 
         take(8191)
-        with self.assertRaisesRegex(ValueError, "keyed decode graph"):
-            take(8192, sampled=False)
+        with self.assertRaisesRegex(ValueError, "greedy decode graph"):
+            take(8192, sampled=True)
         with self.assertRaisesRegex(ValueError, "skipped"):
             take(8193)
         last = state_sweep.SWEEP_LAST
@@ -52,7 +50,7 @@ class StateSweepTests(unittest.TestCase):
         with redirect_stdout(output):
             for sequence, anchor in enumerate(anchors):
                 entry = (0, anchor, 343)
-                probe.before_verify(engine, sequence, (entry,), sampled=1, full=False, depth=7)
+                probe.before_verify(engine, sequence, (entry,), sampled=0, full=False, depth=7)
                 with self.assertRaisesRegex(ValueError, "expected draft frame"):
                     probe.after_commit(engine, sequence + 1, ((0, 8),))
                 probe.after_commit(engine, sequence, ((0, 8),))
@@ -65,6 +63,6 @@ class StateSweepTests(unittest.TestCase):
         self.assertEqual(len(frames), len(anchors))
         self.assertEqual((frames[-1]["anchor"], frames[-1]["frontier"], frames[-1]["keep"]),
                          (anchors[-1], anchors[-1] + 8, 8))
-        probe.before_verify(engine, len(anchors), ((0, anchors[-1] + 8, 343),), sampled=1, full=False, depth=7)
+        probe.before_verify(engine, len(anchors), ((0, anchors[-1] + 8, 343),), sampled=0, full=False, depth=7)
         probe.after_commit(engine, len(anchors), ((0, 8),))
         self.assertEqual(capture.call_count, len(anchors))
