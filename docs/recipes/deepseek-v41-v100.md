@@ -33,6 +33,9 @@ The deployment checks covered vision, strict-tool output, expert relocation,
 and startup restoration of 23 saved prefix-cache entries. The separate
 causal concurrent-scoring witness remained pending at this checkpoint.
 
+New throughput comparisons for this service use the
+[DeepSeek production matrix](../benchmarking.md#deepseek-v41-production-matrix).
+
 ## The model
 
 - Backbone: GSQ-RCO IQ2_XXS GGUF (four shards, routed experts IQ2_XXS / IQ2_XS / IQ1_M, dense Q8_0 / Q5_K).

@@ -104,7 +104,7 @@ See the [verified 16-lane W8 profile](docs/recipes/deepseek-v41-v100.md#verified
 for the source, runtime, confidence intervals, and validation scope. The
 [measurement archive](docs/fork-reference.md#measured-performance-and-tested-hardware)
 covers other hardware and historical deployments. Use the
-[benchmarking guide](docs/benchmarking.md) and
+[DeepSeek production matrix](docs/benchmarking.md#deepseek-v41-production-matrix) and
 [testing methodology](docs/testing-methodology.md) to reproduce a comparison.
 
 ## Development governance and repository status

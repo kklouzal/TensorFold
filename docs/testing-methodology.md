@@ -61,7 +61,9 @@ every arm. The standard profile needs 16 concurrent lanes and room for each
 8,192-token prompt and 512-token reply. Historical Gemma SM70 measurements using
 `plan-v1.json` and `--context 66048` retain their original workload and context.
 For DeepSeek-V4.1, use `plan --deepseek-v41` in place of `--template` to count
-with the same native encoder that serves the chat requests.
+with the same native encoder that serves the chat requests. The
+[DeepSeek production matrix](benchmarking.md#deepseek-v41-production-matrix)
+also includes C12 and qualifies throughput through C16.
 
 ### Required design
 

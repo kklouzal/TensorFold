@@ -53,8 +53,10 @@ worst-rank non-KV VRAM, including any overlap during loading or execution.
 
 For each feasible layout, verify native correctness and compare against a
 production-equivalent reference with matched usable KV capacity. Use the
-DeepSeek eight-cell matrix at C1, C8, C16, and C32 in greedy and sampled modes,
-with 8,192 rendered prompt tokens and 512 generated tokens per request. Cover
+[DeepSeek production matrix](benchmarking.md#deepseek-v41-production-matrix)
+at C1, C2, C4, C8, C12, and C16 in greedy and sampled modes, with 8,192 rendered
+prompt tokens and 512 generated tokens per request. C16 is the ceiling for
+production throughput qualification. Cover
 DSpark D0–D5 where feasible and record any unsupported or capacity-limited
 cells with their reasons. Report aggregate decode, sustained prefill, paired
 teacher-forced perplexity, and peak non-KV VRAM together. Measure maximum usable
