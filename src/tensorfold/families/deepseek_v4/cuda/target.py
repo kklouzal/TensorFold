@@ -372,7 +372,13 @@ class Target:
         tokens = x.shape[0]
         query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
-        weights = self._linear(x, ly.idx_proj) * (1.0 / 64.0)
+        paired_weights = (tokens == 1 and getattr(self, "shared_d7_attention", False)
+                          and step.single_token_slots and step.spec is None)
+        # Index weights feed a hard top-512 decision, which is sensitive to a change of FP16 GEMM reduction.
+        weights = self._linear(x.expand(2, -1) if paired_weights else x, ly.idx_proj)
+        if paired_weights:
+            weights = weights[:1]
+        weights = weights * (1.0 / 64.0)
         width = self.index_context // ly.ratio
         hierarchy = None
         block = self.g.candidate_block

@@ -8,6 +8,8 @@ summation order of the 32 head terms (asserted: <= 1 FP16 ulp where they differ,
 equal index_topk run on the sharded path's own scores (exact selection contract), and agree with the reference
 selection except where its scores differ."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -20,6 +22,44 @@ from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET,
 DEVICE = "cpu" if INTERPRET else "cuda"
 pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(), reason="CUDA or TRITON_INTERPRET")
 BLOCK = 64
+
+
+@pytest.mark.skipif(DEVICE != "cuda", reason="native CUDA GEMM arithmetic")
+@pytest.mark.parametrize("shared_d7", [False, True])
+def test_d7_singleton_index_weights_match_grouped_gemm(shared_d7, monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.kernels import rope_qdq
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    generator = torch.Generator(device="cuda").manual_seed(818)
+    inputs = torch.randn(8, 5120, dtype=torch.float16, device="cuda", generator=generator)
+    weights = torch.randn(4, 5120, dtype=torch.float16, device="cuda", generator=generator)
+    target = Target.__new__(Target)
+    target.shared_d7_attention = shared_d7
+    target.g = SimpleNamespace(candidate_block=32, candidate_blocks=1, candidate_source=-1)
+    target.index_context = 8192
+    target.pool = SimpleNamespace(cache=None, layout=None)
+    target.w = SimpleNamespace(rank=0)
+    target.c = SimpleNamespace(world=None)
+    layer = SimpleNamespace(index=20, source=20, ratio=1,
+                            idx_wq_b=torch.zeros(512, 1280, dtype=torch.float16, device="cuda"),
+                            idx_proj=weights)
+    step = SimpleNamespace(positions=torch.tensor([8196], device="cuda"), single_token_slots=True, spec=None,
+                           prefill=[], decode_index=None, valid=None, token_req=None, block_table=None)
+    monkeypatch.setattr(rope_qdq, "rope_qdq", lambda query, *_args, **_kwargs: query)
+    monkeypatch.setattr(ish, "eligible", lambda *_: True)
+    monkeypatch.setattr(ish, "select_decode", lambda _query, projected, *_args, **_kwargs: projected)
+    original = torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
+    torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
+    try:
+        qr = torch.zeros(1, 1280, dtype=torch.float16, device="cuda")
+        for row in (0, 5, 7):
+            token = inputs[row:row + 1]
+            expected = target._linear(inputs, weights)[row:row + 1] if shared_d7 else target._linear(token, weights)
+            expected = expected * (1.0 / 64.0)
+            actual = target._select(layer, token, qr, step, None, {})
+            assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+    finally:
+        torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = original
 
 
 def build(lengths, width, seed, RATIO=4):
