@@ -18,8 +18,8 @@ POSITION = 8211
 ANCHOR = 4288
 TAPE = (1487, 979, 19, 16, 2619, 66, 343)
 CHOICES = (*TAPE[:5], 35)
-COST_ORDER = (4, 8, 8, 4)
-COST_BLOCKS = 4
+COST_WARMUP = (4, 5, 6, 8, 8, 6, 5, 4)
+COST_BLOCKS = (4, 5, 6, 6, 5, 4) * 2
 PROMPT_SHA = "c75747d19ddfe3a5a4ba20cae068a6c6f9beed37eaa8f8396d38418154bbd160"
 OUTPUT_PREFIX = (5, 23595, 15239, 271, 372, 37352, 271, 671, 37437, 10888, 1234, 4524, 11295,
                  294, 260, 54186, 69361, 34788, 5252, ANCHOR)
@@ -123,7 +123,8 @@ class StagedVerifyWitness:
     def _cost(self, engine, stock, slot, at, anchor, initial):
         stock_shape = stock.shapes[0]
         owners = {rows: FixedVerifyOwner(SpecShape(engine, stock.head, stock_shape.spec, 1, rows - 1,
-                                                  stock_shape.index_context, prepared_tape=True)) for rows in (4, 8)}
+                                                  stock_shape.index_context, prepared_tape=True))
+                  for rows in dict.fromkeys(COST_WARMUP)}
         for owner in owners.values():
             owner.capture()
         _condition_across_ranks(engine, _state(engine, slot, at, stock.head) == initial,
@@ -131,28 +132,36 @@ class StagedVerifyWitness:
 
         events = (torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True))
         expected = {}
-        samples = []
-        for block in range(-1, COST_BLOCKS):
-            for rows in COST_ORDER:
-                owner = self.prepared = owners[rows]
-                sequence = owner.next_sequence
-                entry = VerifyEntry(slot, at, anchor, proposals=TAPE[:rows - 1])
-                output = owner.verify_batch(sequence, (entry,), replay_events=events)
-                owner.commit_batch(sequence, ((slot, 0),))
-                elapsed = events[0].elapsed_time(events[1])
-                restored = _state(engine, slot, at, stock.head)
-                scores = _logits(engine, owner.shape, output, at, (anchor, *TAPE[:rows - 1]))
-                _condition_across_ranks(engine, restored == initial and scores == expected.setdefault(rows, scores)
-                                        and math.isfinite(elapsed) and elapsed > 0,
-                                        "target-only cost replay changed live state, logits or event validity")
-                if block >= 0:
-                    samples.append({"block": block, "rows": rows, "ms": elapsed})
+
+        def sample(rows):
+            owner = self.prepared = owners[rows]
+            sequence = owner.next_sequence
+            entry = VerifyEntry(slot, at, anchor, proposals=TAPE[:rows - 1])
+            output = owner.verify_batch(sequence, (entry,), replay_events=events)
+            owner.commit_batch(sequence, ((slot, 0),))
+            elapsed = events[0].elapsed_time(events[1])
+            restored = _state(engine, slot, at, stock.head)
+            scores = _logits(engine, owner.shape, output, at, (anchor, *TAPE[:rows - 1]))
+            _condition_across_ranks(engine, restored == initial and scores == expected.setdefault(rows, scores)
+                                    and math.isfinite(elapsed) and elapsed > 0,
+                                    "target-only cost replay changed live state, logits or event validity")
+            return {"rows": rows, "ms": elapsed}
+
+        for rows in COST_WARMUP:
+            sample(rows)
+        blocks = [[sample(rows) for rows in (peer, 8, 8, peer)] for peer in COST_BLOCKS]
         self.prepared = None
-        _condition_across_ranks(engine, expected[4]["fp32_sha256"] == expected[8]["fp32_sha256"][:4]
+        restored = _state(engine, slot, at, stock.head)
+        prefix_exact = {str(rows): expected[rows]["fp32_sha256"] == expected[8]["fp32_sha256"][:rows]
+                        for rows in (4, 5, 6)}
+        _condition_across_ranks(engine, prefix_exact["4"] and restored == initial
                                 and stock.next_sequence == SEQUENCE and stock.pending is None,
-                                "target-only cost shapes changed matched prefix logits or stock ownership")
-        self._emit(engine, "cost", warmup=list(COST_ORDER), samples=samples, restored=restored,
+                                "target-only cost shapes changed the established M4 prefix or live stock state")
+        for block, (peer, samples) in enumerate(zip(COST_BLOCKS, blocks, strict=True)):
+            self._emit(engine, "cost_block", block=block, peer=peer, samples=samples)
+        self._emit(engine, "cost", warmup=list(COST_WARMUP), blocks=list(COST_BLOCKS), restored=restored,
                    replay_only=True, tap_and_compact_collective_included=True,
+                   prefix_exact=prefix_exact,
                    scores={str(rows): value["fp32_sha256"] for rows, value in expected.items()})
         return expected[8]
 

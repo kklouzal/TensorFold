@@ -57,7 +57,7 @@ class SpecShape:
     Depth zero here refreshes draft context. The normal no-drafter decode
     graph remains a separate owner.
 
-    A private prepared-tape capture verifies three or seven supplied proposals
+    A private prepared-tape capture verifies three, four, five or seven supplied proposals
     from its anchor. The caller keeps the complete seven-proposal tape, supplies one
     contiguous segment, and must fence each commit before submitting another.
     Prepared VerifyOutput.drafts borrows the staged device tape and is
@@ -72,9 +72,9 @@ class SpecShape:
                 or (bucket, index_context) not in shape_keys(engine.streams, engine.context)
                 or not 0 <= depth <= head.block_size):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
-        if type(prepared_tape) is not bool or (prepared_tape and (bucket != 1 or depth not in (3, 7)
+        if type(prepared_tape) is not bool or (prepared_tape and (bucket != 1 or depth not in (3, 4, 5, 7)
                                                                or head.block_size != 7)):
-            raise ValueError("DSpark prepared tape requires the private D7 singleton four- or eight-row shape")
+            raise ValueError("DSpark prepared tape requires a supported private D7 singleton shape")
         rows = depth + 1
         tokens = bucket * rows
         if tokens > min(DRAFT_RING, target.hash_state.max_tokens):
