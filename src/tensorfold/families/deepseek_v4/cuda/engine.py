@@ -84,6 +84,7 @@ H64_128K_GRAPH_BYTES = 1536 << 20
 TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the Decoder's group plans and costs
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
 TRACE_VERIFY_ROWS = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_VERIFY_ROW_TRACE")
+SAME_HISTORY_ROLE = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SAME_HISTORY")
 
 
 def _experiment_draft_bypass_width():
@@ -265,7 +266,7 @@ class DS41Engine:
         self.vocab = g.vocab
         self.max_tokens = max_tokens
         trace_mode = 0
-        if TRACE_VERIFY_ROWS is not None:
+        if TRACE_VERIFY_ROWS is not None or SAME_HISTORY_ROLE is not None:
             # Preserve collective participation even if the local opt-in is invalid.
             trace_mode = 1 if (
                 TRACE_VERIFY_ROWS == "1" and serve and rotorquant and full_windows_auto
@@ -273,6 +274,8 @@ class DS41Engine:
                 and vision and self.vocab == 129_280 and dspark_fixed_depth is None and draft_block in (5, 7)
                 and (rank != 0 or draft_bypass_width == 8)
             ) else 2
+            if trace_mode == 1 and SAME_HISTORY_ROLE is not None:
+                trace_mode = {"serial": 3, "grouped": 4}.get(SAME_HISTORY_ROLE, 2) if draft_block == 7 else 2
         if rank == 0:              # metadata errors fail before the weights load
             from tensorfold.token_metadata import resolve_eos
             self.eos = resolve_eos(model_dir, g.eos, vocab_size=self.vocab)
@@ -308,6 +311,12 @@ class DS41Engine:
             from .verify_row_trace import VerifyRowTrace
 
             self._verify_row_trace = VerifyRowTrace(rank, self.vocab, draft_block)
+        if trace_mode in (3, 4):
+            from .same_history import ANCHOR, TARGETS, SameHistory
+            from .verify_row_trace import VerifyRowTrace
+
+            self._same_history = SameHistory(SAME_HISTORY_ROLE)
+            self._verify_row_trace = VerifyRowTrace(rank, self.vocab, draft_block, first_anchor=ANCHOR, targets=TARGETS)
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -938,6 +947,13 @@ class DS41Engine:
                 and len(entries) <= self.graphs.sizes[-1]
                 and all(count == 1 for _, _, count in entries) and list(logits_rows) == list(range(len(entries)))):
             compact = bool(flags & F_COMPACT)
+            if SAME_HISTORY_ROLE is not None:
+                from .same_history import ANCHOR
+
+                if any(position == ANCHOR for _, position, _ in entries):
+                    if not compact or flags & (F_FULL | F_AHEAD):
+                        raise ValueError("same-history ordinary anchor must use the collected C1 keyed graph")
+                    self._same_history.before_forward(self, entries, ids, serial=True, sampled=bool(sample))
             return self.graphs.run(entries, ids, compact, full=not compact or bool(flags & F_FULL),
                                    ahead=bool(flags & F_AHEAD), expert_sample=expert_sample, retain_routed=retain_routed,
                                    sample=sample if compact else None)
@@ -1166,6 +1182,8 @@ class DS41Engine:
         if op == OP_DRAFT_VERIFY_BATCH:
             from .device_sampling import WORDS, lane_noise
 
+            if SAME_HISTORY_ROLE is not None:
+                self._same_history.before_forward(self, rows, (), serial=False, sampled=d == 1, full=bool(c))
             words = ids[count * width:]
             lanes = [i for i in range(count) if d >> i & 1]
             noise = {i: lane_noise(words[k * WORDS:(k + 1) * WORDS]) for k, i in enumerate(lanes)}
@@ -2030,6 +2048,9 @@ class Decoder(PrefixOwner):
             s.error, s.done, s.finished = error, True, time.perf_counter()
             return [s]
         s.take([first], self._ends(s))
+        if SAME_HISTORY_ROLE is not None:
+            # Keep the original draft-enabled prompt/tap forward; continue ordinarily until the sealed pivot.
+            s.draft_seed = False
         return [s] if s.done else []
 
     def _encode(self, s, start: int, stop: int) -> bool:
@@ -2316,6 +2337,8 @@ class FixedDraftDecoder(Decoder):
         # window must be recomputed for this slot before the first proposal.
         from .dspark_head import WINDOW
 
+        if SAME_HISTORY_ROLE is not None:
+            self.e._same_history.admit(s, self.live())
         n = len(s.prompt)
         # An exact repeat (kept logits, no prompt forward) needs ring rows up to the prompt end; a short tail needs
         # them up to where its own taps start.
@@ -2403,7 +2426,11 @@ class FixedDraftDecoder(Decoder):
         self._check()
         finishing = self.finishing
         joining = finishing[0] if finishing is not None else None
-        if not ((joining is not None and joining.draft_seed)
+        pivot = SAME_HISTORY_ROLE is not None and self.e._same_history.at_pivot(self.inflight)
+        if pivot and (self.live() != 1 or self.filling or self.split is not None or finishing is not None
+                      or self.ahead is not None):
+            raise ValueError("same-history pivot needs one collected ordinary row and no other live forward")
+        if not (pivot or (joining is not None and joining.draft_seed)
                 or any(s.draft_seed and not s.done for s in self.streams.values())):
             # Preserve the target-only run-ahead path when no draft lane can
             # join this turn.
@@ -2423,6 +2450,9 @@ class FixedDraftDecoder(Decoder):
                     self.finishing = None
                     if joining is not None:
                         done += self._filled(*finishing)
+                if pivot:
+                    stream, = self.streams.values()
+                    self.e._same_history.pivot(stream)
                 ready, ordinary, cancelled = self._decode_groups()
                 done.extend(cancelled)
                 filling = bool(self.filling) or self.split is not None
@@ -2431,6 +2461,8 @@ class FixedDraftDecoder(Decoder):
                     live, entries = zip(*ready, strict=True)
                     start = time.perf_counter() if filling else None
                     done += self._fixed_round(live, entries)
+                    if pivot:
+                        live[0].draft_seed = False
                     if start is not None:
                         self._draft_round_ms = (time.perf_counter() - start) * 1000
                         if ordinary:

@@ -27,37 +27,53 @@ def _emit(event):
     print("[ds41 verify-row trace] " + json.dumps(event, separators=(",", ":")), flush=True)
 
 
+def _policy(mode, stream):
+    sampling = stream.sampling
+    policy = (
+        sampling is not None and sampling.seed == SAMPLED_SEED and sampling.temperature == 1.0
+        and sampling.top_k == 0 and sampling.top_p == 1.0 and sampling.min_p == 0.0
+    ) if mode == "sampled" else (sampling is None or sampling.temperature == 0.0)
+    if (not policy or stream.count != OUTPUT_TOKENS or len(stream.prompt) != PROMPT_TOKENS
+            or not stream.draft or stream.stop_eos or stream.owed or stream.token_limit is not None
+            or stream.constraint is not None or stream.history is not None
+            or stream.probabilities is not None or stream.forced is not None):
+        raise ValueError("verify-row trace requires the exact cold C1 greedy or keyed sampled request")
+
+
+def frozen_request(mode, stream):
+    _policy(mode, stream)
+    digest = hashlib.sha256(",".join(map(str, stream.prompt)).encode()).hexdigest()
+    if stream.cached != 0 or digest != PROMPT_SHA256[mode]:
+        raise ValueError("verify-row trace prompt or cache state differs from the frozen witness")
+
+
 class VerifyRowTrace:
-    def __init__(self, rank, vocab, depth):
+    def __init__(self, rank, vocab, depth, *, first_anchor=PROMPT_TOKENS, targets=None):
         self.rank = rank
         self.shard = vocab // 8
         self.depth = depth
+        self.first_anchor = first_anchor
+        self.targets = TARGETS if targets is None else targets
         self.last = {}
         self.requests = {}
         self.rows = self.decisions = 0
-        self.limit = sum(map(len, TARGETS.values())) * (depth + 1)
+        self.limit = sum(map(len, self.targets.values())) * (depth + 1)
 
     def check_request(self, mode, stream, at):
-        sampling = stream.sampling
-        policy = (
-            sampling is not None and sampling.seed == SAMPLED_SEED and sampling.temperature == 1.0
-            and sampling.top_k == 0 and sampling.top_p == 1.0 and sampling.min_p == 0.0
-        ) if mode == "sampled" else (sampling is None or sampling.temperature == 0.0)
-        if (not policy or stream.count != OUTPUT_TOKENS or len(stream.prompt) != PROMPT_TOKENS
-                or not stream.draft or stream.stop_eos or stream.owed or stream.token_limit is not None
-                or stream.constraint is not None or stream.history is not None
-                or stream.probabilities is not None or stream.forced is not None):
-            raise ValueError("verify-row trace requires the exact cold C1 greedy or keyed sampled request")
+        if mode not in self.targets:
+            raise ValueError("verify-row trace received an unconfigured sampling mode")
         if mode not in self.requests:
-            digest = hashlib.sha256(",".join(map(str, stream.prompt)).encode()).hexdigest()
-            if at != PROMPT_TOKENS or stream.cached != 0 or digest != PROMPT_SHA256[mode]:
-                raise ValueError("verify-row trace prompt, cache state or first anchor differs from the frozen witness")
+            frozen_request(mode, stream)
+            if at != self.first_anchor:
+                raise ValueError("verify-row trace first anchor differs from the frozen witness")
             self.requests[mode] = stream.sid
-        elif self.requests[mode] != stream.sid:
-            raise ValueError("verify-row trace permits one frozen request per sampling mode")
+        else:
+            _policy(mode, stream)
+            if self.requests[mode] != stream.sid:
+                raise ValueError("verify-row trace permits one frozen request per sampling mode")
 
     def _candidates(self, mode, at):
-        for position, alternatives in TARGETS[mode]:
+        for position, alternatives in self.targets[mode]:
             row = position - at - 1
             if 0 <= row <= self.depth:
                 yield position, alternatives, row
@@ -67,8 +83,10 @@ class VerifyRowTrace:
             raise ValueError("verify-row trace requires unmasked C1 compact greedy or native keyed sampling")
         slot, at, anchor = entries[0]
         mode = "sampled" if sampled else "greedy"
+        if mode not in self.targets:
+            raise ValueError("verify-row trace received an unconfigured sampling mode")
         previous = self.last.get(mode)
-        if ((previous is None and at != PROMPT_TOKENS)
+        if ((previous is None and at != self.first_anchor)
                 or (previous is not None and (sequence <= previous[0] or at <= previous[1]))):
             raise ValueError("verify-row trace received repeated or non-progressing request frames")
         self.last[mode] = sequence, at
