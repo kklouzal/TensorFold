@@ -723,7 +723,11 @@ The allowance is limited to native-1M RotorQuant Q4 ETP4 serving with
 all 32 lanes funded and the adaptive verifier catalogue. Only those
 five verifier widths share capture storage. Ordinary run-ahead retains
 its existing separate graph pool. The original private-pool catalogue
-stays active when the allowance is absent.
+stays active when the allowance is absent. The separate private 16-lane
+trial uses `TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB=840` to
+hold the incumbent KV and prompt budgets while verifying shared capture
+on all eight GPUs. Its native correctness, memory and throughput
+measurements are pending.
 
 A combined timing run requires independently qualified constituent
 profiles, low→high→low transitions in both decoding modes, exact

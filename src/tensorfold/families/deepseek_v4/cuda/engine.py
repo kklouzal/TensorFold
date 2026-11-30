@@ -80,12 +80,16 @@ SHARED_DRAFT_GRAPH_MIB = 552
 def _shared_draft_graph_allowance(value, *, serve, etp, slots, context, full_windows, draft, fixed_depth):
     if value is None:
         return None
-    if value != str(SHARED_DRAFT_GRAPH_MIB):
-        raise ValueError("this shared DSpark verifier profile requires the 552 MiB allowance")
-    if not (serve and etp == 4 and slots == MAX_STREAMS and context == 1_048_576
+    if not (serve and etp == 4 and slots in (16, MAX_STREAMS) and context == 1_048_576
             and full_windows and draft and fixed_depth is None):
-        raise ValueError("shared DSpark verifier funding requires adaptive ETP4 native 1M serving with 32 requested lanes")
-    return SHARED_DRAFT_GRAPH_MIB << 20
+        raise ValueError("shared DSpark verifier funding requires adaptive ETP4 native 1M serving "
+                         "with 16 or 32 requested lanes")
+    # The 16-lane experiment isolates capture sharing at the original private
+    # graph allowance. The 552 MiB profile also grows the target pool.
+    allowance_mib = len(DRAFT_SHAPES) * (DRAFT_GRAPH_BYTES >> 20) if slots == 16 else SHARED_DRAFT_GRAPH_MIB
+    if value != str(allowance_mib):
+        raise ValueError(f"this shared DSpark verifier profile requires the {allowance_mib} MiB allowance")
+    return allowance_mib << 20
 
 
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
@@ -598,8 +602,8 @@ class DS41Engine:
                                        windows=guaranteed_windows, **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
             if shared_allowance is not None:
-                if slots != MAX_STREAMS:
-                    raise ValueError("shared DSpark verifier funding requires all 32 lanes to fit")
+                if slots != funding["requested_lanes"]:
+                    raise ValueError("shared DSpark verifier funding requires every requested lane to fit")
                 funding["draft_graph_pool"] = "shared"
             self.streams, self.keep_slots = slots, keep_slots
             graph_keys, graph_bytes, pages = funding["graph_keys"], funding["graph_allowance_bytes"], funding["pool_pages"]

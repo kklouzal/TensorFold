@@ -14,7 +14,7 @@ from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 _RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False)
 
 
-@pytest.mark.parametrize("override", [{"slots": 16}, {"etp": 2}, {"context": 131072}, {"full_windows": False},
+@pytest.mark.parametrize("override", [{"slots": 15}, {"etp": 2}, {"context": 131072}, {"full_windows": False},
                                        {"fixed_depth": 3}, {"draft": False}, {"serve": False}])
 def test_shared_verifier_allowance_preserves_default_and_refuses_unqualified_shape(override):
     from tensorfold.families.deepseek_v4.cuda.engine import _shared_draft_graph_allowance
@@ -27,6 +27,16 @@ def test_shared_verifier_allowance_preserves_default_and_refuses_unqualified_sha
         _shared_draft_graph_allowance("552", **invalid)
     with pytest.raises(ValueError, match="552 MiB"):
         _shared_draft_graph_allowance("840", **profile)
+
+
+def test_shared_verifier_16_lane_trial_retains_the_incumbent_graph_budget():
+    from tensorfold.families.deepseek_v4.cuda.engine import _shared_draft_graph_allowance
+
+    profile = dict(serve=True, etp=4, slots=16, context=1_048_576, full_windows=True, draft=True, fixed_depth=None)
+    assert _shared_draft_graph_allowance(None, **profile) is None
+    assert _shared_draft_graph_allowance("840", **profile) == 840 << 20
+    with pytest.raises(ValueError, match="840 MiB"):
+        _shared_draft_graph_allowance("552", **profile)
 
 
 @pytest.mark.parametrize("shared", [False, True])
