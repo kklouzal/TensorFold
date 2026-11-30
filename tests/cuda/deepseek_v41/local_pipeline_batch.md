@@ -280,3 +280,20 @@ receipts include the minimum free bytes and fitted pool per stage.
 `--describe` reports the planned allocation without allocating CUDA
 memory. Actual startup fit and long-prefill scratch headroom are gates
 for the native workload. The witness does not reuse prompt prefixes.
+
+### Inspect HTTP output credit
+
+Run matched private HTTP visits with `--output-credit-diagnostic 1` and
+`--output-credit-diagnostic 2`. Both arms instrument the same scheduler
+and retain a one-token D0 emission per eligible request per command. The
+mailbox capacity limits pending tokens, including callback-inflight
+tokens. It does not change how many tokens a request may receive.
+
+On healthy shutdown, rank zero writes `output-credit.json` with counts
+of live, credit-granted and output-blocked decode lanes and widths of
+acknowledged continuation commands. One-token prompt completion counts
+as prefill. The verdict binds the receipt after all eight ranks retire.
+Compare the weighted continuation count with request `rounds`, including
+warmups. A credit refusal measures a planner observation and does not
+assign the wait to the HTTP client or establish its duration. Collect
+serving performance separately from this instrumented diagnosis.

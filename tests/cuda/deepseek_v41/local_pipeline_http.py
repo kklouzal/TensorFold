@@ -1,6 +1,7 @@
 """Private loopback HTTP witness for eight-rank DeepSeek D0 FIFO serving."""
 
 from argparse import ArgumentParser
+from collections import Counter
 from functools import partial
 import json
 import os
@@ -51,6 +52,81 @@ def planned_state(context, windows, stage):
     return state
 
 
+class OutputCreditTrace:
+    """Scheduler-worker counters. Read only after the worker and handlers drain."""
+
+    def __init__(self, capacity):
+        self.capacity = capacity
+        self.plans = Counter()
+        self.decode_steps = Counter()
+        self.no_runnable_plans = 0
+        self.last_plan = (0, 0, 0)
+
+    def observe_plan(self, streams, runnable):
+        live = granted = blocked = 0
+        for stream in streams:
+            if stream.done or stream.admission_status.phase != "active":
+                continue
+            live += 1
+            granted += bool(stream.production_budget)
+            blocked += stream.blocked_input == "output"
+        self.last_plan = (live, granted, blocked)
+        if live:
+            self.plans[self.last_plan] += 1
+            self.no_runnable_plans += not runnable
+
+    def observe_decode(self, width):
+        live, granted, blocked = self.last_plan
+        if width != granted or width > live:
+            raise RuntimeError("PP2 output credit and acknowledged decode batch differ")
+        self.decode_steps[live, width, blocked] += 1
+
+    def receipt(self):
+        def rows(counter):
+            return [{"live_decode": live, "granted_decode": granted, "output_blocked_decode": blocked,
+                     "count": count} for (live, granted, blocked), count in sorted(counter.items())]
+
+        return {"output_capacity_tokens": self.capacity, "credit_plans": rows(self.plans),
+                "no_runnable_plans": self.no_runnable_plans, "acknowledged_decode_steps": rows(self.decode_steps),
+                "acknowledged_decode_tokens": sum(width * count for (_, width, _), count in self.decode_steps.items())}
+
+
+def output_credit_observers(decoder, scheduler, trace):
+    from tensorfold.cleanup import finish, raise_failures
+
+    class CreditDecoder(decoder):
+        def _command(self, run, *args):
+            # A one-token final prefill also calls step. Only an already
+            # emitting lane represents a continuation.
+            decode = run == self.dispatch.step and bool(self._active[args[0][0].handle.slot].out)
+            result = super()._command(run, *args)
+            if decode:
+                try:
+                    trace.observe_decode(len(args[0]))
+                except BaseException as error:
+                    # Every peer may already have committed this frame.
+                    self._failure = error
+                    raise
+            return result
+
+    class CreditScheduler(scheduler):
+        def _production_plan(self, media):
+            leases, runnable = super()._production_plan(media)
+            try:
+                trace.observe_plan(self.decoder.streams.values(), runnable)
+            except BaseException as error:
+                self.decoder._failure = error
+                # The caller has not received these leases.
+                try:
+                    finish(tuple(lease.close for lease in leases))
+                except BaseException as cleanup:
+                    raise_failures(error, (cleanup,))
+                raise
+            return leases, runnable
+
+    return CreditDecoder, CreditScheduler
+
+
 class Engine:
     concurrent = True
     tp, pp, depth = 4, 2, 0
@@ -61,7 +137,7 @@ class Engine:
                 "expert_tensor_parallel_size": etp, "world_size": cls.tp * cls.pp}
 
     def __init__(self, dispatch, eos, etp, device_binding, *, one_native_window=False,
-                 leader_only_sampling=False, ordered_unfiltered_sampling=False):
+                 leader_only_sampling=False, ordered_unfiltered_sampling=False, output_credit_diagnostic=None):
         from tensorfold.cuda.scheduler import Scheduler
         from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
         from tensorfold.families.deepseek_v4.cuda.pipeline_scheduler import PipelineD0Decoder
@@ -80,13 +156,21 @@ class Engine:
                               "leader_only_sampling": leader_only_sampling}
         if ordered_unfiltered_sampling:
             self.capacity_plan["ordered_unfiltered_sampling"] = True
+        self.output_credit_trace = None
+        if output_credit_diagnostic is not None:
+            if type(output_credit_diagnostic) is not int or output_credit_diagnostic not in (1, 2):
+                raise ValueError("PP2 output credit diagnostic requires one or two tokens")
+            self.output_credit_trace = OutputCreditTrace(output_credit_diagnostic)
+            self.capacity_plan["output_credit_diagnostic"] = output_credit_diagnostic
+            PipelineD0Decoder, Scheduler = output_credit_observers(PipelineD0Decoder, Scheduler,
+                                                                   self.output_credit_trace)
         self.decoder = PipelineD0Decoder(dispatch, eos=eos, request_context=self.limit)
         # App queues raw vocabulary IDs in lists, with one list header per
         # request. Every funding extent is an even multiple of the page size.
         input_bytes = _SLOTS * sys.getsizeof([]) + sum(windows) * (calcsize("P") + sys.getsizeof(0))
         # App installs its exact RequestLimit before the worker accepts anything.
         self.scheduler = Scheduler(self.decoder, max_streams=_SLOTS, admission_policy="fifo",
-                                   max_waiting_input_bytes=input_bytes, output_queue_tokens=1,
+                                   max_waiting_input_bytes=input_bytes, output_queue_tokens=output_credit_diagnostic or 1,
                                    worker_prepare=device_binding)
 
     def generate(self, prompt, max_tokens, sampling, on_tokens, draft=False, stop_eos=True, *, progress=None):
@@ -164,6 +248,8 @@ def serve_rank(args, target, service, engine):
                                                  "leader_only_sampling": args.leader_only_sampling,
                                                  **({"ordered_unfiltered_sampling": True}
                                                     if args.ordered_unfiltered_sampling else {}),
+                                                 **({"output_credit_diagnostic": args.output_credit_diagnostic}
+                                                    if args.output_credit_diagnostic is not None else {}),
                                                  "lifetime_s": args.lifetime_s})
         serve(app, _HOST, args.http_port, server=server)
     except BaseException as error:
@@ -173,6 +259,10 @@ def serve_rank(args, target, service, engine):
         _close_serving(owned, primary)
     if not engine.decoder.stopped or engine.decoder.live() or not server.handlers_drained:
         raise RuntimeError("DeepSeek PP2 HTTP did not drain the handler and scheduler scopes before STOP")
+    if engine.output_credit_trace is not None:
+        receipt = args.out / "output-credit.json"
+        batch.publish(receipt, engine.output_credit_trace.receipt())
+        service["output_credit_sha256"] = actor.digest(receipt)
     service["stopped"] = True
 
 
@@ -232,8 +322,11 @@ def worker(rank, args, fence, namespace):
                 engine = Engine(dispatch, eos, args.etp, partial(torch.cuda.set_device, target.device),
                                 one_native_window=args.fund_one_native_window,
                                 leader_only_sampling=args.leader_only_sampling,
-                                ordered_unfiltered_sampling=args.ordered_unfiltered_sampling)
+                                ordered_unfiltered_sampling=args.ordered_unfiltered_sampling,
+                                output_credit_diagnostic=args.output_credit_diagnostic)
                 serve_rank(args, target, service, engine)
+                if args.output_credit_diagnostic is not None:
+                    report["output_credit_sha256"] = service["output_credit_sha256"]
             else:
                 dispatch.follow(wait_idle=True)
             if target.pool.owned or len(target.pool.free) != target.pool.pages:
@@ -298,6 +391,8 @@ def main():
                         help="use NCCL root gather for fixed-policy sampled rows")
     parser.add_argument("--ordered-unfiltered-sampling", action="store_true",
                         help="skip unused cutoff work while preserving the fixed-policy sampler order")
+    parser.add_argument("--output-credit-diagnostic", type=int, choices=(1, 2),
+                        help="trace decode widths and mailbox credit with the selected token capacity")
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
@@ -317,6 +412,8 @@ def main():
                 "host": _HOST, "prompt_tokens": actor.PROMPT_ROWS, "lifetime_s": args.lifetime_s,
                 "topology": Engine.topology(args.etp), "leader_only_sampling": args.leader_only_sampling,
                 **({"ordered_unfiltered_sampling": True} if args.ordered_unfiltered_sampling else {}),
+                **({"output_credit_diagnostic": args.output_credit_diagnostic}
+                   if args.output_credit_diagnostic is not None else {}),
                 "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids)} for lane in lanes]}
     if args.describe:
         print(json.dumps(manifest, sort_keys=True))
@@ -350,10 +447,17 @@ def main():
                    or r["model_config_sha256"] != manifest["model_config_sha256"]
                    or r["local_experts"] != 384 * args.etp // 4 for rank, r in enumerate(records))):
         raise RuntimeError("PP2 HTTP did not retire one complete eight-rank service")
-    batch.publish(args.out / "verdict.json", {"input_plan": manifest, "all_ranks_retired": True,
-                                              "startup_by_stage": startup,
-                                              "witness_sha256": actor.digest(Path(__file__)),
-                                              "actor_sha256": actor.digest(Path(actor.__file__))})
+    verdict = {"input_plan": manifest, "all_ranks_retired": True, "startup_by_stage": startup,
+               "witness_sha256": actor.digest(Path(__file__)), "actor_sha256": actor.digest(Path(actor.__file__))}
+    if args.output_credit_diagnostic is not None:
+        credit = args.out / "output-credit.json"
+        credit_sha = actor.digest(credit)
+        if (json.loads(credit.read_bytes())["output_capacity_tokens"] != args.output_credit_diagnostic
+                or records[0].get("output_credit_sha256") != credit_sha
+                or any("output_credit_sha256" in record for record in records[1:])):
+            raise RuntimeError("PP2 output credit receipt changed or has the wrong owner")
+        verdict["output_credit_sha256"] = credit_sha
+    batch.publish(args.out / "verdict.json", verdict)
 
 
 if __name__ == "__main__":

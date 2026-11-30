@@ -1,5 +1,6 @@
 """Use the real CUDA App with CPU-owned PipelineDispatch and no listener."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 from threading import Event
@@ -12,6 +13,7 @@ import local_pipeline_http as endpoint
 from tests.test_deepseek_v41_pipeline_dispatch import open_cohort
 from tests.test_deepseek_v41_serving import model_dir
 from tensorfold.cuda.streams import Stream
+from tensorfold.families.deepseek_v4.cuda.pipeline_decode import DecodeChoice
 from tensorfold.families.deepseek_v4.cuda.pipeline_dispatch import PipelineCapacity, PipelineSlot
 from tensorfold.server.errors import RequestError
 from tensorfold.server.stats import snapshot
@@ -175,15 +177,106 @@ def test_abort_needs_released_handler_and_worker_scopes():
     assert endpoint.can_abort(state) and endpoint.can_abort({})
 
 
+@pytest.mark.parametrize("capacity", [1, 2])
+def test_output_credit_diagnostic_counts_only_acknowledged_continuations(monkeypatch, model_dir, capacity):
+    class Dispatch:
+        capacity = PipelineCapacity(32, 4352, 1_048_576, 8192, 129280)
+
+        def __init__(self):
+            self.steps = 0
+
+        def attach(self, slot, requested):
+            assert requested == 4
+            return PipelineSlot(slot, 1)
+
+        def step(self, inputs):
+            (row,) = inputs
+            assert len(row.ids) == 1
+            self.steps += 1
+            return (DecodeChoice(8 + self.steps, 1.0),)
+
+        def detach(self, _slot):
+            pass
+
+        def stop(self):
+            pass
+
+    dispatch = Dispatch()
+    engine = endpoint.Engine(dispatch, (), 4, lambda: None, output_credit_diagnostic=capacity)
+    app = endpoint.make_app(engine, model_dir)
+    assert snapshot(app)["capacity_plan"]["output_credit_diagnostic"] == capacity
+    entered, blocked, release = Event(), Event(), Event()
+    recovered = []
+    trace = engine.output_credit_trace
+    observe = trace.observe_plan
+
+    def record(streams, runnable):
+        observe(streams, runnable)
+        if trace.last_plan == (1, 0, 1):
+            blocked.set()
+
+    def receive(ids):
+        if ids:
+            recovered.extend(ids)
+            if recovered == [9]:
+                entered.set()
+                assert release.wait(5)
+        return False
+
+    monkeypatch.setattr(trace, "observe_plan", record)
+    with ThreadPoolExecutor(max_workers=1) as callers:
+        engine.scheduler.start()
+        try:
+            reply = callers.submit(engine.scheduler.submit, [8], 3, None, False, receive)
+            try:
+                assert entered.wait(5) and blocked.wait(5)
+                assert dispatch.steps == capacity
+            finally:
+                release.set()
+            status = reply.result(timeout=5)
+        finally:
+            engine.close()
+    assert recovered == [9, 10, 11]
+    assert status["output_ownership"]["production_capacity_tokens"] == capacity
+    receipt = trace.receipt()
+    assert receipt["acknowledged_decode_tokens"] == 2
+    assert receipt["no_runnable_plans"] > 0
+    assert receipt["acknowledged_decode_steps"] == [
+        {"live_decode": 1, "granted_decode": 1, "output_blocked_decode": 0, "count": 2}]
+
+
+def test_credit_observer_failure_retires_credit_and_poisons_decoder():
+    error = RuntimeError("cannot preserve profile")
+    closed = []
+
+    def fail(*_args):
+        raise error
+
+    class Scheduler:
+        def __init__(self):
+            self.decoder = SimpleNamespace(streams={})
+
+        def _production_plan(self, _media):
+            return [SimpleNamespace(close=lambda: closed.append(1))], True
+
+    trace = SimpleNamespace(observe_plan=fail)
+    _, traced_scheduler = endpoint.output_credit_observers(object, Scheduler, trace)
+    scheduler = traced_scheduler()
+    with pytest.raises(RuntimeError, match="cannot preserve profile") as failure:
+        scheduler._production_plan({})
+    assert failure.value is error and scheduler.decoder._failure is error and closed == [1]
+
+
 def test_prelisten_check_refuses_a_missing_eager_follower():
     dispatch = SimpleNamespace(_pipes=SimpleNamespace(piped=lambda: frozenset(range(1, 7))))
     with pytest.raises(RuntimeError, match="all seven"):
         endpoint.require_followers(dispatch)
 
 
-@pytest.mark.parametrize("requested, expected, native", [(None, 900, False), (3600, 3600, False), (3601, None, False),
-                                                         (3600, 3600, True)])
-def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected, native):
+@pytest.mark.parametrize("requested, expected, native, credit", [
+    (None, 900, False, None), (3600, 3600, False, None), (3601, None, False, None),
+    (3600, 3600, True, 2)])
+def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected, native, credit):
     def cell(args):
         assert (args.mode, args.concurrency, args.repeat) == ("sampled", 32, 0)
         return [endpoint.batch.Lane(str(i), (i,) * 8192, 37 + i) for i in range(32)], {"tokenizer_sha256": "tok"}
@@ -197,6 +290,8 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
         argv += ["--lifetime-s", str(requested), "--leader-only-sampling", "--ordered-unfiltered-sampling"]
     if native:
         argv += ["--fund-one-native-window"]
+    if credit is not None:
+        argv += ["--output-credit-diagnostic", str(credit)]
     monkeypatch.setattr(sys, "argv", argv)
     if expected is None:
         with pytest.raises(SystemExit) as error:
@@ -213,3 +308,4 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
     assert output["lifetime_s"] == expected and output["topology"] == endpoint.Engine.topology(4)
     assert output["leader_only_sampling"] is (requested is not None)
     assert output.get("ordered_unfiltered_sampling", False) is (requested is not None)
+    assert output.get("output_credit_diagnostic") == credit
