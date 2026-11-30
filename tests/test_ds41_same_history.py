@@ -24,10 +24,13 @@ class SameHistoryTests(unittest.TestCase):
                     probe.pivot(stream)
 
     def test_state_capture_requires_exact_role_frame_and_current_cuda_observation(self):
-        engine = SimpleNamespace(w=SimpleNamespace(embed_first=16_160))
+        engine = SimpleNamespace(rank=0, w=SimpleNamespace(embed_first=16_160))
         probe = same_history.SameHistory("serial")
         shape = SimpleNamespace(local=[object()], staged={(0, 0): 41400}, next_ids=[26740])
         with patch.object(same_history_state, "capture_state") as state:
+            with self.assertRaisesRegex(ValueError, "unexpected target ownership"):
+                probe.before_forward(engine, [(0, 8223, 1)], [343], serial=True, sampled=True)
+            probe.pivoted = True
             with self.assertRaisesRegex(ValueError, "sealed sampled anchor"):
                 probe.before_forward(engine, [(0, 8223, 1)], [1], serial=True, sampled=True)
             probe.before_forward(engine, [(0, 8223, 1)], [343], serial=True, sampled=True)
@@ -40,3 +43,28 @@ class SameHistoryTests(unittest.TestCase):
                                            choice=26740, slot=0)
         with self.assertRaisesRegex(ValueError, "actual isolated keyed replay"):
             probe.observe_serial(engine, [(0, 8225, 1)], shape, compact=True, full=False, sampled=True)
+        with patch.object(same_history_state, "capture_state") as state:
+            with self.assertRaisesRegex(ValueError, "sealed next input"):
+                probe.after_serial_prefix(engine, [(1, 8226, 1)], None)
+            with self.assertRaisesRegex(ValueError, "sealed next input"):
+                probe.after_serial_prefix(engine, [(0, 8226, 1)], [0])
+            probe.after_serial_prefix(engine, [(0, 8226, 1)], None)
+            with self.assertRaisesRegex(ValueError, "prior anchor capture"):
+                probe.after_serial_prefix(engine, [(0, 8226, 1)], None)
+            state.assert_called_once_with(engine, 0, "serial", frontier=8226)
+
+    def test_grouped_commit_captures_only_exact_settled_slot_and_frame(self):
+        engine = SimpleNamespace(rank=1)
+        probe = same_history.SameHistory("grouped")
+        with patch.object(same_history_state, "capture_state") as state:
+            with self.assertRaisesRegex(ValueError, "exact three-row commit"):
+                probe.after_grouped_commit(engine, 0, ((0, 3),))
+            probe.before_forward(engine, ((0, 8223, 343),), (), serial=False, sampled=True)
+            for sequence, rows in ((1, ((0, 3),)), (0, ((1, 3),)), (0, ((0, 2),))):
+                with self.assertRaisesRegex(ValueError, "exact three-row commit"):
+                    probe.after_grouped_commit(engine, sequence, rows)
+            probe.after_grouped_commit(engine, 0, ((0, 3),))
+            with self.assertRaisesRegex(ValueError, "prior anchor capture"):
+                probe.after_grouped_commit(engine, 0, ((0, 3),))
+            self.assertEqual(state.call_count, 2)
+            state.assert_called_with(engine, 0, "grouped", frontier=8226)
