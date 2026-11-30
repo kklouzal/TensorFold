@@ -106,6 +106,7 @@ class Step:
     expert_sample: torch.Tensor | None = None  # device scalar: 0 off, 1 prefill, 2 decode
     expert_prefill_phase: int | None = None   # eager sampled phase for sequence/vision routing (0 prefill, 1 decode)
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
+    staged_d7_suffix: bool = False             # private two-row prepared verifier: four-row index query projection
 
 
 def window_ring_bytes(rotorquant: bool) -> int:
@@ -384,6 +385,9 @@ class Target:
         if shared_decode and tokens < 4:
             operand = qr.expand(4, -1) if shared_singleton else torch.cat((qr, qr[:4 - tokens]))
             query = self._linear(operand, ly.idx_wq_b)[:tokens]
+        elif tokens == 2 and getattr(step, "staged_d7_suffix", False):
+            # Match the grouped query reduction without adding speculative target rows.
+            query = self._linear(torch.cat((qr, qr)), ly.idx_wq_b)[:tokens]
         else:
             query = self._linear(qr, ly.idx_wq_b)
         query = query.view(tokens, -1, 128)
