@@ -95,6 +95,12 @@ class SpecShape:
         self.taps = torch.empty((tokens, len(DRAFT_TAP_LAYERS) * target.g.hidden), dtype=torch.float16, device=device)
         self.empty_drafts = torch.empty((bucket, 0), dtype=torch.int64, device=device)
         self.compact = torch.empty((engine.world, tokens, 3), dtype=torch.float32, device=device)
+        probe = getattr(engine, "_same_history", None)
+        self._fixed_proposals = None
+        if probe is not None and probe.role == "grouped" and (bucket, depth) == (1, 7):
+            from .same_history import PROPOSALS
+
+            self._fixed_proposals = torch.tensor([PROPOSALS], dtype=torch.int64, device=device)
         self.step = Step(
             ids=torch.empty(tokens, dtype=torch.int64, device=device),
             positions=torch.empty(tokens, dtype=torch.int64, device=device),
@@ -169,8 +175,11 @@ class SpecShape:
         step.req_slot[:self.bucket].copy_(slots)
         step.valid.copy_((slots != self.scratch).repeat_interleave(self.rows))
         if self.depth:
-            drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
-                                     noise=(self._staged[5], self._staged[6].view(torch.float64)))
+            if self._fixed_proposals is None:
+                drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
+                                         noise=(self._staged[5], self._staged[6].view(torch.float64)))
+            else:
+                drafts = self._fixed_proposals
             step.ids.copy_(torch.cat((anchors[:, None], drafts), 1).reshape(-1))
         else:
             drafts = self.empty_drafts

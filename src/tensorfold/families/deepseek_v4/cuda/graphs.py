@@ -243,6 +243,9 @@ class DecodeGraphs:
             policy = sampler.words(sample, n)
             tokens = sampler.sample(shape.local[:n], packet[:, :n, 0].max(0).values, shape.staged[1, :n] + 1, policy)
             shape.next_ids[:n] = torch.where(policy[:, 1] != 0, tokens, shape.next_ids[:n])
+        probe = getattr(self.e, "_same_history", None)
+        if probe is not None:
+            probe.observe_serial(self.e, entries, shape, compact=compact, full=full, sampled=sample is not None)
         rows = self.e.coll.gather(shape.local[:n]) if full else None
         if self.e.rank != 0:
             return None
