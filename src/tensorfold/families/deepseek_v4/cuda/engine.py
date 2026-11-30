@@ -1587,8 +1587,9 @@ class DS41Engine:
         persist, decoder = getattr(self, "_kv_persist", None), getattr(self, "decoder", None)   # a partial startup
         if persist is None or decoder is None:
             return False
+        witness = getattr(self, "_staged_verify_witness", None)
         if (decoder.broken is not None or self.pipes.broken or decoder.inflight is not None
-                or decoder.split is not None):
+                or decoder.split is not None or (witness is not None and witness.pending)):
             print("[tensorfold] DeepSeek-V4.1 SM70: KV image not persisted (the decoder is not idle)", flush=True)
             return False
         started = time.perf_counter()
@@ -1641,7 +1642,9 @@ class DS41Engine:
         def stop():
             nonlocal stopped
             verifier = getattr(self, "_draft_verify", None)
-            if verifier is not None and verifier.pending is not None:
+            witness = getattr(self, "_staged_verify_witness", None)
+            if (verifier is not None and verifier.pending is not None
+                    or witness is not None and witness.pending):
                 raise RuntimeError("cannot stop DeepSeek DSpark with an unsettled verification")
             self.pipes.send(_HEAD.pack(OP_STOP, 0, 0, 0, 0))
             stopped = True
