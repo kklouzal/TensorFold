@@ -83,6 +83,7 @@ H64_128K_GRAPH_KEYS = (
 H64_128K_GRAPH_BYTES = 1536 << 20
 TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the Decoder's group plans and costs
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
+TRACE_VERIFY_ROWS = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_VERIFY_ROW_TRACE")
 
 
 def _experiment_draft_bypass_width():
@@ -263,6 +264,15 @@ class DS41Engine:
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
+        trace_mode = 0
+        if TRACE_VERIFY_ROWS is not None:
+            # Preserve collective participation even if the local opt-in is invalid.
+            trace_mode = 1 if (
+                TRACE_VERIFY_ROWS == "1" and serve and rotorquant and full_windows_auto
+                and self.context == 1_048_576 and etp == 4 and slots == 16 and guaranteed_windows == 1
+                and vision and self.vocab == 129_280 and dspark_fixed_depth is None and draft_block in (5, 7)
+                and (rank != 0 or draft_bypass_width == 8)
+            ) else 2
         if rank == 0:              # metadata errors fail before the weights load
             from tensorfold.token_metadata import resolve_eos
             self.eos = resolve_eos(model_dir, g.eos, vocab_size=self.vocab)
@@ -283,7 +293,7 @@ class DS41Engine:
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
-                    | (int(vision) << 6))
+                    | (int(vision) << 6) | (trace_mode << 7))
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, draft_block or 0]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
@@ -292,6 +302,12 @@ class DS41Engine:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window and vision modes, "
                                  "draft block size and depth, ETP degree, expert placement and experimental math")
             del local, agreed
+        if trace_mode == 2:
+            raise ValueError("verify-row trace requires the private 16-lane native W8 D5/D7 ETP4 profile")
+        if trace_mode == 1:
+            from .verify_row_trace import VerifyRowTrace
+
+            self._verify_row_trace = VerifyRowTrace(rank, self.vocab, draft_block)
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -1158,6 +1174,8 @@ class DS41Engine:
                                                            for i, row in enumerate(rows)))
             if d:
                 output = self._sample_draft_rows(output, rows, d, ids[count * width:], verifier.depth_for(count) + 1)
+            if TRACE_VERIFY_ROWS is not None:
+                self._verify_row_trace.shards(sequence, count, c, d, rows, output.local_logits, self.w.embed_first)
             if c:
                 width = verifier.depth_for(count) + 1
                 if c == (1 << count) - 1:
@@ -2452,6 +2470,11 @@ class FixedDraftDecoder(Decoder):
                    if not device[i] and (not idle[i] or sampled_draftable(s.sampling)))
         sampled = sum(1 << i for i in range(count) if device[i])
         words = [w for s, on in zip(live, device) if on for w in row_words(s.sampling)]
+        if TRACE_VERIFY_ROWS is not None:
+            if count != 1 or self.live() != 1 or full:
+                raise ValueError("verify-row trace accepts only the isolated frozen C1 request")
+            trace_mode = "sampled" if sampled else "greedy"
+            e._verify_row_trace.check_request(trace_mode, live[0], entries[0][1])
         output = e.announce(OP_DRAFT_VERIFY_BATCH, sequence, count, full, sampled,
                             ids=[*(value for entry in entries for value in entry), *words])
         choices = greedy_tokens(output.compact[:, :count * width].cpu(), count * width)
@@ -2515,6 +2538,11 @@ class FixedDraftDecoder(Decoder):
                     s.accepted += 1
                 s.counted(width)
                 s.take(chosen, self._ends(s))
+            if TRACE_VERIFY_ROWS is not None:
+                # Only one lane is admitted, so rows is the exact native choice packet used by decide above.
+                slot, at, anchor = entries[0]
+                e._verify_row_trace.decision(sequence, trace_mode, slot, at, anchor, drafts, rows, chosen or (),
+                                             s.out[-len(chosen):] if chosen else ())
             if s.done:
                 finished.append(s)
         return finished
