@@ -232,6 +232,10 @@ class Target:
         dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
         return self.c.exact_sum_half(rows)
 
+    def _d7_ordered_verify(self, step):
+        return (step is not None and step.spec is not None and getattr(self, "shared_d7_attention", False)
+                and step.ids.numel() == 12)
+
     # ---- attention (patch 87 attention_forward)
     def attention(self, ly, x, step: Step, table, shared, shard=None):
         from .kernels import quant_rope as qr_ops
@@ -340,6 +344,8 @@ class Target:
         partial = self._linear(projected, ly.wo_b)
         if shard is not None:
             return self.c.scatter_sum(shard.padded(partial), shard)
+        if self._d7_ordered_verify(step):
+            return self.c.sum(partial, d7_verify=True)
         return self.c.sum(partial)
 
     def _compress(self, ly, x, step):
@@ -541,7 +547,10 @@ class Target:
             total = out if padded_rows is not None else shard.padded(out)
             total[:shard.tokens] += self._linear(hidden, ly.sh_down)
             return self.c.scatter_sum(total, shard)
-        return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
+        partial = add_halves(out, self._linear(hidden, ly.sh_down))
+        if self._d7_ordered_verify(step):
+            return self.c.sum(partial, torch.float16, d7_verify=True)
+        return self.c.sum(partial, torch.float16)
 
     # ---- Engram
     def engram_layer(self, ly, hidden, hashes, valid, shard=None):
@@ -647,7 +656,8 @@ class Target:
                     (step.num_reqs == 1 and step.ids.numel() == 8)):
                 hc_mixes = partial(hc_mixes, serial_rows=True)
         moe_step = step if step is not None and (
-            step.round_w576_routed is not None or getattr(self, "expert_usage", None) is not None) else None
+            step.round_w576_routed is not None or getattr(self, "expert_usage", None) is not None
+            or self._d7_ordered_verify(step)) else None
         # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]

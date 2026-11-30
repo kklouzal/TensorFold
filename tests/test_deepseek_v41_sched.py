@@ -192,17 +192,40 @@ def test_target_d7_verification_uses_serial_mhc_rows(monkeypatch, tokens, reques
     target, _ = _fake_target(monkeypatch, layers=1)
     target.shared_d7_attention = shared_d7
     original = mhc.hc_mixes
-    options = []
+    original_moe = target.moe
+    options, moe_steps = [], []
 
     def mixes(*args, **kwargs):
         options.append(kwargs)
         return original(*args)
 
+    def moe(*args, step=None):
+        moe_steps.append(step)
+        return original_moe(*args)
+
     monkeypatch.setattr(mhc, "hc_mixes", mixes)
+    target.moe = moe
     step = SimpleNamespace(ids=torch.zeros(tokens, dtype=torch.int64), num_reqs=requests,
                            spec=object() if speculative else None, round_w576_routed=None)
     _run(target, [target.units], step=step)
     assert options == ([{"serial_rows": True}] if serial else [{}])
+    assert moe_steps == [step if tokens == 12 and speculative and shared_d7 else None]
+
+
+def test_d7_twelve_row_verify_retains_small_rank_order():
+    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+
+    admitted = SimpleNamespace(reduce_lines=lambda rows, dims: 1 if rows <= 12 and dims == 5120 else 0)
+    world = SimpleNamespace(small_gather=admitted, small_gather_bytes=5120 * 4)
+    collectives = Collectives(world)
+    collectives.reduce = True
+    assert collectives.path(11 * 5120, 5120) == "ll"
+    assert collectives.path(12 * 5120, 5120) == "nccl"
+    assert collectives.path(12 * 5120, 5120, d7_verify=True) == "ll"
+    assert collectives.path(12 * 5120, 2560, d7_verify=True) == "nccl"
+    assert collectives.path(13 * 5120, 5120, d7_verify=True) == "nccl"
+    admitted.reduce_lines = lambda rows, dims: 1 if rows < 12 and dims == 5120 else 0
+    assert collectives.path(12 * 5120, 5120, d7_verify=True) == "nccl"
 
 
 def test_marks_time_each_unit(monkeypatch):

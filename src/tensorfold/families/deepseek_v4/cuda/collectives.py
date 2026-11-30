@@ -14,6 +14,9 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
   from 13 x 5120 or 1 x 65536 NCCL is as fast or faster);
 - larger (prompt rows, wide decode indexer scores): the NCCL FP32 all-reduce in place, rounded once.
 
+The twelve-row H64 D7 verifier can use the rank-ordered row reduction beyond the
+ordinary cutoff to match its narrower target-only decode batches.
+
 The gather and LL paths give bitwise the same FP16 values: every partial in rank order (rank 0 first, FP32 adds)
 rounded once to FP16 (round to nearest even), identical on every rank; the NCCL path's sum order is NCCL's own (the
 same bytes on every rank). The rank-ordered bulk row all-reduce was slower than NCCL at every measured DS41 shape
@@ -79,12 +82,14 @@ class Collectives:
         comm._check(self._nccl_all_reduce(tensor.data_ptr(), tensor.data_ptr(), tensor.numel(),
                                           _NCCL_TYPES[tensor.dtype], _NCCL_SUM, comm.comm, stream))
 
-    def path(self, n: int, dims: int) -> str:
+    def path(self, n: int, dims: int, *, d7_verify: bool = False) -> str:
         """The collective an FP16-rounded sum of ``n`` FP32 elements per rank ([n / dims, dims]) takes:
         gather, ll or nccl (module docstring)."""
         if self.small and n <= GATHER_MAX and n * 4 <= self.world.small_gather_bytes:
             return "gather"
-        if self.reduce and n <= LL_MAX and self.world.small_gather.reduce_lines(n // dims, dims) > 0:
+        # A twelve-row D7 verifier must keep the ordinary decoder's rank order.
+        ordered_d7 = d7_verify and dims == 5120 and n == 12 * dims
+        if self.reduce and (n <= LL_MAX or ordered_d7) and self.world.small_gather.reduce_lines(n // dims, dims) > 0:
             return "ll"
         return "nccl"
 
@@ -99,12 +104,12 @@ class Collectives:
             raise RuntimeError(f"the small row all-reduce refused [{rows}, {dims}] after admitting it")
         return recv
 
-    def sum(self, partial: torch.Tensor, dtype=None) -> torch.Tensor:
+    def sum(self, partial: torch.Tensor, dtype=None, *, d7_verify: bool = False) -> torch.Tensor:
         """8-rank sum of [rows, dims] partials, accumulated in FP32 and rounded once to ``dtype`` (default: the
         partial's); FP16 results take the path ``path`` selects."""
         dtype = dtype or partial.dtype
         if dtype == torch.float16:
-            path = self.path(partial.numel(), partial.shape[-1])
+            path = self.path(partial.numel(), partial.shape[-1], d7_verify=d7_verify)
             if path != "nccl":
                 return self._reduce_half(partial.float().contiguous().view(-1, partial.shape[-1]), path)
         total = partial.float().contiguous()
