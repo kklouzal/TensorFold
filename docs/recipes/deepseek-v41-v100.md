@@ -720,14 +720,16 @@ The private W8 and shared verifier combination uses the existing
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=8` together with
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB=552`.
 The allowance is limited to native-1M RotorQuant Q4 ETP4 serving with
-all 32 lanes funded and the adaptive verifier catalogue. Only those
+the adaptive verifier catalogue and all requested lanes funded. It accepts
+32 lanes or the separately staged 16-lane profile. Only those
 five verifier widths share capture storage. Ordinary run-ahead retains
 its existing separate graph pool. The original private-pool catalogue
 stays active when the allowance is absent. The separate private 16-lane
 trial uses `TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB=840` to
 hold the incumbent KV and prompt budgets while verifying shared capture
-on all eight GPUs. Its native correctness, memory and throughput
-measurements are pending.
+on all eight GPUs. The private 16-lane `552` setting gives the saved
+capture budget to the target KV pool and retains the same prompt reserve.
+Its resized fit still requires native mixed-load and boundary qualification.
 
 A combined timing run requires independently qualified constituent
 profiles, low→high→low transitions in both decoding modes, exact

@@ -29,14 +29,15 @@ def test_shared_verifier_allowance_preserves_default_and_refuses_unqualified_sha
         _shared_draft_graph_allowance("840", **profile)
 
 
-def test_shared_verifier_16_lane_trial_retains_the_incumbent_graph_budget():
+def test_shared_verifier_16_lane_trial_accepts_only_parity_and_resized_budgets():
     from tensorfold.families.deepseek_v4.cuda.engine import _shared_draft_graph_allowance
 
     profile = dict(serve=True, etp=4, slots=16, context=1_048_576, full_windows=True, draft=True, fixed_depth=None)
     assert _shared_draft_graph_allowance(None, **profile) is None
     assert _shared_draft_graph_allowance("840", **profile) == 840 << 20
-    with pytest.raises(ValueError, match="840 MiB"):
-        _shared_draft_graph_allowance("552", **profile)
+    assert _shared_draft_graph_allowance("552", **profile) == 552 << 20
+    with pytest.raises(ValueError, match="552 or 840 MiB"):
+        _shared_draft_graph_allowance("551", **profile)
 
 
 @pytest.mark.parametrize("shared", [False, True])

@@ -93,24 +93,28 @@ def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets(
         draft_plan(exact - 1)
 
 
-def test_shared_verifier_funds_extra_pages_at_unchanged_prompt_and_ordinary_graph_reserve():
+@pytest.mark.parametrize("lanes,draft_state_bytes,private_pages,shared_pages",
+                         [(16, 32_900_792, 114_443, 119_994), (32, 64_804_280, 111_187, 116_738)])
+def test_shared_verifier_funds_extra_pages_at_unchanged_prompt_and_ordinary_graph_reserve(
+        lanes, draft_state_bytes, private_pages, shared_pages):
     from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_SHAPES, _shared_draft_graph_allowance
     from tensorfold.families.deepseek_v4.cuda.prefix import full_window_plan
 
     target = _target(slots=2, pages=1, layers=40, rotorquant=True)
     layout = target.pool.layout
     ring_bytes = sum(ring[0].nbytes for ring in target.pool.rings)
-    shared = _shared_draft_graph_allowance("552", serve=True, etp=4, slots=32, context=1_048_576,
+    shared = _shared_draft_graph_allowance("552", serve=True, etp=4, slots=lanes, context=1_048_576,
                                           full_windows=True, draft=True, fixed_depth=None)
 
     def plan(allowance):
-        return full_window_plan(11_245_453_312, 1_048_576, 32, None, layout, ring_bytes, len(target.c2),
+        return full_window_plan(11_245_453_312, 1_048_576, lanes, None, layout, ring_bytes, len(target.c2),
                                 prompt_reserve=3 << 30, graph_fixed=128 << 20, graph_each=16 << 20,
-                                draft_graph_bytes=allowance, draft_state_bytes=lambda slots: 64_804_280,
+                                draft_graph_bytes=allowance, draft_state_bytes=lambda slots: draft_state_bytes,
                                 min_lanes=len(DRAFT_SHAPES), windows=1)
 
     stock, composed = plan(len(DRAFT_SHAPES) * DRAFT_GRAPH_BYTES), plan(shared)
-    assert (stock["funded_lanes"], stock["guaranteed_windows"]) == (32, 1)
+    assert (stock["funded_lanes"], stock["guaranteed_windows"]) == (lanes, 1)
+    assert (stock["pool_pages"], composed["pool_pages"]) == (private_pages, shared_pages)
     assert composed["pool_pages"] - stock["pool_pages"] == (288 << 20) // layout.page_bytes == 5551
     for key in stock.keys() - {"pool_pages", "draft_graph_allowance_bytes"}:
         assert composed[key] == stock[key]

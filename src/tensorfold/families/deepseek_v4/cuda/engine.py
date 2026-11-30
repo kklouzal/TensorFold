@@ -84,12 +84,16 @@ def _shared_draft_graph_allowance(value, *, serve, etp, slots, context, full_win
             and full_windows and draft and fixed_depth is None):
         raise ValueError("shared DSpark verifier funding requires adaptive ETP4 native 1M serving "
                          "with 16 or 32 requested lanes")
-    # The 16-lane experiment isolates capture sharing at the original private
-    # graph allowance. The 552 MiB profile also grows the target pool.
-    allowance_mib = len(DRAFT_SHAPES) * (DRAFT_GRAPH_BYTES >> 20) if slots == 16 else SHARED_DRAFT_GRAPH_MIB
-    if value != str(allowance_mib):
-        raise ValueError(f"this shared DSpark verifier profile requires the {allowance_mib} MiB allowance")
-    return allowance_mib << 20
+    # Keep the original allowance available for 16-lane parity tests.
+    # At 552 MiB the planner assigns the saved capture budget to the target pool.
+    allowances = (SHARED_DRAFT_GRAPH_MIB,)
+    if slots == 16:
+        allowances += (len(DRAFT_SHAPES) * (DRAFT_GRAPH_BYTES >> 20),)
+    for allowance_mib in allowances:
+        if value == str(allowance_mib):
+            return allowance_mib << 20
+    choices = " or ".join(map(str, allowances))
+    raise ValueError(f"this shared DSpark verifier profile requires the {choices} MiB allowance")
 
 
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
