@@ -126,6 +126,33 @@ def test_fused_rotor_window_matches_explicit_decode_on_replay():
         fused((query, positions, step, req_slot, packed_ring, window, sink), kw)
 
 
+@pytest.mark.parametrize("d7", [False, True])
+def test_h64_singleton_window_selects_grouped_kernel_for_configured_d7(d7, monkeypatch):
+    from tensorfold.cuda.sm70 import ds41_sparse_attention
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    values, _ = build([(8191, 1)], compressed=False, seed=861)
+    query, positions, step, slots, ring, window, sink = values
+    step.positions, step.req_slot, step.single_token_slots, step.spec = positions, slots, True, None
+    packed_ring, _ = encode_rotor_rows(ring)
+    packed_window, _ = encode_rotor_rows(window)
+    operands = query, positions, step, slots, packed_ring, packed_window, sink
+    expected = (fused if d7 else reference)(operands, {})
+    target = Target.__new__(Target)
+    target.shared_d7_window = d7
+    observed = []
+    attend = ds41_sparse_attention.attend
+
+    def record(*args, **options):
+        observed.append(options["decode_window"])
+        return attend(*args, **options)
+
+    monkeypatch.setattr(ds41_sparse_attention, "attend", record)
+    actual = target._attend(query, step, packed_ring, packed_window, sink)
+    assert observed == ([False] if d7 else [])
+    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+
+
 @pytest.mark.parametrize("source", [2, 20])
 def test_fused_rotor_paged_latent_matches_single_selected_key(source):
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout

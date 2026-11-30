@@ -158,7 +158,7 @@ class Pool:
 # ------------------------------------------------------------------------------------------------ the model
 class Target:
     def __init__(self, w: Weights, comm: Collectives, *, slots: int, pages: int, max_tokens: int, context: int,
-                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False):
+                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False, shared_d7_window=False):
         from .kernels import quant_rope, mu_state
         self.w, self.c, self.g = w, comm, w.geometry
         self.device = device
@@ -169,6 +169,7 @@ class Target:
         self.index_context = context
         self.max_tokens = max_tokens
         self.fp32_sp = fp32_sp
+        self.shared_d7_window = shared_d7_window
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
         if layout.rotorquant:
@@ -409,7 +410,11 @@ class Target:
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
-        if query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
+        # The grouped D7 target already uses the fused path in the window-only layers.
+        # Its H64 kernel has the same per-row attention reduction at widths one and eight.
+        singleton_window = (cache is None and query.shape[0] == 1 and ring.dtype == torch.uint8
+                            and getattr(self, "shared_d7_window", False) and step.single_token_slots and step.spec is None)
+        if singleton_window or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
             # Reusing decoded rows pays off with compressed attention, and resumed chunks need more rows
