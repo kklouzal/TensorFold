@@ -370,13 +370,17 @@ class Target:
         from .kernels.rope_qdq import rope_qdq
         from .weights import WORLD
         tokens = x.shape[0]
-        query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
+        shared_singleton = (tokens == 1 and getattr(self, "shared_d7_attention", False)
+                            and step.single_token_slots and step.spec is None)
+        # The four-row projection matches the verifier's FP16 query reduction.
+        query = self._linear(qr.expand(4, -1) if shared_singleton else qr, ly.idx_wq_b)
+        if shared_singleton:
+            query = query[:1]
+        query = query.view(tokens, -1, 128)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
-        paired_weights = (tokens == 1 and getattr(self, "shared_d7_attention", False)
-                          and step.single_token_slots and step.spec is None)
         # Index weights feed a hard top-512 decision, which is sensitive to a change of FP16 GEMM reduction.
-        weights = self._linear(x.expand(2, -1) if paired_weights else x, ly.idx_proj)
-        if paired_weights:
+        weights = self._linear(x.expand(2, -1) if shared_singleton else x, ly.idx_proj)
+        if shared_singleton:
             weights = weights[:1]
         weights = weights * (1.0 / 64.0)
         width = self.index_context // ly.ratio
