@@ -26,6 +26,54 @@ def _target(slots=4, pages=64, layers=3, *, rotorquant=False):
     return SimpleNamespace(pool=pool, c2=c2, hash_state=SimpleNamespace(history=history))
 
 
+def test_page_intervals_preserve_order_and_borrowed_grants():
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    pool = _target(pages=6).pool
+    first = pool.attach(0, 2 * BLOCK)
+    assert first == [0, 1]
+    assert pool.attach(("snap", 1), 2 * BLOCK) == [2, 3]
+    assert pool.attach(0, 3 * BLOCK) is first
+    assert first == [0, 1, 4]
+    pool.detach(("snap", 1))
+    assert pool.attach(0, 4 * BLOCK) is first
+    assert first == [0, 1, 4, 2]
+    with pytest.raises(MemoryError, match="3 more pages needed, 2 free"):
+        pool.attach(0, 7 * BLOCK)
+    assert first == [0, 1, 4, 2]
+    pool.detach(0)
+    pool.detach(0)
+    assert pool.attach(2, 6 * BLOCK) == list(range(6))
+
+
+def test_page_intervals_leave_grants_intact_on_failed_host_growth_and_retirement(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK, _FreePages
+
+    class FailedGrow(list):
+        def extend(self, values):
+            raise MemoryError("cannot resize borrowed grant")
+
+    def failed_release(*args):
+        raise MemoryError("cannot prepare returned extents")
+
+    pool = _target(pages=6).pool
+    grant = FailedGrow(pool.attach(0, 2 * BLOCK))
+    pool.owned[0] = grant
+    with pytest.raises(MemoryError, match="cannot resize"):
+        pool.attach(0, 4 * BLOCK)
+    assert pool.owned[0] is grant and grant == [0, 1]
+    assert len(pool.free) == 4
+    with monkeypatch.context() as fail:
+        fail.setattr(_FreePages, "release", failed_release)
+        with pytest.raises(MemoryError, match="cannot prepare"):
+            pool.detach(0)
+        assert pool.owned[0] is grant and len(pool.free) == 4
+    assert pool.attach(1, 4 * BLOCK) == [2, 3, 4, 5]
+    pool.detach(1)
+    pool.detach(0)
+    assert pool.attach(2, 6 * BLOCK) == list(range(6))
+
+
 def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets():
     from tensorfold.families.deepseek_v4.cuda.graphs import shape_keys
     from tensorfold.families.deepseek_v4.cuda.prefix import SlotState, full_window_plan

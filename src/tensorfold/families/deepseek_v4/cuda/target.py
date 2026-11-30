@@ -114,6 +114,44 @@ def window_ring_bytes(rotorquant: bool) -> int:
     return RING * (ROTOR_ROW if rotorquant else C_DIM * 2)
 
 
+@dataclass(frozen=True, slots=True)
+class _FreePages:
+    """Disjoint ascending half-open extents with an exact free-page count."""
+
+    extents: tuple[tuple[int, int], ...]
+    count: int
+
+    def __len__(self) -> int:
+        return self.count
+
+    def allocate(self, count):
+        granted = []
+        extents = []
+        remaining = count
+        for index, (start, end) in enumerate(self.extents):
+            stop = min(end, start + remaining)
+            granted.extend(range(start, stop))
+            extents.append((start, stop))
+            remaining -= stop - start
+            if remaining == 0:
+                tail = self.extents[index + 1:]
+                if stop < end:
+                    tail = ((stop, end), *tail)
+                return _FreePages(tail, self.count - count), tuple(extents), granted
+        raise RuntimeError("DeepSeek free-page extents do not cover their count")
+
+    def release(self, owned, count):
+        # Ownership follows grant order, so interleaved growth can return out-of-order
+        # extents. Sort and coalesce once to bound the work even when heavily fragmented.
+        extents = []
+        for start, stop in sorted(self.extents + owned):
+            if extents and extents[-1][1] == start:
+                extents[-1] = (extents[-1][0], stop)
+            else:
+                extents.append((start, stop))
+        return _FreePages(tuple(extents), self.count + count)
+
+
 class Pool:
     """Packed latent/index pages and one FP16 or RotorQuant window ring per layer and slot."""
 
@@ -129,25 +167,52 @@ class Pool:
         width, dtype = (ROTOR_ROW, torch.uint8) if layout.rotorquant else (C_DIM, torch.float16)
         self.rings = [torch.zeros(slots, RING, width, dtype=dtype, device=device)
                       for _ in range(geometry.layers)]
-        self.free = list(range(pages - 1, -1, -1))    # lowest page first (pop from the end)
-        self.owned: dict[int, list[int]] = {}
+        self.free = _FreePages(((0, pages),) if pages else (), pages)
+        self.owned: dict[int | tuple[str, int], list[int]] = {}
+        self._owned_extents: dict[int | tuple[str, int], tuple[tuple[int, int], ...]] = {}
 
     def token_bytes(self) -> int:
         return self.layout.bytes_per_token
 
-    def attach(self, slot: int, tokens: int) -> list[int]:
-        need = -(-tokens // BLOCK)
+    def attach(self, slot: int | tuple[str, int], tokens: int) -> list[int]:
+        """Grow one borrowed page list using the lowest available physical IDs."""
         have = self.owned.setdefault(slot, [])
-        if need > len(have) + len(self.free):
-            raise MemoryError(f"KV pool exhausted: {need - len(have)} more pages needed, {len(self.free)} free")
-        while len(have) < need:
-            have.append(self.free.pop())
+        additional = -(-tokens // BLOCK) - len(have)
+        if additional > len(self.free):
+            raise MemoryError(f"KV pool exhausted: {additional} more pages needed, {len(self.free)} free")
+        if additional <= 0:
+            return have
+        free, granted_extents, granted = self.free.allocate(additional)
+        previous = self._owned_extents.get(slot, ())
+        if previous and previous[-1][1] == granted_extents[0][0]:
+            merged = (previous[-1][0], granted_extents[0][1])
+            next_extents = (*previous[:-1], merged, *granted_extents[1:])
+        else:
+            next_extents = previous + granted_extents
+        # This rank's owner is serialized. Stage all new storage before changing the
+        # borrowed list. CPython's exact-list extend resizes before copying; on failure,
+        # restore the existing dict entry or remove the newly inserted entry.
+        self._owned_extents[slot] = next_extents
+        try:
+            have.extend(granted)
+        except MemoryError:
+            if previous:
+                self._owned_extents[slot] = previous
+            else:
+                del self._owned_extents[slot]
+            raise
+        self.free = free
         return have
 
-    def detach(self, slot: int) -> None:
-        for page in reversed(self.owned.pop(slot, [])):
-            self.free.append(page)
-        self.free.sort(reverse=True)
+    def detach(self, slot: int | tuple[str, int]) -> None:
+        pages = self.owned.get(slot)
+        if pages:
+            free = self.free.release(self._owned_extents[slot], len(pages))
+            del self._owned_extents[slot]
+            del self.owned[slot]
+            self.free = free
+        else:
+            self.owned.pop(slot, None)
 
     def reset_ring(self, slot: int) -> None:
         for ring in self.rings:
