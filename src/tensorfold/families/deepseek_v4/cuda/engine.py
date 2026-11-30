@@ -271,7 +271,7 @@ class DS41Engine:
                                and self.vocab == 129_280 and dspark_fixed_depth is None and draft_block == 7
                                and not w576_fp32 and not sp_fp32 and (rank != 0 or draft_bypass_width == 8))
             # Invalid choices still participate in startup mode agreement.
-            witness_mode = {"full": 1, "staged": 2}.get(STAGED_VERIFY_WITNESS, 3) if private_profile else 3
+            witness_mode = {"full": 1, "staged": 2, "cost": 4}.get(STAGED_VERIFY_WITNESS, 3) if private_profile else 3
         if rank == 0:              # metadata errors fail before the weights load
             from tensorfold.token_metadata import resolve_eos
             self.eos = resolve_eos(model_dir, g.eos, vocab_size=self.vocab)

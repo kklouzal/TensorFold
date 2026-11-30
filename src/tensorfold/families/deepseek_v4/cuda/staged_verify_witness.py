@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+import math
 
 import torch
 
@@ -17,6 +18,8 @@ POSITION = 8211
 ANCHOR = 4288
 TAPE = (1487, 979, 19, 16, 2619, 66, 343)
 CHOICES = (*TAPE[:5], 35)
+COST_ORDER = (4, 8, 8, 4)
+COST_BLOCKS = 4
 PROMPT_SHA = "c75747d19ddfe3a5a4ba20cae068a6c6f9beed37eaa8f8396d38418154bbd160"
 OUTPUT_PREFIX = (5, 23595, 15239, 271, 372, 37352, 271, 671, 37437, 10888, 1234, 4524, 11295,
                  294, 260, 54186, 69361, 34788, 5252, ANCHOR)
@@ -117,6 +120,42 @@ class StagedVerifyWitness:
                                   "slot": self.slot, "sequence": SEQUENCE, **record}, separators=(",", ":")),
               flush=True)
 
+    def _cost(self, engine, stock, slot, at, anchor, initial):
+        stock_shape = stock.shapes[0]
+        owners = {rows: FixedVerifyOwner(SpecShape(engine, stock.head, stock_shape.spec, 1, rows - 1,
+                                                  stock_shape.index_context, prepared_tape=True)) for rows in (4, 8)}
+        for owner in owners.values():
+            owner.capture()
+        _condition_across_ranks(engine, _state(engine, slot, at, stock.head) == initial,
+                                "target-only cost captures changed the live incoming state")
+
+        events = (torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True))
+        expected = {}
+        samples = []
+        for block in range(-1, COST_BLOCKS):
+            for rows in COST_ORDER:
+                owner = self.prepared = owners[rows]
+                sequence = owner.next_sequence
+                entry = VerifyEntry(slot, at, anchor, proposals=TAPE[:rows - 1])
+                output = owner.verify_batch(sequence, (entry,), replay_events=events)
+                owner.commit_batch(sequence, ((slot, 0),))
+                elapsed = events[0].elapsed_time(events[1])
+                restored = _state(engine, slot, at, stock.head)
+                scores = _logits(engine, owner.shape, output, at, (anchor, *TAPE[:rows - 1]))
+                _condition_across_ranks(engine, restored == initial and scores == expected.setdefault(rows, scores)
+                                        and math.isfinite(elapsed) and elapsed > 0,
+                                        "target-only cost replay changed live state, logits or event validity")
+                if block >= 0:
+                    samples.append({"block": block, "rows": rows, "ms": elapsed})
+        self.prepared = None
+        _condition_across_ranks(engine, expected[4]["fp32_sha256"] == expected[8]["fp32_sha256"][:4]
+                                and stock.next_sequence == SEQUENCE and stock.pending is None,
+                                "target-only cost shapes changed matched prefix logits or stock ownership")
+        self._emit(engine, "cost", warmup=list(COST_ORDER), samples=samples, restored=restored,
+                   replay_only=True, tap_and_compact_collective_included=True,
+                   scores={str(rows): value["fp32_sha256"] for rows, value in expected.items()})
+        return expected[8]
+
     def verify(self, engine, stock, rows, full, sampled):
         if (self.slot is not None or stock.next_sequence != SEQUENCE or len(rows) != 1
                 or rows[0][1:] != (POSITION, ANCHOR) or full or sampled or stock.depth_for(1) != len(TAPE)):
@@ -127,14 +166,16 @@ class StagedVerifyWitness:
         initial = _state(engine, slot, at, stock.head)
         self._emit(engine, "before", state=initial)
         _condition_across_ranks(engine, _valid_state(initial, at), "staged witness has a different incoming frontier")
+        cost_scores = self._cost(engine, stock, slot, at, anchor, initial) if self.role == "cost" else None
         output = stock.verify_batch(SEQUENCE, (VerifyEntry(slot, at, anchor),))
         tape = tuple(output.drafts[0].tolist())
         scores = _logits(engine, shape, output, at, (anchor, *tape))
         full_choices = decide(greedy_tokens(output.compact.cpu(), len(TAPE) + 1), anchor, tape, 512, ())
         self._emit(engine, "m8", tape=tape, choices=full_choices, scores=scores)
-        _condition_across_ranks(engine, tape == TAPE and tuple(full_choices) == CHOICES,
+        _condition_across_ranks(engine, tape == TAPE and tuple(full_choices) == CHOICES
+                                and (cost_scores is None or cost_scores == scores),
                                 "natural M8 did not reproduce the sealed learned tape and decisions")
-        if self.role == "full":
+        if self.role in ("full", "cost"):
             return output
 
         stock.commit_batch(SEQUENCE, ((slot, 0),))
@@ -170,7 +211,7 @@ class StagedVerifyWitness:
     def commit(self, engine, stock, rows):
         if self.slot is None or rows != ((self.slot, len(CHOICES)),):
             raise ValueError("staged witness did not receive the original exact six-row commit frame")
-        if self.role == "full":
+        if self.role in ("full", "cost"):
             stock.commit_batch(SEQUENCE, rows)
         else:
             self.prepared.commit_batch(1, ((self.slot, len(CHOICES) - 4),))

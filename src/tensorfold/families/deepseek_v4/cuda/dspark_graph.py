@@ -30,7 +30,7 @@ class VerifyEntry:
     anchor: int
     pending: VerifyCommit | None = None
     noise: tuple[int, int] | None = None    # (keyed seed, inverse temperature FP64 bits) of a sampled lane
-    proposals: tuple[int, int, int] | None = None     # explicit tape for the private four-row verifier
+    proposals: tuple[int, ...] | None = None     # explicit tape for the private D7 verifier
 
 
 class VerifyOutput(NamedTuple):
@@ -57,8 +57,8 @@ class SpecShape:
     Depth zero here refreshes draft context. The normal no-drafter decode
     graph remains a separate owner.
 
-    A private prepared-tape capture verifies three supplied proposals from its
-    anchor. The caller keeps the complete seven-proposal tape, supplies one
+    A private prepared-tape capture verifies three or seven supplied proposals
+    from its anchor. The caller keeps the complete seven-proposal tape, supplies one
     contiguous segment, and must fence each commit before submitting another.
     Prepared VerifyOutput.drafts borrows the staged device tape and is
     overwritten by the next stage upload, before replay. Keep the original
@@ -72,8 +72,9 @@ class SpecShape:
                 or (bucket, index_context) not in shape_keys(engine.streams, engine.context)
                 or not 0 <= depth <= head.block_size):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
-        if type(prepared_tape) is not bool or (prepared_tape and (bucket, depth, head.block_size) != (1, 3, 7)):
-            raise ValueError("DSpark prepared tape requires the private D7 singleton four-row shape")
+        if type(prepared_tape) is not bool or (prepared_tape and (bucket != 1 or depth not in (3, 7)
+                                                               or head.block_size != 7)):
+            raise ValueError("DSpark prepared tape requires the private D7 singleton four- or eight-row shape")
         rows = depth + 1
         tokens = bucket * rows
         if tokens > min(DRAFT_RING, target.hash_state.max_tokens):
@@ -145,7 +146,7 @@ class SpecShape:
                         or entry.noise is not None or any(
                             type(token) is not int or not 0 <= token < self.engine.geometry.vocab
                             for token in proposals)):
-                    raise ValueError("DSpark prepared tape needs three in-vocabulary tokens and an explicit commit")
+                    raise ValueError("DSpark prepared tape needs the exact proposals and an explicit commit")
             elif proposals is not None:
                 raise ValueError("explicit proposals require a DSpark prepared-tape verifier")
             slot, pos = entry.slot, entry.position
@@ -239,13 +240,21 @@ class SpecShape:
         if any(after):
             raise RuntimeError(f"DeepSeek DSpark commit failed: {after}")
 
-    def run(self, entries) -> VerifyOutput:
-        """Commit the staged owners once, then enqueue this shape on the current stream."""
+    def run(self, entries, *, replay_events=None) -> VerifyOutput:
+        """Enqueue this shape on the current stream. Optional events bracket only the captured replay."""
+        if replay_events is not None and (not self.prepared_tape or self.graph is None):
+            raise ValueError("timing events require a captured prepared-tape graph")
+        if replay_events is not None:
+            begin, end = replay_events
         if self._stage(entries):
             self._commit_staged()
         if self.graph is None:
             return self._body()
+        if replay_events is not None:
+            begin.record()
         self.graph.replay()
+        if replay_events is not None:
+            end.record()
         return self._graph_out
 
     @torch.inference_mode()
@@ -322,14 +331,14 @@ class FixedVerifyOwner:
             shape.capture(torch.cuda.graph_pool_handle(), stream)
         torch.cuda.synchronize()
 
-    def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...]) -> VerifyOutput:
+    def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...], *, replay_events=None) -> VerifyOutput:
         count = len(entries)
         if (self.pending is not None or type(sequence) is not int or sequence != self.next_sequence
                 or not 1 <= count <= self.bucket
                 or any(type(entry) is not VerifyEntry or entry.pending is not None for entry in entries)):
             raise ValueError("invalid fixed DSpark verify sequence or owner count")
         shape = self._shape_for(count)
-        output = shape.run(entries)
+        output = shape.run(entries) if replay_events is None else shape.run(entries, replay_events=replay_events)
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self._pending_rows = shape.rows
         self.next_sequence += 1
