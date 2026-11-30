@@ -346,7 +346,14 @@ class Target:
         if ly.ratio == 1:
             return self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm)
         xf = x.float()
+        paired = (xf.shape[0] == 1 and getattr(self, "shared_d7_attention", False)
+                  and step.single_token_slots and step.spec is None)
+        if paired:
+            # The singleton GEMV and grouped FP32 GEMM reduce the same C2 inputs differently.
+            xf = xf.expand(2, -1)
         values, scores = self._linear(xf, ly.comp_wkv), self._linear(xf, ly.comp_wgate)
+        if paired:
+            values, scores = values[:1], scores[:1]
         state = self.c2[ly.index]
         latent, _ = state(values, scores, step.positions, step.token_req, step.qsl, step.req_slot,
                           commit_single=step.single_token_slots and step.spec is None)

@@ -1,4 +1,6 @@
 """Exact slot and output checks across replay of the one-row decode commit."""
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -6,6 +8,41 @@ from tensorfold.families.deepseek_v4.cuda.kernels.mu_state import ERR_CONTINUE, 
 
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+
+
+@pytest.mark.parametrize("shared_d7", [False, True])
+def test_singleton_d7_c2_stores_grouped_fp32_projection_on_replay(shared_d7):
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    rng = torch.Generator(device="cuda").manual_seed(418)
+    weight_rng = torch.Generator().manual_seed(419)
+    source = torch.randn(8, 5120, dtype=torch.float16, generator=rng, device="cuda")
+    x = source[:1].clone()
+    weights = [torch.randn(512, 5120, dtype=torch.bfloat16, generator=weight_rng).to("cuda", dtype=torch.float32)
+               for _ in range(2)]
+    target = Target.__new__(Target)
+    target.shared_d7_attention = shared_d7
+    target.c2 = {2: MuC2State(torch.ones(512, device="cuda"), slots=1)}
+    layer = SimpleNamespace(index=2, ratio=2, comp_wkv=weights[0], comp_wgate=weights[1])
+    step = SimpleNamespace(single_token_slots=True, spec=None,
+                           positions=torch.tensor([8192], device="cuda"),
+                           token_req=torch.zeros(1, dtype=torch.int32, device="cuda"),
+                           qsl=torch.tensor([0, 1], dtype=torch.int32, device="cuda"),
+                           req_slot=torch.zeros(1, dtype=torch.int32, device="cuda"))
+    state = target.c2[2]
+
+    target._compress(layer, x, step)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        target._compress(layer, x, step)
+    for row in (0, 5, 7):
+        x.copy_(source[row:row + 1])
+        state.committed[0] = 8192
+        expected = torch.stack([target._linear(source.float(), weight)[row] if shared_d7
+                                else target._linear(x.float(), weight)[0] for weight in weights])
+        graph.replay()
+        assert torch.equal(state.partial[0].view(torch.int32), expected.view(torch.int32))
+        assert int(state.committed[0]) == 8193 and int(state.err) == 0
 
 
 @pytest.mark.parametrize("live,rows,trap", [(1, 1, True), (3, 4, False), (30, 32, True)])
