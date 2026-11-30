@@ -30,6 +30,7 @@ class VerifyEntry:
     anchor: int
     pending: VerifyCommit | None = None
     noise: tuple[int, int] | None = None    # (keyed seed, inverse temperature FP64 bits) of a sampled lane
+    proposals: tuple[int, int, int] | None = None     # explicit tape for the private four-row verifier
 
 
 class VerifyOutput(NamedTuple):
@@ -55,21 +56,31 @@ class SpecShape:
 
     Depth zero here refreshes draft context. The normal no-drafter decode
     graph remains a separate owner.
+
+    A private prepared-tape capture verifies three supplied proposals from its
+    anchor. The caller keeps the complete seven-proposal tape, supplies one
+    contiguous segment, and must fence each commit before submitting another.
+    Prepared VerifyOutput.drafts borrows the staged device tape and is
+    overwritten by the next stage upload, before replay. Keep the original
+    host tape for continuation instead of retaining this view across calls.
     """
 
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
-                 use_prepared_embedding: bool = False):
+                 use_prepared_embedding: bool = False, prepared_tape: bool = False):
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
                 or (bucket, index_context) not in shape_keys(engine.streams, engine.context)
                 or not 0 <= depth <= head.block_size):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
+        if type(prepared_tape) is not bool or (prepared_tape and (bucket, depth, head.block_size) != (1, 3, 7)):
+            raise ValueError("DSpark prepared tape requires the private D7 singleton four-row shape")
         rows = depth + 1
         tokens = bucket * rows
         if tokens > min(DRAFT_RING, target.hash_state.max_tokens):
             raise ValueError("DSpark verify rows exceed the shape's scratch ring or target budget")
         self.engine, self.target, self.head, self.spec = engine, target, head, spec
-        self._embed = None if use_prepared_embedding or depth == 0 else target.embed
+        self.prepared_tape = prepared_tape
+        self._embed = None if use_prepared_embedding or depth == 0 or prepared_tape else target.embed
         self.bucket, self.depth, self.index_context = bucket, depth, index_context
         self.rows = rows
         self.scratch = engine.slots - 1
@@ -85,10 +96,12 @@ class SpecShape:
                 or head.ring.dtype != torch.float16 or head.ring.device != device or not head.ring.is_contiguous()):
             raise ValueError("DSpark requires contiguous device page storage and the prepared draft ring")
         # anchor, position, slot, pending accepted count, pending slot, keyed seed, inverse temperature FP64 bits
-        self._host = np.empty((7, bucket), dtype=np.int64)
-        self._padding = np.array([engine.geometry.bos, 0, self.scratch, -1, self.scratch, 0, 0],
-                                 dtype=np.int64)[:, None]
-        self._staged = torch.empty((7, bucket), dtype=torch.int64, device=device)
+        padding = [engine.geometry.bos, 0, self.scratch, -1, self.scratch, 0, 0]
+        if prepared_tape:
+            padding.extend([engine.geometry.bos] * depth)
+        self._padding = np.array(padding, dtype=np.int64)[:, None]
+        self._host = np.empty((len(padding), bucket), dtype=np.int64)
+        self._staged = torch.empty(self._host.shape, dtype=torch.int64, device=device)
         self.commit_slots = torch.full((bucket,), self.scratch, dtype=torch.int32, device=device)
         self.offsets = torch.arange(rows, dtype=torch.int64, device=device)
         self.row_indices = torch.arange(tokens, dtype=torch.int64, device=device)
@@ -126,12 +139,21 @@ class SpecShape:
                         type(entry.noise) is not tuple or len(entry.noise) != 2
                         or any(type(v) is not int or not -(1 << 63) <= v < 1 << 63 for v in entry.noise))):
                 raise ValueError("DSpark verify entries require integer slot, position and token")
+            proposals = entry.proposals
+            if self.prepared_tape:
+                if (type(proposals) is not tuple or len(proposals) != self.depth or entry.pending is not None
+                        or entry.noise is not None or any(
+                            type(token) is not int or not 0 <= token < self.engine.geometry.vocab
+                            for token in proposals)):
+                    raise ValueError("DSpark prepared tape needs three in-vocabulary tokens and an explicit commit")
+            elif proposals is not None:
+                raise ValueError("explicit proposals require a DSpark prepared-tape verifier")
             slot, pos = entry.slot, entry.position
             end = pos + self.rows
             pages = owned.get(slot, ())
             if (slot in seen or not 0 <= slot < self.scratch or not 0 <= pos
                     or end > self.index_context or end > len(pages) * BLOCK
-                    or self.depth and pos + self.head.block_size > self.engine.context
+                    or self.depth and not self.prepared_tape and pos + self.head.block_size > self.engine.context
                     or not 0 <= entry.anchor < self.engine.geometry.vocab):
                 raise ValueError("DSpark frame has an invalid or duplicate live slot, position or token")
             seen.add(slot)
@@ -156,6 +178,8 @@ class SpecShape:
                 pending_any = True
             if entry.noise is not None:
                 host[5:, i] = entry.noise
+            if self.prepared_tape:
+                host[7:, i] = entry.proposals
         # Like SlotPages.set, the pageable input is staged before the host can rewrite it.
         self._staged.copy_(torch.from_numpy(host), non_blocking=True)
         return pending_any
@@ -169,8 +193,11 @@ class SpecShape:
         step.req_slot[:self.bucket].copy_(slots)
         step.valid.copy_((slots != self.scratch).repeat_interleave(self.rows))
         if self.depth:
-            drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
-                                     noise=(self._staged[5], self._staged[6].view(torch.float64)))
+            if self.prepared_tape:
+                drafts = self._staged[7:].T
+            else:
+                drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
+                                         noise=(self._staged[5], self._staged[6].view(torch.float64)))
             step.ids.copy_(torch.cat((anchors[:, None], drafts), 1).reshape(-1))
         else:
             drafts = self.empty_drafts

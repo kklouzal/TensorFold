@@ -35,7 +35,7 @@ def _step(requests, slots_total, *, masked=()):
                 prefill=[], decode_index=None)
 
 
-def _target(slots, layers, rotorquant):
+def _target(slots, layers, rotorquant, *, pages=1):
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_state
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
     from tensorfold.families.deepseek_v4.cuda.rotor_cache import RotorCache
@@ -50,7 +50,7 @@ def _target(slots, layers, rotorquant):
                                    max_tokens=512, max_context=16_384)
     c2 = {3: mu_state.MuC2State(torch.rand(512, generator=generator).to(DEVICE) + 0.5, slots=slots)}
     layout = PackedLayout({3: 2}, 64, rotorquant=rotorquant)
-    pool = Pool(SimpleNamespace(layers=layers), 1, slots + 1, DEVICE, layout=layout)
+    pool = Pool(SimpleNamespace(layers=layers), pages, slots + 1, DEVICE, layout=layout)
     rotor = RotorCache(DEVICE) if rotorquant else None
     return SimpleNamespace(hash_state=hs, c2=c2, pool=pool, rotor=rotor)
 
@@ -91,6 +91,83 @@ def _committed(target):
 def _assert_exact(first, second):
     for a, b in zip(first, second, strict=True):
         assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+def test_prepared_d7_tape_reuses_one_four_row_graph_after_fenced_commit():
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, SpecShape, VerifyEntry
+    from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
+    from tensorfold.families.deepseek_v4.cuda.speculation import Speculation
+
+    target, reference = (_target(2, 2, True, pages=3) for _ in range(2))
+    target.device, target.index_context, target.units = torch.device(DEVICE, 0), 16_384, 1
+    target.g = SimpleNamespace(hidden=1, head_dim=512)
+    target.begin = lambda step: step
+    target.end = lambda step, _: torch.stack((step.ids, step.positions), 1).float()
+    pages = SlotPages(3, 3, target.device)
+    pages.set(0, target.pool.attach(0, 135))
+    spec = Speculation(target)
+
+    def forward(model, step, transaction):
+        values = (step.ids.float()[:, None] / 256).expand(-1, 512).contiguous()
+        _forward(model, step, values, values * 0.5, transaction)
+
+    def layer(step, stop, rows, out):
+        forward(target, step, spec)
+        out.zero_()
+
+    def unreachable(*args, **kwargs):
+        raise AssertionError("the prepared verifier ran the learned drafter again")
+
+    target.layers_with_draft_taps = layer
+    head = SimpleNamespace(block_size=7, draft=unreachable, insert_context=lambda *args, **kwargs: None,
+                           ring=torch.empty((3, 3, 256, 512), dtype=torch.float16, device=target.device))
+    engine = SimpleNamespace(target=target, world=8, rank=0, streams=2, slots=3, context=16_384, slot_pages=pages,
+                             geometry=SimpleNamespace(bos=1, vocab=512),
+                             comm=SimpleNamespace(all_gather=lambda packet, out: out.copy_(packet[None])))
+    owner = FixedVerifyOwner(SpecShape(engine, head, spec, 1, 3, engine.context, prepared_tape=True))
+    for model in (target, reference):
+        forward(model, _step([(0, 0, 127)], 2), None)
+    owner.capture()
+    _assert_exact(_committed(target), _committed(reference))
+    shape = owner.shape
+    graph = shape.graph
+
+    first = (VerifyEntry(0, 127, 21, proposals=(24, 31, 80)),)
+    second = (VerifyEntry(0, 131, 95, proposals=(96, 71, 8)),)
+    for proposals in (None, (24, 31), (24, True, 80), (24, 31, 512)):
+        with pytest.raises(ValueError, match="prepared tape"):
+            owner.verify_batch(0, (VerifyEntry(0, 127, 21, proposals=proposals),))
+    standard = SpecShape(engine, head, spec, 1, 3, engine.context, use_prepared_embedding=True)
+    with pytest.raises(ValueError, match="explicit proposals"):
+        standard.run(first)
+    assert owner.pending is None and owner.next_sequence == 0
+    _assert_exact(_committed(target), _committed(reference))
+
+    before = owner.verify_batch(0, first)
+    assert before.drafts.tolist() == [[24, 31, 80]]
+    assert before.local_logits.int().tolist() == [[21, 127], [24, 128], [31, 129], [80, 130]]
+    with pytest.raises(ValueError, match="verify sequence"):
+        owner.verify_batch(1, second)
+    with pytest.raises(ValueError, match="pending slots"):
+        owner.commit_batch(0, ((1, 4),))
+    owner.commit_batch(0, ((0, 4),))
+    prefix = _step([(0, 127, 4)], 2)
+    prefix.ids.copy_(torch.tensor([21, 24, 31, 80], device=DEVICE))
+    forward(reference, prefix, None)
+    _assert_exact(_committed(target), _committed(reference))
+
+    for sequence, keep in ((1, 0), (2, 3)):
+        tail = owner.verify_batch(sequence, second)
+        assert shape.graph is graph and tail.local_logits.data_ptr() == before.local_logits.data_ptr()
+        assert tail.drafts.tolist() == [[96, 71, 8]]
+        assert tail.local_logits.int().tolist() == [[95, 131], [96, 132], [71, 133], [8, 134]]
+        owner.commit_batch(sequence, ((0, keep),))
+        if keep:
+            kept = _step([(0, 131, keep)], 2)
+            kept.ids.copy_(torch.tensor([95, 96, 71], device=DEVICE))
+            forward(reference, kept, None)
+        _assert_exact(_committed(target), _committed(reference))
+    assert owner.pending is None and owner.next_sequence == 3
 
 
 @pytest.mark.parametrize("rotorquant", [False, True], ids=["fp16", "h64"])
