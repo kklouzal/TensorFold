@@ -1,6 +1,6 @@
 """FP32 arithmetic for the first DSpark stage, with the original FP16 cuts.
 
-Each attention matrix multiply retains the five-token request shape. Widen
+Each attention matrix multiply retains the request's proposal block shape. Widen
 one projection bank at a time and share that temporary across the requests.
 The head owns the tensor-parallel reduction and the native MoE.
 """
@@ -55,12 +55,13 @@ def mixes(residual, fn, scale, base, *, iters=20, eps=1e-6, fuse_normalization=F
     comb = torch.softmax((mixed[:, 8:] * scale[2] + base[8:]).view(-1, 4, 4), -1)
     comb = comb + eps
     comb = comb / (comb.sum(-2, keepdim=True) + eps)
-    if (fuse_normalization and comb.shape == (5, 4, 4) and iters == 20 and eps == 1e-6
+    # Both pinned ATen shapes use the same four-lane row tree and per-thread column sum.
+    if (fuse_normalization and comb.shape in ((5, 4, 4), (7, 4, 4)) and iters == 20 and eps == 1e-6
             and comb.dtype == torch.float32 and comb.is_cuda and comb.is_contiguous()):
         from .dspark_stage0_kernels import _normalize_loop
 
         normalized = torch.empty_like(comb)
-        _normalize_loop[(5,)](comb, normalized, LOOP=19, EPSILON=eps, num_warps=1, enable_fp_fusion=False)
+        _normalize_loop[(comb.shape[0],)](comb, normalized, LOOP=19, EPSILON=eps, num_warps=1, enable_fp_fusion=False)
         comb = normalized
     else:
         for _ in range(iters - 1):
