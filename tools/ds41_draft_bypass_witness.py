@@ -24,6 +24,12 @@ PEER_TOKENS = 48
 DEADLINE_S = 240
 POLL_S = 0.075
 HTTP_TIMEOUT_S = 45
+DEFAULT_PROFILE = "adaptive-32"
+PROFILES = {
+    DEFAULT_PROFILE: (32, 5, frozenset({"1", "2", "3", "4", "5"})),
+    "adaptive-16": (16, 5, frozenset({"1", "2", "3", "4", "5"})),
+    "fixed-d4-16": (16, 4, frozenset({"1", "2"})),
+}
 
 
 def requests_for(plan_path, corpus_path, mode, model):
@@ -59,12 +65,12 @@ def natural(value):
     return value
 
 
-def telemetry(payload, started, ended):
+def telemetry(payload, started, ended, *, verify_widths=PROFILES[DEFAULT_PROFILE][2]):
     load, totals, spark = payload["load"], payload["totals"], payload["dspark"]
     lanes = load["lanes"]
     widths = spark["verify_rounds_by_active"]
-    if widths.keys() != {"1", "2", "3", "4", "5"}:
-        raise ValueError("expected the five adaptive DSpark verification widths")
+    if widths.keys() != verify_widths:
+        raise ValueError("the DSpark verification widths differ from the expected profile")
     row = {key: natural(value) for key, value in {
         "running": load["requests_running"], "waiting": load["requests_waiting"],
         "in_flight": load["requests_in_flight"], "decode": lanes["decode"], "prefill": lanes["prefill"],
@@ -201,16 +207,17 @@ def checked_stats(url, args, session, deadline):
     data = protocol.object_json(raw)
     model, plan, spark = data["model"], data["capacity_plan"], data.get("dspark", {})
     identity = matrix.server_session(data)
+    lanes, depth, widths = PROFILES[args.profile]
     if (data["object"] != "tensorfold.stats" or data["schema_version"] != 1
             or identity is None or session not in (None, identity)
             or data["server"]["source_revision"] != args.expect_revision
             or (model["id"], model["model_type"], model["expert_tensor_parallel_size"], model["context_length"])
             != (args.model, "deepseek_v41", 4, 1_048_576)
-            or model["kv_dtype"] != "rotorquant-iso64-norm4-h64" or data["limits"]["lanes"] != 32
-            or model["mtp_drafts"] != 5
+            or model["kv_dtype"] != "rotorquant-iso64-norm4-h64" or data["limits"]["lanes"] != lanes
+            or plan["funded_lanes"] != lanes or model["mtp_drafts"] != depth
             or natural(spark.get("bypass_width")) != WIDTH or plan["pool_pages"] != args.expect_pool_pages):
         raise RuntimeError("server does not match the pinned width-eight serving receipt")
-    return data, telemetry(data, started, ended)
+    return data, telemetry(data, started, ended, verify_widths=widths)
 
 
 def monotonic_counters(previous, row):
@@ -339,6 +346,8 @@ def main():
     parser.add_argument("--mode", choices=matrix.MODES, required=True)
     parser.add_argument("--model", default="deepseek-v4.1-flash")
     parser.add_argument("--url")
+    parser.add_argument("--profile", choices=PROFILES, default=DEFAULT_PROFILE,
+                        help="expected native lane count and DSpark catalogue (default: %(default)s)")
     parser.add_argument("--expect-revision")
     parser.add_argument("--expect-pool-pages", type=int)
     parser.add_argument("--out", type=Path)
@@ -348,7 +357,7 @@ def main():
         parser.error("run requires --url, --expect-revision, --expect-pool-pages and --out")
     identity, specs = requests_for(args.plan, args.corpus, args.mode, args.model)
     receipt = {"schema": "tensorfold.ds41-draft-bypass-witness-v1", "mode": args.mode,
-               "model": args.model, "width": WIDTH, "tool_sha256": matrix.sha256(Path(__file__).read_bytes()), **identity,
+               "model": args.model, "profile": args.profile, "width": WIDTH, "tool_sha256": matrix.sha256(Path(__file__).read_bytes()), **identity,
                "requests": [{"key": key, "prompt_sha256": digest, "cap": body["max_tokens"],
                              "seed": body.get("seed"), "pieces": []} for key, digest, body in specs]}
     if args.action == "describe":

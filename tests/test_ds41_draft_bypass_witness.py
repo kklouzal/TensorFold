@@ -20,11 +20,48 @@ def sample(at, *, width, bypass, verifies, waiting=0):
 class Response(io.BytesIO):
     status = 200
 
+    def __init__(self, raw, content_type="text/event-stream"):
+        super().__init__(raw)
+        self.content_type = content_type
+
     def getheader(self, key, default=None):
-        return "text/event-stream" if key == "Content-Type" else default
+        return self.content_type if key == "Content-Type" else default
 
 
 class BypassWitnessTest(unittest.TestCase):
+    def test_stats_bind_effective_lanes_and_draft_catalogue(self):
+        payload = {
+            "object": "tensorfold.stats", "schema_version": 1,
+            "server": {"instance_id": "isolated-test", "started_unix_s": 1.0, "source_revision": "fixed-source"},
+            "model": {"id": "deepseek-v4.1-flash", "model_type": "deepseek_v41",
+                      "expert_tensor_parallel_size": 4, "context_length": 1_048_576,
+                      "kv_dtype": "rotorquant-iso64-norm4-h64", "mtp_drafts": 4},
+            "limits": {"lanes": 16}, "capacity_plan": {"pool_pages": 124_157, "funded_lanes": 16},
+            "load": {"requests_running": 0, "requests_waiting": 0, "requests_in_flight": 0,
+                     "lanes": {"decode": 0, "prefill": 0, "memory_wait": 0}, "stream_tokens": []},
+            "totals": {"requests": 0, "generated_tokens_live": 0},
+            "dspark": {"bypass_width": 8, "bypass_rounds": 0, "verify_rounds_by_active": {"1": 0, "2": 0}},
+        }
+        args = SimpleNamespace(model=payload["model"]["id"], expect_revision="fixed-source",
+                               expect_pool_pages=124_157, profile="fixed-d4-16")
+
+        def response(*_args, **_kwargs):
+            return Response(json.dumps(payload).encode(), "application/json")
+        with patch.object(diagnostic.urllib.request, "urlopen", side_effect=response):
+            _, row = diagnostic.checked_stats("http://127.0.0.1:18080/v1", args, None, time.monotonic() + 5)
+            self.assertEqual(row["verify"], {"1": 0, "2": 0})
+            payload["dspark"]["verify_rounds_by_active"]["3"] = 0
+            with self.assertRaisesRegex(ValueError, "verification widths"):
+                diagnostic.checked_stats("http://127.0.0.1:18080/v1", args, None, time.monotonic() + 5)
+            del payload["dspark"]["verify_rounds_by_active"]["3"]
+            payload["capacity_plan"]["funded_lanes"] = 32
+            with self.assertRaisesRegex(RuntimeError, "serving receipt"):
+                diagnostic.checked_stats("http://127.0.0.1:18080/v1", args, None, time.monotonic() + 5)
+            payload["capacity_plan"]["funded_lanes"] = 16
+            payload["model"]["mtp_drafts"] = 5
+            with self.assertRaisesRegex(RuntimeError, "serving receipt"):
+                diagnostic.checked_stats("http://127.0.0.1:18080/v1", args, None, time.monotonic() + 5)
+
     def test_only_bracketed_delivery_with_matching_phase_counters_qualifies(self):
         low1, low2 = sample(1, width=1, bypass=0, verifies=3), sample(3, width=1, bypass=0, verifies=4)
         high1, high2 = sample(5, width=8, bypass=2, verifies=5), sample(7, width=8, bypass=3, verifies=5)

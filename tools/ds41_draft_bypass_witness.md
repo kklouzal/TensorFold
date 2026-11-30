@@ -2,11 +2,15 @@
 
 Run after the primary eight-cell measurement on a **separate fresh candidate
 server**. The matrix already populated its server's prefix cache with these
-exact C8 prompts. The diagnostic expects an isolated loopback server at
-`0a1888de` with TP8/ETP4, RotorQuant Q4, 32 lanes, native 1M context, the
-matched page budget and explicit `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=8`.
-Provide the source revision label actually exported by that server. Record the
-parent launcher receipt with the hardware, checkpoint, image, draft policy and
+exact C8 prompts. The diagnostic expects an isolated loopback server using
+TP8/ETP4 with RotorQuant Q4, native 1M context, the matched page budget and
+explicit `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=8`. Use
+`--profile adaptive-32` for the default 32-lane adaptive catalogue,
+`--profile adaptive-16` for the 16-lane adaptive catalogue, or
+`--profile fixed-d4-16` for the 16-lane fixed-D4 catalogue. The diagnostic
+checks the funded lanes, effective draft depth, and native verify widths
+of the selected profile. Provide the source revision label actually exported
+by that server. Record the parent launcher receipt with the hardware, checkpoint, image, draft policy and
 memory. Do not overlap these requests with throughput measurement.
 
 Use the same frozen plan and corpus used by the primary matrix. The helper
@@ -21,14 +25,15 @@ python3 -m tools.ds41_draft_bypass_witness describe --mode sampled --plan "$plan
 On the fresh diagnostic instance run both modes in sequence. The two planned
 prompt groups are distinct. Each request must report exactly 8,192 uncached
 prompt tokens. Set the matched page-budget argument from the launch receipt
-before starting the requests.
+before starting the requests. Set `profile`, `revision`, and `pool_pages` to the
+fresh server's measured configuration.
 
 ```bash
 for mode in greedy sampled; do
   timeout --signal=TERM --kill-after=5s 300s \
     python3 -m tools.ds41_draft_bypass_witness run --mode "$mode" \
       --plan "$plan" --corpus "$corpus" --url http://127.0.0.1:18080 \
-      --expect-revision 0a1888de --expect-pool-pages 111187 \
+      --profile "$profile" --expect-revision "$revision" --expect-pool-pages "$pool_pages" \
       --out "$out/transition-$mode.json" || break
 done
 ```
