@@ -104,6 +104,12 @@ class SpecShape:
 
             self._fixed_proposals = torch.tensor([PROPOSALS], dtype=torch.int64, device=device)
             self._layer0 = LayerZeroTrace(probe.role)
+        self._layer20 = None
+        sweep = getattr(engine, "_state_sweep", None)
+        if sweep is not None and sweep.role == "draft" and (bucket, depth) == (1, 7):
+            from .layer20_trace import Layer20Trace
+
+            self._layer20 = Layer20Trace(sweep.role)
         self.step = Step(
             ids=torch.empty(tokens, dtype=torch.int64, device=device),
             positions=torch.empty(tokens, dtype=torch.int64, device=device),
@@ -196,6 +202,8 @@ class SpecShape:
             state = target.begin(step)
             if self._layer0 is not None:
                 state["shared"]["layer0_trace"] = self._layer0
+            if self._layer20 is not None:
+                state["shared"]["layer20_trace"] = self._layer20
             target.layers_with_draft_taps(state, target.units, self.row_indices, self.taps)
             logits = target.end(state, self.row_indices)
         finally:
@@ -238,6 +246,10 @@ class SpecShape:
 
             if entries[0].position == ANCHOR:
                 self._layer0.emit(self.engine.rank, self.step.req_slot[0], self.step.positions, self.step.ids)
+        if self._layer20 is not None and entries and entries[0].position == self._layer20.anchor:
+            pending = self.engine._state_sweep.pending
+            self._layer20.emit(self.engine.rank, self.step.req_slot[0], self.step.positions, self.step.ids,
+                               sequence=None if pending is None else pending[0])
         return self._graph_out
 
     @torch.inference_mode()

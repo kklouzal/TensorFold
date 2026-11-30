@@ -108,6 +108,12 @@ class Shape:
             from .same_history_layer0 import LayerZeroTrace
 
             self._layer0 = LayerZeroTrace(probe.role)
+        self._layer20 = None
+        sweep = getattr(engine, "_state_sweep", None)
+        if count == 1 and sweep is not None and sweep.role == "serial":
+            from .layer20_trace import Layer20Trace
+
+            self._layer20 = Layer20Trace(sweep.role)
         self.local = None               # this rank's FP32 logits shard [count, vocab / 8] (graph-owned)
         self.next_ids = None            # int64 [count]: each row's greedy token from the packet (graph-owned)
         # rank 0: the compact packet's landing buffers, alternating (two decode batches in flight: run-ahead)
@@ -145,6 +151,8 @@ class Shape:
         state = t.begin(step)
         if self._layer0 is not None:
             state["shared"]["layer0_trace"] = self._layer0
+        if self._layer20 is not None:
+            state["shared"]["layer20_trace"] = self._layer20
         t.index_context = self.index_context
         try:
             t.layers(state, t.units)
@@ -246,6 +254,8 @@ class DecodeGraphs:
             shape.stage(entries, ids, expert_sample, retain_routed=retain_routed)
         packet = shape.run()
         self.last = (shape, n)
+        if shape._layer20 is not None and shape.graph is not None and entries[0][1] == shape._layer20.anchor:
+            shape._layer20.emit(self.e.rank, shape.staged[2, 0], shape.staged[1], shape.staged[0])
         if sample is not None:
             sampler = self.e.sampler
             policy = sampler.words(sample, n)

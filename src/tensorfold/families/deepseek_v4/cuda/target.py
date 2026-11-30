@@ -245,6 +245,9 @@ class Target:
         layer0 = shared.get("layer0_trace") if ly.index == 0 else None
         if layer0 is not None:
             layer0.save(query_rope=query)
+        layer20 = shared.get("layer20_trace") if ly.index == 20 else None
+        if layer20 is not None:
+            layer20.save(q_low=q_low, kv_low=kv_low, query_rope=query)
         pool = self.pool
         ring = pool.rings[ly.index]
         rotor = self.rotor_cache
@@ -269,6 +272,8 @@ class Target:
             window = rotor.pack(physical_window, valid, ly.index, decode_ring=h64_ring)
             if layer0 is not None:
                 layer0.save(query=query, physical_window=physical_window, packed_window=window)
+            if layer20 is not None:
+                layer20.save(query_rotated=query, physical_window=physical_window, packed_window=window)
         elif decode_ring is not None and 1 <= tokens <= 64:
             window = rope_qdq(kv_low, positions, table, group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring,
                               decode_norm=(ly.kv_norm, self.g.eps))
@@ -283,7 +288,7 @@ class Target:
         extra = {}
         if ly.ratio:
             if ly.owns_kv:
-                latent = self._compress(ly, x, step)
+                latent = self._compress(ly, x, step) if layer20 is None else self._compress(ly, x, step, trace=layer20)
                 key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
                 key = qr_ops.apply_rope(key, (positions - (ly.ratio - 1)).clamp_min(0), table)
                 pk.insert_rows(pool.cache, key, positions, valid, step.token_req, step.block_table,
@@ -300,10 +305,14 @@ class Target:
                                        layout=scratch, layer=ly.index, compressed=True)
                         cold["source"] = (ly.index, pages, scratch)
                     compact = rotor.pack(compact, live, ly.index)
+                if layer20 is not None:
+                    layer20.save(index_key=key, packed_latent=compact)
                 pk.insert_rows(pool.cache, compact, positions, valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=True)
             if ly.has_indexer:
                 shared["topk"] = self._select(ly, x, qr, step, table, shared)
+                if layer20 is not None:
+                    layer20.save(top512=shared["topk"])
             if cold is None:
                 extra = dict(cache=pool.cache, block_table=step.block_table, layout=pool.layout, layer=ly.source,
                              topk=shared["topk"])
@@ -335,6 +344,8 @@ class Target:
             torch._assert_async(torch.isfinite(output).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention output")
         if layer0 is not None:
             layer0.save(attention_raw=output)
+        if layer20 is not None:
+            layer20.save(attention_raw=output)
         if decode_ring is None and h64_ring is None:
             if step.spec is not None:
                 step.spec.backup_ring(ly.index, step)
@@ -349,11 +360,17 @@ class Target:
             return self.c.scatter_sum(shard.padded(partial), shard)
         if layer0 is not None:
             layer0.save(attention_partial=partial)
+        if layer20 is not None:
+            layer20.save(attention_partial=partial)
         return self.c.sum(partial)
 
-    def _compress(self, ly, x, step):
+    def _compress(self, ly, x, step, *, trace=None):
         if ly.ratio == 1:
-            return self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm)
+            projection = self._linear(x, ly.comp_wkv)
+            latent = self._norm(projection, ly.comp_norm)
+            if trace is not None:
+                trace.save(comp_projection=projection, comp_latent=latent)
+            return latent
         xf = x.float()
         paired = (xf.shape[0] == 1 and getattr(self, "shared_d7_attention", False)
                   and step.single_token_slots and step.spec is None)
@@ -380,8 +397,13 @@ class Target:
         from .weights import WORLD
         tokens = x.shape[0]
         query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
+        layer20 = shared.get("layer20_trace") if ly.index == 20 else None
+        if layer20 is not None:
+            layer20.save(index_q_raw=query)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
         weights = self._linear(x, ly.idx_proj) * (1.0 / 64.0)
+        if layer20 is not None:
+            layer20.save(index_query_qdq=query, index_weights=weights)
         width = self.index_context // ly.ratio
         hierarchy = None
         block = self.g.candidate_block
@@ -644,6 +666,7 @@ class Target:
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
         layer0 = shared.get("layer0_trace")
+        layer20 = shared.get("layer20_trace")
         events = None
         if marks is not None:
             events = [torch.cuda.Event(enable_timing=True)]
@@ -664,10 +687,14 @@ class Target:
                 if layer0 is not None and i == 0:
                     layer0.save(attn_input=inputs, attn_mix_pre=attn_mix[0], attn_mix_post=attn_mix[1],
                                 attn_mix_comb=attn_mix[2])
+                if layer20 is not None and i == 20:
+                    layer20.save(attn_input=inputs)
                 table = self.compressed_rope if ly.ratio else self.window_rope
                 y = self.attention(ly, inputs, step, table, shared, shard)
                 if layer0 is not None and i == 0:
                     layer0.save(attention_tp=y)
+                if layer20 is not None and i == 20:
+                    layer20.save(attention_tp=y)
                 rows, ffn_mix = hc_transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
                                               ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
                 half = (full(rows), ffn_mix, rows)
@@ -677,12 +704,16 @@ class Target:
                 if layer0 is not None and i == 0:
                     layer0.save(ffn_input=inputs, ffn_mix_pre=ffn_mix[0], ffn_mix_post=ffn_mix[1],
                                 ffn_mix_comb=ffn_mix[2])
+                if layer20 is not None and i == 20:
+                    layer20.save(ffn_input=inputs)
                 if moe_step is None:
                     y = self.moe(ly, inputs, st["image"], shard, rows)
                 else:
                     y = self.moe(ly, inputs, st["image"], shard, rows, step=moe_step)
                 if layer0 is not None and i == 0:
                     layer0.save(ffn_output=y)
+                if layer20 is not None and i == 20:
+                    layer20.save(ffn_output=y)
                 pre = ffn_mix[0]
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
@@ -690,6 +721,8 @@ class Target:
                                                 following.hc["attn_fn"], following.hc["attn_scale"],
                                                 following.hc["attn_base"])
                     state = (full(inputs), mix)
+                    if layer20 is not None and i == 20:
+                        layer20.save(next_attn_input=state[0])
                 elif following is not None:
                     hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
                     state = None
