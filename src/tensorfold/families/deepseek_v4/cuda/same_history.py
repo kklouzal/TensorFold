@@ -23,6 +23,7 @@ class SameHistory:
         self.pivoted = False
         self.anchor_slot = None
         self.serial_row_captured = False
+        self.serial_choice = None
         self.committed_captured = False
 
     def admit(self, stream, live):
@@ -73,8 +74,9 @@ class SameHistory:
 
         # Run-ahead stages its actual input from the previous CUDA draw, not the host placeholder.
         slot = entries[0][0]
+        self.serial_choice = int(shape.next_ids[0])
         capture_logits(engine, shape.local[0], engine.w.embed_first, self.role,
-                       input_id=int(shape.staged[0, 0]), choice=int(shape.next_ids[0]), slot=slot)
+                       input_id=int(shape.staged[0, 0]), choice=self.serial_choice, slot=slot)
         self.serial_row_captured = True
 
     def after_serial_prefix(self, engine, entries, ids):
@@ -82,7 +84,7 @@ class SameHistory:
         # Its host placeholder is deliberately omitted. The reducer verifies the actual choice.
         if (self.role != "serial" or not self.serial_row_captured
                 or len(entries) != 1 or entries[0] != (self.anchor_slot, TARGET, 1)
-                or (ids is not None and list(ids) != [ORDINARY_CHOICE])):
+                or (ids is not None and list(ids) != [self.serial_choice])):
             raise ValueError("same-history serial frontier needs the sealed next input")
         self._capture_committed(engine)
 
