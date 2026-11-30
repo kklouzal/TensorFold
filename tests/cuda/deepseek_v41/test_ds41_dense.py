@@ -144,6 +144,40 @@ def test_rows_band(specs):
             assert bool((err <= bound + 1e-6).all()), float(err.max())
 
 
+@pytest.mark.parametrize("vocab", [512, 2560])
+def test_dspark_d7_projection_prefix_preserves_logits(vocab):
+    from types import SimpleNamespace
+
+    from tensorfold.families.deepseek_v4.cuda import dspark_head, dspark_weights as dw
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    # The larger shard exercises the split-free tile layout used by the real TP8 head.
+    group, _, _ = _group([(13, vocab, dw.HIDDEN)], 91)
+    generator = torch.Generator(device="cuda").manual_seed(91)
+    head = dspark_head.DSparkHead.__new__(dspark_head.DSparkHead)
+    head.block_size = 7
+    head.device = torch.device("cuda")
+    head.w = SimpleNamespace(norm=torch.rand(dw.HIDDEN, device="cuda", generator=generator))
+    head._sharded = lambda: SimpleNamespace(step=lambda rows, previous, noise: rows.argmax(dim=1))
+
+    for width in range(1, 6):
+        hidden = torch.randn(width * head.block_size, dw.HIDDEN, device="cuda", generator=generator)
+        head.forward = lambda *args: hidden
+        positions = torch.arange(width, device="cuda")
+        expected_input = head.head_input(hidden).view(width, head.block_size, dw.HIDDEN)
+        expected_logits = Target._linear(expected_input.flatten(0, 1), group).float()
+        expected_logits = expected_logits.view(width, head.block_size, -1)
+        for depth in range(1, head.block_size + 1):
+            def project(inputs):
+                assert torch.equal(inputs.view(width, depth, -1), expected_input[:, :depth])
+                logits = Target._linear(inputs, group).float()
+                assert torch.equal(logits.view(width, depth, -1), expected_logits[:, :depth])
+                return logits
+
+            tokens = head.draft(positions, positions, positions, None, project, depth=depth)
+            assert torch.equal(tokens, expected_logits[:, :depth].argmax(dim=-1))
+
+
 def test_rows_k_bound_ignores_columns_past_k():
     group, _, _ = _group([(13, 5120, 288)], 7)
     wide = torch.full((8, 384), float("nan"), dtype=torch.float16, device="cuda")
