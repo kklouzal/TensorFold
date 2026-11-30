@@ -343,11 +343,12 @@ class Target:
         return self.c.sum(partial)
 
     def _compress(self, ly, x, step):
-        if ly.ratio == 1:
-            return self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm)
-        xf = x.float()
-        paired = (xf.shape[0] == 1 and getattr(self, "shared_d7_attention", False)
+        paired = (x.shape[0] == 1 and getattr(self, "shared_d7_attention", False)
                   and step.single_token_slots and step.spec is None)
+        if ly.ratio == 1:
+            value = self._linear(x.expand(2, -1) if paired else x, ly.comp_wkv)
+            return self._norm(value[:1] if paired else value, ly.comp_norm)
+        xf = x.float()
         if paired:
             # The singleton GEMV and grouped FP32 GEMM reduce the same C2 inputs differently.
             xf = xf.expand(2, -1)

@@ -11,6 +11,38 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA requ
 
 
 @pytest.mark.parametrize("shared_d7", [False, True])
+def test_singleton_d7_ratio_one_latent_matches_grouped_replay(shared_d7):
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    rng = torch.Generator(device="cuda").manual_seed(620)
+    rows = torch.randn(8, 5120, dtype=torch.float16, generator=rng, device="cuda")
+    x = rows[:1].clone()
+    weights = torch.randn(512, 5120, dtype=torch.float16, device="cuda", generator=rng)
+    norm = torch.rand(512, device="cuda", generator=rng) + 0.5
+    layer = SimpleNamespace(ratio=1, comp_wkv=weights, comp_norm=norm)
+    step = SimpleNamespace(single_token_slots=True, spec=None)
+    target = Target.__new__(Target)
+    target.shared_d7_attention = shared_d7
+    target.g = SimpleNamespace(eps=1e-6)
+    original = torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
+    torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
+    try:
+        target._compress(layer, x, step)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            latent = target._compress(layer, x, step)
+        for row in (0, 5, 7):
+            x.copy_(rows[row:row + 1])
+            source = rows if shared_d7 else x
+            expected = target._norm(target._linear(source, weights), norm)
+            expected = expected[row:row + 1] if shared_d7 else expected
+            graph.replay()
+            assert torch.equal(latent.view(torch.int16), expected.view(torch.int16))
+    finally:
+        torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = original
+
+
+@pytest.mark.parametrize("shared_d7", [False, True])
 def test_singleton_d7_c2_stores_grouped_fp32_projection_on_replay(shared_d7):
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
