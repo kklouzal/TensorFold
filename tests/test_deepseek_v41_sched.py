@@ -179,13 +179,18 @@ def test_paused_forward_runs_the_same_operations_on_the_same_values(monkeypatch,
     assert torch.equal(got, want) and torch.equal(got_hidden, want_hidden)
 
 
-@pytest.mark.parametrize(("tokens", "requests", "speculative", "serial"), [
-    (8, 1, True, True), (8, 1, False, False), (8, 2, True, False), (6, 1, True, False),
+@pytest.mark.parametrize(("tokens", "requests", "speculative", "shared_d7", "serial"), [
+    (8, 1, True, False, True), (8, 1, False, False, False),
+    (8, 2, True, False, False), (6, 1, True, False, False),
+    (10, 2, True, True, True), (12, 3, True, True, True),
+    (12, 4, True, True, True), (10, 5, True, True, True),
+    (2, 2, False, True, False), (12, 4, False, True, False),
 ])
-def test_target_mhc_uses_serial_rows_only_for_single_d7(monkeypatch, tokens, requests, speculative, serial):
+def test_target_d7_verification_uses_serial_mhc_rows(monkeypatch, tokens, requests, speculative, shared_d7, serial):
     from tensorfold.families.deepseek_v4.cuda.kernels import mhc
 
     target, _ = _fake_target(monkeypatch, layers=1)
+    target.shared_d7_attention = shared_d7
     original = mhc.hc_mixes
     options = []
 

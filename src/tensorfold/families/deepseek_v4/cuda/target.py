@@ -637,9 +637,12 @@ class Target:
         w = self.w
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
-        # The anchor plus seven proposals must use the same mHC row reduction as ordinary decode.
-        if step is not None and step.spec is not None and step.num_reqs == 1 and step.ids.numel() == 8:
-            hc_mixes = partial(hc_mixes, serial_rows=True)
+        # D7's adaptive verifier runs eight to twelve rows. Their mHC reduction
+        # must use the same row arithmetic as ordinary decode.
+        if step is not None and step.spec is not None:
+            if (getattr(self, "shared_d7_attention", False) or
+                    (step.num_reqs == 1 and step.ids.numel() == 8)):
+                hc_mixes = partial(hc_mixes, serial_rows=True)
         moe_step = step if step is not None and (
             step.round_w576_routed is not None or getattr(self, "expert_usage", None) is not None) else None
         # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole

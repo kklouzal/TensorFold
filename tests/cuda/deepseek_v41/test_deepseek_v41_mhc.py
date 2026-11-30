@@ -20,7 +20,7 @@ from tensorfold.families.deepseek_v4.cuda.kernels.mhc import (
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
-@pytest.mark.parametrize("tokens", [1, 2, 3, 4, 5, 6, 8])
+@pytest.mark.parametrize("tokens", [1, 2, 3, 4, 5, 6, 8, 10, 12])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
 def test_hc_k_parallelism_is_bitwise_original_order_after_graph_updates(tokens, dtype):
     generator = torch.Generator(device="cuda").manual_seed(4191)
@@ -30,7 +30,7 @@ def test_hc_k_parallelism_is_bitwise_original_order_after_graph_updates(tokens, 
     weight = torch.randn(24, 20480, generator=generator, device="cuda") * 0.005
     eps = 3e-9
     expected = torch.empty(tokens, 24, dtype=torch.float32, device="cuda")
-    serial_rows = tokens == 8
+    serial_rows = tokens > 6
 
     def reference():
         _row_projection[(tokens, 24)](
