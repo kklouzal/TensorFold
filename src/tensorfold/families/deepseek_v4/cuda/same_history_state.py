@@ -8,11 +8,44 @@ ANCHOR = 8223
 POST_COMMIT = 8226
 MARKER = "[ds41 same-history state] "
 SERIAL_MARKER = "[ds41 same-history serial row] "
+LAYER_MARKER = "[ds41 same-history layer] "
 
 
 def _fingerprint(tensor):
     array = tensor.detach().contiguous().cpu().numpy()
     return {"shape": list(array.shape), "dtype": str(array.dtype), "sha256": sha256(array).hexdigest()}
+
+
+def _capture_layers(record, logical, rings, layout, index_row_bytes):
+    """Identify changed accepted rows separately from preserved target history."""
+    common = {name: record[name] for name in ("role", "rank", "slot", "frontier")}
+
+    def emit(**fields):
+        print(LAYER_MARKER + json.dumps({**common, **fields}, separators=(",", ":")), flush=True)
+
+    pages = logical.numpy()
+    emit(kind="older_pages", sha256=sha256(pages[:-1]).hexdigest())
+    first, end = ANCHOR % rings.shape[1], POST_COMMIT % rings.shape[1]
+    if end - first != POST_COMMIT - ANCHOR:
+        raise ValueError("the sealed three-row layer witness must fit in one window segment")
+    positions = list(range(ANCHOR, POST_COMMIT))
+    for layer, ring in enumerate(rings.numpy()):
+        previous = sha256(ring[:first])
+        previous.update(ring[end:])
+        emit(kind="window", layer=layer, positions=positions, preserved_sha256=previous.hexdigest(),
+             committed_sha256=[sha256(row).hexdigest() for row in ring[first:end]])
+
+    for layer, (ratio, _, latent_at, index_at) in layout.regions.items():
+        width = layout.block_size
+        start, stop = (ANCHOR % width) // ratio, (POST_COMMIT % width) // ratio
+        rows = list(range(ANCHOR // ratio, POST_COMMIT // ratio))
+        for kind, offset, stride in (("latent", latent_at, layout.compressed_row_bytes),
+                                     ("index", index_at, index_row_bytes)):
+            tail = pages[-1]
+            emit(kind=kind, layer=layer, ratio=ratio, positions=rows,
+                 preserved_sha256=sha256(tail[offset:offset + start * stride]).hexdigest(),
+                 committed_sha256=[sha256(tail[offset + row * stride:offset + (row + 1) * stride]).hexdigest()
+                                   for row in range(start, stop)])
 
 
 def capture_state(engine, slot, role, *, frontier=ANCHOR):
@@ -60,13 +93,17 @@ def capture_state(engine, slot, role, *, frontier=ANCHOR):
                     live = frontier % block // ratio
                     tail[latent_at + live * pool.layout.compressed_row_bytes:index_at].zero_()
                     tail[index_at + live * I_ROW:index_at + rows * I_ROW].zero_()
+            logical = logical.cpu()
+            rings = torch.stack([ring[slot] for ring in pool.rings]).cpu()
             record["fields"] = {
                 "logical_pages": _fingerprint(logical),
-                "window_rings": _fingerprint(torch.stack([ring[slot] for ring in pool.rings])),
+                "window_rings": _fingerprint(rings),
                 "c2_partials": _fingerprint(torch.stack([state.partial[slot] for state in states])),
                 "c2_frontiers": _fingerprint(c2_frontiers),
                 "engram_history": _fingerprint(history),
             }
+            if frontier == POST_COMMIT:
+                _capture_layers(record, logical, rings, pool.layout, I_ROW)
     print(MARKER + json.dumps(record, separators=(",", ":")), flush=True)
     return record
 
