@@ -197,14 +197,15 @@ def test_greedy_accept():
 
 
 @pytest.mark.parametrize("block_size", [5, 7])
-def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix(block_size):
+def test_greedy_draft_depth_keeps_full_context_and_markov_prefix(block_size):
     from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
     b, vocab = 3, 13
     anchors = torch.arange(2 * b)[::2]
     positions = torch.arange(2 * b)[1::2]
     slots = torch.arange(2 * b)[::2]
-    hidden = torch.full((b * block_size, dw.HIDDEN), 0.12345, dtype=torch.float32)
+    hidden = (torch.arange(b * block_size, dtype=torch.float32)[:, None] * 0.125 + 0.12345)
+    hidden = hidden.expand(-1, dw.HIDDEN).contiguous()
     normalized = hidden * 1.25
     base = torch.arange(b * block_size * (vocab + 1), dtype=torch.float32).view(-1, vocab + 1)[:, 1:]
     norm_weight, embed = object(), object()
@@ -213,6 +214,10 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix(block_size):
     state.device = torch.device("cpu")
     state.w = SimpleNamespace(norm=norm_weight)
     calls, steps = [], []
+    projected_depth = block_size
+
+    def prefix(rows):
+        return rows.view(b, block_size, -1)[:, :projected_depth].reshape(b * projected_depth, -1)
 
     def forward(ids, pos, slot_ids, embedding):
         assert (ids is anchors and pos is positions and slot_ids is slots and embedding is embed)
@@ -221,19 +226,18 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix(block_size):
         return hidden
 
     def norm(h, weight):
-        assert h is hidden and weight is norm_weight
+        assert torch.equal(h, prefix(hidden)) and weight is norm_weight
         calls.append("norm")
-        return normalized
+        return prefix(normalized)
 
     def head(h):
-        assert h.dtype == torch.float16 and h.shape == (b * block_size, dw.HIDDEN)
-        assert torch.equal(h, normalized.half())
+        assert h.dtype == torch.float16 and h.shape == (b * projected_depth, dw.HIDDEN)
+        assert torch.equal(h, prefix(normalized).half())
         calls.append("head")
-        return base
+        return prefix(base)
 
     def step(rows, previous, noise=None):
-        assert rows.shape == (b, vocab) and rows.stride() == ((vocab + 1) * block_size, 1)
-        assert not rows.is_contiguous()
+        assert rows.shape == (b, vocab)
         calls.append("markov")
         steps.append((rows.clone(), previous.clone()))
         return (rows[:, 0].to(torch.int64) + previous * 3) % 97
@@ -253,6 +257,7 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix(block_size):
     for depth in range(1, block_size + 1):
         calls.clear()
         steps.clear()
+        projected_depth = depth if block_size == 7 else block_size
         drafted = state.draft(*args, depth=depth)
         assert drafted.dtype == full.dtype and torch.equal(drafted, full[:, :depth])
         assert calls == ["forward", "norm", "head"] + ["markov"] * depth

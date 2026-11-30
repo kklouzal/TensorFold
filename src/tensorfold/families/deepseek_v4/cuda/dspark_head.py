@@ -397,9 +397,10 @@ class DSparkHead:
     def draft(self, anchors, anchor_pos, slots, embed, head, *, depth=..., noise=None):
         """Drafts int64 [B, depth] (positions p+1 .. p+depth; greedy, or keyed ``noise`` rows), graph-capturable.
 
-        Depth is fixed for the graph and shared by every rank. The bidirectional forward and target head use
-        the configured proposal width. Only the sequential Markov steps are limited to the requested prefix.
-        ``head(fp16 [B*K, 5120]) -> FP32 [B*K, V_local]`` is this rank's vocabulary shard of the target head.
+        Depth is fixed for the graph and shared by every rank. The bidirectional forward always uses the
+        configured proposal width. For a seven-row head with a shorter depth, only the consumed prefix is
+        normalized and projected before the sequential Markov steps.
+        ``head(fp16 [M, 5120]) -> FP32 [M, V_local]`` is this rank's vocabulary shard of the target head.
         ``noise``: (seeds int64 [B], inverse temperatures FP64 [B]): rows with a positive inverse temperature propose
         the keyed Gumbel maximum the target's sampler draws at each draft position (coupled proposals).
         """
@@ -409,7 +410,11 @@ class DSparkHead:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {self.block_size}]")
         b = anchors.shape[0]
         h = self.forward(anchors, anchor_pos, slots, embed)
-        base = head(self.head_input(h)).view(b, self.block_size, -1)
+        projected_depth = self.block_size
+        if self.block_size == 7 and depth < self.block_size:
+            projected_depth = depth
+            h = h.view(b, self.block_size, dw.HIDDEN)[:, :depth].reshape(b * depth, dw.HIDDEN)
+        base = head(self.head_input(h)).view(b, projected_depth, -1)
         markov = self._sharded()
         tokens = torch.empty(b, depth, dtype=torch.int64, device=self.device)
         prev = anchors
