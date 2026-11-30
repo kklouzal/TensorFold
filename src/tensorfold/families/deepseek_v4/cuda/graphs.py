@@ -102,6 +102,12 @@ class Shape:
             self.step.round_w576_routed = self.staged[-1, :1]
         self.graph = None
         self.out = None
+        self._layer0 = None
+        probe = getattr(engine, "_same_history", None)
+        if count == 1 and probe is not None and probe.role == "serial":
+            from .same_history_layer0 import LayerZeroTrace
+
+            self._layer0 = LayerZeroTrace(probe.role)
         self.local = None               # this rank's FP32 logits shard [count, vocab / 8] (graph-owned)
         self.next_ids = None            # int64 [count]: each row's greedy token from the packet (graph-owned)
         # rank 0: the compact packet's landing buffers, alternating (two decode batches in flight: run-ahead)
@@ -137,6 +143,8 @@ class Shape:
         self.req_slot[:self.count].copy_(self.staged[2])
         torch.index_select(e.slot_pages.table, 0, self.req_slot[:self.count], out=step.block_table)
         state = t.begin(step)
+        if self._layer0 is not None:
+            state["shared"]["layer0_trace"] = self._layer0
         t.index_context = self.index_context
         try:
             t.layers(state, t.units)
@@ -245,6 +253,11 @@ class DecodeGraphs:
             shape.next_ids[:n] = torch.where(policy[:, 1] != 0, tokens, shape.next_ids[:n])
         probe = getattr(self.e, "_same_history", None)
         if probe is not None:
+            if shape._layer0 is not None and shape.graph is not None:
+                from .same_history import ANCHOR, TARGET
+
+                if ANCHOR <= entries[0][1] < TARGET:
+                    shape._layer0.emit(self.e.rank, shape.staged[2, 0], shape.staged[1], shape.staged[0])
             probe.observe_serial(self.e, entries, shape, compact=compact, full=full, sampled=sample is not None)
         rows = self.e.coll.gather(shape.local[:n]) if full else None
         if self.e.rank != 0:

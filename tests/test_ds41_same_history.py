@@ -1,10 +1,11 @@
 import io
+import json
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 
-from tensorfold.families.deepseek_v4.cuda import same_history, same_history_state
+from tensorfold.families.deepseek_v4.cuda import same_history, same_history_layer0, same_history_state
 
 
 class SameHistoryTests(unittest.TestCase):
@@ -68,3 +69,28 @@ class SameHistoryTests(unittest.TestCase):
                 probe.after_grouped_commit(engine, 0, ((0, 3),))
             self.assertEqual(state.call_count, 2)
             state.assert_called_with(engine, 0, "grouped", frontier=8226)
+
+    def test_layer_zero_receipt_uses_the_latest_capture_owned_rows_once(self):
+        trace = same_history_layer0.LayerZeroTrace("grouped")
+        operand = MagicMock()
+        warm_rows, graph_rows = Mock(), Mock()
+        operand.__getitem__.return_value.clone.side_effect = [warm_rows, graph_rows]
+        graph_rows.cpu.return_value = [[1], [2], [3]]
+        trace.save(attn_input=operand)
+        trace.save(attn_input=operand)
+        operand.__getitem__.assert_called_with(slice(None, 3))
+        positions, ids = MagicMock(), MagicMock()
+        positions.__getitem__.return_value.tolist.return_value = [8223, 8224, 8225]
+        ids.__getitem__.return_value.tolist.return_value = [343, 1827, 41400]
+        capture = io.StringIO()
+        with patch.object(same_history_layer0, "_fingerprint", side_effect=lambda row: row):
+            with redirect_stdout(capture):
+                trace.emit(1, 0, positions, ids)
+                trace.emit(1, 0, positions, ids)
+        actual = [json.loads(line.removeprefix(same_history_layer0.MARKER)) for line in capture.getvalue().splitlines()]
+        self.assertEqual(actual, [
+            {"schema": 1, "role": "grouped", "rank": 1, "slot": 0, "positions": [position],
+             "input_ids": [token], "fields": {"attn_input": [[row]]}}
+            for position, token, row in ((8223, 343, 1), (8224, 1827, 2), (8225, 41400, 3))
+        ])
+        warm_rows.cpu.assert_not_called()

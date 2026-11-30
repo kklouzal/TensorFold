@@ -97,10 +97,13 @@ class SpecShape:
         self.compact = torch.empty((engine.world, tokens, 3), dtype=torch.float32, device=device)
         probe = getattr(engine, "_same_history", None)
         self._fixed_proposals = None
+        self._layer0 = None
         if probe is not None and probe.role == "grouped" and (bucket, depth) == (1, 7):
             from .same_history import PROPOSALS
+            from .same_history_layer0 import LayerZeroTrace
 
             self._fixed_proposals = torch.tensor([PROPOSALS], dtype=torch.int64, device=device)
+            self._layer0 = LayerZeroTrace(probe.role)
         self.step = Step(
             ids=torch.empty(tokens, dtype=torch.int64, device=device),
             positions=torch.empty(tokens, dtype=torch.int64, device=device),
@@ -191,6 +194,8 @@ class SpecShape:
         target.index_context = self.index_context
         try:
             state = target.begin(step)
+            if self._layer0 is not None:
+                state["shared"]["layer0_trace"] = self._layer0
             target.layers_with_draft_taps(state, target.units, self.row_indices, self.taps)
             logits = target.end(state, self.row_indices)
         finally:
@@ -228,6 +233,11 @@ class SpecShape:
         if self.graph is None:
             return self._body()
         self.graph.replay()
+        if self._layer0 is not None and entries:
+            from .same_history import ANCHOR
+
+            if entries[0].position == ANCHOR:
+                self._layer0.emit(self.engine.rank, self.step.req_slot[0], self.step.positions, self.step.ids)
         return self._graph_out
 
     @torch.inference_mode()
