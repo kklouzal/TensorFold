@@ -50,7 +50,7 @@ def _capture_layers(record, logical, rings, layout, index_row_bytes):
                                    for row in range(start, stop)])
 
 
-def _state_record(engine, slot, role, frontier, *, visible_only, retain_layers, valid):
+def _state_record(engine, slot, role, frontier, *, visible_only, retain_layers, valid, split_c2=False):
     import torch
 
     target = engine.target
@@ -95,15 +95,20 @@ def _state_record(engine, slot, role, frontier, *, visible_only, retain_layers, 
                     tail[index_at + live * I_ROW:index_at + rows * I_ROW].zero_()
             logical = logical.cpu()
             rings = torch.stack([ring[slot] for ring in pool.rings]).cpu()
+            partials = torch.stack([state.partial[slot] for state in states]).cpu()
             record["fields"] = {
                 "logical_pages": _fingerprint(logical),
                 "window_rings": _fingerprint(rings),
-                "c2_partials": _fingerprint(torch.stack([state.partial[slot] for state in states])),
+                "c2_partials": _fingerprint(partials),
                 "c2_frontiers": _fingerprint(c2_frontiers),
                 "engram_history": _fingerprint(history),
             }
             if retain_layers:
                 _capture_layers(record, logical, rings, pool.layout, I_ROW)
+            if split_c2:
+                record["c2_source_partials"] = {str(layer): {"values": _fingerprint(partials[index, 0]),
+                                                            "scores": _fingerprint(partials[index, 1])}
+                                                for index, layer in enumerate(state_sources)}
     return record
 
 
@@ -124,7 +129,8 @@ def capture_sweep_state(engine, slot, role, frontier, *, sequence=None, anchor=N
                       and type(anchor) is int and SWEEP_FIRST <= anchor < frontier
                       and type(keep) is int and 1 <= keep <= 8 and frontier == anchor + keep)
     record = _state_record(engine, slot, role, frontier, visible_only=True, retain_layers=False,
-                           valid=SWEEP_FIRST <= frontier <= SWEEP_LAST and (from_serial or begins_draft or consumes_draft))
+                           valid=SWEEP_FIRST <= frontier <= SWEEP_LAST and (from_serial or begins_draft or consumes_draft),
+                           split_c2=frontier == SWEEP_FIRST + 1)
     record.update(sequence=sequence, anchor=anchor, keep=keep)
     print(SWEEP_MARKER + json.dumps(record, separators=(",", ":")), flush=True)
     return record

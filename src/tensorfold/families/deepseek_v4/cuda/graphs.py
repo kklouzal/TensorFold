@@ -103,6 +103,12 @@ class Shape:
         self.graph = None
         self.out = None
         self._layer0 = None
+        self._c2_first = None
+        sweep = getattr(engine, "_state_sweep", None)
+        if count == 1 and sweep is not None and sweep.role == "serial":
+            from .c2_first_trace import C2FirstTrace
+
+            self._c2_first = C2FirstTrace(sweep.role)
         probe = getattr(engine, "_same_history", None)
         if count == 1 and probe is not None and probe.role == "serial":
             from .same_history_layer0 import LayerZeroTrace
@@ -145,6 +151,8 @@ class Shape:
         state = t.begin(step)
         if self._layer0 is not None:
             state["shared"]["layer0_trace"] = self._layer0
+        if self._c2_first is not None:
+            state["shared"]["c2_first_trace"] = self._c2_first
         t.index_context = self.index_context
         try:
             t.layers(state, t.units)
@@ -245,6 +253,11 @@ class DecodeGraphs:
         else:
             shape.stage(entries, ids, expert_sample, retain_routed=retain_routed)
         packet = shape.run()
+        if shape._c2_first is not None and shape.graph is not None:
+            from .same_history_state import SWEEP_FIRST
+
+            if entries[0][1] == SWEEP_FIRST:
+                shape._c2_first.emit(self.e.rank, shape.staged[2, 0], shape.staged[1, 0], shape.staged[0, 0])
         self.last = (shape, n)
         if sample is not None:
             sampler = self.e.sampler

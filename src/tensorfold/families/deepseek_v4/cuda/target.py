@@ -283,7 +283,7 @@ class Target:
         extra = {}
         if ly.ratio:
             if ly.owns_kv:
-                latent = self._compress(ly, x, step)
+                latent = self._compress(ly, x, step, trace=shared.get("c2_first_trace"))
                 key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
                 key = qr_ops.apply_rope(key, (positions - (ly.ratio - 1)).clamp_min(0), table)
                 pk.insert_rows(pool.cache, key, positions, valid, step.token_req, step.block_table,
@@ -351,11 +351,13 @@ class Target:
             layer0.save(attention_partial=partial)
         return self.c.sum(partial)
 
-    def _compress(self, ly, x, step):
+    def _compress(self, ly, x, step, *, trace=None):
         if ly.ratio == 1:
             return self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm)
         xf = x.float()
         values, scores = self._linear(xf, ly.comp_wkv), self._linear(xf, ly.comp_wgate)
+        if trace is not None:
+            trace.save(ly.index, xf, values, scores)
         state = self.c2[ly.index]
         latent, _ = state(values, scores, step.positions, step.token_req, step.qsl, step.req_slot,
                           commit_single=step.single_token_slots and step.spec is None)

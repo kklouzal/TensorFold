@@ -98,6 +98,12 @@ class SpecShape:
         probe = getattr(engine, "_same_history", None)
         self._fixed_proposals = None
         self._layer0 = None
+        self._c2_first = None
+        sweep = getattr(engine, "_state_sweep", None)
+        if (bucket, depth) == (1, 7) and sweep is not None and sweep.role == "draft":
+            from .c2_first_trace import C2FirstTrace
+
+            self._c2_first = C2FirstTrace(sweep.role)
         if probe is not None and probe.role == "grouped" and (bucket, depth) == (1, 7):
             from .same_history import PROPOSALS
             from .same_history_layer0 import LayerZeroTrace
@@ -196,6 +202,8 @@ class SpecShape:
             state = target.begin(step)
             if self._layer0 is not None:
                 state["shared"]["layer0_trace"] = self._layer0
+            if self._c2_first is not None:
+                state["shared"]["c2_first_trace"] = self._c2_first
             target.layers_with_draft_taps(state, target.units, self.row_indices, self.taps)
             logits = target.end(state, self.row_indices)
         finally:
@@ -233,6 +241,11 @@ class SpecShape:
         if self.graph is None:
             return self._body()
         self.graph.replay()
+        if self._c2_first is not None and entries:
+            from .same_history_state import SWEEP_FIRST
+
+            if entries[0].position == SWEEP_FIRST:
+                self._c2_first.emit(self.engine.rank, self.step.req_slot[0], self.step.positions[0], self.step.ids[0])
         if self._layer0 is not None and entries:
             from .same_history import ANCHOR
 
