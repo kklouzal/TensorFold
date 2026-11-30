@@ -26,6 +26,25 @@ def _target(slots=4, pages=64, layers=3, *, rotorquant=False):
     return SimpleNamespace(pool=pool, c2=c2, hash_state=SimpleNamespace(history=history))
 
 
+def test_pool_retirement_preserves_lowest_page_order_after_interleaved_growth():
+    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
+
+    pool = _target(pages=6).pool
+    pool.detach(0)
+    first = pool.attach(0, 2 * BLOCK)
+    assert first == [0, 1]
+    assert pool.attach(1, 2 * BLOCK) == [2, 3]
+    assert pool.attach(0, 3 * BLOCK) is first
+    assert first == [0, 1, 4]
+    pool.detach(1)
+    assert pool.attach(0, 4 * BLOCK) is first
+    assert first == [0, 1, 4, 2]
+    pool.detach(0)
+    pool.detach(0)
+    assert pool.attach(2, 6 * BLOCK) == list(range(6))
+    assert len(pool.free) == 0
+
+
 def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets():
     from tensorfold.families.deepseek_v4.cuda.graphs import shape_keys
     from tensorfold.families.deepseek_v4.cuda.prefix import SlotState, full_window_plan

@@ -145,9 +145,10 @@ class Pool:
         return have
 
     def detach(self, slot: int) -> None:
-        for page in reversed(self.owned.pop(slot, [])):
-            self.free.append(page)
-        self.free.sort(reverse=True)
+        pages = self.owned.pop(slot, ())
+        if pages:
+            self.free.extend(reversed(pages))
+            self.free.sort(reverse=True)
 
     def reset_ring(self, slot: int) -> None:
         for ring in self.rings:
