@@ -175,7 +175,7 @@ def test_deepseek_lattice_vote_preserves_verifier_funding(tmp_path, monkeypatch,
     monkeypatch.setattr(checkpoint_metadata, "read_config", lambda _path: {})
     monkeypatch.setattr(weights.Geometry, "from_config", classmethod(lambda cls, _raw: cls()))
     monkeypatch.setattr(torch.cuda, "set_device", lambda _index: None)
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction", False)
+    monkeypatch.setattr(torch.backends.cuda, "matmul", types.SimpleNamespace())
     cpu = torch.device("cpu")
     monkeypatch.setattr(torch, "device", lambda *_args: cpu)
     monkeypatch.setattr(startup, "Prebuild", lambda _clock: types.SimpleNamespace(wait=lambda _name: None))
