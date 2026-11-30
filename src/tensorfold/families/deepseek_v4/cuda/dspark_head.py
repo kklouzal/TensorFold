@@ -292,6 +292,7 @@ class DSparkHead:
     def _moe(self, s, x):
         from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
         from .kernels.activations import swiglu
+        from .kernels.band import add_halves
         from .kernels.router import route_topk
         logits = self._projection(x.contiguous(), s.gate)
         probs, ids = route_topk(logits, s.gate_bias, dw.TOP_K, 1.5)
@@ -309,7 +310,7 @@ class DSparkHead:
         routed = mx.experts(x.contiguous(), local, probs.contiguous(), s.exp_gate, s.exp_gate_scale, s.exp_up,
                             s.exp_up_scale, s.exp_down, s.exp_down_scale, q8=self.q8)
         shared = self._linear(swiglu(self._linear(x, s.sh_gate), self._linear(x, s.sh_up)), s.sh_down)
-        return self.comm.sum(routed.float() + shared.float())
+        return self.comm.sum(add_halves(routed, shared))
 
     def _first_stage(self, s, hidden, positions, previous_pre, slots, anchor_pos):
         hc = s.hc
