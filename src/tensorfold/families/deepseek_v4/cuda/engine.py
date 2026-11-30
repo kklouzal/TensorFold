@@ -83,6 +83,7 @@ H64_128K_GRAPH_KEYS = (
 H64_128K_GRAPH_BYTES = 1536 << 20
 TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the Decoder's group plans and costs
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
+STAGED_VERIFY_WITNESS = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_STAGED_VERIFY_WITNESS")
 
 
 def _experiment_draft_bypass_width():
@@ -263,6 +264,14 @@ class DS41Engine:
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
+        witness_mode = 0
+        if STAGED_VERIFY_WITNESS is not None:
+            private_profile = (serve and rotorquant and full_windows_auto and graphs and self.context == 1_048_576
+                               and etp == 4 and slots == 16 and guaranteed_windows == 1 and vision
+                               and self.vocab == 129_280 and dspark_fixed_depth is None and draft_block == 7
+                               and not w576_fp32 and not sp_fp32 and (rank != 0 or draft_bypass_width == 8))
+            # Invalid choices still participate in startup mode agreement.
+            witness_mode = {"full": 1, "staged": 2}.get(STAGED_VERIFY_WITNESS, 3) if private_profile else 3
         if rank == 0:              # metadata errors fail before the weights load
             from tensorfold.token_metadata import resolve_eos
             self.eos = resolve_eos(model_dir, g.eos, vocab_size=self.vocab)
@@ -283,7 +292,7 @@ class DS41Engine:
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
-                    | (int(vision) << 6))
+                    | (int(vision) << 6) | (witness_mode << 7))
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, draft_block or 0]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
@@ -292,6 +301,12 @@ class DS41Engine:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window and vision modes, "
                                  "draft block size and depth, ETP degree, expert placement and experimental math")
             del local, agreed
+        if witness_mode == 3:
+            raise ValueError("staged verify witness requires the isolated native 16-lane W8 D7 ETP4 profile")
+        if witness_mode:
+            from .staged_verify_witness import StagedVerifyWitness
+
+            self._staged_verify_witness = StagedVerifyWitness(STAGED_VERIFY_WITNESS)
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -1063,7 +1078,9 @@ class DS41Engine:
 
     def _run(self, op, a, b, c, d, ids):
         verifier = getattr(self, "_draft_verify", None)
-        if verifier is not None and verifier.pending is not None and op != OP_DRAFT_COMMIT_BATCH:
+        if op != OP_DRAFT_COMMIT_BATCH and (
+                verifier is not None and verifier.pending is not None
+                or STAGED_VERIFY_WITNESS is not None and self._staged_verify_witness.pending):
             raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
         if op == OP_ATTACH:
             return self._attach(a, b)
@@ -1148,7 +1165,15 @@ class DS41Engine:
 
         verifier, width = self._check_draft_vector(op, sequence, count, c, d, ids)
         rows = tuple(tuple(ids[i:i + width]) for i in range(0, count * width, width))
+        witness = None
+        if STAGED_VERIFY_WITNESS is not None:
+            from .staged_verify_witness import SEQUENCE
+
+            if sequence == SEQUENCE:
+                witness = self._staged_verify_witness
         if op == OP_DRAFT_VERIFY_BATCH:
+            if witness is not None:
+                return witness.verify(self, verifier, rows, c, d)
             from .device_sampling import WORDS, lane_noise
 
             words = ids[count * width:]
@@ -1171,7 +1196,10 @@ class DS41Engine:
                 if self.rank == 0:
                     output = output._replace(full_logits=full)
             return output
-        verifier.commit_batch(sequence, rows)
+        if witness is None:
+            verifier.commit_batch(sequence, rows)
+        else:
+            witness.commit(self, verifier, rows)
         # commit_batch fences the local device and checks sticky errors first.
         if self.rank != 0:
             self.pipes.acknowledge(_HEAD.pack(op, sequence, count, c, d) + array.array("i", ids).tobytes())
@@ -1193,7 +1221,9 @@ class DS41Engine:
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
         verifier = getattr(self, "_draft_verify", None)
-        if verifier is not None and verifier.pending is not None and op != OP_DRAFT_COMMIT_BATCH:
+        if op != OP_DRAFT_COMMIT_BATCH and (
+                verifier is not None and verifier.pending is not None
+                or STAGED_VERIFY_WITNESS is not None and self._staged_verify_witness.pending):
             raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
         if op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH):
             payload = array.array("i", ids)
@@ -1237,13 +1267,15 @@ class DS41Engine:
                         continue
                     if frame is None:
                         verifier = getattr(self, "_draft_verify", None)
-                        if verifier is not None and verifier.pending is not None:
+                        if (verifier is not None and verifier.pending is not None
+                                or STAGED_VERIFY_WITNESS is not None and self._staged_verify_witness.pending):
                             raise RuntimeError("DeepSeek DSpark control peer departed with an unsettled vector")
                         return
                     op, a, b, c, d = _HEAD.unpack_from(frame)
                     if op == OP_STOP:
                         verifier = getattr(self, "_draft_verify", None)
-                        if verifier is not None and verifier.pending is not None:
+                        if (verifier is not None and verifier.pending is not None
+                                or STAGED_VERIFY_WITNESS is not None and self._staged_verify_witness.pending):
                             raise RuntimeError("DeepSeek DSpark stopped with an unsettled verification vector")
                         return
                     payload = array.array("i")
@@ -1580,6 +1612,8 @@ class DS41Engine:
             torch.cuda.synchronize()
             self.graphs = None
             self._draft_verify = None
+            if STAGED_VERIFY_WITNESS is not None:
+                self._staged_verify_witness = None
             operations = []
             if self.expert_observer is not None:
                 operations.append(self.expert_observer.finish)
@@ -1779,6 +1813,8 @@ class Decoder(PrefixOwner):
         from tensorfold.engine.penalties import History
         self._check()
         e = self.e
+        if STAGED_VERIFY_WITNESS is not None:
+            e._staged_verify_witness.admit(s, self.live())
         if s.vision is not None:
             # Image spans carry content-derived ids >= vocab in the prompt the prefix cache keys on and the forwards
             # carry (``vision.prefix_ids``), so a kept point covers its images' pixels, not just their token count.
@@ -2443,6 +2479,11 @@ class FixedDraftDecoder(Decoder):
         owner = e._draft_verify
         sequence, depth = owner.next_sequence, owner.depth_for(len(entries))
         count, width = len(entries), depth + 1
+        if STAGED_VERIFY_WITNESS is not None:
+            from .staged_verify_witness import SEQUENCE
+
+            if sequence == SEQUENCE:
+                e._staged_verify_witness.check_request(live[0])
         # Lanes whose grammar (if any) is idle at the anchor choose on the device: sampled lanes draw keyed tokens
         # (``device_sampling``), greedy lanes read the compact packet. Lanes with an active grammar and other
         # sampling policies read their full rows (gathered in vector order).
