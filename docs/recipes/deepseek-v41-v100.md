@@ -716,6 +716,8 @@ the 3 GiB prompt reserve. This was a functional run with a CPU suite in flight.
 - `TENSORFOLD_DS41_SMOKE_LAYERS=N`: loads only the first N layers (N=1 skips the Engram mapping) for plumbing
   checks. Outputs are meaningless.
 
+## Private full-window memory trials
+
 The private W8 and shared verifier combination uses the existing
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=8` together with
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB=552`.
@@ -730,6 +732,13 @@ hold the incumbent KV and prompt budgets while verifying shared capture
 on all eight GPUs. The private 16-lane `552` setting gives the saved
 capture budget to the target KV pool and retains the same prompt reserve.
 Its resized fit still requires native mixed-load and boundary qualification.
+
+The private `TENSORFOLD_DS41_EXPERIMENT_ETP4_LATTICE=shared` setting lets the
+gate/up and down transcodes reuse one workspace at native context. It keeps
+the existing 128+64 expert tiles and their arithmetic. The startup timeline
+records the shared bank payload bytes on each rank. This setting can be tested
+with either W8 verifier budget. Joint fit, throughput and native pressure
+are pending.
 
 A combined timing run requires independently qualified constituent
 profiles, low→high→low transitions in both decoding modes, exact

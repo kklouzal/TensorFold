@@ -111,6 +111,84 @@ def test_auto_full_windows_owns_startup_when_expert_balancing_is_disabled(tmp_pa
     assert not selected["expert_balance_live"] and selected["expert_balance_state"] is None
 
 
+def test_private_etp4_lattice_mode_keeps_stock_default_and_requires_native_serving():
+    from tensorfold.families.deepseek_v4.cuda.engine import _shared_etp4_lattice
+
+    profile = {"serve": True, "etp": 4, "full_windows": True}
+    assert not _shared_etp4_lattice(None, **profile)
+    assert not _shared_etp4_lattice("stock", **profile)
+    assert _shared_etp4_lattice("shared", **profile)
+    for value in ("wide", "", "SHARED"):
+        with pytest.raises(ValueError, match="stock or shared"):
+            _shared_etp4_lattice(value, **profile)
+    for incompatible in ({"serve": False}, {"etp": 1}, {"etp": 2}, {"full_windows": False}):
+        with pytest.raises(ValueError, match="ETP4 native full-window serving"):
+            _shared_etp4_lattice("shared", **{**profile, **incompatible})
+
+
+def test_etp4_shared_lattice_workspace_counts_backing_once():
+    from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice
+
+    stock = lattice.Workspace("meta")
+    shared = lattice.Workspace("meta", shared_banks=True)
+    assert stock.banks["gu"] is not stock.banks["dn"]
+    assert shared.banks["gu"] is shared.banks["dn"]
+    assert stock.nbytes - shared.nbytes == 180 << 20
+    assert shared.tile == stock.tile == 128
+    for width in (lattice.ETP2_ROWS, lattice.ETP1_ROWS):
+        with pytest.raises(ValueError, match="ETP4 workspace"):
+            lattice.Workspace("meta", intermediate=width, shared_banks=True)
+
+
+@pytest.mark.parametrize("value,local_vote,peer_vote,outcome", [
+    ("shared", 1, 1, "accepted"),
+    (None, 0, 1, "ranks must agree"),
+    ("wide", -1, 0, "ranks must agree"),
+    ("wide", -1, -1, "stock or shared"),
+])
+def test_deepseek_lattice_vote_preserves_verifier_funding(tmp_path, monkeypatch, value, local_vote, peer_vote, outcome):
+    import torch
+    from tensorfold import checkpoint_metadata
+    from tensorfold.cuda import comm
+    from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
+    from tensorfold.families.deepseek_v4.cuda import collectives, engine, startup, weights
+
+    class StartupVoteAccepted(Exception):
+        pass
+
+    def stop_after_vote(_communicator):
+        raise StartupVoteAccepted
+
+    seen = []
+
+    def gather(local, received):
+        seen.append(local.tolist())
+        ranks = received.view(8, -1)
+        ranks[:] = local
+        ranks[2, -1] = peer_vote
+
+    if value is None:
+        monkeypatch.delenv(engine.ETP4_LATTICE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(engine.ETP4_LATTICE_ENV, value)
+    monkeypatch.setenv(engine.SHARED_DRAFT_GRAPH_ENV, "552")
+    monkeypatch.setattr(checkpoint_metadata, "read_config", lambda _path: {})
+    monkeypatch.setattr(weights.Geometry, "from_config", classmethod(lambda cls, _raw: cls()))
+    monkeypatch.setattr(torch.cuda, "set_device", lambda _index: None)
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction", False)
+    cpu = torch.device("cpu")
+    monkeypatch.setattr(torch, "device", lambda *_args: cpu)
+    monkeypatch.setattr(startup, "Prebuild", lambda _clock: types.SimpleNamespace(wait=lambda _name: None))
+    monkeypatch.setattr(comm, "open_comm", lambda *_args: types.SimpleNamespace(all_gather=gather))
+    monkeypatch.setattr(collectives, "Collectives", stop_after_vote)
+
+    expected = pytest.raises(StartupVoteAccepted) if outcome == "accepted" else pytest.raises(ValueError, match=outcome)
+    with expected:
+        engine.DS41Engine(tmp_path, rank=1, tp=8, serve=True, parallel=16, no_expert_balance=True,
+                          kv_dtype=ROTOR_KV_DTYPE, kv_full_windows=1, draft_root=tmp_path)
+    assert len(seen) == 1 and seen[0][-2:] == [552 << 20, local_vote]
+
+
 @pytest.mark.parametrize("degree,experts,width,offsets,blocks", [
     (1, 48, 2304, (0,), 9),
     (2, 96, 1152, (0, 128), 5),

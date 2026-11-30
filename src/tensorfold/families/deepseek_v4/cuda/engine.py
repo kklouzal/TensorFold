@@ -75,6 +75,17 @@ DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
 SHARED_DRAFT_GRAPH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB"
 SHARED_DRAFT_GRAPH_MIB = 552
+ETP4_LATTICE_ENV = "TENSORFOLD_DS41_EXPERIMENT_ETP4_LATTICE"
+
+
+def _shared_etp4_lattice(value, *, serve, etp, full_windows):
+    if value in (None, "stock"):
+        return False
+    if value != "shared":
+        raise ValueError("DeepSeek experimental ETP4 lattice mode must be stock or shared")
+    if not (serve and etp == 4 and full_windows):
+        raise ValueError("DeepSeek shared lattice requires ETP4 native full-window serving")
+    return True
 
 
 def _shared_draft_graph_allowance(value, *, serve, etp, slots, context, full_windows, draft, fixed_depth):
@@ -277,7 +288,8 @@ class DS41Engine:
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
-        shared_allowance = shared_error = None
+        shared_allowance = shared_error = lattice_error = None
+        shared_lattice = False
         try:
             shared_allowance = _shared_draft_graph_allowance(
                 os.environ.get(SHARED_DRAFT_GRAPH_ENV), serve=serve, etp=etp, slots=slots, context=self.context,
@@ -286,6 +298,11 @@ class DS41Engine:
             # Preserve collective participation when only this rank's
             # option is malformed. Every rank rejects after the same vote.
             shared_error = error
+        try:
+            shared_lattice = _shared_etp4_lattice(os.environ.get(ETP4_LATTICE_ENV), serve=serve, etp=etp,
+                                                  full_windows=full_windows_auto)
+        except ValueError as error:
+            lattice_error = error
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -311,15 +328,18 @@ class DS41Engine:
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
             shared_vote = -1 if shared_error is not None else shared_allowance or 0
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, shared_vote]
+            lattice_vote = -1 if lattice_error is not None else int(shared_lattice)
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, shared_vote, lattice_vote]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
-                raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement, experimental math and shared verifier funding") from shared_error
-            if shared_error is not None:
-                raise shared_error
+                raise ValueError(
+                    "DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
+                    "ETP degree, expert placement, experimental math, shared verifier funding and lattice banks"
+                ) from (shared_error or lattice_error)
+            if error := shared_error or lattice_error:
+                raise error
             del local, agreed
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
@@ -538,9 +558,12 @@ class DS41Engine:
         # The lattice prefill experts' persistent canonical-bank workspace exists before the KV pool is
         # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
-        with clock.phase("lattice-ws"):
+        with clock.phase("lattice-ws") as note:
             if etp == W.ETP:
-                lattice = ds41_lattice_moe.Workspace(device)
+                lattice = (ds41_lattice_moe.Workspace(device, shared_banks=True) if shared_lattice
+                           else ds41_lattice_moe.Workspace(device))
+                if shared_lattice:
+                    note[0] = f"shared {lattice.nbytes} bytes"
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
                                                       intermediate=g.moe_inter // etp)

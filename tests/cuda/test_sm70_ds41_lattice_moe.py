@@ -299,6 +299,32 @@ def rank_routes(m, generator):
     return torch.where(mine, ids - 192, 0).to(torch.int32).cuda(), torch.where(mine, p, 0).cuda()
 
 
+def test_shared_etp4_lattice_matches_separate_banks_on_a_nondefault_stream(ops):
+    lat, _, stock = ops
+    shared = lat.Workspace("cuda", shared_banks=True)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    generator = torch.Generator().manual_seed(621)
+    with torch.cuda.stream(stream):
+        for prefix in layer_prefixes():
+            _, banks, gate_kind, down_kind, left = rank_banks(prefix)
+            gate, up, down = banks
+            assert gate.shape[0] == 192
+            inputs = torch.randn(1025, 5120, generator=generator).half().cuda()
+            ids, probabilities = routes(1025, 192, generator)
+            ids[0] = torch.tensor([0, 127, 128, 129, 190, 191], device="cuda", dtype=torch.int32)
+            probabilities[0].fill_(0.125)
+            compact = pack_down_fragments(down, down_kind, left, True)
+            for down_bank, fragment in ((down, False), (compact, True)):
+                args = (inputs, ids, probabilities, gate, up, down_bank, gate_kind, down_kind, left)
+                expected = lat.experts(*args, stock, fragment_down=fragment)
+                actual = lat.experts(*args, shared, fragment_down=fragment)
+                assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+    stream.synchronize()
+    stock.check()
+    shared.check()
+
+
 def test_lattice_timing_192_experts(ops):
     lat, dec, ws = ops
     for prefix in layer_prefixes():

@@ -1734,6 +1734,10 @@ separate. The standalone `f9606970` test observed 11,554,240 KV tokens.
 Recapture, pressure, quality and serving verification with live balancing
 and this allowance are pending. [Graph expansion and qualification steps](docs/recipes/deepseek-v41-v100.md#experimental-decode-graph-memory-allowance)
 
+The private native-1M ETP4 trial combines shared lattice prefill storage with
+the W8 shared verifier pool. The combined fit and performance await native
+qualification. [DeepSeek V100 recipe](docs/recipes/deepseek-v41-v100.md#private-full-window-memory-trials)
+
 New CUDA lane for DeepSeek-V4.1-Flash-1017 GGUF (GSQ-RCO IQ2_XXS backbone; the IQ4_NL Engram table stays in host RAM),
 TP8 attention/dense and ETP4 x EP2 routed experts, up to 32 streams. It uses startup decode graphs, the friend's EM3
 decode experts and TurboMind lattice prefill experts (with an exact weight decode), fused sparse prefill attention,
