@@ -20,6 +20,7 @@ import local_pipeline_proposal_verify as proposal
 OUTPUTS = 16
 # 16 outputs need at least three actual verification turns even at D5.
 REQUESTS = ("complete", "cancel", "reuse")
+DRAFT_PLACEMENT = {"pipeline_stage": 1, "tensor_parallel_size": 4, "expert_tensor_parallel_size": 4}
 
 
 def run_requests(dispatch, lane, outputs, top_p, depth, device_binding):
@@ -90,7 +91,9 @@ def execute(rank, target, world, fence, owners, namespace, lanes, outputs, top_p
     target.pool.detach(0)  # Bootstrap grants the exact future slot; dispatch owns its live generation.
     owner = PipelineNativeDraft(world, target, namespace, vocabulary=actor.VOCAB, eos=(), timeout_s=240)
     owners["native_draft"] = owner
-    startup = json.dumps({"target": report["checkpoint"], "ft": ft}, sort_keys=True, separators=(",", ":")).encode()
+    target_etp = target.w.expert_tensor_parallel_size
+    startup = json.dumps({"target": report["checkpoint"], "target_etp": target_etp, "ft": ft},
+                         sort_keys=True, separators=(",", ":")).encode()
     weights = None if owner.input_stage else proposal.load_bound_ft(args.draft, target, target.w.stage, ft)
     owner.prepare(startup, weights)
     keeps = []
@@ -126,7 +129,11 @@ def execute(rank, target, world, fence, owners, namespace, lanes, outputs, top_p
     dispatch.close()
     del owners["dispatcher"], owners["native_draft"]
     report.update({"fifo_visits": result, "draft_rounds": dispatch._draft_sequence, "generations": dispatch._generations,
-                   "settlements": keeps, "ft": ft, "ft_loaded_identity": None if weights is None else weights.identity})
+                   "settlements": keeps, "ft": ft, "target_etp": target_etp,
+                   "ft_loaded_identity": None if weights is None else weights.identity,
+                   "draft_placement": None if weights is None else {
+                       "pipeline_stage": target.w.stage.index, "tensor_parallel_size": weights.layout.world,
+                       "expert_tensor_parallel_size": weights.layout.etp}})
 
 
 def worker(rank, args, out, lanes, fence, namespace, ft):
@@ -142,6 +149,8 @@ def main():
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--draft", type=Path, required=True)
     parser.add_argument("--mode", choices=("greedy", "sampled"), default="sampled")
+    parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4,
+                        help="target routed-expert degree on each TP4 stage")
     parser.add_argument("--depth", type=int, choices=range(1, 6), default=5)
     parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--context", type=int, choices=(actor.CONTEXT, actor.FULL_CONTEXT), default=actor.FULL_CONTEXT)
@@ -149,7 +158,7 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
-    args.repeat, args.concurrency, args.output_tokens, args.etp = 0, 1, OUTPUTS, 4
+    args.repeat, args.concurrency, args.output_tokens = 0, 1, OUTPUTS
     if not 0 <= args.top_p <= 1:
         parser.error("top-p must be within [0, 1]")
     lanes, identities = batch.frozen_cell(args)
@@ -157,7 +166,7 @@ def main():
     ft = proposal.ft_metadata(args.draft)
     plan = {**parity.plan_for(args, lanes, identities, binding), "arms": ["native-draft-fifo"],
             "depth": args.depth, "visits": list(REQUESTS), "draft_files": ft,
-            "output_queue_tokens": args.depth + 1, "diagnostic_only": True}
+            "draft_placement": DRAFT_PLACEMENT, "output_queue_tokens": args.depth + 1, "diagnostic_only": True}
     if args.describe:
         print(json.dumps(plan, sort_keys=True))
         return
@@ -188,9 +197,12 @@ def main():
                    or record["settlements"] != first["settlements"]
                    or record["pages_retired"] is not True
                    or record["state"] != batch.planned_state(args.context, 1, OUTPUTS, rank // 4)
-                   or (record["ft_loaded_identity"] is None) != (rank < 4)
-                   for rank, record in enumerate(records))
-            or len({record["ft_loaded_identity"] for record in records[4:]}) != 1):
+                   or record["target_etp"] != args.etp
+                   or record["local_experts"] != 384 * args.etp // 4
+                   or record["compact_w576"] is not (args.etp == 4)
+                   or record["draft_placement"] != (None if rank < 4 else DRAFT_PLACEMENT)
+                   or record["ft_loaded_identity"] != (None if rank < 4 else ft["weights_identity"])
+                   for rank, record in enumerate(records))):
         raise RuntimeError("native PP2 draft FIFO missed exact source, stage ownership or retirement")
     batch.publish(args.out / "verdict.json", {"plan": plan, "all_ranks_retired": True, "fifo_visits": first["fifo_visits"],
                                               "witness_sha256": actor.digest(Path(__file__))})

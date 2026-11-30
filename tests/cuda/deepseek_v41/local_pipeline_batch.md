@@ -258,19 +258,23 @@ for the native workload. The witness does not reuse prompt prefixes.
 
 ### Private native C1 DSpark FIFO bridge
 
-`local_pipeline_native_draft_fifo.py` is a private, single-slot ETP4
+`local_pipeline_native_draft_fifo.py` is a private, single-slot
 diagnostic for the real FT proposal head and FIFO dispatcher. Supply the
 frozen C1 plan and corpus, their required digests, the immutable target
 tokenizer/model and FT bundle, and use `--mode greedy` or `--mode sampled`
-with an explicit depth 1–5. The default configured context is 1M. Use
-`--describe` for host-only model and FT binding. Native launch requires an
+with an explicit depth 1–5. Select the target's stage-local routed-expert
+degree with `--etp 1`, `--etp 2` or `--etp 4` (default). The FT drafter
+uses TP4/ETP4 on the output stage for all three target degrees.
+The default configured context is 1M. Use `--describe` for host-only
+model and FT binding. Native launch requires an
 exclusive eight-GPU cohort, a fresh absolute output directory and three
 rendezvous ports. The native bootstrap retains the same outer watchdog
 and rank retirement as the dispatch parity actor.
 
 The same frozen exact 8K prompt runs through three fresh generations of
-the one slot. The first and third must deliver 16 tokens, settle at least
-two native draft rounds each, and produce matching token IDs. The middle
+the one slot. Within each selected degree and sampling mode, the first and
+third visits must deliver 16 tokens, settle at least two native draft rounds
+each, and produce matching token IDs. The middle
 visit intentionally pauses rank zero after native preparation and before
 the commit decision. It cancels the scheduler's active request, then
 requires all eight ranks to retire that draft with zero kept inputs.
