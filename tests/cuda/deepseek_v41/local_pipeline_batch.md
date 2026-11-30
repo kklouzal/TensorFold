@@ -260,3 +260,23 @@ The optional device-side keyed sampler's nested logarithms can differ at
 the last bits from the host sampler. The root-gather candidate preserves
 those host computations. Native bit parity, allocator impact and rates
 remain to be measured.
+
+### Fund one native-context request
+
+Add `--fund-one-native-window` with `--context 1048576` to fund one
+1,048,576-token prompt-plus-reply request together with 31 8,704-token
+requests. The common pool grows to 20,600 pages on each rank. Its packed
+allocation is 672,384,000 bytes per stage-0 rank and 448,256,000 bytes per
+stage-1 rank. All 32 requests can still use 8,704 tokens concurrently.
+The endpoint advertises a maximum request size of 1,048,576 and reports
+the mixed pool separately. Request grants remain dynamic and cover the
+entire prompt and requested reply before prefill starts.
+
+Native startup writes `startup-rank-0.json` through
+`startup-rank-7.json` before listener readiness. Each records the fitted
+pool and raw CUDA free, total, allocated, reserved and peak allocator
+bytes before and after target construction. Readiness and retirement
+receipts include the minimum free bytes and fitted pool per stage.
+`--describe` reports the planned allocation without allocating CUDA
+memory. Actual startup fit and long-prefill scratch headroom are gates
+for the native workload. The witness does not reuse prompt prefixes.

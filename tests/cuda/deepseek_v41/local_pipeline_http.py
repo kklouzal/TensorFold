@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from secrets import token_bytes
+from struct import calcsize
 import sys
 
 import local_pipeline_actual as actor
@@ -18,12 +19,36 @@ _MODEL_NAME = "deepseek-v4.1-flash"
 _MAX_LIFETIME_S = 3600
 
 
-def funded_window(capacity):
-    window = actor.PROMPT_ROWS + _REPLY
-    if (capacity.slots != _SLOTS or capacity.max_tokens != actor.PROMPT_ROWS or capacity.context < window
-            or capacity.pages < _SLOTS * -(-window // _BLOCK)):
-        raise ValueError("the DeepSeek PP2 HTTP witness requires all C32 8192/512 page grants")
-    return window
+def funding(context, one_native_window=False):
+    short = actor.PROMPT_ROWS + _REPLY
+    if one_native_window:
+        if context != actor.FULL_CONTEXT:
+            raise ValueError("one native window requires --context 1048576")
+        return (actor.FULL_CONTEXT,) + (short,) * (_SLOTS - 1)
+    return (short,) * _SLOTS
+
+
+def pool_pages(windows):
+    return sum(-(-window // _BLOCK) for window in windows)
+
+
+def funded_window(capacity, one_native_window=False):
+    windows = funding(capacity.context, one_native_window)
+    if (capacity.slots != _SLOTS or capacity.max_tokens != actor.PROMPT_ROWS or capacity.context < max(windows)
+            or capacity.pages < pool_pages(windows)):
+        raise ValueError("the DeepSeek PP2 HTTP witness requires all C32 planned page grants")
+    return max(windows)
+
+
+def funded_profiles(windows):
+    return [{"context_tokens": window, "requests": windows.count(window)} for window in dict.fromkeys(windows)]
+
+
+def planned_state(context, windows, stage):
+    state = batch.planned_state(context, _SLOTS, _REPLY, stage)
+    short_pages = pool_pages(funding(context))
+    state["packed_pool_bytes"] = state["packed_pool_bytes"] // short_pages * pool_pages(windows)
+    return state
 
 
 class Engine:
@@ -35,26 +60,30 @@ class Engine:
         return {"tensor_parallel_size": cls.tp, "pipeline_parallel_size": cls.pp,
                 "expert_tensor_parallel_size": etp, "world_size": cls.tp * cls.pp}
 
-    def __init__(self, dispatch, eos, etp, device_binding, *, leader_only_sampling=False,
-                 ordered_unfiltered_sampling=False):
+    def __init__(self, dispatch, eos, etp, device_binding, *, one_native_window=False,
+                 leader_only_sampling=False, ordered_unfiltered_sampling=False):
         from tensorfold.cuda.scheduler import Scheduler
         from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
         from tensorfold.families.deepseek_v4.cuda.pipeline_scheduler import PipelineD0Decoder
 
         capacity = dispatch.capacity
+        windows = funding(capacity.context, one_native_window)
         self.eos = eos
-        self.limit = funded_window(capacity)
+        self.limit = funded_window(capacity, one_native_window)
         self.model_kv_dtype = ROTOR_KV_DTYPE
         self.expert_tensor_parallel_size = etp
         self.capacity_plan = {"target_context": capacity.context,
                               "topology": self.topology(etp),
-                              "session_capacity": {"resident_capacity": _SLOTS, "context_tokens": self.limit},
+                              "session_capacity": {"resident_capacity": _SLOTS, "context_tokens": min(windows)},
+                              "maximum_funded_context": self.limit, "funded_windows": funded_profiles(windows),
                               "logical_pool_pages_per_rank": capacity.pages, "page_tokens": _BLOCK,
                               "leader_only_sampling": leader_only_sampling}
         if ordered_unfiltered_sampling:
             self.capacity_plan["ordered_unfiltered_sampling"] = True
         self.decoder = PipelineD0Decoder(dispatch, eos=eos, request_context=self.limit)
-        input_bytes = _SLOTS * (sys.getsizeof([0] * self.limit) + self.limit * sys.getsizeof(0))
+        # App queues raw vocabulary IDs in lists, with one list header per
+        # request. Every funding extent is an even multiple of the page size.
+        input_bytes = _SLOTS * sys.getsizeof([]) + sum(windows) * (calcsize("P") + sys.getsizeof(0))
         # App installs its exact RequestLimit before the worker accepts anything.
         self.scheduler = Scheduler(self.decoder, max_streams=_SLOTS, admission_policy="fifo",
                                    max_waiting_input_bytes=input_bytes, output_queue_tokens=1,
@@ -93,6 +122,23 @@ def require_followers(dispatch):
         raise RuntimeError("DeepSeek PP2 HTTP cannot publish a listener without all seven local followers")
 
 
+def startup_summary(out, context, windows):
+    records = [json.loads((out / f"startup-rank-{rank}.json").read_bytes()) for rank in range(8)]
+    pages = pool_pages(windows)
+    devices = [planned_state(context, windows, stage) for stage in (0, 1)]
+    if any(record["rank"] != rank or record["stage"] != rank // 4
+           or record["state"] != devices[rank // 4] or record["pages"] != pages
+           for rank, record in enumerate(records)):
+        raise RuntimeError("DeepSeek PP2 physical startup allocations differed from the funded plan")
+    summary = []
+    for stage, state in enumerate(devices):
+        stage_records = records[stage * 4:(stage + 1) * 4]
+        summary.append({"stage": stage, "ranks": [r["rank"] for r in stage_records],
+                        "pages_per_rank": pages, "packed_pool_bytes_per_rank": state["packed_pool_bytes"],
+                        "minimum_free_bytes": min(r["cuda_after_target"]["free_bytes"] for r in stage_records)})
+    return summary
+
+
 def serve_rank(args, target, service, engine):
     from tensorfold.cli import _close_serving
     from tensorfold.cuda.server import Server, make_handler, serve
@@ -102,6 +148,7 @@ def serve_rank(args, target, service, engine):
     service["owners"] = owned
     try:
         require_followers(engine.decoder.dispatch)
+        startup = startup_summary(args.out, args.context, funding(args.context, args.fund_one_native_window))
         app = make_app(engine, args.model, lambda partial_app: owned.update(app=partial_app))
         engine.scheduler.start()
         server = Server((_HOST, args.http_port), make_handler(app), max_connections=_CONNECTIONS)
@@ -112,6 +159,8 @@ def serve_rank(args, target, service, engine):
                                                  "slots": _SLOTS, "pages_per_rank": target.pool.pages,
                                                  "pending_requests": app.max_pending_requests,
                                                  "topology": engine.capacity_plan["topology"],
+                                                 "funded_windows": engine.capacity_plan["funded_windows"],
+                                                 "startup_by_stage": startup,
                                                  "leader_only_sampling": args.leader_only_sampling,
                                                  **({"ordered_unfiltered_sampling": True}
                                                     if args.ordered_unfiltered_sampling else {}),
@@ -134,6 +183,13 @@ def can_abort(service):
             and (engine is None or engine.scheduler._worker_done.is_set()))
 
 
+def cuda_memory(torch, device):
+    free, total = torch.cuda.mem_get_info(device)
+    return {"free_bytes": free, "total_bytes": total, "allocated_bytes": torch.cuda.memory_allocated(device),
+            "reserved_bytes": torch.cuda.memory_reserved(device), "peak_allocated_bytes": torch.cuda.max_memory_allocated(device),
+            "peak_reserved_bytes": torch.cuda.max_memory_reserved(device)}
+
+
 def worker(rank, args, fence, namespace):
     import torch
     from tensorfold.checkpoint_metadata import read_config
@@ -153,12 +209,16 @@ def worker(rank, args, fence, namespace):
             world = open_comm(rank, 8, _HOST, args.port, backend="nccl", timeout_s=240)
             stage = LocalPipelineStage(rank // 4)
             local = open_comm(rank % 4, 4, _HOST, args.port + 1 + stage.index, backend="nccl", timeout_s=240)
-            capacities = (actor.PROMPT_ROWS + _REPLY,) * _SLOTS
+            capacities = funding(args.context, args.fund_one_native_window)
             torch.cuda.reset_peak_memory_stats(world.device)
+            before_target = cuda_memory(torch, world.device)
             target, report = actor.build_target(rank, args.model, args.etp, world, stage, local, owners,
                                                 "pp2-d0-http", capacities=capacities, context=args.context)
             report["state"] = batch.state_receipt(target)
             report["model_config_sha256"] = actor.digest(args.model / "config.json")
+            report["startup"] = {"rank": rank, "stage": stage.index, "state": report["state"], "pages": target.pool.pages,
+                                 "cuda_before_target": before_target, "cuda_after_target": cuda_memory(torch, world.device)}
+            batch.publish(args.out / f"startup-rank-{rank}.json", report["startup"])
             for slot in range(_SLOTS):
                 target.pool.detach(slot)
             dispatch = PipelineDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
@@ -170,6 +230,7 @@ def worker(rank, args, fence, namespace):
                 config = read_config(args.model)
                 eos = resolve_eos(args.model, config.get("eos_token_id"), vocab_size=actor.VOCAB)
                 engine = Engine(dispatch, eos, args.etp, partial(torch.cuda.set_device, target.device),
+                                one_native_window=args.fund_one_native_window,
                                 leader_only_sampling=args.leader_only_sampling,
                                 ordered_unfiltered_sampling=args.ordered_unfiltered_sampling)
                 serve_rank(args, target, service, engine)
@@ -231,6 +292,8 @@ def main():
     parser.add_argument("--http-port", type=int, help="separate loopback HTTP port")
     parser.add_argument("--lifetime-s", type=int, default=actor._ARM_TIMEOUT_S,
                         help="bound startup, service and retirement together (default 900, up to 3600)")
+    parser.add_argument("--fund-one-native-window", action="store_true",
+                        help="fund one 1,048,576-token request plus 31 short requests")
     parser.add_argument("--leader-only-sampling", action="store_true",
                         help="use NCCL root gather for fixed-policy sampled rows")
     parser.add_argument("--ordered-unfiltered-sampling", action="store_true",
@@ -239,12 +302,17 @@ def main():
     args = parser.parse_args()
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
         parser.error("native HTTP lifetime must be in 1–3600 seconds")
+    try:
+        windows = funding(args.context, args.fund_one_native_window)
+    except ValueError as error:
+        parser.error(str(error))
     args.mode, args.concurrency, args.repeat = "sampled", _SLOTS, 0
     lanes, identities = batch.frozen_cell(args)
     binding = batch.model_context_receipt(args.model, args.context, identities["tokenizer_sha256"])
-    committed = actor.PROMPT_ROWS + _REPLY
-    manifest = {**identities, **binding, "target_context": args.context, "funded_context": committed,
-                "slots": _SLOTS, "reply_default": _REPLY, "pages_per_rank": _SLOTS * -(-committed // _BLOCK),
+    expected = [planned_state(args.context, windows, stage) for stage in (0, 1)]
+    manifest = {**identities, **binding, "target_context": args.context, "funded_context": max(windows),
+                "funded_windows": funded_profiles(windows), "slots": _SLOTS, "reply_default": _REPLY,
+                "pages_per_rank": pool_pages(windows), "planned_rank_state_by_stage": expected,
                 "pending_requests": _SLOTS, "max_http_connections": _CONNECTIONS, "target_etp": args.etp,
                 "host": _HOST, "prompt_tokens": actor.PROMPT_ROWS, "lifetime_s": args.lifetime_s,
                 "topology": Engine.topology(args.etp), "leader_only_sampling": args.leader_only_sampling,
@@ -274,7 +342,7 @@ def main():
     if actor.hardware() != hardware:
         raise RuntimeError("GPU roster, topology or power cap changed during PP2 HTTP")
     records = [json.loads((args.out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
-    expected = [batch.planned_state(args.context, _SLOTS, _REPLY, stage) for stage in (0, 1)]
+    startup = startup_summary(args.out, args.context, windows)
     if ([r["rank"] for r in records] != list(range(8)) or len({r["pid"] for r in records}) != 8
             or len({r["checkpoint"] for r in records}) != 1 or records[0]["http_stopped"] is not True
             or any(r["pages_retired"] is not True or r["pages"] != manifest["pages_per_rank"]
@@ -283,6 +351,7 @@ def main():
                    or r["local_experts"] != 384 * args.etp // 4 for rank, r in enumerate(records))):
         raise RuntimeError("PP2 HTTP did not retire one complete eight-rank service")
     batch.publish(args.out / "verdict.json", {"input_plan": manifest, "all_ranks_retired": True,
+                                              "startup_by_stage": startup,
                                               "witness_sha256": actor.digest(Path(__file__)),
                                               "actor_sha256": actor.digest(Path(actor.__file__))})
 

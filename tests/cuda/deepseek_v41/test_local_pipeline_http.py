@@ -26,6 +26,77 @@ def test_funded_context_requires_all_32_exact_page_grants():
             endpoint.funded_window(invalid)
 
 
+def test_mixed_funding_accepts_exact_native_boundary_in_real_app(model_dir):
+    config = model_dir / "config.json"
+    raw = json.loads(config.read_text())
+    raw["text_config"]["max_position_embeddings"] = 1_048_576
+    config.write_text(json.dumps(raw))
+    capacity = PipelineCapacity(32, 20600, 1_048_576, 8192, 129280)
+    engine = endpoint.Engine(SimpleNamespace(capacity=capacity), (), 4, lambda: None, one_native_window=True)
+    app = endpoint.make_app(engine, model_dir)
+    assert app.max_model_len == engine.decoder.request_context == 1_048_576
+    assert engine.capacity_plan["session_capacity"] == {"resident_capacity": 32, "context_tokens": 8704}
+    assert engine.capacity_plan["funded_windows"] == [{"context_tokens": 1_048_576, "requests": 1},
+                                                      {"context_tokens": 8704, "requests": 31}]
+    assert engine.decoder.kv_usage()["pool_tokens"] == 1_318_400
+    prompt = [8] * (1_048_576 - 512)
+    prepared = app.prepare({"prompt": prompt, "max_tokens": 512}, False)
+    assert len(prepared.prompt) + prepared.max_tokens == 1_048_576
+    with pytest.raises(RequestError, match="1048576"):
+        app.prepare({"prompt": prompt, "max_tokens": 513}, False)
+    with pytest.raises(ValueError, match="all C32"):
+        endpoint.funded_window(replace(capacity, pages=20599), one_native_window=True)
+    with pytest.raises(ValueError, match="requires --context"):
+        endpoint.funded_window(replace(capacity, context=131072), one_native_window=True)
+    engine.close()
+
+
+def test_mixed_funding_keeps_a_full_grant_with_31_shorts_on_every_rank(open_cohort):
+    from tensorfold.cuda.memory_gate import NoRoom
+
+    controllers, ranks, _, followers, errors = open_cohort(32, 20600, wait_idle=True)
+    engine = endpoint.Engine(controllers[0], (), 2, lambda: None, one_native_window=True)
+    short = [Stream([8] * 8192, 512, draft=False) for _ in range(31)]
+    long = Stream([8] * (1_048_576 - 512), 512, draft=False)
+    for stream in short:
+        engine.decoder.admit(stream)
+    assert engine.decoder.kv_usage()["max_request_tokens"] == 1_048_576
+    engine.decoder.admit(long)
+    assert engine.decoder.kv_usage()["available_tokens"] == 0
+    with pytest.raises(NoRoom):
+        engine.decoder.admit(Stream([8], 1, draft=False))
+    for _, target in ranks:
+        assert [len(target.pool.owned[slot]) for slot in range(32)] == [136] * 31 + [16384]
+        assert len({page for grant in target.pool.owned.values() for page in grant}) == 20600
+    engine.decoder.finish([long, *short])
+    engine.decoder.retention_boundary(idle=True, needs_slot=False, shutdown=True)
+    for follower in followers:
+        follower.join(5)
+        assert not follower.is_alive()
+    for controller, (_, target) in zip(controllers, ranks, strict=True):
+        assert len(target.pool.free) == 20600 and not target.pool.owned
+        controller.close()
+    assert not errors
+    engine.close()
+
+
+def test_stage_startup_summary_checks_actual_allocation_geometry(tmp_path):
+    windows = endpoint.funding(1_048_576, True)
+    assert endpoint.pool_pages(windows) == 20600
+    states = [endpoint.planned_state(1_048_576, windows, stage) for stage in (0, 1)]
+    assert [state["packed_pool_bytes"] for state in states] == [672_384_000, 448_256_000]
+    for rank in range(8):
+        record = {"rank": rank, "stage": rank // 4, "state": states[rank // 4], "pages": 20600,
+                  "cuda_after_target": {"free_bytes": 700 - rank}}
+        (tmp_path / f"startup-rank-{rank}.json").write_text(json.dumps(record))
+    summary = endpoint.startup_summary(tmp_path, 1_048_576, windows)
+    assert [r["minimum_free_bytes"] for r in summary] == [697, 693]
+    record["pages"] -= 1
+    (tmp_path / "startup-rank-7.json").write_text(json.dumps(record))
+    with pytest.raises(RuntimeError, match="physical startup allocations"):
+        endpoint.startup_summary(tmp_path, 1_048_576, windows)
+
+
 def test_shared_app_admits_plain_text_through_its_own_fifo_limit(open_cohort, model_dir):
     controllers, ranks, _, followers, errors = open_cohort(32, 4352, wait_idle=True)
     engine = endpoint.Engine(controllers[0], (), 4, lambda: None)
@@ -110,8 +181,9 @@ def test_prelisten_check_refuses_a_missing_eager_follower():
         endpoint.require_followers(dispatch)
 
 
-@pytest.mark.parametrize("requested, expected", [(None, 900), (3600, 3600), (3601, None)])
-def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected):
+@pytest.mark.parametrize("requested, expected, native", [(None, 900, False), (3600, 3600, False), (3601, None, False),
+                                                         (3600, 3600, True)])
+def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected, native):
     def cell(args):
         assert (args.mode, args.concurrency, args.repeat) == ("sampled", 32, 0)
         return [endpoint.batch.Lane(str(i), (i,) * 8192, 37 + i) for i in range(32)], {"tokenizer_sha256": "tok"}
@@ -123,6 +195,8 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
             "--corpus", "corpus", "--tokenizer", "tok", "--model", "model", "--describe"]
     if requested is not None:
         argv += ["--lifetime-s", str(requested), "--leader-only-sampling", "--ordered-unfiltered-sampling"]
+    if native:
+        argv += ["--fund-one-native-window"]
     monkeypatch.setattr(sys, "argv", argv)
     if expected is None:
         with pytest.raises(SystemExit) as error:
@@ -132,8 +206,9 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
         return
     endpoint.main()
     output = json.loads(capsys.readouterr().out)
-    assert output["target_context"] == 1_048_576 and output["funded_context"] == 8704
-    assert output["slots"] == 32 and output["pages_per_rank"] == 4352 and output["reply_default"] == 512
+    assert output["target_context"] == 1_048_576 and output["funded_context"] == (1_048_576 if native else 8704)
+    assert output["slots"] == 32 and output["pages_per_rank"] == (20600 if native else 4352)
+    assert output["reply_default"] == 512
     assert output["max_http_connections"] == 33 and output["host"] == "127.0.0.1" and len(output["lanes"]) == 32
     assert output["lifetime_s"] == expected and output["topology"] == endpoint.Engine.topology(4)
     assert output["leader_only_sampling"] is (requested is not None)
