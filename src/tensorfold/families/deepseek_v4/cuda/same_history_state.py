@@ -18,7 +18,7 @@ def _fingerprint(tensor):
     return {"shape": list(array.shape), "dtype": str(array.dtype), "sha256": sha256(array).hexdigest()}
 
 
-def _capture_layers(record, logical, rings, layout, index_row_bytes):
+def _capture_layers(record, logical, rings, layout, index_row_bytes, first_position):
     """Identify changed accepted rows separately from preserved target history."""
     common = {name: record[name] for name in ("role", "rank", "slot", "frontier")}
 
@@ -27,10 +27,11 @@ def _capture_layers(record, logical, rings, layout, index_row_bytes):
 
     pages = logical.numpy()
     emit(kind="older_pages", sha256=sha256(pages[:-1]).hexdigest())
-    first, end = ANCHOR % rings.shape[1], POST_COMMIT % rings.shape[1]
-    if end - first != POST_COMMIT - ANCHOR:
-        raise ValueError("the sealed three-row layer witness must fit in one window segment")
-    positions = list(range(ANCHOR, POST_COMMIT))
+    frontier = record["frontier"]
+    first, end = first_position % rings.shape[1], frontier % rings.shape[1]
+    if end - first != frontier - first_position:
+        raise ValueError("the sealed layer witness must fit in one window segment")
+    positions = list(range(first_position, frontier))
     for layer, ring in enumerate(rings.numpy()):
         previous = sha256(ring[:first])
         previous.update(ring[end:])
@@ -39,8 +40,8 @@ def _capture_layers(record, logical, rings, layout, index_row_bytes):
 
     for layer, (ratio, _, latent_at, index_at) in layout.regions.items():
         width = layout.block_size
-        start, stop = (ANCHOR % width) // ratio, (POST_COMMIT % width) // ratio
-        rows = list(range(ANCHOR // ratio, POST_COMMIT // ratio))
+        start, stop = (first_position % width) // ratio, (frontier % width) // ratio
+        rows = list(range(first_position // ratio, frontier // ratio))
         for kind, offset, stride in (("latent", latent_at, layout.compressed_row_bytes),
                                      ("index", index_at, index_row_bytes)):
             tail = pages[-1]
@@ -50,7 +51,7 @@ def _capture_layers(record, logical, rings, layout, index_row_bytes):
                                    for row in range(start, stop)])
 
 
-def _state_record(engine, slot, role, frontier, *, visible_only, retain_layers, valid):
+def _state_record(engine, slot, role, frontier, *, visible_only, valid, layer_start=None):
     import torch
 
     target = engine.target
@@ -83,7 +84,7 @@ def _state_record(engine, slot, role, frontier, *, visible_only, retain_layers, 
             # The cache and rings start at zero. The probe admits one cold request in each instance.
             # Hash pages in logical order to compare independently allocated target pools.
             logical = pool.cache.index_select(0, page_ids)
-            if (visible_only and frontier % block) or retain_layers:
+            if (visible_only and frontier % block) or layer_start is not None:
                 from .kernels.kv_pack import I_ROW
 
                 # Verification may have written rejected rows. Those rows do not participate until
@@ -102,15 +103,15 @@ def _state_record(engine, slot, role, frontier, *, visible_only, retain_layers, 
                 "c2_frontiers": _fingerprint(c2_frontiers),
                 "engram_history": _fingerprint(history),
             }
-            if retain_layers:
-                _capture_layers(record, logical, rings, pool.layout, I_ROW)
+            if layer_start is not None:
+                _capture_layers(record, logical, rings, pool.layout, I_ROW, layer_start)
     return record
 
 
 def capture_state(engine, slot, role, *, frontier=ANCHOR):
     """Read one live target slot on its ordered CUDA stream at an exact causal frontier."""
     record = _state_record(engine, slot, role, frontier, visible_only=frontier == POST_COMMIT,
-                           retain_layers=frontier == POST_COMMIT,
+                           layer_start=ANCHOR if frontier == POST_COMMIT else None,
                            valid=role in ("serial", "grouped") and frontier in (ANCHOR, POST_COMMIT))
     print(MARKER + json.dumps(record, separators=(",", ":")), flush=True)
     return record
@@ -123,7 +124,8 @@ def capture_sweep_state(engine, slot, role, frontier, *, sequence=None, anchor=N
     consumes_draft = (role == "draft" and type(sequence) is int and sequence >= 0
                       and type(anchor) is int and SWEEP_FIRST <= anchor < frontier
                       and type(keep) is int and 1 <= keep <= 8 and frontier == anchor + keep)
-    record = _state_record(engine, slot, role, frontier, visible_only=True, retain_layers=False,
+    record = _state_record(engine, slot, role, frontier, visible_only=True,
+                           layer_start=8193 if frontier == 8197 else None,
                            valid=SWEEP_FIRST <= frontier <= SWEEP_LAST and (from_serial or begins_draft or consumes_draft))
     record.update(sequence=sequence, anchor=anchor, keep=keep)
     print(SWEEP_MARKER + json.dumps(record, separators=(",", ":")), flush=True)
