@@ -340,6 +340,15 @@ def test_staged_d7_wire_suffix_requires_committed_original_prefix(monkeypatch):
     assert e._staged_c1_tail is None and sampled_widths == [(100, 6), (100, 6), (106, 2)]
 
 
+def test_ds41_draft_operations_do_not_shadow_prefix_or_engine_controls():
+    from tensorfold.families.deepseek_v4.cuda import engine
+
+    controls = (*engine.PREFIX_OPS, engine.OP_STOP, engine.OP_STEP, engine.OP_LAYERS, engine.OP_TOWER,
+                engine.OP_EXPERT_PLACEMENT, engine.OP_DRAFT_WINDOW)
+    operations = (*controls, *engine._DRAFT_VECTOR)
+    assert len(operations) == len(set(operations))
+
+
 def test_marks_time_each_unit(monkeypatch):
     t, _ = _fake_target(monkeypatch, layers=2, engram=())
 
