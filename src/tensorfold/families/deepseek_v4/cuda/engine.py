@@ -1627,6 +1627,7 @@ class DS41Engine:
             # graphs, pinned history snapshots, or the Engram map. A failed fence retains their owners.
             torch.cuda.synchronize()
             self.graphs = None
+            self._staged_c1_tail = None
             self._draft_verify = None
             operations = []
             if self.expert_observer is not None:
