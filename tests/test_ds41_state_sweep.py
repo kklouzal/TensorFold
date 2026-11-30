@@ -34,21 +34,23 @@ class StateSweepTests(unittest.TestCase):
             take(8192, sampled=False)
         with self.assertRaisesRegex(ValueError, "skipped"):
             take(8193)
-        for frontier in range(8192, 8228):
+        last = state_sweep.SWEEP_LAST
+        for frontier in range(8192, last + 1):
             take(frontier)
         with self.assertRaisesRegex(ValueError, "repeated"):
-            take(8227)
-        take(8228)
+            take(last)
+        take(last + 1)
         self.assertEqual([c.args for c in capture.call_args_list],
-                         [(engine, 0, "serial", frontier) for frontier in range(8192, 8228)])
+                         [(engine, 0, "serial", frontier) for frontier in range(8192, last + 1)])
 
     @patch.object(state_sweep, "capture_sweep_state")
     def test_draft_captures_initial_and_only_committed_in_range_states(self, capture):
         probe = state_sweep.StateSweep("draft")
         engine = object()
         output = io.StringIO()
+        anchors = list(range(8192, state_sweep.SWEEP_LAST + 1, 8))
         with redirect_stdout(output):
-            for sequence, anchor in enumerate(range(8192, 8232, 8)):
+            for sequence, anchor in enumerate(anchors):
                 entry = (0, anchor, 343)
                 probe.before_verify(engine, sequence, (entry,), sampled=1, full=False, depth=7)
                 with self.assertRaisesRegex(ValueError, "expected draft frame"):
@@ -56,12 +58,13 @@ class StateSweepTests(unittest.TestCase):
                 probe.after_commit(engine, sequence, ((0, 8),))
                 drafts = list(range(7))
                 probe.published(sequence, entry, drafts, [*drafts, 343])
-        self.assertEqual([c.args[-1] for c in capture.call_args_list], list(range(8192, 8228, 8)))
+        self.assertEqual([c.args[-1] for c in capture.call_args_list], anchors)
         self.assertEqual(capture.call_args_list[0].kwargs, {"sequence": 0, "anchor": 8192})
         self.assertEqual(capture.call_args_list[4].kwargs, {"sequence": 3, "anchor": 8216, "keep": 8})
         frames = [json.loads(line.removeprefix(state_sweep.FRAME_MARKER)) for line in output.getvalue().splitlines()]
-        self.assertEqual(len(frames), 5)
-        self.assertEqual((frames[-1]["anchor"], frames[-1]["frontier"], frames[-1]["keep"]), (8224, 8232, 8))
-        probe.before_verify(engine, 5, ((0, 8232, 343),), sampled=1, full=False, depth=7)
-        probe.after_commit(engine, 5, ((0, 8),))
-        self.assertEqual(capture.call_count, 5)
+        self.assertEqual(len(frames), len(anchors))
+        self.assertEqual((frames[-1]["anchor"], frames[-1]["frontier"], frames[-1]["keep"]),
+                         (anchors[-1], anchors[-1] + 8, 8))
+        probe.before_verify(engine, len(anchors), ((0, anchors[-1] + 8, 343),), sampled=1, full=False, depth=7)
+        probe.after_commit(engine, len(anchors), ((0, 8),))
+        self.assertEqual(capture.call_count, len(anchors))
