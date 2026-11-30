@@ -253,8 +253,8 @@ class SpecShape:
         return self._graph_out
 
     @torch.inference_mode()
-    def capture(self, pool, stream) -> None:
-        """Capture a scratch-only frame using the target's warmed inference workspaces."""
+    def warm(self, stream) -> None:
+        """Warm kernels and workspaces on the preparation stream without a live slot."""
         if self.graph is not None:
             raise RuntimeError("DSpark verify shape is already captured")
         self._stage(())
@@ -267,6 +267,11 @@ class SpecShape:
             self._body()
         torch.cuda.current_stream().wait_stream(stream)
         stream.synchronize()
+
+    @torch.inference_mode()
+    def capture(self, pool, stream) -> None:
+        """Capture a scratch-only frame using the target's warmed inference workspaces."""
+        self.warm(stream)
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, pool=pool, stream=stream):
             self._graph_out = self._body()
@@ -333,10 +338,16 @@ class FixedVerifyOwner:
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
+        eager_suffix = self._staged_c1.get("suffix")
         for shape in (*self.shapes, *self._staged_c1.values()):
             # Serving can replay the widths in any order. Each graph owns
             # its private temporary storage, while its inputs share owners.
-            shape.capture(torch.cuda.graph_pool_handle(), stream)
+            if shape is eager_suffix:
+                # The rare private suffix uses the same staged inputs and rollback
+                # owner but needs only warm kernels, not a resident graph pool.
+                shape.warm(stream)
+            else:
+                shape.capture(torch.cuda.graph_pool_handle(), stream)
         torch.cuda.synchronize()
 
     def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...], *,
