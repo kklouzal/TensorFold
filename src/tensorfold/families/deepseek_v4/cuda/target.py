@@ -371,12 +371,15 @@ class Target:
         from .kernels.rope_qdq import rope_qdq
         from .weights import WORLD
         tokens = x.shape[0]
-        shared_singleton = (tokens == 1 and getattr(self, "shared_d7_attention", False)
-                            and step.single_token_slots and step.spec is None)
+        shared_decode = (getattr(self, "shared_d7_attention", False)
+                         and step.single_token_slots and step.spec is None)
+        shared_singleton = shared_decode and tokens == 1
         # The four-row projection matches the verifier's FP16 query reduction.
-        query = self._linear(qr.expand(4, -1) if shared_singleton else qr, ly.idx_wq_b)
-        if shared_singleton:
-            query = query[:1]
+        if shared_decode and tokens < 4:
+            operand = qr.expand(4, -1) if shared_singleton else torch.cat((qr, qr[:4 - tokens]))
+            query = self._linear(operand, ly.idx_wq_b)[:tokens]
+        else:
+            query = self._linear(qr, ly.idx_wq_b)
         query = query.view(tokens, -1, 128)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
         # Index weights feed a hard top-512 decision, which is sensitive to a change of FP16 GEMM reduction.
