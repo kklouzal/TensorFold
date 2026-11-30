@@ -43,8 +43,7 @@ def _row_projection(
     row, col = tl.program_id(0), tl.program_id(1)
     index = tl.arange(0, BLOCK)
     dot, squares = tl.full((), 0, tl.float32), tl.full((), 0, tl.float32)
-    # Each row has identical FP32 reduction boundaries for M1 and M6, so
-    # speculative verification cannot change a route just by changing M.
+    # Each row uses the M1 FP32 reduction boundaries independently of M.
     for first in range(triton.cdiv(K, BLOCK)):
         k = first * BLOCK + index
         a = tl.load(x + row * K + k, k < K, 0).to(tl.float32)
@@ -94,8 +93,8 @@ def _hc_projection_finish(
     tl.store(out + at, dot, at < ELEMENTS)
 
 
-def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
-    """FP32 gate/mHC projection; fixed per-row reductions for M1..6 (mHC) / M1..GATE_ROWS (gate)."""
+def fp32_projection(x, weight, *, normalized=False, eps=1e-20, serial_rows=False):
+    """FP32 gate/mHC projection with row-stable reductions on the supported small shapes."""
     if x.ndim != 2 or weight.ndim != 2 or x.shape[1] != weight.shape[1]:
         raise ValueError("V4.1 FP32 projection shapes do not match")
     if (
@@ -106,7 +105,8 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
         raise ValueError("V4.1 coefficients must be contiguous FP32")
     if x.device != weight.device:
         raise ValueError("V4.1 activations and coefficients must share a device")
-    if on_triton_device(x) and x.shape[0] <= (6 if normalized else GATE_ROWS):
+    normalized_limit = 8 if serial_rows else 6
+    if on_triton_device(x) and x.shape[0] <= (normalized_limit if normalized else GATE_ROWS):
         result = torch.empty(
             x.shape[0], weight.shape[0], dtype=torch.float32, device=x.device
         )
@@ -190,7 +190,7 @@ def _split_sinkhorn(
     tl.store(comb + row * 16 + location, value)
 
 
-def hc_mixes(residual, fn, scale, base, *, norm_eps=1e-20, hc_eps=1e-6, iters=20):
+def hc_mixes(residual, fn, scale, base, *, norm_eps=1e-20, hc_eps=1e-6, iters=20, serial_rows=False):
     if (
         residual.ndim != 3
         or residual.shape[1] != 4
@@ -206,7 +206,7 @@ def hc_mixes(residual, fn, scale, base, *, norm_eps=1e-20, hc_eps=1e-6, iters=20
         raise ValueError(
             "V4.1 mHC requires four floating streams and FP32 coefficients"
         )
-    mixes = fp32_projection(residual.flatten(1), fn, normalized=True, eps=norm_eps)
+    mixes = fp32_projection(residual.flatten(1), fn, normalized=True, eps=norm_eps, serial_rows=serial_rows)
     pre = torch.empty(residual.shape[0], 4, device=residual.device, dtype=torch.float32)
     post, comb = (
         torch.empty_like(pre),

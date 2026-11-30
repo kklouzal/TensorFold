@@ -20,7 +20,7 @@ from tensorfold.families.deepseek_v4.cuda.kernels.mhc import (
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
-@pytest.mark.parametrize("tokens", [1, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("tokens", [1, 2, 3, 4, 5, 6, 8])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
 def test_hc_k_parallelism_is_bitwise_original_order_after_graph_updates(tokens, dtype):
     generator = torch.Generator(device="cuda").manual_seed(4191)
@@ -30,6 +30,7 @@ def test_hc_k_parallelism_is_bitwise_original_order_after_graph_updates(tokens, 
     weight = torch.randn(24, 20480, generator=generator, device="cuda") * 0.005
     eps = 3e-9
     expected = torch.empty(tokens, 24, dtype=torch.float32, device="cuda")
+    serial_rows = tokens == 8
 
     def reference():
         _row_projection[(tokens, 24)](
@@ -45,11 +46,11 @@ def test_hc_k_parallelism_is_bitwise_original_order_after_graph_updates(tokens, 
             enable_fp_fusion=False,
         )
 
-    fp32_projection(x, weight, normalized=True, eps=eps)
+    fp32_projection(x, weight, normalized=True, eps=eps, serial_rows=serial_rows)
     reference()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        actual = fp32_projection(x, weight, normalized=True, eps=eps)
+        actual = fp32_projection(x, weight, normalized=True, eps=eps, serial_rows=serial_rows)
     for multiplier in (-0.75, 1.0):
         x.mul_(multiplier)
         weight.mul_(0.9)

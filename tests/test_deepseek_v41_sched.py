@@ -151,12 +151,13 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
     return t, log
 
 
-def _run(t, stops):
+def _run(t, stops, *, step=None):
     g = torch.Generator().manual_seed(3)
-    hidden = torch.randn(6, 4, 8, generator=g, dtype=torch.float64)
-    pre = torch.zeros(6, 4, dtype=torch.float64)
+    tokens = step.ids.numel() if step is not None else 6
+    hidden = torch.randn(tokens, 4, 8, generator=g, dtype=torch.float64)
+    pre = torch.zeros(tokens, 4, dtype=torch.float64)
     pre[:, 0] = 1
-    st = {"step": None, "hashes": None, "hidden": hidden, "pre": pre, "shared": {"topk": None}, "mix": None,
+    st = {"step": step, "hashes": None, "hidden": hidden, "pre": pre, "shared": {"topk": None}, "mix": None,
           "half": None, "next": 0, "result": None,
           "valid": None, "image": None, "shard": None}
     for stop in stops:
@@ -176,6 +177,27 @@ def test_paused_forward_runs_the_same_operations_on_the_same_values(monkeypatch,
     got, got_hidden = _run(t, [s for s in stops if s < t.units] + [t.units])
     assert log == want_log
     assert torch.equal(got, want) and torch.equal(got_hidden, want_hidden)
+
+
+@pytest.mark.parametrize(("tokens", "requests", "speculative", "serial"), [
+    (8, 1, True, True), (8, 1, False, False), (8, 2, True, False), (6, 1, True, False),
+])
+def test_target_mhc_uses_serial_rows_only_for_single_d7(monkeypatch, tokens, requests, speculative, serial):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mhc
+
+    target, _ = _fake_target(monkeypatch, layers=1)
+    original = mhc.hc_mixes
+    options = []
+
+    def mixes(*args, **kwargs):
+        options.append(kwargs)
+        return original(*args)
+
+    monkeypatch.setattr(mhc, "hc_mixes", mixes)
+    step = SimpleNamespace(ids=torch.zeros(tokens, dtype=torch.int64), num_reqs=requests,
+                           spec=object() if speculative else None, round_w576_routed=None)
+    _run(target, [target.units], step=step)
+    assert options == ([{"serial_rows": True}] if serial else [{}])
 
 
 def test_marks_time_each_unit(monkeypatch):
