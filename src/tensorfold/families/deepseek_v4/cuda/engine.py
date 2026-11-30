@@ -948,12 +948,16 @@ class DS41Engine:
                 and all(count == 1 for _, _, count in entries) and list(logits_rows) == list(range(len(entries)))):
             compact = bool(flags & F_COMPACT)
             if SAME_HISTORY_ROLE is not None:
-                from .same_history import ANCHOR
+                from .same_history import ANCHOR, TARGET
 
                 if any(position == ANCHOR for _, position, _ in entries):
                     if not compact or flags & (F_FULL | F_AHEAD):
                         raise ValueError("same-history ordinary anchor must use the collected C1 keyed graph")
                     self._same_history.before_forward(self, entries, ids, serial=True, sampled=bool(sample))
+                if SAME_HISTORY_ROLE == "serial" and any(position == TARGET for _, position, _ in entries):
+                    if not compact or flags & F_FULL or not sample:
+                        raise ValueError("same-history serial frontier must use the C1 keyed graph")
+                    self._same_history.after_serial_prefix(self, entries, None if flags & F_AHEAD else ids)
             return self.graphs.run(entries, ids, compact, full=not compact or bool(flags & F_FULL),
                                    ahead=bool(flags & F_AHEAD), expert_sample=expert_sample, retain_routed=retain_routed,
                                    sample=sample if compact else None)
@@ -1208,6 +1212,8 @@ class DS41Engine:
             return output
         verifier.commit_batch(sequence, rows)
         # commit_batch fences the local device and checks sticky errors first.
+        if SAME_HISTORY_ROLE is not None:
+            self._same_history.after_grouped_commit(self, sequence, rows)
         if self.rank != 0:
             self.pipes.acknowledge(_HEAD.pack(op, sequence, count, c, d) + array.array("i", ids).tobytes())
         return None

@@ -21,8 +21,9 @@ class SameHistory:
         self.role = role
         self.request = None
         self.pivoted = False
-        self.captured = False
+        self.anchor_slot = None
         self.serial_row_captured = False
+        self.committed_captured = False
 
     def admit(self, stream, live):
         if self.request is not None or live:
@@ -34,7 +35,7 @@ class SameHistory:
         return not self.pivoted and inflight is not None and ANCHOR in inflight[1]
 
     def pivot(self, stream):
-        if (self.pivoted or self.captured or self.request != stream.sid
+        if (self.pivoted or self.anchor_slot is not None or self.request != stream.sid
                 or tuple(stream.out) != PREFIX or stream.fed != ANCHOR or stream.draft_seed):
             raise ValueError("same-history witness did not reach the sealed anchor through ordinary decode")
         self.pivoted = True
@@ -49,7 +50,8 @@ class SameHistory:
 
     def before_forward(self, engine, entries, ids, *, serial, sampled, full=False):
         expected_role = "serial" if serial else "grouped"
-        if self.captured or self.role != expected_role or len(entries) != 1 or not sampled or full:
+        if (self.anchor_slot is not None or (engine.rank == 0 and not self.pivoted)
+                or self.role != expected_role or len(entries) != 1 or not sampled or full):
             raise ValueError("unexpected target ownership at the same-history anchor")
         slot, position, count_or_anchor = entries[0]
         if position != ANCHOR or (
@@ -59,12 +61,13 @@ class SameHistory:
         from .same_history_state import capture_state
 
         capture_state(engine, slot, self.role)
-        self.captured = True
+        self.anchor_slot = slot
 
     def observe_serial(self, engine, entries, shape, *, compact, full, sampled):
         if self.role != "serial" or not any(position == TARGET - 1 for _, position, _ in entries):
             return
-        if (self.serial_row_captured or not self.captured or len(entries) != 1 or not compact or full or not sampled):
+        if (self.serial_row_captured or self.anchor_slot is None or len(entries) != 1
+                or entries[0][0] != self.anchor_slot or not compact or full or not sampled):
             raise ValueError("same-history serial row requires the actual isolated keyed replay")
         from .same_history_state import capture_logits
 
@@ -73,3 +76,25 @@ class SameHistory:
         capture_logits(engine, shape.local[0], engine.w.embed_first, self.role,
                        input_id=int(shape.staged[0, 0]), choice=int(shape.next_ids[0]), slot=slot)
         self.serial_row_captured = True
+
+    def after_serial_prefix(self, engine, entries, ids):
+        # An ahead replay consumes the prior graph's device choice, observed by observe_serial.
+        # Its host placeholder is deliberately omitted. The reducer verifies the actual choice.
+        if (self.role != "serial" or not self.serial_row_captured
+                or len(entries) != 1 or entries[0] != (self.anchor_slot, TARGET, 1)
+                or (ids is not None and list(ids) != [ORDINARY_CHOICE])):
+            raise ValueError("same-history serial frontier needs the sealed next input")
+        self._capture_committed(engine)
+
+    def after_grouped_commit(self, engine, sequence, rows):
+        if self.role != "grouped" or sequence != 0 or rows != ((self.anchor_slot, TARGET - ANCHOR),):
+            raise ValueError("same-history grouped frontier needs the exact three-row commit")
+        self._capture_committed(engine)
+
+    def _capture_committed(self, engine):
+        if self.anchor_slot is None or self.committed_captured:
+            raise ValueError("same-history committed frontier requires one prior anchor capture")
+        from .same_history_state import capture_state
+
+        capture_state(engine, self.anchor_slot, self.role, frontier=TARGET)
+        self.committed_captured = True
