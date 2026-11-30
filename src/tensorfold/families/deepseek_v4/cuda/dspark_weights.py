@@ -436,7 +436,8 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
     first = lay.experts.start
     for i in range(STAGES):
         p = f"mtp.{i}."
-        keep_widened = keep_requestwise_fp32 and i < 2
+        # TP8 D7 consumes these four attention banks as FP32 in all stages.
+        keep_widened = keep_requestwise_fp32 and (i < 2 or block_size == 7)
         hc = {f"{b}_{part}": put(fp32(p + f"hc_{b}_{part}")) for b in ("attn", "ffn") for part in ("fn", "scale", "base")}
         heads = lay.rows(HEADS)
         wq_b = dense(p + "attn.wq_b", rows=slice(heads.start * HEAD_DIM, heads.stop * HEAD_DIM),
