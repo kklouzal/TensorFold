@@ -126,6 +126,80 @@ def test_fused_rotor_window_matches_explicit_decode_on_replay():
         fused((query, positions, step, req_slot, packed_ring, window, sink), kw)
 
 
+@pytest.mark.parametrize("width", [128, 640])
+def test_single_d7_serial_qk_scores_match_ordinary_bmm_after_graph_updates(width):
+    from tensorfold.families.deepseek_v4.cuda.kernels.attention_ops import _attend_fused
+
+    rng = torch.Generator(device="cuda").manual_seed(419 + width)
+    query = torch.randn(8, H, 512, generator=rng, device="cuda", dtype=torch.float16)
+    keys = torch.randn(8, width, 512, generator=rng, device="cuda", dtype=torch.float16)
+    unused = torch.zeros((8, width), device="cuda", dtype=torch.bool)
+    sink = torch.zeros(H, device="cuda", dtype=torch.float32)
+    output = torch.empty_like(query)
+    scores = torch.empty(8, H, width, device="cuda", dtype=torch.float32)
+
+    def verify_attention():
+        _attend_fused(query, keys, unused, 512**-0.5, sink, output, scores, serial_qk=True)
+
+    previous = torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
+    torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
+    try:
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            verify_attention()
+        stream.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            verify_attention()
+
+        previous_words = scores.view(torch.int32).clone()
+        for multiplier in (-0.75, 1.5):
+            query.mul_(multiplier)
+            keys.mul_(0.5)
+            ordinary = []
+            for index in range(8):
+                row = slice(index, index + 1)
+                expected = torch.empty((1, H, width), device="cuda", dtype=torch.float32)
+                torch.bmm(query[row], keys[row].transpose(1, 2), out=expected, out_dtype=torch.float32)
+                ordinary.append(expected)
+            graph.replay()
+            words = scores.view(torch.int32)
+            assert not torch.equal(words, previous_words)
+            assert torch.equal(words, torch.cat(ordinary).view(torch.int32))
+            previous_words.copy_(words)
+    finally:
+        torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = previous
+
+
+@pytest.mark.parametrize("start", [127, 8191])
+def test_single_d7_window_uses_ordinary_c1_qk_on_identical_packed_history(start):
+    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    operands, _ = build([(start, 8)], compressed=False, seed=419 + start)
+    query, positions, step, slots, old_ring, window, sink = operands
+    step.valid.fill_(True)
+    step.positions, step.req_slot, step.spec, step.num_reqs = positions, slots, object(), 1
+    ring, _ = encode_rotor_rows(old_ring)
+    packed, _ = encode_rotor_rows(window)
+    target = Target.__new__(Target)
+    previous = torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
+    torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
+    try:
+        actual = target._attend(query, step, ring, packed, sink)
+        expected = []
+        scalar = SimpleNamespace(valid=step.valid[:1], token_req=step.token_req[:1],
+                                 qsl=step.qsl.new_tensor([0, 1]))
+        for index in range(8):
+            row = slice(index, index + 1)
+            expected.append(pk.attend(query[row], positions[row], scalar, slots, ring, packed[row], sink))
+            pk.insert_ring(ring, packed[row], positions[row], scalar.valid, scalar.token_req, scalar.qsl, slots)
+        assert torch.equal(actual.view(torch.int16), torch.cat(expected).view(torch.int16))
+    finally:
+        torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = previous
+
+
 @pytest.mark.parametrize("source", [2, 20])
 def test_fused_rotor_paged_latent_matches_single_selected_key(source):
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout

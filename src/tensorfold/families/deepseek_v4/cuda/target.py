@@ -409,7 +409,8 @@ class Target:
         """Sparse attention [T, 8, 512]: the fused kernel (patch 181 at TP8, ``ds41_sparse_attention``: keys
         streamed from the ring / pages, no gathered key buffer) from FUSED_MIN_* step tokens, else patch 87's
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
-        if query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
+        serial_qk = query.shape[0] == 8 and ring.dtype == torch.uint8 and step.spec is not None and step.num_reqs == 1
+        if not serial_qk and query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
             # Reusing decoded rows pays off with compressed attention, and resumed chunks need more rows
@@ -426,7 +427,7 @@ class Target:
                      if cache is not None and ring.dtype == torch.uint8 and not reuse_compressed else None)
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk, rotor_centroids=centroids,
-                         key_buffers=key_buffers, reuse_compressed=reuse_compressed)
+                         key_buffers=key_buffers, reuse_compressed=reuse_compressed, serial_qk=serial_qk)
 
     # ---- MoE
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):

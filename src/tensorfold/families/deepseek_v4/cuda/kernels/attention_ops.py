@@ -1051,10 +1051,17 @@ def _sink_softmax(
     tl.store(probs + row * WIDTH + col, p.to(tl.float16), mask=inside)
 
 
-def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
+def _attend_fused(q, keys, unused, scale, attn_sink, output, scores, *, serial_qk=False):
     """attend_gathered_keys for gathers that already zero unused keys."""
     n, heads, width = scores.shape
-    torch.bmm(q, keys.transpose(1, 2), out=scores, out_dtype=torch.float32)
+    transposed = keys.transpose(1, 2)
+    if serial_qk:
+        # Match the ordinary C1 GEMM's reduction order for each verified row.
+        for index in range(n):
+            row = slice(index, index + 1)
+            torch.bmm(q[row], transposed[row], out=scores[row], out_dtype=torch.float32)
+    else:
+        torch.bmm(q, transposed, out=scores, out_dtype=torch.float32)
     probs = torch.empty(n, heads, width, dtype=torch.float16, device=q.device)
     _sink_softmax[(n * heads,)](
         scores,
