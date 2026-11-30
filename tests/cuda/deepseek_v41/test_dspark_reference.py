@@ -20,6 +20,7 @@ Needs the drafter bundle (``TENSORFOLD_DS41_DSPARK_ROOT``, default the served pa
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -36,7 +37,7 @@ pytestmark = [
     pytest.mark.skipif(not (ROOT / "ft").is_dir(), reason=f"DSpark drafter bundle not found at {ROOT}"),
 ]
 
-# Bounds on the final collapsed hidden (FP32 [5, 5120] per request). Rationale: both sides use the same FP16/FP8
+# Bounds on the final collapsed hidden (FP32 [block size, 5120] per request). Both sides use the same FP16/FP8
 # cut points, so the only divergence is FP32 reduction order and the rare FP8/FP16 rounding flip it triggers,
 # which propagates through 3 stages; a wrong kernel (bad scale, mask, rotation, routing) moves rows by O(1).
 # Provisional: confirm against the first recorded run before relying on them (a routing flip on a near-tied
@@ -52,7 +53,11 @@ def head():
     device = torch.device("cuda", 0)
     weights = dw.load(ROOT / "ft", layout=dw.Layout(0, 8, 4), device=device, config_dir=ROOT / "official",
                       keep_requestwise_fp32=True)
-    return DSparkHead(weights, slots=4, comm=LocalComm(), device=device)
+    config = json.loads((ROOT / "official/config.json").read_bytes())
+    block_size = (config.get("text_config") or config)["dspark_block_size"]
+    head = DSparkHead(weights, slots=4, comm=LocalComm(), device=device)
+    assert head.block_size == block_size
+    return head
 
 
 def _case(head, anchor_pos: int, seed: int):
@@ -68,10 +73,10 @@ def _case(head, anchor_pos: int, seed: int):
         rows = torch.where(valid[:, None], rows, torch.zeros_like(rows))
         head.ring[slot, i, at[valid] % dw.RING] = rows[valid]
         windows.append(rows)
-    table = (torch.randn(dw.BLOCK, dw.HIDDEN, generator=g, device=head.device) * 0.02).half()
+    table = (torch.randn(head.block_size, dw.HIDDEN, generator=g, device=head.device) * 0.02).half()
 
     def embed(ids):
-        return table.repeat(ids.shape[0] // dw.BLOCK, 1)
+        return table.repeat(ids.shape[0] // head.block_size, 1)
 
     anchors = torch.tensor([1234], dtype=torch.int64, device=head.device)
     with torch.inference_mode():
@@ -84,7 +89,7 @@ def _case(head, anchor_pos: int, seed: int):
 @pytest.mark.parametrize(("anchor_pos", "seed"), [(4096, 1), (130, 2), (40, 3), (20000, 4)])
 def test_dspark_head_matches_reference(head, anchor_pos, seed):
     kernel, oracle = _case(head, anchor_pos, seed)
-    assert kernel.shape == oracle.shape == (dw.BLOCK, dw.HIDDEN)
+    assert kernel.shape == oracle.shape == (head.block_size, dw.HIDDEN)
     assert torch.isfinite(kernel).all() and torch.isfinite(oracle).all()
     rel = ((kernel - oracle).norm(dim=-1) / oracle.norm(dim=-1).clamp_min(1e-12)).tolist()
     cos = torch.nn.functional.cosine_similarity(kernel, oracle, dim=-1).tolist()

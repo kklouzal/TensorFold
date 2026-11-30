@@ -11,7 +11,7 @@ from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, 
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
-_RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False)
+_RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False, block_size=5)
 
 
 def owners(device):
@@ -74,6 +74,7 @@ def owners(device):
     spec._target = target
 
     class Head:
+        block_size = 5
         ring = torch.full((slots, 3, 256, 512), -1, dtype=torch.float16, device=device)
         rotary = torch.full((slots, 256), -1, dtype=torch.int64, device=device)
 
@@ -1004,23 +1005,46 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
         FixedVerifyOwner(shapes[-1], narrower=(shapes[0], shapes[2]))
 
 
-@pytest.mark.parametrize(("depth", "context", "at", "admitted"), [
-    (5, 63, 57, True),      # anchor and five target verification rows fit
-    (5, 63, 58, False),     # the page rounds up past the context limit
-    (4, 63, 58, True),      # both the draft and verification fit exactly
-    (1, 63, 59, False),     # the drafter still computes five bidirectional rows
-    (5, 128, 58, True),     # the last verification row fits the only owned page
-    (5, 128, 59, False),    # the context fits the block but the owned page does not
+@pytest.mark.parametrize(("block_size", "depth", "context", "at", "admitted"), [
+    (5, 5, 63, 57, True),      # anchor and five target verification rows fit
+    (5, 5, 63, 58, False),     # the page rounds up past the context limit
+    (5, 4, 63, 58, True),      # both the draft and verification fit exactly
+    (5, 1, 63, 59, False),     # the drafter still computes five bidirectional rows
+    (5, 5, 128, 58, True),     # the last verification row fits the only owned page
+    (5, 5, 128, 59, False),    # the context fits the block but the owned page does not
+    (7, 7, 63, 55, True),
+    (7, 7, 63, 56, False),
+    (7, 4, 63, 56, True),
+    (7, 4, 63, 57, False),
+    (7, 7, 128, 56, True),
+    (7, 7, 128, 57, False),
 ])
-def test_draft_admission_respects_context_and_owned_page_edges(depth, context, at, admitted):
+def test_draft_admission_respects_context_and_owned_page_edges(block_size, depth, context, at, admitted):
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.e = SimpleNamespace(context=context, _draft_verify=SimpleNamespace(depth=depth),
+    head = SimpleNamespace(block_size=block_size)
+    decoder.e = SimpleNamespace(context=context, _draft_verify=SimpleNamespace(depth=depth, head=head),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})))
     stream = SimpleNamespace(prompt=[1] * at, out=[2], slot=0)
 
     assert decoder._draft_entry(stream) == ((0, at, 2) if admitted else None)
+
+
+def test_d7_shape_accepts_eight_row_commit_and_bounds_short_verification():
+    engine, head, spec, _ = owners(torch.device("cpu"))
+    engine.context = 128
+    head.block_size = 7
+    full = SpecShape(engine, head, spec, 1, 7, 128)
+    assert full.rows == 8
+    assert full._stage((VerifyEntry(0, 120, 1, VerifyCommit(112, 8, 8)),))
+    with pytest.raises(ValueError, match="invalid or duplicate"):
+        full._stage((VerifyEntry(0, 121, 1),))
+
+    short = SpecShape(engine, head, spec, 1, 3, 128)
+    assert not short._stage((VerifyEntry(0, 121, 1),))
+    with pytest.raises(ValueError, match="invalid or duplicate"):
+        short._stage((VerifyEntry(0, 122, 1),))
 
 
 def test_a_full_verify_vector_drafts_three_streams_and_the_others_resume_later():

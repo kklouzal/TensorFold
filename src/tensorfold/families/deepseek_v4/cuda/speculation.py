@@ -26,7 +26,7 @@ from .kernels.mu_state import MuSpeculation, _mu_c2_candidates, _mu_history_cand
 from .kernels.triton_utils import jit, tl
 
 
-MAX_ROWS = 8  # anchor and up to five drafts, with room for the power-of-two verify block
+MAX_ROWS = 8  # anchor and up to seven drafts
 _WORD_BYTES = 4
 
 

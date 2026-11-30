@@ -212,24 +212,26 @@ with `--temperature 1.0 --top-p 0.95` to serve omitted-temperature requests
 with the reported coding-agent settings. Check the funded lane count and the
 deepest configured depth in `/v1/stats`.
 
-Draft streams verify in one vector of up to five streams. The depth follows
-the number of streams in the vector: 5 drafts for one stream, 4 for two, 3 for
-three, 2 for four and 1 for five, so a vector verifies about ten to twelve
-rows. The head's forward always computes five rows; the schedule spends them
-when few streams share a vector. `--mtp-drafts` accepts only the deepest
-value, 5. When more than five streams are decoding, five draft at depth 1 and
+Draft streams verify in one vector of up to five streams. The five-proposal
+bundle verifies 5 drafts for one stream, 4 for two, 3 for three, 2 for four,
+and 1 for five. The experimental seven-proposal bundle verifies 7 for one
+stream and uses the same depths for two through five streams. Its noncausal
+head computes seven rows per drafting stream even when verification uses fewer.
+`--mtp-drafts` accepts only the configured bundle width, 5 or 7. When more
+than five streams are decoding, five draft at depth 1 and
 the others decode in that turn's ordinary batch. Foreground streams take the
 vector first, then streams whose draft window is current. Each vector width
 is a separately captured graph, five in all, which the full-window plan funds
 before it sizes the KV pool. With fewer than five funded lanes the drafter is
 refused.
 
-For fixed-depth calibration, replace `--mtp-drafts 5` with
-`--dspark-fixed-depth N` for `N` from 1 through 5. The verifier funds up to five
+For fixed-depth calibration, replace `--mtp-drafts` with
+`--dspark-fixed-depth N` for `N` from 1 through the bundle width. The verifier funds up to five
 streams per vector and limits the vector to 12 target rows, including one
 anchor per stream. Excess streams decode ordinarily in that turn. For the
 D0 control, omit `--dspark-fixed-depth`, `--drafter`, and `--mtp-drafts` and
-use `--no-drafts`. The fixed-depth settings are experimental.
+use `--no-drafts`. The fixed-depth settings are experimental. Native V100
+qualification of the seven-proposal path is pending.
 
 The private `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` setting (1–32)
 tests switching to ordinary scheduling at `N` admitted requests, counting

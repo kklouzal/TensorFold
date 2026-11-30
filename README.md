@@ -107,6 +107,10 @@ covers other hardware and historical deployments. Use the
 [benchmarking guide](docs/benchmarking.md) and
 [testing methodology](docs/testing-methodology.md) to reproduce a comparison.
 
+The experimental seven-proposal DeepSeek DSpark path uses the declared
+drafter block size. V100 qualification is pending. See the
+[DeepSeek serving recipe](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context).
+
 ## Development governance and repository status
 
 The maintained fork follows the `python-0.6` branch of

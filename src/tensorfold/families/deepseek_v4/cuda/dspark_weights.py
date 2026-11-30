@@ -37,6 +37,8 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 import torch
 
+from .. import DS41_CUDA_DSPARK_BLOCKS, DS41_CUDA_DSPARK_DEPTH
+
 if TYPE_CHECKING:
     from .weights import Geometry
 
@@ -52,7 +54,7 @@ O_GROUPS = 8
 O_LORA = 1024
 VOCAB = 129280
 MARKOV_RANK = 256
-BLOCK = 5
+BLOCK = DS41_CUDA_DSPARK_DEPTH
 RING = 256
 NOISE = 128799
 TAPS = (37, 38, 39)
@@ -318,6 +320,7 @@ class DSparkWeights:
     stages: list
     first_expert: int
     audit: Audit
+    block_size: int = BLOCK
 
     def nbytes(self):
         tensors = [self.main_proj, self.main_norm, self.norm, self.markov_embed, self.markov_head, self.confidence]
@@ -333,12 +336,15 @@ def check_config(directory: str | Path) -> dict:
         raise ValueError("DSpark configuration must be within the supplied bundle")
     raw = json.loads(config_path.read_text())
     c = raw.get("text_config") or raw
+    block_size = c.get("dspark_block_size")
+    if type(block_size) is not int or block_size not in DS41_CUDA_DSPARK_BLOCKS:
+        raise ValueError("DSpark head geometry must declare a five- or seven-proposal block")
     got = (c["hidden_size"], c["moe_intermediate_size"], c.get("dspark_n_routed_experts"),
-           c.get("dspark_num_experts_per_tok"), tuple(c.get("dspark_target_layer_ids", ())), c.get("dspark_block_size"),
+           c.get("dspark_num_experts_per_tok"), tuple(c.get("dspark_target_layer_ids", ())),
            c.get("dspark_markov_rank"), c.get("dspark_noise_token_id"), c["num_attention_heads"], c["head_dim"],
            c["q_lora_rank"], c["o_groups"], c["o_lora_rank"], c["vocab_size"], c["sliding_window"], c["hc_mult"],
            c.get("num_nextn_predict_layers"), c["swiglu_limit"], c["routed_scaling_factor"])
-    want = (HIDDEN, INTER, EXPERTS, TOP_K, TAPS, BLOCK, MARKOV_RANK, NOISE, HEADS, HEAD_DIM, Q_LORA, O_GROUPS, O_LORA,
+    want = (HIDDEN, INTER, EXPERTS, TOP_K, TAPS, MARKOV_RANK, NOISE, HEADS, HEAD_DIM, Q_LORA, O_GROUPS, O_LORA,
             VOCAB, 128, 4, STAGES, 10.0, 1.5)
     if got != want:
         raise ValueError(f"DSpark head geometry {got} differs from the admitted V4.1-1017 contract {want}")
@@ -358,25 +364,37 @@ def ft_layout(target: Geometry, *, rank: int, world: int, vocab_first: int) -> L
     return layout
 
 
-def load_ft(root: str | Path, target: Geometry, *, rank: int, world: int, vocab_first: int,
-            device: torch.device) -> DSparkWeights:
-    """Load the tested FT shard on its owning rank before later pool sizing."""
-    layout = ft_layout(target, rank=rank, world=world, vocab_first=vocab_first)
+def _ft_paths(root: str | Path) -> tuple[Path, Path]:
     root = Path(root).resolve(strict=True)
     weights = (root / "ft").resolve(strict=True)
     config = (root / "official").resolve(strict=True)
     if any(not path.is_dir() or not path.is_relative_to(root) for path in (weights, config)):
         raise ValueError("DSpark FT weights and configuration must be within the supplied bundle")
+    return weights, config
+
+
+def ft_block_size(root: str | Path) -> int:
+    return check_config(_ft_paths(root)[1])["dspark_block_size"]
+
+
+def load_ft(root: str | Path, target: Geometry, *, rank: int, world: int, vocab_first: int,
+            device: torch.device, block_size: int | None = None) -> DSparkWeights:
+    """Load the FT shard on its owning rank before later pool sizing."""
+    layout = ft_layout(target, rank=rank, world=world, vocab_first=vocab_first)
+    weights, config = _ft_paths(root)
     return cast(DSparkWeights, load(weights, layout=layout, device=device, config_dir=config,
-                                   keep_requestwise_fp32=True))
+                                   keep_requestwise_fp32=True, expected_block_size=block_size))
 
 
 def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", config_dir: str | Path | None = None,
-         audit_only: bool = False, keep_requestwise_fp32: bool = False) -> DSparkWeights | Audit:
+         audit_only: bool = False, keep_requestwise_fp32: bool = False,
+         expected_block_size: int | None = None) -> DSparkWeights | Audit:
     """Load one rank's DSpark head, or audit the full dense banks on CPU with ``audit_only``."""
     if keep_requestwise_fp32 and (audit_only or layout.world != 8):
         raise ValueError("widened requestwise banks require a TP8 DSpark serving load")
-    check_config(config_dir or directory)
+    block_size = check_config(config_dir or directory)["dspark_block_size"]
+    if expected_block_size is not None and block_size != expected_block_size:
+        raise ValueError("DSpark bundle block size changed after rank agreement")
     ck = Checkpoint(directory)
     audit = Audit()
     device = torch.device(device)
@@ -493,4 +511,4 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
         return audit
     identity = f"{Path(directory).resolve()}:{sorted(set(e[0].name for e in ck.entries.values()))}"
     return DSparkWeights(lay, identity, main_proj, main_norm, norm, put(embed), put(head), put(confidence), stages,
-                         first, audit)
+                         first, audit, block_size)

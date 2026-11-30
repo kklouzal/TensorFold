@@ -6,6 +6,17 @@ from tensorfold import cli, families
 from tensorfold.families import deepseek_v4
 
 
+def draft_config(draft, width):
+    (draft / "official/config.json").write_text(json.dumps({"text_config": {
+        "hidden_size": 5120, "moe_intermediate_size": 2304, "dspark_n_routed_experts": 128,
+        "dspark_num_experts_per_tok": 3, "dspark_target_layer_ids": [37, 38, 39], "dspark_block_size": width,
+        "dspark_markov_rank": 256, "dspark_noise_token_id": 128799, "num_attention_heads": 64,
+        "head_dim": 512, "q_lora_rank": 1280, "o_groups": 8, "o_lora_rank": 1024, "vocab_size": 129280,
+        "sliding_window": 128, "hc_mult": 4, "num_nextn_predict_layers": 3, "swiglu_limit": 10.0,
+        "routed_scaling_factor": 1.5,
+    }}))
+
+
 @pytest.fixture
 def config(tmp_path):
     from tensorfold.families.deepseek_v4.cuda.vision import IMAGE_TOKEN_ID, _VISION_CONFIG
@@ -20,7 +31,9 @@ def config(tmp_path):
     }))
     (model / "backbone.gguf").touch()
     draft = tmp_path / "dspark"
-    draft.mkdir()
+    (draft / "official").mkdir(parents=True)
+    (draft / "ft").mkdir()
+    draft_config(draft, 5)
     return model, draft
 
 
@@ -31,12 +44,15 @@ def command(model, draft):
 
 
 @pytest.mark.parametrize("vision_flags", [[], ["--vision"]])
-@pytest.mark.parametrize("fixed_depth", [None, 1, 2, 3, 4, 5])
-def test_full_window_dspark_uses_the_local_draft_bundle(config, monkeypatch, vision_flags, fixed_depth):
+@pytest.mark.parametrize(("width", "fixed_depth"), [
+    (5, None), (5, 1), (5, 2), (5, 3), (5, 4), (5, 5), (7, None), (7, 7),
+])
+def test_full_window_dspark_uses_the_local_draft_bundle(config, monkeypatch, vision_flags, width, fixed_depth):
     from tensorfold.families.deepseek_v4.cuda import engine
 
     model, draft = config
-    depth_flags = (["--mtp-drafts", "5"] if fixed_depth is None
+    draft_config(draft, width)
+    depth_flags = (["--mtp-drafts", str(width)] if fixed_depth is None
                    else ["--dspark-fixed-depth", str(fixed_depth)])
     args = cli.build_parser().parse_args([*command(model, draft), *depth_flags, *vision_flags])
     cli._check_serve_options(args, families.detect(model), "cuda", model)
@@ -48,6 +64,7 @@ def test_full_window_dspark_uses_the_local_draft_bundle(config, monkeypatch, vis
                                             **cli._vision_options(args))
     assert path == model and options["context"] == 1048576
     assert options["draft_root"] == draft and options["dspark_fixed_depth"] == fixed_depth
+    assert options["draft_mtp_drafts"] == (width if fixed_depth is None else None)
     assert options["kv_full_windows"] == "auto" and options.get("vision", False) == bool(vision_flags)
 
 
@@ -69,6 +86,36 @@ def test_d3_refuses_unsupported_profiles(config, opts, message):
     args = cli.build_parser().parse_args([*command(model, draft), *opts])
     with pytest.raises(ValueError, match=message):
         cli._check_serve_options(args, families.detect(model), "cuda", model)
+
+
+@pytest.mark.parametrize(("width", "opts", "message"), [
+    (5, ["--mtp-drafts", "7"], "stream-count depth schedule"),
+    (7, ["--mtp-drafts", "5"], "stream-count depth schedule"),
+    (7, ["--dspark-fixed-depth", "8"], "requires an integer from 1 through 7"),
+    (6, [], "geometry"),
+    (7.0, [], "geometry"),
+])
+def test_draft_depth_must_match_actual_bundle(config, width, opts, message):
+    model, draft = config
+    draft_config(draft, width)
+    args = cli.build_parser().parse_args([*command(model, draft), *opts])
+    with pytest.raises(ValueError, match=message):
+        cli._check_serve_options(args, families.detect(model), "cuda", model)
+
+
+def test_direct_engine_binds_the_configured_drafter_width_before_initialization(config, monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+    model, draft = config
+    draft_config(draft, 7)
+    initialized = []
+    monkeypatch.setattr(DS41Engine, "_initialize", lambda self, path, **options: initialized.append(options))
+    flags = dict(rank=0, tp=8, serve=True, no_expert_balance=True, kv_full_windows=1, draft_root=draft)
+    DS41Engine(model, dspark_fixed_depth=7, **flags)
+    assert initialized[0]["draft_block"] == initialized[0]["dspark_fixed_depth"] == 7
+    with pytest.raises(ValueError, match="stream-count depth schedule"):
+        DS41Engine(model, draft_mtp_drafts=5, **flags)
+    assert len(initialized) == 1
 
 
 def test_ordinary_deepseek_does_not_construct_a_draft_owner(config, monkeypatch):

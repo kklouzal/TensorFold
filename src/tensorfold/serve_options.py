@@ -204,7 +204,6 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
 
         if getattr(args, "no_drafts", False):
             raise ValueError("DeepSeek-V4.1 CUDA DSpark cannot use --no-drafts")
-        check_cuda_dspark_depth(getattr(args, "mtp_drafts", None), fixed_depth)
         drafter = getattr(args, "drafter", "auto")
         if not drafter or drafter in ("auto", "none") or not Path(drafter).expanduser().is_dir():
             raise ValueError("DeepSeek-V4.1 CUDA DSpark requires --drafter with a local FT bundle directory")
@@ -213,6 +212,10 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
                 or getattr(args, "yarn_factor", None) is not None):
             raise ValueError("DeepSeek-V4.1 CUDA DSpark requires TP8 RotorQuant Q4, "
                              "native YaRN, CUDA graphs and --kv-full-windows (auto or N)")
+        from tensorfold.families.deepseek_v4.cuda.dspark_weights import ft_block_size
+
+        check_cuda_dspark_depth(getattr(args, "mtp_drafts", None), fixed_depth,
+                                ft_block_size(Path(drafter).expanduser()))
     draft_rows = getattr(args, "draft_rows", None)
     if draft_rows is not None:
         if (backend != "cuda" or not getattr(family.package, "CUDA_DRAFT_ROWS", False)

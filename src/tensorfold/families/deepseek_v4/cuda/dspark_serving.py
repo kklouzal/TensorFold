@@ -24,7 +24,7 @@ def prepare_128k_verifier(engine, weights: dw.DSparkWeights, *, bucket: int, dep
             or getattr(engine, "_draft_verify", None) is not None):
         raise ValueError("DSpark preparation requires an idle private 128K H64 target with decode graphs")
     if (type(bucket) is not int or not 1 <= bucket <= min(3, engine.streams)
-            or type(depth) is not int or not 1 <= depth <= dw.BLOCK):
+            or type(depth) is not int or not 1 <= depth <= weights.block_size):
         raise ValueError("DSpark preparation requires an explicit supported bucket and depth")
     return prepare_verifier(engine, weights, ((bucket, depth),))
 

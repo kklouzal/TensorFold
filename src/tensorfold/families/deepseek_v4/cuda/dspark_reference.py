@@ -14,8 +14,6 @@ import torch
 
 from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
 
-from . import dspark_weights as dw
-
 EPS = 1e-20
 
 
@@ -91,14 +89,14 @@ def shared_swiglu(g, u):
 
 
 def attention(s, x, positions, window, valid):
-    """x FP16 [5, H]; window FP16 [128, 512] with valid [128] (one request)."""
+    """x FP16 [K, H]; window FP16 [128, 512] with valid [128] (one request)."""
     n = x.shape[0]
     heads = s.sink.shape[0]
     q = rope(linear(rms(linear(x, s.wq_a), s.q_norm), s.wq_b).view(n, heads, 512), positions)
     kv = qdq_fp8(rope(rms(linear(x, s.wkv), s.kv_norm), positions))
     keys = torch.cat((torch.where(valid[:, None], window, torch.zeros_like(window)), kv))
     live = torch.cat((valid, torch.ones(n, dtype=torch.bool, device=x.device)))
-    scores = (q.float() @ keys.float().t()) * 512 ** -0.5                       # [n, heads, 133]
+    scores = (q.float() @ keys.float().t()) * 512 ** -0.5                       # [n, heads, 128 + K]
     scores = scores.masked_fill(~live, float("-inf"))
     z = s.sink.view(1, heads, 1)
     m = torch.maximum(scores.amax(-1, keepdim=True), z)
@@ -127,10 +125,10 @@ def context_rows(w, taps, positions):
 
 
 def forward_one(w, embeds, anchor_pos, windows, valid, q8=False):
-    """One request: embeds FP16 [5, H] of [anchor, noise x4]; windows per stage FP16 [128, 512]."""
-    positions = anchor_pos + torch.arange(dw.BLOCK, device=embeds.device)
+    """One request: embeds FP16 [K, H] of [anchor, K-1 noise]; windows per stage FP16 [128, 512]."""
+    positions = anchor_pos + torch.arange(embeds.shape[0], device=embeds.device)
     hidden = embeds.float()[:, None].expand(-1, 4, -1).clone()
-    pre = torch.zeros(dw.BLOCK, 4, device=embeds.device)
+    pre = torch.zeros(embeds.shape[0], 4, device=embeds.device)
     pre[:, 0] = 1
     first, count = w.first_expert, len(w.layout.experts)
     for s, window in zip(w.stages, windows):
@@ -144,10 +142,10 @@ def forward_one(w, embeds, anchor_pos, windows, valid, q8=False):
 
 
 def markov_greedy(w, logits, anchor):
-    """logits FP32 [5, V]; argmax(logits_j + W_head @ embed(prev_j)), lowest index on ties."""
+    """logits FP32 [K, V]; argmax(logits_j + W_head @ embed(prev_j)), lowest index on ties."""
     head = w.markov_head.float()
     prev, out = int(anchor), []
-    for j in range(dw.BLOCK):
+    for j in range(logits.shape[0]):
         bias = head @ w.markov_embed[prev].float()
         value = logits[j].float() + bias
         prev = int(torch.nonzero(value == value.max())[0])

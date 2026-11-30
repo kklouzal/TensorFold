@@ -139,6 +139,7 @@ class DS41Engine:
                  no_expert_balance: bool = False,
                  kv_full_windows: str | None = None,
                  draft_root: Path | None = None, dspark_fixed_depth: int | None = None,
+                 draft_mtp_drafts: int | None = None,
                  kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None,
                  **_options) -> None:
         from .. import ROTOR_KV_DTYPE, check_cuda_dspark_depth
@@ -155,11 +156,15 @@ class DS41Engine:
         # and lets the other lanes share the pool (each request reserves prompt + max_tokens at admission).
         full_windows_auto = kv_full_windows is not None
         guaranteed_windows = None if kv_full_windows in (None, "auto") else kv_full_windows
-        if dspark_fixed_depth is not None:
-            check_cuda_dspark_depth(None, dspark_fixed_depth)
-        if (draft_root is None and dspark_fixed_depth is not None
+        if (draft_root is None and (dspark_fixed_depth is not None or draft_mtp_drafts is not None)
                 or draft_root is not None and not full_windows_auto):
             raise ValueError("DeepSeek DSpark requires an FT bundle and --kv-full-windows")
+        draft_block = None
+        if draft_root is not None:
+            from .dspark_weights import ft_block_size
+
+            draft_block = ft_block_size(draft_root)
+            check_cuda_dspark_depth(draft_mtp_drafts, dspark_fixed_depth, draft_block)
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
@@ -189,7 +194,8 @@ class DS41Engine:
                        expert_balance_half_life=expert_balance_half_life, expert_balance_live=expert_balance_live,
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
-                       draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
+                       draft_root=draft_root, draft_block=draft_block, dspark_fixed_depth=dspark_fixed_depth,
+                       kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes, draft_bypass_width=draft_bypass_width)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
@@ -208,7 +214,7 @@ class DS41Engine:
                     serve, queue_timeout_s, graphs, keep_slots, prefix_host_bytes, vision, vision_urls,
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
-                    w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
+                    w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, draft_block, dspark_fixed_depth,
                     kv_persist_dir, kv_persist_max_bytes, draft_bypass_width, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
@@ -278,13 +284,13 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0]
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, draft_block or 0]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
-                raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement and experimental math")
+                raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window and vision modes, "
+                                 "draft block size and depth, ETP degree, expert placement and experimental math")
             del local, agreed
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
@@ -517,7 +523,7 @@ class DS41Engine:
             with clock.phase("dspark-weights"):
                 # The drafter keeps its own ETP4 placement; target ETP changes no TP head or tap ownership.
                 draft_weights = load_ft(draft_root, g, rank=rank, world=tp, vocab_first=self.w.embed_first,
-                                        device=device)
+                                        device=device, block_size=draft_block)
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
         # Sample after both optional model companions are resident. Tower warm-up uses the prompt reserve.
@@ -552,7 +558,7 @@ class DS41Engine:
                 ring = physical_slots * STAGES * RING * g.head_dim * 2
                 return ring + Speculation.state_bytes(physical_slots - 1, g.layers, c2_sources, ROTOR_ROW)
 
-            draft_shapes = DRAFT_SHAPES
+            draft_shapes = ((1, draft_weights.block_size), *DRAFT_SHAPES[1:])
             if dspark_fixed_depth is not None:
                 width_limit = min(len(DRAFT_SHAPES), MAX_DRAFT_VERIFY_ROWS // (dspark_fixed_depth + 1))
                 draft_shapes = tuple((width, dspark_fixed_depth) for width in range(1, width_limit + 1))
@@ -1525,7 +1531,9 @@ class DS41Engine:
     def _kv_identity(self) -> dict:
         """What a persisted KV image must match (kv_persist): checkpoint, KV writer format (target.KV_FORMAT), KV
         dtype and geometry, TP/ETP, C2 sources, Engram and DSpark. Not the expert placement: KV computed under any
-        placement is numerically equivalent (only the expert reduction order differs)."""
+        placement is numerically equivalent (only the expert reduction order differs). The serialized state belongs
+        to the target. The DSpark proposal block and weights do not enter the persisted draft-enabled identity
+        because each new process starts with empty draft history."""
         from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
         from .target import KV_FORMAT
         layout, target = self.target.pool.layout, self.target
@@ -2312,13 +2320,12 @@ class FixedDraftDecoder(Decoder):
         return super()._text_chunk(s, start, stop, last, flags, **options)
 
     def _draft_entry(self, s):
-        from .dspark_weights import BLOCK as DRAFT_BLOCK
         from .target import BLOCK
 
         e = self.e
         at = len(s.prompt) + len(s.out) - 1
         verify_end = at + e._draft_verify.depth + 1
-        if (max(at + DRAFT_BLOCK, verify_end) > e.context
+        if (max(at + e._draft_verify.head.block_size, verify_end) > e.context
                 or verify_end > len(e.target.pool.owned[s.slot]) * BLOCK):
             if TRACE_DRAFT:
                 s.dspark_fallback = "insufficient_draft_room"

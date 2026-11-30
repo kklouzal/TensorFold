@@ -249,7 +249,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "DeepSeek-V4.1 CUDA supports explicit DSpark on the full-window RotorQuant profile. "
                             "--drafter selects the checkpoint")
     speed.add_argument("--dspark-fixed-depth", type=int, metavar="N",
-                       help="experimental DeepSeek-V4.1 CUDA DSpark: verify 1 to 5 proposals per stream; "
+                       help="experimental DeepSeek-V4.1 CUDA DSpark: verify 1 through the bundle's 5 or 7 proposals; "
                             "omit for the stream-count schedule. Incompatible with --mtp-drafts")
     speed.add_argument("--drafter-bits", type=int, default=None,
                        help="draft precision, proposals only (0: bf16). MLX: affine bits, default 4. "

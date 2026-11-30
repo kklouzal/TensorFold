@@ -8,7 +8,7 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
-from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
+from .dspark_weights import RING as DRAFT_RING
 from .graphs import shape_keys
 from .round_sampling import compact_packet
 from .target import BLOCK, DRAFT_TAP_LAYERS, Step
@@ -62,7 +62,7 @@ class SpecShape:
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
                 or (bucket, index_context) not in shape_keys(engine.streams, engine.context)
-                or not 0 <= depth <= DRAFT_BLOCK):
+                or not 0 <= depth <= head.block_size):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
         rows = depth + 1
         tokens = bucket * rows
@@ -131,6 +131,7 @@ class SpecShape:
             pages = owned.get(slot, ())
             if (slot in seen or not 0 <= slot < self.scratch or not 0 <= pos
                     or end > self.index_context or end > len(pages) * BLOCK
+                    or self.depth and pos + self.head.block_size > self.engine.context
                     or not 0 <= entry.anchor < self.engine.geometry.vocab):
                 raise ValueError("DSpark frame has an invalid or duplicate live slot, position or token")
             seen.add(slot)
@@ -139,7 +140,7 @@ class SpecShape:
                 type(pending) is not VerifyCommit
                 or any(type(v) is not int for v in (pending.position, pending.rows, pending.accepted))
                 or not 0 <= pending.position
-                or not 2 <= pending.rows <= DRAFT_BLOCK + 1
+                or not 2 <= pending.rows <= self.head.block_size + 1
                 or not 0 <= pending.accepted <= pending.rows
                 or pending.position + pending.rows > min(self.engine.context, len(pages) * BLOCK)
                 or pending.position + pending.accepted != pos

@@ -11,7 +11,8 @@ from tensorfold.families.deepseek_v4.cuda.weights import Geometry
 
 def test_head_borrows_existing_window_rope():
     table = torch.zeros((16385, 64), dtype=torch.float32)
-    weights = SimpleNamespace(layout=dspark_weights.Layout(), markov_head=torch.zeros((1, 256)), first_expert=0)
+    weights = SimpleNamespace(layout=dspark_weights.Layout(), markov_head=torch.zeros((1, 256)), first_expert=0,
+                              block_size=dspark_weights.BLOCK)
     head = dspark_head.DSparkHead(weights, slots=2, device="cpu", window_rope=table)
     assert head.rope is table
     assert head.ring.shape == (2, dspark_weights.STAGES, dspark_weights.RING, dspark_weights.HEAD_DIM)
@@ -30,6 +31,7 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
                              scheduler=None, part=None, graphs=object(), coll=object(), _draft_verify=None)
     weights = SimpleNamespace(
         layout=dspark_weights.Layout(1, 8, 4), stages=[SimpleNamespace(index=i) for i in range(3)],
+        block_size=dspark_weights.BLOCK,
         markov_head=torch.empty((16160, 256), dtype=torch.bfloat16),
         markov_embed=torch.empty((129280, 256), dtype=torch.bfloat16),
     )
