@@ -240,6 +240,9 @@ class Target:
         q_low, kv_low = ly.qa_kv(x)
         qr = self._norm(q_low, ly.q_norm)
         query = qr_ops.apply_rope(self._linear(qr, ly.wq_b).view(tokens, -1, 512), positions, table)
+        layer0 = shared.get("layer0_trace") if ly.index == 0 else None
+        if layer0 is not None:
+            layer0.save(query_rope=query)
         pool = self.pool
         ring = pool.rings[ly.index]
         rotor = self.rotor_cache
@@ -262,6 +265,8 @@ class Target:
                 normalized_window = self._norm(kv_low, ly.kv_norm)
                 physical_window = qr_ops.apply_rope(normalized_window, positions, table)
             window = rotor.pack(physical_window, valid, ly.index, decode_ring=h64_ring)
+            if layer0 is not None:
+                layer0.save(query=query, physical_window=physical_window, packed_window=window)
         elif decode_ring is not None and 1 <= tokens <= 64:
             window = rope_qdq(kv_low, positions, table, group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring,
                               decode_norm=(ly.kv_norm, self.g.eps))
@@ -326,6 +331,8 @@ class Target:
             torch._assert_async(torch.isfinite(query).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention query")
             output = self._attend(query, step, cold["ring"], window_operand, ly.sink, **extra)
             torch._assert_async(torch.isfinite(output).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention output")
+        if layer0 is not None:
+            layer0.save(attention_raw=output)
         if decode_ring is None and h64_ring is None:
             if step.spec is not None:
                 step.spec.backup_ring(ly.index, step)
@@ -338,6 +345,8 @@ class Target:
         partial = self._linear(projected, ly.wo_b)
         if shard is not None:
             return self.c.scatter_sum(shard.padded(partial), shard)
+        if layer0 is not None:
+            layer0.save(attention_partial=partial)
         return self.c.sum(partial)
 
     def _compress(self, ly, x, step):
@@ -617,6 +626,7 @@ class Target:
         # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
+        layer0 = shared.get("layer0_trace")
         events = None
         if marks is not None:
             events = [torch.cuda.Event(enable_timing=True)]
@@ -634,18 +644,28 @@ class Target:
                     inputs = full(collapse_hc(hidden, pre, ly.attn_norm))
                 else:
                     inputs, attn_mix = state
+                if layer0 is not None and i == 0:
+                    layer0.save(attn_input=inputs, attn_mix_pre=attn_mix[0], attn_mix_post=attn_mix[1],
+                                attn_mix_comb=attn_mix[2])
                 table = self.compressed_rope if ly.ratio else self.window_rope
                 y = self.attention(ly, inputs, step, table, shared, shard)
+                if layer0 is not None and i == 0:
+                    layer0.save(attention_tp=y)
                 rows, ffn_mix = hc_transition(hidden, y, attn_mix[1], attn_mix[2], attn_mix[0], ly.ffn_norm,
                                               ly.hc["ffn_fn"], ly.hc["ffn_scale"], ly.hc["ffn_base"])
                 half = (full(rows), ffn_mix, rows)
             else:
                 inputs, ffn_mix, rows = half
                 half = None
+                if layer0 is not None and i == 0:
+                    layer0.save(ffn_input=inputs, ffn_mix_pre=ffn_mix[0], ffn_mix_post=ffn_mix[1],
+                                ffn_mix_comb=ffn_mix[2])
                 if moe_step is None:
                     y = self.moe(ly, inputs, st["image"], shard, rows)
                 else:
                     y = self.moe(ly, inputs, st["image"], shard, rows, step=moe_step)
+                if layer0 is not None and i == 0:
+                    layer0.save(ffn_output=y)
                 pre = ffn_mix[0]
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
