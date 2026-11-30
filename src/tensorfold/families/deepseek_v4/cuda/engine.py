@@ -51,6 +51,10 @@ OP_TOWER = 32
 OP_EXPERT_PLACEMENT = 33
 OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH = 35, 36
 OP_DRAFT_WINDOW = 37       # ids: (slot, start) pairs; each rank's draft head masks ring rows before start (a resume)
+OP_DRAFT_STAGED_PREFIX, OP_DRAFT_STAGED_SUFFIX = 38, 39
+_STAGED_VERIFY = {OP_DRAFT_STAGED_PREFIX: ("prefix", 6), OP_DRAFT_STAGED_SUFFIX: ("suffix", 2)}
+_DRAFT_VERIFY = (OP_DRAFT_VERIFY_BATCH, *_STAGED_VERIFY)
+_DRAFT_VECTOR = (*_DRAFT_VERIFY, OP_DRAFT_COMMIT_BATCH)
 _EXPERT_EPOCH = struct.Struct("<q")
 T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
 SCORE_TOP = 20
@@ -171,6 +175,7 @@ class DS41Engine:
         draft_bypass_width = _experiment_draft_bypass_width() if rank == 0 else None
         if draft_bypass_width is not None and (not serve or not rotorquant or draft_root is None):
             raise ValueError("experimental DeepSeek DSpark draft bypass requires RotorQuant Q4 CUDA serving with DSpark")
+        staged_c1 = {"0": 0, "1": 1}.get(os.environ.get("TENSORFOLD_DS41_EXPERIMENT_STAGED_C1", "0"), -1)
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
@@ -196,7 +201,8 @@ class DS41Engine:
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, draft_block=draft_block, dspark_fixed_depth=dspark_fixed_depth,
                        kv_persist_dir=kv_persist_dir,
-                       kv_persist_max_bytes=kv_persist_max_bytes, draft_bypass_width=draft_bypass_width)
+                       kv_persist_max_bytes=kv_persist_max_bytes, draft_bypass_width=draft_bypass_width,
+                       staged_c1=staged_c1)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -215,8 +221,10 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, draft_block, dspark_fixed_depth,
-                    kv_persist_dir, kv_persist_max_bytes, draft_bypass_width, startup):
+                    kv_persist_dir, kv_persist_max_bytes, draft_bypass_width, startup, staged_c1=False):
         import torch
+        self.staged_c1 = False
+        self._staged_c1_tail = None
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
         from tensorfold.cuda.control_pipes import ControlPipes
@@ -284,14 +292,20 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, draft_block or 0]
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, draft_block or 0, staged_c1]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window and vision modes, "
-                                 "draft block size and depth, ETP degree, expert placement and experimental math")
+                                 "draft block size and depth, ETP degree, expert placement and experimental modes")
+            if staged_c1 not in (0, 1):
+                raise ValueError("TENSORFOLD_DS41_EXPERIMENT_STAGED_C1 must be 0 or 1")
             del local, agreed
+        if staged_c1 and (not serve or not graphs or not full_windows_auto or not rotorquant or draft_block != 7
+                          or dspark_fixed_depth is not None or self.context != 1_048_576 or tp != 8):
+            raise ValueError("experimental staged C1 requires adaptive TP8 RotorQuant D7 graph serving at native 1M")
+        self.staged_c1 = bool(staged_c1)
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -675,6 +689,10 @@ class DS41Engine:
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
                 self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes)
+                if self.staged_c1:
+                    # Use the same graph allowance and KV fit for the probe.
+                    # The measured capture below must stay inside both reserves.
+                    self._draft_verify.install_staged_c1()
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
@@ -1065,6 +1083,8 @@ class DS41Engine:
         verifier = getattr(self, "_draft_verify", None)
         if verifier is not None and verifier.pending is not None and op != OP_DRAFT_COMMIT_BATCH:
             raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
+        if getattr(self, "staged_c1", False) and op not in (OP_DRAFT_STAGED_SUFFIX, OP_DRAFT_COMMIT_BATCH):
+            self._staged_c1_tail = None
         if op == OP_ATTACH:
             return self._attach(a, b)
         if op == OP_DETACH:
@@ -1094,7 +1114,7 @@ class DS41Engine:
             if self.rank != 0:
                 self.pipes.acknowledge(receipt)
             return receipt
-        if op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH):
+        if op in _DRAFT_VECTOR:
             return self._run_draft_vector(op, a, b, c, d, ids)
         if op == OP_DRAFT_WINDOW:
             verifier = getattr(self, "_draft_verify", None)
@@ -1125,14 +1145,21 @@ class DS41Engine:
         from .device_sampling import WORDS
 
         verifier = getattr(self, "_draft_verify", None)
-        width = 3 if op == OP_DRAFT_VERIFY_BATCH else 2
-        verify = op == OP_DRAFT_VERIFY_BATCH
+        verify = op in _DRAFT_VERIFY
+        staged = op in _STAGED_VERIFY
+        width = 4 if op == OP_DRAFT_STAGED_SUFFIX else (3 if verify else 2)
         if (verifier is None or not 1 <= count <= verifier.bucket or sequence < 0
+                or staged and (not getattr(self, "staged_c1", False) or count != 1 or c)
                 or (not (0 <= c < (1 << count) and 0 <= d < (1 << count) and not c & d) if verify
                     else c != 0 or d != 0)
                 or len(ids) != count * width + (WORDS * d.bit_count() if verify else 0)):
             raise ValueError("invalid DeepSeek DSpark control frame")
-        if op == OP_DRAFT_VERIFY_BATCH and self.part is not None:
+        if op == OP_DRAFT_STAGED_SUFFIX:
+            tail = self._staged_c1_tail
+            if (tail is None or tail[:4] != (sequence, ids[0], ids[1], d)
+                    or tail[4] != tuple(ids[width:])):
+                raise ValueError("DeepSeek staged suffix must continue the acknowledged prefix")
+        if verify and self.part is not None:
             paused_slots = self.part[2]
             # A paused forward owns its activations and the KV/history
             # of these slots. The other slots' verify and commit may run
@@ -1148,18 +1175,36 @@ class DS41Engine:
 
         verifier, width = self._check_draft_vector(op, sequence, count, c, d, ids)
         rows = tuple(tuple(ids[i:i + width]) for i in range(0, count * width, width))
-        if op == OP_DRAFT_VERIFY_BATCH:
+        if op in _DRAFT_VERIFY:
             from .device_sampling import WORDS, lane_noise
 
             words = ids[count * width:]
             lanes = [i for i in range(count) if d >> i & 1]
             noise = {i: lane_noise(words[k * WORDS:(k + 1) * WORDS]) for k, i in enumerate(lanes)}
-            output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, noise=noise.get(i))
-                                                           for i, row in enumerate(rows)))
+            if op in _STAGED_VERIFY:
+                stage, verify_width = _STAGED_VERIFY[op]
+                slot, at, anchor = rows[0][:3]
+                proposals = None
+                if op == OP_DRAFT_STAGED_SUFFIX:
+                    # All ranks see the same predictor output. Read its saved
+                    # tail only on the rare continuation, before graph reuse.
+                    if tuple(self._staged_c1_tail[5][0, 5:7].tolist()) != (anchor, rows[0][3]):
+                        raise ValueError("DeepSeek staged suffix did not use the learned proposal tape")
+                    proposals = (rows[0][3],)
+                    self._staged_c1_tail = None
+                output = verifier.verify_batch(
+                    sequence, (VerifyEntry(slot, at, anchor, noise=noise.get(0), proposals=proposals),), staged=stage)
+                if op == OP_DRAFT_STAGED_PREFIX:
+                    self._staged_c1_tail = (sequence + 1, slot, at + verify_width, d, tuple(words), output.drafts)
+            else:
+                output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, noise=noise.get(i))
+                                                               for i, row in enumerate(rows)))
+                if c or d:
+                    verify_width = verifier.depth_for(count) + 1
             if d:
-                output = self._sample_draft_rows(output, rows, d, ids[count * width:], verifier.depth_for(count) + 1)
+                output = self._sample_draft_rows(output, rows, d, words, verify_width)
             if c:
-                width = verifier.depth_for(count) + 1
+                width = verify_width
                 if c == (1 << count) - 1:
                     local = output.local_logits[:count * width]
                 else:
@@ -1172,6 +1217,9 @@ class DS41Engine:
                     output = output._replace(full_logits=full)
             return output
         verifier.commit_batch(sequence, rows)
+        tail = getattr(self, "_staged_c1_tail", None)
+        if tail is not None and (tail[0] != sequence + 1 or rows != ((tail[1], 6),)):
+            self._staged_c1_tail = None
         # commit_batch fences the local device and checks sticky errors first.
         if self.rank != 0:
             self.pipes.acknowledge(_HEAD.pack(op, sequence, count, c, d) + array.array("i", ids).tobytes())
@@ -1195,7 +1243,7 @@ class DS41Engine:
         verifier = getattr(self, "_draft_verify", None)
         if verifier is not None and verifier.pending is not None and op != OP_DRAFT_COMMIT_BATCH:
             raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
-        if op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH):
+        if op in _DRAFT_VECTOR:
             payload = array.array("i", ids)
             self._check_draft_vector(op, a, b, c, d, payload)
             frame = _HEAD.pack(op, a, b, c, d) + payload.tobytes()
@@ -2292,6 +2340,7 @@ class FixedDraftDecoder(Decoder):
         self.verify_rounds_by_active = [0] * (owner.bucket + 1)
         # [width][k]: streams in vectors of ``width`` streams whose first k drafts were accepted (k <= that depth)
         self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
+        self.staged_c1_counts = [0, 0] if getattr(engine, "staged_c1", False) else None
         self._draft_round_ms = None
 
     def _admitted(self, s):
@@ -2413,7 +2462,10 @@ class FixedDraftDecoder(Decoder):
                     self._restart_windows(ready)
                     live, entries = zip(*ready, strict=True)
                     start = time.perf_counter() if filling else None
-                    done += self._fixed_round(live, entries)
+                    if getattr(self, "staged_c1_counts", None) is not None and not ordinary and not filling:
+                        done += self._fixed_round(live, entries, allow_staged=True)
+                    else:
+                        done += self._fixed_round(live, entries)
                     if start is not None:
                         self._draft_round_ms = (time.perf_counter() - start) * 1000
                         if ordinary:
@@ -2434,13 +2486,19 @@ class FixedDraftDecoder(Decoder):
             return self._draft_round_ms
         return super()._prefill_round_ms()
 
-    def _fixed_round(self, live, entries):
+    def _fixed_round(self, live, entries, *, allow_staged=False):
         from .device_sampling import eligible, row_words
         from .dspark_serving import decide, decide_constrained, decide_sampled, decide_unmasked, sampled_draftable
         from .round_sampling import greedy_tokens, unmasked
 
         e = self.e
         owner = e._draft_verify
+        if allow_staged and len(live) == 1:
+            stream = live[0]
+            sampled = eligible(stream.sampling)
+            if (stream.constraint is None and not stream.background and stream.carry is None
+                    and (sampled or not sampled_draftable(stream.sampling))):
+                return self._staged_round(stream, entries[0], sampled)
         sequence, depth = owner.next_sequence, owner.depth_for(len(entries))
         count, width = len(entries), depth + 1
         # Lanes whose grammar (if any) is idle at the anchor choose on the device: sampled lanes draw keyed tokens
@@ -2496,8 +2554,67 @@ class FixedDraftDecoder(Decoder):
         e.announce(OP_DRAFT_COMMIT_BATCH, sequence, count,
                    ids=(value for (slot, _, _), (chosen, _) in zip(entries, resolved, strict=True)
                         for value in (slot, len(chosen) if chosen is not None else 0)))
-        for s, (slot, at, _), (chosen, _) in zip(live, entries, resolved, strict=True):
-            s.fed = at + (len(chosen) if chosen is not None else 0)   # the anchor and accepted drafts are committed
+        return self._publish_draft_round(live, entries, proposals, resolved,
+                                         [len(chosen) if chosen is not None else 0 for chosen, _ in resolved], depth)
+
+    def _staged_round(self, stream, entry, sampled):
+        from .device_sampling import row_words
+        from .dspark_serving import decide
+        from .round_sampling import greedy_tokens
+
+        engine = self.e
+        owner = engine._draft_verify
+        slot, position, anchor = entry
+        room, eos = stream.count - len(stream.out), self._ends(stream)
+        words = tuple(row_words(stream.sampling)) if sampled else ()
+
+        def cancelled():
+            return stream.cancel is not None and stream.cancel.is_set()
+
+        def resolve(output, inputs, proposal, limit):
+            rows = greedy_tokens(output.compact.cpu(), len(proposal) + 1)
+            if sampled:
+                rows = [(token, error) for token, (_, error) in zip(output.sampled.tolist(), rows, strict=True)]
+            if cancelled():
+                return None, None
+            try:
+                return decide(rows, inputs, proposal, limit, eos), None
+            except Exception as error:
+                return None, error
+
+        sequence = owner.next_sequence
+        prefix = engine.announce(OP_DRAFT_STAGED_PREFIX, sequence, 1, 0, int(sampled), ids=(*entry, *words))
+        self.staged_c1_counts[0] += 1
+        tape = prefix.drafts[0].tolist()
+        chosen, error = resolve(prefix, anchor, tape[:5], room)
+        if cancelled():
+            chosen, error = None, None
+        committed = len(chosen) if chosen is not None else 0
+        extend = committed == 6 and room > 6 and chosen[-1] == tape[5] and chosen[-1] not in eos
+        engine.announce(OP_DRAFT_COMMIT_BATCH, sequence, 1, ids=(slot, committed))
+
+        # The suffix is a new transaction only after every rank acknowledged
+        # the first six rows. Its sampler consumes the original absolute keys.
+        if extend and not cancelled():
+            sequence = owner.next_sequence
+            suffix = engine.announce(OP_DRAFT_STAGED_SUFFIX, sequence, 1, 0, int(sampled),
+                                     ids=(slot, position + 6, tape[5], tape[6], *words))
+            self.staged_c1_counts[1] += 1
+            ending, error = resolve(suffix, tape[5], tape[6:], room - 6)
+            if cancelled():
+                ending, error = None, None
+            keep = len(ending) if ending is not None else 0
+            engine.announce(OP_DRAFT_COMMIT_BATCH, sequence, 1, ids=(slot, keep))
+            committed += keep
+            chosen = chosen + ending if ending is not None else None
+        if cancelled():
+            chosen, error = None, None
+        return self._publish_draft_round((stream,), (entry,), (tape,), ((chosen, error),), (committed,), 7)
+
+    def _publish_draft_round(self, live, entries, proposals, resolved, committed, depth):
+        count, width = len(entries), depth + 1
+        for s, (slot, at, _), kept in zip(live, entries, committed, strict=True):
+            s.fed = at + kept
             self.e._draft_verify.head.note_rows(slot, at, s.fed)   # their ring rows (the verify block's kept rows)
         self.verify_rounds_by_active[count] += 1
         histogram = self.accepted_by_active[count]

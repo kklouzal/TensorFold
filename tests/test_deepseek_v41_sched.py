@@ -228,6 +228,118 @@ def test_d7_twelve_row_verify_retains_small_rank_order():
     assert collectives.path(12 * 5120, 5120, d7_verify=True) == "nccl"
 
 
+@pytest.mark.parametrize("case", ["early_reject", "extend", "sampled", "terminal", "cancel_after_prefix", "suffix_error"])
+def test_staged_d7_publishes_only_after_acknowledged_rows(monkeypatch, case):
+    from threading import Event
+
+    from tensorfold.families.deepseek_v4.cuda import device_sampling, engine, round_sampling
+
+    tape = list(range(12, 19))
+    words = tuple(range(device_sampling.WORDS))
+    monkeypatch.setattr(device_sampling, "row_words", lambda sampling: words)
+    monkeypatch.setattr(round_sampling, "greedy_tokens", lambda rows, width: rows[:width])
+    sampled = case == "sampled"
+    cancel = Event()
+    commits, frames, published, noted = [], [], [], []
+    owner = SimpleNamespace(next_sequence=9, pending=None)
+    owner.head = SimpleNamespace(note_rows=lambda *args: noted.append(args))
+    failure = ValueError("nonfinite target")
+
+    def announce(op, sequence, count, c=0, d=0, ids=()):
+        frames.append(op)
+        assert count == 1 and c == 0
+        if op == engine.OP_DRAFT_COMMIT_BATCH:
+            assert owner.pending == sequence and ids[0] == 0
+            commits.append(ids[1])
+            owner.pending = None
+            if len(commits) == 1 and case == "cancel_after_prefix":
+                cancel.set()
+            return None
+        assert owner.pending is None and sequence == owner.next_sequence and d == int(sampled)
+        owner.pending = sequence
+        owner.next_sequence += 1
+        if op == engine.OP_DRAFT_STAGED_PREFIX:
+            assert ids == (0, 8193, 11) + (words if sampled else ())
+            choices = [99] + tape[1:6] if case == "early_reject" else tape[:6]
+            proposals = tape
+        else:
+            assert op == engine.OP_DRAFT_STAGED_SUFFIX and commits == [6]
+            assert ids == (0, 8199, tape[5], tape[6]) + (words if sampled else ())
+            choices, proposals = [tape[6], 19], tape[6:]
+        errors = [failure if op == engine.OP_DRAFT_STAGED_SUFFIX and case == "suffix_error" else None] * len(choices)
+        compact = SimpleNamespace(cpu=lambda: list(zip(choices if not sampled else [99] * len(choices), errors, strict=True)))
+        return SimpleNamespace(compact=compact, drafts=torch.tensor([proposals]), sampled=torch.tensor(choices))
+
+    class Request:
+        count, out, accepted, sampling = 24, [], 0, object()
+
+        def counted(self, width):
+            assert width == 8 and owner.pending is None
+            published.append(("counted", width))
+
+        def take(self, chosen, eos):
+            assert owner.pending is None
+            published.append(("tokens", chosen))
+
+    request = Request()
+    request.cancel, request.done = cancel, False
+    decoder = engine.FixedDraftDecoder.__new__(engine.FixedDraftDecoder)
+    decoder.e = SimpleNamespace(_draft_verify=owner, announce=announce)
+    decoder._ends = lambda request: {tape[5]} if case == "terminal" else set()
+    decoder.staged_c1_counts = [0, 0]
+    decoder.verify_rounds_by_active = [0, 0]
+    decoder.accepted_by_active = [[], [0] * 8]
+    finished = decoder._staged_round(request, (0, 8193, 11), sampled)
+    assert decoder.verify_rounds_by_active == [0, 1]
+    assert owner.pending is None and noted == [(0, 8193, 8193 + sum(commits))]
+    if case == "early_reject":
+        assert commits == [1] and published[-1] == ("tokens", [99])
+    elif case == "terminal":
+        assert commits == [6] and published[-1] == ("tokens", tape[:6])
+    elif case == "cancel_after_prefix":
+        assert commits == [6] and not published and request.error is None and finished == [request]
+    elif case == "suffix_error":
+        assert commits == [6, 0] and not published and request.error is failure and finished == [request]
+    else:
+        assert commits == [6, 2] and published[-1] == ("tokens", tape + [19])
+    assert decoder.staged_c1_counts == [1, len(commits) - 1]
+
+
+def test_staged_d7_wire_suffix_requires_committed_original_prefix(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import device_sampling, engine
+
+    monkeypatch.setattr(device_sampling, "lane_noise", lambda _: (21, 22))
+    words = [13] * device_sampling.WORDS
+    tape = list(range(12, 19))
+    sampled_widths = []
+    owner = SimpleNamespace(bucket=5)
+    value = SimpleNamespace(drafts=torch.tensor([tape]))
+    owner.verify_batch = lambda sequence, entries, staged: (
+        value if staged == "prefix" else SimpleNamespace(drafts=torch.tensor([[entries[0].proposals[0]]])))
+    owner.commit_batch = lambda sequence, rows: None
+    e = engine.DS41Engine.__new__(engine.DS41Engine)
+    e._draft_verify, e.staged_c1, e._staged_c1_tail = owner, True, None
+    e.rank, e.part = 0, None
+    e._sample_draft_rows = lambda output, entries, lanes, words, width: (
+        sampled_widths.append((entries[0][1], width)), output)[1]
+    prefix, suffix, commit = engine.OP_DRAFT_STAGED_PREFIX, engine.OP_DRAFT_STAGED_SUFFIX, engine.OP_DRAFT_COMMIT_BATCH
+    e._run_draft_vector(prefix, 9, 1, 0, 1, [0, 100, 11] + words)
+    e._run_draft_vector(commit, 9, 1, 0, 0, [0, 5])
+    with pytest.raises(ValueError, match="acknowledged prefix"):
+        e._run_draft_vector(suffix, 10, 1, 0, 1, [0, 106, tape[5], tape[6]] + words)
+
+    e._run_draft_vector(prefix, 11, 1, 0, 1, [0, 100, 11] + words)
+    e._run_draft_vector(commit, 11, 1, 0, 0, [0, 6])
+    correct = [0, 106, tape[5], tape[6]] + words
+    for index in (0, 1, 2, 3, 4):
+        wrong = correct.copy()
+        wrong[index] += 1
+        with pytest.raises(ValueError, match="acknowledged prefix|learned proposal tape"):
+            e._run_draft_vector(suffix, 12, 1, 0, 1, wrong)
+    assert e._run_draft_vector(suffix, 12, 1, 0, 1, correct).drafts.tolist() == [[tape[6]]]
+    assert e._staged_c1_tail is None and sampled_widths == [(100, 6), (100, 6), (106, 2)]
+
+
 def test_marks_time_each_unit(monkeypatch):
     t, _ = _fake_target(monkeypatch, layers=2, engram=())
 
