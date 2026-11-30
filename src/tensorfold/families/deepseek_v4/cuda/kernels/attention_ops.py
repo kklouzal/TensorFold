@@ -1051,10 +1051,16 @@ def _sink_softmax(
     tl.store(probs + row * WIDTH + col, p.to(tl.float16), mask=inside)
 
 
-def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
+def _attend_fused(q, keys, unused, scale, attn_sink, output, scores, *, paired_gemm=False):
     """attend_gathered_keys for gathers that already zero unused keys."""
+    transposed = keys.transpose(1, 2)
+    if paired_gemm:
+        # Force the grouped CUDA reduction with two stride-zero views of the same singleton operands.
+        torch.bmm(q.expand(2, -1, -1), transposed.expand(2, -1, -1), out=scores, out_dtype=torch.float32)
+        scores = scores[:1]
+    else:
+        torch.bmm(q, transposed, out=scores, out_dtype=torch.float32)
     n, heads, width = scores.shape
-    torch.bmm(q, keys.transpose(1, 2), out=scores, out_dtype=torch.float32)
     probs = torch.empty(n, heads, width, dtype=torch.float16, device=q.device)
     _sink_softmax[(n * heads,)](
         scores,
@@ -1067,7 +1073,10 @@ def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
         BLOCK=triton.next_power_of_2(width),
         num_warps=4,
     )
-    torch.bmm(probs, keys, out=output)
+    if paired_gemm:
+        torch.bmm(probs.expand(2, -1, -1), keys.expand(2, -1, -1), out=output)
+    else:
+        torch.bmm(probs, keys, out=output)
 
 
 def attend_paged_latents(

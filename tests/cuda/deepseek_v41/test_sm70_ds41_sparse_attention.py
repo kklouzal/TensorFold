@@ -139,7 +139,7 @@ def test_h64_singleton_window_selects_grouped_kernel_for_configured_d7(d7, monke
     operands = query, positions, step, slots, packed_ring, packed_window, sink
     expected = (fused if d7 else reference)(operands, {})
     target = Target.__new__(Target)
-    target.shared_d7_window = d7
+    target.shared_d7_attention = d7
     observed = []
     attend = ds41_sparse_attention.attend
 
@@ -151,6 +151,43 @@ def test_h64_singleton_window_selects_grouped_kernel_for_configured_d7(d7, monke
     actual = target._attend(query, step, packed_ring, packed_window, sink)
     assert observed == ([False] if d7 else [])
     assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+
+
+@pytest.mark.parametrize("seed", [41, 419])
+def test_paired_d7_compressed_gemms_match_grouped_graph_rows(seed):
+    from tensorfold.families.deepseek_v4.cuda.kernels.attention_ops import _attend_fused
+
+    generator = torch.Generator(device="cuda").manual_seed(seed)
+    query = torch.randn(8, 8, 512, dtype=torch.float16, device="cuda", generator=generator)
+    keys = torch.randn(8, 640, 512, dtype=torch.float16, device="cuda", generator=generator)
+    unused = torch.rand(8, 640, device="cuda", generator=generator) < 0.03
+    keys[unused] = 0
+    sink = torch.rand(8, device="cuda", dtype=torch.float32, generator=generator)
+    expected, scores = torch.empty_like(query), torch.empty(8, 8, 640, device="cuda", dtype=torch.float32)
+    one_q, one_k, one_mask = query[:1].clone(), keys[:1].clone(), unused[:1].clone()
+    one_out, one_scores = torch.empty_like(query[:2]), torch.empty_like(scores[:2])
+    prior = torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
+    torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
+
+    def body():
+        _attend_fused(one_q, one_k, one_mask, 512**-0.5, sink, one_out, one_scores, paired_gemm=True)
+
+    try:
+        _attend_fused(query, keys, unused, 512**-0.5, sink, expected, scores)
+        body()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            body()
+        for index in range(8):
+            row = slice(index, index + 1)
+            one_q.copy_(query[row])
+            one_k.copy_(keys[row])
+            one_mask.copy_(unused[row])
+            graph.replay()
+            assert torch.equal(one_scores[:1].view(torch.int32), scores[row].view(torch.int32))
+            assert torch.equal(one_out[:1].view(torch.int16), expected[row].view(torch.int16))
+    finally:
+        torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = prior
 
 
 @pytest.mark.parametrize("source", [2, 20])

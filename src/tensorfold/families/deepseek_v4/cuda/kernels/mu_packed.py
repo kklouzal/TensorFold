@@ -729,14 +729,16 @@ def gather_buffers(tokens, width, device):
 def attend(
     query, positions, step, req_slot, window_ring, window, sink, *, cache=None, block_table=None,
     layout=None, source=None, topk=None, tokens_per_pass=64, rotor_centroids=None, key_buffers=None,
-    reuse_compressed=False,
+    reuse_compressed=False, paired_gemm=False,
 ):
     """Patch 87's _attend without its vLLM glue: sparse attention output [T, heads, 512] FP16.
 
     Per pass of tokens_per_pass tokens: gather_attention (window keys from `window` / the slot ring,
     compressed keys unpacked from the token's own pages), then attention_ops._attend_fused (scale 512**-0.5,
     attn_sink; VLLM_V41_ATTN_FUSED=1, the production default)."""
-    result = torch.empty_like(query)
+    if paired_gemm and (query.shape[0] != 1 or cache is None or not layout.rotorquant):
+        raise ValueError(f"{LOG}: paired GEMMs require one RotorQuant compressed query")
+    result = torch.empty((2, *query.shape[1:]), dtype=query.dtype, device=query.device) if paired_gemm else torch.empty_like(query)
     count = topk.shape[1] if cache is not None else 0
     width = WINDOW + count
     if key_buffers is not None and (query.shape[0] > tokens_per_pass or not count or not layout.rotorquant):
@@ -753,6 +755,7 @@ def attend(
             block_table=block_table, layout=layout, layer=source, topk=topk, rotor_centroids=rotor_centroids,
             window_only=reuse_compressed,
         )
-        scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
-        _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)
-    return result
+        scores = torch.empty(2 if paired_gemm else n, heads, width, dtype=torch.float32, device=query.device)
+        output = result if paired_gemm else result[first:last]
+        _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, output, scores, paired_gemm=paired_gemm)
+    return result[:1] if paired_gemm else result

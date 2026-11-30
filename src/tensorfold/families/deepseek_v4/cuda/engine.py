@@ -589,7 +589,7 @@ class DS41Engine:
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=max_tokens,
                              context=self.context, engram=self.engram, device=device, lattice=lattice,
                              bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32,
-                             shared_d7_window=rotorquant and draft_block == 7 and dspark_fixed_depth in (None, 7))
+                             shared_d7_attention=rotorquant and draft_block == 7 and dspark_fixed_depth in (None, 7))
         if self.expert_observer is not None:
             self.target.expert_usage = self.expert_observer.usage
         clock.add("target", target_started, time.perf_counter() - target_started)

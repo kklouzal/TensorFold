@@ -158,7 +158,7 @@ class Pool:
 # ------------------------------------------------------------------------------------------------ the model
 class Target:
     def __init__(self, w: Weights, comm: Collectives, *, slots: int, pages: int, max_tokens: int, context: int,
-                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False, shared_d7_window=False):
+                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False, shared_d7_attention=False):
         from .kernels import quant_rope, mu_state
         self.w, self.c, self.g = w, comm, w.geometry
         self.device = device
@@ -169,7 +169,7 @@ class Target:
         self.index_context = context
         self.max_tokens = max_tokens
         self.fp32_sp = fp32_sp
-        self.shared_d7_window = shared_d7_window
+        self.shared_d7_attention = shared_d7_attention
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
         self.rotor_cache = None
         if layout.rotorquant:
@@ -412,9 +412,10 @@ class Target:
         gather + bmm passes (decode buckets of compressed layers); both read the same keys and FP16 probabilities."""
         # The grouped D7 target already uses the fused path in the window-only layers.
         # Its H64 kernel has the same per-row attention reduction at widths one and eight.
-        singleton_window = (cache is None and query.shape[0] == 1 and ring.dtype == torch.uint8
-                            and getattr(self, "shared_d7_window", False) and step.single_token_slots and step.spec is None)
-        if singleton_window or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW):
+        singleton_d7 = (query.shape[0] == 1 and ring.dtype == torch.uint8
+                        and getattr(self, "shared_d7_attention", False) and step.single_token_slots and step.spec is None)
+        if (singleton_d7 and cache is None
+                or query.shape[0] >= (FUSED_MIN_COMPRESSED if cache is not None else FUSED_MIN_WINDOW)):
             from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
             tokens = query.shape[0]
             # Reusing decoded rows pays off with compressed attention, and resumed chunks need more rows
@@ -431,7 +432,7 @@ class Target:
                      if cache is not None and ring.dtype == torch.uint8 and not reuse_compressed else None)
         return pk.attend(query, step.positions, step, step.req_slot, ring, window, sink, cache=cache,
                          block_table=block_table, layout=layout, source=layer, topk=topk, rotor_centroids=centroids,
-                         key_buffers=key_buffers, reuse_compressed=reuse_compressed)
+                         key_buffers=key_buffers, reuse_compressed=reuse_compressed, paired_gemm=singleton_d7)
 
     # ---- MoE
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
