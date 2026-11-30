@@ -87,6 +87,13 @@ H64_128K_GRAPH_KEYS = (
 H64_128K_GRAPH_BYTES = 1536 << 20
 TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the Decoder's group plans and costs
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
+TRACE_FIRST_PROPOSALS = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_FIRST_PROPOSALS") == "1"
+
+
+def _first_proposal_probe(stream):
+    return (stream.count == 9 and 8192 <= len(stream.prompt) <= 8192 + 512 - 9
+            and stream.vision is None and stream.constraint is None and not stream.background
+            and stream.probabilities is None)
 
 
 def _experiment_draft_bypass_width():
@@ -1851,6 +1858,10 @@ class Decoder(PrefixOwner):
         reuse = bool(s.draft)
         if hasattr(s.probabilities, "add_prompt") and not getattr(s.probabilities, "reuse", False):
             reuse = False
+        if TRACE_FIRST_PROPOSALS and _first_proposal_probe(s):
+            # The common-history replay keeps drafting while giving each
+            # anchor independent prefill and draft-ring state.
+            reuse = False
         try:
             self.place(s, capacity, reuse)
         except NoRoom:
@@ -2343,6 +2354,7 @@ class FixedDraftDecoder(Decoder):
         self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
         self.staged_c1_counts = [0, 0] if getattr(engine, "staged_c1", False) else None
         self._draft_round_ms = None
+        self._first_proposal_receipts = 128 if TRACE_FIRST_PROPOSALS else 0
 
     def _admitted(self, s):
         # A kept prefix has target state only. Every row of the last draft
@@ -2628,6 +2640,21 @@ class FixedDraftDecoder(Decoder):
                 kept = 0
                 while kept < min(len(chosen), depth) and chosen[kept] == drafts[kept]:
                     kept += 1
+                if (TRACE_FIRST_PROPOSALS and self._first_proposal_receipts and depth in (5, 7)
+                        and count == 1 and s.rounds == 0 and len(s.out) == 1
+                        and not s.cached and _first_proposal_probe(s)):
+                    import hashlib
+                    import json
+
+                    self._first_proposal_receipts -= 1
+                    _, position, anchor = entries[0]
+                    prompt = json.dumps(s.prompt, separators=(",", ":")).encode()
+                    print("[tensorfold] ds41-first-proposals " + json.dumps({
+                        "stream": s.sid, "position": position, "prompt_tokens": len(s.prompt), "anchor": anchor,
+                        "prompt_sha256": hashlib.sha256(prompt).hexdigest(),
+                        "proposals": list(drafts), "emitted": list(chosen), "accepted": kept,
+                        "committed_rows": s.fed - position,
+                    }, separators=(",", ":")), flush=True)
                 histogram[kept] += 1
                 if len(chosen) <= depth and chosen[-1] == drafts[len(chosen) - 1]:
                     s.accepted += 1
