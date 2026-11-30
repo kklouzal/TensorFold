@@ -11,6 +11,14 @@ the matrix tool’s per-request seeds. The default sampled policy uses temperatu
 top-k disabled and top-p 1. Supply `--top-p` to mirror another deployment
 setting.
 
+The private HTTP and native dispatch parity fixtures accept
+`--ordered-unfiltered-sampling` to bypass cutoff work for temperature 1,
+top-k 0, top-p 1 and min-p 0. The output-stage leader copies all sampled
+rows once and retains the legacy order of centered FP64 scores and token
+IDs before applying the keyed draw. Other sampled policies follow the
+existing path. The HTTP control uses the same source without the flag.
+The dispatch parity fixture tests this option with sampled mode and top-p 1.
+
 Use the same image, native extensions and immutable model bindings as the
 [eager pipeline actor](local_pipeline_actual.md). Set
 `PYTHONPATH=/source/src:/source` for the benchmark’s plan helpers. Bind the

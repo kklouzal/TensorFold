@@ -57,7 +57,8 @@ def drive(leader, lanes, output_tokens, top_p):
     return choices, scores
 
 
-def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens, top_p, report):
+def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens, top_p, report,
+            *, ordered_unfiltered_sampling=False):
     from tensorfold.families.deepseek_v4.cuda.pipeline_dispatch import PipelineDispatch
 
     trace = DispatchTrace(len(lanes))
@@ -82,7 +83,8 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
             raise ValueError("dispatcher setup lost its bound pool")
         target.pool.detach(slot)
 
-    controller = TracedDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240)
+    controller = TracedDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
+                                ordered_unfiltered_sampling=ordered_unfiltered_sampling)
     owners["dispatcher"] = controller
     terminal = scores = None
     if rank == 0:
@@ -104,6 +106,8 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
                    "committed_input_frontiers": trace.frontiers, "dispatch_wire_sha256": trace.wires.hexdigest(),
                    "dispatch_completed_commands": controller._sequence, "dispatch_scored_steps": controller._step_sequence,
                    "dispatch_slots_retired": True})
+    if ordered_unfiltered_sampling:
+        report["ordered_unfiltered_sampling"] = True
 
 
 def worker(rank, args, out, lanes, fence, namespace):
@@ -130,7 +134,8 @@ def worker(rank, args, out, lanes, fence, namespace):
             report["state"] = batch.state_receipt(target)
             report["model_config_sha256"] = actor.digest(args.model / "config.json")
             report["ready_free_bytes"] = torch.cuda.mem_get_info(world.device)[0]
-            execute(rank, target, world, fence, owners, namespace, lanes, args.output_tokens, args.top_p, report)
+            execute(rank, target, world, fence, owners, namespace, lanes, args.output_tokens, args.top_p, report,
+                    ordered_unfiltered_sampling=getattr(args, "ordered_unfiltered_sampling", False))
             actor.retire_target(target, report)
             del target
             if stage.owns_input:
@@ -220,16 +225,22 @@ def main():
     parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4)
     parser.add_argument("--context", type=int, choices=(actor.CONTEXT, actor.FULL_CONTEXT), default=actor.CONTEXT)
     parser.add_argument("--describe", action="store_true")
+    parser.add_argument("--ordered-unfiltered-sampling", action="store_true",
+                        help="compare the fixed-policy order-preserving sampler with direct native execution")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
     if args.repeat < 0 or not 5 <= args.output_tokens <= 512 or not 0 <= args.top_p <= 1.0:
         parser.error("requires a frozen repeat, 5–512 output tokens and top-p within [0, 1]")
+    if args.ordered_unfiltered_sampling and (args.mode != "sampled" or args.top_p != 1.0):
+        parser.error("the order-preserving sampling witness needs sampled mode with top-p 1")
     lanes, identities = batch.frozen_cell(args)
     binding = (batch.model_context_receipt(args.model, args.context, identities["tokenizer_sha256"])
                if args.model is not None else None)
     plan = plan_for(args, lanes, identities, binding)
+    if args.ordered_unfiltered_sampling:
+        plan["ordered_unfiltered_sampling"] = True
     if args.describe:
         print(json.dumps(plan, sort_keys=True))
         return
@@ -258,6 +269,8 @@ def main():
         if actor.hardware() != hardware:
             raise RuntimeError("GPU roster, topology or power cap changed during dispatcher parity")
         arms.append([json.loads((out / f"rank-{rank}.json").read_bytes()) for rank in range(8)])
+    if args.ordered_unfiltered_sampling and any(r.get("ordered_unfiltered_sampling") is not True for r in arms[1]):
+        raise ValueError("the native dispatcher did not retain ordered unfiltered sampling on every rank")
     report = compare(*arms, lanes, args.output_tokens, args.etp, args.context, binding)
     report.update({"input_plan": plan, "actor_sha256": actor.digest(Path(actor.__file__)),
                    "direct_sha256": actor.digest(Path(batch.__file__)), "parity_sha256": actor.digest(Path(__file__)),

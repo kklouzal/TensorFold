@@ -10,11 +10,12 @@ import struct
 from threading import Lock
 from typing import NamedTuple
 
+import numpy as np
 import torch
 
 from tensorfold.cleanup import raise_failures
-from tensorfold.cuda.sampling import sample_rows, validate_policy
-from tensorfold.engine.exact_sampling import Sampling
+from tensorfold.cuda.sampling import MASS, sample_rows, validate_policy
+from tensorfold.engine.exact_sampling import Sampling, uniform
 
 from .pipeline_transport import PipelineTransport, _MAX_SEQUENCE
 from .round_sampling import compact_packet, greedy_tokens
@@ -25,6 +26,8 @@ _HEADER = struct.Struct("<IIII")
 _ROW = struct.Struct("<IQ?QdIdd")
 _CHOICE = struct.Struct("<If")
 _ROOT_SAMPLING = b"\x01"
+_ORDERED_UNFILTERED_SAMPLING = 2
+_MAX_UNFILTERED_VOCAB = np.iinfo(np.int64).max // int(MASS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +63,25 @@ def _agree_frame(frame, rows, tokens, vocabulary):
     return bytes(payload)
 
 
-def _choose(local, rows, group, root_gather=None):
+def _ordered_unfiltered_rows(complete, rows):
+    """Draw from complete FP32 rows with the legacy unfiltered score/ID order."""
+    for raw, row in zip(complete.detach().cpu().numpy(), rows, strict=True):
+        maximum = raw.max()
+        if np.isnan(maximum) or np.isposinf(maximum):
+            raise ValueError("a rank's sampling scores contain NaN or positive infinity")
+        if not np.isfinite(maximum):
+            raise ValueError("a complete vocabulary row needs at least one finite score")
+        scaled = raw.astype(np.float64) - np.float64(maximum)
+        # Column order is already ascending global token ID. Retain it for
+        # equal centered logits, and pass the same ordered values to both logs.
+        order = np.argsort(-scaled, kind="stable")
+        values = scaled[order]
+        scores = (values - values[0]) - np.log(-np.log(uniform(row.sampling.seed, row.position, order)))
+        token = int(order[scores.argmax()])
+        yield DecodeChoice(token, float(raw[token]))
+
+
+def _choose(local, rows, group, root_gather=None, *, ordered_unfiltered_sampling=False):
     """Stage-one peer collective. Only its first rank makes host decisions."""
     rank = group.world.rank
     greedy, sampled = [], []
@@ -68,11 +89,12 @@ def _choose(local, rows, group, root_gather=None):
         (greedy if row.sampling is None or row.sampling.temperature <= 0 else sampled).append(i)
     compact = group.gather_rank_major(compact_packet(local[greedy] if sampled else local, rank)) if greedy else None
     complete = None
+    fixed = False
     if sampled:
-        fixed = root_gather is not None and all(
+        fixed = (root_gather is not None or ordered_unfiltered_sampling) and all(
             rows[i].sampling.temperature == 1.0 and rows[i].sampling.top_p == 1.0
             and rows[i].sampling.top_k == 0 and rows[i].sampling.min_p == 0.0 for i in sampled)
-        gather = root_gather if fixed else group.gather
+        gather = root_gather if fixed and root_gather is not None else group.gather
         complete = gather(local[sampled] if greedy else local)
     if rank:
         return None                 # The enclosing eager transport fences every submitted operation.
@@ -83,10 +105,15 @@ def _choose(local, rows, group, root_gather=None):
             if error is not None:
                 raise error
             choices[i] = DecodeChoice(token, float(host[token // local.shape[1], index, 0]))
-    for index, i in enumerate(sampled):
-        row = rows[i]
-        token, = sample_rows(complete[index:index + 1], (row.position,), row.sampling)
-        choices[i] = DecodeChoice(token, float(complete[index, token].item()))
+    if ordered_unfiltered_sampling and fixed and complete.shape[1] <= _MAX_UNFILTERED_VOCAB:
+        draws = _ordered_unfiltered_rows(complete, (rows[i] for i in sampled))
+        for i, choice in zip(sampled, draws, strict=True):
+            choices[i] = choice
+    else:
+        for index, i in enumerate(sampled):
+            row = rows[i]
+            token, = sample_rows(complete[index:index + 1], (row.position,), row.sampling)
+            choices[i] = DecodeChoice(token, float(complete[index, token].item()))
     return tuple(choices)
 
 
@@ -111,13 +138,19 @@ class PipelineDecode:
     """
 
     def __init__(self, world, stage_group, namespace: bytes, *, max_tokens: int, max_rows: int,
-                 max_frame_bytes: int, vocabulary: int, timeout_s: float, leader_only_sampling: bool = False):
+                 max_frame_bytes: int, vocabulary: int, timeout_s: float, leader_only_sampling: bool = False,
+                 ordered_unfiltered_sampling: bool = False):
         self._transport = PipelineTransport(world, namespace, max_tokens=max_tokens, max_frame_bytes=max_frame_bytes,
                                             timeout_s=timeout_s)
+        if type(leader_only_sampling) is not bool or type(ordered_unfiltered_sampling) is not bool:
+            raise ValueError("DeepSeek PP2 sampling options must be boolean")
+        flags = (_ROOT_SAMPLING[0] if leader_only_sampling else 0)
+        if ordered_unfiltered_sampling:
+            flags |= _ORDERED_UNFILTERED_SAMPLING
+        self._sampling_wire = bytes((flags,)) if flags else b""
         if (type(vocabulary) is not int or not 0 < vocabulary <= 1 << 24 or vocabulary % LOCAL_PIPELINE_TP
                 or max_tokens > (1 << 32) - 1 or type(max_rows) is not int or not 0 < max_rows <= max_tokens
-                or type(leader_only_sampling) is not bool
-                or _HEADER.size + max_rows * _ROW.size + int(leader_only_sampling) >= max_frame_bytes):
+                or _HEADER.size + max_rows * _ROW.size + len(self._sampling_wire) >= max_frame_bytes):
             raise ValueError("DeepSeek PP2 decode requires a bounded frame and exactly sharded vocabulary")
         rank = world.rank
         if rank < LOCAL_PIPELINE_TP:
@@ -134,6 +167,7 @@ class PipelineDecode:
         self._failed = self._closed = False
         self._last_scored = None
         self._leader_only_sampling = leader_only_sampling
+        self._ordered_unfiltered_sampling = ordered_unfiltered_sampling
         self._sample_borrow = None
         if leader_only_sampling and stage_group is not None:
             stage_group.world.prepare_root_gather()
@@ -206,14 +240,13 @@ class PipelineDecode:
                     or type(logical_frame) is not bytes or not logical_frame or type(rows) is not tuple
                     or type(tokens) is not int or not 0 < tokens <= self._max_tokens
                     or len(rows) > min(tokens, self._max_rows)
-                    or _HEADER.size + len(logical_frame) + _ROW.size * len(rows) + int(self._leader_only_sampling)
+                    or _HEADER.size + len(logical_frame) + _ROW.size * len(rows) + len(self._sampling_wire)
                     > self._max_frame_bytes):
                 raise ValueError("DeepSeek PP2 decode frame exceeds its sequence, row or byte bounds")
             frame = _agree_frame(logical_frame, rows, tokens, self._vocabulary)
-            if self._leader_only_sampling:
-                # All eight ranks must take the same collective before the
-                # stage callback is admitted. Preserve the reference wire.
-                frame += _ROOT_SAMPLING
+            if self._sampling_wire:
+                # Bind both the collective and the leader's selection rule before compute.
+                frame += self._sampling_wire
             source_rows = tuple(row.source for row in rows)
 
             def callback(boundary):
@@ -228,7 +261,8 @@ class PipelineDecode:
                 if (not isinstance(local, torch.Tensor) or local.dtype != torch.float32 or local.shape != shape
                         or local.device != self._world.device):
                     raise ValueError("DeepSeek PP2 output stage needs the ordered local FP32 score rows")
-                return _choose(local, rows, self._group, self._root_gather if self._leader_only_sampling else None)
+                return _choose(local, rows, self._group, self._root_gather if self._leader_only_sampling else None,
+                               ordered_unfiltered_sampling=self._ordered_unfiltered_sampling)
 
             result = self._transport.execute(sequence, tokens, frame, callback, observe=observe)
             if self._sample_borrow is not None:

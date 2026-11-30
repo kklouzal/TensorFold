@@ -122,7 +122,7 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
     argv = ["local_pipeline_http.py", "--plan", "plan", "--plan-sha256", "digest",
             "--corpus", "corpus", "--tokenizer", "tok", "--model", "model", "--describe"]
     if requested is not None:
-        argv += ["--lifetime-s", str(requested), "--leader-only-sampling"]
+        argv += ["--lifetime-s", str(requested), "--leader-only-sampling", "--ordered-unfiltered-sampling"]
     monkeypatch.setattr(sys, "argv", argv)
     if expected is None:
         with pytest.raises(SystemExit) as error:
@@ -137,3 +137,4 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
     assert output["max_http_connections"] == 33 and output["host"] == "127.0.0.1" and len(output["lanes"]) == 32
     assert output["lifetime_s"] == expected and output["topology"] == endpoint.Engine.topology(4)
     assert output["leader_only_sampling"] is (requested is not None)
+    assert output.get("ordered_unfiltered_sampling", False) is (requested is not None)

@@ -6,6 +6,7 @@ from math import copysign
 from threading import Condition, Event, Lock
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 
@@ -90,7 +91,7 @@ def test_greedy_refuses_invalid_shards_and_preserves_chosen_score_bits():
             decode._choose(full[:, :2], ROWS[:1], collectives)
     parts = torch.tensor([[[-0.0, 0.0, 0.0]], [[0.0, 2.0, 0.0]], [[0.0, 4.0, 0.0]], [[0.0, 6.0, 0.0]]])
     collectives = SimpleNamespace(world=SimpleNamespace(rank=0), gather_rank_major=lambda _: parts)
-    choice, = decode._choose(torch.zeros(1, 2), ROWS[:1], collectives)
+    choice, = decode._choose(torch.zeros(1, 2), ROWS[:1], collectives, ordered_unfiltered_sampling=True)
     assert choice.token == 0 and copysign(1.0, choice.score) == -1.0
 
 
@@ -190,8 +191,47 @@ def test_root_sample_gather_keeps_host_key_and_remote_raw_bits(monkeypatch, inva
 def test_nonfixed_sample_policy_keeps_allgather_even_with_opt_in(monkeypatch):
     monkeypatch.setattr(decode, "sample_rows", lambda *_args: [7])
     choice = decode._choose(FULL[:, :2], ROWS, group(0),
-                            lambda _: pytest.fail("nonfixed sample policy entered root gather"))
+                            lambda _: pytest.fail("nonfixed sample policy entered root gather"),
+                            ordered_unfiltered_sampling=True)
     assert choice[-1] == decode.DecodeChoice(7, 8.0)
+
+
+def test_ordered_unfiltered_mixed_frame_uses_fixed_policy_and_preserves_score_bits(monkeypatch):
+    full = torch.stack((FULL[0], torch.tensor([-2.0, -0.0, 0.0, -1.0, -2.0, -3.0, -4.0, -5.0])))
+    rows = (ROWS[0], decode.DecodeRow(1, 77, Sampling(5, 1.0, 0, 1.0, 0.0)))
+    orders = []
+
+    def constant(seed, position, ids):
+        assert (seed, position) == (5, 77)
+        orders.append(ids.tolist())
+        return np.full(ids.shape, 0.5, dtype=np.float64)
+
+    monkeypatch.setattr(decode, "uniform", constant)
+    monkeypatch.setattr(decode, "sample_rows", lambda *_: pytest.fail("fixed sample used the legacy path"))
+    result = decode._choose(full[:, :2], rows, group(0, full), ordered_unfiltered_sampling=True)
+    assert orders == [[1, 2, 3, 0, 4, 5, 6, 7]]
+    assert result == (decode.DecodeChoice(1, 3.0), decode.DecodeChoice(1, -0.0))
+    assert copysign(1.0, result[1].score) == -1.0
+
+
+def test_unfiltered_order_uses_centered_values_and_rejects_first_invalid_row(monkeypatch):
+    policy = Sampling(7, 1.0, 0, 1.0, 0.0)
+    rows = (decode.DecodeRow(0, 5, policy), decode.DecodeRow(1, 6, policy))
+    high = torch.finfo(torch.float32).max
+    scores = torch.tensor([[1.0, 2.0, high, -1.0], [-float("inf")] * 4])
+
+    def fixed(_seed, _position, ids):
+        assert ids.tolist() == [2, 0, 1, 3]
+        return np.full(ids.shape, 0.5, dtype=np.float64)
+
+    monkeypatch.setattr(decode, "uniform", fixed)
+    draws = decode._ordered_unfiltered_rows(scores, rows)
+    assert next(draws) == decode.DecodeChoice(2, high)
+    with pytest.raises(ValueError, match="one finite score"):
+        next(draws)
+    scores[0, 0] = float("nan")
+    with pytest.raises(ValueError, match="NaN or positive infinity"):
+        next(decode._ordered_unfiltered_rows(scores, rows))
 
 
 def test_opt_in_profile_binding_precedes_compute(monkeypatch):
@@ -205,12 +245,14 @@ def test_opt_in_profile_binding_precedes_compute(monkeypatch):
             frames.append(frame)  # Production matches this exact wire before the callback.
 
     monkeypatch.setattr(decode, "PipelineTransport", Transport)
-    for flag in (False, True):
+    for rooted, ordered in ((False, False), (True, False), (False, True), (True, True)):
         actor = decode.PipelineDecode(SimpleNamespace(rank=0), None, b"n" * 16, max_tokens=3, max_rows=2,
-                                     max_frame_bytes=512, vocabulary=8, timeout_s=1, leader_only_sampling=flag)
+                                     max_frame_bytes=512, vocabulary=8, timeout_s=1, leader_only_sampling=rooted,
+                                     ordered_unfiltered_sampling=ordered)
         assert actor.execute(0, 2, b"prefill", (), lambda *_args: pytest.fail("unadmitted compute")) is None
     assert frames[0] == decode._agree_frame(b"prefill", (), 2, 8)
     assert frames[1] == frames[0] + decode._ROOT_SAMPLING
+    assert frames[2:] == [frames[0] + b"\x02", frames[0] + b"\x03"]
 
 
 def test_failed_root_gather_cannot_drop_storage_before_both_communicators_retire(monkeypatch):
