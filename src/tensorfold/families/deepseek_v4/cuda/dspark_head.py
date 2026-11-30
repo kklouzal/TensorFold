@@ -399,7 +399,7 @@ class DSparkHead:
 
         Depth is fixed for the graph and shared by every rank. The bidirectional forward always uses the
         configured proposal width. For a seven-row head with a shorter depth, only the consumed prefix is
-        normalized and projected before the sequential Markov steps.
+        projected before the sequential Markov steps.
         ``head(fp16 [M, 5120]) -> FP32 [M, V_local]`` is this rank's vocabulary shard of the target head.
         ``noise``: (seeds int64 [B], inverse temperatures FP64 [B]): rows with a positive inverse temperature propose
         the keyed Gumbel maximum the target's sampler draws at each draft position (coupled proposals).
@@ -409,12 +409,13 @@ class DSparkHead:
         if type(depth) is not int or not 1 <= depth <= self.block_size:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {self.block_size}]")
         b = anchors.shape[0]
-        h = self.forward(anchors, anchor_pos, slots, embed)
+        h = self.head_input(self.forward(anchors, anchor_pos, slots, embed))
         projected_depth = self.block_size
         if self.block_size == 7 and depth < self.block_size:
+            # Normalize on the original shape to keep the same CUDA reduction.
             projected_depth = depth
             h = h.view(b, self.block_size, dw.HIDDEN)[:, :depth].reshape(b * depth, dw.HIDDEN)
-        base = head(self.head_input(h)).view(b, projected_depth, -1)
+        base = head(h).view(b, projected_depth, -1)
         markov = self._sharded()
         tokens = torch.empty(b, depth, dtype=torch.int64, device=self.device)
         prev = anchors

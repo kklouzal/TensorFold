@@ -226,9 +226,9 @@ def test_greedy_draft_depth_keeps_full_context_and_markov_prefix(block_size):
         return hidden
 
     def norm(h, weight):
-        assert torch.equal(h, prefix(hidden)) and weight is norm_weight
+        assert h is hidden and weight is norm_weight
         calls.append("norm")
-        return prefix(normalized)
+        return normalized
 
     def head(h):
         assert h.dtype == torch.float16 and h.shape == (b * projected_depth, dw.HIDDEN)
@@ -238,6 +238,9 @@ def test_greedy_draft_depth_keeps_full_context_and_markov_prefix(block_size):
 
     def step(rows, previous, noise=None):
         assert rows.shape == (b, vocab)
+        if projected_depth == block_size:
+            assert rows.stride() == ((vocab + 1) * block_size, 1)
+            assert not rows.is_contiguous()
         calls.append("markov")
         steps.append((rows.clone(), previous.clone()))
         return (rows[:, 0].to(torch.int64) + previous * 3) % 97
