@@ -1,4 +1,4 @@
-"""Private TP8 full-versus-split D7 differential at one native greedy frame."""
+"""Private TP8 full-versus-6+2 D7 differential at one native all-accepted greedy frame."""
 
 from hashlib import sha256
 import json
@@ -12,14 +12,21 @@ from .kernels.kv_pack import I_ROW
 from .round_sampling import greedy_tokens
 
 MARKER = "[ds41 staged verify witness] "
-SEQUENCE = 11
-POSITION = 8211
-ANCHOR = 4288
-TAPE = (1487, 979, 19, 16, 2619, 66, 343)
-CHOICES = (*TAPE[:5], 35)
+SEQUENCE = 103
+POSITION = 8412
+ANCHOR = 13580
+TAPE = (2885, 603, 15, 2619, 29351, 492, 18586)
+CHOICES = (*TAPE, 18445)
+PREFIX_ROWS = 6
+SUFFIX_ROWS = len(CHOICES) - PREFIX_ROWS
 PROMPT_SHA = "c75747d19ddfe3a5a4ba20cae068a6c6f9beed37eaa8f8396d38418154bbd160"
-OUTPUT_PREFIX = (5, 23595, 15239, 271, 372, 37352, 271, 671, 37437, 10888, 1234, 4524, 11295,
-                 294, 260, 54186, 69361, 34788, 5252, ANCHOR)
+# broad-C1 2304db9e verdict 086dd244…, draft receipt 3bdfeb65…, request a83a4fcf…
+OUTPUT_PREFIX_SHA = "4e4a5080fdbba99fbd5fec4568965a1df879c96cfb611fe25a8e269ed502b12a"
+OUTPUT_PREFIX_TOKENS = POSITION - 8192 + 1
+
+
+def _token_digest(ids):
+    return sha256(",".join(map(str, ids)).encode()).hexdigest()
 
 
 def _digest(value):
@@ -86,6 +93,14 @@ def _valid_state(state, frontier):
             and not any(state["faults"]) and state["draft_end"] - state["draft_first"] == WINDOW)
 
 
+def _capture_prepared(engine, stock, rows):
+    shape = stock.shapes[0]
+    prepared = FixedVerifyOwner(SpecShape(engine, stock.head, shape.spec, 1, rows - 1, shape.index_context,
+                                           prepared_tape=True))
+    prepared.capture()
+    return prepared
+
+
 class StagedVerifyWitness:
     def __init__(self, role):
         self.role = role
@@ -103,13 +118,14 @@ class StagedVerifyWitness:
                 or stream.token_limit is not None or stream.constraint is not None or stream.probabilities is not None
                 or (stream.sampling is not None and stream.sampling.temperature != 0.0)
                 or (stream.penalties is not None and stream.penalties.active)
-                or sha256(",".join(map(str, stream.prompt)).encode()).hexdigest() != PROMPT_SHA):
+                or _token_digest(stream.prompt) != PROMPT_SHA):
             raise ValueError("staged witness admits one frozen 8K/512 greedy text request")
         self.admitted = True
 
     def check_request(self, stream):
-        if (stream.cached or stream.fed != POSITION or tuple(stream.out) != OUTPUT_PREFIX or stream.owed
-                or stream.forced is not None or stream.count - len(stream.out) < len(TAPE) + 1):
+        if (stream.cached or stream.fed != POSITION or len(stream.out) != OUTPUT_PREFIX_TOKENS
+                or stream.out[-1] != ANCHOR or _token_digest(stream.out) != OUTPUT_PREFIX_SHA or stream.owed
+                or stream.forced is not None or stream.count - len(stream.out) < len(CHOICES)):
             raise ValueError("staged witness requires the exact cold C1 prefix and live anchor")
 
     def _emit(self, engine, phase, **record):
@@ -138,42 +154,45 @@ class StagedVerifyWitness:
             return output
 
         stock.commit_batch(SEQUENCE, ((slot, 0),))
-        staged = FixedVerifyOwner(SpecShape(engine, stock.head, shape.spec, 1, 3, shape.index_context,
-                                             prepared_tape=True))
-        staged.capture()
+        prefix = _capture_prepared(engine, stock, PREFIX_ROWS)
         restored = _state(engine, slot, at, stock.head)
         self._emit(engine, "restored", state=restored)
         _condition_across_ranks(engine, restored == initial, "M8 keep-zero changed visible incoming state")
-        first = staged.verify_batch(0, (VerifyEntry(slot, at, anchor, proposals=tape[:3]),))
-        first_scores = _logits(engine, staged.shape, first, at, (anchor, *tape[:3]))
-        first_rows = greedy_tokens(first.compact.cpu(), 4)
+        first_tape = tape[:PREFIX_ROWS - 1]
+        first = prefix.verify_batch(0, (VerifyEntry(slot, at, anchor, proposals=first_tape),))
+        first_scores = _logits(engine, prefix.shape, first, at, (anchor, *first_tape))
+        first_rows = greedy_tokens(first.compact.cpu(), PREFIX_ROWS)
         chosen = tuple(token for token, error in first_rows if error is None)
-        self._emit(engine, "m4_prefix", choices=chosen, scores=first_scores)
-        prefix_matches = chosen == tape[:4]
-        staged.commit_batch(0, ((slot, 4 if prefix_matches else 0),))
-        _condition_across_ranks(engine, prefix_matches, "M4 prefix did not reach a genuine continuation")
-        # The next replay overwrites all views returned by the first.
+        self._emit(engine, "m6_prefix", choices=chosen, scores=first_scores)
+        prefix_matches = chosen == tape[:PREFIX_ROWS]
+        prefix.commit_batch(0, ((slot, PREFIX_ROWS if prefix_matches else 0),))
+        _condition_across_ranks(engine, prefix_matches, "M6 prefix did not reach a genuine continuation")
+        # Keep the graph-independent results, then retire the prefix capture before allocating the suffix capture.
         first_logits, first_compact = first.local_logits.clone(), first.compact.clone()
-        middle = _state(engine, slot, at + 4, stock.head)
+        middle_at = at + PREFIX_ROWS
+        middle = _state(engine, slot, middle_at, stock.head)
         self._emit(engine, "intermediate", state=middle)
-        _condition_across_ranks(engine, _valid_state(middle, at + 4), "M4 prefix commit did not settle four rows")
-        second = staged.verify_batch(1, (VerifyEntry(slot, at + 4, tape[3], proposals=tape[4:]),))
-        second_scores = _logits(engine, staged.shape, second, at + 4, tape[3:])
-        second_rows = greedy_tokens(second.compact.cpu(), 4)
+        _condition_across_ranks(engine, _valid_state(middle, middle_at), "M6 prefix commit did not settle six rows")
+        del first, prefix
+        suffix = _capture_prepared(engine, stock, SUFFIX_ROWS)
+        tail_anchor, *tail = tape[PREFIX_ROWS - 1:]
+        second = suffix.verify_batch(0, (VerifyEntry(slot, middle_at, tail_anchor, proposals=tuple(tail)),))
+        second_scores = _logits(engine, suffix.shape, second, middle_at, (tail_anchor, *tail))
+        second_rows = greedy_tokens(second.compact.cpu(), SUFFIX_ROWS)
         choices = decide(first_rows + second_rows, anchor, tape, 512, ())
-        self._emit(engine, "m4_suffix", choices=choices, scores=second_scores)
-        self.prepared = staged
-        _condition_across_ranks(engine, tuple(choices) == CHOICES, "M4 suffix changed the sealed target decisions")
+        self._emit(engine, "m2_suffix", choices=choices, scores=second_scores)
+        self.prepared = suffix
+        _condition_across_ranks(engine, tuple(choices) == CHOICES, "M2 suffix changed the sealed target decisions")
         return VerifyOutput(torch.cat((first_compact, second.compact), 1), output.drafts,
                             torch.cat((first_logits, second.local_logits)))
 
     def commit(self, engine, stock, rows):
         if self.slot is None or rows != ((self.slot, len(CHOICES)),):
-            raise ValueError("staged witness did not receive the original exact six-row commit frame")
+            raise ValueError("staged witness did not receive the original exact eight-row commit frame")
         if self.role == "full":
             stock.commit_batch(SEQUENCE, rows)
         else:
-            self.prepared.commit_batch(1, ((self.slot, len(CHOICES) - 4),))
+            self.prepared.commit_batch(0, ((self.slot, SUFFIX_ROWS),))
             self.prepared = None
         state = _state(engine, self.slot, POSITION + len(CHOICES), stock.head)
         self._emit(engine, "committed", state=state)

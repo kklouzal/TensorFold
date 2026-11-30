@@ -106,6 +106,7 @@ class Step:
     expert_sample: torch.Tensor | None = None  # device scalar: 0 off, 1 prefill, 2 decode
     expert_prefill_phase: int | None = None   # eager sampled phase for sequence/vision routing (0 prefill, 1 decode)
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
+    prepared_d7_tail: bool = False             # private two-row speculative tail uses the grouped index-query tile
 
 
 def window_ring_bytes(rotorquant: bool) -> int:
@@ -374,9 +375,13 @@ class Target:
         shared_singleton = (tokens == 1 and getattr(self, "shared_d7_attention", False)
                             and step.single_token_slots and step.spec is None)
         # The four-row projection matches the verifier's FP16 query reduction.
-        query = self._linear(qr.expand(4, -1) if shared_singleton else qr, ly.idx_wq_b)
         if shared_singleton:
-            query = query[:1]
+            query = self._linear(qr.expand(4, -1), ly.idx_wq_b)[:1]
+        elif tokens == 2 and getattr(step, "prepared_d7_tail", False):
+            # M2 otherwise selects a different FP16 reduction. Discard replicated rows before RoPE/top-k.
+            query = self._linear(torch.cat((qr, qr)), ly.idx_wq_b)[:tokens]
+        else:
+            query = self._linear(qr, ly.idx_wq_b)
         query = query.view(tokens, -1, 128)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
         # Index weights feed a hard top-512 decision, which is sensitive to a change of FP16 GEMM reduction.

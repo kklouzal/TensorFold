@@ -30,7 +30,7 @@ class VerifyEntry:
     anchor: int
     pending: VerifyCommit | None = None
     noise: tuple[int, int] | None = None    # (keyed seed, inverse temperature FP64 bits) of a sampled lane
-    proposals: tuple[int, int, int] | None = None     # explicit tape for the private four-row verifier
+    proposals: tuple[int, ...] | None = None     # explicit tape for a private prepared singleton verifier
 
 
 class VerifyOutput(NamedTuple):
@@ -57,9 +57,9 @@ class SpecShape:
     Depth zero here refreshes draft context. The normal no-drafter decode
     graph remains a separate owner.
 
-    A private prepared-tape capture verifies three supplied proposals from its
-    anchor. The caller keeps the complete seven-proposal tape, supplies one
-    contiguous segment, and must fence each commit before submitting another.
+    A private prepared-tape capture verifies one contiguous slice from its
+    anchor. The caller keeps the complete seven-proposal tape and fences each
+    commit before submitting another slice.
     Prepared VerifyOutput.drafts borrows the staged device tape and is
     overwritten by the next stage upload, before replay. Keep the original
     host tape for continuation instead of retaining this view across calls.
@@ -72,8 +72,9 @@ class SpecShape:
                 or (bucket, index_context) not in shape_keys(engine.streams, engine.context)
                 or not 0 <= depth <= head.block_size):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
-        if type(prepared_tape) is not bool or (prepared_tape and (bucket, depth, head.block_size) != (1, 3, 7)):
-            raise ValueError("DSpark prepared tape requires the private D7 singleton four-row shape")
+        if type(prepared_tape) is not bool or (prepared_tape and (
+                bucket != 1 or depth not in (1, 3, 5) or head.block_size != 7)):
+            raise ValueError("DSpark prepared tape requires a private D7 singleton two-, four-, or six-row shape")
         rows = depth + 1
         tokens = bucket * rows
         if tokens > min(DRAFT_RING, target.hash_state.max_tokens):
@@ -122,6 +123,7 @@ class SpecShape:
             decode_index=None,
             single_token_slots=depth == 0,
             spec=spec if depth else None,
+            prepared_d7_tail=prepared_tape and depth == 1,
         )
         spec.validate_step(target, self.step)  # even depth zero may settle a prior verify block
         self.graph = None
@@ -145,7 +147,7 @@ class SpecShape:
                         or entry.noise is not None or any(
                             type(token) is not int or not 0 <= token < self.engine.geometry.vocab
                             for token in proposals)):
-                    raise ValueError("DSpark prepared tape needs three in-vocabulary tokens and an explicit commit")
+                    raise ValueError("DSpark prepared tape needs the shape's in-vocabulary tokens and an explicit commit")
             elif proposals is not None:
                 raise ValueError("explicit proposals require a DSpark prepared-tape verifier")
             slot, pos = entry.slot, entry.position
