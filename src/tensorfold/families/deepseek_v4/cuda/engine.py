@@ -85,6 +85,7 @@ TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the 
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
 TRACE_VERIFY_ROWS = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_VERIFY_ROW_TRACE")
 SAME_HISTORY_ROLE = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SAME_HISTORY")
+STATE_SWEEP_ROLE = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_STATE_SWEEP")
 
 
 def _experiment_draft_bypass_width():
@@ -266,16 +267,23 @@ class DS41Engine:
         self.vocab = g.vocab
         self.max_tokens = max_tokens
         trace_mode = 0
-        if TRACE_VERIFY_ROWS is not None or SAME_HISTORY_ROLE is not None:
+        if TRACE_VERIFY_ROWS is not None or SAME_HISTORY_ROLE is not None or STATE_SWEEP_ROLE is not None:
             # Preserve collective participation even if the local opt-in is invalid.
-            trace_mode = 1 if (
-                TRACE_VERIFY_ROWS == "1" and serve and rotorquant and full_windows_auto
+            private_profile = (
+                serve and rotorquant and full_windows_auto
                 and self.context == 1_048_576 and etp == 4 and slots == 16 and guaranteed_windows == 1
                 and vision and self.vocab == 129_280 and dspark_fixed_depth is None and draft_block in (5, 7)
                 and (rank != 0 or draft_bypass_width == 8)
-            ) else 2
-            if trace_mode == 1 and SAME_HISTORY_ROLE is not None:
-                trace_mode = {"serial": 3, "grouped": 4}.get(SAME_HISTORY_ROLE, 2) if draft_block == 7 else 2
+            )
+            if STATE_SWEEP_ROLE is not None:
+                trace_mode = 7
+                if (private_profile and draft_block == 7 and not w576_fp32 and not sp_fp32
+                        and TRACE_VERIFY_ROWS is None and SAME_HISTORY_ROLE is None):
+                    trace_mode = {"serial": 5, "draft": 6}.get(STATE_SWEEP_ROLE, 7)
+            else:
+                trace_mode = 1 if private_profile and TRACE_VERIFY_ROWS == "1" else 2
+                if trace_mode == 1 and SAME_HISTORY_ROLE is not None:
+                    trace_mode = {"serial": 3, "grouped": 4}.get(SAME_HISTORY_ROLE, 2) if draft_block == 7 else 2
         if rank == 0:              # metadata errors fail before the weights load
             from tensorfold.token_metadata import resolve_eos
             self.eos = resolve_eos(model_dir, g.eos, vocab_size=self.vocab)
@@ -307,6 +315,8 @@ class DS41Engine:
             del local, agreed
         if trace_mode == 2:
             raise ValueError("verify-row trace requires the private 16-lane native W8 D5/D7 ETP4 profile")
+        if trace_mode == 7:
+            raise ValueError("state sweep requires the isolated private 16-lane native W8 D7 ETP4 profile")
         if trace_mode == 1:
             from .verify_row_trace import VerifyRowTrace
 
@@ -317,6 +327,10 @@ class DS41Engine:
 
             self._same_history = SameHistory(SAME_HISTORY_ROLE)
             self._verify_row_trace = VerifyRowTrace(rank, self.vocab, draft_block, first_anchor=ANCHOR, targets=TARGETS)
+        if trace_mode in (5, 6):
+            from .state_sweep import StateSweep
+
+            self._state_sweep = StateSweep(STATE_SWEEP_ROLE)
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -948,6 +962,9 @@ class DS41Engine:
                 and len(entries) <= self.graphs.sizes[-1]
                 and all(count == 1 for _, _, count in entries) and list(logits_rows) == list(range(len(entries)))):
             compact = bool(flags & F_COMPACT)
+            if STATE_SWEEP_ROLE is not None:
+                self._state_sweep.before_ordinary(self, entries, compact=compact, sampled=bool(sample),
+                                                  full=bool(flags & F_FULL))
             if SAME_HISTORY_ROLE is not None:
                 from .same_history import ANCHOR, TARGET
 
@@ -1187,6 +1204,9 @@ class DS41Engine:
         if op == OP_DRAFT_VERIFY_BATCH:
             from .device_sampling import WORDS, lane_noise
 
+            if STATE_SWEEP_ROLE is not None:
+                self._state_sweep.before_verify(self, sequence, rows, sampled=d, full=bool(c),
+                                                depth=verifier.depth_for(count))
             if SAME_HISTORY_ROLE is not None:
                 self._same_history.before_forward(self, rows, (), serial=False, sampled=d == 1, full=bool(c))
             words = ids[count * width:]
@@ -1213,6 +1233,8 @@ class DS41Engine:
             return output
         verifier.commit_batch(sequence, rows)
         # commit_batch fences the local device and checks sticky errors first.
+        if STATE_SWEEP_ROLE is not None:
+            self._state_sweep.after_commit(self, sequence, rows)
         if SAME_HISTORY_ROLE is not None:
             self._same_history.after_grouped_commit(self, sequence, rows)
         if self.rank != 0:
@@ -1821,6 +1843,10 @@ class Decoder(PrefixOwner):
         from tensorfold.engine.penalties import History
         self._check()
         e = self.e
+        if STATE_SWEEP_ROLE is not None:
+            if self.kept or (self.host_tier is not None and self.host_tier.entries):
+                raise ValueError("state sweep requires an empty device and host prefix cache")
+            e._state_sweep.check_request(s, self.live())
         if s.vision is not None:
             # Image spans carry content-derived ids >= vocab in the prompt the prefix cache keys on and the forwards
             # carry (``vision.prefix_ids``), so a kept point covers its images' pixels, not just their token count.
@@ -1857,6 +1883,8 @@ class Decoder(PrefixOwner):
                      if s.penalties is not None and s.penalties.active else None)
         s.forced = getattr(s.probabilities, "forced", None)
         self._admitted(s)
+        if STATE_SWEEP_ROLE is not None:
+            e._state_sweep.admitted = True
         self.filling.append(s)
 
     def _admitted(self, s):
@@ -2055,8 +2083,8 @@ class Decoder(PrefixOwner):
             s.error, s.done, s.finished = error, True, time.perf_counter()
             return [s]
         s.take([first], self._ends(s))
-        if SAME_HISTORY_ROLE is not None:
-            # Keep the original draft-enabled prompt/tap forward; continue ordinarily until the sealed pivot.
+        if SAME_HISTORY_ROLE is not None or STATE_SWEEP_ROLE == "serial":
+            # Keep the original draft-enabled prompt/tap forward, then let the private witness use ordinary decode.
             s.draft_seed = False
         return [s] if s.done else []
 
@@ -2581,6 +2609,8 @@ class FixedDraftDecoder(Decoder):
                 slot, at, anchor = entries[0]
                 e._verify_row_trace.decision(sequence, trace_mode, slot, at, anchor, drafts, rows, chosen or (),
                                              s.out[-len(chosen):] if chosen else ())
+            if STATE_SWEEP_ROLE is not None and chosen is not None:
+                e._state_sweep.published(sequence, entries[0], drafts, s.out[-len(chosen):])
             if s.done:
                 finished.append(s)
         return finished

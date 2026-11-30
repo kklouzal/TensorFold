@@ -9,6 +9,8 @@ POST_COMMIT = 8226
 MARKER = "[ds41 same-history state] "
 SERIAL_MARKER = "[ds41 same-history serial row] "
 LAYER_MARKER = "[ds41 same-history layer] "
+SWEEP_MARKER = "[ds41 state sweep] "
+SWEEP_FIRST, SWEEP_LAST = 8192, 8227
 
 
 def _fingerprint(tensor):
@@ -48,8 +50,7 @@ def _capture_layers(record, logical, rings, layout, index_row_bytes):
                                    for row in range(start, stop)])
 
 
-def capture_state(engine, slot, role, *, frontier=ANCHOR):
-    """Read one live target slot on its ordered CUDA stream at an exact causal frontier."""
+def _state_record(engine, slot, role, frontier, *, visible_only, retain_layers, valid):
     import torch
 
     target = engine.target
@@ -58,10 +59,9 @@ def capture_state(engine, slot, role, *, frontier=ANCHOR):
     logical_count = (frontier + 63) // 64
     pages = pool.owned.get(slot, ())[:logical_count]
     record = {"schema": 1, "role": role, "rank": engine.rank, "slot": slot, "anchor": ANCHOR,
-              "frontier": frontier, "only_visible_packed_rows": frontier == POST_COMMIT,
+              "frontier": frontier, "only_visible_packed_rows": visible_only,
               "c2_partial_live": frontier % 2 == 1}
-    if (role not in ("serial", "grouped") or engine.world != 8 or not 0 <= engine.rank < 8
-            or frontier not in (ANCHOR, POST_COMMIT)
+    if (not valid or engine.world != 8 or not 0 <= engine.rank < 8
             or not 0 <= slot < target.slots - 1 or not pool.layout.rotorquant or block != 64
             or pool.cache.shape != (pool.pages, pool.layout.page_bytes) or pool.cache.dtype != torch.uint8
             or len(pages) != logical_count or len(set(pages)) != logical_count
@@ -83,7 +83,7 @@ def capture_state(engine, slot, role, *, frontier=ANCHOR):
             # The cache and rings start at zero. The probe admits one cold request in each instance.
             # Hash pages in logical order to compare independently allocated target pools.
             logical = pool.cache.index_select(0, page_ids)
-            if frontier == POST_COMMIT:
+            if (visible_only and frontier % block) or retain_layers:
                 from .kernels.kv_pack import I_ROW
 
                 # Verification may have written rejected rows. Those rows do not participate until
@@ -102,9 +102,31 @@ def capture_state(engine, slot, role, *, frontier=ANCHOR):
                 "c2_frontiers": _fingerprint(c2_frontiers),
                 "engram_history": _fingerprint(history),
             }
-            if frontier == POST_COMMIT:
+            if retain_layers:
                 _capture_layers(record, logical, rings, pool.layout, I_ROW)
+    return record
+
+
+def capture_state(engine, slot, role, *, frontier=ANCHOR):
+    """Read one live target slot on its ordered CUDA stream at an exact causal frontier."""
+    record = _state_record(engine, slot, role, frontier, visible_only=frontier == POST_COMMIT,
+                           retain_layers=frontier == POST_COMMIT,
+                           valid=role in ("serial", "grouped") and frontier in (ANCHOR, POST_COMMIT))
     print(MARKER + json.dumps(record, separators=(",", ":")), flush=True)
+    return record
+
+
+def capture_sweep_state(engine, slot, role, frontier, *, sequence=None, anchor=None, keep=None):
+    """Hash only visible target state at a private serial or naturally committed D7 frontier."""
+    from_serial = role == "serial" and sequence is None and anchor is None and keep is None
+    begins_draft = role == "draft" and frontier == SWEEP_FIRST and sequence == 0 and anchor == frontier and keep is None
+    consumes_draft = (role == "draft" and type(sequence) is int and sequence >= 0
+                      and type(anchor) is int and SWEEP_FIRST <= anchor < frontier
+                      and type(keep) is int and 1 <= keep <= 8 and frontier == anchor + keep)
+    record = _state_record(engine, slot, role, frontier, visible_only=True, retain_layers=False,
+                           valid=SWEEP_FIRST <= frontier <= SWEEP_LAST and (from_serial or begins_draft or consumes_draft))
+    record.update(sequence=sequence, anchor=anchor, keep=keep)
+    print(SWEEP_MARKER + json.dumps(record, separators=(",", ":")), flush=True)
     return record
 
 
