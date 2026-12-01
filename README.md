@@ -113,6 +113,11 @@ matched the 7,167 teacher-forced scores, and recorded the same sampled peak
 outside the target KV pool and window rings.
 [W4 measurements](docs/recipes/deepseek-v41-v100.md#measured-w4-threshold)
 
+A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
+workspace banks at the same KV capacity. Ordinary quality scores matched
+exactly, and the timing comparison found no established change.
+[Shared expert bank measurements](docs/optimization-validation.md#deepseek-v41-pp2-etp2-shared-expert-banks)
+
 ## Development governance and repository status
 
 The maintained fork follows the `python-0.6` branch of
