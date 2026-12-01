@@ -19,6 +19,15 @@ class FifoTeacherReceipts(unittest.TestCase):
         self.assertEqual(sum(len(doc.prompt) for doc in documents), 4522)
         self.assertEqual(sum(len(doc.continuation) - 1 for doc in documents), 2645)
 
+    def test_short64_has_its_own_bounded_corpus_contract(self):
+        tokens = Path(__file__).resolve().parents[3] / "tools/quality_eval/corpus-v1.ds41.tokens.json"
+        spec = teacher.corpus_spec(True)
+        self.assertEqual((spec.document_count, spec.file_limit, spec.phase_counts, spec.frame_limit, spec.minimum_reply),
+                         (64, 159336, (9984, 22764), 22828, 2))
+        self.assertNotEqual(spec.tokens_sha256, teacher.corpus_spec().tokens_sha256)
+        with self.assertRaisesRegex(ValueError, "exact official DS41 tokens"):
+            teacher.frozen_documents(tokens, short64=True)
+
     def test_follower_checks_the_actual_sampled_frame_seed(self):
         tokens = Path(__file__).resolve().parents[3] / "tools/quality_eval/corpus-v1.ds41.tokens.json"
         documents = teacher.frozen_documents(tokens)
@@ -45,6 +54,8 @@ class FifoTeacherReceipts(unittest.TestCase):
         policy.seed = seed
         frame = teacher.FifoTeacher(dispatch, documents, mode="sampled")._teacher_frame(b"offer", (item,), prepared)
         self.assertEqual(frame.forced[0].seed, seed)
+        self.assertEqual(frame.seal, b"\x00PP2FIFO-TEACHER\x01" + bytes.fromhex(teacher.TOKENS_SHA256)
+                         + b"sampled\x01\x00" + frame.forced[0].packed())
 
     def records(self):
         docs = (teacher.Document("alpha", "text", (1, 2), (3, 4)),

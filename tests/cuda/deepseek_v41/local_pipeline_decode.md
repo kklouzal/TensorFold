@@ -127,6 +127,14 @@ mode permits a paired quality comparison between these two visits. Keep
 HTTP delivery and performance measurements in their own trials. This option
 requires the ordinary ordered selector and excludes `--teacher-selector-parity`.
 
+For the frozen short64 follow-up, mount the exact
+`corpus-v2.ds41.fifo-short64.tokens.json` fixture and add `--teacher-short64`
+to both output-credit visits. The actor verifies the file digest, 64 distinct
+documents, 9,984 prefill rows, and 22,764 decode rows. It offers eight C8 waves
+in fixture order, retains the 688-token total and 512-token continuation
+limits, and seals the corpus digest into every forced native frame. Compare
+short64 only against the same token file. The default corpus remains v1.
+
 ## Private HTTP stage profile
 
 Use fresh actor processes with the same fitted window, model, image, and physical

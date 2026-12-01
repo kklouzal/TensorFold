@@ -14,12 +14,13 @@ from types import SimpleNamespace
 TOKENS_SHA256 = "e1a6e26654da494e6f2e56db0d0904fd41e1c3e6222887b640c9228bb1cb3605"
 PHASE_COUNTS = (4522, 2645)
 DOCUMENT_COUNT = 16
+SHORT64_TOKENS_SHA256 = "8fc6b30ae2927755e3c7472b1c8cad5c83c1a050398410fe2bd14576935ff290"
 VOCABULARY = 129_280
 TOP = 20
 MAX_REPLY = 512
 MAX_DOCUMENT = 688
 MAX_LANES = 32
-_SEAL = b"\x00PP2FIFO-TEACHER\x01" + bytes.fromhex(TOKENS_SHA256)
+_SEAL_PREFIX = b"\x00PP2FIFO-TEACHER\x01"
 _SELECTOR_PARITY_SEAL = b"\x00DUAL-SELECTOR\x01"
 _COUNT = Struct("<H")
 _ROW = Struct("<HIIQIQI")
@@ -34,35 +35,60 @@ class Document:
     continuation: tuple[int, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class CorpusSpec:
+    tokens_sha256: str
+    file_limit: int
+    document_count: int
+    phase_counts: tuple[int, int]
+    minimum_reply: int
+
+    @property
+    def frame_limit(self):
+        # Each document contributes one terminal-prefill frame. Each later
+        # frame contains at least one of the remaining scored decode rows.
+        return self.document_count + self.phase_counts[1]
+
+
+def corpus_spec(short64=False):
+    if type(short64) is not bool:
+        raise ValueError("PP2 FIFO teacher corpus selection must be boolean")
+    if short64:
+        return CorpusSpec(SHORT64_TOKENS_SHA256, 159336, 64, (9984, 22764), 2)
+    return CorpusSpec(TOKENS_SHA256, 65536, DOCUMENT_COUNT, PHASE_COUNTS, 1)
+
+
 def teacher_seed(document_id):
     return int.from_bytes(sha256(document_id.encode()).digest()[:8], "little")
 
 
-def frozen_documents(path):
+def frozen_documents(path, *, short64=False):
+    spec = corpus_spec(short64)
     path = Path(path)
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > spec.file_limit:
         raise ValueError("PP2 FIFO teacher needs the bounded frozen DS41 token file")
     with path.open("rb") as stream:
-        data = stream.read(65537)
-    if sha256(data).hexdigest() != TOKENS_SHA256:
+        data = stream.read(spec.file_limit + 1)
+    if len(data) > spec.file_limit or sha256(data).hexdigest() != spec.tokens_sha256:
         raise ValueError("PP2 FIFO teacher uses the exact official DS41 tokens")
     raw = json.loads(data)
     if (raw.get("schema"), raw.get("version")) != ("tensorfold.quality-corpus-tokens", 1):
         raise ValueError("unexpected DS41 corpus token schema")
     documents = tuple(Document(doc["id"], doc["kind"], tuple(doc["prompt"]), tuple(doc["continuation"]))
                       for doc in raw["documents"])
-    _check_documents(documents)
+    _check_documents(documents, spec)
     return documents
 
 
-def _check_documents(documents):
-    if (type(documents) is not tuple or len(documents) != DOCUMENT_COUNT
+def _check_documents(documents, spec):
+    if (type(documents) is not tuple or len(documents) != spec.document_count
             or any(type(doc) is not Document for doc in documents)
-            or len({doc.id for doc in documents}) != DOCUMENT_COUNT
-            or len({doc.prompt for doc in documents}) != DOCUMENT_COUNT
+            or len({doc.id for doc in documents}) != spec.document_count
+            or len({doc.prompt for doc in documents}) != spec.document_count
             or (sum(len(doc.prompt) for doc in documents),
-                sum(len(doc.continuation) - 1 for doc in documents)) != PHASE_COUNTS
-            or any(not doc.id or not doc.kind or len(doc.prompt) < 2 or not 0 < len(doc.continuation) <= MAX_REPLY
+                sum(len(doc.continuation) - 1 for doc in documents)) != spec.phase_counts
+            or any(not doc.id or not doc.kind or len(doc.prompt) < 2
+                   or not spec.minimum_reply <= len(doc.continuation) <= MAX_REPLY
                    or len(doc.prompt) + len(doc.continuation) > MAX_DOCUMENT
                    or any(type(token) is not int or not 0 <= token < VOCABULARY
                           for token in (*doc.prompt, *doc.continuation)) for doc in documents)):
@@ -142,8 +168,11 @@ class FifoTeacher:
     on one host copy of the forced rows after the normal chooser has returned.
     """
 
-    def __init__(self, dispatch, documents, *, mode, selector_parity=False):
-        _check_documents(documents)
+    def __init__(self, dispatch, documents, *, mode, selector_parity=False, short64=False):
+        self.corpus = corpus_spec(short64)
+        _check_documents(documents, self.corpus)
+        self._seal_prefix = _SEAL_PREFIX + bytes.fromhex(self.corpus.tokens_sha256)
+        self._frame_limit = self.corpus.frame_limit
         # The public capacity property belongs to rank zero. Followers own
         # the same validated physical limits through dispatch construction.
         if (mode not in ("greedy", "sampled") or dispatch._vocabulary != VOCABULARY
@@ -152,6 +181,11 @@ class FifoTeacher:
             raise ValueError("PP2 FIFO teacher requires a real D0 mode and a one-chunk frozen prompt")
         if type(selector_parity) is not bool:
             raise ValueError("PP2 FIFO teacher selector parity flag must be boolean")
+        if short64:
+            decode = dispatch._decode
+            if (mode != "sampled" or selector_parity or decode._leader_only_sampling
+                    or not decode._ordered_unfiltered_sampling or decode._unsorted_unfiltered_sampling):
+                raise ValueError("PP2 FIFO short64 requires sampled ordered all-gather without selector parity")
         if selector_parity:
             decode = dispatch._decode
             if (mode != "sampled" or decode._leader_only_sampling
@@ -215,7 +249,8 @@ class FifoTeacher:
         if self.mode == "sampled" and any(row.sampling is not None and row.sampling.temperature > 0
                                           and not _unfiltered(row.sampling) for row in rows):
             raise ValueError("PP2 FIFO teacher sampled load would silently switch the native selector")
-        seal = _SEAL + self.mode.encode("ascii") + _COUNT.pack(len(forced)) + b"".join(row.packed() for row in forced)
+        seal = (self._seal_prefix + self.mode.encode("ascii") + _COUNT.pack(len(forced))
+                + b"".join(row.packed() for row in forced))
         if self.selector_parity:
             seal += _SELECTOR_PARITY_SEAL
         return _Frame(self.dispatch._step_sequence, sha256(wire).hexdigest(), tuple(forced), prompt, seal,
@@ -327,6 +362,8 @@ class FifoTeacher:
     def _record(self, frame):
         if frame.stamp is None:
             raise RuntimeError("PP2 FIFO teacher frame did not complete its native transport")
+        if len(self._frames) >= self._frame_limit:
+            raise RuntimeError("PP2 FIFO teacher exceeded its sealed corpus frame budget")
         rank = self.dispatch._world.rank
         row = {"step_sequence": frame.sequence, "command_sha256": frame.command_sha256,
                "frame_sha256": frame.stamp.hex(), "width": frame.width, "input_rows": frame.rows,
@@ -444,7 +481,7 @@ class FifoTeacher:
         decode = self.dispatch._decode
         return {"schema": 1, "rank": self.dispatch._world.rank, "mode": self.mode,
                 **({"selector_parity": True} if self.selector_parity else {}),
-                "tokens_sha256": TOKENS_SHA256, "phase_counts": list(PHASE_COUNTS),
+                "tokens_sha256": self.corpus.tokens_sha256, "phase_counts": list(self.corpus.phase_counts),
                 "selector": {"leader_only": decode._leader_only_sampling,
                              "ordered_unfiltered": decode._ordered_unfiltered_sampling,
                              "unsorted_unfiltered": decode._unsorted_unfiltered_sampling},
