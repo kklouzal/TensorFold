@@ -49,11 +49,11 @@ import time
 import traceback
 
 if __package__:
-    from .quality_prompts import PROMPTS
     from .campaign_bench import LONG_PREFILL_TOKENS, TASKS, HotGate, file_sha256
+    from .quality_prompts import PROMPTS
 else:
-    from quality_prompts import PROMPTS
     from campaign_bench import LONG_PREFILL_TOKENS, TASKS, HotGate, file_sha256
+    from quality_prompts import PROMPTS
 # eval-v2's further short prompts (items are the bootstrap's independent units): (prompt, thinking)
 EXTRA_PROMPTS = (
     ("Implement Dijkstra's algorithm in Rust with a binary heap and explain its complexity.", False),

@@ -78,11 +78,11 @@ def publish_run(evidence, result, execute):
     try:
         execute()
         result["passed"] = True
-    except BaseException as error:
+    except BaseException as error:  # noqa: BLE001 - publish partial evidence even on interruption.
         primary = error
     try:
         evidence.save("result.json", result)
-    except BaseException as error:
+    except BaseException as error:  # noqa: BLE001 - retain publication failure alongside execution failure.
         errors[0] = error
     finish_errors(primary, errors)
 
