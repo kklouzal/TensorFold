@@ -5,11 +5,17 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 from secrets import token_bytes
 import struct
 
 import local_pipeline_batch as batch
 import local_pipeline_actual as actor
+
+_FULL_POOL_SLOTS = 16
+_RESERVED_WINDOWS = 13
+_FULL_WINDOW_PAGES = actor.FULL_CONTEXT // 64
+_FULL_POOL_SHAPE = (_FULL_POOL_SLOTS, _FULL_WINDOW_PAGES * _FULL_POOL_SLOTS)
 
 
 class DispatchTrace:
@@ -38,12 +44,18 @@ class DispatchTrace:
         batch.add_trace(self.wires, sequence, wire)
 
 
-def drive(leader, lanes, output_tokens, top_p):
+def drive(leader, lanes, output_tokens, top_p, *, placement=None):
     from tensorfold.engine.exact_sampling import Sampling
     from tensorfold.families.deepseek_v4.cuda.pipeline_dispatch import PipelineInput
 
     policies = tuple(None if lane.seed is None else Sampling(seed=lane.seed, top_k=0, top_p=top_p) for lane in lanes)
+    def reserve_windows():
+        return tuple(leader.attach(slot, actor.FULL_CONTEXT) for slot in range(1, _RESERVED_WINDOWS + 1))
+
+    reserved = reserve_windows() if placement == "high" else ()
     handles = tuple(leader.attach(slot, actor.PROMPT_ROWS + output_tokens) for slot in range(len(lanes)))
+    if placement == "low":
+        reserved = reserve_windows()
     choices = tuple(leader.step((PipelineInput(handle, lane.ids, policy),))[0]
                     for handle, lane, policy in zip(handles, lanes, policies, strict=True))
     scores = [tuple(choice.score for choice in choices)]
@@ -51,28 +63,45 @@ def drive(leader, lanes, output_tokens, top_p):
         choices = leader.step(tuple(PipelineInput(handle, (choice.token,), policy)
                                     for handle, choice, policy in zip(handles, choices, policies, strict=True)))
         scores.append(tuple(choice.score for choice in choices))
-    for handle in handles:
+    for handle in (*handles, *reserved):
         leader.detach(handle)
     leader.stop()
     return choices, scores
 
 
 def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens, top_p, report,
-            *, ordered_unfiltered_sampling=False):
+            *, ordered_unfiltered_sampling=False, placement=None):
+    import torch
     from tensorfold.families.deepseek_v4.cuda.pipeline_dispatch import PipelineDispatch
 
     trace = DispatchTrace(len(lanes))
     granted = [None] * len(lanes)
+    reserved_grants, packed_hashes = {}, {}
 
     class TracedDispatch(PipelineDispatch):
         def _set_slot(self, handle, capacity):
             super()._set_slot(handle, capacity)
-            granted[handle.slot] = list(target.pool.owned[handle.slot])
+            pages = target.pool.owned[handle.slot]
+            if placement is not None and handle.slot:
+                first = pages[0]
+                if len(pages) != _FULL_WINDOW_PAGES or any(p != first + i for i, p in enumerate(pages)):
+                    raise ValueError("the inactive full-window grant is not a contiguous full window")
+                reserved_grants[handle.slot] = [first, len(pages)]
+            else:
+                granted[handle.slot] = list(pages)
 
         def _forward(self, wire, inputs, prepared):
             sequence = self._step_sequence
             result = super()._forward(wire, inputs, prepared)
             trace.record(sequence, wire, inputs, prepared[2])
+            if placement is not None and sequence in (0, output_tokens - 1):
+                # Compare the same logical pages in grant order, after the
+                # native prefill or last continuation completed locally.
+                ids = torch.tensor(granted[0], dtype=torch.long, device=target.device)
+                block = target.pool.cache.index_select(0, ids).detach().cpu().numpy()
+                if not block.any():
+                    raise ValueError("high-page witness did not write packed data")
+                packed_hashes["prefill" if sequence == 0 else "decode"] = sha256(block.tobytes()).hexdigest()
             return result
 
     # The direct builder establishes exact target geometry and preallocates
@@ -82,17 +111,31 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
         if target.pool.owned[slot] != pages:
             raise ValueError("dispatcher setup lost its bound pool")
         target.pool.detach(slot)
+    if placement is not None:
+        del report["slot_grants"]
 
     controller = TracedDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
                                 ordered_unfiltered_sampling=ordered_unfiltered_sampling)
     owners["dispatcher"] = controller
     terminal = scores = None
     if rank == 0:
-        terminal, scores = drive(controller, lanes, output_tokens, top_p)
+        terminal, scores = drive(controller, lanes, output_tokens, top_p, placement=placement)
     else:
         controller.follow()
-    if controller._sequence != 3 * len(lanes) + output_tokens or controller._step_sequence != len(lanes) + output_tokens - 1:
+    extra_commands = 2 * _RESERVED_WINDOWS if placement is not None else 0
+    if controller._sequence != 3 * len(lanes) + output_tokens + extra_commands or controller._step_sequence != len(lanes) + output_tokens - 1:
         raise ValueError("dispatcher did not complete the planned attach/prefill/decode/detach/STOP sequence")
+    if placement is not None:
+        active_count = -(-(actor.PROMPT_ROWS + output_tokens) // 64)
+        base = _RESERVED_WINDOWS * _FULL_WINDOW_PAGES if placement == "high" else 0
+        reserved_base = 0 if placement == "high" else active_count
+        expected = {slot: [reserved_base + (slot - 1) * _FULL_WINDOW_PAGES, _FULL_WINDOW_PAGES]
+                    for slot in range(1, _RESERVED_WINDOWS + 1)}
+        if (granted != [list(range(base, base + active_count))] or reserved_grants != expected
+                or packed_hashes.keys() != {"prefill", "decode"}):
+            raise ValueError("the native high-page witness changed its grant or skipped packed-data evidence")
+        report.update(slot_grants=granted, reserved_window_grants=reserved_grants,
+                      active_first_page=base, packed_sha256=packed_hashes)
     if granted != report["slot_grants"] or target.pool.owned or len(target.pool.free) != target.pool.pages:
         raise ValueError("dispatcher changed its physical grants or STOP left live local pages")
     # Every preceding result was independently observed as the next input
@@ -110,7 +153,7 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
         report["ordered_unfiltered_sampling"] = True
 
 
-def worker(rank, args, out, lanes, fence, namespace):
+def worker(rank, args, out, lanes, fence, namespace, placement=None):
     """Same native cohort bootstrap as the direct oracle, with live slot dispatch."""
     import torch
     from tensorfold.cleanup import raise_failures
@@ -127,7 +170,8 @@ def worker(rank, args, out, lanes, fence, namespace):
             world = open_comm(rank, 8, "127.0.0.1", args.port, backend="nccl", timeout_s=240)
             stage = LocalPipelineStage(rank // 4)
             local = open_comm(rank % 4, 4, "127.0.0.1", args.port + 1 + stage.index, backend="nccl", timeout_s=240)
-            capacities = (actor.PROMPT_ROWS + args.output_tokens,) * len(lanes)
+            capacities = ((actor.PROMPT_ROWS + args.output_tokens,) * len(lanes) if placement is None
+                          else (actor.FULL_CONTEXT,) * _FULL_POOL_SLOTS)
             torch.cuda.reset_peak_memory_stats(world.device)
             target, report = actor.build_target(rank, args.model, args.etp, world, stage, local, owners,
                                                 "pp2-dispatch-parity", capacities=capacities, context=args.context)
@@ -135,7 +179,7 @@ def worker(rank, args, out, lanes, fence, namespace):
             report["model_config_sha256"] = actor.digest(args.model / "config.json")
             report["ready_free_bytes"] = torch.cuda.mem_get_info(world.device)[0]
             execute(rank, target, world, fence, owners, namespace, lanes, args.output_tokens, args.top_p, report,
-                    ordered_unfiltered_sampling=getattr(args, "ordered_unfiltered_sampling", False))
+                    ordered_unfiltered_sampling=getattr(args, "ordered_unfiltered_sampling", False), placement=placement)
             actor.retire_target(target, report)
             del target
             if stage.owns_input:
@@ -169,6 +213,19 @@ def worker(rank, args, out, lanes, fence, namespace):
     actor.write(out / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), **report})
 
 
+def native_paths(record):
+    return {k: (v["path"], v["sha256"]) for k, v in record["native"].items()}
+
+
+def require_exact_outputs(reference, actual):
+    for control, observed in zip(reference["outputs"], actual["outputs"], strict=True):
+        for index, (wanted, found, x, y) in enumerate(zip(control["generated_ids"], observed["generated_ids"],
+                                                          control["scores"], observed["scores"], strict=True)):
+            if wanted != found or struct.pack("<f", x) != struct.pack("<f", y):
+                raise ValueError(f"PP2 dispatch parity failed for {control['key']} output {index}: "
+                                 f"reference {wanted}/{x} versus candidate {found}/{y}")
+
+
 def compare(direct, dispatch, lanes, output_tokens, degree, context, model_binding):
     def receipt(records):
         return batch.compare(records, lanes, output_tokens, degree, context=context, model_binding=model_binding)
@@ -184,21 +241,51 @@ def compare(direct, dispatch, lanes, output_tokens, degree, context, model_bindi
                               for r in dispatch)):
         raise ValueError("dispatcher did not commit one agreed and fully retired command sequence")
     for control, observed in zip(direct, dispatch, strict=True):
-        def native_paths(record):
-            return {k: (v["path"], v["sha256"]) for k, v in record["native"].items()}
-
         if (native_paths(control) != native_paths(observed) or any(
                 control[k] != observed[k] for k in
                 ("slot_grants", "state", "source_sha256", "checkpoint_files", "model"))):
             raise ValueError("parity arms changed checkpoint, physical grants, target code, or native binaries")
-    for control, observed in zip(reference["outputs"], actual["outputs"], strict=True):
-        for index, (wanted, found, x, y) in enumerate(zip(control["generated_ids"], observed["generated_ids"],
-                                                          control["scores"], observed["scores"], strict=True)):
-            if wanted != found or struct.pack("<f", x) != struct.pack("<f", y):
-                raise ValueError(f"PP2 dispatch parity failed for {control['key']} output {index}: "
-                                 f"direct {wanted}/{x} versus dispatch {found}/{y}")
+    require_exact_outputs(reference, actual)
     return {**actual, "dispatch_wire_sha256": next(iter(wires)), "output_tokens_and_scores_exact": True,
             "direct_trace_sha256": reference["trace_sha256"]}
+
+
+def compare_pages(low, high, lanes, output_tokens, degree, context, model_binding):
+    def receipt(records):
+        return batch.compare(records, lanes, output_tokens, degree, context=context, model_binding=model_binding,
+                             pool_shape=_FULL_POOL_SHAPE)
+
+    reference, actual = receipt(low), receipt(high)
+    if any(reference[key] != actual[key] for key in
+           ("checkpoint", "trace_sha256", "context_trace_sha256", "committed_input_frontiers")):
+        raise ValueError("high-page witness changed its logical checkpoint or sequence")
+    wires = {r["dispatch_wire_sha256"] for r in (*low, *high)}
+    if len(wires) != 1 or re.fullmatch("[a-f0-9]{64}", next(iter(wires))) is None:
+        raise ValueError("high-page witness changed the scored wire")
+    grant_size = -(-(actor.PROMPT_ROWS + output_tokens) // 64)
+    upper = _RESERVED_WINDOWS * _FULL_WINDOW_PAGES
+    for low_rank, high_rank in zip(low, high, strict=True):
+        if upper * high_rank["page_bytes"] < 1 << 32:
+            raise ValueError("high-page witness did not cross the 4 GiB boundary")
+        for entry, first, reserved_base in ((low_rank, 0, grant_size), (high_rank, upper, 0)):
+            expected = {str(slot): [reserved_base + (slot - 1) * _FULL_WINDOW_PAGES, _FULL_WINDOW_PAGES]
+                        for slot in range(1, _RESERVED_WINDOWS + 1)}
+            if (entry["active_first_page"] != first or entry["slot_grants"] != [list(range(first, first + grant_size))]
+                    or entry["reserved_window_grants"] != expected
+                    or entry["dispatch_slots_retired"] is not True
+                    or entry["dispatch_completed_commands"] != output_tokens + 3 + 2 * _RESERVED_WINDOWS
+                    or entry["dispatch_scored_steps"] != output_tokens
+                    or entry["packed_sha256"].keys() != {"prefill", "decode"}
+                    or any(not isinstance(digest, str) or re.fullmatch("[a-f0-9]{64}", digest) is None
+                           for digest in entry["packed_sha256"].values())):
+                raise ValueError("high-page witness lost its exact native grants or retirement")
+        if native_paths(low_rank) != native_paths(high_rank) or any(
+                low_rank[key] != high_rank[key] for key in ("state", "source_sha256", "checkpoint_files", "model",
+                                                            "packed_sha256")):
+            raise ValueError("high-page addressing changed native source, wire or packed data")
+    require_exact_outputs(reference, actual)
+    return {**actual, "low_first_page": 0, "high_first_page": upper, "packed_data_exact": True,
+            "output_tokens_and_scores_exact": True}
 
 
 def plan_for(args, lanes, identities, binding):
@@ -227,6 +314,8 @@ def main():
     parser.add_argument("--describe", action="store_true")
     parser.add_argument("--ordered-unfiltered-sampling", action="store_true",
                         help="compare the fixed-policy order-preserving sampler with direct native execution")
+    parser.add_argument("--high-page-parity", action="store_true",
+                        help="compare one 1M-configured request at low and above-4-GiB physical page addresses")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int)
@@ -235,10 +324,15 @@ def main():
         parser.error("requires a frozen repeat, 5–512 output tokens and top-p within [0, 1]")
     if args.ordered_unfiltered_sampling and (args.mode != "sampled" or args.top_p != 1.0):
         parser.error("the order-preserving sampling witness needs sampled mode with top-p 1")
+    if args.high_page_parity and (args.context != actor.FULL_CONTEXT or args.concurrency != 1):
+        parser.error("high-page parity requires C1 with --context 1048576")
     lanes, identities = batch.frozen_cell(args)
     binding = (batch.model_context_receipt(args.model, args.context, identities["tokenizer_sha256"])
                if args.model is not None else None)
     plan = plan_for(args, lanes, identities, binding)
+    if args.high_page_parity:
+        plan.update(arms=["low", "high"], slots=_FULL_POOL_SLOTS, pages_per_rank=_FULL_POOL_SHAPE[1],
+                    reserved_windows=_RESERVED_WINDOWS, high_first_page=_RESERVED_WINDOWS * _FULL_WINDOW_PAGES)
     if args.ordered_unfiltered_sampling:
         plan["ordered_unfiltered_sampling"] = True
     if args.describe:
@@ -260,18 +354,23 @@ def main():
     (args.out / "topology.txt").write_text(hardware[1])
     actor.write(args.out / "plan.json", plan)
     arms = []
-    for role, run in (("direct", batch.worker), ("dispatch", worker)):
+    workers_by_role = (("low", worker), ("high", worker)) if args.high_page_parity else (("direct", batch.worker), ("dispatch", worker))
+    for role, run in workers_by_role:
         out = args.out / role
         out.mkdir(mode=0o700)
         fence = torch.multiprocessing.get_context("spawn").Barrier(8, timeout=300)
-        workers = torch.multiprocessing.spawn(run, args=(args, out, lanes, fence, token_bytes(16)), nprocs=8, join=False)
+        extra = (role,) if args.high_page_parity else ()
+        workers = torch.multiprocessing.spawn(run, args=(args, out, lanes, fence, token_bytes(16), *extra), nprocs=8, join=False)
         actor.join_workers(workers, actor._ARM_TIMEOUT_S)
         if actor.hardware() != hardware:
             raise RuntimeError("GPU roster, topology or power cap changed during dispatcher parity")
         arms.append([json.loads((out / f"rank-{rank}.json").read_bytes()) for rank in range(8)])
-    if args.ordered_unfiltered_sampling and any(r.get("ordered_unfiltered_sampling") is not True for r in arms[1]):
+    ordered_arms = arms if args.high_page_parity else arms[1:]
+    if args.ordered_unfiltered_sampling and any(r.get("ordered_unfiltered_sampling") is not True
+                                                for records in ordered_arms for r in records):
         raise ValueError("the native dispatcher did not retain ordered unfiltered sampling on every rank")
-    report = compare(*arms, lanes, args.output_tokens, args.etp, args.context, binding)
+    reduce = compare_pages if args.high_page_parity else compare
+    report = reduce(*arms, lanes, args.output_tokens, args.etp, args.context, binding)
     report.update({"input_plan": plan, "actor_sha256": actor.digest(Path(actor.__file__)),
                    "direct_sha256": actor.digest(Path(batch.__file__)), "parity_sha256": actor.digest(Path(__file__)),
                    "dispatcher_sha256": actor.digest(Path(pipeline_dispatch.__file__)), "torch": str(torch.__version__),

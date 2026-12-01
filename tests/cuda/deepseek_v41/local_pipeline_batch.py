@@ -109,12 +109,13 @@ def model_context_receipt(model, context, expected_tokenizer):
             "model_context_limit": rope.context_limit, "rope_factor": rope.factor}
 
 
-def planned_state(context, slots, output_tokens, stage):
+def planned_state(context, slots, output_tokens, stage, *, pages=None):
     from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import C_DIM, ROTOR_ROW
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import RING
     from tensorfold.families.deepseek_v4.cuda.target import BLOCK
 
-    pages = -(-(actor.PROMPT_ROWS + output_tokens) // BLOCK) * slots
+    if pages is None:
+        pages = -(-(actor.PROMPT_ROWS + output_tokens) // BLOCK) * slots
     rope = {"shape": [16385, 64], "dtype": "torch.float32", "bytes": 16385 * 64 * 4}
     physical = slots + 1
     return {"context": context, "index_context": context, "max_prompt_rows": actor.PROMPT_ROWS,
@@ -306,7 +307,7 @@ def worker(rank, args, out, lanes, fence, namespace):
     actor.write(out / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), **report})
 
 
-def compare(records, lanes, output_tokens, degree, *, context=actor.CONTEXT, model_binding=None):
+def compare(records, lanes, output_tokens, degree, *, context=actor.CONTEXT, model_binding=None, pool_shape=None):
     count = len(lanes)
     if ([r["rank"] for r in records] != list(range(8)) or len({r["pid"] for r in records}) != 8
             or len({r["checkpoint"] for r in records}) != 1):
@@ -330,7 +331,7 @@ def compare(records, lanes, output_tokens, degree, *, context=actor.CONTEXT, mod
     expected_trace = trace.hexdigest()
     bound_trace = context_trace(context, expected_trace)
     grant_size = -(-(actor.PROMPT_ROWS + output_tokens) // 64)
-    pages = grant_size * count
+    slots, pages = (count, grant_size * count) if pool_shape is None else pool_shape
     frontiers = [actor.PROMPT_ROWS + output_tokens - 1] * count
     native = {name: (value["path"], value["sha256"]) for name, value in reference["native"].items()}
     for rank, record in enumerate(records):
@@ -347,11 +348,11 @@ def compare(records, lanes, output_tokens, degree, *, context=actor.CONTEXT, mod
                 or record["compact_w576"] is not (degree == 4)
                 or record["page_bytes"] != (32640 if rank < 4 else 21760) or record["pages"] != pages
                 or record["sources"] != sources
-                or record["state"] != planned_state(context, count, output_tokens, rank // 4)
+                or record["state"] != planned_state(context, slots, output_tokens, rank // 4, pages=pages)
                 or rope["context_limit"] < context or wrong_model
                 or len(grants) != count or any(len(row) != grant_size for row in grants)
                 or any(type(page) is not int or not 0 <= page < pages for row in grants for page in row)
-                or len({page for row in grants for page in row}) != pages):
+                or len({page for row in grants for page in row}) != grant_size * count):
             raise ValueError("PP2 batch changed stage ownership or retired incompletely")
         if ({name: (value["path"], value["sha256"]) for name, value in record["native"].items()} != native
                 or record["tokens"] != tokens or record["trace_sha256"] != expected_trace

@@ -104,7 +104,8 @@ def test_parity_certifies_exact_scores_and_requires_independent_complete_rank_ev
             parity.compare(*args)
 
 
-def test_parity_describe_is_opt_in_and_defaults_to_512(monkeypatch, capsys):
+@pytest.mark.parametrize("high", [False, True])
+def test_parity_describe_is_opt_in_and_defaults_to_512(monkeypatch, capsys, high):
     def binding(model, context, tokenizer):
         assert context == parity.actor.FULL_CONTEXT and tokenizer == "pinned"
         return {"bound": True}
@@ -113,12 +114,60 @@ def test_parity_describe_is_opt_in_and_defaults_to_512(monkeypatch, capsys):
                         lambda args: ((parity.batch.Lane("frozen", (31,) * 8192, 7),), {"tokenizer_sha256": "pinned"}))
     monkeypatch.setattr(parity.batch, "model_context_receipt", binding)
     monkeypatch.setattr(parity.actor, "hardware", lambda: pytest.fail("describe cannot inspect GPUs"))
-    monkeypatch.setattr(sys, "argv", ["local_pipeline_dispatch_parity.py", "--plan", "plan", "--plan-sha256", "digest",
-                                      "--corpus", "corpus", "--tokenizer", "tokenizer", "--model", "model",
-                                      "--mode", "sampled", "--concurrency", "1", "--etp", "1",
-                                      "--context", "1048576", "--describe"])
+    argv = ["local_pipeline_dispatch_parity.py", "--plan", "plan", "--plan-sha256", "digest",
+            "--corpus", "corpus", "--tokenizer", "tokenizer", "--model", "model",
+            "--mode", "sampled", "--concurrency", "1", "--etp", "1", "--context", "1048576", "--describe"]
+    if high:
+        argv.append("--high-page-parity")
+    monkeypatch.setattr(sys, "argv", argv)
     parity.main()
     result = json.loads(capsys.readouterr().out)
     assert result["output_tokens"] == 512 and result["workers_per_arm"] == 8
-    assert result["arms"] == ["direct", "dispatch"] and result["target_etp"] == 1 and result["bound"]
+    assert result["arms"] == (["low", "high"] if high else ["direct", "dispatch"])
+    assert result["target_etp"] == 1 and result["bound"]
     assert result["lanes"][0]["rows"] == 8192 and result["lanes"][0]["seed"] == 7
+    if high:
+        assert (result["slots"], result["pages_per_rank"], result["reserved_windows"], result["high_first_page"]) == (
+            16, 262144, 13, 212992)
+
+
+@pytest.mark.parametrize("change", [None, "page", "packed", "score", "wire"])
+def test_high_page_parity_binds_actual_grant_wire_and_packed_bytes(monkeypatch, change):
+    def reports(first, reserve, mapping):
+        return [{"native": {"extension": {"path": "native.so", "sha256": "a" * 64, "segments": [mapping]}},
+                 "slot_grants": [list(range(first, first + 129))], "active_first_page": first,
+                 "reserved_window_grants": {str(i): [reserve + (i - 1) * 16384, 16384] for i in range(1, 14)},
+                 "packed_sha256": {"prefill": "a" * 64, "decode": "b" * 64},
+                 "state": {"physical_slots": 17}, "model": {}, "source_sha256": "source",
+                 "checkpoint_files": ["model"], "dispatch_wire_sha256": "c" * 64,
+                 "dispatch_slots_retired": True, "dispatch_completed_commands": 34, "dispatch_scored_steps": 5,
+                 "page_bytes": 32640 if rank < 4 else 21760}
+                for rank in range(8)]
+
+    low, high = reports(0, 129, "address-one"), reports(212992, 0, "address-two")
+    left = {"checkpoint": "model", "trace_sha256": "trace", "context_trace_sha256": "context",
+            "committed_input_frontiers": [8196],
+            "outputs": [{"key": "lane", "generated_ids": [1, 2, 3, 4, 5], "scores": [0.0] * 5}]}
+    right = deepcopy(left)
+    if change == "page":
+        high[-1]["active_first_page"] -= 1
+    elif change == "packed":
+        high[-1]["packed_sha256"]["decode"] = "d" * 64
+    elif change == "score":
+        right["outputs"][0]["scores"][0] = -0.0
+    elif change == "wire":
+        for arm in (low, high):
+            arm[-1]["dispatch_wire_sha256"] = "d" * 64
+
+    def receipt(records, *_args, **kwargs):
+        assert kwargs["pool_shape"] == (16, 262144)
+        return left if records is low else right
+
+    monkeypatch.setattr(parity.batch, "compare", receipt)
+    args = (low, high, [object()], 5, 4, parity.actor.FULL_CONTEXT, {"bound": True})
+    if change is None:
+        verdict = parity.compare_pages(*args)
+        assert verdict["packed_data_exact"] is True and verdict["output_tokens_and_scores_exact"] is True
+    else:
+        with pytest.raises(ValueError, match="grants|packed data|parity failed|scored wire"):
+            parity.compare_pages(*args)

@@ -46,11 +46,7 @@ def funded_profiles(windows):
 
 
 def planned_state(context, windows, stage):
-    slots = len(windows)
-    state = batch.planned_state(context, slots, _REPLY, stage)
-    short_pages = pool_pages(funding(context, slots))
-    state["packed_pool_bytes"] = state["packed_pool_bytes"] // short_pages * pool_pages(windows)
-    return state
+    return batch.planned_state(context, len(windows), _REPLY, stage, pages=pool_pages(windows))
 
 
 class OutputCreditTrace:

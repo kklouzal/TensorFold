@@ -302,6 +302,22 @@ startup allocations. Separate full-window overlap, pressure, cancellation,
 and reclamation evidence is required to qualify concurrent native use.
 The page arithmetic alone establishes the planned allocation.
 
+### Verify access to physical pages above 4 GiB
+
+Run `local_pipeline_dispatch_parity.py --high-page-parity --context 1048576
+--concurrency 1` on the pinned model and a frozen C1 cohort. Each arm
+uses the same 16-slot target and 262,144-page allocation. Only slot zero
+prefills and decodes. The two arms place the 13 inactive full-window
+grants before or after slot zero, moving its first page from 0 to
+212,992. Both stages cross 4 GiB at that high grant.
+
+The verdict requires the actual page grants and exact packed-data
+SHA-256 after prefill and after decode on all eight ranks. It also
+requires the same scored wire, output IDs and FP32 selected score bits,
+and successful release of the entire pool. This is an address and
+causal parity witness. Concurrent full-window generation and throughput
+require separate workloads.
+
 ### Inspect HTTP output credit
 
 Run matched private HTTP visits with `--output-credit-diagnostic 1` and
