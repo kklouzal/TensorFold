@@ -271,6 +271,10 @@ def validate_startup(row, selected):
 
 def operation_assets(value):
     validate_operation(value)
+    return _operation_assets(value)
+
+
+def _operation_assets(value):
     # Avoid the v1 fixed reference projection here: every new receipt/policy
     # artifact is a real held input, not an inferred proof substitution.
     return [*legacy.operation_assets(value), value['case_authority'], value['execution_manifest'],

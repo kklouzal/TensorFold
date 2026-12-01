@@ -8,6 +8,7 @@ survives even diagnostic exhaustion and context-manager traceback removal.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 import sys
@@ -19,6 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tensorfold.cleanup import raise_failures
 
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+
+def digest(value):
+    """Identity of a GB10 capture or controller record."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def stamp(value):
@@ -53,83 +59,61 @@ def _raise_cleanup(failure, cleanup):
 
 
 @contextmanager
+def _own(acquire, *, descriptor=False, tar=False):
+    """Journal retirement before acquisition and preserve the operation exception."""
+    failure = RetirementFailure()
+    resource = acquire()
+    failure.resource = resource
+    try:
+        yield resource
+    except BaseException as primary:
+        failure.original_cause = BaseException.__cause__.__get__(primary)
+        failure.original_context = BaseException.__context__.__get__(primary)
+        failure.original_suppress_context = BaseException.__suppress_context__.__get__(primary)
+        try:
+            if descriptor:
+                os.close(resource)
+            elif tar:
+                resource.__exit__(type(primary), primary, None)
+            else:
+                resource.close()
+        except BaseException as cleanup:  # noqa: BLE001 - preserve the operation and retirement roots.
+            failure.cleanup = cleanup
+            BaseException.__cause__.__set__(failure, failure.original_cause)
+            BaseException.__context__.__set__(failure, failure.original_context)
+            BaseException.__suppress_context__.__set__(failure, failure.original_suppress_context)
+            BaseException.__cause__.__set__(primary, failure)
+            try:
+                _raise_cleanup(failure, cleanup)
+            except BaseException as transport:  # noqa: BLE001 - recorded on the carrier before rethrowing primary.
+                failure.transport = (BaseException.__cause__.__get__(failure)
+                                     if transport is failure else transport)
+            raise primary from failure
+        raise
+    else:
+        try:
+            if descriptor:
+                os.close(resource)
+            else:
+                resource.close()
+        except BaseException as cleanup:
+            failure.original_cause = BaseException.__cause__.__get__(cleanup)
+            failure.original_context = BaseException.__context__.__get__(cleanup)
+            failure.original_suppress_context = BaseException.__suppress_context__.__get__(cleanup)
+            failure.cleanup = cleanup
+            BaseException.__cause__.__set__(failure, failure.original_cause)
+            BaseException.__context__.__set__(failure, failure.original_context)
+            raise cleanup from failure
+
+
 def owned_descriptor(path, flags, mode=0o666, *, dir_fd=None):
     """Own exactly one close attempt; an unresolved close remains a failure."""
-    failure = RetirementFailure()
-    fd = os.open(path, flags, mode, dir_fd=dir_fd)
-    failure.resource = fd
-    try:
-        yield fd
-    except BaseException as primary:
-        failure.original_cause = BaseException.__cause__.__get__(primary)
-        failure.original_context = BaseException.__context__.__get__(primary)
-        failure.original_suppress_context = BaseException.__suppress_context__.__get__(primary)
-        try:
-            os.close(fd)
-        except BaseException as cleanup:  # noqa: BLE001 - preserve operation and descriptor retirement roots.
-            failure.cleanup = cleanup
-            BaseException.__cause__.__set__(failure, failure.original_cause)
-            BaseException.__context__.__set__(failure, failure.original_context)
-            BaseException.__suppress_context__.__set__(failure, failure.original_suppress_context)
-            BaseException.__cause__.__set__(primary, failure)
-            try:
-                _raise_cleanup(failure, cleanup)
-            except BaseException as transport:  # noqa: BLE001 - recorded on the carrier before rethrowing primary.
-                failure.transport = (BaseException.__cause__.__get__(failure)
-                                     if transport is failure else transport)
-            raise primary from failure
-        raise
-    else:
-        try:
-            os.close(fd)
-        except BaseException as cleanup:
-            failure.original_cause = BaseException.__cause__.__get__(cleanup)
-            failure.original_context = BaseException.__context__.__get__(cleanup)
-            failure.original_suppress_context = BaseException.__suppress_context__.__get__(cleanup)
-            failure.cleanup = cleanup
-            BaseException.__cause__.__set__(failure, failure.original_cause)
-            BaseException.__context__.__set__(failure, failure.original_context)
-            raise cleanup from failure
+    return _own(lambda: os.open(path, flags, mode, dir_fd=dir_fd), descriptor=True)
 
 
-@contextmanager
 def opened_file(path, mode, **options):
     """Retire Path.open's ordinary stream without losing body/close failures."""
-    failure = RetirementFailure()
-    stream = Path(path).open(mode, **options)  # noqa: SIM115 - this contextmanager owns primary-preserving close.
-    failure.resource = stream
-    try:
-        yield stream
-    except BaseException as primary:
-        failure.original_cause = BaseException.__cause__.__get__(primary)
-        failure.original_context = BaseException.__context__.__get__(primary)
-        failure.original_suppress_context = BaseException.__suppress_context__.__get__(primary)
-        try:
-            stream.close()
-        except BaseException as cleanup:  # noqa: BLE001 - preserve operation and output retirement roots.
-            failure.cleanup = cleanup
-            BaseException.__cause__.__set__(failure, failure.original_cause)
-            BaseException.__context__.__set__(failure, failure.original_context)
-            BaseException.__suppress_context__.__set__(failure, failure.original_suppress_context)
-            BaseException.__cause__.__set__(primary, failure)
-            try:
-                _raise_cleanup(failure, cleanup)
-            except BaseException as transport:  # noqa: BLE001 - recorded on the carrier before rethrowing primary.
-                failure.transport = (BaseException.__cause__.__get__(failure)
-                                     if transport is failure else transport)
-            raise primary from failure
-        raise
-    else:
-        try:
-            stream.close()
-        except BaseException as cleanup:
-            failure.original_cause = BaseException.__cause__.__get__(cleanup)
-            failure.original_context = BaseException.__context__.__get__(cleanup)
-            failure.original_suppress_context = BaseException.__suppress_context__.__get__(cleanup)
-            failure.cleanup = cleanup
-            BaseException.__cause__.__set__(failure, failure.original_cause)
-            BaseException.__context__.__set__(failure, failure.original_context)
-            raise cleanup from failure
+    return _own(lambda: Path(path).open(mode, **options))
 
 
 def new_file(path):
@@ -137,84 +121,14 @@ def new_file(path):
     return opened_file(path, "xb", buffering=0)
 
 
-@contextmanager
 def borrowed_stream(fd):
     """Own only a binary buffered adapter; its enclosing FD stays borrowed."""
-    failure = RetirementFailure()
-    stream = os.fdopen(fd, "rb", closefd=False)
-    failure.resource = stream
-    try:
-        yield stream
-    except BaseException as primary:
-        failure.original_cause = BaseException.__cause__.__get__(primary)
-        failure.original_context = BaseException.__context__.__get__(primary)
-        failure.original_suppress_context = BaseException.__suppress_context__.__get__(primary)
-        try:
-            stream.close()
-        except BaseException as cleanup:  # noqa: BLE001 - preserve both roots before the descriptor owner runs.
-            failure.cleanup = cleanup
-            BaseException.__cause__.__set__(failure, failure.original_cause)
-            BaseException.__context__.__set__(failure, failure.original_context)
-            BaseException.__suppress_context__.__set__(failure, failure.original_suppress_context)
-            BaseException.__cause__.__set__(primary, failure)
-            try:
-                _raise_cleanup(failure, cleanup)
-            except BaseException as transport:  # noqa: BLE001 - recorded on the carrier before rethrowing primary.
-                failure.transport = (BaseException.__cause__.__get__(failure)
-                                     if transport is failure else transport)
-            raise primary from failure
-        raise
-    else:
-        try:
-            stream.close()
-        except BaseException as cleanup:
-            failure.original_cause = BaseException.__cause__.__get__(cleanup)
-            failure.original_context = BaseException.__context__.__get__(cleanup)
-            failure.original_suppress_context = BaseException.__suppress_context__.__get__(cleanup)
-            failure.cleanup = cleanup
-            BaseException.__cause__.__set__(failure, failure.original_cause)
-            BaseException.__context__.__set__(failure, failure.original_context)
-            raise cleanup from failure
+    return _own(lambda: os.fdopen(fd, "rb", closefd=False))
 
 
-@contextmanager
 def archive(path, mode, **options):
     """Retain TarFile's abort protocol; failed writes never get success EOF."""
-    failure = RetirementFailure()
-    stream = tarfile.open(path, mode, **options)  # noqa: SIM115 - explicit retirement preserves both failure roots.
-    failure.resource = stream
-    try:
-        yield stream
-    except BaseException as primary:
-        failure.original_cause = BaseException.__cause__.__get__(primary)
-        failure.original_context = BaseException.__context__.__get__(primary)
-        failure.original_suppress_context = BaseException.__suppress_context__.__get__(primary)
-        try:
-            stream.__exit__(type(primary), primary, None)
-        except BaseException as cleanup:  # noqa: BLE001 - retain add/read primary if archive abort fails.
-            failure.cleanup = cleanup
-            BaseException.__cause__.__set__(failure, failure.original_cause)
-            BaseException.__context__.__set__(failure, failure.original_context)
-            BaseException.__suppress_context__.__set__(failure, failure.original_suppress_context)
-            BaseException.__cause__.__set__(primary, failure)
-            try:
-                _raise_cleanup(failure, cleanup)
-            except BaseException as transport:  # noqa: BLE001 - recorded on the carrier before rethrowing primary.
-                failure.transport = (BaseException.__cause__.__get__(failure)
-                                     if transport is failure else transport)
-            raise primary from failure
-        raise
-    else:
-        try:
-            stream.close()
-        except BaseException as cleanup:
-            failure.original_cause = BaseException.__cause__.__get__(cleanup)
-            failure.original_context = BaseException.__context__.__get__(cleanup)
-            failure.original_suppress_context = BaseException.__suppress_context__.__get__(cleanup)
-            failure.cleanup = cleanup
-            BaseException.__cause__.__set__(failure, failure.original_cause)
-            BaseException.__context__.__set__(failure, failure.original_context)
-            raise cleanup from failure
+    return _own(lambda: tarfile.open(path, mode, **options), tar=True)
 
 
 def write_all(stream, block):
