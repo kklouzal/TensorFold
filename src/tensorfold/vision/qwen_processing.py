@@ -11,6 +11,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from tensorfold.server.errors import CONTEXT_LIMIT
+from tensorfold.vision.config import patch_tower_workspace_bytes
 
 
 @dataclass(frozen=True)
@@ -346,10 +347,4 @@ class QwenImageProcessor:
         return np.ascontiguousarray(x.reshape(gt * gh * gw, channels * temporal * p * p)), np.asarray([gt, gh, gw])
     def estimate_workspace_bytes(self, prepared: PreparedVisionPrompt) -> int:
         """The tower's measured workspace (unmeasured: every layer's activations at once) plus this request's arrays."""
-        vision = self.config["vision_config"]
-        patches = int(prepared.pixel_values.shape[0])
-        hidden, intermediate = int(vision["hidden_size"]), int(vision["intermediate_size"])
-        queued = int(getattr(self, "workspace_bytes", 0) or 0) or (
-            patches * (12 * hidden + 4 * intermediate) * 4 * int(vision["depth"]))
-        embeddings = len(prepared.token_ids) * int(vision["out_hidden_size"]) * 8
-        return int(2 * prepared.pixel_values.nbytes + queued + embeddings + prepared.position_ids.nbytes)
+        return int(patch_tower_workspace_bytes(self, prepared) + prepared.position_ids.nbytes)

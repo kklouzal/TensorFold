@@ -28,15 +28,14 @@ CUDA_FLAGS = ("-O3", "--fmad=false")
 def extension():
     from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     prepared = _native()  # The selected SM70/toolkit/ABI admission and identity, as gdn_native.
     root = Path(__file__).parent
     sources = [root / "shared_ffn_bindings.cpp", root / "shared_ffn.cu"]
     header = root.parent / "kernels/tensor_contracts.cuh"
     digest = hashlib.sha256(prepared.__name__.encode() + repr(CUDA_FLAGS).encode())
-    for source in [*sources, header]:
-        digest.update(source.name.encode() + b"\0" + source.read_bytes())
+    update_source_digest(digest, [*sources, header])
     staged = stage_sources(sources, headers=[header])
     return build.load("tf_sm70_shared_ffn_" + digest.hexdigest()[:20], [str(p) for p in staged], need=(7, 0),
                       extra_cuda_cflags=list(CUDA_FLAGS), extra_cflags=["-O3"])

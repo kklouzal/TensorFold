@@ -19,6 +19,12 @@ import tempfile
 from tensorfold.cleanup import raise_failures
 
 
+def update_source_digest(digest, sources):
+    """Append each declared basename, NUL separator and file bytes in order."""
+    for source in sources:
+        digest.update(source.name.encode() + b"\0" + source.read_bytes())
+
+
 def _directory(path):
     if not stat.S_ISDIR(path.lstat().st_mode):
         raise ValueError(f"SM70 source cache requires an owned directory: {path}")

@@ -30,25 +30,7 @@ PADDING_POLICY = 'default-volta-simt-n8-k128-v2'
 
 
 def file_identity(path):
-    path = Path(path)
-    with path.open('rb') as stream:
-        before = os.fstat(stream.fileno())
-        digest = hashlib.sha256()
-        remaining = before.st_size
-        while remaining:
-            data = stream.read(min(remaining, 1 << 20))
-            if not data:
-                raise ValueError('artifact truncated during hashing')
-            digest.update(data)
-            remaining -= len(data)
-        if stream.read(1):
-            raise ValueError('artifact grew during hashing')
-        after = os.fstat(stream.fileno())
-    def stamp(value):
-        return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
-    if stamp(before) != stamp(after) or stamp(before) != stamp(path.stat()):
-        raise ValueError('artifact identity changed during hashing')
-    return {'bytes': before.st_size, 'sha256': digest.hexdigest()}
+    return _runtime_library().file_identity(path)
 
 
 def write_record(path, data):

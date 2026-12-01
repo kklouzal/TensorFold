@@ -9,14 +9,14 @@ Google's template does; Hugging Face's ``render_jinja_template`` is the independ
 from __future__ import annotations
 
 import hashlib
-import json
 
 import pytest
 
 from tensorfold.server.gemma_values import THOUGHT_CLOSE, THOUGHT_OPEN, prompt_opens_thought
 
 from tests.test_gemma4_chat_template import (
-    BOS, CONVERSATIONS, ROOT, TEMPLATE as GOOGLE, WEATHER, _as_template_input, _call, _post, _tool_turn,
+    CONVERSATIONS, ROOT, TEMPLATE as GOOGLE, WEATHER, _call, _post, _render_hugging_face, _tool_turn,
+    gemma_template_model_dir,  # noqa: F401 - pytest fixture
 )
 
 pytest.importorskip("jinja2")
@@ -50,13 +50,6 @@ CASES = {**CONVERSATIONS, **EXTRA}
 
 
 @pytest.fixture
-def model_dir(tmp_path):
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"bos_token": BOS, "eos_token": "<eos>"}))
-    (tmp_path / "chat_template.jinja").write_text("CHECKPOINT TEMPLATE {{ messages }}")
-    return tmp_path
-
-
-@pytest.fixture
 def ours(model_dir):
     from tensorfold.cuda.chat_template import prepare_chat_template
     return prepare_chat_template(model_dir, template_file=TEMPLATE)
@@ -83,10 +76,8 @@ def test_pinned_bytes_and_selection(ours):
 def test_server_render_equals_hugging_face_render(ours, case, thinking):
     utils = pytest.importorskip("transformers.utils.chat_template_utils")
     messages, tools = CASES[case]
-    rendered, _ = utils.render_jinja_template([_as_template_input(messages)], tools=tools,
-                                              chat_template=TEMPLATE.read_text(), add_generation_prompt=True,
-                                              bos_token=BOS, eos_token="<eos>", enable_thinking=thinking)
-    assert ours.render(messages, tools=tools, enable_thinking=thinking) == rendered[0]
+    rendered = _render_hugging_face(utils, TEMPLATE, messages, tools, thinking)
+    assert ours.render(messages, tools=tools, enable_thinking=thinking) == rendered
 
 
 def test_t1_generation_after_a_tool_result_is_prompted_with_the_empty_channel(ours):

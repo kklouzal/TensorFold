@@ -19,15 +19,14 @@ CUDA_FLAGS = ("-O3", "--fmad=false")
 def extension():
     from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     prepared = _native()  # The selected SM70/toolkit/ABI admission and identity, as gdn_native.
     root = Path(__file__).parent
     sources = [root / "gdn_replay_many.cu"]
     headers = [root.parent / "kernels/gdn_recurrence.cuh", root / "gdn_common.cuh"]
     digest = hashlib.sha256(prepared.__name__.encode() + repr(CUDA_FLAGS).encode())
-    for source in [*sources, *headers]:
-        digest.update(source.name.encode() + b"\0" + source.read_bytes())
+    update_source_digest(digest, [*sources, *headers])
     staged = stage_sources(sources, headers=headers, source_root=root.parent)
     return build.load("tf_sm70_gdn_replay_many_" + digest.hexdigest()[:20], staged, need=(7, 0),
                       extra_cuda_cflags=list(CUDA_FLAGS), extra_cflags=["-O3"])

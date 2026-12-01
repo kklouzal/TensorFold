@@ -9,7 +9,7 @@ from pathlib import Path
 def extension():
     from tensorfold.cuda import build
     from . import provider
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     prepared = provider._native()
     root = Path(__file__).parent
@@ -21,8 +21,7 @@ def extension():
     flags = ["-O3", "--fmad=false"]
     identity = hashlib.sha256(prepared.__name__.encode())
     identity.update(repr(flags).encode())
-    for source in [*sources, header]:
-        identity.update(source.name.encode()+b"\0"+source.read_bytes())
+    update_source_digest(identity, [*sources, header])
     staged = stage_sources(sources, headers=[header], source_root=root.parent)
     return build.load("tf_sm70_greedy_"+identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cuda_cflags=flags, extra_cflags=["-O3"])

@@ -1,7 +1,8 @@
 """Native owner operator contracts without claiming device numerics or speed."""
 
-from types import SimpleNamespace as NS
+import hashlib
 from pathlib import Path
+from types import SimpleNamespace as NS
 
 import pytest
 
@@ -99,9 +100,15 @@ def test_native_source_closure_reuses_the_owned_codec_decoder_and_pins_sm70(monk
         assert operator.extension() is first and len(built) == 1
     finally:
         operator.extension.cache_clear()
-    assert {path.name for path in staged[0][1]} == {"paged_attention_host.cuh", "paged_attention_descriptor.cuh", "paged_attention_device.cuh",
-                                                  "packed_kv_decode.cuh", "rotorquant_q4.cuh",
-                                                  "rotorquant_q4_tables.cuh"}
+    sources, headers, _ = staged[0]
+    assert tuple(path.name for path in sources) == ("paged_attention_bindings.cpp", "paged_attention.cu")
+    assert tuple(path.name for path in headers) == (
+        "paged_attention_host.cuh", "paged_attention_descriptor.cuh", "paged_attention_device.cuh",
+        "packed_kv_decode.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh",
+    )
+    declared = b"".join(path.name.encode() + b"\0" + path.read_bytes() for path in [*sources, *headers])
+    expected = hashlib.sha256(b"verified-pinned-foundation" + declared).hexdigest()[:20]
+    assert built[0][0][0] == f"tf_sm70_paged_attention_{expected}"
     assert built[0][1]["need"] == (7, 0)
     assert built[0][1]["extra_cuda_cflags"] == list(operator.RN_CUDA_FLAGS)
 

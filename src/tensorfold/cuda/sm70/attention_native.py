@@ -39,7 +39,7 @@ def extension():
     from tensorfold.cuda import build
     from .provider import _native
     from .rotorquant_q4_tables import verify
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     verify()
     prepared = _native()
@@ -48,8 +48,7 @@ def extension():
     identity = hashlib.sha256(prepared.__name__.encode())
     headers = [root.parent / "kernels/tensor_contracts.cuh", root / "pv_dispatch.cuh",
                root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh", root / "packed_kv_decode.cuh"]
-    for source in [*sources, *headers]:
-        identity.update(source.name.encode() + b"\0" + source.read_bytes())
+    update_source_digest(identity, [*sources, *headers])
     staged = stage_sources(sources, headers=headers, source_root=root.parent)
     return build.load("tf_sm70_attention_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cuda_cflags=["-O3", "--fmad=false"], extra_cflags=["-O3"])

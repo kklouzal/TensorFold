@@ -45,7 +45,7 @@ RESTORE_BYTES = 40 << 20             # FP16 restore chunk for rows > MAX_ROWS: e
 @lru_cache(maxsize=1)
 def extension():
     from tensorfold.cuda import build
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 dmv13 dense projections require a Volta-enabled PyTorch build and SM70")
@@ -54,8 +54,7 @@ def extension():
     headers = [here / "onecat_dmv13_core.cuh"]
     flags = ["-O3"]
     identity = hashlib.sha256(repr(flags).encode())
-    for path in [*sources, *headers]:
-        identity.update(path.name.encode() + b"\0" + path.read_bytes())
+    update_source_digest(identity, [*sources, *headers])
     staged = stage_sources(sources, headers=headers)
     return build.load("tf_ds41_dense_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cflags=["-O3"], extra_cuda_cflags=flags)

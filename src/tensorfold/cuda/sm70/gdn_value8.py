@@ -233,7 +233,7 @@ def prepare(device, *, batch=False):
     import torch
     from tensorfold.cuda import build
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     if type(batch) is not bool:
         raise ValueError('value8 batch preparation mode must be explicit boolean')
@@ -247,8 +247,7 @@ def prepare(device, *, batch=False):
         sources = [here / "gdn_value8.cpp", here / "gdn_value8.cu"]
         headers = [here.parent / "kernels/tensor_contracts.cuh"]
         digest = hashlib.sha256()
-        for path in [*sources, *headers]:
-            digest.update(path.name.encode() + b"\0" + path.read_bytes())
+        update_source_digest(digest, [*sources, *headers])
         staged = stage_sources(sources, headers=headers, source_root=here.parent)
         module = build.load("tf_sm70_gdn_value8_" + digest.hexdigest()[:20], staged,
                             need=(7, 0), extra_cflags=["-O3"], extra_cuda_cflags=["-O3", "--fmad=false"])

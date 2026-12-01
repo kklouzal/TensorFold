@@ -7,13 +7,15 @@ does after a tool result. Every other render equals ``gemma4-chat-template-harne
 from __future__ import annotations
 
 import hashlib
-import json
 
 import pytest
 
 from tensorfold.server.gemma_values import THOUGHT_CLOSE, THOUGHT_OPEN, prompt_opens_thought
 
-from tests.test_gemma4_chat_template import BOS, CONVERSATIONS, ROOT, WEATHER, _as_template_input, _post, _tool_turn
+from tests.test_gemma4_chat_template import (
+    CONVERSATIONS, ROOT, WEATHER, _post, _render_hugging_face, _tool_turn,
+    gemma_template_model_dir,  # noqa: F401 - pytest fixture
+)
 from tests.test_gemma4_chat_template_harness import EXTRA, TEMPLATE as T3
 
 pytest.importorskip("jinja2")
@@ -22,13 +24,6 @@ TEMPLATE = ROOT / "deploy" / "gb10" / "gemma4-chat-template-harness-20261119-t4.
 SHA256 = "c9bfe97c9d9e90beef33adfeaea4b38ec7e6b0410c3427cca6f82874fe950539"
 CASES = {**CONVERSATIONS, **EXTRA}
 OPEN = "<|turn>model\n" + THOUGHT_OPEN + "\n"
-
-
-@pytest.fixture
-def model_dir(tmp_path):
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"bos_token": BOS, "eos_token": "<eos>"}))
-    (tmp_path / "chat_template.jinja").write_text("CHECKPOINT TEMPLATE {{ messages }}")
-    return tmp_path
 
 
 @pytest.fixture
@@ -54,10 +49,8 @@ def test_pinned_bytes_and_selection(ours):
 def test_server_render_equals_hugging_face_render(ours, case, thinking):
     utils = pytest.importorskip("transformers.utils.chat_template_utils")
     messages, tools = CASES[case]
-    rendered, _ = utils.render_jinja_template([_as_template_input(messages)], tools=tools,
-                                              chat_template=TEMPLATE.read_text(), add_generation_prompt=True,
-                                              bos_token=BOS, eos_token="<eos>", enable_thinking=thinking)
-    assert ours.render(messages, tools=tools, enable_thinking=thinking) == rendered[0]
+    rendered = _render_hugging_face(utils, TEMPLATE, messages, tools, thinking)
+    assert ours.render(messages, tools=tools, enable_thinking=thinking) == rendered
 
 
 def test_t4_thinking_on_after_a_user_turn_opens_the_thought_channel(ours):

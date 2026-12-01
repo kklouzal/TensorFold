@@ -50,7 +50,7 @@ SCHEDULE = {
 @lru_cache(maxsize=1)
 def extension():
     from tensorfold.cuda import build
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 decode experts require a Volta-enabled PyTorch build and SM70 device")
@@ -60,8 +60,7 @@ def extension():
                                         "ds41_down_fragments.cuh", "ds41_down_fragment_pack.h")]
     flags = ["-O3"]  # onecat_ds41's (upstream's) options: the bit-exact reference is built with them
     identity = hashlib.sha256(repr(flags).encode())
-    for path in [*sources, *headers]:
-        identity.update(path.name.encode() + b"\0" + path.read_bytes())
+    update_source_digest(identity, [*sources, *headers])
     staged = stage_sources(sources, headers=headers)
     return build.load("tf_ds41_decode_moe_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cflags=["-O3"], extra_cuda_cflags=flags)

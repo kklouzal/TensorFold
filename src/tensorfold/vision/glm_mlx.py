@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from tensorfold.vision.glm_processing import GLMImageProcessor, PreparedGLMVisionPrompt
-from tensorfold.vision.qwen_checkpoint import load_vision_weights, quantization_predicate, vision_tensors
+from tensorfold.vision.qwen_checkpoint import install_mlx_vision_weights, load_vision_weights, vision_tensors
 
 
 @dataclass(frozen=True)
@@ -52,11 +52,7 @@ class GLMVisionFrontend(GLMImageProcessor):
         mx, nn, VisionConfig, VisionModel = _runtime()
         tower = VisionModel(VisionConfig.from_dict(config["vision_config"]))
         weights = tower.sanitize(load_vision_weights(tensors, mx))
-        if any(name.endswith(".scales") for name in weights):
-            nn.quantize(tower, class_predicate=quantization_predicate(config, weights))
-        tower.load_weights(list(weights.items()), strict=True)
-        tower.eval()
-        mx.eval(tower.parameters())
+        install_mlx_vision_weights(tower, weights, config, mx, nn)
         front = cls(config, embed_tokens, tower, prepared.processor, mx, allow_urls)
         front.workspace_bytes = front.measure_workspace()
         return front

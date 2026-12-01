@@ -9,16 +9,7 @@ mx = pytest.importorskip("mlx.core")
 from tensorfold.families.glm5_next import config, linear, mlp, model  # noqa: E402
 from tensorfold.families.glm5_next.caches import KDACache  # noqa: E402
 from tensorfold.families.glm5_next.kda import KDA  # noqa: E402
-
-
-@pytest.fixture
-def gpu():
-    if not mx.metal.is_available():
-        pytest.skip("needs Metal")
-    previous = mx.default_device()
-    mx.set_default_device(mx.gpu)
-    yield
-    mx.set_default_device(previous)
+from tests.mlx_device_fixture import mlx_metal_device  # noqa: F401 - pytest fixture
 
 
 def _same(a: mx.array, b: mx.array) -> bool:

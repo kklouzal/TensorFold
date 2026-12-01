@@ -10,6 +10,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from tensorfold.server.errors import CONTEXT_LIMIT
+from tensorfold.vision.config import patch_tower_workspace_bytes
 
 
 @dataclass(frozen=True)
@@ -132,10 +133,4 @@ class GLMImageProcessor:
                                        tuple(image.content_hash for image in images))
 
     def estimate_workspace_bytes(self, prepared: PreparedGLMVisionPrompt) -> int:
-        vision = self.config["vision_config"]
-        patches = int(prepared.pixel_values.shape[0])
-        hidden, intermediate = int(vision["hidden_size"]), int(vision["intermediate_size"])
-        measured = int(getattr(self, "workspace_bytes", 0) or 0)
-        activation = measured or patches * (12 * hidden + 4 * intermediate) * 4 * int(vision["depth"])
-        embeddings = len(prepared.token_ids) * int(vision["out_hidden_size"]) * 8
-        return int(2 * prepared.pixel_values.nbytes + activation + embeddings)
+        return int(patch_tower_workspace_bytes(self, prepared))

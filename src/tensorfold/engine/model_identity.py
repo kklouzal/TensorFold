@@ -259,6 +259,24 @@ def _issue_identity(runtime, contents, *, bytes_read, hashes_reused, started):
                          bytes_read, hashes_reused, time.perf_counter() - started, _ISSUED)
 
 
+def _authorized_input(name, path, authorize):
+    path = authorize(name, path)
+    if not isinstance(path, Path) or not path.is_absolute():
+        raise ValueError("input authorization must return an absolute resolved path")
+    return path
+
+
+def _open_admitted_input(path, max_file_bytes, remaining_bytes, scope):
+    fd, info = _open_regular(path, max_file_bytes, scope)
+    if info.st_size > remaining_bytes:
+        raise ValueError("model execution inputs exceed total byte budget")
+    return fd, info
+
+
+def _input_unchanged(fd, path, before):
+    return _identity(os.fstat(fd)) == before and _identity(path.stat(follow_symlinks=False)) == before
+
+
 class _HashWork:
     """Two-slot callback journal; the same start/cancel gate as owned Task.
 
@@ -399,13 +417,9 @@ def _capture_paired(files, runtime, previous, authorize, max_file_bytes, max_tot
             # Authorize/open/admit in canonical order BEFORE submitting this
             # batch. No later file is opened while these two owners are live.
             for name in names[offset:offset + 2]:
-                path = authorize(name, files[name])
-                if not isinstance(path, Path) or not path.is_absolute():
-                    raise ValueError('input authorization must return an absolute resolved path')
-                fd, info = _open_regular(path, max_file_bytes, scope)
+                path = _authorized_input(name, files[name], authorize)
+                fd, info = _open_admitted_input(path, max_file_bytes, max_total_bytes - total, scope)
                 total += info.st_size
-                if total > max_total_bytes:
-                    raise ValueError('model execution inputs exceed total byte budget')
                 item = (name, path, fd, _identity(info))
                 opened.append(item)
                 old = previous.get(name)
@@ -420,7 +434,7 @@ def _capture_paired(files, runtime, previous, authorize, max_file_bytes, max_tot
                 else:
                     sha, read = next(hashed)
                     read_bytes += read
-                if _identity(os.fstat(fd)) != before or _identity(path.stat(follow_symlinks=False)) != before:
+                if not _input_unchanged(fd, path, before):
                     raise ValueError('model execution input changed during identity capture')
                 contents.append(FileContent(name, str(path), sha, before[2], before))
         except BaseException as error:
@@ -477,16 +491,12 @@ def capture_model_identity(files: dict[str, Path], *, runtime_identity, authoriz
     contents = []
     total = read_bytes = reused = 0
     for name in sorted(files):
-        path = authorize(name, files[name])
-        if not isinstance(path, Path) or not path.is_absolute():
-            raise ValueError("input authorization must return an absolute resolved path")
+        path = _authorized_input(name, files[name], authorize)
         scope = FileStreams(max_files=1)
         primary = None
         try:
-            fd, info = _open_regular(path, max_file_bytes, scope)
+            fd, info = _open_admitted_input(path, max_file_bytes, max_total_bytes - total, scope)
             total += info.st_size
-            if total > max_total_bytes:
-                raise ValueError("model execution inputs exceed total byte budget")
             before = _identity(info)
             old = previous.get(name)
             if old is not None and old.path == str(path) and old.stat_identity == before:
@@ -495,7 +505,7 @@ def capture_model_identity(files: dict[str, Path], *, runtime_identity, authoriz
             else:
                 digest, read = _hash_descriptor(fd, info.st_size)
                 read_bytes += read
-            if _identity(os.fstat(fd)) != before or _identity(path.stat(follow_symlinks=False)) != before:
+            if not _input_unchanged(fd, path, before):
                 raise ValueError("model execution input changed during identity capture")
             contents.append(FileContent(name, str(path), digest, info.st_size, before))
         except BaseException as error:
@@ -554,13 +564,9 @@ def capture_shared_model_identity(files: dict[str, Path], *, runtime_identity, a
                 if (type(name) is not str or not name or '\0' in name or len(name) > max_name_bytes
                         or len(name.encode('utf-8')) > max_name_bytes or not isinstance(path, Path)):
                     raise ValueError("model input requires a bounded logical name and filesystem path")
-                path = authorize(name, path)
-                if not isinstance(path, Path) or not path.is_absolute():
-                    raise ValueError("input authorization must return an absolute resolved path")
-                fd, info = _open_regular(path, max_file_bytes, scope)
+                path = _authorized_input(name, path, authorize)
+                fd, info = _open_admitted_input(path, max_file_bytes, max_total_bytes - total, scope)
                 total += info.st_size
-                if total > max_total_bytes:
-                    raise ValueError("model execution inputs exceed total byte budget")
                 opened[name] = (path, fd, _identity(info))
             # boot_id names the actual running kernel, unlike a hostname alone.
             # Read a bounded regular local file through the same native owner.
@@ -625,7 +631,7 @@ def capture_shared_model_identity(files: dict[str, Path], *, runtime_identity, a
                         or type(item["sha256"]) is not str or len(item["sha256"]) != 64
                         or any(char not in '0123456789abcdef' for char in item["sha256"])):
                     raise ValueError("shared content pass returned invalid file content")
-                if _identity(os.fstat(fd)) != before or _identity(path.stat(follow_symlinks=False)) != before:
+                if not _input_unchanged(fd, path, before):
                     raise ValueError("shared input changed across the leader content pass")
 
         exchange("verification", verification)

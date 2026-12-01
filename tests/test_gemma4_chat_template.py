@@ -82,8 +82,8 @@ CONVERSATIONS = {
 }
 
 
-@pytest.fixture
-def model_dir(tmp_path):
+@pytest.fixture(name="model_dir")
+def gemma_template_model_dir(tmp_path):
     # The checkpoint's own template must not participate once the explicit file is selected.
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"bos_token": BOS, "eos_token": "<eos>"}))
     (tmp_path / "chat_template.jinja").write_text("CHECKPOINT TEMPLATE {{ messages }}")
@@ -94,6 +94,14 @@ def model_dir(tmp_path):
 def template(model_dir):
     from tensorfold.cuda.chat_template import prepare_chat_template
     return prepare_chat_template(model_dir, template_file=TEMPLATE)
+
+
+def _render_hugging_face(utils, template_path, messages, tools, thinking):
+    rendered, _ = utils.render_jinja_template(
+        [_as_template_input(messages)], tools=tools, chat_template=template_path.read_text(),
+        add_generation_prompt=True, bos_token=BOS, eos_token="<eos>", enable_thinking=thinking,
+    )
+    return rendered[0]
 
 
 def test_pinned_google_reference_is_not_a_forced_deployment_default():
@@ -120,10 +128,7 @@ def test_server_render_equals_hugging_face_render(template, case, thinking):
     utils = pytest.importorskip("transformers.utils.chat_template_utils")
     messages, tools = CONVERSATIONS[case]
     ours = template.render(messages, tools=tools, enable_thinking=thinking)
-    rendered, _ = utils.render_jinja_template([_as_template_input(messages)], tools=tools,
-                                              chat_template=TEMPLATE.read_text(), add_generation_prompt=True,
-                                              bos_token=BOS, eos_token="<eos>", enable_thinking=thinking)
-    assert ours == rendered[0]
+    assert ours == _render_hugging_face(utils, TEMPLATE, messages, tools, thinking)
 
 
 def test_trained_formats_tool_turn_with_preserved_thought(template):

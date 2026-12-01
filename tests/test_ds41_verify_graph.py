@@ -9,6 +9,7 @@ torch = pytest.importorskip("torch")
 
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
+from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
 _RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False)
@@ -1350,17 +1351,6 @@ def test_engine_ordinary_announce_keeps_its_existing_wire(monkeypatch):
 
 def _sampled_rows(*rows):
     return torch.tensor(rows, dtype=torch.float32)
-
-
-@pytest.fixture
-def cpu_effective_rows(monkeypatch):
-    import tensorfold.cuda.sampling as sampling
-
-    def cpu_metadata(logits, positions, policy):
-        assert not logits.is_cuda and logits.ndim == 2 and logits.shape[0] == len(positions)
-        sampling.validate_policy(positions, policy)
-    # The real effective_rows/nucleus/rejection code runs; only its CUDA geometry check is substituted.
-    monkeypatch.setattr(sampling, "validate_rows", cpu_metadata)
 
 
 def test_sampled_verify_keeps_the_target_law_for_point_mass_proposals(cpu_effective_rows):

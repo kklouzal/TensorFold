@@ -34,3 +34,14 @@ def validate_vision_config(config, family):
         if config.get('model_type') != 'glm5_next' or not all(key in config for key in tokens):
             raise ValueError('this GLM checkpoint is missing native image-token configuration')
     return vision
+
+
+def patch_tower_workspace_bytes(processor, prepared):
+    """Shared allowance for patch arrays, tower activations and output embeddings."""
+    vision = processor.config["vision_config"]
+    patches = int(prepared.pixel_values.shape[0])
+    hidden, intermediate = int(vision["hidden_size"]), int(vision["intermediate_size"])
+    measured = int(getattr(processor, "workspace_bytes", 0) or 0)
+    activation = measured or patches * (12 * hidden + 4 * intermediate) * 4 * int(vision["depth"])
+    embeddings = len(prepared.token_ids) * int(vision["out_hidden_size"]) * 8
+    return 2 * prepared.pixel_values.nbytes + activation + embeddings

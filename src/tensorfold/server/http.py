@@ -934,14 +934,16 @@ def make_handler(app: Any) -> type[BaseHTTPRequestHandler]:
             except RequestError as exc:          # a capacity refusal is a 503 here too, as when streaming
                 self._send_json({"error": error_body(exc, field)}, status=status_of(exc))
             except Exception as exc:  # surface runner errors to the client
-                json_output.allocation_failed(self, exc)
-                print(f"[tensorfold] request error: {type(exc).__name__}: {exc}", flush=True)
-                traceback.print_exc()
-                try:
-                    self._send_json({"error": server_error(str(exc))}, status=500)
-                except Exception:
-                    pass
+                self._send_internal_error(exc)
 
+        def _send_internal_error(self, exc: Exception) -> None:
+            json_output.allocation_failed(self, exc)
+            print(f"[tensorfold] request error: {type(exc).__name__}: {exc}", flush=True)
+            traceback.print_exc()
+            try:
+                self._send_json({"error": server_error(str(exc))}, status=500)
+            except Exception:
+                pass
 
         def _post_tokenizer(self, detokenize: bool) -> None:
             try:
@@ -985,13 +987,7 @@ def make_handler(app: Any) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"error": invalid_request(str(exc))}, status=400)
                 return
             except Exception as exc:  # a scoring failure is the server's, not a bad body
-                json_output.allocation_failed(self, exc)
-                print(f"[tensorfold] request error: {type(exc).__name__}: {exc}", flush=True)
-                traceback.print_exc()
-                try:
-                    self._send_json({"error": server_error(str(exc))}, status=500)
-                except Exception:
-                    pass
+                self._send_internal_error(exc)
                 return
             self._send_json(payload)
 

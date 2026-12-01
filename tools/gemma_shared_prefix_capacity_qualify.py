@@ -179,21 +179,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     spec = load_inputs(args.inputs, args.inputs_sha256)
     out = core.Evidence(args.out)
-    result, primary, errors = {'schema': 'tensorfold.gemma-native-capacity-result-v1', 'passed': False,
+    result = {'schema': 'tensorfold.gemma-native-capacity-result-v1', 'passed': False,
         'input_sha256': args.inputs_sha256, 'historical_oracle_sources': HISTORICAL,
         'arm': args.arm, 'stage': args.stage, 'endpoint': args.base_url, 'cases': [],
         'tool_sha256': hashlib.sha256(core.read_bound(Path(__file__), core.CAP)).hexdigest(),
-        'scope': 'native capacity/gold/replay only, not general retrieval or P3'}, None, [None]
-    try:
+        'scope': 'native capacity/gold/replay only, not general retrieval or P3'}
+
+    def execute():
         run(core.Client(args.base_url, out, args.arm, timeout=900), spec, args.stage, rows=result['cases'])
-        result['passed'] = True
-    except BaseException as error:
-        primary = error
-    try:
-        out.save('result.json', result)
-    except BaseException as error:
-        errors[0] = error
-    core.finish_errors(primary, errors)
+
+    core.publish_run(out, result, execute)
     return 0
 
 

@@ -33,6 +33,7 @@ from .calibration_coverage import CalibrationCoverage
 from .export_manifest import _discovery
 from .plan import plan_nvfp4, PRODUCER_COMMIT
 from .producer_scope import scoped_local_hessian_config
+from .provenance import canonical_json_sha256
 
 GIB = 1024**3
 PRODUCER_ROOT = Path("/opt/tensorfold-calibration")
@@ -44,12 +45,6 @@ BUDGET_ENV = {
     "margin": "TF_DIAG_GUARD_MARGIN_BYTES",
     "reserve": "TF_DIAG_RESERVE_BYTES",
 }
-
-
-def _digest(value):
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    ).hexdigest()
 
 
 def _phase(name, admit_phase):
@@ -162,7 +157,7 @@ def _runtime_proof(namespace=None):
         "role_manifest_sha256": role.sha(root / "manifest.json"),
         "role_seal_sha256": role.sha(root / "seal.json"),
         "physical_audit": physical,
-        "active_namespace_sha256": _digest(expected),
+        "active_namespace_sha256": canonical_json_sha256(expected),
         "torch": torch.__version__,
         "transformers": transformers.__version__,
     }
@@ -232,7 +227,7 @@ def _batch_digest(batch):
             "dtype": str(value.dtype),
             "sha256": hashlib.sha256(memoryview(value.reshape(-1).view(torch.uint8).numpy())).hexdigest(),
         }
-    return _digest(records)
+    return canonical_json_sha256(records)
 
 
 def _freeze_batches(batches, limits, cfg, raw):
@@ -432,7 +427,7 @@ def calibrate_target(source, batches, *, limits, admit_phase):
         config = scoped_local_hessian_config(plan, mtq.NVFP4_W4A4_WEIGHT_LOCAL_HESSIAN_CFG)
         # ModelOpt block maps mix integer axes with named attributes. Its public
         # schema owns JSON conversion; finish bookkeeping before loading weights.
-        recipe_sha256 = _digest(mtq.QuantizeConfig(**config).model_dump(mode="json"))
+        recipe_sha256 = canonical_json_sha256(mtq.QuantizeConfig(**config).model_dump(mode="json"))
         _recheck_source(root, files)
         owner.model = _load_native(root)
         native = _native_inventory(owner.model, cfg, inventory, "cpu")
@@ -487,7 +482,7 @@ def calibrate_target(source, batches, *, limits, admit_phase):
             "source_file_hashes": files,
             "source_identity_scope": "actual file hashes/read-only snapshot/native-library load; NOT consumed-byte hashes",
             "data_scope": "text-only; no multimodal calibration quality claim",
-            "data_sha256": _digest(digests),
+            "data_sha256": canonical_json_sha256(digests),
             "batch_sha256": digests,
             "dataset_memory": dataset_memory,
             "runtime": runtime,

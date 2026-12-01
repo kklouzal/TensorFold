@@ -1,4 +1,4 @@
-"""Bounded OpenAI benchmark response contracts, using only the standard library.
+"""OpenAI benchmark request and bounded response contracts from the standard library.
 
 SSE data is dispatched at blank lines, including CR/LF/CRLF and multiline data.
 The response and each line/event are bounded before materialization. Responses
@@ -9,10 +9,32 @@ from dataclasses import dataclass
 import json
 import math
 import sys
+import urllib.request
 
 MAX_RESPONSE_BYTES = 16 << 20
 MAX_LINE_BYTES = 65536
 READ_BYTES = 4096
+
+
+def benchmark_completion_request(base, model, item, tokens, temperature, seed, *, draft=True):
+    """Build the shared raw or chat request used by the two OpenAI benchmarks."""
+    body = {"model": model, "max_tokens": tokens, "temperature": temperature, "stream": True,
+            "stream_options": {"include_usage": True}, "ignore_eos": True}
+    if seed is not None:
+        body["seed"] = seed
+    if not draft:
+        body["draft"] = False
+    if temperature > 0:
+        body.update(top_k=20, top_p=0.95)
+    if item["kind"] == "chat":
+        url = base + "/v1/chat/completions"
+        body["messages"] = [{"role": "user", "content": item["prompt"]}]
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    else:
+        url = base + "/v1/completions"
+        body["prompt"] = item["prompt"]
+    return urllib.request.Request(url, data=json.dumps(body).encode(),
+                                  headers={"Content-Type": "application/json"})
 
 
 @dataclass(frozen=True)

@@ -40,3 +40,21 @@ def changed(seen: dict[tuple[str, str], set]) -> str:
     """The kernels called with more than one signature, for an assertion message ("" when none)."""
 
     return "; ".join(f"{name} {tmpl}: {sorted(sigs)}" for (name, tmpl), sigs in seen.items() if len(sigs) > 1)
+
+
+def record_input_sizes(monkeypatch) -> dict[str, list[list[int]]]:
+    """Record actual input sizes for each call, grouped by kernel name."""
+    seen: dict[str, list[list[int]]] = {}
+    real = mx.fast.metal_kernel
+
+    def recording(**spec):
+        kernel = real(**spec)
+
+        def call(*, inputs, **kwargs):
+            seen.setdefault(spec["name"], []).append([int(a.size) for a in inputs])
+            return kernel(inputs=inputs, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(mx.fast, "metal_kernel", recording)
+    return seen

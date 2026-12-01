@@ -33,6 +33,7 @@ bench = load("campaign_bench")
 gates = load("campaign_gates")
 kl = load("campaign_kl")
 trace = load("campaign_trace")
+progress = sys.modules[bench.HotGate.__module__]
 
 
 def test_eviction_preparation_displaces_a_reused_prefix_under_actual_cache_policy(monkeypatch):
@@ -718,7 +719,7 @@ def test_hot_gate_holds_each_new_prompt_until_the_host_is_cool(tmp_path, monkeyp
                                               "--profile", str(tmp_path / "profile.json"),
                                               "--prompts", str(tmp_path / "prompts.json"), "--hot-flag", str(flag),
                                               "--gate-prompts", "short-code-nothink", "--max-tokens", "6"])
-            monkeypatch.setattr(gates.HotGate, "max_s", 1.0)         # gates' own campaign_bench import
+            assert gates.HotGate is bench.HotGate
             assert gates.main() == 4                                 # never a prompt into a hot host
             assert "stayed hot" in json.loads(out.read_text())["error"]
     finally:
@@ -736,12 +737,13 @@ def test_hot_gate_read_failure_still_obeys_its_deadline(tmp_path, monkeypatch):
         sleeps.append(seconds)
         now[0] += seconds
 
-    def unreadable(path, *args, **kwargs):
+    def unreadable(path, mode, **kwargs):
+        assert path == flag and mode == "r"
         raise PermissionError("hot-state file is unreadable")
 
-    monkeypatch.setattr(bench, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    monkeypatch.setattr(progress, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
     monkeypatch.setattr(bench.Progress, "update", lambda phase: phases.append(phase))
-    monkeypatch.setattr(Path, "read_text", unreadable)
+    monkeypatch.setattr(progress, "opened_file", unreadable)
     monkeypatch.setattr(bench.HotGate, "max_s", 2.5)
     monkeypatch.setattr(bench.HotGate, "path", flag)
     with pytest.raises(RuntimeError, match="hot-state reason unreadable: PermissionError.*no new prompt"):
@@ -770,12 +772,13 @@ def test_hot_gate_deadline_disappearance_is_one_cool_observation(tmp_path, monke
     flag.write_text("host hot")
     reads = []
 
-    def disappeared(path, *args, **kwargs):
+    def disappeared(path, mode, **kwargs):
+        assert path == flag and mode == "r"
         reads.append(path)
         assert len(reads) == 1                        # no retry beyond the deadline if the flag reappears
         raise FileNotFoundError("flag disappeared while its reason was read")
 
-    monkeypatch.setattr(Path, "read_text", disappeared)
+    monkeypatch.setattr(progress, "opened_file", disappeared)
     monkeypatch.setattr(bench.HotGate, "path", flag)
     monkeypatch.setattr(bench.HotGate, "max_s", 0.0)
     assert bench.HotGate.wait() >= 0.0 and reads == [flag]

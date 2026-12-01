@@ -281,24 +281,19 @@ def main(argv=None):
     args = parser.parse_args(argv)
     spec, regions = load_inputs(args.inputs, args.inputs_sha256)
     out = core.Evidence(args.out)
-    result, primary, errors = {'schema': 'tensorfold.gemma-regional-timing-result-v1', 'passed': False,
+    result = {'schema': 'tensorfold.gemma-regional-timing-result-v1', 'passed': False,
         'input_sha256': args.inputs_sha256, 'historical_runner_sha256': HISTORICAL_RUNNER_SHA,
         'arm': args.arm, 'endpoint': args.base_url, 'cells': [],
         'tool_sha256': hashlib.sha256(core.read_bound(Path(__file__), core.CAP)).hexdigest(),
         'traversals': 2, 'primary_cells': 36, 'additional_chat_seed_requests': 12, 'one_token_probes': 36,
         'comparison': 'B->A2 same-input cells only; A1 unchangedcore evidence carried externally',
-        'P3_acceptance': False, 'scope': 'raw per-region observations; no thresholds, equivalence or promotion'}, None, [None]
-    try:
+        'P3_acceptance': False, 'scope': 'raw per-region observations; no thresholds, equivalence or promotion'}
+
+    def execute():
         run(core.Client(args.base_url, out, args.arm), spec, regions, rows=result['cells'])
         result['distributions'] = distributions(result['cells'])
-        result['passed'] = True
-    except BaseException as error:
-        primary = error
-    try:
-        out.save('result.json', result)
-    except BaseException as error:
-        errors[0] = error
-    core.finish_errors(primary, errors)
+
+    core.publish_run(out, result, execute)
     return 0
 
 

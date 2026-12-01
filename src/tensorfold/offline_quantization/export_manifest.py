@@ -22,6 +22,8 @@ from tensorfold.tensor_file import (
     read_header_stream,
 )
 
+from .provenance import canonical_json_bytes
+
 MANIFEST_FILE = 'tensorfold_quantization_manifest.json'
 CHUNK_BYTES = 64 << 20
 _STANDARD_METADATA = (
@@ -51,7 +53,7 @@ def _provenance(value):
     if not isinstance(value, dict):
         raise ValueError('export provenance must be a JSON object')
     try:
-        encoded = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+        encoded = canonical_json_bytes(value)
     except (TypeError, ValueError, RecursionError) as error:
         raise ValueError('export provenance must be finite bounded JSON metadata') from error
     if len(encoded) > MAX_HEADER_BYTES:

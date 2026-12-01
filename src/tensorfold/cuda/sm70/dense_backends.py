@@ -32,7 +32,7 @@ def extension():
     from tensorfold.cuda import build
     from .provider import _native
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     headers = selected_headers()
     if headers is None:
@@ -42,8 +42,7 @@ def extension():
     included = [root / 'dense_backends.cuh', root / 'prefill_dense_contracts.cuh']
     identity = hashlib.sha256(_native().__name__.encode())
     identity.update(headers.headers_sha256.encode())
-    for path in [*sources, *included]:
-        identity.update(path.name.encode() + b'\0' + path.read_bytes())
+    update_source_digest(identity, [*sources, *included])
     return build.load('tf_sm70_dense_' + identity.hexdigest()[:20],
                       stage_sources(sources, headers=included), need=(7, 0),
                       extra_cflags=['-O3'], extra_cuda_cflags=['-O3'],

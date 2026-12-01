@@ -40,9 +40,9 @@ def extension():
     root = Path(__file__).parent
     sources = [root / "routing_bindings.cpp", root / "routing.cu"]
     identity = hashlib.sha256(prepared.__name__.encode())
-    for source in [*sources, root.parent / "kernels/tensor_contracts.cuh"]:
-        identity.update(source.name.encode() + b"\0" + source.read_bytes())
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
+
+    update_source_digest(identity, [*sources, root.parent / "kernels/tensor_contracts.cuh"])
 
     sources = stage_sources(sources, headers=[root.parent / "kernels/tensor_contracts.cuh"])
     return build.load("tf_sm70_routing_" + identity.hexdigest()[:20], [str(p) for p in sources], need=(7, 0),

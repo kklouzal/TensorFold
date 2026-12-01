@@ -2,8 +2,9 @@
 
 import copy
 import gc
-import weakref
+import hashlib
 import json
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -51,7 +52,7 @@ def plan():
     return {
         "schema": "tensorfold.offline-quantization-plan",
         "schema_version": 1,
-        "role": "synthetic-unit-fixture",
+        "role": "synthetic-unit-fixture-é",
         "recipe": {
             "name": NVFP4_RECIPE,
             "numerics": "W4A4",
@@ -115,11 +116,14 @@ def test_two_phase_scope_zero_weight_blocks_bf16_activation_and_bounded_json_rec
     receipt = gate.verify(model)
     hooks_removed(model)
     assert receipt["selected_projections"] == 2 and receipt["retained_activations"] is False
+    assert receipt["role"] == "synthetic-unit-fixture-é"
     assert [p["phase"] for p in receipt["passes"]] == ["max", "hessian"]
     assert receipt["statistics"]["a"]["weight_block_amax"]["minimum"] == 0
     assert receipt["statistics"]["a"]["activation_global_amax"]["dtype"] == "torch.bfloat16"
     assert receipt["statistics"]["a"]["hessian"]["minimum"] == -1
-    assert receipt["sha256"] == coverage._digest({k: v for k, v in receipt.items() if k != "sha256"})
+    body = {key: value for key, value in receipt.items() if key != "sha256"}
+    canonical = json.dumps(body, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    assert receipt["sha256"] == hashlib.sha256(canonical.encode("ascii")).hexdigest()
     assert json.loads(json.dumps(receipt)) == receipt
     assert gate._current is None and not gate._flags and not gate._handles
 
