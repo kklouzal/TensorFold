@@ -26,6 +26,7 @@ import torch
 from tensorfold.checkpoint_metadata import read_config
 from tensorfold.cleanup import rollback
 from tensorfold.cuda.capacity import _meminfo, headers, itemsize
+from tensorfold.file_io import file_stamp
 from tensorfold.tensor_file import checkpoint_path, _regular_stream, MAX_HEADER_BYTES
 from tensorfold.families.gemma4.cuda.e2b_metadata import E2BConfig
 from tensorfold.families.gemma4.dense_tensor_contract import text_tensor_contract
@@ -179,12 +180,9 @@ def _source_snapshot(root):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
             after = os.fstat(stream.fileno())
 
-        def identity(info):
-            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-        if identity(before) != identity(after):
+        if file_stamp(before) != file_stamp(after):
             raise ValueError("source changed during actual file hashing")
-        records[name] = {"sha256": digest, "identity": identity(after)}
+        records[name] = {"sha256": digest, "identity": file_stamp(after)}
     return cfg, inventory, records
 
 
@@ -197,7 +195,7 @@ def _recheck_source(root, records):
         if not os.statvfs(path).f_flag & os.ST_RDONLY:
             raise ValueError("calibration source is no longer read-only")
         info = path.stat()
-        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != record["identity"]:
+        if file_stamp(info) != record["identity"]:
             raise ValueError("immutable source namespace/file identity changed")
 
 

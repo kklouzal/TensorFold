@@ -7,30 +7,41 @@ import socket
 from tensorfold.server.http import make_handler
 
 
-def post(app, body, path="/v1/chat/completions"):
+def json_post_request(path, body):
     payload = json.dumps(body).encode()
-    incoming = (f"POST {path} HTTP/1.0\r\nContent-Type: application/json\r\n"
-                f"Content-Length: {len(payload)}\r\n\r\n").encode() + payload
+    return (f"POST {path} HTTP/1.0\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(payload)}\r\n\r\n").encode() + payload
 
-    class Connection:
-        def __init__(self):
-            self.output = bytearray()
 
-        def makefile(self, *args):
-            return BytesIO(incoming)
+class MemoryConnection:
+    def __init__(self, incoming):
+        self._incoming = incoming
+        self.output = bytearray()
 
-        def sendall(self, data):
-            self.output.extend(data)
+    def makefile(self, *args):
+        return BytesIO(self._incoming)
 
-        def fileno(self):
-            return connected.fileno()
+    def sendall(self, data):
+        self.output.extend(data)
 
-        def recv(self, *args):
-            return connected.recv(*args)
 
-    connection = Connection()
+class SocketConnection(MemoryConnection):
+    def __init__(self, incoming, connected):
+        super().__init__(incoming)
+        self._connected = connected
+
+    def fileno(self):
+        return self._connected.fileno()
+
+    def recv(self, *args):
+        return self._connected.recv(*args)
+
+
+def post(app, body, path="/v1/chat/completions"):
+    incoming = json_post_request(path, body)
     connected, peer = socket.socketpair()
     try:
+        connection = SocketConnection(incoming, connected)
         make_handler(app)(connection, ("127.0.0.1", 0), None)
     finally:
         connected.close()

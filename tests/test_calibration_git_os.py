@@ -1,15 +1,14 @@
 """OS-addon boundaries; no package manager installation or native build runs."""
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
 
 import pytest
 
-spec = importlib.util.spec_from_file_location("git_os_control",
-    Path(__file__).resolve().parents[1] / "deploy/gb10/calibration/git_os.py")
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+from tests.source_module_fixture import load_source_module
+
+SOURCE = Path(__file__).resolve().parents[1] / "deploy/gb10/calibration/git_os.py"
+module = load_source_module("git_os_control", SOURCE)
 
 
 def test_plan_reads_actual_tab_protocol_and_keeps_control_metadata(tmp_path, monkeypatch):

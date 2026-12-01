@@ -285,12 +285,6 @@ def _inputs(engine):
     def remember(kind, hidden):
         if kind not in captured or hidden.shape[0] > captured[kind].shape[0]:
             captured[kind] = hidden.detach().clone()
-    def observe(kind, call):
-        def observed(hidden):
-            if not torch.cuda.is_current_stream_capturing():
-                remember(kind, hidden)
-            return call(hidden)
-        return observed
     def observed_graph(*args, **kwargs):
         result = graph(*args, **kwargs)
         remember("target", result.hidden)
@@ -299,8 +293,8 @@ def _inputs(engine):
     primary, errors = None, []
     try:
         try:
-            engine.target.project_logits = observe("target", target)
-            engine.head.project_logits = observe("dflash", draft)
+            engine.target.project_logits = head_bench._observe_eager_logits(torch, remember, "target", target)
+            engine.head.project_logits = head_bench._observe_eager_logits(torch, remember, "dflash", draft)
             engine.graphs.forward = observed_graph
             yield captured, state
         except BaseException as error:  # noqa: BLE001 - restore every borrowed method before propagation

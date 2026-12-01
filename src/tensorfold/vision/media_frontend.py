@@ -18,7 +18,7 @@ import threading
 import time
 
 from tensorfold.cuda.expert_launch import supervise
-from tensorfold.cleanup import finish, raise_failures, rollback
+from tensorfold.cleanup import finish, raise_failures, rollback, rollback_on_exit
 from .images_http import ImageInputError
 from .replay import MediaBusy, MediaEnvelope, MediaProbe, ReplayStore, check_cancelled
 
@@ -100,10 +100,7 @@ class PixelUnitBorrow:
     def __enter__(self):
         return self
 
-    def __exit__(self, kind, error, traceback):
-        if error is not None:
-            rollback(self, error, self.close)
-        self.close()
+    __exit__ = rollback_on_exit
 
 
 class PixelUnitLease:
@@ -157,10 +154,7 @@ class PixelUnitLease:
     def __enter__(self):
         return self
 
-    def __exit__(self, kind, error, traceback):
-        if error is not None:
-            rollback(self, error, self.close)
-        self.close()
+    __exit__ = rollback_on_exit
 
 
 class MediaExecutor:

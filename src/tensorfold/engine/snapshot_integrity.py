@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 
+from tensorfold.file_io import file_stamp
 from tensorfold.tensor_file import read_header_stream
 from tensorfold.engine.snapshot_stream import SnapshotStreams
 
@@ -151,10 +152,6 @@ def prepare_digest(stream, sizes, *, label):
     return DigestPlan(expected, 8 + location)
 
 
-def _identity(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
 def _owned_digest(path, *, sizes, max_bytes, seal):
     if type(max_bytes) is not int or max_bytes < 8:
         raise ValueError("explicit snapshot integrity byte budget required")
@@ -176,7 +173,7 @@ def _owned_digest(path, *, sizes, max_bytes, seal):
                 raise ValueError("snapshot shortened during integrity read")
             plan.update(digest, chunk, position)
             position += len(chunk)
-        if stream.read(1) or _identity(os.fstat(stream.fileno())) != _identity(before):
+        if stream.read(1) or file_stamp(os.fstat(stream.fileno())) != file_stamp(before):
             raise ValueError("snapshot changed during integrity read")
         if seal:
             stream.seek(plan.offset)
@@ -186,9 +183,9 @@ def _owned_digest(path, *, sizes, max_bytes, seal):
         else:
             plan.validate(digest)
         after = os.fstat(stream.fileno())
-        if _identity(Path(path).stat(follow_symlinks=False)) != _identity(after):
+        if file_stamp(Path(path).stat(follow_symlinks=False)) != file_stamp(after):
             raise ValueError("snapshot integrity path changed during operation")
-        return _identity(after), digest.hexdigest()
+        return file_stamp(after), digest.hexdigest()
     except BaseException as error:
         primary = error
         raise

@@ -19,7 +19,7 @@ import threading
 import time
 from typing import Callable
 
-from tensorfold.cleanup import raise_failures, rollback
+from tensorfold.cleanup import raise_failures, rollback, rollback_on_exit
 from .images import ImageSource, _check_source
 from .images_http import ImageInputError
 
@@ -267,10 +267,7 @@ class ReplayBorrow:
     def __enter__(self):
         return self
 
-    def __exit__(self, kind, error, traceback):
-        if error is not None:
-            rollback(self, error, self.close)
-        self.close()
+    __exit__ = rollback_on_exit
 
 
 class ReplayLease:
@@ -332,10 +329,7 @@ class ReplayLease:
     def __enter__(self):
         return self
 
-    def __exit__(self, kind, error, traceback):
-        if error is not None:
-            rollback(self, error, self.close)
-        self.close()
+    __exit__ = rollback_on_exit
 
 
 class ReplayStore:

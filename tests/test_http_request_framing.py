@@ -18,6 +18,7 @@ from tensorfold.server.errors import RequestError
 from tensorfold.server.http import Server
 from tensorfold.server.http import make_handler as generic
 from tests.cli_server_fixture import prepared_chat_template
+from tests.http_fakes import SocketConnection
 
 
 def handler(fields, payload=b''):
@@ -31,22 +32,7 @@ def exchange(factory, first, *, decisions=True):
     incoming = first + b'GET /v1/models HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n'
     connected, peer = socket.socketpair()
 
-    class Connection:
-        def __init__(self):
-            self.output = bytearray()
-
-        def makefile(self, *args):
-            return BytesIO(incoming)
-
-        def sendall(self, data):
-            self.output.extend(data)
-
-        def fileno(self):
-            return connected.fileno()
-
-        def recv(self, *args):
-            return connected.recv(*args)
-
+    class Connection(SocketConnection):
         def gettimeout(self):
             return connected.gettimeout()
 
@@ -78,7 +64,7 @@ def exchange(factory, first, *, decisions=True):
 
             return PreparedRequest([1, 2, 3], 1, [], False, None)
 
-    connection = Connection()
+    connection = Connection(incoming, connected)
     try:
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(StringIO()):
             app = App()

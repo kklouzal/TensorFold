@@ -28,6 +28,7 @@ from gb10_io import (
     _raise_cleanup,
     archive,
     borrowed_stream,
+    digest,
     new_file,
     owned_descriptor,
     read_text,
@@ -59,10 +60,6 @@ def build_input_identity(source):
             "source_archive_sha256": source["archive_sha256"],
             "named_contexts": {name: contexts[name]["context_uid"] for name in sorted(contexts)}}
     return digest(body)
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def publish_document(path, value):

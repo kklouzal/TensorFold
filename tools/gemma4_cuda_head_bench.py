@@ -101,6 +101,15 @@ def _run(engine, prompt, tokens, sampling, draft, *, stop_eos=True):
                     "decode_tps": (len(output) - 1) / stats["decode_s"] if stats["decode_s"] else None}
 
 
+def _observe_eager_logits(torch, remember, kind, call):
+    def observed(hidden):
+        # Capture only production kernels. Graph results are observed separately.
+        if not torch.cuda.is_current_stream_capturing():
+            remember(kind, hidden)
+        return call(hidden)
+    return observed
+
+
 def _capture(engine, prompt, tokens, sampling, *, stop_eos=True, terminal_on_failure=False):
     """Clone eager/head and graph-returned head inputs only during warmup."""
     import torch
@@ -127,15 +136,6 @@ def _capture(engine, prompt, tokens, sampling, *, stop_eos=True, terminal_on_fai
             captured[kind] = pending
             pending = None
 
-    def observer(kind, call):
-        def observed(hidden):
-            # A first-use graph capture must contain only production kernels.
-            # Its returned hidden buffer is observed after capture/replay below.
-            if not torch.cuda.is_current_stream_capturing():
-                remember(kind, hidden)
-            return call(hidden)
-        return observed
-
     def observed_graph(*args, **kwargs):
         nonlocal graph_calls
         result = graph_call(*args, **kwargs)
@@ -147,8 +147,8 @@ def _capture(engine, prompt, tokens, sampling, *, stop_eos=True, terminal_on_fai
     native_cause = native_context = None
     try:
         try:
-            engine.target.project_logits = observer("target", target_call)
-            engine.head.project_logits = observer("dflash", draft_call)
+            engine.target.project_logits = _observe_eager_logits(torch, remember, "target", target_call)
+            engine.head.project_logits = _observe_eager_logits(torch, remember, "dflash", draft_call)
             engine.graphs.forward = observed_graph
             options = {} if stop_eos else {"stop_eos": False}
             serial, serial_stats = _run(engine, prompt, tokens, sampling, False, **options)

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-import importlib.util
 import io
 import os
 from pathlib import Path
@@ -13,15 +12,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from tests.source_module_fixture import load_source_module
+else:
+    from source_module_fixture import load_source_module
+
 REPO = Path(__file__).resolve().parents[1]
-
-
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
 
 source = REPO / 'src/tensorfold/families/qwen4_exp/draft_head.py'
 source_tree = ast.parse(source.read_bytes())
@@ -39,7 +35,7 @@ candidate.VOCAB_FILE = REPO / 'src/tensorfold/families/qwen4_exp/cuda/draft_voca
 wrapper_tree = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0),
                                 wrapper], type_ignores=[])
 exec(compile(ast.fix_missing_locations(wrapper_tree), str(source), 'exec'), candidate.__dict__)
-core = load('_draft_id_python_streams', REPO / 'src/tensorfold/file_io.py')
+core = load_source_module('_draft_id_python_streams', REPO / 'src/tensorfold/file_io.py')
 
 
 class Slot:

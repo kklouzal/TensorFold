@@ -1,5 +1,5 @@
 """Owned wheel-producer boundaries; the upstream backend itself is not tested."""
-import importlib.util
+import importlib
 import json
 from pathlib import Path
 import sys
@@ -8,22 +8,19 @@ import zipfile
 
 import pytest
 
+from tests.source_module_fixture import load_source_module
+
 TOOLS = Path(__file__).resolve().parents[1] / "deploy/gb10/calibration"
 
 
 @pytest.fixture
 def producer(monkeypatch):
-    def load(name, path):
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    role = load("build_test_role", TOOLS / "role.py")
+    role = load_source_module("build_test_role", TOOLS / "role.py")
     monkeypatch.setitem(sys.modules, "role", role)
-    preflight = load("build_test_preflight", TOOLS / "wheel_preflight.py")
+    preflight = load_source_module("build_test_preflight", TOOLS / "wheel_preflight.py")
     monkeypatch.setattr(preflight, "verify_git_role", lambda: None)
     monkeypatch.setitem(sys.modules, "wheel_preflight", preflight)
-    consumer = load("build_test_consumer", TOOLS / "build_wheel.py")
+    consumer = load_source_module("build_test_consumer", TOOLS / "build_wheel.py")
     # Mock the public backend object, not an alternate production build path.
     consumer.backend = importlib.import_module("setuptools.build_meta")
     return consumer

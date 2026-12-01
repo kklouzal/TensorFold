@@ -1,5 +1,4 @@
 """Cheap prerequisite failures must precede backend imports and source writes."""
-import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -7,10 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.source_module_fixture import load_source_module
+
 SOURCE = Path(__file__).resolve().parents[1] / "deploy/gb10/calibration/wheel_preflight.py"
-spec = importlib.util.spec_from_file_location("wheel_preflight_control", SOURCE)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+module = load_source_module("wheel_preflight_control", SOURCE)
 
 
 def inputs(tmp_path, monkeypatch):

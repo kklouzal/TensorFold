@@ -19,6 +19,7 @@ import stat
 import time
 
 from tensorfold.cleanup import raise_failures
+from tensorfold.file_io import file_stamp
 
 PROFILE_ENV = 'TENSORFOLD_SM70_TRITON_PROFILE'
 PROFILE32 = 'sm70-triton32-v1'
@@ -134,9 +135,7 @@ def _mapped_code_identity(function, root, prefix):
                         raise ValueError('Triton driver helper mapping differs from its persistent inode')
                     mappings.append(fields[1])
         after, current = os.fstat(fd), resolved.stat()
-        def identity(info):
-            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        if (identity(before) != identity(after) or identity(before) != identity(current)
+        if (file_stamp(before) != file_stamp(after) or file_stamp(before) != file_stamp(current)
                 or not any('x' in permissions for permissions in mappings)):
             raise ValueError('Triton driver helper changed or lacks its executable mapping')
         result = {'path': str(resolved), 'bytes': before.st_size, 'sha256': digest.hexdigest()}

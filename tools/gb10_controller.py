@@ -25,7 +25,7 @@ from pathlib import Path
 # Canonical tools and hash-bound packet consumers provide this same shared IO
 # module and exact project-owned cleanup source. No installed model is imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gb10_io import opened_file, owned_descriptor, raise_failures
+from gb10_io import digest, opened_file, owned_descriptor, raise_failures
 
 EVIDENCE = Path('/home/kklouzal/tf-campaign/experiments/performance-resume-20261021')
 TOOLS = Path('/home/kklouzal/tf-campaign/bin')
@@ -50,10 +50,6 @@ def raise_transaction_failures(message, *values):
         if value is not None and not any(value is prior for prior in failures):
             failures.append(value)
     raise BaseExceptionGroup(message, failures) from None
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def file_hash(path):

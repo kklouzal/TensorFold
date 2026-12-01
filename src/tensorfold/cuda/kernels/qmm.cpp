@@ -1,5 +1,6 @@
 #include <torch/extension.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <c10/macros/Macros.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <algorithm>
 #include <limits>
@@ -15,6 +16,26 @@ static void check_dimensions(const at::Tensor& x, int64_t n) {
                 x.size(1) >= 1 && x.size(1) <= maximum && n >= 1 && n <= maximum - 127,
                 "positive M, K and n must fit the kernel's signed-int dimensions and 128-row/column padding");
     TORCH_CHECK(x.size(0) == 1 || x.stride(0) <= maximum, "x row stride exceeds signed-int addressing");
+}
+
+// Keep the shared guards at the launch site even in an unoptimized host JIT build.
+static C10_ALWAYS_INLINE void check_bf16_input(const at::Tensor& x, int64_t n) {
+    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kBFloat16 && x.dim() == 2 && x.size(0) >= 1 &&
+                x.stride(1) == 1 && x.stride(0) >= x.size(1), "x: (M, K) bf16 with contiguous rows");
+    TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 && (x.size(0) == 1 || x.stride(0) % 8 == 0),
+                "x rows must start on 16-byte boundaries");
+    check_dimensions(x, n);
+}
+
+static C10_ALWAYS_INLINE void check_fp8_input(const at::Tensor& x8, int64_t n) {
+    TORCH_CHECK(x8.is_cuda() && x8.scalar_type() == at::kByte && x8.dim() == 2 && x8.is_contiguous() &&
+                x8.size(0) >= 1, "x8: (M, K) e4m3 bytes, contiguous");
+    check_dimensions(x8, n);
+}
+
+static C10_ALWAYS_INLINE void check_output(const at::Tensor& out, int64_t m, int64_t n, bool f32) {
+    TORCH_CHECK(out.is_cuda() && out.is_contiguous() && out.size(0) == m && out.size(1) == n &&
+                out.scalar_type() == (f32 ? at::kFloat : at::kBFloat16), "out: (M, n)");
 }
 
 static void check_devices(const at::Tensor& x, std::initializer_list<const at::Tensor*> tensors) {
@@ -71,11 +92,7 @@ void qmm(const at::Tensor& x, const at::Tensor& xs, const at::Tensor& w, const a
     const auto block = tensorfold::qmm_lane_tile(static_cast<int>(tile));
     TORCH_CHECK(block.groups == 0 || block.groups == gs, "lane matmul block ", tile, " takes groups of ", block.groups);
     const int64_t bm = block.rows, bn = block.columns;
-    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kBFloat16 && x.dim() == 2 && x.size(0) >= 1 &&
-                x.stride(1) == 1 && x.stride(0) >= x.size(1), "x: (M, K) bf16 with contiguous rows");
-    TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 && (x.size(0) == 1 || x.stride(0) % 8 == 0),
-                "x rows must start on 16-byte boundaries");
-    check_dimensions(x, n);
+    check_bf16_input(x, n);
     check_devices(x, {&xs, &w, &scales, &biases, &out});
     const int64_t m = x.size(0), k = x.size(1), kg = k / gs, npad = (n + 127) / 128 * 128;
     TORCH_CHECK(k % gs == 0 && sk >= 1 && sk <= kg && kg % sk == 0, "K splits into whole groups a slice");
@@ -88,8 +105,7 @@ void qmm(const at::Tensor& x, const at::Tensor& xs, const at::Tensor& w, const a
                 biases.stride(0) == scales.stride(0) && scales.scalar_type() == at::kBFloat16 &&
                 biases.scalar_type() == at::kBFloat16 && scales.size(0) == kg && scales.size(1) == npad &&
                 biases.sizes() == scales.sizes(), "scales and biases: (K / gs, n padded to 128) bf16, rows may be strided");
-    TORCH_CHECK(out.is_cuda() && out.is_contiguous() && out.size(0) == m && out.size(1) == n &&
-                out.scalar_type() == (f32 ? at::kFloat : at::kBFloat16), "out: (M, n)");
+    check_output(out, m, n, f32);
     check_packed_alignment(w, scales, biases);
     c10::cuda::CUDAGuard guard(x.device());
     const auto* properties = at::cuda::getDeviceProperties(x.get_device());
@@ -131,11 +147,7 @@ void qmm_group(const at::Tensor& x, const at::Tensor& xs, const std::vector<at::
     TORCH_CHECK(parts >= 1 && parts <= 4 && scales.size() == parts && biases.size() == parts && outs.size() == parts &&
                 ns.size() == parts && sks.size() == parts, "one to four parts, each with weights, scales, biases, out");
     TORCH_CHECK(tile >= 0 && tile <= 12, "tile 0-12");
-    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kBFloat16 && x.dim() == 2 && x.size(0) >= 1 &&
-                x.stride(1) == 1 && x.stride(0) >= x.size(1), "x: (M, K) bf16 with contiguous rows");
-    TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 && (x.size(0) == 1 || x.stride(0) % 8 == 0),
-                "x rows must start on 16-byte boundaries");
-    check_dimensions(x, ns[0]);
+    check_bf16_input(x, ns[0]);
     const int64_t m = x.size(0), k = x.size(1), kg = k / 64;
     const auto* properties = at::cuda::getDeviceProperties(x.get_device());
     TORCH_CHECK(properties->major == 12, "grouped QMM requires an sm_12x CUDA device");
@@ -163,8 +175,7 @@ void qmm_group(const at::Tensor& x, const at::Tensor& xs, const std::vector<at::
                     biases[i].stride(0) == scales[i].stride(0) && scales[i].scalar_type() == at::kBFloat16 &&
                     biases[i].scalar_type() == at::kBFloat16 && scales[i].size(0) == kg && scales[i].size(1) == npad &&
                     biases[i].sizes() == scales[i].sizes(), "scales and biases: (K / 64, n padded to 128) bf16");
-        TORCH_CHECK(outs[i].is_cuda() && outs[i].is_contiguous() && outs[i].size(0) == m && outs[i].size(1) == n &&
-                    outs[i].scalar_type() == (f32 ? at::kFloat : at::kBFloat16), "out: (M, n)");
+        check_output(outs[i], m, n, f32);
         check_packed_alignment(ws[i], scales[i], biases[i]);
         if (!f32 && n % 2 == 0 && geometry.pairs)
             check_alignment(outs[i], 4, "paired bf16 grouped output stores require 4-byte alignment");
@@ -190,11 +201,7 @@ void qmm_prefill(const at::Tensor& x, const at::Tensor& w, const at::Tensor& sca
                  at::Tensor& out, int64_t n, int64_t gs, bool f32, int64_t tile) {
     TORCH_CHECK(gs == 32 || gs == 64, "groups of 32 or 64");
     TORCH_CHECK(tile >= 0 && tile <= 11, "tile 0-11");
-    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kBFloat16 && x.dim() == 2 && x.size(0) >= 1 &&
-                x.stride(1) == 1 && x.stride(0) >= x.size(1), "x: (M, K) bf16 with contiguous rows");
-    TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 && (x.size(0) == 1 || x.stride(0) % 8 == 0),
-                "x rows must start on 16-byte boundaries");
-    check_dimensions(x, n);
+    check_bf16_input(x, n);
     const auto geometry = tensorfold::qmm_prefill_tile(static_cast<int>(tile));
     const int64_t bn = geometry.columns;
     TORCH_CHECK(n <= std::numeric_limits<int>::max() - (bn - 1), "prefill n padding exceeds signed-int column dimensions");
@@ -206,8 +213,7 @@ void qmm_prefill(const at::Tensor& x, const at::Tensor& w, const at::Tensor& sca
     TORCH_CHECK(scales.is_contiguous() && biases.is_contiguous() && scales.scalar_type() == at::kBFloat16 &&
                 biases.scalar_type() == at::kBFloat16 && scales.size(0) == kg && scales.size(1) == npad &&
                 biases.sizes() == scales.sizes(), "scales and biases: (K / gs, n padded to 128) bf16");
-    TORCH_CHECK(out.is_cuda() && out.is_contiguous() && out.size(0) == m && out.size(1) == n &&
-                out.scalar_type() == (f32 ? at::kFloat : at::kBFloat16), "out: (M, n)");
+    check_output(out, m, n, f32);
     check_packed_alignment(w, scales, biases);
     tensorfold::check_grid((m + geometry.rows - 1) / geometry.rows * ((n + bn - 1) / bn), 1,
                           at::cuda::getDeviceProperties(x.get_device()));
@@ -225,9 +231,7 @@ void qmm_prefill8(const at::Tensor& x8, const at::Tensor& xs, const at::Tensor& 
                   int64_t tile) {
     TORCH_CHECK(gs == 32 || gs == 64, "groups of 32 or 64");
     TORCH_CHECK(tile >= 0 && tile <= 2, "tile 0-2");
-    TORCH_CHECK(x8.is_cuda() && x8.scalar_type() == at::kByte && x8.dim() == 2 && x8.is_contiguous() &&
-                x8.size(0) >= 1, "x8: (M, K) e4m3 bytes, contiguous");
-    check_dimensions(x8, n);
+    check_fp8_input(x8, n);
     check_devices(x8, {&xs, &a, &w, &scales, &biases, &out});
     const int64_t m = x8.size(0), k = x8.size(1), kg = k / gs, npad = (n + 127) / 128 * 128;
     TORCH_CHECK(k % gs == 0 && k % 32 == 0, "K splits into whole groups of 32 or 64 inputs");
@@ -239,8 +243,7 @@ void qmm_prefill8(const at::Tensor& x8, const at::Tensor& xs, const at::Tensor& 
     TORCH_CHECK(scales.is_contiguous() && biases.is_contiguous() && scales.scalar_type() == at::kBFloat16 &&
                 biases.scalar_type() == at::kBFloat16 && scales.size(0) == kg && scales.size(1) == npad &&
                 biases.sizes() == scales.sizes(), "scales and biases: (K / gs, n padded to 128) bf16");
-    TORCH_CHECK(out.is_cuda() && out.is_contiguous() && out.size(0) == m && out.size(1) == n &&
-                out.scalar_type() == (f32 ? at::kFloat : at::kBFloat16), "out: (M, n)");
+    check_output(out, m, n, f32);
     check_alignment(x8, 16, "FP8 input requires 16-byte staging alignment");
     check_alignment(w, 16, "packed weight requires 16-byte staging alignment");
     check_alignment(scales, 16, "scales require 16-byte staging alignment");
@@ -260,9 +263,7 @@ void qmm_prefill8w(const at::Tensor& x8, const at::Tensor& a, const at::Tensor& 
     TORCH_CHECK(tile >= 0 && tile <= 2, "tile 0-2");
     TORCH_CHECK(gs == 32 || gs == 64, "groups of 32 or 64 inputs");
     TORCH_CHECK(!l64 || gs == 32, "the 64-input byte order serves groups of 32");
-    TORCH_CHECK(x8.is_cuda() && x8.scalar_type() == at::kByte && x8.dim() == 2 && x8.is_contiguous() &&
-                x8.size(0) >= 1, "x8: (M, K) e4m3 bytes, contiguous");
-    check_dimensions(x8, n);
+    check_fp8_input(x8, n);
     check_devices(x8, {&a, &w8, &scales, &out});
     const int64_t m = x8.size(0), k = x8.size(1);
     TORCH_CHECK(k % 64 == 0 && n % 128 == 0, "K a multiple of 64 and n of 128");
@@ -271,8 +272,7 @@ void qmm_prefill8w(const at::Tensor& x8, const at::Tensor& a, const at::Tensor& 
                 "staged weight: n * K e4m3 bytes");
     TORCH_CHECK(scales.is_cuda() && scales.is_contiguous() && scales.scalar_type() == at::kBFloat16 &&
                 scales.size(0) == k / gs && scales.size(1) == n, "scales: (K / gs, n) bf16");
-    TORCH_CHECK(out.is_cuda() && out.is_contiguous() && out.size(0) == m && out.size(1) == n &&
-                out.scalar_type() == (f32 ? at::kFloat : at::kBFloat16), "out: (M, n)");
+    check_output(out, m, n, f32);
     check_alignment(x8, 16, "FP8 input requires 16-byte staging alignment");
     check_alignment(w8, l64 ? 8 : 16, "FP8 weight must align to its 8/16-byte staging copy");
     check_alignment(scales, 16, "scales require 16-byte staging alignment");

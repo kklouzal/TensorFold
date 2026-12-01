@@ -17,6 +17,7 @@ import secrets
 
 from tensorfold.cleanup import raise_failures
 from tensorfold.cuda.capacity import SIZES
+from tensorfold.file_io import file_stamp
 from tensorfold.tensor_file import (
     MAX_HEADER_BYTES, _metadata_object, _regular_stream, checkpoint_path,
     read_header_stream,
@@ -38,10 +39,6 @@ _STANDARD_METADATA = (
 )
 _PROVENANCE_HASHES = ('source_config_sha256', 'source_bf16_payloads_sha256', 'producer_wheel_sha256',
                       'runtime_sha256', 'recipe_sha256', 'calibration_sha256')
-
-
-def _identity(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _sha(value, name, lengths=(64,)):
@@ -91,14 +88,14 @@ def _input(root, name, observed):
     with _regular_stream(authorized, no_follow=True) as stream:
         before = os.fstat(stream.fileno())
         previous = observed.get(name)
-        if previous is not None and previous != (authorized, _identity(before)):
+        if previous is not None and previous != (authorized, file_stamp(before)):
             raise ValueError(f'{name}: export input changed between validated reads')
         yield stream, before
         after = os.fstat(stream.fileno())
-        if (_identity(before) != _identity(after) or checkpoint_path(root, name) != authorized
-                or _identity(authorized.stat(follow_symlinks=False)) != _identity(before)):
+        if (file_stamp(before) != file_stamp(after) or checkpoint_path(root, name) != authorized
+                or file_stamp(authorized.stat(follow_symlinks=False)) != file_stamp(before)):
             raise ValueError(f'{name}: export input changed during hashing')
-    observed[name] = (authorized, _identity(before))
+    observed[name] = (authorized, file_stamp(before))
 
 
 def _hash_range(stream, count, label):
@@ -140,7 +137,7 @@ def _verify(root, discovery, extra_metadata, observed, root_identity):
     if _discovery(root, extra_metadata) != discovery:
         raise ValueError('export shard/metadata namespace changed')
     for name, (authorized, identity) in observed.items():
-        if checkpoint_path(root, name) != authorized or _identity(authorized.stat(follow_symlinks=False)) != identity:
+        if checkpoint_path(root, name) != authorized or file_stamp(authorized.stat(follow_symlinks=False)) != identity:
             raise ValueError(f'{name}: export input changed after hashing')
 
 

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import math
 from pathlib import Path
 from typing import Any, Callable
 
 from tensorfold.vision.glm_processing import GLMImageProcessor, PreparedGLMVisionPrompt
-from tensorfold.vision.qwen_checkpoint import install_mlx_vision_weights, load_vision_weights, vision_tensors
+from tensorfold.vision.qwen_checkpoint import (
+    install_mlx_vision_weights, load_vision_weights, prepare_mlx_workspace_probe, vision_tensors,
+)
 
 
 @dataclass(frozen=True)
@@ -59,17 +60,7 @@ class GLMVisionFrontend(GLMImageProcessor):
 
     def measure_workspace(self, max_visual_tokens: int = 4096) -> int:
         mx, vision = self.mx, self.config["vision_config"]
-        merge = int(vision["spatial_merge_size"])
-        per_image = max_visual_tokens // 4
-        side = max(1, math.isqrt(per_image)) * merge
-        width = int(vision.get("in_channels", 3)) * int(vision["temporal_patch_size"]) * int(vision["patch_size"]) ** 2
-        pixels = mx.zeros((4 * side * side, width), dtype=self.tower.patch_embed.proj.weight.dtype)
-        grid = mx.array([[1, side, side]] * 4, dtype=mx.int32)
-        mx.eval(pixels)
-        mx.synchronize()
-        mx.clear_cache()
-        base = mx.get_active_memory()
-        mx.reset_peak_memory()
+        pixels, grid, base = prepare_mlx_workspace_probe(self.tower, vision, mx, max_visual_tokens)
         features = self.tower(pixels, grid)
         mx.eval(features)
         peak = int(mx.get_peak_memory()) - int(base)

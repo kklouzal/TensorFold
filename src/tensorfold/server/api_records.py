@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from tensorfold.cleanup import raise_failures, rollback
+from tensorfold.cleanup import raise_failures, rollback, rollback_on_exit
 from tensorfold.file_io import FileStreams
 from tensorfold.server.errors import RequestError
 
@@ -883,10 +883,7 @@ class RecordOperation:
     def __enter__(self):
         return self
 
-    def __exit__(self, kind, error, traceback):
-        if error is not None:
-            rollback(self, error, self.close)
-        self.close()
+    __exit__ = rollback_on_exit
 
 
 class _OutputBudget:

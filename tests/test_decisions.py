@@ -9,7 +9,7 @@ from tensorfold.server.decisions import DecisionError, build_response, prepare, 
 from tensorfold.server.errors import RequestError
 from tensorfold.server.http import make_handler
 from tensorfold.server.scheduler import ChatJob, Scheduler
-from tests.http_fakes import post
+from tests.http_fakes import MemoryConnection, json_post_request, post
 
 
 class _Tokenizer:
@@ -528,23 +528,7 @@ def test_cuda_decision_error_is_400_and_other_failures_are_500():
 
 
 def _cuda_post(factory, app, body, path="/v1/decisions"):
-    from io import BytesIO
-
-    payload = json.dumps(body).encode()
-    incoming = (f"POST {path} HTTP/1.0\r\nContent-Type: application/json\r\n"
-                f"Content-Length: {len(payload)}\r\n\r\n").encode() + payload
-
-    class Connection:
-        def __init__(self):
-            self.output = bytearray()
-
-        def makefile(self, *args):
-            return BytesIO(incoming)
-
-        def sendall(self, data):
-            self.output.extend(data)
-
-    connection = Connection()
+    connection = MemoryConnection(json_post_request(path, body))
     factory(app)(connection, ("127.0.0.1", 0), None)
     headers, response = bytes(connection.output).split(b"\r\n\r\n", 1)
     return int(headers.split()[1]), response.decode()

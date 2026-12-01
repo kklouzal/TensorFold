@@ -93,8 +93,7 @@ def validate_teacher_operation_plan(operation, plan, client, **kwargs):
 
 def operation_assets(value):
     validate_operation(value)
-    return [*legacy.operation_assets(value), value['case_authority'], value['execution_manifest'],
-            *[value['numa'][key] for key in FILES]]
+    return numa._operation_assets(value)
 
 
 def qualifier_argv(operation, client, uuids, output):

@@ -20,6 +20,8 @@ import tempfile
 import time
 from typing import Any, Callable
 
+from tensorfold.file_io import file_stamp
+
 
 @dataclass(frozen=True)
 class SnapshotPayload:
@@ -253,14 +255,11 @@ def _valid_existing(target: Path, validate, reuse_observed=None) -> bool:
         fd = owner.fileno()
         after = os.fstat(fd)
 
-        def identity(s):
-            return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
-
-        if not stat.S_ISREG(after.st_mode) or identity(before) != identity(after):
+        if not stat.S_ISREG(after.st_mode) or file_stamp(before) != file_stamp(after):
             result = False
         else:
             os.utime(fd, None)
-            observed = identity(before), identity(os.fstat(fd))
+            observed = file_stamp(before), file_stamp(os.fstat(fd))
             result = True
     except BaseException as error:
         primary = error
