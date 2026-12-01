@@ -7,6 +7,7 @@ import json
 import math
 import string
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from tensorfold.server.text import render_prompt_ids
@@ -40,6 +41,10 @@ def prepare(tokenizer: Any, body: dict[str, Any], *, context_len: int | None = N
             renderer: Any = None) -> list[PreparedQuestion]:
     """Render every question and check that each answer label is one token."""
 
+    return _prepare_questions(body, partial(_prepare_question, tokenizer, context_len=context_len, renderer=renderer))
+
+
+def _prepare_questions(body, prepare_question):
     _validate_body(body)
     text = _render_text(body.get("input"))
     if not text.strip():
@@ -47,7 +52,7 @@ def prepare(tokenizer: Any, body: dict[str, Any], *, context_len: int | None = N
     prepared = []
     for index, question in enumerate(body["questions"]):
         try:
-            prepared.append(_prepare_question(tokenizer, text, question, context_len=context_len, renderer=renderer))
+            prepared.append(prepare_question(text, question))
         except DecisionError as exc:
             ident = question.get("id") if isinstance(question, dict) else None
             where = repr(ident) if isinstance(ident, str) and ident else f"at position {index}"
@@ -143,19 +148,7 @@ def prompts_for(
 ) -> list[PreparedQuestion]:
     """The same questions as prepare, for a server that renders text and encodes it itself (the CUDA GLM template)."""
 
-    _validate_body(body)
-    text = _render_text(body.get("input"))
-    if not text.strip():
-        raise DecisionError("input must not be blank")
-    prepared = []
-    for index, question in enumerate(body["questions"]):
-        try:
-            prepared.append(_from_text(render, encode, text, question, context_len=context_len))
-        except DecisionError as exc:
-            ident = question.get("id") if isinstance(question, dict) else None
-            where = repr(ident) if isinstance(ident, str) and ident else f"at position {index}"
-            raise DecisionError(f"question {where}: {exc}") from exc
-    return prepared
+    return _prepare_questions(body, partial(_from_text, render, encode, context_len=context_len))
 
 
 def _from_text(

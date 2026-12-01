@@ -123,3 +123,12 @@ def quantization_predicate(config: dict, weights: dict[str, Any]):
         return settings
 
     return predicate
+
+
+def install_mlx_vision_weights(tower, weights, config, mx, nn):
+    """Install a sanitized local payload and realize the MLX vision tower."""
+    if any(name.endswith(".scales") for name in weights):
+        nn.quantize(tower, class_predicate=quantization_predicate(config, weights))
+    tower.load_weights(list(weights.items()), strict=True)
+    tower.eval()
+    mx.eval(tower.parameters())

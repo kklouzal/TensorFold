@@ -61,6 +61,16 @@ def _media_options(app, store):
             "allow_audio": audio_capable(app)}
 
 
+def _materialize_response_input(app, store, body, request, operation):
+    from tensorfold.server.api_record_media import video_capable
+
+    operation.capture_media(app)
+    instructions = ([{"role": "system", "content": body["instructions"]}] if body.get("instructions") else [])
+    request.chat["messages"] = instructions + messages(list(operation.execution_input()),
+                                                       allow_video=video_capable(app), allow_audio=audio_capable(app))
+    store.check_materialized(operation.history, operation.execution_history, operation.added, operation.snapshots, request.chat)
+
+
 # -- store ------------------------------------------------------------------------------------
 
 
@@ -410,7 +420,6 @@ def post(handler: Any, app: Any) -> None:
             # operation and must be paid before its model generation begins.
             owner.cache(store.max_bytes, copying=True)
         durable = getattr(store, "durable_conversations", False)
-        from tensorfold.server.api_record_media import video_capable
         request = translate(body, store, principal=principal, history=[] if durable else None,
                             **_media_options(app, store))
     except RequestError as exc:
@@ -430,12 +439,7 @@ def post(handler: Any, app: Any) -> None:
                                          stored=request.store) if durable else nullcontext()
         with scope as operation:
             if operation is not None:
-                operation.capture_media(app)
-                instructions = ([{"role": "system", "content": body["instructions"]}] if body.get("instructions") else [])
-                request.chat["messages"] = instructions + messages(list(operation.execution_input()),
-                                                                   allow_video=video_capable(app),
-                                                                   allow_audio=audio_capable(app))
-                store.check_materialized(operation.history, operation.execution_history, operation.added, operation.snapshots, request.chat)
+                _materialize_response_input(app, store, body, request, operation)
             failure_keep = None
             if operation is not None:
                 def keep(final):
@@ -533,7 +537,6 @@ def input_tokens(handler: Any, app: Any) -> None:
         body, _model = _read(handler, app)
         principal = current_principal() or "local-unauthenticated"
         durable = getattr(store, "durable_conversations", False)
-        from tensorfold.server.api_record_media import video_capable
         request = translate(body, store, principal=principal, history=[] if durable else None,
                             **_media_options(app, store))
         scope = store.response_operation(principal, _id("resp"), previous_response_id=body.get("previous_response_id"),
@@ -541,12 +544,7 @@ def input_tokens(handler: Any, app: Any) -> None:
                                          stored=False, read_only=True) if durable else nullcontext()
         with scope as operation:
             if operation is not None:
-                operation.capture_media(app)
-                instructions = ([{"role": "system", "content": body["instructions"]}] if body.get("instructions") else [])
-                request.chat["messages"] = instructions + messages(list(operation.execution_input()),
-                                                                   allow_video=video_capable(app),
-                                                                   allow_audio=audio_capable(app))
-                store.check_materialized(operation.history, operation.execution_history, operation.added, operation.snapshots, request.chat)
+                _materialize_response_input(app, store, body, request, operation)
             count = count_chat(app, request.chat)
     except RequestError as exc:
         return _refused(handler, exc, "input", store=store)

@@ -990,6 +990,14 @@ def _serve_mlx_start(
         from tensorfold.engine.model_identity import capture_model_identity
         from importlib.metadata import version
 
+        def capture_identity(closure, runtime, receipts):
+            receipt = capture_model_identity(
+                closure.files, runtime_identity=runtime, authorize=closure.authorize,
+                max_file_bytes=2**63 - 1, max_total_bytes=2**64 - 1,
+            )
+            receipts.append(receipt)
+            return receipt
+
         if getattr(family.package, "__name__", "") == "tensorfold.families.nemotron_h" and args.mtp_drafts != 0:
             from tensorfold.families.nemotron_h.model import find_mtp_head
 
@@ -1006,14 +1014,7 @@ def _serve_mlx_start(
             if head is not None:
                 extra["qwen36-mtp"] = head
         data_closure = LoaderClosure(roots, extra_files=extra)
-        data_identity = capture_model_identity(
-            data_closure.files,
-            runtime_identity={"model_data_schema": 1},
-            authorize=data_closure.authorize,
-            max_file_bytes=2**63 - 1,
-            max_total_bytes=2**64 - 1,
-        )
-        identity_passes["model"].append(data_identity)
+        data_identity = capture_identity(data_closure, {"model_data_schema": 1}, identity_passes["model"])
         code_closure = runtime_closure(Path(__file__).resolve().parent, vision=bool(getattr(args, "vision", False)))
         runtime_identity = {
             "implementation_schema": 1,
@@ -1025,14 +1026,7 @@ def _serve_mlx_start(
             "load_options": options,
             "model_overrides": _model_overrides(args),
         }
-        code_identity = capture_model_identity(
-            code_closure.files,
-            runtime_identity=runtime_identity,
-            authorize=code_closure.authorize,
-            max_file_bytes=2**63 - 1,
-            max_total_bytes=2**64 - 1,
-        )
-        identity_passes["runtime"].append(code_identity)
+        code_identity = capture_identity(code_closure, runtime_identity, identity_passes["runtime"])
     print(f"[tensorfold] loading {served}: {family.title} ({family.model_type})", flush=True)
     model, tokenizer = family.package.load(model_dir, **options)
     owners["model"] = model
@@ -1046,24 +1040,10 @@ def _serve_mlx_start(
         code_current = code_closure.verify_unchanged(allow_additions=True)
         if len(data_current) != len(data_closure.selections):
             data_closure = LoaderClosure(roots, extra_files=extra)
-            data_identity = capture_model_identity(
-                data_closure.files,
-                runtime_identity={"model_data_schema": 1},
-                authorize=data_closure.authorize,
-                max_file_bytes=2**63 - 1,
-                max_total_bytes=2**64 - 1,
-            )
-            identity_passes["model"].append(data_identity)
+            data_identity = capture_identity(data_closure, {"model_data_schema": 1}, identity_passes["model"])
         if len(code_current) != len(code_closure.selections):
             code_closure = runtime_closure(Path(__file__).resolve().parent, vision=bool(getattr(args, "vision", False)))
-            code_identity = capture_model_identity(
-                code_closure.files,
-                runtime_identity=runtime_identity,
-                authorize=code_closure.authorize,
-                max_file_bytes=2**63 - 1,
-                max_total_bytes=2**64 - 1,
-            )
-            identity_passes["runtime"].append(code_identity)
+            code_identity = capture_identity(code_closure, runtime_identity, identity_passes["runtime"])
         # Include every full successor pass; generated inputs never hide a
         # repeated checkpoint/provider read behind the final receipt's timing.
         owners["identity_diagnostics"] = {
