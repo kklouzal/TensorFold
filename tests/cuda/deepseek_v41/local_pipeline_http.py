@@ -250,7 +250,14 @@ def serve_rank(args, target, service, engine, windows):
         startup = startup_summary(args.out, args.context, windows)
         app = make_app(engine, args.model, lambda partial_app: owned.update(app=partial_app))
         engine.scheduler.start()
-        server = Server((_HOST, args.http_port), make_handler(app), max_connections=app.max_http_connections)
+        handler = make_handler(app)
+        backpressure = None
+        if args.http_backpressure is not None:
+            from local_pipeline_http_backpressure import Backpressure
+
+            backpressure = Backpressure(args.http_backpressure, args.out, app, engine.scheduler)
+            Server, handler = backpressure.listener(Server, handler)
+        server = Server((_HOST, args.http_port), handler, max_connections=app.max_http_connections)
         owned["server"] = server
         batch.publish(args.out / "ready.json", {"host": _HOST, "port": args.http_port, "pid": os.getpid(),
                                                  "target_context": target.context, "funded_context": app.max_model_len,
@@ -269,6 +276,8 @@ def serve_rank(args, target, service, engine, windows):
                                                     if args.output_credit_diagnostic is not None else {}),
                                                  **({"decode_stage_profile": args.decode_stage_profile}
                                                     if args.decode_stage_profile is not None else {}),
+                                                 **({"http_backpressure": args.http_backpressure}
+                                                    if args.http_backpressure is not None else {}),
                                                  "lifetime_s": args.lifetime_s})
         serve(app, _HOST, args.http_port, server=server)
     except BaseException as error:
@@ -278,6 +287,9 @@ def serve_rank(args, target, service, engine, windows):
         _close_serving(owned, primary)
     if not engine.decoder.stopped or engine.decoder.live() or not server.handlers_drained:
         raise RuntimeError("DeepSeek PP2 HTTP did not drain the handler and scheduler scopes before STOP")
+    if backpressure is not None:
+        backpressure.finish()
+        service["socket_backpressure_sha256"] = actor.digest(args.out / "socket-backpressure.json")
     publish_output_credit(args, service, engine)
     service["stopped"] = True
 
@@ -595,6 +607,8 @@ def worker(rank, args, fence, namespace):
                         if profiler is not None:
                             profiler.bind_scheduler(engine.scheduler, engine.output_credit_trace)
                         serve_rank(args, target, service, engine, capacities)
+                        if args.http_backpressure is not None:
+                            report["socket_backpressure_sha256"] = service["socket_backpressure_sha256"]
                     else:
                         report["teacher_delivery"] = run_teacher_rank(args, service, engine, capacities)
                     if args.output_credit_diagnostic is not None:
@@ -690,6 +704,9 @@ def main():
                         help="trace one or two output credits during ordered sampled C8 teacher scoring")
     parser.add_argument("--teacher-short64", action="store_true",
                         help="use the exact short64 DS41 corpus for sampled C8 ordered output-credit scoring")
+    parser.add_argument("--http-backpressure-port", type=int, help="private selected stalled loopback source port")
+    parser.add_argument("--http-backpressure-sibling-port", type=int, help="private healthy loopback source port")
+    parser.add_argument("--http-backpressure-case", choices=("drain", "reset"))
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
@@ -698,6 +715,15 @@ def main():
         windows = funding(args.context, args.slots, args.full_windows)
     except ValueError as error:
         parser.error(str(error))
+    args.http_backpressure = None
+    if any(value is not None for value in (args.http_backpressure_port, args.http_backpressure_sibling_port,
+                                           args.http_backpressure_case)):
+        from local_pipeline_http_backpressure import settings
+
+        try:
+            args.http_backpressure = settings(args)
+        except ValueError as error:
+            parser.error(str(error))
     if args.decode_stage_profile is not None:
         if (args.decode_stage_profile > args.slots or args.teacher_corpus is not None or args.leader_only_sampling
                 or args.output_credit_diagnostic not in (None, 1)
@@ -741,6 +767,7 @@ def main():
                 **({"output_credit_diagnostic": args.output_credit_diagnostic}
                    if args.output_credit_diagnostic is not None else {}),
                 **({"decode_stage_profile": args.decode_stage_profile} if args.decode_stage_profile is not None else {}),
+                **({"http_backpressure": args.http_backpressure} if args.http_backpressure is not None else {}),
                 "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids)} for lane in lanes]}
     if args.teacher_corpus is not None:
         del manifest["max_http_connections"]
@@ -832,6 +859,12 @@ def main():
         if args.teacher_output_credit is not None:
             verdict["fifo_teacher"]["output_credit"] = check_teacher_output_credit(
                 credit_receipt, args.teacher_output_credit, widths)
+    if args.http_backpressure is not None:
+        pressure_sha = actor.digest(args.out / "socket-backpressure.json")
+        if (records[0].get("socket_backpressure_sha256") != pressure_sha
+                or any("socket_backpressure_sha256" in record for record in records[1:])):
+            raise RuntimeError("PP2 socket backpressure receipt changed or has the wrong owner")
+        verdict["socket_backpressure_sha256"] = pressure_sha
     if args.decode_stage_profile is not None:
         from local_pipeline_http_profile import validate_stage_profiles
 
