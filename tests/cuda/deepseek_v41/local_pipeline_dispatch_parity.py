@@ -16,6 +16,7 @@ _FULL_POOL_SLOTS = 16
 _RESERVED_WINDOWS = 13
 _FULL_WINDOW_PAGES = actor.FULL_CONTEXT // 64
 _FULL_POOL_SHAPE = (_FULL_POOL_SLOTS, _FULL_WINDOW_PAGES * _FULL_POOL_SLOTS)
+_SAMPLER_WIRES = {"ordered": "02", "unsorted": "04"}
 
 
 class DispatchTrace:
@@ -70,7 +71,7 @@ def drive(leader, lanes, output_tokens, top_p, *, placement=None):
 
 
 def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens, top_p, report,
-            *, ordered_unfiltered_sampling=False, placement=None):
+            *, ordered_unfiltered_sampling=False, placement=None, sampler=None):
     import torch
     from tensorfold.families.deepseek_v4.cuda.pipeline_dispatch import PipelineDispatch
 
@@ -115,7 +116,8 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
         del report["slot_grants"]
 
     controller = TracedDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
-                                ordered_unfiltered_sampling=ordered_unfiltered_sampling)
+                                ordered_unfiltered_sampling=ordered_unfiltered_sampling or sampler == "ordered",
+                                unsorted_unfiltered_sampling=sampler == "unsorted")
     owners["dispatcher"] = controller
     terminal = scores = None
     if rank == 0:
@@ -138,6 +140,22 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
                       active_first_page=base, packed_sha256=packed_hashes)
     if granted != report["slot_grants"] or target.pool.owned or len(target.pool.free) != target.pool.pages:
         raise ValueError("dispatcher changed its physical grants or STOP left live local pages")
+    if sampler is not None:
+        from tensorfold.families.deepseek_v4.cuda import pipeline_decode, pipeline_dispatch
+
+        owner = controller._decode
+        ids = owner._unsorted_ids
+        bound = sampler == "unsorted" and rank == 4
+        if (owner._sampling_wire.hex() != _SAMPLER_WIRES[sampler] or owner._leader_only_sampling
+                or owner._ordered_unfiltered_sampling is not (sampler == "ordered")
+                or owner._unsorted_unfiltered_sampling is not (sampler == "unsorted")
+                or (owner._unsorted_thread is not None) != bound or (ids is not None) != bound
+                or bound and (ids.shape != (actor.VOCAB,) or ids.flags.writeable or not ids.flags.c_contiguous)):
+            raise ValueError("dispatcher did not exercise the exact private selector and compatibility owner")
+        report["sampler_selector"] = {"mode": sampler, "wire": owner._sampling_wire.hex(), "runtime_bound": bound}
+        report["sampler_source_sha256"] = {
+            module.__name__: actor.digest(Path(module.__file__)) for module in (pipeline_decode, pipeline_dispatch)
+        }
     # Every preceding result was independently observed as the next input
     # by each rank. Only the final result has no subsequent STEP to record.
     final = batch.next_ids(world, fence, f"native-dispatch/{namespace.hex()}/terminal", 0, terminal, len(lanes))
@@ -153,7 +171,7 @@ def execute(rank, target, world, fence, owners, namespace, lanes, output_tokens,
         report["ordered_unfiltered_sampling"] = True
 
 
-def worker(rank, args, out, lanes, fence, namespace, placement=None):
+def worker(rank, args, out, lanes, fence, namespace, placement=None, sampler=None):
     """Same native cohort bootstrap as the direct oracle, with live slot dispatch."""
     import torch
     from tensorfold.cleanup import raise_failures
@@ -179,7 +197,8 @@ def worker(rank, args, out, lanes, fence, namespace, placement=None):
             report["model_config_sha256"] = actor.digest(args.model / "config.json")
             report["ready_free_bytes"] = torch.cuda.mem_get_info(world.device)[0]
             execute(rank, target, world, fence, owners, namespace, lanes, args.output_tokens, args.top_p, report,
-                    ordered_unfiltered_sampling=getattr(args, "ordered_unfiltered_sampling", False), placement=placement)
+                    ordered_unfiltered_sampling=getattr(args, "ordered_unfiltered_sampling", False),
+                    placement=placement, sampler=sampler)
             actor.retire_target(target, report)
             del target
             if stage.owns_input:
@@ -250,6 +269,30 @@ def compare(direct, dispatch, lanes, output_tokens, degree, context, model_bindi
             "direct_trace_sha256": reference["trace_sha256"]}
 
 
+def compare_samplers(ordered, unsorted, lanes, output_tokens, degree, context, model_binding):
+    result = compare(ordered, unsorted, lanes, output_tokens, degree, context, model_binding)
+    wire = result["dispatch_wire_sha256"]
+    if (re.fullmatch("[a-f0-9]{64}", wire) is None or len({r["pid"] for r in (*ordered, *unsorted)}) != 16
+            or any(r["dispatch_wire_sha256"] != wire or r["dispatch_slots_retired"] is not True
+                   or r["dispatch_completed_commands"] != 3 * len(lanes) + output_tokens
+                   or r["dispatch_scored_steps"] != len(lanes) + output_tokens - 1 for r in ordered)):
+        raise ValueError("sampler parity requires fresh dispatchers and one identical retired inner STEP wire")
+    source = ordered[0]["sampler_source_sha256"]
+    if not isinstance(source, dict) or set(source) != {
+        "tensorfold.families.deepseek_v4.cuda.pipeline_decode", "tensorfold.families.deepseek_v4.cuda.pipeline_dispatch"
+    } or any(type(digest) is not str or re.fullmatch("[a-f0-9]{64}", digest) is None for digest in source.values()):
+        raise ValueError("sampler parity lacks complete source identity")
+    for mode, records in (("ordered", ordered), ("unsorted", unsorted)):
+        if any(r["sampler_source_sha256"] != source or r["sampler_selector"] != {
+            "mode": mode, "wire": _SAMPLER_WIRES[mode], "runtime_bound": mode == "unsorted" and r["rank"] == 4
+        } for r in records):
+            raise ValueError("sampler parity changed source, agreed selector or runtime guard")
+    result["ordered_trace_sha256"] = result.pop("direct_trace_sha256")
+    return {**result, "sampler_source_sha256": source,
+            "sampler_selectors": {mode: [r["sampler_selector"] for r in records]
+                                  for mode, records in (("ordered", ordered), ("unsorted", unsorted))}}
+
+
 def compare_pages(low, high, lanes, output_tokens, degree, context, model_binding):
     def receipt(records):
         return batch.compare(records, lanes, output_tokens, degree, context=context, model_binding=model_binding,
@@ -316,6 +359,8 @@ def main():
                         help="compare the fixed-policy order-preserving sampler with direct native execution")
     parser.add_argument("--high-page-parity", action="store_true",
                         help="compare one 1M-configured request at low and above-4-GiB physical page addresses")
+    parser.add_argument("--sampler-parity", action="store_true",
+                        help="compare fresh ordered and unsorted unfiltered dispatchers on the frozen sampled fixture")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int)
@@ -326,6 +371,9 @@ def main():
         parser.error("the order-preserving sampling witness needs sampled mode with top-p 1")
     if args.high_page_parity and (args.context != actor.FULL_CONTEXT or args.concurrency != 1):
         parser.error("high-page parity requires C1 with --context 1048576")
+    if args.sampler_parity and (args.mode != "sampled" or args.top_p != 1.0
+                                or args.high_page_parity or args.ordered_unfiltered_sampling):
+        parser.error("sampler parity requires the ordinary sampled top-p 1 fixture without other parity options")
     lanes, identities = batch.frozen_cell(args)
     binding = (batch.model_context_receipt(args.model, args.context, identities["tokenizer_sha256"])
                if args.model is not None else None)
@@ -335,6 +383,8 @@ def main():
                     reserved_windows=_RESERVED_WINDOWS, high_first_page=_RESERVED_WINDOWS * _FULL_WINDOW_PAGES)
     if args.ordered_unfiltered_sampling:
         plan["ordered_unfiltered_sampling"] = True
+    if args.sampler_parity:
+        plan.update(arms=list(_SAMPLER_WIRES), sampler_parity=True, sampler_selector_wires=_SAMPLER_WIRES)
     if args.describe:
         print(json.dumps(plan, sort_keys=True))
         return
@@ -347,6 +397,13 @@ def main():
     import torch
     from tensorfold.families.deepseek_v4.cuda import pipeline_dispatch
 
+    if args.sampler_parity:
+        from tensorfold.families.deepseek_v4.cuda import pipeline_decode
+
+        if any(not os.statvfs(path).f_flag & os.ST_RDONLY for path in
+               (__file__, pipeline_dispatch.__file__, pipeline_decode.__file__)):
+            parser.error("sampler parity requires immutable dispatcher and sampler source mounts")
+
     hardware = actor.hardware()
     os.environ.update(TF_SMALL_GATHER_BYTES="262144", TF_SMALL_ALLREDUCE="1")
     args.out.mkdir(mode=0o700)
@@ -354,12 +411,14 @@ def main():
     (args.out / "topology.txt").write_text(hardware[1])
     actor.write(args.out / "plan.json", plan)
     arms = []
-    workers_by_role = (("low", worker), ("high", worker)) if args.high_page_parity else (("direct", batch.worker), ("dispatch", worker))
+    workers_by_role = (("low", worker), ("high", worker)) if args.high_page_parity else (
+        tuple((role, worker) for role in _SAMPLER_WIRES) if args.sampler_parity
+        else (("direct", batch.worker), ("dispatch", worker)))
     for role, run in workers_by_role:
         out = args.out / role
         out.mkdir(mode=0o700)
         fence = torch.multiprocessing.get_context("spawn").Barrier(8, timeout=300)
-        extra = (role,) if args.high_page_parity else ()
+        extra = (role,) if args.high_page_parity else (None, role) if args.sampler_parity else ()
         workers = torch.multiprocessing.spawn(run, args=(args, out, lanes, fence, token_bytes(16), *extra), nprocs=8, join=False)
         actor.join_workers(workers, actor._ARM_TIMEOUT_S)
         if actor.hardware() != hardware:
@@ -369,7 +428,7 @@ def main():
     if args.ordered_unfiltered_sampling and any(r.get("ordered_unfiltered_sampling") is not True
                                                 for records in ordered_arms for r in records):
         raise ValueError("the native dispatcher did not retain ordered unfiltered sampling on every rank")
-    reduce = compare_pages if args.high_page_parity else compare
+    reduce = compare_pages if args.high_page_parity else compare_samplers if args.sampler_parity else compare
     report = reduce(*arms, lanes, args.output_tokens, args.etp, args.context, binding)
     report.update({"input_plan": plan, "actor_sha256": actor.digest(Path(actor.__file__)),
                    "direct_sha256": actor.digest(Path(batch.__file__)), "parity_sha256": actor.digest(Path(__file__)),

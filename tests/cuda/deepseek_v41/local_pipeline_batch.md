@@ -324,6 +324,17 @@ and successful release of the entire pool. This is an address and
 causal parity witness. Concurrent full-window generation and throughput
 require separate workloads.
 
+### Compare the private unfiltered PP2 selectors
+
+Run `local_pipeline_dispatch_parity.py --sampler-parity --mode sampled
+--top-p 1` with the frozen fixture and read-only source and model mounts.
+Fresh ordered and unsorted dispatchers use the same normal page grants,
+requests, and inner STEP wire. The outer selector bytes are respectively
+`02` and `04`; unsorted output rank four must bind its compatibility owner.
+The verdict requires identical token IDs and FP32 selected-score bits,
+matched causal traces, and clean DETACH/STOP and rank retirement in both
+arms. This fixture records parity and does not measure throughput.
+
 ### Inspect HTTP output credit
 
 Run matched private HTTP visits with `--output-credit-diagnostic 1` and

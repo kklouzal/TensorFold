@@ -118,7 +118,7 @@ def test_parity_describe_is_opt_in_and_defaults_to_512(monkeypatch, capsys, high
             "--corpus", "corpus", "--tokenizer", "tokenizer", "--model", "model",
             "--mode", "sampled", "--concurrency", "1", "--etp", "1", "--context", "1048576", "--describe"]
     if high:
-        argv.append("--high-page-parity")
+        argv.extend(("--high-page-parity", "--ordered-unfiltered-sampling"))
     monkeypatch.setattr(sys, "argv", argv)
     parity.main()
     result = json.loads(capsys.readouterr().out)
@@ -129,6 +129,78 @@ def test_parity_describe_is_opt_in_and_defaults_to_512(monkeypatch, capsys, high
     if high:
         assert (result["slots"], result["pages_per_rank"], result["reserved_windows"], result["high_first_page"]) == (
             16, 262144, 13, 212992)
+        assert result["ordered_unfiltered_sampling"] is True
+
+
+@pytest.mark.parametrize("bad", [(), ("--top-p", "0.9"), ("--mode", "greedy"), ("--ordered-unfiltered-sampling",),
+                                ("--high-page-parity", "--context", "1048576")])
+def test_sampler_parity_describe_only_admits_the_ordinary_sampled_fixture(monkeypatch, capsys, bad):
+    monkeypatch.setattr(parity.batch, "frozen_cell",
+                        lambda args: ((parity.batch.Lane("frozen", (31,) * 8192, 7),), {"tokenizer_sha256": "pinned"}))
+    monkeypatch.setattr(parity.actor, "hardware", lambda: pytest.fail("describe cannot inspect GPUs"))
+    argv = ["local_pipeline_dispatch_parity.py", "--plan", "plan", "--plan-sha256", "digest",
+            "--corpus", "corpus", "--tokenizer", "tokenizer", "--mode", "sampled", "--concurrency", "1",
+            "--sampler-parity", "--describe", *bad]
+    monkeypatch.setattr(sys, "argv", argv)
+    if bad:
+        with pytest.raises(SystemExit, match="2"):
+            parity.main()
+        assert "sampler parity requires" in capsys.readouterr().err
+    else:
+        parity.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["arms"] == ["ordered", "unsorted"] and result["sampler_parity"] is True
+        assert result["sampler_selector_wires"] == {"ordered": "02", "unsorted": "04"}
+        assert result["sampled_top_p"] == 1.0 and result["target_context"] == parity.actor.CONTEXT
+
+
+@pytest.mark.parametrize("change", [None, "score", "wire", "retirement", "pid", "selector", "guard", "source"])
+def test_sampler_parity_requires_fresh_arms_exact_scores_and_the_actual_rank_guards(monkeypatch, change):
+    source = {f"tensorfold.families.deepseek_v4.cuda.pipeline_{kind}": "a" * 64
+              for kind in ("decode", "dispatch")}
+
+    def reports(mode):
+        return [{"rank": rank, "pid": (100 if mode == "ordered" else 200) + rank,
+                 "native": {"extension": {"path": "native.so", "sha256": "b" * 64}},
+                 "slot_grants": [[0]], "state": {}, "model": {}, "source_sha256": "source",
+                 "checkpoint_files": ["model"], "dispatch_wire_sha256": "c" * 64,
+                 "dispatch_slots_retired": True, "dispatch_completed_commands": 8, "dispatch_scored_steps": 5,
+                 "sampler_selector": {"mode": mode, "wire": parity._SAMPLER_WIRES[mode],
+                                      "runtime_bound": mode == "unsorted" and rank == 4},
+                 "sampler_source_sha256": dict(source)} for rank in range(8)]
+
+    ordered, unsorted = reports("ordered"), reports("unsorted")
+    reference = {"checkpoint": "model", "trace_sha256": "trace", "context_trace_sha256": "context",
+                 "committed_input_frontiers": [8196],
+                 "outputs": [{"key": "lane", "generated_ids": [1, 2, 3, 4, 5], "scores": [0.0] * 5}]}
+    actual = deepcopy(reference)
+    if change == "score":
+        actual["outputs"][0]["scores"][2] = -0.0
+    elif change == "wire":
+        for row in ordered:
+            row["dispatch_wire_sha256"] = "d" * 64
+    elif change == "retirement":
+        ordered[0]["dispatch_slots_retired"] = False
+    elif change == "pid":
+        unsorted[-1]["pid"] = ordered[0]["pid"]
+    elif change == "selector":
+        unsorted[-1]["sampler_selector"]["wire"] = "02"
+    elif change == "guard":
+        unsorted[4]["sampler_selector"]["runtime_bound"] = False
+    elif change == "source":
+        unsorted[4]["sampler_source_sha256"]["tensorfold.families.deepseek_v4.cuda.pipeline_decode"] = "d" * 64
+
+    monkeypatch.setattr(parity.batch, "compare", lambda records, *_args, **_kwargs:
+                        reference if records is ordered else actual)
+    args = (ordered, unsorted, [object()], 5, 4, parity.actor.CONTEXT, {"bound": True})
+    if change:
+        with pytest.raises(ValueError, match="parity failed|STEP wire|selector or runtime guard"):
+            parity.compare_samplers(*args)
+    else:
+        verdict = parity.compare_samplers(*args)
+        assert verdict["output_tokens_and_scores_exact"] is True
+        assert verdict["ordered_trace_sha256"] == "trace" and verdict["dispatch_wire_sha256"] == "c" * 64
+        assert verdict["sampler_selectors"]["unsorted"][4]["runtime_bound"] is True
 
 
 @pytest.mark.parametrize("change", [None, "page", "packed", "score", "wire"])
