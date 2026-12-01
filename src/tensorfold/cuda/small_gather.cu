@@ -752,34 +752,16 @@ class SmallGather {
     TORCH_CHECK(connected_ && !released_, "small all-gather is not connected");
     TORCH_CHECK(bytes > 0 && (bytes + 7) / 8 <= capacity_lines_, "small all-gather payload exceeds its capacity");
     auto stream = reinterpret_cast<cudaStream_t>(stream_value);
-    cudaStreamCaptureStatus status;
-    unsigned long long capture = 0;
-    check(cudaStreamGetCaptureInfo(stream, &status, &capture), "capture query");
-    if (status != cudaStreamCaptureStatusActive) capture = 0;
-    if (has_tail_ && tail_stream_ != stream && tail_capture_ == capture)
-      check(cudaStreamWaitEvent(stream, tail_, 0), "stream join");
+    const auto capture = join_stream(stream);
     Params p{};
     p.send = reinterpret_cast<const unsigned char*>(send);
     p.recv = reinterpret_cast<unsigned char*>(recv);
     p.bytes = bytes;
     p.lines = (bytes + 7) / 8;
-    p.capacity = capacity_lines_;
-    for (int r = 0; r < kMaxWorld; ++r) p.mailbox[r] = mailbox_[r];
-    p.state = state_;
-    p.abort = abort_device_;
-    for (int k = 0; k < kSplit; ++k)
-      for (int r = 0; r < kMaxWorld; ++r) p.forward[k][r] = forward_[k][r];
-    p.direct = direct_;
-    p.rank = rank_;
-    p.world = world_;
-    for (int r = 0; r < kMaxWorld; ++r) p.order[r] = order_[r];
+    fill_base_params(p);
     const long long blocks = std::min<long long>((p.lines + kThreads - 1) / kThreads, row_blocks_);
     small_gather_kernel<<<dim3(unsigned(blocks), unsigned(world_)), kThreads, 0, stream>>>(p);
-    check(cudaGetLastError(), "launch");
-    check(cudaEventRecord(tail_, stream), "stream tail");
-    has_tail_ = true;
-    tail_stream_ = stream;
-    tail_capture_ = capture;
+    record_launch_tail(stream, capture);
   }
 
 
@@ -818,24 +800,9 @@ class SmallGather {
   void allreduce(int64_t send, int64_t recv, int64_t rows, int64_t dims, int64_t stream_value) {
     TORCH_CHECK(connected_ && !released_ && reduce_lines(rows, dims) > 0, "small all-reduce shape is not admitted");
     auto stream = reinterpret_cast<cudaStream_t>(stream_value);
-    cudaStreamCaptureStatus status;
-    unsigned long long capture = 0;
-    check(cudaStreamGetCaptureInfo(stream, &status, &capture), "capture query");
-    if (status != cudaStreamCaptureStatusActive) capture = 0;
-    if (has_tail_ && tail_stream_ != stream && tail_capture_ == capture)
-      check(cudaStreamWaitEvent(stream, tail_, 0), "stream join");
+    const auto capture = join_stream(stream);
     ReduceParams q{};
-    Params& p = q.base;
-    p.capacity = capacity_lines_;
-    for (int r = 0; r < kMaxWorld; ++r) p.mailbox[r] = mailbox_[r];
-    p.state = state_;
-    p.abort = abort_device_;
-    for (int k = 0; k < kSplit; ++k)
-      for (int r = 0; r < kMaxWorld; ++r) p.forward[k][r] = forward_[k][r];
-    p.direct = direct_;
-    p.rank = rank_;
-    p.world = world_;
-    for (int r = 0; r < kMaxWorld; ++r) p.order[r] = order_[r];
+    fill_base_params(q.base);
     q.send = reinterpret_cast<const float*>(send);
     q.recv = reinterpret_cast<__half*>(recv);
     q.rows = int(rows);
@@ -857,11 +824,7 @@ class SmallGather {
     const long long work = std::max<long long>(q.lines, (long long)world_ * regions_ * q.lines / 4);
     const long long blocks = std::min<long long>((work + kThreads - 1) / kThreads, reduce_row_blocks_);
     small_allreduce_kernel<<<dim3(unsigned(blocks), unsigned(world_ + 2)), kThreads, 0, stream>>>(q);
-    check(cudaGetLastError(), "launch");
-    check(cudaEventRecord(tail_, stream), "stream tail");
-    has_tail_ = true;
-    tail_stream_ = stream;
-    tail_capture_ = capture;
+    record_launch_tail(stream, capture);
   }
 
   // Bulk all-reduce mailbox for FP32 partials of up to `bytes` per rank (after connect_reduce). `wide`: phase-2
@@ -937,12 +900,7 @@ class SmallGather {
     TORCH_CHECK(connected_ && !released_ && chunk_rows > 0 && send % 16 == 0 && recv % int64_t(sizeof(Out) * 4) == 0,
                 "bulk all-reduce shape or alignment is not admitted");
     auto stream = reinterpret_cast<cudaStream_t>(stream_value);
-    cudaStreamCaptureStatus status;
-    unsigned long long capture = 0;
-    check(cudaStreamGetCaptureInfo(stream, &status, &capture), "capture query");
-    if (status != cudaStreamCaptureStatusActive) capture = 0;
-    if (has_tail_ && tail_stream_ != stream && tail_capture_ == capture)
-      check(cudaStreamWaitEvent(stream, tail_, 0), "stream join");
+    const auto capture = join_stream(stream);
     BulkParams q{};
     q.send = reinterpret_cast<const float*>(send);
     q.recv = reinterpret_cast<__half*>(recv);
@@ -982,11 +940,7 @@ class SmallGather {
       bulk_allreduce_f32_kernel<<<dim3(unsigned(blocks), unsigned(world_ + 2)), kThreads, 0, stream>>>(q);
     else
       bulk_allreduce_kernel<<<dim3(unsigned(blocks), unsigned(world_ + 2)), kThreads, 0, stream>>>(q);
-    check(cudaGetLastError(), "launch");
-    check(cudaEventRecord(tail_, stream), "stream tail");
-    has_tail_ = true;
-    tail_stream_ = stream;
-    tail_capture_ = capture;
+    record_launch_tail(stream, capture);
   }
 
   // Test-only: start the generation sequence after `last` (every rank seeds the
@@ -1033,6 +987,38 @@ class SmallGather {
   }
 
  private:
+  unsigned long long join_stream(cudaStream_t stream) {
+    cudaStreamCaptureStatus status;
+    unsigned long long capture = 0;
+    check(cudaStreamGetCaptureInfo(stream, &status, &capture), "capture query");
+    if (status != cudaStreamCaptureStatusActive) capture = 0;
+    // Join only within the same capture or between uncaptured streams.
+    if (has_tail_ && tail_stream_ != stream && tail_capture_ == capture)
+      check(cudaStreamWaitEvent(stream, tail_, 0), "stream join");
+    return capture;
+  }
+
+  void record_launch_tail(cudaStream_t stream, unsigned long long capture) {
+    check(cudaGetLastError(), "launch");
+    check(cudaEventRecord(tail_, stream), "stream tail");
+    has_tail_ = true;
+    tail_stream_ = stream;
+    tail_capture_ = capture;
+  }
+
+  void fill_base_params(Params& p) const {
+    p.capacity = capacity_lines_;
+    for (int r = 0; r < kMaxWorld; ++r) p.mailbox[r] = mailbox_[r];
+    p.state = state_;
+    p.abort = abort_device_;
+    for (int k = 0; k < kSplit; ++k)
+      for (int r = 0; r < kMaxWorld; ++r) p.forward[k][r] = forward_[k][r];
+    p.direct = direct_;
+    p.rank = rank_;
+    p.world = world_;
+    for (int r = 0; r < kMaxWorld; ++r) p.order[r] = order_[r];
+  }
+
   int rank_ = 0, world_ = 0, device_ = 0;
   long long capacity_lines_ = 0;
   size_t mailbox_bytes_ = 0;
