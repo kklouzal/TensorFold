@@ -7,6 +7,7 @@ import pytest
 pytest.importorskip("torch")
 
 from tensorfold.families.qwen3_5.cuda.weights import Config  # noqa: E402
+from tests.checkpoint_metadata_fixture import write_checkpoint_metadata as checkpoint
 
 IM_END, ENDOFTEXT = 248046, 248044
 TEXT = {
@@ -14,13 +15,6 @@ TEXT = {
     "num_key_value_heads": 2, "head_dim": 128, "vocab_size": 248320, "linear_num_key_heads": 2,
     "linear_num_value_heads": 4, "linear_key_head_dim": 128, "linear_value_head_dim": 128, "linear_conv_kernel_dim": 4,
 }
-
-
-def checkpoint(tmp_path, config, generation=None):
-    (tmp_path / "config.json").write_text(json.dumps(config))
-    if generation is not None:
-        (tmp_path / "generation_config.json").write_text(json.dumps(generation))
-    return tmp_path
 
 
 def test_exl3_pack_stops_at_im_end_from_generation_config(tmp_path):

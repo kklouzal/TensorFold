@@ -13,6 +13,7 @@ from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
 from tensorfold.kernels import inputs  # noqa: E402
 from tensorfold.kernels.nemotron.lightning.v1 import kernels as K  # noqa: E402
 from tensorfold.kernels.nemotron.lightning.v1 import rows  # noqa: E402
+from tests.kernel_signatures import record_input_sizes
 
 
 def test_padding():
@@ -29,19 +30,7 @@ def test_padding():
 def sizes(monkeypatch):
     """Each custom-kernel call's input sizes, by kernel name."""
 
-    seen: dict[str, list[list[int]]] = {}
-    real = mx.fast.metal_kernel
-
-    def recording(**spec):
-        kernel = real(**spec)
-
-        def call(*, inputs, **kwargs):
-            seen.setdefault(spec["name"], []).append([int(a.size) for a in inputs])
-            return kernel(inputs=inputs, **kwargs)
-
-        return call
-
-    monkeypatch.setattr(mx.fast, "metal_kernel", recording)
+    seen = record_input_sizes(monkeypatch)
     monkeypatch.setattr(K, "_kernels", {})
     monkeypatch.setattr(K, "_norms", {})
     monkeypatch.setattr(rows, "_kernels", {})

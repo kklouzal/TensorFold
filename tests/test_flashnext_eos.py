@@ -9,6 +9,7 @@ pytest.importorskip("triton")          # Flash Next's CUDA weights import its tr
 
 from tensorfold.families.qwen4_exp.cuda.weights import Config
 from tensorfold.token_metadata import resolve_eos
+from tests.checkpoint_metadata_fixture import write_checkpoint_metadata as checkpoint
 
 IM_END, ENDOFTEXT = 248046, 248044
 TEXT = {
@@ -19,13 +20,6 @@ TEXT = {
     "shared_expert_intermediate_size": 32, "hidden_act": "silu", "output_gate_type": "sigmoid",
 }
 GATELESS = {k: v for k, v in TEXT.items() if k not in ("hidden_act", "output_gate_type")}
-
-
-def checkpoint(tmp_path, config, generation=None):
-    (tmp_path / "config.json").write_text(json.dumps(config))
-    if generation is not None:
-        (tmp_path / "generation_config.json").write_text(json.dumps(generation))
-    return tmp_path
 
 
 def test_exl3_pack_stops_at_im_end_from_generation_config(tmp_path):

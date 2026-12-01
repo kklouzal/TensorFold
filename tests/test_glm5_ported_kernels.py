@@ -12,6 +12,7 @@ from tensorfold.families.glm5_next import caches, config, weights  # noqa: E402
 from tensorfold.families.glm5_next.runtime import GLMFlash  # noqa: E402
 from tensorfold.kernels.glm.flash.v1 import kda as KDA_K  # noqa: E402
 from tensorfold.kernels.glm.flash.v1 import sparse_attention as SA  # noqa: E402
+from tests.mlx_device_fixture import mlx_metal_device  # noqa: F401 - pytest fixture
 
 
 @pytest.fixture(scope="module")
@@ -22,16 +23,6 @@ def checkpoint(tmp_path_factory):
         return write_checkpoint(tmp_path_factory.mktemp("glm5p"))
     finally:
         mx.set_default_device(previous)
-
-
-@pytest.fixture
-def gpu():
-    if not mx.metal.is_available():
-        pytest.skip("needs Metal")
-    previous = mx.default_device()
-    mx.set_default_device(mx.gpu)
-    yield
-    mx.set_default_device(previous)
 
 
 @pytest.fixture

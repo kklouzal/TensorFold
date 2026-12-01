@@ -9,18 +9,8 @@ import torch
 from tensorfold.engine.exact_sampling import Sampling
 from tensorfold.engine.rejection import draw, proposal_row
 from tensorfold.families.gemma4.cuda import assistant_sampled as candidate
+from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
 from tests.test_gemma_assistant import tiny
-
-
-@pytest.fixture
-def cpu_effective_rows(monkeypatch):
-    import tensorfold.cuda.sampling as sampling
-    def cpu_metadata(logits, positions, policy):
-        assert not logits.is_cuda and logits.ndim == 2 and logits.shape[0] == len(positions)
-        sampling.validate_policy(positions,policy)
-    # Reuse the REAL effective_rows/topk/canonical repair/proposal-row code. Only
-    # its CUDA geometry check is substituted for the native CPU integration.
-    monkeypatch.setattr(sampling,'validate_rows',cpu_metadata)
 
 
 @torch.inference_mode()

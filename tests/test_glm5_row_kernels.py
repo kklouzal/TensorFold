@@ -9,16 +9,7 @@ mx = pytest.importorskip("mlx.core")
 from tensorfold.kernels.glm.flash.v1 import kernels as K  # noqa: E402
 from tensorfold.kernels.glm.flash.v1 import widths as W  # noqa: E402
 from tensorfold.families.glm5_next import config, linear, mla, mlp, weights  # noqa: E402
-
-
-@pytest.fixture
-def gpu():
-    if not mx.metal.is_available():
-        pytest.skip("needs Metal")
-    previous = mx.default_device()
-    mx.set_default_device(mx.gpu)
-    yield
-    mx.set_default_device(previous)
+from tests.mlx_device_fixture import mlx_metal_device  # noqa: F401 - pytest fixture
 
 
 @pytest.fixture
