@@ -106,6 +106,7 @@ class Step:
     expert_sample: torch.Tensor | None = None  # device scalar: 0 off, 1 prefill, 2 decode
     expert_prefill_phase: int | None = None   # eager sampled phase for sequence/vision routing (0 prefill, 1 decode)
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
+    staged_d7_suffix: bool = False             # private two-row prepared verifier: four-row index query projection
 
 
 def window_ring_bytes(rotorquant: bool) -> int:
@@ -232,6 +233,10 @@ class Target:
         dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
         return self.c.exact_sum_half(rows)
 
+    def _d7_ordered_verify(self, step):
+        return (step is not None and step.spec is not None and getattr(self, "shared_d7_attention", False)
+                and step.ids.numel() == 12)
+
     # ---- attention (patch 87 attention_forward)
     def attention(self, ly, x, step: Step, table, shared, shard=None):
         from .kernels import quant_rope as qr_ops
@@ -340,6 +345,8 @@ class Target:
         partial = self._linear(projected, ly.wo_b)
         if shard is not None:
             return self.c.scatter_sum(shard.padded(partial), shard)
+        if self._d7_ordered_verify(step):
+            return self.c.sum(partial, d7_verify=True)
         return self.c.sum(partial)
 
     def _compress(self, ly, x, step):
@@ -371,12 +378,18 @@ class Target:
         from .kernels.rope_qdq import rope_qdq
         from .weights import WORLD
         tokens = x.shape[0]
-        shared_singleton = (tokens == 1 and getattr(self, "shared_d7_attention", False)
-                            and step.single_token_slots and step.spec is None)
+        shared_decode = (getattr(self, "shared_d7_attention", False)
+                         and step.single_token_slots and step.spec is None)
+        shared_singleton = shared_decode and tokens == 1
         # The four-row projection matches the verifier's FP16 query reduction.
-        query = self._linear(qr.expand(4, -1) if shared_singleton else qr, ly.idx_wq_b)
-        if shared_singleton:
-            query = query[:1]
+        if shared_decode and tokens < 4:
+            operand = qr.expand(4, -1) if shared_singleton else torch.cat((qr, qr[:4 - tokens]))
+            query = self._linear(operand, ly.idx_wq_b)[:tokens]
+        elif tokens == 2 and getattr(step, "staged_d7_suffix", False):
+            # Match the grouped query reduction without adding speculative target rows.
+            query = self._linear(torch.cat((qr, qr)), ly.idx_wq_b)[:tokens]
+        else:
+            query = self._linear(qr, ly.idx_wq_b)
         query = query.view(tokens, -1, 128)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
         # Index weights feed a hard top-512 decision, which is sensitive to a change of FP16 GEMM reduction.
@@ -538,7 +551,10 @@ class Target:
             total = out if padded_rows is not None else shard.padded(out)
             total[:shard.tokens] += self._linear(hidden, ly.sh_down)
             return self.c.scatter_sum(total, shard)
-        return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
+        partial = add_halves(out, self._linear(hidden, ly.sh_down))
+        if self._d7_ordered_verify(step):
+            return self.c.sum(partial, torch.float16, d7_verify=True)
+        return self.c.sum(partial, torch.float16)
 
     # ---- Engram
     def engram_layer(self, ly, hidden, hashes, valid, shard=None):
@@ -637,11 +653,15 @@ class Target:
         w = self.w
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
-        # The anchor plus seven proposals must use the same mHC row reduction as ordinary decode.
-        if step is not None and step.spec is not None and step.num_reqs == 1 and step.ids.numel() == 8:
-            hc_mixes = partial(hc_mixes, serial_rows=True)
+        # D7's adaptive verifier runs eight to twelve rows. Their mHC reduction
+        # must use the same row arithmetic as ordinary decode.
+        if step is not None and step.spec is not None:
+            if (getattr(self, "shared_d7_attention", False) or
+                    (step.num_reqs == 1 and step.ids.numel() == 8)):
+                hc_mixes = partial(hc_mixes, serial_rows=True)
         moe_step = step if step is not None and (
-            step.round_w576_routed is not None or getattr(self, "expert_usage", None) is not None) else None
+            step.round_w576_routed is not None or getattr(self, "expert_usage", None) is not None
+            or self._d7_ordered_verify(step)) else None
         # with a shard, HC state (hidden, pre, mixes) holds this rank's rows; sublayer inputs are gathered whole
         full = (lambda rows: rows) if shard is None else (lambda rows: self.c.gather_rows(rows, shard))
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]

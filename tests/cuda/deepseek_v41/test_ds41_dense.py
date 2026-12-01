@@ -144,15 +144,18 @@ def test_rows_band(specs):
             assert bool((err <= bound + 1e-6).all()), float(err.max())
 
 
-@pytest.mark.parametrize("vocab", [512, 2560])
+@pytest.mark.parametrize("vocab", [512, 2560, 16160])
 def test_dspark_d7_projection_prefix_preserves_logits(vocab):
     from types import SimpleNamespace
 
+    from tensorfold.cuda.sm70.ds41_dense import Group, Scratch
     from tensorfold.families.deepseek_v4.cuda import dspark_head, dspark_weights as dw
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
-    # The larger shard exercises the split-free tile layout used by the real TP8 head.
-    group, _, _ = _group([(13, vocab, dw.HIDDEN)], 91)
+    # Include the production TP8 vocabulary shard, including its partial tile.
+    # Both paths consume the same packed weights, so avoid dequantizing a reference bank.
+    raw = _q5k_rows(np.random.default_rng(91), vocab, dw.HIDDEN)
+    group = Group([_planes(raw, 13, dw.HIDDEN)], Scratch("cuda", restore_bytes=8 << 20))
     generator = torch.Generator(device="cuda").manual_seed(91)
     head = dspark_head.DSparkHead.__new__(dspark_head.DSparkHead)
     head.block_size = 7
@@ -169,9 +172,11 @@ def test_dspark_d7_projection_prefix_preserves_logits(vocab):
         expected_logits = expected_logits.view(width, head.block_size, -1)
         for depth in range(1, head.block_size + 1):
             def project(inputs):
-                assert torch.equal(inputs.view(width, depth, -1), expected_input[:, :depth])
+                assert torch.equal(inputs.view(torch.int16).view(width, depth, -1),
+                                   expected_input[:, :depth].view(torch.int16))
                 logits = Target._linear(inputs, group).float()
-                assert torch.equal(logits.view(width, depth, -1), expected_logits[:, :depth])
+                assert torch.equal(logits.view(torch.int32).view(width, depth, -1),
+                                   expected_logits[:, :depth].view(torch.int32))
                 return logits
 
             tokens = head.draft(positions, positions, positions, None, project, depth=depth)

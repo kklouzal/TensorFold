@@ -129,6 +129,8 @@ def snapshot(app: Any, *, server: Any = None,
                 str(active): list(counts) for active, counts in enumerate(accepted[1:], start=1)}
         if (bypass_width := getattr(decoder, "draft_bypass_width", None)) is not None:
             draft_stats.update(bypass_width=bypass_width, bypass_rounds=decoder.draft_bypass_rounds)
+        if (staged := getattr(decoder, "staged_c1_counts", None)) is not None:
+            draft_stats["staged_c1"] = {"prefix_rounds": staged[0], "suffix_rounds": staged[1]}
         if credit is not None:
             credit(draft_stats)
         result["dspark"] = draft_stats

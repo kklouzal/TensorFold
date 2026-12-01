@@ -105,7 +105,7 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20, serial_rows=False
         raise ValueError("V4.1 coefficients must be contiguous FP32")
     if x.device != weight.device:
         raise ValueError("V4.1 activations and coefficients must share a device")
-    normalized_limit = 8 if serial_rows else 6
+    normalized_limit = 12 if serial_rows else 6
     if on_triton_device(x) and x.shape[0] <= (normalized_limit if normalized else GATE_ROWS):
         result = torch.empty(
             x.shape[0], weight.shape[0], dtype=torch.float32, device=x.device

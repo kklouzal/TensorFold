@@ -313,6 +313,48 @@ def test_fixed_vector_owner_settles_once_and_omits_scratch_from_commit(active):
         owner.commit_batch(0, decisions)
 
 
+def test_staged_c1_reuses_one_owner_and_only_prefix_runs_full_d7_predictor(monkeypatch):
+    engine, head, spec, events = owners(torch.device("cpu"))
+    engine.context = 1_048_576
+    engine.target.pool.layout = SimpleNamespace(rotorquant=True)
+    engine.target.rotor_cache = object()
+    engine.target.shared_d7_attention = True
+    head.block_size = 7
+
+    def draft(anchors, positions, slots, embed, project, *, depth, noise):
+        assert embed is None and depth == 7
+        events.append(("draft", depth))
+        return anchors[:, None] + torch.arange(1, depth + 1)
+
+    monkeypatch.setattr(head, "draft", draft)
+    stock = SpecShape(engine, head, spec, 1, 7, engine.context, use_prepared_embedding=True)
+    owner = FixedVerifyOwner(stock)
+    owner.install_staged_c1()
+    assert owner.shapes == (stock,) and owner.depth_for(1) == 7
+    with pytest.raises(ValueError, match="unused native D7"):
+        owner.install_staged_c1()
+
+    prefix = owner.verify_batch(0, (VerifyEntry(0, 65, 21),), staged="prefix")
+    assert prefix.drafts.tolist() == [[22, 23, 24, 25, 26, 27, 28]]
+    assert prefix.local_logits[:, 0].tolist() == [21, 22, 23, 24, 25, 26]
+    assert engine.target.last.positions.tolist() == [65, 66, 67, 68, 69, 70]
+    assert not engine.target.last.staged_d7_suffix
+    suffix = (VerifyEntry(0, 71, 27, proposals=(28,)),)
+    with pytest.raises(ValueError, match="verify sequence"):
+        owner.verify_batch(1, suffix, staged="suffix")
+    with pytest.raises(ValueError, match="owners or consumed counts"):
+        owner.commit_batch(0, ((0, 7),))
+    owner.commit_batch(0, ((0, 6),))
+    with pytest.raises(ValueError, match="exact final proposal"):
+        owner.verify_batch(1, (VerifyEntry(0, 71, 27, proposals=(True,)),), staged="suffix")
+    output = owner.verify_batch(1, suffix, staged="suffix")
+    assert output.drafts.tolist() == [[28]] and output.local_logits[:, 0].tolist() == [27, 28]
+    assert engine.target.last.staged_d7_suffix and engine.target.last.positions.tolist() == [71, 72]
+    owner.commit_batch(1, ((0, 0),))
+    assert owner.pending is None and owner.next_sequence == 2
+    assert [event for event in events if event[0] == "draft"] == [("draft", 7)]
+
+
 def test_invalid_native_commit_does_not_read_an_unowned_candidate():
     from tensorfold.families.deepseek_v4.cuda.kernels.mu_state import (
         ERR_CONTINUE, _mu_commit_c2_accepted, _mu_commit_history_accepted,

@@ -30,6 +30,7 @@ class VerifyEntry:
     anchor: int
     pending: VerifyCommit | None = None
     noise: tuple[int, int] | None = None    # (keyed seed, inverse temperature FP64 bits) of a sampled lane
+    proposals: tuple[int, ...] | None = None   # private staged D7 suffix tape
 
 
 class VerifyOutput(NamedTuple):
@@ -55,21 +56,32 @@ class SpecShape:
 
     Depth zero here refreshes draft context. The normal no-drafter decode
     graph remains a separate owner.
+
+    The private C1 prefix returns the whole D7 tape but verifies its first
+    six target rows. The suffix verifies a supplied final proposal without
+    re-running the drafter. Its drafts borrow staging until the next upload.
     """
 
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
-                 use_prepared_embedding: bool = False):
+                 use_prepared_embedding: bool = False, staged: str | None = None):
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
                 or (bucket, index_context) not in shape_keys(engine.streams, engine.context)
                 or not 0 <= depth <= head.block_size):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
+        if staged is not None and (
+                type(staged) is not str or (staged, depth) not in (("prefix", 5), ("suffix", 1))
+                or bucket != 1 or head.block_size != 7 or engine.world != 8 or index_context != engine.context
+                or engine.context != 1_048_576 or not target.pool.layout.rotorquant
+                or target.rotor_cache is None or not target.shared_d7_attention):
+            raise ValueError("staged DSpark requires the native singleton D7 RotorQuant geometry")
         rows = depth + 1
         tokens = bucket * rows
         if tokens > min(DRAFT_RING, target.hash_state.max_tokens):
             raise ValueError("DSpark verify rows exceed the shape's scratch ring or target budget")
         self.engine, self.target, self.head, self.spec = engine, target, head, spec
-        self._embed = None if use_prepared_embedding or depth == 0 else target.embed
+        self.staged = staged
+        self._embed = None if use_prepared_embedding or depth == 0 or staged == "suffix" else target.embed
         self.bucket, self.depth, self.index_context = bucket, depth, index_context
         self.rows = rows
         self.scratch = engine.slots - 1
@@ -85,10 +97,12 @@ class SpecShape:
                 or head.ring.dtype != torch.float16 or head.ring.device != device or not head.ring.is_contiguous()):
             raise ValueError("DSpark requires contiguous device page storage and the prepared draft ring")
         # anchor, position, slot, pending accepted count, pending slot, keyed seed, inverse temperature FP64 bits
-        self._host = np.empty((7, bucket), dtype=np.int64)
-        self._padding = np.array([engine.geometry.bos, 0, self.scratch, -1, self.scratch, 0, 0],
-                                 dtype=np.int64)[:, None]
-        self._staged = torch.empty((7, bucket), dtype=torch.int64, device=device)
+        padding = [engine.geometry.bos, 0, self.scratch, -1, self.scratch, 0, 0]
+        if staged == "suffix":
+            padding.append(engine.geometry.bos)
+        self._padding = np.array(padding, dtype=np.int64)[:, None]
+        self._host = np.empty((len(padding), bucket), dtype=np.int64)
+        self._staged = torch.empty(self._host.shape, dtype=torch.int64, device=device)
         self.commit_slots = torch.full((bucket,), self.scratch, dtype=torch.int32, device=device)
         self.offsets = torch.arange(rows, dtype=torch.int64, device=device)
         self.row_indices = torch.arange(tokens, dtype=torch.int64, device=device)
@@ -109,6 +123,7 @@ class SpecShape:
             decode_index=None,
             single_token_slots=depth == 0,
             spec=spec if depth else None,
+            staged_d7_suffix=staged == "suffix",
         )
         spec.validate_step(target, self.step)  # even depth zero may settle a prior verify block
         self.graph = None
@@ -126,12 +141,21 @@ class SpecShape:
                         type(entry.noise) is not tuple or len(entry.noise) != 2
                         or any(type(v) is not int or not -(1 << 63) <= v < 1 << 63 for v in entry.noise))):
                 raise ValueError("DSpark verify entries require integer slot, position and token")
+            proposals = entry.proposals
+            if self.staged == "suffix":
+                if (type(proposals) is not tuple or len(proposals) != 1 or type(proposals[0]) is not int
+                        or not 0 <= proposals[0] < self.engine.geometry.vocab):
+                    raise ValueError("staged DSpark suffix requires the exact final proposal")
+            elif proposals is not None:
+                raise ValueError("explicit proposals require the staged DSpark suffix")
+            if self.staged is not None and entry.pending is not None:
+                raise ValueError("staged DSpark requires an explicit fenced commit before verification")
             slot, pos = entry.slot, entry.position
             end = pos + self.rows
             pages = owned.get(slot, ())
             if (slot in seen or not 0 <= slot < self.scratch or not 0 <= pos
                     or end > self.index_context or end > len(pages) * BLOCK
-                    or self.depth and pos + self.head.block_size > self.engine.context
+                    or self.depth and self.staged != "suffix" and pos + self.head.block_size > self.engine.context
                     or not 0 <= entry.anchor < self.engine.geometry.vocab):
                 raise ValueError("DSpark frame has an invalid or duplicate live slot, position or token")
             seen.add(slot)
@@ -155,7 +179,9 @@ class SpecShape:
                 host[3:5, i] = entry.pending.accepted, entry.slot
                 pending_any = True
             if entry.noise is not None:
-                host[5:, i] = entry.noise
+                host[5:7, i] = entry.noise
+            if self.staged == "suffix":
+                host[7, i] = entry.proposals[0]
         # Like SlotPages.set, the pageable input is staged before the host can rewrite it.
         self._staged.copy_(torch.from_numpy(host), non_blocking=True)
         return pending_any
@@ -169,9 +195,14 @@ class SpecShape:
         step.req_slot[:self.bucket].copy_(slots)
         step.valid.copy_((slots != self.scratch).repeat_interleave(self.rows))
         if self.depth:
-            drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=self.depth,
-                                     noise=(self._staged[5], self._staged[6].view(torch.float64)))
-            step.ids.copy_(torch.cat((anchors[:, None], drafts), 1).reshape(-1))
+            if self.staged == "suffix":
+                drafts = self._staged[7:].T
+            else:
+                draft_depth = self.head.block_size if self.staged == "prefix" else self.depth
+                drafts = self.head.draft(anchors, positions, slots, self._embed, self._head_logits, depth=draft_depth,
+                                         noise=(self._staged[5], self._staged[6].view(torch.float64)))
+            verify_drafts = drafts[:, :self.depth] if self.staged == "prefix" else drafts
+            step.ids.copy_(torch.cat((anchors[:, None], verify_drafts), 1).reshape(-1))
         else:
             drafts = self.empty_drafts
             step.ids.copy_(anchors)
@@ -263,6 +294,7 @@ class FixedVerifyOwner:
             raise ValueError("DSpark catalogue requires consecutive widths and shared device state")
         self.bucket, self.head = shape.bucket, shape.head
         self.depth = max(s.depth for s in self.shapes)        # the deepest vector: draft room and context checks
+        self._staged_c1 = {}
         self.next_sequence = 0
         self.pending: tuple[int, tuple[int, ...]] | None = None
         self._pending_rows = 0
@@ -280,28 +312,46 @@ class FixedVerifyOwner:
         """Drafts per stream in a vector of ``count`` streams."""
         return self._shape_for(count).depth
 
+    def install_staged_c1(self) -> None:
+        """Prepare private staged shapes before capturing the shared catalogue."""
+        base = self.shapes[0]
+        if (self._staged_c1 or self.pending is not None or self.next_sequence or base.bucket != 1
+                or base.depth != 7 or any(shape.graph is not None for shape in self.shapes)):
+            raise ValueError("staged DSpark requires an unused native D7 singleton catalogue")
+        self._staged_c1 = {
+            phase: SpecShape(base.engine, base.head, base.spec, 1, depth, base.index_context,
+                             use_prepared_embedding=True, staged=phase)
+            for phase, depth in (("prefix", 5), ("suffix", 1))
+        }
+
     def release_graphs(self) -> None:
         """Release drained captures while retaining per-slot draft context."""
         if self.pending is not None:
             raise RuntimeError("cannot release DSpark graphs with a pending verification")
-        for shape in self.shapes:
+        for shape in (*self.shapes, *self._staged_c1.values()):
             shape.graph = shape._graph_out = None
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
-        for shape in self.shapes:
+        for shape in (*self.shapes, *self._staged_c1.values()):
             # Serving can replay the widths in any order. Each graph owns
             # its private temporary storage, while its inputs share owners.
             shape.capture(torch.cuda.graph_pool_handle(), stream)
         torch.cuda.synchronize()
 
-    def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...]) -> VerifyOutput:
+    def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...], *,
+                     staged: str | None = None) -> VerifyOutput:
         count = len(entries)
         if (self.pending is not None or type(sequence) is not int or sequence != self.next_sequence
                 or not 1 <= count <= self.bucket
                 or any(type(entry) is not VerifyEntry or entry.pending is not None for entry in entries)):
             raise ValueError("invalid fixed DSpark verify sequence or owner count")
-        shape = self._shape_for(count)
+        if staged is None:
+            shape = self._shape_for(count)
+        else:
+            if count != 1 or type(staged) is not str or staged not in self._staged_c1:
+                raise ValueError("invalid staged singleton DSpark phase")
+            shape = self._staged_c1[staged]
         output = shape.run(entries)
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self._pending_rows = shape.rows

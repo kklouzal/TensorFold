@@ -26,13 +26,15 @@ BLOCK = 64
 
 @pytest.mark.skipif(DEVICE != "cuda", reason="native CUDA GEMM arithmetic")
 @pytest.mark.parametrize("shared_d7", [False, True])
-def test_d7_singleton_index_projections_match_grouped_gemm(shared_d7, monkeypatch):
+@pytest.mark.parametrize("tokens", [1, 2, 3, 4])
+@pytest.mark.parametrize("verify_rows", [8, 10, 12])
+def test_d7_narrow_index_projections_match_grouped_gemm(verify_rows, tokens, shared_d7, monkeypatch):
     from tensorfold.families.deepseek_v4.cuda.kernels import rope_qdq
     from tensorfold.families.deepseek_v4.cuda.target import Target
 
     generator = torch.Generator(device="cuda").manual_seed(818)
-    inputs = torch.randn(8, 5120, dtype=torch.float16, device="cuda", generator=generator)
-    queries = torch.randn(8, 1280, dtype=torch.float16, device="cuda", generator=generator)
+    inputs = torch.randn(verify_rows, 5120, dtype=torch.float16, device="cuda", generator=generator)
+    queries = torch.randn(verify_rows, 1280, dtype=torch.float16, device="cuda", generator=generator)
     q_weights = torch.randn(512, 1280, dtype=torch.float16, device="cuda", generator=generator)
     weights = torch.randn(4, 5120, dtype=torch.float16, device="cuda", generator=generator)
     target = Target.__new__(Target)
@@ -43,7 +45,7 @@ def test_d7_singleton_index_projections_match_grouped_gemm(shared_d7, monkeypatc
     target.w = SimpleNamespace(rank=0)
     target.c = SimpleNamespace(world=None)
     layer = SimpleNamespace(index=20, source=20, ratio=1, idx_wq_b=q_weights, idx_proj=weights)
-    step = SimpleNamespace(positions=torch.tensor([8196], device="cuda"), single_token_slots=True, spec=None,
+    step = SimpleNamespace(positions=torch.arange(8196, 8196 + tokens, device="cuda"), single_token_slots=True, spec=None,
                            prefill=[], decode_index=None, valid=None, token_req=None, block_table=None)
     monkeypatch.setattr(rope_qdq, "rope_qdq", lambda query, *_args, **_kwargs: query)
     monkeypatch.setattr(ish, "eligible", lambda *_: True)
@@ -51,11 +53,12 @@ def test_d7_singleton_index_projections_match_grouped_gemm(shared_d7, monkeypatc
     original = torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
     torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
     try:
-        for row in (0, 5, 7):
-            token = inputs[row:row + 1]
-            qr = queries[row:row + 1]
-            expected_q = target._linear(queries, q_weights)[row:row + 1] if shared_d7 else target._linear(qr, q_weights)
-            expected = target._linear(inputs, weights)[row:row + 1] if shared_d7 else target._linear(token, weights)
+        for row in (0, (verify_rows - tokens) // 2, verify_rows - tokens):
+            rows = slice(row, row + tokens)
+            token = inputs[rows]
+            qr = queries[rows]
+            expected_q = target._linear(queries, q_weights)[rows] if shared_d7 else target._linear(qr, q_weights)
+            expected = target._linear(inputs, weights)[rows] if shared_d7 else target._linear(token, weights)
             expected = expected * (1.0 / 64.0)
             actual_q, actual = target._select(layer, token, qr, step, None, {})
             assert torch.equal(actual_q.flatten(1).view(torch.int16), expected_q.view(torch.int16))
