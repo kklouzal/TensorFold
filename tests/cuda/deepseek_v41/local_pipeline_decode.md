@@ -135,6 +135,20 @@ in fixture order, retains the 688-token total and 512-token continuation
 limits, and seals the corpus digest into every forced native frame. Compare
 short64 only against the same token file. The default corpus remains v1.
 
+For a sealed source-held-out exact-8K fixture, add
+`--teacher-8k-sha256 <fixture-sha256>` instead of `--teacher-short64`. Use
+both credit capacities in separate visits at the same offered concurrency
+and mode. Each request has exactly 8,192 prompt tokens and the fixture must
+contain complete cohorts. The comparison scope includes the mode and offered
+concurrency. Check the reported native widths separately.
+
+The output stage reuses one rank-ordered hidden-state gather for the ordinary
+one-row serving head and the auxiliary full 8,192-row vocabulary projection.
+Verify bitwise head parity and scorer memory on the native target before
+using this witness for a quality gate. The local scoring callbacks can
+affect ready-lane order and batch membership. Use the separate HTTP visits
+for serving performance.
+
 ## Private HTTP stage profile
 
 Use fresh actor processes with the same fitted window, model, image, and physical

@@ -348,7 +348,8 @@ def check_teacher_records(args, records):
     documents = {doc.id: doc for doc in args.teacher_documents}
     receipts = [record["fifo_teacher"] for record in records]
     short64 = getattr(args, "teacher_short64", False)
-    spec = corpus_spec(short64)
+    exact_8k = getattr(args, "teacher_8k_spec", None)
+    spec = corpus_spec(short64) if exact_8k is None else exact_8k
     identities = {"schema": 1, "mode": args.teacher_mode, "tokens_sha256": spec.tokens_sha256,
                   "phase_counts": list(spec.phase_counts), "documents": list(documents),
                   "selector": {"leader_only": False, "ordered_unfiltered": args.ordered_unfiltered_sampling,
@@ -360,6 +361,11 @@ def check_teacher_records(args, records):
                     or getattr(args, "teacher_selector_parity", False)
                     or len(documents) != spec.document_count):
         raise ValueError("PP2 FIFO short64 receipt requires the sealed sampled C8 ordered output-credit scope")
+    if exact_8k is not None and (short64 or type(teacher_credit) is not int or teacher_credit not in (1, 2)
+                                or not args.ordered_unfiltered_sampling or args.unsorted_unfiltered_sampling
+                                or getattr(args, "teacher_selector_parity", False)
+                                or len(documents) != spec.document_count or len(documents) % args.teacher_width):
+        raise ValueError("PP2 FIFO exact-8K receipt requires full ordered output-credit cohorts")
     if teacher_credit is not None:
         identities["output_credit_tokens"] = teacher_credit
     common = ("step_sequence", "command_sha256", "frame_sha256", "width", "input_rows", "forced")
@@ -496,7 +502,7 @@ def check_teacher_selector_parity(args, records):
             "by_frame_width": dict(sorted(by_width.items())), "first_difference": first_difference}
 
 
-def check_teacher_output_credit(receipt, capacity, widths):
+def check_teacher_output_credit(receipt, capacity, widths, *, cohort_width=8):
     """Bind acknowledged native credit geometry to the teacher's replayed decode frames."""
     histograms = []
     for field in ("credit_plans", "acknowledged_decode_steps"):
@@ -505,7 +511,7 @@ def check_teacher_output_credit(receipt, capacity, widths):
             live, granted, blocked, count = (row[k] for k in
                                              ("live_decode", "granted_decode", "output_blocked_decode", "count"))
             shape = (live, granted, blocked)
-            if (any(type(value) is not int for value in (*shape, count)) or not 1 <= live <= 8
+            if (any(type(value) is not int for value in (*shape, count)) or not 1 <= live <= cohort_width
                     or not 0 <= granted <= live or not 0 <= blocked <= live - granted
                     or count <= 0 or shape in counts):
                 raise ValueError("PP2 teacher credit receipt has invalid scheduler geometry")
@@ -587,7 +593,8 @@ def worker(rank, args, fence, namespace):
                 from local_pipeline_fifo_teacher import FifoTeacher
 
                 teacher = FifoTeacher(dispatch, args.teacher_documents, mode=args.teacher_mode,
-                                      selector_parity=args.teacher_selector_parity, short64=args.teacher_short64)
+                                      selector_parity=args.teacher_selector_parity, short64=args.teacher_short64,
+                                      exact_8k=args.teacher_8k_spec)
             if args.decode_stage_profile is not None:
                 from local_pipeline_http_profile import HttpStageProfile
 
@@ -701,9 +708,10 @@ def main():
     parser.add_argument("--teacher-selector-parity", action="store_true",
                         help="compare both unfiltered selectors on identical sampled teacher FP32 logits")
     parser.add_argument("--teacher-output-credit", type=int, choices=(1, 2),
-                        help="trace one or two output credits during ordered sampled C8 teacher scoring")
+                        help="trace one or two output credits during ordered FIFO teacher scoring")
     parser.add_argument("--teacher-short64", action="store_true",
                         help="use the exact short64 DS41 corpus for sampled C8 ordered output-credit scoring")
+    parser.add_argument("--teacher-8k-sha256", help="use the exact-8K corpus with this sealed fixture SHA-256")
     parser.add_argument("--http-backpressure-port", type=int, help="private selected stalled loopback source port")
     parser.add_argument("--http-backpressure-sibling-port", type=int, help="private healthy loopback source port")
     parser.add_argument("--http-backpressure-case", choices=("drain", "reset"))
@@ -730,6 +738,7 @@ def main():
                 or args.ordered_unfiltered_sampling == args.unsorted_unfiltered_sampling):
             parser.error("the decode stage profile requires one sampler selector, all-gather and standard output credit")
         args.output_credit_diagnostic = 1
+    args.teacher_8k_spec = None
     if args.teacher_corpus is not None:
         if (args.teacher_width is None or args.teacher_width > args.slots or args.teacher_mode is None
                 or args.leader_only_sampling or args.output_credit_diagnostic is not None or args.http_port is not None
@@ -739,21 +748,43 @@ def main():
             parser.error("the identical-row selector diagnostic requires sampled teacher mode")
         if args.teacher_short64 and args.teacher_output_credit is None:
             parser.error("short64 requires the sampled C8 ordered teacher output-credit diagnostic")
+        if args.teacher_8k_sha256 is not None and (args.teacher_short64 or args.teacher_output_credit is None):
+            parser.error("exact-8K requires its own corpus and ordered teacher output-credit diagnostic")
         if args.teacher_output_credit is not None:
-            if (args.teacher_mode != "sampled" or args.teacher_width != 8
-                    or not args.ordered_unfiltered_sampling or args.teacher_selector_parity):
-                parser.error("teacher output credit requires sampled C8 ordered FIFO scoring without selector parity")
+            if not args.ordered_unfiltered_sampling or args.teacher_selector_parity:
+                parser.error("teacher output credit requires ordered FIFO scoring without selector parity")
+            if args.teacher_8k_sha256 is None and (args.teacher_mode != "sampled" or args.teacher_width != 8):
+                parser.error("short teacher output credit requires sampled C8")
             args.output_credit_diagnostic = args.teacher_output_credit
-        from local_pipeline_fifo_teacher import corpus_spec, frozen_documents
+        from local_pipeline_fifo_teacher import corpus_spec, frozen_8k_documents, frozen_documents
 
-        args.teacher_documents = frozen_documents(args.teacher_corpus, short64=args.teacher_short64)
-        teacher_spec = corpus_spec(args.teacher_short64)
+        if args.teacher_8k_sha256 is None:
+            args.teacher_documents = frozen_documents(args.teacher_corpus, short64=args.teacher_short64)
+            teacher_spec = corpus_spec(args.teacher_short64)
+        else:
+            teacher_spec, args.teacher_documents = frozen_8k_documents(args.teacher_corpus, args.teacher_8k_sha256)
+            if len(args.teacher_documents) % args.teacher_width:
+                parser.error("exact-8K scoring requires complete offered-concurrency cohorts")
+            args.teacher_8k_spec = teacher_spec
     elif (args.teacher_width is not None or args.teacher_mode is not None or args.teacher_selector_parity
-          or args.teacher_output_credit is not None or args.teacher_short64):
+          or args.teacher_output_credit is not None or args.teacher_short64 or args.teacher_8k_sha256 is not None):
         parser.error("teacher options require a frozen teacher corpus")
+    if args.teacher_8k_spec is not None:
+        roots = {args.model, args.tokenizer}
+        if any(not os.statvfs(root / "tokenizer.json").f_flag & os.ST_RDONLY for root in roots):
+            parser.error("the sealed exact-8K corpus requires immutable serving tokenizers")
+        configs = {root / "tokenizer_config.json" for root in roots}
+        if any(not path.is_file() or not os.statvfs(path).f_flag & os.ST_RDONLY
+               or path.stat().st_size > 1 << 20 or actor.digest(path) != teacher_spec.tokenizer_config_sha256
+               for path in configs):
+            parser.error("the sealed exact-8K corpus must use its exact immutable tokenizer configuration")
     # Authenticate the configured sampled cohort without issuing HTTP work.
     args.mode, args.concurrency, args.repeat = "sampled", args.slots, 0
     lanes, identities = batch.frozen_cell(args)
+    if args.teacher_8k_spec is not None:
+        fields = ("tokenizer_sha256", "template_sha256", "tokenizers")
+        if any(getattr(teacher_spec, key) != identities[key] for key in fields):
+            parser.error("the sealed exact-8K corpus must use the frozen serving tokenizer and renderer")
     binding = batch.model_context_receipt(args.model, args.context, identities["tokenizer_sha256"])
     expected = [planned_state(args.context, windows, stage) for stage in (0, 1)]
     manifest = {**identities, **binding, "target_context": args.context, "funded_context": max(windows),
@@ -833,6 +864,8 @@ def main():
         if args.teacher_output_credit is not None:
             decode_mode = "fifo-teacher-output-credit"
             credit_scope = {"output_credit_tokens": args.teacher_output_credit}
+        if args.teacher_8k_spec is not None:
+            decode_mode = f"fifo-teacher-8k-output-credit-{args.teacher_mode}-c{args.teacher_width}"
         batch.publish(quality, {"schema": "tensorfold.quality-run", "version": 1, "backend": "tensorfold",
                                 "label": "pp2-fifo-teacher", "top": TOP, "tokens_sha256": teacher_spec.tokens_sha256,
                                 "decode_mode": decode_mode, "checkpoint": reference["checkpoint"], **credit_scope,
@@ -858,7 +891,7 @@ def main():
         verdict["output_credit_sha256"] = credit_sha
         if args.teacher_output_credit is not None:
             verdict["fifo_teacher"]["output_credit"] = check_teacher_output_credit(
-                credit_receipt, args.teacher_output_credit, widths)
+                credit_receipt, args.teacher_output_credit, widths, cohort_width=args.teacher_width)
     if args.http_backpressure is not None:
         pressure_sha = actor.digest(args.out / "socket-backpressure.json")
         if (records[0].get("socket_backpressure_sha256") != pressure_sha

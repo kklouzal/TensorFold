@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
+import re
 from struct import Struct
 from threading import current_thread, local
 from types import SimpleNamespace
@@ -19,6 +20,9 @@ VOCABULARY = 129_280
 TOP = 20
 MAX_REPLY = 512
 MAX_DOCUMENT = 688
+LONG_PROMPT = 8192
+LONG_DOCUMENTS = 128
+LONG_FILE_LIMIT = 8 * 1024 * 1024
 MAX_LANES = 32
 _SEAL_PREFIX = b"\x00PP2FIFO-TEACHER\x01"
 _SELECTOR_PARITY_SEAL = b"\x00DUAL-SELECTOR\x01"
@@ -42,6 +46,11 @@ class CorpusSpec:
     document_count: int
     phase_counts: tuple[int, int]
     minimum_reply: int
+    exact_prompt_tokens: int | None = None
+    tokenizer_sha256: str | None = None
+    tokenizer_config_sha256: str | None = None
+    template_sha256: str | None = None
+    tokenizers: str | None = None
 
     @property
     def frame_limit(self):
@@ -62,34 +71,68 @@ def teacher_seed(document_id):
     return int.from_bytes(sha256(document_id.encode()).digest()[:8], "little")
 
 
-def frozen_documents(path, *, short64=False):
-    spec = corpus_spec(short64)
+def _frozen_corpus(path, file_limit, tokens_sha256):
     path = Path(path)
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > spec.file_limit:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > file_limit:
         raise ValueError("PP2 FIFO teacher needs the bounded frozen DS41 token file")
     with path.open("rb") as stream:
-        data = stream.read(spec.file_limit + 1)
-    if len(data) > spec.file_limit or sha256(data).hexdigest() != spec.tokens_sha256:
+        data = stream.read(file_limit + 1)
+    if len(data) > file_limit or sha256(data).hexdigest() != tokens_sha256:
         raise ValueError("PP2 FIFO teacher uses the exact official DS41 tokens")
     raw = json.loads(data)
     if (raw.get("schema"), raw.get("version")) != ("tensorfold.quality-corpus-tokens", 1):
         raise ValueError("unexpected DS41 corpus token schema")
-    documents = tuple(Document(doc["id"], doc["kind"], tuple(doc["prompt"]), tuple(doc["continuation"]))
-                      for doc in raw["documents"])
+    return raw
+
+
+def _documents(raw):
+    return tuple(Document(doc["id"], doc["kind"], tuple(doc["prompt"]), tuple(doc["continuation"]))
+                 for doc in raw["documents"])
+
+
+def frozen_documents(path, *, short64=False):
+    spec = corpus_spec(short64)
+    documents = _documents(_frozen_corpus(path, spec.file_limit, spec.tokens_sha256))
     _check_documents(documents, spec)
     return documents
 
 
+def frozen_8k_documents(path, tokens_sha256):
+    """Read the separately sealed exact-8K corpus without changing either short corpus."""
+    if not re.fullmatch("[0-9a-f]{64}", tokens_sha256):
+        raise ValueError("PP2 FIFO exact-8K needs the sealed token fixture SHA-256")
+    raw = _frozen_corpus(path, LONG_FILE_LIMIT, tokens_sha256)
+    provenance = raw["provenance"]
+    model_digests = tuple(raw[key] for key in ("tokenizer_sha256", "tokenizer_config_sha256", "template_sha256"))
+    tokenizers = provenance["native_tokenizers"]
+    counts = provenance["phase_rows"]
+    if (provenance["selection"] != "exact8k-long-s1"
+            or any(type(value) is not str or not re.fullmatch("[0-9a-f]{64}", value) for value in model_digests)
+            or type(tokenizers) is not str or not tokenizers
+            or not 2 <= len(raw["documents"]) <= LONG_DOCUMENTS
+            or any(type(counts[phase]) is not int for phase in ("prefill", "decode"))):
+        raise ValueError("PP2 FIFO exact-8K fixture has an unsupported producer or corpus extent")
+    documents = _documents(raw)
+    spec = CorpusSpec(tokens_sha256, LONG_FILE_LIMIT, len(documents), (counts["prefill"], counts["decode"]),
+                      2, LONG_PROMPT, *model_digests, tokenizers)
+    _check_documents(documents, spec)
+    return spec, documents
+
+
 def _check_documents(documents, spec):
+    def valid_prompt(doc):
+        if spec.exact_prompt_tokens is None:
+            return 2 <= len(doc.prompt) and len(doc.prompt) + len(doc.continuation) <= MAX_DOCUMENT
+        return len(doc.prompt) == spec.exact_prompt_tokens
+
     if (type(documents) is not tuple or len(documents) != spec.document_count
-            or any(type(doc) is not Document for doc in documents)
+            or any(type(doc) is not Document or type(doc.id) is not str or not doc.id
+                   or type(doc.kind) is not str or not doc.kind for doc in documents)
             or len({doc.id for doc in documents}) != spec.document_count
             or len({doc.prompt for doc in documents}) != spec.document_count
             or (sum(len(doc.prompt) for doc in documents),
                 sum(len(doc.continuation) - 1 for doc in documents)) != spec.phase_counts
-            or any(not doc.id or not doc.kind or len(doc.prompt) < 2
-                   or not spec.minimum_reply <= len(doc.continuation) <= MAX_REPLY
-                   or len(doc.prompt) + len(doc.continuation) > MAX_DOCUMENT
+            or any(not valid_prompt(doc) or not spec.minimum_reply <= len(doc.continuation) <= MAX_REPLY
                    or any(type(token) is not int or not 0 <= token < VOCABULARY
                           for token in (*doc.prompt, *doc.continuation)) for doc in documents)):
         raise ValueError("PP2 FIFO teacher requires the full exact corpus with distinct prompts")
@@ -168,8 +211,10 @@ class FifoTeacher:
     on one host copy of the forced rows after the normal chooser has returned.
     """
 
-    def __init__(self, dispatch, documents, *, mode, selector_parity=False, short64=False):
-        self.corpus = corpus_spec(short64)
+    def __init__(self, dispatch, documents, *, mode, selector_parity=False, short64=False, exact_8k=None):
+        self.corpus = corpus_spec(short64) if exact_8k is None else exact_8k
+        if exact_8k is not None and (short64 or selector_parity or exact_8k.exact_prompt_tokens != LONG_PROMPT):
+            raise ValueError("PP2 FIFO exact-8K requires a separate ordinary teacher corpus")
         _check_documents(documents, self.corpus)
         self._seal_prefix = _SEAL_PREFIX + bytes.fromhex(self.corpus.tokens_sha256)
         self._frame_limit = self.corpus.frame_limit
@@ -181,11 +226,11 @@ class FifoTeacher:
             raise ValueError("PP2 FIFO teacher requires a real D0 mode and a one-chunk frozen prompt")
         if type(selector_parity) is not bool:
             raise ValueError("PP2 FIFO teacher selector parity flag must be boolean")
-        if short64:
+        if short64 or exact_8k is not None:
             decode = dispatch._decode
-            if (mode != "sampled" or selector_parity or decode._leader_only_sampling
+            if ((short64 and mode != "sampled") or selector_parity or decode._leader_only_sampling
                     or not decode._ordered_unfiltered_sampling or decode._unsorted_unfiltered_sampling):
-                raise ValueError("PP2 FIFO short64 requires sampled ordered all-gather without selector parity")
+                raise ValueError("PP2 FIFO credit teacher requires ordered all-gather without selector parity")
         if selector_parity:
             decode = dispatch._decode
             if (mode != "sampled" or decode._leader_only_sampling
@@ -257,10 +302,12 @@ class FifoTeacher:
                       len(inputs), tokens)
 
     def _end(self, original, state, logits_rows):
-        terminal = original(state, logits_rows)
         frame = getattr(self._scoped, "frame", None)
         if frame is None or frame.prompt is None:
-            return terminal
+            return original(state, logits_rows)
+        exact_8k = self.corpus.exact_prompt_tokens is not None
+        if not exact_8k:
+            terminal = original(state, logits_rows)
 
         import torch
         from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
@@ -269,15 +316,16 @@ class FifoTeacher:
         count = len(frame.prompt.prompt)
         if logits_rows is None or logits_rows.shape != (1,) or int(logits_rows[0]) != count - 1:
             raise ValueError("PP2 FIFO teacher would change the ordinary prompt-end score row")
-        # Match the serial corpus contract's original P-row head arithmetic.
-        # Its terminal is discarded in favor of the original one-row serving head.
-        rows = torch.arange(count, device=target.device)
-        scores = original(state, rows)
+        if target.w.rank != target.c.world.rank:
+            raise ValueError("PP2 FIFO teacher needs the original stage-local vocabulary rank order")
+        # Keep the full prompt projection and the separate M1 serving head.
+        if exact_8k:
+            terminal, scores = self._long_prompt_heads(original, target, state, logits_rows, count)
+        else:
+            scores = original(state, torch.arange(count, device=target.device))
         if (scores.dtype != torch.float32 or scores.shape != (count, VOCABULARY // target.c.size)
                 or scores.device != target.device):
             raise ValueError("PP2 FIFO teacher requires stage-owned prompt FP32 vocabulary shards")
-        if target.w.rank != target.c.world.rank:
-            raise ValueError("PP2 FIFO teacher needs the original stage-local vocabulary rank order")
         peer = SimpleNamespace(rank=target.w.rank, world=target.c.size, comm=target.c.world)
         targets = (*frame.prompt.prompt[1:], frame.prompt.continuation[0])
         values, top, ids = DS41Engine._score_rows(peer, scores, targets)
@@ -286,6 +334,21 @@ class FifoTeacher:
                                    for pos, (token, value, row_ids, row_top) in enumerate(
                                        zip(targets, values, ids, top, strict=True), start=1)][:-1]
         return terminal
+
+    @staticmethod
+    def _long_prompt_heads(original, target, state, logits_rows, count):
+        # All four output-stage ranks reuse the same exact row order for the
+        # serving M1 head and the auxiliary full-prompt head.
+        shard = state["shard"]
+        if (state["next"] != target.units or shard is None or shard.tokens != count
+                or shard.world != target.c.size or shard.rows != shard.size
+                or shard.size * shard.world != count or shard.first != target.w.rank * shard.size):
+            raise ValueError("PP2 FIFO exact-8K requires complete unpadded output-stage shards")
+        result = target.c.gather_rows(state["result"], shard)
+        if result.shape != (count, target.g.hidden) or not result.is_contiguous():
+            raise ValueError("PP2 FIFO exact-8K needs contiguous rank-ordered prompt head rows")
+        terminal = original({"next": state["next"], "result": result, "shard": None}, logits_rows)
+        return terminal, target._linear(result, target.w.head).float()
 
     def _same_gather(self, decode_module, full, rows, indices, selected):
         if self.dispatch._world.rank != 4:

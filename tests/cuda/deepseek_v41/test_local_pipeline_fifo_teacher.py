@@ -1,13 +1,19 @@
 """CPU checks for the private FIFO teacher evidence join."""
 
 from collections import namedtuple
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from hashlib import sha256
+from io import StringIO
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import local_pipeline_fifo_teacher as teacher
+import local_pipeline_http as endpoint
 from local_pipeline_http import check_teacher_output_credit, check_teacher_records, check_teacher_selector_parity
 
 
@@ -56,6 +62,92 @@ class FifoTeacherReceipts(unittest.TestCase):
         self.assertEqual(frame.forced[0].seed, seed)
         self.assertEqual(frame.seal, b"\x00PP2FIFO-TEACHER\x01" + bytes.fromhex(teacher.TOKENS_SHA256)
                          + b"sampled\x01\x00" + frame.forced[0].packed())
+
+    def test_frozen_8k_corpus_binds_the_exact_length_and_counts(self):
+        documents = [{"id": name, "kind": name, "prompt": [i] * 8192, "continuation": [7, 8]}
+                     for i, name in enumerate(("code", "prose"), 1)]
+        raw = {"schema": "tensorfold.quality-corpus-tokens", "version": 1, "tokenizer_sha256": "a" * 64,
+               "tokenizer_config_sha256": "b" * 64, "template_sha256": "c" * 64, "documents": documents,
+               "provenance": {"selection": "exact8k-long-s1", "native_tokenizers": "pinned",
+                              "phase_rows": {"prefill": 16384, "decode": 2}}}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "tokens.json"
+
+            def publish():
+                data = json.dumps(raw).encode()
+                path.write_bytes(data)
+                return sha256(data).hexdigest()
+
+            digest = publish()
+            spec, read = teacher.frozen_8k_documents(path, digest)
+            self.assertEqual((spec.exact_prompt_tokens, spec.phase_counts, spec.tokenizer_sha256),
+                             (8192, (16384, 2), "a" * 64))
+            self.assertEqual(tuple(len(doc.prompt) for doc in read), (8192, 8192))
+            with self.assertRaisesRegex(ValueError, "exact official DS41"):
+                teacher.frozen_documents(path)
+            with self.assertRaisesRegex(ValueError, "exact official DS41"):
+                teacher.frozen_8k_documents(path, "b" * 64)
+            documents[0]["prompt"].pop()
+            raw["provenance"]["phase_rows"]["prefill"] -= 1
+            with self.assertRaisesRegex(ValueError, "full exact corpus"):
+                teacher.frozen_8k_documents(path, publish())
+
+    def test_long_prompt_heads_share_gather_without_replacing_terminal_projection(self):
+        local = object()
+        shard = SimpleNamespace(tokens=8192, world=4, rows=2048, size=2048, first=2048)
+        state = {"next": 40, "result": local, "shard": shard}
+        gathered = SimpleNamespace(shape=(8192, 5120), is_contiguous=lambda: True)
+        weight, terminal, fp32_scores, terminal_row = (object() for _ in range(4))
+        gather_rows = Mock(return_value=gathered)
+        linear = Mock(return_value=SimpleNamespace(float=lambda: fp32_scores))
+        target = SimpleNamespace(units=40, c=SimpleNamespace(size=4, gather_rows=gather_rows),
+                                 g=SimpleNamespace(hidden=5120), w=SimpleNamespace(rank=1, head=weight), _linear=linear)
+        original = Mock(return_value=terminal)
+        self.assertEqual(teacher.FifoTeacher._long_prompt_heads(original, target, state, terminal_row, 8192),
+                         (terminal, fp32_scores))
+        self.assertEqual(state, {"next": 40, "result": local, "shard": shard})
+        gather_rows.assert_called_once_with(local, shard)
+        original.assert_called_once_with({"next": 40, "result": gathered, "shard": None}, terminal_row)
+        linear.assert_called_once_with(gathered, weight)
+        with self.assertRaisesRegex(ValueError, "complete unpadded"):
+            teacher.FifoTeacher._long_prompt_heads(original, target, state, terminal_row, 8191)
+        gather_rows.assert_called_once()
+
+    def test_exact_8k_cli_binds_the_frozen_tokenizer_and_offered_width(self):
+        with TemporaryDirectory() as directory:
+            tokenizer = Path(directory)
+            config = b"{}"
+            (tokenizer / "tokenizer.json").write_bytes(config)
+            (tokenizer / "tokenizer_config.json").write_bytes(config)
+            documents = tuple(teacher.Document(name, name, (i,) * 8192, (7, 8))
+                              for i, name in enumerate(("code", "prose"), 1))
+            spec = teacher.CorpusSpec("a" * 64, 8192, 2, (16384, 2), 2, 8192, "b" * 64,
+                                      sha256(config).hexdigest(), "c" * 64, "pinned")
+            identities = {"tokenizer_sha256": spec.tokenizer_sha256, "template_sha256": spec.template_sha256,
+                          "tokenizers": spec.tokenizers}
+            arguments = ["native", "--plan", "/fixture/plan.json", "--plan-sha256", "d" * 64,
+                         "--corpus", "/fixture/timing.txt", "--model", directory, "--tokenizer", directory,
+                         "--teacher-corpus", "/fixture/quality.json", "--teacher-8k-sha256", spec.tokens_sha256,
+                         "--teacher-output-credit", "2", "--teacher-mode", "greedy", "--teacher-width", "2",
+                         "--ordered-unfiltered-sampling", "--describe"]
+            output = StringIO()
+            with (patch("sys.argv", arguments),
+                  patch.object(endpoint.os, "statvfs", return_value=SimpleNamespace(f_flag=endpoint.os.ST_RDONLY)),
+                  patch.object(teacher, "frozen_8k_documents", return_value=(spec, documents)),
+                  patch.object(endpoint.batch, "frozen_cell", return_value=([], identities)),
+                  patch.object(endpoint.batch, "model_context_receipt", return_value={}),
+                  patch.object(endpoint, "planned_state", return_value={}),
+                  redirect_stdout(output), redirect_stderr(StringIO())):
+                endpoint.main()
+                manifest = json.loads(output.getvalue())["fifo_teacher"]
+                self.assertEqual((manifest["mode"], manifest["cohort_width"], manifest["output_credit_tokens"]),
+                                 ("greedy", 2, 2))
+                identities["template_sha256"] = "e" * 64
+                with self.assertRaises(SystemExit):
+                    endpoint.main()
+                arguments[arguments.index("--teacher-width") + 1] = "4"
+                with self.assertRaises(SystemExit):
+                    endpoint.main()
 
     def records(self):
         docs = (teacher.Document("alpha", "text", (1, 2), (3, 4)),
@@ -145,6 +237,16 @@ class FifoTeacherReceipts(unittest.TestCase):
         receipt["acknowledged_decode_steps"][0]["count"] = 2
         with self.assertRaisesRegex(ValueError, "acknowledged native FIFO"):
             check_teacher_output_credit(receipt, 2, {2: 1})
+
+    def test_credit_receipt_accepts_width_sixteen_only_in_the_matching_cohort(self):
+        step = {"live_decode": 16, "granted_decode": 16, "output_blocked_decode": 0, "count": 2}
+        receipt = {"output_capacity_tokens": 2, "acknowledged_decode_steps": [step],
+                   "credit_plans": [step], "acknowledged_decode_tokens": 32, "no_runnable_plans": 0}
+        actual = check_teacher_output_credit(receipt, 2, {16: 2}, cohort_width=16)
+        self.assertEqual(actual["decode_frames_by_width"], {16: 2})
+        for width in (8, 12):
+            with self.assertRaisesRegex(ValueError, "invalid scheduler geometry"):
+                check_teacher_output_credit(receipt, 2, {16: 2}, cohort_width=width)
 
     @patch.object(teacher, "PHASE_COUNTS", (4, 2))
     def test_wrong_frame_ack_raw_bits_or_mailbox_is_rejected(self):
