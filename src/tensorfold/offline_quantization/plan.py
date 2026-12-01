@@ -7,7 +7,6 @@ checkpoint. A plan is not an export manifest or evidence of quality/capacity.
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 from pathlib import Path
 
@@ -18,6 +17,8 @@ from tensorfold.families.gemma4.cuda.e2b_metadata import E2BConfig
 
 from tensorfold.families.gemma4.dense_tensor_contract import TEXT_PREFIX as TEXT, text_tensor_contract
 
+from .provenance import canonical_json_sha256
+
 NVFP4_RECIPE = "gemma4-nvfp4-w4a4-local-hessian-v1"
 PRODUCER_COMMIT = "a851b028ecbd5f843eb1fc05b93cc2d0abed0de3"
 PRODUCER_SOURCE_TYPE = "incremental-git-bundle"
@@ -26,13 +27,6 @@ PRODUCER_UPSTREAM_REPOSITORY = "https://github.com/NVIDIA/Model-Optimizer"
 PRODUCER_UPSTREAM_COMMIT = "e352caca3c36236fc15adea2627a9d42788380c4"
 PRODUCER_BUNDLE_PATH = "deploy/gb10/calibration/modelopt-fork/modelopt-triton39.bundle"
 PRODUCER_BUNDLE_SHA256 = "adfee7d91e371c90eebe8c4da33c4eb1572760322187d8f67662990c34a9221d"
-
-
-
-def _identity(value):
-    data = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    return hashlib.sha256(data).hexdigest()
-
 
 
 def _exclusion(name, role):
@@ -130,7 +124,8 @@ def plan_nvfp4(source: str | Path, *, recipe: str = NVFP4_RECIPE) -> dict:
         "status": "plan-only", "role": role, "execution_implemented": False,
         "source": {"directory": str(root.absolute()),
                    "config_sha256": hashlib.sha256(config_text.encode()).hexdigest(),
-                   "effective_config_sha256": _identity(raw), "validated_header_inventory_sha256": _identity(inventory),
+                   "effective_config_sha256": canonical_json_sha256(raw),
+                   "validated_header_inventory_sha256": canonical_json_sha256(inventory),
                    "header_identity_scope": "canonical validated names/dtypes/shapes/offsets; not weight payloads",
                    "weight_payload_verification": "pending", "immutability": "required throughout execution"},
         "recipe": {"name": recipe, "version": 1, "format": "NVFP4", "numerics": "W4A4",

@@ -19,6 +19,8 @@ from types import MappingProxyType
 from tensorfold.cleanup import raise_failures
 from tensorfold.families.gemma4.assistant_metadata import AssistantConfig
 
+from .provenance import canonical_json_sha256
+
 CORE22 = tuple(sorted(name.removesuffix('.weight') for name, shape in AssistantConfig().shapes().items()
                       if len(shape) == 2 and not name.startswith('masked_embedding.')
                       and name != 'model.embed_tokens.weight'))
@@ -38,7 +40,7 @@ def _revision(value, name):
 
 def config_digest(raw):
     """Canonical RUNTIME raw-config digest, distinct from source-file byte hash."""
-    return hashlib.sha256(json.dumps(raw, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+    return canonical_json_sha256(raw)
 
 
 @dataclass(frozen=True)

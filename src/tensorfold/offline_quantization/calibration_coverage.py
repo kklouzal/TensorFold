@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
-import json
 import re
 import threading
 import weakref
@@ -20,6 +19,7 @@ import torch
 
 from tensorfold.cleanup import raise_failures, rollback
 from .producer_scope import selected_projections
+from .provenance import canonical_json_sha256
 
 
 def _quantizer_type():
@@ -28,12 +28,6 @@ def _quantizer_type():
     from modelopt.torch.quantization.nn.modules.tensor_quantizer import TensorQuantizer
 
     return TensorQuantizer
-
-
-def _digest(value):
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    ).hexdigest()
 
 
 def _statistics(value, *, shape=None, count=None, positive=False, nonnegative=False, fp32=True):
@@ -344,7 +338,7 @@ class CalibrationCoverage:
                 "max_input_elements": self.max_input_elements,
                 "max_batches": self.max_batches,
             }
-            receipt["sha256"] = _digest(receipt)
+            receipt["sha256"] = canonical_json_sha256(receipt)
             self._verified = True
             return receipt
         except BaseException:

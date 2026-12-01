@@ -30,8 +30,9 @@ from .export_manifest import (
     CHUNK_BYTES, _STANDARD_METADATA, _hash_range, _input,
     _provenance, write_export_manifest,
 )
+from .provenance import canonical_json_sha256
 from .target_calibration import (
-    CalibratedTarget, _digest, _phase, _recheck_source, _runtime_proof,
+    CalibratedTarget, _phase, _recheck_source, _runtime_proof,
 )
 
 _DERIVED = {'config.json', 'hf_quant_config.json', 'quantization_config.json',
@@ -73,7 +74,7 @@ def _config_semantics(source, exported):
             if not isinstance(actual, dict):
                 raise ValueError(f'export changed source config object {key}')
             _config_semantics(value, actual)
-        elif _digest(actual) != _digest(value):
+        elif canonical_json_sha256(actual) != canonical_json_sha256(value):
             raise ValueError(f'export changed source config semantics: {key}')
 
 
@@ -257,11 +258,12 @@ def export_target(owner, source, stage, *, admit_phase, source_revision,
     provenance = _provenance({
         'source_revision': source_revision, 'producer_git_revision': runtime['producer_commit'],
         'source_config_sha256': records['config.json']['sha256'],
-        'source_bf16_payloads_sha256': _digest({name: item['sha256'] for name, item in records.items()
-                                             if name.endswith('.safetensors')}),
+        'source_bf16_payloads_sha256': canonical_json_sha256({
+            name: item['sha256'] for name, item in records.items() if name.endswith('.safetensors')
+        }),
         'source_bf16_payloads_scope': 'SHA256 canonical mapping of WHOLE source safetensors file SHA256, INCLUDING headers; NOT consumed-tensor proof',
-        'producer_wheel_sha256': runtime['wheel_sha256'], 'runtime_sha256': _digest(runtime),
-        'recipe_sha256': owner.receipt['recipe_sha256'], 'calibration_sha256': _digest(owner.receipt),
+        'producer_wheel_sha256': runtime['wheel_sha256'], 'runtime_sha256': canonical_json_sha256(runtime),
+        'recipe_sha256': owner.receipt['recipe_sha256'], 'calibration_sha256': canonical_json_sha256(owner.receipt),
     })
     admissions = [_phase('before-target-export', admit_phase)]
     _recheck_source(source, records)
