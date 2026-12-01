@@ -13,10 +13,10 @@ from tensorfold.families.deepseek_v4.cuda.pipeline_scheduler import PipelineD0De
 from test_deepseek_v41_pipeline_dispatch import expected_choice, open_cohort
 
 
-def scheduling(decoder):
+def scheduling(decoder, *, output_queue_tokens=1):
     return Scheduler(decoder, max_streams=decoder.capacity.slots, max_pending_requests=4,
                      admission_policy="fifo", max_waiting_input_bytes=1 << 20,
-                     output_queue_tokens=1).start()
+                     output_queue_tokens=output_queue_tokens).start()
 
 
 def retire(owners, ranks, followers, *, abort=False):
@@ -62,6 +62,52 @@ def test_fifo_executes_chunked_prompt_and_cancels_after_committed_output(open_co
             (0, 31, False, False), (32, 63, False, False),
             (64, 65, False, rank >= 4), (66, 66, True, rank >= 4)]
     assert all(not t.pool.owned and len(t.pool.free) == 4 for _, t in ranks)
+
+
+def test_fifo_cancellation_retires_once_while_another_lane_decodes(open_cohort, monkeypatch):
+    owners, ranks, calls, followers, errors = open_cohort(2, 4, wait_idle=True)
+    decoder = PipelineD0Decoder(owners[0])
+    scheduler = scheduling(decoder, output_queue_tokens=2)
+    delivering, release, cancelled = Event(), Event(), Event()
+    survivor, replacement = [], []
+    scan_cancelled = scheduler._cancelled
+
+    def hold_first_output(_values):
+        delivering.set()
+        assert release.wait(4)
+
+    def cancel_with_runnable_survivor():
+        # Align the disconnect with the first round after both final prefills.
+        # Two mailbox credits give the survivor room to decode in this round.
+        if not cancelled.is_set():
+            decoding = decoder.streams
+            first, second = decoding.get(0), decoding.get(1)
+            if first is not None and second is not None:
+                scheduler._request_cancel(first.cancel)
+                cancelled.set()
+        return scan_cancelled()
+
+    monkeypatch.setattr(scheduler, "_cancelled", cancel_with_runnable_survivor)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as callers:
+            first = callers.submit(scheduler.submit, [5] * 63, 64, None, False, hold_first_output, False)
+            try:
+                assert delivering.wait(3)
+                second = callers.submit(scheduler.submit, [6] * 63, 4, None, False, survivor.extend, False)
+                assert cancelled.wait(3)
+            finally:
+                release.set()
+            assert 1 <= first.result(timeout=4)["committed_output_tokens"] < 64
+            assert second.result(timeout=4)["committed_output_tokens"] == 4
+        assert scheduler.submit([7] * 63, 1, None, False, replacement.extend, False)[
+            "committed_output_tokens"] == 1
+    finally:
+        scheduler.close()
+    retire(owners, ranks, followers)
+    assert len(survivor) == 4 and replacement == [expected_choice(7, 63, None)]
+    assert all(sum(call.slot == 1 and call.ordinary for call in rank_calls) == 3 for rank_calls in calls)
+    assert all(t.resets == {0: 4, 1: 2} and not t.pool.owned and len(t.pool.free) == 4 for _, t in ranks)
+    assert decoder.stopped and not errors
 
 
 def test_fifo_funds_the_whole_reply_before_attaching_a_second_lane(open_cohort):

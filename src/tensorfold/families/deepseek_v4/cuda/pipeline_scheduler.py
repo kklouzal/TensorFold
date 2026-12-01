@@ -137,10 +137,17 @@ class PipelineD0Decoder:
     def round(self):
         self._check()
         generating, filling = [], []
+        already_done = None
         for stream in self._active.values():
+            if stream.done:
+                # The scheduler already owns the retirement of these lanes.
+                if already_done is None:
+                    already_done = set()
+                already_done.add(stream.sid)
+                continue
             # FIFO owns one output window even for a round with an
             # intermediate chunk. This decoder spends it only if it emits.
-            if not stream.done and stream.production_budget:
+            if stream.production_budget:
                 (generating if stream.out else filling).append(stream)
         if generating:
             inputs = tuple(PipelineInput(s.st.handle, (s.out[-1],), s.sampling) for s in generating)
@@ -152,7 +159,8 @@ class PipelineD0Decoder:
             stream = min(filling, key=lambda s: (s.sid - self._next_fill) % self.capacity.slots)
             self._prefill(stream)
             self._next_fill = (stream.sid + 1) % self.capacity.slots
-        return [s for s in self._active.values() if s.done]
+        return [stream for stream in self._active.values()
+                if stream.done and (already_done is None or stream.sid not in already_done)]
 
     def cancel(self, streams):
         self._check()
