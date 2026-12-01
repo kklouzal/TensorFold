@@ -72,6 +72,39 @@ W4 was installed in the stopped production container with an independent copy
 of the existing prefix-cache and expert-placement state. The previous W8
 container retains its original state for rollback.
 
+## FastRUA fixed-depth screening
+
+On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
+production matrix with two independent Avifenesh W8 control visits bracketing
+one visit per candidate. The FastRUA candidates used the same seven-proposal
+head with a fixed proposal limit from D1 through D7. The capped D0 visit
+disabled drafting and matched the control's KV capacity. Each visit kept 16
+lanes and one guaranteed 1,048,576-token window.
+
+Timing changes below are point estimates against the geometric mean of the two
+W8 controls across the 12 cells. The memory column reports the change in
+sampled peak outside the target KV pool and window rings. KV positions are the
+change in fitted pool capacity across all sessions.
+
+| Policy | Aggregate decode | Aggregate prefill | Median request decode | Non-KV peak | Fitted KV positions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| D0, capped pool | −5.61% | +8.51% | −8.72% | −1,780 MiB | 0 |
+| FastRUA D1 | −14.78% | +1.55% | −16.29% | −58 MiB | 0 |
+| FastRUA D2 | −8.52% | +0.93% | −9.03% | −132 MiB | +207,232 |
+| FastRUA D3 | −8.39% | +0.24% | −7.26% | −238 MiB | +414,464 |
+| FastRUA D4 | −9.64% | −0.66% | −8.33% | −370 MiB | +621,696 |
+| FastRUA D5 | −10.17% | −1.35% | −8.61% | −338 MiB | +621,696 |
+| FastRUA D6 | −17.34% | −0.72% | −14.18% | −464 MiB | +828,992 |
+| FastRUA D7 | −18.52% | −1.28% | −15.65% | −464 MiB | +828,992 |
+
+All ordinary teacher-forced scores matched through D6. D7 matched all 4,522
+prefill scores. On 2,645 ordinary decode scores, D7 perplexity was 2.23694
+versus 2.23519 for both controls. The paired NLL change was +0.000783
+nats/token (95% interval −0.004304 to +0.005928), an inconclusive quality result.
+Every fixed FastRUA depth had lower aggregate decode point estimates than both
+controls in all 12 cells. The screening yielded no change to production and
+does not qualify the fixed depths for release.
+
 ## The model
 
 - Backbone: GSQ-RCO IQ2_XXS GGUF (four shards, routed experts IQ2_XXS / IQ2_XS / IQ1_M, dense Q8_0 / Q5_K).
