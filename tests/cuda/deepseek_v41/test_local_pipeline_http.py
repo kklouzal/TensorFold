@@ -303,6 +303,9 @@ def test_prelisten_check_refuses_a_missing_eager_follower():
     (["--context", "131072", "--full-windows", "2"], "requires --context 1048576"),
     (["--fund-one-native-window", "--full-windows", "2"], "not allowed with argument"),
     (["--ordered-unfiltered-sampling", "--unsorted-unfiltered-sampling"], "not allowed with argument"),
+    (["--decode-stage-profile", "2", "--unsorted-unfiltered-sampling"], "requires ordered sampling"),
+    (["--decode-stage-profile", "8", "--ordered-unfiltered-sampling", "--output-credit-diagnostic", "2"],
+     "require standard output credit"),
 ])
 def test_cli_rejects_invalid_options_before_loading_inputs(monkeypatch, capsys, options, message):
     monkeypatch.setattr(endpoint.batch, "frozen_cell", lambda _args: pytest.fail("invalid options touched the plan"))
@@ -361,3 +364,28 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
     assert output.get("ordered_unfiltered_sampling", False) is (sampling == "ordered")
     assert output.get("unsorted_unfiltered_sampling", False) is (sampling == "unsorted")
     assert output.get("output_credit_diagnostic") == credit
+
+
+@pytest.mark.parametrize("credit", [1, 2])
+def test_c2_stage_profile_describes_the_exact_two_measured_prompts(monkeypatch, capsys, credit):
+    lanes = [endpoint.batch.Lane(f"sampled-c2-{i}", (i,) * 8192, 47 + i) for i in range(2)]
+
+    def cell(args):
+        assert (args.mode, args.concurrency, args.repeat) == ("sampled", 2, 0)
+        return lanes, {"tokenizer_sha256": "tok"}
+
+    monkeypatch.setattr(endpoint.batch, "frozen_cell", cell)
+    monkeypatch.setattr(endpoint.batch, "model_context_receipt", lambda *_args: {})
+    monkeypatch.setattr(endpoint, "planned_state", lambda *_args: {})
+    monkeypatch.setattr(sys, "argv", ["native", "--plan", "plan", "--plan-sha256", "digest",
+                                    "--corpus", "corpus", "--tokenizer", "tok", "--model", "model",
+                                    "--describe", "--decode-stage-profile", "2", "--ordered-unfiltered-sampling",
+                                    "--output-credit-diagnostic", str(credit)])
+    endpoint.main()
+    desc = json.loads(capsys.readouterr().out)
+    assert desc["slots"] == 32 and desc["decode_stage_profile"] == 2
+    assert desc["output_credit_diagnostic"] == credit
+    assert desc["lanes"] == [
+        {"key": lane.key, "prompt_sha256": endpoint.batch.token_digest(lane.ids), "seed": lane.seed}
+        for lane in lanes
+    ]

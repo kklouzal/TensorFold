@@ -178,3 +178,13 @@ sampled native step to its output credit and successful command acknowledgment.
 The exchange interval includes dispatch. Its tail after dispatch shows the
 remaining host time through acknowledgment.
 Use the separate uninstrumented benchmark for throughput and latency claims.
+
+To investigate the sampled C2 prefill transition, use
+`--decode-stage-profile 2` with `--ordered-unfiltered-sampling` and
+explicit output credits of one or two in separate visits. Mount the same
+frozen request plan for the server and HTTP client. Keep the normal warmup
+and send the one measured C2 cell. The profiler recognizes the two measured
+prompts by native rendered-token digest and seed, then follows the native
+forward steps from the first measured prefill through the second prefill ACK.
+This captures the scheduler order even when only one measured lane is
+active. Compare the trace with the separate client arrival records.

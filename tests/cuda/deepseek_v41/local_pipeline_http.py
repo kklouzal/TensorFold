@@ -632,7 +632,9 @@ def worker(rank, args, fence, namespace):
             if args.decode_stage_profile is not None:
                 from local_pipeline_http_profile import HttpStageProfile
 
-                profiler = HttpStageProfile(rank, target, dispatch, world, max_width=args.decode_stage_profile)
+                profiler = HttpStageProfile(rank, target, dispatch, world, max_width=args.decode_stage_profile,
+                                            measured_prompts=args.profile_prompts,
+                                            credit_capacity=args.output_credit_diagnostic)
             private = teacher if teacher is not None else profiler
             with private.install(safe_to_restore=partial(can_abort, service)) if private is not None else nullcontext():
                 if rank == 0:
@@ -734,7 +736,7 @@ def main():
                                     help="skip sorting for fixed-policy rows on the reviewed host runtime")
     parser.add_argument("--output-credit-diagnostic", type=int, choices=(1, 2),
                         help="trace decode widths and mailbox credit with the selected token capacity")
-    parser.add_argument("--decode-stage-profile", type=int, choices=(8, 16),
+    parser.add_argument("--decode-stage-profile", type=int, choices=(2, 8, 16),
                         help="private bounded stage profile for an isolated sampled 8K cohort at the offered width")
     parser.add_argument("--teacher-corpus", type=Path, help="private frozen teacher token fixture for local FIFO scoring")
     parser.add_argument("--teacher-width", type=int, choices=(1, 2, 4, 8, 12, 16))
@@ -770,10 +772,15 @@ def main():
             parser.error(str(error))
     if args.decode_stage_profile is not None:
         if (args.decode_stage_profile > args.slots or args.teacher_corpus is not None or args.leader_only_sampling
-                or args.output_credit_diagnostic not in (None, 1)
                 or args.ordered_unfiltered_sampling == args.unsorted_unfiltered_sampling):
-            parser.error("the decode stage profile requires one sampler selector, all-gather and standard output credit")
-        args.output_credit_diagnostic = 1
+            parser.error("the decode stage profile requires one sampler selector with all-gather")
+        if args.decode_stage_profile == 2:
+            if not args.ordered_unfiltered_sampling or args.http_backpressure is not None:
+                parser.error("the C2 transition profile requires ordered sampling and ordinary delivery")
+        elif args.output_credit_diagnostic not in (None, 1):
+            parser.error("the C8 and C16 stage profiles require standard output credit")
+        if args.output_credit_diagnostic is None:
+            args.output_credit_diagnostic = 1
     args.teacher_8k_spec = None
     if args.teacher_corpus is not None:
         if (args.teacher_width is None or args.teacher_width > args.slots or args.teacher_mode is None
@@ -820,8 +827,10 @@ def main():
             or {doc.kind for doc in args.teacher_documents} != {"code", "prose"}):
         parser.error("the head witness requires one code and one prose document at exact-8K greedy C1, credit one")
     # Authenticate the configured sampled cohort without issuing HTTP work.
-    args.mode, args.concurrency, args.repeat = "sampled", args.slots, 0
+    c2_profile = args.decode_stage_profile == 2
+    args.mode, args.concurrency, args.repeat = "sampled", 2 if c2_profile else args.slots, 0
     lanes, identities = batch.frozen_cell(args)
+    args.profile_prompts = tuple((batch.token_digest(lane.ids), lane.seed) for lane in lanes) if c2_profile else None
     if args.teacher_8k_spec is not None:
         fields = ("tokenizer_sha256", "template_sha256", "tokenizers")
         if any(getattr(teacher_spec, key) != identities[key] for key in fields):
@@ -840,7 +849,8 @@ def main():
                    if args.output_credit_diagnostic is not None else {}),
                 **({"decode_stage_profile": args.decode_stage_profile} if args.decode_stage_profile is not None else {}),
                 **({"http_backpressure": args.http_backpressure} if args.http_backpressure is not None else {}),
-                "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids)} for lane in lanes]}
+                "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids),
+                           **({"seed": lane.seed} if c2_profile else {})} for lane in lanes]}
     if args.teacher_corpus is not None:
         del manifest["max_http_connections"]
         manifest["fifo_teacher"] = {"scope": "local FIFO scheduler and mailbox; no HTTP or timing evidence",
@@ -949,7 +959,8 @@ def main():
         from local_pipeline_http_profile import validate_stage_profiles
 
         summary = validate_stage_profiles([record["decode_stage_profile"] for record in records],
-                                          args.decode_stage_profile)
+                                          args.decode_stage_profile, measured_prompts=args.profile_prompts,
+                                          credit_capacity=args.output_credit_diagnostic)
         if summary["selector"] != ("sort-free" if args.unsorted_unfiltered_sampling else "ordered"):
             raise RuntimeError("all-rank stage profile selector differs from its requested actor role")
         verdict["decode_stage_profile"] = {"summary": summary, "diagnostic_only": True,
