@@ -100,22 +100,7 @@ def completion_fields(chunk):
 
 def _stream(base: str, model: str, item: dict, tokens: int, temperature: float, seed: int | None, draft: bool,
             gate: threading.Barrier | None, *, limits=None) -> dict:
-    body = {"model": model, "max_tokens": tokens, "temperature": temperature, "stream": True,
-            "stream_options": {"include_usage": True}, "ignore_eos": True}
-    if seed is not None:
-        body["seed"] = seed
-    if not draft:
-        body["draft"] = False
-    if temperature > 0:
-        body.update(top_k=20, top_p=0.95)
-    if item["kind"] == "chat":
-        url = base + "/v1/chat/completions"
-        body["messages"] = [{"role": "user", "content": item["prompt"]}]
-        body["chat_template_kwargs"] = {"enable_thinking": False}
-    else:
-        url = base + "/v1/completions"
-        body["prompt"] = item["prompt"]
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    req = protocol.benchmark_completion_request(base, model, item, tokens, temperature, seed, draft=draft)
     if gate is not None:
         gate.wait()
     sent = time.perf_counter()

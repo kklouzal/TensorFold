@@ -72,6 +72,21 @@ def finish_errors(primary, errors):
     raise first
 
 
+def publish_run(evidence, result, execute):
+    """Publish the completed or partial result while preserving an execution failure."""
+    primary, errors = None, [None]
+    try:
+        execute()
+        result["passed"] = True
+    except BaseException as error:
+        primary = error
+    try:
+        evidence.save("result.json", result)
+    except BaseException as error:
+        errors[0] = error
+    finish_errors(primary, errors)
+
+
 def read_bound(path, limit):
     errors, primary, data = [None], None, None
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

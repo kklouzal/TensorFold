@@ -1,8 +1,8 @@
 """Existing single-process GB10 heartbeat and hot gate with owned stream IO.
 
-State, clocks, cadence, JSON format and refusal policy match campaign_bench.
-Only stream ownership changes: a read/write failure survives an independent
-close failure. A multi-failure outcome remains fatal and never admits a prompt.
+The campaign tools share state, clocks, cadence, JSON format and refusal policy.
+A read/write failure survives an independent close failure. A multi-failure
+outcome remains fatal and never admits a prompt.
 """
 from __future__ import annotations
 
@@ -12,7 +12,10 @@ import time
 from pathlib import Path
 from typing import ClassVar
 
-from gb10_io import opened_file, raise_failures
+if __package__:
+    from .gb10_io import opened_file, raise_failures
+else:
+    from gb10_io import opened_file, raise_failures
 
 
 class Progress:
