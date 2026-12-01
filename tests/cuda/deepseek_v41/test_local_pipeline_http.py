@@ -21,11 +21,12 @@ from tensorfold.server.stats import snapshot
 
 def test_funded_context_requires_all_32_exact_page_grants():
     capacity = PipelineCapacity(32, 4352, 1_048_576, 8192, 129280)
-    assert endpoint.funded_window(capacity) == 8704
+    windows = endpoint.funding(capacity.context)
+    assert endpoint.funded_window(capacity, windows) == 8704
     for invalid in (replace(capacity, pages=4351), replace(capacity, slots=31),
                     replace(capacity, context=8703), replace(capacity, max_tokens=8191)):
-        with pytest.raises(ValueError, match="all C32"):
-            endpoint.funded_window(invalid)
+        with pytest.raises(ValueError, match="live-slot page grants"):
+            endpoint.funded_window(invalid, windows)
 
 
 def test_mixed_funding_accepts_exact_native_boundary_in_real_app(model_dir):
@@ -34,7 +35,7 @@ def test_mixed_funding_accepts_exact_native_boundary_in_real_app(model_dir):
     raw["text_config"]["max_position_embeddings"] = 1_048_576
     config.write_text(json.dumps(raw))
     capacity = PipelineCapacity(32, 20600, 1_048_576, 8192, 129280)
-    engine = endpoint.Engine(SimpleNamespace(capacity=capacity), (), 4, lambda: None, one_native_window=True)
+    engine = endpoint.Engine(SimpleNamespace(capacity=capacity), (), 4, lambda: None, full_windows=1)
     app = endpoint.make_app(engine, model_dir)
     assert app.max_model_len == engine.decoder.request_context == 1_048_576
     assert engine.capacity_plan["session_capacity"] == {"resident_capacity": 32, "context_tokens": 8704}
@@ -46,49 +47,55 @@ def test_mixed_funding_accepts_exact_native_boundary_in_real_app(model_dir):
     assert len(prepared.prompt) + prepared.max_tokens == 1_048_576
     with pytest.raises(RequestError, match="1048576"):
         app.prepare({"prompt": prompt, "max_tokens": 513}, False)
-    with pytest.raises(ValueError, match="all C32"):
-        endpoint.funded_window(replace(capacity, pages=20599), one_native_window=True)
+    with pytest.raises(ValueError, match="live-slot page grants"):
+        endpoint.funded_window(replace(capacity, pages=20599), endpoint.funding(capacity.context, full_windows=1))
     with pytest.raises(ValueError, match="requires --context"):
-        endpoint.funded_window(replace(capacity, context=131072), one_native_window=True)
+        endpoint.funding(131072, full_windows=1)
     engine.close()
 
 
-def test_mixed_funding_keeps_a_full_grant_with_31_shorts_on_every_rank(open_cohort):
+@pytest.mark.parametrize("slots,full,pages", [(32, 1, 20600), (16, 2, 34672)])
+def test_mixed_funding_keeps_all_full_and_short_grants_on_every_rank(open_cohort, slots, full, pages):
     from tensorfold.cuda.memory_gate import NoRoom
 
-    controllers, ranks, _, followers, errors = open_cohort(32, 20600, wait_idle=True)
-    engine = endpoint.Engine(controllers[0], (), 2, lambda: None, one_native_window=True)
-    short = [Stream([8] * 8192, 512, draft=False) for _ in range(31)]
-    long = Stream([8] * (1_048_576 - 512), 512, draft=False)
+    controllers, ranks, _, followers, errors = open_cohort(slots, pages, wait_idle=True)
+    engine = endpoint.Engine(controllers[0], (), 2, lambda: None, slots=slots, full_windows=full)
+    short = [Stream([8] * 8192, 512, draft=False) for _ in range(slots - full)]
+    prompt = [8] * (1_048_576 - 512)
+    long = [Stream(prompt, 512, draft=False) for _ in range(full)]
     for stream in short:
         engine.decoder.admit(stream)
     assert engine.decoder.kv_usage()["max_request_tokens"] == 1_048_576
-    engine.decoder.admit(long)
+    for stream in long:
+        engine.decoder.admit(stream)
     assert engine.decoder.kv_usage()["available_tokens"] == 0
     with pytest.raises(NoRoom):
         engine.decoder.admit(Stream([8], 1, draft=False))
     for _, target in ranks:
-        assert [len(target.pool.owned[slot]) for slot in range(32)] == [136] * 31 + [16384]
-        assert len({page for grant in target.pool.owned.values() for page in grant}) == 20600
-    engine.decoder.finish([long, *short])
+        assert [len(target.pool.owned[slot]) for slot in range(slots)] == [136] * (slots - full) + [16384] * full
+        assert len({page for grant in target.pool.owned.values() for page in grant}) == pages
+    engine.decoder.finish([*long, *short])
     engine.decoder.retention_boundary(idle=True, needs_slot=False, shutdown=True)
     for follower in followers:
         follower.join(5)
         assert not follower.is_alive()
     for controller, (_, target) in zip(controllers, ranks, strict=True):
-        assert len(target.pool.free) == 20600 and not target.pool.owned
+        assert len(target.pool.free) == pages and not target.pool.owned
         controller.close()
     assert not errors
     engine.close()
 
 
-def test_stage_startup_summary_checks_actual_allocation_geometry(tmp_path):
-    windows = endpoint.funding(1_048_576, True)
-    assert endpoint.pool_pages(windows) == 20600
+@pytest.mark.parametrize("slots,full,pages", [(32, 1, 20600), (16, 2, 34672), (16, 16, 262144)])
+def test_stage_startup_summary_checks_actual_allocation_geometry(tmp_path, slots, full, pages):
+    windows = endpoint.funding(1_048_576, slots=slots, full_windows=full)
+    assert endpoint.pool_pages(windows) == pages
     states = [endpoint.planned_state(1_048_576, windows, stage) for stage in (0, 1)]
-    assert [state["packed_pool_bytes"] for state in states] == [672_384_000, 448_256_000]
+    assert [state["packed_pool_bytes"] for state in states] == [pages * stride for stride in (32640, 21760)]
+    assert all(state["physical_slots"] == slots + 1 and state["window_ring_bytes"] == (slots + 1) * 696320
+               for state in states)
     for rank in range(8):
-        record = {"rank": rank, "stage": rank // 4, "state": states[rank // 4], "pages": 20600,
+        record = {"rank": rank, "stage": rank // 4, "state": states[rank // 4], "pages": pages,
                   "cuda_after_target": {"free_bytes": 700 - rank}}
         (tmp_path / f"startup-rank-{rank}.json").write_text(json.dumps(record))
     summary = endpoint.startup_summary(tmp_path, 1_048_576, windows)
@@ -97,6 +104,24 @@ def test_stage_startup_summary_checks_actual_allocation_geometry(tmp_path):
     (tmp_path / "startup-rank-7.json").write_text(json.dumps(record))
     with pytest.raises(RuntimeError, match="physical startup allocations"):
         endpoint.startup_summary(tmp_path, 1_048_576, windows)
+
+
+def test_all_full_windows_publish_the_uniform_native_limit(model_dir):
+    config = model_dir / "config.json"
+    raw = json.loads(config.read_text())
+    raw["text_config"]["max_position_embeddings"] = 1_048_576
+    config.write_text(json.dumps(raw))
+    capacity = PipelineCapacity(16, 262144, 1_048_576, 8192, 129280)
+    engine = endpoint.Engine(SimpleNamespace(capacity=capacity), (), 4, lambda: None, slots=16, full_windows=16)
+    app = endpoint.make_app(engine, model_dir)
+    stats = snapshot(app)
+    assert stats["model"]["context_length"] == 1_048_576
+    assert stats["capacity_plan"]["session_capacity"] == {"resident_capacity": 16, "context_tokens": 1_048_576}
+    assert stats["limits"]["lanes"] == stats["limits"]["pending_requests"] == 16
+    assert app.max_http_connections == 17
+    assert stats["capacity_plan"]["funded_windows"] == [{"context_tokens": 1_048_576, "requests": 16}]
+    assert stats["kv"]["pool_tokens"] == 16_777_216
+    engine.close()
 
 
 def test_shared_app_admits_plain_text_through_its_own_fifo_limit(open_cohort, model_dir):
@@ -273,13 +298,29 @@ def test_prelisten_check_refuses_a_missing_eager_follower():
         endpoint.require_followers(dispatch)
 
 
-@pytest.mark.parametrize("requested, expected, native, credit", [
-    (None, 900, False, None), (3600, 3600, False, None), (3601, None, False, None),
-    (3600, 3600, True, 2)])
-def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected, native, credit):
+@pytest.mark.parametrize("options, message", [
+    (["--slots", "16", "--full-windows", "17"], "at most one full window per slot"),
+    (["--context", "131072", "--full-windows", "2"], "requires --context 1048576"),
+    (["--fund-one-native-window", "--full-windows", "2"], "not allowed with argument"),
+])
+def test_cli_rejects_invalid_funding_before_loading_inputs(monkeypatch, capsys, options, message):
+    monkeypatch.setattr(endpoint.batch, "frozen_cell", lambda _args: pytest.fail("invalid funding touched the plan"))
+    argv = ["local_pipeline_http.py", "--plan", "plan", "--plan-sha256", "digest",
+            "--corpus", "corpus", "--tokenizer", "tok", "--model", "model", "--describe", *options]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as error:
+        endpoint.main()
+    assert error.value.code == 2 and message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("requested, expected, slots, windows, credit", [
+    (None, 900, 32, 0, None), (3600, 3600, 32, 0, None), (3601, None, 32, 0, None),
+    (3600, 3600, 32, 1, 2), (None, 900, 16, 2, None), (None, 900, 16, 16, None)])
+def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected, slots,
+                                                                 windows, credit):
     def cell(args):
-        assert (args.mode, args.concurrency, args.repeat) == ("sampled", 32, 0)
-        return [endpoint.batch.Lane(str(i), (i,) * 8192, 37 + i) for i in range(32)], {"tokenizer_sha256": "tok"}
+        assert (args.mode, args.concurrency, args.repeat) == ("sampled", slots, 0)
+        return [endpoint.batch.Lane(str(i), (i,) * 8192, 37 + i) for i in range(slots)], {"tokenizer_sha256": "tok"}
 
     monkeypatch.setattr(endpoint.batch, "frozen_cell", cell)
     monkeypatch.setattr(endpoint.batch, "model_context_receipt", lambda *_args: {"model_bound": True})
@@ -288,8 +329,10 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
             "--corpus", "corpus", "--tokenizer", "tok", "--model", "model", "--describe"]
     if requested is not None:
         argv += ["--lifetime-s", str(requested), "--leader-only-sampling", "--ordered-unfiltered-sampling"]
-    if native:
+    if windows == 1:
         argv += ["--fund-one-native-window"]
+    elif windows:
+        argv += ["--slots", str(slots), "--full-windows", str(windows)]
     if credit is not None:
         argv += ["--output-credit-diagnostic", str(credit)]
     monkeypatch.setattr(sys, "argv", argv)
@@ -301,10 +344,11 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
         return
     endpoint.main()
     output = json.loads(capsys.readouterr().out)
-    assert output["target_context"] == 1_048_576 and output["funded_context"] == (1_048_576 if native else 8704)
-    assert output["slots"] == 32 and output["pages_per_rank"] == (20600 if native else 4352)
+    assert output["target_context"] == 1_048_576 and output["funded_context"] == (1_048_576 if windows else 8704)
+    assert output["slots"] == slots and output["pages_per_rank"] == 16384 * windows + 136 * (slots - windows)
+    assert all(state["physical_slots"] == slots + 1 for state in output["planned_rank_state_by_stage"])
     assert output["reply_default"] == 512
-    assert output["max_http_connections"] == 33 and output["host"] == "127.0.0.1" and len(output["lanes"]) == 32
+    assert output["max_http_connections"] == slots + 1 and output["host"] == "127.0.0.1" and len(output["lanes"]) == slots
     assert output["lifetime_s"] == expected and output["topology"] == endpoint.Engine.topology(4)
     assert output["leader_only_sampling"] is (requested is not None)
     assert output.get("ordered_unfiltered_sampling", False) is (requested is not None)

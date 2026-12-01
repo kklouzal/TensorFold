@@ -281,6 +281,27 @@ receipts include the minimum free bytes and fitted pool per stage.
 memory. Actual startup fit and long-prefill scratch headroom are gates
 for the native workload. The witness does not reuse prompt prefixes.
 
+### Configure the number of live slots and full windows
+
+`--slots 16 --full-windows 2` plans two native 1M windows and 14 short
+8,704-token windows in a 34,672-page common pool per rank. The targets
+allocate 17 physical slots, including scratch. Use a pinned input plan
+with a sampled C16 cohort so the actor can authenticate each configured
+lane. The HTTP client separately chooses which cells to measure.
+
+`--full-windows` may range from zero to the configured slot count. A
+positive count requires `--context 1048576`. With no options the actor
+retains the 32-slot short profile. The existing `--fund-one-native-window`
+flag is equivalent to `--full-windows 1`. All requests draw from the common
+pool, and an actual grant covers the entire prompt and requested reply.
+The ready and terminal receipts bind the configured count, allocation
+geometry, and uniform session context from the funding mix.
+
+Run the larger profile in a private native process and verify all eight
+startup allocations. Separate full-window overlap, pressure, cancellation,
+and reclamation evidence is required to qualify concurrent native use.
+The page arithmetic alone establishes the planned allocation.
+
 ### Inspect HTTP output credit
 
 Run matched private HTTP visits with `--output-credit-diagnostic 1` and
