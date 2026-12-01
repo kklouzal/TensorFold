@@ -302,9 +302,10 @@ def test_prelisten_check_refuses_a_missing_eager_follower():
     (["--slots", "16", "--full-windows", "17"], "at most one full window per slot"),
     (["--context", "131072", "--full-windows", "2"], "requires --context 1048576"),
     (["--fund-one-native-window", "--full-windows", "2"], "not allowed with argument"),
+    (["--ordered-unfiltered-sampling", "--unsorted-unfiltered-sampling"], "not allowed with argument"),
 ])
-def test_cli_rejects_invalid_funding_before_loading_inputs(monkeypatch, capsys, options, message):
-    monkeypatch.setattr(endpoint.batch, "frozen_cell", lambda _args: pytest.fail("invalid funding touched the plan"))
+def test_cli_rejects_invalid_options_before_loading_inputs(monkeypatch, capsys, options, message):
+    monkeypatch.setattr(endpoint.batch, "frozen_cell", lambda _args: pytest.fail("invalid options touched the plan"))
     argv = ["local_pipeline_http.py", "--plan", "plan", "--plan-sha256", "digest",
             "--corpus", "corpus", "--tokenizer", "tok", "--model", "model", "--describe", *options]
     monkeypatch.setattr(sys, "argv", argv)
@@ -313,11 +314,13 @@ def test_cli_rejects_invalid_funding_before_loading_inputs(monkeypatch, capsys, 
     assert error.value.code == 2 and message in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("requested, expected, slots, windows, credit", [
-    (None, 900, 32, 0, None), (3600, 3600, 32, 0, None), (3601, None, 32, 0, None),
-    (3600, 3600, 32, 1, 2), (None, 900, 16, 2, None), (None, 900, 16, 16, None)])
+@pytest.mark.parametrize("requested, expected, slots, windows, credit, sampling", [
+    (None, 900, 32, 0, None, None), (3600, 3600, 32, 0, None, "ordered"),
+    (3601, None, 32, 0, None, "ordered"), (3600, 3600, 32, 1, 2, "ordered"),
+    (None, 900, 16, 2, None, None), (None, 900, 16, 16, None, None),
+    (3600, 3600, 16, 1, None, "unsorted")])
 def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected, slots,
-                                                                 windows, credit):
+                                                                 windows, credit, sampling):
     def cell(args):
         assert (args.mode, args.concurrency, args.repeat) == ("sampled", slots, 0)
         return [endpoint.batch.Lane(str(i), (i,) * 8192, 37 + i) for i in range(slots)], {"tokenizer_sha256": "tok"}
@@ -328,11 +331,15 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
     argv = ["local_pipeline_http.py", "--plan", "plan", "--plan-sha256", "digest",
             "--corpus", "corpus", "--tokenizer", "tok", "--model", "model", "--describe"]
     if requested is not None:
-        argv += ["--lifetime-s", str(requested), "--leader-only-sampling", "--ordered-unfiltered-sampling"]
+        argv += ["--lifetime-s", str(requested), "--leader-only-sampling"]
+    if sampling is not None:
+        argv += [f"--{sampling}-unfiltered-sampling"]
+    if slots != 32:
+        argv += ["--slots", str(slots)]
     if windows == 1:
         argv += ["--fund-one-native-window"]
     elif windows:
-        argv += ["--slots", str(slots), "--full-windows", str(windows)]
+        argv += ["--full-windows", str(windows)]
     if credit is not None:
         argv += ["--output-credit-diagnostic", str(credit)]
     monkeypatch.setattr(sys, "argv", argv)
@@ -351,5 +358,6 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
     assert output["max_http_connections"] == slots + 1 and output["host"] == "127.0.0.1" and len(output["lanes"]) == slots
     assert output["lifetime_s"] == expected and output["topology"] == endpoint.Engine.topology(4)
     assert output["leader_only_sampling"] is (requested is not None)
-    assert output.get("ordered_unfiltered_sampling", False) is (requested is not None)
+    assert output.get("ordered_unfiltered_sampling", False) is (sampling == "ordered")
+    assert output.get("unsorted_unfiltered_sampling", False) is (sampling == "unsorted")
     assert output.get("output_credit_diagnostic") == credit

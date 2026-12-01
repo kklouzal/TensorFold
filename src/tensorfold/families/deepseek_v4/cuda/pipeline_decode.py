@@ -7,7 +7,7 @@ from datetime import timedelta
 from hashlib import sha256
 from math import isfinite
 import struct
-from threading import Lock
+from threading import Lock, current_thread
 from typing import NamedTuple
 
 import numpy as np
@@ -27,6 +27,9 @@ _ROW = struct.Struct("<IQ?QdIdd")
 _CHOICE = struct.Struct("<If")
 _ROOT_SAMPLING = b"\x01"
 _ORDERED_UNFILTERED_SAMPLING = 2
+_UNSORTED_UNFILTERED_SAMPLING = 4
+_UNSORTED_OWNER_REJECTED = 128
+_UNSORTED_VOCABULARY = 129_280
 _MAX_UNFILTERED_VOCAB = np.iinfo(np.int64).max // int(MASS)
 
 
@@ -63,15 +66,69 @@ def _agree_frame(frame, rows, tokens, vocabulary):
     return bytes(payload)
 
 
-def _ordered_unfiltered_rows(complete, rows):
-    """Draw from complete FP32 rows with the legacy unfiltered score/ID order."""
+def _bound_unsorted_ids():
+    """Bind the private ascending selector to the proven x86-64 NumPy FP64 log."""
+    import ctypes
+    from hashlib import file_digest
+    import os
+    from pathlib import Path
+
+    if (np.__version__ != "2.5.4" or os.uname().machine != "x86_64"
+            or not (os.confstr("CS_GNU_LIBC_VERSION") or "").startswith("glibc ")
+            or any(key.startswith("NPY_") for key in os.environ)
+            or os.environ.get("LD_PRELOAD") or os.environ.get("LD_AUDIT")):
+        raise ValueError("unsorted PP2 sampling needs the reviewed NumPy 2.5.4 x86-64 glibc environment")
+
+    from numpy._core import _multiarray_umath
+    from numpy.lib.introspect import opt_func_info
+
+    with open(_multiarray_umath.__file__, "rb") as extension:
+        digest = file_digest(extension, "sha256").hexdigest()
+    dispatch = opt_func_info(func_name="^log$", signature="^float64$").get("log", {}).get("dd", {})
+    if (digest != "e46e925f1f993acbce1e8395942241001a09d9cae36bb8dc632519f449358109"
+            or dispatch.get("current") != "X86_V4"):
+        raise ValueError("unsorted PP2 sampling needs the reviewed NumPy extension and active X86_V4 FP64 log")
+
+    fields = {"vendor_id": "GenuineIntel", "cpu family": "6", "model": "85", "stepping": "7",
+              "model name": "Intel(R) Xeon(R) Platinum 8276L CPU @ 2.20GHz", "microcode": "0x5003901"}
+    allowed = set()
+    for block in Path("/proc/cpuinfo").read_text().split("\n\n"):
+        cpu = {key.strip(): value.strip() for line in block.splitlines() if ":" in line
+               for key, _, value in (line.partition(":"),)}
+        if "processor" in cpu and all(cpu.get(key) == value for key, value in fields.items()):
+            allowed.add(int(cpu["processor"]))
+    affinity = os.sched_getaffinity(0)
+    if not affinity or not affinity <= allowed:
+        raise ValueError("unsorted PP2 sampling needs affinity confined to the reviewed Xeon CPUs")
+
+    # glibc x86-64 fenv_t: x87 word at byte 0, MXCSR at byte 28.
+    # Ignore accrued status. Require round-nearest, masked traps and no DAZ/FTZ.
+    environment = (ctypes.c_uint32 * 8)()
+    get_environment = ctypes.CDLL(None).fegetenv
+    get_environment.argtypes = (ctypes.c_void_p,)
+    get_environment.restype = ctypes.c_int
+    if (get_environment(ctypes.byref(environment)) or (environment[0] & 0x0C3F) != 0x003F
+            or (environment[7] & 0xFFC0) != 0x1F80):
+        raise ValueError("unsorted PP2 sampling needs the reviewed floating-point environment")
+
+    ids = np.arange(_UNSORTED_VOCABULARY, dtype=np.int64)
+    ids.flags.writeable = False
+    return ids
+
+
+def _centered_unfiltered_rows(complete, rows):
     for raw, row in zip(complete.detach().cpu().numpy(), rows, strict=True):
         maximum = raw.max()
         if np.isnan(maximum) or np.isposinf(maximum):
             raise ValueError("a rank's sampling scores contain NaN or positive infinity")
         if not np.isfinite(maximum):
             raise ValueError("a complete vocabulary row needs at least one finite score")
-        scaled = raw.astype(np.float64) - np.float64(maximum)
+        yield raw, row, raw.astype(np.float64) - np.float64(maximum)
+
+
+def _ordered_unfiltered_rows(complete, rows):
+    """Draw from complete FP32 rows with the legacy unfiltered score/ID order."""
+    for raw, row, scaled in _centered_unfiltered_rows(complete, rows):
         # Column order is already ascending global token ID. Retain it for
         # equal centered logits, and pass the same ordered values to both logs.
         order = np.argsort(-scaled, kind="stable")
@@ -81,7 +138,16 @@ def _ordered_unfiltered_rows(complete, rows):
         yield DecodeChoice(token, float(raw[token]))
 
 
-def _choose(local, rows, group, root_gather=None, *, ordered_unfiltered_sampling=False):
+def _unsorted_unfiltered_rows(complete, rows, ids):
+    """Draw in ascending ID order with the sorted comparator's exact tie rules."""
+    for raw, row, scaled in _centered_unfiltered_rows(complete, rows):
+        scores = scaled - np.log(-np.log(uniform(row.sampling.seed, row.position, ids)))
+        tied = np.flatnonzero(scores == scores[int(scores.argmax())])
+        token = int(tied[scaled[tied].argmax()])
+        yield DecodeChoice(token, float(raw[token]))
+
+
+def _choose(local, rows, group, root_gather=None, *, ordered_unfiltered_sampling=False, unsorted_ids=None):
     """Stage-one peer collective. Only its first rank makes host decisions."""
     rank = group.world.rank
     greedy, sampled = [], []
@@ -91,7 +157,7 @@ def _choose(local, rows, group, root_gather=None, *, ordered_unfiltered_sampling
     complete = None
     fixed = False
     if sampled:
-        fixed = (root_gather is not None or ordered_unfiltered_sampling) and all(
+        fixed = (root_gather is not None or ordered_unfiltered_sampling or unsorted_ids is not None) and all(
             rows[i].sampling.temperature == 1.0 and rows[i].sampling.top_p == 1.0
             and rows[i].sampling.top_k == 0 and rows[i].sampling.min_p == 0.0 for i in sampled)
         gather = root_gather if fixed and root_gather is not None else group.gather
@@ -105,7 +171,13 @@ def _choose(local, rows, group, root_gather=None, *, ordered_unfiltered_sampling
             if error is not None:
                 raise error
             choices[i] = DecodeChoice(token, float(host[token // local.shape[1], index, 0]))
-    if ordered_unfiltered_sampling and fixed and complete.shape[1] <= _MAX_UNFILTERED_VOCAB:
+    if fixed and unsorted_ids is not None:
+        if complete.shape[1] != _UNSORTED_VOCABULARY:
+            raise ValueError("unsorted PP2 sampling requires the complete 129280-token vocabulary")
+        draws = _unsorted_unfiltered_rows(complete, (rows[i] for i in sampled), unsorted_ids)
+        for i, choice in zip(sampled, draws, strict=True):
+            choices[i] = choice
+    elif ordered_unfiltered_sampling and fixed and complete.shape[1] <= _MAX_UNFILTERED_VOCAB:
         draws = _ordered_unfiltered_rows(complete, (rows[i] for i in sampled))
         for i, choice in zip(sampled, draws, strict=True):
             choices[i] = choice
@@ -139,14 +211,19 @@ class PipelineDecode:
 
     def __init__(self, world, stage_group, namespace: bytes, *, max_tokens: int, max_rows: int,
                  max_frame_bytes: int, vocabulary: int, timeout_s: float, leader_only_sampling: bool = False,
-                 ordered_unfiltered_sampling: bool = False):
+                 ordered_unfiltered_sampling: bool = False, unsorted_unfiltered_sampling: bool = False):
         self._transport = PipelineTransport(world, namespace, max_tokens=max_tokens, max_frame_bytes=max_frame_bytes,
                                             timeout_s=timeout_s)
-        if type(leader_only_sampling) is not bool or type(ordered_unfiltered_sampling) is not bool:
+        if any(type(mode) is not bool for mode in (
+                leader_only_sampling, ordered_unfiltered_sampling, unsorted_unfiltered_sampling)):
             raise ValueError("DeepSeek PP2 sampling options must be boolean")
+        if unsorted_unfiltered_sampling and (ordered_unfiltered_sampling or vocabulary != _UNSORTED_VOCABULARY):
+            raise ValueError("unsorted PP2 sampling requires an exclusive selector and a 129280-token vocabulary")
         flags = (_ROOT_SAMPLING[0] if leader_only_sampling else 0)
         if ordered_unfiltered_sampling:
             flags |= _ORDERED_UNFILTERED_SAMPLING
+        if unsorted_unfiltered_sampling:
+            flags |= _UNSORTED_UNFILTERED_SAMPLING
         self._sampling_wire = bytes((flags,)) if flags else b""
         if (type(vocabulary) is not int or not 0 < vocabulary <= 1 << 24 or vocabulary % LOCAL_PIPELINE_TP
                 or max_tokens > (1 << 32) - 1 or type(max_rows) is not int or not 0 < max_rows <= max_tokens
@@ -168,6 +245,8 @@ class PipelineDecode:
         self._last_scored = None
         self._leader_only_sampling = leader_only_sampling
         self._ordered_unfiltered_sampling = ordered_unfiltered_sampling
+        self._unsorted_unfiltered_sampling = unsorted_unfiltered_sampling
+        self._unsorted_ids = self._unsorted_thread = None
         self._sample_borrow = None
         if leader_only_sampling and stage_group is not None:
             stage_group.world.prepare_root_gather()
@@ -248,8 +327,24 @@ class PipelineDecode:
                 # Bind both the collective and the leader's selection rule before compute.
                 frame += self._sampling_wire
             source_rows = tuple(row.source for row in rows)
+            rejection = None
+            if self._unsorted_unfiltered_sampling and self._rank == LOCAL_PIPELINE_TP:
+                try:
+                    thread = current_thread()
+                    if self._unsorted_thread is None:
+                        self._unsorted_ids = _bound_unsorted_ids()
+                        self._unsorted_thread = thread
+                    elif thread is not self._unsorted_thread:
+                        raise RuntimeError("unsorted PP2 sampling must remain on its bound owner thread")
+                except Exception as error:
+                    # Join the existing offer with a mismatched mode byte so every
+                    # peer refuses the frame before forwarding or mutating state.
+                    rejection = error
+                    frame = frame[:-1] + bytes((frame[-1] | _UNSORTED_OWNER_REJECTED,))
 
             def callback(boundary):
+                if rejection is not None:
+                    raise rejection
                 if self._group is None:
                     return compute(boundary, ())
                 local = compute(boundary, source_rows)
@@ -262,9 +357,15 @@ class PipelineDecode:
                         or local.device != self._world.device):
                     raise ValueError("DeepSeek PP2 output stage needs the ordered local FP32 score rows")
                 return _choose(local, rows, self._group, self._root_gather if self._leader_only_sampling else None,
-                               ordered_unfiltered_sampling=self._ordered_unfiltered_sampling)
+                               ordered_unfiltered_sampling=self._ordered_unfiltered_sampling,
+                               unsorted_ids=self._unsorted_ids)
 
-            result = self._transport.execute(sequence, tokens, frame, callback, observe=observe)
+            try:
+                result = self._transport.execute(sequence, tokens, frame, callback, observe=observe)
+            except Exception as error:
+                if rejection is not None and error is not rejection:
+                    raise rejection from error
+                raise
             if self._sample_borrow is not None:
                 self._group.world.check()
                 self._sample_borrow = None

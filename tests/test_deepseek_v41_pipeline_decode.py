@@ -234,6 +234,156 @@ def test_unfiltered_order_uses_centered_values_and_rejects_first_invalid_row(mon
         next(decode._ordered_unfiltered_rows(scores, rows))
 
 
+def test_unsorted_ties_preserve_centered_preference_and_binary32_payload(monkeypatch):
+    ids = np.arange(129_280, dtype=np.int64)
+    policy = Sampling(7, 1.0, 0, 1.0, 0.0)
+    rows = tuple(decode.DecodeRow(row, 7 + row, policy) for row in range(2))
+    values = np.full((2, len(ids)), -np.inf, dtype=np.float32)
+    values[0, [13, 19]] = -0.0, 0.0
+    values[1, [13, 19]] = -np.finfo(np.float32).smallest_subnormal, 0.0
+    seen = []
+
+    def fixed(seed, position, tokens):
+        if tokens is ids:
+            seen.append((seed, position))
+        return np.full(tokens.shape, 0.5, dtype=np.float64)
+
+    monkeypatch.setattr(decode, "uniform", fixed)
+    complete = torch.from_numpy(values)
+    ordered = tuple(decode._ordered_unfiltered_rows(complete, rows))
+    actual = tuple(decode._unsorted_unfiltered_rows(complete, rows, ids))
+    assert [choice.token for choice in actual] == [13, 19] and seen == [(7, 7), (7, 8)]
+    assert [decode._CHOICE.pack(*choice) for choice in actual] == [decode._CHOICE.pack(*choice) for choice in ordered]
+    assert copysign(1.0, actual[0].score) == -1.0
+
+
+@pytest.mark.parametrize("word, message", [(0x7FC00001, "NaN"), (0x7F800001, "NaN"), (0xFF800001, "NaN"),
+                                           (0x7F800000, "positive infinity"), (0xFF800000, "one finite score")])
+def test_unsorted_rejects_invalid_binary32_before_cast_or_uniform(monkeypatch, word, message):
+    words = np.full((1, 129_280), 0xFF800000, dtype=np.uint32)
+    words[0, 1] = word
+    complete = torch.from_numpy(words.view(np.float32))
+    row = decode.DecodeRow(0, 1, Sampling(7, 1.0, 0, 1.0, 0.0))
+    monkeypatch.setattr(decode, "uniform", lambda *_: pytest.fail("invalid row reached the Gumbel transform"))
+    with np.errstate(invalid="raise"), pytest.raises(ValueError, match=message):
+        next(decode._unsorted_unfiltered_rows(complete, (row,), np.arange(complete.shape[1])))
+
+
+def test_unsorted_mixed_greedy_and_fixed_sample_preserves_legacy_gather_selection(monkeypatch):
+    width = 129_280
+    full = torch.full((1, width), -float("inf"))
+    full[0, -2] = -0.0
+    ids = np.arange(width, dtype=np.int64)
+    policy = Sampling(5, 1.0, 0, 1.0, 0.0)
+    rows = (decode.DecodeRow(0, 1), decode.DecodeRow(1, 77, policy))
+    parts = torch.tensor([[[3.0, 1.0, 0.0]], [[0.0, 2.0, 0.0]], [[0.0, 3.0, 0.0]], [[0.0, 4.0, 0.0]]])
+    gathers = []
+
+    def legacy_gather(local):
+        gathers.append("all")
+        return full
+
+    def root_gather(local):
+        gathers.append("root")
+        return full
+
+    collectives = SimpleNamespace(world=SimpleNamespace(rank=0), gather_rank_major=lambda _: parts,
+                                  gather=legacy_gather)
+    local = torch.zeros(2, width // 4)
+    monkeypatch.setattr(decode, "sample_rows", lambda *_: pytest.fail("fixed sample used the legacy selector"))
+    result = decode._choose(local, rows, collectives, root_gather, unsorted_ids=ids)
+    assert result == (decode.DecodeChoice(1, 3.0), decode.DecodeChoice(width - 2, -0.0))
+    assert copysign(1.0, result[1].score) == -1.0 and gathers == ["root"]
+    filtered = (rows[0], decode.DecodeRow(1, 77, Sampling(5, 1.0, 0, 0.9, 0.0)))
+    monkeypatch.setattr(decode, "sample_rows", lambda logits, positions, policy: [width - 2])
+    assert decode._choose(local, filtered, collectives, root_gather, unsorted_ids=ids) == result
+    assert gathers == ["root", "all"]
+
+
+def test_unsorted_opt_in_binds_distinct_frame_and_checks_only_one_owner_thread(monkeypatch):
+    frames = []
+    validations = []
+
+    class Transport:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def execute(self, sequence, tokens, frame, callback, *, observe=None):
+            frames.append(frame)
+            if frame[-1] & decode._UNSORTED_OWNER_REJECTED:
+                raise ValueError("ranks disagree on logical frame")
+
+    def bound():
+        validations.append(True)
+        return np.arange(129_280, dtype=np.int64)
+
+    monkeypatch.setattr(decode, "PipelineTransport", Transport)
+    monkeypatch.setattr(decode, "_bound_unsorted_ids", bound)
+    options = dict(max_tokens=3, max_rows=2, max_frame_bytes=512, vocabulary=129_280, timeout_s=1,
+                   unsorted_unfiltered_sampling=True)
+    leader = SimpleNamespace(rank=0)
+    stage = SimpleNamespace(rank=4, device=torch.device("cpu"))
+    group = SimpleNamespace(size=4, world=SimpleNamespace(rank=0, device=stage.device,
+                                                         prepare_root_gather=lambda: None))
+    with pytest.raises(ValueError, match="exclusive selector"):
+        decode.PipelineDecode(leader, None, b"n" * 16, ordered_unfiltered_sampling=True, **options)
+    with pytest.raises(ValueError, match="129280-token"):
+        decode.PipelineDecode(leader, None, b"n" * 16, **{**options, "vocabulary": 8})
+    for rank, comm in ((leader, None), (stage, group)):
+        actor = decode.PipelineDecode(rank, comm, b"n" * 16, leader_only_sampling=True, **options)
+        for sequence in range(2):
+            actor.execute(sequence, 2, b"prefill", (), lambda *_: pytest.fail("unadmitted compute"))
+    assert validations == [True]
+    assert frames == [decode._agree_frame(b"prefill", (), 2, 129_280) + b"\x05"] * 4
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        trial = pool.submit(actor.execute, 2, 2, b"prefill", (), lambda *_: pytest.fail("foreign owner compute"))
+        with pytest.raises(RuntimeError, match="bound owner thread") as error:
+            trial.result()
+    assert isinstance(error.value.__cause__, ValueError)
+    assert frames[-1] == frames[0][:-1] + b"\x85" and len(frames) == 5
+
+
+def test_invalid_unsorted_owner_rejects_the_frame_on_every_rank_before_compute(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.pipeline_transport import _agree
+
+    store = Store()
+    failure = ValueError("unreviewed floating-point environment")
+
+    class Transport:
+        def __init__(self, world, *_args, **_kwargs):
+            self.world = world
+
+        def execute(self, sequence, tokens, frame, callback, *, observe=None):
+            _agree(self.world, "unsorted-owner", sequence, frame, lambda: 2,
+                   mismatch="ranks disagree on logical frame")
+            pytest.fail("invalid owner passed frame agreement")
+
+    def bound():
+        raise failure
+
+    monkeypatch.setattr(decode, "PipelineTransport", Transport)
+    monkeypatch.setattr(decode, "_bound_unsorted_ids", bound)
+    actors = []
+    for rank in range(8):
+        world = SimpleNamespace(rank=rank, store=store, device=torch.device("cpu"))
+        group = None if rank < 4 else SimpleNamespace(size=4, world=SimpleNamespace(rank=rank - 4,
+                                                                                    device=world.device))
+        actors.append(decode.PipelineDecode(world, group, b"n" * 16, max_tokens=2, max_rows=1,
+                                           max_frame_bytes=512, vocabulary=129_280, timeout_s=2,
+                                           unsorted_unfiltered_sampling=True))
+    row = decode.DecodeRow(1, 2, Sampling(7, 1.0, 0, 1.0, 0.0))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(actor.execute, 0, 2, b"score", (row,),
+                               lambda *_: pytest.fail("unadmitted compute")) for actor in actors]
+        for rank, future in enumerate(futures):
+            expected = "floating-point environment" if rank == 4 else "disagree on logical frame"
+            with pytest.raises(ValueError, match=expected) as error:
+                future.result(timeout=4)
+            if rank == 4:
+                assert error.value is failure and isinstance(error.value.__cause__, ValueError)
+    assert store.get("unsorted-owner/0/verdict") == b"rejected"
+
+
 def test_opt_in_profile_binding_precedes_compute(monkeypatch):
     frames = []
 

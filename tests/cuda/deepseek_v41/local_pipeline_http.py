@@ -134,7 +134,8 @@ class Engine:
                 "expert_tensor_parallel_size": etp, "world_size": cls.tp * cls.pp}
 
     def __init__(self, dispatch, eos, etp, device_binding, *, slots=_MAX_SLOTS, full_windows=0,
-                 leader_only_sampling=False, ordered_unfiltered_sampling=False, output_credit_diagnostic=None):
+                 leader_only_sampling=False, ordered_unfiltered_sampling=False, unsorted_unfiltered_sampling=False,
+                 output_credit_diagnostic=None):
         from tensorfold.cuda.scheduler import Scheduler
         from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
         from tensorfold.families.deepseek_v4.cuda.pipeline_scheduler import PipelineD0Decoder
@@ -153,6 +154,8 @@ class Engine:
                               "leader_only_sampling": leader_only_sampling}
         if ordered_unfiltered_sampling:
             self.capacity_plan["ordered_unfiltered_sampling"] = True
+        if unsorted_unfiltered_sampling:
+            self.capacity_plan["unsorted_unfiltered_sampling"] = True
         self.output_credit_trace = None
         if output_credit_diagnostic is not None:
             if type(output_credit_diagnostic) is not int or output_credit_diagnostic not in (1, 2):
@@ -247,6 +250,8 @@ def serve_rank(args, target, service, engine, windows):
                                                  "leader_only_sampling": args.leader_only_sampling,
                                                  **({"ordered_unfiltered_sampling": True}
                                                     if args.ordered_unfiltered_sampling else {}),
+                                                 **({"unsorted_unfiltered_sampling": True}
+                                                    if args.unsorted_unfiltered_sampling else {}),
                                                  **({"output_credit_diagnostic": args.output_credit_diagnostic}
                                                     if args.output_credit_diagnostic is not None else {}),
                                                  "lifetime_s": args.lifetime_s})
@@ -312,7 +317,8 @@ def worker(rank, args, fence, namespace):
                 target.pool.detach(slot)
             dispatch = PipelineDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
                                         leader_only_sampling=args.leader_only_sampling,
-                                        ordered_unfiltered_sampling=args.ordered_unfiltered_sampling)
+                                        ordered_unfiltered_sampling=args.ordered_unfiltered_sampling,
+                                        unsorted_unfiltered_sampling=args.unsorted_unfiltered_sampling)
             owners["dispatch"] = dispatch
             fence.wait()  # A listener cannot publish readiness while another rank is loading the model.
             if rank == 0:
@@ -322,6 +328,7 @@ def worker(rank, args, fence, namespace):
                                 slots=args.slots, full_windows=args.full_windows,
                                 leader_only_sampling=args.leader_only_sampling,
                                 ordered_unfiltered_sampling=args.ordered_unfiltered_sampling,
+                                unsorted_unfiltered_sampling=args.unsorted_unfiltered_sampling,
                                 output_credit_diagnostic=args.output_credit_diagnostic)
                 serve_rank(args, target, service, engine, capacities)
                 if args.output_credit_diagnostic is not None:
@@ -392,8 +399,11 @@ def main():
     parser.set_defaults(full_windows=0)
     parser.add_argument("--leader-only-sampling", action="store_true",
                         help="use NCCL root gather for fixed-policy sampled rows")
-    parser.add_argument("--ordered-unfiltered-sampling", action="store_true",
-                        help="skip unused cutoff work while preserving the fixed-policy sampler order")
+    unfiltered_options = parser.add_mutually_exclusive_group()
+    unfiltered_options.add_argument("--ordered-unfiltered-sampling", action="store_true",
+                                    help="skip unused cutoff work while preserving the fixed-policy sampler order")
+    unfiltered_options.add_argument("--unsorted-unfiltered-sampling", action="store_true",
+                                    help="skip sorting for fixed-policy rows on the reviewed host runtime")
     parser.add_argument("--output-credit-diagnostic", type=int, choices=(1, 2),
                         help="trace decode widths and mailbox credit with the selected token capacity")
     parser.add_argument("--describe", action="store_true")
@@ -416,6 +426,7 @@ def main():
                 "host": _HOST, "prompt_tokens": actor.PROMPT_ROWS, "lifetime_s": args.lifetime_s,
                 "topology": Engine.topology(args.etp), "leader_only_sampling": args.leader_only_sampling,
                 **({"ordered_unfiltered_sampling": True} if args.ordered_unfiltered_sampling else {}),
+                **({"unsorted_unfiltered_sampling": True} if args.unsorted_unfiltered_sampling else {}),
                 **({"output_credit_diagnostic": args.output_credit_diagnostic}
                    if args.output_credit_diagnostic is not None else {}),
                 "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids)} for lane in lanes]}

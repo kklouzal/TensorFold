@@ -19,6 +19,12 @@ IDs before applying the keyed draw. Other sampled policies follow the
 existing path. The HTTP control uses the same source without the flag.
 The dispatch parity fixture tests this option with sampled mode and top-p 1.
 
+The private HTTP witness also accepts `--unsorted-unfiltered-sampling` on
+the reviewed 129,280-token NumPy and CPU profile. The selector computes the
+same keyed score for each token and resolves equal maxima using the centered
+logit and token ID. It reports a distinct mode in startup receipts and uses
+the same gather choice. The ordered and unsorted flags are mutually exclusive.
+
 Use the same image, native extensions and immutable model bindings as the
 [eager pipeline actor](local_pipeline_actual.md). Set
 `PYTHONPATH=/source/src:/source` for the benchmark’s plan helpers. Bind the
