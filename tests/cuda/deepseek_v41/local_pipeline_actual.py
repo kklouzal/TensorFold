@@ -201,13 +201,17 @@ def context_profile(raw, context):
     return geometry, rope
 
 
-def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *, capacities=None, context=CONTEXT):
+def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *, capacities=None, context=CONTEXT,
+                 lattice_bank_mode=None):
     if capacities is None:
         capacities = (PROMPT_ROWS + FORCED, SHORT + FORCED)
     if (type(context) is not int or context not in (CONTEXT, FULL_CONTEXT)
             or type(capacities) is not tuple or not 0 < len(capacities) <= 32
             or any(type(tokens) is not int or not 0 < tokens <= context for tokens in capacities)):
         raise ValueError("native PP2 target requires bounded live-slot capacities")
+    lattice_modes = (None, "separate", "shared")
+    if lattice_bank_mode not in lattice_modes or (lattice_bank_mode is not None and (stage is None or degree != 2)):
+        raise ValueError("the private lattice-bank comparison requires TP4+PP2 with ETP2")
     import torch
 
     from tensorfold.checkpoint_metadata import read_config
@@ -228,11 +232,14 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *,
     if any(not os.statvfs(path).f_flag & os.ST_RDONLY for path, *_ in checkpoint_files):
         raise ValueError("the GGUF and Engram mounts must be read-only")
     facts = placement_identity(checkpoint_files, raw)
-    token = torch.tensor(list(bytes.fromhex(facts) + context.to_bytes(4, "little")), dtype=torch.uint8, device=dev)
+    # Context uses at most 21 bits, leaving its top byte for the private mode.
+    startup_options = context | (lattice_modes.index(lattice_bank_mode) << 24)
+    token = torch.tensor(list(bytes.fromhex(facts) + startup_options.to_bytes(4, "little")),
+                         dtype=torch.uint8, device=dev)
     agree = torch.empty((8, token.numel()), dtype=torch.uint8, device=dev)
     world.all_gather(token, agree)
     if not torch.equal(agree, token.expand_as(agree)):
-        raise ValueError("checkpoint identity or configured context differs between ranks")
+        raise ValueError("checkpoint identity, context or lattice-bank mode differs between ranks")
     tp = 8 if stage is None else 4
     local = rank % tp
     memory_owner = None
@@ -252,7 +259,23 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *,
     sources = {i: geometry.compress_ratios[i] for i in geometry.kv_sources if i in local_layers}
     layout = PackedLayout(sources, BLOCK, rotorquant=True)
     lattice_kwargs = {} if degree == 4 else {"tile": len(loaded.local_experts), "intermediate": geometry.moe_inter // degree}
+    if lattice_bank_mode is not None:
+        torch.cuda.synchronize(dev)
+        after_weights = torch.cuda.memory_allocated(dev)
+        lattice_kwargs["shared_banks"] = lattice_bank_mode == "shared"
     lattice = ds41_lattice_moe.Workspace(dev, **lattice_kwargs)
+    lattice_report = {}
+    if lattice_bank_mode is not None:
+        torch.cuda.synchronize(dev)
+        shared = lattice.banks["gu"] is lattice.banks["dn"]
+        if shared != lattice_kwargs["shared_banks"]:
+            raise RuntimeError("the actual lattice bank ownership differs from the approved mode")
+        lattice_report["lattice_workspace"] = {
+            "mode": lattice_bank_mode, "tile": lattice.tile, "intermediate": lattice.intermediate,
+            "bank_payload_bytes": lattice.nbytes, "allocated_after_weights_bytes": after_weights,
+            "allocated_after_workspace_bytes": torch.cuda.memory_allocated(dev),
+            "source_sha256": digest(Path(ds41_lattice_moe.__file__)),
+        }
     pages = sum(-(-capacity // BLOCK) for capacity in capacities)
     target = Target(loaded, collectives.Collectives(stage_comm), slots=len(capacities) + 1, pages=pages,
                     max_tokens=PROMPT_ROWS, context=context, engram=memory_owner, device=dev,
@@ -270,6 +293,7 @@ def build_target(rank, model, degree, world, stage, stage_comm, owners, role, *,
                     "owned_layers": list(local_layers), "page_bytes": layout.page_bytes,
                     "sources": sources, "pages": pages, "slot_grants": grants, "local_experts": len(loaded.local_experts),
                     "engram_owner": memory_owner is not None, "compact_w576": loaded.compact_expert_down,
+                    **lattice_report,
                     "source_sha256": {module.__name__: digest(Path(module.__file__))
                                       for module in (target_source, weights, collectives, pipeline_transport, attention_ops,
                                                      index_shard, mu_packed, mu_reindex)}}

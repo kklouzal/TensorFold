@@ -623,11 +623,14 @@ def worker(rank, args, fence, namespace):
             torch.cuda.reset_peak_memory_stats(world.device)
             before_target = cuda_memory(torch, world.device)
             target, report = actor.build_target(rank, args.model, args.etp, world, stage, local, owners,
-                                                "pp2-d0-http", capacities=capacities, context=args.context)
+                                                "pp2-d0-http", capacities=capacities, context=args.context,
+                                                lattice_bank_mode=args.lattice_bank_mode)
             report["state"] = batch.state_receipt(target)
             report["model_config_sha256"] = actor.digest(args.model / "config.json")
             report["startup"] = {"rank": rank, "stage": stage.index, "state": report["state"], "pages": target.pool.pages,
                                  "cuda_before_target": before_target, "cuda_after_target": cuda_memory(torch, world.device)}
+            if args.lattice_bank_mode is not None:
+                report["startup"]["lattice_workspace"] = report["lattice_workspace"]
             batch.publish(args.out / f"startup-rank-{rank}.json", report["startup"])
             for slot in range(len(capacities)):
                 target.pool.detach(slot)
@@ -730,6 +733,8 @@ def main():
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--etp", type=int, choices=(1, 2, 4), default=4)
+    parser.add_argument("--lattice-bank-mode", choices=("separate", "shared"),
+                        help="private ETP2 comparison with fixed prefill tiling and per-rank workspace receipts")
     parser.add_argument("--context", type=int, choices=(actor.CONTEXT, actor.FULL_CONTEXT), default=actor.FULL_CONTEXT)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--port", type=int, help="base port for the three native rendezvous listeners")
@@ -770,6 +775,8 @@ def main():
     parser.add_argument("--http-backpressure-case", choices=("drain", "reset"))
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
+    if args.lattice_bank_mode is not None and args.etp != 2:
+        parser.error("the private lattice-bank comparison requires ETP2")
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
         parser.error("native HTTP lifetime must be in 1–3600 seconds")
     try:
@@ -858,6 +865,7 @@ def main():
                 "pending_requests": args.slots, "max_http_connections": args.slots + 1, "target_etp": args.etp,
                 "host": _HOST, "prompt_tokens": actor.PROMPT_ROWS, "lifetime_s": args.lifetime_s,
                 "topology": Engine.topology(args.etp), "leader_only_sampling": args.leader_only_sampling,
+                **({"lattice_bank_mode": args.lattice_bank_mode} if args.lattice_bank_mode is not None else {}),
                 **({"ordered_unfiltered_sampling": True} if args.ordered_unfiltered_sampling else {}),
                 **({"unsorted_unfiltered_sampling": True} if args.unsorted_unfiltered_sampling else {}),
                 **({"output_credit_diagnostic": args.output_credit_diagnostic}
@@ -915,6 +923,12 @@ def main():
         raise RuntimeError("PP2 HTTP did not retire one complete eight-rank service")
     verdict = {"input_plan": manifest, "all_ranks_retired": True, "startup_by_stage": startup,
                "witness_sha256": actor.digest(Path(__file__)), "actor_sha256": actor.digest(Path(actor.__file__))}
+    if args.lattice_bank_mode is not None:
+        workspaces = [r["lattice_workspace"] for r in records]
+        if any((v["mode"], v["tile"], v["intermediate"]) != (args.lattice_bank_mode, 192, 1152)
+               for v in workspaces):
+            raise RuntimeError("the native ETP2 workspace or tile computation changed")
+        verdict["lattice_workspace_by_rank"] = workspaces
     credit_receipt = None
     if args.output_credit_diagnostic is not None:
         raw_credit = (args.out / "output-credit.json").read_bytes()

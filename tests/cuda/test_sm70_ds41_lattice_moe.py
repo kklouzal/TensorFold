@@ -254,8 +254,8 @@ def test_lattice_down_fragments_reject_invalid_spans(ops):
         transcode(weights, stats, wbytes, sbytes, source, None, selected, count, 80, 16, 5120, 544, 0, error)
 
 
-def rank_banks(layer_prefix=None):
-    """One real layer's 192-expert rank-1 banks (second EP2 half, ETP slice 1)."""
+def rank_banks(layer_prefix=None, *, width=576, lane=1):
+    """One real layer's rank-local banks for the second EP2 group."""
     from test_sm70_onecat_ds41 import checkpoint
 
     names = sorted(n for n in checkpoint().tensors if n.endswith("ffn_gate_exps.weight"))
@@ -264,10 +264,13 @@ def rank_banks(layer_prefix=None):
     kinds = [t.ggml_type for t in tensors]
     size = {16: 66, 17: 74, 29: 56}[kinds[2]]
     g, u, d = (bank(t)[192:384] for t in tensors)
-    first = 576 // 256
+    start = lane * width
+    first, left = divmod(start, 256)
+    blocks = -(-(left + width) // 256)
     out = [torch.from_numpy(np.ascontiguousarray(a)).cuda()
-           for a in (g[:, 576:1152], u[:, 576:1152], d[:, :, first * size:(first + 3) * size])]
-    return prefix, out, kinds[0], kinds[2], 576 - 256 * first
+           for a in (g[:, start:start + width], u[:, start:start + width],
+                     d[:, :, first * size:(first + blocks) * size])]
+    return prefix, out, kinds[0], kinds[2], left
 
 
 def layer_prefixes():
@@ -297,6 +300,36 @@ def rank_routes(m, generator):
     p = torch.softmax(torch.randn(m, 6, generator=generator), -1).float()
     mine = ids >= 192
     return torch.where(mine, ids - 192, 0).to(torch.int32).cuda(), torch.where(mine, p, 0).cuda()
+
+
+def test_shared_etp2_lattice_matches_separate_banks_on_a_nondefault_stream(ops):
+    lat, _, _ = ops
+    stock = lat.Workspace("cuda", tile=192, intermediate=lat.ETP2_ROWS)
+    shared = lat.Workspace("cuda", tile=192, intermediate=lat.ETP2_ROWS, shared_banks=True)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    generator = torch.Generator().manual_seed(621)
+    with torch.cuda.stream(stream):
+        for prefix in layer_prefixes():
+            outputs = []
+            for lane in range(2):
+                _, banks, gate_kind, down_kind, left = rank_banks(prefix, width=lat.ETP2_ROWS, lane=lane)
+                assert [bank.shape[0] for bank in banks] == [192, 192, 192]
+                assert left == (0, 128)[lane]
+                inputs = torch.randn(1025, lat.HIDDEN, generator=generator).half().cuda()
+                ids, probabilities = rank_routes(len(inputs), generator)
+                ids[0] = torch.tensor([0, 95, 96, 127, 128, 191], device="cuda", dtype=torch.int32)
+                probabilities[0].fill_(0.125)
+                args = (inputs, ids, probabilities, *banks, gate_kind, down_kind, left)
+                expected = lat.experts(*args, stock)
+                actual = lat.experts(*args, shared)
+                outputs.append((actual, expected))
+            # Both shared forwards are enqueued before either host comparison.
+            for actual, expected in outputs:
+                assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+    stream.synchronize()
+    stock.check()
+    shared.check()
 
 
 def test_lattice_timing_192_experts(ops):

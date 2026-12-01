@@ -124,23 +124,28 @@ def pick(decoder, n, k, routes):
 class Workspace:
     """One rank's canonical gate|up and down banks for ``tile`` experts (the largest formats; allocated at
     construction so the KV pool can be sized after it), their TurboMind (pointer, ld) tables and the transcode
-    error word. Owned by its Target; one forward at a time (current stream)."""
+    error word. Owned by its Target; one forward at a time on the current stream. Shared banks reuse storage
+    after the gate|up projection finishes. Each projection still owns its pointer and stride tables."""
 
-    def __init__(self, device, tile=TILE, *, intermediate=ROWS):
+    def __init__(self, device, tile=TILE, *, intermediate=ROWS, shared_banks=False):
         if type(intermediate) is not int or intermediate not in (ROWS, ETP2_ROWS, ETP1_ROWS):
             raise ValueError("lattice prefill workspace requires 576, 1152 or 2304 intermediate columns")
+        if type(shared_banks) is not bool or (shared_banks and intermediate not in (ROWS, ETP2_ROWS)):
+            raise ValueError("shared lattice banks require an explicit ETP4 or ETP2 workspace policy")
         self.tile, self.intermediate = tile, intermediate
         gu = max(sum(canonical(t, 2 * intermediate, HIDDEN)[1:]) for t in LATTICE)
         dn = max(sum(canonical(t, HIDDEN, intermediate)[1:]) for t in LATTICE)
-        self.banks = {"gu": torch.empty(tile * gu, dtype=torch.uint8, device=device),
-                      "dn": torch.empty(tile * dn, dtype=torch.uint8, device=device)}
+        gate_up = torch.empty(tile * (max(gu, dn) if shared_banks else gu), dtype=torch.uint8, device=device)
+        down = gate_up if shared_banks else torch.empty(tile * dn, dtype=torch.uint8, device=device)
+        self.banks = {"gu": gate_up, "dn": down}
         self.error = torch.zeros(1, dtype=torch.int32, device=device)
         self.tables = {}
         self.slots = torch.arange(tile, dtype=torch.int64, device=device)
 
     @property
     def nbytes(self):
-        return sum(b.numel() for b in self.banks.values())
+        gate_up, down = self.banks["gu"], self.banks["dn"]
+        return gate_up.nbytes if gate_up is down else gate_up.nbytes + down.nbytes
 
     def table(self, key, kind, n, k):
         found = self.tables.get((key, kind))

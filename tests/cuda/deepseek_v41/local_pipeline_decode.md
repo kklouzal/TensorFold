@@ -193,3 +193,13 @@ prompts by native rendered-token digest and seed, then follows the native
 forward steps from the first measured prefill through the second prefill ACK.
 This captures the scheduler order even when only one measured lane is
 active. Compare the trace with the separate client arrival records.
+
+## Private ETP2 prefill workspace comparison
+
+The local HTTP witness accepts `--lattice-bank-mode separate` and
+`--lattice-bank-mode shared` with `--etp 2`. Both use the same 192-expert
+tile, raw expert weights, and original grouped MoE execution. The shared
+mode aliases the two transcode banks while retaining separate pointer
+tables. Per-rank startup receipts record allocated bytes after the weight
+load and workspace construction, the unique bank payload, and the usual
+allocation after building the target. Native parity and timing are pending.

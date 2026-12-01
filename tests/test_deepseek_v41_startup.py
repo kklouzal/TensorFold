@@ -12,6 +12,30 @@ import pytest
 from tensorfold.families.deepseek_v4.cuda.startup import Prebuild, Timeline
 
 
+@pytest.mark.parametrize(("tile", "columns", "stock_mib", "saved_mib"),
+                         [(128, 576, 540, 180), (192, 1152, 1620, 540)])
+def test_shared_lattice_workspace_counts_aliased_banks_once(tile, columns, stock_mib, saved_mib):
+    pytest.importorskip("torch")
+    from tensorfold.cuda.sm70.ds41_lattice_moe import Workspace
+
+    stock = Workspace("meta", tile=tile, intermediate=columns)
+    shared = Workspace("meta", tile=tile, intermediate=columns, shared_banks=True)
+    assert stock.banks["gu"] is not stock.banks["dn"]
+    assert shared.banks["gu"] is shared.banks["dn"]
+    assert (stock.nbytes, shared.nbytes) == (stock_mib << 20, (stock_mib - saved_mib) << 20)
+    assert (shared.tile, shared.intermediate) == (stock.tile, stock.intermediate)
+
+
+def test_shared_lattice_workspace_rejects_unqualified_layout():
+    pytest.importorskip("torch")
+    from tensorfold.cuda.sm70.ds41_lattice_moe import Workspace
+
+    with pytest.raises(ValueError, match="explicit ETP4 or ETP2"):
+        Workspace("meta", intermediate=2304, shared_banks=True)
+    with pytest.raises(ValueError, match="explicit ETP4 or ETP2"):
+        Workspace("meta", shared_banks=1)
+
+
 def _fake(name, seconds, error=None, calls=None):
     module = types.ModuleType(name)
 
