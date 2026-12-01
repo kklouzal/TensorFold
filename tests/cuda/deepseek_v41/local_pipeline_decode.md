@@ -142,6 +142,11 @@ and mode. Each request has exactly 8,192 prompt tokens and the fixture must
 contain complete cohorts. The comparison scope includes the mode and offered
 concurrency. Check the reported native widths separately.
 
+At sampled C2 with one credit, the scorer accepts a complete history of
+singleton forwards when the authenticated credit receipt records both
+decoders live and the peer blocked on output during an acknowledged step.
+The verdict keeps the offered concurrency and reports the observed widths.
+
 The output stage reuses one rank-ordered hidden-state gather for the ordinary
 one-row serving head and the auxiliary full 8,192-row vocabulary projection.
 Verify bitwise head parity and scorer memory on the native target before

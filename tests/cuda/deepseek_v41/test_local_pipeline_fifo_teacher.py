@@ -300,6 +300,27 @@ class FifoTeacherReceipts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "acknowledged native FIFO"):
             check_teacher_output_credit(receipt, 2, {2: 1})
 
+    def test_sampled_c2_reference_accepts_singletons_only_with_acknowledged_overlap(self):
+        args = SimpleNamespace(teacher_8k_spec=object(), teacher_width=2, teacher_mode="sampled",
+                               teacher_output_credit=1)
+        live = {"live_decode": 2, "granted_decode": 1, "output_blocked_decode": 1, "count": 2}
+        receipt = {"output_capacity_tokens": 1, "credit_plans": [live], "no_runnable_plans": 0,
+                   "acknowledged_decode_steps": [live], "acknowledged_decode_tokens": 2}
+        endpoint._check_teacher_widths(args, {1: 2}, receipt)
+        with self.assertRaisesRegex(ValueError, "concurrent native decode"):
+            endpoint._check_teacher_widths(args, {1: 2}, None)
+        with self.assertRaisesRegex(ValueError, "acknowledged native FIFO decode"):
+            endpoint._check_teacher_widths(args, {1: 3}, receipt)
+        serial = {**live, "live_decode": 1, "output_blocked_decode": 0}
+        with self.assertRaisesRegex(ValueError, "lacks live overlap"):
+            endpoint._check_teacher_widths(
+                args, {1: 2}, {**receipt, "credit_plans": [serial], "acknowledged_decode_steps": [serial]})
+        for other in ({"teacher_8k_spec": None}, {"teacher_output_credit": 2}, {"teacher_mode": "greedy"},
+                      {"teacher_short64": True}):
+            wrong = SimpleNamespace(**(vars(args) | other))
+            with self.assertRaisesRegex(ValueError, "concurrent native decode"):
+                endpoint._check_teacher_widths(wrong, {1: 2}, receipt)
+
     def test_credit_receipt_accepts_width_sixteen_only_in_the_matching_cohort(self):
         step = {"live_decode": 16, "granted_decode": 16, "output_blocked_decode": 0, "count": 2}
         receipt = {"output_capacity_tokens": 2, "acknowledged_decode_steps": [step],

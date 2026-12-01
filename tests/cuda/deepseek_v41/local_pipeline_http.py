@@ -5,6 +5,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from functools import partial
+from hashlib import sha256
 import json
 from math import isfinite
 import os
@@ -341,7 +342,7 @@ def run_teacher_rank(args, service, engine, windows):
     return requests
 
 
-def check_teacher_records(args, records):
+def check_teacher_records(args, records, *, output_credit_receipt=None):
     """Join voted rows, acknowledged raw feedback and mailbox delivery before exporting NLL inputs."""
     from local_pipeline_fifo_teacher import TOP, VOCABULARY, corpus_spec, teacher_seed
 
@@ -458,9 +459,23 @@ def check_teacher_records(args, records):
                                                  "progress_cells", "reserved_production_tokens", "terminal_cells"))):
             label = "one-token" if teacher_credit is None else "configured"
             raise ValueError(f"PP2 FIFO teacher did not retire the exact {label} mailbox delivery")
-    if not widths or (args.teacher_width > 1 and max(widths) <= 1):
-        raise ValueError("the offered teacher workload did not exercise a concurrent native decode frame")
+    _check_teacher_widths(args, widths, output_credit_receipt)
     return list(scores.values()), dict(sorted(widths.items()))
+
+
+def _check_teacher_widths(args, widths, output_credit_receipt):
+    if widths and (args.teacher_width == 1 or max(widths) > 1):
+        return
+    if (not widths or output_credit_receipt is None or getattr(args, "teacher_8k_spec", None) is None
+            or getattr(args, "teacher_short64", False) or args.teacher_width != 2 or args.teacher_mode != "sampled"
+            or getattr(args, "teacher_output_credit", None) != 1):
+        raise ValueError("the offered teacher workload did not exercise a concurrent native decode frame")
+    # A one-credit C2 reference can keep both requests live while every
+    # acknowledged forward admits only one because the other's mailbox is full.
+    check_teacher_output_credit(output_credit_receipt, 1, widths, cohort_width=2)
+    if not any((row["live_decode"], row["granted_decode"], row["output_blocked_decode"]) == (2, 1, 1)
+               for row in output_credit_receipt["acknowledged_decode_steps"]):
+        raise ValueError("the exact sampled C2 reference lacks live overlap in its acknowledged credit trace")
 
 
 def check_teacher_selector_parity(args, records):
@@ -900,6 +915,16 @@ def main():
         raise RuntimeError("PP2 HTTP did not retire one complete eight-rank service")
     verdict = {"input_plan": manifest, "all_ranks_retired": True, "startup_by_stage": startup,
                "witness_sha256": actor.digest(Path(__file__)), "actor_sha256": actor.digest(Path(actor.__file__))}
+    credit_receipt = None
+    if args.output_credit_diagnostic is not None:
+        raw_credit = (args.out / "output-credit.json").read_bytes()
+        credit_sha = sha256(raw_credit).hexdigest()
+        credit_receipt = json.loads(raw_credit)
+        if (credit_receipt["output_capacity_tokens"] != args.output_credit_diagnostic
+                or records[0].get("output_credit_sha256") != credit_sha
+                or any("output_credit_sha256" in record for record in records[1:])):
+            raise RuntimeError("PP2 output credit receipt changed or has the wrong owner")
+        verdict["output_credit_sha256"] = credit_sha
     if args.teacher_corpus is not None:
         from local_pipeline_fifo_teacher import TOP
 
@@ -910,7 +935,7 @@ def main():
                 or {name: (entry["path"], entry["sha256"]) for name, entry in record["native"].items()} != native
                 for record in records):
             raise RuntimeError("PP2 FIFO teacher rank source or mapped runtime provenance changed")
-        scores, widths = check_teacher_records(args, records)
+        scores, widths = check_teacher_records(args, records, output_credit_receipt=credit_receipt)
         quality = args.out / "quality.json"
         decode_mode = "fifo-teacher-selector-parity" if args.teacher_selector_parity else "fifo-teacher-forced"
         credit_scope = {}
@@ -937,18 +962,9 @@ def main():
             verdict["selector_parity"] = {"scope": "the same actual sampled FP32 rows and seed keys",
                                           "diagnostic_only": True, "release_selection_allowed": False,
                                           "summary": check_teacher_selector_parity(args, records)}
-    if args.output_credit_diagnostic is not None:
-        credit = args.out / "output-credit.json"
-        credit_sha = actor.digest(credit)
-        credit_receipt = json.loads(credit.read_bytes())
-        if (credit_receipt["output_capacity_tokens"] != args.output_credit_diagnostic
-                or records[0].get("output_credit_sha256") != credit_sha
-                or any("output_credit_sha256" in record for record in records[1:])):
-            raise RuntimeError("PP2 output credit receipt changed or has the wrong owner")
-        verdict["output_credit_sha256"] = credit_sha
-        if args.teacher_output_credit is not None:
-            verdict["fifo_teacher"]["output_credit"] = check_teacher_output_credit(
-                credit_receipt, args.teacher_output_credit, widths, cohort_width=args.teacher_width)
+    if args.teacher_output_credit is not None:
+        verdict["fifo_teacher"]["output_credit"] = check_teacher_output_credit(
+            credit_receipt, args.teacher_output_credit, widths, cohort_width=args.teacher_width)
     if args.http_backpressure is not None:
         pressure_sha = actor.digest(args.out / "socket-backpressure.json")
         if (records[0].get("socket_backpressure_sha256") != pressure_sha
