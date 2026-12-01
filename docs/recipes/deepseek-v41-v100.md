@@ -36,6 +36,42 @@ causal concurrent-scoring witness remained pending at this checkpoint.
 New throughput comparisons for this service use the
 [DeepSeek production matrix](../benchmarking.md#deepseek-v41-production-matrix).
 
+## Measured W4 threshold
+
+On source `0a1888de` and image `67b43e682057`, two W8 visits and two W4 visits
+ran the full 12-cell production matrix on eight 32 GiB V100s at 185 W per GPU.
+Each used TP8/ETP4, RotorQuant Q4, adaptive Avifenesh D5, 16 lanes, and one
+guaranteed 1,048,576-token window. W4 is
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=4` and selects ordinary decode
+at four or more admitted requests.
+
+| Metric | W4 change versus W8 | 95% interval |
+| --- | ---: | ---: |
+| Aggregate decode | +3.54% | +2.95% to +4.13% |
+| Aggregate prefill | +4.98% | +4.68% to +5.28% |
+| Median request decode | +1.64% | +0.96% to +2.32% |
+
+The comparison found zero established timing regressions. At C4, aggregate
+prefill improved 34.0% in greedy mode and 32.8% in sampled mode. Aggregate
+decode improved 15.2% in greedy mode. Its sampled estimate was +18.7% with a
+familywise interval that spans zero.
+
+Each visit funded 114,443 pages and recorded the same sampled peak of
+26,458,594,944 bytes outside the target KV pool and window rings. All 7,167
+teacher-forced scores matched, with prefill perplexity 3.20991 and decode
+perplexity 2.23519. The perplexity test measures the ordinary target path.
+Both W4 visits exercised C4 bypass in greedy and sampled modes.
+
+Native compatibility checks verified vision and strict-tool responses alone and
+with four carrier requests. The pressure test completed a cold 1,048,064-token
+prompt and 512-token reply alongside four short requests, verified overlap
+during prefill and decode, and rejected the one-token-over request. It
+recorded zero memory waits, stops, and preemptions.
+
+W4 was installed in the stopped production container with an independent copy
+of the existing prefix-cache and expert-placement state. The previous W8
+container retains its original state for rollback.
+
 ## The model
 
 - Backbone: GSQ-RCO IQ2_XXS GGUF (four shards, routed experts IQ2_XXS / IQ2_XS / IQ1_M, dense Q8_0 / Q5_K).
