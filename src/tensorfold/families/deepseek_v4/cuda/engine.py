@@ -77,6 +77,7 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 DRAFT_DEPTHS = (5, 4, 3, 2, 1)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
+MATCHED_D0_POOL_ENV = "TENSORFOLD_DS41_EXPERIMENT_D0_MAX_POOL_PAGES"
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
 # Keep the catalogue independent of shape_keys so edits use the generic allowance
 # until requalified. See docs/recipes/deepseek-v41-v100.md.
@@ -96,6 +97,16 @@ def _experiment_draft_bypass_width():
     if value not in map(str, range(1, MAX_STREAMS + 1)):
         raise ValueError(f"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH must be an integer from 1 to {MAX_STREAMS}")
     return int(value)
+
+
+def _matched_d0_pool_pages(value):
+    if value is None:
+        return None
+    if 0 < len(value) <= 19 and value.isascii() and value.isdecimal():
+        pages = int(value)
+        if 0 < pages < 1 << 63:
+            return pages
+    raise ValueError("the matched D0 KV ceiling must be a positive int64 page count")
 
 
 def draft_blockers(s, history=False) -> tuple[str, ...]:
@@ -268,6 +279,15 @@ class DS41Engine:
                                   or self.context != rope.context_limit or max_tokens != MAX_TOKENS or experiment):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows requires RotorQuant Q4 at native context "
                              "with decode graphs, the ordinary prompt chunk, native YaRN and no vision offload")
+        max_pool_pages = pool_option_error = None
+        try:
+            max_pool_pages = _matched_d0_pool_pages(os.environ.get(MATCHED_D0_POOL_ENV))
+            if max_pool_pages is not None and not (serve and full_windows_auto and guaranteed_windows == 1
+                                                   and slots == 16 and self.context == 1_048_576 and draft_root is None):
+                raise ValueError("the matched D0 KV ceiling requires native 1M serving with 16 requested lanes, "
+                                 "one guaranteed window and no drafter")
+        except ValueError as error:
+            pool_option_error = error
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -292,13 +312,18 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, draft_block or 0, staged_c1]
+            # Reject an invalid local cap only after all ranks join the same settings vote.
+            pool_setting = -1 if pool_option_error is not None else max_pool_pages or 0
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, draft_block or 0,
+                        staged_c1, pool_setting]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window and vision modes, "
-                                 "draft block size and depth, ETP degree, expert placement and experimental modes")
+                                 "draft block size and depth, ETP degree, expert placement, D0 KV ceiling and experimental modes")
+            if pool_option_error is not None:
+                raise pool_option_error
             if staged_c1 not in (0, 1):
                 raise ValueError("TENSORFOLD_DS41_EXPERIMENT_STAGED_C1 must be 0 or 1")
             del local, agreed
@@ -587,7 +612,11 @@ class DS41Engine:
             funding = full_window_plan(min(row[0] for row in records), self.context, slots, requested_keep_slots,
                                        layout, ring_bytes_per_slot, c2_sources,
                                        prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
-                                       windows=guaranteed_windows, **draft_budget)
+                                       windows=guaranteed_windows, max_pool_pages=max_pool_pages, **draft_budget)
+            if max_pool_pages is not None:
+                if funding["pool_pages"] != max_pool_pages or funding["funded_lanes"] != slots:
+                    raise RuntimeError("the matched D0 KV ceiling did not fund the requested pool and all lanes")
+                funding["matched_d0_pool_pages"] = max_pool_pages
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
             self.streams, self.keep_slots = slots, keep_slots
             graph_keys, graph_bytes, pages = funding["graph_keys"], funding["graph_allowance_bytes"], funding["pool_pages"]
