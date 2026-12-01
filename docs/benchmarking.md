@@ -1628,6 +1628,36 @@ identical-configuration sessions as calibration (3 df), the same pair scores
 required: per-cell 95% intervals produce about one chance "regression" in 20
 pairs.
 
+### DeepSeek V4.1 production matrix
+
+On the eight-V100 DeepSeek RotorQuant Q4 service, time C1, C2, C4, C8, C12,
+and C16 in both greedy and sampled modes. Use cold, unique 8,192-token rendered
+prompts, 512 output tokens, synchronous arrivals, and thinking off. Greedy uses
+temperature 0. Launch each comparison server with `--temperature 1.0 --top-p 1.0`
+for sampled requests, which use a deterministic seed and inherit the server's
+sampling settings. C16 is the highest timed concurrency, and 8,192 tokens is
+the sole prompt length for production throughput qualification and tuning.
+
+Prepare the prompt plan in the serving image against the exact served tokenizer.
+Use the same plan, corpus, and number of repetitions for each independent visit.
+
+```bash
+python tools/matrix_benchmark.py plan --corpus "$CORPUS" --tokenizer "$MODEL_DIR" \
+  --deepseek-v41 --modes greedy,sampled --concurrency 1,2,4,8,12,16 \
+  --lengths 8192 --reps 1 --out "$PLAN"
+
+python tools/matrix_benchmark.py run --url "$URL" --model "$MODEL" \
+  --corpus "$CORPUS" --plan "$PLAN" --label "$LABEL" --source-dir "$SERVED_SRC" \
+  --modes greedy,sampled --concurrency 1,2,4,8,12,16 --lengths 8192 \
+  --reps 1 --output-tokens 512 --fail-fast --out "$RESULT"
+```
+
+Use `compare --aggregate-decode` and record request-level decode and latency
+alongside cohort decode and prefill. Compare teacher-forced perplexity, peak
+non-KV VRAM, and usable KV capacity separately. Keep context-boundary tests
+and their admission contracts in scope. Historical results retain the workload
+on which they were measured.
+
 ### Running it on Gemma 4 SM70
 
 ```bash

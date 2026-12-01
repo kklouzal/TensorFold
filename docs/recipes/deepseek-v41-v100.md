@@ -33,6 +33,78 @@ The deployment checks covered vision, strict-tool output, expert relocation,
 and startup restoration of 23 saved prefix-cache entries. The separate
 causal concurrent-scoring witness remained pending at this checkpoint.
 
+New throughput comparisons for this service use the
+[DeepSeek production matrix](../benchmarking.md#deepseek-v41-production-matrix).
+
+## Measured W4 threshold
+
+On source `0a1888de` and image `67b43e682057`, two W8 visits and two W4 visits
+ran the full 12-cell production matrix on eight 32 GiB V100s at 185 W per GPU.
+Each used TP8/ETP4, RotorQuant Q4, adaptive Avifenesh D5, 16 lanes, and one
+guaranteed 1,048,576-token window. W4 is
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=4` and selects ordinary decode
+at four or more admitted requests.
+
+| Metric | W4 change versus W8 | 95% interval |
+| --- | ---: | ---: |
+| Aggregate decode | +3.54% | +2.95% to +4.13% |
+| Aggregate prefill | +4.98% | +4.68% to +5.28% |
+| Median request decode | +1.64% | +0.96% to +2.32% |
+
+The comparison found zero established timing regressions. At C4, aggregate
+prefill improved 34.0% in greedy mode and 32.8% in sampled mode. Aggregate
+decode improved 15.2% in greedy mode. Its sampled estimate was +18.7% with a
+familywise interval that spans zero.
+
+Each visit funded 114,443 pages and recorded the same sampled peak of
+26,458,594,944 bytes outside the target KV pool and window rings. All 7,167
+teacher-forced scores matched, with prefill perplexity 3.20991 and decode
+perplexity 2.23519. The perplexity test measures the ordinary target path.
+Both W4 visits exercised C4 bypass in greedy and sampled modes.
+
+Native compatibility checks verified vision and strict-tool responses alone and
+with four carrier requests. The pressure test completed a cold 1,048,064-token
+prompt and 512-token reply alongside four short requests, verified overlap
+during prefill and decode, and rejected the one-token-over request. It
+recorded zero memory waits, stops, and preemptions.
+
+W4 was installed in the stopped production container with an independent copy
+of the existing prefix-cache and expert-placement state. The previous W8
+container retains its original state for rollback.
+
+## FastRUA fixed-depth screening
+
+On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
+production matrix with two independent Avifenesh W8 control visits bracketing
+one visit per candidate. The FastRUA candidates used the same seven-proposal
+head with a fixed proposal limit from D1 through D7. The capped D0 visit
+disabled drafting and matched the control's KV capacity. Each visit kept 16
+lanes and one guaranteed 1,048,576-token window.
+
+Timing changes below are point estimates against the geometric mean of the two
+W8 controls across the 12 cells. The memory column reports the change in
+sampled peak outside the target KV pool and window rings. KV positions are the
+change in fitted pool capacity across all sessions.
+
+| Policy | Aggregate decode | Aggregate prefill | Median request decode | Non-KV peak | Fitted KV positions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| D0, capped pool | −5.61% | +8.51% | −8.72% | −1,780 MiB | 0 |
+| FastRUA D1 | −14.78% | +1.55% | −16.29% | −58 MiB | 0 |
+| FastRUA D2 | −8.52% | +0.93% | −9.03% | −132 MiB | +207,232 |
+| FastRUA D3 | −8.39% | +0.24% | −7.26% | −238 MiB | +414,464 |
+| FastRUA D4 | −9.64% | −0.66% | −8.33% | −370 MiB | +621,696 |
+| FastRUA D5 | −10.17% | −1.35% | −8.61% | −338 MiB | +621,696 |
+| FastRUA D6 | −17.34% | −0.72% | −14.18% | −464 MiB | +828,992 |
+| FastRUA D7 | −18.52% | −1.28% | −15.65% | −464 MiB | +828,992 |
+
+All ordinary teacher-forced scores matched through D6. D7 matched all 4,522
+prefill scores. On 2,645 ordinary decode scores, D7 perplexity was 2.23694
+versus 2.23519 for both controls. The paired NLL change was +0.000783
+nats/token (95% interval −0.004304 to +0.005928), an inconclusive quality result.
+Every fixed FastRUA depth had lower aggregate decode point estimates than both
+controls in all 12 cells. The screening yielded no change to production and
+does not qualify the fixed depths for release.
+
 ## The model
 
 - Backbone: GSQ-RCO IQ2_XXS GGUF (four shards, routed experts IQ2_XXS / IQ2_XS / IQ1_M, dense Q8_0 / Q5_K).
@@ -419,8 +491,9 @@ Record CUDA driver free bytes and allocator allocated and reserved bytes
 on all eight ranks through startup, old-graph retirement, bank transfer,
 capture and recapture. Verify the actual KV pool and worst-rank memory
 during late 128K prefill overlapping decode and during full scoring.
-Keep the prompt reserve separate. Recheck paired perplexity and serving
-across C1, C8, C16 and C32 at 4K and 16K before selecting a new allowance.
+Keep the prompt reserve separate. Before selecting a new allowance, recheck
+paired teacher-forced perplexity and measure throughput on the
+[8K production matrix through C16](../benchmarking.md#deepseek-v41-production-matrix).
 
 ## Routed expert placement
 

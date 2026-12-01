@@ -103,9 +103,15 @@ C8, and C16, with cold 8,192-token prompts and 512-token replies.
 See the [verified 16-lane W8 profile](docs/recipes/deepseek-v41-v100.md#verified-16-lane-w8-profile)
 for the source, runtime, confidence intervals, and validation scope. The
 [measurement archive](docs/fork-reference.md#measured-performance-and-tested-hardware)
-covers other hardware and historical deployments. Use the
-[benchmarking guide](docs/benchmarking.md) and
-[testing methodology](docs/testing-methodology.md) to reproduce a comparison.
+covers other hardware and historical deployments. New
+[DeepSeek production comparisons](docs/benchmarking.md#deepseek-v41-production-matrix)
+use 8,192-token prompts at C1, C2, C4, C8, C12, and C16 in greedy and sampled modes.
+
+On this 12-cell workload, the W4 threshold improved aggregate decode by **3.54%**
+and aggregate prefill by **4.98%** over W8. All four visits fit 114,443 KV pages,
+matched the 7,167 teacher-forced scores, and recorded the same sampled peak
+outside the target KV pool and window rings.
+[W4 measurements](docs/recipes/deepseek-v41-v100.md#measured-w4-threshold)
 
 ## Development governance and repository status
 
