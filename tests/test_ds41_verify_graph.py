@@ -1678,3 +1678,70 @@ def test_exact_repeat_drafts_when_the_slot_ring_holds_the_prompt_window():
     decoder.e._draft_verify.head.covers = lambda *args: False      # a fork into another slot: its ring is empty
     decoder._admitted(stream)
     assert not stream.draft_seed
+
+
+@pytest.mark.parametrize(("enabled", "tier", "changes", "draft"), [
+    (False, "host", {}, False),
+    (True, "host", {}, True),
+    (True, "fork", {}, False),
+    (True, "resume", {}, False),
+    (True, "host", {"head": None, "pos": 255, "cached": 255}, False),
+    (True, "host", {"cached": 255}, False),
+    (True, "host", {"vision": object()}, False),
+    (True, "host", {"draft": False}, False),
+    (True, "host", {"forced": [1]}, False),
+])
+def test_host_exact_draft_bootstrap_requires_the_sole_host_exact_blocker(enabled, tier, changes, draft):
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.engine import LoadAdaptiveDraftDecoder
+
+    decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
+    decoder.host_exact_draft_bootstrap = enabled
+    decoder._counted = tier
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD))
+    stream = Stream([1] * 256, count=16)
+    stream.head, stream.pos, stream.cached, stream.forced, stream.slot = object(), 256, 256, None, 0
+    for name, value in changes.items():
+        setattr(stream, name, value)
+
+    decoder._admitted(stream)
+
+    assert stream.draft_seed is draft and stream.draft_stale is draft
+
+
+def test_host_exact_bootstrap_emits_cached_head_before_restarting_draft_window():
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_WINDOW, LoadAdaptiveDraftDecoder
+
+    calls = []
+    decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
+    decoder._broken = decoder.inflight = decoder.ahead = decoder.finishing = decoder.split = None
+    decoder.device_free_min = decoder._draft_round_ms = None
+    decoder.draft_bypass_width, decoder.draft_bypass_rounds = 4, 0
+    decoder.host_exact_draft_bootstrap = True
+    decoder._counted = "host"
+    decoder.eos = ()
+    head = torch.tensor([[0.0, 1.0]])
+    stream = Stream([1] * 256, count=16, sid=0, emit=lambda values: calls.append(("emit", values)))
+    stream.head, stream.pos, stream.cached, stream.forced, stream.slot = head, 256, 256, None, 0
+    decoder.streams, decoder.filling = {}, [stream]
+    decoder.e = SimpleNamespace(
+        _draft_verify=SimpleNamespace(head=_RING_HEAD, depth=5, bucket=5),
+        target=SimpleNamespace(pool=SimpleNamespace(owned={0: list(range(5))})),
+        context=1_048_576, free_device_bytes=lambda: 0,
+        announce=lambda op, count, *, ids: calls.append((op, count, tuple(ids))),
+    )
+
+    def choose(_stream, logits, position):
+        assert logits.data_ptr() == head.data_ptr() and position == len(stream.prompt)
+        return 1
+
+    decoder._choose = choose
+    decoder._fixed_round = lambda active, rows: calls.append(("verify", active[0].fed, rows)) or []
+
+    decoder._admitted(stream)
+    assert decoder.round() == []
+    assert calls == [("emit", [1])] and stream.head is None and stream.draft_stale
+    assert decoder.round() == []
+    assert calls[1:] == [(OP_DRAFT_WINDOW, 1, (0, 256)), ("verify", 256, ((0, 256, 1),))]
+    assert not stream.draft_stale

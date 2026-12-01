@@ -77,6 +77,7 @@ SHARED_DRAFT_GRAPH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB"
 SHARED_DRAFT_GRAPH_MIB = 552
 ETP4_LATTICE_ENV = "TENSORFOLD_DS41_EXPERIMENT_ETP4_LATTICE"
 W4_TRIM_DRAFT_CAPTURES_ENV = "TENSORFOLD_DS41_EXPERIMENT_W4_TRIM_DRAFT_CAPTURES"
+W4_HOST_EXACT_DRAFT_BOOTSTRAP_ENV = "TENSORFOLD_DS41_EXPERIMENT_W4_HOST_EXACT_DRAFT_BOOTSTRAP"
 
 
 def _shared_etp4_lattice(value, *, serve, etp, full_windows):
@@ -302,6 +303,7 @@ class DS41Engine:
         except ValueError as error:
             lattice_error = error
         draft_bypass_width = capture_width = capture_error = None
+        host_exact_draft_bootstrap = False
         try:
             if rank == 0:
                 draft_bypass_width = _experiment_draft_bypass_width()
@@ -316,6 +318,15 @@ class DS41Engine:
                 # Admission occurs between rounds. Both streams and finishing
                 # prompts count toward the W4 bypass, so only widths 1–3 verify.
                 capture_width = 3
+            bootstrap = os.environ.get(W4_HOST_EXACT_DRAFT_BOOTSTRAP_ENV)
+            if bootstrap is not None:
+                if (bootstrap != "1" or slots != 16 or guaranteed_windows != 1 or kv_persist_dir is None
+                        or shared_allowance != (SHARED_DRAFT_GRAPH_MIB << 20) or not shared_lattice
+                        or capture_width is not None or (rank == 0 and draft_bypass_width != 4)):
+                    raise ValueError("experimental host exact-hit drafting requires value 1, W4 bypass, "
+                                     "16 lanes, one native window, persisted KV, the untrimmed 552 MiB shared "
+                                     "verifier and shared ETP4 lattice")
+                host_exact_draft_bootstrap = True
         except ValueError as error:
             capture_error = error
         self.rank, self.world = rank, tp
@@ -341,7 +352,7 @@ class DS41Engine:
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
-                    | (int(vision) << 6))
+                    | (int(vision) << 6) | (int(host_exact_draft_bootstrap) << 7))
             shared_vote = -1 if shared_error is not None else shared_allowance or 0
             lattice_vote = -1 if lattice_error is not None else int(shared_lattice)
             capture_vote = -1 if capture_error is not None else capture_width or 0
@@ -353,7 +364,8 @@ class DS41Engine:
             if agreed.tolist() != settings * tp:
                 raise ValueError(
                     "DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                    "ETP degree, expert placement, experimental math, verifier capture and funding, and lattice banks"
+                    "ETP degree, expert placement, experimental math, verifier capture and funding, lattice banks "
+                    "and host exact-hit drafting"
                 ) from (shared_error or lattice_error or capture_error)
             if error := shared_error or lattice_error or capture_error:
                 raise error
@@ -799,6 +811,9 @@ class DS41Engine:
             self.points = message_points(load_tokenizer(model_dir).token_to_id)
             if draft_bypass_width is not None:
                 self.decoder = LoadAdaptiveDraftDecoder(self, draft_bypass_width)
+                if host_exact_draft_bootstrap:
+                    self.decoder.host_exact_draft_bootstrap = True
+                    print("[tensorfold] DeepSeek-V4.1 SM70: experimental host exact-hit draft bootstrap", flush=True)
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental ordinary rounds at admitted width "
                       f"{draft_bypass_width} or higher", flush=True)
             else:
@@ -2364,6 +2379,8 @@ class Decoder(PrefixOwner):
 class FixedDraftDecoder(Decoder):
     """D3 serving with one complete verify and commit per scheduler turn."""
 
+    host_exact_draft_bootstrap = False
+
     def __init__(self, engine):
         super().__init__(engine)
         owner = engine._draft_verify
@@ -2373,8 +2390,8 @@ class FixedDraftDecoder(Decoder):
         self._draft_round_ms = None
 
     def _admitted(self, s):
-        # A kept prefix has target state only. Every row of the last draft
-        # window must be recomputed for this slot before the first proposal.
+        # A kept prefix restores target state. Its proposal window is reusable
+        # only when the same slot still holds the corresponding draft rows.
         from .dspark_head import WINDOW
 
         n = len(s.prompt)
@@ -2384,8 +2401,14 @@ class FixedDraftDecoder(Decoder):
         history = ((s.head is not None or s.pos > max(0, n - WINDOW))
                    and self.e._draft_verify.head.covers(s.slot, max(0, n - WINDOW), upto, n))
         blockers = draft_blockers(s, history)
+        bootstrap = (self.host_exact_draft_bootstrap and blockers == ("exact_cache_hit",)
+                     and self._counted == "host" and s.vision is None and s.pos == s.cached == n)
+        if bootstrap:
+            blockers = ()
         s.draft_seed = not blockers
-        s.draft_stale = False
+        # The first token still comes from the kept logits. The first
+        # verifier frame restarts at that reply anchor with no historical taps.
+        s.draft_stale = bootstrap
         if TRACE_DRAFT:
             s.dspark_admission = blockers
 

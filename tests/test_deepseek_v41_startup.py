@@ -151,6 +151,12 @@ def test_etp4_shared_lattice_workspace_counts_backing_once():
     ("capture", "wide", -1, -1, "4", "requires value 1"),
     ("capture", "1", -1, 3, "8", "ranks must agree"),
     ("capture", "1", -1, 3, "wide", "ranks must agree"),
+    ("bootstrap", "1", 128, 128, "4", "accepted"),
+    ("bootstrap", "1", 128, 128, None, "accepted"),
+    ("bootstrap", None, 0, 0, "4", "accepted"),
+    ("bootstrap", None, 0, 128, "4", "ranks must agree"),
+    ("bootstrap", "0", 0, 0, "4", "host exact-hit drafting requires value 1"),
+    ("bootstrap", "1", 0, 0, "8", "host exact-hit drafting requires value 1"),
 ])
 def test_deepseek_startup_vote_preserves_verifier_funding(
         tmp_path, monkeypatch, option, value, local_vote, peer_vote, bypass, outcome):
@@ -167,16 +173,19 @@ def test_deepseek_startup_vote_preserves_verifier_funding(
         raise StartupVoteAccepted
 
     seen = []
-    selector, column = ((engine.ETP4_LATTICE_ENV, -1) if option == "lattice"
-                        else (engine.W4_TRIM_DRAFT_CAPTURES_ENV, -3))
+    selector, column = {
+        "lattice": (engine.ETP4_LATTICE_ENV, -1),
+        "capture": (engine.W4_TRIM_DRAFT_CAPTURES_ENV, -3),
+        "bootstrap": (engine.W4_HOST_EXACT_DRAFT_BOOTSTRAP_ENV, 2),
+    }[option]
 
     def gather(local, received):
         seen.append(local.tolist())
         ranks = received.view(8, -1)
         ranks[:] = local
-        ranks[2, column] = peer_vote
+        ranks[2, column] = (seen[-1][column] & 127) | peer_vote if option == "bootstrap" else peer_vote
 
-    for flag in (engine.ETP4_LATTICE_ENV, engine.W4_TRIM_DRAFT_CAPTURES_ENV,
+    for flag in (engine.ETP4_LATTICE_ENV, engine.W4_TRIM_DRAFT_CAPTURES_ENV, engine.W4_HOST_EXACT_DRAFT_BOOTSTRAP_ENV,
                  "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"):
         monkeypatch.delenv(flag, raising=False)
     if value is not None:
@@ -184,6 +193,8 @@ def test_deepseek_startup_vote_preserves_verifier_funding(
     if bypass is not None:
         monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH", bypass)
     monkeypatch.setenv(engine.SHARED_DRAFT_GRAPH_ENV, "552")
+    if option == "bootstrap":
+        monkeypatch.setenv(engine.ETP4_LATTICE_ENV, "shared")
     monkeypatch.setattr(checkpoint_metadata, "read_config", lambda _path: {})
     monkeypatch.setattr(token_metadata, "resolve_eos", lambda *_args, **_kwargs: ())
     monkeypatch.setattr(weights.Geometry, "from_config", classmethod(lambda cls, _raw: cls()))
@@ -199,8 +210,10 @@ def test_deepseek_startup_vote_preserves_verifier_funding(
     with expected:
         engine.DS41Engine(tmp_path, rank=0 if bypass is not None else 1, tp=8,
                           serve=True, parallel=16, no_expert_balance=True,
-                          kv_dtype=ROTOR_KV_DTYPE, kv_full_windows=1, draft_root=tmp_path)
-    assert len(seen) == 1 and seen[0][-2] == 552 << 20 and seen[0][column] == local_vote
+                          kv_dtype=ROTOR_KV_DTYPE, kv_full_windows=1, draft_root=tmp_path,
+                          kv_persist_dir=tmp_path if option == "bootstrap" else None)
+    assert len(seen) == 1 and len(seen[0]) == 7 and seen[0][-2] == 552 << 20
+    assert seen[0][column] == (56 | local_vote if option == "bootstrap" else local_vote)
 
 
 @pytest.mark.parametrize("degree,experts,width,offsets,blocks", [

@@ -749,6 +749,15 @@ the five-width statistics and commit buffers. The fitted graph and prompt
 allowances stay fixed for this trial. Shared expert banks can be measured
 independently. Native memory, timing and correctness checks are pending.
 
+For a separate private cache-hit trial, set
+`TENSORFOLD_DS41_EXPERIMENT_W4_HOST_EXACT_DRAFT_BOOTSTRAP=1` on all ranks.
+Use W4 bypass, 16 lanes, one native window, persisted KV, the untrimmed
+552 MiB shared verifier, and shared ETP4 lattice banks. An eligible text
+request at an exact host-tier hit still takes its first token from cached
+logits. When it can draft, the existing window restart masks earlier
+proposal rows before the first verification. Native output parity,
+acceptance and performance checks are pending.
+
 A combined timing run requires independently qualified constituent
 profiles, low→high→low transitions in both decoding modes, exact
 capacity and paired quality receipts, and separate live recapture and
