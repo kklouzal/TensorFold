@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from tensorfold.file_io import file_stamp
 from tensorfold.tensor_file import read_header_stream
 from tensorfold.engine.snapshot_integrity import prepare_digest
 from tensorfold.engine.snapshot_stream import SnapshotStreams
@@ -96,10 +97,6 @@ class SnapshotCopy:
     integrity_sha256: str | None = None
 
 
-def _identity(info):
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
 def snapshot_header(path: Path, *, max_bytes: int, sizes: dict[str, int]):
     """Read only a bounded owned snapshot header, never following a symlink.
 
@@ -116,9 +113,9 @@ def snapshot_header(path: Path, *, max_bytes: int, sizes: dict[str, int]):
         record, before = owners.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, "rb", max_bytes=max_bytes)
         stream = record.stream
         _, header = read_header_stream(stream, sizes, label=path)
-        if _identity(os.fstat(stream.fileno())) != _identity(before):
+        if file_stamp(os.fstat(stream.fileno())) != file_stamp(before):
             raise ValueError("snapshot changed during header indexing")
-        return header, _identity(before)
+        return header, file_stamp(before)
     except BaseException as error:
         primary = error
         raise
@@ -168,7 +165,7 @@ def private_snapshot(path: Path, *, max_bytes: int, integrity_sizes=None, hash_c
             if integrity is not None:
                 integrity.update(protected, chunk, before.st_size - remaining)
             remaining -= len(chunk)
-        if source.read(1) or _identity(os.fstat(source.fileno())) != _identity(before):
+        if source.read(1) or file_stamp(os.fstat(source.fileno())) != file_stamp(before):
             raise ValueError("snapshot source changed during copy")
         if integrity is not None:
             integrity.validate(protected)

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 
+from tensorfold.file_io import file_stamp
+
 PROFILE_ENV = "TENSORFOLD_SM70_PROFILE"
 _SELECTED = "reference"
 _GRAPH_KEYS = ("NCCL_GRAPH_MIXING_SUPPORT", "NCCL_GRAPH_STREAM_ORDERING")
@@ -51,8 +53,6 @@ def _graph_file(path, values):
     from tensorfold.tensor_file import MAX_HEADER_BYTES, _regular_stream
 
     path = Path(path)
-    def stamp(info):
-        return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
     try:
         before = path.stat()
     except FileNotFoundError:
@@ -61,7 +61,7 @@ def _graph_file(path, values):
         raise ValueError("NCCL configuration exceeds the existing checkpoint metadata read bound")
     digest = hashlib.sha256()
     with _regular_stream(path.resolve(strict=True)) as source:
-        if stamp(os.fstat(source.fileno())) != stamp(before):
+        if file_stamp(os.fstat(source.fileno())) != file_stamp(before):
             raise ValueError("NCCL configuration changed before its opened read")
         remaining = before.st_size
         while remaining:
@@ -82,11 +82,11 @@ def _graph_file(path, values):
             for name in (*_GRAPH_KEYS, "NCCL_ENV_PLUGIN"):
                 if key == name.encode() and name not in values:
                     values[name] = value[:1023]
-        if source.read(1) or stamp(os.fstat(source.fileno())) != stamp(before):
+        if source.read(1) or file_stamp(os.fstat(source.fileno())) != file_stamp(before):
             raise ValueError("NCCL configuration changed during validation")
-    if stamp(path.stat()) != stamp(before):
+    if file_stamp(path.stat()) != file_stamp(before):
         raise ValueError("NCCL configuration path changed during validation")
-    return {"path": str(path), "stat": stamp(before), "sha256": digest.hexdigest(), "bytes": before.st_size}
+    return {"path": str(path), "stat": list(file_stamp(before)), "sha256": digest.hexdigest(), "bytes": before.st_size}
 
 
 def graph_inputs():
@@ -137,7 +137,7 @@ def verify_graph_inputs(record):
         except FileNotFoundError:
             actual = None
         else:
-            actual = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+            actual = list(file_stamp(info))
         if actual != item["stat"]:
             raise ValueError("NCCL graph configuration file changed after validation")
 

@@ -17,6 +17,7 @@ import stat
 import threading
 
 from tensorfold.cleanup import raise_failures
+from tensorfold.file_io import file_stamp
 
 MANIFEST_ENV = "TENSORFOLD_SM70_FOUNDATION_MANIFEST"
 DEFAULT_MANIFEST = "/opt/tensorfold-pins/v100-source-foundation.json"
@@ -60,7 +61,7 @@ def _identity(value):
     # One lstat: a symlink or any non-regular entry is refused, so it equals stat.
     if not stat.S_ISREG(value.st_mode):
         raise ValueError("selected foundation inputs must be ordinary canonical files")
-    return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+    return file_stamp(value)
 
 
 def _stat(path):

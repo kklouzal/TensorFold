@@ -106,6 +106,9 @@ def test_native_file_precedence_ignores_unrelated_values_and_records_no_raw_secr
     monkeypatch.setenv("NCCL_GRAPH_MIXING_SUPPORT", "1")
     record = policy.module.graph_inputs()
     assert len(record["files"]) == 2 and all(item["sha256"] for item in record["files"])
+    for item, path in zip(record["files"], (user, system), strict=True):
+        info = path.stat()
+        assert item["stat"] == [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
     assert "fixture-private-value" not in json.dumps(record)
     assert record["qualification"] == "validated-inputs-only"
     monkeypatch.delenv("NCCL_GRAPH_MIXING_SUPPORT")

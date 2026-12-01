@@ -18,7 +18,7 @@ import time
 from typing import Any
 import weakref
 
-from tensorfold.file_io import FileStreams
+from tensorfold.file_io import FileStreams, file_stamp
 
 
 _ISSUED = object()
@@ -99,10 +99,6 @@ def canonical_runtime_json(value: Any, *, max_bytes=1 << 20, max_depth=64, max_n
     if len(encoded.encode('utf-8')) != size:
         raise RuntimeError("runtime identity byte-accounting invariant failed")
     return encoded
-
-
-def _identity(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _close(scope, primary):
@@ -227,7 +223,7 @@ class ModelIdentity:
             primary = None
             try:
                 fd, info = _open_regular(Path(content.path), content.size, scope)
-                if _identity(info) != content.stat_identity:
+                if file_stamp(info) != content.stat_identity:
                     raise ValueError("model execution input changed after identity capture")
             except BaseException as error:
                 primary = error
@@ -274,7 +270,7 @@ def _open_admitted_input(path, max_file_bytes, remaining_bytes, scope):
 
 
 def _input_unchanged(fd, path, before):
-    return _identity(os.fstat(fd)) == before and _identity(path.stat(follow_symlinks=False)) == before
+    return file_stamp(os.fstat(fd)) == before and file_stamp(path.stat(follow_symlinks=False)) == before
 
 
 class _HashWork:
@@ -420,7 +416,7 @@ def _capture_paired(files, runtime, previous, authorize, max_file_bytes, max_tot
                 path = _authorized_input(name, files[name], authorize)
                 fd, info = _open_admitted_input(path, max_file_bytes, max_total_bytes - total, scope)
                 total += info.st_size
-                item = (name, path, fd, _identity(info))
+                item = (name, path, fd, file_stamp(info))
                 opened.append(item)
                 old = previous.get(name)
                 if old is None or old.path != str(path) or old.stat_identity != item[3]:
@@ -497,7 +493,7 @@ def capture_model_identity(files: dict[str, Path], *, runtime_identity, authoriz
         try:
             fd, info = _open_admitted_input(path, max_file_bytes, max_total_bytes - total, scope)
             total += info.st_size
-            before = _identity(info)
+            before = file_stamp(info)
             old = previous.get(name)
             if old is not None and old.path == str(path) and old.stat_identity == before:
                 digest = old.sha256
@@ -567,7 +563,7 @@ def capture_shared_model_identity(files: dict[str, Path], *, runtime_identity, a
                 path = _authorized_input(name, path, authorize)
                 fd, info = _open_admitted_input(path, max_file_bytes, max_total_bytes - total, scope)
                 total += info.st_size
-                opened[name] = (path, fd, _identity(info))
+                opened[name] = (path, fd, file_stamp(info))
             # boot_id names the actual running kernel, unlike a hostname alone.
             # Read a bounded regular local file through the same native owner.
             boot_scope = FileStreams(max_files=1)

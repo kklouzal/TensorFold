@@ -23,6 +23,7 @@ import uuid
 import torch
 
 from tensorfold.cleanup import raise_failures
+from tensorfold.file_io import file_stamp
 
 # Version 1 is native experts_pack.cu's group-32, 160-word block: shuffled
 # nibble words followed by unconverted BF16 scale/bias pairs. Arrays are LE I32;
@@ -40,10 +41,6 @@ _SIZES = {"U32": 4, "I32": 4, "BF16": 2}
 
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
-
-
-def _stamp(value):
-    return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
 
 
 def _trusted(value, *, directory=False):
@@ -101,7 +98,7 @@ class SourceIdentity:
 
     def verify(self):
         for path, (fd, before) in self.files.items():
-            if _stamp(os.fstat(fd)) != _stamp(before) or _stamp(path.stat()) != _stamp(before):
+            if file_stamp(os.fstat(fd)) != file_stamp(before) or file_stamp(path.stat()) != file_stamp(before):
                 raise RuntimeError(f"checkpoint changed during packed expert loading: {path}")
 
     def __exit__(self, kind, error, traceback):
@@ -278,7 +275,7 @@ class PackedExpertCache:
                                 raise DamagedCache("truncated payload")
                             pending = pending[count:]
                         digest.update(view)
-                    if digest.hexdigest() != checksum or _stamp(os.fstat(fd)) != _stamp(before):
+                    if digest.hexdigest() != checksum or file_stamp(os.fstat(fd)) != file_stamp(before):
                         raise DamagedCache("payload checksum or inode changed")
                     identity.verify()
                     return "hit"
