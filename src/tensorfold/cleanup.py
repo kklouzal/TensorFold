@@ -139,6 +139,13 @@ def close_on_exit(self, kind, primary, traceback):
     return False
 
 
+def rollback_on_exit(self, kind, error, traceback):
+    """Retire a context owner, retaining it if rollback itself fails."""
+    if error is not None:
+        rollback(self, error, self.close)
+    self.close()
+
+
 def rollback(owner, primary, close):
     """Close a partial constructor; unresolved ownership stays with its error.
 

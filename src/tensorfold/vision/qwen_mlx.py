@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import math
 from pathlib import Path
 from typing import Any, Callable
 
 
-from .qwen_checkpoint import install_mlx_vision_weights, load_vision_weights, vision_tensors
+from .qwen_checkpoint import install_mlx_vision_weights, load_vision_weights, prepare_mlx_workspace_probe, vision_tensors
 from .qwen_processing import PreparedVisionPrompt, QwenImageProcessor
 
 
@@ -66,16 +65,7 @@ class QwenVisionFrontend(QwenImageProcessor):
     def measure_workspace(self, max_visual_tokens: int = 4096) -> int:
         """The tower's peak workspace on the largest request admitted: four images sharing the visual-token budget."""
         mx, vision = self.mx, self.config["vision_config"]
-        merge = int(vision["spatial_merge_size"])
-        side = max(1, math.isqrt(max_visual_tokens // 4)) * merge
-        width = int(vision.get("in_channels", 3)) * int(vision["temporal_patch_size"]) * int(vision["patch_size"]) ** 2
-        pixels = mx.zeros((4 * side * side, width), dtype=self.tower.patch_embed.proj.weight.dtype)
-        grid = mx.array([[1, side, side]] * 4, dtype=mx.int32)
-        mx.eval(pixels)
-        mx.synchronize()
-        mx.clear_cache()
-        base = mx.get_active_memory()
-        mx.reset_peak_memory()
+        pixels, grid, base = prepare_mlx_workspace_probe(self.tower, vision, mx, max_visual_tokens)
         features, _ = self.tower(pixels, grid)
         mx.eval(features)
         peak = int(mx.get_peak_memory()) - int(base)

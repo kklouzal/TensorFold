@@ -342,10 +342,7 @@ class Reader:
         self._at = self._sent = 0
         self._quoted = False
 
-    def feed(self, answer):
-        before = len(self.deltas)
-        self.read(answer, finished=False)
-        return self.deltas[before:]
+    feed = xml.Reader.feed
 
     def emit(self, fragment):
         if fragment:

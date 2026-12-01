@@ -132,3 +132,18 @@ def install_mlx_vision_weights(tower, weights, config, mx, nn):
     tower.load_weights(list(weights.items()), strict=True)
     tower.eval()
     mx.eval(tower.parameters())
+
+
+def prepare_mlx_workspace_probe(tower, vision, mx, max_visual_tokens):
+    """Realize four images' patch inputs and establish the tower's allocator baseline."""
+    merge = int(vision["spatial_merge_size"])
+    side = max(1, math.isqrt(max_visual_tokens // 4)) * merge
+    width = int(vision.get("in_channels", 3)) * int(vision["temporal_patch_size"]) * int(vision["patch_size"]) ** 2
+    pixels = mx.zeros((4 * side * side, width), dtype=tower.patch_embed.proj.weight.dtype)
+    grid = mx.array([[1, side, side]] * 4, dtype=mx.int32)
+    mx.eval(pixels)
+    mx.synchronize()
+    mx.clear_cache()
+    base = mx.get_active_memory()
+    mx.reset_peak_memory()
+    return pixels, grid, base
