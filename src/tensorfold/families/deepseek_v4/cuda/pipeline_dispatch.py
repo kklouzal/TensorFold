@@ -30,6 +30,7 @@ _HANDLE = struct.Struct("<IQ")
 _WIDTH = struct.Struct("<I")
 _POLICY = struct.Struct("<?QdIdd")
 _NO_POLICY = (False, 0, 0.0, 0, 0.0, 0.0)
+_STATUS_STRIDE = 4  # Keep each int32 kernel status pointer 16-byte aligned.
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +92,23 @@ class PipelineDispatch:
             raise ValueError("DeepSeek PP2 dispatch requires a fresh stage target and bounded same-host geometry")
         self._world, self._target, self._slot_count = world, target, slots
         self._max_tokens, self._vocabulary, self._timeout_s = max_tokens, vocabulary, timeout_s
+        self._input_status = None
+        if stage.owns_input:
+            states = (target.hash_state, *target.c2.values())
+            status = torch.zeros((len(states) + 1) * _STATUS_STRIDE, dtype=torch.int32, device=target.device)
+            lanes = status.view(-1, _STATUS_STRIDE).unbind()
+            error_words = tuple(lane[:1] for lane in lanes[:-1])
+            rotor_status = lanes[-1][:2]
+            for state, word in zip(states, error_words, strict=True):
+                word.copy_(state.err)
+            rotor_status.copy_(target.rotor_cache.status)
+            # Kernels borrow these views for this exclusive target. Finish the
+            # startup copies before the scheduler can use them on another thread.
+            torch.cuda.current_stream(target.device).synchronize()
+            for state, word in zip(states, error_words, strict=True):
+                state.err = word
+            target.rotor_cache.status = rotor_status
+            self._input_status = status
         step_bytes = _WIDTH.size + slots * (_HANDLE.size + _WIDTH.size + _POLICY.size) + max_tokens * 4
         frame_bytes = _COMMAND.size + step_bytes
         self._decode = PipelineDecode(world, group if stage.owns_output else None, namespace,
@@ -266,9 +284,15 @@ class PipelineDispatch:
         # leave that same sticky status untouched.
         if self._step_sequence == 0 or total >= MIN_TOKENS:
             target.lattice.check()
-        if (target.rotor_cache is not None and int(target.rotor_cache.status[0])
-                or target.hash_state is not None and int(target.hash_state.err)
-                or any(int(state.err) for state in target.c2.values())):
+        if self._input_status is not None:
+            # Only the first word of each lane is an error. This single
+            # contiguous read leaves RotorQuant's diagnostic word out of the check.
+            invalid = any(self._input_status.tolist()[::_STATUS_STRIDE])
+        else:
+            invalid = (target.rotor_cache is not None and int(target.rotor_cache.status[0])
+                       or target.hash_state is not None and int(target.hash_state.err)
+                       or any(int(state.err) for state in target.c2.values()))
+        if invalid:
             raise RuntimeError("DeepSeek PP2 target reported invalid device state")
         self._step_sequence += 1
         for i, (item, end) in enumerate(zip(inputs, ends, strict=True)):

@@ -70,7 +70,8 @@ def open_cohort(monkeypatch):
     monkeypatch.setattr(control_pipes, "RECEIVE_SPIN_SECONDS", 0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _: SimpleNamespace(synchronize=lambda: None))
 
-    def start(slots, pages, *, fail_rank=None, fail_on_reset=1, timeout_s=10, wait_idle=False):
+    def start(slots, pages, *, fail_rank=None, fail_on_reset=1, initial_input_error=False,
+              timeout_s=10, wait_idle=False):
         store, joined = Store(), Barrier(8, timeout=5)
         active_frames, calls = [None] * 8, [[] for _ in range(8)]
         ranks, owners, errors = [], [], {}
@@ -106,6 +107,7 @@ def open_cohort(monkeypatch):
         monkeypatch.setattr(dispatch, "PipelineDecode", Decode)
 
         def make_target(rank, world):
+            stage = LocalPipelineStage(rank // 4)
             pool = LocalPool(pages, rank if pages > rank else 0)
             resets = Counter()
 
@@ -115,10 +117,9 @@ def open_cohort(monkeypatch):
                     raise RuntimeError("deliberate rank-local reset failure")
 
             def forward(step, score_rows=None, *, boundary=None):
-                stage = rank // 4
-                if stage == 0:
+                if stage.owns_input:
                     assert score_rows is None
-                assert (boundary is None) is (stage == 0)
+                assert (boundary is None) is stage.owns_input
                 ids, positions = step.ids.tolist(), step.positions.tolist()
                 req_slot, tables = step.req_slot.tolist(), step.block_table.tolist()
                 for row in range(step.num_reqs):
@@ -128,16 +129,27 @@ def open_cohort(monkeypatch):
                         assert int(score_rows[row]) == end - 1
                     calls[rank].append(ForwardRecord(slot, ids[end - 1], positions[start], positions[end - 1],
                                                      tables[row][0], step.single_token_slots, score_rows is not None))
-                return None if stage else input_boundary
+                return None if stage.owns_output else input_boundary
 
             group = SimpleNamespace(size=4, world=SimpleNamespace(rank=rank % 4, device=world.device,
                                                                  retired=False))
-            return SimpleNamespace(w=SimpleNamespace(stage=LocalPipelineStage(rank // 4)), c=group,
+
+            def status_owner():
+                state = torch.nn.Module()
+                state.register_buffer("err", torch.zeros(1, dtype=torch.int32), persistent=False)
+                return state
+
+            hash_state = status_owner() if stage.owns_input else None
+            c2 = {layer: status_owner() for layer in (1, 3, 5)} if stage.owns_input else {}
+            if rank == 3 and initial_input_error:
+                c2[5].err[0] = -1
+            rotor = SimpleNamespace(status=torch.tensor([0, -2], dtype=torch.int32))
+            return SimpleNamespace(w=SimpleNamespace(stage=stage), c=group,
                                    slots=slots + 1, max_tokens=8192, context=1_048_576, device=world.device,
                                    index_context=1_048_576,
                                    pool=pool, reset_slot=reset, resets=resets, forward_stage=forward,
-                                   lattice=SimpleNamespace(check=lambda: None), rotor_cache=None,
-                                   hash_state=None, c2={})
+                                   lattice=SimpleNamespace(check=lambda: None), rotor_cache=rotor,
+                                   hash_state=hash_state, c2=c2)
 
         for rank in range(8):
             world = SimpleNamespace(rank=rank, world=8, device=torch.device("cpu"), store=store, retired=False)
@@ -286,10 +298,37 @@ def test_lattice_status_reads_only_the_first_forward_and_possible_writer_frames(
     assert not errors
 
 
-@pytest.mark.parametrize("operation", ["attach", "step", "append_prompt", "lattice-first", "lattice-prefill"])
+def test_input_status_preserves_aligned_kernel_views_and_rotor_diagnostic(open_cohort):
+    owners, ranks, _, followers, errors = open_cohort(1, 1)
+    for _, target in ranks[:4]:
+        words = [dict(state.named_buffers())["err"] for state in (target.hash_state, *target.c2.values())]
+        words.append(target.rotor_cache.status)
+        base = words[0].data_ptr()
+        assert base % 16 == 0
+        assert [word.data_ptr() - base for word in words] == [0, 16, 32, 48, 64]
+        assert words[-1].tolist() == [0, -2]
+        words[-1][1] = 17
+    leader = owners[0]
+    handle = leader.attach(0, 2)
+    reply, = leader.step((dispatch.PipelineInput(handle, (4,)),))
+    assert reply.token == expected_choice(4, 1, None)
+    leader.detach(handle)
+    leader.stop()
+    for thread in followers:
+        thread.join(5)
+        assert not thread.is_alive()
+    for owner in owners:
+        owner.close()
+    assert not errors
+
+
+@pytest.mark.parametrize("operation", ["attach", "step", "append_prompt", "lattice-first", "lattice-prefill",
+                                      "input-rotor", "input-engram", "input-c2-1", "input-c2-3", "input-c2-5",
+                                      "input-initial"])
 def test_failed_remote_operation_prevents_publication_and_reuse_until_retired(open_cohort, operation):
+    failed_rank = 3 if operation.startswith("input-") else 7
     owners, ranks, _, followers, errors = open_cohort(2, 3, fail_rank=7 if operation == "attach" else None,
-                                                    timeout_s=1)
+                                                    initial_input_error=operation == "input-initial", timeout_s=1)
     leader = owners[0]
     if operation.startswith("lattice-"):
         threshold = dispatch.MIN_TOKENS
@@ -303,9 +342,22 @@ def test_failed_remote_operation_prevents_publication_and_reuse_until_retired(op
         ranks[7][1].lattice.check = lattice_failure
         with pytest.raises(TimeoutError):
             leader.append_prompt(handle, (5,) * (threshold if operation == "lattice-prefill" else 1))
+    elif operation.startswith("input-"):
+        handle = leader.attach(0, 65)
+        target = ranks[failed_rank][1]
+        if operation == "input-rotor":
+            target.rotor_cache.status[0] = 1
+        elif operation == "input-engram":
+            target.hash_state.err[0] = -1
+        elif operation.startswith("input-c2-"):
+            target.c2[int(operation[-1])].err[0] = 1
+        with pytest.raises(TimeoutError):
+            leader.step((dispatch.PipelineInput(handle, (4,)),))
+        remote = owners[failed_rank]
+        assert remote._step_sequence == remote._live[handle].cursor == 0
     elif operation != "attach":
         handle = leader.attach(0, 65)
-        ranks[7][1].rotor_cache = SimpleNamespace(status=[1])
+        ranks[failed_rank][1].rotor_cache.status[0] = 1
         with pytest.raises(TimeoutError):
             if operation == "step":
                 leader.step((dispatch.PipelineInput(handle, (4,)),))
@@ -318,7 +370,7 @@ def test_failed_remote_operation_prevents_publication_and_reuse_until_retired(op
         leader.attach(1, 2)
     with pytest.raises(RuntimeError, match="aborted and fenced"):
         leader.close()
-    assert ranks[0][1].pool.owned and ranks[7][1].pool.owned
+    assert ranks[0][1].pool.owned and ranks[failed_rank][1].pool.owned
     for thread in followers:
         thread.join(5)
         assert not thread.is_alive()
@@ -326,7 +378,7 @@ def test_failed_remote_operation_prevents_publication_and_reuse_until_retired(op
                 "lattice-first": "deliberate rank-local lattice failure",
                 "lattice-prefill": "deliberate rank-local lattice failure"}.get(
                     operation, "DeepSeek PP2 target reported invalid device state")
-    assert str(errors[7]) == expected
+    assert str(errors[failed_rank]) == expected
     for owner, (world, target) in zip(owners, ranks, strict=True):
         world.retired = True
         with pytest.raises(RuntimeError, match="aborted and fenced"):
