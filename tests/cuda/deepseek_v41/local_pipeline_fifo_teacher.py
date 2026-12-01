@@ -23,9 +23,11 @@ MAX_DOCUMENT = 688
 LONG_PROMPT = 8192
 LONG_DOCUMENTS = 128
 LONG_FILE_LIMIT = 8 * 1024 * 1024
+HEAD_DIGEST_ROWS = 64
 MAX_LANES = 32
 _SEAL_PREFIX = b"\x00PP2FIFO-TEACHER\x01"
 _SELECTOR_PARITY_SEAL = b"\x00DUAL-SELECTOR\x01"
+_HEAD_WITNESS_SEAL = b"\x00PP2-8K-HEAD-WITNESS\x01"
 _COUNT = Struct("<H")
 _ROW = Struct("<HIIQIQI")
 _FP32 = Struct("<f")
@@ -211,11 +213,18 @@ class FifoTeacher:
     on one host copy of the forced rows after the normal chooser has returned.
     """
 
-    def __init__(self, dispatch, documents, *, mode, selector_parity=False, short64=False, exact_8k=None):
+    def __init__(self, dispatch, documents, *, mode, selector_parity=False, short64=False, exact_8k=None,
+                 head_witness=None):
         self.corpus = corpus_spec(short64) if exact_8k is None else exact_8k
         if exact_8k is not None and (short64 or selector_parity or exact_8k.exact_prompt_tokens != LONG_PROMPT):
             raise ValueError("PP2 FIFO exact-8K requires a separate ordinary teacher corpus")
         _check_documents(documents, self.corpus)
+        if head_witness is not None and (head_witness not in ("reference", "candidate") or exact_8k is None
+                                         or mode != "greedy" or len(documents) != 2
+                                         or {doc.kind for doc in documents} != {"code", "prose"}):
+            raise ValueError("PP2 FIFO head witness requires two exact-8K greedy documents, one per kind")
+        self.head_witness = head_witness
+        self._head_rows = []
         self._seal_prefix = _SEAL_PREFIX + bytes.fromhex(self.corpus.tokens_sha256)
         self._frame_limit = self.corpus.frame_limit
         # The public capacity property belongs to rank zero. Followers own
@@ -298,6 +307,10 @@ class FifoTeacher:
                 + b"".join(row.packed() for row in forced))
         if self.selector_parity:
             seal += _SELECTOR_PARITY_SEAL
+        if self.head_witness is not None:
+            # The reference and candidate enter different stage collectives.
+            # Vote on the arm before any rank starts its projection callback.
+            seal += _HEAD_WITNESS_SEAL + self.head_witness.encode("ascii")
         return _Frame(self.dispatch._step_sequence, sha256(wire).hexdigest(), tuple(forced), prompt, seal,
                       len(inputs), tokens)
 
@@ -319,7 +332,9 @@ class FifoTeacher:
         if target.w.rank != target.c.world.rank:
             raise ValueError("PP2 FIFO teacher needs the original stage-local vocabulary rank order")
         # Keep the full prompt projection and the separate M1 serving head.
-        if exact_8k:
+        if self.head_witness is not None:
+            terminal, scores = self._witness_prompt_heads(torch, original, target, state, logits_rows, frame)
+        elif exact_8k:
             terminal, scores = self._long_prompt_heads(original, target, state, logits_rows, count)
         else:
             scores = original(state, torch.arange(count, device=target.device))
@@ -336,19 +351,60 @@ class FifoTeacher:
         return terminal
 
     @staticmethod
-    def _long_prompt_heads(original, target, state, logits_rows, count):
-        # All four output-stage ranks reuse the same exact row order for the
-        # serving M1 head and the auxiliary full-prompt head.
+    def _prompt_shard(target, state, count):
         shard = state["shard"]
         if (state["next"] != target.units or shard is None or shard.tokens != count
                 or shard.world != target.c.size or shard.rows != shard.size
                 or shard.size * shard.world != count or shard.first != target.w.rank * shard.size):
             raise ValueError("PP2 FIFO exact-8K requires complete unpadded output-stage shards")
+        return shard
+
+    @classmethod
+    def _long_prompt_heads(cls, original, target, state, logits_rows, count):
+        # All four output-stage ranks reuse the same exact row order for the
+        # serving M1 head and the auxiliary full-prompt head.
+        shard = cls._prompt_shard(target, state, count)
         result = target.c.gather_rows(state["result"], shard)
         if result.shape != (count, target.g.hidden) or not result.is_contiguous():
             raise ValueError("PP2 FIFO exact-8K needs contiguous rank-ordered prompt head rows")
         terminal = original({"next": state["next"], "result": result, "shard": None}, logits_rows)
         return terminal, target._linear(result, target.w.head).float()
+
+    @staticmethod
+    def _head_digest(torch, tensor, shape, dtype, device):
+        if (tensor.shape != shape or tensor.dtype != dtype or tensor.device != device
+                or not tensor.is_contiguous()):
+            raise ValueError("PP2 FIFO head witness requires the complete native contiguous matrix")
+        digest = sha256()
+        for start in range(0, shape[0], HEAD_DIGEST_ROWS):
+            # This blocking CPU copy preserves all payload bits and bounds
+            # staging without keeping a second full vocabulary tensor.
+            chunk = tensor[start:start + HEAD_DIGEST_ROWS].view(torch.uint8).cpu()
+            digest.update(memoryview(chunk.numpy()).cast("B"))
+        return digest.hexdigest()
+
+    def _witness_prompt_heads(self, torch, original, target, state, logits_rows, frame):
+        if len(self._head_rows) >= len(self.documents):
+            raise RuntimeError("PP2 FIFO head witness exceeded its two-document bound")
+        count = len(frame.prompt.prompt)
+        shard = self._prompt_shard(target, state, count)
+        digest_input = self._head_digest(torch, state["result"], (shard.rows, target.g.hidden),
+                                         torch.float16, target.device)
+        if self.head_witness == "reference":
+            terminal = original(state, logits_rows)
+            scores = original(state, torch.arange(count, device=target.device))
+        else:
+            terminal, scores = self._long_prompt_heads(original, target, state, logits_rows, count)
+        width = VOCABULARY // target.c.size
+        self._head_rows.append({
+            "document": frame.prompt.id,
+            "sequence": frame.sequence,
+            "shard": [shard.first, shard.rows, shard.world, target.g.hidden],
+            "hidden_fp16_sha256": digest_input,
+            "terminal_fp32_sha256": self._head_digest(torch, terminal, (1, width), torch.float32, target.device),
+            "prefill_fp32_sha256": self._head_digest(torch, scores, (count, width), torch.float32, target.device),
+        })
+        return terminal, scores
 
     def _same_gather(self, decode_module, full, rows, indices, selected):
         if self.dispatch._world.rank != 4:
@@ -544,6 +600,8 @@ class FifoTeacher:
         decode = self.dispatch._decode
         return {"schema": 1, "rank": self.dispatch._world.rank, "mode": self.mode,
                 **({"selector_parity": True} if self.selector_parity else {}),
+                **({"head_witness": {"arm": self.head_witness, "prompts": self._head_rows.copy()}}
+                   if self.head_witness is not None else {}),
                 "tokens_sha256": self.corpus.tokens_sha256, "phase_counts": list(self.corpus.phase_counts),
                 "selector": {"leader_only": decode._leader_only_sampling,
                              "ordered_unfiltered": decode._ordered_unfiltered_sampling,

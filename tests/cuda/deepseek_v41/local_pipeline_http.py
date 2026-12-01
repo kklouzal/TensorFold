@@ -537,6 +537,40 @@ def check_teacher_output_credit(receipt, capacity, widths, *, cohort_width=8):
             "no_runnable_plans": no_runnable}
 
 
+def check_teacher_head_witness(arm, documents, records):
+    """Bind two complete native vocabulary projections to each output rank's voted frames."""
+    from local_pipeline_fifo_teacher import LONG_PROMPT
+
+    if arm not in ("reference", "candidate") or len(documents) != 2 or len(records) != 8:
+        raise ValueError("PP2 FIFO head witness requires two documents and eight retired ranks")
+    output = []
+    for rank, record in enumerate(records):
+        teacher = record["fifo_teacher"]
+        witness = teacher["head_witness"]
+        rows = witness["prompts"]
+        if record["rank"] != rank or witness["arm"] != arm or len(rows) != (2 if rank >= 4 else 0):
+            raise ValueError("PP2 FIFO head witness provenance or stage ownership changed")
+        if rank < 4:
+            continue
+        prompt_frames = [frame for frame in teacher["frames"] if frame["input_rows"] == LONG_PROMPT]
+        if len(prompt_frames) != 2:
+            raise ValueError("PP2 FIFO head witness missed a complete voted prompt")
+        shard_rows = LONG_PROMPT // 4
+        for document, frame, row in zip(documents, prompt_frames, rows, strict=True):
+            if ((row["document"], row["sequence"]) != (document.id, frame["step_sequence"])
+                    or frame["forced"][0]["doc"] != document.id
+                    or row["shard"] != [(rank - 4) * shard_rows, shard_rows, 4, 5120]
+                    or any(not re.fullmatch("[0-9a-f]{64}", row[key]) for key in (
+                        "hidden_fp16_sha256", "terminal_fp32_sha256", "prefill_fp32_sha256"))):
+                raise ValueError("PP2 FIFO head witness differs from the exact rank and prompt geometry")
+        allocated, reserved = (record[key] for key in ("peak_allocated_bytes", "peak_reserved_bytes"))
+        if type(allocated) is not int or type(reserved) is not int or not 0 < allocated <= reserved:
+            raise ValueError("PP2 FIFO head witness lacks valid rank-local allocator high-water marks")
+        output.append({"rank": rank, "prompts": rows, "peak_allocated_bytes": allocated,
+                       "peak_reserved_bytes": reserved})
+    return {"arm": arm, "output_ranks": output}
+
+
 def can_abort(service):
     owned = service.get("owners", {})
     server, engine = owned.get("server"), owned.get("engine")
@@ -594,7 +628,7 @@ def worker(rank, args, fence, namespace):
 
                 teacher = FifoTeacher(dispatch, args.teacher_documents, mode=args.teacher_mode,
                                       selector_parity=args.teacher_selector_parity, short64=args.teacher_short64,
-                                      exact_8k=args.teacher_8k_spec)
+                                      exact_8k=args.teacher_8k_spec, head_witness=args.teacher_8k_head_witness)
             if args.decode_stage_profile is not None:
                 from local_pipeline_http_profile import HttpStageProfile
 
@@ -712,6 +746,8 @@ def main():
     parser.add_argument("--teacher-short64", action="store_true",
                         help="use the exact short64 DS41 corpus for sampled C8 ordered output-credit scoring")
     parser.add_argument("--teacher-8k-sha256", help="use the exact-8K corpus with this sealed fixture SHA-256")
+    parser.add_argument("--teacher-8k-head-witness", choices=("reference", "candidate"),
+                        help="fingerprint the native head for two exact-8K greedy C1 documents")
     parser.add_argument("--http-backpressure-port", type=int, help="private selected stalled loopback source port")
     parser.add_argument("--http-backpressure-sibling-port", type=int, help="private healthy loopback source port")
     parser.add_argument("--http-backpressure-case", choices=("drain", "reset"))
@@ -778,6 +814,11 @@ def main():
                or path.stat().st_size > 1 << 20 or actor.digest(path) != teacher_spec.tokenizer_config_sha256
                for path in configs):
             parser.error("the sealed exact-8K corpus must use its exact immutable tokenizer configuration")
+    if args.teacher_8k_head_witness is not None and (
+            args.teacher_8k_spec is None or (args.teacher_width, args.teacher_mode, args.teacher_output_credit)
+            != (1, "greedy", 1) or len(args.teacher_documents) != 2
+            or {doc.kind for doc in args.teacher_documents} != {"code", "prose"}):
+        parser.error("the head witness requires one code and one prose document at exact-8K greedy C1, credit one")
     # Authenticate the configured sampled cohort without issuing HTTP work.
     args.mode, args.concurrency, args.repeat = "sampled", args.slots, 0
     lanes, identities = batch.frozen_cell(args)
@@ -809,6 +850,8 @@ def main():
             manifest["fifo_teacher"]["selector_parity"] = True
         if args.teacher_output_credit is not None:
             manifest["fifo_teacher"]["output_credit_tokens"] = args.teacher_output_credit
+        if args.teacher_8k_head_witness is not None:
+            manifest["fifo_teacher"]["head_witness"] = args.teacher_8k_head_witness
     if args.describe:
         print(json.dumps(manifest, sort_keys=True))
         return
@@ -866,6 +909,10 @@ def main():
             credit_scope = {"output_credit_tokens": args.teacher_output_credit}
         if args.teacher_8k_spec is not None:
             decode_mode = f"fifo-teacher-8k-output-credit-{args.teacher_mode}-c{args.teacher_width}"
+        if args.teacher_8k_head_witness is not None:
+            decode_mode += "-head-witness"
+            verdict["head_witness"] = check_teacher_head_witness(args.teacher_8k_head_witness,
+                                                                 args.teacher_documents, records)
         batch.publish(quality, {"schema": "tensorfold.quality-run", "version": 1, "backend": "tensorfold",
                                 "label": "pp2-fifo-teacher", "top": TOP, "tokens_sha256": teacher_spec.tokens_sha256,
                                 "decode_mode": decode_mode, "checkpoint": reference["checkpoint"], **credit_scope,

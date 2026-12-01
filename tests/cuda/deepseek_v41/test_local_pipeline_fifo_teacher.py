@@ -14,7 +14,9 @@ from unittest.mock import Mock, patch
 
 import local_pipeline_fifo_teacher as teacher
 import local_pipeline_http as endpoint
-from local_pipeline_http import check_teacher_output_credit, check_teacher_records, check_teacher_selector_parity
+from local_pipeline_http import (
+    check_teacher_head_witness, check_teacher_output_credit, check_teacher_records, check_teacher_selector_parity,
+)
 
 
 class FifoTeacherReceipts(unittest.TestCase):
@@ -142,12 +144,72 @@ class FifoTeacherReceipts(unittest.TestCase):
                 manifest = json.loads(output.getvalue())["fifo_teacher"]
                 self.assertEqual((manifest["mode"], manifest["cohort_width"], manifest["output_credit_tokens"]),
                                  ("greedy", 2, 2))
+                arguments.extend(("--teacher-8k-head-witness", "reference"))
+                with self.assertRaises(SystemExit):
+                    endpoint.main()
+                arguments[arguments.index("--teacher-width") + 1] = "1"
+                arguments[arguments.index("--teacher-output-credit") + 1] = "1"
+                output.seek(0)
+                output.truncate()
+                endpoint.main()
+                self.assertEqual(json.loads(output.getvalue())["fifo_teacher"]["head_witness"], "reference")
                 identities["template_sha256"] = "e" * 64
                 with self.assertRaises(SystemExit):
                     endpoint.main()
                 arguments[arguments.index("--teacher-width") + 1] = "4"
                 with self.assertRaises(SystemExit):
                     endpoint.main()
+
+    def test_head_witness_joins_only_the_four_exact_output_ranks(self):
+        names = ("code/file.py", "prose/file.md")
+        docs = tuple(SimpleNamespace(id=name) for name in names)
+        frames = [{"input_rows": 8192, "step_sequence": i, "forced": [{"doc": name}]}
+                  for i, name in enumerate(names)]
+        records = []
+        for rank in range(8):
+            rows = [{"document": name, "sequence": i, "shard": [(rank - 4) * 2048, 2048, 4, 5120],
+                     "hidden_fp16_sha256": "a" * 64, "terminal_fp32_sha256": "b" * 64,
+                     "prefill_fp32_sha256": "c" * 64} for i, name in enumerate(names)] if rank >= 4 else []
+            records.append({"rank": rank, "peak_allocated_bytes": 2048, "peak_reserved_bytes": 4096,
+                            "fifo_teacher": {"frames": frames, "head_witness": {"arm": "reference", "prompts": rows}}})
+        valid = check_teacher_head_witness("reference", docs, records)
+        self.assertEqual([row["rank"] for row in valid["output_ranks"]], [4, 5, 6, 7])
+        last = records[7]["fifo_teacher"]["head_witness"]["prompts"][0]
+        last["shard"][0] = 0
+        with self.assertRaisesRegex(ValueError, "exact rank and prompt geometry"):
+            check_teacher_head_witness("reference", docs, records)
+        records[3]["fifo_teacher"]["head_witness"]["prompts"].append(last)
+        with self.assertRaisesRegex(ValueError, "stage ownership changed"):
+            check_teacher_head_witness("reference", docs, records)
+
+    def test_head_digest_covers_every_row_with_bounded_host_copies(self):
+        device, dtype, byte_dtype = object(), object(), object()
+        data = b"".join(i.to_bytes(4, "little") for i in range(258))
+        copied = []
+
+        class Tensor:
+            shape = (129, 2)
+
+            def is_contiguous(self):
+                return True
+
+            def __getitem__(self, rows):
+                copied.append(rows.start)
+                payload = data[rows.start * 8:rows.stop * 8]
+
+                def view(actual_dtype):
+                    self_test.assertIs(actual_dtype, byte_dtype)
+                    return SimpleNamespace(cpu=lambda: SimpleNamespace(numpy=lambda: payload))
+
+                return SimpleNamespace(view=view)
+
+        self_test = self
+        tensor = Tensor()
+        tensor.device, tensor.dtype = device, dtype
+        torch = SimpleNamespace(uint8=byte_dtype)
+        actual = teacher.FifoTeacher._head_digest(torch, tensor, tensor.shape, dtype, device)
+        self.assertEqual(actual, sha256(data).hexdigest())
+        self.assertEqual(copied, [0, 64, 128])
 
     def records(self):
         docs = (teacher.Document("alpha", "text", (1, 2), (3, 4)),

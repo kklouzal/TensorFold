@@ -149,6 +149,17 @@ using this witness for a quality gate. The local scoring callbacks can
 affect ready-lane order and batch membership. Use the separate HTTP visits
 for serving performance.
 
+For native head parity, seal one code document and one prose document and
+use greedy C1 with credit one in both fresh visits. Add
+`--teacher-8k-head-witness reference` for the original two-gather path and
+`--teacher-8k-head-witness candidate` for the shared gather. Keep the
+checkpoint, fixture, runtime, hardware, and fitted windows identical.
+Check matching FP16 hidden-shard and FP32 head digests for each document
+on each of the four output ranks. The digests cover the separate one-row
+serving output and all 8,192 rows of the local vocabulary shard. Rank
+allocator high-water marks cover the full instrumented visit. Use the
+ordinary teacher mode for loaded perplexity.
+
 ## Private HTTP stage profile
 
 Use fresh actor processes with the same fitted window, model, image, and physical
