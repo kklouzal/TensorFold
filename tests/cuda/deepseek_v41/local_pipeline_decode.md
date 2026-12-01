@@ -74,3 +74,36 @@ The two host-only transcript checks run from the same project environment:
 ```sh
 python -B -m pytest -q tests/cuda/deepseek_v41/test_local_pipeline_continuation.py
 ```
+
+## Private FIFO teacher scoring
+
+The native actor `local_pipeline_http.py` can run the shared FIFO scheduler
+and one-token mailboxes with the frozen DeepSeek v1 quality corpus. Use the
+same model, image, GPU allocation, and funded window settings as the timed
+comparison. In independent visits add these arguments and omit `--http-port`.
+
+```sh
+--teacher-corpus /fixture/corpus-v1.ds41.tokens.json \
+  --teacher-width 8 --teacher-mode sampled --ordered-unfiltered-sampling
+```
+
+Repeat with `--unsorted-unfiltered-sampling` in place of the ordered selector.
+Both visits require all-gather. The same options support `--teacher-mode greedy`
+and offered widths 1, 2, 4, 8, 12, and 16. `--describe` checks the inputs and
+reports the requested width without loading the model.
+
+Each forced next token is bound to its slot generation, causal position, and
+agreed score row. The output stage executes the selected sampler and retains
+its actual choice alongside the forced row's normalized score. Rank zero
+receives the forced ID and raw FP32 score through the ordinary native feedback
+path. The scheduler publishes that ID through its output credit and uses it as
+the next causal input. Prompt rows keep the corpus evaluator's full prompt-head
+shape, with a separate serving projection for the prompt-end score.
+
+After all eight workers retire, the actor verifies the voted frames, command
+acknowledgments, exact mailbox delivery, and all 4,522 prefill and 2,645 decode
+targets before writing `quality.json`. Compare the files with the standard
+quality evaluator. The verdict records observed decode widths. A concurrent
+offer alone supplies no evidence of concurrent execution. The instrumented
+witness uses local callback delivery. The HTTP stream, timing, and release
+qualification retain their separate benchmark evidence.

@@ -2,13 +2,19 @@
 
 from argparse import ArgumentParser
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from functools import partial
 import json
+from math import isfinite
 import os
 from pathlib import Path
+import re
 from secrets import token_bytes
-from struct import calcsize
+from struct import calcsize, unpack
 import sys
+from threading import Barrier
+from time import monotonic
 
 import local_pipeline_actual as actor
 import local_pipeline_batch as batch
@@ -270,6 +276,154 @@ def serve_rank(args, target, service, engine, windows):
     service["stopped"] = True
 
 
+def run_teacher_rank(args, service, engine, windows):
+    """Drive the serving scheduler and its one-token mailboxes without an HTTP listener."""
+    from local_pipeline_fifo_teacher import teacher_seed
+    from tensorfold.cli import _close_serving
+    from tensorfold.engine.exact_sampling import Sampling
+
+    def submit(document, gate):
+        sampling = None
+        if args.teacher_mode == "sampled":
+            sampling = Sampling(seed=teacher_seed(document.id), temperature=1.0, top_k=0, top_p=1.0, min_p=0.0)
+        delivered = []
+        gate.wait()
+        stats = engine.generate(list(document.prompt), len(document.continuation), sampling, delivered.extend,
+                                stop_eos=False)
+        if tuple(delivered) != document.continuation:
+            raise ValueError("the native PP2 teacher mailbox did not deliver the frozen continuation")
+        return {"document": document.id, "seed": sampling.seed if sampling is not None else None,
+                "generated_ids": delivered, "stats": stats}
+
+    owned = {"engine": engine}
+    service["owners"] = owned
+    requests = []
+    with ThreadPoolExecutor(max_workers=args.teacher_width) as pool:
+        primary = None
+        try:
+            require_followers(engine.decoder.dispatch)
+            startup_summary(args.out, args.context, windows)
+            # App binds the same finite principal/request claim as the serving mode.
+            make_app(engine, args.model, lambda partial_app: owned.update(app=partial_app))
+            engine.scheduler.start()
+            for start in range(0, len(args.teacher_documents), args.teacher_width):
+                documents = args.teacher_documents[start:start + args.teacher_width]
+                gate = Barrier(len(documents), timeout=30)
+                futures = [pool.submit(submit, document, gate) for document in documents]
+                requests.extend(future.result() for future in futures)
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            _close_serving(owned, primary)
+    if not engine.decoder.stopped or engine.decoder.live() or engine.scheduler.pending_requests != 0:
+        raise RuntimeError("PP2 teacher mode did not retire its FIFO scheduler and page grants")
+    service["teacher_stopped"] = True
+    return requests
+
+
+def check_teacher_records(args, records):
+    """Join voted rows, acknowledged raw feedback and mailbox delivery before exporting NLL inputs."""
+    from local_pipeline_fifo_teacher import PHASE_COUNTS, TOKENS_SHA256, TOP, VOCABULARY, teacher_seed
+
+    documents = {doc.id: doc for doc in args.teacher_documents}
+    receipts = [record["fifo_teacher"] for record in records]
+    identities = {"schema": 1, "mode": args.teacher_mode, "tokens_sha256": TOKENS_SHA256,
+                  "phase_counts": list(PHASE_COUNTS), "documents": list(documents),
+                  "selector": {"leader_only": False, "ordered_unfiltered": args.ordered_unfiltered_sampling,
+                               "unsorted_unfiltered": args.unsorted_unfiltered_sampling}}
+    common = ("step_sequence", "command_sha256", "frame_sha256", "width", "input_rows", "forced")
+    for rank, receipt in enumerate(receipts):
+        if (receipt["rank"] != rank or any(receipt[key] != value for key, value in identities.items())
+                or ("teacher_delivery" in records[rank]) != (rank == 0)):
+            raise ValueError("PP2 FIFO teacher role or frozen corpus identity changed")
+
+    scores = {doc: {"id": doc, "kind": spec.kind, "prefill": [], "decode": []} for doc, spec in documents.items()}
+    offsets = dict.fromkeys(documents, 0)
+    handles = {}
+    widths = Counter()
+
+    def check_score(row, position, token, origin):
+        ids, values = zip(*row["top"], strict=True)
+        if ((row["position"], row["id"], row.get("origin")) != (position, token, origin)
+                or not isfinite(row["logprob"]) or row["logprob"] > 0 or len(ids) != TOP or len(set(ids)) != TOP
+                or any(type(i) is not int or not 0 <= i < VOCABULARY for i in ids)
+                or any(not isfinite(value) or value > 0 for value in values)):
+            raise ValueError("PP2 FIFO teacher score differs from its exact corpus row")
+
+    for sequence, cohort in enumerate(zip(*(receipt["frames"] for receipt in receipts), strict=True)):
+        leader, owner = cohort[0], cohort[4]
+        width, input_rows = leader["width"], leader["input_rows"]
+        if (leader["step_sequence"] != sequence or not 1 <= width <= args.teacher_width
+                or any(row[key] != leader[key] for row in cohort for key in common)
+                or any(not re.fullmatch("[0-9a-f]{64}", leader[key]) for key in common[1:3])
+                or leader["command_acknowledged"] is not True
+                or any(("feedback" in row) != (rank == 0) or ("scores" in row) != (rank == 4)
+                       or ("prompt_scores" in row) != (rank == 4) for rank, row in enumerate(cohort))
+                or not len(leader["forced"]) == len(leader["feedback"]) == len(owner["scores"]) == width):
+            raise ValueError("PP2 FIFO teacher requires eight matching voted frames and one ACK and score owner")
+        seen_prompt = False
+        for index, (forced, feedback, evidence) in enumerate(zip(leader["forced"], leader["feedback"],
+                                                                 owner["scores"], strict=True)):
+            name = forced["doc"]
+            doc, offset = documents[name], offsets[name]
+            token = doc.continuation[offset]
+            seed = teacher_seed(doc.id) if args.teacher_mode == "sampled" else None
+            first = offset == 0
+            handle = forced["slot"], forced["generation"]
+            if (not 0 <= handle[0] < args.slots or not 1 <= handle[1]
+                    or (first and handle in handles.values()) or (not first and handles.get(name) != handle)
+                    or (forced["index"], forced["position"], forced["id"], forced["source"])
+                    != (index, len(doc.prompt) + offset, token, len(doc.prompt) - 1 if first else index)
+                    or forced["seed"] != seed
+                    or (feedback["index"], feedback["id"], feedback["raw_fp32"])
+                    != (index, token, evidence["forced_raw_fp32"]) or evidence["row_index"] != index
+                    or not 0 <= evidence["selector_token"] < VOCABULARY
+                    or any(not re.fullmatch("[0-9a-f]{8}", evidence[key])
+                           or not isfinite(unpack("<f", bytes.fromhex(evidence[key]))[0])
+                           for key in ("selector_raw_fp32", "forced_raw_fp32"))):
+                raise ValueError("PP2 FIFO teacher forced row lost exact causal or raw feedback ownership")
+            score = evidence["score"]
+            check_score(score, forced["position"], token, "prompt-end" if first else [0, 1])
+            if first:
+                if width != 1 or input_rows != len(doc.prompt) or len(owner["prompt_scores"]) != len(doc.prompt) - 1:
+                    raise ValueError("PP2 FIFO teacher requires the original prompt shape and separate terminal row")
+                handles[name] = handle
+                for position, (prior, token) in enumerate(zip(owner["prompt_scores"], doc.prompt[1:], strict=True), 1):
+                    check_score(prior, position, token, None)
+                scores[name]["prefill"] = [*owner["prompt_scores"], score]
+                seen_prompt = True
+            else:
+                scores[name]["decode"].append(score)
+            offsets[name] += 1
+        if not seen_prompt:
+            if owner["prompt_scores"] or input_rows != width:
+                raise ValueError("PP2 FIFO teacher decode frames must carry one committed input per lane")
+            widths[width] += 1
+
+    delivery = records[0]["teacher_delivery"]
+    if (tuple(row["document"] for row in delivery) != tuple(documents)
+            or tuple(sum(len(doc[phase]) for doc in scores.values()) for phase in ("prefill", "decode")) != PHASE_COUNTS):
+        raise ValueError("PP2 FIFO teacher did not deliver and score every frozen target")
+    for row, doc in zip(delivery, documents.values(), strict=True):
+        count = len(doc.continuation)
+        seed = teacher_seed(doc.id) if args.teacher_mode == "sampled" else None
+        stats = row["stats"]
+        mailbox = stats["output_ownership"]
+        if (offsets[doc.id] != count or tuple(row["generated_ids"]) != doc.continuation or row["seed"] != seed
+                or stats["drafts"] is not False or any(stats[key] for key in ("cached", "drafted", "accepted"))
+                or (stats["committed_output_tokens"], stats["rounds"]) != (count, count - 1)
+                or any(mailbox[key] != count for key in ("maximum_token_ids", "published_token_ids",
+                                                         "consumer_dequeued_token_ids"))
+                or mailbox["production_capacity_tokens"] != 1
+                or any(mailbox[key] for key in ("queued_token_ids", "queued_chunks", "callback_inflight_tokens",
+                                                 "progress_cells", "reserved_production_tokens", "terminal_cells"))):
+            raise ValueError("PP2 FIFO teacher did not retire the exact one-token mailbox delivery")
+    if not widths or (args.teacher_width > 1 and max(widths) <= 1):
+        raise ValueError("the offered teacher workload did not exercise a concurrent native decode frame")
+    return list(scores.values()), dict(sorted(widths.items()))
+
+
 def can_abort(service):
     owned = service.get("owners", {})
     server, engine = owned.get("server"), owned.get("engine")
@@ -321,20 +475,31 @@ def worker(rank, args, fence, namespace):
                                         unsorted_unfiltered_sampling=args.unsorted_unfiltered_sampling)
             owners["dispatch"] = dispatch
             fence.wait()  # A listener cannot publish readiness while another rank is loading the model.
-            if rank == 0:
-                config = read_config(args.model)
-                eos = resolve_eos(args.model, config.get("eos_token_id"), vocab_size=actor.VOCAB)
-                engine = Engine(dispatch, eos, args.etp, partial(torch.cuda.set_device, target.device),
-                                slots=args.slots, full_windows=args.full_windows,
-                                leader_only_sampling=args.leader_only_sampling,
-                                ordered_unfiltered_sampling=args.ordered_unfiltered_sampling,
-                                unsorted_unfiltered_sampling=args.unsorted_unfiltered_sampling,
-                                output_credit_diagnostic=args.output_credit_diagnostic)
-                serve_rank(args, target, service, engine, capacities)
-                if args.output_credit_diagnostic is not None:
-                    report["output_credit_sha256"] = service["output_credit_sha256"]
-            else:
-                dispatch.follow(wait_idle=True)
+            teacher = None
+            if args.teacher_corpus is not None:
+                from local_pipeline_fifo_teacher import FifoTeacher
+
+                teacher = FifoTeacher(dispatch, args.teacher_documents, mode=args.teacher_mode)
+            with teacher.install(safe_to_restore=partial(can_abort, service)) if teacher is not None else nullcontext():
+                if rank == 0:
+                    config = read_config(args.model)
+                    eos = resolve_eos(args.model, config.get("eos_token_id"), vocab_size=actor.VOCAB)
+                    engine = Engine(dispatch, eos, args.etp, partial(torch.cuda.set_device, target.device),
+                                    slots=args.slots, full_windows=args.full_windows,
+                                    leader_only_sampling=args.leader_only_sampling,
+                                    ordered_unfiltered_sampling=args.ordered_unfiltered_sampling,
+                                    unsorted_unfiltered_sampling=args.unsorted_unfiltered_sampling,
+                                    output_credit_diagnostic=args.output_credit_diagnostic)
+                    if teacher is None:
+                        serve_rank(args, target, service, engine, capacities)
+                        if args.output_credit_diagnostic is not None:
+                            report["output_credit_sha256"] = service["output_credit_sha256"]
+                    else:
+                        report["teacher_delivery"] = run_teacher_rank(args, service, engine, capacities)
+                else:
+                    dispatch.follow(wait_idle=True)
+            if teacher is not None:
+                report["fifo_teacher"] = teacher.receipt()
             if target.pool.owned or len(target.pool.free) != target.pool.pages:
                 raise RuntimeError("DeepSeek PP2 HTTP STOP left owned pages")
             dispatch.close()
@@ -373,8 +538,9 @@ def worker(rank, args, fence, namespace):
         except BaseException as error:
             failures.append(error)
     raise_failures(primary, failures)
+    stopped = ("http_stopped", "stopped") if args.teacher_corpus is None else ("fifo_teacher_stopped", "teacher_stopped")
     actor.write(args.out / f"rank-{rank}.json", {"rank": rank, "pid": os.getpid(), **report,
-                                                "http_stopped": service.get("stopped") if rank == 0 else None})
+                                                stopped[0]: service.get(stopped[1]) if rank == 0 else None})
 
 
 def main():
@@ -406,6 +572,9 @@ def main():
                                     help="skip sorting for fixed-policy rows on the reviewed host runtime")
     parser.add_argument("--output-credit-diagnostic", type=int, choices=(1, 2),
                         help="trace decode widths and mailbox credit with the selected token capacity")
+    parser.add_argument("--teacher-corpus", type=Path, help="private frozen teacher token fixture for local FIFO scoring")
+    parser.add_argument("--teacher-width", type=int, choices=(1, 2, 4, 8, 12, 16))
+    parser.add_argument("--teacher-mode", choices=("greedy", "sampled"))
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
@@ -414,6 +583,17 @@ def main():
         windows = funding(args.context, args.slots, args.full_windows)
     except ValueError as error:
         parser.error(str(error))
+    if args.teacher_corpus is not None:
+        if (args.teacher_width is None or args.teacher_width > args.slots or args.teacher_mode is None
+                or args.leader_only_sampling or args.output_credit_diagnostic is not None or args.http_port is not None
+                or args.ordered_unfiltered_sampling == args.unsorted_unfiltered_sampling):
+            parser.error("local FIFO teacher scoring requires width, mode, and one sampler selector with all-gather")
+        from local_pipeline_fifo_teacher import TOKENS_SHA256, frozen_documents
+
+        args.teacher_documents = frozen_documents(args.teacher_corpus)
+        teacher_sha256 = TOKENS_SHA256
+    elif args.teacher_width is not None or args.teacher_mode is not None:
+        parser.error("teacher width and mode require a frozen teacher corpus")
     # Authenticate the configured sampled cohort without issuing HTTP work.
     args.mode, args.concurrency, args.repeat = "sampled", args.slots, 0
     lanes, identities = batch.frozen_cell(args)
@@ -430,12 +610,19 @@ def main():
                 **({"output_credit_diagnostic": args.output_credit_diagnostic}
                    if args.output_credit_diagnostic is not None else {}),
                 "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids)} for lane in lanes]}
+    if args.teacher_corpus is not None:
+        del manifest["max_http_connections"]
+        manifest["fifo_teacher"] = {"scope": "local FIFO scheduler and mailbox; no HTTP or timing evidence",
+                                    "corpus_sha256": teacher_sha256, "mode": args.teacher_mode,
+                                    "cohort_width": args.teacher_width, "documents": len(args.teacher_documents)}
     if args.describe:
         print(json.dumps(manifest, sort_keys=True))
         return
-    if (None in (args.out, args.port, args.http_port) or not 1024 <= args.port <= 65533
-            or not 1024 <= args.http_port <= 65535 or args.http_port in range(args.port, args.port + 3)):
-        parser.error("native HTTP needs a fresh output directory, three rendezvous ports and a separate loopback port")
+    if None in (args.out, args.port) or not 1024 <= args.port <= 65533:
+        parser.error("native PP2 needs a fresh output directory and three rendezvous ports")
+    if args.teacher_corpus is None and (args.http_port is None or not 1024 <= args.http_port <= 65535
+                                         or args.http_port in range(args.port, args.port + 3)):
+        parser.error("native HTTP needs a separate loopback port")
     if (os.environ.get("TRITON_INTERPRET", "0") != "0" or not args.out.is_absolute()
             or args.out.parent.resolve(strict=True) != args.out.parent or os.path.lexists(args.out)
             or any(not os.statvfs(path).f_flag & os.ST_RDONLY for path in (args.model, args.model / "config.json"))):
@@ -449,14 +636,16 @@ def main():
     (args.out / "topology.txt").write_text(hardware[1])
     actor.write(args.out / "plan.json", manifest)
     fence = torch.multiprocessing.get_context("spawn").Barrier(8, timeout=300)
+    started = monotonic()
     workers = torch.multiprocessing.spawn(worker, args=(args, fence, token_bytes(16)), nprocs=8, join=False)
     actor.join_workers(workers, args.lifetime_s)
     if actor.hardware() != hardware:
         raise RuntimeError("GPU roster, topology or power cap changed during PP2 HTTP")
     records = [json.loads((args.out / f"rank-{rank}.json").read_bytes()) for rank in range(8)]
     startup = startup_summary(args.out, args.context, windows)
+    drain = "http_stopped" if args.teacher_corpus is None else "fifo_teacher_stopped"
     if ([r["rank"] for r in records] != list(range(8)) or len({r["pid"] for r in records}) != 8
-            or len({r["checkpoint"] for r in records}) != 1 or records[0]["http_stopped"] is not True
+            or len({r["checkpoint"] for r in records}) != 1 or records[0][drain] is not True
             or any(r["pages_retired"] is not True or r["pages"] != manifest["pages_per_rank"]
                    or r["state"] != expected[rank // 4] or r["owned_layers"] != list(range(rank // 4 * 20, rank // 4 * 20 + 20))
                    or r["model_config_sha256"] != manifest["model_config_sha256"]
@@ -464,6 +653,27 @@ def main():
         raise RuntimeError("PP2 HTTP did not retire one complete eight-rank service")
     verdict = {"input_plan": manifest, "all_ranks_retired": True, "startup_by_stage": startup,
                "witness_sha256": actor.digest(Path(__file__)), "actor_sha256": actor.digest(Path(actor.__file__))}
+    if args.teacher_corpus is not None:
+        from local_pipeline_fifo_teacher import PHASE_COUNTS, TOKENS_SHA256, TOP
+
+        reference = records[0]
+        native = {name: (entry["path"], entry["sha256"]) for name, entry in reference["native"].items()}
+        if not native or not reference["source_sha256"] or any(
+                any(record[key] != reference[key] for key in ("checkpoint_files", "model", "source_sha256"))
+                or {name: (entry["path"], entry["sha256"]) for name, entry in record["native"].items()} != native
+                for record in records):
+            raise RuntimeError("PP2 FIFO teacher rank source or mapped runtime provenance changed")
+        scores, widths = check_teacher_records(args, records)
+        quality = args.out / "quality.json"
+        batch.publish(quality, {"schema": "tensorfold.quality-run", "version": 1, "backend": "tensorfold",
+                                "label": "pp2-fifo-teacher", "top": TOP, "tokens_sha256": TOKENS_SHA256,
+                                "decode_mode": "fifo-teacher-forced", "checkpoint": reference["checkpoint"],
+                                "source_sha256": reference["source_sha256"], "native": native,
+                                "actor_sha256": verdict["witness_sha256"],
+                                "etp": args.etp, "context": args.context,
+                                "runs": [{"seconds": round(monotonic() - started, 3), "documents": scores}]})
+        verdict["fifo_teacher"] = {"quality_sha256": actor.digest(quality), "phase_counts": list(PHASE_COUNTS),
+                                   "decode_frames_by_width": widths, "release_selection_allowed": False}
     if args.output_credit_diagnostic is not None:
         credit = args.out / "output-credit.json"
         credit_sha = actor.digest(credit)

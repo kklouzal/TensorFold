@@ -1,0 +1,397 @@
+"""Private fixed-history scoring through the native PP2 dispatch and FIFO worker."""
+
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
+from hashlib import sha256
+import json
+from math import isfinite
+from pathlib import Path
+from struct import Struct
+from threading import local
+from types import SimpleNamespace
+
+
+TOKENS_SHA256 = "e1a6e26654da494e6f2e56db0d0904fd41e1c3e6222887b640c9228bb1cb3605"
+PHASE_COUNTS = (4522, 2645)
+DOCUMENT_COUNT = 16
+VOCABULARY = 129_280
+TOP = 20
+MAX_REPLY = 512
+MAX_DOCUMENT = 688
+MAX_LANES = 32
+_SEAL = b"\x00PP2FIFO-TEACHER\x01" + bytes.fromhex(TOKENS_SHA256)
+_COUNT = Struct("<H")
+_ROW = Struct("<HIIQIQI")
+_FP32 = Struct("<f")
+
+
+@dataclass(frozen=True, slots=True)
+class Document:
+    id: str
+    kind: str
+    prompt: tuple[int, ...]
+    continuation: tuple[int, ...]
+
+
+def teacher_seed(document_id):
+    return int.from_bytes(sha256(document_id.encode()).digest()[:8], "little")
+
+
+def frozen_documents(path):
+    path = Path(path)
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+        raise ValueError("PP2 FIFO teacher needs the bounded frozen DS41 token file")
+    with path.open("rb") as stream:
+        data = stream.read(65537)
+    if sha256(data).hexdigest() != TOKENS_SHA256:
+        raise ValueError("PP2 FIFO teacher uses the exact official DS41 tokens")
+    raw = json.loads(data)
+    if (raw.get("schema"), raw.get("version")) != ("tensorfold.quality-corpus-tokens", 1):
+        raise ValueError("unexpected DS41 corpus token schema")
+    documents = tuple(Document(doc["id"], doc["kind"], tuple(doc["prompt"]), tuple(doc["continuation"]))
+                      for doc in raw["documents"])
+    _check_documents(documents)
+    return documents
+
+
+def _check_documents(documents):
+    if (type(documents) is not tuple or len(documents) != DOCUMENT_COUNT
+            or any(type(doc) is not Document for doc in documents)
+            or len({doc.id for doc in documents}) != DOCUMENT_COUNT
+            or len({doc.prompt for doc in documents}) != DOCUMENT_COUNT
+            or (sum(len(doc.prompt) for doc in documents),
+                sum(len(doc.continuation) - 1 for doc in documents)) != PHASE_COUNTS
+            or any(not doc.id or not doc.kind or len(doc.prompt) < 2 or not 0 < len(doc.continuation) <= MAX_REPLY
+                   or len(doc.prompt) + len(doc.continuation) > MAX_DOCUMENT
+                   or any(type(token) is not int or not 0 <= token < VOCABULARY
+                          for token in (*doc.prompt, *doc.continuation)) for doc in documents)):
+        raise ValueError("PP2 FIFO teacher requires the full exact corpus with distinct prompts")
+
+
+@dataclass(frozen=True, slots=True)
+class _Forced:
+    index: int
+    document: int
+    slot: int
+    generation: int
+    source: int
+    position: int
+    token: int
+    seed: int | None
+
+    def packed(self):
+        return _ROW.pack(self.index, self.document, self.slot, self.generation,
+                         self.source, self.position, self.token)
+
+
+@dataclass(slots=True)
+class _Frame:
+    sequence: int
+    command_sha256: str
+    forced: tuple[_Forced, ...]
+    prompt: Document | None
+    seal: bytes
+    width: int
+    rows: int
+    stamp: bytes | None = None
+    prompt_scores: list = field(default_factory=list)
+    scores: list = field(default_factory=list)
+    forced_feedback: list = field(default_factory=list)
+
+
+@contextmanager
+def _replace(owner, name, replacement):
+    attributes = vars(owner)
+    missing = object()
+    old = attributes.get(name, missing)
+    setattr(owner, name, replacement)
+    try:
+        yield
+    finally:
+        if old is missing:
+            delattr(owner, name)
+        else:
+            setattr(owner, name, old)
+
+
+def _unfiltered(policy):
+    return (policy is not None and policy.temperature == 1.0 and policy.top_p == 1.0
+            and policy.top_k == 0 and policy.min_p == 0.0)
+
+
+def _token_score(position, token, logprob, top_ids, top, origin=None):
+    if (not isfinite(logprob) or logprob > 0 or len(top_ids) != TOP or len(top) != TOP or len(set(top_ids)) != TOP
+            or any(type(value) is not int or not 0 <= value < VOCABULARY for value in top_ids)
+            or any(not isfinite(value) or value > 0 for value in top)):
+        raise ValueError("PP2 FIFO teacher received an invalid normalized FP32 score")
+    return {"position": position, "id": token, "logprob": logprob,
+            "top": [list(item) for item in zip(top_ids, top, strict=True)],
+            **({"origin": origin} if origin is not None else {})}
+
+
+class FifoTeacher:
+    """Attach one private witness per rank around its existing dispatch lifecycle.
+
+    An initial exact frozen prompt owns its slot generation. Submit those
+    prompts with the exact frozen reply count and stop_eos=False through the
+    original scheduler. Other prompts use unmodified decode. Read receipt()
+    only once the handlers, scheduler, and native ranks have drained.
+    """
+
+    def __init__(self, dispatch, documents, *, mode):
+        _check_documents(documents)
+        # The public capacity property belongs to rank zero. Followers own
+        # the same validated physical limits through dispatch construction.
+        if (mode not in ("greedy", "sampled") or dispatch._vocabulary != VOCABULARY
+                or not 1 <= dispatch._slot_count <= MAX_LANES
+                or dispatch._max_tokens < max(len(doc.prompt) for doc in documents)):
+            raise ValueError("PP2 FIFO teacher requires a real D0 mode and a one-chunk frozen prompt")
+        self.dispatch, self.documents, self.mode = dispatch, documents, mode
+        self._prompts = {doc.prompt: index for index, doc in enumerate(documents)}
+        self._scoped = local()
+        self._handles = {}
+        self._started = set()
+        self._frames = []
+        self._installed = False
+        self._used = False
+        self._retained_hooks = None
+
+    def _teacher_frame(self, wire, inputs, prepared):
+        _, rows, ends, tokens = prepared
+        forced = []
+        prompt = None
+        for index, (entry, end) in enumerate(zip(inputs, ends, strict=True)):
+            handle = entry.handle
+            live = self.dispatch._live[handle]
+            doc_index = self._handles.get(handle)
+            if doc_index is None and live.cursor == 0 and not live.prefill_done:
+                doc_index = self._prompts.get(entry.ids)
+                if doc_index is not None:
+                    if doc_index in self._started:
+                        raise ValueError("PP2 FIFO teacher received the same frozen document twice")
+                    self._started.add(doc_index)
+                    self._handles[handle] = doc_index
+            if doc_index is None:
+                continue
+            doc = self.documents[doc_index]
+            offset = end - len(doc.prompt)
+            if (live.capacity != len(doc.prompt) + len(doc.continuation) or len(rows) != len(inputs)
+                    or not 0 <= offset < len(doc.continuation)):
+                raise ValueError("PP2 FIFO teacher lost its frozen request grant or output frontier")
+            row = rows[index]
+            if row.position != end or row.source != sum(len(item.ids) for item in inputs[:index + 1]) - 1:
+                raise ValueError("PP2 FIFO teacher row does not name the voted input row and next-token position")
+            if live.prefill_done:
+                if offset < 1 or entry.ids != (doc.continuation[offset - 1],):
+                    raise ValueError("PP2 FIFO teacher continuation differs from the previously forced token")
+            elif (offset != 0 or live.cursor != 0 or entry.ids != doc.prompt or tokens != len(doc.prompt)
+                  or len(inputs) != 1):
+                raise ValueError("PP2 FIFO teacher prompt must be the exact complete, single-lane chunk")
+            else:
+                prompt = doc
+            policy = row.sampling
+            if self.mode == "greedy" and policy is not None:
+                raise ValueError("PP2 FIFO teacher expected the ordinary greedy selector")
+            if self.mode == "sampled" and (not _unfiltered(policy) or policy.seed != teacher_seed(doc.id)):
+                raise ValueError("PP2 FIFO teacher expected the frozen seed and unfiltered sampled policy")
+            forced.append(_Forced(index, doc_index, handle.slot, handle.generation, row.source, end,
+                                  doc.continuation[offset], policy.seed if policy is not None else None))
+        if not forced:
+            return None
+        if self.mode == "sampled" and any(row.sampling is not None and row.sampling.temperature > 0
+                                          and not _unfiltered(row.sampling) for row in rows):
+            raise ValueError("PP2 FIFO teacher sampled load would silently switch the native selector")
+        seal = _SEAL + self.mode.encode("ascii") + _COUNT.pack(len(forced)) + b"".join(row.packed() for row in forced)
+        return _Frame(self.dispatch._step_sequence, sha256(wire).hexdigest(), tuple(forced), prompt, seal,
+                      len(inputs), tokens)
+
+    def _end(self, original, state, logits_rows):
+        terminal = original(state, logits_rows)
+        frame = getattr(self._scoped, "frame", None)
+        if frame is None or frame.prompt is None:
+            return terminal
+
+        import torch
+        from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+        target = self.dispatch._target
+        count = len(frame.prompt.prompt)
+        if logits_rows is None or logits_rows.shape != (1,) or int(logits_rows[0]) != count - 1:
+            raise ValueError("PP2 FIFO teacher would change the ordinary prompt-end score row")
+        # Match the serial corpus contract's original P-row head arithmetic.
+        # Its terminal is discarded in favor of the original one-row serving head.
+        rows = torch.arange(count, device=target.device)
+        scores = original(state, rows)
+        if (scores.dtype != torch.float32 or scores.shape != (count, VOCABULARY // target.c.size)
+                or scores.device != target.device):
+            raise ValueError("PP2 FIFO teacher requires stage-owned prompt FP32 vocabulary shards")
+        if target.w.rank != target.c.world.rank:
+            raise ValueError("PP2 FIFO teacher needs the original stage-local vocabulary rank order")
+        peer = SimpleNamespace(rank=target.w.rank, world=target.c.size, comm=target.c.world)
+        targets = (*frame.prompt.prompt[1:], frame.prompt.continuation[0])
+        values, top, ids = DS41Engine._score_rows(peer, scores, targets)
+        if target.c.world.rank == 0:
+            frame.prompt_scores = [_token_score(pos, token, value, row_ids, row_top)
+                                   for pos, (token, value, row_ids, row_top) in enumerate(
+                                       zip(targets, values, ids, top, strict=True), start=1)][:-1]
+        return terminal
+
+    def _choose(self, original, decode_module, local_scores, rows, group, *args, **kwargs):
+        selected = original(local_scores, rows, group, *args, **kwargs)
+        frame = getattr(self._scoped, "frame", None)
+        if frame is None:
+            return selected
+
+        import torch
+
+        # The real selector above consumed the original local rows and mode.
+        # The extra collective covers forced rows only, in agreed row order.
+        indices = [row.index for row in frame.forced]
+        full = group.gather(local_scores[indices])
+        if full.dtype != torch.float32 or full.shape != (len(indices), VOCABULARY):
+            raise ValueError("PP2 FIFO teacher normalization requires the full ordered vocabulary")
+        if group.world.rank != 0:
+            return selected
+        choices = list(selected)
+        for logits, row in zip(full, frame.forced, strict=True):
+            proposal = choices[row.index]
+            raw = float(logits[row.token])
+            if (_FP32.pack(proposal.score) != _FP32.pack(float(logits[proposal.token]))
+                    or not isfinite(raw)):
+                raise ValueError("PP2 FIFO teacher scoring and selector refer to different FP32 rows")
+            normalized = torch.log_softmax(logits, -1)
+            top, ids = torch.topk(normalized, TOP)
+            score = _token_score(row.position, row.token, float(normalized[row.token]), ids.tolist(), top.tolist(),
+                                 "prompt-end" if frame.prompt is not None else [0, 1])
+            frame.scores.append({"row_index": row.index, "selector_token": proposal.token,
+                                 "selector_raw_fp32": _FP32.pack(proposal.score).hex(),
+                                 "forced_raw_fp32": _FP32.pack(raw).hex(), "score": score})
+            # _CHOICE is a token with a RAW FP32 logit. Do not put logprob in that wire field.
+            choices[row.index] = decode_module.DecodeChoice(row.token, raw)
+        return tuple(choices)
+
+    def _record(self, frame):
+        if frame.stamp is None:
+            raise RuntimeError("PP2 FIFO teacher frame did not complete its native transport")
+        rank = self.dispatch._world.rank
+        row = {"step_sequence": frame.sequence, "command_sha256": frame.command_sha256,
+               "frame_sha256": frame.stamp.hex(), "width": frame.width, "input_rows": frame.rows,
+               "forced": [{"index": item.index, "doc": self.documents[item.document].id,
+                           "slot": item.slot, "generation": item.generation, "source": item.source,
+                           "position": item.position, "id": item.token, "seed": item.seed} for item in frame.forced]}
+        if rank == 0:
+            row["feedback"] = frame.forced_feedback
+            self._scoped.pending = row
+        else:
+            if rank == 4:
+                row.update(prompt_scores=frame.prompt_scores, scores=frame.scores)
+            self._frames.append(row)
+
+    @contextmanager
+    def install(self, *, safe_to_restore=None):
+        """On failure, keep the hooks owned until a live scheduler can no longer use them."""
+        from tensorfold.families.deepseek_v4.cuda import pipeline_decode as decode_module
+
+        if self._used or getattr(decode_module._choose, "_fifo_teacher", False):
+            raise RuntimeError("PP2 FIFO teacher needs exclusive, single-use rank ownership")
+        self._used = True
+        dispatch = self.dispatch
+        target, transport = dispatch._target, dispatch._decode
+        forward, execute, complete, exchange = dispatch._forward, transport.execute, transport._complete, dispatch._exchange
+        choose, end = decode_module._choose, target.end
+
+        def forward_hook(wire, inputs, prepared):
+            frame = self._teacher_frame(wire, inputs, prepared)
+            if frame is None:
+                return forward(wire, inputs, prepared)
+            if getattr(self._scoped, "frame", None) is not None:
+                raise RuntimeError("PP2 FIFO teacher frame cannot be nested")
+            self._scoped.frame = frame
+            try:
+                result = forward(wire, inputs, prepared)
+                if dispatch._world.rank == 0 and any(dispatch._live[inputs[row.index].handle].owed != row.token
+                                                     for row in frame.forced):
+                    raise RuntimeError("PP2 FIFO teacher forced feedback did not become the normal owed token")
+                self._record(frame)
+                return result
+            finally:
+                del self._scoped.frame
+
+        def execute_hook(sequence, tokens, logical_frame, rows, compute, *, observe=None):
+            frame = getattr(self._scoped, "frame", None)
+            if frame is not None:
+                if ((sequence, tokens, len(rows)) != (frame.sequence, frame.rows, frame.width)
+                        or sha256(logical_frame).hexdigest() != frame.command_sha256):
+                    raise ValueError("PP2 FIFO teacher seal belongs to another dispatch command")
+                logical_frame += frame.seal
+                agreement = decode_module._agree_frame(logical_frame, rows, tokens, VOCABULARY)
+                frame.stamp = sha256(agreement + transport._sampling_wire).digest()
+            return execute(sequence, tokens, logical_frame, rows, compute, observe=observe)
+
+        def complete_hook(sequence, stamp, count, result):
+            frame = getattr(self._scoped, "frame", None)
+            if frame is not None and (sequence, stamp, count) != (frame.sequence, frame.stamp, frame.width):
+                raise ValueError("PP2 FIFO teacher feedback lacks its exact voted frame")
+            committed = complete(sequence, stamp, count, result)
+            if frame is not None and dispatch._world.rank == 0:
+                for row in frame.forced:
+                    item = committed[row.index]
+                    if item.token != row.token:
+                        raise RuntimeError("PP2 FIFO teacher rank-zero feedback differs from its exact forced IDs")
+                    frame.forced_feedback.append({"index": row.index, "id": item.token,
+                                                  "raw_fp32": _FP32.pack(item.score).hex()})
+            return committed
+
+        def exchange_hook(opcode, payload, apply):
+            try:
+                result = exchange(opcode, payload, apply)
+                pending = getattr(self._scoped, "pending", None)
+                if pending is not None:
+                    pending["command_acknowledged"] = True
+                    self._frames.append(pending)
+                return result
+            finally:
+                self._scoped.pending = None
+
+        def choose_hook(*args, **kwargs):
+            return self._choose(choose, decode_module, *args, **kwargs)
+
+        choose_hook._fifo_teacher = True
+        with ExitStack() as hooks:
+            for owner, name, hook in ((dispatch, "_forward", forward_hook), (transport, "execute", execute_hook),
+                                      (transport, "_complete", complete_hook), (dispatch, "_exchange", exchange_hook),
+                                      (decode_module, "_choose", choose_hook),
+                                      (target, "end", lambda *args, **kwargs: self._end(end, *args, **kwargs))):
+                hooks.enter_context(_replace(owner, name, hook))
+            self._installed = True
+            restore = True
+            try:
+                yield self
+            except BaseException as primary:
+                if safe_to_restore is not None:
+                    try:
+                        restore = safe_to_restore() is True
+                    except BaseException as cleanup:
+                        restore = False
+                        raise BaseExceptionGroup("PP2 FIFO teacher could not prove hook retirement",
+                                                 [primary, cleanup]) from None
+                raise
+            finally:
+                if restore:
+                    self._installed = False
+                else:
+                    # Generator-backed hook contexts restore attributes even
+                    # on collection. Keep them alive until process containment.
+                    self._retained_hooks = hooks.pop_all()
+
+    def receipt(self):
+        if self._installed or not self._used or not self.dispatch._stopped or self.dispatch._live:
+            raise RuntimeError("PP2 FIFO teacher receipts require the drained native dispatcher")
+        decode = self.dispatch._decode
+        return {"schema": 1, "rank": self.dispatch._world.rank, "mode": self.mode,
+                "tokens_sha256": TOKENS_SHA256, "phase_counts": list(PHASE_COUNTS),
+                "selector": {"leader_only": decode._leader_only_sampling,
+                             "ordered_unfiltered": decode._ordered_unfiltered_sampling,
+                             "unsorted_unfiltered": decode._unsorted_unfiltered_sampling},
+                "documents": [self.documents[index].id for index in sorted(self._started)],
+                "frames": self._frames.copy()}
