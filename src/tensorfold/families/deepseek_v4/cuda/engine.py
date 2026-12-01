@@ -78,6 +78,7 @@ SHARED_DRAFT_GRAPH_MIB = 552
 ETP4_LATTICE_ENV = "TENSORFOLD_DS41_EXPERIMENT_ETP4_LATTICE"
 W4_TRIM_DRAFT_CAPTURES_ENV = "TENSORFOLD_DS41_EXPERIMENT_W4_TRIM_DRAFT_CAPTURES"
 W4_HOST_EXACT_DRAFT_BOOTSTRAP_ENV = "TENSORFOLD_DS41_EXPERIMENT_W4_HOST_EXACT_DRAFT_BOOTSTRAP"
+W4_HOST_EXACT_NLL_ENV = "TENSORFOLD_DS41_EXPERIMENT_W4_HOST_EXACT_NLL"
 
 
 def _shared_etp4_lattice(value, *, serve, etp, full_windows):
@@ -304,6 +305,7 @@ class DS41Engine:
             lattice_error = error
         draft_bypass_width = capture_width = capture_error = None
         host_exact_draft_bootstrap = False
+        nll_digest = nll_fixture = None
         try:
             if rank == 0:
                 draft_bypass_width = _experiment_draft_bypass_width()
@@ -327,6 +329,12 @@ class DS41Engine:
                                      "16 lanes, one native window, persisted KV, the untrimmed 552 MiB shared "
                                      "verifier and shared ETP4 lattice")
                 host_exact_draft_bootstrap = True
+            if (spec := os.environ.get(W4_HOST_EXACT_NLL_ENV)) is not None:
+                if not host_exact_draft_bootstrap:
+                    raise ValueError("W4 host-exact NLL requires the private host exact-hit drafter")
+                from .host_exact_nll import load_fixture
+
+                nll_digest, nll_fixture = load_fixture(spec, g.vocab, retain=rank == 0)
         except ValueError as error:
             capture_error = error
         self.rank, self.world = rank, tp
@@ -352,7 +360,8 @@ class DS41Engine:
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
-                    | (int(vision) << 6) | (int(host_exact_draft_bootstrap) << 7))
+                    | (int(vision) << 6) | (int(host_exact_draft_bootstrap) << 7)
+                    | (int(nll_digest is not None) << 8))
             shared_vote = -1 if shared_error is not None else shared_allowance or 0
             lattice_vote = -1 if lattice_error is not None else int(shared_lattice)
             capture_vote = -1 if capture_error is not None else capture_width or 0
@@ -365,11 +374,24 @@ class DS41Engine:
                 raise ValueError(
                     "DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
                     "ETP degree, expert placement, experimental math, verifier capture and funding, lattice banks "
-                    "and host exact-hit drafting"
+                    "and host exact-hit draft diagnostics"
                 ) from (shared_error or lattice_error or capture_error)
             if error := shared_error or lattice_error or capture_error:
                 raise error
             del local, agreed
+            if nll_digest is not None:
+                # The first vote agrees on the optional collective before
+                # any rank compares the exact 256-bit fixture identity.
+                digest_bytes = bytes.fromhex(nll_digest)
+                words = [int.from_bytes(digest_bytes[i:i + 8], "big", signed=True)
+                         for i in range(0, len(digest_bytes), 8)]
+                local = torch.tensor(words, dtype=torch.int64, device=device)
+                agreed = torch.empty(tp * len(words), dtype=torch.int64, device=device)
+                self.comm.all_gather(local, agreed)
+                if agreed.tolist() != words * tp:
+                    raise ValueError("W4 host-exact NLL ranks disagree on their exact fixture")
+                del local, agreed
+                self._host_exact_nll_logits = True
         self.coll = Collectives(self.comm)
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots
@@ -810,7 +832,14 @@ class DS41Engine:
             from ..prompts_v41 import message_points
             self.points = message_points(load_tokenizer(model_dir).token_to_id)
             if draft_bypass_width is not None:
-                self.decoder = LoadAdaptiveDraftDecoder(self, draft_bypass_width)
+                if nll_digest is not None:
+                    from .host_exact_nll import HostExactNLL
+
+                    self.decoder = HostExactNLLDecoder(self, draft_bypass_width,
+                                                       HostExactNLL(nll_digest, nll_fixture, self.vocab))
+                    print(f"[tensorfold] W4 host-exact NLL fixture {nll_digest}", flush=True)
+                else:
+                    self.decoder = LoadAdaptiveDraftDecoder(self, draft_bypass_width)
                 if host_exact_draft_bootstrap:
                     self.decoder.host_exact_draft_bootstrap = True
                     print("[tensorfold] DeepSeek-V4.1 SM70: experimental host exact-hit draft bootstrap", flush=True)
@@ -1253,6 +1282,11 @@ class DS41Engine:
                                                            for i, row in enumerate(rows)))
             if d:
                 output = self._sample_draft_rows(output, rows, d, ids[count * width:], verifier.depth_for(count) + 1)
+            # Scoring borrows the native logits after the true keyed sample.
+            # The private startup vote makes this gather collective on all
+            # ranks without changing the wire's disjoint c and d lanes.
+            if getattr(self, "_host_exact_nll_logits", False):
+                c = (1 << count) - 1
             if c:
                 width = verifier.depth_for(count) + 1
                 if c == (1 << count) - 1:
@@ -2217,7 +2251,7 @@ class Decoder(PrefixOwner):
             return count
         return next(b for b in graphs.sizes if b >= count)
 
-    def _launch(self, live, pending):
+    def _launch(self, live, pending, *, capture_full=False):
         """Launch one decode forward over ``live`` (row order = stream order); ``pending``: decided, undelivered
         tokens. Plain greedy streams decide from the graph's compact packet; the full rows are gathered only for the
         others, whose sampling work is queued behind the forward (``round_sampling``): the round's one host wait
@@ -2236,7 +2270,8 @@ class Decoder(PrefixOwner):
         started, done = self._events()
         started.record()
         t0 = time.perf_counter()
-        out = e.step(entries, ids, list(range(len(entries))), F_COMPACT | (F_FULL if need else 0) | self.decode_math,
+        out = e.step(entries, ids, list(range(len(entries))),
+                     F_COMPACT | (F_FULL if need or capture_full else 0) | self.decode_math,
                      sample=self._sample_words(live) if graph else None)
         compact, rows, tokens = out if isinstance(out, tuple) else (None, out, None)   # eager: full rows only
         if compact is None:
@@ -2536,7 +2571,7 @@ class FixedDraftDecoder(Decoder):
             return self._draft_round_ms
         return super()._prefill_round_ms()
 
-    def _fixed_round(self, live, entries):
+    def _fixed_round(self, live, entries, *, nll=None):
         from .device_sampling import eligible, row_words
         from .dspark_serving import decide, decide_constrained, decide_sampled, decide_unmasked, sampled_draftable
         from .round_sampling import greedy_tokens, unmasked
@@ -2573,7 +2608,9 @@ class FixedDraftDecoder(Decoder):
             if s.cancel is None or not s.cancel.is_set():
                 try:
                     room, eos = s.count - len(s.out), self._ends(s)
-                    if logits is None and s.constraint is not None:
+                    if nll is not None:
+                        chosen = nll.verify(s, sequence, entries[i], drafts, rows, output.full_logits)
+                    elif logits is None and s.constraint is not None:
                         chosen = decide_unmasked(s.constraint, rows, anchor, drafts, room, eos)
                         if s.cancel is None or not s.cancel.is_set():
                             s.constraint.advance(chosen)
@@ -2598,6 +2635,8 @@ class FixedDraftDecoder(Decoder):
         e.announce(OP_DRAFT_COMMIT_BATCH, sequence, count,
                    ids=(value for (slot, _, _), (chosen, _) in zip(entries, resolved, strict=True)
                         for value in (slot, len(chosen) if chosen is not None else 0)))
+        if nll is not None:
+            nll.settle(sequence, resolved[0][0])
         for s, (slot, at, _), (chosen, _) in zip(live, entries, resolved, strict=True):
             s.fed = at + (len(chosen) if chosen is not None else 0)   # the anchor and accepted drafts are committed
             self.e._draft_verify.head.note_rows(slot, at, s.fed)   # their ring rows (the verify block's kept rows)
@@ -2643,3 +2682,88 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
                 return done
         # The fixed scheduler collects any ordinary replay before restarting windows and verifying.
         return super().round()
+
+
+class HostExactNLLDecoder(LoadAdaptiveDraftDecoder):
+    """Use the native W4 row geometry for one private predeclared teacher document."""
+
+    def __init__(self, engine, bypass_width, diagnostic):
+        from .host_exact_nll import DEPTH
+
+        super().__init__(engine, bypass_width)
+        if engine._draft_verify.depth_for(1) != DEPTH:
+            raise ValueError("W4 host-exact NLL needs native width-one D5")
+        self._nll = diagnostic
+
+    def admit(self, s):
+        from .host_exact_nll import PROMPT
+
+        if self.live():
+            raise ValueError("W4 host-exact NLL needs a single idle lane")
+        self._nll.authorize(s)
+        super().admit(s)
+        self._nll.attach(s)
+        if (self._counted != "host" or not s.draft_seed or not s.draft_stale or s.head is None
+                or s.cached != PROMPT or s.pos != PROMPT):
+            # Admission already owns the slot. Return a failed stream through
+            # the scheduler's finish path, without letting _fill see it.
+            self.filling.remove(s)
+            s.error = ValueError("W4 host-exact NLL did not restore the exact host prefix")
+            s.done, s.finished = True, time.perf_counter()
+
+    def _choose(self, s, row, position, emitted=0):
+        return self._nll.single(s, position, row, "prompt-end")
+
+    def _fixed_round(self, live, entries):
+        if len(live) != 1 or live[0] is not self._nll.stream:
+            raise ValueError("W4 host-exact NLL verifier lost its singleton owner")
+        return super()._fixed_round(live, entries, nll=self._nll)
+
+    def _launch(self, live, pending):
+        from .host_exact_nll import DEPTH
+
+        if len(live) != 1 or live[0] is not self._nll.stream:
+            raise ValueError("W4 host-exact NLL ordinary tail lost its singleton owner")
+        s = live[0]
+        # Ordinary round() can stage the next row before it emits the one
+        # already decided. Here that pending token is the scored gold ID.
+        extra = pending.get(id(s), ())
+        emitted = len(s.out) + len(extra)
+        if (s.draft_seed or len(extra) > 1 or emitted != len(self._nll.rows)
+                or (extra and extra[0] != self._nll.rows[-1]["id"])
+                or not 1 <= s.count - emitted <= DEPTH - 1 or self._draft_entry(s) is not None):
+            raise ValueError("W4 host-exact NLL ordinary decode is only valid at the native page-boundary tail")
+        return Decoder._launch(self, live, pending, capture_full=True)
+
+    def _can_run_ahead(self):
+        # An ordinary replay cannot consume a device-selected token before
+        # the diagnostic has scored the row and committed its actual gold ID.
+        return False
+
+    def _collect(self):
+        live, positions, _, logits, *_ = self.inflight
+        decisions = super()._collect()
+        if not decisions or decisions[0][1] is None:
+            return decisions
+        (s, _), = decisions
+        if s is not live[0]:
+            raise ValueError("W4 host-exact NLL ordinary rows did not keep their exact owner")
+        token = self._nll.single(s, positions[0], logits, "ordinary")
+        return [(s, [token])]
+
+    def finish(self, done):
+        import json
+        from .host_exact_nll import RECEIPT
+
+        records = []
+        for s in done:
+            if s is not self._nll.stream:
+                continue
+            try:
+                records.append(self._nll.complete(s))
+            except ValueError as error:
+                if s.error is None:
+                    s.error = error
+        super().finish(done)
+        for record in records:
+            print(RECEIPT + json.dumps(record, allow_nan=False, separators=(",", ":")), flush=True)

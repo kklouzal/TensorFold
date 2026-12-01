@@ -758,6 +758,16 @@ logits. When it can draft, the existing window restart masks earlier
 proposal rows before the first verification. Native output parity,
 acceptance and performance checks are pending.
 
+The private held-out scorer also requires
+`TENSORFOLD_DS41_EXPERIMENT_W4_HOST_EXACT_NLL=SHA256:/absolute/fixture.json`
+on every rank of an isolated server. Its SHA-256-bound fixture declares one
+mode and an ordered set of 8,192-token text prompts with 512 held-out labels
+each. Run one exact host-restore request at a time in that order. The scorer
+records the first cached head separately, then scores the native verifier
+rows along the held-out history and any final ordinary rows at the existing
+page boundary. Use the completion receipt for quality and an uninstrumented
+run for throughput. Native qualification of the scorer remains pending.
+
 A combined timing run requires independently qualified constituent
 profiles, low→high→low transitions in both decoding modes, exact
 capacity and paired quality receipts, and separate live recapture and

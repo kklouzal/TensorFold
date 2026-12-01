@@ -1746,6 +1746,10 @@ A separate private W4 trial tests draft bootstrap after exact host-tier
 text hits in the untrimmed shared-memory profile. Native validation remains pending.
 [Cache-hit trial](docs/recipes/deepseek-v41-v100.md#private-full-window-memory-trials)
 
+The private `TENSORFOLD_DS41_EXPERIMENT_W4_HOST_EXACT_NLL` diagnostic scores
+held-out labels from the exact-host-hit verifier. Native quality checks remain pending.
+[Diagnostic scope](docs/recipes/deepseek-v41-v100.md#private-full-window-memory-trials)
+
 New CUDA lane for DeepSeek-V4.1-Flash-1017 GGUF (GSQ-RCO IQ2_XXS backbone; the IQ4_NL Engram table stays in host RAM),
 TP8 attention/dense and ETP4 x EP2 routed experts, up to 32 streams. It uses startup decode graphs, the friend's EM3
 decode experts and TurboMind lattice prefill experts (with an exact weight decode), fused sparse prefill attention,
