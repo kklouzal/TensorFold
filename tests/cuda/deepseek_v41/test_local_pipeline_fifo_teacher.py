@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import local_pipeline_fifo_teacher as teacher
-from local_pipeline_http import check_teacher_records
+from local_pipeline_http import check_teacher_records, check_teacher_selector_parity
 
 
 class FifoTeacherReceipts(unittest.TestCase):
@@ -118,6 +118,40 @@ class FifoTeacherReceipts(unittest.TestCase):
             record["fifo_teacher"]["frames"][0]["forced"][0]["seed"] = 99
         with self.assertRaisesRegex(ValueError, "exact causal"):
             check_teacher_records(args, evidence)
+
+    def selector_receipts(self):
+        args, evidence = self.records()
+        for record in evidence:
+            record["fifo_teacher"]["selector_parity"] = True
+        frames = evidence[4]["fifo_teacher"]["frames"]
+        for frame in frames:
+            for choice in frame["scores"]:
+                primary = {"token": choice["selector_token"], "raw_fp32": choice["selector_raw_fp32"]}
+                choice["selector_parity"] = {"shared_logits_sha256": "b" * 64, "ordered": primary.copy(),
+                                             "sort_free": primary.copy(), "primary_replay_exact": True,
+                                             "exact": True}
+        return args, evidence, frames
+
+    def test_same_row_diagnostic_counts_an_actual_selector_difference(self):
+        args, evidence, frames = self.selector_receipts()
+        exact = check_teacher_selector_parity(args, evidence)
+        self.assertEqual(exact["checked"], 4)
+        self.assertIsNone(exact["first_difference"])
+        first = frames[-1]["scores"][0]["selector_parity"]
+        first["ordered"]["token"] += 1
+        first["exact"] = False
+        changed = check_teacher_selector_parity(args, evidence)
+        self.assertEqual(changed["token_exact"], 3)
+        self.assertEqual(changed["token_and_score_exact"], 3)
+        self.assertEqual(changed["first_difference"]["width"], 2)
+
+    def test_same_row_diagnostic_rejects_unbound_primary_choice(self):
+        args, evidence, frames = self.selector_receipts()
+        first = frames[0]["scores"][0]["selector_parity"]
+        first["sort_free"]["raw_fp32"] = "0000803f"
+        first["exact"] = False
+        with self.assertRaisesRegex(ValueError, "actual primary selection"):
+            check_teacher_selector_parity(args, evidence)
 
 
 if __name__ == "__main__":

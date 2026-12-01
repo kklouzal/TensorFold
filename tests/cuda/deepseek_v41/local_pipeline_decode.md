@@ -108,6 +108,15 @@ offer alone supplies no evidence of concurrent execution. The instrumented
 witness uses local callback delivery. The HTTP stream, timing, and release
 qualification retain their separate benchmark evidence.
 
+For the identical-row selector diagnostic, add `--teacher-selector-parity` in
+sampled teacher mode. Rank four runs both existing selectors on a single FP32
+host copy of the same gathered rows and the same seed and position keys. The
+actor verifies the replay of the selected primary path, records token and raw
+score agreement, and retains the normal forced token and acknowledgment path.
+Its instrumented quality export has a separate decoding mode. The extra
+selection work can change live batch timing, so use the ordinary FIFO trials
+for the live quality decision.
+
 ## Private HTTP stage profile
 
 Use fresh actor processes with the same fitted window, model, image, and physical

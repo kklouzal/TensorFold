@@ -7,7 +7,7 @@ import json
 from math import isfinite
 from pathlib import Path
 from struct import Struct
-from threading import local
+from threading import current_thread, local
 from types import SimpleNamespace
 
 
@@ -20,6 +20,7 @@ MAX_REPLY = 512
 MAX_DOCUMENT = 688
 MAX_LANES = 32
 _SEAL = b"\x00PP2FIFO-TEACHER\x01" + bytes.fromhex(TOKENS_SHA256)
+_SELECTOR_PARITY_SEAL = b"\x00DUAL-SELECTOR\x01"
 _COUNT = Struct("<H")
 _ROW = Struct("<HIIQIQI")
 _FP32 = Struct("<f")
@@ -136,9 +137,12 @@ class FifoTeacher:
     prompts with the exact frozen reply count and stop_eos=False through the
     original scheduler. Other prompts use unmodified decode. Read receipt()
     only once the handlers, scheduler, and native ranks have drained.
+
+    Selector parity is a sampled all-gather diagnostic. It runs both selectors
+    on one host copy of the forced rows after the normal chooser has returned.
     """
 
-    def __init__(self, dispatch, documents, *, mode):
+    def __init__(self, dispatch, documents, *, mode, selector_parity=False):
         _check_documents(documents)
         # The public capacity property belongs to rank zero. Followers own
         # the same validated physical limits through dispatch construction.
@@ -146,7 +150,17 @@ class FifoTeacher:
                 or not 1 <= dispatch._slot_count <= MAX_LANES
                 or dispatch._max_tokens < max(len(doc.prompt) for doc in documents)):
             raise ValueError("PP2 FIFO teacher requires a real D0 mode and a one-chunk frozen prompt")
+        if type(selector_parity) is not bool:
+            raise ValueError("PP2 FIFO teacher selector parity flag must be boolean")
+        if selector_parity:
+            decode = dispatch._decode
+            if (mode != "sampled" or decode._leader_only_sampling
+                    or decode._ordered_unfiltered_sampling == decode._unsorted_unfiltered_sampling):
+                raise ValueError("PP2 FIFO teacher selector parity requires one sampled unfiltered all-gather route")
         self.dispatch, self.documents, self.mode = dispatch, documents, mode
+        self.selector_parity = selector_parity
+        self._parity_thread = None
+        self._parity_ids = None
         self._prompts = {doc.prompt: index for index, doc in enumerate(documents)}
         self._scoped = local()
         self._handles = {}
@@ -202,6 +216,8 @@ class FifoTeacher:
                                           and not _unfiltered(row.sampling) for row in rows):
             raise ValueError("PP2 FIFO teacher sampled load would silently switch the native selector")
         seal = _SEAL + self.mode.encode("ascii") + _COUNT.pack(len(forced)) + b"".join(row.packed() for row in forced)
+        if self.selector_parity:
+            seal += _SELECTOR_PARITY_SEAL
         return _Frame(self.dispatch._step_sequence, sha256(wire).hexdigest(), tuple(forced), prompt, seal,
                       len(inputs), tokens)
 
@@ -236,6 +252,42 @@ class FifoTeacher:
                                        zip(targets, values, ids, top, strict=True), start=1)][:-1]
         return terminal
 
+    def _same_gather(self, decode_module, full, rows, indices, selected):
+        if self.dispatch._world.rank != 4:
+            raise RuntimeError("PP2 FIFO teacher selector parity belongs to global rank four")
+        thread = current_thread()
+        if self._parity_thread is None:
+            self._parity_ids = decode_module._bound_unsorted_ids()
+            self._parity_thread = thread
+        elif self._parity_thread is not thread:
+            raise RuntimeError("PP2 FIFO teacher selector parity moved off the bound chooser thread")
+
+        host = full.detach().cpu()
+        if not host.is_contiguous():
+            raise ValueError("PP2 FIFO teacher selector parity needs one contiguous FP32 host copy")
+        host_rows = host.numpy()
+        keys = tuple(rows[index] for index in indices)
+        ordered = decode_module._ordered_unfiltered_rows(host, keys)
+        sort_free = decode_module._unsorted_unfiltered_rows(host, keys, self._parity_ids)
+        use_sort_free = self.dispatch._decode._unsorted_unfiltered_sampling
+        result = []
+        for index, raw, order_choice, sort_free_choice in zip(indices, host_rows, ordered, sort_free, strict=True):
+            choices = []
+            for choice in (order_choice, sort_free_choice):
+                if (not 0 <= choice.token < VOCABULARY or not isfinite(choice.score)
+                        or _FP32.pack(choice.score) != _FP32.pack(float(raw[choice.token]))):
+                    raise RuntimeError("PP2 FIFO teacher selector parity lost the shared raw FP32 logit")
+                choices.append({"token": choice.token, "raw_fp32": _FP32.pack(choice.score).hex()})
+            order_record, sort_free_record = choices
+            primary = sort_free_record if use_sort_free else order_record
+            proposal = selected[index]
+            if (primary["token"], primary["raw_fp32"]) != (proposal.token, _FP32.pack(proposal.score).hex()):
+                raise RuntimeError("PP2 FIFO teacher could not replay the actual primary selector on the shared row")
+            result.append({"shared_logits_sha256": sha256(memoryview(raw)).hexdigest(),
+                           "ordered": order_record, "sort_free": sort_free_record,
+                           "primary_replay_exact": True, "exact": order_record == sort_free_record})
+        return result
+
     def _choose(self, original, decode_module, local_scores, rows, group, *args, **kwargs):
         selected = original(local_scores, rows, group, *args, **kwargs)
         frame = getattr(self._scoped, "frame", None)
@@ -252,8 +304,9 @@ class FifoTeacher:
             raise ValueError("PP2 FIFO teacher normalization requires the full ordered vocabulary")
         if group.world.rank != 0:
             return selected
+        parity = self._same_gather(decode_module, full, rows, indices, selected) if self.selector_parity else None
         choices = list(selected)
-        for logits, row in zip(full, frame.forced, strict=True):
+        for index, (logits, row) in enumerate(zip(full, frame.forced, strict=True)):
             proposal = choices[row.index]
             raw = float(logits[row.token])
             if (_FP32.pack(proposal.score) != _FP32.pack(float(logits[proposal.token]))
@@ -265,7 +318,8 @@ class FifoTeacher:
                                  "prompt-end" if frame.prompt is not None else [0, 1])
             frame.scores.append({"row_index": row.index, "selector_token": proposal.token,
                                  "selector_raw_fp32": _FP32.pack(proposal.score).hex(),
-                                 "forced_raw_fp32": _FP32.pack(raw).hex(), "score": score})
+                                 "forced_raw_fp32": _FP32.pack(raw).hex(), "score": score,
+                                 **({"selector_parity": parity[index]} if parity is not None else {})})
             # _CHOICE is a token with a RAW FP32 logit. Do not put logprob in that wire field.
             choices[row.index] = decode_module.DecodeChoice(row.token, raw)
         return tuple(choices)
@@ -389,6 +443,7 @@ class FifoTeacher:
             raise RuntimeError("PP2 FIFO teacher receipts require the drained native dispatcher")
         decode = self.dispatch._decode
         return {"schema": 1, "rank": self.dispatch._world.rank, "mode": self.mode,
+                **({"selector_parity": True} if self.selector_parity else {}),
                 "tokens_sha256": TOKENS_SHA256, "phase_counts": list(PHASE_COUNTS),
                 "selector": {"leader_only": decode._leader_only_sampling,
                              "ordered_unfiltered": decode._ordered_unfiltered_sampling,

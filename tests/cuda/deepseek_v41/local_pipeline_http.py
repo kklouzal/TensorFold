@@ -426,6 +426,45 @@ def check_teacher_records(args, records):
     return list(scores.values()), dict(sorted(widths.items()))
 
 
+def check_teacher_selector_parity(args, records):
+    """Reduce a same-row diagnostic after the ordinary rank and FIFO checks."""
+    from local_pipeline_fifo_teacher import VOCABULARY
+
+    all_ranks = [record["fifo_teacher"] for record in records]
+    if len(all_ranks) != 8 or any(receipt.get("selector_parity") is not True for receipt in all_ranks):
+        raise ValueError("the identical-row selector diagnostic was not bound on all ranks")
+    primary = "sort_free" if args.unsorted_unfiltered_sampling else "ordered"
+    by_width = {}
+    first_difference = None
+    for frame in all_ranks[4]["frames"]:
+        tally = by_width.setdefault(frame["width"], {"checked": 0, "token_exact": 0, "token_and_score_exact": 0})
+        for forced, score in zip(frame["forced"], frame["scores"], strict=True):
+            pair = score["selector_parity"]
+            ordered, sort_free = pair["ordered"], pair["sort_free"]
+            if (pair["primary_replay_exact"] is not True or pair["exact"] is not (ordered == sort_free)
+                    or not re.fullmatch("[0-9a-f]{64}", pair["shared_logits_sha256"])
+                    or pair[primary] != {"token": score["selector_token"], "raw_fp32": score["selector_raw_fp32"]}
+                    or any(set(choice) != {"token", "raw_fp32"} or type(choice["token"]) is not int
+                           or not 0 <= choice["token"] < VOCABULARY or not re.fullmatch("[0-9a-f]{8}", choice["raw_fp32"])
+                           or not isfinite(unpack("<f", bytes.fromhex(choice["raw_fp32"]))[0])
+                           for choice in (ordered, sort_free))):
+                raise ValueError("the identical-row selector receipt does not replay the actual primary selection")
+            tally["checked"] += 1
+            tally["token_exact"] += ordered["token"] == sort_free["token"]
+            tally["token_and_score_exact"] += ordered == sort_free
+            if first_difference is None and ordered != sort_free:
+                first_difference = {"doc": forced["doc"], "position": forced["position"], "width": frame["width"],
+                                    "shared_logits_sha256": pair["shared_logits_sha256"],
+                                    "ordered": ordered, "sort_free": sort_free}
+    checked = sum(tally["checked"] for tally in by_width.values())
+    if checked != sum(len(doc.continuation) for doc in args.teacher_documents):
+        raise ValueError("the identical-row selector diagnostic missed a scored continuation target")
+    return {"primary": primary, "checked": checked,
+            "token_exact": sum(tally["token_exact"] for tally in by_width.values()),
+            "token_and_score_exact": sum(tally["token_and_score_exact"] for tally in by_width.values()),
+            "by_frame_width": dict(sorted(by_width.items())), "first_difference": first_difference}
+
+
 def can_abort(service):
     owned = service.get("owners", {})
     server, engine = owned.get("server"), owned.get("engine")
@@ -481,7 +520,8 @@ def worker(rank, args, fence, namespace):
             if args.teacher_corpus is not None:
                 from local_pipeline_fifo_teacher import FifoTeacher
 
-                teacher = FifoTeacher(dispatch, args.teacher_documents, mode=args.teacher_mode)
+                teacher = FifoTeacher(dispatch, args.teacher_documents, mode=args.teacher_mode,
+                                      selector_parity=args.teacher_selector_parity)
             if args.decode_stage_profile is not None:
                 from local_pipeline_http_profile import HttpStageProfile
 
@@ -588,6 +628,8 @@ def main():
     parser.add_argument("--teacher-corpus", type=Path, help="private frozen teacher token fixture for local FIFO scoring")
     parser.add_argument("--teacher-width", type=int, choices=(1, 2, 4, 8, 12, 16))
     parser.add_argument("--teacher-mode", choices=("greedy", "sampled"))
+    parser.add_argument("--teacher-selector-parity", action="store_true",
+                        help="compare both unfiltered selectors on identical sampled teacher FP32 logits")
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
@@ -607,12 +649,14 @@ def main():
                 or args.leader_only_sampling or args.output_credit_diagnostic is not None or args.http_port is not None
                 or args.ordered_unfiltered_sampling == args.unsorted_unfiltered_sampling):
             parser.error("local FIFO teacher scoring requires width, mode, and one sampler selector with all-gather")
+        if args.teacher_selector_parity and args.teacher_mode != "sampled":
+            parser.error("the identical-row selector diagnostic requires sampled teacher mode")
         from local_pipeline_fifo_teacher import TOKENS_SHA256, frozen_documents
 
         args.teacher_documents = frozen_documents(args.teacher_corpus)
         teacher_sha256 = TOKENS_SHA256
-    elif args.teacher_width is not None or args.teacher_mode is not None:
-        parser.error("teacher width and mode require a frozen teacher corpus")
+    elif args.teacher_width is not None or args.teacher_mode is not None or args.teacher_selector_parity:
+        parser.error("teacher options require a frozen teacher corpus")
     # Authenticate the configured sampled cohort without issuing HTTP work.
     args.mode, args.concurrency, args.repeat = "sampled", args.slots, 0
     lanes, identities = batch.frozen_cell(args)
@@ -635,6 +679,8 @@ def main():
         manifest["fifo_teacher"] = {"scope": "local FIFO scheduler and mailbox; no HTTP or timing evidence",
                                     "corpus_sha256": teacher_sha256, "mode": args.teacher_mode,
                                     "cohort_width": args.teacher_width, "documents": len(args.teacher_documents)}
+        if args.teacher_selector_parity:
+            manifest["fifo_teacher"]["selector_parity"] = True
     if args.describe:
         print(json.dumps(manifest, sort_keys=True))
         return
@@ -687,13 +733,18 @@ def main():
         quality = args.out / "quality.json"
         batch.publish(quality, {"schema": "tensorfold.quality-run", "version": 1, "backend": "tensorfold",
                                 "label": "pp2-fifo-teacher", "top": TOP, "tokens_sha256": TOKENS_SHA256,
-                                "decode_mode": "fifo-teacher-forced", "checkpoint": reference["checkpoint"],
+                                "decode_mode": ("fifo-teacher-selector-parity" if args.teacher_selector_parity
+                                                else "fifo-teacher-forced"), "checkpoint": reference["checkpoint"],
                                 "source_sha256": reference["source_sha256"], "native": native,
                                 "actor_sha256": verdict["witness_sha256"],
                                 "etp": args.etp, "context": args.context,
                                 "runs": [{"seconds": round(monotonic() - started, 3), "documents": scores}]})
         verdict["fifo_teacher"] = {"quality_sha256": actor.digest(quality), "phase_counts": list(PHASE_COUNTS),
                                    "decode_frames_by_width": widths, "release_selection_allowed": False}
+        if args.teacher_selector_parity:
+            verdict["selector_parity"] = {"scope": "the same actual sampled FP32 rows and seed keys",
+                                          "diagnostic_only": True, "release_selection_allowed": False,
+                                          "summary": check_teacher_selector_parity(args, records)}
     if args.output_credit_diagnostic is not None:
         credit = args.out / "output-credit.json"
         credit_sha = actor.digest(credit)
