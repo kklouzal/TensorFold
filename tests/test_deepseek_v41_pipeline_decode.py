@@ -214,7 +214,8 @@ def test_ordered_unfiltered_mixed_frame_uses_fixed_policy_and_preserves_score_bi
     assert copysign(1.0, result[1].score) == -1.0
 
 
-def test_unfiltered_order_uses_centered_values_and_rejects_first_invalid_row(monkeypatch):
+@pytest.mark.parametrize("uint64_sort", [False, True])
+def test_unfiltered_order_uses_centered_values_and_rejects_first_invalid_row(monkeypatch, uint64_sort):
     policy = Sampling(7, 1.0, 0, 1.0, 0.0)
     rows = (decode.DecodeRow(0, 5, policy), decode.DecodeRow(1, 6, policy))
     high = torch.finfo(torch.float32).max
@@ -225,13 +226,13 @@ def test_unfiltered_order_uses_centered_values_and_rejects_first_invalid_row(mon
         return np.full(ids.shape, 0.5, dtype=np.float64)
 
     monkeypatch.setattr(decode, "uniform", fixed)
-    draws = decode._ordered_unfiltered_rows(scores, rows)
+    draws = decode._ordered_unfiltered_rows(scores, rows, uint64_sort=uint64_sort)
     assert next(draws) == decode.DecodeChoice(2, high)
     with pytest.raises(ValueError, match="one finite score"):
         next(draws)
     scores[0, 0] = float("nan")
     with pytest.raises(ValueError, match="NaN or positive infinity"):
-        next(decode._ordered_unfiltered_rows(scores, rows))
+        next(decode._ordered_unfiltered_rows(scores, rows, uint64_sort=uint64_sort))
 
 
 def test_unsorted_ties_preserve_centered_preference_and_binary32_payload(monkeypatch):
@@ -251,9 +252,11 @@ def test_unsorted_ties_preserve_centered_preference_and_binary32_payload(monkeyp
     monkeypatch.setattr(decode, "uniform", fixed)
     complete = torch.from_numpy(values)
     ordered = tuple(decode._ordered_unfiltered_rows(complete, rows))
+    uint64 = tuple(decode._ordered_unfiltered_rows(complete, rows, uint64_sort=True))
     actual = tuple(decode._unsorted_unfiltered_rows(complete, rows, ids))
     assert [choice.token for choice in actual] == [13, 19] and seen == [(7, 7), (7, 8)]
     assert [decode._CHOICE.pack(*choice) for choice in actual] == [decode._CHOICE.pack(*choice) for choice in ordered]
+    assert [decode._CHOICE.pack(*choice) for choice in uint64] == [decode._CHOICE.pack(*choice) for choice in ordered]
     assert copysign(1.0, actual[0].score) == -1.0
 
 
@@ -300,7 +303,8 @@ def test_unsorted_mixed_greedy_and_fixed_sample_preserves_legacy_gather_selectio
     assert gathers == ["root", "all"]
 
 
-def test_unsorted_opt_in_binds_distinct_frame_and_checks_only_one_owner_thread(monkeypatch):
+@pytest.mark.parametrize("uint64_sort, wire", [(False, 5), (True, 11)])
+def test_optimized_opt_in_binds_distinct_frame_and_checks_only_one_owner_thread(monkeypatch, uint64_sort, wire):
     frames = []
     validations = []
 
@@ -310,7 +314,7 @@ def test_unsorted_opt_in_binds_distinct_frame_and_checks_only_one_owner_thread(m
 
         def execute(self, sequence, tokens, frame, callback, *, observe=None):
             frames.append(frame)
-            if frame[-1] & decode._UNSORTED_OWNER_REJECTED:
+            if frame[-1] & decode._OPTIMIZED_OWNER_REJECTED:
                 raise ValueError("ranks disagree on logical frame")
 
     def bound():
@@ -319,14 +323,16 @@ def test_unsorted_opt_in_binds_distinct_frame_and_checks_only_one_owner_thread(m
 
     monkeypatch.setattr(decode, "PipelineTransport", Transport)
     monkeypatch.setattr(decode, "_bound_unsorted_ids", bound)
+    monkeypatch.setattr(decode, "_require_bound_unfiltered_host", lambda: validations.append(True))
     options = dict(max_tokens=3, max_rows=2, max_frame_bytes=512, vocabulary=129_280, timeout_s=1,
-                   unsorted_unfiltered_sampling=True)
+                   ordered_unfiltered_sampling=uint64_sort, ordered_uint64_sort=uint64_sort,
+                   unsorted_unfiltered_sampling=not uint64_sort)
     leader = SimpleNamespace(rank=0)
     stage = SimpleNamespace(rank=4, device=torch.device("cpu"))
     group = SimpleNamespace(size=4, world=SimpleNamespace(rank=0, device=stage.device,
                                                          prepare_root_gather=lambda: None))
-    with pytest.raises(ValueError, match="exclusive selector"):
-        decode.PipelineDecode(leader, None, b"n" * 16, ordered_unfiltered_sampling=True, **options)
+    with pytest.raises(ValueError, match="requires the ordered selector" if uint64_sort else "exclusive selector"):
+        decode.PipelineDecode(leader, None, b"n" * 16, **{**options, "ordered_unfiltered_sampling": not uint64_sort})
     with pytest.raises(ValueError, match="129280-token"):
         decode.PipelineDecode(leader, None, b"n" * 16, **{**options, "vocabulary": 8})
     for rank, comm in ((leader, None), (stage, group)):
@@ -334,16 +340,18 @@ def test_unsorted_opt_in_binds_distinct_frame_and_checks_only_one_owner_thread(m
         for sequence in range(2):
             actor.execute(sequence, 2, b"prefill", (), lambda *_: pytest.fail("unadmitted compute"))
     assert validations == [True]
-    assert frames == [decode._agree_frame(b"prefill", (), 2, 129_280) + b"\x05"] * 4
+    assert frames == [decode._agree_frame(b"prefill", (), 2, 129_280) + bytes((wire,))] * 4
+    assert (actor._unsorted_ids is None) is uint64_sort
     with ThreadPoolExecutor(max_workers=1) as pool:
         trial = pool.submit(actor.execute, 2, 2, b"prefill", (), lambda *_: pytest.fail("foreign owner compute"))
         with pytest.raises(RuntimeError, match="bound owner thread") as error:
             trial.result()
     assert isinstance(error.value.__cause__, ValueError)
-    assert frames[-1] == frames[0][:-1] + b"\x85" and len(frames) == 5
+    assert frames[-1] == frames[0][:-1] + bytes((wire | decode._OPTIMIZED_OWNER_REJECTED,)) and len(frames) == 5
 
 
-def test_invalid_unsorted_owner_rejects_the_frame_on_every_rank_before_compute(monkeypatch):
+@pytest.mark.parametrize("uint64_sort", [False, True])
+def test_invalid_optimized_owner_rejects_the_frame_on_every_rank_before_compute(monkeypatch, uint64_sort):
     from tensorfold.families.deepseek_v4.cuda.pipeline_transport import _agree
 
     store = Store()
@@ -363,6 +371,7 @@ def test_invalid_unsorted_owner_rejects_the_frame_on_every_rank_before_compute(m
 
     monkeypatch.setattr(decode, "PipelineTransport", Transport)
     monkeypatch.setattr(decode, "_bound_unsorted_ids", bound)
+    monkeypatch.setattr(decode, "_require_bound_unfiltered_host", bound)
     actors = []
     for rank in range(8):
         world = SimpleNamespace(rank=rank, store=store, device=torch.device("cpu"))
@@ -370,7 +379,8 @@ def test_invalid_unsorted_owner_rejects_the_frame_on_every_rank_before_compute(m
                                                                                     device=world.device))
         actors.append(decode.PipelineDecode(world, group, b"n" * 16, max_tokens=2, max_rows=1,
                                            max_frame_bytes=512, vocabulary=129_280, timeout_s=2,
-                                           unsorted_unfiltered_sampling=True))
+                                           ordered_unfiltered_sampling=uint64_sort, ordered_uint64_sort=uint64_sort,
+                                           unsorted_unfiltered_sampling=not uint64_sort))
     row = decode.DecodeRow(1, 2, Sampling(7, 1.0, 0, 1.0, 0.0))
     with ThreadPoolExecutor(max_workers=8) as pool:
         futures = [pool.submit(actor.execute, 0, 2, b"score", (row,),

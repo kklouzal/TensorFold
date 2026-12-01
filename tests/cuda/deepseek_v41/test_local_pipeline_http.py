@@ -303,6 +303,8 @@ def test_prelisten_check_refuses_a_missing_eager_follower():
     (["--context", "131072", "--full-windows", "2"], "requires --context 1048576"),
     (["--fund-one-native-window", "--full-windows", "2"], "not allowed with argument"),
     (["--ordered-unfiltered-sampling", "--unsorted-unfiltered-sampling"], "not allowed with argument"),
+    (["--ordered-uint64-sort"], "requires --ordered-unfiltered-sampling"),
+    (["--ordered-uint64-sort", "--unsorted-unfiltered-sampling"], "requires --ordered-unfiltered-sampling"),
     (["--decode-stage-profile", "2", "--unsorted-unfiltered-sampling"], "requires ordered sampling"),
     (["--decode-stage-profile", "8", "--ordered-unfiltered-sampling", "--output-credit-diagnostic", "2"],
      "require standard output credit"),
@@ -321,7 +323,7 @@ def test_cli_rejects_invalid_options_before_loading_inputs(monkeypatch, capsys, 
     (None, 900, 32, 0, None, None), (3600, 3600, 32, 0, None, "ordered"),
     (3601, None, 32, 0, None, "ordered"), (3600, 3600, 32, 1, 2, "ordered"),
     (None, 900, 16, 2, None, None), (None, 900, 16, 16, None, None),
-    (3600, 3600, 16, 1, None, "unsorted")])
+    (3600, 3600, 16, 1, None, "unsorted"), (3600, 3600, 16, 1, None, "uint64")])
 def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, capsys, requested, expected, slots,
                                                                  windows, credit, sampling):
     def cell(args):
@@ -335,7 +337,9 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
             "--corpus", "corpus", "--tokenizer", "tok", "--model", "model", "--describe"]
     if requested is not None:
         argv += ["--lifetime-s", str(requested), "--leader-only-sampling"]
-    if sampling is not None:
+    if sampling == "uint64":
+        argv += ["--ordered-unfiltered-sampling", "--ordered-uint64-sort"]
+    elif sampling is not None:
         argv += [f"--{sampling}-unfiltered-sampling"]
     if slots != 32:
         argv += ["--slots", str(slots)]
@@ -361,8 +365,9 @@ def test_describe_binds_funded_profile_without_opening_a_listener(monkeypatch, c
     assert output["max_http_connections"] == slots + 1 and output["host"] == "127.0.0.1" and len(output["lanes"]) == slots
     assert output["lifetime_s"] == expected and output["topology"] == endpoint.Engine.topology(4)
     assert output["leader_only_sampling"] is (requested is not None)
-    assert output.get("ordered_unfiltered_sampling", False) is (sampling == "ordered")
+    assert output.get("ordered_unfiltered_sampling", False) is (sampling in ("ordered", "uint64"))
     assert output.get("unsorted_unfiltered_sampling", False) is (sampling == "unsorted")
+    assert output.get("ordered_uint64_sort", False) is (sampling == "uint64")
     assert output.get("output_credit_diagnostic") == credit
 
 

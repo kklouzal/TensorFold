@@ -79,7 +79,7 @@ class PipelineDispatch:
 
     def __init__(self, world, target, namespace: bytes, *, vocabulary: int, timeout_s: float,
                  leader_only_sampling: bool = False, ordered_unfiltered_sampling: bool = False,
-                 unsorted_unfiltered_sampling: bool = False):
+                 unsorted_unfiltered_sampling: bool = False, ordered_uint64_sort: bool = False):
         stage = target.w.stage
         group = target.c
         slots, max_tokens = target.slots - 1, target.max_tokens
@@ -116,7 +116,8 @@ class PipelineDispatch:
                                       max_frame_bytes=frame_bytes + 4096, vocabulary=vocabulary, timeout_s=timeout_s,
                                       leader_only_sampling=leader_only_sampling,
                                       ordered_unfiltered_sampling=ordered_unfiltered_sampling,
-                                      unsorted_unfiltered_sampling=unsorted_unfiltered_sampling)
+                                      unsorted_unfiltered_sampling=unsorted_unfiltered_sampling,
+                                      ordered_uint64_sort=ordered_uint64_sort)
         try:
             self._pipes = ControlPipes(world.store, world.rank, _WORLD, timeout_s=timeout_s,
                                        max_frame=frame_bytes, max_ack=32)

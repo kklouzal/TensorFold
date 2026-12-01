@@ -142,7 +142,7 @@ class Engine:
 
     def __init__(self, dispatch, eos, etp, device_binding, *, slots=_MAX_SLOTS, full_windows=0,
                  leader_only_sampling=False, ordered_unfiltered_sampling=False, unsorted_unfiltered_sampling=False,
-                 output_credit_diagnostic=None):
+                 ordered_uint64_sort=False, output_credit_diagnostic=None):
         from tensorfold.cuda.scheduler import Scheduler
         from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
         from tensorfold.families.deepseek_v4.cuda.pipeline_scheduler import PipelineD0Decoder
@@ -163,6 +163,8 @@ class Engine:
             self.capacity_plan["ordered_unfiltered_sampling"] = True
         if unsorted_unfiltered_sampling:
             self.capacity_plan["unsorted_unfiltered_sampling"] = True
+        if ordered_uint64_sort:
+            self.capacity_plan["ordered_uint64_sort"] = True
         self.output_credit_trace = None
         if output_credit_diagnostic is not None:
             if type(output_credit_diagnostic) is not int or output_credit_diagnostic not in (1, 2):
@@ -273,6 +275,7 @@ def serve_rank(args, target, service, engine, windows):
                                                     if args.ordered_unfiltered_sampling else {}),
                                                  **({"unsorted_unfiltered_sampling": True}
                                                     if args.unsorted_unfiltered_sampling else {}),
+                                                 **({"ordered_uint64_sort": True} if args.ordered_uint64_sort else {}),
                                                  **({"output_credit_diagnostic": args.output_credit_diagnostic}
                                                     if args.output_credit_diagnostic is not None else {}),
                                                  **({"decode_stage_profile": args.decode_stage_profile}
@@ -637,7 +640,8 @@ def worker(rank, args, fence, namespace):
             dispatch = PipelineDispatch(world, target, namespace, vocabulary=actor.VOCAB, timeout_s=240,
                                         leader_only_sampling=args.leader_only_sampling,
                                         ordered_unfiltered_sampling=args.ordered_unfiltered_sampling,
-                                        unsorted_unfiltered_sampling=args.unsorted_unfiltered_sampling)
+                                        unsorted_unfiltered_sampling=args.unsorted_unfiltered_sampling,
+                                        ordered_uint64_sort=args.ordered_uint64_sort)
             owners["dispatch"] = dispatch
             fence.wait()  # A listener cannot publish readiness while another rank is loading the model.
             teacher = profiler = None
@@ -663,6 +667,7 @@ def worker(rank, args, fence, namespace):
                                     leader_only_sampling=args.leader_only_sampling,
                                     ordered_unfiltered_sampling=args.ordered_unfiltered_sampling,
                                     unsorted_unfiltered_sampling=args.unsorted_unfiltered_sampling,
+                                    ordered_uint64_sort=args.ordered_uint64_sort,
                                     output_credit_diagnostic=args.output_credit_diagnostic)
                     if teacher is None:
                         if profiler is not None:
@@ -754,6 +759,8 @@ def main():
                                     help="skip unused cutoff work while preserving the fixed-policy sampler order")
     unfiltered_options.add_argument("--unsorted-unfiltered-sampling", action="store_true",
                                     help="skip sorting for fixed-policy rows on the reviewed host runtime")
+    parser.add_argument("--ordered-uint64-sort", action="store_true",
+                        help="use unsigned integer sorting with the ordered sampler on the reviewed host runtime")
     parser.add_argument("--output-credit-diagnostic", type=int, choices=(1, 2),
                         help="trace decode widths and mailbox credit with the selected token capacity")
     parser.add_argument("--decode-stage-profile", type=int, choices=(2, 8, 16),
@@ -775,6 +782,8 @@ def main():
     parser.add_argument("--http-backpressure-case", choices=("drain", "reset"))
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
+    if args.ordered_uint64_sort and not args.ordered_unfiltered_sampling:
+        parser.error("--ordered-uint64-sort requires --ordered-unfiltered-sampling")
     if args.lattice_bank_mode is not None and args.etp != 2:
         parser.error("the private lattice-bank comparison requires ETP2")
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
@@ -868,6 +877,7 @@ def main():
                 **({"lattice_bank_mode": args.lattice_bank_mode} if args.lattice_bank_mode is not None else {}),
                 **({"ordered_unfiltered_sampling": True} if args.ordered_unfiltered_sampling else {}),
                 **({"unsorted_unfiltered_sampling": True} if args.unsorted_unfiltered_sampling else {}),
+                **({"ordered_uint64_sort": True} if args.ordered_uint64_sort else {}),
                 **({"output_credit_diagnostic": args.output_credit_diagnostic}
                    if args.output_credit_diagnostic is not None else {}),
                 **({"decode_stage_profile": args.decode_stage_profile} if args.decode_stage_profile is not None else {}),
