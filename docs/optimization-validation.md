@@ -65,6 +65,29 @@ applicable context boundaries. Record the evidence for retaining or ruling
 out each candidate, and reprofile and check interactions after meaningful
 changes. Publish the measured tradeoffs for the layouts that pass qualification.
 
+## DeepSeek V4.1 PP2 ETP2 shared expert banks
+
+An experimental TP4/PP2 ETP2 D0 comparison on eight 32 GiB V100 SXM2 GPUs at
+185 W each kept the DeepSeek V4.1 checkpoint, RotorQuant Q4 KV, and all
+20,600 KV pages per rank fixed. The 32-slot fit funded one 1,048,576-token
+window and 31 windows of 8,704 tokens. Both arms used runtime image
+`67b43e682057` and driver 580.178.04. The four visits ran in
+separate/shared/shared/separate order, with 86 timed requests and two warmups
+per visit on the cold 8K/512 production matrix. [Tested source `03ace3a4`](https://github.com/kklouzal/TensorFold/commit/03ace3a480bba768b3d50f89134853b118de1a55)
+
+| Metric | Shared versus separate |
+| --- | --- |
+| Aggregate decode throughput | +0.02% (95% CI −1.25% to +1.31%) |
+| Aggregate prefill throughput | −0.21% (95% CI −0.97% to +0.56%) |
+| Peak sampled VRAM outside packed KV and window rings | 540 MiB lower on every GPU in both pairs |
+| Ordinary teacher-forced perplexity | 3.23346 prefill and 2.23701 decode in both arms |
+
+The separate greedy C1 quality comparison matched every scored value across
+4,522 prefill and 2,645 decode positions in 16 documents. The timing intervals
+leave the direction and magnitude of any throughput change uncertain. Loaded
+quality, admission with additional KV pages, and serving qualification remain
+open.
+
 ## DeepSeek V4.1 TP8 vision
 
 The [DeepSeek V4.1 vision qualification](recipes/deepseek-v41-v100.md#tp8-serving-qualification) records the
