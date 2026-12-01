@@ -30,7 +30,7 @@ def extension():
     from tensorfold.cuda import build
     from .provider import _native
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     selected = selected_headers()
     if selected is None:
@@ -43,8 +43,7 @@ def extension():
     headers = [root / 'prefill_dense_simt.cuh', root / 'prefill_dense_contracts.cuh']
     identity = hashlib.sha256(prepared.__name__.encode())
     identity.update(selected.headers_sha256.encode())
-    for source in [*sources, *headers]:
-        identity.update(source.name.encode() + b'\0' + source.read_bytes())
+    update_source_digest(identity, [*sources, *headers])
     staged = stage_sources(sources, headers=headers)
     return build.load('tf_sm70_prefill_simt_' + identity.hexdigest()[:20], staged, need=(7, 0),
         extra_cuda_cflags=['-O3', '--fmad=false', '--ftz=false'], extra_cflags=['-O3'])

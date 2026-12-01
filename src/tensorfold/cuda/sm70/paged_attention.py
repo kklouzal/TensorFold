@@ -79,7 +79,7 @@ def extension():
     from tensorfold.cuda import build
     from .provider import _native
     from .rotorquant_q4_tables import verify
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     verify()
     prepared = _native()
@@ -88,8 +88,7 @@ def extension():
     headers = [root / name for name in ("paged_attention_host.cuh", "paged_attention_descriptor.cuh", "paged_attention_device.cuh",
                                        "packed_kv_decode.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
     digest = hashlib.sha256(prepared.__name__.encode())
-    for source in [*sources, *headers]:
-        digest.update(source.name.encode() + b"\0" + source.read_bytes())
+    update_source_digest(digest, [*sources, *headers])
     staged = stage_sources(sources, headers=headers, source_root=root.parent)
     module = build.load("tf_sm70_paged_attention_" + digest.hexdigest()[:20], staged, need=(7, 0),
                         extra_cuda_cflags=list(RN_CUDA_FLAGS),

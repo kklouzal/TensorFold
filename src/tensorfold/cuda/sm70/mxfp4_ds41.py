@@ -35,7 +35,7 @@ Q8_BYTES = 36
 @lru_cache(maxsize=1)
 def extension():
     from tensorfold.cuda import build
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 MXFP4 operators require a Volta-enabled PyTorch build and SM70 device")
@@ -43,8 +43,7 @@ def extension():
     sources = [here / "mxfp4_ds41.cpp", here / "mxfp4_ds41.cu"]
     flags = ["-O3"]
     identity = hashlib.sha256(repr(flags).encode())
-    for path in sources:
-        identity.update(path.name.encode() + b"\0" + path.read_bytes())
+    update_source_digest(identity, sources)
     staged = stage_sources(sources)
     return build.load("tf_mxfp4_ds41_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cflags=["-O3"], extra_cuda_cflags=flags)

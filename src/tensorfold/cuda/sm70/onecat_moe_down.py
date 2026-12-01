@@ -141,7 +141,7 @@ def prepare(device):
     import torch
     from tensorfold.cuda import build
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     device = torch.device(device)
     if device.type != "cuda" or device.index is None:
@@ -156,8 +156,7 @@ def prepare(device):
         sources = [root / "onecat_moe_down.cpp", root / "onecat_moe_down.cu"]
         headers = [root.parent / "kernels/tensor_contracts.cuh", root / "gguf_decode_tables.cuh"]
         identity = hashlib.sha256()
-        for path in [*sources, *headers]:
-            identity.update(path.name.encode() + b"\0" + path.read_bytes())
+        update_source_digest(identity, [*sources, *headers])
         staged = stage_sources(sources, headers=headers)
         module = build.load(
             "tf_onecat_down_" + identity.hexdigest()[:20],

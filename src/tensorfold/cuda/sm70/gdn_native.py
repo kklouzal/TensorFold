@@ -11,15 +11,14 @@ SPLIT_MIN_ROWS = 64  # prompt-chunk sized GDN chains; see chain()
 def extension():
     from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     prepared = _native()  # Retain the selected SM70/toolkit/ABI admission and identity.
     root = Path(__file__).parent
     sources = [root / "gdn_bindings.cpp", root / "gdn.cu", root / "gdn_prefill_split.cu"]
     identity = hashlib.sha256(prepared.__name__.encode())
     headers = [root.parent / "kernels/gdn_recurrence.cuh", root.parent / "kernels/tensor_contracts.cuh", root / "gdn_common.cuh"]
-    for source in [*sources, *headers]:
-        identity.update(source.name.encode() + b"\0" + source.read_bytes())
+    update_source_digest(identity, [*sources, *headers])
     staged = stage_sources(sources, headers=headers, source_root=root.parent)
     return build.load("tf_sm70_gdn_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cuda_cflags=["-O3", "--fmad=false"], extra_cflags=["-O3"])

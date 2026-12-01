@@ -35,7 +35,7 @@ CUDA_FLAGS = ("-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-s
 def extension():
     from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     prepared = _native()
     root = Path(__file__).parent
@@ -43,8 +43,7 @@ def extension():
     headers = [root / "paged_attention_host.cuh", root / "paged_attention_descriptor.cuh", root / "paged_attention_device.cuh",
                root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh"]
     digest = hashlib.sha256(prepared.__name__.encode())
-    for source in [*sources, *headers]:
-        digest.update(source.name.encode() + b"\0" + source.read_bytes())
+    update_source_digest(digest, [*sources, *headers])
     staged = stage_sources(sources, headers=headers, source_root=root.parent)
     module = build.load("tf_sm70_prompt_attention_" + digest.hexdigest()[:20], staged, need=(7, 0),
                         extra_cuda_cflags=list(CUDA_FLAGS), extra_cflags=["-O3"])

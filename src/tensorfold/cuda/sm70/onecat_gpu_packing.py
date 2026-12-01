@@ -97,7 +97,7 @@ def prepare(device):
     import torch
     from tensorfold.cuda import build
     from .foundation_headers import selected_headers
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     device = torch.device(device)
     if device.type != 'cuda' or device.index is None:
@@ -112,8 +112,7 @@ def prepare(device):
         sources = [here/'onecat_gpu_packing.cpp', here/'onecat_gpu_packing.cu']
         headers = [here/'gguf_decode_tables.cuh']
         digest = hashlib.sha256()
-        for source in (*sources, *headers):
-            digest.update(source.name.encode()+b'\0'+source.read_bytes())
+        update_source_digest(digest, (*sources, *headers))
         staged = stage_sources(sources, headers=headers)
         module = build.load('tf_onecat_pack_'+digest.hexdigest()[:20], staged, need=(7, 0),
                             extra_cflags=['-O3'], extra_cuda_cflags=['-O3', '--fmad=false'])

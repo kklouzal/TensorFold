@@ -29,7 +29,7 @@ from pathlib import Path
 def extension():
     from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
     from .rotorquant_q4_tables import verify
 
     verify()
@@ -38,8 +38,7 @@ def extension():
     sources = [root / "rotorquant_q4_bindings.cpp", root / "rotorquant_q4.cu"]
     headers = [root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh"]
     identity = hashlib.sha256(prepared.__name__.encode())
-    for source in [*sources, *headers]:
-        identity.update(source.name.encode() + b"\0" + source.read_bytes())
+    update_source_digest(identity, [*sources, *headers])
     staged = stage_sources(sources, headers=headers)
     return build.load("tf_sm70_rotorquant_q4_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cuda_cflags=["-O3", "--fmad=false", "--ftz=false"], extra_cflags=["-O3"])

@@ -24,15 +24,14 @@ from tensorfold.cleanup import raise_failures
 def extension():
     from tensorfold.cuda import build
     from .provider import _native
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / 'prefill_dense.cpp', root / 'prefill_dense.cu']
     header = root / 'prefill_dense_contracts.cuh'
     identity = hashlib.sha256(prepared.__name__.encode())
-    for source in [*sources, header]:
-        identity.update(source.name.encode() + b'\0' + source.read_bytes())
+    update_source_digest(identity, [*sources, header])
     staged = stage_sources(sources, headers=[header])
     return build.load('tf_sm70_prefill_dense_' + identity.hexdigest()[:20], staged, need=(7, 0),
         extra_cuda_cflags=['-O3', '--fmad=false'], extra_cflags=['-O3'], extra_ldflags=['-lcublas'])

@@ -36,15 +36,14 @@ def extension():
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DeepSeek-V4.1 sparse attention requires a Volta-enabled PyTorch build and SM70 device")
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     here = Path(__file__).parent
     sources = [here / "ds41_sparse_attention.cpp", here / "ds41_sparse_attention.cu"]
     headers = [here / "rotorquant_q4.cuh", here / "rotorquant_q4_tables.cuh"]
     flags = ["-O3", "--fmad=false"]
     identity = hashlib.sha256(repr(flags).encode())
-    for path in (*sources, *headers):
-        identity.update(path.name.encode() + b"\0" + path.read_bytes())
+    update_source_digest(identity, (*sources, *headers))
     staged = stage_sources(sources, headers=headers)
     return build.load("tf_ds41_sparse_attention_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cflags=["-O3"], extra_cuda_cflags=flags)

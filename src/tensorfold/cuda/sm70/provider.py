@@ -44,12 +44,12 @@ def _native():
     flags = ["-O3", "--fmad=false"]
     host_flags = ["-O3"]
     identity = hashlib.sha256()
-    for source in [*sources, header]:
-        identity.update(source.name.encode() + b"\0" + source.read_bytes())
+    from .source_cache import stage_sources, update_source_digest
+
+    update_source_digest(identity, [*sources, header])
     identity.update(repr((flags, host_flags, torch.__version__, torch.version.cuda,
                           torch._C._GLIBCXX_USE_CXX11_ABI)).encode())
     identity.update(compiler + b"\0" + host_compiler)
-    from .source_cache import stage_sources
 
     return build.load("tf_sm70_" + identity.hexdigest()[:20], stage_sources(sources, headers=[header]), need=SM70,
                       extra_cuda_cflags=flags, extra_cflags=host_flags)

@@ -28,15 +28,14 @@ CUDA_FLAGS = ("-O3", "--fmad=false")
 @lru_cache(maxsize=1)
 def extension():
     from tensorfold.cuda import build
-    from .source_cache import stage_sources
+    from .source_cache import stage_sources, update_source_digest
 
     if torch.cuda.get_device_capability() != (7, 0):
         raise RuntimeError("small dense GEMM requires an SM70 device")
     root = Path(__file__).parent
     sources = [root / "dense_small_bindings.cpp", root / "dense_small.cu"]
     digest = hashlib.sha256(repr(CUDA_FLAGS).encode())
-    for source in sources:
-        digest.update(source.name.encode() + b"\0" + source.read_bytes())
+    update_source_digest(digest, sources)
     staged = stage_sources(sources, headers=[], source_root=root.parent)
     return build.load("tf_sm70_dense_small_" + digest.hexdigest()[:20], staged, need=(7, 0),
                       extra_cuda_cflags=list(CUDA_FLAGS), extra_cflags=["-O3"])
