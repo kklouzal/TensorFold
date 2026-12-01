@@ -15,6 +15,7 @@ import torch
 
 from tensorfold.cuda.control_pipes import ControlPipes
 from tensorfold.cuda.sampling import validate_policy
+from tensorfold.cuda.sm70.ds41_lattice_moe import MIN_TOKENS
 from tensorfold.engine.exact_sampling import Sampling
 
 from .pipeline_decode import DecodeRow, PipelineDecode
@@ -260,7 +261,11 @@ class PipelineDispatch:
         result = self._decode.execute(self._step_sequence, total, frame, rows, compute)
         # The decode fence completed GPU work. The outer command ACK still
         # holds choices until every rank has checked its sticky device status.
-        target.lattice.check()
+        # The target gives the lattice only full-frame batches at or above its
+        # row threshold. After the first successful check, smaller steps
+        # leave that same sticky status untouched.
+        if self._step_sequence == 0 or total >= MIN_TOKENS:
+            target.lattice.check()
         if (target.rotor_cache is not None and int(target.rotor_cache.status[0])
                 or target.hash_state is not None and int(target.hash_state.err)
                 or any(int(state.err) for state in target.c2.values())):

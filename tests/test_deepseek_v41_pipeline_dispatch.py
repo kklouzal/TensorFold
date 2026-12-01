@@ -259,12 +259,51 @@ def test_unscored_wire_detects_a_foreign_absolute_frontier_before_forward(open_c
         owner.close()
 
 
-@pytest.mark.parametrize("operation", ["attach", "step", "append_prompt"])
+def test_lattice_status_reads_only_the_first_forward_and_possible_writer_frames(open_cohort):
+    threshold = dispatch.MIN_TOKENS
+    owners, ranks, calls, followers, errors = open_cohort(1, 8)
+    checked = [[] for _ in ranks]
+    for (_, target), rank_calls, lengths in zip(ranks, calls, checked, strict=True):
+        def check(history=rank_calls, observed=lengths):
+            observed.append(history[-1].last - history[-1].first + 1)
+
+        target.lattice.check = check
+    leader = owners[0]
+    handle = leader.attach(0, 3 * threshold + 4)
+    leader.append_prompt(handle, (4,) * (threshold - 1))
+    leader.append_prompt(handle, (5,) * (threshold - 1))
+    choice, = leader.step((dispatch.PipelineInput(handle, (6,) * threshold),))
+    following, = leader.step((dispatch.PipelineInput(handle, (choice.token,)),))
+    leader.step((dispatch.PipelineInput(handle, (following.token,)),))
+    assert checked == [[threshold - 1, threshold]] * 8
+    leader.detach(handle)
+    leader.stop()
+    for thread in followers:
+        thread.join(5)
+        assert not thread.is_alive()
+    for owner in owners:
+        owner.close()
+    assert not errors
+
+
+@pytest.mark.parametrize("operation", ["attach", "step", "append_prompt", "lattice-first", "lattice-prefill"])
 def test_failed_remote_operation_prevents_publication_and_reuse_until_retired(open_cohort, operation):
     owners, ranks, _, followers, errors = open_cohort(2, 3, fail_rank=7 if operation == "attach" else None,
                                                     timeout_s=1)
     leader = owners[0]
-    if operation != "attach":
+    if operation.startswith("lattice-"):
+        threshold = dispatch.MIN_TOKENS
+        handle = leader.attach(0, threshold + 3)
+        if operation == "lattice-prefill":
+            leader.append_prompt(handle, (4,))
+
+        def lattice_failure():
+            raise RuntimeError("deliberate rank-local lattice failure")
+
+        ranks[7][1].lattice.check = lattice_failure
+        with pytest.raises(TimeoutError):
+            leader.append_prompt(handle, (5,) * (threshold if operation == "lattice-prefill" else 1))
+    elif operation != "attach":
         handle = leader.attach(0, 65)
         ranks[7][1].rotor_cache = SimpleNamespace(status=[1])
         with pytest.raises(TimeoutError):
@@ -283,8 +322,10 @@ def test_failed_remote_operation_prevents_publication_and_reuse_until_retired(op
     for thread in followers:
         thread.join(5)
         assert not thread.is_alive()
-    expected = ("deliberate rank-local reset failure" if operation == "attach"
-                else "DeepSeek PP2 target reported invalid device state")
+    expected = {"attach": "deliberate rank-local reset failure",
+                "lattice-first": "deliberate rank-local lattice failure",
+                "lattice-prefill": "deliberate rank-local lattice failure"}.get(
+                    operation, "DeepSeek PP2 target reported invalid device state")
     assert str(errors[7]) == expected
     for owner, (world, target) in zip(owners, ranks, strict=True):
         world.retired = True
