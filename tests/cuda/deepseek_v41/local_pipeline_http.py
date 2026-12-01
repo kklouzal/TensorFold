@@ -260,6 +260,8 @@ def serve_rank(args, target, service, engine, windows):
                                                     if args.unsorted_unfiltered_sampling else {}),
                                                  **({"output_credit_diagnostic": args.output_credit_diagnostic}
                                                     if args.output_credit_diagnostic is not None else {}),
+                                                 **({"decode_stage_profile": args.decode_stage_profile}
+                                                    if args.decode_stage_profile is not None else {}),
                                                  "lifetime_s": args.lifetime_s})
         serve(app, _HOST, args.http_port, server=server)
     except BaseException as error:
@@ -475,12 +477,17 @@ def worker(rank, args, fence, namespace):
                                         unsorted_unfiltered_sampling=args.unsorted_unfiltered_sampling)
             owners["dispatch"] = dispatch
             fence.wait()  # A listener cannot publish readiness while another rank is loading the model.
-            teacher = None
+            teacher = profiler = None
             if args.teacher_corpus is not None:
                 from local_pipeline_fifo_teacher import FifoTeacher
 
                 teacher = FifoTeacher(dispatch, args.teacher_documents, mode=args.teacher_mode)
-            with teacher.install(safe_to_restore=partial(can_abort, service)) if teacher is not None else nullcontext():
+            if args.decode_stage_profile is not None:
+                from local_pipeline_http_profile import HttpStageProfile
+
+                profiler = HttpStageProfile(rank, target, dispatch, world, max_width=args.decode_stage_profile)
+            private = teacher if teacher is not None else profiler
+            with private.install(safe_to_restore=partial(can_abort, service)) if private is not None else nullcontext():
                 if rank == 0:
                     config = read_config(args.model)
                     eos = resolve_eos(args.model, config.get("eos_token_id"), vocab_size=actor.VOCAB)
@@ -491,6 +498,8 @@ def worker(rank, args, fence, namespace):
                                     unsorted_unfiltered_sampling=args.unsorted_unfiltered_sampling,
                                     output_credit_diagnostic=args.output_credit_diagnostic)
                     if teacher is None:
+                        if profiler is not None:
+                            profiler.bind_scheduler(engine.scheduler, engine.output_credit_trace)
                         serve_rank(args, target, service, engine, capacities)
                         if args.output_credit_diagnostic is not None:
                             report["output_credit_sha256"] = service["output_credit_sha256"]
@@ -500,6 +509,8 @@ def worker(rank, args, fence, namespace):
                     dispatch.follow(wait_idle=True)
             if teacher is not None:
                 report["fifo_teacher"] = teacher.receipt()
+            if profiler is not None:
+                report["decode_stage_profile"] = profiler.receipt()
             if target.pool.owned or len(target.pool.free) != target.pool.pages:
                 raise RuntimeError("DeepSeek PP2 HTTP STOP left owned pages")
             dispatch.close()
@@ -572,6 +583,8 @@ def main():
                                     help="skip sorting for fixed-policy rows on the reviewed host runtime")
     parser.add_argument("--output-credit-diagnostic", type=int, choices=(1, 2),
                         help="trace decode widths and mailbox credit with the selected token capacity")
+    parser.add_argument("--decode-stage-profile", type=int, choices=(8, 16),
+                        help="private bounded stage profile for an isolated sampled 8K cohort at the offered width")
     parser.add_argument("--teacher-corpus", type=Path, help="private frozen teacher token fixture for local FIFO scoring")
     parser.add_argument("--teacher-width", type=int, choices=(1, 2, 4, 8, 12, 16))
     parser.add_argument("--teacher-mode", choices=("greedy", "sampled"))
@@ -583,6 +596,12 @@ def main():
         windows = funding(args.context, args.slots, args.full_windows)
     except ValueError as error:
         parser.error(str(error))
+    if args.decode_stage_profile is not None:
+        if (args.decode_stage_profile > args.slots or args.teacher_corpus is not None or args.leader_only_sampling
+                or args.output_credit_diagnostic not in (None, 1)
+                or args.ordered_unfiltered_sampling == args.unsorted_unfiltered_sampling):
+            parser.error("the decode stage profile requires one sampler selector, all-gather and standard output credit")
+        args.output_credit_diagnostic = 1
     if args.teacher_corpus is not None:
         if (args.teacher_width is None or args.teacher_width > args.slots or args.teacher_mode is None
                 or args.leader_only_sampling or args.output_credit_diagnostic is not None or args.http_port is not None
@@ -609,6 +628,7 @@ def main():
                 **({"unsorted_unfiltered_sampling": True} if args.unsorted_unfiltered_sampling else {}),
                 **({"output_credit_diagnostic": args.output_credit_diagnostic}
                    if args.output_credit_diagnostic is not None else {}),
+                **({"decode_stage_profile": args.decode_stage_profile} if args.decode_stage_profile is not None else {}),
                 "lanes": [{"key": lane.key, "prompt_sha256": batch.token_digest(lane.ids)} for lane in lanes]}
     if args.teacher_corpus is not None:
         del manifest["max_http_connections"]
@@ -682,6 +702,15 @@ def main():
                 or any("output_credit_sha256" in record for record in records[1:])):
             raise RuntimeError("PP2 output credit receipt changed or has the wrong owner")
         verdict["output_credit_sha256"] = credit_sha
+    if args.decode_stage_profile is not None:
+        from local_pipeline_http_profile import validate_stage_profiles
+
+        summary = validate_stage_profiles([record["decode_stage_profile"] for record in records],
+                                          args.decode_stage_profile)
+        if summary["selector"] != ("sort-free" if args.unsorted_unfiltered_sampling else "ordered"):
+            raise RuntimeError("all-rank stage profile selector differs from its requested actor role")
+        verdict["decode_stage_profile"] = {"summary": summary, "diagnostic_only": True,
+                                           "release_selection_allowed": False}
     batch.publish(args.out / "verdict.json", verdict)
 
 

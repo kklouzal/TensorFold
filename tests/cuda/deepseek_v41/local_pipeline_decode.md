@@ -107,3 +107,22 @@ quality evaluator. The verdict records observed decode widths. A concurrent
 offer alone supplies no evidence of concurrent execution. The instrumented
 witness uses local callback delivery. The HTTP stream, timing, and release
 qualification retain their separate benchmark evidence.
+
+## Private HTTP stage profile
+
+Use fresh actor processes with the same fitted window, model, image, and physical
+GPU roster as the sampler benchmark. Add `--decode-stage-profile 8` or
+`--decode-stage-profile 16` and select exactly one of the ordered or sort-free
+unfiltered samplers. Serve a single cold 8,192-token, 512-output sampled cohort
+at that offered width with temperature 1, top-p 1, no top-k cutoff, and no
+minimum probability cutoff. Keep all-gather and the standard one-token output
+mailbox in both visits. The profile and FIFO teacher modes use separate visits.
+
+The profile records bounded rank-local intervals and checks actual decode widths.
+Compare stages on common observed widths. Receiver stream time includes waiting
+for the upstream stage. Interpret CUDA events on each rank in its local clock
+domain and report nested spans separately. The rank-zero record ties each
+sampled native step to its output credit and successful command acknowledgment.
+The exchange interval includes dispatch. Its tail after dispatch shows the
+remaining host time through acknowledgment.
+Use the separate uninstrumented benchmark for throughput and latency claims.
