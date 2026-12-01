@@ -1633,8 +1633,10 @@ pairs.
 On the eight-V100 DeepSeek RotorQuant Q4 service, time C1, C2, C4, C8, C12,
 and C16 in both greedy and sampled modes. Use cold, unique 8,192-token rendered
 prompts, 512 output tokens, synchronous arrivals, and thinking off. Greedy uses
-temperature 0. Sampled uses temperature 1, top-p 1, and a deterministic seed
-for each request. Qualify and tune production throughput through C16.
+temperature 0. Launch each comparison server with `--temperature 1.0 --top-p 1.0`
+for sampled requests, which use a deterministic seed and inherit the server's
+sampling settings. C16 is the highest timed concurrency, and 8,192 tokens is
+the sole prompt length for production throughput qualification and tuning.
 
 Prepare the prompt plan in the serving image against the exact served tokenizer.
 Use the same plan, corpus, and number of repetitions for each independent visit.

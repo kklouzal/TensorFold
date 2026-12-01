@@ -57,6 +57,9 @@ defines how performance (the whole serving matrix, server sessions as the unit),
 output quality (teacher-forced NLL with a predeclared margin) and correctness are
 tested and what counts as superior, a regression or uncertain.
 
+For DeepSeek V4.1 RotorQuant Q4 on eight V100s, use the
+[8K production matrix through C16](docs/benchmarking.md#deepseek-v41-production-matrix).
+
 Use the backend's actual supported environment: Apple Silicon for MLX, or the
 pinned native Linux ARM64/AMD64 container for CUDA. The project requires CPython
 3.15 (3.15.2 is the supported runtime); each deployment guide names its container's

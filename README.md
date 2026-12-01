@@ -103,9 +103,9 @@ C8, and C16, with cold 8,192-token prompts and 512-token replies.
 See the [verified 16-lane W8 profile](docs/recipes/deepseek-v41-v100.md#verified-16-lane-w8-profile)
 for the source, runtime, confidence intervals, and validation scope. The
 [measurement archive](docs/fork-reference.md#measured-performance-and-tested-hardware)
-covers other hardware and historical deployments. Use the
-[DeepSeek production matrix](docs/benchmarking.md#deepseek-v41-production-matrix) and
-[testing methodology](docs/testing-methodology.md) to reproduce a comparison.
+covers other hardware and historical deployments. New
+[DeepSeek production comparisons](docs/benchmarking.md#deepseek-v41-production-matrix)
+use 8,192-token prompts at C1, C2, C4, C8, C12, and C16 in greedy and sampled modes.
 
 ## Development governance and repository status
 

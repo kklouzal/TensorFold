@@ -422,8 +422,9 @@ Record CUDA driver free bytes and allocator allocated and reserved bytes
 on all eight ranks through startup, old-graph retirement, bank transfer,
 capture and recapture. Verify the actual KV pool and worst-rank memory
 during late 128K prefill overlapping decode and during full scoring.
-Keep the prompt reserve separate. Recheck paired perplexity and serving
-across C1, C8, C16 and C32 at 4K and 16K before selecting a new allowance.
+Keep the prompt reserve separate. Before selecting a new allowance, recheck
+paired teacher-forced perplexity and measure throughput on the
+[8K production matrix through C16](../benchmarking.md#deepseek-v41-production-matrix).
 
 ## Routed expert placement
 
