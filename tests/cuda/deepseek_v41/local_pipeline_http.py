@@ -231,6 +231,13 @@ def startup_summary(out, context, windows):
     return summary
 
 
+def publish_output_credit(args, service, engine):
+    if engine.output_credit_trace is not None:
+        receipt = args.out / "output-credit.json"
+        batch.publish(receipt, engine.output_credit_trace.receipt())
+        service["output_credit_sha256"] = actor.digest(receipt)
+
+
 def serve_rank(args, target, service, engine, windows):
     from tensorfold.cli import _close_serving
     from tensorfold.cuda.server import Server, make_handler, serve
@@ -271,15 +278,12 @@ def serve_rank(args, target, service, engine, windows):
         _close_serving(owned, primary)
     if not engine.decoder.stopped or engine.decoder.live() or not server.handlers_drained:
         raise RuntimeError("DeepSeek PP2 HTTP did not drain the handler and scheduler scopes before STOP")
-    if engine.output_credit_trace is not None:
-        receipt = args.out / "output-credit.json"
-        batch.publish(receipt, engine.output_credit_trace.receipt())
-        service["output_credit_sha256"] = actor.digest(receipt)
+    publish_output_credit(args, service, engine)
     service["stopped"] = True
 
 
 def run_teacher_rank(args, service, engine, windows):
-    """Drive the serving scheduler and its one-token mailboxes without an HTTP listener."""
+    """Drive the serving scheduler and its output mailboxes without an HTTP listener."""
     from local_pipeline_fifo_teacher import teacher_seed
     from tensorfold.cli import _close_serving
     from tensorfold.engine.exact_sampling import Sampling
@@ -320,6 +324,7 @@ def run_teacher_rank(args, service, engine, windows):
             _close_serving(owned, primary)
     if not engine.decoder.stopped or engine.decoder.live() or engine.scheduler.pending_requests != 0:
         raise RuntimeError("PP2 teacher mode did not retire its FIFO scheduler and page grants")
+    publish_output_credit(args, service, engine)
     service["teacher_stopped"] = True
     return requests
 
@@ -334,6 +339,9 @@ def check_teacher_records(args, records):
                   "phase_counts": list(PHASE_COUNTS), "documents": list(documents),
                   "selector": {"leader_only": False, "ordered_unfiltered": args.ordered_unfiltered_sampling,
                                "unsorted_unfiltered": args.unsorted_unfiltered_sampling}}
+    teacher_credit = getattr(args, "teacher_output_credit", None)
+    if teacher_credit is not None:
+        identities["output_credit_tokens"] = teacher_credit
     common = ("step_sequence", "command_sha256", "frame_sha256", "width", "input_rows", "forced")
     for rank, receipt in enumerate(receipts):
         if (receipt["rank"] != rank or any(receipt[key] != value for key, value in identities.items())
@@ -417,10 +425,11 @@ def check_teacher_records(args, records):
                 or (stats["committed_output_tokens"], stats["rounds"]) != (count, count - 1)
                 or any(mailbox[key] != count for key in ("maximum_token_ids", "published_token_ids",
                                                          "consumer_dequeued_token_ids"))
-                or mailbox["production_capacity_tokens"] != 1
+                or mailbox["production_capacity_tokens"] != min(count, teacher_credit or 1)
                 or any(mailbox[key] for key in ("queued_token_ids", "queued_chunks", "callback_inflight_tokens",
                                                  "progress_cells", "reserved_production_tokens", "terminal_cells"))):
-            raise ValueError("PP2 FIFO teacher did not retire the exact one-token mailbox delivery")
+            label = "one-token" if teacher_credit is None else "configured"
+            raise ValueError(f"PP2 FIFO teacher did not retire the exact {label} mailbox delivery")
     if not widths or (args.teacher_width > 1 and max(widths) <= 1):
         raise ValueError("the offered teacher workload did not exercise a concurrent native decode frame")
     return list(scores.values()), dict(sorted(widths.items()))
@@ -463,6 +472,41 @@ def check_teacher_selector_parity(args, records):
             "token_exact": sum(tally["token_exact"] for tally in by_width.values()),
             "token_and_score_exact": sum(tally["token_and_score_exact"] for tally in by_width.values()),
             "by_frame_width": dict(sorted(by_width.items())), "first_difference": first_difference}
+
+
+def check_teacher_output_credit(receipt, capacity, widths):
+    """Bind acknowledged native credit geometry to the teacher's replayed decode frames."""
+    histograms = []
+    for field in ("credit_plans", "acknowledged_decode_steps"):
+        counts = {}
+        for row in receipt[field]:
+            live, granted, blocked, count = (row[k] for k in
+                                             ("live_decode", "granted_decode", "output_blocked_decode", "count"))
+            shape = (live, granted, blocked)
+            if (any(type(value) is not int for value in (*shape, count)) or not 1 <= live <= 8
+                    or not 0 <= granted <= live or not 0 <= blocked <= live - granted
+                    or count <= 0 or shape in counts):
+                raise ValueError("PP2 teacher credit receipt has invalid scheduler geometry")
+            counts[shape] = count
+        histograms.append(counts)
+    plans, acknowledged = histograms
+    observed = Counter()
+    for (_, granted, _), count in acknowledged.items():
+        observed[granted] += count
+    rounds = sum(width * count for width, count in observed.items())
+    no_runnable = receipt["no_runnable_plans"]
+    if (type(capacity) is not int or capacity not in (1, 2) or type(receipt["output_capacity_tokens"]) is not int
+            or receipt["output_capacity_tokens"] != capacity
+            or acknowledged != {shape: count for shape, count in plans.items() if shape[1]}
+            or observed != widths or type(receipt["acknowledged_decode_tokens"]) is not int
+            or receipt["acknowledged_decode_tokens"] != rounds
+            or type(no_runnable) is not int
+            or not 0 <= no_runnable <= sum(count for (_, granted, _), count in plans.items() if not granted)):
+        raise ValueError("PP2 teacher credit receipt does not match the acknowledged native FIFO decode frames")
+    return {"output_credit_tokens": capacity, "acknowledged_decode_rows": rounds,
+            "decode_frames_by_width": dict(sorted(observed.items())),
+            "output_blocked_lane_observations": sum(blocked * count for (_, _, blocked), count in plans.items()),
+            "no_runnable_plans": no_runnable}
 
 
 def can_abort(service):
@@ -541,14 +585,16 @@ def worker(rank, args, fence, namespace):
                         if profiler is not None:
                             profiler.bind_scheduler(engine.scheduler, engine.output_credit_trace)
                         serve_rank(args, target, service, engine, capacities)
-                        if args.output_credit_diagnostic is not None:
-                            report["output_credit_sha256"] = service["output_credit_sha256"]
                     else:
                         report["teacher_delivery"] = run_teacher_rank(args, service, engine, capacities)
+                    if args.output_credit_diagnostic is not None:
+                        report["output_credit_sha256"] = service["output_credit_sha256"]
                 else:
                     dispatch.follow(wait_idle=True)
             if teacher is not None:
                 report["fifo_teacher"] = teacher.receipt()
+                if args.teacher_output_credit is not None:
+                    report["fifo_teacher"]["output_credit_tokens"] = args.teacher_output_credit
             if profiler is not None:
                 report["decode_stage_profile"] = profiler.receipt()
             if target.pool.owned or len(target.pool.free) != target.pool.pages:
@@ -630,6 +676,8 @@ def main():
     parser.add_argument("--teacher-mode", choices=("greedy", "sampled"))
     parser.add_argument("--teacher-selector-parity", action="store_true",
                         help="compare both unfiltered selectors on identical sampled teacher FP32 logits")
+    parser.add_argument("--teacher-output-credit", type=int, choices=(1, 2),
+                        help="trace one or two output credits during ordered sampled C8 teacher scoring")
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args()
     if not 0 < args.lifetime_s <= _MAX_LIFETIME_S:
@@ -651,11 +699,17 @@ def main():
             parser.error("local FIFO teacher scoring requires width, mode, and one sampler selector with all-gather")
         if args.teacher_selector_parity and args.teacher_mode != "sampled":
             parser.error("the identical-row selector diagnostic requires sampled teacher mode")
+        if args.teacher_output_credit is not None:
+            if (args.teacher_mode != "sampled" or args.teacher_width != 8
+                    or not args.ordered_unfiltered_sampling or args.teacher_selector_parity):
+                parser.error("teacher output credit requires sampled C8 ordered FIFO scoring without selector parity")
+            args.output_credit_diagnostic = args.teacher_output_credit
         from local_pipeline_fifo_teacher import TOKENS_SHA256, frozen_documents
 
         args.teacher_documents = frozen_documents(args.teacher_corpus)
         teacher_sha256 = TOKENS_SHA256
-    elif args.teacher_width is not None or args.teacher_mode is not None or args.teacher_selector_parity:
+    elif (args.teacher_width is not None or args.teacher_mode is not None or args.teacher_selector_parity
+          or args.teacher_output_credit is not None):
         parser.error("teacher options require a frozen teacher corpus")
     # Authenticate the configured sampled cohort without issuing HTTP work.
     args.mode, args.concurrency, args.repeat = "sampled", args.slots, 0
@@ -681,6 +735,8 @@ def main():
                                     "cohort_width": args.teacher_width, "documents": len(args.teacher_documents)}
         if args.teacher_selector_parity:
             manifest["fifo_teacher"]["selector_parity"] = True
+        if args.teacher_output_credit is not None:
+            manifest["fifo_teacher"]["output_credit_tokens"] = args.teacher_output_credit
     if args.describe:
         print(json.dumps(manifest, sort_keys=True))
         return
@@ -731,16 +787,20 @@ def main():
             raise RuntimeError("PP2 FIFO teacher rank source or mapped runtime provenance changed")
         scores, widths = check_teacher_records(args, records)
         quality = args.out / "quality.json"
+        decode_mode = "fifo-teacher-selector-parity" if args.teacher_selector_parity else "fifo-teacher-forced"
+        credit_scope = {}
+        if args.teacher_output_credit is not None:
+            decode_mode = "fifo-teacher-output-credit"
+            credit_scope = {"output_credit_tokens": args.teacher_output_credit}
         batch.publish(quality, {"schema": "tensorfold.quality-run", "version": 1, "backend": "tensorfold",
                                 "label": "pp2-fifo-teacher", "top": TOP, "tokens_sha256": TOKENS_SHA256,
-                                "decode_mode": ("fifo-teacher-selector-parity" if args.teacher_selector_parity
-                                                else "fifo-teacher-forced"), "checkpoint": reference["checkpoint"],
+                                "decode_mode": decode_mode, "checkpoint": reference["checkpoint"], **credit_scope,
                                 "source_sha256": reference["source_sha256"], "native": native,
                                 "actor_sha256": verdict["witness_sha256"],
                                 "etp": args.etp, "context": args.context,
                                 "runs": [{"seconds": round(monotonic() - started, 3), "documents": scores}]})
         verdict["fifo_teacher"] = {"quality_sha256": actor.digest(quality), "phase_counts": list(PHASE_COUNTS),
-                                   "decode_frames_by_width": widths, "release_selection_allowed": False}
+                                   "decode_frames_by_width": widths, "release_selection_allowed": False, **credit_scope}
         if args.teacher_selector_parity:
             verdict["selector_parity"] = {"scope": "the same actual sampled FP32 rows and seed keys",
                                           "diagnostic_only": True, "release_selection_allowed": False,
@@ -748,11 +808,15 @@ def main():
     if args.output_credit_diagnostic is not None:
         credit = args.out / "output-credit.json"
         credit_sha = actor.digest(credit)
-        if (json.loads(credit.read_bytes())["output_capacity_tokens"] != args.output_credit_diagnostic
+        credit_receipt = json.loads(credit.read_bytes())
+        if (credit_receipt["output_capacity_tokens"] != args.output_credit_diagnostic
                 or records[0].get("output_credit_sha256") != credit_sha
                 or any("output_credit_sha256" in record for record in records[1:])):
             raise RuntimeError("PP2 output credit receipt changed or has the wrong owner")
         verdict["output_credit_sha256"] = credit_sha
+        if args.teacher_output_credit is not None:
+            verdict["fifo_teacher"]["output_credit"] = check_teacher_output_credit(
+                credit_receipt, args.teacher_output_credit, widths)
     if args.decode_stage_profile is not None:
         from local_pipeline_http_profile import validate_stage_profiles
 

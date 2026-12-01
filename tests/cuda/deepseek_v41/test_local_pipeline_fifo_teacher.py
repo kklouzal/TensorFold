@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import local_pipeline_fifo_teacher as teacher
-from local_pipeline_http import check_teacher_records, check_teacher_selector_parity
+from local_pipeline_http import check_teacher_output_credit, check_teacher_records, check_teacher_selector_parity
 
 
 class FifoTeacherReceipts(unittest.TestCase):
@@ -99,6 +99,41 @@ class FifoTeacherReceipts(unittest.TestCase):
         self.assertEqual(widths, {2: 1})
         self.assertEqual([[row["id"] for row in doc["prefill"]] for doc in scores], [[2, 3], [6, 7]])
         self.assertEqual([[row["id"] for row in doc["decode"]] for doc in scores], [[4], [8]])
+
+    @patch.object(teacher, "PHASE_COUNTS", (4, 2))
+    def test_explicit_credit_binds_all_ranks_and_retired_mailboxes(self):
+        for capacity in (1, 2):
+            with self.subTest(capacity=capacity):
+                args, records = self.records()
+                args.teacher_output_credit = capacity
+                for record in records:
+                    record["fifo_teacher"]["output_credit_tokens"] = capacity
+                for row in records[0]["teacher_delivery"]:
+                    row["stats"]["output_ownership"]["production_capacity_tokens"] = capacity
+                self.assertEqual(check_teacher_records(args, records)[1], {2: 1})
+                corrupt = deepcopy(records)
+                corrupt[5]["fifo_teacher"]["output_credit_tokens"] = 3 - capacity
+                with self.assertRaisesRegex(ValueError, "corpus identity changed"):
+                    check_teacher_records(args, corrupt)
+                records[0]["teacher_delivery"][0]["stats"]["output_ownership"]["production_capacity_tokens"] = 3 - capacity
+                with self.assertRaisesRegex(ValueError, "configured mailbox"):
+                    check_teacher_records(args, records)
+
+    def test_teacher_credit_steps_match_replayed_native_widths(self):
+        step = {"live_decode": 2, "granted_decode": 2, "output_blocked_decode": 0, "count": 1}
+        waiting = {"live_decode": 2, "granted_decode": 0, "output_blocked_decode": 2, "count": 1}
+        receipt = {"output_capacity_tokens": 2, "acknowledged_decode_steps": [step.copy()],
+                   "credit_plans": [step, waiting], "acknowledged_decode_tokens": 2, "no_runnable_plans": 1}
+        self.assertEqual(check_teacher_output_credit(receipt, 2, {2: 1}), {
+            "output_credit_tokens": 2, "acknowledged_decode_rows": 2, "decode_frames_by_width": {2: 1},
+            "output_blocked_lane_observations": 2, "no_runnable_plans": 1})
+        with self.assertRaisesRegex(ValueError, "acknowledged native FIFO"):
+            check_teacher_output_credit(receipt, 2, {1: 2})
+        with self.assertRaisesRegex(ValueError, "acknowledged native FIFO"):
+            check_teacher_output_credit(receipt, 1, {2: 1})
+        receipt["acknowledged_decode_steps"][0]["count"] = 2
+        with self.assertRaisesRegex(ValueError, "acknowledged native FIFO"):
+            check_teacher_output_credit(receipt, 2, {2: 1})
 
     @patch.object(teacher, "PHASE_COUNTS", (4, 2))
     def test_wrong_frame_ack_raw_bits_or_mailbox_is_rejected(self):

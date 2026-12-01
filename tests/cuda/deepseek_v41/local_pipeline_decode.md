@@ -117,6 +117,16 @@ Its instrumented quality export has a separate decoding mode. The extra
 selection work can change live batch timing, so use the ordinary FIFO trials
 for the live quality decision.
 
+To compare output credit while holding the sampler fixed, use independent
+ordered sampled C8 visits with `--teacher-output-credit 1` and
+`--teacher-output-credit 2`. Both use the actual scheduler's per-sequence
+mailboxes and the same forced continuation. The verdict reconciles native
+credit plans and acknowledgments with the scored decode frame widths and
+terminal mailbox ownership. The shared `fifo-teacher-output-credit` decoding
+mode permits a paired quality comparison between these two visits. Keep
+HTTP delivery and performance measurements in their own trials. This option
+requires the ordinary ordered selector and excludes `--teacher-selector-parity`.
+
 ## Private HTTP stage profile
 
 Use fresh actor processes with the same fitted window, model, image, and physical
