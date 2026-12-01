@@ -76,6 +76,7 @@ MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES
 SHARED_DRAFT_GRAPH_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_GRAPH_ALLOWANCE_MIB"
 SHARED_DRAFT_GRAPH_MIB = 552
 ETP4_LATTICE_ENV = "TENSORFOLD_DS41_EXPERIMENT_ETP4_LATTICE"
+W4_TRIM_DRAFT_CAPTURES_ENV = "TENSORFOLD_DS41_EXPERIMENT_W4_TRIM_DRAFT_CAPTURES"
 
 
 def _shared_etp4_lattice(value, *, serve, etp, full_windows):
@@ -197,9 +198,6 @@ class DS41Engine:
         # The container may also serve the native codec. Its execution must
         # skip the experiments scoped to the compact RotorQuant profile.
         rotorquant = kv_dtype == ROTOR_KV_DTYPE
-        draft_bypass_width = _experiment_draft_bypass_width() if rank == 0 else None
-        if draft_bypass_width is not None and (not serve or not rotorquant or draft_root is None):
-            raise ValueError("experimental DeepSeek DSpark draft bypass requires RotorQuant Q4 CUDA serving with DSpark")
         w576_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_W576_FP32") == "1"
         sp_fp32 = rotorquant and os.environ.get("TENSORFOLD_DS41_EXPERIMENT_SP_FP32") == "1"
         if no_expert_balance and (expert_placement is not None or expert_balance_state is not None):
@@ -224,7 +222,7 @@ class DS41Engine:
                        w576_fp32=w576_fp32, sp_fp32=sp_fp32, full_windows_auto=full_windows_auto,
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
-                       kv_persist_max_bytes=kv_persist_max_bytes, draft_bypass_width=draft_bypass_width)
+                       kv_persist_max_bytes=kv_persist_max_bytes)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -243,7 +241,7 @@ class DS41Engine:
                     vision_offload, yarn_factor, kv_dtype, expert_tensor_parallel_size, expert_placement,
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
-                    kv_persist_dir, kv_persist_max_bytes, draft_bypass_width, startup):
+                    kv_persist_dir, kv_persist_max_bytes, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
@@ -303,6 +301,23 @@ class DS41Engine:
                                                   full_windows=full_windows_auto)
         except ValueError as error:
             lattice_error = error
+        draft_bypass_width = capture_width = capture_error = None
+        try:
+            if rank == 0:
+                draft_bypass_width = _experiment_draft_bypass_width()
+                if draft_bypass_width is not None and (not serve or not rotorquant or draft_root is None):
+                    raise ValueError("experimental DeepSeek DSpark draft bypass requires RotorQuant Q4 CUDA serving with DSpark")
+            trim = os.environ.get(W4_TRIM_DRAFT_CAPTURES_ENV)
+            if trim is not None:
+                if (trim != "1" or slots != 16 or shared_allowance != (SHARED_DRAFT_GRAPH_MIB << 20)
+                        or (rank == 0 and draft_bypass_width != 4)):
+                    raise ValueError("experimental W4 verifier capture trimming requires value 1, W4 bypass, "
+                                     "16 lanes and the 552 MiB shared verifier")
+                # Admission occurs between rounds. Both streams and finishing
+                # prompts count toward the W4 bypass, so only widths 1–3 verify.
+                capture_width = 3
+        except ValueError as error:
+            capture_error = error
         self.rank, self.world = rank, tp
         self.vocab = g.vocab
         self.max_tokens = max_tokens
@@ -329,16 +344,18 @@ class DS41Engine:
                     | (int(vision) << 6))
             shared_vote = -1 if shared_error is not None else shared_allowance or 0
             lattice_vote = -1 if lattice_error is not None else int(shared_lattice)
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0, shared_vote, lattice_vote]
+            capture_vote = -1 if capture_error is not None else capture_width or 0
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
+                        capture_vote, shared_vote, lattice_vote]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError(
                     "DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                    "ETP degree, expert placement, experimental math, shared verifier funding and lattice banks"
-                ) from (shared_error or lattice_error)
-            if error := shared_error or lattice_error:
+                    "ETP degree, expert placement, experimental math, verifier capture and funding, and lattice banks"
+                ) from (shared_error or lattice_error or capture_error)
+            if error := shared_error or lattice_error or capture_error:
                 raise error
             del local, agreed
         self.coll = Collectives(self.comm)
@@ -731,6 +748,8 @@ class DS41Engine:
                 torch.cuda.empty_cache()
                 before = torch.cuda.mem_get_info()[0]
                 share = {"shared_pool": True} if shared_allowance is not None else {}
+                if capture_width is not None:
+                    share["capture_width"] = capture_width
                 self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes, **share)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
@@ -739,6 +758,8 @@ class DS41Engine:
                 self._capture_draft_graphs(prompt_reserve, before=before, state=state)
                 if shared_allowance is not None:
                     note[0] = f"{self.draft_graph_measured_bytes} graph bytes"
+            if capture_width is not None and rank == 0:
+                print(f"[tensorfold] DeepSeek-V4.1 SM70: W4 verifier captures widths 1–{capture_width}", flush=True)
             self.depth = self._draft_verify.depth
         if expert_balance_live:
             from .expert_live import LiveExpertPlacement
@@ -1186,7 +1207,7 @@ class DS41Engine:
         verifier = getattr(self, "_draft_verify", None)
         width = 3 if op == OP_DRAFT_VERIFY_BATCH else 2
         verify = op == OP_DRAFT_VERIFY_BATCH
-        if (verifier is None or not 1 <= count <= verifier.bucket or sequence < 0
+        if (verifier is None or not 1 <= count <= verifier.verify_bucket or sequence < 0
                 or (not (0 <= c < (1 << count) and 0 <= d < (1 << count) and not c & d) if verify
                     else c != 0 or d != 0)
                 or len(ids) != count * width + (WORDS * d.bit_count() if verify else 0)):

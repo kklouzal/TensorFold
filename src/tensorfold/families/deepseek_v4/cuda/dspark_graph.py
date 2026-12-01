@@ -250,7 +250,8 @@ class FixedVerifyOwner:
     state. A failed CUDA submission poisons the cohort.
     """
 
-    def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = (), shared_pool: bool = False):
+    def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = (), shared_pool: bool = False,
+                 capture_width: int | None = None):
         if type(shared_pool) is not bool:
             raise ValueError("DSpark verifier graph pool policy must be explicit")
         self.shared_pool = shared_pool
@@ -264,6 +265,13 @@ class FixedVerifyOwner:
                                 or s.index_context != shape.index_context for s in narrower)):
             raise ValueError("DSpark catalogue requires consecutive widths and shared device state")
         self.bucket, self.head = shape.bucket, shape.head
+        if capture_width is not None and (not narrower or type(capture_width) is not int
+                                          or not 1 <= capture_width < self.bucket):
+            raise ValueError("DSpark capture limit requires a proper prefix of consecutive verifier widths")
+        self.verify_bucket = self.bucket if capture_width is None else capture_width
+        # The width ceiling restricts replay and recapture while the original
+        # shape still owns the full-width commit buffers and ABI.
+        self._capture_shapes = self.shapes if capture_width is None else self.shapes[:capture_width]
         self.depth = max(s.depth for s in self.shapes)        # the deepest vector: draft room and context checks
         self.next_sequence = 0
         self.pending: tuple[int, tuple[int, ...]] | None = None
@@ -286,13 +294,13 @@ class FixedVerifyOwner:
         """Release drained captures while retaining per-slot draft context."""
         if self.pending is not None:
             raise RuntimeError("cannot release DSpark graphs with a pending verification")
-        for shape in self.shapes:
+        for shape in self._capture_shapes:
             shape.graph = shape._graph_out = None
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
         pool = torch.cuda.graph_pool_handle() if self.shared_pool else None
-        for shape in self.shapes:
+        for shape in self._capture_shapes:
             # Only the verifier widths share this pool. Their outputs are
             # borrowed until settlement, before any other width can replay.
             shape.capture(torch.cuda.graph_pool_handle() if pool is None else pool, stream)
@@ -302,10 +310,12 @@ class FixedVerifyOwner:
         """Submit one vector with outputs borrowed only until it settles."""
         count = len(entries)
         if (self.pending is not None or type(sequence) is not int or sequence != self.next_sequence
-                or not 1 <= count <= self.bucket
+                or not 1 <= count <= self.verify_bucket
                 or any(type(entry) is not VerifyEntry or entry.pending is not None for entry in entries)):
             raise ValueError("invalid fixed DSpark verify sequence or owner count")
         shape = self._shape_for(count)
+        if self.verify_bucket != self.bucket and shape.graph is None:
+            raise RuntimeError("limited DSpark verifier width has no captured graph")
         output = shape.run(entries)
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self._pending_rows = shape.rows

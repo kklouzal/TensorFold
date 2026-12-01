@@ -740,6 +740,15 @@ records the shared bank payload bytes on each rank. This setting can be tested
 with either W8 verifier budget. Joint fit, throughput and native pressure
 are pending.
 
+For the private W4 capture trial, set
+`TENSORFOLD_DS41_EXPERIMENT_W4_TRIM_DRAFT_CAPTURES=1` on all ranks alongside
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=4` and the 552 MiB shared
+verifier allowance. The trial targets the 16-lane adaptive ETP4 native-1M
+configuration. It captures widths 1–3 on startup and recapture and keeps
+the five-width statistics and commit buffers. The fitted graph and prompt
+allowances stay fixed for this trial. Shared expert banks can be measured
+independently. Native memory, timing and correctness checks are pending.
+
 A combined timing run requires independently qualified constituent
 profiles, low→high→low transitions in both decoding modes, exact
 capacity and paired quality receipts, and separate live recapture and

@@ -40,15 +40,17 @@ def test_shared_verifier_16_lane_trial_accepts_only_parity_and_resized_budgets()
         _shared_draft_graph_allowance("551", **profile)
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_verifier_capture_keeps_ordinary_pool_separate_and_recaptures_fresh(monkeypatch, shared):
+@pytest.mark.parametrize(("shared", "capture_width"), [(False, None), (True, None), (True, 3)])
+def test_verifier_capture_keeps_ordinary_pool_separate_and_recaptures_fresh(monkeypatch, shared, capture_width):
     shape_events = []
+    replayed, committed = [], []
     spec = SimpleNamespace(commit=lambda *_: None)
     head = object()
 
     def make(w, depth):
-        shape = SimpleNamespace(bucket=w, depth=depth, spec=spec, head=head, index_context=1_048_576, scratch=2,
-                                target=SimpleNamespace(device="cpu"), graph=None, _graph_out=None)
+        shape = SimpleNamespace(bucket=w, depth=depth, rows=depth + 1, spec=spec, head=head,
+                                index_context=1_048_576, scratch=7, target=SimpleNamespace(device="cpu"),
+                                graph=None, _graph_out=None)
 
         def capture(pool, stream):
             assert shape.graph is None and shape._graph_out is None
@@ -56,28 +58,54 @@ def test_verifier_capture_keeps_ordinary_pool_separate_and_recaptures_fresh(monk
             shape_events.append((shape.bucket, pool, stream))
 
         shape.capture = capture
+        shape.run = lambda entries: replayed.append((w, entries)) or shape._graph_out
+        shape.commit_checked = lambda slots, counts: committed.append((w, slots.tolist(), counts.tolist()))
         return shape
 
     monkeypatch.setattr(torch.cuda, "Stream", object)
     monkeypatch.setattr(torch.cuda, "graph_pool_handle", object)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     shapes = tuple(make(w, d) for w, d in enumerate((5, 4, 3, 2, 1), 1))
-    owner = FixedVerifyOwner(shapes[-1], narrower=shapes[:-1], shared_pool=shared)
+    owner = FixedVerifyOwner(shapes[-1], narrower=shapes[:-1], shared_pool=shared, capture_width=capture_width)
+    ceiling = 5 if capture_width is None else capture_width
+    expected = list(range(1, ceiling + 1))
+    assert (owner.bucket, owner.verify_bucket, owner.depth, owner.shapes) == (5, ceiling, 5, shapes)
+    entries = tuple(VerifyEntry(slot, 16, 3) for slot in range(4))
+    if capture_width is not None:
+        with pytest.raises(ValueError, match="proper prefix"):
+            FixedVerifyOwner(shapes[-1], capture_width=3)
+        with pytest.raises(ValueError, match="owner count"):
+            owner.verify_batch(0, entries)
+        with pytest.raises(RuntimeError, match="no captured graph"):
+            owner.verify_batch(0, entries[:3])
+        assert not replayed and owner.pending is None and owner.next_sequence == 0
     ordinary_pool = torch.cuda.graph_pool_handle()
     owner.capture()
     first = {pool for _, pool, _ in shape_events}
-    assert len(first) == (1 if shared else 5) and ordinary_pool not in first
-    assert [width for width, _, _ in shape_events] == [1, 2, 3, 4, 5]
+    assert len(first) == (1 if shared else ceiling) and ordinary_pool not in first
+    assert [width for width, _, _ in shape_events] == expected
     assert len({stream for _, _, stream in shape_events}) == 1
     owner.pending = (7, (0,))
     with pytest.raises(RuntimeError, match="pending verification"):
         owner.release_graphs()
     owner.pending = None
     owner.release_graphs()
+    if capture_width is not None:
+        with pytest.raises(RuntimeError, match="no captured graph"):
+            owner.verify_batch(0, entries[:3])
     shape_events.clear()
     owner.capture()
+    assert [width for width, _, _ in shape_events] == expected
     assert not first.intersection(pool for _, pool, _ in shape_events)
     assert [owner.depth_for(w) for w in range(1, 6)] == [5, 4, 3, 2, 1]
+    if capture_width is not None:
+        assert all(shape.graph is None and shape._graph_out is None for shape in shapes[3:])
+        with pytest.raises(ValueError, match="owner count"):
+            owner.verify_batch(0, entries)
+        assert owner.verify_batch(0, entries[:3]) is shapes[2]._graph_out
+        owner.commit_batch(0, ((0, 4), (1, 2), (2, 0)))
+        assert replayed == [(3, entries[:3])]
+        assert committed == [(5, [0, 1, 2, 7, 7], [4, 2, 0, -1, -1])]
 
 
 def owners(device):
@@ -456,7 +484,7 @@ def test_engine_waits_for_exact_followers_before_completing_vector_commit(monkey
         echoes.append(payload)
 
     class Verifier:
-        bucket = 3
+        bucket = verify_bucket = 3
         pending = None
 
         def __init__(self, rank):
@@ -526,8 +554,8 @@ def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
     def engine(rank):
         owner = DS41Engine.__new__(DS41Engine)
         owner.rank, owner.world, owner.part = rank, 8, None
-        owner._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, depth=3, depth_for=lambda _count: 3, pending=None,
-                                              verify_batch=verify)
+        owner._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, verify_bucket=3, depth=3,
+                                              depth_for=lambda _count: 3, pending=None, verify_batch=verify)
         owner.pipes = SimpleNamespace(send=frames.append)
         owner.coll = SimpleNamespace(gather=gather)
         return owner
@@ -1370,7 +1398,7 @@ def test_paused_prefill_disjointness_is_checked_before_vector_transport():
 
     engine = DS41Engine.__new__(DS41Engine)
     engine.part = (object(), object(), (4, 8))
-    engine._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, pending=None)
+    engine._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, verify_bucket=3, pending=None)
     engine.pipes = SimpleNamespace(send=lambda _frame: pytest.fail("overlapping verify reached followers"))
     assert engine._check_draft_vector(OP_DRAFT_VERIFY_BATCH, 0, 2, 0, 0, (3, 14, 5, 7, 9, 2)) == (
         engine._draft_verify, 3,
@@ -1387,7 +1415,7 @@ def test_paused_prefill_check_reads_entry_slots_not_sampling_words():
 
     engine = DS41Engine.__new__(DS41Engine)
     engine.part = (object(), object(), (0,))
-    engine._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, pending=None)
+    engine._draft_verify = SimpleNamespace(head=_RING_HEAD, bucket=3, verify_bucket=3, pending=None)
     sampling = SimpleNamespace(temperature=1.0, top_p=1.0, top_k=0, min_p=0.0, seed=12345, min_log=float("-inf"))
     words = row_words(sampling)
     assert len(words) == WORDS and 0 in words[::3]
@@ -1401,7 +1429,9 @@ def test_paused_prefill_check_reads_entry_slots_not_sampling_words():
 def test_engine_ordinary_announce_keeps_its_existing_wire(monkeypatch):
     import array
 
-    from tensorfold.families.deepseek_v4.cuda.engine import _HEAD, DS41Engine, OP_ATTACH, OP_DRAFT_VERIFY_BATCH
+    from tensorfold.families.deepseek_v4.cuda.engine import (
+        _HEAD, DS41Engine, OP_ATTACH, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH,
+    )
 
     engine = DS41Engine.__new__(DS41Engine)
     sent = []
@@ -1411,6 +1441,11 @@ def test_engine_ordinary_announce_keeps_its_existing_wire(monkeypatch):
     assert sent == [_HEAD.pack(OP_ATTACH, 2, 64, 0, 0) + array.array("i").tobytes()]
     with pytest.raises(ValueError, match="control frame"):
         engine.announce(OP_DRAFT_VERIFY_BATCH, 0, 1, ids=(0, 1, 2))
+    assert len(sent) == 1
+    engine._draft_verify = SimpleNamespace(bucket=5, verify_bucket=3, pending=None)
+    for operation, width in ((OP_DRAFT_VERIFY_BATCH, 3), (OP_DRAFT_COMMIT_BATCH, 2)):
+        with pytest.raises(ValueError, match="control frame"):
+            engine.announce(operation, 0, 4, ids=(0,) * (4 * width))
     assert len(sent) == 1
 
 

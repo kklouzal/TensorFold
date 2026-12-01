@@ -140,15 +140,22 @@ def test_etp4_shared_lattice_workspace_counts_backing_once():
             lattice.Workspace("meta", intermediate=width, shared_banks=True)
 
 
-@pytest.mark.parametrize("value,local_vote,peer_vote,outcome", [
-    ("shared", 1, 1, "accepted"),
-    (None, 0, 1, "ranks must agree"),
-    ("wide", -1, 0, "ranks must agree"),
-    ("wide", -1, -1, "stock or shared"),
+@pytest.mark.parametrize("option,value,local_vote,peer_vote,bypass,outcome", [
+    ("lattice", "shared", 1, 1, None, "accepted"),
+    ("lattice", None, 0, 1, None, "ranks must agree"),
+    ("lattice", "wide", -1, 0, None, "ranks must agree"),
+    ("lattice", "wide", -1, -1, None, "stock or shared"),
+    ("capture", "1", 3, 3, "4", "accepted"),
+    ("capture", "1", 3, 3, None, "accepted"),
+    ("capture", None, 0, 3, "4", "ranks must agree"),
+    ("capture", "wide", -1, -1, "4", "requires value 1"),
+    ("capture", "1", -1, 3, "8", "ranks must agree"),
+    ("capture", "1", -1, 3, "wide", "ranks must agree"),
 ])
-def test_deepseek_lattice_vote_preserves_verifier_funding(tmp_path, monkeypatch, value, local_vote, peer_vote, outcome):
+def test_deepseek_startup_vote_preserves_verifier_funding(
+        tmp_path, monkeypatch, option, value, local_vote, peer_vote, bypass, outcome):
     import torch
-    from tensorfold import checkpoint_metadata
+    from tensorfold import checkpoint_metadata, token_metadata
     from tensorfold.cuda import comm
     from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
     from tensorfold.families.deepseek_v4.cuda import collectives, engine, startup, weights
@@ -160,19 +167,25 @@ def test_deepseek_lattice_vote_preserves_verifier_funding(tmp_path, monkeypatch,
         raise StartupVoteAccepted
 
     seen = []
+    selector, column = ((engine.ETP4_LATTICE_ENV, -1) if option == "lattice"
+                        else (engine.W4_TRIM_DRAFT_CAPTURES_ENV, -3))
 
     def gather(local, received):
         seen.append(local.tolist())
         ranks = received.view(8, -1)
         ranks[:] = local
-        ranks[2, -1] = peer_vote
+        ranks[2, column] = peer_vote
 
-    if value is None:
-        monkeypatch.delenv(engine.ETP4_LATTICE_ENV, raising=False)
-    else:
-        monkeypatch.setenv(engine.ETP4_LATTICE_ENV, value)
+    for flag in (engine.ETP4_LATTICE_ENV, engine.W4_TRIM_DRAFT_CAPTURES_ENV,
+                 "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"):
+        monkeypatch.delenv(flag, raising=False)
+    if value is not None:
+        monkeypatch.setenv(selector, value)
+    if bypass is not None:
+        monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH", bypass)
     monkeypatch.setenv(engine.SHARED_DRAFT_GRAPH_ENV, "552")
     monkeypatch.setattr(checkpoint_metadata, "read_config", lambda _path: {})
+    monkeypatch.setattr(token_metadata, "resolve_eos", lambda *_args, **_kwargs: ())
     monkeypatch.setattr(weights.Geometry, "from_config", classmethod(lambda cls, _raw: cls()))
     monkeypatch.setattr(torch.cuda, "set_device", lambda _index: None)
     monkeypatch.setattr(torch.backends.cuda, "matmul", types.SimpleNamespace())
@@ -184,9 +197,10 @@ def test_deepseek_lattice_vote_preserves_verifier_funding(tmp_path, monkeypatch,
 
     expected = pytest.raises(StartupVoteAccepted) if outcome == "accepted" else pytest.raises(ValueError, match=outcome)
     with expected:
-        engine.DS41Engine(tmp_path, rank=1, tp=8, serve=True, parallel=16, no_expert_balance=True,
+        engine.DS41Engine(tmp_path, rank=0 if bypass is not None else 1, tp=8,
+                          serve=True, parallel=16, no_expert_balance=True,
                           kv_dtype=ROTOR_KV_DTYPE, kv_full_windows=1, draft_root=tmp_path)
-    assert len(seen) == 1 and seen[0][-2:] == [552 << 20, local_vote]
+    assert len(seen) == 1 and seen[0][-2] == 552 << 20 and seen[0][column] == local_vote
 
 
 @pytest.mark.parametrize("degree,experts,width,offsets,blocks", [
