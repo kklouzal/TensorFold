@@ -566,10 +566,7 @@ heads/ds41-sched	507088ba8ef773924148bdb650f70aac9ce75e51	2026-11-21	patch-equiv
 heads/ds41-stall	d53519d60088ba9d6baca921e666f843d82bf800	2026-11-21	merged	DS41: time the Decoder's warm-up cost sample on a second chunk (root cause of the unsplit 4K/16K chunks)
 heads/ds41-vision	5889240292d39928cfb75691d97b44e58d6ce4d9	2026-11-21	patch-equivalent	tests: DS41 vision GPU gate places upstream's CPU RoPE tables on the device
 heads/ds41port	fa3ca06e753dbcb12ca0609cb0f78e3a268dad07	2026-11-21	merged	Merge branch 'ds41-image' into ds41port
-heads/python-0.6	b6c3cbac83149ec9e8f67b6599282d0a6cba9e0a	2026-12-01	merged	Merge pull request #24 from kklouzal/codex/code-dedup-followup
 remotes/bundle/deepseek-vision-ingest	d79317e7eb26d594ad7d4ebebbe5e2be8753e022	2026-11-28	merged	Return a context overflow error for DeepSeek image expansion
-remotes/origin/HEAD	74cd03cbb634dcfe3e8f936c85dfc9d94df11ad2	2026-12-01	merged	Merge pull request #25 from kklouzal/foundation-refresh-20261201
-remotes/origin/archive/deepseek-experiments	f4ce14088dea4cdd9b4a4c32d047509ce0079467	2026-12-01	in-archive	Close the retired DeepSeek branch refs
 remotes/origin/codex/ds41-adaptive-three-width-shared-20261129	b01d6d8c31e6ddcdc9ab9677c849fa2f608d329e	2026-11-29	archived	Preserve single-shape verifier preparation path
 remotes/origin/codex/ds41-adaptive-two-width-20261129	d21803ccc8f1bc944344fe918ef21d77195e4658	2026-11-29	archived	Add isolated two-width adaptive DSpark catalogue
 remotes/origin/codex/ds41-current-mxfp4-shared-codebook	d7582a8efbe15df67cdb3ea918c6d3902424ca4f	2026-11-29	archived	Stage MXFP4 codebook in shared memory for single-stream DSpark
@@ -609,7 +606,6 @@ remotes/origin/codex/ds41-w8-lattice-verifier-16	dbbc6823f0839bb68efff2afe399ec7
 remotes/origin/codex/gemma4-deepseek-parity-20261126	241b58e8348e52eea4f121c18f49cf2820f1a5b0	2026-11-26	archived	Pin teacher scoring to serial decode when requested
 remotes/origin/codex/w8-fixed-d4-transition	1550277448a599909d833663480b205b006bc06a	2026-11-30	archived	Bind W8 transition witness to 16-lane draft profiles
 remotes/origin/foundation-refresh-20261201	28ab6ee5f38eb83c2eaedee9a5ce162ad5dcbdd8	2026-12-01	merged	Correct stale ARM64 foundation status and record re-lock constraints recipe
-remotes/origin/python-0.6	74cd03cbb634dcfe3e8f936c85dfc9d94df11ad2	2026-12-01	merged	Merge pull request #25 from kklouzal/foundation-refresh-20261201
 wt-heads/1921ae48	1921ae486396687a9c6f3dd2d606005f090ec6fc	2026-11-21	merged	DS41: --vision admits deepseek_v41 checkpoints; recipe image-input section (draft)
 wt-heads/22c50b4e	22c50b4e8738f789bde1e0b26d6b007e77a9b25f	2026-11-21	archived	DS41 K39: tower GEMM outputs FP32 throughout (column-parallel too; FP16 only as GEMM/SDPA operands); parity gates per image rel L2 + mean token cosine, worst token over the set
 wt-heads/TensorFold	b6c3cbac83149ec9e8f67b6599282d0a6cba9e0a	2026-12-01	merged	Merge pull request #24 from kklouzal/codex/code-dedup-followup
