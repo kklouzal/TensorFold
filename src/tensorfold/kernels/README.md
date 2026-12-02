@@ -20,8 +20,10 @@ Snapshot fingerprints hash family code, active kernels and the shared dependenci
 `KERNEL_DEPENDENCIES`. Nemotron declares dense-Qwen attention. Gemma declares the shared `qdot` module,
 dense-Qwen's lane matmul and Nemotron's row matvecs. GLM declares `qdot` and Flash Next's prefill matmul.
 Bonsai declares the dense-Qwen family and kernels. DeepSeek-V4 declares `qdot`, the GLM kernels, GLM's
-linear, model, config and runtime modules, the Flash Next prefill matmul they call and dense-Qwen's `simd_qmm`. The snapshot key also includes the prefill plan and the MLX, mlx-lm and TensorFold
-versions.
+linear, model, config and runtime modules, the Flash Next prefill matmul they call and dense-Qwen's `simd_qmm`. The snapshot key also includes the prefill plan, the Apple GPU
+generation (it selects lane or per-row kernels) and the MLX, mlx-lm and TensorFold versions. Persisted snapshots
+also carry the runtime identity, a hash of every file under `src/tensorfold`, so a source change outside the
+declared dependencies still misses.
 
 See [the family guide](../../../docs/recipes/adding-a-family.md) for arithmetic, state and verification
 requirements. A multi-row kernel must match its own serial row before it can verify drafts.
