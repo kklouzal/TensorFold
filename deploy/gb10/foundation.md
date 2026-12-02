@@ -2,8 +2,10 @@
 
 The Docker build requires an immutable official NGC CUDA development base and
 the selected genuine official nightly wheels. The selected base is CUDA13.4.3
-cuDNN development. Both maintained architectures select Torch20261111,
-TorchVision20261111, Triton3.9.0+gitb7ddcf86 and protected pip 26.3, with distinct
+cuDNN development. ARM64 selects Torch 2.17.0.dev20261201, TorchVision
+0.30.0.dev20261201 and Triton 3.9.0+gitb7ddcf86 (the 2026-11-27 republished wheel;
+see the [2026-12-01 ARM64 refresh](foundation-refresh-20261201.md)); AMD64 still
+selects Torch/TorchVision 20261111. Both use protected pip 26.3, with distinct
 architecture-specific whole-wheel hashes and explicit resolver metadata. The
 [refresh ledger](foundation-refresh-20261111.md) records the current resolver,
 build and qualification status. Earlier native ARM/model results retain their

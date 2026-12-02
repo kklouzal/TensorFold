@@ -11,10 +11,11 @@ deployment configuration.
 This guide separates the current selected image inputs and source-specific
 checkpoint validation from the dated deployment records below. The build uses NGC
 CUDA **13.4.3 cuDNN development**, CPython 3.15.2 (pinned python-build-standalone
-`20261110` archive per architecture) and genuine official nightlies:
-Torch `2.16.0.dev20261111+cu134`, TorchVision
-`0.30.0.dev20261111+cu134` and Triton `3.9.0+gitb7ddcf86` on both maintained
-architectures. The protected installer is pip 26.3. [ARM64 pins](nightly-pins.json)
+`20261110` archive per architecture) and genuine official nightlies.
+ARM64 selects Torch `2.17.0.dev20261201+cu134`, TorchVision
+`0.30.0.dev20261201+cu134` and the 2026-11-27 republished Triton
+`3.9.0+gitb7ddcf86` wheel ([2026-12-01 ARM64 refresh](foundation-refresh-20261201.md));
+AMD64 still selects Torch/TorchVision `20261111` and its earlier Triton hash. The protected installer is pip 26.3. [ARM64 pins](nightly-pins.json)
 and [AMD64 pins](nightly-pins-amd64.json) contain their separate authoritative
 child/index references and whole-wheel hashes. The cu134 wheel tag identifies a
 CUDA minor line; actual compiler and loaded-provider evidence establishes the

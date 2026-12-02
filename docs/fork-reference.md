@@ -73,7 +73,7 @@ The [Dockerfile](../deploy/gb10/Dockerfile) uses the selected CUDA **13.4.3 cuDN
 | Target | Torch | TorchVision | Triton | Selected inputs |
 | --- | --- | --- | --- | --- |
 | AMD64 | `2.16.0.dev20261111+cu134` | `0.30.0.dev20261111+cu134` | `3.9.0+gitb7ddcf86` | [AMD64 pins](../deploy/gb10/nightly-pins-amd64.json) |
-| ARM64 | `2.16.0.dev20261111+cu134` | `0.30.0.dev20261111+cu134` | `3.9.0+gitb7ddcf86` | [ARM64 pins](../deploy/gb10/nightly-pins.json) |
+| ARM64 | `2.17.0.dev20261201+cu134` | `0.30.0.dev20261201+cu134` | `3.9.0+gitb7ddcf86` (2026-11-27 republished wheel) | [ARM64 pins](../deploy/gb10/nightly-pins.json) |
 
 The selected foundation also protects the pinned pip 26.3 installer and its full
 transitive closure. Declared native add-ons are cuSPARSELt0.10.0.12-1
