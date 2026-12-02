@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import torch
 
+from .device_sampling import _mix64  # the seeded draw hash, one definition
 from .kernels.triton_utils import jit, tl, triton
 
 ROWS = 128
@@ -33,15 +34,6 @@ def _markov_rows(weight, embed_rows, logits, stride, best_val, best_idx, V: tl.c
     idx = tl.min(tl.where(value == m, v, 2147483647), 0)
     tl.store(best_val + b * BLOCKS + pid, m)
     tl.store(best_idx + b * BLOCKS + pid, idx)
-
-
-@jit
-def _mix64(x):
-    x = x ^ (x >> 30)
-    x = x * 0xBF58476D1CE4E5B9
-    x = x ^ (x >> 27)
-    x = x * 0x94D049BB133111EB
-    return x ^ (x >> 31)
 
 
 @jit

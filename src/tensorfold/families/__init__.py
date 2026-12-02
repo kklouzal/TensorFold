@@ -10,6 +10,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from tensorfold.quantization import quantization_block
+
 
 @dataclass(frozen=True)
 class Family:
@@ -62,19 +64,10 @@ EXL3_QUANT = "exl3"
 EXL3_VARIANT_ANY = "any"          # a family declaring EXL3_VARIANT = EXL3_VARIANT_ANY reads every codebook and width
 
 
-def _quantization_block(config: dict[str, Any]) -> dict[str, Any] | None:
-    for source in (config, config.get("text_config") or {}):
-        for key in ("quantization", "quantization_config"):
-            found = source.get(key)
-            if isinstance(found, dict) and found:
-                return found
-    return None
-
-
 def quant_method(config: dict[str, Any]) -> str | None:
     """Return the storage format: mlx for affine quantization, mlx-<mode> for other MLX modes, quant_method otherwise, or None."""
 
-    found = _quantization_block(config)
+    found = quantization_block(config)
     if found is None:
         return None
     method = found.get("quant_method")
@@ -89,7 +82,7 @@ def quant_method(config: dict[str, Any]) -> str | None:
 def quantization(config: dict[str, Any]) -> tuple[int | None, int | None]:
     """(bits, group size) of MLX affine-quantized weights; (None, None) for any other format or none."""
 
-    found = _quantization_block(config)
+    found = quantization_block(config)
     if found is None or quant_method(config) != MLX_QUANT:
         return None, None
     return int(found["bits"]), int(found.get("group_size", 64))
@@ -101,7 +94,7 @@ MLX_MODE_DEFAULTS = {"affine": (64, 4), "mxfp4": (32, 4), "nvfp4": (16, 4), "mxf
 def layer_quantization(config: dict[str, Any]) -> dict[str, tuple[int, int, str]]:
     """config.json's per-layer MLX entries: path -> (bits, group size, mode), a missing key at MLX's mode default."""
 
-    found = _quantization_block(config) or {}
+    found = quantization_block(config) or {}
     layers = {}
     for path, entry in found.items():
         if isinstance(entry, dict) and entry:
@@ -118,7 +111,7 @@ def describe_quantization(config: dict[str, Any]) -> str:
     if method == MLX_QUANT:
         bits, group = quantization(config)
         return f"MLX {bits}-bit, groups of {group}"
-    block = _quantization_block(config) or {}
+    block = quantization_block(config) or {}
     bits, algo = block.get("bits"), block.get("quant_algo") or block.get("format")    # ModelOpt / compressed-tensors
     return f"{method}" + (f" {algo}" if algo else "") + (f" ({bits}-bit)" if bits else "")
 

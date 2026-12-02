@@ -19,6 +19,7 @@ import re
 import threading
 from types import MappingProxyType
 
+from tensorfold.file_io import file_stamp
 from tensorfold.tensor_file import _metadata_object, _regular_stream, checkpoint_path
 
 SCHEMA = "tensorfold.serving-profile"
@@ -117,11 +118,7 @@ def read_manifest(path):
 
 
 def stamp(path):
-    return _file_stamp(Path(path).stat())
-
-
-def _file_stamp(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return file_stamp(Path(path).stat())
 
 
 def _path(base, value):
@@ -155,7 +152,7 @@ def artifact_identity(path, *, expected_size=None, expected_sha256=None, verify_
         else:
             actual = expected_sha256
         after = os.fstat(source.fileno())
-    initial, final = _file_stamp(before), _file_stamp(after)
+    initial, final = file_stamp(before), file_stamp(after)
     if initial != final:
         raise ValueError("serving artifact changed during preparation")
     return {"path": str(path), "size": before.st_size, "sha256": actual, "stat": list(initial)}

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from tensorfold.checkpoint_metadata import read_config
 from tensorfold.cuda.capacity import headers
+from tensorfold.file_io import file_stamp
 from tensorfold.tensor_file import _regular_stream, checkpoint_path, read_metadata_json
 from tensorfold.cuda.nvfp4.format import LinearMetadata
 from tensorfold.cuda.sm70.nvfp4_layout import (EXPERT_FAMILIES, EXPERT_REFERENCE, LINEAR_FAMILIES, LINEAR_REFERENCE,
@@ -53,10 +54,6 @@ def tokenizer_inputs(directory):
     return result
 
 
-def _version(value):
-    return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
-
-
 def _digest(path):
     digest = hashlib.sha256()
     buffer = bytearray(HASH_CHUNK)
@@ -73,10 +70,10 @@ def _digest(path):
         extra = source.read(1)
         opened = os.fstat(source.fileno())
         after = path.stat()
-    initial = _version(before)
-    if total != before.st_size or extra or initial != _version(opened) or initial != _version(after):
+    initial = file_stamp(before)
+    if total != before.st_size or extra or initial != file_stamp(opened) or initial != file_stamp(after):
         raise ValueError(f"{path}: source changed during numerical-manifest hashing")
-    return digest.hexdigest(), _version(after)
+    return digest.hexdigest(), file_stamp(after)
 
 
 def _inventory(directory):
@@ -251,7 +248,7 @@ class Manifest:
             raise ValueError("SM70 cached family plan lacks verified source versions")
         for name, expected in self.versions:
             value = checkpoint_path(directory, name).stat()
-            if _version(value) != expected:
+            if file_stamp(value) != expected:
                 raise ValueError(f"{name}: prepared SM70 source changed; prepare the profile again")
 
     def check_cached(self, path, directory):

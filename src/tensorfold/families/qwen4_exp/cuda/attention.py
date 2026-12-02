@@ -10,6 +10,7 @@ from tensorfold.cuda import pdl
 from tensorfold.cuda.sm70 import family_ops as _half_ops
 from tensorfold.cuda.pdl import wait as pdl_wait
 from tensorfold.cuda.geometry import QSA_SELECT_ROWS, QSA_SELECT_SLICES, QSA_SELECT_TILE
+from tensorfold.cuda.kernels.attention import _tile  # the online-softmax key tile, one definition
 
 from .image_rows import rope_axis
 from .indexer_history import HistoryLayer
@@ -31,20 +32,6 @@ SELECT_TB = QSA_SELECT_TILE         # T's tile: the keys a CTA holds at once, 16
 SELECT_FILL = 4                     # T's CTAs an SM a pass
 SELECT_SLICES = QSA_SELECT_SLICES   # T's slices a row at most (its placement counts' scratch)
 SELECT_SPAN = 5      # T's tiles a slice at most, while the slices fit: longer slices serialize placement
-
-
-@triton.jit
-def _tile(q, k, v, m, l, o, valid, scale: tl.constexpr):
-    scores = tl.dot(q, tl.trans(k)).to(tl.float32) * scale
-    scores = tl.where(valid[None, :], scores, float("-inf"))
-    tile_m = tl.max(scores, 1)
-    active = tile_m != float("-inf")
-    next_m = tl.where(active, tl.maximum(m, tile_m), m)
-    alpha = tl.where(active, tl.where(m == float("-inf"), 0.0, tl.exp(m - next_m)), 1.0)
-    p = tl.where(valid[None, :] & active[:, None], tl.exp(scores - next_m[:, None]), 0.0)
-    o = o * alpha[:, None] + tl.dot(p.to(tl.bfloat16), v)
-    l = l * alpha + tl.sum(p, 1)
-    return next_m, l, o
 
 
 @triton.jit

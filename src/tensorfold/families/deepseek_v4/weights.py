@@ -25,9 +25,10 @@ EXPERTS = (4, 32, "mxfp4")
 def formats(config: dict[str, Any]) -> tuple[tuple[int, int, str], dict[str, tuple[int, int, str]]]:
     """The checkpoint's default (bits, group, mode) and its per-module entries."""
 
-    from tensorfold.families import _quantization_block, layer_quantization
+    from tensorfold.families import layer_quantization
+    from tensorfold.quantization import quantization_block
 
-    block = _quantization_block(config) or {}
+    block = quantization_block(config) or {}
     default = (int(block.get("bits") or 0), int(block.get("group_size") or 0), str(block.get("mode") or "affine"))
     return default, layer_quantization(config)
 

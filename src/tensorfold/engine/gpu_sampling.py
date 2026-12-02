@@ -338,6 +338,8 @@ def reference(values: Any, sampling: Any, position: int) -> int:
 
     import numpy as np
 
+    from tensorfold.engine.exact_sampling import _mix
+
     v = np.asarray(values, dtype=np.float32)
     with np.errstate(over="ignore"):
         v = ((v - v.max()) * np.float32(1.0 / max(float(sampling.temperature), 1e-6))).astype(np.float32)
@@ -357,15 +359,10 @@ def reference(values: Any, sampling: Any, position: int) -> int:
         keep = int((v[top[:keep]] >= np.float32(m + np.float32(sampling.min_log))).sum())
     kept = top[:keep]
 
-    def mix(x):
-        x = x ^ (x >> np.uint64(30)); x = x * np.uint64(0xBF58476D1CE4E5B9)
-        x = x ^ (x >> np.uint64(27)); x = x * np.uint64(0x94D049BB133111EB)
-        return x ^ (x >> np.uint64(31))
-
     with np.errstate(over="ignore"):
-        x = mix(np.uint64(int(sampling.seed) & 0xFFFFFFFFFFFFFFFF) + np.uint64(0x9E3779B97F4A7C15))
-        x = mix(x ^ (np.uint64(position) * np.uint64(0xD1B54A32D192ED03)))
-        x = mix(x ^ kept.astype(np.uint64))
+        x = _mix(np.uint64(int(sampling.seed) & 0xFFFFFFFFFFFFFFFF) + np.uint64(0x9E3779B97F4A7C15))
+        x = _mix(x ^ (np.uint64(position) * np.uint64(0xD1B54A32D192ED03)))
+        x = _mix(x ^ kept.astype(np.uint64))
     u = ((x >> np.uint64(41)).astype(np.float32) + np.float32(0.5)) * np.float32(1.0 / 8388608.0)
     score = v[kept] - np.log(-np.log(u))
     return int(kept[int(np.argmax(score))])
