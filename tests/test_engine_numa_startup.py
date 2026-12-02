@@ -201,6 +201,7 @@ def test_launcher_starts_every_rank_through_the_pre_exec_bind(monkeypatch):
 
 def test_ds41_profile_places_every_rank_as_the_production_launcher(monkeypatch):
     import sys
+
     from tools import ds41_profile, launch_cuda_tp
     seen = []
     monkeypatch.setattr(launch_cuda_tp, 'supervise', lambda commands, environments, **kw: seen.append(environments) or 0)
