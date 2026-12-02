@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
+from tensorfold.cuda.geometry import PREFILL_ROWS  # rows of a prompt chunk
 from tensorfold.cuda.sampling import ShardSampler, comm_gather, one_rank, sample_shards, validate_rows
 from tensorfold.engine.exact_sampling import MARGIN, Sampling
 
@@ -67,9 +68,6 @@ def _probability(values: np.ndarray, tokens: np.ndarray, chosen: list[int], samp
         hit = np.nonzero(ids == tok)[0]
         out.append(float(p[hit[0]]) if len(hit) else 0.0)
     return out
-
-
-PREFILL_ROWS = 2048      # rows of a prompt chunk
 
 
 class Engine:
