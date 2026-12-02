@@ -197,3 +197,29 @@ def test_launcher_starts_every_rank_through_the_pre_exec_bind(monkeypatch):
         assert tuple(command[:4]) == launch_cuda_tp.RANK_NUMA_EXEC == (
             launch_cuda_tp.sys.executable, '-m', 'tensorfold.cuda.numa_memory', '--')
         assert command[4:7] == ['python', 'worker.py', 'MODEL']
+
+
+def test_ds41_profile_places_every_rank_as_the_production_launcher(monkeypatch):
+    import sys
+    from tools import ds41_profile, launch_cuda_tp
+    seen = []
+    monkeypatch.setattr(launch_cuda_tp, 'supervise', lambda commands, environments, **kw: seen.append(environments) or 0)
+    devices = [str(rank) for rank in range(8)]
+    assert launch_cuda_tp.main(['--gpus', ','.join(devices), '--', 'MODEL'], _command_prefix=['worker']) == 0
+    production = {int(env['CUDA_VISIBLE_DEVICES']): env for env in seen[0]}
+    for rank in range(8):
+        command, env = ds41_profile.rank_launch(rank, ['MODEL', 'OUT'])
+        assert tuple(command[:4]) == launch_cuda_tp.RANK_NUMA_EXEC
+        assert command[4:] == [sys.executable, ds41_profile.__file__, '--rank', str(rank), 'MODEL', 'OUT']
+        assert env['CUDA_VISIBLE_DEVICES'] == production[rank]['CUDA_VISIBLE_DEVICES'] == devices[rank]
+
+
+def test_ds41_profile_script_imports_the_launcher_prefix():
+    import os
+    import subprocess
+    import sys
+    root = Path(__file__).parents[1]
+    env = dict(os.environ, PYTHONPATH=str(root / 'src') + os.pathsep + os.environ.get('PYTHONPATH', ''))
+    done = subprocess.run([sys.executable, str(root / 'tools' / 'ds41_profile.py'), '--help'], env=env,
+                          capture_output=True, text=True, timeout=60, check=True)
+    assert '--corpus' in done.stdout

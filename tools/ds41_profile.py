@@ -3,8 +3,9 @@
 usage: ds41_profile.py MODEL_DIR OUT_DIR --corpus TEXT_FILE [--cases 16384x32,16384x8,...]
        [--kv-dtype rotorquant-iso64-norm4-h64] [--yarn-factor 2]
 
-Eight rank processes (CUDA_VISIBLE_DEVICES=r, as tools/launch_cuda_tp.py starts them) build DS41Engine
-(serve=False, 32 lanes, 65536 context, RotorQuant Q4 KV, YaRN 2, graphs on, host prefix tier off).
+Eight rank processes, placed as tools/launch_cuda_tp.py places production ranks (CUDA_VISIBLE_DEVICES=r and the
+RANK_NUMA_EXEC prefix: each rank binds to its GPU's NUMA-node CPUs before exec, default local memory policy), build
+DS41Engine (serve=False, 32 lanes, 65536 context, RotorQuant Q4 KV, YaRN 2, graphs on, host prefix tier off).
 Rank 0 drives through the control pipes; profiler / clone / eager-twin control frames use operation codes >= 900
 handled by a driver-side ``_run`` wrapper on every rank (no production change).
 
@@ -32,6 +33,11 @@ import os
 import subprocess
 import sys
 import time
+
+if __package__:
+    from .launch_cuda_tp import RANK_NUMA_EXEC
+else:
+    from launch_cuda_tp import RANK_NUMA_EXEC
 
 OP_PROF_START, OP_PROF_STOP, OP_CLONE, OP_TWIN, OP_SETPOS = 900, 901, 902, 903, 904
 
@@ -334,6 +340,13 @@ def drive(e, out, spec, phases):
             phases["rounds"] = rounds
 
 
+def rank_launch(rank, argv):
+    """Rank ``rank``'s command and environment: the production placement of tools/launch_cuda_tp.py without a
+    sealed NUMA plan (RANK_NUMA_EXEC binds to the GPU's node and marks the rank, so the engine does not bind again)."""
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(rank))
+    return [*RANK_NUMA_EXEC, sys.executable, __file__, "--rank", str(rank), *argv], env
+
+
 def tokenize(model, corpus, count):
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(os.path.join(model, "tokenizer.json"))
@@ -361,17 +374,11 @@ if __name__ == "__main__":
     model, out, cases, corpus = args.model, args.out, args.cases, args.corpus
     os.makedirs(out, exist_ok=True)
     json.dump(tokenize(model, corpus, 16384), open(os.path.join(out, "prompt-ids.json"), "w"))
-    port = 29700
+    port = 29700                    # not launch_cuda_tp's 29551: a serving cohort on the host network may hold it
     procs = []
     t0 = time.perf_counter()
     for r in range(8):
-        env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(r))
-        cmd = [sys.executable, __file__, "--rank", str(r), model, out, str(port), cases,
-               args.kv_dtype, str(args.yarn_factor)]
-        node = "0" if r < 4 else "1"
-        if subprocess.run(["which", "numactl"], capture_output=True).returncode == 0:
-            cmd = (["numactl", f"--cpunodebind={node}", f"--membind={node}"] if r else
-                   ["numactl", f"--cpunodebind={node}"]) + cmd
+        cmd, env = rank_launch(r, [model, out, str(port), cases, args.kv_dtype, str(args.yarn_factor)])
         procs.append(subprocess.Popen(cmd, env=env))
     while any(p.poll() is None for p in procs):
         if any(p.returncode not in (None, 0) for p in procs):
