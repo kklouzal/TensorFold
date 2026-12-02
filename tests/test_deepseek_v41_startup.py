@@ -237,6 +237,29 @@ def test_bound_deepseek_loader_reads_the_checkpoint_incarnation_it_parsed(tmp_pa
         shards.close()
 
 
+def test_unbound_deepseek_checkpoint_identity_covers_every_shard(tmp_path):
+    # The persisted KV image (kv_persist) names the checkpoint by this identity on the unbound startup path too: a
+    # changed non-entry shard must change it, or KV computed with the old weights would be restored.
+    from gguf_fixture import write
+    from tensorfold.families.deepseek_v4.cuda.weights import ENGRAM_TABLE, IQ4_NL, Shards
+
+    first, second = (tmp_path / f"model-0000{i}-of-00002.gguf" for i in (1, 2))
+    for index, (path, name) in enumerate(((first, "a"), (second, "b"))):
+        write(path, [(name, (1,), 0, [1, 2, 3, 4])], {"split.no": index, "split.count": 2, "split.tensors.count": 2})
+    engram = tmp_path / "engram.gguf"
+    write(engram, [(ENGRAM_TABLE, (1, 256), IQ4_NL, [0] * 144)], {})
+
+    shards = Shards(first, engram)
+    try:
+        before = shards.placement_files()
+        assert [path for path, *_ in before] == [str(first), str(second), str(engram)]
+        with second.open("ab") as stream:
+            stream.write(b"changed")
+        assert shards.placement_files() != before
+    finally:
+        shards.close()
+
+
 @pytest.mark.parametrize("kind,block_bytes,packed_bytes", [(16, 66, 150), (17, 74, 168), (29, 56, 132)])
 def test_compact_etp4_loader_selects_whole_rows_and_rank_cut(monkeypatch, kind, block_bytes, packed_bytes):
     from tensorfold.cuda.sm70 import ds41_decode_moe

@@ -206,7 +206,10 @@ class Shards:
 
     @staticmethod
     def _file_stamp(fd):
-        info = os.fstat(fd)
+        return Shards._stamp(os.fstat(fd))
+
+    @staticmethod
+    def _stamp(info):
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("DeepSeek checkpoint data must be a regular file")
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
@@ -254,6 +257,11 @@ class Shards:
                 raise ValueError(f"{path}: the bound DeepSeek checkpoint changed during startup")
 
     def placement_files(self):
+        """(resolved path, dev, inode, size, mtime_ns, ctime_ns) of every backbone shard and the Engram file, in
+        inventory order: the checkpoint's file identity (expert placement/balance state and the persisted KV image's
+        ``checkpoint``). Bound files are stamped through their parsed descriptors; unbound ones by path."""
+        if self._files is None:
+            return tuple((str(path), *self._stamp(os.stat(path))) for path in (*self.ck.paths, self.engram.path))
         self.verify_placement_files()
         return tuple((resolved, *stamp) for _, resolved, stamp in self._files.values())
 
