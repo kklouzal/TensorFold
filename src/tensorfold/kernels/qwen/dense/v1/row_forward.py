@@ -138,11 +138,6 @@ def _conv_windows(parents: tuple[int, ...], n_keep: int) -> mx.array:
     return hit
 
 
-def _in(module: Any, x: mx.array) -> mx.array:
-    return project(module, x)
-
-
-
 def _attention_metadata(cache, heads, kv_heads, width, dim, start, parents, scale):
     """Prove raw geometry before update, retaining exact SDK storage delegation.
 
@@ -375,7 +370,7 @@ def _attention(attn: Any, x: mx.array, items: Sequence[Any], rows: _Rows) -> mx.
         nq, nk = stack.sizes[0], stack.sizes[1]
         q_proj_output, k_out, v_out = qkv[..., :nq], qkv[..., nq:nq + nk], qkv[..., nq + nk:]
     else:
-        q_proj_output, k_out, v_out = _in(attn.q_proj, x), _in(attn.k_proj, x), _in(attn.v_proj, x)
+        q_proj_output, k_out, v_out = project(attn.q_proj, x), project(attn.k_proj, x), project(attn.v_proj, x)
     D = int(attn.head_dim) if hasattr(attn, "head_dim") else int(q_proj_output.shape[-1]) // (2 * H)
     gate = q_proj_output.reshape(B, L, H, 2 * D)[..., D:].reshape(B, L, -1)
     # RMSNorm per head row over [q_h | gate_h] halves, then the q halves (rows are their own: no copy of a slice)
@@ -735,15 +730,8 @@ def forward(core: Any, head: Any, tokens: Sequence[int], parents: Sequence[int],
             pipeline_layers: int = 4, last_only: bool = False, first_alone: bool = True) -> tuple[mx.array, Record]:
     """Return logits [1, W, V] and a commit record; attention caches take rows immediately, while recurrent states wait for commit."""
 
-    from tensorfold.kernels.qwen.dense.v1 import lane_tree
-
     x, rows = _rows_forward(core, [tokens], [parents], [cache], [start], pipeline_layers=pipeline_layers,
                             first_alone=first_alone)
-    sink = lane_tree.HIDDEN_SINK          # a proposer that drafts from the rows' post-norm hidden states
-    if sink is not None:
-        sink.append(x)
-        if len(sink) > 1024:
-            del sink[0]
     return logits(head, x[:, -1:] if last_only else x), rows.records[0]
 
 

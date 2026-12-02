@@ -75,21 +75,17 @@ class Config:
     index_tail: bool
     linear_num_heads: int
     linear_head_dim: int
-    linear_conv: int
     linear_lower_bound: float
     n_routed_experts: int
     num_experts_per_tok: int
     moe_intermediate_size: int
     intermediate_size: int
-    n_shared_experts: int
     routed_scaling_factor: float
     norm_topk_prob: bool
-    first_k_dense_replace: int
     swiglu_limit: float
     hc_mult: int
     hc_eps: float
     hc_sinkhorn_iters: int
-    num_nextn_predict_layers: int
     eos_token_id: list[int]
 
     @classmethod
@@ -111,15 +107,11 @@ class Config:
             index_head_dim=int(t["index_head_dim"]), index_topk=int(t["index_topk"]),
             index_kpool=int(t.get("index_kpool", 4)), index_tail=bool(t.get("index_kpool_always_select_tail", True)),
             linear_num_heads=int(lin.get("num_heads", 64)), linear_head_dim=int(lin.get("head_dim", 128)),
-            linear_conv=int(lin.get("short_conv_kernel_size", 4)),
             linear_lower_bound=float(lin.get("gate_lower_bound", -5.0)),
             n_routed_experts=int(t["n_routed_experts"]), num_experts_per_tok=int(t["num_experts_per_tok"]),
             moe_intermediate_size=int(t["moe_intermediate_size"]), intermediate_size=int(t["intermediate_size"]),
-            n_shared_experts=int(t.get("n_shared_experts") or 0),
             routed_scaling_factor=float(t["routed_scaling_factor"]), norm_topk_prob=bool(t.get("norm_topk_prob", True)),
-            first_k_dense_replace=int(t.get("first_k_dense_replace", 0)),
             swiglu_limit=float(t.get("swiglu_limit") or 0.0), hc_mult=int(t.get("hc_mult", 4)),
             hc_eps=float(t.get("hc_eps", 1e-6)), hc_sinkhorn_iters=int(t.get("hc_sinkhorn_iters", 20)),
-            num_nextn_predict_layers=int(t.get("num_nextn_predict_layers", 0)),
             eos_token_id=list(eos) if isinstance(eos, list) else ([int(eos)] if eos is not None else []))
 

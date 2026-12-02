@@ -43,9 +43,6 @@ class Plain8(Plain):
     def prefill8(self, xq):
         return self.rows8.prefill8(xq)
 
-    def nbytes(self) -> int:
-        return super().nbytes() + self.rows8.nbytes()
-
 
 @dataclass(frozen=True)
 class MLPContext:

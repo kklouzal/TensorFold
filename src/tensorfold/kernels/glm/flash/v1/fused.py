@@ -10,7 +10,6 @@ import mlx.core as mx
 from tensorfold.kernels.glm.flash.v1 import kernels as K
 from tensorfold.kernels.glm.flash.v1 import widths as W
 
-MAX_ROWS = 16
 SQ_FMA = 0
 
 _HEADER = K._HEADER + W._HEADER_B + r"""
@@ -37,10 +36,6 @@ inline float add_nc(float a, float b) { return a + b; }
 """
 
 _kernels: dict[str, Any] = {}
-
-
-def metal() -> bool:
-    return mx.default_device() == mx.gpu and mx.metal.is_available()
 
 
 def _kernel(name: str, source: str, inputs: list[str], outputs: list[str]) -> Any:

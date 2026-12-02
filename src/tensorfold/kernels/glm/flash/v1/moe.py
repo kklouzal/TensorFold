@@ -9,7 +9,8 @@ import mlx.core as mx
 from tensorfold.kernels import inputs
 from tensorfold.kernels.glm.flash.v1 import kernels as K
 from tensorfold.kernels.glm.flash.v1 import widths as W
-from tensorfold.kernels.glm.flash.v1.fused import MAX_ROWS, _kernel
+from tensorfold.kernels.glm.flash.v1.fused import _kernel
+from tensorfold.kernels.glm.flash.v1.kernels import MAX_ROWS
 
 ROUTER_TG = 1024
 SPLIT_SHARED = 1         # the shared expert in kernels of its own, beside the router (moe_rows)

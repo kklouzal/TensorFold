@@ -13,7 +13,7 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from tensorfold.tensor_file import MAX_HEADER_BYTES, checkpoint_path, read_metadata_json
 
@@ -22,6 +22,21 @@ def _identity(value: os.stat_result) -> tuple[int, ...]:
     return tuple(
         getattr(value, name) for name in ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
     )
+
+
+def _raise_primary(primary: BaseException, secondary: BaseException, note: str, group: str) -> NoReturn:
+    """Raise ``primary`` after its cleanup failed with ``secondary``: noted and caused by it, or by both failures
+    grouped when the note itself fails."""
+
+    if secondary is primary:
+        raise primary
+    try:
+        BaseException.add_note(primary, note)
+    except BaseException as annotation:
+        if annotation is primary:
+            raise primary from secondary
+        raise primary from BaseExceptionGroup(group, [secondary, annotation])
+    raise primary from secondary
 
 
 @dataclass(frozen=True)
@@ -55,18 +70,9 @@ def _state(root: Path, name: str) -> tuple[str, str, tuple[int, ...], str]:
     except BaseException as primary:
         try:
             os.close(descriptor)
-        except BaseException as secondary:
-            if secondary is primary:
-                raise primary
-            try:
-                BaseException.add_note(primary, "model-code descriptor close failed")
-            except BaseException as annotation:
-                if annotation is primary:
-                    raise primary from secondary
-                raise primary from BaseExceptionGroup(
-                    "model-code close and annotation failures", [secondary, annotation]
-                )
-            raise primary from secondary
+        except BaseException as secondary:  # noqa: BLE001 - _raise_primary raises the primary
+            _raise_primary(primary, secondary, "model-code descriptor close failed",
+                           "model-code close and annotation failures")
         raise
     else:
         os.close(descriptor)
@@ -131,18 +137,9 @@ def load_mlx_model(model_dir: str | Path, *, trust_model_code: bool = False, **o
     except BaseException as primary:
         try:
             proof.validate()
-        except BaseException as secondary:
-            if secondary is primary:
-                raise primary
-            try:
-                BaseException.add_note(primary, "model configuration/code validation failed while draining loader")
-            except BaseException as annotation:
-                if annotation is primary:
-                    raise primary from secondary
-                raise primary from BaseExceptionGroup(
-                    "model-code validation and annotation failures", [secondary, annotation]
-                )
-            raise primary from secondary
+        except BaseException as secondary:  # noqa: BLE001 - _raise_primary raises the primary
+            _raise_primary(primary, secondary, "model configuration/code validation failed while draining loader",
+                           "model-code validation and annotation failures")
         raise
     proof.validate()
     return loaded

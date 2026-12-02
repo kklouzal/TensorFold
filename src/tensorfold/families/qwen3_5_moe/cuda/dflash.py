@@ -74,7 +74,7 @@ class DFlash:
             raise ValueError("DFlash context limit exceeds the declared rotary context")
         self.block = cfg.block if block is None else positive(block, "block")
         if not 2 <= self.block <= 128:
-            raise ValueError("DFlash blocks require 2 through128 rows, matching the target tree verifier")
+            raise ValueError("DFlash blocks require 2 through 128 rows, matching the target tree verifier")
         padded = max(16, 1 << (self.block - 1).bit_length())
         if max(cfg.heads // cfg.kv_heads * padded * cfg.head_dim, 64 * cfg.head_dim) > TRITON_MAX_TENSOR_NUMEL:
             raise ValueError("DFlash grouped attention tile exceeds installed Triton tensor capacity")

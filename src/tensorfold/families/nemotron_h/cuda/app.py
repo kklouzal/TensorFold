@@ -74,10 +74,11 @@ class NemotronEngine:
         from tensorfold.cuda.capacity import admit, gather_ints
         from tensorfold.cuda.geometry import hybrid_geometry, hybrid_weights
 
+        from .. import MTP_FILE
         from .attention import CHUNK
         from .engine import ROWS, Engine
         from .mtp import MTPHead
-        from .weights import MTP_FILE, load
+        from .weights import load
 
         self.torch = torch
         torch.cuda.set_device(0)
@@ -88,7 +89,6 @@ class NemotronEngine:
                                       not all(0 <= int(t) < vocab for t in draft_ids)):
             raise ValueError(f"draft ids must be distinct token ids below the vocabulary's {vocab}")
         self.tp, self.rank, self.drafts, self.confidence = tp, rank, int(drafts), float(confidence)
-        self.comm = None
         if tp == 2:
             from tensorfold.cuda.comm import open_comm
 
@@ -113,7 +113,6 @@ class NemotronEngine:
             from tensorfold.cuda.comm import agree_eos
 
             agree_eos(self.comm.all_gather, w.config.eos, world=tp, device=w.norm_f.device)
-        if self.comm is not None:
             self.comm.ready("loading")               # a peer stuck loading is named, not waited on in NCCL
         if self.drafts and w.mtp is None:
             raise ValueError("this checkpoint has no MTP head (mtp-4bit.safetensors), which Nemotron's CUDA engine "

@@ -280,23 +280,6 @@ def _kernel(name: str) -> Any:
     return hit[1]
 
 
-_consts: dict[Any, mx.array] = {}
-
-
-def _dims(m: int) -> mx.array:
-    key = ("dims", m)
-    if key not in _consts:
-        _consts[key] = mx.array([m, 16 * ((m + 15) // 16)], dtype=mx.int32)
-    return _consts[key]
-
-
-def _eps(eps: float) -> mx.array:
-    key = ("eps", float(eps))
-    if key not in _consts:
-        _consts[key] = mx.array([float(eps)], dtype=mx.float32)
-    return _consts[key]
-
-
 def gdn_post(y: mx.array, zba: mx.array, weight: mx.array, eps: float) -> mx.array:
     """``lane_glue.gdn_post`` with z read in place from ``gdn_in``'s [z | b | a] rows."""
 
@@ -306,7 +289,7 @@ def gdn_post(y: mx.array, zba: mx.array, weight: mx.array, eps: float) -> mx.arr
     zs = int(zba.shape[-1])
     MP = 16 * ((W + 15) // 16)
     out, xs = _kernel("gdn_post")(
-        inputs=[y, zba.reshape(W, zs), weight, _eps(eps), _dims(W)],
+        inputs=[y, zba.reshape(W, zs), weight, lane_glue._eps(eps), lane_glue._dims(W)],
         template=[("NV", nv), ("DV", dv), ("ZS", zs)],
         grid=(32, nv, MP), threadgroup=(32, 1, 1),
         output_shapes=[(1, W, nv * dv), (nv * dv // 64, MP)], output_dtypes=[y.dtype, mx.float32])
@@ -324,7 +307,7 @@ def mlp_act(gu: mx.array) -> mx.array:
     MP = 16 * ((W + 15) // 16)
     gu2 = gu.reshape(W, N2)
     h, xs = _kernel("mlp_act")(
-        inputs=[gu2, gu2, _dims(W)], template=[("N", N)],          # GATE and UP: the same rows, halves
+        inputs=[gu2, gu2, lane_glue._dims(W)], template=[("N", N)],          # GATE and UP: the same rows, halves
         grid=(64 * (N // 64), MP, 1), threadgroup=(64, 1, 1),
         output_shapes=[(W, N), (N // 64, MP)], output_dtypes=[gu.dtype, mx.float32])
     return lane_glue.remember(h.reshape(*gu.shape[:-1], N), xs)

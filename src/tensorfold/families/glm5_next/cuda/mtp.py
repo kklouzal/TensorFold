@@ -26,9 +26,9 @@ def mtp_stage(w: Weights, st: State, b: Buffers, next_tokens: Sequence[int], hid
     return n
 
 
-def mtp_compute(w: Weights, st: State, b: Buffers, n: int, *, last_only: bool = True,
-                nch: int | None = None, host_pos: int | None = None, sparse_np: int | None = None) -> torch.Tensor:
-    """The MTP head's GPU work on staged rows (capturable)."""
+def mtp_compute(w: Weights, st: State, b: Buffers, n: int, *, nch: int | None = None, host_pos: int | None = None,
+                sparse_np: int | None = None) -> torch.Tensor:
+    """The MTP head's GPU work on staged rows (capturable): the last row's draft logits."""
 
     c = w.cfg
     m = w.mtp
@@ -47,19 +47,16 @@ def mtp_compute(w: Weights, st: State, b: Buffers, n: int, *, last_only: bool = 
     glue.rmsnorm(b.mx[:n], layer.post_norm, c.eps, b.normed[:n], b.xs[:n])
     g = moe_block(layer, w, b, n)
     glue.residual_add(b.mx[:n], b.mx[:n], g)
-    lo = n - 1 if last_only else 0
-    k = n - lo
-    glue.rmsnorm(b.mx[lo:n], m.norm, c.eps, b.fnormed[:k], b.fxs[:k])
+    glue.rmsnorm(b.mx[n - 1:n], m.norm, c.eps, b.fnormed[:1], b.fxs[:1])
     head = w.draft_head if w.draft_head is not None else w.head        # the head's logits only draft
-    return mm(b, b.fnormed[:k], head, b.fxs[:k], b.logits[:k, :w.head.n])
+    return mm(b, b.fnormed[:1], head, b.fxs[:1], b.logits[:1, :w.head.n])
 
 
 @torch.no_grad()
-def mtp_forward(w: Weights, st: State, b: Buffers, next_tokens: Sequence[int], hidden: torch.Tensor,
-                *, last_only: bool = True) -> torch.Tensor:
+def mtp_forward(w: Weights, st: State, b: Buffers, next_tokens: Sequence[int], hidden: torch.Tensor) -> torch.Tensor:
     """Write hidden/token rows into cache slots mtp_len onward and expose logits and b.mx; the caller advances st.mtp_len."""
 
     n = mtp_stage(w, st, b, next_tokens, hidden)
     from .attention import CHUNK
 
-    return mtp_compute(w, st, b, n, last_only=last_only, nch=-(-(st.mtp_len + n) // CHUNK), host_pos=st.mtp_len)
+    return mtp_compute(w, st, b, n, nch=-(-(st.mtp_len + n) // CHUNK), host_pos=st.mtp_len)

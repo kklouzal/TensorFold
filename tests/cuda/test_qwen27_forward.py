@@ -81,7 +81,7 @@ def test_tiled_weights_give_the_same_bits():
 
     w = _model()
     tiled = copy.deepcopy(w)
-    qmm_fast.prepare(tiled, fuse=False)
+    qmm_fast.prepare(tiled)
     assert tiled.head.layout == "tiled" and tiled.layers[0].gate.layout == "tiled"
     tokens = torch.tensor([7, 8, 9, 10, 11], device="cuda", dtype=torch.int32)
     for parents in ([-1, 0, 0, 1, 3], [-1, 0, 1, 2, 3], [-1]):
@@ -95,26 +95,6 @@ def test_tiled_weights_give_the_same_bits():
     commit(sa, ra, [0, 1, 2])
     commit(sb, rb, [0, 1, 2])
     assert torch.equal(sa.rec[0], sb.rec[0]) and torch.equal(sa.conv[0], sb.conv[0])
-
-
-def test_stacked_projections_keep_windows_exact():
-    """With [z | b | a] stacked and tiled, window rows still equal serial steps on every path."""
-
-    from tensorfold.families.qwen3_5.cuda import qmm_fast
-
-    w = _model()
-    qmm_fast.prepare(w, fuse=True)
-    assert w.layers[0].gdn.zba is not None and w.layers[0].gdn.zba.layout == "tiled"
-    tokens = torch.tensor([7, 8, 9, 10], device="cuda", dtype=torch.int32)
-    parents = [-1, 0, 0, 1]
-    logits, record = tree_forward(w, tokens, parents, State(w))
-    branch, serial_state = _serial(w, [(0, 7), (1, 8), (3, 10)])
-    for row in (0, 1, 3):
-        assert torch.equal(logits[row], branch[row]), f"row {row} differs"
-    st = State(w)
-    _, record = tree_forward(w, tokens, parents, st)
-    commit(st, record, [0, 1, 3])
-    assert torch.equal(st.rec[0], serial_state.rec[0]) and torch.equal(st.conv[0], serial_state.conv[0])
 
 
 def test_decode_trace_records_every_round_and_keeps_serial_tokens():

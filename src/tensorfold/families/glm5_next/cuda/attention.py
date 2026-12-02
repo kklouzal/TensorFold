@@ -8,7 +8,6 @@ import torch
 import triton
 import triton.language as tl
 
-TILE = 64
 CHUNK = 512
 BR = 16
 

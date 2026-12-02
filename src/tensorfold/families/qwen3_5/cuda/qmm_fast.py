@@ -78,46 +78,15 @@ def matmul_partial(x: torch.Tensor, q: QLinear, xs: torch.Tensor | None = None) 
     return shared.matmul(x, q, xs, f32=True)
 
 
-def stack(parts: list[QLinear]) -> QLinear:
-    """Several projections of the same input as one: stored-layout rows concatenated in order."""
-
-    if any(q.layout != "mlx" for q in parts):
-        raise ValueError("stack the stored layout, then tile")
-    if len({(q.bits, q.gs, q.k, q.scales.dtype, q.biases.dtype) for q in parts}) != 1:
-        raise ValueError("stacked projections must share an affine format and input width")
-    return QLinear(torch.cat([q.weight for q in parts]).contiguous(), torch.cat([q.scales for q in parts]).contiguous(),
-                   torch.cat([q.biases for q in parts]).contiguous(), gs=parts[0].gs, bits=parts[0].bits)
-
-
-def _stackable(parts: list[QLinear]) -> bool:
-    return (all(q.layout == "mlx" for q in parts)
-            and len({(q.bits, q.gs, q.k, q.scales.dtype, q.biases.dtype) for q in parts}) == 1)
-
-
-def stack_small(layer) -> None:
-    """[z | b | a] and [k | v] as one matmul each: the gates and k/v are too narrow to fill the GPU alone."""
-
-    if layer.gdn is not None and layer.gdn.zba is None and _stackable([layer.gdn.z, layer.gdn.b, layer.gdn.a]):
-        layer.gdn.zba = stack([layer.gdn.z, layer.gdn.b, layer.gdn.a])
-    if layer.attn is not None and layer.attn.kv is None and _stackable([layer.attn.k, layer.attn.v]):
-        layer.attn.kv = stack([layer.attn.k, layer.attn.v])
-
-
-def prepare(w: Weights, *, fuse: bool = False) -> None:
-    """Pack every projection and the head in place; ``fuse`` changes K splits and bits, so all rounds must share it."""
+def prepare(w: Weights) -> None:
+    """Pack every projection and the head in place."""
 
     for layer in w.layers:
-        if fuse:
-            stack_small(layer)
         for owner, names in ((layer, ("gate", "up", "down")), (layer.gdn, ("qkv", "z", "b", "a", "out")),
                              (layer.attn, ("q", "k", "v", "o"))):
             if owner is None:
                 continue
             for name in names:
                 setattr(owner, name, tile(getattr(owner, name)))
-        if layer.gdn is not None and layer.gdn.zba is not None:
-            layer.gdn.zba = tile(layer.gdn.zba)
-        if layer.attn is not None and layer.attn.kv is not None:
-            layer.attn.kv = tile(layer.attn.kv)
     w.head = tile(w.head)
     torch.cuda.empty_cache()

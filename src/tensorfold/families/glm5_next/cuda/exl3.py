@@ -71,7 +71,7 @@ def hadamard(n: int = HAD) -> np.ndarray:
     """The n x n Sylvester Hadamard matrix of +1 and -1 (n a power of two): H[i, j] = (-1)^popcount(i & j)."""
 
     i = np.arange(n)
-    parity = np.array([bin(v).count("1") & 1 for v in range(n)])
+    parity = np.array([v.bit_count() & 1 for v in range(n)])
     return np.where(parity[(i[:, None] & i[None, :])] == 1, -1.0, 1.0)
 
 

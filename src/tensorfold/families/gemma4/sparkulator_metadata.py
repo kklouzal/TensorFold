@@ -26,6 +26,12 @@ def validate_global_gqa_torch(torch_module):
 
 
 def global_gqa_workspace_bytes(context_limit):
+    """Pinned Torch efficient global inventory + native local/gather/aux owners.
+
+    Excludes original KV, bridge-derived KV and head parameters, charged by their
+    owners. This candidate profile MUST NOT replace baseline admission until the
+    forced provider is qualified. Allocator rounding/driver pools stay external.
+    """
     if type(context_limit) is not int or not 0 < context_limit <= 131072:
         raise ValueError("Spark efficient global candidate requires context1..131072")
     return GLOBAL_GQA_WORKSPACE_BYTES + LOCAL_NATIVE_WORKSPACE_BYTES

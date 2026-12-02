@@ -184,10 +184,6 @@ def _conv_windows(parents: Sequence[int], n_keep: int) -> mx.array:
     return mx.array(windows, dtype=mx.int32)
 
 
-# When a list, every tree_forward appends its rows' post-norm hidden [1, W, D] (a proposer that drafts from them reads them).
-HIDDEN_SINK: list | None = None
-
-
 def tree_forward(core: Any, head: Any, tokens: Sequence[int], parents: Sequence[int], cache: list[Any],
                  start: int, *, pipeline_layers: int = 4, last_only: bool = False,
                  first_alone: bool = True) -> tuple[mx.array, list[Any]]:

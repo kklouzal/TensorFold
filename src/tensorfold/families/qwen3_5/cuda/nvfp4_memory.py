@@ -96,11 +96,6 @@ def projection_loading_bytes(entries: dict) -> dict:
     return needs
 
 
-def loading_bytes(entries: dict) -> int:
-    """Conservative per-projection envelope, independently of load schedule."""
-    return max(projection_loading_bytes(entries).values(), default=0)
-
-
 def scheduled_loading_bytes(entries: dict, transform) -> int:
     """Extra above final resident using the loader's exact acquisition order.
 

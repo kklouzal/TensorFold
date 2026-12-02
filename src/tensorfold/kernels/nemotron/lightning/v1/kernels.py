@@ -278,19 +278,11 @@ class FusedDecode:
         self.top_k = int(args.num_experts_per_tok)
         self.heads, self.head_dim = int(args.mamba_num_heads), int(args.mamba_head_dim)
         self.groups, self.state_dim = int(args.n_groups), int(args.ssm_state_size)
-        self.mamba: dict[int, tuple[mx.array, ...]] = {}
         # the last call's Mamba states after each of its rows, by layer (for keeping a prefix of a window)
         self.row_states: dict[int, tuple[mx.array, mx.array]] = {}
         self._compiled_blocks: dict[int, tuple[Any, tuple, dict, Any]] = {}
         self._zero_conv_bias: dict[int, mx.array] = {}
         self.mamba_conv_dim = int(args.mamba_num_heads * args.mamba_head_dim + 2 * args.n_groups * args.ssm_state_size)
-        for i, layer in enumerate(self.layers):
-            if layer.block_type == "M":
-                self.mamba[i] = self._mamba_parameters(i, layer.mixer)
-        mx.eval(list(self.mamba.values()))
-        self.gate_bias = {i: layer.mixer.gate.e_score_correction_bias.astype(mx.float32)
-                          for i, layer in enumerate(self.layers) if layer.block_type == "E"}
-        mx.eval(list(self.gate_bias.values()))
         self.qkv: dict[int, tuple[Any, list[int]]] = {}
         for i, layer in enumerate(self.layers):
             if layer.block_type == "*":
@@ -498,17 +490,14 @@ class FusedDecode:
             bias = self._zero_conv_bias.get(index)
             if bias is None or tuple(bias.shape) != (mixer.conv_dim,):
                 bias = self._zero_conv_bias[index] = mx.zeros((mixer.conv_dim,))
-        values = (mixer.conv1d.weight[:, :, 0].T.astype(mx.float32), bias.astype(mx.float32),
-                  mixer.A_log.astype(mx.float32), mixer.D.astype(mx.float32), mixer.dt_bias.astype(mx.float32))
-        self.mamba[index] = values
-        return values
+        return (mixer.conv1d.weight[:, :, 0].T.astype(mx.float32), bias.astype(mx.float32),
+                mixer.A_log.astype(mx.float32), mixer.D.astype(mx.float32), mixer.dt_bias.astype(mx.float32))
 
     def _set_block_parameters(self, current: dict, index: int, kind: str, mixer: Any) -> None:
         if kind == "M":
             current["mamba"] = self._mamba_parameters(index, mixer)
         else:
             current["gate_bias"] = mixer.gate.e_score_correction_bias.astype(mx.float32)
-            self.gate_bias[index] = current["gate_bias"]
 
     def _mamba_block(self, index: int, current: dict) -> Any:
         mixer = self.layers[index].mixer
@@ -530,7 +519,7 @@ class FusedDecode:
         mixer = self.layers[index].mixer
 
         def block(x: mx.array, xs: mx.array, h: mx.array) -> tuple[mx.array, mx.array, mx.array]:
-            routed, weights, shared = self._moe(index, mixer, self._use_sums(x, xs), bias=current["gate_bias"],
+            routed, weights, shared = self._moe(mixer, self._use_sums(x, xs), bias=current["gate_bias"],
                                                 scaling=current["scaling"])
             if not self.lane_xs:
                 return (*add_norm_moe(h, routed, weights, shared, current["norm"], current["eps"]), xs)
@@ -608,13 +597,9 @@ class FusedDecode:
             return lane_sdpa(q, keys, values, scale)
         return mx.fast.scaled_dot_product_attention(q, keys, values, scale=scale, mask="causal" if rows > 1 else None)
 
-    def _moe(self, index: int, mixer: Any, x: mx.array, *, bias: mx.array | None = None,
-             scaling: mx.array | None = None
+    def _moe(self, mixer: Any, x: mx.array, *, bias: mx.array, scaling: mx.array
              ) -> tuple[mx.array, mx.array, mx.array]:
         # The router and expert kernels preserve each row's bits; MLX bf16 matmul changes summation order with row count.
         logits = router_logits(x, mixer.gate.weight)
-        if bias is None:
-            bias = mixer.gate.e_score_correction_bias.astype(mx.float32)
-            self.gate_bias[index] = bias
-        experts, weights = route(logits, bias, self.top_k, self.scaling if scaling is None else scaling)
+        experts, weights = route(logits, bias, self.top_k, scaling)
         return row_kernels.experts(mixer.switch_mlp, x, experts), weights, mixer.shared_experts(x)

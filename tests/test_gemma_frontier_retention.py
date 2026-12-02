@@ -79,7 +79,7 @@ def test_frontier_credit_refusal_precedes_export_and_remains_optional(monkeypatc
 
 def test_native262128_and_262130_latest_closures_survive_same_old_byte_budget(monkeypatch):
     engine = _native_metadata_cache(monkeypatch)
-    assert engine._prefix_budget_bytes == 12667846656
+    assert engine._prefix_archive.store.budget_bytes == 12667846656
     original = tuple([3] * 262120 + [11] + [4] * 7)
     engine._prefill(original, None, None, time.perf_counter())
     assert engine.prefix_cache_identity(original).position == 262128

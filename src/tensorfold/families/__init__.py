@@ -191,11 +191,6 @@ def detect(model_dir: str | Path) -> Family:
     return family
 
 
-def load(model_dir: str | Path, **options: Any) -> tuple[Any, Any]:
-    family = detect(model_dir)
-    return family.package.load(Path(model_dir), **options)
-
-
 def exact_width_settings(model: Any) -> dict[str, Any]:
     """Engine row limits from the widest verification window checked exact at load (max_rows) and the drafts
     each stream may offer per round (max_draft)."""

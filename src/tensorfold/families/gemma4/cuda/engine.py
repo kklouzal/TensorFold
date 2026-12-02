@@ -279,10 +279,8 @@ class Gemma4Engine:
             # The header admission is the single byte-credit authority.
             # Explicit allowances may exceed legacy3F only when the unchanged
             # complete GPU/host/context geometry actually admitted them.
-            self._prefix_funded_bytes = self.capacity_plan['prefix_cache_bytes']
-            self._prefix_default_bytes = self.capacity_plan['prefix_cache_default_bytes']
-            budget = self._prefix_funded_bytes
-            self._prefix_budget_bytes, self._prefix_error = budget, None
+            budget = self.capacity_plan['prefix_cache_bytes']
+            self._prefix_error = None
             from .prefix_archive import GemmaPrefixArchive
             self._prefix_archive = GemmaPrefixArchive(self, budget) if budget else None
             if self.vision is not None:

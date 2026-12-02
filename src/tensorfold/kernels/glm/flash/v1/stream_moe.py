@@ -9,7 +9,8 @@ import mlx.core as mx
 from tensorfold.kernels import inputs
 from tensorfold.kernels.glm.flash.v1 import moe as MK
 from tensorfold.kernels.glm.flash.v1 import widths as W
-from tensorfold.kernels.glm.flash.v1.fused import MAX_ROWS, _kernel
+from tensorfold.kernels.glm.flash.v1.fused import _kernel
+from tensorfold.kernels.glm.flash.v1.kernels import MAX_ROWS
 
 # a thread a pick: the route kernel's picks into the host's mailbox (written through the input), then a token
 _BOX = r"""

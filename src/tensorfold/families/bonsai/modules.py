@@ -2,18 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import mlx.core as mx
 from mlx import nn
 
 from tensorfold.kernels.qwen.prism.v1 import rotate
-
-
-def rotated(x: mx.array, signs: mx.array) -> mx.array:
-    """x in the rotated basis, observing current input and signs values."""
-
-    return rotate.rotate_rows(x, signs)
 
 
 class RotationCache:
@@ -94,10 +86,4 @@ class RowDense(nn.Module):
         return rotate.dense_rows(x, self.weight)
 
 
-def inner_of(module: Any) -> Any:
-    """The matmul module under a rotated projection, else the module itself."""
-
-    return module.inner if isinstance(module, RotatedLinear) else module
-
-
-__all__ = ["RotatedEmbedding", "RotatedLinear", "RotationCache", "RowDense", "inner_of", "rotated"]
+__all__ = ["RotatedEmbedding", "RotatedLinear", "RotationCache", "RowDense"]

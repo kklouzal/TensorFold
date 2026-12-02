@@ -13,9 +13,7 @@ from tensorfold.families.qwen3_5.cuda import glue as base
 from tensorfold.families.qwen3_5.cuda.qmm_fast import tile, untile
 from tensorfold.families.qwen3_5.cuda.weights import QLinear
 
-from . import attention as A
 from . import glue as G
-from . import mamba as M
 from . import sampler as S
 from .engine import Engine
 from .weights import MTP, Attention, Block, Mamba, MoE, Weights
@@ -176,23 +174,13 @@ class TPEngine(Engine):
                                  BLOCK=triton.next_power_of_2(d), num_warps=8)
         return hn, out, xs
 
-    def mamba(self, m, normed, xs, rows: int, j: int):
-        c = self.c
-        proj = G.dense(normed, m.in_proj, xs)
-        M.conv(proj, self.conv_base[j], self.raw[j], self.xc[j], m.conv_w, m.conv_b, self.meta, rows, xd=c.xd)
-        y = M.scan(proj, self.xc[j], self.dt[j], self.ssm[j], m.a, m.d, m.dt_bias, self.meta, rows,
-                   heads=c.m_heads, head_dim=c.m_head_dim, groups=c.m_groups, state_dim=c.m_state, lo=c.dt_min,
-                   hi=c.dt_max)
-        g, gxs = M.group_rmsnorm(y, m.gnorm, c.eps, c.m_groups)
-        return ("ranks", self.gather(G.dense(g, m.out_proj, gxs, f32=True)))
+    # every window projection's rank share is gathered, rank 0's rows first
+    def _window_delta(self, x, q, xs):
+        return ("ranks", self.gather(G.dense(x, q, xs, f32=True)))
 
     def attention_tp(self, a, normed, xs, rows: int, k_cache, v_cache, meta):
-        c = self.c
-        qkv = G.dense(normed, a.qkv, xs)
-        A.kv_write(qkv, k_cache, v_cache, meta, rows, q_dim=c.heads * c.head_dim)
-        out, oxs = A.attention(qkv, k_cache, v_cache, meta, rows, heads=c.heads, kv_heads=c.kv_heads,
-                               head_dim=c.head_dim, max_chunks=self.max_chunks)
-        return ("ranks", self.gather(G.dense(out, a.o, oxs, f32=True)))
+        out, oxs = self._attend(a, normed, xs, rows, k_cache, v_cache, meta, self.c)
+        return self._window_delta(out, a.o, oxs)
 
     def moe_tp(self, moe, normed, rows: int, prefill: bool = False):
         _, y, wts = self.moe_rows(moe, normed, rows) if prefill else self.moe(moe, normed, rows)
@@ -203,7 +191,7 @@ class TPEngine(Engine):
         return ("ranks", self.gather(part))
 
     # prompt chunks gather every projection's rank share, as the window forward does
-    def _dense_delta(self, x, q, xs):
+    def _dense_delta(self, x, q):
         return ("ranks", self.gather(G.prefill_dense(x, q, f32=True)))
 
     def prefill_moe(self, moe, normed, rows: int):
@@ -213,7 +201,7 @@ class TPEngine(Engine):
     def head_width(self) -> tuple[int, int]:
         return self.local_head.n, self.rank * self.local_head.n
 
-    def sample_last(self, normed, xs) -> None:
+    def sample_last(self, normed) -> None:
         logits = G.prefill_dense(normed, self.local_head)
         if self.masked:
             logits = logits + self.bias[:1]

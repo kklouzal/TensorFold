@@ -267,7 +267,7 @@ def lane_attention(queries: mx.array, keys: mx.array, values: mx.array, cache: A
 
 
 def install() -> None:
-    """Route one-stream decode attention (up to 32 queries, causal) through ``lane_sdpa``."""
+    """Route one-stream decode attention (up to ``MAX_QUERIES`` queries, causal) through ``lane_sdpa``."""
 
     global _STOCK, enabled
     import mlx_lm.models.qwen3_next as qn
