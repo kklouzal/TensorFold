@@ -186,22 +186,21 @@ __device__ __forceinline__ float coefficient(PackedView bank, int64_t row, int c
     return __half2float(__float2half_rn(value(raw, Kind >= 0 ? Kind : bank.kind, col % block)));
 }
 
-template <typename Index, int GateKind = -1, int UpKind = -1, int Splits = 1>
+template <typename Index, int GateKind = -1, int UpKind = -1>
 __global__ void expert_gate_up(const __half* x, const Index* picks, PackedView gate, PackedView up,
                                 const __half* shared_gate, const __half* shared_up,
-                                int dims, int width, int slots, int experts, void* intermediate) {
+                                int dims, int width, int slots, int experts, __half* activation) {
     const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     const unsigned output = blockIdx.x * EXPERT_WARPS + warp;
     const int pair = blockIdx.y;
     const auto expert = picks[pair];
-    const int split = Splits == 1 ? 0 : blockIdx.z;
     if (output >= width) return;
     const bool valid = expert >= 0 && expert <= experts;
     float g = 0.0f, u = 0.0f;
     if (valid) {
         const int64_t source = int64_t(expert) * width + output;
         const __half* input = x + int64_t(pair / slots) * dims;
-        for (unsigned k = lane + split * 32; k < unsigned(dims); k += 32 * Splits) {
+        for (unsigned k = lane; k < unsigned(dims); k += 32) {
             const float xv = __half2float(input[k]);
             const float gv = expert == experts ? __half2float(shared_gate[int64_t(output) * dims + k])
                                                : coefficient<GateKind>(gate, source, k);
@@ -216,14 +215,8 @@ __global__ void expert_gate_up(const __half* x, const Index* picks, PackedView g
         }
     }
     if (lane == 0) {
-        if constexpr (Splits == 1) {
-            const float result = valid ? (g / (1.0f + expf(-g))) * u : __int_as_float(0x7fffffff);
-            static_cast<__half*>(intermediate)[int64_t(pair) * width + output] = __float2half_rn(result);
-        } else {
-            const int64_t at = ((int64_t(pair) * width + output) * Splits + split) * 2;
-            static_cast<float*>(intermediate)[at] = valid ? g : __int_as_float(0x7fffffff);
-            static_cast<float*>(intermediate)[at + 1] = valid ? u : __int_as_float(0x7fffffff);
-        }
+        const float result = valid ? (g / (1.0f + expf(-g))) * u : __int_as_float(0x7fffffff);
+        activation[int64_t(pair) * width + output] = __float2half_rn(result);
     }
 }
 
@@ -249,72 +242,6 @@ __device__ __forceinline__ float block_coefficient(const uint4& header, int quan
     const float dmin = __half2float(__ushort_as_half(uint16_t(header.x >> 16)));
     // Keep the generic decoder's two multiplies/subtraction and FP16 boundary.
     return __half2float(__float2half_rn((d * float(scale)) * float(quant) - dmin * float(minimum)));
-}
-
-template <int Pair, int GateKind, int UpKind>
-__device__ __forceinline__ void accumulate_block_pair(const __half* input, int lane,
-    const uint8_t* gp, const uint8_t* up, const uint4& gh, const uint4& uh,
-    int ghigh, int uhigh, float& g, float& u) {
-    constexpr int group = Pair * 2;
-    const int gbyte = gp[(GateKind == 12 ? 16 : 48) + Pair * 32 + lane];
-    const int ubyte = up[(UpKind == 12 ? 16 : 48) + Pair * 32 + lane];
-    const int glo = (gbyte & 15) | (((ghigh >> group) & 1) << 4);
-    const int ulo = (ubyte & 15) | (((uhigh >> group) & 1) << 4);
-    const int ghi = (gbyte >> 4) | (((ghigh >> (group + 1)) & 1) << 4);
-    const int uhi = (ubyte >> 4) | (((uhigh >> (group + 1)) & 1) << 4);
-    const float xlo = __half2float(input[lane + group * 32]);
-    const float xhi = __half2float(input[lane + (group + 1) * 32]);
-    g = fmaf(xlo, block_coefficient<group>(gh, glo), g);
-    u = fmaf(xlo, block_coefficient<group>(uh, ulo), u);
-    g = fmaf(xhi, block_coefficient<group + 1>(gh, ghi), g);
-    u = fmaf(xhi, block_coefficient<group + 1>(uh, uhi), u);
-}
-
-template <typename Index, int GateKind, int UpKind>
-__global__ void expert_gate_up_blocks(const __half* x, const Index* picks, PackedView gate, PackedView up,
-    const __half* shared_gate, const __half* shared_up,
-    int dims, int width, int slots, int experts, __half* activation) {
-    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-    const unsigned output = blockIdx.x * EXPERT_WARPS + warp;
-    const int pair = blockIdx.y;
-    if (output >= width) return;
-    const auto expert = picks[pair];
-    const bool valid = expert >= 0 && expert <= experts;
-    float g = 0.0f, u = 0.0f;
-    if (valid) {
-        const __half* input = x + int64_t(pair / slots) * dims;
-        if (expert == experts) {
-            // Shared FP16 rows retain the qualified provider's exact loop.
-            for (unsigned k = lane; k < unsigned(dims); k += 32) {
-                const float xv = __half2float(input[k]);
-                g = fmaf(xv, __half2float(shared_gate[int64_t(output) * dims + k]), g);
-                u = fmaf(xv, __half2float(shared_up[int64_t(output) * dims + k]), u);
-            }
-        } else {
-            const int64_t source = int64_t(expert) * width + output;
-            for (int block = 0; block < dims / 256; ++block) {
-                const auto* gp = gate.data + source * gate.stride + int64_t(block) * (GateKind == 12 ? 144 : 176);
-                const auto* uptr = up.data + source * up.stride + int64_t(block) * (UpKind == 12 ? 144 : 176);
-                const uint4 gh = *reinterpret_cast<const uint4*>(gp), uh = *reinterpret_cast<const uint4*>(uptr);
-                const int ghigh = GateKind == 13 ? gp[16 + lane] : 0;
-                const int uhigh = UpKind == 13 ? uptr[16 + lane] : 0;
-                const __half* xx = input + block * 256;
-                // Each lane keeps k=lane, lane+32, ... exactly as packed v1.
-                accumulate_block_pair<0, GateKind, UpKind>(xx, lane, gp, uptr, gh, uh, ghigh, uhigh, g, u);
-                accumulate_block_pair<1, GateKind, UpKind>(xx, lane, gp, uptr, gh, uh, ghigh, uhigh, g, u);
-                accumulate_block_pair<2, GateKind, UpKind>(xx, lane, gp, uptr, gh, uh, ghigh, uhigh, g, u);
-                accumulate_block_pair<3, GateKind, UpKind>(xx, lane, gp, uptr, gh, uh, ghigh, uhigh, g, u);
-            }
-        }
-        for (int offset = 16; offset; offset /= 2) {
-            g += __shfl_down_sync(0xffffffff, g, offset);
-            u += __shfl_down_sync(0xffffffff, u, offset);
-        }
-    }
-    if (lane == 0) {
-        const float result = valid ? (g / (1.0f + expf(-g))) * u : __int_as_float(0x7fffffff);
-        activation[int64_t(pair) * width + output] = __float2half_rn(result);
-    }
 }
 
 template <int Pair, int Kind>
@@ -386,20 +313,6 @@ __global__ void expert_gate_up_blocks2w(const __half* x, const Index* picks, Pac
     }
 }
 
-__global__ void expert_reduce_splitk4(const float* partials, __half* activation, int64_t count) {
-    for (int64_t at = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; at < count;
-         at += int64_t(gridDim.x) * blockDim.x) {
-        const float* p = partials + at * 8;
-        float g = p[0], u = p[1];
-        #pragma unroll
-        for (int split = 1; split < 4; ++split) {
-            g += p[split * 2];
-            u += p[split * 2 + 1];
-        }
-        activation[at] = __float2half_rn((g / (1.0f + expf(-g))) * u);
-    }
-}
-
 template <typename Index, bool F32, int DownKind = -1>
 __global__ void expert_down(const __half* activation, const Index* picks, PackedView down,
                              const __half* shared_down, int dims, int width, int experts, void* out) {
@@ -453,11 +366,11 @@ PackedView packed_view(const at::Tensor& raw, int64_t kind, int64_t offset, int 
 void run_exact_down(const at::Tensor& activation, const at::Tensor& picks, PackedView view,
                     const at::Tensor& shared, at::Tensor& result, int dims, int experts);
 
-template <typename Index, int Splits = 1>
+template <typename Index>
 void run_experts(const at::Tensor& x, const at::Tensor& picks, PackedView gate, PackedView up, PackedView down,
                    const at::Tensor& shared_gate, const at::Tensor& shared_up, const at::Tensor& shared_down,
                    at::Tensor& output, at::Tensor& activation, int dims, int width, int slots, int experts,
-                   bool blockwise = false, bool split_projections = false, bool exact_down = false, bool gate_only = false) {
+                   bool exact_down, bool gate_only = false) {
     const int pairs = int(picks.numel());
     const auto* xx = reinterpret_cast<const __half*>(x.data_ptr<at::Half>());
     const auto* ids = picks.data_ptr<Index>();
@@ -465,62 +378,36 @@ void run_experts(const at::Tensor& x, const at::Tensor& picks, PackedView gate, 
     const auto* su = reinterpret_cast<const __half*>(shared_up.data_ptr<at::Half>());
     const auto* sd = reinterpret_cast<const __half*>(shared_down.data_ptr<at::Half>());
     auto* act = reinterpret_cast<__half*>(activation.data_ptr<at::Half>());
-    auto intermediate = activation;
-    if constexpr (Splits == 4)
-        intermediate = at::empty({pairs, width, Splits, 2}, x.options().dtype(at::kFloat));
     auto stream = at::cuda::getCurrentCUDAStream();
-    const dim3 gu_grid(1 + (width - 1) / EXPERT_WARPS, pairs, Splits);
+    const dim3 gu_grid(1 + (width - 1) / EXPERT_WARPS, pairs);
     const dim3 down_grid(1 + (dims - 1) / (EXPERT_WARPS * 4), pairs);
-    bool launched = false;
-    if constexpr (Splits == 1) {
-        const bool kquants = (gate.kind == 12 || gate.kind == 13) && (up.kind == 12 || up.kind == 13);
-        const bool aligned = (reinterpret_cast<uintptr_t>(gate.data) & 15) == 0
-            && (reinterpret_cast<uintptr_t>(up.data) & 15) == 0 && gate.stride % 16 == 0 && up.stride % 16 == 0;
-        if (blockwise && kquants && aligned && gate.offset == 0 && up.offset == 0 && dims % 256 == 0) {
-            const dim3 projection_grid(1 + (width - 1) / (EXPERT_WARPS / 2), pairs);
-            if (split_projections && gate.kind == 12 && up.kind == 12)
-                expert_gate_up_blocks2w<Index, 12, 12><<<projection_grid, EXPERT_WARPS * 32, 0, stream>>>(
-                    xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
-            else if (split_projections && gate.kind == 13 && up.kind == 13)
-                expert_gate_up_blocks2w<Index, 13, 13><<<projection_grid, EXPERT_WARPS * 32, 0, stream>>>(
-                    xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
-            else if (split_projections && gate.kind == 12)
-                expert_gate_up_blocks2w<Index, 12, 13><<<projection_grid, EXPERT_WARPS * 32, 0, stream>>>(
-                    xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
-            else if (split_projections)
-                expert_gate_up_blocks2w<Index, 13, 12><<<projection_grid, EXPERT_WARPS * 32, 0, stream>>>(
-                    xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
-            else if (gate.kind == 12 && up.kind == 12)
-                expert_gate_up_blocks<Index, 12, 12><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(
-                    xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
-            else if (gate.kind == 13 && up.kind == 13)
-                expert_gate_up_blocks<Index, 13, 13><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(
-                    xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
-            else if (gate.kind == 12)
-                expert_gate_up_blocks<Index, 12, 13><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(
-                    xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
-            else
-                expert_gate_up_blocks<Index, 13, 12><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(
-                    xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
-            launched = true;
-        }
-    }
-    if (!launched && gate.kind == 12 && up.kind == 12)
-        expert_gate_up<Index, 12, 12, Splits><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
-            dims, width, slots, experts, intermediate.data_ptr());
-    else if (!launched && gate.kind == 13 && up.kind == 13)
-        expert_gate_up<Index, 13, 13, Splits><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
-            dims, width, slots, experts, intermediate.data_ptr());
-    else if (!launched)
-        expert_gate_up<Index, -1, -1, Splits><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
-            dims, width, slots, experts, intermediate.data_ptr());
+    const bool kquants = (gate.kind == 12 || gate.kind == 13) && (up.kind == 12 || up.kind == 13);
+    const bool aligned = (reinterpret_cast<uintptr_t>(gate.data) & 15) == 0
+        && (reinterpret_cast<uintptr_t>(up.data) & 15) == 0 && gate.stride % 16 == 0 && up.stride % 16 == 0;
+    if (kquants && aligned && gate.offset == 0 && up.offset == 0 && dims % 256 == 0) {
+        const dim3 projection_grid(1 + (width - 1) / (EXPERT_WARPS / 2), pairs);
+        if (gate.kind == 12 && up.kind == 12)
+            expert_gate_up_blocks2w<Index, 12, 12><<<projection_grid, EXPERT_WARPS * 32, 0, stream>>>(
+                xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
+        else if (gate.kind == 13 && up.kind == 13)
+            expert_gate_up_blocks2w<Index, 13, 13><<<projection_grid, EXPERT_WARPS * 32, 0, stream>>>(
+                xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
+        else if (gate.kind == 12)
+            expert_gate_up_blocks2w<Index, 12, 13><<<projection_grid, EXPERT_WARPS * 32, 0, stream>>>(
+                xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
+        else
+            expert_gate_up_blocks2w<Index, 13, 12><<<projection_grid, EXPERT_WARPS * 32, 0, stream>>>(
+                xx, ids, gate, up, sg, su, dims, width, slots, experts, act);
+    } else if (gate.kind == 12 && up.kind == 12)
+        expert_gate_up<Index, 12, 12><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
+            dims, width, slots, experts, act);
+    else if (gate.kind == 13 && up.kind == 13)
+        expert_gate_up<Index, 13, 13><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
+            dims, width, slots, experts, act);
+    else
+        expert_gate_up<Index, -1, -1><<<gu_grid, EXPERT_WARPS * 32, 0, stream>>>(xx, ids, gate, up, sg, su,
+            dims, width, slots, experts, act);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
-    if constexpr (Splits == 4) {
-        const int64_t count = int64_t(pairs) * width;
-        expert_reduce_splitk4<<<std::min<int64_t>((count + 127) / 128, 65535), 128, 0, stream>>>(
-            intermediate.data_ptr<float>(), act, count);
-        C10_CUDA_KERNEL_LAUNCH_CHECK();
-    }
     if (gate_only) return;
     if (exact_down) {
         run_exact_down(activation, picks, down, shared_down, output, dims, experts);
@@ -550,8 +437,7 @@ void gguf_experts_impl(const at::Tensor& x, const at::Tensor& picks,
                   const at::Tensor& up, int64_t up_kind, int64_t up_offset,
                   const at::Tensor& down, int64_t down_kind, int64_t down_offset,
                   const at::Tensor& shared_gate, const at::Tensor& shared_up,
-                  const at::Tensor& shared_down, at::Tensor output, bool split_k4, bool blockwise = false,
-                  bool split_projections = false, bool exact_down = false) {
+                  const at::Tensor& shared_down, at::Tensor output, bool exact_down) {
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.is_contiguous()
                 && x.size(1) > 0 && x.size(1) <= std::numeric_limits<int>::max(),
                 "packed experts require contiguous FP16 CUDA [rows,hidden] inputs");
@@ -587,53 +473,12 @@ void gguf_experts_impl(const at::Tensor& x, const at::Tensor& picks,
     c10::cuda::CUDAGuard guard(device);
     if (picks.numel() == 0) return;
     auto activation = at::empty({picks.numel(), width}, x.options());
-    if (picks.scalar_type() == at::kInt) {
-        if (split_k4)
-            run_experts<int32_t, 4>(x, picks, g, u, d, shared_gate, shared_up, shared_down,
-                output, activation, dims, width, int(picks.size(1)), int(gate.size(0) / width));
-        else
-            run_experts<int32_t>(x, picks, g, u, d, shared_gate, shared_up, shared_down,
-                output, activation, dims, width, int(picks.size(1)), int(gate.size(0) / width),
-                blockwise, split_projections, exact_down);
-    } else {
-        if (split_k4)
-            run_experts<int64_t, 4>(x, picks, g, u, d, shared_gate, shared_up, shared_down,
-                output, activation, dims, width, int(picks.size(1)), int(gate.size(0) / width));
-        else
-            run_experts<int64_t>(x, picks, g, u, d, shared_gate, shared_up, shared_down,
-                output, activation, dims, width, int(picks.size(1)), int(gate.size(0) / width),
-                blockwise, split_projections, exact_down);
-    }
-}
-
-void gguf_experts(const at::Tensor& x, const at::Tensor& picks,
-                  const at::Tensor& gate, int64_t gate_kind, int64_t gate_offset,
-                  const at::Tensor& up, int64_t up_kind, int64_t up_offset,
-                  const at::Tensor& down, int64_t down_kind, int64_t down_offset,
-                  const at::Tensor& shared_gate, const at::Tensor& shared_up,
-                  const at::Tensor& shared_down, at::Tensor output) {
-    gguf_experts_impl(x, picks, gate, gate_kind, gate_offset, up, up_kind, up_offset,
-                      down, down_kind, down_offset, shared_gate, shared_up, shared_down, output, false);
-}
-
-void gguf_experts_splitk4(const at::Tensor& x, const at::Tensor& picks,
-                         const at::Tensor& gate, int64_t gate_kind, int64_t gate_offset,
-                         const at::Tensor& up, int64_t up_kind, int64_t up_offset,
-                         const at::Tensor& down, int64_t down_kind, int64_t down_offset,
-                         const at::Tensor& shared_gate, const at::Tensor& shared_up,
-                         const at::Tensor& shared_down, at::Tensor output) {
-    gguf_experts_impl(x, picks, gate, gate_kind, gate_offset, up, up_kind, up_offset,
-                      down, down_kind, down_offset, shared_gate, shared_up, shared_down, output, true);
-}
-
-void gguf_experts_blocks(const at::Tensor& x, const at::Tensor& picks,
-                         const at::Tensor& gate, int64_t gate_kind, int64_t gate_offset,
-                         const at::Tensor& up, int64_t up_kind, int64_t up_offset,
-                         const at::Tensor& down, int64_t down_kind, int64_t down_offset,
-                         const at::Tensor& shared_gate, const at::Tensor& shared_up,
-                         const at::Tensor& shared_down, at::Tensor output) {
-    gguf_experts_impl(x, picks, gate, gate_kind, gate_offset, up, up_kind, up_offset,
-                      down, down_kind, down_offset, shared_gate, shared_up, shared_down, output, false, true);
+    if (picks.scalar_type() == at::kInt)
+        run_experts<int32_t>(x, picks, g, u, d, shared_gate, shared_up, shared_down,
+            output, activation, dims, width, int(picks.size(1)), int(gate.size(0) / width), exact_down);
+    else
+        run_experts<int64_t>(x, picks, g, u, d, shared_gate, shared_up, shared_down,
+            output, activation, dims, width, int(picks.size(1)), int(gate.size(0) / width), exact_down);
 }
 
 void gguf_experts_blocks2w(const at::Tensor& x, const at::Tensor& picks,
@@ -643,7 +488,7 @@ void gguf_experts_blocks2w(const at::Tensor& x, const at::Tensor& picks,
                          const at::Tensor& shared_gate, const at::Tensor& shared_up,
                          const at::Tensor& shared_down, at::Tensor output) {
     gguf_experts_impl(x, picks, gate, gate_kind, gate_offset, up, up_kind, up_offset,
-                      down, down_kind, down_offset, shared_gate, shared_up, shared_down, output, false, true, true);
+                      down, down_kind, down_offset, shared_gate, shared_up, shared_down, output, false);
 }
 
 namespace {
@@ -828,164 +673,6 @@ void gguf_concat32(const at::Tensor& x, const std::vector<at::Tensor>& weights, 
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-namespace {
-constexpr int WMMA_M = 32, WMMA_N = 64, WMMA_K = 64, WMMA_THREADS = 128;
-constexpr int WMMA_SHARED = (WMMA_M + WMMA_N) * WMMA_K * sizeof(__half);
-
-template <bool OutF32>
-__global__ __launch_bounds__(WMMA_THREADS, 8)
-void dense_wmma32_kernel(const __half* x, const __half* weight, float* partials, void* out,
-                           int rows, int outputs, int columns, int part_columns, int parts,
-                           int64_t x_row_stride, int64_t x_column_stride, int64_t out_stride) {
-    namespace wmma = nvcuda::wmma;
-    extern __shared__ __align__(32) unsigned char memory[];
-    auto* a = reinterpret_cast<__half*>(memory);
-    auto* b = a + WMMA_M * WMMA_K;
-    auto* c = reinterpret_cast<float*>(memory); // Reuse staging after every MMA has completed.
-    const int warp = threadIdx.x / 32, nbase = blockIdx.x * WMMA_N, part = blockIdx.y;
-    const int begin = part * part_columns, end = begin + min(part_columns, columns - begin);
-    const bool live_warp = nbase + warp * 16 < outputs;
-    const bool vector_x = x_column_stride == 1 && x_row_stride % 8 == 0
-                           && (reinterpret_cast<uintptr_t>(x) & 15) == 0;
-    const bool vector_w = (reinterpret_cast<uintptr_t>(weight) & 15) == 0;
-    wmma::fragment<wmma::accumulator, 16, 16, 16, float> low, high;
-    wmma::fill_fragment(low, 0.0f);
-    wmma::fill_fragment(high, 0.0f);
-    for (unsigned chunk = begin; chunk < unsigned(end); chunk += WMMA_K) {
-        if (vector_x) {
-            for (int at = threadIdx.x; at < WMMA_M * WMMA_K / 8; at += WMMA_THREADS) {
-                const int r = at / (WMMA_K / 8);
-                const unsigned k = chunk + at % (WMMA_K / 8) * 8;
-                reinterpret_cast<uint4*>(a)[at] = r < rows && k < end
-                    ? *reinterpret_cast<const uint4*>(x + int64_t(r) * x_row_stride + k)
-                    : make_uint4(0, 0, 0, 0);
-            }
-        } else {
-            for (int at = threadIdx.x; at < WMMA_M * WMMA_K; at += WMMA_THREADS) {
-                const int r = at / WMMA_K;
-                const unsigned k = chunk + at % WMMA_K;
-                a[at] = r < rows && k < end ? x[int64_t(r) * x_row_stride + int64_t(k) * x_column_stride]
-                                          : __float2half_rn(0.0f);
-            }
-        }
-        if (vector_w) {
-            for (int at = threadIdx.x; at < WMMA_N * WMMA_K / 8; at += WMMA_THREADS) {
-                const int n = nbase + at / (WMMA_K / 8);
-                const unsigned k = chunk + at % (WMMA_K / 8) * 8;
-                reinterpret_cast<uint4*>(b)[at] = n < outputs && k < end
-                    ? *reinterpret_cast<const uint4*>(weight + int64_t(n) * columns + k)
-                    : make_uint4(0, 0, 0, 0);
-            }
-        } else {
-            for (int at = threadIdx.x; at < WMMA_N * WMMA_K; at += WMMA_THREADS) {
-                const int n = nbase + at / WMMA_K;
-                const unsigned k = chunk + at % WMMA_K;
-                b[at] = n < outputs && k < end ? weight[int64_t(n) * columns + k] : __float2half_rn(0.0f);
-            }
-        }
-        __syncthreads();
-        if (live_warp) {
-            wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> alow, ahigh;
-            wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> bb;
-            for (int k = 0; k < WMMA_K && chunk + k < end; k += 16) {
-                wmma::load_matrix_sync(alow, a + k, WMMA_K);
-                wmma::load_matrix_sync(ahigh, a + 16 * WMMA_K + k, WMMA_K);
-                wmma::load_matrix_sync(bb, b + warp * 16 * WMMA_K + k, WMMA_K);
-                wmma::mma_sync(low, alow, bb, low);
-                wmma::mma_sync(high, ahigh, bb, high);
-            }
-        }
-        __syncthreads();
-    }
-    if (live_warp) {
-        wmma::store_matrix_sync(c + warp * 16, low, WMMA_N, wmma::mem_row_major);
-        wmma::store_matrix_sync(c + 16 * WMMA_N + warp * 16, high, WMMA_N, wmma::mem_row_major);
-    }
-    __syncthreads();
-    for (int at = threadIdx.x; at < WMMA_M * WMMA_N; at += WMMA_THREADS) {
-        const int r = at / WMMA_N, n = nbase + at % WMMA_N;
-        if (r < rows && n < outputs) {
-            const float value = c[at];
-            if (parts > 1) partials[(int64_t(part) * rows + r) * outputs + n] = value;
-            else {
-                const int64_t dest = int64_t(r) * out_stride + n;
-                if constexpr (OutF32) static_cast<float*>(out)[dest] = value;
-                else static_cast<__half*>(out)[dest] = __float2half_rn(value);
-            }
-        }
-    }
-}
-
-template <bool OutF32>
-__global__ void dense_wmma_reduce(const float* partials, void* out, int rows, int outputs,
-                                  int parts, int64_t out_stride) {
-    const int64_t count = int64_t(rows) * outputs;
-    for (int64_t at = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; at < count;
-         at += int64_t(gridDim.x) * blockDim.x) {
-        float value = partials[at];
-        for (int part = 1; part < parts; ++part) value += partials[int64_t(part) * count + at];
-        const int64_t dest = (at / outputs) * out_stride + at % outputs;
-        if constexpr (OutF32) static_cast<float*>(out)[dest] = value;
-        else static_cast<__half*>(out)[dest] = __float2half_rn(value);
-    }
-}
-} // namespace
-
-void gguf_dense_wmma(const at::Tensor& x, const at::Tensor& weight, at::Tensor output) {
-    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2
-                && x.size(0) <= WMMA_M && x.size(1) > 0 && x.size(1) % 16 == 0
-                && x.size(1) <= std::numeric_limits<int>::max()
-                && x.stride(0) >= 0 && x.stride(1) >= 0,
-                "dense WMMA input requires at most32 FP16 CUDA rows and a16-aligned input width");
-    const auto device = x.device();
-    const auto* prop = at::cuda::getDeviceProperties(x.get_device());
-    TORCH_CHECK(prop->major == 7 && prop->minor == 0, "dense WMMA provider requires SM70");
-    operand(weight, at::kHalf, device, "dense WMMA weight");
-    TORCH_CHECK(weight.dim() == 2 && weight.size(1) == x.size(1)
-                && weight.size(0) > 0 && weight.size(0) <= 16384,
-                "dense WMMA targets non-head projection weights with at most16384outputs");
-    TORCH_CHECK(output.device() == device && output.dim() == 2 && output.size(0) == x.size(0)
-                && output.size(1) == weight.size(0) && output.stride(1) == 1 && output.stride(0) >= output.size(1)
-                && (output.scalar_type() == at::kHalf || output.scalar_type() == at::kFloat),
-                "dense WMMA output must be FP16/FP32 rows with contiguous columns and disjoint row strides");
-    c10::cuda::CUDAGuard guard(device);
-    const int rows = int(x.size(0)), outputs = int(weight.size(0)), columns = int(x.size(1));
-    if (!rows) return;
-    const int ntiles = (outputs + WMMA_N - 1) / WMMA_N;
-    // Partition depends only on matrix geometry and the selected GPU. R and
-    // capture bucket never change the FP32 accumulation or reduction order.
-    const int desired = std::min(128, std::max(1, (prop->multiProcessorCount * 8 + ntiles - 1) / ntiles));
-    const int part_columns = int((int64_t(columns) + desired * 16 - 1) / (desired * 16)) * 16;
-    const int parts = 1 + (columns - 1) / part_columns;
-    at::Tensor partials;
-    float* scratch = nullptr;
-    if (parts > 1) {
-        partials = at::empty({parts, rows, outputs}, x.options().dtype(at::kFloat));
-        scratch = partials.data_ptr<float>();
-    }
-    const dim3 grid(ntiles, parts);
-    auto stream = at::cuda::getCurrentCUDAStream();
-    const auto* input = reinterpret_cast<const __half*>(x.data_ptr<at::Half>());
-    const auto* w = reinterpret_cast<const __half*>(weight.data_ptr<at::Half>());
-    if (output.scalar_type() == at::kFloat)
-        dense_wmma32_kernel<true><<<grid, WMMA_THREADS, WMMA_SHARED, stream>>>(input, w, scratch, output.data_ptr(),
-            rows, outputs, columns, part_columns, parts, x.stride(0), x.stride(1), output.stride(0));
-    else
-        dense_wmma32_kernel<false><<<grid, WMMA_THREADS, WMMA_SHARED, stream>>>(input, w, scratch, output.data_ptr(),
-            rows, outputs, columns, part_columns, parts, x.stride(0), x.stride(1), output.stride(0));
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-    if (parts > 1) {
-        const int blocks = int(std::min<int64_t>((int64_t(rows) * outputs + 255) / 256, 65535));
-        if (output.scalar_type() == at::kFloat)
-            dense_wmma_reduce<true><<<blocks, 256, 0, stream>>>(scratch, output.data_ptr(), rows, outputs, parts,
-                output.stride(0));
-        else
-            dense_wmma_reduce<false><<<blocks, 256, 0, stream>>>(scratch, output.data_ptr(), rows, outputs, parts,
-                output.stride(0));
-        C10_CUDA_KERNEL_LAUNCH_CHECK();
-    }
-}
-
 // Match the pinned original cuBLAS GEMVX6 K80 reduction: four contiguous
 // twenty-element FMA chains, then (p0+p2)+(p1+p3), independent of batch rows.
 namespace {
@@ -1133,8 +820,7 @@ void gguf_experts_exact(const at::Tensor& x, const at::Tensor& picks,
     TORCH_CHECK(shared_gate.dim() == 2 && (shared_gate.size(0) == 80 || shared_gate.size(0) == 160) && shared_gate.size(1) == 2560,
                 "recovered packed expert down projection requires the qualified D2560/K80 or K160 geometry");
     gguf_experts_impl(x, picks, gate, gate_kind, gate_offset, up, up_kind, up_offset,
-                      down, down_kind, down_offset, shared_gate, shared_up, shared_down,
-                      output, false, true, true, true);
+                      down, down_kind, down_offset, shared_gate, shared_up, shared_down, output, true);
 }
 
 // The owned-bank candidate reuses the packed operator's arithmetic. Mapping
@@ -2493,7 +2179,7 @@ void gguf_experts_owned_impl(const at::Tensor& x, const at::Tensor& picks,
         C10_CUDA_KERNEL_LAUNCH_CHECK();
     } else {
         run_experts<int64_t>(x, local, g, u, d, x, x, x, output, activation,
-                             dims, int(width), int(picks.size(1)), experts, true, true, dims == 2560, grouping.defined());
+                             dims, int(width), int(picks.size(1)), experts, dims == 2560, grouping.defined());
     }
     }
     if (grouping.defined()) {
