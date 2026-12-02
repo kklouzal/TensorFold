@@ -318,7 +318,7 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
     owner._startup_store = owner._owner_preparation = owner._dflash_pairing = None
     owner._startup_store_origin = owner._store_use_libuv = None
     owner._profile_build = None  # __init__ normally establishes this lifecycle before _initialize.
-    owner._owned_qualification_host = ()  # Match __init__'s ordinary, non-observer default.
+    owner._owned_qualification_host = owner._owned_qualification_device = ()  # __init__'s non-observer defaults.
     owner._startup_reads = []
     expected = (pytest.raises(Inspected) if reserve_gib >= 4 else pytest.raises(ValueError, match="at least 4 GiB"))
     if etp == "mismatch" and reserve_gib >= 4:
