@@ -156,8 +156,9 @@ def bind_process_to_placement(placement, *, proc=Path("/proc")):
 
 
 def bind_rank_to_gpu_node(tp):
-    """Run every host thread of a tensor-parallel rank on its GPU's NUMA node, unless a strict NUMA plan already
-    placed this worker or there is a single rank.
+    """Run every host thread of a tensor-parallel rank on its GPU's NUMA node, unless a strict NUMA plan or
+    ``exec_rank_on_gpu_node`` (tools/launch_cuda_tp.py) already placed this worker or there is a single rank.
+    This in-process bind serves the other rank launchers; memory first touched before it may be remote.
 
     Call it right after the rank selects its device and before it starts helper threads or allocates host memory:
     later threads inherit the mask, and with the default (local) memory policy their first touches then land on
@@ -166,7 +167,7 @@ def bind_rank_to_gpu_node(tp):
     logged and leaves the threads unbound; an observed node whose allowed CPUs are refused is a fault.
     """
     if tp < 2 or any(name in os.environ for name in
-                     ("TENSORFOLD_NUMA_PLAN", "TENSORFOLD_NUMA_PLAN_SHA256", "TENSORFOLD_NUMA_RANK")):
+                     ("TENSORFOLD_NUMA_PLAN", "TENSORFOLD_NUMA_PLAN_SHA256", "TENSORFOLD_NUMA_RANK", RANK_NODE_ENV)):
         return None
     try:
         placement = configure_gpu_numa(0)
@@ -178,6 +179,46 @@ def bind_rank_to_gpu_node(tp):
           f"({len(placement.cpus)} CPUs)", flush=True)
     return placement
 
+
+
+RANK_NODE_ENV = "TENSORFOLD_RANK_NUMA_NODE"   # set by exec_rank_on_gpu_node: the node this rank was started on
+
+
+def _driver_gpu_uuid():
+    """UUID of CUDA device 0 as this process's CUDA_VISIBLE_DEVICES/CUDA_DEVICE_ORDER select it, through the
+    driver API: cuInit loads the driver but creates no context."""
+    import ctypes
+    cuda = ctypes.CDLL("libcuda.so.1")
+    device, raw = ctypes.c_int(), (ctypes.c_ubyte * 16)()
+    get_uuid = getattr(cuda, "cuDeviceGetUuid_v2", None) or cuda.cuDeviceGetUuid
+    for name, call in (("cuInit", lambda: cuda.cuInit(0)), ("cuDeviceGet", lambda: cuda.cuDeviceGet(ctypes.byref(device), 0)),
+                       ("cuDeviceGetUuid", lambda: get_uuid(raw, device))):
+        code = call()
+        if code != 0:
+            raise RuntimeError(f"{name} failed (CUresult {code})")
+    return uuid.UUID(bytes=bytes(raw))
+
+
+def exec_rank_on_gpu_node(command):
+    """Start a tensor-parallel rank already bound to its GPU's NUMA node: resolve the GPU this environment selects,
+    restrict this (single) thread to the node's allowed CPUs, then exec ``command``, which inherits the mask.
+
+    Binding before exec means every page of the rank, from the interpreter and imports through the CUDA context,
+    is first touched on the GPU's node (the in-process bind_rank_to_gpu_node runs only after those). The exec'd
+    rank sees RANK_NODE_ENV and does not bind again. Unobservable topology is logged and the rank runs unbound.
+    """
+    try:
+        placement = discover_gpu_uuid(_driver_gpu_uuid())
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        print(f"[tensorfold] rank host threads left unbound: GPU NUMA topology unavailable ({error})", flush=True)
+    else:
+        os.sched_setaffinity(0, placement.cpus)
+        os.environ[RANK_NODE_ENV] = str(placement.node)
+        print(f"[tensorfold] rank host threads bound to GPU {placement.pci_bus_id} NUMA node {placement.node} "
+              f"({len(placement.cpus)} CPUs) before start", flush=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(command[0], command)
 
 # Thread memory policy syscalls (glibc has no wrappers; libnuma is not required for these two calls).
 _MEMPOLICY_SYSCALLS = {"x86_64": (238, 239), "aarch64": (237, 236)}     # (set_mempolicy, get_mempolicy)
@@ -477,3 +518,9 @@ def verify_node_grants(rows, allowances):
     if any(row["requested_bytes"] > row["allowance_bytes"] for row in result):
         raise MemoryError("rank archives and stages exceed a GPU-local NUMA node allowance")
     return {"nodes": result, "admitted": True, "snapshot_is_reservation": False}
+
+
+if __name__ == "__main__":       # python -m tensorfold.cuda.numa_memory -- COMMAND...: exec_rank_on_gpu_node
+    if len(sys.argv) < 3 or sys.argv[1] != "--":
+        raise SystemExit("usage: python -m tensorfold.cuda.numa_memory -- COMMAND [ARG...]")
+    exec_rank_on_gpu_node(sys.argv[2:])

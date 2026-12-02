@@ -10,7 +10,8 @@ from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
 
 @pytest.fixture
 def env(monkeypatch):
-    for name in ('TENSORFOLD_NUMA_PLAN', 'TENSORFOLD_NUMA_PLAN_SHA256', 'TENSORFOLD_NUMA_RANK'):
+    for name in ('TENSORFOLD_NUMA_PLAN', 'TENSORFOLD_NUMA_PLAN_SHA256', 'TENSORFOLD_NUMA_RANK',
+                 'TENSORFOLD_RANK_NUMA_NODE'):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -77,8 +78,9 @@ def _bind_calls(monkeypatch, discovered):
     return calls
 
 
-@pytest.mark.parametrize('name', ['TENSORFOLD_NUMA_PLAN', 'TENSORFOLD_NUMA_PLAN_SHA256', 'TENSORFOLD_NUMA_RANK'])
-def test_rank_binding_defers_to_a_sealed_plan_and_skips_single_rank(env, monkeypatch, name):
+@pytest.mark.parametrize('name', ['TENSORFOLD_NUMA_PLAN', 'TENSORFOLD_NUMA_PLAN_SHA256', 'TENSORFOLD_NUMA_RANK',
+                                  'TENSORFOLD_RANK_NUMA_NODE'])
+def test_rank_binding_defers_to_a_sealed_plan_or_pre_exec_bind_and_skips_single_rank(env, monkeypatch, name):
     from tensorfold.cuda.numa_memory import bind_rank_to_gpu_node
     calls = _bind_calls(monkeypatch, NS(cpus=(0,), pci_bus_id='0000:1a:00.0', node=0))
     assert bind_rank_to_gpu_node(1) is None
@@ -119,3 +121,75 @@ def test_engines_bind_rank_threads_after_selecting_the_device_and_before_helper_
     text = (Path(__file__).resolve().parents[1]/f'src/tensorfold/families/{family}/cuda/engine.py').read_text()
     assert text.count('bind_rank_to_gpu_node(tp)') == 1
     assert text.index(before) < text.index('bind_rank_to_gpu_node(tp)') < text.index(after)
+
+
+class _Exec(Exception):
+    pass
+
+
+def _exec_calls(monkeypatch, discovered):
+    from tensorfold.cuda import numa_memory
+    calls = []
+
+    def discover(gpu_uuid):
+        calls.append(('discover', gpu_uuid))
+        if isinstance(discovered, Exception):
+            raise discovered
+        return discovered
+
+    def execv(path, argv):
+        calls.append(('exec', path, argv, numa_memory.os.environ.get(numa_memory.RANK_NODE_ENV)))
+        raise _Exec
+
+    monkeypatch.setattr(numa_memory, '_driver_gpu_uuid', lambda: 'uuid-of-device-0')
+    monkeypatch.setattr(numa_memory, 'discover_gpu_uuid', discover)
+    monkeypatch.setattr(numa_memory.os, 'sched_setaffinity', lambda pid, cpus: calls.append(('affinity', pid, cpus)))
+    monkeypatch.setattr(numa_memory.os, 'execv', execv)
+    return numa_memory, calls
+
+
+def test_pre_exec_rank_bind_sets_the_mask_before_exec_and_marks_the_rank(env, monkeypatch, capsys):
+    placement = NS(cpus=(16, 17), pci_bus_id='0000:88:00.0', node=1)
+    numa_memory, calls = _exec_calls(monkeypatch, placement)
+    with pytest.raises(_Exec):
+        numa_memory.exec_rank_on_gpu_node(['/py', '-m', 'tensorfold', 'serve'])
+    assert calls == [('discover', 'uuid-of-device-0'), ('affinity', 0, (16, 17)),
+                     ('exec', '/py', ['/py', '-m', 'tensorfold', 'serve'], '1')]
+    assert 'NUMA node 1 (2 CPUs) before start' in capsys.readouterr().out
+
+
+def test_pre_exec_rank_bind_runs_the_rank_unbound_when_topology_is_unobservable(env, monkeypatch, capsys):
+    numa_memory, calls = _exec_calls(monkeypatch, OSError('libcuda.so.1: cannot open shared object file'))
+    with pytest.raises(_Exec):
+        numa_memory.exec_rank_on_gpu_node(['/py', 'rank'])
+    assert calls == [('discover', 'uuid-of-device-0'), ('exec', '/py', ['/py', 'rank'], None)]
+    assert 'left unbound' in capsys.readouterr().out
+
+
+def test_pre_exec_rank_bind_really_execs_the_command(tmp_path):
+    import os
+    import subprocess
+    import sys
+    src = Path(__file__).parents[1] / 'src'
+    env = {k: v for k, v in os.environ.items() if k != 'TENSORFOLD_RANK_NUMA_NODE'}
+    env['PYTHONPATH'] = str(src) + os.pathsep + env.get('PYTHONPATH', '')
+    probe = 'import os,sys; print("exec", sys.argv[1], os.environ.get("TENSORFOLD_RANK_NUMA_NODE") is not None)'
+    done = subprocess.run([sys.executable, '-m', 'tensorfold.cuda.numa_memory', '--', sys.executable, '-c', probe, 'ok'],
+                          env=env, capture_output=True, text=True, timeout=60, check=True)
+    lines = done.stdout.splitlines()
+    assert lines[-1] in ('exec ok True', 'exec ok False')
+    assert ('before start' in done.stdout) == (lines[-1] == 'exec ok True')
+    usage = subprocess.run([sys.executable, '-m', 'tensorfold.cuda.numa_memory', sys.executable], env=env,
+                           capture_output=True, text=True, timeout=60, check=False)
+    assert usage.returncode != 0 and 'usage' in usage.stderr
+
+
+def test_launcher_starts_every_rank_through_the_pre_exec_bind(monkeypatch):
+    from tools import launch_cuda_tp
+    calls = []
+    monkeypatch.setattr(launch_cuda_tp, 'supervise', lambda commands, environments, **kw: calls.append(commands) or 0)
+    assert launch_cuda_tp.main(['--gpus', '0,1,2,3', '--', 'MODEL'], _command_prefix=['python', 'worker.py']) == 0
+    assert len(calls[0]) == 4
+    for command in calls[0]:
+        assert command[:4] == [launch_cuda_tp.sys.executable, '-m', 'tensorfold.cuda.numa_memory', '--']
+        assert command[4:7] == ['python', 'worker.py', 'MODEL']

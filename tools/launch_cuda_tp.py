@@ -95,6 +95,8 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
                 command=[sys.executable,'-m','tensorfold.cuda.rank_placement','exec',
                          '--plan',args.numa_plan,'--sha256',args.numa_plan_sha256,
                          '--rank',str(rank),'--',*command]
+            else:      # bind to the GPU's NUMA node before the rank's interpreter starts (numa_memory)
+                command = [sys.executable, "-m", "tensorfold.cuda.numa_memory", "--", *command]
             commands.append(command)
             environments.append(env)
 
