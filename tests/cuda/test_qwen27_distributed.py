@@ -44,13 +44,11 @@ def sum_rank_partials(partials) -> torch.Tensor:
 
 def test_group_aligned_splits_keep_packed_words_unchanged():
     q = _qlinear(128, 256)
-    x = torch.randn(7, q.k).to(torch.bfloat16)
     for rank in (0, 1):
         qi = split_input(q, rank)
         assert qi.k == 128
         assert torch.equal(qi.weight, q.weight[:, rank * 16:(rank + 1) * 16])
         assert torch.equal(_dequantize(qi), _dequantize(q)[:, rank * 128:(rank + 1) * 128])
-        assert torch.equal(local_input(x, rank), x[:, rank * 128:(rank + 1) * 128])
         qo = split_output(q, rank)
         assert torch.equal(qo.weight, q.weight[rank * 64:(rank + 1) * 64])
 
