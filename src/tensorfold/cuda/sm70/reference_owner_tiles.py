@@ -15,7 +15,7 @@ import torch
 
 TILE = 128
 DIM = 256
-HALF_OFFSET = 1536  # mask128 + int64 indices1024, rounded up to a512-byte boundary
+HALF_OFFSET = 1536  # mask128 + int64 indices1024, rounded up to a 512-byte boundary
 WORKSPACE_BYTES = HALF_OFFSET + TILE * DIM * 2
 
 

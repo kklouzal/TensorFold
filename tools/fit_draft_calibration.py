@@ -6,7 +6,7 @@
 
 The corpus, the collect command and its seed go into the file's ``source``; the logs never ship.
 
-Response budgets: --response-mib defaults to16MiB, --sse-line-kib to64KiB.
+Response budgets: --response-mib defaults to 16MiB, --sse-line-kib to 64KiB.
 Raise them for larger valid replies or servers that batch a response into one
 SSE line. Event storage shares the response budget. Limits concern client
 measurement storage and never alter generation parameters. Inactivity timeouts

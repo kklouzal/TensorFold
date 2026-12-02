@@ -152,7 +152,7 @@ def test_mtp4_verification_tiles_without_losing_rows_and_mtp_keeps_original_prov
     monkeypatch.setattr(owned_experts, "_GROUPED_DOWN", "grouped-v1")
     _, partition = prototype()
     spec = OneCatGU("tensorfold-fp32-epilogue", 117_976_064, 1 << 20)
-    # Twenty-four MTP4 requests need120 target verification rows, not32.
+    # Twenty-four MTP4 requests need 120 target verification rows, not 32.
     plan = owned_experts.Plan(partition, 2560, 11, 120, 4096, True, _gate_up=spec)
     calls = []
     x = torch.arange(120, dtype=torch.float16)[:, None].expand(120, 2560).contiguous()

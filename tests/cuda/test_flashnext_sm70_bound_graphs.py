@@ -316,7 +316,7 @@ def test_bound_six_lane_scores_and_state_match_on_real_tensor_parallel_ranks(wor
     if any(torch.cuda.get_device_capability(rank) != (7, 0) for rank in range(world)):
         pytest.skip("SM70 tensor-parallel graph gate")
     # Compile exact source identities before the bounded distributed lifecycle.
-    # A fresh native build may exceed its120s deadline without any rank stall.
+    # A fresh native build may exceed its 120s deadline without any rank stall.
     from tensorfold.cuda.sm70 import attention_native, family_native, gdn_native
 
     family_native.extension()

@@ -95,7 +95,7 @@ def test_nested_rope_values_precede_top_level_legacy_values():
 
 
 def test_rotary_dimension_keeps_the_pinned_integer_truncation():
-    # int(128 * .3) is38, and the default initializer uses that dimension.
+    # int(128 * .3) is 38, and the default initializer uses that dimension.
     rope = resolve_default_rope({"partial_rotary_factor": .3}, head_dim=128)
     assert rope.rotary_dim == 38
     assert resolve_default_rope({"partial_rotary_factor": 0}, head_dim=128).rotary_dim == 0

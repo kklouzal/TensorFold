@@ -92,7 +92,7 @@ def _numerics(preset: dict, selector: str) -> dict:
         or set(sizes) - {-1, "-1", "type", "scale_bits"}
     ):
         raise ValueError("producer global/block/axis calibration mode differs from the plan")
-    # Top-level static calibration and dynamic per16 activation blocks are
+    # Top-level static calibration and dynamic per 16 activation blocks are
     # separate contracts. Never substitute a batch-dependent global range.
     cfg["type"] = "static"
     return cfg

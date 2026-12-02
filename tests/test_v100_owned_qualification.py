@@ -899,7 +899,7 @@ def test_router_input_is_bounded_strict_and_distinct(tmp_path):
     with pytest.raises(ValueError, match='ordered prompt'):
         owned._router_input(path)
     path.write_bytes(b' ' * 4097)
-    with pytest.raises(ValueError, match='exceeds4096'):
+    with pytest.raises(ValueError, match='exceeds 4096'):
         owned._router_input(path)
 
 
@@ -3118,7 +3118,7 @@ def test_observer_failure_prints_bounded_primary_before_supervisor_notification(
     monkeypatch.setattr(owned, 'notify_failure', lambda: events.append(capsys.readouterr().err) or True)
     engine = NS(rank=3)
     try:
-        raise ValueError('ragged accounting requires exactly36 measured keys' + 'x' * 4096)
+        raise ValueError('ragged accounting requires exactly 36 measured keys' + 'x' * 4096)
     except ValueError as primary:
         owned._observer_failure(engine, primary)
     assert engine._abort_comm is True and len(events) == 1
@@ -3126,7 +3126,7 @@ def test_observer_failure_prints_bounded_primary_before_supervisor_notification(
     assert line.startswith('[tensorfold] private observer failure ')
     record = json.loads(line.removeprefix('[tensorfold] private observer failure '))
     assert record['rank'] == 3 and record['type'] == 'ValueError' and len(record['message']) == 2048
-    assert record['message'].startswith('ragged accounting requires exactly36')
+    assert record['message'].startswith('ragged accounting requires exactly 36')
     assert record['where'].startswith('test_v100_owned_qualification.py:')
 
 

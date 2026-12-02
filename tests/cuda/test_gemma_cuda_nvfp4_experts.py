@@ -23,7 +23,7 @@ def test_shared_gpu_pack_preserves_every_original_byte_against_scalar_cpu_oracle
     raw = torch.randint(0, 256, (n, k // 2), dtype=torch.uint8, generator=generator)
     scales = torch.randint(0, 256, (n, k // 16), dtype=torch.uint8, generator=generator)
     # Exercise every byte encoding once without periodic rows that could hide
-    # incorrect row permutations at the actual704/2816 projection widths.
+    # incorrect row permutations at the actual 704/2816 projection widths.
     raw.view(-1)[:256] = torch.arange(256, dtype=torch.uint8)
     scales.view(-1)[:256] = torch.arange(256, dtype=torch.uint8)
     expected = oracle_blob(raw, scales.view(torch.float8_e4m3fn))

@@ -194,7 +194,7 @@ def test_tail_context_bounds_and_bad_snapshot_preserve_state(head):
 
 
 def test_selected_context_bounds_counterfactual_sampled_positions(head):
-    head.context_limit = 8  # checkpoint itself permits32; the admitted request pool is smaller
+    head.context_limit = 8  # checkpoint itself permits 32; the admitted request pool is smaller
     state = head.make_state()
     head.append(state, torch.randn((6, 32), generator=head._test_generator).to(torch.bfloat16))
     sampling = Sampling(temperature=0.8, seed=73)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the optional exact26.10 forward component without package installation.
+"""Build the optional exact 26.10 forward component without package installation.
 
 Download-only uses standard Python. Compile/import requires the GPU-hidden
 CUDA12.9/Torch2.16 SDK, explicit SM70 and caller-bounded jobs. This standalone

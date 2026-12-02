@@ -305,7 +305,7 @@ def test_asset_write_and_retirement_failures_preserve_primary_and_io_owner(scena
 def test_optional_unused_hashes_read_only_selected_raw_payloads(tmp_path):
     tensor_file(tmp_path/'one.safetensors', {'unused': b'abc', 'other': b'not-selected'})
     assert target._unused_hashes(tmp_path, {'one.safetensors': None}, {'unused'}) == {'unused': sha(b'abc')}
-    with pytest.raises(ValueError, match='complete54'):
+    with pytest.raises(ValueError, match='complete 54'):
         target._unused_hashes(tmp_path, {'one.safetensors': None}, {'missing'})
 
 

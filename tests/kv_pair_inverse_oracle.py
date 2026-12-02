@@ -20,10 +20,10 @@ def inverse_rounding_envelope(values, variant):
     u = 2**-24
     gamma = depth * u / (1 - depth * u)
     # Absolute stage amplification of each underflow RN term is bounded by
-    # 16: three quaternion L1 stage gains2 and one Givens gain below2.
-    # The staged FP64 factorization has fewer than16 RN operations per path.
+    # 16: three quaternion L1 stage gains2 and one Givens gain below 2.
+    # The staged FP64 factorization has fewer than 16 RN operations per path.
     # Gamma64 conservatively covers center and absolute-bound evaluation;
-    # signed128 centers can depend on all128 inputs, not merely64.
+    # signed128 centers can depend on all 128 inputs, not merely 64.
     u64 = 2**-53
     gamma64 = 64 * u64 / (1 - 64 * u64)
     error = [(gamma + gamma64) * item + depth * 16 * 2**-150 for item in absolute]
@@ -132,7 +132,7 @@ def bf16_interval(lower: Fraction, upper: Fraction):
 
 
 def native_inverse_rounding_envelope(values):
-    """Physical FP32 H32 coefficient,5 RN adds and1 RN multiply.
+    """Physical FP32 H32 coefficient,5 RN adds and 1 RN multiply.
 
     The center uses the exact stored dyadic coefficient, rather than imposing
     real-coefficient involution. Gamma6 bounds each contributing input path.
@@ -140,7 +140,7 @@ def native_inverse_rounding_envelope(values):
     underflow, contributing one half-smallest-subnormal absolute term.
     """
     if len(values) % 32 or not values:
-        raise ValueError("native inverse requires complete nonempty32-coordinate groups")
+        raise ValueError("native inverse requires complete nonempty 32-coordinate groups")
     coefficient = struct.unpack("<f", struct.pack("<f", 1 / math.sqrt(32)))[0]
     u = 2**-24
     gamma = 6 * u / (1 - 6 * u)

@@ -108,7 +108,7 @@ def prepare(device):
 
 def _raw_iq2_region(rows, first):
     if type(rows) is not int or not 1 <= rows <= 32 or type(first) is not int or first not in (0, 256):
-        raise ValueError('raw IQ2 GU requires R1..32/owned first0|256')
+        raise ValueError('raw IQ2 GU requires R1..32/owned first 0|256')
 
 
 def raw_iq2_layout(rows, first):
@@ -139,7 +139,7 @@ class RawIQ2Prepared:
             raise ValueError('explicit existing GU epilogue method required')
         for offset in (gate_column_offset, up_column_offset):
             if type(offset) is not int or offset < 0 or offset%256:
-                raise ValueError('raw IQ2 complete256 input offset required')
+                raise ValueError('raw IQ2 complete 256 input offset required')
         if x.device != self.device:
             raise ValueError('raw GU prepared device differs')
         if out.is_inference() and not torch.is_inference_mode_enabled():

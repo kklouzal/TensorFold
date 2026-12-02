@@ -45,7 +45,7 @@ def scenario(*, expandable=True, quantum=32 * MIB, amount=3 * MIB // 2, division
     settings = {"expandable_segments": expandable,
                 "PYTORCH_CUDA_ALLOC_CONF": f"expandable_segments:{expandable},large_segment_size_mb:{quantum // MIB}",
                 "roundup_power2_divisions": {str(1 << index): value for index, value in enumerate(divisions)}}
-    # The common fixture is deliberately512-aligned and exactly a power-of-two
+    # The common fixture is deliberately 512-aligned and exactly a power-of-two
     # division boundary, so its expected block is independent of production rounding.
     after = {"allocator_settings": deepcopy(settings), "segments": [{
         "device": 0, "address": pointer, "total_size": quantum, "segment_type": "large",

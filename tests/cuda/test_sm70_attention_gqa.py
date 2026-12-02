@@ -1,6 +1,6 @@
 """Grouped attention scope after retiring the unqualified packed-PV experiment.
 
-The complete former experiment and273 original cases remain byte-for-byte in
+The complete former experiment and 273 original cases remain byte-for-byte in
 task-artifacts/v100-optimize/family/packed-gqa-candidate. That experiment proved
 parity with its old native control, not with original Torch/full-model quality.
 These maintained controls cover every former shape combination through the

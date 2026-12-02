@@ -136,7 +136,7 @@ class MultiDecoder:
                     or type(slots) is not int or not 0 < slots <= MAX_BATCH_STATES
                     or type(depth) is not int or not 0 <= depth < MAX_BATCH_WINDOW
                     or not any(layer.linear for layer in w.layers)):
-                raise ValueError('value8 capture requires resident Half H2/HV6 native exact GDN with at most32States/five-row windows')
+                raise ValueError('value8 capture requires resident Half H2/HV6 native exact GDN with at most 32 States/five-row windows')
         self.gdn_value8_prepared = gdn_value8_prepared
         self.gdn_value8_workspace = None
         budget = (multi_graphs.budget_bytes() if graphs or hc_graphs else 0) if graph_budget is ... else graph_budget

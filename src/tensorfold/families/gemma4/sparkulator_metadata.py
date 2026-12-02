@@ -235,5 +235,5 @@ def checked_headers(directory):
     if set(inventory) != set(expected) or any(
         (v["dtype"], v["shape"]) != expected[name] for name, v in inventory.items()
     ):
-        raise ValueError("Sparkulator requires all88 original packed/BF16 tensors and no extras")
+        raise ValueError("Sparkulator requires all 88 original packed/BF16 tensors and no extras")
     return cfg, inventory

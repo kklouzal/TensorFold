@@ -481,9 +481,9 @@ def check_geometry(config) -> None:
         raise ValueError("Gemma4 CUDA attention offsets exceed int32 at the checkpoint's position limit")
 
 
-# Four warps remain selected. Earlier sm_120/dev-01/32K measured eight warps at425 vs320us.
+# Four warps remain selected. Earlier sm_120/dev-01/32K measured eight warps at 425 vs 320us.
 # The SM121/64K H16/HK2/D512 M1..5 synthetic-projection operator screen also measured
-# eight warps slower10.95–32.73% (paired geometric whole-global+unchanged-merge latency;
+# eight warps slower 10.95–32.73% (paired geometric whole-global+unchanged-merge latency;
 # every paired block slower). Math stayed unchanged; this is not full-model evidence.
 LAUNCH = dict(num_warps=4, num_stages=1, enable_fp_fusion=False)
 

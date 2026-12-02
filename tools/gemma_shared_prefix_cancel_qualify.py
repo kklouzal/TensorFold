@@ -99,7 +99,7 @@ def validate_active(phase, before, health, event, pieces):
         require(any(pieces), "visible emitted text delta required")
         if not 1 <= delta <= MAX_OBSERVED_BEFORE_CLOSE:
             raise Inconclusive(
-                "visible decode was not observed well before the4096-token budget"
+                "visible decode was not observed well before the 4096-token budget"
             )
         return {
             "phase": "decode",
@@ -109,7 +109,7 @@ def validate_active(phase, before, health, event, pieces):
     require(
         trigger_event("prefill", event, pieces)
         and event["prompt_progress"]["total"] == 65536,
-        "interior native progress of the actual65536-ID request required",
+        "interior native progress of the actual 65536-ID request required",
     )
     if delta != 0:
         raise Inconclusive(
@@ -305,7 +305,7 @@ def main(argv=None):
         and not parsed.path.strip("/")
         and not parsed.query
         and not parsed.fragment,
-        "explicit private loopback endpoint required; public8888 forbidden; executor binds CID/image/source/config",
+        "explicit private loopback endpoint required; public 8888 forbidden; executor binds CID/image/source/config",
     )
     require(
         0 < args.socket_timeout <= 10

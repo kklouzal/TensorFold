@@ -98,7 +98,7 @@ class PackedTensorContracts(unittest.TestCase):
                 addresses = [i for lane in range(threads) for i in range(lane, nt * 32, threads)]
                 self.assertEqual(sorted(addresses), list(range(nt * 32)))
             for gs in (32, 64):
-                # Explicit stride256 nibbles gives128-byte rows, even for GS32.
+                # Explicit stride256 nibbles gives 128-byte rows, even for GS32.
                 for col in range(nt):
                     for code in range(gs):
                         bit = col * 256 * 4 + code * 4

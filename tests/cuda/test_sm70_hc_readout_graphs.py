@@ -2,7 +2,7 @@
 
 The caller grant is 2GiB of additional graph residency, with actual fixture
 Tensor residency paid separately and a 512MiB free-device floor. It is NOT a
-production grant for all24 States or all8 ranks. All97 real HC/Matrix keys use
+production grant for all 24 States or all 8 ranks. All 97 real HC/Matrix keys use
 unchanged original ATen arithmetic; comparisons include mutation publication.
 """
 from contextlib import contextmanager

@@ -6,10 +6,10 @@ original assertion. The compact copier must use detach().to(device="cpu",
 copy=True, memory_format=torch.contiguous_format); every storage is checked.
 No file may be overwritten. A repeated exact case/phase/label is an error;
 the caller annotates the assertion when diagnostics cannot be retained.
-Largest current po fixture is 2*(256*4*24*256*4) plus query/K/V, below64MiB.
+Largest current po fixture is 2*(256*4*24*256*4) plus query/K/V, below 64MiB.
 Limits are per logical record64MiB, serialization80MiB, batch1GiB/128files.
 Only this sequential worker may populate its private failure directory.
-Files are0644 inside the owned0700 results tree so a root container can publish
+Files are 0644 inside the owned0700 results tree so a root container can publish
 synthetic fixture evidence for its authorized host owner to hash/review.
 """
 from __future__ import annotations
@@ -73,7 +73,7 @@ def save_failure_snapshot(directory, name, pair_identity, pair_label, case_ident
     target = filename(name, pair_label, case_identity)
     bounded_text(pair_identity, "pair identity", 128)
     if type(tensors) is not dict or not 1 <= len(tensors) <= 16:
-        raise ValueError("failure evidence requires1..16 fixture tensors")
+        raise ValueError("failure evidence requires 1..16 fixture tensors")
     logical_bytes = 0
     for key, tensor in tensors.items():
         bounded_text(key, "tensor label", 64)

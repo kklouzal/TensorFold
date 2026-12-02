@@ -77,7 +77,7 @@ class PreparedMoESelection:
                 or tensors[0].dtype != torch.float32 or tensors[0].shape != (rows, 513)
                 or tensors[1].dtype != torch.int32 or tensors[1].shape != (rows, 11)
                 or tensors[2].dtype != torch.float32 or tensors[2].shape != (rows, 11)):
-            raise ValueError('owned selection requires static Half/512/top10 buffers with1..256 rows')
+            raise ValueError('owned selection requires static Half/512/top10 buffers with 1..256 rows')
         spans = [(t.data_ptr(), t.data_ptr() + t.numel() * t.element_size()) for t in tensors]
         if any(a < d and c < b for index, (a, b) in enumerate(spans) for c, d in spans[index + 1:]):
             raise ValueError('owned selection buffers must be disjoint')

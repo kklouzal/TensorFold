@@ -393,7 +393,7 @@ class DFlash:
             raise ValueError("Gemma DFlash context exceeds the declared rotary context")
         self.block = cfg.block if block is None else positive(block, "block")
         if not 2 <= self.block <= 128:
-            raise ValueError("Gemma DFlash blocks require 2 through128 rows, matching target tree verification")
+            raise ValueError("Gemma DFlash blocks require 2 through 128 rows, matching target tree verification")
         if self.block > cfg.sliding_window:
             raise ValueError("Gemma DFlash sliding blocks must fit the declared sliding window")
         check_dflash_graph(dflash_graph, bits, self.block, 'dflash')
@@ -496,7 +496,7 @@ class DFlash:
 
         Cached prompt K/V must equal fresh prefill K/V: sampled rejection depends on the companion's actual q.
         The lane projection and prompt GEMM have different bits, so row count cannot determine a prompt's role.
-        Decode appends retain the existing fast lane projection for at most16 rows.
+        Decode appends retain the existing fast lane projection for at most 16 rows.
         """
         if self._logits_graph is not None:
             self._logits_graph.check_live()
@@ -532,7 +532,7 @@ class DFlash:
             self._logits_graph.check_live()
         cfg = self.config
         if type(count) is not int or not 0 <= count <= 127:
-            raise ValueError("Gemma DFlash proposal count must be an integer from zero through127")
+            raise ValueError("Gemma DFlash proposal count must be an integer from zero through 127")
         length = min(self.block, count + 1, self.window - state.length)
         if length < 2 or state.length == 0:
             return None

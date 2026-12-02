@@ -197,7 +197,7 @@ def native_owner_workspace_bytes(rows: int) -> dict[str, int]:
 
 
 def attention_temporary_bytes(heads, dims):
-    """The incumbent bounded128-key attention tensor envelope, one authority."""
+    """The incumbent bounded 128-key attention tensor envelope, one authority."""
     _int(heads, 'local query heads', 1)
     _int(dims, 'head dimensions', 1)
     return 128 * dims * 64 + 4 * heads * (128 + dims) * 32

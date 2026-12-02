@@ -45,7 +45,7 @@ def test_original_long_torch_fallback_fits_unchanged_two_gib_service_workspace()
     # scratch. SM70 radix metadata fits a deliberately loose512MiB bound.
     blocks = (context+ratio-1)//ratio
     # Only the <128-row full-sort branch needs global radix metadata. Even
-    # one histogram per32 items,256 bins and8-byte counters, plus1MiB for
+    # one histogram per 32 items,256 bins and 8-byte counters, plus 1MiB for
     # pass bins/alignment, stays under the declared loose512MiB allowance.
     metadata_upper = ((127*blocks+31)//32)*256*8 + (1 << 20)
     assert metadata_upper < 512 << 20

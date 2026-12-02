@@ -29,7 +29,7 @@ def partitions(total, maximum):
 
 def test_every_item_owns_a_pair_so_padding_never_needs_exposing():
     # place_items emits ceil(population/16) per used expert. Exhaust all
-    # population partitions through32 pairs independently of the Python bound.
+    # population partitions through 32 pairs independently of the Python bound.
     for tile in (16, 64):
         for pairs in range(1, 33):
             for populations in partitions(pairs, pairs):

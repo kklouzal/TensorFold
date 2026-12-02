@@ -104,7 +104,7 @@ class Qwen27Engine:
                 rank_width = int(headers(draft_dir)["candidate_selector.hidden_projection.weight"]["shape"][0])
                 proposal_rows = (sampled_each - 1) * streams
                 # Projected selector rows survive beside their packed readback and FP64 conversion. Per-parent
-                # edge evaluation also owns a16-row gathered successor matrix and its FP64 copy.
+                # edge evaluation also owns a 16-row gathered successor matrix and its FP64 copy.
                 rejection_device += 8 * proposal_rows * rank_width
                 rejection_host += 16 * proposal_rows * rank_width + 256 * rank_width
                 proposal_world = tp if tp_draft else 1

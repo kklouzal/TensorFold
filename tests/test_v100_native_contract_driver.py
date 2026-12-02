@@ -1530,7 +1530,7 @@ except ValueError as error:
 
     def test_whole_budget_that_cannot_fund_socket_tail_refuses_before_workers(self):
         # Whole alone fits even after parent work; whole+socket exceeds the
-        # remaining7710 work budget by one second and must never start ranks.
+        # remaining 7710 work budget by one second and must never start ranks.
         calls = self.timeout_run_controls(elapsed=811)
         with self.assertRaisesRegex(TimeoutError, 'whole deadline and socket tail'):
             self.execute()
@@ -1547,7 +1547,7 @@ except ValueError as error:
         self.assertTrue(result['content_binding_complete'])
 
     def test_old_max_whole_cannot_hide_an_unfunded_short_socket_tail(self):
-        # Valid DATA independently:7500+300 must still refuse under7710 even
+        # Valid DATA independently:7500+300 must still refuse under 7710 even
         # with zero parent work. Actual short3900/300 remains funded elsewhere.
         calls = self.timeout_run_controls(whole=7500, socket=300, elapsed=0)
         with self.assertRaisesRegex(TimeoutError, 'whole deadline and socket tail'):

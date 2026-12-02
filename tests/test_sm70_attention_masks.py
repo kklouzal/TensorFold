@@ -21,7 +21,7 @@ def test_retained_prefix_ignores_nonfinite_values_outside_attention_mask(device,
     value[0].fill_(2)
     value[2].fill_(4)
     # A restored prefix ends at row2. Its retained cache allocation still
-    # contains abandoned later rows, and a graph continues using all8 rows.
+    # contains abandoned later rows, and a graph continues using all 8 rows.
     value[3:].fill_(float("nan"))
     if sparse:
         value[1].fill_(float("inf"))

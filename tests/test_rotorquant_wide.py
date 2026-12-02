@@ -190,7 +190,7 @@ def test_independent_wide_stages_preserve_energy_and_have_true_reverse_inverse(c
     assert math.isclose(float((x @ stored.T) @ (y @ stored.T)), float(x @ y), rel_tol=4e-8, abs_tol=1e-12)
     assert not np.array_equal(stored, stored.T)
     if not wide:
-        # Actual support width is64; each output mixes every source in its block.
+        # Actual support width is 64; each output mixes every source in its block.
         assert np.all(np.count_nonzero(stored, axis=1) == 64)
         assert not np.any(stored[:64, 64:]) and not np.any(stored[64:, :64])
     else:

@@ -51,7 +51,7 @@ def test_full_canonical_id_ties_including_unselected_finite_floor(large_negative
     actual = TensorMaskedEmbedder(native)(hidden,head)
     expected = native(hidden,head)
     assert torch.equal(actual,expected)
-    # Selected cluster order is7 then6. Full target-ID tie policy chooses48;
+    # Selected cluster order is 7 then 6. Full target-ID tie policy chooses 48;
     # at huge negative magnitudes floor rounds back to selected min, so token0
     # OUTSIDE selected centroids is the authoritative full-vocabulary winner.
     assert int(actual.argmax()) == (0 if large_negative else 48)

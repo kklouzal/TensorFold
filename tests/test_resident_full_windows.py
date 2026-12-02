@@ -67,7 +67,7 @@ def test_full_geometry_charges_each_window_initial_floor_resize_and_workspace(wi
     new = indexed_stream_geometry(TEXT, **args, full_windows=windows, workspace_bytes=2 * GIB)
 
     # Independent KV row oracle: FP16 has one two-byte dummy scale, INT8
-    # scales one half per32 coefficients. Per-slot index and pool stay separate.
+    # scales one half per 32 coefficients. Per-slot index and pool stay separate.
     def side(bits):
         return 256 * bits // 8 + (256 // 32 * 2 if bits == 8 else 0)
 

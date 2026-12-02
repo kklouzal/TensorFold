@@ -312,8 +312,8 @@ def test_large_ring_preserves_carry_when_a_full_staged_pass_commits_only_one_row
     pool_old(case, expected)
     pool_new(case)
     publish(case)
-    # The owner accepts only row2, so the next producer resumes at3. Historical
-    # rows0/1 plus accepted row2 must survive provisional publication of2048rows.
+    # The owner accepts only row2, so the next producer resumes at 3. Historical
+    # rows 0/1 plus accepted row2 must survive provisional publication of 2048 rows.
     case.raw[3].fill_(0.25)
     case.position.fill_(3)
     case.rows = 1

@@ -136,7 +136,7 @@ class PreparedPairing:
 def prepare_pairing_inputs(manifest, *, files, target_config, draft_plan, context, kv_identity, target_numerics):
     """Pure semantic admission; every rank agrees before content collectives."""
     if manifest.get("schema") != SCHEMA or type(manifest.get("version")) is not int or manifest["version"] != VERSION:
-        raise ValueError("DFlash2 pairing extends the existing execution-profile manifest version1")
+        raise ValueError("DFlash2 pairing extends the existing execution-profile manifest version 1")
     section, expected = manifest.get("draft_pairing"), manifest.get("artifacts")
     if not isinstance(section, dict) or set(section) != PAIRING_KEYS:
         raise ValueError("DFlash2 requires an explicit complete draft_pairing contract")

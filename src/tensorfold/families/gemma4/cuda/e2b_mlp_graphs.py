@@ -56,7 +56,7 @@ class NativeMLPGraphs:
         modules, rows = tuple(modules), tuple(rows)
         if (not rows or len(rows) != len(set(rows))
                 or any(type(row) is not int or not 1 <= row <= 8 for row in rows)):
-            raise ValueError("MLP graph rows must be distinct admitted widths1..8")
+            raise ValueError("MLP graph rows must be distinct admitted widths 1..8")
         if type(shared_pool) is not bool or type(owned_output) is not bool:
             raise ValueError("MLP graph pool/output switches must be boolean")
         self.device, self.hidden = _geometry(modules)

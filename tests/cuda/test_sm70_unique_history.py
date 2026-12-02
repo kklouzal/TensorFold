@@ -78,7 +78,7 @@ def _worker(rank, port, format_name):
             for stored, reference in ((cache.k, full.k), (cache.v, full.v),
                                       (cache.ks, full.ks), (cache.vs, full.vs)):
                 # Only layer0's three new rows were prepared by the real layer;
-                # other layers retain their original129-row committed fixture.
+                # other layers retain their original 129-row committed fixture.
                 expected_bytes = reference.clone()
                 if cache.layer:
                     expected_bytes[129:132].zero_()

@@ -116,7 +116,7 @@ def test_monitor_shell_source_counts_cover_owned_static_fields_and_indexer_cells
     fixed = sum(fields(fn) for fn in (stats.snapshot, stats._describe, runtime._snapshot_current,
         AdaptiveController._record, ExecutionObservations.record, MultiDecoder.usage, MultiDecoder.history_record))
     assert 2 * fixed + 2 * len(_COUNTERS) <= 1024
-    assert 2 * fields(State.history_record) + 8 <= 256  # Includes maximum8 holder ranks.
+    assert 2 * fields(State.history_record) + 8 <= 256  # Includes maximum 8 holder ranks.
     from tensorfold.families.qwen4_exp.cuda import compact_indexer
     record = ast.parse(textwrap.dedent(inspect.getsource(compact_indexer.CompactIndexer.record)))
     per_layer = sum(1 if isinstance(node, ast.ListComp) else 2 for node in ast.walk(record)

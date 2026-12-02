@@ -97,7 +97,7 @@ def test_native_row_views_and_window_versions_match_independent_reference(rows, 
     deltas = [[t._version-v for t, v in zip(tensors(item), versions)]
               for item, versions in zip((old, new), before)]
     assert deltas[0] == deltas[1]
-    assert deltas[0][-1] == 20  # Independently executed Torch window, not18*rows.
+    assert deltas[0][-1] == 20  # Independently executed Torch window, not 18*rows.
 
 
 @pytest.mark.parametrize('mtp', [False, True])

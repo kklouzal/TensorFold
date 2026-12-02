@@ -32,7 +32,7 @@ def _geometry(config, rows, packed_rows):
             or not before or any(type(i) is not int or i < 0 for i in before)
             or tuple(sorted(set(before))) != before
             or before != tuple(i + 1 for i in config.taps)):
-        raise ValueError("DSpark taps require ordered output+1 layers, complete HC groups and at most2048 rows")
+        raise ValueError("DSpark taps require ordered output+1 layers, complete HC groups and at most 2048 rows")
     return hidden, before
 
 

@@ -61,7 +61,7 @@ def _diagnostic_exception(rank, head4, error):
 
 @contextmanager
 def _worker_diagnostics(rank, head4):
-    """This fresh spawned process owns one dump, at120s within the600s test.
+    """This fresh spawned process owns one dump, at 120s within the 600s test.
 
     sys.stderr remains open/owned by the worker; no file descriptor is closed or
     replaced. Cancel only after the original worker's final cleanup unwinds.
@@ -223,7 +223,7 @@ def _emit_fixture_funding(rank, head4, funding):
         'scope': 'Caller allowances and sampled/cached peaks; not complete physical peak bounds.'},
         sort_keys=True, allow_nan=False) + '\n').encode('utf-8')
     if len(raw) > 4096:
-        raise ValueError('fixture funding receipt exceeds4096bytes')
+        raise ValueError('fixture funding receipt exceeds 4096 bytes')
     if os.write(2, raw) != len(raw):
         raise OSError('fixture funding receipt write was incomplete')
 

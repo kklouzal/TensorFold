@@ -232,7 +232,7 @@ class Owner:
                     raise ValueError('HC target injection inventory differs')
                 if injecting:
                     if type(hc.down) is not GGUFConcat or len(hc.down.parts) != 2 or (hc.down.n, hc.down.k) != (324, 10240):
-                        raise ValueError('HC down requires original320+4 Concat parts')
+                        raise ValueError('HC down requires original 320+4 Concat parts')
                     down = _matrix(hc.down.parts[0], 320, 10240, self.device)
                     original = _matrix(hc.down.parts[1], 4, 10240, self.device)
                     padded = self._weights[index]

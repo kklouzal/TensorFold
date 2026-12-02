@@ -199,7 +199,7 @@ def validate_teacher_operation_plan(operation, plan, client, *, prepared=None, r
             'cold teacher plan/client binding differs')
     if plan.get('mode') == 'capture':
         require('reference' not in operation and plan.get('max_frames') == 64,
-                'capture keeps its exact64-frame ceiling and cannot import reference DATA')
+                'capture keeps its exact 64-frame ceiling and cannot import reference DATA')
         return {'mode': 'capture', 'reference_sha256': None, 'teacher_ids': None}
     require(plan.get('mode') == 'replay' and 'reference' in operation, 'replay requires an explicit owned reference closure')
     authority = operation['reference']['authority']
@@ -211,7 +211,7 @@ def validate_teacher_operation_plan(operation, plan, client, *, prepared=None, r
     ids = prepared.get('teacher_ids')
     require(type(ids) is list and 0 < len(ids) <= 64 and type(plan.get('max_frames')) is int
             and plan['max_frames'] == len(ids) and len(plan.get('input_ids', [])) == 52,
-            'matched replay requires52 original input IDs and the exact finite frozen teacher count')
+            'matched replay requires 52 original input IDs and the exact finite frozen teacher count')
     # owned_teacher_plan verifies positive capture/IDs/case/model/frontend and
     # every original file. This narrower reference-only operation additionally
     # forbids a different declared execution profile or manifest closure.

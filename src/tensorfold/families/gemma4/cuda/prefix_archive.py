@@ -591,8 +591,8 @@ class GemmaPrefixArchive:
         if self.metadata_failure is not None or not self.metadata_complete(prepared_media):
             return self._cold()
         try:
-            # Physical producer groups may contain1024 rows even though radix
-            # labels have64 rows. Fund the actual largest import index batch.
+            # Physical producer groups may contain 1024 rows even though radix
+            # labels have 64 rows. Fund the actual largest import index batch.
             pending = self._credit(lambda: self._journal(2, self._scratch(min(self.state.rows, 1024))))
         except PrefixCapacity as primary:
             self._capacity_declined(primary)

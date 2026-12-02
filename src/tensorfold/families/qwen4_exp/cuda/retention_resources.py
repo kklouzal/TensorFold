@@ -256,7 +256,7 @@ def native_sync_prefix_payload(*, world, slots):
     Count is a host-sized nonnegative integer and the pair's Boolean encodes
     no longer than ``false``. One source multi_set is active at a time;
     previous groups may remain stored until their enclosing operation ACK.
-    The existing RPC term already pays the shared daemon handler up to96MiB.
+    The existing RPC term already pays the shared daemon handler up to 96MiB.
     """
     from tensorfold.cuda.rank_protocol import MAX_MESSAGE_BYTES
 
@@ -326,7 +326,7 @@ def native_sync_fixed_payload(*, world, ram, slots, fd_limit=None, host_bytes=0)
     # UID, backend W, loading W, endpoint nonce, and the control-pipe
     # rendezvous (directory + W-1 peer answers, retired before the first command).
     bootstrap_keys = 3 * world + 2
-    actor_keys = 8 * world  # <=4W outcomes plus two retirement waves of2W.
+    actor_keys = 8 * world  # <=4W outcomes plus two retirement waves of 2W.
     worker_keys = 8 * world if ram else 0
     data_keys = world * world + world if ram else 0  # ACKs and open chunks.
     wake_keys = 2 * world + 2 if ram else 0
@@ -365,7 +365,7 @@ def native_sync_fixed_payload(*, world, ram, slots, fd_limit=None, host_bytes=0)
         "daemon_and_poll_vector_objects": 288 + 24 + 32 + 32,
         # Default load_factor1; no project reserve/rehash. Runtime14 grows
         # only with live n>=old buckets, to P(max(n+1,2*old)). Its selected
-        # prime table has next<=2*previous+211 (maximum211 verified in the
+        # prime table has next<=2*previous+211 (maximum 211 verified in the
         # sealed ELF). Including old+new rehash arrays therefore costs
         # <=8*(5N+211), independent of erase/reinsert history. This pays
         # source bucket pointers; it does not pay native allocator arenas.
@@ -387,11 +387,11 @@ def native_sync_fixed_payload(*, world, ram, slots, fd_limit=None, host_bytes=0)
         # getHost() returns addr_.host by const reference; clones copy that
         # same string. A Python constructor additionally holds its caster
         # string while the copied by-value argument moves into addr_.host.
-        # At most W constructors overlap. The216-byte Store and existing
-        # caller string-header allowance already pay the15-byte SSO case.
+        # At most W constructors overlap. The 216-byte Store and existing
+        # caller string-header allowance already pay the 15-byte SSO case.
         "configured_host_string_storage": (clients + world) * (host_bytes + 1 if host_bytes > 15 else 0),
         # At most W client constructors and one daemon accept format at once.
-        # Two nested fmt buffers (each536, inline500) grow by3/2; for a
+        # Two nested fmt buffers (each 536, inline 500) grow by 3/2; for a
         # <=1058-character result old+new heap storage is <=5*1058/2.
         "endpoint_format_temporaries": (world + 1) * (
             2 * 536 + 1025 + 32 + 2 * (1058 + 1 + 32)
@@ -1682,7 +1682,7 @@ def _http_header_resources(policy):
 
     Raw lines/joined bytes, Latin1 text, outer StringIO, partial StringIO's
     old/new storage, split lines, header name/value folding and defect text are
-    bounded by64 times their aggregate input extent. Per-line containers and
+    bounded by 64 times their aggregate input extent. Per-line containers and
     Message/defect metadata have a separate128-singleton-table allowance.
     The malformed101st line and overlong request line are included before the
     selected parser raises. This is source/object payload, not allocator RSS.
@@ -1747,10 +1747,10 @@ def _finalize_dynamic_http(catalog, record, core, materialized, scheduler, *,
         raise ValueError("dynamic HTTP payloads require the certified ordinary JSON owner")
     # Detokenize has a wire-body limit, not a model-context ID limit. Bind its
     # existing native/Python conversion proof ONCE, before publishing admission;
-    # per-chunk credit callbacks must not rehash the11MiB loaded tokenizer DSO.
+    # per-chunk credit callbacks must not rehash the 11MiB loaded tokenizer DSO.
     detokenize = bytelevel_decode_payload(core["bound"],
         encoded_id_bytes=min(record["max_http_body_bytes"], TOKENIZER_BODY_LIMIT))
-    # The shape walker charges12 bytes per codepoint; UTF8 byte extent also
+    # The shape walker charges 12 bytes per codepoint; UTF8 byte extent also
     # bounds codepoint count. Metadata covers the reply's fixed wrapper keys.
     detokenize_wire = 12 * detokenize["decoded_utf8_bytes"] + MAX_MESSAGE_BYTES
     detokenize_owned = (max(detokenize["native_heap_requested_bytes"],
@@ -1803,7 +1803,7 @@ def _finalize_dynamic_http(catalog, record, core, materialized, scheduler, *,
     # Fixed scalar/container shells in stats/runtime/usage/history records.
     # Dynamic JSON mappings are credited separately under their publication
     # lock; model aliases/descriptions are measured, not capped. Per State256
-    # covers history/rank/page/catalog fields; each layer adds16 indexer cells.
+    # covers history/rank/page/catalog fields; each layer adds 16 indexer cells.
     layers = len(getattr(core["decoder"].w, "layers", ()))
     shell_nodes = (1024 + 8 * (core["decoder"].depth + 2)
                    + 256 * len(catalog.states) + 16 * layers * len(catalog.states))
@@ -1811,7 +1811,7 @@ def _finalize_dynamic_http(catalog, record, core, materialized, scheduler, *,
     shell_payload = shell_nodes * (layout["dict_entry"] + layout["unicode"] + 5 * 128
         + integer_payload + layout["list"] + layout["tuple"] + 4 * layout["pointer"])
     shell_wire = shell_nodes * (4302 + 12 * 128 + 4)
-    # execution_manifest_record bounds its diagnostic to1024 characters.
+    # execution_manifest_record bounds its diagnostic to 1024 characters.
     shell_payload += layout["unicode"] + 5 * 1024
     shell_wire += 12 * 1024
     fixed_rpc = (rpc.get("one_cohort_error_owner_bytes", 0)

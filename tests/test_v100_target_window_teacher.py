@@ -249,7 +249,7 @@ def test_actual_serial_draft_loop_consumes_gold_at_every_proposal_step(confidenc
         return torch.zeros((1, 1))
     slot.mtp_forward = forward
     def original_confidence(*args):
-        return 3, .1  # Deliberately wrong and below0.7; ordinary code would stop.
+        return 3, .1  # Deliberately wrong and below 0.7; ordinary code would stop.
     def sampled(logits, position, sampling):
         return observer._serial_pick(original_confidence, slot, logits, position, sampling)
     slot.sample_draft = sampled

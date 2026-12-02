@@ -528,7 +528,7 @@ def test_public_begin_exact_credit_funds_all_index_mutations(case):
     writer.abort()
     roomy.close()
     # Recreate the same prestate at precisely its admitted obligation. The old
-    # implementation overran this public reservation by2176/960/704 bytes.
+    # implementation overran this public reservation by 2176/960/704 bytes.
     tight = create(before + forecast)
     writer = tight.begin(tape, start, stop, {'full': 17})
     assert tight.stats['charged_bytes'] <= tight.budget_bytes

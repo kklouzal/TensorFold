@@ -166,7 +166,7 @@ def count_request(app: Any, body: Any, request_error: type[Exception],
 def _encode_count_response(response, request_error):
     """Exact default-JSON byte budget, before any headers/partial response.
 
-    ASCII escaping matches native _json. Check prompt escaping in bounded4Ki
+    ASCII escaping matches native _json. Check prompt escaping in bounded 4Ki
     chunks BEFORE iterencode can materialize one giant escaped string. Token
     IDs are native integers: iterencode emits small pieces without another list.
     """

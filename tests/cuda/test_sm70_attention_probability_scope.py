@@ -1,4 +1,4 @@
-"""All29 archived softmax tests retained as qualified exact or explicit fallback controls."""
+"""All 29 archived softmax tests retained as qualified exact or explicit fallback controls."""
 
 from unittest.mock import patch
 

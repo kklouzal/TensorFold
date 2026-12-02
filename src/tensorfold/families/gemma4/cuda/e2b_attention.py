@@ -1,6 +1,6 @@
 """Row-invariant attention over native HF chronological independent-K/V caches.
 
-Absolute256-key partitions and fixed64/32-key inner tiles give each causal query
+Absolute 256-key partitions and fixed 64/32-key inner tiles give each causal query
 the same BF16 dots/FP32 online-softmax reductions regardless of verifier rows.
 Transformers continues to own projections, norms, RoPE and cache publication.
 """

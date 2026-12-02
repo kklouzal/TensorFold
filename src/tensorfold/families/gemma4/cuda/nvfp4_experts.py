@@ -89,7 +89,7 @@ class Experts:
     def forward(self, x: torch.Tensor, picks: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
         """INT32 picks are constructed by the router; FP32 weights stay FP32.
 
-        Target routing constructs only IDs in0..count-1 (the fused top-k over
+        Target routing constructs only IDs in 0..count-1 (the fused top-k over
         the router's ``count`` logits); the device plan groups them without a
         host read and traps on any other ID, and the native kernels still guard
         every indirect cell access.
@@ -130,7 +130,7 @@ def load_experts(read, name: str, *, count: int, width: int, dims: int, device, 
     Original scale bytes are reduced on CUDA and
     admitted before publishing the bank; permutation never interprets them as
     floating values. Preparation scratch is bounded by one projection's codes,
-    block scales, native packed result and pack temporaries, plus3KiB globals
+    block scales, native packed result and pack temporaries, plus 3KiB globals
     for the target128-expert geometry. No CPU authority is retained.
     """
 
@@ -162,7 +162,7 @@ def load_experts(read, name: str, *, count: int, width: int, dims: int, device, 
             (blobs[0][expert, index] if index < 2 else blobs[1][expert]).copy_(packed)
             del codes, scales, packed
     if int(scale_top) > 0x7e:
-        raise ValueError(f"{name}: native A4 block scales must be finite unsigned E4M3 bytes in0x00..0x7e")
+        raise ValueError(f"{name}: native A4 block scales must be finite unsigned E4M3 bytes in 0x00..0x7e")
     # Compare the complete prepared FP32 gate/up multiplier bits on CPU before
     # transfer: equal bits let every row quantize once for all its experts.
     shared_input = uniform_input_bits(globals_[2])

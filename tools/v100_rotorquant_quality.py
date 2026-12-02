@@ -161,7 +161,7 @@ def read_authority(path, expected_sha, *, verify_vectors=True):
         raise ValueError("baseline vector directory must not be a symlink")
     vectors = {}
     if not isinstance(raw.get("vectors"), list) or len(raw["vectors"]) != STEPS:
-        raise ValueError("the authority requires all714 vectors")
+        raise ValueError("the authority requires all 714 vectors")
     for item in raw["vectors"]:
         if not isinstance(item, dict):
             raise ValueError("invalid vector record")
@@ -256,7 +256,7 @@ def summarize(authority, rows):
             raise ValueError("quality rows changed fixed case/step/suite/token identities")
         seen.add(key)
     if len(rows) != STEPS or seen != set(expected):
-        raise ValueError("quality summary requires all714 steps")
+        raise ValueError("quality summary requires all 714 steps")
     suites = {name: group_summary([r for r in rows if r["suite"] == name]) for name in COUNTS}
     if any(suites[name]["tokens"] != count for name, count in COUNTS.items()):
         raise ValueError("independent quality suite counts changed")
@@ -686,12 +686,12 @@ def _candidate_teacher_side(selected, mode, control, *, teacher_scope='rn12-p409
     workers, libraries = origins.get('workers'), origins.get('libraries')
     if (type(workers) is not list or len(workers) != 8 or type(libraries) is not dict
             or not 0 < len(libraries) <= 64 or {w.get('rank') for w in workers} != set(range(8))):
-        raise ValueError('standalone actual all8 mapped native evidence missing')
+        raise ValueError('standalone actual all 8 mapped native evidence missing')
     startups = []
     for collection in ('startup_receipts', 'rank_receipts'):
         refs = a.get(collection)
         if type(refs) is not list or len(refs) != 8:
-            raise ValueError('standalone all8 receipt closure missing')
+            raise ValueError('standalone all 8 receipt closure missing')
         for rank, ref in enumerate(refs):
             if ref.get('rank') != rank:
                 raise ValueError('standalone receipt ordering differs')
@@ -700,7 +700,7 @@ def _candidate_teacher_side(selected, mode, control, *, teacher_scope='rn12-p409
             if (type(p) is not dict or record.get('rank') != rank or p.get('rank') != rank or p.get('world') != 8
                     or p.get('target_banks') != 48 or p.get('mtp_banks') != 0 or p.get('capability') != [7, 0]
                     or _owned_coordinate_semantics(p, activation) != semantics):
-                raise ValueError('standalone all8 same-run profile differs')
+                raise ValueError('standalone all 8 same-run profile differs')
             if collection == 'startup_receipts':
                 if record.get('teacher_server_instance_id') != instance and rank == 0:
                     raise ValueError('standalone rank0 server instance differs')
@@ -711,7 +711,7 @@ def _candidate_teacher_side(selected, mode, control, *, teacher_scope='rn12-p409
                     or len(record.get('frames', [])) != len(frames)
                     or any(f.get('kv_identity') != profile['teacher_semantics']['state_kv_identity']
                            for f in record['frames'])):
-                raise ValueError('standalone all8 summary/source/frame closure differs')
+                raise ValueError('standalone all 8 summary/source/frame closure differs')
     for index, frame in enumerate(frames):
         vector = frame.get('vector', {})
         if (frame.get('step') != index or frame.get('position') != len(a['input_ids']) + index
@@ -1183,7 +1183,7 @@ def compare_owned_candidate_teacher(reference, candidate, *, method, read_timeou
                                      prefill_method if selected_method is not None else 'tensorfold',
                                      teacher_scope=teacher_scope)
             if any(startup.get(k) != first.get(k) for k in producers):
-                raise ValueError('candidate all8 producer selection differs')
+                raise ValueError('candidate all 8 producer selection differs')
             if selected_method is None:
                 if 'onecat_experts' in startup or startup.get('grouped_gate_up') != {'requested_rows': 4, 'actual_rows': 4}:
                     raise ValueError('candidate reference is not actual Grouped4')
@@ -2457,7 +2457,7 @@ def worker(args):
     if "site-packages" not in Path(tensorfold.__file__).parts:
         raise RuntimeError("quality workers require the installed TensorFold artifact")
     if os.environ.get("TENSORFOLD_PREFILL_ROWS", "2048") != "2048":
-        raise ValueError("fixed authority requires2048-row prompt pieces")
+        raise ValueError("fixed authority requires 2048-row prompt pieces")
     torch.set_num_threads(4)
     authority = read_authority(args.baseline_manifest, args.expected_manifest_sha, verify_vectors=False)
     vocab = load_vector(authority.vectors[0, 0]).size
@@ -2623,7 +2623,7 @@ def worker(args):
                     print(json.dumps({"case": case.name, "completed_steps": len(rows)}), flush=True)
         engine.comm.barrier()
         if predictions != STEPS:
-            raise RuntimeError("rank did not complete all714 fixed prediction frames")
+            raise RuntimeError("rank did not complete all 714 fixed prediction frames")
         write_json(output / f"rank-{args.rank}-native.json", observer.receipt())
         write_json(
             output / f"rank-{args.rank}-complete.json",

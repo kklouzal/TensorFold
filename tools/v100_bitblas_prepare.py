@@ -783,7 +783,7 @@ def diagnose_fixed32(manifest_path, output):
         if frame_w is not weights:
             frame_w[:n].copy_(weights)
         # Each distinct input is also tested in several physical row positions,
-        # across the16-row/warp boundaries, without claiming exhaustive floats.
+        # across the 16-row/warp boundaries, without claiming exhaustive floats.
         probe = inputs[:32].clone()
         frame_a.copy_(probe)
         call_library(library, frame_a, frame_w, frame_c, torch)

@@ -44,7 +44,7 @@ def bytelevel_payload_policy():
         raise ValueError("ByteLevel native payload requires the selected Linux64 artifact")
     package = distribution("tokenizers")
     if package.version != "0.23.3":
-        raise ValueError("ByteLevel native payload requires tokenizers0.23.3")
+        raise ValueError("ByteLevel native payload requires tokenizers 0.23.3")
     native = Path(importlib.import_module("tokenizers.tokenizers").__file__).resolve(strict=True)
     sbom = Path(package.locate_file(
         "tokenizers-0.23.3.dist-info/sboms/tokenizers-python.cyclonedx.json")).resolve(strict=True)

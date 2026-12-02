@@ -15,7 +15,7 @@ def exact(a, b):
 
 
 def prepared(state):
-    # Same already-paid communication extent as OwnerBuffers at rows2/heads3/D256.
+    # Same already-paid communication extent as OwnerBuffers at rows 2/heads3/D256.
     slab = torch.empty((8, 2, 12, 256), dtype=torch.float32, device="cuda")
     prep = ReferenceTiles(slab)
     ctx = prep.context(status=state.status, generations=state.generations,

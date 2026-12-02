@@ -498,7 +498,7 @@ def load_dense_quantized(model_dir, *, device, prompt_policy, status=None) -> De
     raw = read_config(root)
     cfg = E2BConfig.from_architecture(raw)
     if cfg.profile not in ("E4B", "31B"):
-        raise ValueError("dense packed materialization requires E4B or31B")
+        raise ValueError("dense packed materialization requires E4B or 31B")
     block = config_block(raw)
     if (block is None or block.get("kv_cache_scheme") is not None or block.get("transform_config")
             or block.get("sparsity_config")):

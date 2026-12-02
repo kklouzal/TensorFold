@@ -73,7 +73,7 @@ def json_wire_bound(value, *, maximum, depth_limit=10000, shape=None):
     Each Unicode codepoint needs at most twelve ASCII bytes: two escaped
     UTF16 surrogate units for an astral character. Object header/allocation
     sizes are NOT encoded lengths. Decimal int digits are bounded from bit length
-    and the selected 4300-digit policy; binary64 repr has at most24 characters.
+    and the selected 4300-digit policy; binary64 repr has at most 24 characters.
     Iterators/active ancestors are bounded by the selected C encoder's depth.
     """
     maximum = _bytes(maximum)

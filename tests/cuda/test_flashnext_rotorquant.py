@@ -1030,7 +1030,7 @@ def test_wide_subnormal_sources_preserve_nonzero_corrected_scale_and_finite_reco
                       if ref.norm_corrected(variant) else 1.)
             expected = raw*factor
             assert (scales[group] > 0) if raw else (scales[group] == 0)
-            # These sources normalize to0/±1, with exact sum and power-of-two
+            # These sources normalize to 0/±1, with exact sum and power-of-two
             # mean. Original sqrt/multiply error is raw*u + half-subnormalULP;
             # correction contributes gamma127 energy plus four RN operations.
             u,q = 2**-24,2**-150

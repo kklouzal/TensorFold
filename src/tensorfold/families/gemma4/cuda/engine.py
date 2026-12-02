@@ -94,7 +94,7 @@ class Gemma4Engine:
         if type(delta4_head) is not bool:
             raise ValueError('delta4_head must be a bool')
         if type(delta4_reuse) is not int or delta4_reuse not in (1, 2, 4, 8, 16):
-            raise ValueError('Delta4 reuse rows must be1/2/4/8/16')
+            raise ValueError('Delta4 reuse rows must be 1/2/4/8/16')
         if not delta4_head and delta4_reuse != 16:
             raise ValueError('Delta4 reuse investigation requires delta4_head')
         if type(global_trig_prompt) is not bool:
@@ -155,7 +155,7 @@ class Gemma4Engine:
         if spark_global_gqa and (kind != 'sparkulator' or method != 'modelopt'):
             raise ValueError('Spark global GQA requires the actual Sparkulator/ModelOpt pair')
         if spark_global_gqa and (type(context) is not int or not 0 < context <= 131072):
-            raise ValueError('Spark global GQA requires an explicit context up to131072')
+            raise ValueError('Spark global GQA requires an explicit context up to 131072')
         if spark_global_gqa:
             from ..sparkulator_metadata import validate_global_gqa_torch
             validate_global_gqa_torch(torch)
@@ -183,9 +183,9 @@ class Gemma4Engine:
         check_dflash_head_a8(dflash_head_native_a8, drafter_bits, self.max_rows, kind, dflash_graph)
         check_dflash_head_w4a16(dflash_head_w4a16, drafter_bits, kind, dflash_graph, dflash_head_native_a8)
         if spark_sampled_q and self.max_rows > 16:
-            raise ValueError('Spark sampled q verification currently admits at most16 rows')
+            raise ValueError('Spark sampled q verification currently admits at most 16 rows')
         if lossless_head and self.max_rows > 16:
-            raise ValueError('lossless target head verification currently admits at most16 rows')
+            raise ValueError('lossless target head verification currently admits at most 16 rows')
         self.capacity_plan = admit(model_dir, context, context_explicit, drafter_dir=draft_dir,
                                    vision=vision, max_rows=self.max_rows, streams=streams, keep=PREFIX_SNAPSHOTS,
                                    drafter_bits=drafter_bits,

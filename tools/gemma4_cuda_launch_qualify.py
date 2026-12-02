@@ -86,7 +86,7 @@ def load_plan(path):
     _require(type(plan) is dict and set(plan) == fields and type(plan["schema"]) is int
              and plan["schema"] == 1 and plan["kind"] == "launch-screen", "exact launch-screen schema1 required")
     _require(type(plan["tokens"]) is int and plan["tokens"] == 64 and type(plan["seed"]) is int
-             and plan["seed"] == 7, "screen requires64 reply tokens and seed7")
+             and plan["seed"] == 7, "screen requires 64 reply tokens and seed7")
     _require(type(plan["policy"]) is str and plan["policy"] in proposal.POLICIES, "one sealed finite sampler policy required")
     identity = plan["artifact_id"]
     _require(type(identity) is str and identity.startswith("sha256:") and _hash(identity[7:]),
@@ -240,7 +240,7 @@ def _attempt(engine, request, row, report, destination, *, audit=None):
             row.update(stats=stats, generated_s=returned - began, settled_wall_s=settled - began,
                        deferred_tail_s=settled - returned, first_s=None if first is None else first - began,
                        last_s=None if last is None else last - began)
-            _require(len(output) == 64, "request did not return all64 declared tokens")
+            _require(len(output) == 64, "request did not return all 64 declared tokens")
             _require(row["phase"] == "warm" or stats["cached"] == (0 if row["phase"] == "cold" else len(request.prompt)),
                      "request did not exercise its declared prefix-cache state")
             if row["mode"].endswith("-draft"):

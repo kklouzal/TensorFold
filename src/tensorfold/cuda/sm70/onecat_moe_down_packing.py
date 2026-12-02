@@ -1,6 +1,6 @@
 """Lossless original IQ4_NL block crop into caller storage; no new planes.
 
-Input stable raw512x2560x360 bytes (GGUF K640); first0|256 and lane0..3
+Input stable raw512x2560x360 bytes (GGUF K640); first 0|256 and lane0..3
 select E256/160 original columns. One expert230400B is staged at a time.
 This performs NO activation or coefficient requantization. Q8_1 is a separate
 explicit GPU activation method. Caller owns/retains source/output and heap.
@@ -38,7 +38,7 @@ def pack_owned_into(raw, output, *, first, lane, ggml_type):
         or raw.strides[0]
         and raw.strides[0] < 2559 * raw.strides[1] + 360
     ):
-        raise ValueError("stable original512x2560x360 IQ4_NL bank required")
+        raise ValueError("stable original 512x2560x360 IQ4_NL bank required")
     if (
         type(output) is not np.ndarray
         or output.dtype != np.uint8

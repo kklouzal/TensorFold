@@ -969,7 +969,7 @@ class WindowTeacher:
         from tensorfold.families.qwen4_exp.cuda import decode, mtp, multi
         require(self.thread is None and self.failed is None, 'nonreentrant healthy target-window round required')
         if len(self.streams) < ACTIVE:
-            return []  # Explicit cold admission barrier; no prompt/cache work before all8 requests exist.
+            return []  # Explicit cold admission barrier; no prompt/cache work before all 8 requests exist.
         ready = len(self.streams) == ACTIVE and not self.decoder.filling and all(
             stream.sid in self.decoder.streams and stream.out for _, stream in self.streams.values())
         self.window_enabled = ready and self.round_index < len(self.prepared['data']['rounds'])
@@ -1845,7 +1845,7 @@ class WindowClient:
         self.teacher, self.selected, self.output = teacher, selected, Path(output)
         import resource
         soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
-        # The actual CAP40 runtime lowers soft to8MiB while retaining hard64MiB.
+        # The actual CAP40 runtime lowers soft to 8MiB while retaining hard 64MiB.
         # Admission funds an upper bound, not an exact or minimum soft limit.
         require(0 < soft <= hard == 64 << 20 and threading.stack_size() == 0,
                 'window HTTP runtime stack policy exceeds original admission')
@@ -1966,7 +1966,7 @@ def client_credit(teacher, client_bytes):
     owner._teacher_client_credit(teacher, client_bytes)
     resource = teacher['resources']
     one = resource['global_host_obligation_bytes']-before
-    # The fixed Host envelope supplies a64MiB pthread stack limit. Fund all
+    # The fixed Host envelope supplies a 64MiB pthread stack limit. Fund all
     # eight response owners, their individual parser/socket work, and worst
     # stack commitment before Engine admission. Virtual/RSS remain distinct.
     stacks = ACTIVE*(64 << 20)

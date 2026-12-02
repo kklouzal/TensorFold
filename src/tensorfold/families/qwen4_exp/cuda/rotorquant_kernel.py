@@ -252,7 +252,7 @@ def _indices(x, BITS: tl.constexpr):
         for i in tl.static_range(15):
             q += (x > _T4[i]).to(tl.int32)
     elif BITS == 6:
-        # Binary lifting over63 boundaries: q is a multiple of2*step before
+        # Binary lifting over 63 boundaries: q is a multiple of 2*step before
         # each decision. Exact threshold still chooses its lower centroid.
         q = _index_step_6(x, q, 0)
         q = _index_step_6(x, q, 1)
@@ -448,8 +448,8 @@ def dequant_group_4(code, scale, M: tl.constexpr, W: tl.constexpr):
 def dequant_group_6(low, high, scale, M: tl.constexpr, W: tl.constexpr, GATHER: tl.constexpr = False):
     """Planes ``[M,W/2]``, ``[M,W/4]``, scale ``[M,W/128]`` -> rotated BF16.
 
-    Each128-coordinate group's64 low-nibble bytes precede its32 high-two-bit
-    bytes. The caller gathers separate power-of-two axes from that96-byte block.
+    Each 128-coordinate group's 64 low-nibble bytes precede its 32 high-two-bit
+    bytes. The caller gathers separate power-of-two axes from that 96-byte block.
     ``GATHER`` reads the centroids by register gather (the same constants): faster on prompt passes, slower on
     sparse decode rows (its table goes to local memory).
     """
@@ -496,8 +496,8 @@ def dequant_quarter_8(code, scale, CENTROIDS):
 def dequant_group_7(low, middle, high, scale, M: tl.constexpr, W: tl.constexpr):
     """Low4/mid2/high1 planes and FP32 RMS -> rotated BF16 ``[M,W]``.
 
-    Physical groups are112 bytes:64 low-nibble,32 middle-two-bit,16 high-bit.
-    The caller gathers each plane independently across complete128 groups.
+    Physical groups are 112 bytes:64 low-nibble,32 middle-two-bit,16 high-bit.
+    The caller gathers each plane independently across complete 128 groups.
     """
 
     tl.static_assert(W % 128 == 0)
@@ -549,8 +549,8 @@ def _centroids_lookup(q, BITS: tl.constexpr):
 def dequant_group_7_lookup(low, middle, high, scale, M: tl.constexpr, W: tl.constexpr):
     """Low4/mid2/high1 planes and FP32 RMS -> rotated BF16 ``[M,W]``.
 
-    Physical groups are112 bytes:64 low-nibble,32 middle-two-bit,16 high-bit.
-    The caller gathers each plane independently across complete128 groups.
+    Physical groups are 112 bytes:64 low-nibble,32 middle-two-bit,16 high-bit.
+    The caller gathers each plane independently across complete 128 groups.
     """
 
     tl.static_assert(W % 128 == 0)

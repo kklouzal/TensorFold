@@ -276,7 +276,7 @@ def construct(family, path, requested, explicit, world, rank=0):
 
 
 def expected_linear_geometry(text, world):
-    """The tested constructor has12 rows and no companion; only its TP1 route proposes copies.
+    """The tested constructor has 12 rows and no companion; only its TP1 route proposes copies.
 
     Shared workspace formulas have independent unit controls. This integration reference deliberately declares
     their dimensions separately from the constructor and retains its real per-rank cache/prompt geometry.

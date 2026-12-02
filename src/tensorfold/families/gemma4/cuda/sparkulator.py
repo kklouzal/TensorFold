@@ -78,7 +78,7 @@ def decompress_int4_group128(packed, scale, logical_shape, expected_shape):
     """Owned boundary adapter for the pinned symmetric CT format, row64 staging.
 
     Equivalent to CT0.15 unpack_from_int32(...,4,packed_dim=1) followed by
-    dequantize(group128): integer nibble minus8, cast to scale dtype, multiply.
+    dequantize(group128): integer nibble minus 8, cast to scale dtype, multiply.
     No requantization, clamp, zero-point guess, dtype promotion or hidden float4.
     """
     n, k = expected_shape

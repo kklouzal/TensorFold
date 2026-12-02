@@ -173,7 +173,7 @@ def test_storage_chunks_inside_atomic_media_only_omit_intermediate_frontier():
     raw = tiny_config()
     raw['text_config']['max_position_embeddings'] = 4096
     cfg = Config.from_dict(raw)
-    target = State(cfg, 'cpu', 4096, rows=2048)  # whole1500-token bidirectional frame fits nativeforward
+    target = State(cfg, 'cpu', 4096, rows=2048)  # whole 1500-token bidirectional frame fits nativeforward
     draft = DraftState(SimpleNamespace(layer_types=('sliding_attention', 'full_attention'),
         sliding_window=8, kv_heads=1, head_dim=4), 'cpu', 4096, rows=2048, block=5)
     engine = SimpleNamespace(_state=target, _draft=draft, _prefix_draft_kind='dflash',

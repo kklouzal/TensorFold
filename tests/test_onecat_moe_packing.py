@@ -99,7 +99,7 @@ def test_full_e256_completion_with_strided_rows_nonzero_source_offset_and_lane()
     kind = 18
     source = raw_rows(kind, 640, 11)
     # Independent row-stride padding and a readonly broadcast of identical
-    # experts avoid allocating a fake model. All256 pack calls still execute.
+    # experts avoid allocating a fake model. All 256 pack calls still execute.
     padded = np.zeros((1280, source.shape[1] + 19), np.uint8)
     padded[::2, :source.shape[1]] = source
     raw = np.broadcast_to(padded[::2, :source.shape[1]], (512, *source.shape))

@@ -30,7 +30,7 @@ def test_native_tower_matches_independent_transformers_spatial_rope_pooling_and_
     reference = Gemma4VisionModel(config).eval()
     # inv_freq is derived in FP32 by the pinned constructor, not a checkpoint
     # weight. A blanket .to(BF16) otherwise quantizes that nonpersistent buffer
-    # (0.1 becomes0.10009765625), creating a different rotary arithmetic REGION.
+    # (0.1 becomes 0.10009765625), creating a different rotary arithmetic REGION.
     inverse = reference.encoder.rotary_emb.inv_freq.clone()
     reference.to(dtype=dtype)
     reference.encoder.rotary_emb.register_buffer("inv_freq", inverse, persistent=False)

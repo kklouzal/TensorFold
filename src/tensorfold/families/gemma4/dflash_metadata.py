@@ -80,7 +80,7 @@ class DraftConfig:
             raise ValueError("Gemma DFlash mask token must lie in the shared target vocabulary")
         block = positive(dc.get("block_size", raw.get("block_size")), "block size")
         if not 2 <= block <= 128:
-            raise ValueError("Gemma DFlash blocks require 2 through128 rows, matching target tree verification")
+            raise ValueError("Gemma DFlash blocks require 2 through 128 rows, matching target tree verification")
         if block > sliding:
             raise ValueError("Gemma DFlash sliding blocks must fit the declared sliding window")
         # The borrowed Gemma projection already owns softcap30; accepting another
