@@ -50,14 +50,16 @@ pytestmark = [
 ]
 
 # Per-stage bounds on identical inputs. Same-input differences measured on CPU (Triton interpreter kernels, the
-# MXFP4 contract model, 2026-12-02; rows without a route flip): stage output and four-stream update <= 4.2e-3
-# (bimodal: <= 1e-4 unless a rounding cut inside the stage flips), next pre-mix <= 4.4e-4, routing keys
-# <= 2.9e-3. The archived TP8 GPU trace of this head found HC same-input differences < 1.8e-6 and MoE same-input
-# differences <= 3.9e-4 with exact routes. Injected defects on the same CPU harness (one case) move a stage by:
-# routed experts x1.02 1.6e-2, post-mix x1.01 1.3e-2, router 2nd/3rd probabilities swapped 3.3e-2, router scale
-# 1.5 -> 1.4 5.3e-2, SwiGLU clamp 10 -> 8 5.6e-2, shared expert dropped 0.53, collapse pre-mix streams rotated 0.47,
-# RoPE sign 1.1 (keys 1.7), post-mix matrix transposed: keys 1.8e-2 (a 19-iteration stage-0 Sinkhorn moves 6.8e-5,
-# below rounding). Pending: confirm the same-input spread on the V100.
+# MXFP4 contract model, 2026-12-02; 13 cases including the four below, 195 stage rows, no route flip): stage output
+# <= 5.1e-3, four-stream update <= 6.6e-3 (bimodal: <= 1e-4 unless a rounding cut inside the stage flips), next
+# pre-mix <= 4.4e-4, routing keys <= 3.6e-3. The archived TP8 GPU trace of this head found HC same-input differences
+# < 1.8e-6 and MoE same-input differences <= 3.9e-4 with exact routes. Injected defects on the same CPU harness
+# (p=4096, seed 1) move a stage by: routed experts x1.02 1.6e-2, post-mix x1.01 1.3e-2 (its worst row 1.06e-2: the
+# smallest margin above STAGE_REL), router 2nd/3rd probabilities swapped 3.3e-2, router scale 1.5 -> 1.4 5.3e-2,
+# SwiGLU clamp 10 -> 8 5.6e-2, shared expert dropped 0.53, collapse pre-mix streams rotated 0.47, RoPE sign 1.1
+# (keys 1.7), post-mix matrix transposed: keys 1.8e-2 (a 19-iteration stage-0 Sinkhorn moves 6.8e-5, below
+# rounding); each of these except the Sinkhorn fails the test at these bounds. Pending: confirm the same-input
+# spread on the V100; a row above a bound there is a finding to explain, not a reason to widen it.
 STAGE_REL = 1e-2
 PRE_REL = 2e-3
 KEY_ABS = 1e-2
