@@ -525,7 +525,8 @@ subnormals, signed zeros, row/guard bounds, malformed inputs and selector
 isolation. Source-only verification and the existing native-kernel ELF are
 recorded in `native-half-partial-prototype-v1/source-CPU51-GPU13-gate-v1.json`,
 SHA256 `844dbef4aaa55384f388ca32ec444f8d1f25d0ad327a0027d8ed4ef4afc127e2`.
-Broader model-output and performance qualification remain pending. The
+Broader model-output and performance qualification were never run before the
+selector was removed. The
 [balanced short pilot](benchmarking.md#balanced-ordered-half-partial-pilot)
 records four actual model runs at C1/C8; it selects no new deployment default.
 
@@ -593,8 +594,8 @@ origin/cohort; legacy workers were unchanged and their whole file is not a
 pass claim. The earlier local ARM guard refusal remains recorded separately.
 
 This is source/component qualification. Actual enabled-mode target/MTP execution,
-quality, full-context and performance selection remain pending; no deployment
-default changes.
+quality, full-context and performance selection were never run before the
+shortcut was removed; no deployment default changed.
 CPU gate: `empty-prefix-attestation-v1/CPU-combined-v1/combined5-selected-x86-CPU-gate-v1.json`,
 SHA256 `daed8e8fe3cbcd6b799ad4d6746e6fe3ff1bfc9834dac37c0beaa983d0489b5f`.
 GPU gate: `empty-owner-prefix-prototype-v1/GPU-v1/empty-prefix8-SOURCE-GPU-gate-v1.json`,
