@@ -431,7 +431,7 @@ def test_rank_source_identity_requires_matching_requested_expert_pin_policy(tmp_
                                    "rank_native_capabilities": [False, False], "banks": [], "native_workspace_bytes": 0}
             session.torch = SimpleNamespace(cuda=SimpleNamespace(
                 get_device_properties=lambda _, rank=rank: SimpleNamespace(uuid=f"GPU-{rank}")))
-            identities.append(session._identity({}))
+            identities.append(session._identity())
         # This is the actual pre-native all-rank identity comparison: GPU UUID
         # differs by rank, while checkpoint/geometry/policy must agree exactly.
         assert identities[0][1:] == identities[1][1:]

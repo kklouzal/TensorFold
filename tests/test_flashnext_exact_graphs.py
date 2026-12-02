@@ -686,7 +686,7 @@ def test_round_ready_role_captures_each_key_once_and_serves_unfit_frames_eagerly
     graph.selected_keys = frozenset({("verify", *key)})
     graph.preparing = True
     monkeypatch.setattr(compact_indexer, "validate_target_indexer_frame", lambda buffers, segs: None)
-    monkeypatch.setattr(graph, "_round_ready", lambda kind, segs: None if ready else "no unique-history owner")
+    monkeypatch.setattr(graph, "_round_ready", lambda kind: None if ready else "no unique-history owner")
     captures, replays = [], []
     pieces = SimpleNamespace(graphs=["graph"], inserts=[], out=object())
 

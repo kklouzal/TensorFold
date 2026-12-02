@@ -1079,30 +1079,6 @@ class State:
                                                "available_pages": arena.free_pages}
         return result
 
-    def history_page(self, layer: int, head: int, page: int) -> dict:
-        """Canonical logical identity; relocation never participates in codec identity."""
-        placement = self.history_placement
-        if placement is None:
-            raise ValueError("replicated history has no unique-owner page table")
-        placement._indices(self.history_slot, layer, head, page)
-        if layer == placement.target_layers and not hasattr(self, "mtp_kc"):
-            raise ValueError("this profile has no MTP history page")
-        start = page * placement.page_tokens
-        if start >= self.capacity:
-            raise ValueError("logical page is beyond this session's context commitment")
-        committed = self.pos if layer < placement.target_layers else self.mtp_len - self.mtp_drafted
-        tentative = (getattr(self, "target_tentative_length", self.pos)
-                     if layer < placement.target_layers else self.mtp_len)
-        return {"slot": self.history_slot, "slot_generation": self.slot_generation,
-                "layer": layer, "global_head": head, "logical_start": start,
-                "logical_rows": placement.page_rows(self.capacity, page),
-                "physical_rows": placement.physical_page_rows(self.capacity, page),
-                "committed_rows": min(placement.page_tokens, max(0, committed - start)),
-                "tentative_rows": min(placement.page_tokens, max(0, tentative - start)),
-                "codec_identity": self.kv_identity,
-                "owner_rank": ((self.kc[layer] if layer < placement.target_layers else self.mtp_kc).owners[page] % 4
-                               + head * 4)}
-
     def set_rope_delta(self, delta: int) -> None:
         self.rope_delta = int(delta)
         self.rope_delta_dev.fill_(int(delta))

@@ -60,7 +60,8 @@ def test_serial_graph_replay_registers_and_completes_before_numeric_wait(monkeyp
                                    else ["kv_begin", "replay", "check"])
     if backend == "ram":
         assert events[0][1] is segs and events[3][1] is segs
-        assert events[0][2] == events[3][2] == {"prefill": False, **({"mtp": True} if mtp else {})}
+        assert events[0][2] == {"prefill": False, **({"mtp": True} if mtp else {})}
+        assert events[3][2] == {"prefill": False}
 
 
 @pytest.mark.parametrize("mtp", [False, True])
@@ -120,7 +121,7 @@ def test_round_replay_marks_completion_after_all_pieces_and_inserts(monkeypatch,
     expected = ["kv_begin", "piece0", "select", "piece1"]
     assert event_names(events) == (["begin", *expected, "submitted"] if backend == "ram" else expected)
     if backend == "ram":
-        assert events[0][2] == events[-1][2] == {"prefill": False, "mtp": mtp}
+        assert events[0][2] == {"prefill": False, "mtp": mtp} and events[-1][2] == {"prefill": False}
 
 
 def test_failed_graph_replay_does_not_record_successful_submission(monkeypatch):

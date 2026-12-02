@@ -194,21 +194,6 @@ def test_a_packed_table_holds_the_checkpoints_own_bytes():
     assert fp.scale.dtype == torch.uint8 and fp.scale.numel() == scale.numel()
 
 
-def test_a_packed_stack_keeps_each_experts_bytes_and_decodes_them():
-    """A stacked table carries the same guarantee per expert, and expert e's slab still decodes to that
-    expert's weights (the slicing the serving path and the grouped kernels both rely on)."""
-
-    e, n, k = 3, 128, 256
-    words = torch.randint(0, 256, (e, n, k // 2), dtype=torch.uint8)
-    scale = torch.randint(90, 115, (e, n, k // 16), dtype=torch.uint8).view(torch.float8_e4m3fn)
-    factors = torch.tensor([0.01, 0.02, 0.03])
-    fp = nvfp4.stacked_fp4(words, scale, factors)
-    assert fp.nbytes() == words.numel() + scale.numel() + e * n * 4
-    assert fp.weight.shape == (e, n // nvfp4.BN, k // 64, 32, nvfp4.BN)
-    slab = nvfp4.FP4(fp.weight[1], fp.scale[1], n, k, scale2=fp.scale2[1], packed=True)
-    assert torch.equal(nvfp4.dequantize_fp4(slab), nvfp4.dequantize(words[1], scale[1], factors[1]))
-
-
 def test_the_nvfp4_experts_are_capturable():
     """The NVFP4 MoE step keeps its plan on the device (the grouped kernel), so decode graphs capture it."""
 

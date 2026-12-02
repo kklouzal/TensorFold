@@ -283,21 +283,10 @@ class TapCapture:
     def finish(self):
         self._live()
         if self.seen != set(self.owner.before) or self.captured:
-            raise ValueError("DSpark taps are incomplete or require an explicit captured-graph plan")
+            raise ValueError("DSpark taps are incomplete or were captured outside the graph sink")
         self.closed = True
         segments, self.segments = self.segments, ()
         return TapBatch(self.owner, self.rows, segments)
-
-    def finish_capture(self, graph):
-        self._live()
-        if self.captured != set(self.owner.before) or not callable(getattr(graph, "replay", None)):
-            raise ValueError("DSpark graph plan requires every configured hook in its actual CUDA capture")
-        self.closed = True
-        self.owner._active = None
-        plan = TapGraphPlan(self.owner, self.rows, self.segments, graph)
-        self.segments = ()
-        self.owner._graphs.add(id(plan))
-        return plan
 
     def finish_graph_sink(self):
         """End the Python capture/warm call without any context publication."""
@@ -320,40 +309,6 @@ class TapCapture:
         self.closed = True
         self.segments = ()
         self.owner._active = None
-
-
-@dataclass
-class TapGraphPlan:
-    owner: TapWorkspace
-    rows: int
-    bindings: tuple[Segment, ...]
-    graph: object
-
-    def replay(self, segments=()):
-        if self.owner is None or id(self) not in self.owner._graphs:
-            raise ValueError("DSpark tap graph plan is retired")
-        current = _segments(self.rows, segments)
-        def identity(part):
-            return id(part.state), part.version, part.identity, part.a0, part.a1
-        if tuple(map(identity, current)) != tuple(map(identity, self.bindings)):
-            raise ValueError("DSpark captured taps require their original target slots and row geometry")
-        capture = self.owner.begin(self.rows, segments)
-        try:
-            self.graph.replay()
-            capture.seen.update(self.owner.before)
-            return capture.finish()
-        except BaseException:
-            capture.abort()
-            raise
-
-    def retire(self):
-        """Call after the target graph owner stops replaying this graph."""
-        if self.owner is None:
-            return
-        if self.owner._active is not None:
-            raise ValueError("DSpark tap graph still has a producer or feature consumer")
-        self.owner._graphs.discard(id(self))
-        self.owner, self.graph, self.bindings = None, None, ()
 
 
 class TapBatch:

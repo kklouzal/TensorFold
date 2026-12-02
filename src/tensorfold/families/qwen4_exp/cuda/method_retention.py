@@ -485,7 +485,7 @@ def validate_method_restore(state, metadata, specs, *, stream=None, continuation
         raise ValueError("retained method tensor descriptors are incomplete or incompatible")
 
 
-def method_restore_resources(state, metadata):
+def method_restore_resources(metadata):
     """Additional phase bytes beyond the full persistent/future method claim."""
     rows = sum(1 for value in [metadata, *(record["method"] for record in metadata["recoveries"])]
                if value["boundary"] is not None and value["boundary"]["kind"] == "media-hc")

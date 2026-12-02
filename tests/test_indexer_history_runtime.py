@@ -40,7 +40,7 @@ def test_main_vs_mtp_explicit_layers_and_validation(owned):
     runtime.begin(segs, mtp=True)
     history.frames["decode"].gpu[2].fill_(11)
     runtime.enqueue(segs, mtp=True)
-    runtime.submitted(segs, mtp=True)
+    runtime.submitted(segs)
     history.validated(fenced=True)
     assert history.snapshot([2, 2, 2])["lengths"] == (2, 2, 2)
 

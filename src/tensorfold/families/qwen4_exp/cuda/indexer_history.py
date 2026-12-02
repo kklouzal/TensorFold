@@ -162,7 +162,7 @@ class HistoryFrame:
     def validated(self, *, fenced):
         self.owner.validated(self.kind, fenced=fenced)
 
-    def mark_submitted(self, stream=None):
+    def mark_submitted(self):
         """Record completion OUTSIDE capture, after this real eager/graph submission.
 
         Captured internal event nodes are deliberately not used as host-query
@@ -176,7 +176,7 @@ class HistoryFrame:
                 raise RuntimeError("archive completion must be recorded after real graph replay, outside capture")
             if self.event is None:
                 self.event = torch.cuda.Event()
-            self.event.record(stream or torch.cuda.current_stream(self.gpu.device))
+            self.event.record(torch.cuda.current_stream(self.gpu.device))
         self.submitted = True
 
     def abort(self, *, fenced=False):
@@ -216,9 +216,9 @@ class FrameLease:
         self._check()
         self.frame.enqueue(self.layers if layers is None else layers)
 
-    def mark_submitted(self, stream=None):
+    def mark_submitted(self):
         self._check()
-        self.frame.mark_submitted(stream)
+        self.frame.mark_submitted()
 
     def validated(self, *, fenced):
         self._check()

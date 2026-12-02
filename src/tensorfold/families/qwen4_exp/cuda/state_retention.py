@@ -419,7 +419,7 @@ def state_restore_resources(state, records, *, stream=None, continuation="new-tu
             raise ValueError("new-turn resources require the actual fresh request")
         records = tuple((new_turn_metadata(state, metadata, stream), specs) for metadata, specs in records)
     selected = records[state.history_rank][0]
-    extra = method_restore_resources(state, selected["method"])
+    extra = method_restore_resources(selected["method"])
     recovery = hidden = host = 0
     for rank, (_metadata, specs) in enumerate(records):
         for spec in specs:
