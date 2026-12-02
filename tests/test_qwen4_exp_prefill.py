@@ -465,6 +465,7 @@ def test_snapshot_keys_name_the_decode_route(monkeypatch):
     keys.add(runtime.decode_key)
     assert len(keys) == 4 and "flash-decode=dense:matrix;fused:0" in keys
 
+
 def test_prefill_identity_is_fixed_before_snapshot_keys(monkeypatch):
     """The key names the matmul route; once resolved, a changed prefill mode is refused, not keyed as before."""
 
