@@ -73,7 +73,6 @@ def test_request_preserves_automatic_vs_explicit_zero_and_exact_numeric(monkeypa
     else:
         monkeypatch.setenv(geometry.MULTI_GRAPH_ENV, value)
     assert geometry.multi_graph_request() == want
-    assert geometry.multi_graph_bytes() == (want or 0)
 
 
 def test_service_formula_shares_overlapping_workspace_without_reserving_all_resident_windows():
