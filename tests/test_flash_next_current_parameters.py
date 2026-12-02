@@ -9,11 +9,11 @@ import pytest
 mx = pytest.importorskip("mlx.core")
 if not mx.metal.is_available():
     pytest.skip("requires an actual Apple Metal runtime", allow_module_level=True)
-import mlx.nn as nn  # noqa: E402
+import mlx.nn as nn
 
-from tensorfold.families.qwen4_exp import decode  # noqa: E402
-from tensorfold.kernels.qwen.dense.v1 import lane_qmm  # noqa: E402
-from tensorfold.kernels.qwen.flash_next.v1 import embed  # noqa: E402
+from tensorfold.families.qwen4_exp import decode
+from tensorfold.kernels.qwen.dense.v1 import lane_qmm
+from tensorfold.kernels.qwen.flash_next.v1 import embed
 
 
 @pytest.mark.parametrize("bits", [4, 6, 8])

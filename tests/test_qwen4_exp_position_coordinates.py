@@ -8,12 +8,12 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.position_coordinates import (  # noqa: E402 - optional backend guard
+from tensorfold.families.qwen4_exp.cuda.position_coordinates import (  # optional backend guard
     CoordinateProof, CoordinateTransfer, IssuedCoordinates, copy_coordinate_batch, copy_coordinates,
     issue_coordinates, restore_coordinates,
 )
-from tensorfold.families.qwen4_exp.position_profile import PositionOperands, PositionRole  # noqa: E402
-from tensorfold.families.qwen4_exp.rope import RopeParameters  # noqa: E402
+from tensorfold.families.qwen4_exp.position_profile import PositionOperands, PositionRole
+from tensorfold.families.qwen4_exp.rope import RopeParameters
 
 
 def policy(name="target", *, limit=128, identity="c" * 64, epoch=0):

@@ -9,7 +9,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("transformers.models.qwen4_exp.modeling_qwen4_exp",
                     reason="requires the pinned Qwen4Exp position provider")
 
-from tensorfold.families.qwen4_exp.media_positions import plan_media_positions  # noqa: E402
+from tensorfold.families.qwen4_exp.media_positions import plan_media_positions
 
 IMAGE, VIDEO, START, END = 90, 91, 92, 93
 
