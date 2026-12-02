@@ -16,7 +16,7 @@ def _install_cli_protocol(monkeypatch, version='test-host-protocol'):
     core = ModuleType('mlx.core')
     core.__version__ = version
     core.__file__ = __file__  # metadata path only; this fixture supplies no MLX headers or compiler
-    core.int32 = object()  # opaque default-argument metadata; array operations stay absent
+    core.int32, core.bfloat16 = object(), object()  # opaque dtype metadata; array operations stay absent
     core.set_cache_limit = core.set_memory_limit = lambda value: None
     core.gpu, core.cpu = object(), object()
     core.default_stream = lambda device: device
