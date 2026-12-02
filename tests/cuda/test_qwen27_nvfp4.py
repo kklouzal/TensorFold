@@ -157,7 +157,7 @@ def engine(request):
     if request.param == "fp8-only" and not own["fp8"]:
         pytest.skip("FP8 x FP8 needs SM 8.9 or newer")
     mode = precision.FULL if request.param == "full" else precision.CHECKPOINT
-    with pytest.MonkeyPatch.context() as patch, precision.using(mode, asked=True):
+    with pytest.MonkeyPatch.context() as patch, precision.using(mode):
         if request.param == "fp8-only":
             patch.setattr(precision, "own_math", lambda capability: {"nvfp4": False, "fp8": True})
         gc.collect()                                   # the previous engine (pytest held it through its teardown)

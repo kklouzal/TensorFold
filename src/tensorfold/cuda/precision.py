@@ -7,7 +7,6 @@ from contextlib import contextmanager
 CHECKPOINT, FULL = "checkpoint", "full"
 CHOICES = (CHECKPOINT, FULL)
 _mode = CHECKPOINT
-_asked = False
 
 
 def own_math(capability: tuple[int, int]) -> dict[str, bool]:
@@ -23,26 +22,22 @@ def mode() -> str:
     return _mode
 
 
-def asked() -> bool:
-    """Whether the mode was named (``--precision``); either way no supported GPU is refused."""
+def set_mode(value: str) -> None:
+    """Named (``--precision``) or the default, no supported GPU is refused."""
 
-    return _asked
-
-
-def set_mode(value: str, asked: bool = False) -> None:
-    global _mode, _asked
+    global _mode
     if value not in CHOICES:
         raise ValueError(f"--precision {value}: choose one of {', '.join(CHOICES)}")
-    _mode, _asked = value, bool(asked)
+    _mode = value
 
 
 @contextmanager
-def using(value: str, asked: bool = False):
+def using(value: str):
     """A mode inside the block (tests), the previous one after."""
 
-    was = (_mode, _asked)
-    set_mode(value, asked)
+    was = _mode
+    set_mode(value)
     try:
         yield
     finally:
-        set_mode(*was)
+        set_mode(was)

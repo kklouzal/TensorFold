@@ -27,7 +27,7 @@ from tensorfold.families.qwen4_exp.cuda.weights import load
 @pytest.fixture
 def weight_only_math():
     """Match resident and cached four-field oracles, restoring caller policy."""
-    with precision.using(precision.FULL, asked=True):
+    with precision.using(precision.FULL):
         yield
 
 
