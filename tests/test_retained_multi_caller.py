@@ -357,3 +357,23 @@ def test_actual_catalog_failure_contains_each_public_tp_cpu_boundary_before_publ
         assert peer.failure is reported.value and peer.engine._abort_comm
     finally:
         catalog.close(timeout=5)
+
+
+def test_drop_keeps_the_owning_failure_for_retained_streams_after_an_earlier_cleanup_failure():
+    # Regression: a cleanup failure for one stream must not rebind/unbind the
+    # caller's owning failure that later retained streams are retired with.
+    decoder = object.__new__(MultiDecoder)
+    decoder.failed_slots, decoder.free, decoder.held, decoder.fills = [], [], {}, {}
+    first, second = NS(sid=1, done=False, st=object()), NS(sid=2, done=False, st=object(), retention_handle=object())
+    decoder.streams, decoder.filling = {1: first, 2: second}, []
+    cleanup = OSError("first stream cleanup failed")
+    retired = []
+    decoder._drop_kept = lambda st: None
+    decoder._shrink = lambda st: (_ for _ in ()).throw(cleanup) if st is first.st else None
+    decoder.retire_retained_request = lambda s: retired.append((s, s.error))
+    owning = RuntimeError("owning backend failure")
+    with pytest.raises(OSError) as reported:
+        decoder.drop(owning)
+    assert reported.value is cleanup
+    assert retired == [(second, owning)] and second.done
+    assert decoder.free == [second.st]

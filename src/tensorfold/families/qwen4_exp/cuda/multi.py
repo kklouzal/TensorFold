@@ -3351,13 +3351,14 @@ class MultiDecoder:
                         continue
                 self._shrink(s.st)
                 self.free.append(s.st)
-            except BaseException as error:  # noqa: BLE001 - retire owned storage even on cancellation
-                errors.append(error)
+            except BaseException as failure:  # noqa: BLE001 - retire owned storage even on cancellation
+                # Never rebind ``error``: later retained streams still need the owning outcome.
+                errors.append(failure)
         for st in prior:
             try:
                 self._retire_failed_slot(st)
-            except BaseException as error:  # noqa: BLE001 - retire owned storage even on cancellation
-                errors.append(error)
+            except BaseException as failure:  # noqa: BLE001 - retire owned storage even on cancellation
+                errors.append(failure)
         raise_failures(None, errors)
         return live
 
