@@ -66,7 +66,9 @@ expanded V100 refresh must retain a separately supported CUDA12.x/SM70 stack. Or
 NGC CUDA SDK and compiler/runtime packages are captured and held before OS
 dependency updates; application installers retain their protected-prefix
 contract. Candidate discovery and source changes do not qualify a new image
-or replace the recorded production runtime.
+or replace the recorded production runtime. The
+[2026-12-01 ARM64 re-lock](../deploy/gb10/foundation-refresh-20261201.md) supersedes
+that ledger's ARM64 wheel selection.
 
 The [Dockerfile](../deploy/gb10/Dockerfile) uses the selected CUDA **13.4.3 cuDNN development** foundation and genuine official nightlies. Native core providers and the exact protected TorchVision bundled-runtime exceptions follow the [managed foundation contract](../deploy/gb10/foundation.md); this does not claim every component uses only the base runtime. The tracked per-architecture pin files are authoritative for base digests and whole-wheel hashes.
 
@@ -89,8 +91,9 @@ natively on a non-GB10 x86 host, passing every Dockerfile gate (selection,
 interpreter and add-on checks, owned pyyaml/xgrammar builds, seal, full audits,
 `pip check`, the installed TensorFold/xgrammar import). In-image CPU tests,
 native-provider proof and any GPU execution (Blackwell sm_121 included) are
-unrun. The ARM64 inputs await [native generation](../deploy/gb10/foundation.md#first-arm64-generation-after-the-cpython-315-port)
-on GB10; the deployed ARM64 runtime `e0bdd6b4` and its qualification remain CPython 3.12.
+unrun. The ARM64 inputs were [generated natively](../deploy/gb10/foundation.md#first-arm64-generation-after-the-cpython-315-port)
+on GB10 (`476fbeea`) and re-locked on 2026-12-01 ([ARM64 refresh](../deploy/gb10/foundation-refresh-20261201.md));
+their image build and qualification are pending. The deployed ARM64 runtime `e0bdd6b4` and its qualification remain CPython 3.12.
 
 A fresh checkout can [stage the seven tracked inputs and acquire the pinned CPython 3.15.2 archive and two declared native addons](../deploy/gb10/foundation.md#prepare-the-tracked-selected-inputs) without re-resolving dependencies or using private artifacts. Native ARM images and the [GB10 checkpoint protocols](../docs/gb10-nvfp4-validation.md) passed at their recorded bd1 source; final composed-source qualification remains separate. Older deployment profiles and measured rates retain their own identities.
 

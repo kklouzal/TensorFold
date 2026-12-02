@@ -1,7 +1,8 @@
 # GB10 Flash Next deployment
 
 The [2026-11-11 foundation refresh ledger](foundation-refresh-20261111.md)
-records the active dependency upgrade and its pending image/native/model gates.
+records the active dependency upgrade and its pending image/native/model gates;
+the [2026-12-01 ARM64 re-lock](foundation-refresh-20261201.md) supersedes its ARM64 wheel selection.
 The refresh uses the NGC CUDA development base with protected original SDK and
 compiler/runtime packages. It preserves the selected production Gemma model and
 profile; this historical Flash Next Compose example is not the live Gemma
@@ -33,8 +34,9 @@ natively on a non-GB10 x86 host, passing every Dockerfile gate (selection,
 interpreter and add-on checks, owned pyyaml/xgrammar builds, seal, full audits,
 `pip check`, the installed TensorFold/xgrammar import). In-image CPU tests,
 native-provider proof and any GPU execution (Blackwell sm_121 included) are
-unrun. The ARM64 inputs await [native generation](foundation.md#first-arm64-generation-after-the-cpython-315-port)
-on GB10; the deployed ARM64 runtime `e0bdd6b4` and its qualification remain CPython 3.12.
+unrun. The ARM64 inputs were [generated natively](foundation.md#first-arm64-generation-after-the-cpython-315-port)
+on GB10 (`476fbeea`) and re-locked on 2026-12-01 ([ARM64 refresh](foundation-refresh-20261201.md));
+their image build and qualification are pending. The deployed ARM64 runtime `e0bdd6b4` and its qualification remain CPython 3.12.
 
 Use the [fresh-checkout input preparation](foundation.md#prepare-the-tracked-selected-inputs)
 to stage the seven tracked files and fetch the interpreter archive and two native

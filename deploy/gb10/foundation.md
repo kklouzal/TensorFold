@@ -7,14 +7,16 @@ cuDNN development. ARM64 selects Torch 2.17.0.dev20261201, TorchVision
 see the [2026-12-01 ARM64 refresh](foundation-refresh-20261201.md)); AMD64 still
 selects Torch/TorchVision 20261111. Both use protected pip 26.3, with distinct
 architecture-specific whole-wheel hashes and explicit resolver metadata. The
-[refresh ledger](foundation-refresh-20261111.md) records the current resolver,
-build and qualification status. Earlier native ARM/model results retain their
+[refresh ledger](foundation-refresh-20261111.md) records the AMD64 and earlier
+ARM64 resolver, build and qualification status; the ARM64 re-lock's status is in
+its own record. Earlier native ARM/model results retain their
 recorded inputs and do not qualify this refreshed foundation.
 The declared native additions select cuSPARSELt0.10.0.12-1 and NVSHMEM3.8.0-1
 as latest compatible candidates outside the original base package inventory.
 Their documented/source ABI admission and the upstream Python distribution
 metadata remain separate from actual native/provider/model qualification.
-The GB10 runtime `e0bdd6b4` / source UID `1c166686` passed installed CPU and
+The GB10 runtime `e0bdd6b4` / source UID `1c166686` (built from the earlier
+CPython 3.12 Torch 20261111 ARM64 selection) passed installed CPU and
 selected AEON 26B/DFlash functional/media/cancellation/full 262,144-token context gates.
 It is deployed as `0aa83b4b` on port 8888 with profile/gold/cache reuse verified and
 replaced `7ea` retained stopped. The user explicitly deferred comparative P3;
@@ -170,9 +172,12 @@ A cross-architecture resolver report does not qualify native execution.
 
 ### First ARM64 generation after the CPython 3.15 port
 
-The ARM64 locks, constraints, manifest and report are not tracked yet: the 3.12
-ones were removed and must be regenerated natively. On the ARM64 builder, from a
-clean checkout, using only a temporary directory and the pinned interpreter:
+This records the initial native ARM64 generation (`476fbeea`); the 3.12 files
+had been removed. A later re-lock uses the previous ARM64 manifest, with only the
+intentionally refreshed distributions removed, as `--constraints-manifest`
+(see the [2026-12-01 ARM64 refresh](foundation-refresh-20261201.md)). On the
+ARM64 builder, from a clean checkout, using only a temporary directory and the
+pinned interpreter:
 
 ```bash
 set -euo pipefail
