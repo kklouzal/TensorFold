@@ -14,7 +14,7 @@ torch = pytest.importorskip("torch")
 from tensorfold.cuda.host_experts import load_host_experts  # noqa: E402
 from tensorfold.cuda.packed_experts import PackedExpertCache, SourceIdentity  # noqa: E402
 from tensorfold.families.qwen4_exp.cuda.reader import _Reader  # noqa: E402
-from test_host_experts import checkpoint_tensors, reference_pack, write_checkpoint  # noqa: E402
+from tests.test_host_experts import checkpoint_tensors, reference_pack, write_checkpoint  # noqa: E402
 
 
 def prepared(tmp_path, *, base="model.layers.0.mlp"):
