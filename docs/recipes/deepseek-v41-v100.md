@@ -365,10 +365,17 @@ streams keep run-ahead decoding. Other policies keep the host sampler.
 
 `tests/cuda/deepseek_v41/test_dspark_reference.py` compares the DSpark head
 with the independent pure-torch oracle (`dspark_reference.py`) on one
-serving-layout rank of the 1017 FT drafter. It reports each draft row's
-relative L2 error and cosine similarity, which exposes kernel drift that only
-lowers acceptance and leaves the emitted tokens unchanged. It needs one free
-GPU with about 4 GiB available. Its first run and its bounds are pending.
+serving-layout rank of the 1017 FT drafter. This exposes kernel drift that only
+lowers acceptance and leaves the emitted tokens unchanged. Each head stage runs
+on the oracle's input state for that stage. The test bounds the routing keys,
+the router's top-3 choice and, for rows whose routed experts match, the stage
+output and the next pre-mix. End-to-end rows are only reported: FP8 code
+crossings and near-tied stage-2 routes make the three-stage function
+discontinuous. When only the summation order changes, the oracle differs from
+itself by up to 0.1 relative L2 per row, and by up to 1.34 on a route flip. It
+needs one free GPU with about 4 GiB available. The bounds come from CPU
+measurements (Triton interpreter, MXFP4 contract model); the V100 confirmation
+run is pending.
 
 A reply grammar such as strict tool calling constrains nothing until the reply
 reaches it. While a stream's grammar is idle, for example during thinking, the
