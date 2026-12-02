@@ -191,12 +191,12 @@ def test_direct_activation_quantizer_extremes_ties_underflow_and_signed_zero():
 def test_gpu_load_pack_is_exact_independent_foreign_byte_permutation(n, k):
     from test_nvfp4_a4_host_control import oracle_blob
 
-    from tensorfold.cuda.nvfp4.modelopt_experts import pack_projection_a4_device
+    from tensorfold.cuda.nvfp4.experts_a4 import pack_projection_a4
 
     raw = (torch.arange(n * k // 2, dtype=torch.int64) * 31 % 256).to(torch.uint8).reshape(n, k // 2)
     scales = (torch.arange(n * k // 16, dtype=torch.int64) * 17 % 256).to(torch.uint8).reshape(n, k // 16)
     expected = oracle_blob(raw, scales.view(torch.float8_e4m3fn))
-    packed = pack_projection_a4_device(raw.cuda(), scales.cuda().view(torch.float8_e4m3fn))
+    packed = pack_projection_a4(raw.cuda(), scales.cuda().view(torch.float8_e4m3fn))
     assert torch.equal(packed.cpu(), expected)
 
 
