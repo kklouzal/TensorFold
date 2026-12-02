@@ -10,7 +10,9 @@ torch = pytest.importorskip("torch")
 from tensorfold.cuda.output_mailbox import OutputMailbox
 from tensorfold.cuda.scheduler import DeliveryOwner
 from tensorfold.cuda.streams import Stream
+from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 from tensorfold.families.qwen4_exp.cuda.retained_catalog import LogicalReference, RetentionCorrupt
 from tensorfold.families.qwen4_exp.cuda.retained_host import RetentionIntent
 from tensorfold.server.request_limits import RequestLimit
@@ -53,6 +55,8 @@ def decoder_for(catalog, monkeypatch):
     value.controller, value.copy, value.points, value.graphs = None, False, None, None
     value.streams, value.filling, value.fills, value.held = {}, [], {}, {}
     value.keep, value.clock, value.used = 2, 0, {}
+    value.prefix_index, value.host_tier = PrefixIndex(), None  # __init__'s prefix lookup owners.
+    value.prefix_counters = dict.fromkeys(prefixes.COUNTERS, 0)
     value.memory_gate = NS(held=0)
     value.poison_control = lambda error: (_ for _ in ()).throw(error)
     return value
@@ -340,6 +344,7 @@ def test_actual_catalog_failure_contains_each_public_tp_cpu_boundary_before_publ
     catalog, _future, _wake = owner(materialized)
     decoder = decoder_for(catalog, monkeypatch)
     decoder._pass_rows, decoder.points, decoder.arrived = lambda: 4, None, lambda: False
+    decoder.w.comm = NS(rank=0, world=1)  # A TP adapter always has its rank's communicator (poison reports name it).
     peer = TensorParallelDecoder(decoder, NS(_abort_comm=False))
     monkeypatch.setattr(peer, "_invoke", lambda *_args, **_kwargs: pytest.fail("poisoned CPU boundary published a TP round"))
     failure = OSError("injected actual catalog ownership failure")

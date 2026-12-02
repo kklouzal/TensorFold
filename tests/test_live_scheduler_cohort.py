@@ -16,7 +16,9 @@ pytest.importorskip("torch")
 
 from tensorfold.cuda.scheduler import Scheduler
 from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 from tensorfold.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog
 from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
 from tensorfold.families.qwen4_exp.cuda.retention_wake import RetentionWakeRelay
@@ -102,6 +104,8 @@ def running_cohort(blockage="none", *, pool_size=2):
         decoder = object.__new__(Controlled)
         decoder.w, decoder.states, decoder.free, decoder._kept = weights, states, list(states), []
         decoder.retention_catalog, decoder.keep = None, 2
+        decoder.prefix_index, decoder.host_tier = PrefixIndex(), None  # __init__'s prefix lookup owners.
+        decoder.prefix_counters = dict.fromkeys(prefixes.COUNTERS, 0)
         decoder.streams, decoder.filling, decoder.fills, decoder.held = {}, [], {}, {}
         decoder.passed, decoder.copy = {}, False
         decoder.controller, decoder.graphs, decoder.full_resident = None, None, True
