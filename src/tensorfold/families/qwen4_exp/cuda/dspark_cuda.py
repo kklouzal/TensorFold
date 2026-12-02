@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # DSpark block/Markov equations follow SGLang v0.5.21 and the attributed
 # dspark_reference.py. This adapter adds explicit SM70/TP ownership boundaries.
-"""Unregistered FP16 dense DSpark adapter; eager execution, no target mutation.
+"""FP16 dense DSpark adapter owned by ``dspark_runtime``; no target mutation.
 
 CUDA dense products borrow Half weights through the existing fixed-M32 Dense
 interface (FP32 accumulation). Attention/normalization retain explicit FP32
 arithmetic. CPU execution exists for independent tiny equation/TP oracles only;
-it is not CUDA qualification. No CLI, State, target hook or provider selects it.
+it is not CUDA qualification.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ import torch.nn.functional as F
 
 from . import dspark_reference as ref
 from .dspark_config import DSparkConfig
-from .dspark_provider import DraftSample
 from .dspark_weights import LOAD_CHUNK, SOURCE_BYTES, plan_weights, tensor_shapes
 from .sm70_mtp_weights import Dense
 
@@ -42,6 +41,12 @@ def _plans(c, rank, world):
         header[name] = {"shape": list(shape), "dtype": "F16", "data_offsets": [offset, offset + count]}
         offset += count
     return plan_weights(c, header, tp=(rank, world))
+
+
+@dataclass(frozen=True)
+class DraftSample:
+    ids: torch.Tensor  # global int64 [1]
+    probabilities: torch.Tensor  # actual post-filter proposal q, FP32 [1,V]
 
 
 @dataclass(frozen=True)
