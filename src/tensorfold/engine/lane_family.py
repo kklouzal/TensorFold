@@ -141,7 +141,7 @@ class FamilyRounds(FamilyPrefill, SharedRounds, DraftDepth):
         stream.force = list(hit[1][1:])
         return int(hit[1][0])
 
-    def _copy_proposal(self, stream: Any, min_match: int | None = None) -> list[int]:
+    def _copy_proposal(self, stream: Any) -> list[int]:
         """Propose copied spans backed by ``enter_match`` matching tokens or a tool call's known structure."""
 
         if stream.proposer is None or self.max_copy <= 0 or stream.force:
@@ -151,8 +151,7 @@ class FamilyRounds(FamilyPrefill, SharedRounds, DraftDepth):
             copied = [int(t) for t in stream.proposer.propose(stream.context, min(width, stream.draft_room - 1))]
         except Exception:  # noqa: BLE001 - a proposer must never break a stream
             return []
-        need = self.enter_match if min_match is None else min_match
-        if len(copied) < 2 or int(getattr(stream.proposer, "last_match", 0) or 0) < need:
+        if len(copied) < 2 or int(getattr(stream.proposer, "last_match", 0) or 0) < self.enter_match:
             return []
         return copied
 
@@ -443,7 +442,3 @@ class FamilyRounds(FamilyPrefill, SharedRounds, DraftDepth):
         self._granted = {}
         self._grammar_window = {}
         self._copy_width = {}
-
-    def _family_summary(self) -> dict[str, Any]:
-        return {"engine": "lanes", "family": True, "rounds": len(self.round_stats), "streams": len(self.streams),
-                "drafted": self.drafted, "accepted": self.accepted, "exact_width": self.family_width}

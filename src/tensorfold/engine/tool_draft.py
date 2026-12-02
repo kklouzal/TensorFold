@@ -43,12 +43,11 @@ class ToolCallProposer:
     name = "tool-call"
 
     def __init__(self, tokenizer: Any, tools: Sequence[dict[str, Any]] | None, prompt_len: int,
-                 fallback: Any = None, *, open_at_start: bool = True) -> None:
+                 fallback: Any = None) -> None:
         self.tokenizer = tokenizer
         self.schema = tool_schema(tools)
         self.prompt_len = int(prompt_len)
         self.fallback = fallback
-        self.open_at_start = bool(open_at_start)
         end = getattr(tokenizer, "convert_tokens_to_ids", None)
         end_id = end("<|im_end|>") if callable(end) else None
         self.end_ids = [int(end_id)] if isinstance(end_id, int) and end_id >= 0 else []
@@ -97,7 +96,7 @@ class ToolCallProposer:
         """The text that must follow ``text`` inside a tool call, if it is determined."""
 
         if not text.strip():
-            return f"{_OPEN}\n<function=" if self.open_at_start and self.schema else None
+            return f"{_OPEN}\n<function=" if self.schema else None
         start = text.rfind(_OPEN)
         if start < 0:
             return None

@@ -14,7 +14,7 @@ import pytest
 
 from tensorfold.cuda.server import App
 from tensorfold.cuda.streams import PrefixCache
-from tensorfold.engine.family_prefill import FamilyPrefill
+from tensorfold.engine.family_prefill import FamilyPrefill, drain
 from tensorfold.engine.lane_engine import LaneStream
 from tensorfold.engine.prefill_plan import PrefillPlan
 from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
@@ -447,11 +447,16 @@ def family_prefill_fixture():
     return Engine(), calls
 
 
+def prefill(engine, stream, **kwargs):
+    """Run one stream's whole prefill steps, as the scheduler does between rounds."""
+    return drain(engine._family_prefill_steps(stream, **kwargs))
+
+
 def test_family_prefill_encodes_once_and_passes_each_image_chunk(numpy_mlx):
     engine, calls = family_prefill_fixture()
     prepared = object()
     stream = LaneStream("image", [1, 2, 3, 4, 5], 2, prompt_data=prepared, retain=False)
-    engine._family_prefill(stream, cache=None, cached_tokens=0, checkpoints_at=[2, 4])
+    prefill(engine, stream, cache=None, cached_tokens=0, checkpoints_at=[2, 4])
     assert [call[0] for call in calls] == ["encode", "vision", "vision", "vision"]
     assert all(call[1] is calls[0][1] for call in calls[1:])
     assert [(call[2], call[3]) for call in calls[1:]] == [(0, 2), (2, 4), (4, 5)]
@@ -464,23 +469,23 @@ def test_an_image_prompt_skips_the_message_cuts_a_text_prompt_keeps(numpy_mlx):
     engine.prompt_chunks = engine.prefill_plan.chunks
     prompt = [7, 1, 2, 7, 3, 4]
     assert engine.prompt_chunks(prompt).between(0, 6) == [(0, 3), (3, 6)]     # text: cut at the second message
-    engine._family_prefill(LaneStream("image", prompt, 2, prompt_data=object(), retain=False),
-                           cache=None, cached_tokens=0, checkpoints_at=[3])
+    prefill(engine, LaneStream("image", prompt, 2, prompt_data=object(), retain=False),
+            cache=None, cached_tokens=0, checkpoints_at=[3])
     assert [(call[2], call[3]) for call in calls if call[0] == "vision"] == [(0, 4), (4, 6)]      # image: the grid
 
 
 def test_family_prefill_refuses_any_cached_image_state(numpy_mlx):
     engine, calls = family_prefill_fixture()
     with pytest.raises(ValueError, match="fresh cache"):
-        engine._family_prefill(LaneStream("image", [1, 2, 3, 4], 2, prompt_data=object()),
-                               cache=engine.model.make_cache(), cached_tokens=2, checkpoints_at=[])
+        prefill(engine, LaneStream("image", [1, 2, 3, 4], 2, prompt_data=object()),
+                cache=engine.model.make_cache(), cached_tokens=2, checkpoints_at=[])
     assert not calls
 
 
 def test_family_prefill_text_retains_checkpoint_path(numpy_mlx):
     engine, calls = family_prefill_fixture()
     stream = LaneStream("text", [1, 2, 3, 4, 5], 2)
-    engine._family_prefill(stream, cache=None, cached_tokens=0, checkpoints_at=[2])
+    prefill(engine, stream, cache=None, cached_tokens=0, checkpoints_at=[2])
     assert [call[0] for call in calls] == ["text", "text", "text"]
     assert [len(tokens) for tokens, cache in stream.history_checkpoints] == [2]
 
@@ -497,7 +502,7 @@ def test_failed_image_prefill_does_not_keep_partial_checkpoint(numpy_mlx):
     engine.model.prefill_vision = fail_second
     stream = LaneStream("image", [1, 2, 3, 4, 5], 2, prompt_data=object(), retain=False)
     with pytest.raises(RuntimeError, match="interrupted"):
-        engine._family_prefill(stream, cache=None, cached_tokens=0, checkpoints_at=[2])
+        prefill(engine, stream, cache=None, cached_tokens=0, checkpoints_at=[2])
     assert stream.history_checkpoints == [] and len(calls) == 2
 
 

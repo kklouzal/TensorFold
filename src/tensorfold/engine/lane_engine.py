@@ -462,6 +462,3 @@ class LaneEngine(FamilyRounds):
                 for stream_id, tokens in landed.items():
                     if tokens:
                         on_tokens(stream_id, tokens)
-
-    def summary(self) -> dict[str, Any]:
-        return self._family_summary()

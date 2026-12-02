@@ -187,7 +187,8 @@ class Streamer:
 
     def _read_all(self, layer: int, need: list[tuple[int, int]]) -> None:
         reads = [(proj, part, e, slot) for e, slot in need for proj in self.pool for part in PARTS]
-        list(self._readers.map(lambda item: self._read(layer, *item), reads))
+        # counted here, after the workers return: the readers run concurrently
+        self.bytes_read += sum(self._readers.map(lambda item: self._read(layer, *item), reads))
 
     @staticmethod
     def source(found: dict, layer: int, proj: str, part: str, expert: int) -> tuple[Source, int]:
@@ -199,10 +200,10 @@ class Streamer:
         stack = found[(layer, proj, part)]
         return stack, stack.offset + expert * stack.nbytes
 
-    def _read(self, layer: int, proj: str, part: str, expert: int, slot: int) -> None:
+    def _read(self, layer: int, proj: str, part: str, expert: int, slot: int) -> int:
         src, offset = self.source(self.found, layer, proj, part, expert)
         self.hs.pread_into(getattr(self.pool[proj], part), slot * src.nbytes, self.fds[src.path], offset, src.nbytes)
-        self.bytes_read += src.nbytes
+        return src.nbytes
 
     def close(self) -> None:
         self._jobs.put(None)

@@ -17,13 +17,13 @@ def test_out_of_vocabulary_token_ids_are_refused(ids):
     app = make_app()
     app.tokenizer.vocab_size = 97
     seen = []
-    prefill = app.engine._family_prefill
+    prefill = app.engine._family_prefill_steps
 
     def spy(stream, **kwargs):
         seen.append(list(stream.prompt_ids))
-        return prefill(stream, **kwargs)
+        return (yield from prefill(stream, **kwargs))
 
-    app.engine._family_prefill = spy
+    app.engine._family_prefill_steps = spy
     server = serve_fake(app)
     try:
         status, body = post_json(server, "/v1/completions", {"prompt": ids, "max_tokens": 2})
