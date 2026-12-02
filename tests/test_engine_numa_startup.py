@@ -79,21 +79,23 @@ def _bind_calls(monkeypatch, discovered):
 
 @pytest.mark.parametrize('name', ['TENSORFOLD_NUMA_PLAN', 'TENSORFOLD_NUMA_PLAN_SHA256', 'TENSORFOLD_NUMA_RANK'])
 def test_rank_binding_defers_to_a_sealed_plan_and_skips_single_rank(env, monkeypatch, name):
+    from tensorfold.cuda.numa_memory import bind_rank_to_gpu_node
     calls = _bind_calls(monkeypatch, NS(cpus=(0,), pci_bus_id='0000:1a:00.0', node=0))
-    FlashNextEngine._bind_local_node(1)
+    assert bind_rank_to_gpu_node(1) is None
     monkeypatch.setenv(name, 'x')
-    FlashNextEngine._bind_local_node(8)
+    assert bind_rank_to_gpu_node(8) is None
     assert calls == []
 
 
 def test_rank_binding_binds_observed_node_and_logs_unobservable_topology(env, monkeypatch, capsys):
+    from tensorfold.cuda.numa_memory import bind_rank_to_gpu_node
     placement = NS(cpus=(0, 1), pci_bus_id='0000:1a:00.0', node=0)
     calls = _bind_calls(monkeypatch, placement)
-    FlashNextEngine._bind_local_node(8)
+    assert bind_rank_to_gpu_node(8) is placement
     assert calls == [('configure', 0), ('bind', placement)]
     assert 'NUMA node 0 (2 CPUs)' in capsys.readouterr().out
     calls = _bind_calls(monkeypatch, RuntimeError('GPU has no observable online host NUMA node'))
-    FlashNextEngine._bind_local_node(8)
+    assert bind_rank_to_gpu_node(8) is None
     assert calls == [('configure', 0)]
     assert 'left unbound' in capsys.readouterr().out
 
@@ -104,5 +106,16 @@ def test_rank_binding_affinity_faults_propagate(env, monkeypatch):
     def refuse(placement):
         raise OSError(22, 'Invalid argument')
     monkeypatch.setattr(numa_memory, 'bind_process_to_placement', refuse)
+    from tensorfold.cuda.numa_memory import bind_rank_to_gpu_node
     with pytest.raises(OSError):
-        FlashNextEngine._bind_local_node(8)
+        bind_rank_to_gpu_node(8)
+
+
+@pytest.mark.parametrize('family, before, after', [
+    ('qwen4_exp', 'torch.cuda.set_device(0)', 'if sm70 and self._owned_expert_requested'),
+    ('deepseek_v4', 'torch.cuda.set_device(0)', 'prebuild = Prebuild(clock)'),
+])
+def test_engines_bind_rank_threads_after_selecting_the_device_and_before_helper_threads(family, before, after):
+    text = (Path(__file__).resolve().parents[1]/f'src/tensorfold/families/{family}/cuda/engine.py').read_text()
+    assert text.count('bind_rank_to_gpu_node(tp)') == 1
+    assert text.index(before) < text.index('bind_rank_to_gpu_node(tp)') < text.index(after)

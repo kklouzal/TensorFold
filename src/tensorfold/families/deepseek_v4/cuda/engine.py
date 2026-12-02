@@ -263,6 +263,10 @@ class DS41Engine:
             from tensorfold.token_metadata import resolve_eos
             self.eos = resolve_eos(model_dir, g.eos, vocab_size=self.vocab)
         torch.cuda.set_device(0)
+        # Before the prebuild/Engram/staging threads start and before any host allocation: keep this rank's launches
+        # and first-touch host memory on its GPU's NUMA node (the UPI link between the sockets is not on the path).
+        from tensorfold.cuda.numa_memory import bind_rank_to_gpu_node
+        bind_rank_to_gpu_node(tp)
         torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
         device = torch.device("cuda", 0)
         started = time.perf_counter()

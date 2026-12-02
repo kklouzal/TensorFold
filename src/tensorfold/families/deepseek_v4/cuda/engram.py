@@ -76,6 +76,12 @@ class HostEngram:
             _populate(self._base, self._length, threads)
             self.fill_seconds = time.perf_counter() - started
             if rank == 0:
+                from tensorfold.cuda.numa_memory import sample_page_nodes
+                nodes = sample_page_nodes(self._base, self._length)
+                if nodes:
+                    total = sum(nodes.values())
+                    print("[tensorfold] DeepSeek-V4.1 Engram table pages by NUMA node (sampled): " + ", ".join(
+                        f"node{n} {100 * c / total:.1f}%" for n, c in sorted(nodes.items())), flush=True)
                 self._register(rank)
                 store.set(key, str(self.size))
             else:
@@ -180,11 +186,18 @@ def _unmap(address, size):
 
 def _populate(address, total, threads):
     """Fault in the read-only mapping's page tables (MADV_POPULATE_READ, Linux 5.14+), reading from storage any page
-    not in the page cache, in ``_CHUNK`` pieces on ``threads`` threads."""
+    not in the page cache, in ``_CHUNK`` pieces on ``threads`` threads.
+
+    Every rank reads the one shared copy, and ranks run on their GPU's NUMA node, so pages read in here interleave
+    over the allowed nodes (about half local to each socket) instead of landing wherever the first toucher runs.
+    Pages already in the page cache keep their placement."""
+    from tensorfold.cuda.numa_memory import interleave_thread_memory
+
     def populate(first):
-        if _LIBC.madvise(ctypes.c_void_p(address + first), ctypes.c_size_t(min(_CHUNK, total - first)),
-                         _MADV_POPULATE_READ) != 0:
-            raise OSError(ctypes.get_errno(), "populating the Engram table mapping failed")
+        with interleave_thread_memory():
+            if _LIBC.madvise(ctypes.c_void_p(address + first), ctypes.c_size_t(min(_CHUNK, total - first)),
+                             _MADV_POPULATE_READ) != 0:
+                raise OSError(ctypes.get_errno(), "populating the Engram table mapping failed")
 
     with ThreadPoolExecutor(threads) as pool:
         list(pool.map(populate, range(0, total, _CHUNK)))
