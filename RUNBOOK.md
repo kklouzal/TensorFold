@@ -63,8 +63,7 @@ The first start compiles kernels. Container removal discards an unpersisted inst
 use a retained container or configure persistent storage when downloads should survive removal.
 There is no `tensorfold[cuda]` extra. Qwen3.8-27B, Flash Next and Nemotron have one- and two-rank CUDA
 engines; Flash Next GGUF on V100s (SM70) also runs `--tp 4` and `--tp 8`; Gemma 4 26B-A4B on eight V100s
-requires `--tp 8`; GLM requires two ranks. Flash Next needs `--no-drafts` when its checkpoint lacks an MTP head
-and no other drafter is given. Nemotron CUDA uses its included MTP head and 4-bit/group-64 weights.
+requires `--tp 8`; GLM requires two ranks. Flash Next needs `--no-drafts` when its checkpoint lacks an MTP head. Nemotron CUDA uses its included MTP head and 4-bit/group-64 weights.
 Qwen3.8-27B CUDA requires DFlash2 unless `--no-drafts` selects the serial reference. Flash Next also reads
 the NVFP4 (ModelOpt FP4) checkpoint `ukisai/Swift-1.5-Qwen3.8-Flash-Next-NVFP4` as it ships — its PLE layer
 included, whose table ships as BF16 rows with no per-shard `scales`, a layout the reader takes as it is.
