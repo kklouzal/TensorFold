@@ -1283,7 +1283,7 @@ class DS41Engine:
             return False        # A previous successful application superseded this queued proposal.
 
         try:
-            self.decoder.drain_placement_work()
+            self.decoder.drain_idle_work("expert placement")
             self.expert_observer.pause_for_placement()
             try:
                 applied = self.expert_live.apply(plan, expected_epoch=epoch, history=self.expert_observer.history)
@@ -1465,10 +1465,12 @@ class DS41Engine:
         persist, decoder = getattr(self, "_kv_persist", None), getattr(self, "decoder", None)   # a partial startup
         if persist is None or decoder is None:
             return False
-        if (decoder.broken is not None or self.pipes.broken or decoder.inflight is not None
-                or decoder.split is not None):
+        if decoder.broken is not None or self.pipes.broken or not decoder.idle():
             print("[tensorfold] DeepSeek-V4.1 SM70: KV image not persisted (the decoder is not idle)", flush=True)
             return False
+        # The last reply's run-ahead successor can still be in flight after it ended on EOS: fence it rather than
+        # skip the image (the scheduler stopped, so no later round would collect it).
+        decoder.drain_idle_work("persisting the KV image")
         started = time.perf_counter()
         published = decoder.persist_prefixes(persist)
         if published:
@@ -1603,22 +1605,28 @@ class Decoder(PrefixOwner):
     def live(self) -> int:
         return len(self.streams) + len(self.filling)
 
-    def drain_placement_work(self) -> None:
-        """Fence the last DeepSeek graph and retire its metadata at a maintenance boundary."""
+    def idle(self) -> bool:
+        """No prompt, decode or image work remains. The decode batch in flight may still be set: the run-ahead
+        successor of a stream that an EOS or cancellation retired (drain_idle_work fences it)."""
+        engine = self.e
+        return not (self.live() or self.ahead is not None or self.split is not None or engine.part is not None
+                    or self.timing is not None or engine.layer_marks is not None
+                    or engine.image_features is not None or engine.tower_states or engine.tower_spans
+                    or self.finishing not in (None, (None, None, None)))
+
+    def drain_idle_work(self, purpose: str) -> None:
+        """Fence the last DeepSeek graph and retire its metadata at a maintenance boundary (expert placement, the
+        shutdown KV image); ``purpose`` names it in the refusal."""
         import torch
 
         self._check()
-        engine = self.e
-        if (self.live() or self.ahead is not None or self.split is not None or engine.part is not None
-                or self.timing is not None or engine.layer_marks is not None
-                or engine.image_features is not None or engine.tower_states or engine.tower_spans
-                or self.finishing not in (None, (None, None, None))):
-            raise RuntimeError("expert placement requires drained prompt, decode, and image work")
+        if not self.idle():
+            raise RuntimeError(f"{purpose} requires drained prompt, decode, and image work")
         # An EOS/cancellation can retire the last logical stream after its successor was already submitted.
         # The scheduler cannot rely on another decoding round to observe that successor's completion.
         if self.inflight is not None and self._collect():
-            raise RuntimeError("expert placement found a live decision at the drained decode boundary")
-        torch.cuda.current_stream(engine.target.device).synchronize()
+            raise RuntimeError(f"{purpose} found a live decision at the drained decode boundary")
+        torch.cuda.current_stream(self.e.target.device).synchronize()
         self.finishing = None
         self._absorb()
         if self.timed:
