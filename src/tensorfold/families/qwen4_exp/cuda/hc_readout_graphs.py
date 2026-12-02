@@ -31,8 +31,6 @@ class _Template:
     inject: object
     graph: object = None
     pool: object = None
-    reset_attempted: bool = False
-    reset_error: object = None
     capture_error: object = None
     bindings: tuple = ()
     mutations: tuple = ()
@@ -619,11 +617,10 @@ class HCReadoutGraphs:
         for index, entry in enumerate(self._programs):
             if entry.graph is None:
                 continue
-            entry.reset_attempted = True  # A failed native reset is never retried.
             try:
-                entry.graph.reset()
+                entry.graph.reset()  # A failed native reset is never retried: retirement_failure latches.
             except BaseException as error:
-                entry.reset_error = self._errors[index] = error
+                self._errors[index] = error
                 if self.retirement_failure is None:
                     self.retirement_failure = error
             else:

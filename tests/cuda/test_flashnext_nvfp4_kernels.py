@@ -14,6 +14,17 @@ triton = pytest.importorskip("triton")
 from tensorfold.families.qwen4_exp.cuda import bf16, nvfp4, nvfp4_moe  # noqa: E402
 
 
+def moe4_from_experts(gate: list, up: list, down: list, shared: tuple):
+    """Per-expert FP4 triples and the bf16 shared expert -> one stacked checkpoint layer."""
+
+    def stack(items):
+        return (torch.stack([t[0] for t in items]), torch.stack([t[1].view(torch.uint8) for t in items]),
+                torch.stack([torch.as_tensor(t[2], dtype=torch.float32).reshape(()) for t in items]).to(
+                    items[0][0].device))
+
+    return nvfp4_moe.moe4_from_checkpoint(stack(gate), stack(up), stack(down), shared)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_b16_matmul_is_row_invariant():
     """A BF16 row's bits depend only on its own input: the same row in a 1-row window and a 16-row window
@@ -133,7 +144,7 @@ def test_moe4_step_runs_each_row_through_its_expert_and_the_shared_one():
     gate, up, down = ([proj(ni, d) for _ in range(e)], [proj(ni, d) for _ in range(e)],
                       [proj(d, ni) for _ in range(e)])
     shared = tuple((torch.randn(o, i) * 0.02).to(torch.bfloat16).to(dev) for o, i in ((ni, d), (ni, d), (d, ni)))
-    ex = nvfp4_moe.moe4_from_experts(gate, up, down, shared)
+    ex = moe4_from_experts(gate, up, down, shared)
     cfg = SimpleNamespace(num_experts_per_tok=1, num_experts=e, moe_intermediate_size=ni, hidden_size=d)
     router = (torch.randn(e + 1, d, device=dev) * 0.1).to(torch.bfloat16)
     x = (torch.randn(4, d, device=dev) * 0.5).to(torch.bfloat16)
@@ -193,7 +204,7 @@ def test_moe4_prompt_rows_take_the_nvfp4_item_and_keep_their_bits(monkeypatch):
         return (torch.randint(0, 256, (n, k // 2), dtype=torch.uint8, device=dev),
                 torch.randint(40, 60, (n, k // 16), dtype=torch.uint8, device=dev).view(torch.float8_e4m3fn), 0.01)
 
-    ex = nvfp4_moe.moe4_from_experts([proj(ni, d) for _ in range(e)], [proj(ni, d) for _ in range(e)],
+    ex = moe4_from_experts([proj(ni, d) for _ in range(e)], [proj(ni, d) for _ in range(e)],
                                      [proj(d, ni) for _ in range(e)],
                                      tuple((torch.randn(o, i) * 0.02).to(torch.bfloat16).to(dev)
                                            for o, i in ((ni, d), (ni, d), (d, ni))))

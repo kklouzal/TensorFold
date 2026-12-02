@@ -218,7 +218,7 @@ class RoundGraphs:
             elif b.ple_late is not None:                 # "ple_stage": the late n-gram reads (stage(late=True))
                 stage_late(w, b)
         if archive:
-            history_runtime.submitted(segs, prefill=b.prefill, mtp=mtp)
+            history_runtime.submitted(segs, prefill=b.prefill)
 
     # -- capture -----------------------------------------------------------------------------------------------
     def _pieces(self, run, b, *, split=True, observer=None, retain_pending=False) -> Pieces:

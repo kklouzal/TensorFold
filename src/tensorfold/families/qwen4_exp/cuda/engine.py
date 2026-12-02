@@ -3259,7 +3259,7 @@ class FlashNextEngine:
                         token_limit is not None)
                     self.served += 1
                     emit = on_tokens
-                    on_tokens = lambda new: (emit(new), False)[1]       # noqa: E731  peers retain collective ordering
+                    on_tokens = lambda new: (emit(new), False)[1]       # peers retain collective ordering
                 if not draft:
                     return self._serial(prompt, max_tokens, sampling, on_tokens, constraint, stop_eos,
                                         probabilities=probabilities, token_limit=token_limit)

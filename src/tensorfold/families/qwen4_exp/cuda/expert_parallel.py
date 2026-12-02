@@ -148,7 +148,7 @@ class Session:
             self.math_policy = {"native_workspace_bytes": native_workspace, "requested": precision.mode(), "native_a4": bool(self.layout.native_a4_banks),
                                 "reason": reason, "rank_native_capabilities": [p[1] for p in policies],
                                 "banks": list(self.layout.native_a4_banks)}
-            identity = self._identity(text)
+            identity = self._identity()
             self.store.set(f"ep/identity/{rank}", json.dumps(identity))
             peers = [self._read_json(f"ep/identity/{r}", 1 << 20) for r in range(ranks)]
             if (any(p[1:] != peers[0][1:] for p in peers)
@@ -159,14 +159,18 @@ class Session:
         except BaseException as error:  # noqa: BLE001 - rollback re-raises cancellation and failure
             rollback(self, error, lambda: self.close(abort=True))
 
-    def _identity(self, text):
+    def _identity(self):
+        from tensorfold.families.qwen4_exp.table_file import TableFile
+        from tensorfold.tensor_file import checkpoint_path
+
+        from .reader import checkpoint_inventory
+
         prop = self.torch.cuda.get_device_properties(0)
         device_uuid = str(prop.uuid)
         with Path("/proc/sys/kernel/random/boot_id").open("rb") as host:
             host_epoch = str(uuid.UUID(host.read(64).decode("ascii").strip()))
         digest = hashlib.sha256()
         for name in ("config.json", "model.safetensors.index.json"):
-            from tensorfold.tensor_file import checkpoint_path
             path = checkpoint_path(self.model_dir, name)
             if not path.exists() and name.endswith(".index.json"):
                 continue
@@ -177,13 +181,9 @@ class Session:
                 if len(raw) > 96 << 20:
                     raise ValueError("expert checkpoint metadata exceeds the 96MiB boundary")
                 digest.update(raw)
-        from tensorfold.tensor_file import checkpoint_path
-
-        from .reader import checkpoint_inventory
         inventory = checkpoint_inventory(self.model_dir)
         files = []
         for shard in sorted(set(inventory.values())):
-            from tensorfold.families.qwen4_exp.table_file import TableFile
             file = TableFile(checkpoint_path(self.model_dir, shard))
             self.source_files.append(file)
             file.open()

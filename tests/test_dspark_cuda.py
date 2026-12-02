@@ -16,9 +16,8 @@ import torch
 from tensorfold.families.qwen4_exp.cuda import dspark_reference as ref
 from tensorfold.families.qwen4_exp.cuda.dspark_config import DSparkConfig
 from tensorfold.families.qwen4_exp.cuda.dspark_cuda import (
-    DSparkCUDA, DeviceWeights, VocabShard, byte_plan, gqa_attention, load_shard,
+    DSparkCUDA, DeviceWeights, DraftSample, VocabShard, byte_plan, gqa_attention, load_shard,
 )
-from tensorfold.families.qwen4_exp.cuda.dspark_provider import DraftSample
 from tensorfold.families.qwen4_exp.cuda.dspark_weights import DSparkWeights, plan_weights, tensor_shapes
 from test_flashnext_dspark_metadata import config_dict, header, target, write_tiny
 

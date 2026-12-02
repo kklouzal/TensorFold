@@ -89,7 +89,7 @@ class GreedyHandoff:
         self.tokens = self.storage[self.depth * self.world * WORDS:]
         self.host = torch.empty(size, dtype=torch.int64, pin_memory=True)
 
-    def eligible(self, streams, new):
+    def eligible(self, streams):
         dec = self.dec
         if (self.error is not None or len(streams) != 1 or dec.confidence != 0 or self.depth < 1
                 or dec.w.mtp is None or dec.w.mtp.layer.linear or dec.kv_cohort is None):
@@ -178,10 +178,10 @@ class GreedyHandoff:
         state.mtp_drafted = count - 1
         return result
 
-    def try_draft(self, streams, new):
+    def try_draft(self, streams):
         if self.busy:
             raise RuntimeError("a device MTP handoff cannot overlap another use of its buffers")
-        selected = self.eligible(streams, new)
+        selected = self.eligible(streams)
         if selected is None:
             return False
         from .mtp import mtp_stage

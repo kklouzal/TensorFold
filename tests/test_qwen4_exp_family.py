@@ -8,8 +8,8 @@ import pytest
 
 mx = pytest.importorskip("mlx.core")
 
-from tensorfold.families.qwen4_exp import model as q4  # noqa: E402
-from tensorfold.families.qwen4_exp.ngram_hash import _nth_prime_after  # noqa: E402
+from tensorfold.families.qwen4_exp import model as q4
+from tensorfold.families.qwen4_exp.ngram_hash import _nth_prime_after
 
 TEXT = {
     "hidden_size": 64, "num_hidden_layers": 4, "vocab_size": 97, "rms_norm_eps": 1e-6,

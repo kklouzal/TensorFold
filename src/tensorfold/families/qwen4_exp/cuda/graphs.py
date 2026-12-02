@@ -127,7 +127,7 @@ class Graphs:
         st.kv_begin()
         g.replay()
         if archive:
-            history_runtime.submitted(segs, prefill=b.prefill, mtp=True)
+            history_runtime.submitted(segs, prefill=b.prefill)
         _kv_check(segs, comm=w.comm)
         return self.mtp_out[key]
 

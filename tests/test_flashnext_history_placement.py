@@ -186,8 +186,8 @@ def test_state_owns_only_canonical_histories_and_reports_no_gpu_observability_wo
         record = state.history_record()
         assert record["layout"] == "unique" and record["attention_degree"] == 2
         assert record["target_cached_length"] == record["draft_valid_length"] == 0
-        page = state.history_page(0, 1, 1)
-        assert page["owner_rank"] == placement.kv_owner(slot, 0, 1, 1)
+        # The cache's page owner table agrees with the placement (layer 0, head 1, page 1).
+        assert state.kc[0].owners[1] % 4 + 1 * 4 == placement.kv_owner(slot, 0, 1, 1)
 
 
 def test_workspace_persistent_plan_matches_constructed_wire_slabs():

@@ -422,7 +422,7 @@ class BoundStateGraphs:
         for graph in pieces.graphs:
             profile_replay(graph, self.dec.w.comm)
         if archive:
-            history_runtime.submitted(bound, prefill=b.prefill, mtp=kind == "mtp")
+            history_runtime.submitted(bound, prefill=b.prefill)
         # Match RoundGraphs' ordinary contract: status remains pending for the
         # caller's mandatory check, after exports and before sampling/publication.
         if kind == "verify":

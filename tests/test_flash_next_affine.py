@@ -11,7 +11,7 @@ mx = pytest.importorskip("mlx.core")
 if not mx.metal.is_available():
     pytest.skip("needs a Metal GPU", allow_module_level=True)
 
-from tensorfold.kernels.qwen.flash_next.v1 import base, embed, experts, hc, rows  # noqa: E402
+from tensorfold.kernels.qwen.flash_next.v1 import base, embed, experts, hc, rows
 
 FORMATS = [(5, 64), (6, 32), (8, 32), (8, 128), (6, 64), (3, 32), (2, 64)]
 

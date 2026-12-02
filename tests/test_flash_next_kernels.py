@@ -11,7 +11,7 @@ mx = pytest.importorskip("mlx.core")
 if not mx.metal.is_available():
     pytest.skip("needs a Metal GPU", allow_module_level=True)
 
-from tensorfold.kernels.qwen.flash_next.v1 import attention, base, gdn, hc  # noqa: E402
+from tensorfold.kernels.qwen.flash_next.v1 import attention, base, gdn, hc
 
 NK, NV, DK, DV, TAPS = 16, 48, 128, 128, 4
 C = 2 * NK * DK + NV * DV
@@ -278,9 +278,9 @@ def test_ple_kernels_are_the_math_and_row_invariant():
     for r in range(R):
         g1, n1 = embed.ple_gate(kv[r:r + 1], h[r:r + 1], ks, qs, cs, eps, streams=S)
         assert mx.array_equal(g1[0], gated[r]).item() and mx.array_equal(n1[0], normed[r]).item(), r
-    f = lambda a: np.asarray(a.astype(mx.float32)).astype(np.float64)      # noqa: E731
+    f = lambda a: np.asarray(a.astype(mx.float32)).astype(np.float64)
     k, q, v = f(kv)[:, :W].reshape(R, S, D), f(h).reshape(R, S, D), f(kv)[:, W:]
-    norm = lambda x, w: x / np.sqrt((x ** 2).mean(-1, keepdims=True) + 1e-6) * f(w).reshape(S, D)  # noqa: E731
+    norm = lambda x, w: x / np.sqrt((x ** 2).mean(-1, keepdims=True) + 1e-6) * f(w).reshape(S, D)
     g = (norm(k, ks) * norm(q, qs)).sum(-1, keepdims=True) / np.sqrt(D)
     g = np.sign(g) * np.sqrt(np.maximum(np.abs(g), 1e-6))
     want = (1.0 / (1.0 + np.exp(-g)) * v[:, None, :])
@@ -312,7 +312,7 @@ def test_split_router_rows_equal_one_row_calls_and_the_math():
         got = experts.router(x[:count], rows_w, split=True)
         for r in range(count):
             assert mx.array_equal(got[r], ones[r][0]).item(), (count, r)
-    f64 = lambda a: np.asarray(a.astype(mx.float32)).astype(np.float64)      # noqa: E731
+    f64 = lambda a: np.asarray(a.astype(mx.float32)).astype(np.float64)
     want = f64(x) @ f64(rows_w).T
     got = np.asarray(mx.concatenate(ones))
     assert np.abs(got - want).max() <= 1e-4 * np.abs(want).max()

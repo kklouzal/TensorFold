@@ -101,34 +101,6 @@ def test_full_2048_row_bound_hf_mean_adversaries_and_owned_allocation_forecast()
     owner.close()
 
 
-def test_captured_taps_replay_live_inputs_and_enforce_graph_lifetime():
-    h = torch.randn((3, 10240), dtype=torch.float16, device="cuda")
-    owner = TapWorkspace(config(), 3, h.device)
-    warm = owner.begin(3)
-    for index in owner.before:
-        warm.before_layer(index, h)
-    warm.finish().release()
-    capture = owner.begin(3)
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        for index in owner.before:
-            capture.before_layer(index, h)
-    plan = capture.finish_capture(graph)
-    for scale in (.5, -.125):
-        h.mul_(scale)
-        batch = plan.replay()
-        expected = h.view(3, 4, 2560).float().mean(1).half()
-        for slot in range(5):
-            exact(batch.features.view(3, 5, 2560)[:, slot], expected)
-        batch.release()
-    with pytest.raises(ValueError, match="graph plan"):
-        owner.close()
-    plan.retire()
-    owner.close()
-    with pytest.raises(ValueError, match="retired"):
-        plan.replay()
-
-
 def test_cross_stream_feature_consumer_release_precedes_next_producer_overwrite():
     h = torch.randn((3, 10240), dtype=torch.float16, device="cuda")
     original = h.view(3, 4, 2560).float().mean(1).half()

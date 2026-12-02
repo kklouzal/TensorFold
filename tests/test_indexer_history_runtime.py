@@ -40,7 +40,7 @@ def test_main_vs_mtp_explicit_layers_and_validation(owned):
     runtime.begin(segs, mtp=True)
     history.frames["decode"].gpu[2].fill_(11)
     runtime.enqueue(segs, mtp=True)
-    runtime.submitted(segs, mtp=True)
+    runtime.submitted(segs)
     history.validated(fenced=True)
     assert history.snapshot([2, 2, 2])["lengths"] == (2, 2, 2)
 
@@ -74,12 +74,12 @@ def test_repeated_mtp_calls_retain_one_dynamic_origin_until_validation(owned):
     runtime.begin(segs, mtp=True)
     history.frames["decode"].gpu[2, 0].fill_(1)
     runtime.enqueue(segs, mtp=True)
-    runtime.submitted(segs, mtp=True)
+    runtime.submitted(segs)
     state.mtp_len = 1
     runtime.begin(segs, mtp=True)
     history.frames["decode"].gpu[2, 1].fill_(2)
     runtime.enqueue(segs, mtp=True)
-    runtime.submitted(segs, mtp=True)
+    runtime.submitted(segs)
     assert int(history.origins[2]) == 0
     history.validated(fenced=True)
     assert history.archive[2, 0, 0] == 1 and history.archive[2, 1, 0] == 2

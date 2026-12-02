@@ -1986,7 +1986,7 @@ def _finalize_dynamic_http(catalog, record, core, materialized, scheduler, *,
     pool = HostPayloadPool(pool_bytes, body_bound=body_bound,
         generation_bound=generation_bound,
         encoding_bound=lambda amount: _http_json_encoding_payload(amount, policy, measured_depth=depth)["total_bytes"],
-        cache_bound=cache_bound, measurement_bytes=measurement, prepaid_encoder_bytes=prepaid_encoder,
+        cache_bound=cache_bound, prepaid_encoder_bytes=prepaid_encoder,
         max_handlers=record["max_http_connections"],
         control_bound=control_bound,
         deadline_seconds=scheduler.queue_timeout_s)

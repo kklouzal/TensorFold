@@ -61,7 +61,7 @@ def packet(tmp_path, monkeypatch):
                      cfg=NS(execution_dtype="float16", vocab=128)), chat_template=None,
                 method_geometry=MethodGeometry("none", 0), kv_pair=NS(identity="q8-explicit"),
                 capacity_plan={"execution_envelope": {"target_rows": 1}}, points=None,
-                context_window=128, streams=1)
+                context_window=128, streams=1, prefill_rows=256)
     body = {"schema": identity.SCHEMA, "version": 1, "artifacts": {
         name: identity.artifact_record(name, path) for name, path in files.items()}}
     assert set(body["artifacts"]["target/weights.gguf"]) == {"size", "header_sha256"}

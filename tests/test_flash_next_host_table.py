@@ -11,12 +11,12 @@ mx = pytest.importorskip("mlx.core")
 if not mx.metal.is_available():
     pytest.skip("needs a Metal GPU", allow_module_level=True)
 
-import mlx.nn as nn  # noqa: E402
+import mlx.nn as nn
 
-from tensorfold.families.qwen3_5 import tensor_units  # noqa: E402
-from tensorfold.families.qwen4_exp import decode, host_table  # noqa: E402
-from tensorfold.kernels.qwen.dense.v1 import lane_qmm  # noqa: E402
-from tensorfold.kernels.qwen.flash_next.v1 import embed  # noqa: E402
+from tensorfold.families.qwen3_5 import tensor_units
+from tensorfold.families.qwen4_exp import decode, host_table
+from tensorfold.kernels.qwen.dense.v1 import lane_qmm
+from tensorfold.kernels.qwen.flash_next.v1 import embed
 
 DIMS = 160
 

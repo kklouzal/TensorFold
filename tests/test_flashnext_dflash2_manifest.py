@@ -9,15 +9,28 @@ from types import SimpleNamespace
 import pytest
 from tokenizers import Tokenizer, models
 
-from tensorfold.engine.model_identity import ModelIdentity
+from tensorfold.engine.model_identity import ModelIdentity, capture_model_identity
 from tensorfold.families.qwen4_exp.cuda.dflash2_manifest import (
-    SCHEMA, pairing_contract, preflight_pairing, select_method, tokenizer_contract,
+    SCHEMA, VERSION, bind_pairing, pairing_contract, prepare_pairing_inputs, select_method, tokenizer_contract,
 )
+from tensorfold.families.qwen4_exp.cuda.execution_identity import header_identified
 from tensorfold.families.qwen4_exp.cuda.dflash2_weights import DFlash2Plan, load_shard
 from tensorfold.families.qwen4_exp.cuda.dflash2_runtime import DFlash2Runtime
 from tensorfold.families.qwen4_exp.rope import RopeParameters
 
 from test_flashnext_dflash2 import Head, make_weights, target
+
+
+def preflight_pairing(manifest, *, files, target_config, draft_plan, context, kv_identity, target_numerics,
+                      authorize, max_file_bytes, max_total_bytes, reuse=None):
+    """Single-process preflight: the engine's prepare/content/bind phases without the rank exchange."""
+    prepared = prepare_pairing_inputs(manifest, files=files, target_config=target_config, draft_plan=draft_plan,
+                                      context=context, kv_identity=kv_identity, target_numerics=target_numerics)
+    authority = capture_model_identity({name: path for name, path in files.items() if not header_identified(name)},
+        runtime_identity={"schema": SCHEMA, "version": VERSION},
+        authorize=authorize, max_file_bytes=max_file_bytes, max_total_bytes=max_total_bytes,
+        reuse=reuse, reuse_is_immutable=reuse is not None)
+    return bind_pairing(prepared, authority)
 
 
 @pytest.fixture
