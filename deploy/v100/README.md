@@ -1275,20 +1275,23 @@ The result is not INT8 quality equivalence.
 Build/select a Q4-capable verified image first. The old C22 INT8 rollback
 image rejects Q4; an existing host `.env` can otherwise keep that old image
 pinned. The signed128 Q4 live configuration had four equal full native windows;
-`rotorquant-signed128-4` has no personal profile, so it needs the reference launch:
+`rotorquant-signed128-4` has no personal profile, so it needs the reference launch
+and explicit request/connection limits (here the personal profiles' rule: twice the
+windows, plus one connection):
 
 ```bash
 export TF_V100_LAUNCH=reference
 export TENSORFOLD_V100_IMAGE=local/tensorfold-v100:rotor-q4-r5
 export TF_SM70_PROFILE=optimized TF_KV_DTYPE=rotorquant-signed128-4
 export TF_CONTEXT=262144 TF_PARALLEL=4 TF_KV_FULL_WINDOWS=4
+export TF_MAX_PENDING_REQUESTS=8 TF_MAX_HTTP_CONNECTIONS=9
 export TF_DRAFT_METHOD=mtp DRAFTER_DIRECTORY=/models/mtp-stock
 export TF_DRAFTS=3 TF_DRAFT_CONFIDENCE=0
 docker compose -f deploy/v100/compose.yaml up -d
 ```
 
 Each rank materialized four 262148-slot caches (context plus speculation),
-8069964032 owned bytes, with4GiBdevice floor and2GiBworkspace preserved.
+8069964032 owned bytes, with the 4 GiB device floor and 2 GiB workspace preserved.
 Use `TF_KV_DTYPE=rotorquant-signed64-norm4` for the existing norm-preserving
 variant. Both formats force cold preparation in serial and concurrent serving
 until prompt-prefix reuse meets same-format identity checks. Request-local KV
