@@ -7,7 +7,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from tensorfold.cuda.sm70.paged_attention_descriptor import render_header  # noqa: E402
+from tensorfold.cuda.sm70.paged_attention_descriptor import render_header
 
 
 def main():

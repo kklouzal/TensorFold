@@ -2593,7 +2593,7 @@ def worker(args):
                     commit(weights, state.st, state.buf, 1, 1)
                     return frame(case, "teacher-decode", [previous], last)
 
-                for step, token, current in teacher_frames(case, current, advance):
+                for step, token, step_logits in teacher_frames(case, current, advance):
                     if args.rank == 0:
                         base = load_vector(authority.vectors[case.index, step], vocab)
                         row = {
@@ -2602,7 +2602,7 @@ def worker(args):
                             "step": step,
                             "suite": case.suite,
                             "teacher_id": token,
-                            **compare_logits(base, current, token),
+                            **compare_logits(base, step_logits, token),
                         }
                         rows.append(row)
                         case_rows.append(row)

@@ -33,14 +33,14 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests" / "cuda"))
 
-import torch  # noqa: E402
+import torch
 
-from tensorfold.cuda import expert_cache, experts as grouped  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import forward as fwd  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.weights import LayerW  # noqa: E402
-import test_flashnext_forward as fixture  # noqa: E402
-from expert_cache_oracle import ScalarPolicy, same_tensor_bits  # noqa: E402
+from tensorfold.cuda import expert_cache, experts as grouped
+from tensorfold.families.qwen4_exp.cuda import forward as fwd
+from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+from tensorfold.families.qwen4_exp.cuda.weights import LayerW
+import test_flashnext_forward as fixture
+from expert_cache_oracle import ScalarPolicy, same_tensor_bits
 
 
 def _model():

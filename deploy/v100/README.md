@@ -1384,12 +1384,11 @@ export TF_V100_LAUNCH=reference  # the production launch requires GPU indexer hi
 export TF_INDEXER_HISTORY=ram
 export TF_PARALLEL=4 TF_KV_FULL_WINDOWS=4
 export TF_NUMA_SECCOMP=/absolute/new/numa-profile/seccomp.json
-docker compose -f deploy/v100/compose.yaml \
-  -f deploy/v100/compose.numa.yaml up -d
+docker compose -f deploy/v100/compose.yaml up -d
 ```
 
 Use an archive-capable image built from the matching canonical source. The base eight-V100 profile requires worker binding even in GPU-history mode;
-the override retains archive capabilities for RAM history. Startup reports host
+its worker-purpose seccomp policy already retains the archive rules for RAM history. Startup reports host
 archive/pinned staging reservations separately from GPU cache storage. Preserve
 the existing device floor and workspace while selecting equal context windows;
 saved raw-history bytes alone do not establish how many full windows fit.
