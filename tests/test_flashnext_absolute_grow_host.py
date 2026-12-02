@@ -166,7 +166,8 @@ class AbsoluteGrowthTests(unittest.TestCase):
 
         def shrink(st, **kw):
             st.pos, st.mtp_len = 0, 0
-            self.dec.memory_gate.give(-st.resize(256))
+            gate = self.dec.memory_gate
+            gate.held = max(0, gate.held + st.resize(256))
         self.dec._shrink = shrink
 
         # The actual startup planner admits one full cache and the other slot's initial cache.

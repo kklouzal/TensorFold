@@ -104,7 +104,7 @@ def test_kept_prompt_ends_go_before_a_stream_waits(allocations):  # noqa: F811
     dec = decoder(multi, state, torch, room=step)
     kept = state.State(weights(), 256, 4, "bf16", limit=65536)
     kept.ensure(300)                                                   # an idle kept prompt end holding one step
-    dec.memory_gate.take(kept.cache_bytes() - kept.cache_bytes(256))
+    dec.memory_gate.held += kept.cache_bytes() - kept.cache_bytes(256)
     dec.kept = [([1, 2, 3], kept, {}, None)]
     live = stream(multi, state, torch, 0, 254)
     dec.streams = {0: live}

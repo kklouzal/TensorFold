@@ -87,7 +87,7 @@ def test_a_decoder_waits_for_filling_owner_then_recovers_without_gate_escape(gro
     dec, alloc = growth.dec, growth.alloc
     held = dec.memory_gate.held
     dec.memory_gate = MemoryGate(held, 0, live=lambda: 1 << 62, allow_lone_growth=False)
-    dec.memory_gate.take(held)
+    dec.memory_gate.held += held
     decoding.st.pos = decoding.st.capacity - 1
     before = alloc.allocated
     assert dec._make_room() == []
@@ -310,7 +310,7 @@ def test_accounting_failure_before_or_after_publication_contains_the_decoder(
             self._held = value
 
     gate = dec.memory_gate = PublicationFailure(1 << 62, 0)
-    gate.take(others + before - initial)
+    gate.held += others + before - initial
     gate.failure = cleanup
     resize = st.resize
 
@@ -367,7 +367,7 @@ def test_traceback_held_storage_blocks_inference_until_model_retirement(monkeypa
     initial = st.cache_bytes()
     if operation == "shrink":
         st.resize(8192)
-        dec.memory_gate.take(st.cache_bytes() - initial)
+        dec.memory_gate.held += st.cache_bytes() - initial
     primary, secondary = OSError("replacement failed"), MemoryError("failure diagnostic failed")
     retained = []
 

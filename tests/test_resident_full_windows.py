@@ -122,7 +122,7 @@ def test_all_slots_fit_full_growth_and_one_resize_without_borrowing_workspace(sl
     each = (8196 - 256) * (100 + aux)
     for st in states:
         assert gate.fits(each + cache_resize_overlap(st, st.limit, auxiliary=True))
-        gate.take(each)
+        gate.held += each
     assert gate.held == p["growth_bytes"]
     assert gate.room - gate.held >= gate.reserve + p["copy_overlap_bytes"]
     assert not gate.fits(p["copy_overlap_bytes"] + 1)
