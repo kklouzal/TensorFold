@@ -1,14 +1,14 @@
 """Independent tiny CPU FP64/scalar oracles for the DSpark reference equations (``dspark_reference``)."""
 
-from types import SimpleNamespace
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
+from test_flashnext_dspark_metadata import target, write_tiny
 
 from tensorfold.families.qwen4_exp.cuda import dspark_reference as ref
 from tensorfold.families.qwen4_exp.cuda.dspark_weights import load_reference
-from test_flashnext_dspark_metadata import write_tiny, target
 
 
 @pytest.fixture
