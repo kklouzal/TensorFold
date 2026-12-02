@@ -43,7 +43,7 @@ is part of this refresh.
 The new owned source candidate is
 `05adb434bd30d298eb408a72420b0496ee05f8e3`, rebasing the recorded
 [owned ATen/socket corrections](framework-patches/0001-owned-aten-and-socket-corrections.patch)
-onto the exact published nightly source. The actual64-job bootstrap compilation
+onto the exact published nightly source. The actual 64-job bootstrap compilation
 graph, cold setup and five-path Spin/lintrunner checks passed; the maintained
 finalizer produced this exact owned Git HEAD with exit0 and post-source capture.
 Post-commit wheel/Git-metadata rebuild and final SDK/device/model gates remain
@@ -313,7 +313,7 @@ Keep source clones, downloads and object caches outside the project/Docker
 context. The producer accepts explicit `MAX_JOBS` values 1..64 and retains 4
 when unset or empty. It propagates the same value to
 `CMAKE_BUILD_PARALLEL_LEVEL` and `OMP_NUM_THREADS`; generated image defaults
-remain 4. The refreshed64-job ceiling follows the explicit target build
+remain 4. The refreshed 64-job ceiling follows the explicit target build
 requirement; it is not a universal hardware limit or measured speed result. Select its container
 CPU/memory limits from actual host and build-memory evidence before launch.
 The earlier development prototype used 4 CPU cores and 36 GiB RAM; that historical

@@ -64,7 +64,7 @@ owned through current-stream completion or captured replay. The Q4 paths add
 no persistent attention workspace or per-call host readback.
 
 SM70 Rotor Q4 prompt-prefix borrowing is not yet numerically qualified. A real
-cold serial/MTP pair matched all 128 IDs while a cached127suffix first differed
+cold serial/MTP pair matched all 128 IDs while a cached 127 suffix first differed
 at 61; no particular floating-point operator was proved responsible. The request
 policy therefore denies borrowing for registered Rotor sides in both supported
 SM70 profiles, without changing codec math or drafting. Serial/twin selection
@@ -600,7 +600,7 @@ CPU failure; native failure frames retain actual uploaded operands.
 Admission distinguishes read, CPU quantization and GPU packing phases. For
 N262144/K2816, the returned CPU source is1408MiB; a valid unaligned direct read
 can temporarily hold backing plus clone, bounded by2816MiB+3*4096B. CPU
-quantization is2013MiB+4B, including396MiB returned fields and bounded4096-row
+quantization is2013MiB+4B, including396MiB returned fields and bounded 4096-row
 FP32 temporaries. GPU packing uses the existing1111MiB bound; its final396MiB
 head is subtracted once from additional staging. The existing two block-scale
 copy terms (n*k/8 bytes) dominate the three packing dummy terms (3*n*k/32),

@@ -635,7 +635,7 @@ zero-allocation claim; actual startup allocations remain subject to physical
 admission and reconciliation.
 
 The isolated grouped source passed 285 selected-runtime CPU controls and 107
-strict paired V100 GPU cases, followed by 40 new real256-expert-bank cases.
+strict paired V100 GPU cases, followed by 40 new real 256-expert-bank cases.
 The latter cover both EP ranges, deep arrivals, original slot coverage and
 counter/prefix/bin bounds. Comparisons retain the frozen independent old ELF,
 original local/activation/output bits, foreign positive zero and invalid/shared
@@ -2579,7 +2579,7 @@ unchanged; the new prepared entry separately admits 1..256 rows (R1 included: th
 multi-row kernel keeps each row's serial operation sequence). Empty work retains
 the incumbent and prefill retains `independent_rows=False`.
 
-The operator accepts Half inputs of width2560, unchanged512-byte-aligned
+The operator accepts Half inputs of width2560, unchanged 512-byte-aligned
 contiguous F32 router weights513x2560 and disjoint F32 output rows513. Target
 and MTP weights are separately retained and checked before any State is
 allocated; unsupported explicit layouts fail cold rather than copy, pad or

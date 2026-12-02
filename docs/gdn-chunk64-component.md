@@ -57,7 +57,7 @@ in `gdn_chunk64_LICENSE.txt` and `gdn_chunk64_provenance.json`.
 `layout(rows, cuts=())` specifies exact tensor scratch credit: `792*rows+21`
 bytes. Runtime/compiler/allocator retention is separate and must be contained
 and measured in the component process. Rows are positive int32; only one
-sequence, Hq2/HV6, D128, 128 threads is supported. Partial64-token tails retain
+sequence, Hq2/HV6, D128, 128 threads is supported. Partial 64-token tails retain
 the original masked kernel. Nonempty interior cuts are refused before any
 allocation or mutation. Graph capture is refused by this first component;
 no unverified replay/version-counter guarantee is implied.
@@ -138,7 +138,7 @@ whole-model TPS observation qualifies this component.
 - Verification schedule: implementation precedes tests. Source23 paired
   measured windows prohibit heavyweight CPU compilation/tests; coordinator
   leases and Root GPU authorization are required before those actions.
-  Focused CPU checks passed 14 tests in 2.42s using image2cad with the isolated
+  Focused CPU checks passed 14 tests in 2.42s using image 2cad with the isolated
   source overlay, 4CPU/8GiB/node1/runc/NVIDIAvoid/netnone. Ruff for all four
   affected Python files, AST and diff checks pass. These are cold boundary and
   independent-reference checks. D13 source review cleared the standalone

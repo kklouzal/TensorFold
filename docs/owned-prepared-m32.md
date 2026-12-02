@@ -24,7 +24,7 @@ the existing provider. Prefill and ordinary/global `_ENABLED` policy are unchang
 The operator remains the existing `GGUFDense.matmul_prepared`/`dense32` or
 `GGUFConcat.matmul_prepared`/`concat32` helper. Each original full-N M32 matrix
 product and Concat part order is retained; this adds no GEMM algorithm or vendor
-patch. Existing512-byte alignment eligibility remains in those helpers: e.g.
+patch. Existing 512-byte alignment eligibility remains in those helpers: e.g.
 FP16 projection width2060 at panel offsets 32/96 can retain result-copy fallback. FP16 operands, FP16/FP32 outputs and FP32 HC partials retain their selected
 contracts. Numerical identity is explicit; no reference bit-identity, model
 quality or performance equivalence is claimed.
@@ -79,7 +79,7 @@ preserves the supported shared-GGUF method path without applying vendor prefill
 to an unprepared MTP face. These exclusions release their tensor references on
 positive frame retirement.
 
-For a complete32-row contiguous prefill input, the existing fixed-M32 plan can
+For a complete 32-row contiguous prefill input, the existing fixed-M32 plan can
 read its live source directly when its stride and alignment satisfy the already
 sealed scratch-input contract. It uses the same plan, weight, full N and output
 selection. No runtime plan discovery or new arena is introduced. Partial tails,

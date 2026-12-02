@@ -11,7 +11,7 @@ participant limit, not a new codec or numerical mode.
 The CUDA implementation already indexes each State through `blockIdx.z` and
 its registered pointer column/starts interval. It contains no24-State array or
 batch-wide shared-memory reduction. At the new maximum, the three grids are
-`(2,5,32)`, `(16,6,32)` and `(6,5,32)`. Core64-thread CTAs still compute eight
+`(2,5,32)`, `(16,6,32)` and `(6,5,32)`. Core 64-thread CTAs still compute eight
 value rows using the same per-State order and Preload1/2/4/5 variants. No CUDA
 math/source changes accompany the Python/C++ envelope extension. All 1..24
 shapes retain their original grids, arithmetic and independent incumbent oracle.
@@ -34,7 +34,7 @@ report the actual participant/row/window capacities and retained device/pinned
 Table bytes beside reused Q bytes; the numbers are not a second grant.
 
 The existing exact graph catalogue derives its maximum from actual States and
-row credit, so its32- and160-row/32-participant keys need no catalogue-rule
+row credit, so its32- and 160-row/32-participant keys need no catalogue-rule
 change. The operation must still prove the requested catalogue fits, and the
 ordinary full 32 ISO4 capacity gate remains distinct. No attention codec support,
 quality tolerance, closed24-State C8 teacher schema or performance policy is
@@ -42,7 +42,7 @@ expanded by this source change.
 
 Focused CPU controls cover32-State table extents, row/workspace exhaustion,
 last-unselected-State alias rejection, changed owner order/parity and paid-Q
-capture binding. Added native controls compare32-,96-ragged- and160-row frames
+capture binding. Added native controls compare32-,96-ragged- and 160-row frames
 against the unchanged incumbent/scalar oracle, changed frames and every
 accepted prefix 1..5 through capture/replay.
 
@@ -50,8 +50,8 @@ The Source41 V100 native run on image `8ff2eb4c` (application source `a052c5b8`)
 passed all 73 component cases in 175.492 seconds, with no failures, errors or
 skips. Its 70 numerical/capture records bind distinct candidate and
 incumbent binaries through actual kernel VMA-backed file descriptors; 22 records
-exercise 32 participants, including32-,96- and160-row frames and all accepted
-prefixes. Three additional controls check alias refusal and the33-participant
+exercise 32 participants, including32-,96- and 160-row frames and all accepted
+prefixes. Three additional controls check alias refusal and the 33-participant
 boundary. Source/SDK postchecks, owning CLI/container exit, generated-binary
 retention, container removal and unchanged GPU health completed positively.
 This is a component result with G3 grouping disabled; integrated full 32 model

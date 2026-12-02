@@ -122,7 +122,7 @@ python3 /producer-tools/git_os.py plan \
 Execute it in the exact native container; it writes only the report and temporary
 container inspection files. Review the complete control scripts, dependencies,
 ELF SONAME/NEEDED entries, symlinks and existing-path collisions before install.
-The report binds its inspector source SHA. The actual14-artifact report contains
+The report binds its inspector source SHA. The actual 14-artifact report contains
 1,273 payload entries and 27 ELF files with no old non-directory collisions.
 Expected maintainer effects include the shared `ldconfig` cache; original SDK
 provider files and package versions remain protected independently.

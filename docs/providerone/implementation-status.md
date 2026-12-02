@@ -427,7 +427,7 @@ Other existing model/backend checkpoints in [README](../../README.md) and
 [optimization validation](../optimization-validation.md) retain their own scope;
 this initial map is not an exhaustive new qualification of every existing profile.
 
-The historical5582-check/144-subtest milestones belong to ff188313/21a12df3 and
+The historical 5582-check/144-subtest milestones belong to ff188313/21a12df3 and
 707 installed files, not to8d69 or a new ProviderOne build. Keep the
 [V100 qualification record](../v100-adaptive-validation.md), its historical
 [CPU receipt](../verification-v100-adaptive-cpu-20261026.json) and

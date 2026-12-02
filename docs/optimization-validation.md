@@ -322,14 +322,14 @@ without readback is unchanged. Source-component CPU checks over the genuine
 Source40 SDK pass133 controls through affected reruns, including real CPU owners and maximum native
 pointer/storage-size metadata domains. Only three owned runtime modules are
 source-mounted; the installed FD owner is loaded first and source-matched.
-The initial121-test pass was followed by a pre-existing Ruff F821 on a valid
+The initial 121-test pass was followed by a pre-existing Ruff F821 on a valid
 synchronous exception callback; explicit default capture clarifies that
 lifetime, with the seven existing startup-failure controls and one new malformed
 peer control passing. Scoped Ruff is clear. Neither these checks nor the
 zero-payload prototypes qualify actual CUDA headers or an installed new app.
 The first accounting checkpoint omitted traversal scratch concurrent with all
 materialized roles. D13 found that peak; it is corrected and retained as a
-historical defect. The45-control readback batch includes all-live role and
+historical defect. The 45-control readback batch includes all-live role and
 forecast walks plus scratch exhaustion; unrelated passed controls are reused.
 An isolated cold-first test then exposed setup estimates depending on prior
 same-class split-dictionary history. The prototype now uses an unshared complete
@@ -364,7 +364,7 @@ separate integration and quality authority is admitted.
 
 This path leaves the expert 21 selector set, teacher schemas and numerical
 acceptance gates unchanged. Q8 retains its 24 full windows and required
-C1/2/4/8/16/24 regions; Q4/ISO4 retains its separate32-window/C32 region. Matrix,
+C1/2/4/8/16/24 regions; Q4/ISO4 retains its separate 32-window/C32 region. Matrix,
 profile, provider and workload identities remain distinct and must match in
 later comparisons. Generate model metadata using the same model namespace that
 the campaign will serve; another route's `config.json` hash is not reusable.
@@ -381,7 +381,7 @@ native/quality/performance combinations remain pending.
 operation. Its fixed region is SC117 TP8/ETP4, ISO4
 `rotorquant-iso4-sm70-v1`,32 resident 262,144-token logical windows with the
 actual MTP4 physical tail, P256 and E160. The C40 catalogue contains every C36
-key plus verify/MTP32-row32-participant and160-row32-participant keys. No key,
+key plus verify/MTP32-row32-participant and 160-row32-participant keys. No key,
 context, resident slot or required workspace is silently removed to fit.
 The independent original numerical provider profile and explicit grouped 4
 expert path are retained. This is not a numerical-equivalence or Q4 quality
@@ -527,7 +527,7 @@ after the same transfers. MTP overlap snapshots and rollback ordering are
 unchanged. Flat token lists and original NumPy/int coercion remain: tested
 per-segment and all-scalar alternatives regressed required CPU shapes.
 
-On the historical owned CUDA 12.9 SDK, Python 3.12.3, Torch 2.16 git05adb and
+On the historical owned CUDA 12.9 SDK, Python 3.12.3, Torch 2.16 git 05adb and
 NumPy 2.5.4, 75 focused CPU checks pass. Fifteen randomized paired host-fill
 blocks cover C1, C8, P256,120 rows/24 segments, 256 singleton segments and 4096
 rows/16 segments. Cached-view median costs are below the reference in each
@@ -563,7 +563,7 @@ the existing coordinate/State/prefix identity and all-rank agreement.
 Queries use the original four-rank head group. A native producer gathers only
 authoritative selected, visible, locally owned Q8 keys/values in original order
 into contiguous Half panels and reports validity independently. Every panel
-uses the same2051-key mask envelope; empty/unowned slots contribute zero mass.
+uses the same 2051-key mask envelope; empty/unowned slots contribute zero mass.
 Nonfinite valid producer data latches the existing State status. Local results
 are normalized Half output plus Float32 natural-log LSE. The statistics gather
 combines LSE with independent nonempty flags, then weights local outputs in
@@ -810,9 +810,9 @@ The reused kernel's numerical contract is unchanged: mode0 copies residual Half
 bits; mode3 sums rank0–7 Float32 partials in order with `--fmad=false`, rounds
 the update to Half, rounds the injected product to Half and rounds the residual
 sum to Half. PSS uses the pinned ATen contiguous Float32 vector 4 reduction tree
-for256-element chunks. At HC4/D2560 and rows1–256 there are at least 40 outputs,
+for 256-element chunks. At HC4/D2560 and rows1–256 there are at least 40 outputs,
 so the source's virtual reduction width remains 32. Each CTA writes and reads
-its own256-element residual chunk across its local barrier; source and PSS
+its own 256-element residual chunk across its local barrier; source and PSS
 storages remain disjoint and the current-stream launch preserves ordering.
 The retained mode0/3 native, changed-input, signed-zero/NaN and mutation-version
 oracles remain independent evidence; their finite passes do not prove general
@@ -1994,7 +1994,7 @@ inputs until final reconciliation establishes which evidence remains applicable.
 
 
 DSpark C19 target-graph execution improved three quiet single-client512-token
-requests from C18's26.86/28.10/27.23 to 43.16/45.19/44.27decode tokens/s on the
+requests from C18's26.86/28.10/27.23 to 43.16/45.19/44.27 decode tokens/s on the
 same 8×V100/depth3/confidence0 settings. All benchmark choices and 9+12live
 cases matched; actual target replay hits and DSpark counters were observed.
 This is experimental evidence, not a qualified backend promotion: the separate
@@ -2005,15 +2005,15 @@ MTP and DSpark and compare their real accepted-token latency; see the
 [full validation record](v100-flashnext-validation.md).
 
 C20's full-block greedy DSpark proposal graph increased the same three
-512-token screens to 58.12/60.74/59.93decode tokens/s, with unchanged acceptance
+512-token screens to 58.12/60.74/59.93 decode tokens/s, with unchanged acceptance
 and complete output IDs/messages, one readback per captured proposal, and 9+12
-live cases passed. It keeps C19 target arithmetic, so the broader389-step
+live cases passed. It keeps C19 target arithmetic, so the broader 389-step
 numerical failure remains a promotion blocker. DSpark method selection and
 shared engine/State/graph ownership are now maintained; optimized defaults are
 still pending numerical qualification.
 
 
-C21 repaired-target quality passed the unchanged 325/389teacher suites
+C21 repaired-target quality passed the unchanged 325/389 teacher suites
 independently: KL0/PPL1/top1all and KL0.0000254874/PPL1.00004297/top1all.
 Actual native attention was observed at6k contexts. The remaining measured
 long-case variation is recorded explicitly; this is not universal byte identity.
@@ -2030,14 +2030,14 @@ Full-context physical allocation and quiet method/depth performance are pending;
 see the [current validation](v100-flashnext-validation.md#c22-serving-and-capacity-closeout).
 
 C22 finite closeouts are complete through actual full-window MTP acceptance:
-three262144-token windows, all eight ranks materialized, full R12 concurrency/
+three 262144-token windows, all eight ranks materialized, full R12 concurrency/
 SSE/cancel/prefix and 9+12live checks PASS. Best measured stockMTPdepth3
-single-client128-input/512-output decode 52.86/53.29/58.93tokens/s; DSpark remains
-selectable (best depth3 in 2/3/7screen). NativeR32/component+R24serving PASS;
-EPfull714quality FAIL/unselected; TP4graph-budget trial unqualified/closed.
-The plain shipping service is healthy on port 8000: same607runtimehashes,
-all4benchmark outputs+3concurrent complete responses exact. Quiet128-input/
-512-output decode 54.04/54.42/59.78tokens/s. All four closeouts complete;
+single-client128-input/512-output decode 52.86/53.29/58.93 tokens/s; DSpark remains
+selectable (best depth3 in 2/3/7 screen). NativeR32/component+R24serving PASS;
+EPfull714 quality FAIL/unselected; TP4graph-budget trial unqualified/closed.
+The plain shipping service is healthy on port 8000: same 607runtimehashes,
+all 4 benchmark outputs+3concurrent complete responses exact. Quiet 128-input/
+512-output decode 54.04/54.42/59.78 tokens/s. All four closeouts complete;
 100single-request tokens/s remains unmet and optimization pauses as agreed.
 
 ## Private Q8 window preparation
@@ -2119,8 +2119,8 @@ subtraction; page and logical arithmetic use bounded int64 values. If a forged
 page table maps another active logical row to that destination, all CTAs of
 both colliding rows poison32 and return before writing Q/IQ or cache data.
 The predicate is read-only and symmetric; it needs no inter-CTA wait, prepass
-or GPU workspace. At N<=256 this inspects at most 3 pages for the actual128-token
-page geometry (at most 65 under the native4-token minimum), including partial
+or GPU workspace. At N<=256 this inspects at most 3 pages for the actual 128-token
+page geometry (at most 65 under the native 4-token minimum), including partial
 last pages. Foreign pages retain input/status/Q/IQ work and mask only cache
 stores. The same-stream caller lease keeps the table and generation metadata
 stable throughout. The guard remains enabled during measurements.
@@ -2191,7 +2191,7 @@ actual capacity and numerical quality remain required before deployment claims.
 
 `tools/v100_target_window_teacher.py` and its sharded evidence reader extend the
 existing Host/Driver/Engine/NUMA/CAP40 owners. The older expert 21 and C1 schemas
-remain closed. The v4 region retains all 24 native262144-token Q8 windows, P256
+remain closed. The v4 region retains all 24 native 262144-token Q8 windows, P256
 prefill, E120 target/MTP buffers, TP8/ETP4 and the pinned shared-Q8 MTP companion.
 The same three numerical axes and 21 expert selectors remain explicit. It does
 not select a dataset, error tolerance, quality acceptance rule or performance
@@ -2224,7 +2224,7 @@ before the CPU vector is reused. Each vector is fsynced, hashed and closed befor
 its reference publishes.
 
 Partial keeps deliberately preserve overlapping and uncommitted target rows.
-The128-token/keep1 maximum is 5008 vectors, about 4.97GB of raw payload, plus
+The 128-token/keep1 maximum is 5008 vectors, about 4.97GB of raw payload, plus
 explicit bounded metadata. Summaries own sharded window/MTP-stage/MTP-pick
 indices. Readers open and retire one file at a time; comparisons retain at most
 three Float32 vocabulary vectors. Frame, metadata, disk and time grants are
@@ -2399,7 +2399,7 @@ prefill/window data but is not a complete baseline or quality result.
 The fresh r5 reference and candidate both completed on application source
 `991c0282`, purpose image `8e9d2a5b`, and tool source `e3d82e0e`. Both retained
 24 Q8 windows at 262,144 logical positions plus the speculative tail, TP8/ETP4,
-MTP depth4 and the C36 catalogue. Eight active requests used256-token prompts
+MTP depth4 and the C36 catalogue. Eight active requests used 256-token prompts
 and 16 forced continuation positions each. The reference disabled native-family,
 prepared-M32 and owned-Q8 preparation; the candidate enabled those declared
 preparation changes. Both kept incumbent GU, TensorFold down and TensorFold

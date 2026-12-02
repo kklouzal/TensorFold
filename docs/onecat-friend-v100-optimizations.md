@@ -168,7 +168,7 @@ StreamDecoder generated-ids-only (490), no per-pass `empty_cache` (321).
 | Layer-sliced long prefill (210 dsls rev1-5) | rev4 NCCL deadlock (per-rank slice plans -> unequal collective counts); rev5 decode during 128K prefill x5.35 but steady c4x128K x0.34; in prod 8 min then removed | R/seqdsls-*.log |
 | Fused 2-launch decode sparse attention (250) / dense wm fix (251) | -1.1 to -1.8% (noise 0.4%) | R/seqdattn-t1.log, seqscreen-3.log |
 | Direct IQ2 MMA for prefill MoE (245) | 1.14x at 2K falling to 0.89-0.94x at large T; numerics l2rel ~1.2%; screen 0.00% | R/seqiq2mma-1.log, seqscreen-1.log |
-| Skew-tuned EM3 schedule / skew-fitted 340 rules | x0.994-0.999 / no changed entries | R/seqskewmoe-2.log, seqk340skew-2.log |
+| Skew-tuned EM3 schedule / skew-fitted 340 rules | x0.994-0.999 / no changed entries | R/seqskewmoe-2.log, seqk340 skew-2.log |
 | Decode-rate-floor prefill share (287) | GO=False: TTFT p95 x0.84 but decode x1.14 worse, gap > 2 s | R/seqdsshare-3/-4.log |
 | Tool-call separator round-trip fix (440) | uncached tokens/turn x0.797 but window TTFT median x1.37 (not positive); not adopted | R/seqdsreply-2.log |
 | GPU clock lock under 230 W cap | prefill +0.24-0.65% only | R/seqdstune-1.log |

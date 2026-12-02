@@ -23,7 +23,7 @@ Both arms used Shared512 MiB prompt scratch, Delta4/R16, N64, private FP8
 transformer, DFlash8/depth4, target graphs, BF16 KV, context 131072, vision,
 thinking and the owned Google template. Draft graphs, clipping, persistent
 cache, trig and native-A8 were off. Each fresh process had its own compatible
-compiler-cache copy, six32-token compiler warmups and 42 full256-token untimed
+compiler-cache copy, six 32-token compiler warmups and 42 full 256-token untimed
 warm requests before 42 measured requests. The six regions were T0 and T1
 (temperature 1/top-k64/top-p0.95), each on short-native/code64k/prose64k;
 one logical-cold prefix plus six seeded cache hits per region consumed all 256
@@ -117,13 +117,13 @@ before independent confirmation. Performance evidence remains the stopped 07d/f9
 exploratory screen; no confirmed shipping-image gain, global fastest result or
 exhaustion follows. Earlier source/image results below retain their own scope.
 
-One owned `tensorfold.bf16.delta4.v1` descriptor stores64-word groups in 100 base
+One owned `tensorfold.bf16.delta4.v1` descriptor stores 64-word groups in 100 base
 bytes plus 128 raw bytes when the exponent span exceeds 15. Encoding preserves
 every BF16 bit, including signed zeros and exceptional payloads. The maintained
 path imports no protected untracked prototype module. Those original files
 remain an independent historical oracle, not a release dependency.
 
-CT loading reads the original tied table on CPU, packs it in bounded512-row
+CT loading reads the original tied table on CPU, packs it in bounded 512-row
 chunks, and uploads only the encoded fields. The caller-owned transfer status
 retains every source/destination and original failure until successful retirement
 or terminal process teardown. A failed copy/fence forbids any outer CUDA fence,
@@ -135,7 +135,7 @@ softcap stay at their original boundaries. Private FP8 DFlash construction uses
 the same row quantizer on bounded original-word lookup chunks.
 
 Ordinary engine prefill uses `output_logits=False` and projects only the final
-hidden row. Its1024-row chunks still need large embedding lookup. The direct
+hidden row. Its 1024-row chunks still need large embedding lookup. The direct
 head's17+ row contract uses bounded native ordered tiles, without a new prompt
 TensorCore arithmetic. Packed addresses remain fixed throughout graph lifetime;
 State/KV/prefix snapshot formats and cache identity are unchanged.
@@ -173,7 +173,7 @@ owners until exact-container SIGKILL; no CUDA recovery was attempted.
 Fresh RAW and explicit Delta4R16 processes then passed full-model equivalence
 with raw attention, BF16 target/KV, FP8 DFlash depth4, vision enabled and the
 same Google template. Context was configured at 131072; the exercised long
-prefixes contained 65536 tokens, with fixed256-output ignore-EOS generation and
+prefixes contained 65536 tokens, with fixed 256-output ignore-EOS generation and
 a native short case. Every original unscaled vocabulary word, full private FP8
 code and scale fields, teacher hidden/logit/tap/effective-probability manifests,
 actual proposal distributions, complete output IDs, counters and cache fields
@@ -405,7 +405,7 @@ and cold T1 short−1.570%. Report38f2/final5235/review77bb describe the complet
 prior internal-policy scope; they do not establish all-region superiority or
 equivalence. This specific accepted trade is not permission to hide later
 regressions. The CLI bridge passed 441 existing source and 31 new flag checks;
-the same-SDK installed image passed 462 checks and exact777-file inventory,
+the same-SDK installed image passed 462 checks and exact 777-file inventory,
 with static/diff and combined reviews clear. Actual production now runs
 container `4b15d567`, image `2dff55cd`, source `723221fd`, configuration
 `d95ecbff`, started2026-11-05T02:17:39Z, with NativeReady, math4 and all 14
@@ -419,7 +419,7 @@ services unchanged. New launches still default off unless the flag is explicit.
 The initial full API attempt refused its idle precondition before testing.
 A later single suite started at natural idle and passed 16 functional/API/cache/
 media checks, then failed `cancel-retirement`: aggregate passed/complete are
-false, exit1 is retained. Its raw stream already contained the normal256-token
+false, exit1 is retained. Its raw stream already contained the normal 256-token
 `length` completion before the client stopped parsing; it therefore did not
 exercise an observed-active disconnect. This establishes neither a server
 cancellation defect nor a cancellation pass. A separate stronger active witness then passed: visible thinking output and
@@ -441,7 +441,7 @@ artifacts predate this docs-only status update; no new build is implied.
 
 The deployed723221fd runtime/image2dff55cd on GB10 SM121 was compared with
 all heads W4A16: accepted D4, then D2, D3, D3, D2, D4. Three genuine current-
-runtime cache producers each completed 6 compiler and 42 full256-token workloads;
+runtime cache producers each completed 6 compiler and 42 full 256-token workloads;
 each of the six fresh CPU-unrestricted measured processes rebuilt its own
 CUDA graphs through 6 compiler and 42 full warmups before 42 measurements.
 The actual current69f4 compiler context was copied with its original keys;
@@ -492,7 +492,7 @@ were mixed. Per-request graph keys/dispatch and 48 warm q/p witnesses/process
 were retained, with no measured main-graph growth or causal timing attribution.
 
 Report SHA256 `c5f36920466baf29a0f6e0b52763c62ab931ebd8a658acb648c2cd75ba9b6af4`,
-63-link final packet `b90a942b`, actual review `38ebe8dc`, final15-check result
+63-link final packet `b90a942b`, actual review `38ebe8dc`, final 15-check result
 `5a1a37d1` and exact production restoration `3aecc53e` record this finite scope.
 The depth-screen disposition itself changes no runtime/test behavior or depth
 deployment. The separate N128 screen below completed without production selection.
@@ -574,7 +574,7 @@ backends are refused; no format/precision/geometry restriction is invented.
 Generation/rejection, full q sampling/readback, target math and native kernels
 are unchanged. Only the pre-existing physical verification width/work change
 is activated; accepted/drafted ratios are not proposal-quality gains. The bridge
-passed its source gates and 650 installed checks with an exact777-file inventory
+passed its source gates and 650 installed checks with an exact 777-file inventory
 on owned ae8d/b579. Actual production activation passed room-one sampled
 verification, 14 directed checks, math4, aliases, pointer and speech health;
 closeout050a/READY1a3b and D13a3be retain the cutover evidence. The measured 723/2dff
@@ -651,7 +651,7 @@ silently reclassified CUDA failures.
 
 The finite diagnostic used one process on GB10, synthetic resident BF16
 slots/residual/dense/norm/scalar data, FP32 routing and INT32 picks. Four banks
-of 30 residual-dependent tails formed each120-tail CUDA graph; each M1–5 used
+of 30 residual-dependent tails formed each 120-tail CUDA graph; each M1–5 used
 four warm replays per arm and eight ABBA blocks with 32 graph replays per timed
 CUDA-event sample. All 160 samples completed. Both output words for every
 layer were checked outside all timed intervals after warmup and each block.
@@ -674,7 +674,7 @@ successful per-M fence. Memory observations describe combined process/graph
 state and cumulative Torch peaks, not per-arm or physical VRAM savings.
 
 The earlier source723/W4D4/clipOFF profile3302 recorded only 4.4–5.7ms combine
-GPU work per cached256-output request; it never predicted end-to-end or CPU
+GPU work per cached 256-output request; it never predicted end-to-end or CPU
 launch savings. Cold-prefix totals included prefill. The unfavorable graph
 screen does not establish a causal explanation or justify blind grid tuning;
 a later alternative requires a new bounded source/profile contract.
@@ -738,7 +738,7 @@ CUDA-required skips and static checks passed; installed/current-provider
 qualification and explicit native LOAD-byte closure were followed by fresh
 short M1..5/q4p5/penalty/room-two/anchor/dirty-warm/cache checks. Historical full
 model/native proofs retained their own identities: the latter variant did not
-claim a new native 57 or fresh12-generation/3-serial campaign. Both quartets ran
+claim a new native 57 or fresh 12-generation/3-serial campaign. Both quartets ran
 full six compiler 32 +42 full 256 warm +42 measured requests in each of four
 fresh processes, with safe retirements and all eight finite semantic checks.
 
@@ -763,7 +763,7 @@ exposure, so its gain receives no causal credit to the specialization. For
 e1cc, cold T0-short decode improved 0.942411% (+1.212619%/+0.672924% halves)
 and whole-request duration fell 0.820387%, while TTFT/prefill durations rose
 2.435649%/2.526104%. Cached T0-prose improved 0.446718% in both halves; its
-full 256 warm traffic had zero M2 (one M2 frame was compiler32-only). No gain is
+full 256 warm traffic had zero M2 (one M2 frame was compiler 32-only). No gain is
 attributed to N128 where exposure is zero. Constructor 120 M2 native
 observations stay separate from workload graph-frame counts.
 

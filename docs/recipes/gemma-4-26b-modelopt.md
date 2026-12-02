@@ -374,7 +374,7 @@ The pointer selects `deploy-w4a16-head-cli-20261104-v1`; prior Shared/FP8
 `ffd9c363` is stopped and retained as rollback with speech/settings preserved.
 Source441-existing+31-new and installed 462/exact777 checks passed. The later
 full API suite passed 16 checks and failed its cancellation-counter assertion;
-aggregatefalse/exit1 are retained. Its256-token stream had already completed
+aggregatefalse/exit1 are retained. Its 256-token stream had already completed
 before the client stopped parsing. A separate observed-active witness passed
 with reasoning-visible progress 6/4096, running health, counter 0→1 plus idle,
 and consumed recovery 4. The earlier idle refusal and original failed aggregate

@@ -140,8 +140,8 @@ That command builds the source producer, not a serving image. Complete the
 source workflow's framework build/export, installed audit and native/model gates
 before deployment. CUDA13 official wheels do not provide V100 qualification.
 
-The refreshed V100 nightly source compiled in the64-job bootstrap and its exact
-owned05adb fork passed five-path precommit lint/finalization. Its SDK image is
+The refreshed V100 nightly source compiled in the 64-job bootstrap and its exact
+owned 05adb fork passed five-path precommit lint/finalization. Its SDK image is
 built, and the installed restricted FP32 Triton FMA component and cache-profile
 inheritance checks passed. Selected Q8 TP8/ETP4/MTP4 startup and two exact short text requests passed with
 NCCL 2.32.6 on all eight ranks. Full SC117 multimodal/full-history/performance
@@ -818,12 +818,12 @@ readback establish activation of the existing policy.
 
 The earlier 723 W4 CLI bridge passed 441 existing source checks and 31 new flag checks, static/diff
 checks and combined review; the new same-SDK installed image passed 462 checks
-and exact777-file inventory. All 14 directed production checks passed. A full
+and exact 777-file inventory. All 14 directed production checks passed. A full
 API/cache/media suite then passed 16 individual checks and failed its seventeenth
 cancellation-counter assertion; aggregate passed/complete remain false and
-exit1 is retained. The raw stream had already completed its256-token length
+exit1 is retained. The raw stream had already completed its 256-token length
 limit before the client stopped parsing, so that attempt did not witness an
-active cancellation. A separate4096-budget thinking-enabled witness observed six generated tokens
+active cancellation. A separate 4096-budget thinking-enabled witness observed six generated tokens
 and running health before disconnect, cancellation counter 0→1 plus idle, and
 a consumed recovery answer 4. It passed its bounded wire/server contract;
 the original full-suite aggregate remains false, without a physical GPU-retirement claim.
@@ -897,7 +897,7 @@ regressed 0.052156%/0.172528%; cached prose+0.042425% had mixed halves. The owne
 accepted this specific trade, including cold-prose whole-request+0.188945%
 and prefill+0.305197% duration costs, +194560 Torch allocated bytes and mixed
 startup. No causal T0 gain, memory saving, equivalence or universal superiority
-is claimed. The public CLI bridge passed 650 installed checks and exact777-file
+is claimed. The public CLI bridge passed 650 installed checks and exact 777-file
 inventory on the newae8d/b579 image; only five Python CLI/constructor files
 changed, with native/sampler and 772 other runtime files unchanged. Actual
 production room-one sampled verification, 14 directed checks, math4, aliases,
@@ -3030,7 +3030,7 @@ throughput qualification remain separate. See
 The V100 source-build workflow can now reacquire its frozen APT/Python inputs
 with verified hashes, durable cache reuse, an explicit Ubuntu snapshot option
 and a staging byte cap.
-The earlier197-input acquisition and offline source-builder success retain their
+The earlier 197-input acquisition and offline source-builder success retain their
 dated receipts. The refresh's191-DEB bundle and newly generated Python closures
 have separate build/integrity evidence in the shared refresh ledger. These are
 dependency preparation results; they do not qualify the SDK or native model
@@ -3209,7 +3209,7 @@ and down paths independently, including direct raw-IQ2 gate/up. The 1Cat down
 candidate uses explicit Q8_1 activation quantization; its output differences are
 measured separately from throughput. Stock MTP retains its original FP32 expert
 provider and defaults to depth4. Larger target verifier batches and optional
-candidate prefill use bounded32-row panels without reducing admitted concurrency.
+candidate prefill use bounded 32-row panels without reducing admitted concurrency.
 The finite teacher controller treats unused prepaid cleanup slots as successful
 statuses and preserves the original failure plus every real cleanup error.
 CPU lifetime and error controls cover this transport; model and quality
@@ -3238,7 +3238,7 @@ full-model quality, capacity and performance qualification remain pending.
 ### Attention trials
 
 The private `aten-cutlass-q8-normalized-lse-owner-v1` attention trial now has
-an opt-in owner integration: bounded Q8/QSA gather, fixed masked2051-key panels,
+an opt-in owner integration: bounded Q8/QSA gather, fixed masked 2051-key panels,
 normalized FP16 local outputs and FP32 LSE with ordered four-rank weighting.
 It reuses the compatible operator in the pinned owned Torch SDK; no xFormers
 wheel is installed. Its arithmetic differs from the reference's globally
@@ -3316,7 +3316,7 @@ preserves the original FlashQLA SM70 TileLang generators behind an owned,
 prefill-only API. It is a separate numerical candidate with no serving hook.
 Protected-toolchain component compilation and finite native controls passed;
 integrated model quality and performance qualification remain pending. It adds no default dependency
-or runtime selection. Its fixed native trial includes128-row and129-row
+or runtime selection. Its fixed native trial includes 128-row and 129-row
 continuations split after row65; both completed in the historical Source36
 component run, without establishing an accepted error bound.
 
@@ -3464,7 +3464,7 @@ actual CUDA header-bound gate remain pending.
 An explicit private [canonical row sampling scratch trial](row-sampling-scratch.md)
 reuses a cold aligned FP32 score row and writes standard Torch top-k/ID/LSE
 outputs into the existing candidate packet. Default sampling and all codec
-status/readback checks remain unchanged. The focused193-control CPU gate and
+status/readback checks remain unchanged. The focused 193-control CPU gate and
 13 Source28 SM70 packet/map/changed-input graph cases pass; actual eight-rank
 collectives, model quality and matched performance qualification remain pending.
 
@@ -3580,7 +3580,7 @@ The unique-history graph
 candidate captures expert, linear and HC GPU pieces around live attention,
 recurrent-state and PLE handoffs. The frozen source15 TensorFold reference
 passed bounded MTP4 serving with a paid graph catalog, all 24 full-context
-windows admitted, and exact64-token serial/MTP agreement. Full 1Cat model
+windows admitted, and exact 64-token serial/MTP agreement. Full 1Cat model
 quality and matched performance qualification remain pending. The frozen repaired image
 passed 679 installed CPU tests plus 11 subtests and 163 actual V100 component tests,
 including 37 raw-IQ2 and 12 Q8-slot cases. Later prefill-selection changes retain

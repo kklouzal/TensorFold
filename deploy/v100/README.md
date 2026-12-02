@@ -1209,7 +1209,7 @@ benchmark server arguments, as in the maintained full-context Bash recipe above.
 The Compose helper is a read-only deployment-config bind, not an application,
 header or SDK overlay. Never append conflicting ceiling flags afterward.
 
-Native attention scratch is capped at its qualified8192-token dispatch range,
+Native attention scratch is capped at its qualified 8192-token dispatch range,
 while KV remains allocated at the full context limit. Longer queries retain
 original Torch attention. Targeted large-cache/refusal/replay and fallback
 allocation controls passed. Actual full-service allocations and short-prompt
@@ -1218,9 +1218,9 @@ timing are recorded in the C22/Q4 sections below.
 ## Measured full-window host configuration (C22)
 
 The context-first candidate on this eight-V100 host uses stock MTP depth3,
-confidence 0, INT8 KV and three complete262144-token windows. All eight ranks
-materialized three262148-slot target/MTP caches (8833339008 owned cache bytes
-per rank). The R12 concurrent graph workload retained653821400bytes within
+confidence 0, INT8 KV and three complete 262144-token windows. All eight ranks
+materialized three 262148-slot target/MTP caches (8833339008 owned cache bytes
+per rank). The R12 concurrent graph workload retained 653821400 bytes within
 692445232 bytes of graph room, with no context or reserve reduction.
 
 After building the pinned image and setting existing model/cache variables (this
@@ -1244,9 +1244,9 @@ admission, native profile pins and rank agreement remain authoritative; these
 counts are specific to this checkpoint/host/configuration. Full-window cache
 allocation is not a full262K generation or numerical-quality benchmark.
 
-For the same128-input/512-output quiet greedy screen, MTP D3 measured
-52.86/53.29/58.93decode tokens/s; DSpark D3 measured 50.41/53.92/54.67.
-MTP retained127prompt tokens on its final repeated prompt; DSpark's two-slot
+For the same 128-input/512-output quiet greedy screen, MTP D3 measured
+52.86/53.29/58.93 decode tokens/s; DSpark D3 measured 50.41/53.92/54.67.
+MTP retained 127 prompt tokens on its final repeated prompt; DSpark's two-slot
 configuration evicted that prefix. These are configuration screens, not an
 isolated-method causal gain or a statistical equivalence claim.100single-request
 decode tokens/s remains unmet. All final full-window API cases and plain service restoration/verification
@@ -1254,10 +1254,10 @@ passed; the [validation record](../../docs/v100-flashnext-validation.md)
 tracks their final status.
 
 At that checkpoint the plain shipping service was healthy on port 8000 with three
-equal 262,144-token windows. Its128-input/512-output quiet decode measured 54.04/54.42/59.78tokens/s;
+equal 262,144-token windows. Its 128-input/512-output quiet decode measured 54.04/54.42/59.78 tokens/s;
 all complete benchmark outputs and three simultaneous responses matched the
 qualified candidate. Existing C3 remains stopped for rollback. The finite
-closeouts are complete; 100single-request tokens/s remains unmet.
+closeouts are complete; 100 single-request tokens/s remains unmet.
 
 ## RotorQuant Q4 validation
 
@@ -1267,7 +1267,7 @@ The descriptor and codec identity are unchanged from the existing fork format.
 The V100 implementation uses FP16 working Q/K/V operands with FP32 reductions
 and inverse value rotation; it does not invoke Triton or reinterpret INT4 bytes.
 Native/same-format live checks and actual four-window allocations passed;
-full714quantization comparisons and quiet throughput are reported below.
+full 714 quantization comparisons and quiet throughput are reported below.
 The result is not INT8 quality equivalence.
 
 ### Q4 configuration and acceptance
@@ -1287,7 +1287,7 @@ export TF_DRAFTS=3 TF_DRAFT_CONFIDENCE=0
 docker compose -f deploy/v100/compose.yaml up -d
 ```
 
-Each rank materialized four262148-slot caches (context plus speculation),
+Each rank materialized four 262148-slot caches (context plus speculation),
 8069964032 owned bytes, with4GiBdevice floor and2GiBworkspace preserved.
 Use `TF_KV_DTYPE=rotorquant-signed64-norm4` for the existing norm-preserving
 variant. Both formats force cold preparation in serial and concurrent serving
@@ -1295,8 +1295,8 @@ until prompt-prefix reuse meets same-format identity checks. Request-local KV
 caching, MTP, cache precision, copy/resize and mixed-side interfaces remain.
 Repeated prompts therefore have cold TTFT rather than the INT8 prefix-hit cost.
 
-Signed128 Q4 passed21serial/draft pairs, 4 concurrent replies,SSE,cancellation and
-recovery. Short128-input/512-output greedy decode measured 51.2476/50.2409/
+Signed128 Q4 passed 21 serial/draft pairs, 4 concurrent replies,SSE,cancellation and
+recovery. Short 128-input/512-output greedy decode measured 51.2476/50.2409/
 50.2750 tokens/s, with coldprefill1.6512/1.6418/1.6255s. These are descriptive
 configuration screens; format/output/cache state differs from the INT8 screen,
 so no isolated speed gain/equivalence or global optimum is claimed.
@@ -1328,11 +1328,11 @@ A `/verification/tests` invocation alone lacks the tool-source fixtures; do not
 repair installed code to compensate. Build from canonical source and preserve
 the source/image identities reported by the quality and live tools.
 
-Q4 DSpark was also checked through real requests. Three full262140windows
+Q4 DSpark was also checked through real requests. Three full 262140windows
 left too little graph room for the longer corpus and the cohort was retired.
 The bounded compatible configuration uses3equal245713-token windows with
 1GiBgraph allowance, preservingtheexisting4GiBfloor/2GiBworkspace, and passed
-all27serial/draft/concurrent/SSE/cancel/recovery checks. It is not a claim of
+all 27 serial/draft/concurrent/SSE/cancel/recovery checks. It is not a claim of
 three simultaneous full262KDSpark workloads or of better output quality.
 
 ## NUMA-local indexer archive

@@ -14,7 +14,7 @@ retirement; this is the existing serialized current-stream contract, not a
 concurrent-stream backend. Each queued row's reads/copies precede reuse on the
 same stream. Unsupported storage/map/autograd/layout states reject explicitly.
 
-The original FP32 score row is copied into a retained512-byte-aligned row with
+The original FP32 score row is copied into a retained 512-byte-aligned row with
 the same compact 1×width stride. `torch.topk(sorted=False)` writes values into
 compact packet-row views and indices into retained int64 storage. Original ID
 addition/index selection uses retained int64 output, then converts directly
@@ -33,7 +33,7 @@ is added. Torch's internal top-k/logsumexp workspace and temporary allocations
 remain uncontrolled, so this is not an allocation-free claim.
 
 The unchanged original `forward.candidates` path is the packet oracle. The
-focused193-control CPU gate passes on the protected SDK, including complete
+focused 193-control CPU gate passes on the protected SDK, including complete
 packet bits and candidate/receive mutation-version deltas. A separate installed
 Source28 SM70 component gate passed all 13 complete-bit, mapped-ID and
 changed-input graph cases with protected application/SDK provenance and NUMA0

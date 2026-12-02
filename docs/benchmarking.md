@@ -1456,7 +1456,7 @@ python3 tools/v100_onecat_campaign.py model \
   --diagnostic-commit-events EVENT_CREDIT --diagnostic-graph-attempts
 ```
 
-Use the existing complete1024-input/128-output C1/C8 plan. The campaign derives
+Use the existing complete 1024-input/128-output C1/C8 plan. The campaign derives
 one C1 warmup and one complete C1/C8 cohort without changing their exact work.
 Graph mode requires the finite benchmark plan and rejects smoke-only/profiling
 or NVTX combinations. The private supervisor/worker receives
@@ -1466,7 +1466,7 @@ Ordinary serving, graph defaults and absent-observer dispatch remain unchanged.
 Each rank preallocates signed integer rows and bounded replay-binding slots.
 The admitted event credit also bounds retained graph proxies; insufficient
 binding credit fails before installation. Declared binding slots use the shared
-versioned172-byte credit, derived from verified host CPython 3.14 (172 bytes) and
+versioned 172-byte credit, derived from verified host CPython 3.14 (172 bytes) and
 SDK CPython 3.12 (164 bytes) footprints. Each runtime must fit within that credit
 before retained allocation; its measured footprint is recorded separately.
 Host/worker declared resource specifications remain exactly equal. Host grant computation includes those

@@ -16,12 +16,12 @@ passed both fixed teacher suites independently. No threshold changed:
 | Original | 325 | 0 | 1 | 1 |
 | Broader | 389 | 0.0000254873671 | 1.00004296853 | 1 |
 
-The combined714-step mean KL was 0.0000138859745 and perplexity ratio 1.00002340980.
-All691tokens outside the three long retrieval cases matched distributions
-exactly. Those three approximately6400-token cases have nonzero distribution
+The combined 714-step mean KL was 0.0000138859745 and perplexity ratio 1.00002340980.
+All 691 tokens outside the three long retrieval cases matched distributions
+exactly. Those three approximately 6400-token cases have nonzero distribution
 variation: mean KL0.0004504/0.0002729/0.0005897, with full top-1 agreement.
 The fixed broader-suite aggregate gates passed. Actual native attention counters
-were positive in each long case (84/84/72calls, maximum context 6443/6444/6441).
+were positive in each long case (84/84/72 calls, maximum context 6443/6444/6441).
 
 The authority uses original family/attention/reference-bank arithmetic with
 common prepared-linear/router mechanical paths previously proven byte exact.
@@ -42,15 +42,15 @@ retired experimental sources remain archived. No tolerance was widened.
 `reference` remains the general default. The optimized profile requires the
 pinned runtime and TP8 Flash Next geometry, agrees its identity before payload
 loading and prepares ownership before States/graphs. Native attention is limited
-to real first-query ends 65–8192, localH3/KV1/D256 and at most24rows per State.
+to real first-query ends 65–8192, localH3/KV1/D256 and at most 24rows per State.
 Unsupported frames decline graph binding and use original per-query Torch math.
 KV capacity remains the ordinary admitted limit. The C22 capacity patch caps
 native scratch at 8192 without changing CUDA arithmetic; 25CPU/7GPU controls
-passed with an actual262144-token KV owner and original per-query oracles.
+passed with an actual 262144-token KV owner and original per-query oracles.
 The conservative original-Torch fallback bound is 1.25GiB, below the unchanged
 2GiB serving workspace. Full-service allocation and performance remain pending.
 
-The actual hybrid expert-parallel run completed all714teacher steps and failed:
+The actual hybrid expert-parallel run completed all 714 teacher steps and failed:
 baseline 325 meanKL0.000204397147; broader 389 meanKL0.001012661232, perplexity
 ratio 1.003518535 and top-1 agreement 0.984575835. It remains unselected; no
 throughput result is claimed.
@@ -76,12 +76,12 @@ compatibility cases. The final revision repairs eight incomplete CPU fixtures;
 its runtime bytes are unchanged. All fixture assertions were preserved.
 
 Actual TP8/DSpark depth3/int8/parallel6/context8192/full-windows6 serving passed
-all9serial/drafted128-token pairs and12baseline cases, with exact IDs/messages.
-All six simultaneous registered128-token R24 replies matched the serial answer.
+all 9 serial/drafted128-token pairs and 12 baseline cases, with exact IDs/messages.
+All six simultaneous registered 128-token R24 replies matched the serial answer.
 Full SSE, cancellation cleanup and cached 127 prefix recovery passed. Actual
-R24 replay 51/capture96 entries were observed; retained graph owner877093376bytes
-fit the8327917052-byte allowance. Proposal330calls/readbacks and context61frames/
-readbacks agreed. All eight ranks reported six materialized8196-slot caches
+R24 replay 51/capture96 entries were observed; retained graph owner877093376 bytes
+fit the 8327917052-byte allowance. Proposal 330 calls/readbacks and context 61 frames/
+readbacks agreed. All eight ranks reported six materialized 8196-slot caches
 (context 8192 plus speculation reserve),635747328 owned cache bytes per rank.
 These are bounded serving checks, not throughput or full-window quality claims.
 
@@ -93,7 +93,7 @@ full window before publishing a healthy slot. Ordinary `/stats.capacity_plan`
 reports the admitted policy and startup allocation receipts for all TP ranks.
 
 With the exact capped attention byte helper, plans fit DSpark2×262140 with
-1464294436 bytes of graph room, or stock MTP3×262144 with692445232bytes.
+1464294436 bytes of graph room, or stock MTP3×262144 with 692445232 bytes.
 Actual startup and full-window MTP serving acceptance are recorded below;
 no262K generation/quality workload was run.
 
@@ -103,7 +103,7 @@ All runs use installed C22 image `ea40a2b74843614fbc49e790087ad83e0998d21384b6b7
 TP8 on eight V100-SXM2-32GB/200W, INT8 K/V, confidence 0, the pinned target/drafter
 and explicit optimized profile. Every selected full window was physically
 materialized on every rank. Quiet single-client screen:128prompt tokens,
-three512-token greedy replies, thinking disabled, no profiler or other GPU job.
+three 512-token greedy replies, thinking disabled, no profiler or other GPU job.
 
 | Method/depth | Equal windows × context | Three decode tokens/s |
 | --- | --- | --- |
@@ -113,8 +113,8 @@ three512-token greedy replies, thinking disabled, no profiler or other GPU job.
 | Stock MTP2 | 3 ×262144 | 51.1568 /50.4731 /53.3553 |
 | Stock MTP3 (selected) | 3 ×262144 | 52.8635 /53.2930 /58.9348 |
 
-All four complete choices/ID sequences, including the initial128-output prime,
-matched across these C22 runs. MTP had cached127tokens for its final repeated
+All four complete choices/ID sequences, including the initial 128-output prime,
+matched across these C22 runs. MTP had cached 127 tokens for its final repeated
 prompt; DSpark's two-slot runs evicted that prefix and were cold. This is best
 measured configuration selection, not an isolated-method causal gain or a
 randomized small-effect significance claim. DSpark depth3 beat2/7 on all three
@@ -123,19 +123,19 @@ in the maintained codebase. Earlier C20 first three benchmark outputs differ
 from C22 (first differences 46/125/429); C20 target arithmetic failed the broader
 quality gate and is not a matching-quality authority. Its final repeat matched.
 
-MTP3 cold128-token prefill was 2.4306/2.5245/2.5710s (52.66/50.70/49.79tokens/s).
+MTP3 cold128-token prefill was 2.4306/2.5245/2.5710s (52.66/50.70/49.79 tokens/s).
 The cached 127 repeat prefilled in 0.1691s, TTFT0.1720s. DSpark3 cold128-token
-prefill on512-output replies was 2.1798/2.0499/2.1492s (58.72/62.44/59.56tokens/s).
+prefill on512-output replies was 2.1798/2.0499/2.1492s (58.72/62.44/59.56 tokens/s).
 Configured maximum context is not actual prompt length in these measurements.
 100single-request decode tokens/s remains unmet.
 
-Actual MTP3/all8rank startup allocated three262148-slot caches each
+Actual MTP3/all8rank startup allocated three 262148-slot caches each
 (262144 context plus speculation reserve),8833339008 owned cache bytes/rank.
-Full-context reservation acceptance passed: all three simultaneous128-token
+Full-context reservation acceptance passed: all three simultaneous 128-token
 replies matched the serial reference completely; fullSSE, cancellation cleanup
-and healthy cached127prefix recovery passed. Fresh 9/9serial/drafted128-token
-pairs and 12/12baseline cases matched IDs/messages. ActualR12 replay 52 and
-exactR12capture96 were observed. Common graph ownership653821400bytes fit
+and healthy cached 127 prefix recovery passed. Fresh 9/9 serial/drafted128-token
+pairs and 12/12 baseline cases matched IDs/messages. ActualR12 replay 52 and
+exactR12capture96 were observed. Common graph ownership 653821400 bytes fit
 692445232 bytes (13 verify/24MTPkeys), with no refusal or reserve/context change.
 The authoritative full-window functional summary is
 `task-artifacts/v100-optimize/candidate22-final-mtp-d3-functional/summary.json`
@@ -143,7 +143,7 @@ The authoritative full-window functional summary is
 
 The DSparkD7 full-window sampled reason 19 serial/draft pair also matched all 128
 IDs/messages, bothcold0, accepted 92/245; it matched the short-window D3 reference.
-Full DSpark2-window startup owned6777995264cache bytes/rank. The six-slot8192
+Full DSpark2-window startup owned 6777995264 cache bytes/rank. The six-slot8192
 DSpark functional suite above establishes concurrent serving; no complete262K
 prompt or two simultaneous262K workloads were generated for DSpark.
 
@@ -160,18 +160,18 @@ Ordinary Compose project `tensorfold-closeouts` runs healthy container
 `1443fc46f8df311d72024b8444b97840302064b24ce18a2005fa9aa0745a2b8e`
 comes from shipping archive
 `174c6bcd216e19652b18529bca932577d785d09b915e5509a71c0dd4dbca8eb7`.
-Its607installed runtime hashes match C22; only documentation changed from the
+Its 607 installed runtime hashes match C22; only documentation changed from the
 qualified image. The normal `tools/launch_cuda_tp.py` starts all eight ranks.
 No private experiment observer, startup wrapper or runtime patch is installed.
 Read-only model mounts, external bind, alias and cache volume were preserved.
 
 Plain service configuration: MTPdepth3/confidence0, INT8K/INT8V, context 262144,
-parallel 3/full-windows3. Ordinary `/stats` confirmed all8rank full allocations.
-Three simultaneous128-token replies matched the qualified serial IDs/messages
+parallel 3/full-windows3. Ordinary `/stats` confirmed all 8rank full allocations.
+Three simultaneous 128-token replies matched the qualified serial IDs/messages
 completely. All four benchmark outputs also matched the private C22 authority.
-Quiet single-client128-input/512-output decode was 54.0358/54.4202/59.7780tokens/s;
-cold128-token prefill 2.1836/2.1994/2.1978s (58.62/58.20/58.24tokens/s).
-The127-token cached repeat prefilled in 0.1365s, TTFT0.1393s. These shipping
+Quiet single-client128-input/512-output decode was 54.0358/54.4202/59.7780 tokens/s;
+cold128-token prefill 2.1836/2.1994/2.1978s (58.62/58.20/58.24 tokens/s).
+The 127-token cached repeat prefilled in 0.1365s, TTFT0.1393s. These shipping
 measurements are recorded independently from private-observer screens and
 are not a causal estimate of observer removal. No other GPU job was active.
 
@@ -857,7 +857,7 @@ Both runs used the actual pinned DSpark checkpoint
 `fb41acdeaeaa6e434099edc2cb04ad40e0e052ec168b6509cfd858d186f2c67a`.
 TP8, six scheduler slots, int8 KV, context 237598, depth3, confidence 0, full
 248320-token target head, single client and 200W limits were unchanged. The
-resident drafter used334864388bytes/rank. Stock MTP was absent in these runs.
+resident drafter used 334864388 bytes/rank. Stock MTP was absent in these runs.
 
 | Candidate | Installed image SHA256 | 512-token decode tokens/s |
 | --- | --- | --- |
@@ -867,25 +867,25 @@ resident drafter used334864388bytes/rank. Stock MTP was absent in these runs.
 All 9 serial/draft and 12 baseline live cases passed on both images. All four
 benchmark response choices (including complete token IDs/messages) matched C16
 and each other. Accepted/drafted counts remained 294/649,303/624,296/645 on the
-three512-token requests. Actual C19 bound graph hits were 215,206,214; MTP graph
-keys were 0. DSpark proposal/commit counters showed0errors. These few timing
+three 512-token requests. Actual C19 bound graph hits were 215,206,214; MTP graph
+keys were 0. DSpark proposal/commit counters showed 0 errors. These few timing
 requests demonstrate a large graph-path gain, not a confidence interval for small
-gains. C19 cold128-token prefill took 1.9364–2.0045s; the cached127-token case
+gains. C19 cold128-token prefill took 1.9364–2.0045s; the cached 127-token case
 took.1334s with.1366s TTFT. Installed C19 checks passed1943CPU tests (2 skips,
 7 subtests) and14GPU tests. Startup capture used an exclusive allocator window.
 
-The C18 Nsight12-round window emitted32tokens:122.7935ms wall, 51.1712ms GPU
+The C18 Nsight12-round window emitted 32 tokens:122.7935ms wall, 51.1712ms GPU
 union and 71.6223ms without GPU work. CPU ranges were nested and included
-waiting: DSpark draft 355.665ms, hidden 232.845ms, context 91.751ms across12rounds.
+waiting: DSpark draft 355.665ms, hidden 232.845ms, context 91.751ms across 12 rounds.
 These profile figures include observer overhead and are separate from quiet API
-measurements. C19 Nsight also completed the same12-round/32-emission window: mean 76.2837ms
+measurements. C19 Nsight also completed the same 12-round/32-emission window: mean 76.2837ms
 wall, 53.1744ms GPU union and 23.1093ms without GPU work, with actual target replay
 hits. Context CPU ranges include backpressure from target graphs; their duration
 is not wholly removable compute. Proposal-owner/full-checkpoint graph validation
 remains pending.
 
 Neither candidate includes the expert or native-attention arithmetic repair.
-The broader389-step C16 numerical failure therefore remains a promotion blocker.
+The broader 389-step C16 numerical failure therefore remains a promotion blocker.
 A separate repaired-expert81-step full-model case matched the original reference
 exactly (KL/NLL0, perplexity ratio 1, all top1), using original attention and
 shared Dense math. Full 325/389-step repaired-backend gates are still pending.
@@ -900,17 +900,17 @@ keeps the C19 target arithmetic and adds full-block greedy/confidence0 proposal
 graphs in the same admitted RoundGraphs pool. Each proposal performs one final
 status/token readback. Stochastic requests, partial final blocks, confidence
 stopping and unavailable keys retain the eager provider. Exact installed source
-comparison covered602runtime files. Final CPU checks passed2094tests (2 skips,
+comparison covered 602 runtime files. Final CPU checks passed 2094 tests (2 skips,
 14 subtests); unchanged runtime bytes passed19GPU tests and171CLI tests
 (80 subtests). Earlier assembly/import/fixture failures are retained in evidence.
 
-The same live 9+12gates passed. Three quiet512-token requests measured
+The same live 9+12gates passed. Three quiet 512-token requests measured
 **58.1184 / 60.7408 / 59.9322 decode tokens/s**, versusC19's43.1573/45.1948/44.2696.
 All four benchmark complete token IDs and response choices matchedC16/C18/C19.
 Accepted/drafted counts stayed 294/649,303/624,296/645. Actual proposal graph
 hits/calls/readbacks were 216/208/215, with zero errors; target hits 215/206/214.
 Cold prefill took 2.0034/2.0078s and cached prefill.1324s (TTFT.1356s).
-This remains experimental: C16's broader389-step numerical failure is unresolved
+This remains experimental: C16's broader 389-step numerical failure is unresolved
 in this image. The native expert/attention repair and normal optimized-provider
 selection are separate pending qualification.
 
@@ -926,7 +926,7 @@ graph flag are still unpromoted. Compose accepts `TF_DRAFT_METHOD`,
 The registered C16/C17 comparison used TP4 on both NVLink cliques, context 4096,
 two slots, int8 KV, depth3/confidence0, default pruned draft head, socket CPU
 affinity and unchanged200W/reserves. Both primary admitted1GiB-prefill arms
-refused startup capture: retained216006656bytes exceeded193921024bytes of
+refused startup capture: retained 216006656 bytes exceeded 193921024 bytes of
 graph allowance. The registered original-prefill fallback reduced the startup
 estimate from 26.04 to 25.26GiB, but its C16 baseline hit the same graph-budget
 refusal. The fallback C17 peer was cancelled normally; no failure is claimed
@@ -940,7 +940,7 @@ proof of C17's lane-admission behavior remains valid.
 The SM70 implementation admits the existing `rotorquant-signed128-4` (CODEC4)
 and `rotorquant-signed64-norm4` (CODEC5) descriptors, independently on K/V.
 Raw FP16/INT8 keep their existing working policy. Q4 uses uint8 packed nibbles,
-one FP32 scale per128components, staged signed-basis rotation, FP16 reconstructed
+one FP32 scale per 128 components, staged signed-basis rotation, FP16 reconstructed
 Q/K/V operands, FP32 accumulation and FP32 inverse value rotation before final
 Half output. These are existing pinned formats, not an invented INT4 wire codec.
 Other RotorQuant/INT4 formats remain unadmitted on this provider.
@@ -948,9 +948,9 @@ Other RotorQuant/INT4 formats remain unadmitted on this provider.
 ### Component and same-format evidence
 
 Canonical installed R3 image `e82b37d8bd17d81904cdf0ac5945b40ead5f5d3e990248c865fb41c4e3e11d85`
-matched614runtime source hashes and passed2983CPU cases (2 skips, 41 subtests).
-Native cohorts passed59codec/copy, 177fused-prep/legacy, 653 attention/legacy/capacity,
-and8full-forward fallback GPU cases. All16ordered raw/INT8/CODEC4/CODEC5 pairs
+matched 614 runtime source hashes and passed2983CPU cases (2 skips, 41 subtests).
+Native cohorts passed 59codec/copy, 177 fused-prep/legacy, 653 attention/legacy/capacity,
+and 8 full-forward fallback GPU cases. All 16 ordered raw/INT8/CODEC4/CODEC5 pairs
 have component coverage. Encoder comparisons use existing analytic index/scale
 rounding envelopes; rotation, decode and stored-basis attention use exact output
 oracles. No tolerance was widened. Original prep kernel/launcher/binding stayed
@@ -965,16 +965,16 @@ service profiles and the real-query-end65 native qualification. Reproducer,
 strict assertions and full failure logs remain; no whole-legacy-suite pass is
 claimed. Applicable new Q4 actual-model/profile gates are reported separately.
 
-Native attention retains localH3/KV1/D256, at most24rows per State, and real
+Native attention retains localH3/KV1/D256, at most 24rows per State, and real
 query ends 65–8192. Other frames retain their selected codec through the original
 per-query Torch path and bounded working decode. Component/native cache capacity
-coverage includes a physical262144-slot owner. Full configured262K windows below
+coverage includes a physical 262144-slot owner. Full configured262K windows below
 are allocation evidence, not a complete262K prompt/quality workload.
 
 ### Fixed target-distribution comparison
 
-Both variants completed all21cases/714teacher steps and723prefill/decodeframes
-with the ordinary target-only optimized engine, context 8192, fixed2048prompt
+Both variants completed all 21 cases/714 teacher steps and 723 prefill/decodeframes
+with the ordinary target-only optimized engine, context 8192, fixed 2048 prompt
 pieces, depth0/noMTP/graphsFalse, and literal frozen input/teacher IDs. The
 reference is the original INT8 C21 authority manifest
 `9cf873c58c295c2649e9fb89a9c15a79977ec1689c41528fc52276bd3c9469d1`.
@@ -995,7 +995,7 @@ The unchanged historical thresholds KL≤0.0001/PPL≤1.001/top1≥0.995 failed 
 both formats. Quantization is an explicitly lossy configuration choice; these
 results do not establish INT8/FP16 equivalence or justify silently changing the
 user's earlier quality requirement. CODEC4 quality image384083f2... and CODEC5
-imagee82b37d8... each observed8676teacher fusedQ4preps and5376nativeQ4attention
+imagee82b37d8... each observed 8676 teacher fusedQ4preps and5376nativeQ4attention
 calls; CODEC5 setup/last fields were explicitly 5/5. Full raw per-step/per-case/
 rank/source/foundation/native-binary records remain in
 `task-artifacts/v100-rotorquant-q4/quality-q4-r2/` and `quality-norm-q4-r3/`.
@@ -1003,7 +1003,7 @@ rank/source/foundation/native-binary records remain in
 ### Prompt reuse qualification and live checks
 
 A real signed128 Q4 cold serial/cold MTP pair matched all128IDs/messages.
-Reusing the same127-token prompt suffix first changed output at 61. Four short
+Reusing the same 127-token prompt suffix first changed output at 61. Four short
 filler prompts restored cold state and exact identity. This isolates cached
 preparation, not a specific floating-point operator. The invalid warm result is
 preserved and excluded as an admissible performance reference.
@@ -1017,8 +1017,8 @@ Both profiles are covered by old-peer-refusal and actual-generate CPU controls.
 Prefix snapshots/cuts remain because their complete in-request role was not
 proved removable. The cost is cold TTFT on repeated Q4 prompts.
 
-Both Q4 variants passed28actual live checks:12original-budget plus9seeded
-serial/MTP pairs, 4 concurrent complete128-token replies, fullSSE, cancellation,
+Both Q4 variants passed 28 actual live checks:12original-budget plus 9 seeded
+serial/MTP pairs, 4 concurrent complete 128-token replies, fullSSE, cancellation,
 and recovery; all IDs/messages matched fresh SAME-format references. Every
 completed drafted reply reportedcached0 under explicit `--prefix-reuse cold`.
 Public peak in-flight count was 4, withall8rank materialization receipts. Raw
@@ -1030,7 +1030,7 @@ R4 selectedCPU initially reported3044PASS/onefixturefailure: a hand-constructed
 oldprefix-fork decoder lacked the newly owned immutable pair. The fixture was
 corrected from its actual State; 101 focused cases then passed with no assertion
 relaxation. Final canonical R5 installed-image checks passed3046CPU cases
-(2 skips, 41 subtests, 43.97s) with614runtime source hashes matching, plus 295
+(2 skips, 41 subtests, 43.97s) with 614 runtime source hashes matching, plus 295
 source-relative tool/deployment/permission/probe cases (4.07s). All affected
 Python files and the named pre-push Ruff checks passed.
 New canonical source-relative quality/live tools have separate CPU/fault tests;
@@ -1042,14 +1042,14 @@ or rerunning the earlier arithmetic results.
 
 ### Capacity and quiet configuration screens
 
-All8ranks physically allocated four262148-slot caches (262144 context plus
+All 8 ranks physically allocated four 262148-slot caches (262144 context plus
 speculation),8069964032ownedcache bytes/rank, preserving4GiBdevice floor and
-2GiBworkspace. Automatic graph allowance1432787312bytes remained protected.
-Header-only canonical plans also predict DSpark three262140-token Q4 windows
-with551069852bytesgraphroom; actual DSpark compatibility checks are separate.
+2GiBworkspace. Automatic graph allowance 1432787312 bytes remained protected.
+Header-only canonical plans also predict DSpark three 262140-token Q4 windows
+with 551069852bytesgraphroom; actual DSpark compatibility checks are separate.
 
 Same pinned target/host/TP8/optimized profile, MTPdepth3/confidence0,128 prompt
-and512greedy output tokens, thinking disabled, no profiler/otherGPUjob:
+and 512 greedy output tokens, thinking disabled, no profiler/otherGPUjob:
 
 | Configuration | Full windows | Three decode tokens/s | Repeated prompt |
 | --- | --- | --- | --- |
@@ -1070,14 +1070,14 @@ assumed; the previous INT8 configuration remains the known admissible fallback.
 ### DSpark compatibility closeout
 
 The Q4/DSpark3-window262140 startup estimate fit, but the longer live corpus
-exhausted its551069852-byte shared graph allowance. All ranks retired under
+exhausted its 551069852-byte shared graph allowance. All ranks retired under
 the declared poisoned-cohort policy. The startup and failed live request/logs
 are preserved; this is not a qualified three-full-maximum DSpark service.
 
 One registered fallback used the canonical header calculation for1GiBgraphs:
-three equal245713-token windows, unchanged4GiBfloor/2GiBworkspace. All8ranks
-materialized the caches (7123834176 bytes/rank), with1073769276graphbytes.
-All27same-format checks passed:21serial/DSpark pairs, 3 concurrent replies,
+three equal 245713-token windows, unchanged4GiBfloor/2GiBworkspace. All 8 ranks
+materialized the caches (7123834176 bytes/rank), with 1073769276graphbytes.
+All 27 same-format checks passed:21serial/DSpark pairs, 3 concurrent replies,
 SSE,cancellation and recovery, withcached0. This establishes actualDSpark
-compatibility for that configuration. MTP's four262144windows remain separate.
+compatibility for that configuration. MTP's four 262144windows remain separate.
 No further layout/depth/memory experiment was opened.
