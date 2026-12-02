@@ -281,15 +281,8 @@ def tree_forward(w: Weights, tokens: torch.Tensor, parents: Sequence[int], st: S
         x, h, xs = glue.add_rmsnorm(x, pending, layer.input_norm, c.eps)
         if layer.linear:
             gdn = layer.gdn
-            if gdn.zba is not None:
-                qkv, zba = _mm_group(h, [gdn.qkv, gdn.zba], xs)
-                vd = c.v_heads * c.dv
-                z = zba[:, :vd].contiguous().reshape(W, c.v_heads, c.dv)
-                b = zba[:, vd:vd + c.v_heads].contiguous()
-                a = zba[:, vd + c.v_heads:].contiguous()
-            else:
-                qkv, z, b, a = _mm_group(h, [gdn.qkv, gdn.z, gdn.b, gdn.a], xs)
-                z = z.reshape(W, c.v_heads, c.dv)
+            qkv, z, b, a = _mm_group(h, [gdn.qkv, gdn.z, gdn.b, gdn.a], xs)
+            z = z.reshape(W, c.v_heads, c.dv)
             q, k, v, g, beta = glue.gdn_pre(qkv, st.conv[i], gdn.conv, windows, a, b,
                                               gdn.A_log, gdn.dt_bias, kh=c.k_heads,
                                               vh=c.v_heads, dk=c.dk)
@@ -299,14 +292,8 @@ def tree_forward(w: Weights, tokens: torch.Tensor, parents: Sequence[int], st: S
             record.append(GDNRecord(q, k, v, g, beta, qkv))
         else:
             attn = layer.attn
-            if attn.kv is not None:
-                qg, kv = _mm_group(h, [attn.q, attn.kv], xs)
-                kd = c.kv_heads * c.head_dim
-                key = kv[:, :kd].contiguous()
-                value = kv[:, kd:].contiguous().reshape(W, c.kv_heads, c.head_dim)
-            else:
-                qg, key, value = _mm_group(h, [attn.q, attn.k, attn.v], xs)
-                value = value.reshape(W, c.kv_heads, c.head_dim)
+            qg, key, value = _mm_group(h, [attn.q, attn.k, attn.v], xs)
+            value = value.reshape(W, c.kv_heads, c.head_dim)
             q, key = glue.attn_prep(qg, key, attn.q_norm, attn.k_norm, pos,
                                     w.inv_freq, c.eps, heads=c.heads, kv_heads=c.kv_heads,
                                     head_dim=c.head_dim, amplitude=c.rope_scale)
@@ -389,15 +376,8 @@ def multi_tree_forward(w: Weights, streams: Sequence[tuple[Sequence[int], Sequen
         x, h, xs = glue.add_rmsnorm(x, pending, layer.input_norm, c.eps)
         if layer.linear:
             gdn = layer.gdn
-            if gdn.zba is not None:
-                qkv, zba = _mm_group(h, [gdn.qkv, gdn.zba], xs)
-                vd = c.v_heads * c.dv
-                z = zba[:, :vd].contiguous().reshape(W, c.v_heads, c.dv)
-                b = zba[:, vd:vd + c.v_heads].contiguous()
-                a = zba[:, vd + c.v_heads:].contiguous()
-            else:
-                qkv, z, b, a = _mm_group(h, [gdn.qkv, gdn.z, gdn.b, gdn.a], xs)
-                z = z.reshape(W, c.v_heads, c.dv)
+            qkv, z, b, a = _mm_group(h, [gdn.qkv, gdn.z, gdn.b, gdn.a], xs)
+            z = z.reshape(W, c.v_heads, c.dv)
             conv = states[0].conv[i] if S == 1 else torch.cat([st.conv[i] for st in states])
             q, k, v, g, beta = glue.gdn_pre(qkv, conv, gdn.conv, windows_t, a, b, gdn.A_log, gdn.dt_bias,
                                             kh=c.k_heads, vh=c.v_heads, dk=c.dk, stream_ids=sid_t, nkeep=keep)
@@ -407,14 +387,8 @@ def multi_tree_forward(w: Weights, streams: Sequence[tuple[Sequence[int], Sequen
             record.append(GDNRecord(q, k, v, g, beta, qkv))
         else:
             attn = layer.attn
-            if attn.kv is not None:
-                qg, kv = _mm_group(h, [attn.q, attn.kv], xs)
-                kd = c.kv_heads * c.head_dim
-                key = kv[:, :kd].contiguous()
-                value = kv[:, kd:].contiguous().reshape(W, c.kv_heads, c.head_dim)
-            else:
-                qg, key, value = _mm_group(h, [attn.q, attn.k, attn.v], xs)
-                value = value.reshape(W, c.kv_heads, c.head_dim)
+            qg, key, value = _mm_group(h, [attn.q, attn.k, attn.v], xs)
+            value = value.reshape(W, c.kv_heads, c.head_dim)
             q, key = glue.attn_prep(qg, key, attn.q_norm, attn.k_norm, pos,
                                     w.inv_freq, c.eps, heads=c.heads, kv_heads=c.kv_heads,
                                     head_dim=c.head_dim, amplitude=c.rope_scale)

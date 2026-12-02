@@ -10,7 +10,7 @@ import numpy as np
 from tensorfold.engine.exact_sampling import Sampling, uniform_rows
 
 # the Metal engine's values; the target's keyed Gumbel noise is known ahead, so ``noise`` weighs it into draft scores
-POLICY = {"edge": 0.6, "noise": 0.7, "scale": 1.5, "branch": 4, "nucleus": False}
+POLICY = {"edge": 0.6, "noise": 0.7, "scale": 1.5, "branch": 4}
 HOT_SPANS = ((0, 98304), (248032, 248320))
 COPY_MIN_MATCH = 8  # CopyIndex requires this many matched AND continued tokens before proposing.
 
@@ -97,13 +97,6 @@ def best_first(cands: np.ndarray, unary: np.ndarray, projected: np.ndarray,
                                         paths[parent] if parent >= 0 else ())[0].astype(np.float64)
         values = values / temp
         if noise is not None:
-            if POLICY["nucleus"] and sampling.top_p < 1:
-                probs = np.exp(values - values.max())
-                probs /= probs.sum()
-                order = np.argsort(-probs)
-                keep = int(np.searchsorted(np.cumsum(probs[order]), sampling.top_p)) + 1
-                values = np.full_like(values, -np.inf)
-                values[order[:keep]] = ((unary[depth] + POLICY["edge"] * edge) / temp)[order[:keep]]
             values = values + POLICY["noise"] * noise[depth]
         values = values / POLICY["scale"]
         values -= values.max()

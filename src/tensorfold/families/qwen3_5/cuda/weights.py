@@ -33,9 +33,6 @@ class QLinear:
             return int(self.weight.shape[1])
         return int(self.weight.shape[1]) * 64 if self.layout == "tiled" else int(self.scales.shape[1]) * self.gs
 
-    def nbytes(self) -> int:
-        return sum(t.numel() * t.element_size() for t in (self.weight, self.scales, self.biases) if t is not None)
-
     @cached_property
     def fast(self) -> bool:
         return (self.bits, self.gs) == (4, 64) and self.layout != "dense" and all(
@@ -88,11 +85,6 @@ class Exl3:
     @property
     def k(self) -> int:
         return int(self.layer.k)
-
-    def nbytes(self) -> int:
-        lin = self.layer
-        parts = [lin.words, lin.suh, lin.svh, lin.counters] + ([lin.bias] if lin.bias is not None else [])
-        return sum(t.numel() * t.element_size() for t in parts)
 
     def __call__(self, x: torch.Tensor) -> torch.Tensor:
         if x.shape[0] <= 128:
@@ -294,7 +286,6 @@ class GDN:
     A_log: torch.Tensor       # (Hv,) fp32
     dt_bias: torch.Tensor     # (Hv,) fp32
     norm: torch.Tensor        # (Dv,) bf16
-    zba: QLinear | None = None  # [z | b | a] stacked into one projection (``qmm_fast.stack``)
 
 
 @dataclass
@@ -305,7 +296,6 @@ class Attention:
     o: QLinear
     q_norm: torch.Tensor      # (head_dim,) bf16
     k_norm: torch.Tensor
-    kv: QLinear | None = None   # [k | v] stacked
 
 
 @dataclass
@@ -388,15 +378,6 @@ class Weights:
             elif any(not q.fast for q in modules):
                 return False
         return True
-
-    def nbytes(self) -> int:
-        total = self.embed.nbytes() + self.head.nbytes()
-        for layer in self.layers:
-            mods = [m for m in (layer.gate, layer.up, layer.down) if m is not None]
-            mods += [layer.gdn.qkv, layer.gdn.z, layer.gdn.b, layer.gdn.a, layer.gdn.out] if layer.gdn else []
-            mods += [layer.attn.q, layer.attn.k, layer.attn.v, layer.attn.o] if layer.attn else []
-            total += sum(m.nbytes() for m in mods)
-        return total
 
 
 class _Tensors:

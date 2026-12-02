@@ -48,8 +48,6 @@ def _dconv_kernel(X, DYN, BASE, RES, OUT, SEG, D: tl.constexpr, G: tl.constexpr,
     tl.store(OUT + row * D + c, y, mask=ok)
 
 
-
-
 def _dconv(x: torch.Tensor, dyn: torch.Tensor, base: torch.Tensor, branch: int, group_size: int,
            residual: torch.Tensor | None = None, seg: int | None = None) -> torch.Tensor:
     rows, d = x.shape

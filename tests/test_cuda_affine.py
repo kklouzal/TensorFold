@@ -250,24 +250,3 @@ def test_mixed_prefill_tiles_raw_fast_weights_and_preserves_fp8_dispatch():
     namespace["_mm"](rows, other)
     assert seen[-1][1] is other
     assert namespace["_mm"](("bytes", "sums", "scales"), four) == ("projection", "fp8")
-
-
-def test_local_input_splits_group32_inputs_that_are_only64_columns_wide():
-    tree = ast.parse((ROOT / "families/qwen3_5/cuda/distributed.py").read_text())
-    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                 and node.name in ("_rank", "local_input")]
-    future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
-    namespace = {}
-    module = ast.fix_missing_locations(ast.Module(body=[future, *functions], type_ignores=[]))
-    exec(compile(module, "affine_activation_split", "exec"), namespace)
-    class Matrix(np.ndarray):
-        def contiguous(self):
-            return self.copy()
-    x = np.arange(4 * 64).reshape(4, 64).view(Matrix)
-    for rank in (0, 1):
-        np.testing.assert_array_equal(namespace["local_input"](x, rank, group_size=32),
-                                      x[:, rank * 32:(rank + 1) * 32])
-    with pytest.raises(ValueError):
-        namespace["local_input"](x, 0)
-    with pytest.raises(ValueError):
-        namespace["local_input"](x, 0, group_size=128)

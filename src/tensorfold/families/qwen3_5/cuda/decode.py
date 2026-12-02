@@ -89,10 +89,6 @@ class DecodeResult:
     rounds: int
     drafted_rows: int
     accepted_drafts: int
-    draft_seconds: float = 0.0
-    verify_seconds: float = 0.0
-    sample_seconds: float = 0.0
-    commit_seconds: float = 0.0
     widths: list[int] = field(default_factory=list)
 
     @property
@@ -275,7 +271,6 @@ def draft_decode(w: Weights, st: State, prompt: Sequence[int], pending: int,
     copy_rows = next_copy_rows(tree_rows, False, tree_rows, max_rows)
     stochastic = sampling is not None and sampling.temperature > 0
     logical_nodes = min(draft.trained if draft is not None else tree_rows, tree_rows) - 1 if stochastic else 0
-    stages = {"draft": 0.0, "verify": 0.0, "sample": 0.0, "commit": 0.0}
     rounds = drafted_rows = accepted_drafts = 0
     widths: list[int] = []
     start = time.perf_counter()
@@ -312,7 +307,6 @@ def draft_decode(w: Weights, st: State, prompt: Sequence[int], pending: int,
             tokens, tree_parents = window.tokens, window.parents
         torch.cuda.synchronize()
         spent = {"draft": time.perf_counter() - stage}
-        stages["draft"] += spent["draft"]
         stage = time.perf_counter()
         if runner is not None:
             logits, record, *tapped = runner.verify(tokens, tree_parents, capture_taps=draft is not None)
@@ -321,7 +315,6 @@ def draft_decode(w: Weights, st: State, prompt: Sequence[int], pending: int,
                 w, _tokens(tokens, w.norm.device), tree_parents, st, capture_taps=draft is not None)
         torch.cuda.synchronize()
         spent["verify"] = time.perf_counter() - stage
-        stages["verify"] += spent["verify"]
         stage = time.perf_counter()
         if window is not None:
             constraint.mask(logits, window)
@@ -361,7 +354,6 @@ def draft_decode(w: Weights, st: State, prompt: Sequence[int], pending: int,
         if history is not None:
             history.extend([tokens[row] for row in path[1:]] + [terminal])
         spent["sample"] = time.perf_counter() - stage
-        stages["sample"] += spent["sample"]
         if trace is not None:
             trace.append(_round_record(tokens, tree_parents, depths, path, terminal, stop,
                                        "copy" if copied else "tree", draft, spent))
@@ -374,7 +366,6 @@ def draft_decode(w: Weights, st: State, prompt: Sequence[int], pending: int,
         context.extend(tokens[row] for row in path[1:])
         context.append(terminal)
         torch.cuda.synchronize()
-        stages["commit"] += time.perf_counter() - stage
         if trace is not None:
             trace[-1]["commit_ms"] = round(1000 * (time.perf_counter() - stage), 3)
         if copied and not stochastic:        # sampled logical copy width never follows prior acceptance
@@ -385,6 +376,4 @@ def draft_decode(w: Weights, st: State, prompt: Sequence[int], pending: int,
         widths.append(len(tokens))
         if on_tokens is not None:
             stopped = bool(on_tokens([tokens[row] for row in path[1:]] + [terminal]))
-    return DecodeResult(out, time.perf_counter() - start, rounds, drafted_rows,
-                        accepted_drafts, stages["draft"], stages["verify"],
-                        stages["sample"], stages["commit"], widths)
+    return DecodeResult(out, time.perf_counter() - start, rounds, drafted_rows, accepted_drafts, widths)

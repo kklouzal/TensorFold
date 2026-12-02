@@ -225,7 +225,6 @@ def decode_tp(w: Weights, st: State, prompt: Sequence[int], pending: int, count:
     copies = CopyIndex() if allow_copy and rank == 0 else None
     tp_draft = draft is not None and getattr(draft, "world", 1) == 2
     last, length = pending, len(context)      # rank 1's view of the pending token and context length
-    stages = {"draft": 0.0, "verify": 0.0, "sample": 0.0, "commit": 0.0}
     rounds = drafted_rows = accepted = 0
     widths: list[int] = []
     dist.barrier()
@@ -240,7 +239,6 @@ def decode_tp(w: Weights, st: State, prompt: Sequence[int], pending: int, count:
     # A rank-zero-only companion is absent on its follower. Agree once before selecting per-round collectives.
     rejecting = bool(_share([int(stochastic and draft is not None)] if rank == 0 else None, rank, device)[0])
     while True:
-        stage = time.perf_counter()
         window: list[int] | None = None
         parents: list[int] = []
         chain = None
@@ -291,8 +289,6 @@ def decode_tp(w: Weights, st: State, prompt: Sequence[int], pending: int, count:
             constraint.advance(window[:1])
         masks = (kept if rank == 0 else constraint.window(window, parents)) if constraint is not None and (
             split or rank == 0) else None
-        stages["draft"] += time.perf_counter() - stage
-        stage = time.perf_counter()
         taps_wanted = draft is not None and (rank == 0 or tp_draft)
         result = tree_forward(w, _tokens(window, device), parents, st, tp=True,
                               full_logits=split or rank == 0, capture_taps=taps_wanted)
@@ -316,8 +312,6 @@ def decode_tp(w: Weights, st: State, prompt: Sequence[int], pending: int, count:
             sampled = _sample_split(logits, positions, sampling, rank, plan=sampling_plan) if split else None
         if rank == 0:
             torch.cuda.synchronize()
-            stages["verify"] += time.perf_counter() - stage
-            stage = time.perf_counter()
             if rejecting:
                 from tensorfold.engine.rejection import verify
 
@@ -327,8 +321,6 @@ def decode_tp(w: Weights, st: State, prompt: Sequence[int], pending: int, count:
                 if sampled is None:
                     sampled = sample_rows(logits, positions, sampling)
                 path, terminal = _accept(window, parents, sampled, count - len(out), eos, stop_eos)
-            stages["sample"] += time.perf_counter() - stage
-            stage = time.perf_counter()
         if rejecting:
             del probability                    # followers completed their collective; only path/terminal survive
         path = _share(path, rank, device)
@@ -344,7 +336,6 @@ def decode_tp(w: Weights, st: State, prompt: Sequence[int], pending: int, count:
             out.extend(new)
             context.extend(new)
             torch.cuda.synchronize()
-            stages["commit"] += time.perf_counter() - stage
             rounds += 1
             drafted_rows += len(window) - 1
             accepted += len(path) - 1
@@ -355,5 +346,4 @@ def decode_tp(w: Weights, st: State, prompt: Sequence[int], pending: int, count:
     seconds = time.perf_counter() - start
     if rank != 0:
         return DecodeResult(committed + [-1], seconds, 0, 0, 0)
-    return DecodeResult(out, seconds, rounds, drafted_rows, accepted, stages["draft"], stages["verify"],
-                        stages["sample"], stages["commit"], widths)
+    return DecodeResult(out, seconds, rounds, drafted_rows, accepted, widths)
