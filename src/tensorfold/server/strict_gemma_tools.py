@@ -71,7 +71,7 @@ class _Grammar:
         for i in range(len(marker)):
             choices = ['""']
             groups = {}
-            for char in set(marker):
+            for char in sorted(set(marker)):     # sorted: the same grammar text in every process
                 suffix = marker[:i] + char
                 if suffix.endswith(marker):
                     continue
