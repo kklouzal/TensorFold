@@ -64,3 +64,12 @@ def test_flash_key_carries_the_prefill_key():
     fast = families.kernel_version(family, model)
     model.prefill_key = "flash-prefill=mlx"
     assert families.kernel_version(family, model) != fast and "prompt_attention=1" in fast
+
+
+def test_flash_key_carries_the_decode_key():
+    # the decode-path kernels (dense route, fused stack) set the bits of every window up to fused_rows rows
+    family = families.families()["qwen4_exp"]
+    model = SimpleNamespace(layers=[], prefill_key="flash-prefill=mlx", decode_key="flash-decode=dense:lane;fused:1")
+    lane = families.kernel_version(family, model)
+    model.decode_key = "flash-decode=dense:rows;fused:1"
+    assert families.kernel_version(family, model) != lane and lane.endswith("|flash-decode=dense:lane;fused:1")

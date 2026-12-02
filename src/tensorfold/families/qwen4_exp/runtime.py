@@ -153,6 +153,16 @@ class FlashNext:
             raise RuntimeError("Flash Next's prefill arithmetic changed after the snapshot key was fixed: reload")
         return key
 
+    @property
+    def decode_key(self) -> str:
+        """Which kernels write decode-path rows (TF_FLASH_DENSE's dense route, the fused stack), for snapshot keys:
+        a window of up to ``fused_rows`` rows, a prompt's tail included, takes them, and each route rounds
+        differently. The process fixes both at load."""
+
+        from tensorfold.families.qwen4_exp import decode
+
+        return f"flash-decode=dense:{decode.DENSE};fused:{int(self.fused is not None)}"
+
     def prefetch_prompt(self, tokens: Any, begin: int, end: int) -> None:
         """Start reading the host n-gram rows prompt chunk [begin, end) will look up (tables on the host only)."""
 
