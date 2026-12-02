@@ -11,7 +11,7 @@ from tensorfold.cuda import experts as grouped
 from tensorfold.families.qwen3_5.cuda.qmm_fast import tile
 from tensorfold.families.qwen3_5.cuda.weights import QLinear
 
-MTP_FILE = "mtp-4bit.safetensors"
+from .. import MTP_FILE
 
 
 @dataclass

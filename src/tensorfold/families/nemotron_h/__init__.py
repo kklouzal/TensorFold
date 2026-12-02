@@ -11,7 +11,8 @@ MODEL_TYPES = ("nemotron_h",)
 TITLE = "Nemotron 3.5 Lightning"
 LANES = True
 MODELS = ("TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit",)
-REQUIRED_FILES = {MODELS[0]: ("mtp-4bit.safetensors",)}
+MTP_FILE = "mtp-4bit.safetensors"         # the MTP head beside the weights, read by both engines
+REQUIRED_FILES = {MODELS[0]: (MTP_FILE,)}
 KERNEL_PACKAGE = "tensorfold.kernels.nemotron.lightning.v1"
 KERNEL_VERSION = "v1"
 # The long-context path also calls Qwen dense's lane attention kernel.
@@ -90,10 +91,10 @@ def load(model_dir: Path, *, mtp_head: str = "", mtp_drafts: int | None = None,
 def engine_settings(model: Any) -> dict[str, Any]:
     """Rows a round verifies at most and, with tensor units, prompt chunks of up to 8,192 tokens where memory allows."""
 
+    from tensorfold.families import exact_width_settings
     from tensorfold.families.qwen3_5 import tensor_units
 
-    width = int(getattr(model, "exact_width", 1) or 1)
-    settings: dict[str, Any] = {"max_rows": width, "max_draft": max(0, width - 1)}
+    settings = exact_width_settings(model)
     if tensor_units():
         settings["prefill_steps"] = (8192, 4096, 2048)
     return settings

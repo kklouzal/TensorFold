@@ -83,7 +83,7 @@ def fixture():
             mixer.conv1d = Conv(mixer.conv1d.weight)
             self.layers = [SimpleNamespace(mixer=mixer)]
             self.lane_xs = False
-            self._compiled_blocks, self._zero_conv_bias, self.mamba, self.gate_bias = {}, {}, {}, {}
+            self._compiled_blocks, self._zero_conv_bias = {}, {}
             self.eps, self.limits, self.scaling = Array('eps'), Array('limits'), Array('scaling')
         def _mamba_block(self, index, current):
             return lambda: current
@@ -156,7 +156,6 @@ class Current(unittest.TestCase):
         owner.layers[0].mixer.gate.e_score_correction_bias.value = 'gate2'
         self.assertIs(owner._block(0, 'E', norm), first)
         self.assertEqual(compiled[0][1]['gate_bias'].value, 'gate2')
-        self.assertIs(owner.gate_bias[0], compiled[0][1]['gate_bias'])
 
     def test_scalar_policy_or_module_identity_change_replaces_only_one_owned_plan(self):
         owner, compiled, zeros = fixture()

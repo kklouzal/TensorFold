@@ -290,13 +290,13 @@ def keyed(logits: torch.Tensor, meta: torch.Tensor, params: Params, out: torch.T
         return out
     if not top_k:                                  # top_k off: the nucleus over the whole vocabulary
         return nucleus(logits, meta, params, out, offset=offset, prob=prob, id_map=id_map)
-    count = min(vocab, top_k + MARGIN) if top_k else vocab
+    count = min(vocab, top_k + MARGIN)
     if count > 256:
         raise ValueError("the GPU sampler takes top_k + margin <= 256 candidates")
     vals, ids = candidates(logits, count, id_map, sorted=False)
     # Resolve original-dtype greedy identity before any aliased output writes.
     chosen = _greedy_ids(logits, id_map) if greedy_mode else None
-    k = max(1, min(top_k if top_k else count, count))
+    k = max(1, min(top_k, count))
     cut = (not greedy_mode) and 0.0 < float(s.top_p) < 1.0
     _launch(vals, ids, meta, params, out, offset, prob, k=k, cut=cut, greedy_mode=greedy_mode,
             minp=(not greedy_mode) and float(s.min_p) > 0.0)
