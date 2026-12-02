@@ -27,7 +27,7 @@ exits zero; transport/protocol/configuration failures still exit nonzero.
 
   python3 tools/bench_concurrent.py http://127.0.0.1:8080 MODEL --levels 1,2,4,8 --alone --output out.json
 
-Response budgets: --response-mib defaults to16MiB, --sse-line-kib to64KiB.
+Response budgets: --response-mib defaults to 16MiB, --sse-line-kib to 64KiB.
 Raise them for larger valid replies or servers that batch a response into one
 SSE line. Event storage shares the response budget. Limits concern client
 measurement storage and never alter generation parameters. Inactivity timeouts
@@ -275,7 +275,7 @@ def prepare_matrix(model_dir, model, profile, levels, inputs, tokens, reps):
                 text = f"Run {run} case {cohort['id']}/{index}. Continue: "
                 prefix = tokenizer.encode(text, add_special_tokens=False).ids
                 if len(prefix) >= size or size + cohort["tokens"] > plan["context"]:
-                    raise ValueError("input must fit the natural identity prefix and complete reply within262144")
+                    raise ValueError("input must fit the natural identity prefix and complete reply within 262144")
                 row = {"prefix": prefix, "input_tokens": size, "index": index}
                 ids = matrix_ids(plan, row)
                 row["prompt_sha256"] = hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest()
@@ -570,7 +570,7 @@ def load_repro(path, model):
     with path.open("rb") as source:
         raw = source.read((16 << 20) + 1)
     if len(raw) > 16 << 20:
-        raise ValueError("repro DATA exceeds16MiB")
+        raise ValueError("repro DATA exceeds 16MiB")
     data = protocol.object_json(raw)
     data["_source_sha256"] = hashlib.sha256(raw).hexdigest()
     if data.get("schema") != "tensorfold.raw-completion-repro-input-v1" or len(data.get("cases", [])) != 8:

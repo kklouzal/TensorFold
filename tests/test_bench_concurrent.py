@@ -416,7 +416,7 @@ def test_repro_loader_reads_once_bounded_and_rejects_oversize_before_parse(bench
                     return super().read(size)
             return Stream(b' ' * ((16 << 20) + 2))
     monkeypatch.setattr(bench.protocol, 'object_json', lambda raw: pytest.fail('oversize reached JSON parser'))
-    with pytest.raises(ValueError, match='exceeds16MiB'):
+    with pytest.raises(ValueError, match='exceeds 16MiB'):
         bench.load_repro(Source(), 'fixture')
     assert reads == [(16 << 20) + 1]
 

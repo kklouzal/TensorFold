@@ -1469,7 +1469,7 @@ def _run_model(spec, source, evidence, *, runtime_loader=None, helpers_loader=_h
                             raise ValueError('NUMA replay changed the original placement/seccomp authority')
                         expected_numa = contract.reference_result_files(capture_inner['model_result'])
                         if any(operation['reference']['files'].get(name) != item for name, item in expected_numa.items()):
-                            raise ValueError('NUMA replay did not import its exact original24-receipt proof')
+                            raise ValueError('NUMA replay did not import its exact original 24-receipt proof')
                         contract.validate_result_files(Path('/reference'), capture_inner['model_result'], capture_inner['operation'])
 
                 if spec['mode'] == model_contract.WINDOW_TEACHER_MODE:

@@ -1,7 +1,7 @@
 """Native262144 boundary controls, using served IDs and immutable input authority.
 
 No service lifecycle is owned here. Importing performs no I/O. The ordinary-EOS
-READY and deterministic replay oracles are retained from309cd239/8197a94f;
+READY and deterministic replay oracles are retained from 309cd239/8197a94f;
 fixed16-output controls are additional capacity checks, not retrieval quality.
 """
 from __future__ import annotations

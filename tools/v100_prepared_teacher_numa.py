@@ -2,7 +2,7 @@
 
 The v1 teacher contracts remain historical oracles. This required execution
 region binds a separately captured verification-cap40 seccomp baseline, one
-sealed source-owned rank plan, and all24 real worker placement receipts.
+sealed source-owned rank plan, and all 24 real worker placement receipts.
 """
 from __future__ import annotations
 

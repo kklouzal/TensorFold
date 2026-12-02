@@ -197,7 +197,7 @@ def test_suite_gate_cannot_be_diluted_by_the_other_suite(corpus):
     assert result["mean_kl"] < 1e-4 and not result["passed"]
     assert not result["suites"]["baseline325"]["passed"] and result["suites"]["extended389"]["passed"]
     assert result["gate"] == {"mean_kl_max": 1e-4, "ppl_ratio_max": 1.001, "top1_agreement_min": 0.995}
-    with pytest.raises(ValueError, match="all714"):
+    with pytest.raises(ValueError, match="all 714"):
         quality.summarize(authority, rows[:-1])
     with pytest.raises(ValueError, match="identities"):
         quality.summarize(authority, [rows[0], *rows[:-1]])

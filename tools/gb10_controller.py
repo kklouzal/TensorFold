@@ -121,7 +121,7 @@ def inspection_metadata(container):
               'Config': {name: digest(value) for name, value in config['Config'].items()},
               'HostConfig': {name: digest(value) for name, value in config['HostConfig'].items()},
               'Mounts': {row['Destination']: digest(row) for row in config['Mounts']}}
-    require(len(json.dumps(record).encode()) <= LIMIT, 'inspection metadata exceeds1MiB')
+    require(len(json.dumps(record).encode()) <= LIMIT, 'inspection metadata exceeds 1MiB')
     return record
 
 
@@ -312,7 +312,7 @@ class Host:
     def health(self):
         with urllib.request.urlopen('http://127.0.0.1:8888/health', timeout=5) as response:
             raw = response.read(65537)
-        require(len(raw) <= 65536, 'health response exceeds64KiB')
+        require(len(raw) <= 65536, 'health response exceeds 64KiB')
         return json.loads(raw)
 
     def affinity(self, pid):
@@ -680,7 +680,7 @@ class Transaction:
                     self.checkpoint('restored-healthy')
                     return
             time.sleep(2)
-        raise RuntimeError('same-CID production restore did not become healthy within900s')
+        raise RuntimeError('same-CID production restore did not become healthy within 900s')
 
     def quarantine_control(self):
         """Retain the existing queue admission; root supplies actual recovery observations.
@@ -748,7 +748,7 @@ class Transaction:
             if self.interruption_authorization is None:
                 require(idle(self.host.health()), 'production has an active request; refusing stop')
                 time.sleep(1)
-                require(idle(self.host.health()), 'production did not remain idle across the1s observation window')
+                require(idle(self.host.health()), 'production did not remain idle across the 1s observation window')
                 self.state['idle_observation_window_s'] = 1
             else:
                 self.prepare_interruption()
