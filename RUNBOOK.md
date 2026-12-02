@@ -1,7 +1,7 @@
 # Installation runbook
 
 Use the backend that matches the host. TensorFold needs CPython 3.15 (3.15.2 is the supported runtime), Apple Silicon for MLX,
-or a supported NVIDIA CUDA environment. Choose one checkpoint from the [model table](README.md#supported-models-and-formats)
+or a supported NVIDIA CUDA environment. Choose one checkpoint from the [supported models](README.md#supported-models-and-formats)
 and check disk space and available memory before downloading it.
 
 ## Apple Silicon
@@ -63,7 +63,8 @@ The first start compiles kernels. Container removal discards an unpersisted inst
 use a retained container or configure persistent storage when downloads should survive removal.
 There is no `tensorfold[cuda]` extra. Qwen3.8-27B, Flash Next and Nemotron have one- and two-rank CUDA
 engines; Flash Next GGUF on V100s (SM70) also runs `--tp 4` and `--tp 8`; Gemma 4 26B-A4B on eight V100s
-requires `--tp 8`; GLM requires two ranks. Nemotron CUDA uses its included MTP head and 4-bit/group-64 weights.
+requires `--tp 8`; GLM requires two ranks. Flash Next needs `--no-drafts` when its checkpoint lacks an MTP head
+and no other drafter is given. Nemotron CUDA uses its included MTP head and 4-bit/group-64 weights.
 Qwen3.8-27B CUDA requires DFlash2 unless `--no-drafts` selects the serial reference. Flash Next also reads
 the NVFP4 (ModelOpt FP4) checkpoint `ukisai/Swift-1.5-Qwen3.8-Flash-Next-NVFP4` as it ships — its PLE layer
 included, whose table ships as BF16 rows with no per-shard `scales`, a layout the reader takes as it is.
@@ -114,8 +115,6 @@ different-port retry is enabled. A `TIME_WAIT` socket from an older listener tha
 did not enable reuse may still need to expire once. Native FD-handoff failure
 still requires the launcher's rank-process containment, rather than retrying an
 uncertain descriptor in that process.
-GLM requires two CUDA ranks; Flash Next can use one or two and needs `--no-drafts` when its checkpoint lacks an MTP
-head.
 
 ### Managed RTX CUDA installation
 
@@ -157,16 +156,19 @@ TENSORFOLD_MEMORY_LIMIT_GB=110 tensorfold serve TensorFold/Qwen3.8-Flash-Next-ML
 On a 128 GiB M4 Max this gives 110 GiB to the process and 107 GiB to MLX after the 3 GiB reserve.
 The same budget reaches concurrent admission; context and request memory checks still apply.
 
-On CUDA, a discrete card's admission budget is its own free memory; on a unified GPU it is the host's
-available memory less a floor of a tenth of RAM, at least 4 GiB. `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` caps that
+On CUDA, a discrete card's admission budget is its own free memory less a floor of a tenth of its memory, at
+least 4 GiB (`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` overrides that device floor, down to zero; explicit full-window
+headroom profiles use the free memory as-is); on a unified GPU it is the host's available memory less a floor of a
+tenth of RAM, at least 4 GiB. `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` caps that
 grant from above in GiB, an absolute budget like the MLX one; free memory still caps it:
 
 ```bash
 TENSORFOLD_CUDA_MEMORY_LIMIT_GB=31 tensorfold serve nvidia/Qwen3.8-27B-NVFP4
 ```
 
-A budget close to a shared pool can end requests with CUDA errors mid-reply, which is why a unified GPU keeps
-its floor; `TENSORFOLD_MEMORY_RESERVE_GIB` moves that floor. A discrete card's host need is its loading
+A budget close to a shared pool can end requests with CUDA errors mid-reply, which is why both keep a floor;
+`TENSORFOLD_MEMORY_RESERVE_GIB` (2 GiB or more) moves the unified floor, and the discrete one unless the device
+override is set. A discrete card's host need is its loading
 buffers, which startup checks on its own.
 Requested replies need cache space too. Reduce context, reply length, retained prefixes on MLX, or
 checkpoint size after a memory refusal. The MLX process budget reserves 3 GiB outside the allocator.
