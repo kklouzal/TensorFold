@@ -71,12 +71,10 @@ Each engine defines its own serial reference. A verify row uses the same group o
 rounding as that row alone. Attention partitions depend on absolute key position; router ties use a
 stable ID order. Recurrent commits replay the accepted path with the same update routine.
 
-A two-rank engine opens its communicator with `tensorfold.cuda.comm.open_comm`: NCCL, wrapped by a registered
-transport (a `Transport` subclass) when `TF_COMM_BACKEND` names one; NCCL stays the control channel, and the ranks
-refuse to start with different transports. A model exchange calls `fast_gather`, which takes the transport's
-`all_gather_fast` where there is one; `exchange` trades tensors with a peer (an NCCL send / receive group), and
-`check` raises a transport's recorded failure after a synchronizing exchange. A transport moves bytes, so a reply
-never depends on it.
+A multi-rank engine opens its communicator with `tensorfold.cuda.comm.open_comm`: NCCL (`TF_COMM_BACKEND`, when
+set, must name `nccl`), and the ranks refuse to start with different Store policies. Its `exchange` trades tensors
+with a peer (an NCCL send / receive group), and `check` raises a recorded transfer failure after a synchronizing
+exchange. A transport moves bytes, so a reply never depends on it.
 
 The default two-rank decode paths gather fp32 partials and add them in rank order. The dense Qwen
 prefill path gathers bf16 partials and adds them in fp32. Rank 0 chooses the window and both ranks

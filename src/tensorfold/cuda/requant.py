@@ -243,5 +243,5 @@ def staging_bytes(kind: str, n: int, k: int) -> int:
     return min(n, CHUNK_ROWS) * k * 9 + quantized + fragment
 
 
-__all__ = ["CHUNK_ROWS", "E4M3_MAX", "KINDS", "NVFP4_CHUNK_ROWS", "Head", "nvfp4_rows", "prefix", "requant_rows",
-           "requantize", "resident_bytes", "staging_bytes"]
+__all__ = ["CHUNK_ROWS", "E4M3_MAX", "KINDS", "NVFP4_CHUNK_ROWS", "Head", "TokenFp8Head", "nvfp4_rows", "prefix",
+           "requant_rows", "requantize", "resident_bytes", "staging_bytes"]

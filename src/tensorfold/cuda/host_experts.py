@@ -82,7 +82,7 @@ def pack_cpu(
     return out
 
 
-def load_host_experts(reader, name: str, *, prefix: str = "", chunk_experts: int = 2,
+def load_host_experts(reader, name: str, *, chunk_experts: int = 2,
                       owned_ids: range | list[int] | None = None, include_shared: bool = True,
                       authority=None, packed_cache=None) -> grouped.Experts:
     """Load exact affine group-32 bytes into final owned CPU authority.
@@ -98,7 +98,7 @@ def load_host_experts(reader, name: str, *, prefix: str = "", chunk_experts: int
 
     if type(chunk_experts) is not int or chunk_experts <= 0:
         raise ValueError("chunk_experts must be a positive integer")
-    base = prefix + name
+    base = name
     projections = ("gate_proj", "up_proj", "down_proj")
     components = ("weight", "scales", "biases")
     if type(include_shared) is not bool:

@@ -835,7 +835,6 @@ class SmallGather {
                     && bytes <= kMaxBulkBytes,
                 "bulk all-reduce opens once after connect_reduce with a positive capacity up to ", kMaxBulkBytes,
                 " bytes, a multiple of 16 x world");
-    bulk_bytes_ = bytes;
     bulk_s1_ = bytes / world_;
     bulk_s2_ = wide ? bulk_s1_ : bulk_s1_ / 2;
     bulk_wide_ = wide;
@@ -1037,7 +1036,7 @@ class SmallGather {
   bool reduce_connected_ = false;
   void* bulk_own_ = nullptr;
   unsigned char* bulk_box_[kMaxWorld] = {};
-  long long bulk_bytes_ = 0, bulk_s1_ = 0, bulk_s2_ = 0, bulk_parity_bytes_ = 0, bulk_flags_ = 0;
+  long long bulk_s1_ = 0, bulk_s2_ = 0, bulk_parity_bytes_ = 0, bulk_flags_ = 0;
   long long bulk_row_blocks_[2] = {1, 1};  // per output type: FP16, FP32
   bool bulk_connected_ = false, bulk_wide_ = false;
   std::vector<void*> opened_;

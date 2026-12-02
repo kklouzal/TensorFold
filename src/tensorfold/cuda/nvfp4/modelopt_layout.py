@@ -76,10 +76,10 @@ def a4_read_plan(names, banks, count):
 def scalar_prefetch_host_bytes(count, *, workers, alignment):
     """Extra logical CPU scalar payload/backing, separate from final arrays.
 
-    At most two layers own6*count floating singletons each (at most4 bytes).
-    Their cloned results use at most48*count bytes; simultaneous raw spans use
+    At most two layers own 6*count floating singletons each (at most 4 bytes).
+    Their cloned results use at most 48*count bytes; simultaneous raw spans use
     at most that payload
-    plus3 alignment pages per active Reader worker. Tensor/Future metadata and
+    plus 3 alignment pages per active Reader worker. Tensor/Future metadata and
     allocator backing remain runtime effects requiring integrated peak checks.
     """
     if any(type(n) is not int or n <= 0 for n in (count, workers, alignment)):
@@ -119,15 +119,15 @@ def runtime_workspace_bytes(text, *, rows, prompt_rows, mtp_a4=False, cached=Fal
 
     Serial twins and concurrent slot engines share these same buffers. MTP
     contributes its separate row buffer only when its own declarations use A4.
-    Cached execution processes at most128 pairs per lease; two successive
+    Cached execution processes at most 128 pairs per lease; two successive
     windows can overlap their Python-held allocations during reassignment.
     """
     width, dims = text["moe_intermediate_size"], text["hidden_size"]
     if cached:
         return 2 * window_workspace_bytes(128, 1, width, dims)
     slots = text["num_experts_per_tok"] + 1
-    # A reusable [rows,3] row plan has12bytes/row retained; its one-time
-    # arange/zero construction overlaps another8bytes/row before publication.
+    # A reusable [rows,3] row plan has 12 bytes/row retained; its one-time
+    # arange/zero construction overlaps another 8 bytes/row before publication.
     total_rows = rows + prompt_rows + (rows if mtp_a4 else 0)
     return plan_workspace_bytes(total_rows, slots, width, dims) + 20 * total_rows
 
@@ -147,7 +147,7 @@ def loading_device_bytes(text):
 
 
 def cached_control_host_bytes(text):
-    """Bounded CPU readback/grouping/lease plan for128 rows of routed picks."""
+    """Bounded CPU readback/grouping/lease plan for 128 rows of routed picks."""
     return 192 * 128 * (text["num_experts_per_tok"] + 1) + 64 * 1024
 
 

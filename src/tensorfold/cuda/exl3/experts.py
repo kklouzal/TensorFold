@@ -92,9 +92,6 @@ class Exl3RoutedExperts:
     trellis_bytes: torch.Tensor   # int64 [E], gate + up + down trellis bytes of each expert (for GB/s)
     keep: list = field(default_factory=list, repr=False)
 
-    def nbytes_read(self, ids: Sequence[int]) -> int:
-        return int(self.trellis_bytes[list(ids)].sum())
-
 
 def prepare(gate: Sequence[tuple], up: Sequence[tuple], down: Sequence[tuple], codebook: int | str,
             device="cuda") -> Exl3RoutedExperts:

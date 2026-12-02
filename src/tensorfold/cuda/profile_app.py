@@ -46,7 +46,6 @@ class AppProfiles:
         self._wrap_run(app)
         for name in ("tokenize", "detokenize", "decisions"):
             setattr(app, name, profiles.gate.wrap(getattr(app, name)))
-        app.profile_scope = profiles.gate.scope
         app._retire_serving_binding = self.retire
         app._stage_serving_binding = self.stage
         app._publish_serving_binding = self.publish

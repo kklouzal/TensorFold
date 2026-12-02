@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import threading
 from typing import Iterator
 
-from .expert_rank import calibrate
+from .expert_rank import BLOCKED, calibrate, partition, scan
 from tensorfold.cleanup import raise_failures
 
 import numpy as np
@@ -25,7 +25,6 @@ _HALVE = bytes(value >> 1 for value in range(256))
 # Matched GB10 CPU replay crosses from scalar to NumPy ranking at 27 cells.
 # Complete forward comparisons include the cost of protecting each window.
 _VECTOR_MIN_CAPACITY = 64
-_BLOCKED = np.iinfo(np.int64).max
 
 
 def _integer(value: int, name: str, minimum: int = 1) -> int:
@@ -171,16 +170,16 @@ class _Policy:
         np.add(self._scratch, self.recency, out=self._scratch)
         if len(protected) < 16:
             for slot in protected:
-                self._scratch[slot] = _BLOCKED
+                self._scratch[slot] = BLOCKED
         else:
             indices = np.fromiter(protected, dtype=np.intp, count=len(protected))
-            self._scratch[indices] = _BLOCKED
+            self._scratch[indices] = BLOCKED
 
     def _vector_victim(self, protected: set[int]) -> int:
         self._vector_scores(protected)
         # argmin chooses the first physical cell on equal composite keys.
         slot = int(self._scratch.argmin())
-        if self._scratch[slot] == _BLOCKED:
+        if self._scratch[slot] == BLOCKED:
             raise ValueError("expert lease exceeds the fixed hot-pool capacity")
         return slot
 
@@ -189,7 +188,7 @@ class _Policy:
 
         This only chooses between exact ranking algorithms; it never mutates
         authority, frequency, recency, residents or counters. The caller holds
-        cache ownership and records runtime/capacity/raw benchmark provenance.
+        cache ownership.
         """
         scan_limit = _integer(scan_limit, "batch scan limit", 0)
         if scan_limit > self.capacity:
@@ -214,23 +213,8 @@ class _Policy:
                           key=lambda i: (-1 if self.keys[i] is None else self.frequency[self.keys[i][0]][self.keys[i][1]],
                                          self.recency[i], i))[:count]
         self._vector_scores(protected)
-        if count <= self._batch_scan_limit:
-            chosen = []
-            for _ in range(count):
-                slot = int(self._scratch.argmin())
-                if self._scratch[slot] == _BLOCKED:
-                    raise ValueError("expert lease exceeds the fixed hot-pool capacity")
-                chosen.append(slot)
-                self._scratch[slot] = _BLOCKED
-            return chosen
-        threshold = np.partition(self._scratch, count - 1)[count - 1]
-        if threshold == _BLOCKED:
-            raise ValueError("expert lease exceeds the fixed hot-pool capacity")
-        below = np.flatnonzero(self._scratch < threshold)
-        ties = np.flatnonzero(self._scratch == threshold)[:count - len(below)]
-        chosen = np.concatenate((below, ties))
-        order = np.argsort(self._scratch[chosen], kind="stable")
-        return [int(slot) for slot in chosen[order]]
+        # The same ranking cores the startup calibration measured.
+        return (scan if count <= self._batch_scan_limit else partition)(self._scratch, count)
 
     def remove(self, slot: int) -> None:
         key = self.keys[slot]

@@ -18,10 +18,12 @@ def source_module():
     capacity = ModuleType("tensorfold.cuda.capacity")
     capacity.GIB = 1 << 30
     tree = ast.parse((ROOT / "src/tensorfold/cuda/capacity.py").read_text())
-    reserve = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "reserve_bytes")
+    reserve = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+               and node.name in ("reserve_bytes", "host_stream_reserve_bytes")]
     namespace = dict(os=os, math=math, GIB=capacity.GIB)
-    exec(compile(ast.Module(body=[reserve], type_ignores=[]), "reserve-contract", "exec"), namespace)
+    exec(compile(ast.Module(body=reserve, type_ignores=[]), "reserve-contract", "exec"), namespace)
     capacity.reserve_bytes = namespace["reserve_bytes"]
+    capacity.host_stream_reserve_bytes = namespace["host_stream_reserve_bytes"]
     module = ModuleType("tensorfold.cuda.host_pin")
     module.__package__ = "tensorfold.cuda"
     path = ROOT / "src/tensorfold/cuda/host_pin.py"

@@ -114,7 +114,7 @@ def _topology(devices, cpus, mems, *, proc, sysfs):
     return {'gpus':gpus,'nodes':[nodes[n]for n in sorted(nodes)]}
 
 
-def build_plan(devices, *, proc=Path('/proc'), sysfs=Path('/sys'), affinity=None, library_path=None):
+def build_plan(devices, *, proc=Path('/proc'), sysfs=Path('/sys'), affinity=None):
     if (type(devices) not in (list,tuple) or len(devices) not in (2,4,8)
             or any(type(v) is not str or not v.startswith('GPU-') for v in devices)):
         raise ValueError('NUMA plans require2/4/8 explicit full GPU UUIDs in rank order')
@@ -135,7 +135,7 @@ def build_plan(devices, *, proc=Path('/proc'), sysfs=Path('/sys'), affinity=None
             take=q+(ordinal<extra);assigned=cores[start:start+take];start+=take
             ranks[rank]={'rank':rank,**topology['gpus'][rank], 'cores':assigned,
                          'cpus':sorted(cpu for core in assigned for cpu in core['cpus'])}
-    library=file_identity(library_path or _libnuma_path())
+    library=file_identity(_libnuma_path())
     return {'schema':SCHEMA,'policy':POLICY,'ordered_gpu_uuids':uuids,
             'source_allowed_cpus':sorted(cpus),'source_allowed_mems':sorted(mems),
             'topology':topology,'topology_sha256':hashlib.sha256(_canonical(topology)).hexdigest(),

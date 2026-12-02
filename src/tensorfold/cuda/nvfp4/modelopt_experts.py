@@ -10,7 +10,7 @@ import torch
 from tensorfold.cuda.moe import swiglu_bf16
 
 from . import format as fmt
-from .experts_a4 import CachedExpertsA4, ExpertsA4, uniform_input_bits
+from .experts_a4 import CachedExpertsA4, ExpertsA4, pack_projection_a4, uniform_input_bits
 from .host_layout import authority_fields_a4
 
 
@@ -31,25 +31,6 @@ class CachedModelOptExpertsA4(CachedExpertsA4):
     def __init__(self, fields, cache, layer_id, width, dims, *, swiglu=swiglu_bf16):
         super().__init__(fields[0].shape[0], width, dims, cache=cache, layer_id=layer_id, swiglu=swiglu)
         cache.register(layer_id, tuple(fields))
-
-
-def pack_projection_a4_device(weight, scale):
-    """GPU-assisted original-byte permutation into the native A4 layout.
-
-    This owned pack4 kernel copies original code bits; E4M3 bytes only undergo
-    a tiled permutation. It never dequantizes or requantizes either payload.
-    """
-    from .checkpoint import pack4
-
-    if (weight.device.type != "cuda" or scale.device != weight.device or weight.dtype != torch.uint8
-            or weight.ndim != 2 or scale.dtype != torch.float8_e4m3fn):
-        raise ValueError("device A4 packing requires CUDA U8 codes and E4M3 scales on the same device")
-    n, k = weight.shape[0], weight.shape[1] * 2
-    if n <= 0 or k <= 0 or n % 64 or k % 64 or tuple(scale.shape) != (n, k // 16):
-        raise ValueError("device A4 projection dimensions/scales must form complete64-wide tiles")
-    words = pack4(weight, n)
-    bs = scale.contiguous().view(torch.uint8).view(n // 64, 64, k // 64, 4).permute(0, 2, 1, 3).contiguous()
-    return torch.cat((words.view(torch.uint8).reshape(-1), bs.reshape(-1)))
 
 
 def load_modelopt_a4(reader, name, full, *, device, cache=None, owned_ids=None, layer_id=None,
@@ -91,7 +72,7 @@ def load_modelopt_a4(reader, name, full, *, device, cache=None, owned_ids=None, 
             scales = _read(reader, base + ".weight_scale", device=device)
             local_maximum = scales.view(torch.uint8).amax()
             maximum_scale = local_maximum if maximum_scale is None else torch.maximum(maximum_scale, local_maximum)
-            packed = pack_projection_a4_device(words, scales)
+            packed = pack_projection_a4(words, scales)    # the owned pack4 kernel on CUDA codes
             target = fields[payload][local, column] if payload == 0 else fields[payload][local]
             target.copy_(packed)
             fields[scalar][local, column] = weight_scale

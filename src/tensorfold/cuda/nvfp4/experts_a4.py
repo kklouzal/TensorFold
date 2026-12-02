@@ -17,7 +17,7 @@ def pack_projection_a4(weight, scale):
     """Exact CPU/CUDA bit permutation into words followed by E4M3 block scales.
 
     No floating conversion is performed. Both output dimensions are multiples
-    of64, so native tiles contain no absent/padded output rows.
+    of 64, so native tiles contain no absent/padded output rows.
     """
     if (weight.device.type not in ("cpu", "cuda") or scale.device != weight.device or weight.dtype != torch.uint8
             or weight.ndim != 2 or scale.dtype != torch.float8_e4m3fn):

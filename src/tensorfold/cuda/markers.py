@@ -50,8 +50,8 @@ def snapshot_points(openers: Sequence[int], assistant: Sequence[int], *,
     with ``turn`` also the last message that is not the assistant's (the user's turn, a tool result, a late system note:
     a client that rewrites it next time, as Harness does its per-run status block, still resumes before it).
 
-    A point ends a prefill chunk unless the engine's passes hold several (Flash Next's concurrent decoder, up to
-    ``prompt_plan.CUTS`` a piece), so only that decoder asks for ``turn``: elsewhere it adds a chunk to every turn."""
+    A point ends a prefill chunk unless the engine's passes hold several (as Flash Next's concurrent decoder does, up
+    to ``prompt_plan.CUTS`` a piece), so only such engines ask for ``turn``: elsewhere it adds a chunk to every turn."""
 
     from tensorfold.engine.prefill_plan import PrefillPlan
 

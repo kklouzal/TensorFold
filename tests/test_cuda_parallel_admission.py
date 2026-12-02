@@ -37,7 +37,7 @@ def test_parallel_startup_is_admitted_before_any_load(tmp_path, fake_runtime, fa
 @pytest.mark.parametrize("family,world", [("linear", 1), ("linear", 2), ("indexed", 1)])
 def test_parallel_window_that_cannot_fit_every_stream_is_refused_before_loading(tmp_path, monkeypatch, fake_runtime,  # noqa: F811
                                                                                 family, world):
-    from tensorfold.cuda.geometry import indexed_stream_geometry, multi_graph_bytes, stream_geometry
+    from tensorfold.cuda.geometry import indexed_stream_geometry, multi_graph_request, stream_geometry
     from tensorfold.families.qwen4_exp.cuda.prompt_plan import POINTS
     checkpoint(tmp_path, small_config(), WEIGHTS)
     calls, capacity = fake_runtime
@@ -45,7 +45,7 @@ def test_parallel_window_that_cannot_fit_every_stream_is_refused_before_loading(
     # Flash Next's concurrent rounds also plan their captured graphs' budget
     four = (stream_geometry(small_config(), world, 4, 8, first=256 if world == 1 else None) if family == "linear"
             else indexed_stream_geometry(small_config(), 4, 4, 8, mtp=True, points=POINTS,
-                                         graph_bytes=multi_graph_bytes()))
+                                         graph_bytes=(multi_graph_request() or 0)))
     budget = four.needed(12000) + 32768                   # the streams fit 12,000 tokens, not 60,000
     monkeypatch.setattr(capacity, "available_bytes", lambda t: budget)
     _, go = start(family, tmp_path, 60000, True, world, 4)
@@ -93,7 +93,7 @@ def test_concurrent_admission_plans_graph_memory_only_where_rounds_are_captured(
     obj, _ = start("indexed", tmp_path, None, None, 1, 4)
     with pytest.raises(Planned):
         obj.__init__(tmp_path, max_len=None, depth=3, streams=4, graphs=graphs, vram_experts=vram_experts)
-    assert seen == [geometry.multi_graph_bytes() if planned else 0]
+    assert seen == [(geometry.multi_graph_request() or 0) if planned else 0]
 
 
 def test_stream_geometry_counts_every_stream_and_kept_prompt_end():

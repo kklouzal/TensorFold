@@ -1,12 +1,12 @@
-"""Unconnected Sym8 v1: exact BF16 words, direct GEMV and row lookup.
+"""Sym8 v1: exact BF16 words, direct GEMV and row lookup (Gemma ModelOpt MoE CUDA ``--lossless-head``).
 
 Palette8*u16 + packed32*4bit indices + metadatau32 =36 bytes/group;
-ineligible groups additionally retain all32 raw words (64 bytes). Every base
+ineligible groups additionally retain all 32 raw words (64 bytes). Every base
 slot remains allocated on escape. Fields are borrowed immutable storage:
 callers serialize pack/transfer/readers and retain owners until CUDA retirement.
 If captured, packed fields and static input/output owners outlive the complete
 CUDA graph and every future replay; capture/replay qualification is pending.
-No loader, serving, precision mode, full-GPU decode or speed claim is provided.
+The Gemma loader owns packing and transfer; this module makes no full-GPU decode or speed claim.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import torch
 
-from .b16_sym8_layout import (SCHEMA, SENTINEL, MAX_I64,
+from .b16_sym8_layout import (PACK_CHUNK_GROUPS, SCHEMA, SENTINEL, MAX_I64,
                                geometry as _geometry, allocation_bytes as _allocation_bytes)
 
 
@@ -163,7 +163,7 @@ def _encode(words):
         words = None
 
 
-def pack(weight, *, chunk_groups=4096):
+def pack(weight, *, chunk_groups=PACK_CHUNK_GROUPS):
     """Two bounded CPU passes. Caller holds the original immutable throughout.
 
     Temporaries are bounded by chunk_groups*32 words, independent of full N/K.
@@ -213,7 +213,7 @@ def pack(weight, *, chunk_groups=4096):
         po = co = mo = ro = original = valid = pal = code = flags = indices = None
 
 
-def decode_cpu_chunks(packed, *, chunk_groups=4096):
+def decode_cpu_chunks(packed, *, chunk_groups=PACK_CHUNK_GROUPS):
     """Independent bit decoder yielding (flat word offset, owned BF16 chunk).
 
     Explicit oracle only. No full decoded owner is retained by the descriptor.

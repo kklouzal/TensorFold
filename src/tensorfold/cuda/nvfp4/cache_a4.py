@@ -24,7 +24,7 @@ def native_views(blob, geometry):
             inner.append(stride)
             stride *= size
         # view() can canonicalize an unused singleton expert stride. Explicit
-        # strides preserve the entry format at capacity1 as well as after growth.
+        # strides preserve the entry format at capacity 1 as well as after growth.
         result.append(typed.as_strided((blob.shape[0], *field.shape),
                       (geometry.entry_bytes // typed.element_size(), *reversed(inner))))
     return tuple(result)

@@ -33,12 +33,6 @@ def multi_graph_request() -> int | None:
     return int(digits) << 20
 
 
-def multi_graph_bytes() -> int:
-    """Initial header reservation; automatic capture resolves after eager warmup without shrinking this window."""
-
-    return multi_graph_request() or 0
-
-
 def multi_static_bytes(t: dict, streams: int, each: int, mtp: bool, *, gdn_pointer_fields: int = 2) -> int:
     """Flash Next's concurrent decoder's static round tables, each a device array and its pinned mirror
     (``gdn_multi.RoundTables``; ``attn_multi.StepTables`` for the verify and, with ``mtp``, the MTP steps), and its
@@ -313,8 +307,7 @@ def routed_expert_width(t: dict, world: int, expert_tensor_parallel_size=None) -
 
 def gdn_geometry(t: dict, world: int, reserve: int, *, indexed: bool = False, mtp: bool = False,
                  kv_bits: int = 16, rows: int | None = None, prompt: int = 0, evicts: bool = False,
-                 kept: int = 2, prefill_rows: int = PREFILL_ROWS, kv_group: int = 32,
-                 kv_scale_bytes: int = 2, kv_status: bool = False,
+                 kept: int = 2, prefill_rows: int = PREFILL_ROWS, kv_status: bool = False,
                  kv_pair: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None,
                  indexer_raw_device_bytes: int | None = None, expert_tensor_parallel_size=None) -> Geometry:
     """``rows``: widest verify; ``prompt``: chunk rows sharing its scratch; ``kept``: retained prefix states.
@@ -358,7 +351,7 @@ def gdn_geometry(t: dict, world: int, reserve: int, *, indexed: bool = False, mt
         fixed += prefill_rows * _indexed_prefill_row(t, world, h, hk, hd, nv, dv, width, slots, intermediate)
     count = attention + int(mtp)
     budget = int(t.get("indexer_budget", 2048))
-    row, dummies = _kv_pair_bytes(hd, kv_bits, kv_group, kv_scale_bytes, kv_pair)
+    row, dummies = _kv_pair_bytes(hd, kv_bits, 32, 2, kv_pair)
     def bytes_at(capacity: int) -> int:
         if indexed:
             # Separate K/V arrays in both the main state and the lazy serial-reference twin.
@@ -416,7 +409,10 @@ def indexed_prompt_bytes(t: dict, rows: int, world: int = 1, *, expert_tensor_pa
 
 
 def exl3_expert_scratch(rows: int, slots: int, d: int, width: int) -> int:
-    """GLM's ``exl3_mm.Scratch`` for ``rows`` x ``slots`` pairs: fp16 rotated inputs and the fp32 split-K sums."""
+    """EXL3 expert scratch for ``rows`` x ``slots`` pairs, sized as GLM's ``exl3_mm.Scratch`` oracle (fp16 rotated
+    inputs, fp32 split-K sums at 4 splits of the wider side). GLM serves through ``exl3.experts.Scratch``, whose sums
+    (the GLM configs' 4 gate/up and 1 down splits), output rows and expert lists this exceeds while the hidden size is
+    well above the per-rank expert width, as in GLM's checkpoints."""
 
     pairs = rows * slots
     return 2 * pairs * d * 2 + pairs * width * 2 + 2 * 4 * pairs * max(width, d) * 4
@@ -596,8 +592,7 @@ def stream_geometry(t: dict, world: int, streams: int, keep: int, *, first: int 
 
 
 def indexed_stream_geometry(t: dict, streams: int, each: int, keep: int, *, mtp: bool, kv_bits: int = 16,
-                            first: int = 256, prefill_rows: int = PREFILL_ROWS, kv_group: int = 32,
-                            kv_scale_bytes: int = 2, kv_status: bool = False,
+                            first: int = 256, prefill_rows: int = PREFILL_ROWS, kv_status: bool = False,
                             kv_pair: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None,
                             world: int = 1, points: int = 1, graph_bytes: int = 0,
                             full_windows: int | None = None, workspace_bytes: int = 0,
@@ -607,7 +602,7 @@ def indexed_stream_geometry(t: dict, streams: int, each: int, keep: int, *, mtp:
                             short_slots: int | None = None) -> Geometry:
     """Flash Next's concurrent decoder per rank, including each rank's windows and retained snapshots (``keep``, and
     the ``points`` each stream's prompt piece copies out before they are kept), its rounds' static tables and the
-    budget of its captured rounds (``graph_bytes``: ``multi_graph_bytes``, 0 without graphs).
+    budget of its captured rounds (``graph_bytes``: ``multi_graph_request() or 0``, 0 without graphs).
     A bounded raw-history owner persists through KV resize; its exact per-layer
     device bytes replace full raw rows and do not join the copy overlap."""
 
@@ -665,7 +660,7 @@ def indexed_stream_geometry(t: dict, streams: int, each: int, keep: int, *, mtp:
         extra_snapshots = (keep + streams * points) * ((count + world - 1) // world) * 4 * (index_dim * 2 + 3 * 8)
         recovery_bytes += extra_snapshots
         fixed += extra_snapshots
-    row, dummies = _kv_pair_bytes(hd, kv_bits, kv_group, kv_scale_bytes, kv_pair)
+    row, dummies = _kv_pair_bytes(hd, kv_bits, 32, 2, kv_pair)
     def caches(rows: int) -> int:
         raw = rows * index_dim * 2 if indexer_raw_device_bytes is None else indexer_raw_device_bytes
         return count * (rows * hk * row + dummies + raw + (rows + ratio - 1) // ratio * index_dim * 2)
