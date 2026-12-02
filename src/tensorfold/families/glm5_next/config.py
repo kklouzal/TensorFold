@@ -40,9 +40,10 @@ GROUPS = (32, 64, 128)
 def quant_formats(config: dict[str, Any]) -> tuple[tuple[int, int, str], dict[str, tuple[int, int, str] | None]]:
     """The checkpoint's (bits, group size, mode) and its per-module entries by config key (None: left unquantized)."""
 
-    from tensorfold.families import _quantization_block, layer_quantization
+    from tensorfold.families import layer_quantization
+    from tensorfold.quantization import quantization_block
 
-    block = _quantization_block(config) or {}
+    block = quantization_block(config) or {}
     default = (int(block.get("bits") or 0), int(block.get("group_size") or 0), str(block.get("mode") or "affine"))
     return default, {**layer_quantization(config), **{key: None for key, value in block.items() if value is False}}
 
