@@ -14,7 +14,6 @@ import socket
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol
 
 import torch
 
@@ -213,21 +212,6 @@ def validate_store_origin(origin, store, rank, world, *, verified=False):
         store = None
 
 
-class Comm(Protocol):
-    """What every engine assumes; ``all_gather_fast``, ``exchange``, ``check`` (and NCCL's ``store``) are optional."""
-
-    rank: int
-    world: int
-
-    def all_gather(self, send: torch.Tensor, recv: torch.Tensor) -> None: ...
-
-    def barrier(self) -> None: ...
-
-    def ready(self, label: str, *, every: float = 60.0, timeout: float = 3600.0) -> None: ...
-
-    def close(self, *, abort: bool = False) -> None: ...
-
-
 class _UniqueId(ctypes.Structure):
     _fields_ = [("internal", ctypes.c_byte * 128)]
 
@@ -336,7 +320,6 @@ class NCCL:
 
         Capacity probes only read this field. The selected count is reserved
         before warmup can grow native buckets; failed warmup does not lower it.
-        Transport wrappers delegate this method to the same persistent owner.
         """
         if type(count) is not int or not 0 < count < 1 << 63:
             raise ValueError("native State reservation requires a positive signed-63 count")
@@ -835,16 +818,6 @@ class NCCL:
             torch.cuda.synchronize()
 
 
-def fast_gather(comm: Comm, send: torch.Tensor, recv: torch.Tensor) -> None:
-    """A model exchange: the communicator's faster ``all_gather_fast`` if it has one, else ``all_gather``."""
-
-    fast = getattr(comm, "all_gather_fast", None)
-    if fast is None:
-        comm.all_gather(send, recv)
-    else:
-        fast(send, recv)
-
-
 def agree_eos(all_gather: Callable[[torch.Tensor, torch.Tensor], None], stops, *, world: int, device) -> None:
     """Exact startup stop-set agreement before any rank enters a decoder.
 
@@ -876,74 +849,13 @@ def agree_eos(all_gather: Callable[[torch.Tensor, torch.Tensor], None], stops, *
         raise RuntimeError("ranks have different effective EOS stop sets")
 
 
-def check(comm: Comm) -> None:
-    """Raise a failure the communicator's transport recorded (call it after a synchronizing exchange)."""
+def open_comm(rank: int, world: int, master: str, port: int, *, use_libuv: bool | None = None,
+              register: Callable[[NCCL], None] | None = None, **nccl) -> NCCL:
+    """The NCCL communicator; TF_COMM_BACKEND, when set, must name nccl and the ranks check they agree."""
 
-    found = getattr(comm, "check", None)
-    if found is not None:
-        found()
-
-
-def exchange(comm: Comm, sends: list[torch.Tensor], recvs: list[torch.Tensor], peer: int | None = None) -> None:
-    """``comm.exchange`` when it has one, else (two ranks) each pair traded as bytes through the all-gather."""
-
-    peer = 1 - comm.rank if peer is None else peer
-    if len(sends) != len(recvs):
-        raise ValueError("exchange: one receive per send")
-    fn = getattr(comm, "exchange", None)
-    if fn is not None:
-        fn(sends, recvs, peer)
-        return
-    if comm.world != 2:
-        raise ValueError("exchange: a communicator without exchange trades through its all-gather, two ranks only")
-    if peer == comm.rank or not 0 <= peer < comm.world:
-        raise ValueError("exchange: the peer must be another rank")
-    for s, r in zip(sends, recvs):
-        sb, rb = s.contiguous().view(-1).view(torch.uint8), r.view(-1).view(torch.uint8)
-        n = max(sb.numel(), rb.numel())
-        if n == 0:
-            continue
-        pad = torch.zeros((n,), dtype=torch.uint8, device=s.device)
-        pad[:sb.numel()].copy_(sb)
-        both = torch.empty((2 * n,), dtype=torch.uint8, device=s.device)
-        comm.all_gather(pad, both)
-        rb.copy_(both[peer * n:peer * n + rb.numel()])
-
-
-class Transport:
-    """A base for transports: whatever a subclass does not define (``store``, ``ready``, ...) is the wrapped NCCL's."""
-
-    def __init__(self, base: Comm) -> None:
-        self.base, self.rank, self.world = base, base.rank, base.world
-
-    def __getattr__(self, name: str):
-        if name == "base":                          # not set yet (a copy): no recursion
-            raise AttributeError(name)
-        return getattr(self.base, name)
-
-
-# Process-owned transport registrations are written during single-threaded
-# startup, before any communicator is opened, and stay stable while engines
-# borrow their transports. A wrapper owns its extra resources and close/abort
-# drains them before retiring base; bare Transport owns only base.
-BACKENDS: dict[str, Callable[[Comm], Comm]] = {}
-
-
-def register_backend(name: str, wrap: Callable[[Comm], Comm]) -> None:
-    """Register before engine startup; wrap runs on all ranks and owns close/abort of its transport."""
-
-    BACKENDS[name] = wrap
-
-
-def open_comm(rank: int, world: int, master: str, port: int, *, backend: str | None = None,
-              use_libuv: bool | None = None, register: Callable[[Comm], None] | None = None, **nccl) -> Comm:
-    """NCCL, wrapped by ``backend`` (default TF_COMM_BACKEND, else none); the ranks check they named the same one."""
-
-    name = (backend if backend is not None else os.environ.get(BACKEND_ENV, "")).strip().lower() or "nccl"
-    if name != "nccl" and name not in BACKENDS:
-        raise ValueError(f"{BACKEND_ENV}={name!r}: expected nccl{''.join(', ' + b for b in sorted(BACKENDS))}")
-    if use_libuv is False and name != "nccl":
-        raise ValueError("the adaptive unique-profile native resource bound requires the plain NCCL transport")
+    name = os.environ.get(BACKEND_ENV, "").strip().lower()
+    if name not in ("", "nccl"):
+        raise ValueError(f"{BACKEND_ENV}={name!r}: expected nccl")
     if use_libuv is not None:
         nccl["use_libuv"] = use_libuv
     base = NCCL()
@@ -952,22 +864,17 @@ def open_comm(rank: int, world: int, master: str, port: int, *, backend: str | N
             register(base)  # The selected Engine owns this slot before any native acquisition.
         base.open(rank, world, master, port, **nccl)  # Native open and this result journal share idempotent close.
         store = getattr(base, "store", None)
-        if store is not None and world > 1:          # every rank selects the same transport before its first exchange
+        if store is not None and world > 1:          # every rank selects the same Store policy before its first exchange
             # Configuration agreement is not daemon attestation. Every rank
             # takes this existing CPU phase before any optional GPU collective.
-            advertised = name + ("\0owned-unique-store-v1" if use_libuv is False else "")
+            advertised = "nccl" + ("\0owned-unique-store-v1" if use_libuv is False else "")
             store.set(f"tf_comm_backend/{rank}", advertised)
             names = [store.get(f"tf_comm_backend/{r}").decode() for r in range(world)]
             if len(set(names)) > 1:
-                if any("\0owned-unique-store-v1" in item for item in names):
-                    raise RuntimeError("the ranks selected different communication or adaptive unique profile Store policies")
-                raise RuntimeError(f"the ranks were started with different {BACKEND_ENV}: {', '.join(names)} (rank order)")
+                raise RuntimeError("the ranks selected different communication or adaptive unique profile Store policies")
         if use_libuv is False:
             base.verify_store_cohort()
-        result = base if name == "nccl" else BACKENDS[name](base)
-        if register is not None and result is not base:
-            register(result)
-        return result
+        return base
     except BaseException as error:
         rollback(base, error, lambda: base.close(abort=True))
     finally:
