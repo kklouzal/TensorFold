@@ -812,10 +812,10 @@ class NCCL:
         with self._close_lock:
             if self.closed or not self._opened:
                 raise RuntimeError("barrier: communicator admission is closed")
-            x = torch.zeros((1,), dtype=torch.float32, device="cuda")
-            y = torch.zeros((self.world,), dtype=torch.float32, device="cuda")
+            x = torch.zeros((1,), dtype=torch.float32, device=self.device)
+            y = torch.zeros((self.world,), dtype=torch.float32, device=self.device)
             self._all_gather(x, y)
-            torch.cuda.synchronize()
+            torch.cuda.synchronize(self.device)
 
 
 def agree_eos(all_gather: Callable[[torch.Tensor, torch.Tensor], None], stops, *, world: int, device) -> None:
