@@ -133,6 +133,11 @@ class Geometry:
                 or g.engram_layers != (1, 14) or g.swiglu_limit != 10.0 or len(g.compress_ratios) != 40):
             raise ValueError("DeepSeek-V4.1 CUDA lane admits the V4.1 Flash geometry only (the ported 1Cat kernels' "
                              f"contract); this checkpoint has {actual}")
+        # the kernels fix the 64-dim RoPE tail (quant_rope, the KV row layout) and the hyper-connection Sinkhorn
+        # (kernels.mhc/mhc_fused, DSpark: eps 1e-6, 20 iterations); another checkpoint value would be ignored
+        if (g.rope_dim, g.hc_eps, g.hc_iters) != (64, 1e-6, 20):
+            raise ValueError("DeepSeek-V4.1 CUDA requires a 64-dim RoPE tail and hyper-connection Sinkhorn eps 1e-6 "
+                             f"over 20 iterations; this checkpoint has {(g.rope_dim, g.hc_eps, g.hc_iters)}")
         if (g.candidate_source, g.candidate_blocks, g.candidate_block) not in ((-1, 0, 0), (20, 2048, 8)):
             raise ValueError("DeepSeek-V4.1 CUDA requires the released hierarchical index geometry")
         if g.candidate_source == 20 and any(g.compress_ratios[i] != 1 for i in g.index_sources if i >= 20):

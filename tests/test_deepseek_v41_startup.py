@@ -512,3 +512,29 @@ def test_constructor_options_match_initialize_parameters(tmp_path, monkeypatch):
     passed = options.pop()
     assert passed["guaranteed_windows"] == 4 and passed["full_windows_auto"] is True
     assert set(passed) == accepted
+
+
+@pytest.mark.parametrize("field,value", [(None, None), ("qk_rope_head_dim", 32), ("hc_eps", 1e-5),
+                                         ("hc_sinkhorn_iters", 10)])
+def test_v41_geometry_refuses_rope_and_sinkhorn_values_its_kernels_fix(field, value):
+    # quant_rope, the KV row layout and the mHC/DSpark Sinkhorn kernels hard-code these; a checkpoint naming other
+    # values is refused rather than computed with the fixed ones
+    from tensorfold.families.deepseek_v4.cuda.weights import Geometry
+
+    g = Geometry()
+    config = {"model_type": "deepseek_v41_text", "hidden_size": g.hidden, "num_hidden_layers": g.layers,
+              "vocab_size": g.vocab, "num_attention_heads": g.heads, "head_dim": g.head_dim, "qk_rope_head_dim": 64,
+              "q_lora_rank": g.q_lora, "o_groups": g.o_groups, "o_lora_rank": g.o_lora, "n_routed_experts": g.experts,
+              "num_experts_per_tok": g.top_k, "moe_intermediate_size": g.moe_inter, "index_n_heads": g.index_heads,
+              "index_head_dim": g.index_dim, "index_topk": g.index_topk, "sliding_window": g.window,
+              "hc_mult": g.hc, "routed_scaling_factor": 1.5, "swiglu_limit": 10.0, "rms_norm_eps": 1e-6,
+              "hc_eps": 1e-6, "hc_sinkhorn_iters": 20, "compress_ratios": [1] * g.layers,
+              "kv_source_layer_ids": list(g.kv_sources), "index_source_layer_ids": list(g.index_sources),
+              "engram_layer_ids": list(g.engram_layers), "engram_num_embeddings": [8, 8], "engram_pad_token_id": 2,
+              "max_position_embeddings": g.max_positions, "rope_theta": 10000.0, "compress_rope_theta": 160000.0}
+    if field is None:
+        admitted = Geometry.from_config(config)
+        assert (admitted.rope_dim, admitted.hc_eps, admitted.hc_iters) == (64, 1e-6, 20)
+        return
+    with pytest.raises(ValueError, match="64-dim RoPE tail"):
+        Geometry.from_config({**config, field: value})
