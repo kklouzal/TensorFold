@@ -89,6 +89,18 @@ def test_mixed_selector_writes_candidate_rows_back_in_step_order(monkeypatch):
     def fake_index(*args, out, **kwargs):
         out.copy_(values.index_select(0, decode))
 
+    def fake_candidates(q, weights, cache, block_table, pos, live, token_req, cand, *, layout, layer, block, out):
+        # A pool consumer scores only the pool's slots (``mu_reindex.candidate_scores``): slot s of row t is
+        # position cand[t, s // block] * block + s % block. Dead slots are unset by contract; poison them.
+        assert torch.equal(pos, positions[decode]) and torch.equal(live, valid[decode])
+        assert torch.equal(cand, candidates.index_select(0, decode)) and layer == 20
+        slot = torch.arange(out.shape[1], device=out.device)
+        blk = cand.to(torch.int64).gather(1, (slot // block).expand(len(cand), -1))
+        position = blk * block + slot % block
+        inside = (blk >= 0) & (position < (pos + 1)[:, None]) & live[:, None]
+        scores = values.index_select(0, decode).gather(1, position.clamp(0, width - 1)).to(out.dtype)
+        out.copy_(torch.where(inside, scores, torch.full_like(scores, float("nan"))))
+
     def fake_prefill(q, weights, keys, pos, valid, ratio, all_reduce, *, hierarchy):
         target = torch.empty(len(q), 512, dtype=torch.int32, device=q.device)
         cand, group, publish = hierarchy
@@ -97,6 +109,7 @@ def test_mixed_selector_writes_candidate_rows_back_in_step_order(monkeypatch):
                                         mu_topk.topk, candidates=cand, block=group, publish=publish)
 
     monkeypatch.setattr(mu_packed, "index_scores", fake_index)
+    monkeypatch.setattr(mu_reindex, "candidate_scores", fake_candidates)
     monkeypatch.setattr(mu_packed, "unpack_request_index", lambda *args, **kw: None)
     monkeypatch.setattr(mu_packed, "select_compressed_positions", fake_prefill)
     for publish in (True, False):
@@ -181,11 +194,14 @@ def test_target_publish_consume_and_reset_per_forward(monkeypatch):
     monkeypatch.setattr(rope_qdq, "rope_qdq", lambda q, *args, **kwargs: q)
     selected = []
 
-    def selector(*args, hierarchy, **kwargs):
-        selected.append(hierarchy)
-        return None
+    def selector(name):
+        def select(*args, hierarchy, **kwargs):
+            selected.append((name, hierarchy))
+        return select
 
-    monkeypatch.setattr(mu_packed, "select_positions", selector)
+    # Decode rows without a decode_index take the position-sharded indexer, prefill the packed selector.
+    monkeypatch.setattr(index_shard, "select_decode", selector("shard"))
+    monkeypatch.setattr(mu_packed, "select_positions", selector("packed"))
     target = SimpleNamespace(
         g=SimpleNamespace(candidate_source=20, candidate_blocks=2048, candidate_block=8,
                           index_sources=(2, 8, 14, 20, 24, 28, 32, 36)),
@@ -194,21 +210,22 @@ def test_target_publish_consume_and_reset_per_forward(monkeypatch):
         _sum_half=lambda x: x,
     )
     q = torch.zeros(1, 512, device=DEVICE)
-    step = SimpleNamespace(prefill=[], positions=None, block_table=None, decode_index=None)
+    step = SimpleNamespace(prefill=[], positions=None, block_table=None, decode_index=None, valid=None, token_req=None)
     layer = SimpleNamespace(index=20, ratio=1, source=20, idx_wq_b=None, idx_proj=None)
     shared = {}
     Target._select(target, layer, q, q, step, None, shared)
     pool = shared["index_candidates"]
-    assert selected.pop() == (pool, 8, True)
+    assert selected.pop() == ("shard", (pool, 8, True))
     for index in (24, 28, 32, 36):
         layer.index = index
         Target._select(target, layer, q, q, step, None, shared)
-        assert selected.pop() == (pool, 8, False)
+        assert selected.pop() == ("shard", (pool, 8, False))
     assert "index_candidates" not in shared
     layer.index = 20
     Target._select(target, layer, q, q, step, None, {})
-    assert selected.pop()[0] is not pool
+    name, hierarchy = selected.pop()
+    assert name == "shard" and hierarchy[0] is not pool
 
     step.prefill = [(0, 0, 1, 16383)]
     Target._select(target, layer, q, q, step, None, {})
-    assert selected.pop() is None
+    assert selected.pop() == ("packed", None)
