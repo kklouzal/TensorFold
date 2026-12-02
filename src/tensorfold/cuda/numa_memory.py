@@ -154,6 +154,30 @@ def bind_process_to_placement(placement, *, proc=Path("/proc")):
             continue  # the thread exited after the listing
 
 
+
+def bind_rank_to_gpu_node(tp, *, device=0):
+    """Run every host thread of a tensor-parallel rank on its GPU's NUMA node, unless a strict NUMA plan already
+    placed this worker or there is a single rank.
+
+    Call it right after the rank selects its device and before it starts helper threads or allocates host memory:
+    later threads inherit the mask, and with the default (local) memory policy their first touches then land on
+    the GPU's node, so launches, pinned staging and host-tier buffers stay off the socket interconnect.
+    Unobservable topology (no Linux NVIDIA PCI inventory, no online GPU node or no allowed node-local CPU) is
+    logged and leaves the threads unbound; an observed node whose allowed CPUs are refused is a fault.
+    """
+    if tp < 2 or any(name in os.environ for name in
+                     ("TENSORFOLD_NUMA_PLAN", "TENSORFOLD_NUMA_PLAN_SHA256", "TENSORFOLD_NUMA_RANK")):
+        return None
+    try:
+        placement = configure_gpu_numa(device)
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        print(f"[tensorfold] rank host threads left unbound: GPU NUMA topology unavailable ({error})", flush=True)
+        return None
+    bind_process_to_placement(placement)
+    print(f"[tensorfold] rank host threads bound to GPU {placement.pci_bus_id} NUMA node {placement.node} "
+          f"({len(placement.cpus)} CPUs)", flush=True)
+    return placement
+
 def backing_bytes(size, *, page_size=None):
     if type(size) is not int or size < 0:
         raise ValueError("host byte extent must be a nonnegative integer")
