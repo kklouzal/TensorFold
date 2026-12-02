@@ -16,8 +16,11 @@
 #   ported test_fused_sparse compares both paths.
 # - Removed the native CUDA decode-scores path (_cuda_index_scores / torch.ops.v41k.index_scores_decode, from
 #   vLLM's gguf_v41_moe extension): select_packed_positions always uses the Triton _index_scores_decode kernel.
-# - Imports of kv_pack / index_topk / sparse_prefill_bmm are package-relative and at module top (upstream imported
-#   index_topk lazily inside functions); no behavior change.
+# - Imports of kv_pack / index_topk are package-relative and at module top (upstream imported index_topk lazily
+#   inside functions); no behavior change. Upstream insert_packed_rows is not vendored.
+# - TensorFold additions: select_compressed_positions' `hierarchy` (mu_reindex candidate policy); the patch-180
+#   row-split prefill selector select_rows_split (ROW_SPLIT_MIN, _ROW_GROUP, _ROW_TILE_BYTES, _pf_term,
+#   _pf_combine); _attend_fused's 128-column quarters (see its docstring); lint-only range(0, n) -> range(n).
 # - _validate_cache: cache.is_cuda -> on_triton_device(cache) (identical in compiled runs; admits CPU tensors only
 #   under TRITON_INTERPRET for CPU tests).
 """FP16 paged latent caches and bounded sparse attention for local TP4."""

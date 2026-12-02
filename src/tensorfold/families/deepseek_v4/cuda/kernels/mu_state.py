@@ -9,6 +9,9 @@
 #   same PTX trap when compiled; under the interpreter it raises instead of the overlay's no-op, so trap=True
 #   validation failures surface on CPU too; trap=False keeps reporting through `err` only).
 # - Triton 3.2: no rewrite was needed.
+# - TensorFold additions: single-token commits (_store_hash_words, _mu_hash_commit_single, _mu_pool_c2's
+#   COMMIT_SINGLE; forward(commit_single=True)); _mu_commit_history_accepted / _mu_commit_c2_accepted treat an
+#   accepted count n <= 0 as invalid and store nothing for it.
 """LOCAL-PATCH 85 (ds41_mu) state module.
 
 Multi-request DeepSeek-V4.1 per-sequence state, indexed by request slot.
@@ -664,9 +667,9 @@ def pool_c2_reference(kv, score, positions, qsl, num_reqs, req_slot, partial, no
 # ------------------------------------------- speculation (phase 4, DSpark)
 # Per-slot candidate snapshots and commit by accepted count: the upstream
 # single-sequence _history_candidates / _commit_history and _pool_c2's
-# candidate rows / _commit_c2, with a slot axis. Not used by the forward yet
-# (patch 85 admits no speculative decoding); the DSpark integration snapshots
-# in the forward and commits each request's accepted count from the runner.
+# candidate rows / _commit_c2, with a slot axis. The DSpark verifier
+# (cuda/speculation.py) snapshots in the forward and commits each request's
+# accepted count.
 # Rows: j = number of committed inputs (0..n). A request with n >= J - 1
 # inputs (a prefill chunk) keeps only j = n, in row J - 1, and must commit it.
 @jit

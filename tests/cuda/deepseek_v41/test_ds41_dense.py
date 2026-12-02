@@ -180,18 +180,23 @@ def test_q5k_rows_vocab_shard():
 @pytest.mark.skipif(not MODEL.exists(), reason="DeepSeek-V4.1 lane model absent")
 def test_real_projections_against_fp16_decode():
     import json
+    from tensorfold.families.deepseek_v4.cuda.staging import Staging
     from tensorfold.families.deepseek_v4.cuda.weights import Loader, Shards
     config = json.loads(MODEL.read_text())
     shards = Shards(Path(config["gguf_file"]), Path(config["engram_file"]))
-    loader = Loader(shards, 3, torch.device("cuda"))
-    for name, kind in (("blk.0.attn_q_a.weight", None), ("blk.0.attn_kv.weight", None),
-                       ("blk.0.ffn_down_shexp.weight", "row"), ("blk.0.attn_q_b.weight", "column"),
-                       ("blk.3.attn_output_b.weight", "row"), ("blk.3.ffn_up_shexp.weight", "column")):
-        planes = (loader.planes(name) if kind is None else loader.row_planes(name) if kind == "row"
-                  else loader.column_planes(name))
-        fp16 = loader.dense(name) if kind is None else loader.row(name) if kind == "row" else loader.column(name)
-        got = planes.restore(torch.empty(planes.n, planes.k, dtype=torch.float16, device="cuda"))
-        assert torch.equal(got, fp16)   # the prefill weights are the ggml FP16 decode (Q5_K: exact coefficients)
+    staging = Staging()
+    try:
+        loader = Loader(shards, 3, torch.device("cuda"), staging)
+        for name, kind in (("blk.0.attn_q_a.weight", None), ("blk.0.attn_kv.weight", None),
+                           ("blk.0.ffn_down_shexp.weight", "row"), ("blk.0.attn_q_b.weight", "column"),
+                           ("blk.3.attn_output_b.weight", "row"), ("blk.3.ffn_up_shexp.weight", "column")):
+            planes = (loader.planes(name) if kind is None else loader.row_planes(name) if kind == "row"
+                      else loader.column_planes(name))
+            fp16 = loader.dense(name) if kind is None else loader.row(name) if kind == "row" else loader.column(name)
+            got = planes.restore(torch.empty(planes.n, planes.k, dtype=torch.float16, device="cuda"))
+            assert torch.equal(got, fp16)   # the prefill weights are the ggml FP16 decode (Q5_K: exact coefficients)
+    finally:
+        staging.close()
 
 
 def test_router_gate_bf16_matches_fp32():

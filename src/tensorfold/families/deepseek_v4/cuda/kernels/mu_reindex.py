@@ -20,6 +20,7 @@
 # - The overlay's private copy of attention_ops._e2m1_bits (identical body) is imported instead.
 # - Lint-only source edits: range(0, n) -> range(n) for the 0/1-trip loops (identical Triton loop).
 # - Triton 3.2: no rewrite was needed.
+# - TensorFold additions: select_ranked, _reachable_block_scores, _compact_live_scores.
 """LOCAL-PATCH 170 (ds41_mu_reindex) hierarchical sparse indexer (Full / Reindex / Reuse).
 
 Upstream reference: deepseek-ai/DeepSeek-V4.1-Flash-1017 inference/model.py
@@ -57,12 +58,8 @@ Prefill rows (> DECODE_MAX tokens): the upstream single-request selector
 (select_compressed_positions' arithmetic, tile by tile) with the candidate
 mask applied exactly like upstream (masked_fill of non-candidates to -inf).
 
-Candidates live on the shared attention state for one forward (the source
-and its users are on the same PP stage: layers 20..39); a user without a
-source result in this forward raises.
-
-Flag: VLLM_LOCAL_DS41_MU_REINDEX=1 (needs VLLM_LOCAL_DS41_MU_PACKED=1 and
-VLLM_LOCAL_DS41_MU_INDEX=paged). No vLLM import.
+Candidates live on the shared attention state for one forward; a user without a
+source result in this forward raises. No vLLM import.
 """
 
 import torch

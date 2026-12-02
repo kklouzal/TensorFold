@@ -25,6 +25,10 @@
 # - Triton 3.2: no rewrite was needed.
 # - select_positions (ds41-short, K36): a prefill request's live length comes from the host (step.prefill's 4th
 #   field, its last position) instead of positions[s1 - 1].item(): no host sync per indexer layer; same value.
+# - TensorFold additions: the RotorQuant mode (PackedLayout(rotorquant), _pk_insert ROTORQUANT, uint8 rings,
+#   _window_row_width, WINDOW_ONLY / LATENT_ROW, key/gather buffer reuse); select_positions' `hierarchy`
+#   (mu_reindex candidates, _candidate_rows) and `row_split` (attention_ops.select_rows_split). The overlay
+#   docstring below still describes its vLLM KV-manager / PP-stage layout.
 """LOCAL-PATCH 87 (ds41_mu_packed) paged FP4 latent rows.
 
 Multi-request DeepSeek-V4.1 (patch 85) with the compressed latents and indexer
@@ -64,9 +68,7 @@ Numerics (bit-exactness, tests/cuda/deepseek_v41/mu_packed_check.py):
     arithmetic of attention_ops._decode_block (unscaled E2M1 dots per
     32-group, FP32 power-of-two scaling, FP16 boundaries), 16 head rows per
     token (row-wise, batch invariant; the upstream launch pads tokens x heads
-    to 64 rows, so the head-sum association may differ in the last bit);
-    VLLM_LOCAL_DS41_MU_INDEX=loop instead gathers each request's rows and
-    calls the upstream select_packed_positions (bit-identical A/B).
+    to 64 rows, so the head-sum association may differ in the last bit).
 
 Imports the vendored kv_pack and attention_ops (TensorFold package) at module load; no vLLM import.
 """
@@ -658,15 +660,14 @@ def select_positions(
             from .mu_reindex import select_ranked
 
             candidates, block, publish = hierarchy
+            # Only a publishing layer reaches here: a pool consumer took ``_candidate_rows`` above.
             if rows is None:
                 selected_candidates = candidates
-            elif publish:
-                selected_candidates = candidates.new_empty((q_d.shape[0], candidates.shape[1]))
             else:
-                selected_candidates = pick(candidates)
+                selected_candidates = candidates.new_empty((q_d.shape[0], candidates.shape[1]))
             select_ranked(picked, scores, pos_d, valid_d, ratio, _topk,
                           candidates=selected_candidates, block=block, publish=publish)
-            if rows is not None and publish:
+            if rows is not None:
                 candidates.index_copy_(0, rows, selected_candidates)
         else:
             _topk(picked, scores, pos_d, valid_d, ratio, 512)

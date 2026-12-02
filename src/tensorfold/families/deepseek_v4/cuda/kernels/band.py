@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """TensorFold-owned DeepSeek-V4.1 decode-band kernels (SM70 Triton 3.2): the MoE step's small pieces in one launch
-each, and the FP32 gate projection for 7..64 rows.
+each (``route_local``, ``place_routes``, ``add_halves``), and the row-band bounds of the row kernels in ``mhc`` /
+``mhc_fused`` / ``norm``.
 
 ``route_local``: the vendored router epilogue (``router._route``, arithmetic copied verbatim: sqrt(softplus) scores,
 biased top-k, renormalized) plus ``Target.moe``'s expert-group mapping in the same program: global expert id -> this rank's
 local id from a contiguous span or loaded placement, rows routed elsewhere -> local id 0 with weight 0.0. It replaces route_topk and nine
 elementwise launches (int64 -> int32, subtract, two compares, and, two selects, contiguous, FP32 copy) with the
 same bits: the probabilities are the same FP32 expression, the mapping is integer compare/select.
+
+``place_routes``: the same global -> local mapping for routes already chosen (sequence / vision routing).
 
 ``add_halves``: FP32 ``a.float() + b.float()`` of two FP16 [rows, cols] tensors (the routed + shared expert sum
 before the cross-rank sum): one launch for two converting copies and an add, the same FP32 add.

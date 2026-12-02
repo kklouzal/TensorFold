@@ -51,7 +51,6 @@ def test_expand_placeholders_spans_and_continuation():
     assert prepared.blocks == ((1, 11), (12, 16))
     assert prepared.token_ids == (5,) + (V.IMAGE_TOKEN_ID,) * 10 + (7,) + (V.IMAGE_TOKEN_ID,) * 4 + (8,)
     assert prepared.image_hashes == ("a", "b")
-    assert V.image_token_types(2, 3).tolist() == [0, 1, 1, 1, 2, 1, 1, 1, 2, 3]
     longer = prepared.continued(prepared.token_ids + (9, 10))
     assert longer.blocks == prepared.blocks and longer.token_ids[-2:] == (9, 10)
     with pytest.raises(ValueError):

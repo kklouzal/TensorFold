@@ -308,7 +308,6 @@ class Stage:
 @dataclass
 class DSparkWeights:
     layout: Layout
-    identity: str
     main_proj: torch.Tensor     # FP16 [5120 / world, 15360] (this rank's output rows)
     main_norm: torch.Tensor     # FP32 [5120]
     norm: torch.Tensor          # FP32 [5120]
@@ -318,12 +317,6 @@ class DSparkWeights:
     stages: list
     first_expert: int
     audit: Audit
-
-    def nbytes(self):
-        tensors = [self.main_proj, self.main_norm, self.norm, self.markov_embed, self.markov_head, self.confidence]
-        for s in self.stages:
-            tensors += [v for v in vars(s).values() if isinstance(v, torch.Tensor)] + list(s.hc.values())
-        return sum(t.numel() * t.element_size() for t in tensors)
 
 
 def check_config(directory: str | Path) -> dict:
@@ -491,6 +484,5 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
     confidence = fp32("mtp.2.confidence_head.proj.weight")
     if audit_only:
         return audit
-    identity = f"{Path(directory).resolve()}:{sorted(set(e[0].name for e in ck.entries.values()))}"
-    return DSparkWeights(lay, identity, main_proj, main_norm, norm, put(embed), put(head), put(confidence), stages,
+    return DSparkWeights(lay, main_proj, main_norm, norm, put(embed), put(head), put(confidence), stages,
                          first, audit)

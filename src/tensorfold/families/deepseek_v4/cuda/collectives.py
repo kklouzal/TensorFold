@@ -1,5 +1,5 @@
 """Cross-rank sums and gathers of the DeepSeek-V4.1 SM70 lane over its one 8-rank communicator (TP8 attention/dense
-and the ETP4 x EP2 experts).
+and the routed experts' ETP x EP placement: ETP 1, 2 or 4).
 
 The communicator carries the Flash Next / Gemma 4 NVLink small all-gather mailbox (``engine.py`` sets
 ``TF_SMALL_GATHER_BYTES``): every all-gather up to its capacity per rank (decode logits rows, Engram projections,
@@ -56,7 +56,7 @@ LL_MAX = 11 * 5120         # elements per rank
 
 
 class Collectives:
-    """FP32 sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP4 x EP2 experts)."""
+    """FP32 sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP x EP experts)."""
 
     def __init__(self, world):
         self.world = world
