@@ -1,3 +1,4 @@
+# Qualification ledger, 2026-10-07
 
 2026-10-07T18:06:01.532107+00:00 — GPU055 independently-qualified68exactcasePASS plus144compiledvariants,4actualoraclekw2chunks;review0287e57a;rootqualifiedmatrix68/4467,4399remaining. CPUstallcauses actual outdatedMetal-affine mocks +MLX-dependent lane_fakes, HTTPemptyrecv spin exposed; fixture/EOF proposal active, no production fallback. FullMLX admissioncurrentlyinsufficient90–95GB<101.26GB; separateEXL3 publicqualityproposal pending. NormalremoteSSH recheckfailed255/no mutation. Immutable private seed-copy candidate preventsduplicateoraclecompile; source/image/actualcubins identical055/052, versionv5proposal pending. Final completion stillunachieved.
 

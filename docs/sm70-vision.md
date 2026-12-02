@@ -1,10 +1,11 @@
 # Bounded SM70 vision component
 
 This component implements the GGUF vision import and fixed-device encoder
-boundary for the [adaptive design](v100-adaptive-inference-design.md). It does
-not yet connect a complete image/video request to TP8 serving. The bounded CPU
-frontend, replay, admission/resource envelope, target-input transport and final
-State/MTP integration remain separate work.
+boundary for the [adaptive design](v100-adaptive-inference-design.md). Flash Next
+GGUF TP8 serving reaches it through `--vision --media-profile-manifest FILE
+--no-graphs`, which builds the media runtime with the
+[bounded CPU frontend](sm70-media-frontend.md) and media MTP. V100 qualification of
+that serving path remains separate.
 
 `mmproj_weights.plan_mmproj` validates the complete named tensor inventory and
 declared `VisionLayout` before allocating parameters. The initial profile uses

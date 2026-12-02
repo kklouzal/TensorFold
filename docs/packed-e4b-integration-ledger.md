@@ -16,8 +16,8 @@ failure after publication drains before release or retains terminal ownership.
 
 Evidence at this checkpoint: source implementation only. Parent's earlier
 private loader smoke is not an Engine/Target or serving qualification. CPU checks
-and dedicated D13/D14 review are pending; no GPU/model/container/build executed by
-this owner. Actual same-packed width1..8, greedy/drafted, sampled replay, media,
+and dedicated D13/D14 review were pending at this point (the CPU checkpoints below
+record them); no GPU/model/container/build executed by this owner. Actual same-packed width1..8, greedy/drafted, sampled replay, media,
 131K capacity, HTTP and BF16 quality comparisons remain required. Performance
 selection uses decode first, prefill second and memory third, with matched
 complete-workload evidence; no performance or equivalence claim is made here.
@@ -44,7 +44,7 @@ The reader overlap bound includes two64MiB host owners plus8192 alignment bytes:
 No allocator-reuse credit is inferred. GPU/model/HTTP/quality/performance checks
 and D13/D14 source review remain pending at this CPU checkpoint.
 
-## Bounded review remediation (CPU rerun pending)
+## Bounded review remediation
 
 D13/D14 identified two resource gaps: native media topology could exceed old
 header sizing before CPU construction, and host-loading-only estimates did not

@@ -5,7 +5,7 @@ Implementation base: `kklouzal/TensorFold`, branch `python-0.6`,
 existing TensorFold CUDA family engine, scheduler, tokenizer/chat preparation
 and HTTP server. No vLLM inference or vendor operators are used.
 
-## Current repaired target checkpoint (C21)
+## Repaired target checkpoint (C21)
 
 C21 source archive`f781094322c6083bbb1986475d1db84aadd45b462401d3100aefce4de8c54e0b`,
 installed image`28061391762e292cf85ad37a865dc47c13a914f0fdc5d461a8767c3699f26f98`,

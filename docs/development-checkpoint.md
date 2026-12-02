@@ -12,8 +12,9 @@ production deployments retain their separately qualified image identities.
 - The private 1Cat expert integration, active-frame preparation, down-projection
   trials and direct raw-IQ2 gate/up prototype.
 - Dense prefill alternatives and private B16 codec experiments with their tests.
-- The four user-authored root `!` design/research documents. These remain drafts;
-  the maintained design authority is the bundle in `ProviderOne Implementation Docs/`.
+- The four user-authored design/research documents, then at the repository root
+  with a `!` prefix; they now live in `ProviderOne Implementation Docs/`, the
+  maintained design authority.
 - Qualification tools and the unfinished offline candidate comparison adapter.
 
 Component receipts belong to their recorded source/image and workload. They do

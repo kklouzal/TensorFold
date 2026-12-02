@@ -1,7 +1,8 @@
 # Bounded CPU media frontend
 
-The additive SM70 frontend is an internal composition API. It has no CLI
-activation or shipping resource defaults. The existing eager media frontend for
+The additive SM70 frontend is selected by `--vision --media-profile-manifest FILE
+--no-graphs` on Flash Next GGUF TP8 GPU histories; it has no shipping resource
+defaults. The existing eager media frontend for
 other providers retains its behavior. A profile owner must first admit the
 complete media envelope and fixed vision encoder, use the combined source/media
 software authority at bootstrap, and supply the selected GGUF tokenizer's exact

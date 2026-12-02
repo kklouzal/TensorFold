@@ -81,7 +81,7 @@ prefill and memory separately on the actual GB10 runtime. Quantization changes
 the target distribution: speculative verification can preserve that quantized
 target's distribution, but does not recover the original BF16 distribution.
 
-The `quants` branch extends the Qwen3.5/3.8 dense family to MLX affine weights at 2, 3, 4, 5, 6 and 8 bits, with group sizes 32, 64 and 128.
+The Qwen3.5/3.8 dense family reads MLX affine weights at 2, 3, 4, 5, 6 and 8 bits, with group sizes 32, 64 and 128 (first developed on the `quants` branch; released in 0.3.6.2 and 0.4.0, see the [changelog](../CHANGELOG.md)).
 It keeps packed words, scales and biases at their stored precision, including mixed layer formats.
 It does not convert a checkpoint during loading.
 Choose an 8-bit checkpoint made from the original model when you want its 8-bit quality.
@@ -94,7 +94,7 @@ Choose an 8-bit checkpoint made from the original model when you want its 8-bit 
 | Qwen dense, packed row kernels on Apple Silicon | Affine 2/3/4/5/6/8-bit, groups 32/64/128 |
 | Qwen dense, CUDA | Affine 2/3/4/5/6/8-bit, groups 32/64/128 |
 | Nemotron | Existing affine 4-bit recipe; broader expert formats are not enabled here |
-| Flash Next | Existing uniform affine 4-bit/group-32 recipe |
+| Flash Next | Affine 4-bit/group-32 recipe; on Macs also 2-8-bit and mixed MLX/oQ checkpoints (0.4.0) |
 | GLM and EXL3 | Existing family recipes and separate EXL3 integration |
 
 With `--lane-kernels auto`, M5 uses its native kernels when they support the checkpoint's formats and otherwise uses the packed row decoder.
@@ -121,11 +121,10 @@ Changing a checkpoint, precision or kernel implementation also changes the condi
 
 ## Scope and qualification
 
-These additions cover MLX affine safetensors checkpoints for the dense Qwen family.
-GGUF, AWQ, GPTQ, NVFP, MXFP and arbitrary 8-bit MoE expert formats require their own readers and kernels.
+These affine additions cover MLX affine safetensors checkpoints for the dense Qwen family.
+Other formats (GGUF, AWQ, GPTQ, NVFP4, MXFP, arbitrary 8-bit MoE experts) need their own readers and kernels; the families that have them are listed in the [supported models](fork-reference.md#supported-models-and-formats).
 Unsupported formats remain explicit errors.
 
-The new paths are experimental until their hardware qualification is complete.
 Each backend must pass packed-value checks, one-row versus batched output equality, full-model drafted versus serial equality, prefix resume, concurrent-stream equality and memory admission before a release claim.
 The Metal kernel has a dedicated hardware test in `tests/test_affine_rows_metal.py`; model and GPU tests must run under the machine's existing resource controls.
 No speed or quality improvement is implied by a higher bit width.
