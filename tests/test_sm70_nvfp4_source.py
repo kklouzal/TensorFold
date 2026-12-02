@@ -92,7 +92,7 @@ def test_tp8_shards_preserve_original_group16_bits_and_shared_factor_bank(source
     prototype, planner = model_plan(directory, manifest, (7, 8))
     assert prototype.cfg.kv_heads == 1 and prototype.cfg.heads == 1
     assert prototype.meta["full"].kv_heads == 2
-    with precision.using(precision.FULL, asked=True):
+    with precision.using(precision.FULL):
         weights = load(directory, manifest, "cpu", tp=(7, 8), _plan=(prototype, planner))
     gate, _, down = weights.layers[0].moe.experts.parts[0]
     prefix = "model.layers.0.mlp.experts.0."
@@ -144,7 +144,7 @@ def test_device_group_plan_storage_and_descriptors_match_imported_tensor_owners(
     candidate.write_text(json.dumps(body))
     prototype, planner = model_plan(directory, candidate, (7, 8))
     predicted = byte_plan(prototype, planner)
-    with precision.using(precision.FULL, asked=True):
+    with precision.using(precision.FULL):
         weights = load(directory, candidate, "cpu", tp=(7, 8), _plan=(prototype, planner))
     bank = weights.layers[0].moe.experts
     assert bank.descriptor.shape == (3, 3, EXPERT_WORDS)
@@ -320,7 +320,7 @@ def test_partial_reader_failure_retires_acquired_io_or_marks_actual_owner_termin
             self.io = SimpleNamespace(close=close)
             raise primary
     monkeypatch.setattr(importer, "_Reader", Reader)
-    with precision.using(precision.FULL, asked=True), pytest.raises(BaseException) as caught:
+    with precision.using(precision.FULL), pytest.raises(BaseException) as caught:
         importer.load(directory, manifest, "cpu", tp=(7, 8), _plan=prepared)
     assert retired == [True]
     assert _unretired(caught.value) is cleanup_fails
@@ -392,7 +392,7 @@ def test_ple_owned_rows_reconstruct_directly_to_fp16_for_mapped_and_positional_r
     manifest = directory / "family.json"
     manifest.write_text(json.dumps(body))
     for positional in (False, True):
-        with precision.using(precision.FULL, asked=True):
+        with precision.using(precision.FULL):
             weights = load(directory, manifest, "cpu", tp=(7, 8), ple_on_ssd=positional)
         try:
             table = weights.layers[1].ple.table

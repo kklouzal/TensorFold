@@ -19,8 +19,8 @@ V100, `families/gemma4/sm70/`), shared ones in `src/tensorfold/cuda/`, with the 
 Snapshot fingerprints hash family code, active kernels and the shared dependencies each family declares in
 `KERNEL_DEPENDENCIES`. Nemotron declares dense-Qwen attention. Gemma declares the shared `qdot` module,
 dense-Qwen's lane matmul and Nemotron's row matvecs. GLM declares `qdot` and Flash Next's prefill matmul.
-Bonsai declares the dense-Qwen family and kernels. DeepSeek-V4 declares `qdot`, the GLM kernels and GLM's
-linear and model modules. The snapshot key also includes the prefill plan and the MLX, mlx-lm and TensorFold
+Bonsai declares the dense-Qwen family and kernels. DeepSeek-V4 declares `qdot`, the GLM kernels, GLM's
+linear and model modules and the Flash Next prefill matmul they call. The snapshot key also includes the prefill plan and the MLX, mlx-lm and TensorFold
 versions.
 
 See [the family guide](../../../docs/recipes/adding-a-family.md) for arithmetic, state and verification

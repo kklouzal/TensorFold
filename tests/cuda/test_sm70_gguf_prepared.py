@@ -74,7 +74,7 @@ def test_prepared_rejects_overlap_and_wrong_rows_before_native_launch():
         linear.matmul_prepared(x, x)
     with pytest.raises(ValueError, match="M32"):
         linear.matmul_prepared(x[:3], torch.empty((3, 256), dtype=x.dtype, device=x.device))
-    linear.implementation = "wmma"
+    linear.implementation = "unqualified"           # only reference/native32 run prepared rows
     assert not linear.can_matmul_prepared(torch.float16)
 
 

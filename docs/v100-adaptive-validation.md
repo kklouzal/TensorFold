@@ -525,10 +525,12 @@ subnormals, signed zeros, row/guard bounds, malformed inputs and selector
 isolation. Source-only verification and the existing native-kernel ELF are
 recorded in `native-half-partial-prototype-v1/source-CPU51-GPU13-gate-v1.json`,
 SHA256 `844dbef4aaa55384f388ca32ec444f8d1f25d0ad327a0027d8ed4ef4afc127e2`.
-Broader model-output and performance qualification were never run before the
-selector was removed. The
-[balanced short pilot](benchmarking.md#balanced-ordered-half-partial-pilot)
-records four actual model runs at C1/C8; it selects no new deployment default.
+The selector was removed on 2026-11-20 (`97fe5483`) before broader qualification.
+Its only enabled-mode model runs are the
+[balanced short pilot](benchmarking.md#balanced-ordered-half-partial-pilot): four
+A/B/B/A runs at C1/C8 that measured performance and compared outputs. The full
+concurrency matrix, long-context and output-quality qualification were never run,
+and no deployment default was selected.
 
 The private owned launcher additionally validates a captured startup request
 before model construction and again before publication. Each rank records
@@ -880,10 +882,9 @@ reference/optimized profile) for eligible decode rows 1–256: the multi-row
 kernel is bitwise the per-row FP32 GEMV reference
 (`tests/cuda/test_sm70_router_rows.py`) and faster at every measured row
 count. The environment selector below and the prepared per-owner trial selected
-the same arithmetic and were removed; the history that follows describes the
-original trials. A manifest with `prepared_router` is now rejected as unknown
-preparation, and the private launcher rejects an explicit
-`TENSORFOLD_PRIVATE_SM70_ROUTER_LOGITS` request (selector absent: `legacy-inherited`).
+the same arithmetic and were removed, together with the private launcher's
+`private_router_policy` receipt (`97fe5483`, 2026-11-20); current source has no
+router-logit selector. The history that follows describes the original trials.
 
 `TENSORFOLD_PRIVATE_SM70_ROUTER_LOGITS=native-serial-v1` selects the existing
 native router-logit operator independently of the broader execution profile.

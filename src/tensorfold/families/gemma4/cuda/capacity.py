@@ -443,7 +443,7 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
     # Without a companion the engine retains sample_rows and never enters sampled rejection verification.
     sampling = (effective_workspace(streams * max_rows, cfg.vocab, top_k=0)
                 if draft is not None or spark is not None else {"device_bytes": 0, "host_bytes": 0})
-    proposals = (chain_workspace(max_rows - 1, cfg.vocab, streams=streams, penalized=True)
+    proposals = (chain_workspace(max_rows - 1, cfg.vocab, streams=streams)
                  if draft is not None or spark is not None else {"device_bytes": 0, "host_bytes": 0})
     from tensorfold.engine.penalties import bias_workspace
     bias = bias_workspace(max_rows, cfg.vocab, streams=streams)

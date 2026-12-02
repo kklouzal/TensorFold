@@ -141,7 +141,7 @@ def test_drafter_cache_takes_one_row_updates_past_its_window() -> None:
     plain, fixed = RotatingKVCache(max_size=15, keep=0), concat_updates([RotatingKVCache(max_size=15, keep=0)])[0]
     for cache in (plain, fixed):
         cache.update_and_fetch(rows(6, 1.0), rows(6, 1.0))
-        cache.offset = 400                  # prefill_taps: the absolute position of the next row
+        cache.offset = 400                  # the absolute position of the next row
         cache.keys, cache.values = cache.keys[..., :4, :], cache.values[..., :4, :]   # a trimmed block
         cache._idx = 4
     with pytest.raises(ValueError):

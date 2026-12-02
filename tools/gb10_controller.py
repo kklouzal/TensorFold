@@ -34,7 +34,6 @@ HOLD = Path('/home/kklouzal/tf-campaign/gpu-retirement-hold.json')
 LABEL = 'org.tensorfold.installed-native'
 SOURCE = '259b4238ae16d8019c106603f104b18cbffb385a'
 IMAGE = 'sha256:244312373625cacc8bd82af1372b058eec8af5d19ee217a6bc628b62b027896d'
-HOT = '/assets/guard-state/hot'
 LIMIT = 1 << 20
 INTERRUPTION_AUTHORIZATION = 'you may interrupt'
 

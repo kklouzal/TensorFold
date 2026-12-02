@@ -12,13 +12,12 @@ import torch
 
 from tensorfold.cuda.exl3 import experts as x3experts
 from tensorfold.cuda.exl3 import format as fmt
+from tensorfold.cuda.geometry import PREFILL_ROWS  # the prompt buffers' rows: the n-gram staging holds as many
 
 from .exl3_mm import Scratch, f16, stack, x3
 from .exl3_pack import _DT, NgramTable, Pack, is_exl3
 from ..ple_lifetime import PLETables
 from ..rope import RopeParameters
-
-PREFILL_ROWS = 2048       # the prompt buffers' rows (``decode.PREFILL_ROWS``): the n-gram staging holds as many
 
 __all__ = ["is_exl3", "load"]
 
@@ -268,7 +267,7 @@ def _load(model_dir: str | Path, device: str = "cuda", *, mtp: bool = True, tp: 
             raise ValueError(f"n-gram tables of {table.rows} rows of {table.dh} values; the config gives "
                              f"{ngram.rows} of {ngram.dims}")
         if table_reads is not None:                   # its pages come in while the weights load
-            in_background(table.prefetch, table_reads)    # the caller waits for it (``wait_all``)
+            in_background(table.prefetch, table_reads)    # the engine drains them (``_drain_startup_reads``)
         conv = plain(name + ".conv1d.weight").reshape(cfg.streams * cfg.hidden, cfg.ple_kernel).to(torch.bfloat16)
         return PLEW(table, f16(sc, [pk.get(name + ".key_proj.weight")], device),
                     f16(sc, [pk.get(name + ".value_proj.weight")], device), centred(name + ".norm_key.weight"),

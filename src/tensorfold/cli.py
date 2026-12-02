@@ -535,7 +535,7 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
     asked = getattr(args, "prefill_fp8", None)
     prompt_precision.set_fp8(prompt_precision.FP8_BY_DEFAULT if asked is None else asked)  # before any weight loads
     chosen = getattr(args, "precision", None)
-    precision.set_mode(chosen or precision.CHECKPOINT, asked=chosen is not None)
+    precision.set_mode(chosen or precision.CHECKPOINT)
     engine = family.package.cuda_engine(model_dir, **options)
     if getattr(args, "family_manifest", None) is not None:
         args._prepared_family_plan = None

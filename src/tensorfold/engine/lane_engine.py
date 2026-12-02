@@ -96,11 +96,9 @@ class SuffixLookupProposer:
                 best_end = end
                 if length >= self.max_extension:
                     break
-        self.last_confident = False
         self.last_match = best_len
         if best_end < 0 or best_len < self.min_match:
             return []
-        self.last_confident = best_len >= self.confident_match
         proposal = [int(t) for t in context[best_end : best_end + max_draft]]
         if proposal:
             self.proposals += 1
@@ -108,9 +106,6 @@ class SuffixLookupProposer:
         return proposal
 
     _last_key: tuple[int, ...] = ()
-    # A proposal backed by this many matching tokens may use a wide window.
-    confident_match = 24
-    last_confident = False
     last_match = 0          # matching tokens behind the last proposal
 
     def observe(self, proposed: int, accepted: int) -> None:

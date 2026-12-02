@@ -32,7 +32,7 @@ from tensorfold.families.qwen4_exp.ssd_table import EncodedSSDTable
 
 @pytest.fixture
 def checkpoint_math():
-    with precision.using(precision.CHECKPOINT, asked=True):
+    with precision.using(precision.CHECKPOINT):
         yield
 
 

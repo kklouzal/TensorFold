@@ -13,7 +13,7 @@ from tensorfold.server.tools import (_TOOL_FUNCTION_BLOCK_RE, normalize_qwen_too
 from tensorfold.markup_lex import markup_regions, xml_parameter_fields
 from tensorfold.tool_parameters import decode_parameter, parameter_schemas
 
-_CALL_OPEN, _CALL_CLOSE = "<tool_call>", "</tool_call>"
+_CALL_OPEN = "<tool_call>"
 
 
 class StreamDecoder:

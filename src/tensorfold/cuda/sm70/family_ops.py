@@ -21,10 +21,6 @@ def group_sums(value, out):
     return out
 
 
-def _half(value):
-    return value.to(torch.float16)
-
-
 def _sigmoid(value):
     return torch.sigmoid(value.float()).half()
 

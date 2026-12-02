@@ -12,7 +12,8 @@ class NoRoom(RuntimeError):
 
 
 class MemoryGate:
-    """``room`` bytes for every stream's growing caches; ``fits`` also asks the host (MemAvailable on a unified GPU)."""
+    """``room`` bytes for every stream's growing caches; ``fits`` also asks the host (MemAvailable on a unified GPU).
+    ``held``: the bytes the caches hold, which their owner (Flash Next's ``multi``) sets after each resize."""
 
     def __init__(self, room: int, reserve: int, live: Callable[[], int] | None = None, *,
                  allow_lone_growth: bool = True) -> None:
@@ -29,12 +30,6 @@ class MemoryGate:
         if self.held + int(extra) > self.room - self.reserve:
             return False
         return self.live is None or self.live() >= int(extra) + self.reserve
-
-    def take(self, extra: int) -> None:
-        self.held += int(extra)
-
-    def give(self, freed: int) -> None:
-        self.held = max(0, self.held - int(freed))
 
 
 def torch_live(torch, available: Callable, *, unavailable_spare_bytes: int = 0, owner=None) -> Callable[[], int]:

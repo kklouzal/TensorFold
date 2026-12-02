@@ -150,7 +150,7 @@ def test_a_partial_resize_failure_is_counted_before_the_spare_is_shrunk():
     held = []
     def shrink(st, **kwargs):
         held.append(dec.memory_gate.held)
-        dec.memory_gate.give(st.allocated - 100)
+        dec.memory_gate.held = max(0, dec.memory_gate.held - (st.allocated - 100))
         st.allocated = 100
     dec._shrink = shrink
     with pytest.raises(RuntimeError, match="partial allocation"):

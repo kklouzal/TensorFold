@@ -24,7 +24,7 @@ def pack_projection_a4(weight, scale):
         raise ValueError("native A4 packing requires CPU/CUDA U8 codes and E4M3 scales on one device")
     n, k = weight.shape[0], weight.shape[1] * 2
     if n <= 0 or k <= 0 or n % 64 or k % 64 or tuple(scale.shape) != (n, k // 16):
-        raise ValueError("native A4 projection dimensions/scales must form complete64-wide tiles")
+        raise ValueError("native A4 projection dimensions/scales must form complete 64-wide tiles")
     if weight.device.type == "cuda":
         from .checkpoint import pack4
 
