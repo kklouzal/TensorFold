@@ -121,8 +121,9 @@ See [desktop configuration and validation](desktop-report-remediation.md).
 
 ## Decisions
 
-`POST /v1/decisions` is served by the MLX server and by the CUDA GLM engine.
-Another CUDA engine, one without label scoring, returns HTTP 400.
+`POST /v1/decisions` is served by the MLX server, the CUDA GLM engine and the
+one-GPU Flash Next CUDA engine. Another CUDA engine, or Flash Next on more than one
+GPU, returns HTTP 400.
 The prompt wording is SGLang's decision prompt format version 1: the input, a blank line, the question, one line per
 option, level, or described yes or no answer, and a closing instruction to answer with one label. Choice labels are
 `A` to `Z`, score labels are `0` to `9`, and a yes/no question uses `yes` and `no`. Each label must be one distinct
@@ -530,8 +531,8 @@ token budget. With thinking off, GLM-5.3's prompt is its thinking-off template's
 empty think block. GLM-5.3 keeps every earlier assistant turn's reasoning in the prompt, as zai-org's template does by
 default (`clear_thinking` false), also on checkpoints whose template still clears it before the last user message, so
 a new user message leaves the earlier turns' tokens, and their kept prompt states, as they were. A request's
-`chat_template_kwargs.clear_thinking: true` drops it, as the model card advises for plain chat (on CUDA; on a Mac,
-`TF_GLM_CLEAR_THINKING=1` sets it for the server).
+`chat_template_kwargs.clear_thinking: true` drops it, as the model card advises for plain chat;
+`TF_GLM_CLEAR_THINKING=1` makes that the server default on either backend.
 
 On CUDA, when the rendered Gemma 4 prompt ends inside the thought channel it opens, the reply begins inside it.
 Google's current template does this after tool results with thinking on. The reply's text before `<channel|>` is
@@ -1082,16 +1083,19 @@ request, token and timing counters keep their independent engine lifetimes.
 The active configuration bounds per-key series; historical key rotations do not
 retain an unbounded set of labels.
 
+## Flash Next CUDA proposal and cache options
 
 Flash Next CUDA can select its proposal provider at launch with
-`--draft-method auto|mtp|dspark` and `--drafter`. DSpark currently uses the GGUF
-SM70 text provider. Requests retain the same sampling and `draft` controls;
+`--draft-method auto|none|mtp|dspark|dflash2` and `--drafter`. DSpark uses the GGUF
+SM70 text provider; DFlash2 requires TP8 GGUF and an exact execution-profile
+pairing manifest. Requests retain the same sampling and `draft` controls;
 provider selection does not replace target verification. Stock MTP remains
 available. See the [Flash Next recipe](recipes/qwen3.8-flash-next.md) and
 [V100 validation limits](v100-flashnext-validation.md).
 
 Resident Flash Next GGUF concurrent CUDA serving can reserve equal complete
-windows using `--parallel N --kv-full-windows N` (N≥2). This includes selected
+windows using `--parallel N --kv-full-windows N` (N≥2), or `--kv-full-windows auto`
+for the computed equal full-context capacity. This includes selected
 MTP or DSpark auxiliary KV and serving workspace; the context limit applies to
 each lane. Without the flag, the existing shared growth policy remains.
 On the optimized SM70 profile, positive-temperature requests borrow kept
@@ -1112,18 +1116,16 @@ the owned Rotor Q4 formats borrow prompt state; other SM70 Rotor Q4 sides
 prepare cold for either sampler. Independent cold prompts
 retain separate prefill passes while decode windows still batch.
 
-The Flash Next GGUF/SM70 provider additionally admits the existing
-`rotorquant-signed128-4` and `rotorquant-signed64-norm4` cache descriptors,
-independently on K/V through the ordinary precision flags. Native and same-format live checks passed; actual allocation supports four
-full262144-token windows. The measured cross-format quality and latency
-tradeoffs remain explicit, and INT8 remains the reference/default pending
-the user's production-format choice. RotorQuant/INT4 codecs other than those two named Q4 formats are not admitted
-by this SM70 path.
-
-SM70 also admits `rotorquant-signed64-norm4`, retaining its existing distinct
-ordered cache identity. For either SM70 Q4 variant, valid requests prepare cold
-and report `tensorfold.cached == 0`; MTP stays enabled when requested. This
-qualification applies to serial/twin and concurrent serving. The prior raw/INT8
-reuse policy is unchanged. Same-format functional checks do not imply INT8
-quality equivalence; measured quality/performance tradeoffs are documented in
+The Flash Next GGUF/SM70 provider admits FP16, INT8 and the registered RotorQuant
+cache descriptors listed in `families/qwen4_exp/cuda/sm70_kv.py`, independently on
+K and V through the ordinary precision flags. The V100 production launch uses
+`rotorquant-iso64-norm4-h64` (see the [V100 guide](../deploy/v100/README.md)). The
+legacy `rotorquant-signed128-4` and `rotorquant-signed64-norm4` sides keep their
+distinct ordered cache identities and, like any Rotor side outside the owned
+unique-history formats, prepare cold: valid requests report
+`tensorfold.cached == 0`, and MTP stays enabled when requested. This applies to
+serial/twin and concurrent serving. Native and same-format live checks of those
+two legacy sides passed, and actual allocation supported four full 262,144-token
+windows. Same-format functional checks do not imply
+INT8 quality equivalence; measured quality/performance tradeoffs are documented in
 the V100 validation record.
