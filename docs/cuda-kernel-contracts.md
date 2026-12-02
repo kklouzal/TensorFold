@@ -678,89 +678,39 @@ limits](gemma4-cuda-validation.md#fused-expert-up-n128-candidate).
 
 ### Archived eight-warp and row-two NT2 investigations
 
-The source6dea/imageef88 ABIv7 prototype retained explicit N64, four-warp N128
-and eight-warp N128 controls. It passed 63 independent native cases with zero
-skips and exact words across real-trained-bank chain comparisons. The isolated
-NT2 mapping preserved K traversal, alpha/BF16/GELU/product and per 16 CT
-quantization; CTA-specific copy strides, width704 final 64 tail and changed-picks
-graph replay were checked. These historical tests and all prototype sources
-remain retained, rather than being reclassified as dead candidates.
-
-Broad eight-warp activation was not selected after M3–M5 chain latency was
-higher than N64 in both rotations. A subsequent Target-only restriction selected
-NT2 only for immutable opt-in, nonprompt calls with exactly two actual rows.
-Its exact clip-on full-model/M2 dispatch qualification passed, but the matched
-accepted-v5 screen did not justify selection: repeated T1 code/prose cached
-losses, repeated long-prefill duration increases and no Torch memory saving
-accompanied mixed other regions. The repeated T0-code gain had zero full 256 warm
-M2 exposure and cannot be credited to NT2. See [all regional points and
-limits](gemma4-cuda-validation.md#eight-warp-and-row-two-nt2-candidates).
-
-At that closeout seven runtime files and the maintained 26 independent N64
-oracles were restored byte-for-byte to accepted bea344/ae8d/b579, including the
-v5 native ABI and original Target/caller signatures. Only experiment-specific
-CPU selector controls were removed. No eight-warp constructor policy or native
-path remains in current canonical runtime. This restoration changes no deployed
-image and claims no speed gain; row-two four-warp N128 remained open at that closeout.
+**Closed without selection.** Broad eight-warp N128 activation and the
+row-two-only NT2 dispatch were not selected. Seven runtime files and the 26
+maintained independent N64 oracles were restored byte-for-byte to accepted
+`bea344`/`ae8d`/`b579`, including the v5 native ABI and the original Target/caller
+signatures; only experiment-specific CPU selector controls were removed. No
+eight-warp constructor policy or native path remains in canonical runtime. The
+prototype sources, its 63 native tests and every regional result are retained;
+see [Eight-warp and row-two NT2 candidates](gemma4-cuda-validation.md#eight-warp-and-row-two-nt2-candidates).
 
 
 ### Row-two four-warp N128 investigation
 
-**Closed without selection.**
-
-Two finite variants completed their declared qualification and mirrored matched
-screens: a411/ba1a with private row-two four-warp selection, then e1cc/7c7b
-with Python default-work elimination. Reports652274fe and59fdc688 retain all
-regions/paired halves; dispositionsea17b524 and875d1eed did not select either
-complete policy. For the latter, cached sampled prose/short lost in both halves
-(-0.523022%/-0.946780% geometric changes); greedy short also lost in both.
-Observed greedy-prose +0.446718% and cold greedy-short +0.942411% are preserved,
-with whole-request/TTFT costs and no causal credit where M2 exposure is zero.
-Warmed graph replay bypasses the edited per-layer Python path, so those cached
-results do not isolate the removed selector call. No noise, equivalence,
-physical-memory saving or global-inferiority conclusion follows.
-
-Canonical runtime 7 files and baseline expert boundary/native tests are restored
-exactly to accepted8034c85 bytes. Native ABI v5/N64 is the maintained path;
-private row-two flags/selector/helper and transient selector controls are
-removed without fallback or compatibility shim. The original 26 native N64
-oracles, per-slot CT quantization/ordered BF16 combine checks and useful new
-independent legacy-combine word/cancellation/FP32-routing oracle remain. The
-measured SM121 attention comment and attention implementation, independent glue
-norm/ROUND tests, protected work and other supported roles are unchanged.
-
-This restoration preserves original packed banks, ordered K/alpha/BF16/GELU/
-per16-quantization, native arguments, routing and combination semantics. The
-accepted runtime map is 776 files byte-exact plus attention with an unchanged
-AST and retained comment-only difference. Cleanup checks passed 443 CPU cases with five explicit CUDA-required skips;
-static/full deployment Ruff/diff checks passed. This source proof requires no
-new production image, GPU job or restart and makes no cleanup performance claim.
-Prototype Git364200/e1cc, builds, native 57, fixtures, model/dispatch proofs,
-complete raw quartets and all earlier failures remain immutable history. Full
-qualification scopes and retained regional gains are recorded in
-[validation](gemma4-cuda-validation.md#row-two-four-warp-n128-investigation).
+**Closed without selection.** Neither the `a411`/`ba1a` nor the `e1cc`/`7c7b`
+row-two four-warp policy was selected. Canonical runtime (7 files) and the
+baseline expert boundary/native tests are restored exactly to accepted `8034c85`;
+native ABI v5/N64 is the maintained path, with no fallback or compatibility shim
+for the removed private row-two flags/selector/helper. The 26 native N64 oracles,
+per-slot CT quantization/ordered BF16 combine checks and the independent
+legacy-combine word/cancellation/FP32-routing oracle remain. Packed banks,
+ordered K/alpha/BF16/GELU/per-16 quantization, native arguments, routing and
+combination semantics are unchanged. Qualification scopes, regional results and
+retained gains are in
+[Row-two four-warp N128 investigation](gemma4-cuda-validation.md#row-two-four-warp-n128-investigation).
 
 
 ## Deferred query-width8 prototype
 
-QT8 is deferred and unqualified because the roadmap now prioritizes ProviderOne;
-this is not a mathematical-inferiority or measured-performance conclusion.
+QT8 is deferred and unqualified because the roadmap prioritized ProviderOne; this
+is not a mathematical-inferiority or measured-performance conclusion.
 `attention.py` and its original CUDA test module are restored byte-for-byte to
-pre-prototype `b08380e6`. The private `QUERY_ROWS` parameters and transient
-source/fixture controls are removed from maintained code; their exact source
-and independent failure controls remain archived with the prototype evidence.
-Ordinary query tiles remain 16, with the selected four-warp launch, original
-chunk arithmetic, ordered merge, ownership and workspace contracts unchanged.
-The float64, default/split-row, visual, sequential and rollback oracles remain.
-
-Private checkpoint `b45198c6`/source `c51ee503` passed 435 source checks and 435
-installed checks, each with six CUDA-required skips and CUDA inactive; the
-installed/default16 identity proof did not qualify QT8 execution. Zero QT8 GPU
-tests completed, and no lowering, word, replay or performance gate passed.
-The later session 9113 online bootstrap/cache probe passed its admission-only
-contract without tensor, JIT, pytest, operator or STOP work. Earlier collection
-and metadata/procedure failures remain preserved. Restoring the exact baseline
-requires no new native build, GPU qualification or production restart. Cleanup
-source checks passed 418 cases with six explicit CUDA-required skips and CUDA
-inactive; static/full Ruff/diff checks passed. These results establish the
-restored source contract, not a new QT8 or GPU execution result.
+pre-prototype `b08380e6`, and the private `QUERY_ROWS` parameters are removed from
+maintained code. Ordinary query tiles remain 16, with the selected four-warp
+launch, original chunk arithmetic, ordered merge, ownership and workspace
+contracts unchanged. The float64, default/split-row, visual, sequential and
+rollback oracles remain. Checkpoint, check counts and the zero-GPU-test status are
+recorded in [Deferred query-width8 prototype](gemma4-cuda-validation.md#deferred-query-width8-prototype).
