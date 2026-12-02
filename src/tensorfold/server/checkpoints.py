@@ -83,12 +83,12 @@ def save_conversations(
             from tensorfold.engine.snapshot_file import reject_snapshot_cleanup_failure
 
             reject_snapshot_cleanup_failure(exc)
-            print(f"[lanes] conversation save failed: {type(exc).__name__}: {exc}", flush=True)
+            print(f"[tensorfold] conversation save failed: {type(exc).__name__}: {exc}", flush=True)
             break
         saved += 1
         total += entry.nbytes
         print(
-            f"[lanes] saved conversation checkpoint tokens={len(entry.tokens)} "
+            f"[tensorfold] saved conversation checkpoint tokens={len(entry.tokens)} "
             f"({entry.nbytes / 1024**3:.1f} GiB) in {time.perf_counter() - started:.1f}s",
             flush=True,
         )

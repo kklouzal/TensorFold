@@ -91,13 +91,6 @@ def gemma_json(text: str) -> str:
     return "".join(parts)
 
 
-def gemma_envelopes(text: str) -> list[tuple[int, int, str]]:
-    """Complete native frames outside code/quoted data; repeated framing counted once."""
-    return [(region.start, region.end, text[region.payload_start:region.payload_end].strip())
-            for region in markup_regions(text, finished=True) if region.kind == 'call'
-            and region.opener == GEMMA_OPEN and region.complete]
-
-
 def hide_gemma_calls(text: str, *, finished: bool) -> str:
     """Hide only lexical native calls, never quoted examples or opaque strings."""
     parts, at = [], 0

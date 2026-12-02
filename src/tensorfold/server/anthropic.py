@@ -32,7 +32,7 @@ def post(handler: Any, app: Any) -> None:
             raise RequestError("the model's chat template does not support mid-conversation system messages")
         if count:
             return _send(handler, 200, {"input_tokens": count_chat(app, chat)})
-    except (RequestError, ValueError, UnicodeDecodeError) as exc:
+    except ValueError as exc:            # RequestError and UnicodeDecodeError included
         status = status_of(exc)
         return _send(handler, status, error(str(exc), status))
     except (ConnectionError, TimeoutError):     # the client has gone or stalled mid-body: the connection closes

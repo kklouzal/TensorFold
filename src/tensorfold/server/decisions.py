@@ -178,7 +178,7 @@ def _wording(text: str, question: dict[str, Any]) -> tuple[str, list[str], list[
         _unknown(question, _YES_NO_FIELDS)
         names, details, labels = (
             ["yes", "no"],
-            [_optional_text(question.get("yes")), _optional_text(question.get("no"))],
+            [_render_text(question.get("yes")), _render_text(question.get("no"))],
             ["yes", "no"],
         )
         closing = "Answer with yes or no only."
@@ -229,7 +229,7 @@ def _choice(question: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
             raise DecisionError(f"option name {name!r} repeats another name")
         seen.add(folded)
         names.append(name.strip())
-        details.append(_optional_text(option.get("description")))
+        details.append(_render_text(option.get("description")))
     return names, details, list(string.ascii_uppercase[: len(names)])
 
 
@@ -345,12 +345,6 @@ def _render_text(value: Any) -> str:
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     raise DecisionError("text must be a string, object, or array")
-
-
-def _optional_text(value: Any) -> str:
-    if value is None:
-        return ""
-    return _render_text(value)
 
 
 def _unknown(obj: dict[str, Any], allowed: frozenset[str]) -> None:

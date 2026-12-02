@@ -27,9 +27,6 @@ class _Segment:
     # Origin decisions are request-local and NEVER cached with the text.
     controls: array
 
-    def __iter__(self):
-        return iter(self.ids)
-
 
 class UnsupportedSegmentOpener(ValueError):
     """The current tokenizer cannot preserve encoding at this split."""
@@ -215,10 +212,8 @@ class SegmentEncoder:
         return out
 
 
-def _size(segment: str, ids: array) -> int:
+def _size(segment: str, entry: _Segment) -> int:
     """An entry's bytes: its text (1, 2 or 4 bytes a character) and its ids, objects included."""
 
-    size = sys.getsizeof(segment) + sys.getsizeof(ids)
-    if isinstance(ids, _Segment):
-        size += sys.getsizeof(ids.ids) + sys.getsizeof(ids.controls)
-    return size
+    return (sys.getsizeof(segment) + sys.getsizeof(entry) + sys.getsizeof(entry.ids)
+            + sys.getsizeof(entry.controls))

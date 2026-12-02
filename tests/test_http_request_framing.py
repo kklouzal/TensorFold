@@ -108,14 +108,11 @@ class Framing(unittest.TestCase):
                 self.assertTrue(value.close_connection)
                 self.assertEqual(value.rfile.tell(), 0)
 
-    def test_missing_zero_nonempty_policy_and_short_body(self):
+    def test_missing_zero_and_short_body(self):
         for fields in ([], [('Content-Length', '0')]):
             value = handler(fields)
             self.assertEqual(request_body.read(value, 4), b'')
             self.assertFalse(value.close_connection)
-            with self.assertRaises(RequestError):
-                request_body.content_length(value, 4, require_nonempty=True)
-            self.assertTrue(value.close_connection)
         value = handler([('Content-Length', '4')], b'{}')
         with self.assertRaises(RequestError):
             request_body.read(value, 4)

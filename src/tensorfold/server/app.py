@@ -64,7 +64,6 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
         lanes: int = 1,
         max_rows: int = 16,
         max_draft: int = 32,
-        min_match: int = 4,
         default_max_tokens: int = 4096,
         context_window: int = 0,
         enable_thinking: bool = False,
@@ -207,7 +206,7 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
         self.background_grace_s = 0.15
         self._preparing = 0
         self._preparing_lock = threading.Lock()
-        self.min_match = int(min_match)
+        self.min_match = 4  # matching tokens a copy-span draft needs
         self.use_proposer = bool(use_proposer)
         self.prompt_memory: Any = None
         self.context_fitted = False  # the window is what the memory budget fits, below the configured one

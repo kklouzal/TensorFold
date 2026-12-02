@@ -26,10 +26,10 @@ def test_the_startup_line_names_the_switch_only_when_the_template_has_one(tmp_pa
     assert "fixed by the checkpoint's chat template" in fixed and "server default" not in fixed
     other = tmp_path / "other"
     other.mkdir()
-    (other / "tokenizer_config.json").write_text(json.dumps({"chat_template": "{{ enable_thinking }}"}))
-    assert thinking_notes.template_thinks(other)
+    (other / "tokenizer_config.json").write_text(json.dumps({"chat_template": switchable}))
+    assert "server default" in thinking_notes.startup(other, True)
     (other / "tokenizer_config.json").write_text(json.dumps({"chat_template": "{{ messages }}"}))
-    assert not thinking_notes.template_thinks(other)
+    assert thinking_notes.startup(other, True) is None
 
 
 @pytest.mark.parametrize("finish, thinking, content, calls, warned", [

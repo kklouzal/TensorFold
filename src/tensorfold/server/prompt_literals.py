@@ -411,9 +411,6 @@ class LiteralEncoder:
                 out.append(token_id)
         return out
 
-    def encode(self, text):
-        return self.encode_origin(_restored_origin(text, self.literals))
-
 
 def encode_hf_prompt(tokenizer, text):
     if not isinstance(text, RenderedPrompt):
@@ -628,7 +625,7 @@ def render_hf_prompt(tokenizer, messages, *, renderer=None, **kwargs):
     return result
 
 
-def repair_media_tokens(prompt, tokenizer, tokens, protector=None):
+def repair_media_tokens(prompt, tokenizer, tokens):
     if not isinstance(prompt, RenderedPrompt):
         return tokens
     expanded = tokenizer.decode(list(tokens), skip_special_tokens=False)
@@ -645,6 +642,5 @@ def repair_media_tokens(prompt, tokenizer, tokens, protector=None):
         raise PromptEncodingError("media tokenizer changed a request literal slot")
     protected = RenderedPrompt(expanded, prompt.literals, control_literals=prompt.control_literals)
     object.__setattr__(protected, "_renderer", prompt._renderer)
-    return (protector.encode(tokenizer, protected) if protector is not None
-            else prompt._renderer.encode(tokenizer, protected) if prompt._renderer is not None
+    return (prompt._renderer.encode(tokenizer, protected) if prompt._renderer is not None
             else LiteralEncoder(tokenizer, prompt.control_literals).encode_origin(protected.origin))
