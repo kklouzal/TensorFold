@@ -492,7 +492,7 @@ def test_native_a4_refuses_fp8_routed_payload(tmp_path: Path, monkeypatch, exper
 
     monkeypatch.setattr(_Reader, "get_rows", altered)
     with (precision.using(precision.CHECKPOINT, asked=True),
-          pytest.raises(ValueError, match="device A4 packing requires CUDA U8 codes and E4M3 scales")):
+          pytest.raises(ValueError, match="A4 packing requires CPU/CUDA U8 codes and E4M3 scales")):
         load(path, mtp=True, draft_vocab=128)
     assert injected == [target]
 
