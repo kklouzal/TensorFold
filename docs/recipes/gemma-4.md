@@ -323,7 +323,9 @@ and its ramp-up and drain sit on the critical path. Dependent-chain latency per 
 - One-token steps run the fused kernels; prompts run mlx_lm's forward and fill the same caches. The fused
   arithmetic follows mlx_lm's (fp32 sums, bf16 where mlx_lm stores bf16) with its own sum orders (strategy C
   in the [recipe book](README.md)), so serial decoding through it is its own reference.
-- The family does not draft: without `multi_row_exact` the engine runs one row a round. The same limit as
+- Drafting needs exact multi-row windows: at load the model checks windows of up to 16 rows against one-row
+  steps (`check_windows`) and drafts only when they match (`multi_row_exact`); otherwise the engine runs one row
+  a round. The same limit as
   Flash Next and Nemotron applies to prompts: a one-token suffix after a cache hit goes through the fused
   step, a longer one through mlx_lm's forward.
 - Quality, judged against the same 4-bit weights run with fp32 activations (`tools/gemma4_truth_eval.py`), on
@@ -362,5 +364,4 @@ and its ramp-up and drain sit on the critical path. Dependent-chain latency per 
   per-layer chain, so it needs fewer dependent kernels a layer (one kernel per matmul and its tail, or a
   persistent kernel over the layer), not faster matvecs.
 - `expert_gateup` from about 215 toward 240 GB/s is worth about 0.3 ms a token.
-- A multi-row fused step with a load-time row check would allow copy windows (drafting).
 - Prefill through the fused step would remove the cache dependence of prompt bits.

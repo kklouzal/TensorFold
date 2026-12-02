@@ -108,7 +108,8 @@ covers other hardware and historical deployments. New
 use 8,192-token prompts at C1, C2, C4, C8, C12, and C16 in greedy and sampled modes.
 
 On this 12-cell workload, the W4 threshold improved aggregate decode by **3.54%**
-and aggregate prefill by **4.98%** over W8. All four visits fit 114,443 KV pages,
+and aggregate prefill by **4.98%** over W8, and W4 is now the installed setting
+(the W8 container is retained for rollback). All four visits fit 114,443 KV pages,
 matched the 7,167 teacher-forced scores, and recorded the same sampled peak
 outside the target KV pool and window rings.
 [W4 measurements](docs/recipes/deepseek-v41-v100.md#measured-w4-threshold)

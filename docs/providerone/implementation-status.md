@@ -26,8 +26,9 @@ deleted by the user; this checkpoint adopts that deletion without recreating
 or editing it. Otherwise a fresh checkout would retain a stale full contract.
 Its old HEAD blob `a289270fed60f61d5d471c9b39cd8c1c2ac57c5d` is preserved outside
 the checkout. The five canonical files were untracked author inputs and are
-now the explicitly authorized additions. Four untracked `!` drafts and six
-unrelated B16 source/test files remain untouched and unstaged. This checkpoint
+now the explicitly authorized additions. At that checkpoint, four untracked `!` drafts and
+six unrelated B16 source/test files remained untouched and unstaged; both sets
+were committed later (the drafts now live in `ProviderOne Implementation Docs/`). This checkpoint
 changes no runtime code, model, dependency, installed service or hardware setting.
 
 Executor baseline receipt (private audit root
@@ -45,8 +46,10 @@ DeepSeek-V4.1-Flash-1017 is available as an SC117 development lane for the GSQ-R
 host-mapped IQ4_NL Engram. The [DeepSeek recipe](../recipes/deepseek-v41-v100.md) records the TP8/ETP4
 text and image gates and the 65,536-token, 32-stream matrix on the corrected sequence-parallel router.
 The [TP8 vision evidence](../recipes/deepseek-v41-v100.md#tp8-serving-qualification) gives the corrected
-functional and capacity results alongside the earlier timing comparison. Model-maximum context capacity and
-DSpark qualification remain open.
+functional and capacity results alongside the earlier timing comparison. The later
+[verified 16-lane W8 profile](../recipes/deepseek-v41-v100.md#verified-16-lane-w8-profile) used a
+1,048,576-token configured context with one guaranteed full window, and adaptive DSpark below eight admitted
+requests; its separate causal concurrent-scoring witness remained pending at that checkpoint.
 
 The2026-11-13 user authority updates the graph resource contract for complete
 resident SC117 capacity: otherwise unused memory may fund execution after 24 Q8

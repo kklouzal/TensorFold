@@ -2,9 +2,12 @@
 
 The opt-in `--vision` flag accepts image and text content parts through the existing OpenAI-compatible chat API. It supports GLM-5.3-Flash on MLX and Qwen3.5/3.8 dense checkpoints on MLX and CUDA. Image features enter the existing model's prompt prefill; generated text still uses that family's normal decoder and speculative path.
 The checkpoint must contain its vision tower, tokenizer, processor files and vision configuration; text-only conversions cannot recover image support from a flag. GLM-5.3-Flash uses its own GLM5-Next image processor and tower while sharing TensorFold's already-loaded language model and MTP head.
-Video, audio and image generation are not supported by this adapter.
-Qwen3.8 Flash Next supports images on one CUDA GPU with `--parallel` of at least two; see the
+This adapter takes no audio and generates no images. Qwen3.8 Flash Next supports images and
+[video](#send-a-video) on one CUDA GPU with `--parallel` of at least two; see the
 [Flash Next image recipe](recipes/flash-next-vision.md), including offline reconstruction of an EXL3 vision sidecar.
+The eight-V100 Flash Next media profile (`--media-profile-manifest`) is described in
+[the SM70 vision component](sm70-vision.md). Gemma 4 (image, video and, on E2B/E4B, audio input) and DeepSeek-V4.1
+CUDA images use their own frontends; see their [recipes](recipes/README.md).
 
 ## Start a server
 
@@ -83,8 +86,9 @@ Frames are sampled as Qwen3-VL's processor does: two a second spread over the wh
 256, each pair of frames one block that the prompt prefixes with its time (`<1.5 seconds>`). Frames are sized so a
 video takes at most 768 tokens a block and 16,384 in all (`TENSORFOLD_VIDEO_TOKENS`). The tower encodes a run of
 blocks of at most 16,384 patches at a time, the scratch one full-size image needs, and blocks never attend to one
-another. A request takes up to two videos of 16 MiB each, 20 MiB in all, so the base64 still fits the 32 MiB
-request body, and up to an hour of footage. Videos and images can share a message; the image limits count images
+another. A request takes up to two videos of at most 64 MiB each and 96 MiB in all, and up to an hour of footage. The
+CUDA server's generation request body is limited to 96 MiB, and a data URL's base64 counts against it, so inline
+videos must stay well below those encoded-byte limits. Videos and images can share a message; the image limits count images
 only.
 
 ## Limits and state

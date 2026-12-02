@@ -287,8 +287,8 @@ current-audit producer identities. The new policy accepts ordinary consumer
 extensions under the existing process audit while still refusing bundled
 accelerator-provider roots and substituted known library families. Exact CPU
 TorchVision bytes and `CUDA=-1` remain the media audit's responsibility.
-The corrected 04cf source SDK records the current source producer directly; its
-build does not inherit the earlier strict-policy producer identity. Rebinding
+At that checkpoint, the corrected 04cf source SDK recorded the then-current source
+producer directly; its build does not inherit the earlier strict-policy producer identity. Rebinding
 the media image to that corrected SDK reuses the exact pinned media wheel and
 native-prefix bytes with their original build receipts, followed by fresh
 consumer/source audits and controls. This does not claim a clean media source

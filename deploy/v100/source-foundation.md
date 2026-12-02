@@ -472,8 +472,8 @@ producer/installation evidence and verifies it before publishing the new audit
 manifest. This does not claim that the existing framework was rebuilt under the
 new audit producer or transfer any compiler/device/model qualification.
 
-The corrected 04cf framework build records the current producer directly; it
-does not inherit that historical strict-policy build identity. Its complete
+At that checkpoint, the corrected 04cf framework build recorded the then-current
+producer directly; it does not inherit that historical strict-policy build identity. Its complete
 source inventory SHA256 is
 `7a44b2fe45b25ea967f869bd94abc7c18d218f4575b6c031d008dee4fb6d4112`.
 The 222,923,385-byte whole wheel has SHA256
@@ -652,7 +652,8 @@ synthetic fixture; a justified vendor/toolchain disposition is still required
 before release. A concrete unresolved gate remains
 visible; the producer does not silently select an older serving library.
 
-Primary references: [CUDA 12.9.2 components](https://docs.nvidia.com/cuda/archive/12.9.2/cuda-toolkit-release-notes/index.html),
+Primary references for the historical 04cf SDK (CUDA 12.9.2, PyTorch 2.14.1, NCCL 2.32.3; the current
+selection is in `source-pins.json`): [CUDA 12.9.2 components](https://docs.nvidia.com/cuda/archive/12.9.2/cuda-toolkit-release-notes/index.html),
 [PyTorch 2.14.1 release](https://github.com/pytorch/pytorch/releases/tag/v2.14.1),
 [CCCL 3.5.0](https://github.com/NVIDIA/cccl/releases/tag/v3.5.0),
 [NCCL 2.32.3](https://github.com/NVIDIA/nccl/releases/tag/v2.32.3-1),
