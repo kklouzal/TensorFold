@@ -128,7 +128,7 @@ class _DeadlineReader:
     read1 performs at most one raw read (BufferedReader and BytesIO contract).
     Framing lines consume one byte per read: the existing aggregate64KiB framing
     cap bounds that work and avoids reading/persisting the next request's bytes.
-    Payload reads are64KiB. Cancellation is checked before/after each actual
+    Payload reads are 64KiB. Cancellation is checked before/after each actual
     read; idle reads are bounded by the remaining absolute deadline. A timed-out
     socket file is never retried (its buffering may no longer be usable).
     """

@@ -233,8 +233,8 @@ def _residual(p, q, grid=None):
 def residual_workspace(support: int, *, proposal_support: int | None = None) -> int:
     """Additional host bytes for one visited row's exact integer residual, never all packet rows.
 
-    Binary64 weights <=1 use at most2^1074 units. Totals add support.bit_length() bits;
-    a sum of crossproducts uses at most2148+2*support.bit_length()+1 bits. Add53 bits
+    Binary64 weights <=1 use at most 2^1074 units. Totals add support.bit_length() bits;
+    a sum of crossproducts uses at most 2148+2*support.bit_length()+1 bits. Add 53 bits
     for an exact acceptance numerator and one runtime digit for arithmetic allocation.
     Sixteen scalar integer slots cover grid/ratio operands, two product chains, subtraction,
     accumulation and division temporaries; these phases do not stack over nodes/rows.

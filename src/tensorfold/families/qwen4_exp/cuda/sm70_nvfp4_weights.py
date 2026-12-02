@@ -192,7 +192,7 @@ def _model_plan(directory, manifest, tp=None, *, rope=None, eos_token_ids=None):
         raise ValueError("SM70 family requires complete HC256/activation32 groups and supported indexer rotary width")
     if "linear" in full.layer_types and (full.dk != 128 or full.dv != 128 or full.conv_kernel != 4
             or full.nv != 3 * full.nk or cfg.nv not in (6, 12, 24, 48)):
-        raise ValueError("SM70 native GDN requires128 dimensions,4conv taps and local2/6,4/12,8/24 or16/48 heads")
+        raise ValueError("SM70 native GDN requires 128 dimensions,4conv taps and local2/6,4/12,8/24 or 16/48 heads")
     planner = Planner(manifest, directory)
     d, wide = full.hidden, full.hidden * full.streams
     roots = [base for base in ("model.", "model.language_model.", "language_model.model.")
@@ -386,7 +386,7 @@ def byte_plan(prototype, planner, *, prefill_rows=1024, execution_rows=32):
     staging = max(STAGING_BYTES, router_overlap)
     # At most two underlying gathers run (one coordinator plus one read-ahead
     # worker).32bytes/value bounds the sum of direct decoder array payloads;
-    # at most4 owned FP16 result planes cover active/cached/retired futures.
+    # at most 4 owned FP16 result planes cover active/cached/retired futures.
     # Row metadata and Python/runtime allocator effects remain separately
     # observable target-qualification requirements, never a claimed zero.
     ple_values = max((selection_rows * layer.ple.ngram.heads * layer.ple.ngram.dims
@@ -422,7 +422,7 @@ def _validate_float(value, name, *, half=False):
     for row in range(0, value.shape[0], runtime.OUTPUTS):
         for column in range(0, value.shape[1], runtime.INPUTS):
             tile = value[row:row + runtime.OUTPUTS, column:column + runtime.INPUTS].float().numpy()
-            #65520 is the FP16 RNE overflow boundary, not65504 (the largest
+            #65520 is the FP16 RNE overflow boundary, not 65504 (the largest
             #representable value). Values below the midpoint still round finite.
             if not np.isfinite(tile).all() or half and np.any(np.abs(tile) >= 65520):
                 raise ValueError(f"{name}: values do not fit the manifest's finite {'FP16' if half else 'FP32'} profile")
@@ -436,7 +436,7 @@ def _finite_half(value, name):
 def _validate_nvfp4(codes, scales, factor, name):
     """Exact finite-FP16 range proof without an expanded weight mirror.
 
-    E2M1 magnitude codes are monotone. The maximum magnitude in each16-value
+    E2M1 magnitude codes are monotone. The maximum magnitude in each 16-value
     block therefore determines its range under the admitted FP32 scale order.
     Sum of array payloads created by the owned vector/E4M3 operations is below
     256bytes/group; derive the group count from the existing32MiB import cap.

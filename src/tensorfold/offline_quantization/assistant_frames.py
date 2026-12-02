@@ -147,11 +147,11 @@ class AssistantCalibrationActor:
             raise ValueError('selected assistant modules must be a bounded list/tuple')
         selected = tuple(selected_modules)
         if len(set(selected)) != len(selected) or any(name not in CORE22 for name in selected):
-            raise ValueError('selected assistant modules must be an explicit subset of the historical22 core paths')
+            raise ValueError('selected assistant modules must be an explicit subset of the historical 22 core paths')
         if type(max_borrowed_bytes) is not int or max_borrowed_bytes <= 0:
             raise ValueError('explicit positive borrowed-frame byte budget required')
         if type(max_recurrent_steps) is not int or not 1 <= max_recurrent_steps <= 7:
-            raise ValueError('assistant calibration recurrence must be bounded1..7')
+            raise ValueError('assistant calibration recurrence must be bounded 1..7')
         if not all(callable(fn) for fn in (exclusive, retire, accepted_tokens)):
             raise ValueError('exclusive actor, retirement and transcript callbacks are required')
         self.target, self.state, self.source = target, state, source

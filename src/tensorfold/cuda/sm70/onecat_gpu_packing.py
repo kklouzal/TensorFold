@@ -46,10 +46,10 @@ class Prepared:
         import torch
         _format_name(ggml_type)
         if type(first) is not int or first not in (0, 256):
-            raise ValueError('owned E256 first must be0 or256')
+            raise ValueError('owned E256 first must be 0 or 256')
         for offset in (gate_column_offset, up_column_offset):
             if type(offset) is not int or offset < 0 or offset%256:
-                raise ValueError('whole256-value source offset required')
+                raise ValueError('whole 256-value source offset required')
         inputs = (gate_raw, up_raw, picks)
         outputs = (gate_codes, gate_scales, up_codes, up_scales)
         if any(type(t) is not torch.Tensor for t in (*inputs, *outputs)):
@@ -75,10 +75,10 @@ class Prepared:
         import torch
         _format_name(ggml_type)
         if type(first) is not int or first not in (0, 256):
-            raise ValueError('owned E256 first must be0 or256')
+            raise ValueError('owned E256 first must be 0 or 256')
         for offset in (gate_column_offset, up_column_offset):
             if type(offset) is not int or offset < 0 or offset%256:
-                raise ValueError('whole256-value source offset required')
+                raise ValueError('whole 256-value source offset required')
         inputs = (gate_raw, up_raw, picks)
         outputs = (gate_codes, gate_scales, up_codes, up_scales)
         if any(type(t) is not torch.Tensor for t in (*inputs, *outputs)):

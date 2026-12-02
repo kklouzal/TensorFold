@@ -74,7 +74,7 @@ def validate_headers(raw, headers, *, vision=False):
         expected = {"weight": ("U8", [n, k // 2]), "weight_scale": ("F8_E4M3", [n, k // 16])}
         parts = {}
         if n % 64 or k % 64:
-            raise ValueError("ModelOpt experts require complete64-wide tiles")
+            raise ValueError("ModelOpt experts require complete 64-wide tiles")
         for suffix, (dtype, shape) in expected.items():
             key = name + "." + suffix
             required.add(key)

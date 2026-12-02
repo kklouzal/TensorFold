@@ -201,7 +201,7 @@ class DFlash2:
                                       for t in (sub.weight, sub.scales, sub.biases)],
                                     layout=sub.layout, gs=sub.gs, bits=sub.bits)
         if self.head_ids.numel() < 16:
-            raise ValueError("DFlash2 needs at least16 available proposal-head rows on each rank")
+            raise ValueError("DFlash2 needs at least 16 available proposal-head rows on each rank")
         self._head_ids_host = self.head_ids.cpu().numpy().copy()
         self._head_ids_host.flags.writeable = False
         if isinstance(target.head, QLinear) and target.head.layout == "tiled" and self.sub_rows is None:

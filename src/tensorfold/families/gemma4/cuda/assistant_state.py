@@ -1,7 +1,7 @@
 """Opt-in target-owned committed native-assistant features.
 
-HF's shared sliding donor output can contain512 useful rows while its persistent
-cache retains511. Keep that final native window explicitly; rejected verifier
+HF's shared sliding donor output can contain 512 useful rows while its persistent
+cache retains 511. Keep that final native window explicitly; rejected verifier
 rows must never enter a later assistant call. The exclusive target lane owns
 all mutations; borrowed views live only until its next mutation.
 """

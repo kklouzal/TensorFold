@@ -59,7 +59,7 @@ class DSparkPlan:
             raise ValueError("DSpark admission needs a positive sequence count")
         for value in (main_rows, prompt_rows):
             if type(value) is not int or not 1 <= value <= 2048:
-                raise ValueError("DSpark tap buffer rows must lie in1..2048")
+                raise ValueError("DSpark tap buffer rows must lie in 1..2048")
         longest = max(1, min(self.config.context, total_slots))
         largest = max(main_rows, prompt_rows)
         eager = byte_plan(self.config, tp=(self.rank, self.world), capacity=longest, slots=1, prefill_rows=largest)[

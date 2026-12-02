@@ -329,7 +329,7 @@ def _draft_id_stream(source: Path):
 def _draft_file_ids(source: Path, vocab: int) -> list[int]:
     """Stream exact integral decimal/scientific IDs without float rounding.
 
-    Reads/decoded chunks are at most64KiB; numeric state retains at most19
+    Reads/decoded chunks are at most 64KiB; numeric state retains at most 19
     significant digits and counters, never a complete long token/comment.
     The unique set is bounded by the real vocabulary. Decoding work is linear
     in the actual expanded input size, including repeated IDs and comments.

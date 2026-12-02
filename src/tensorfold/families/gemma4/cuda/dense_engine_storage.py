@@ -28,9 +28,9 @@ class PackedStorage:
     pre_quant_scale_shapes: tuple[tuple[int, int], ...] = ()
 
     def workspace(self, rows):
-        # checkpoint.quant4 pads prompt rows to at most128; lane scales to64.
-        # Include contiguous BF16 input/output. qmm.split_k caps at8 and
-        # checkpoint._lane allocates split scratch only above8.
+        # checkpoint.quant4 pads prompt rows to at most 128; lane scales to 64.
+        # Include contiguous BF16 input/output. qmm.split_k caps at 8 and
+        # checkpoint._lane allocates split scratch only above 8.
         padded = math.ceil(rows / 128) * 128
         return max(2*rows*(n+k) + padded*k//2 + padded*k//16
                    + (2*rows*k if (n, k) in self.pre_quant_scale_shapes else 0)

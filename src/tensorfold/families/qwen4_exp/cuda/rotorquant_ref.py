@@ -2,7 +2,7 @@
 
 This is TensorFold-owned integration of scalar Lloyd-Max quantization and ordinary
 orthogonal block rotations, rather than a copy of RotorQuant's cache or kernels.
-Format v1 stores centroid indices plus one FP32 scale per128 components. The
+Format v1 stores centroid indices plus one FP32 scale per 128 components. The
 descriptor identifies original-RMS or reconstruction-norm scale policy, and
 optional outlier scaling of the coordinates used for index selection. Original
 norms precede the block rotation. Queries use the same forward rotation; weighted
@@ -64,9 +64,9 @@ THRESHOLDS_4 = (
 )
 
 
-# The64-cell book uses the same analytic Gaussian fixed point and midpoint
-# policy. The six-bit wire layout is a64-byte low-nibble plane followed by a
-#32-byte high-two-bit plane in each128-component group.
+# The 64-cell book uses the same analytic Gaussian fixed point and midpoint
+# policy. The six-bit wire layout is a 64-byte low-nibble plane followed by a
+#32-byte high-two-bit plane in each 128-component group.
 CENTROIDS_6 = (
     -3.7441012859344482, -3.2404370307922363, -2.9174067974090576, -2.672273874282837,
     -2.4713048934936523, -2.298981189727783, -2.146810293197632, -2.009611129760742,
@@ -472,7 +472,7 @@ def pack_indices_ref(indices: Sequence[int], bits: int = 4) -> bytes:
 
     3 bits: 32 low-two-bit bytes (four codes each), then 16 high-bit bytes
     (eight codes each). 4 bits:64 bytes, even index in the low nibble.
-    6 bits:64 low-nibble bytes followed by32 high-two-bit bytes per group.
+    6 bits:64 low-nibble bytes followed by 32 high-two-bit bytes per group.
     Empty sequences are valid; non-empty tails are rejected rather than padded.
     """
 

@@ -51,7 +51,7 @@ class Selection:
             raise ValueError('dense projection roles must explicitly select decode/prefill; MTP retains its provider')
         if (type(self.panel_rows) is not int or not 1 <= self.panel_rows <= (1 << 31) - 1
                 or self.geometry == 'fixed-m32' and self.panel_rows != 32):
-            raise ValueError('dense panel rows must be positive; fixed M32 requires32')
+            raise ValueError('dense panel rows must be positive; fixed M32 requires 32')
 
     @classmethod
     def parse(cls, value):
@@ -115,7 +115,7 @@ def forecast(selection, text, role_rows, *, world=8):
     tensor_bytes = sum(2 * role['input_elements'] + 4 * role['output_float_elements']
         + 4 * role['partial_shape'][0] * role['partial_shape'][1] for role in roles.values())
     # One scratch LD plus at most three direct pointer-alignment classes:
-    # a32-row Half panel advances a multiple of64 bytes (Float:128).
+    # a 32-row Half panel advances a multiple of 64 bytes (Float:128).
     contracts_per_face = 4 if selection.geometry == 'fixed-m32' else selection.panel_rows
     max_plans = face_bound * contracts_per_face * len(roles)
     if max_plans > (1 << 63) - 1 or tensor_bytes > (1 << 63) - 1:

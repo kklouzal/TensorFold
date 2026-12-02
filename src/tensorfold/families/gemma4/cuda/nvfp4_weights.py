@@ -66,7 +66,7 @@ def validate_headers(raw: dict, headers: dict, *, vision: bool = False) -> Confi
             raise ValueError(f"{name}: expected original BF16 shape{shape}")
     for name, (n, k) in native.items():
         if k % 64:
-            raise ValueError(f"{name}: native NVFP4 input width must be a multiple of64")
+            raise ValueError(f"{name}: native NVFP4 input width must be a multiple of 64")
         expected = {"weight_packed": ("U8", [n, k // 2]), "weight_scale": ("F8_E4M3", [n, k // 16]),
                     "weight_global_scale": ("F32", [1]), "input_global_scale": ("F32", [1])}
         parts = {}
@@ -178,7 +178,7 @@ def load(model_dir: str | Path, device: str = "cuda", *, vision: bool = False, s
     if type(delta4_head) is not bool:
         raise ValueError('delta4_head must be a bool')
     if type(delta4_reuse) is not int or delta4_reuse not in (1, 2, 4, 8, 16):
-        raise ValueError('Delta4 reuse rows must be1/2/4/8/16')
+        raise ValueError('Delta4 reuse rows must be 1/2/4/8/16')
     if not delta4_head and delta4_reuse != 16:
         raise ValueError('Delta4 reuse investigation requires delta4_head')
     from .modelopt_weights import ModelOptLoadStatus, _finish

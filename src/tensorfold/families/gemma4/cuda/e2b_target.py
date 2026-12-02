@@ -204,7 +204,7 @@ class E2BTarget:
             raise ValueError("static full donors currently require the qualified E4B profile")
         self.full_static_cache = full_static_cache
         if type(attention_query_rows) is not int or attention_query_rows not in (2, 4):
-            raise ValueError("Gemma canonical attention query packing must be2 or4")
+            raise ValueError("Gemma canonical attention query packing must be 2 or 4")
         if attention_query_rows == 4 and self.config.profile != "E4B":
             raise ValueError("four-query packing requires the E4B two-KV-head profile")
         if tap_layers is not None and (self.config.profile != "E4B" or type(tap_layers) is not tuple

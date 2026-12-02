@@ -426,7 +426,7 @@ class GGUFExperts:
     kernel = "gguf"
     capturable = True
     implementation = "reference"  # Select once, before engine warmup and state/cache preparation.
-    packed_rows = 32  # Six depth3 verification windows use24 rows; prompts keep explicit BMM dispatch.
+    packed_rows = 32  # Six depth3 verification windows use 24 rows; prompts keep explicit BMM dispatch.
 
     def __init__(self, gate, up, down, shared, *, count, width, dims, partition=None):
         self.partition = partition

@@ -179,7 +179,7 @@ class _OwnedDownFromActivation:
         if x.device != self.device:
             raise ValueError("supplied GU device differs from cold preparation")
         if type(first) is not int or first not in (0, 256):
-            raise ValueError("supplied GU requires E256 groupfirst0 or256")
+            raise ValueError("supplied GU requires E256 groupfirst0 or 256")
         self.module.experts_owned_from_activation(x, picks,
             gate.data, gate.ggml_type, gate.column_offset,
             up.data, up.ggml_type, up.column_offset,
@@ -216,7 +216,7 @@ class _OwnedGateUp:
         if x.device != self.device:
             raise ValueError("owned GU prepared device differs")
         if type(first) is not int or first not in (0, 256):
-            raise ValueError("owned GU requires E256 first0|256")
+            raise ValueError("owned GU requires E256 first 0|256")
         self.module.experts_owned_gate_up(x, picks, gate.data, gate.ggml_type, gate.column_offset,
                                          up.data, up.ggml_type, up.column_offset,
                                          first, local, activation, grouping)

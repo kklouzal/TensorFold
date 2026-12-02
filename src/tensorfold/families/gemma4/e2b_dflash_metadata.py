@@ -162,7 +162,7 @@ class E2BDraftConfig:
 
         projections = list(self.projection_shapes().values())
         if any(k % 64 for _, k in projections) or self.hidden % 64:
-            raise ValueError("Gemma E2B FP8 proposals require projection inputs divisible by64")
+            raise ValueError("Gemma E2B FP8 proposals require projection inputs divisible by 64")
         projected = sum(resident_bytes("fp8", n, k) for n, k in projections)
         remaining = raw - sum(n * k * 2 for n, k in projections)
         private_head = resident_bytes("fp8", self.vocab, self.hidden)

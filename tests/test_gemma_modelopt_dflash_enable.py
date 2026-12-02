@@ -85,7 +85,7 @@ def test_modelopt_fp8_admission_and_lossless_width_bound(monkeypatch, tmp_path):
     modelopt_pair(monkeypatch)
     plan = capacity.admit(tmp_path, 32, True, drafter_dir=tmp_path/'draft', drafter_bits=8)
     assert plan['sampling_device'] > 0 and plan['sampling_host'] > 0
-    with pytest.raises(ValueError, match='at most16'):
+    with pytest.raises(ValueError, match='at most 16'):
         capacity.admit(tmp_path, 32, True, max_rows=17, lossless_head=True)
 
 

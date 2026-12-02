@@ -71,7 +71,7 @@ def plan_nvfp4(source: str | Path, *, recipe: str = NVFP4_RECIPE) -> dict:
                   and name not in ("model.embed_tokens.weight", "masked_embedding.centroids.weight")}
         unused = set()
         if len(active) != 22:
-            raise ValueError("native assistant requires exactly22 active core projections")
+            raise ValueError("native assistant requires exactly 22 active core projections")
     else:
         cfg = E2BConfig.from_dict(raw)
         if cfg.profile != "E4B":
@@ -101,7 +101,7 @@ def plan_nvfp4(source: str | Path, *, recipe: str = NVFP4_RECIPE) -> dict:
         if name in active:
             n, k = info["shape"]
             if k % 64:
-                raise ValueError(f"{name}: native NVFP4 requires K multiple64")
+                raise ValueError(f"{name}: native NVFP4 requires K multiple 64")
             # Canonical export payload only; runtime tile-padding/layouts and
             # provider calibration/search peaks are deliberately not inferred.
             codes, scales = n*k//2, n*k//16
