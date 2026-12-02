@@ -185,6 +185,15 @@ JIT-build the native extensions builds all six at once (about 210 s of compilati
 713 s one after another). The model file must not be rewritten in place while a server runs: its pages are the
 registered Engram table.
 
+Each rank binds its host threads to the CPUs of its GPU's NUMA node right after selecting the device (as the
+Flash Next lane does; skipped under a sealed NUMA plan, and logged and left unbound when the NVIDIA PCI topology is
+not observable), so later threads and their first-touch host memory stay on that node. The Engram fill reads pages
+that are not yet in the page cache under a thread interleave policy, so the one shared copy splits about evenly
+over the allowed nodes; pages already cached keep their placement. The interleave needs `set_mempolicy`, which
+Docker's default seccomp profile allows only with `--cap-add SYS_NICE`; without it the fill keeps the default
+first-touch placement. Rank 0 logs the sampled per-node split. The binding's throughput effect on the production
+configuration is pending its A B B A measurement.
+
 | Flag | DeepSeek-V4.1 SM70 |
 | --- | --- |
 | `--parallel N` | 1-32 concurrent streams. Requests beyond N wait in the queue. |
