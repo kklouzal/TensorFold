@@ -24,27 +24,38 @@ def _cuda() -> bool:
 
 collect_ignore_glob = [] if _cuda() else ["test_*.py"]
 
-# tensorfold.cuda.build.arch_flags's refusal of a GPU below an extension's requirement (MIN_CAPABILITY, CLUSTERS);
-# a child process's stderr shown through a repr escapes its apostrophe
-_REFUSAL = re.compile(r"TensorFold\\?'s CUDA kernels need compute capability (\d+)\.(\d+) or newer")
+# tensorfold.cuda.build.arch_flags's refusal of a GPU below an extension's requirement (MIN_CAPABILITY, CLUSTERS),
+# naming the device's capability; a child process's stderr shown through a repr escapes its apostrophe
+_REFUSAL = re.compile(r"TensorFold\\?'s CUDA kernels need compute capability (\d+)\.(\d+) or newer \([^)]*\); "
+                      r"this GPU \(.*\) is (\d+)\.(\d+)")
+# a traceback's exception line, in a child process's report (newlines possibly repr-escaped)
+_RAISED = re.compile(r"^\s*(?:RuntimeError|ValueError): (.*?)\s*$")
+_EXCEPTION_LINE = re.compile(r"^\s*[A-Za-z_][\w.]*(?:Error|Exception|Group|Interrupt|Exit): ")
+# tests of the SM70 (V100) lanes: the build must accept a 7.0 GPU for them, so its refusal there is a defect
+_SM70_TARGET = re.compile(r"sm70|v100|ds41|deepseek_v41")
 
 
 def device_refusal(error: BaseException, capability: tuple[int, int]) -> str | None:
-    """The build's refusal of a device at ``capability`` anywhere in ``error``'s chain (raised here, re-raised as
-    startup's ValueError, behind a pytest.raises mismatch or reported by a child process), when that device is
-    below the refused requirement; else None."""
+    """The build's refusal of this device (at ``capability``, below the refused requirement) when it is what
+    ``error`` reports: raised directly or as startup's ValueError, the exception behind a pytest.raises regex
+    mismatch, or the final exception of a child process's traceback in an assertion. Else None: a refusal merely
+    mentioned, handled before another failure or naming another device is not this failure."""
 
-    seen, stack = set(), [error]
-    while stack:
-        item = stack.pop()
-        if item is None or id(item) in seen:
-            continue
-        seen.add(id(item))
-        found = _REFUSAL.search(str(item))
-        if found is not None and tuple(capability) < (int(found[1]), int(found[2])):
-            return found[0]
-        stack += [item.__cause__, item.__context__, *getattr(item, "exceptions", ())]
-    return None
+    def refused(text):
+        found = _REFUSAL.fullmatch(text)
+        return (found[0] if found is not None and (int(found[3]), int(found[4])) == tuple(capability)
+                and tuple(capability) < (int(found[1]), int(found[2])) else None)
+
+    if type(error) in (RuntimeError, ValueError):
+        return refused(str(error))
+    if not isinstance(error, AssertionError):
+        return None
+    if str(error).startswith("Regex pattern did not match."):  # pytest.raises: the exception the code raised
+        context = error.__context__
+        return refused(str(context)) if type(context) in (RuntimeError, ValueError) else None
+    raised = [line for line in re.split(r"\n|\\n", str(error)) if _EXCEPTION_LINE.match(line)]
+    final = _RAISED.match(raised[-1]) if raised else None
+    return refused(final[1]) if final is not None else None
 
 
 # bound before any test patches it; called only once a failure names the build's refusal
@@ -58,13 +69,15 @@ if _cuda():
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     """A test whose kernels the build refuses on this GPU (tests/cuda also runs on GPUs below some extensions'
-    requirement, such as V100s) is skipped, not failed. Only that refusal, verified against the actual device:
-    every other failure, and any failure on a GPU the build accepts, stays a failure."""
+    requirement, such as V100s) is skipped, not failed. Only that refusal as the failure itself, verified against
+    the actual device, outside the SM70 lanes' tests: every other failure, any failure on a GPU the build accepts and
+    any refusal in an SM70 test stay failures."""
 
     outcome = yield
     report = outcome.get_result()
     if (report.when in ("setup", "call") and report.failed and call.excinfo is not None
-            and _device_capability is not None and _REFUSAL.search(str(report.longrepr)) is not None):
+            and _device_capability is not None and not _SM70_TARGET.search(item.nodeid.split("::", 1)[0])
+            and _REFUSAL.search(str(report.longrepr)) is not None):
         try:
             capability = _device_capability()
         except Exception:  # noqa: BLE001 - no verified device capability: the failure stands

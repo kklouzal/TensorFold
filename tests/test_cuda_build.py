@@ -798,32 +798,47 @@ def test_managed_invalid_json_and_toolkit_mismatch_keep_existing_failures(tmp_pa
 @pytest.mark.torch
 def test_the_gpu_suite_skips_only_the_builds_own_refusal_of_a_lower_gpu(monkeypatch):
     # tests/cuda turns this refusal into a skip on a GPU below the refused requirement (a V100 running the sm89+
-    # engines' tests); a GPU the build accepts, or any other failure, keeps failing
-    from tests.cuda.conftest import device_refusal
+    # engines' tests) when it is the failure itself; a GPU the build accepts, a refusal naming another device or one
+    # that was handled before another failure keeps failing
+    from tests.cuda.conftest import _SM70_TARGET, device_refusal
 
     _gpu(monkeypatch, (7, 0), "Tesla V100-SXM2-32GB")
     with pytest.raises(RuntimeError) as refused:
         build.arch_flags()
-    assert device_refusal(refused.value, (7, 0)) == "TensorFold's CUDA kernels need compute capability 8.9 or newer"
-    assert device_refusal(refused.value, (8, 9)) is None
+    assert device_refusal(refused.value, (7, 0)) == str(refused.value)
+    assert device_refusal(refused.value, (8, 9)) is None and device_refusal(refused.value, (7, 5)) is None
     import torch
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     with pytest.raises(ValueError) as startup:
         build.refuse_old_gpu()
     assert device_refusal(startup.value, (7, 0)) is not None
+    with pytest.raises(AssertionError) as mismatch:
+        with pytest.raises(RuntimeError, match="no MTP head"):
+            raise refused.value
+    assert device_refusal(mismatch.value, (7, 0)) is not None
     try:
         try:
             raise refused.value
         except RuntimeError:
-            raise AssertionError("Regex pattern did not match")  # a pytest.raises mismatch keeps the context
-    except AssertionError as mismatch:
-        assert device_refusal(mismatch, (7, 0)) is not None
+            raise AssertionError("the fallback's reply differs")  # a handled refusal is not the failure
+    except AssertionError as handled:
+        assert device_refusal(handled, (7, 0)) is None
+    assert device_refusal(RuntimeError(f"startup failed: {refused.value}"), (7, 0)) is None
     _gpu(monkeypatch, (8, 9), "NVIDIA GeForce RTX 4090")
     with pytest.raises(RuntimeError) as clusters:
         build.arch_flags(build.CLUSTERS)
     assert device_refusal(clusters.value, (8, 9)) is not None and device_refusal(clusters.value, (9, 0)) is None
-    stderr = 'File "<string>", line 1\n' + str(refused.value)        # both quote kinds: the repr escapes the '
-    child = AssertionError(f"where 1 = CompletedProcess(stderr={stderr!r})")  # a subprocess's report
+    trace = 'Traceback (most recent call last):\n  File "<string>", line 1\nRuntimeError: ' + str(refused.value) + "\n"
+    child = AssertionError(f"where 1 = CompletedProcess(stderr={trace!r})")  # repr escapes the apostrophe
     assert "\\'" in str(child) and device_refusal(child, (7, 0)) is not None
+    assert device_refusal(AssertionError(trace), (7, 0)) is not None
+    later = trace + "\nDuring handling of the above exception, another exception occurred:\n\nKeyError: 'rows'\n"
+    assert device_refusal(AssertionError(later), (7, 0)) is None
     assert device_refusal(RuntimeError("Triton only support CUDA 10.0 or higher"), (7, 0)) is None
+    # the SM70 lanes' tests need the build to accept 7.0: a refusal there stays a failure
+    assert all(_SM70_TARGET.search(path) for path in ("tests/cuda/test_sm70_routing.py",
+                                                       "tests/cuda/test_flash_v100_forward.py",
+                                                       "tests/cuda/deepseek_v41/test_kv_pack.py",
+                                                       "tests/cuda/test_ds41_markov_keyed.py"))
+    assert _SM70_TARGET.search("tests/cuda/test_flashnext_forward.py") is None
