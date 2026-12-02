@@ -28,9 +28,12 @@ The personal deployment profiles retain context 262,144 and MTP depth 4:
 | INT8/Q8 KV | 24 | C24 with `--levels 24` |
 | `rotorquant-iso4-sm70-v1` KV | 32 | C32 with `--levels 32`, subject to actual safe residency |
 
+The matrix mode's `q4` profile requires `rotorquant-iso4-sm70-v1`, the earlier compact
+personal Q4 codec; it refuses the current Compose default `rotorquant-iso64-norm4-h64`.
+
 These are administrator choices, not generic engine limits or measured hardware
 maxima. Use the maintained [V100 personal profile recipe](../deploy/v100/README.md#candidate-launch)
-with explicit parallel/full-window24 or32 and the corresponding admitted frontend
+with explicit parallel/full-window 24 or 32 and the corresponding admitted frontend
 budgets. The tool checks actual selected cache format, full context, configured
 ceiling and residency. Insufficient actual residency is unsupported, never
 relabelled as successful concurrency. Q4 component tests alone do not qualify
@@ -788,7 +791,7 @@ checks. Private provenance:
 ## Balanced ordered Half partial pilot
 
 Four clean runs used A/B/B/A order on image `60dcb0e2` (committed `69c3ce2c`),
-with TP8/ETP4/PP1, ISO4, cap32, context262144, MTP4, row budget32 and prefill256.
+with TP8/ETP4/PP1, ISO4, cap 32, context 262,144, MTP4, row budget 32 and prefill 256.
 Dense/Concat and owner attention retained their reference selections; Router
 remained `inherit`. A used inherited Half partials; B alone set
 `TENSORFOLD_PRIVATE_SM70_MOE_PARTIAL=native-half-v1` (never adopted; removed 2026-11-20). All eight workers attested
@@ -1628,7 +1631,7 @@ least five repeats per session.
 Why the session is the unit: the first version paired repeats inside one
 server process per arm, so its intervals held only within-process noise. Two
 processes of the identical Gemma 4 configuration (two `--draft-rows 5`
-sessions of the DFlash depth sweep in the README) then scored a familywise prefill "regression" against each
+sessions of the [DFlash depth sweep](fork-reference.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15) in the fork reference) then scored a familywise prefill "regression" against each
 other: aggregate 0.989 (95% 0.981–0.997). Their per-session 64K prefill means
 differ by 0.7% (sd over identical-configuration sessions) while the
 within-session standard error is 0.23%. Under this rule, with the other
@@ -1706,7 +1709,7 @@ measured requests matched planned token counts with zero cached prompt tokens.
 | sampled (serial) | prefill tok/s | 5,084 (4,926–5,248) | 4,950 (4,852–5,050) | 4,749 (4,696–4,802) | 4,473 (4,431–4,515) | 3,926 (3,895–3,958) |
 | sampled (serial) | decode tok/s | 185.7 (181.5–190.0) | 177.3 (174.8–179.8) | 173.8 (171.9–175.7) | 165.3 (165.0–165.5) | 152.8 (152.5–153.2) |
 
-C = 2–32 are pending: the Gemma 4 SM70 engine serves one lane. Greedy decode
+C = 2–32 were not measured: at `0913d721` the Gemma 4 SM70 engine served one lane. Greedy decode
 varies with each repeat's prompt content (draft acceptance), which the paired
 comparison removes; sampled decode varies by about 1%. Client and engine decode
 rates agreed within 0.1 tok/s. These are warmed, fresh-prompt C1 measurements of

@@ -363,11 +363,11 @@ Never change GPU power caps, clocks or the CPU governor.
   [Flash Next recipe](recipes/qwen3.8-flash-next.md#cuda)
   (`--expert-tensor-parallel-size 4`) and the
   [V100 one-session phase matrix](benchmarking.md#v100-one-session-phase-matrix).
-  The performance push's REGION is TP8/ETP4, `--mtp-drafts 4 --mtp-confidence
+  The 2026-11-14 performance push's REGION was TP8/ETP4, `--mtp-drafts 4 --mtp-confidence
   0.7`, INT8 KV, 24 × 262,144-token windows (launch script
   `/home/kklouzal/build-cache/cc-perf-20261114/run.sh`).
 - Host policy for both: TP8 for non-expert weights and ETP4 for experts, 150 W
-  GPU cap, CPU governor `powersave`. Do not change them to win a benchmark.
+  GPU cap (since 2026-12-02; earlier recorded runs used 185 W or 180 W), CPU governor `powersave`. Do not change them to win a benchmark.
 
 ## 4. Before you call a change done
 
