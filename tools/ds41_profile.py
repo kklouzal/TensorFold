@@ -3,7 +3,7 @@
 usage: ds41_profile.py MODEL_DIR OUT_DIR --corpus TEXT_FILE [--cases 16384x32,16384x8,...]
        [--kv-dtype rotorquant-iso64-norm4-h64] [--yarn-factor 2]
 
-Eight rank processes (CUDA_VISIBLE_DEVICES=r, as tools/launch_cuda_tp.py and harness/m2.py) build DS41Engine
+Eight rank processes (CUDA_VISIBLE_DEVICES=r, as tools/launch_cuda_tp.py starts them) build DS41Engine
 (serve=False, 32 lanes, 65536 context, RotorQuant Q4 KV, YaRN 2, graphs on, host prefix tier off).
 Rank 0 drives through the control pipes; profiler / clone / eager-twin control frames use operation codes >= 900
 handled by a driver-side ``_run`` wrapper on every rank (no production change).

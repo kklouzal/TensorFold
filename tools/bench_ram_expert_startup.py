@@ -27,13 +27,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests" / "cuda"))
 
-import torch  # noqa: E402
+import torch
 
-from tensorfold.cuda import host_experts  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp import ram_experts  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine  # noqa: E402
-from test_flashnext_tp import _checkpoint  # noqa: E402
+from tensorfold.cuda import host_experts
+from tensorfold.engine.exact_sampling import Sampling
+from tensorfold.families.qwen4_exp import ram_experts
+from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+from test_flashnext_tp import _checkpoint
 
 
 def _mem_available() -> int:
