@@ -190,7 +190,7 @@ def test_device_handoff_observes_each_submitted_graph_span_without_a_new_readbac
     owner.dec.graphs = NS(mtp_step=submit)
     owner.storage = torch.zeros(1)
     owner.input_token = torch.zeros(1, dtype=torch.int32)
-    owner.eligible = lambda streams, new: (stream, 0, [40, 50], 3, 8)
+    owner.eligible = lambda streams: (stream, 0, [40, 50], 3, 8)
     primary = RuntimeError("controlled failed handoff")
     def gather(step, logits, state):
         if failed:

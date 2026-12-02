@@ -166,7 +166,7 @@ def test_bound_replay_uses_shared_owner_view_logical_counts_and_provisional_mtp_
         assert event_names(events)[:4] == ["begin", "kv_begin", "replay", "submitted"]
         assert events[0][1] is bound and events[3][1] is bound
         assert events[0][2] == {"prefill": False, "mtp": kind == "mtp", "counts": (1,)}
-        assert events[3][2] == {"prefill": False, "mtp": kind == "mtp"}
+        assert events[3][2] == {"prefill": False}
         assert events[0][1][0][0].mtp_len == 31
         if kind == "verify":
             assert event_names(events)[4] == "publish"
