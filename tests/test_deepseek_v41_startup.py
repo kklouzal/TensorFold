@@ -241,6 +241,7 @@ def test_unbound_deepseek_checkpoint_identity_covers_every_shard(tmp_path):
     # The persisted KV image (kv_persist) names the checkpoint by this identity on the unbound startup path too: a
     # changed non-entry shard must change it, or KV computed with the old weights would be restored.
     from gguf_fixture import write
+
     from tensorfold.families.deepseek_v4.cuda.weights import ENGRAM_TABLE, IQ4_NL, Shards
 
     first, second = (tmp_path / f"model-0000{i}-of-00002.gguf" for i in (1, 2))
