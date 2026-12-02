@@ -32,7 +32,7 @@ def test_tree_paths():
     assert paths[4] == [0, 1, 3, 4] and paths[5] == [0, 2, 5]
 
 
-def test_gated_delta_tree_matches_serial_steps():
+def test_stream_gdn_tree_matches_serial_gated_delta_steps():
     from mlx_lm.models.gated_delta import gated_delta_update
 
     mx.random.seed(0)

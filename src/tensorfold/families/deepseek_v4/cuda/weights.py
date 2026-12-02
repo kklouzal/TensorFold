@@ -190,14 +190,14 @@ class Shards:
 
     def _inventory(self, entry: Path, engram: Path):
         opener = self._open_inventory if self._files is not None else None
-        self.ck = GGUFCheckpoint.open(entry, opener=opener) if opener else GGUFCheckpoint.open(entry)
+        self.ck = GGUFCheckpoint.open(entry, opener=opener)
         self.tensors = dict(self.ck.tensors)
         if ENGRAM_TABLE in self.tensors:
             raise ValueError("this backbone carries the Engram table as a shard; pass the backbone only")
         # the llama.cpp file is shard 6 of ISTA's 6-shard set (its split metadata counts that set's tensors), read
         # here as one standalone shard
         path = Path(engram).resolve(strict=True)
-        _, entries = _shard(path, opener=opener) if opener else _shard(path)
+        _, entries = _shard(path, opener=opener)
         if [t.name for t in entries] != [ENGRAM_TABLE]:
             raise ValueError(f"{engram}: the llama.cpp Engram file holds exactly {ENGRAM_TABLE}")
         self.engram = entries[0]
