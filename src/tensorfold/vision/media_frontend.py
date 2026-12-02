@@ -20,7 +20,7 @@ import time
 from tensorfold.cuda.expert_launch import supervise
 from tensorfold.cleanup import finish, raise_failures, rollback, rollback_on_exit
 from .images_http import ImageInputError
-from .replay import MediaBusy, MediaEnvelope, MediaProbe, ReplayStore, check_cancelled
+from .replay import MediaBusy, MediaProbe, ReplayStore, check_cancelled
 
 # Linux memfd seal ABI (<linux/fcntl.h>: F_LINUX_SPECIFIC_BASE 1024 + 9, F_SEAL_*). CPython names them only
 # when its build headers did; the selected python-build-standalone 3.15 runtime omits them.
@@ -374,12 +374,6 @@ class MediaExecutor:
                             self.store._failure = preparation_failure
                     raise
             rollback((self, handle, replay), primary, abandon)
-
-
-def probe_replay(ref, envelope: MediaEnvelope, *, executor: MediaExecutor, cancelled):
-    if executor.envelope != envelope:
-        raise ImageInputError("probe executor does not own the admitted media envelope")
-    return executor.probe_replay(ref, cancelled=cancelled)
 
 
 class PreparedReplayMedia:

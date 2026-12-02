@@ -46,12 +46,6 @@ def continued(prepared: PreparedVisionPrompt, tokens: Sequence[int], config: dic
     return replace(prepared, token_ids=tokens, position_ids=positions, rope_delta=delta)
 
 
-def image_positions(tokens: Sequence[int], grids: Sequence[Sequence[int]], config: dict):
-    """Calculate Qwen's three image rotary axes and continuation delta without importing MLX."""
-    positions, delta, spans, _ = media_positions(tokens, grids, None, config)
-    return positions, delta, spans
-
-
 def media_positions(tokens: Sequence[int], grids: Sequence[Sequence[int]], video_grids, config: dict):
     """Qwen3.5's rope index (transformers ``get_rope_index``): text counts up on all three axes; each image, and each
     frame group of a video (its own ``<|vision_start|>`` block after its timestamp), sits at the next position with

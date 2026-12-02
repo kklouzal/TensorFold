@@ -1,4 +1,8 @@
-"""Keyboard-driven control room. Blocking OS/network calls never run on the terminal event loop."""
+"""Keyboard-driven control room.
+
+Network, log and service-manager calls never run on the terminal event loop; only the new-profile editor's
+port pick lists the small local profile directory there.
+"""
 from __future__ import annotations
 
 import asyncio

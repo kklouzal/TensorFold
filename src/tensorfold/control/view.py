@@ -119,10 +119,6 @@ def logo(columns: int, *, truecolor: bool) -> Text:
     return _half_blocks(table[str(columns)])
 
 
-def literal(value: Any, style: str = FG) -> Text:
-    return Text(clean(value), style=style, overflow="ellipsis", no_wrap=True)
-
-
 def number(value: float | None, suffix: str = "", places: int = 1) -> str:
     return "—" if value is None or not math.isfinite(value) else f"{value:,.{places}f}{suffix}"
 

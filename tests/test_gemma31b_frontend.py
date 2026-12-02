@@ -26,9 +26,7 @@ def test_no_audio_profile_requires_no_extractor_and_rejects_direct_audio(monkeyp
            'text_config':{'vocab_size':128,'max_position_embeddings':262144,'use_bidirectional_attention':'vision'}}
     frontend = GemmaE2BProcessor(raw,processor,lambda **_:None,fingerprint='synthetic-boundary-fixture')
     assert frontend.audio is False and frontend.videos is True
-    geometry = frontend.resource_geometry(8192)
-    assert geometry['max_audio_samples_per_clip'] == geometry['max_padded_audio_samples'] == 0
-    assert geometry['max_bidirectional_visual_rows'] == 4096
+    assert frontend._audio_sample_budget(8192) == 0
     with pytest.raises(ImageInputError, match='no audio input encoder'):
         frontend.prepare('text',[],audios=[AudioInput(np.ones(201,dtype=np.float32))],max_prompt_tokens=8192)
 

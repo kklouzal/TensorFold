@@ -1,4 +1,5 @@
 """Actual pinned CPU software worker controls; no GPU/model/performance claim."""
+from fractions import Fraction
 from pathlib import Path
 import threading
 
@@ -74,7 +75,7 @@ def test_exec_temporal_pairs_equal_whole_pinned_video_and_repeat_odd_last(tmp_pa
     probed = executor.probe_replay(lease.refs[0], cancelled=lambda: False)
     assert probed.selected_indices == (0, 1, 2, 3, 4)
     assert probed.selected_pts == ((0, 1), (1, 2), (1, 1), (3, 2), (2, 1))
-    assert probed.timestamp_markers() == ("<0.2 seconds>", "<1.2 seconds>", "<2.0 seconds>")
+    assert probed.temporal_timestamps() == (Fraction(1, 4), Fraction(5, 4), Fraction(2))
     assert probed.grid_thw == (3, 4, 4)
     colors = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (23, 47, 89), (255, 255, 255))
     frames = torch.stack([torch.tensor(color, dtype=torch.uint8).view(3, 1, 1).expand(3, 48, 64) for color in colors])
@@ -126,7 +127,7 @@ def test_actual_vfr_pts_are_preserved_instead_of_frame_index_over_fps(tmp_path):
     probed = executor.probe_replay(lease.refs[0], cancelled=lambda: False)
     assert probed.selected_indices == (0, 1, 2, 3, 4) and probed.fps == (2, 1)
     assert probed.selected_pts == ((0, 1), (1, 2), (2, 1), (5, 2), (3, 1))
-    assert probed.timestamp_markers() == ("<0.2 seconds>", "<2.2 seconds>", "<3.0 seconds>")
+    assert probed.temporal_timestamps() == (Fraction(1, 4), Fraction(9, 4), Fraction(3))
     assert probed.timestamp_policy == "actual-pts-v1"
     lease.close()
 

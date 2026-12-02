@@ -233,11 +233,6 @@ def load_videos(sources: list[VideoSource], size: Callable[[int, int, int], tupl
         else:
             raise ImageInputError("video URLs are off on this server")
         total += len(data)
-        if preserve_timestamps:
-            output.append(decode_video(data, size, limits, deadline, preserve_timestamps=True,
-                                       minimum_frames=minimum_frames))
-        elif minimum_frames != 2:
-            output.append(decode_video(data, size, limits, deadline, minimum_frames=minimum_frames))
-        else:
-            output.append(decode_video(data, size, limits, deadline))
+        output.append(decode_video(data, size, limits, deadline, preserve_timestamps=preserve_timestamps,
+                                   minimum_frames=minimum_frames))
     return output

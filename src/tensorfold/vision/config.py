@@ -19,8 +19,8 @@ def validate_vision_config(config, family):
         check_config(config)
         return config['vision_config']
     if family not in FAMILIES:
-        raise ValueError('--vision supports GLM-5.3-Flash, Flash Next and Qwen3.5/3.8 dense checkpoints '
-                         'with their vision tower')
+        raise ValueError('--vision supports GLM-5.3-Flash, Flash Next, Qwen3.5/3.8 dense, Gemma 4 and '
+                         'DeepSeek-V4.1-Flash checkpoints with their vision tower')
     vision = config.get('vision_config')
     text = config.get('text_config', config)
     if not isinstance(vision, dict) or not vision:
