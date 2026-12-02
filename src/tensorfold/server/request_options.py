@@ -8,6 +8,7 @@ from typing import Any
 
 from tensorfold.server.errors import RequestError
 from tensorfold.server.stopping import stop_options
+from tensorfold.server.tools import tool_spec_name
 
 
 _INTEGER_FIELDS = {"seed", "top_k", "thinking_budget", "max_tokens", "max_completion_tokens"}
@@ -249,9 +250,7 @@ class RequestOptions:
                 think_open = int(self.tokenizer.encode(opens, add_special_tokens=False)[0])
         else:
             think_open = self._token_id("<think>")
-        # a tool's name sits in its function object, else on the tool itself (normalize_tool_specs's rule)
-        names = [str((t["function"] if isinstance(t.get("function"), dict) else t).get("name") or "")
-                 for t in tools or ()]
+        names = [tool_spec_name(t) for t in tools or ()]
         return CallGate.after_prompt(prompt_ids, opener, self._blank, think_open=think_open,
                                      think_end=self._token_id(closes), text=self._text, encode=self._encode,
                                      lead=form[1] or "", names=names if form[1] is not None else (), tail=form[2] or "")
