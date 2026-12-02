@@ -182,58 +182,6 @@ class ToolCallProposer:
         if callable(observe):
             observe(proposed, accepted)
 
-    # lane-engine hooks for a fallback that reads hidden states (DFlash2)
-    @property
-    def sink(self) -> Any:
-        """The fallback's hidden-state feed (a proposer that drafts from hidden states), routed each forward."""
-        return getattr(self.fallback, "sink", None)
-
-    def on_prefill(self, prompt_len: int) -> None:
-        hook = getattr(self.fallback, "on_prefill", None)
-        if callable(hook):
-            hook(prompt_len)
-
-    def on_round(self, row: int, keep: int) -> None:
-        hook = getattr(self.fallback, "on_round", None)
-        if callable(hook):
-            hook(row, keep)
-
-    def invalidate(self) -> None:
-        hook = getattr(self.fallback, "invalidate", None)
-        if callable(hook):
-            hook()
-
-    def on_rows(self, rows: Any) -> None:
-        hook = getattr(self.fallback, "on_rows", None)
-        if callable(hook):
-            hook(rows)
-
-    def capture_target(self, positions: Any, cand: Any, vals: Any) -> None:
-        """The target's candidates behind committed tokens, for the drafter's capture (if it keeps one)."""
-
-        forward = getattr(self.fallback, "capture_target", None)
-        if callable(forward):
-            forward(positions, cand, vals)
-
-    def propose_tree(self, context: Any, max_nodes: int) -> tuple[list[int], list[int]]:
-        """The call's known structure as a chain, else the fallback's tree."""
-
-        self._last_structural = False
-        if self.fallback is not None:
-            self.fallback.last_confident = False
-        if max_nodes <= 0:
-            return [], []
-        follow = self.structure(self._output(context))
-        if follow:
-            draft = (self.end_ids if follow == _END else self._encode(follow))[:max_nodes]
-            if draft:
-                self._last_structural = True
-                self.structural_proposals += 1
-                self.structural_tokens += len(draft)
-                return draft, list(range(-1, len(draft) - 1))
-        tree = getattr(self.fallback, "propose_tree", None)
-        return tree(context, max_nodes) if callable(tree) else ([], [])
-
     def telemetry(self) -> dict[str, Any]:
         base = self.fallback.telemetry() if hasattr(self.fallback, "telemetry") else {}
         return {**base, "structural_proposals": self.structural_proposals,

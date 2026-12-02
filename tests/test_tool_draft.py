@@ -202,16 +202,12 @@ def test_disk_blocks_read_the_longest_stored_prefix(tmp_path):
     assert path.stat().st_mtime > 1
 
 
-def test_target_candidates_reach_the_capture_sidecar(tmp_path):
-    """sample_rows hands back the candidates it drew among; the tool-call proposer forwards them to the
-    DFlash proposer, which appends them next to its capture file (read back by position)."""
+def test_sample_rows_hands_back_the_candidates_it_drew_among():
+    """Each sampled row is ``choose`` over the candidates and values ``sample_rows`` keeps."""
     mx = pytest.importorskip("mlx.core")
     import numpy as np
 
-    from tensorfold.drafters.dflash_capture import _capture_writer
-    from tensorfold.drafters.dflash_drafter import DFlashProposer
     from tensorfold.engine.exact_sampling import Sampling, choose, sample_rows
-    from tensorfold.engine.tool_draft import ToolCallProposer
 
     logits = mx.array(np.random.default_rng(0).normal(size=(3, 300)).astype(np.float32)).astype(mx.bfloat16)
     s = Sampling(seed=7)
@@ -220,22 +216,6 @@ def test_target_candidates_reach_the_capture_sidecar(tmp_path):
     assert keep["cand"].shape[0] == 3 and keep["cand"].shape == keep["vals"].shape
     assert [choose(keep["vals"][r], keep["cand"][r].astype(np.int64), 10 + r, s) for r in range(3)] == toks
 
-    inner = DFlashProposer.__new__(DFlashProposer)
-    inner.capture_dir = str(tmp_path)
-    inner._capture_file = tmp_path / "stream.bin"
-    outer = ToolCallProposer(None, [], 0, fallback=inner)
-    outer.capture_target([11, 12], keep["cand"][[0, 1]], keep["vals"][[0, 1]])
-    _capture_writer().put((tmp_path / "flush-marker", b""))
-    import time
-
-    deadline = time.time() + 5
-    while not (tmp_path / "flush-marker").exists() and time.time() < deadline:
-        time.sleep(0.01)
-    data = (tmp_path / "stream.logits").read_bytes()
-    count, k = np.frombuffer(data, np.int32, 2, 0)
-    positions = np.frombuffer(data, np.int64, count, 8)
-    ids = np.frombuffer(data, np.int32, count * k, 8 + 8 * count).reshape(count, k)
-    assert list(positions) == [11, 12] and (ids[1] == keep["cand"][1]).all()
 
 
 def test_the_family_rounds_copy_gate_takes_structure_and_the_fallbacks_copies():

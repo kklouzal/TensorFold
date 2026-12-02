@@ -67,9 +67,7 @@ class DraftSlot:
 
     def get(self, sampling: Any) -> Any:
         if self.proposer is None:
-            proposer = self.drafter.proposer(copy=None, sampling=sampling)
-            proposer.ngram_weight = 0.0                  # the prior and the traces read the whole token context
-            proposer.trace_path = proposer.capture_dir = ""
+            proposer = self.drafter.proposer(sampling=sampling)
             if self.chains:
                 # DFlash2's own chain: its trained block, one child a node, unary + pairwise / T + the keyed noise
                 proposer.tree_children, proposer.tree_edge, proposer.tree_noise = 1, 1.0, 1.0

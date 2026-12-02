@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any, Sequence
 
 import mlx.core as mx
@@ -27,19 +26,14 @@ def start_trees(drafter: Any, items: Sequence[tuple[Any, Sequence[int], int]]) -
         for part in (members[a:a + step] for a in range(0, len(members), step)):
             if len(part) < 2:
                 continue
-            started = time.perf_counter()
             lattices = batched_lattices(drafter, [items[i][0] for i in part], [items[i][1] for i in part], block)
-            built = time.perf_counter()
-            for i, (cands, unary, hproj) in zip(part, lattices):
-                _, _, copy_branch, nodes = states[i]
-                states[i] = ("lattice", cands, unary, hproj, copy_branch, nodes, started, built)
+            for i, lattice in zip(part, lattices):
+                states[i] = ("lattice", *lattice, states[i][2])
     for i, state in enumerate(states):
         if state[0] == "need":
             proposer, context, _ = items[i]
-            _, block, copy_branch, nodes = state
-            started = time.perf_counter()
-            cands, unary, hproj = proposer._lattice(context, block)
-            states[i] = ("lattice", cands, unary, hproj, copy_branch, nodes, started, time.perf_counter())
+            _, block, nodes = state
+            states[i] = ("lattice", *proposer._lattice(context, block), nodes)
     return states
 
 

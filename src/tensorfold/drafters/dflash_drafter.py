@@ -82,14 +82,8 @@ class DFlashDrafter:
             return None
         return mx.concatenate(states, axis=-1)
 
-    def release_taps(self) -> None:
-        states = getattr(self.target, "_hidden_states", None)
-        if states:
-            for i in range(len(states)):
-                states[i] = None
-
-    def proposer(self, copy: Any = None, sampling: Any = None) -> "DFlashProposer":
-        return DFlashProposer(self, copy=copy, sampling=sampling)
+    def proposer(self, sampling: Any = None) -> "DFlashProposer":
+        return DFlashProposer(self, sampling=sampling)
 
     # Restrict draft candidates only; target verification still spans the full vocabulary.
     draft_vocab: tuple[tuple[int, int], ...] = ((0, 98304), (248032, 248320))
