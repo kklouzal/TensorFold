@@ -2,8 +2,9 @@
 
 The caller supplies admitted byte grants and drains all CPU/DMA consumers before
 close. Exported Tensor views retain their native mapping even after owner close.
-Only owned ranges are bound; thread memory policies and unrelated PLE mappings
-are never changed. CPU copy workers must enter Placement.scope themselves.
+Only owned ranges are bound; unrelated PLE mappings are never changed, and a thread
+memory policy only inside interleave_thread_memory's scope, which restores it. CPU
+copy workers must enter Placement.scope themselves.
 """
 
 from __future__ import annotations
@@ -154,8 +155,7 @@ def bind_process_to_placement(placement, *, proc=Path("/proc")):
             continue  # the thread exited after the listing
 
 
-
-def bind_rank_to_gpu_node(tp, *, device=0):
+def bind_rank_to_gpu_node(tp):
     """Run every host thread of a tensor-parallel rank on its GPU's NUMA node, unless a strict NUMA plan already
     placed this worker or there is a single rank.
 
@@ -169,7 +169,7 @@ def bind_rank_to_gpu_node(tp, *, device=0):
                      ("TENSORFOLD_NUMA_PLAN", "TENSORFOLD_NUMA_PLAN_SHA256", "TENSORFOLD_NUMA_RANK")):
         return None
     try:
-        placement = configure_gpu_numa(device)
+        placement = configure_gpu_numa(0)
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         print(f"[tensorfold] rank host threads left unbound: GPU NUMA topology unavailable ({error})", flush=True)
         return None
@@ -183,7 +183,7 @@ def bind_rank_to_gpu_node(tp, *, device=0):
 _MEMPOLICY_SYSCALLS = {"x86_64": (238, 239), "aarch64": (237, 236)}     # (set_mempolicy, get_mempolicy)
 _MPOL_INTERLEAVE = 3
 _MPOL_F_NODE, _MPOL_F_ADDR = 1, 2
-_MASK_BITS = 1024
+_MASK_BITS = 1024           # node mask buffer; the calls take maxnode = bits + 1 (the kernel reads maxnode - 1 bits)
 
 
 @lru_cache(maxsize=1)
@@ -216,44 +216,52 @@ def interleave_thread_memory():
         yield False
         return
     ctypes, libc, (set_call, get_call) = calls
-    words = _MASK_BITS // (8 * ctypes.sizeof(ctypes.c_ulong))
-    previous, previous_mask = ctypes.c_int(0), (ctypes.c_ulong * words)()
-    if libc.syscall(get_call, ctypes.byref(previous), previous_mask, ctypes.c_ulong(_MASK_BITS), None,
+    width = 8 * ctypes.sizeof(ctypes.c_ulong)
+    words, maxnode = _MASK_BITS // width, ctypes.c_ulong(_MASK_BITS + 1)
+    previous, previous_mask, mask = ctypes.c_int(0), (ctypes.c_ulong * words)(), (ctypes.c_ulong * words)()
+    if libc.syscall(ctypes.c_long(get_call), ctypes.byref(previous), previous_mask, maxnode, None,
                     ctypes.c_ulong(0)) != 0:
         yield False
         return
-    mask = (ctypes.c_ulong * words)()
-    width = 8 * ctypes.sizeof(ctypes.c_ulong)
     for node in nodes:
         mask[node // width] |= 1 << (node % width)
-    if libc.syscall(set_call, ctypes.c_int(_MPOL_INTERLEAVE), mask, ctypes.c_ulong(_MASK_BITS)) != 0:
+    if libc.syscall(ctypes.c_long(set_call), ctypes.c_int(_MPOL_INTERLEAVE), mask, maxnode) != 0:
         yield False
         return
+    primary = None
     try:
         yield True
+    except BaseException as error:
+        primary = error
+        raise
     finally:
-        if libc.syscall(set_call, previous, previous_mask, ctypes.c_ulong(_MASK_BITS)) != 0:
-            raise OSError(ctypes.get_errno(), "restoring the thread NUMA memory policy failed")
+        if libc.syscall(ctypes.c_long(set_call), previous, previous_mask, maxnode) != 0:
+            raise_failures(primary, [OSError(ctypes.get_errno(), "restoring the thread NUMA memory policy failed")])
 
 
 def sample_page_nodes(address, length, *, samples=4096, page_size=None):
-    """Count which NUMA node backs ``samples`` evenly spaced resident pages of a mapping (get_mempolicy with
-    MPOL_F_NODE|MPOL_F_ADDR: no page-table walk of the whole range). Returns {node: pages}, or None when the
-    query is unavailable."""
+    """Count which NUMA node backs ``samples`` resident pages of a mapping, one at a seeded random page of each of
+    ``samples`` equal strata (get_mempolicy with MPOL_F_NODE|MPOL_F_ADDR: no page-table walk of the whole range;
+    interleaved placement alternates page by page, so a fixed stride would alias to one node). Returns
+    {node: pages}, or None when the query is unavailable."""
+    import random
+
     calls = _mempolicy_calls()
     if calls is None or length <= 0:
         return None
     ctypes, libc, (_, get_call) = calls
     page = int(os.sysconf("SC_PAGE_SIZE")) if page_size is None else page_size
     pages = max(1, length // page)
+    count, pick = min(samples, pages), random.Random(0)
     counts, node = {}, ctypes.c_int(-1)
-    for i in range(min(samples, pages)):
-        at = address + (i * pages // min(samples, pages)) * page
-        if libc.syscall(get_call, ctypes.byref(node), None, ctypes.c_ulong(0), ctypes.c_void_p(at),
+    for i in range(count):
+        at = address + pick.randrange(i * pages // count, (i + 1) * pages // count) * page
+        if libc.syscall(ctypes.c_long(get_call), ctypes.byref(node), None, ctypes.c_ulong(0), ctypes.c_void_p(at),
                         ctypes.c_ulong(_MPOL_F_NODE | _MPOL_F_ADDR)) != 0:
             return None
         counts[node.value] = counts.get(node.value, 0) + 1
     return counts
+
 
 def backing_bytes(size, *, page_size=None):
     if type(size) is not int or size < 0:
