@@ -24,8 +24,9 @@ def _cuda() -> bool:
 
 collect_ignore_glob = [] if _cuda() else ["test_*.py"]
 
-# tensorfold.cuda.build.arch_flags's refusal of a GPU below an extension's requirement (MIN_CAPABILITY, CLUSTERS)
-_REFUSAL = re.compile(r"TensorFold's CUDA kernels need compute capability (\d+)\.(\d+) or newer")
+# tensorfold.cuda.build.arch_flags's refusal of a GPU below an extension's requirement (MIN_CAPABILITY, CLUSTERS);
+# a child process's stderr shown through a repr escapes its apostrophe
+_REFUSAL = re.compile(r"TensorFold\\?'s CUDA kernels need compute capability (\d+)\.(\d+) or newer")
 
 
 def device_refusal(error: BaseException, capability: tuple[int, int]) -> str | None:

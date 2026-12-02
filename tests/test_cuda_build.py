@@ -823,4 +823,7 @@ def test_the_gpu_suite_skips_only_the_builds_own_refusal_of_a_lower_gpu(monkeypa
     with pytest.raises(RuntimeError) as clusters:
         build.arch_flags(build.CLUSTERS)
     assert device_refusal(clusters.value, (8, 9)) is not None and device_refusal(clusters.value, (9, 0)) is None
+    stderr = 'File "<string>", line 1\n' + str(refused.value)        # both quote kinds: the repr escapes the '
+    child = AssertionError(f"where 1 = CompletedProcess(stderr={stderr!r})")  # a subprocess's report
+    assert "\\'" in str(child) and device_refusal(child, (7, 0)) is not None
     assert device_refusal(RuntimeError("Triton only support CUDA 10.0 or higher"), (7, 0)) is None
