@@ -13,6 +13,7 @@ pytest.importorskip("triton")
 from transformers import Gemma4AssistantConfig, Gemma4AssistantForCausalLM  # noqa: E402
 from tensorfold.families.gemma4.cuda import sparkulator_attention as candidate  # noqa: E402
 from tensorfold.families.gemma4.cuda.assistant_attention import assistant_native_reference  # noqa: E402
+from tensorfold.families.gemma4.sparkulator_metadata import global_gqa_workspace_bytes
 
 
 def model():
@@ -85,7 +86,7 @@ def test_exact_region_and_memory_inventory_without_allocating_kv(monkeypatch, p)
     monkeypatch.setattr(torch, "is_grad_enabled", lambda: False)
     hidden, shared = region(p)
     candidate._validate_region(hidden, None, shared, False)
-    assert candidate.candidate_workspace_bytes(p) == (88 << 20) + 65552
+    assert global_gqa_workspace_bytes(p) == (88 << 20) + 65552
     for mask, training in ((object(), False), (None, True)):
         with pytest.raises(ValueError, match="outside"):
             candidate._validate_region(hidden, mask, shared, training)
@@ -106,7 +107,7 @@ def test_wrong_stride_gradient_cpu_and_context_fail_without_fallback(monkeypatch
         candidate._validate_region(hidden, None, shared, False)
     for p in (0, 131073, True):
         with pytest.raises(ValueError, match="context"):
-            candidate.candidate_workspace_bytes(p)
+            global_gqa_workspace_bytes(p)
 
 
 @pytest.mark.parametrize("enabled", [False, True])

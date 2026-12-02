@@ -481,17 +481,3 @@ class Gemma4Target:
         hidden = normed
         logits = self.project_logits(hidden) if output_logits else None
         return hidden, logits, taps
-
-    def forward_serial(self, tokens, state: State, *, output_logits: bool = True) -> ForwardResult:
-        """Token-at-a-time oracle for row-count/rollback checks, with no visual blocks."""
-        if not isinstance(tokens, torch.Tensor):
-            tokens = torch.tensor(tokens, dtype=torch.int64, device=self.device)
-        tokens = tokens.reshape(-1)
-        # Whole-scan admission before the first row; each single-row forward rechecks its own state.
-        if state.poisoned or not 0 < tokens.numel() <= state.context - state.position:
-            raise ValueError("Gemma4 serial scan exceeds the admitted context or uses a poisoned state")
-        parts = [self.forward(tokens[i:i + 1], state, output_logits=output_logits) for i in range(tokens.numel())]
-        return ForwardResult(torch.cat([p.hidden for p in parts]),
-                             torch.cat([p.logits for p in parts]) if output_logits else None,
-                             {i: torch.cat([p.taps[i] for p in parts]) for i in self.tap_layers},
-                             parts[0].start_position)

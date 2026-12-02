@@ -137,7 +137,6 @@ class EagleChains:
 class Gemma4Eagle3Head:
     feature_source = 'taps'
     tap_layers = (1, 20, 38)
-    needs_token_ids = True
     bits = 16
 
     def __init__(self, directory: str | Path, target, context_limit, device=None):
