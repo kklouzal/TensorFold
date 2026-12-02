@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import inspect
 import json
 import math
 import os
@@ -61,10 +60,7 @@ def _resident_weights(directory: Path, package, checkpoint: int) -> tuple[int, s
         return checkpoint, "local safetensors file sizes"
     if not callable(estimate):
         raise ValueError("family weight estimate is unavailable")
-    defaults = {"ple_on_ssd": False, "ssd_experts": None}
-    signature = inspect.signature(estimate)
-    kwargs = {name: value for name, value in defaults.items() if name in signature.parameters}
-    value = estimate(directory, **kwargs)
+    value = estimate(directory)   # resident weights: no PLE or expert offload
     number = _positive(value, "family weight estimate")
     if number > sys.maxsize:
         raise ValueError("family weight estimate is too large to size")

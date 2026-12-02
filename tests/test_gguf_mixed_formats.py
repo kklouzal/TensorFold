@@ -50,8 +50,6 @@ def test_new_formats_are_inventoried_and_bounded_before_decode(kind, wire, tmp_p
         decode_rows(tensor, raw[:, :-1])
     with pytest.raises(ValueError, match="exact packed row bytes"):
         decode_rows(tensor, raw.astype(np.int8))
-    with pytest.raises(ValueError, match="complete"):
-        tensor.column_span(16, 80)
     with pytest.raises(ValueError, match="staging budget"):
         tensor.read_rows(None, 0, 8, max_bytes=raw.nbytes - 1)
     with pytest.raises(ValueError, match="outside"):

@@ -10,6 +10,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from tensorfold.gguf_file import is_gguf_source
+
 # Boolean Gemma 4 CUDA serve options and the family capability that admits each one.
 CUDA_HEAD_OPTIONS = (("lossless_head", "CUDA_LOSSLESS_HEAD"),
                      ("delta4_head", "CUDA_DELTA4_HEAD"),
@@ -42,6 +44,13 @@ def check_numbers(args: argparse.Namespace) -> None:
     if (getattr(args, "max_pending_requests_per_principal", None) is not None
             and getattr(args, "max_pending_requests", None) is None):
         raise ValueError("--max-pending-requests-per-principal requires --max-pending-requests")
+    parallel = getattr(args, "parallel", None)
+    if parallel is not None and str(parallel).strip().lower() != "auto":
+        try:
+            int(parallel)
+        except ValueError:
+            # refused before any download; the serve paths parse the same value
+            raise ValueError(f"--parallel takes a number or auto, not {parallel!r}") from None
     timeout = getattr(args, "queue_timeout_s", None)
     if timeout is not None and (type(timeout) not in (int, float) or not 0 < timeout <= threading.TIMEOUT_MAX):
         raise ValueError("--queue-timeout-s must be positive, finite and within the runtime wait range")
@@ -91,8 +100,7 @@ def drafter_metadata_source(value: str) -> Path:
     from tensorfold import hub
 
     path = Path(value).expanduser()
-    if path.suffix.lower() == ".gguf" or (path.is_dir() and not (path / "config.json").exists()
-                                           and any(path.glob("*.gguf"))):
+    if is_gguf_source(path):
         from tensorfold.gguf_file import resolve_gguf
 
         selected = resolve_gguf(path)
@@ -106,8 +114,12 @@ def drafter_metadata_source(value: str) -> Path:
     return hub.metadata(value)
 
 
-def _served_name(args: argparse.Namespace) -> str:
-    """``--name``, else a repo id's last segment or the model path's name; no I/O (matches ``cli._serve_cuda``)."""
+def served_name(args: argparse.Namespace) -> str:
+    """The served model id: ``--name``, else a repo id's last segment or the resolved model path's name.
+
+    Both serve paths and the ``--name-priority`` check use it, so a priority for the default id always matches.
+    Only the path is resolved: a GGUF source is named by its file or directory, not its prepared cache directory.
+    """
 
     if getattr(args, "name", ""):
         return args.name
@@ -512,9 +524,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
                 family.package.check_cuda_clipped_verification_metadata(head_config, flag=flag)
             elif option == 'delta4_head':
                 family.package.check_cuda_delta4_moe_metadata(head_config, flag=flag)
-            elif option == 'dflash_head_w4a16':
-                family.package.check_cuda_prepared_global_prompt_metadata(head_config, flag=flag)
-            elif option == 'prepare_global_prompt':
+            elif option in ('dflash_head_w4a16', 'prepare_global_prompt'):
                 family.package.check_cuda_prepared_global_prompt_metadata(head_config, flag=flag)
             else:
                 family.package.check_cuda_modelopt_moe_metadata(head_config, flag=flag)
@@ -526,7 +536,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
     if priorities and backend != "cuda":
         raise ValueError("--name-priority is a CUDA server option: the MLX server has its own background rule")
     if priorities:
-        served = _served_name(args)
+        served = served_name(args)
         ids = {served, *(str(a).strip() for a in getattr(args, "alias", None) or () if str(a).strip())}
         bad = sorted(set(priorities) - ids)
         if bad:

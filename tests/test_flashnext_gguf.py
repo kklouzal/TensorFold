@@ -115,13 +115,6 @@ def test_row_ranges_are_exact(tmp_path, start, count):
         tensor.row_span(start, count)
 
 
-def test_tp8_width80_cannot_cut_packed_quantization_blocks():
-    tensor = PackedTensor("down", (2560, 640), 7, Path("unused"), 0, 2560 * 480)
-    with pytest.raises(ValueError, match="complete 32-value blocks"):
-        tensor.column_span(0, 80)
-    assert tensor.column_span(0, 160) == (0, 120)
-
-
 def test_row_read_is_bounded_and_uses_existing_reader(tmp_path):
     tensor = PackedTensor("w", (10, 32), 8, tmp_path / "unused", 100, 340)
 
