@@ -35,8 +35,8 @@ restore or reset is required before further use. A State's derived preparation
 owner must match its target. Raw-only snapshots can still be restored into an
 otherwise matching State, whose local derived owner regenerates its own buffers.
 
-At131072 with five global layers, two KV heads and D512, live K adds
-1,342,177,280 bytes (1.25GiB); live K/V adds2,684,354,560 bytes (2.5GiB).
+At 131072 with five global layers, two KV heads and D512, live K adds
+1,342,177,280 bytes (1.25GiB); live K/V adds 2,684,354,560 bytes (2.5GiB).
 The three-snapshot reservation covers one prefix entry's two checkpoints plus
 the next prompt boundary, not three independent conversations. Derived arrays
 are not multiplied by this snapshot count. Existing graph outputs/pool/partials,
@@ -75,7 +75,7 @@ The new constructor/dispatch checks have not been established performance neutra
 New-source CPU/GPU/full-model and scoped service quality have passed as recorded
 below; quiet performance remains unmeasured. Maintained controls compare original
 raw, prior decode-only
-and new prompt consumers, including real `_layers` dispatch at17/1024 rows,
+and new prompt consumers, including real `_layers` dispatch at 17/1024 rows,
 32/512 append boundaries, changed rejected suffixes, raw prefix restore before
 eager and captured graph use, and local bidirectional media blocks. The GPU body
 uses maintained tiny affine projection/router helpers with CT attention-storage
@@ -186,9 +186,9 @@ The new immutable GB10 capture is source
 `sha256:f9e046670587d1093b2cc24e1fb5d355893f499f308fa2da17d7e2c672fe9964`,
 verification image
 `sha256:40296aeb34cc10d1490b05c83ca2089c464f39e6744cabd01a0c1346f467c975`.
-It retains the CUDA13.4.3/SM12.1 and AEON90c/DFlash77d target identities above.
-Source CPU checks passed489 tests with15 documented CUDA skips; installed CPU
-passed158 and actual GPU components passed36 with no skips. Counts overlap and
+It retains the CUDA 13.4.3/SM12.1 and AEON90c/DFlash77d target identities above.
+Source CPU checks passed 489 tests with 15 documented CUDA skips; installed CPU
+passed 158 and actual GPU components passed 36 with no skips. Counts overlap and
 are not added. The two new GPU prompt cases exercise their internal mode/shape
 matrix; affine component bodies alone do not establish full-model correctness.
 
@@ -205,18 +205,18 @@ counts also matched within each pair. This is not a physical-memory or speed
 claim. Cold NONE and privately cloned warm candidate caches do not establish
 startup performance.
 
-A new prompt-enabled KV shadow passed16 individual API/media gates, all14
+A new prompt-enabled KV shadow passed 16 individual API/media gates, all 14
 directed reasoning/tool/bias regressions, tool history and cache transitions.
 The full helper remains failed/incomplete on its original short-SSE cancellation
 counter assertion; the summary was not rewritten. Separate observed-active
 visible decode and interior prefill probes required counter advance, idle and a
 consumed recovery request, and passed. K independently passed exact current-KV
-image/video Chat+Responses semantic/usage and stored-GET parity, audio400,
+image/video Chat+Responses semantic/usage and stored-GET parity, audio 400,
 cache/serial-ID transitions, active cancellation/recovery and full-context gates;
 unchanged native App/Harness protocol evidence is explicitly reused.
 
-Both modes exercised131056 native-framed prompt tokens plus16 usable reply
-slots at the unchanged131072 limit: greedy normal EOS and replay, seeded T1
+Both modes exercised 131056 native-framed prompt tokens plus 16 usable reply
+slots at the unchanged 131072 limit: greedy normal EOS and replay, seeded T1
 ignore-EOS16/length, ordinary EOS and exact own-replay IDs/cache behavior. This
 is synthetic capacity/usable-answer evidence, not general retrieval or vision
 accuracy; cancellation observations do not independently prove physical CUDA
@@ -224,7 +224,7 @@ retirement. Both private shadows subsequently retired safely. No old6a1a
 numerical or service proof was silently inherited by this new capture.
 
 Performance remains open. New V4 six-configuration/twelve-process code is
-source-reviewed and passed34 CPU controls, but has not run timings. No quiet
+source-reviewed and passed 34 CPU controls, but has not run timings. No quiet
 measurement window is assumed from idle polling. Earlier failed/partial V2/V3
 attempts remain preserved, with no mixed-version promotion. A complete matched
 series, both raw-A endpoint comparisons and independent confirmation are still

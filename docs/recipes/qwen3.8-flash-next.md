@@ -82,9 +82,9 @@ TP1/2/4/8, including complete-group KV-head replication, and TP concurrency
 through the existing scheduler. The packed model requires enough aggregate GPU
 memory; the local host uses eight 32 GB V100s. GGUF defaults to raw
 `--kv-dtype fp16`; `int8` and mixed FP16/INT8 sides use the existing cache descriptor.
-The new `rotorquant-signed128-4` SM70 path adds packed Q4 with independently
-selectable keys/values; full-model qualification is pending. Other
-cache formats and modern BF16 checkpoint providers retain their own admission.
+The SM70 path also admits the registered RotorQuant cache formats, independently
+on keys and values (see [KV cache](#kv-cache)); the V100 production launch uses
+`rotorquant-iso64-norm4-h64`. Modern BF16 checkpoint providers retain their own admission.
 Use `--no-drafts` for a baseline, or `--drafter /path/to/matching/stock-mtp` with
 `--mtp-drafts 4` for the matching separate stock head. The original GGUF is never
 rewritten. Tokenizer/config sidecars are staged in the runtime cache. See the
@@ -470,8 +470,10 @@ Maintain this recipe and the main README in the same change whenever supported K
 deployment requirements, or published quality and performance results change.
 
 The modern CUDA provider defaults to `--kv-dtype bf16` and supports the BF16/INT8/INT4/RotorQuant formats
-described in this section. The GGUF SM70 provider defaults to raw `--kv-dtype fp16` and admits FP16/INT8/`rotorquant-signed128-4`
-on each side; its indexer and pooled cache are FP16. Raw FP16 uses 512 bytes per 256-value key or value head,
+described in this section. The GGUF SM70 provider defaults to raw `--kv-dtype fp16` and admits FP16, INT8 and the
+registered RotorQuant formats of `families/qwen4_exp/cuda/sm70_kv.py` (the legacy `rotorquant-signed128-4` and
+`rotorquant-signed64-norm4`, the compact and owned Q4 formats including the production `rotorquant-iso64-norm4-h64`,
+and `rotorquant8`/`rotorquant8-norm`) on each side; its indexer and pooled cache are FP16. Raw FP16 uses 512 bytes per 256-value key or value head,
 with a storage identity distinct from BF16. See the [V100 profile](../../deploy/v100/README.md) for its qualification.
 
 `--kv-dtype int8` and `--kv-dtype int4` store each attention layer's keys and
@@ -641,7 +643,7 @@ controls remain scoped references. These model/device gates remain unrun.
 For the qualified eight-V100 geometry, `TENSORFOLD_SM70_PROFILE=optimized` selects
 the canonical SM70 operators before admission/loading; Compose uses
 `TF_SM70_PROFILE`. The reference profile remains the general default. Native
-attention has an explicit65–8192real-query-end scope with original Torch
+attention has an explicit 65–8192real-query-end scope with original Torch
 fallback elsewhere. This operator profile is independent of `--draft-method`.
 
 For resident GGUF concurrent serving, reserve equal full windows with
@@ -654,16 +656,18 @@ restriction. The default CLI shared growth policy is unchanged.
 The selected eight-V100 C22 configuration is stock MTP depth3/confidence0,
 INT8 K/V, `--context 262144 --parallel 3 --kv-full-windows 3`. All eight ranks
 preallocate three complete windows; full-window concurrency/SSE/cancel/prefix
-and9+12live quality cases passed. DSpark's bounded best depth was3 with two
+and 9+12live quality cases passed. DSpark's bounded best depth was 3 with two
 262140-token windows. See the validation note for measured workload/quality
 limits; these allocations are not a full262K numerical benchmark.
 
 For native V100 Q4, select `--kv-dtype rotorquant-signed128-4` or
 `--kv-dtype rotorquant-signed64-norm4`; both use the existing registered
 128-component/group, four-bit payload/FP32-scale descriptors with distinct
-basis/norm identities. Four full262144-token windows were materialized on the
-eight-V100 host. Q4 prompt-prefix borrowing is currently unqualified: serial
+basis/norm identities. Four full 262144-token windows were materialized on the
+eight-V100 host. These two legacy Q4 sides do not borrow prompt prefixes: serial
 and concurrent requests prefill cold while retaining request-local KV and MTP.
-Both modes completed714teacher steps; their broader PPL ratios1.00652/1.00804
-versusINT8 mean they are explicit lossy choices, not quality-equivalent defaults.
+The owned unique-history formats, including `rotorquant-iso64-norm4-h64`, borrow
+prompt state like FP16/INT8 ([API](../api.md#flash-next-cuda-proposal-and-cache-options)).
+Both legacy modes completed 714 teacher steps; their broader PPL ratios 1.00652/1.00804
+versus INT8 mean they are explicit lossy choices, not quality-equivalent defaults.
 See the V100 validation before selecting a production format.

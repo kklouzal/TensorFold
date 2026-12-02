@@ -35,5 +35,5 @@ This qualifies indexed-header startup in that configuration, without a
 generation-throughput or unrelated loader-lifecycle claim.
 
 Full raw receipts and independent admission are retained under
-`task-artifacts/quality-preserving-optimization`: the metadata actual02 and
-constructor actual02–05 artifacts, plus `capacity-index-canonical-disposition-actual02-05.json`.
+`task-artifacts/quality-preserving-optimization`: the metadata actual 02 and
+constructor actual 02–05 artifacts, plus `capacity-index-canonical-disposition-actual02-05.json`.

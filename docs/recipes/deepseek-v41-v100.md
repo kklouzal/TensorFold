@@ -393,7 +393,7 @@ Verification rounds took 27.7 to 32.7 ms from 4K to 1M, against 28.4 to
 39.2 ms at the base. Single rows at the base measured 64.6 tok/s at 4K and
 50.6 at 512K. Draft acceptance varies with the prompt, so compare within a
 column. These are one-session C1 measurements; concurrency cells are covered
-by the 10-cell matrix above, whose paths only gained the bitwise-equal
+by the 10-cell matrix below, whose paths only gained the bitwise-equal
 candidate scoring.
 
 On eight V100s at 185 W with the native-context profile above (image

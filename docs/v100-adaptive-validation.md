@@ -525,7 +525,8 @@ subnormals, signed zeros, row/guard bounds, malformed inputs and selector
 isolation. Source-only verification and the existing native-kernel ELF are
 recorded in `native-half-partial-prototype-v1/source-CPU51-GPU13-gate-v1.json`,
 SHA256 `844dbef4aaa55384f388ca32ec444f8d1f25d0ad327a0027d8ed4ef4afc127e2`.
-Broader model-output and performance qualification remain pending. The
+Broader model-output and performance qualification were never run before the
+selector was removed. The
 [balanced short pilot](benchmarking.md#balanced-ordered-half-partial-pilot)
 records four actual model runs at C1/C8; it selects no new deployment default.
 
@@ -583,7 +584,7 @@ variable.
 
 An integrated five-file snapshot passed 368 CPU checks with zero skips on the
 selected x86 runtime, plus Ruff/syntax checks. Eight new structured eight-V100
-cases passed with zero skips: both policies, Q8/ISO4 and starts0/126 exercise
+cases passed with zero skips: both policies, Q8/ISO4 and starts 0/126 exercise
 the first page and the 128→129 crossing. GPU checks cover byte-exact attention
 output against the original full-cache operator, status and the actual capture
 guard. CPU checks also cover positive-zero wire contributions, collective counts
@@ -593,8 +594,8 @@ origin/cohort; legacy workers were unchanged and their whole file is not a
 pass claim. The earlier local ARM guard refusal remains recorded separately.
 
 This is source/component qualification. Actual enabled-mode target/MTP execution,
-quality, full-context and performance selection remain pending; no deployment
-default changes.
+quality, full-context and performance selection were never run before the
+shortcut was removed; no deployment default changed.
 CPU gate: `empty-prefix-attestation-v1/CPU-combined-v1/combined5-selected-x86-CPU-gate-v1.json`,
 SHA256 `daed8e8fe3cbcd6b799ad4d6746e6fe3ff1bfc9834dac37c0beaa983d0489b5f`.
 GPU gate: `empty-owner-prefix-prototype-v1/GPU-v1/empty-prefix8-SOURCE-GPU-gate-v1.json`,
@@ -635,7 +636,7 @@ zero-allocation claim; actual startup allocations remain subject to physical
 admission and reconciliation.
 
 The isolated grouped source passed 285 selected-runtime CPU controls and 107
-strict paired V100 GPU cases, followed by 40 new real256-expert-bank cases.
+strict paired V100 GPU cases, followed by 40 new real 256-expert-bank cases.
 The latter cover both EP ranges, deep arrivals, original slot coverage and
 counter/prefix/bin bounds. Comparisons retain the frozen independent old ELF,
 original local/activation/output bits, foreign positive zero and invalid/shared
@@ -997,8 +998,8 @@ this avoids reading headers twice and preserves an explicitly selected shard
 as the entrypoint.
 
 Focused controls cover neutral inventory versus family admission, backend-blocked
-imports, split-header read counts and the existing MTP inventory handoff. The current CUDA-hidden source batch recorded 1,228 passed,48 failed and four
-skipped; all48 failures also occurred in the immutable baseline, and all new
+imports, split-header read counts and the existing MTP inventory handoff. The current CUDA-hidden source batch recorded 1,228 passed, 48 failed and four
+skipped; all 48 failures also occurred in the immutable baseline, and all new
 boundary and corrected resolver cases passed. Static checks passed on 115 Python
 files. This is partial source evidence, not an all-green suite: the existing
 source failures remain historical evidence rather than an all-green result.
@@ -1513,7 +1514,7 @@ same-path dispatch patch was indicated.
 An actual isolated GPU0 probe on installed image `d64f55ea` verified the existing
 reference FP32 partial against an independent ordered oracle at R1/R7,
 D2560/S11. It also executed a tiny generic Triton SM70 dyadic partial exactly
-with a private writable cache and the real bundled CUDA12.9.86 assembler.
+with a private writable cache and the real bundled CUDA 12.9.86 assembler.
 That genuine successful experiment is retained in `sm-v100-f32-moe-probe-v1`
 (gate SHA256 `386b7e3c2d83d0da2bc8bcf0da84149193a85a2d6d5a31da53dab0e9664a512b`).
 The broad [Triton 3.8 hardware matrix](https://github.com/triton-lang/triton/blob/v3.8.0/README.md#compatibility)
@@ -1768,7 +1769,7 @@ An explicit `GGUFExperts.forward_partitioned_native_candidate` component now
 uses device-side global-to-resident route mapping and existing packed native
 arithmetic, rather than host scalar checks or dynamic `nonzero` compaction.
 It publishes literal zero for foreign slots and the independently evaluated
-TP8 Dense shared result for global sentinel512. Invalid global IDs produce the
+TP8 Dense shared result for global sentinel 512. Invalid global IDs produce the
 existing native diagnostic NaN contract without an out-of-range bank read;
 they are not repaired into a valid expert. This is a component candidate, not
 selected serving dispatch or an established speed/quality equivalence result.
@@ -2352,7 +2353,7 @@ established. `expert_group_max` remains null; batch size is not a substitute for
 actual routed expert occupancy.
 
 Acceptance histograms are fixed to the allocated proposal maximum, including
-maxima above32. They count the existing verifier's accepted prefix after its
+maxima above 32. They count the existing verifier's accepted prefix after its
 reply/EOS rules and before the text-stop prefix callback. Offered widths and
 accepted totals by offered width are separate. The existing useful-output count
 continues to exclude owed replay and failed grammar publication. No per-stage
@@ -2469,7 +2470,7 @@ Its manifest truthfully records an uncommitted trial, source UID
 `7d699c62e9ca3cb8d26089ae1fd0bfa7c38bfdcf85ed97ddc66c319e8f99606c`.
 All 786 installed runtime files match, with only those eight changes relative
 to the genuine `18e37982` application. Protected source-built Torch `04cf2557`,
-CUDA12.9/SM70 foundation `491f93da`, FD extension and installed package origins
+CUDA 12.9/SM70 foundation `491f93da`, FD extension and installed package origins
 remain unchanged; there is no editable installed overlay.
 
 NativeRN has a distinct private numerical identity,
@@ -2512,15 +2513,15 @@ skips, including six added view-contract controls. Its actual owner fixture
 also passed 42 cases: 38 CPU and four eight-rank GPU cases, zero skips. The two
 incumbent cases remain intact; the two new RN cases use
 `rn_heads_per_block=1` (RN-H1, exercising all twelve query heads) and compare
-the same family across eager/graph execution and full8/head4 transport against a separate full8
+the same family across eager/graph execution and full 8/head4 transport against a separate full 8
 RN owner. All 32 family-tagged child VMA-FD origins, once-only funding/resource
 reports, phase admission checks and ordered retirement were verified. The
 [isolated verification derivative](../deploy/v100/source-foundation.md#isolated-vma-fd-verification-mode)
 is `sha256:efb4cb8f860881368f507a51920214d5ce5cb0d6e2eb8c80c5848fe16c0b4744`.
 Both runs retired without OOM, residual GPU contexts or source/health changes.
 
-This owner evidence covers RN-H1, toy Q8, dense attention counts130–133,
-query-row counts1/3/4 and a 257-row context. It does not establish cross-family
+This owner evidence covers RN-H1, toy Q8, dense attention counts 130–133,
+query-row counts 1/3/4 and a 257-row context. It does not establish cross-family
 bit identity, other heads-per-block graph configurations,
 full-context capacity or full SC117 serving. Full Q8/iso4 and none/MTP quality,
 frozen teacher comparisons, sparse-QSA model execution, media, complete physical
@@ -2547,8 +2548,8 @@ SDK `491f93da`, FD and installed package origins remain intact. Its manifest
 records the uncommitted qualification snapshot rather than claiming a clean
 commit or an installed overlay.
 
-Five installed CPU modules passed 163 cases without skips: tail72, pool13,
-indexer38, positions29 and coordinate-resource11. Three actual SM70 suites then
+Five installed CPU modules passed 163 cases without skips: tail 72, pool 13,
+indexer 38, positions 29 and coordinate-resource11. Three actual SM70 suites then
 passed 50 cases without skips: two tail tests, 45 pool tests and the three
 maintained compact-indexer tests. The authored controls preserve raw payloads,
 malformed/generic behavior, stream/read retirement, stale generations and
@@ -2574,12 +2575,12 @@ The campaign `inputs` command accepted `--prepared-router owned-serial-router-v1
 its default omits this field. This requires an explicit unqualified trial in
 the private TP8/ETP4 HC4/reference-profile NONE/MTP region. It does not set
 `_NATIVE_LOGITS`, the import-time environment selector, top-k or expert weights.
-Existing `native-serial-v1` policy guards and its native0..32-row entry remain
+Existing `native-serial-v1` policy guards and its native 0..32-row entry remain
 unchanged; the new prepared entry separately admits 1..256 rows (R1 included: the
 multi-row kernel keeps each row's serial operation sequence). Empty work retains
 the incumbent and prefill retains `independent_rows=False`.
 
-The operator accepts Half inputs of width2560, unchanged512-byte-aligned
+The operator accepts Half inputs of width2560, unchanged 512-byte-aligned
 contiguous F32 router weights513x2560 and disjoint F32 output rows513. Target
 and MTP weights are separately retained and checked before any State is
 allocated; unsupported explicit layouts fail cold rather than copy, pad or
@@ -2611,12 +2612,12 @@ logit/routing contract and leaves reference bit qualification pending.
 Source26 C8 GEMV/copy enclosures and the actual independent_rows loop motivate
 this finite candidate; they do not prove every profiled GEMV belongs to routing
 or establish a percentage gain. Keep the ordinary serial and oldv1 paths as
-references. Native gates retain the seed113 Half-boundary packet and negative
+references. Native gates retain the seed 113 Half-boundary packet and negative
 GEMM control, compare all F32 logit bits and stable top-k/softmax/shared/expert
 weights, cover actual decode/MTP rows1/2/3/8/24/32/33/37/64/120/256 with Half-derived
 and full-F32 weights, adverse ties/zeros/nonfinite operands, live graph replay,
 and separate native extent/alias rejection. Those gates require a fresh owned
-native build. Installed full24/full-context/MTP4 functional and conditional
+native build. Installed full 24/full-context/MTP4 functional and conditional
 quality, actual role/row invocation evidence and matched unprofiled end-to-end
 prefill/decode/tail comparisons remain pending. Cold capability metadata never
 serves as invocation, numerical or performance evidence; no winner is selected.

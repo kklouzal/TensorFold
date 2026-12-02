@@ -165,7 +165,7 @@ which incorrectly expected excluded documentation, remains a failed result.
 
 The real native resolver selected six additions against all unchanged baseline
 versions: the source-built ModelOpt wheel, nvidia-ml-py13.615.71,
-OmegaConf2.4.0, PuLP3.3.2, Ninja1.13.2 and SciPy1.18.1. All artifacts matched
+OmegaConf2.4.0, PuLP3.3.2, Ninja 1.13.2 and SciPy1.18.1. All artifacts matched
 the report's SHA256 values and the addition-only manifest/lock generator passed.
 The producer image
 `sha256:91bc4fdbedbd7d00d212e0b8d1d713d65d2a845de3f3e40decc5c99b730033ed`
@@ -199,12 +199,12 @@ preserving the current BF16 serving/runtime foundation. This first increment
 covers dependency isolation and CPU producer API admission, not calibration,
 approximation quality, model export compatibility or serving selection.
 
-Fixed inputs: ARM64 CPython3.12 verification base
+Fixed inputs: ARM64 CPython 3.12 verification base
 `2a772b064f593ae9a4436562c4c26ceaa60cec55709992cbf966b74b16bc649c`;
 ModelOpt commit `e352caca3c36236fc15adea2627a9d42788380c4`.
 Source: [pinned upstream metadata](https://github.com/NVIDIA/Model-Optimizer/blob/e352caca3c36236fc15adea2627a9d42788380c4/pyproject.toml),
 [pinned import contract](https://github.com/NVIDIA/Model-Optimizer/blob/e352caca3c36236fc15adea2627a9d42788380c4/modelopt/torch/__init__.py).
-Version ranges admit Torch2.16 and Transformers5.17; this is a necessary metadata
+Version ranges admit Torch 2.16 and Transformers 5.17; this is a necessary metadata
 condition, not proof of the actual combined stack.
 
 Chosen candidate architecture: separately sealed additive producer prefix;
@@ -239,25 +239,25 @@ same-process bootstrap ownership/profile identity before and after every
 consumer; ELF checks reuse installed sealed helpers without path mutation;
 literal consumer arguments use run-only subparser remainder. A parser control
 also prevents preparation flags from being swallowed as consumer arguments.
-The expanded 16-control CPU rerun passed0.08s/container exit0 with the same bounded
-configuration. The subsequent explicit build-tools kind passed19 controls in
+The expanded 16-control CPU rerun passed 0.08s/container exit0 with the same bounded
+configuration. The subsequent explicit build-tools kind passed 19 controls in
 0.08s/exit0; Draft's offered unused brief slot was released immediately. Full
-main() CLI integration controls bring the role suite to20; four additional
+main() CLI integration controls bring the role suite to 20; four additional
 source-builder boundary controls cover pinned Git, forbidden SCM overrides,
 backend-supplied wheel version/hash and unsatisfied dynamic build dependencies.
-The subsequent real Python3.12 metadata check found invalid explicit
+The subsequent real Python 3.12 metadata check found invalid explicit
 `md.distributions(path=None)` use, then repeated identical search-path metadata.
 Both were fixed with default-argument omission and deduplication of identical
 resolved METADATA file origins only; distinct installations remain fatal.
-All26 controls passed1.23s/container exit0. Full CLI control uses actual native
+All 26 controls passed 1.23s/container exit0. Full CLI control uses actual native
 stdlib metadata and substitutes only expensive payload hashing. Root preserves
 the failed snapshot and immutable source/test receipts. No result for an earlier
 revision is represented as successor test execution.
 
 Bootstrap source-only increment: same sealed role, explicit build-tools kind
 with setuptools-scm>=8/vcs-versioning allowlist, no ModelOpt-wheel prerequisite.
-Actual root resolver selects10.3.4/2.6.0; their closure is satisfied by unchanged
-baseline packaging26.3/setuptools81. Root acquired/hash-verified both wheels.
+Actual root resolver selects 10.3.4/2.6.0; their closure is satisfied by unchanged
+baseline packaging 26.3/setuptools81. Root acquired/hash-verified both wheels.
 Root pinned source archive SHA256 is
 `4b8badbf8c35850b505de52a5aefeadd19e2aba6ea8d0d4e30860320a161511b`;
 clean full-history checkout describes `0.48.0rc0-267-ge352caca`. The actual wheel
@@ -277,11 +277,11 @@ ruled out by import smoke. Actual source build remains root-only/network-isolate
 Remediation: capture the whole original sys.path, allow only the sealed
 Setuptools vendor append, verify the five affected public build-module origins,
 then restore the original list/binding before independent final audits.
-An actual fresh managed-base consumer proved public wheel0.47.0 and packaging
+An actual fresh managed-base consumer proved public wheel 0.47.0 and packaging
 still load from the original application prefix; only metadata discovery also
-sees vendor wheel0.46.3. Setuptools81 __init__.py SHA256 is
+sees vendor wheel 0.46.3. Setuptools81 __init__.py SHA256 is
 `f94b531bda5d7846646222054faf51724302ab151d5482e38f6e20dea789feb7`.
-All28 controls pass3.56s/exit0 with full actual path/origin evidence in
+All 28 controls pass3.56s/exit0 with full actual path/origin evidence in
 `calibration-import-context-controls-v4.log`. Public wheel alias to vendor code,
 path changes, genuine duplicate installations and cleanup failures stay fatal.
 Ruff/diff checks pass; image retry/source build remain unrun for this successor.

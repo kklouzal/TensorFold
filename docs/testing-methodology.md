@@ -117,7 +117,8 @@ Draft depth is chosen on the matrix, per REGION:
 2. Stop at the first depth whose aggregate is **slower** (a regression) than its
    predecessor; the predecessor wins. Uncertain is not slower: continue.
 3. Persist the winner with its evidence (Gemma 4 SM70:
-   `/home/kklouzal/build-cache/matrix/drafter-depth-winner.json`). Later rounds
+   `$TF_BUILD_CACHE/matrix/drafter-depth-winner.json`, where `$TF_BUILD_CACHE` is
+   the V100 host's private build cache outside the repository). Later rounds
    re-test the winner against winner ± 1.
 
 Greedy DFlash replies must remain token-identical to serial decoding where the
@@ -136,7 +137,7 @@ serving matrix), found depth 4 best or tied at C1–C24, so the table is 4 every
   12.9 through a profiling-only search directory does work
   ([V100 validation](v100-flashnext-validation.md)), and Nsight Compute 2025.2.1
   works on V100. The routine tool is `torch.profiler`: inject it into the server process
-  (`/home/kklouzal/build-cache/cc-perf-20261114/inject/sitecustomize.py`,
+  (`$TF_BUILD_CACHE/cc-perf-20261114/inject/sitecustomize.py`,
   started and stopped by real-time signals) or drive the engine directly as
   `task-artifacts/claude-perf-20261114/matrix_profile.py` does (all ranks, real
   plan prompts). A signal-started profiler only reaches ranks currently running
@@ -275,7 +276,7 @@ numerics-changing change is acceptable: a difference sends the change to the
 quality harness; it does not reject it by itself. A change that claims to be
 execution-neutral (host-only, refactoring, scheduling) must stay bitwise
 `IDENTICAL`; a difference there is a defect. The SC117 greedy oracle is
-`/home/kklouzal/build-cache/cc-perf-20261114/golden.py`
+`$TF_BUILD_CACHE/cc-perf-20261114/golden.py`
 (`golden.py record|check FILE`, `checkcN` serves N concurrent copies of every
 prompt; six short prompts, 160 greedy tokens; references `golden-*.json` beside
 it). When a numerics change is accepted, record a new reference. The GB10
@@ -293,7 +294,7 @@ Determinism contracts are binding where promised:
   first request, so it replies identically (2026-11-16) while that end is kept
   (drafting prompts; not DFlash2/DSpark or a retention policy; dropped by eviction
   or when another prompt resumes its point in place). The long-context oracle
-  `/home/kklouzal/build-cache/cc-perf-20261114/golden_long.py` (reference
+  `$TF_BUILD_CACHE/cc-perf-20261114/golden_long.py` (reference
   `golden-long4.json` beside it: round 0 only, recorded at 987ce177 after fe709301 changed
   target prompt KV numerics (corpus-v2 NLL equivalent, prompt rows past 16K included) and matched by
   20127938 in a fresh process; `golden-long1/2/3.json` are superseded) sends each of
@@ -323,7 +324,7 @@ A failure of a promised determinism contract is a defect, not noise.
   run in the pinned CUDA image on the target GPUs, holding the GPU lock (below),
   with the changed source overlaid read-only on the image's installed
   `tensorfold` package and `tests/` mounted (a working runner:
-  `/home/kklouzal/build-cache/cc-perf-20261114/pause/slotfix/gpu.sh ROOT OVLFILE
+  `$TF_BUILD_CACHE/cc-perf-20261114/pause/slotfix/gpu.sh ROOT OVLFILE
   GPU pytest-args…`, which runs `pytest -q -p no:cacheprovider` in image
   `cf8c0ff6…` on one GPU). SM70 kernel tests
   compare against FP64 references (`test_sm70_gemma4_kernels.py`,
@@ -342,7 +343,7 @@ The eight V100s are shared by several agents. Every GPU use (servers, GPU
 tests, profiling, benchmarks) runs under
 
 ```bash
-flock /home/kklouzal/build-cache/cc-perf-20261114/gpu.lock <command>
+flock $TF_BUILD_CACHE/cc-perf-20261114/gpu.lock <command>
 ```
 
 with each hold under about **45 minutes** (split long work into sessions; one
@@ -355,7 +356,7 @@ Never change GPU power caps, clocks or the CPU governor.
 
 - **Gemma 4 26B-A4B** on eight V100s (TP8/ETP4, DFlash, `TF_SMALL_GATHER_BYTES=262144`):
   [Gemma 4 recipe](recipes/gemma-4.md#eight-v100s-tp8etp4); the matrix session
-  script `/home/kklouzal/build-cache/matrix/tf-session.sh` launches the same
+  script `$TF_BUILD_CACHE/matrix/tf-session.sh` launches the same
   configuration from a mounted source tree at `--context 66048`.
 - **SC117** (Qwen3.8 Flash Next IQ3_S target with the shared Q8_0 MTP drafter)
   on eight V100s: [V100 candidate launch](../deploy/v100/README.md#candidate-launch)
@@ -363,11 +364,11 @@ Never change GPU power caps, clocks or the CPU governor.
   [Flash Next recipe](recipes/qwen3.8-flash-next.md#cuda)
   (`--expert-tensor-parallel-size 4`) and the
   [V100 one-session phase matrix](benchmarking.md#v100-one-session-phase-matrix).
-  The performance push's REGION is TP8/ETP4, `--mtp-drafts 4 --mtp-confidence
+  The 2026-11-14 performance push's REGION was TP8/ETP4, `--mtp-drafts 4 --mtp-confidence
   0.7`, INT8 KV, 24 × 262,144-token windows (launch script
-  `/home/kklouzal/build-cache/cc-perf-20261114/run.sh`).
+  `$TF_BUILD_CACHE/cc-perf-20261114/run.sh`).
 - Host policy for both: TP8 for non-expert weights and ETP4 for experts, 150 W
-  GPU cap, CPU governor `powersave`. Do not change them to win a benchmark.
+  GPU cap (since 2026-12-02; earlier recorded runs used 185 W or 180 W), CPU governor `powersave`. Do not change them to win a benchmark.
 
 ## 4. Before you call a change done
 
@@ -388,7 +389,7 @@ Never change GPU power caps, clocks or the CPU governor.
   REGIONs, predeclared rules, commands, source/image identities, results,
   dispositions, unrun checks and blockers. `task-artifacts/` is private
   experiment state: maintained tests must not depend on it.
-- **Raw measurements**: `/home/kklouzal/build-cache/` (for example
+- **Raw measurements**: `$TF_BUILD_CACHE/`, the V100 host's private build cache (for example
   `matrix/` for serving-matrix sessions, comparisons and the depth winner;
   `cc-perf-20261114/` for SC117 performance work and the GPU lock). Keep raw
   result JSON; never edit measurements (record any metadata rewrite in the

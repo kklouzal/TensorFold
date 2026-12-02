@@ -4,7 +4,7 @@
 
 The default-off internal `dflash_head_w4a16` prototype passed source and
 installed-wheel430 CPU checks (17 explicit CUDA-only skips in each suite),
-all5 native cases, and the actual paired OFF/ON model-law qualification.
+all 5 native cases, and the actual paired OFF/ON model-law qualification.
 The head uses original BF16 checkpoint bytes, existing whole-tensor NVFP4
 quantization and `Fp4Linear(act=None)` with FP32 logits/single softcap;
 OFF retains the selected private FP8 head. No public CLI or default changes.
@@ -20,20 +20,20 @@ Target `AEON-7/Gemma-4-26B-A4B-it-Uncensored-NVFP4` revision
 `z-lab/gemma-4-26B-A4B-it-DFlash` revision
 `77d4202772dfe50b2396ec7bac9cfffc7b9e7057` were fixed.
 Both arms used Shared512 MiB prompt scratch, Delta4/R16, N64, private FP8
-transformer, DFlash8/depth4, target graphs, BF16 KV, context131072, vision,
+transformer, DFlash8/depth4, target graphs, BF16 KV, context 131072, vision,
 thinking and the owned Google template. Draft graphs, clipping, persistent
 cache, trig and native-A8 were off. Each fresh process had its own compatible
-compiler-cache copy, six32-token compiler warmups and42 full256-token untimed
-warm requests before42 measured requests. The six regions were T0 and T1
-(temperature1/top-k64/top-p0.95), each on short-native/code64k/prose64k;
-one logical-cold prefix plus six seeded cache hits per region consumed all256
+compiler-cache copy, six 32-token compiler warmups and 42 full 256-token untimed
+warm requests before 42 measured requests. The six regions were T0 and T1
+(temperature 1/top-k64/top-p0.95), each on short-native/code64k/prose64k;
+one logical-cold prefix plus six seeded cache hits per region consumed all 256
 outputs with EOS ignored. Logical cold prefix does not mean cold compiler
 cache. Production was stopped, both speech services remained resident, and
-all workers used CPU quota0/cpuset10,20 GiB CPU memory,40 GiB CUDA cap and
+all workers used CPU quota 0/cpuset10,20 GiB CPU memory, 40 GiB CUDA cap and
 16 GiB resource floor. All four processes retired safely with valid stopped
 receipts; two same-policy and four cross-policy T0-ID checks passed.
 
-Primary throughput is255 post-first outputs divided by the drained interval
+Primary throughput is 255 post-first outputs divided by the drained interval
 from first callback, not an Engine rounded decode timer. The following are
 descriptive geometric means of the two paired-half ON/OFF ratios for six-hit
 median throughput; the two processes per policy are the replication units,
@@ -48,15 +48,15 @@ with requests/seeds correlated (T0 seeds repeat deterministic work).
 | T1 prose64k | +2.780% |
 | T1 short-native | +9.182% |
 
-Cold T1 short primary throughput also regressed1.570%, repeated in both
+Cold T1 short primary throughput also regressed 1.570%, repeated in both
 halves, as did the cached T1 code regression. Gains in other regions do not
 offset these losses under the initial constrained objective: broad all-request
 D4 ON was initially **not selected**. The user subsequently accepted this
 specific disclosed trade and directed promotion; see the [current CLI policy](#w4a16-private-head-cli).
 This does not establish all-region superiority or erase the losses. Observed
-Torch allocated/peak allocated fell309 MiB and reserved/peak reserved636 MiB;
+Torch allocated/peak allocated fell 309 MiB and reserved/peak reserved 636 MiB;
 these are allocator observations, not total physical memory savings. The two
-ON constructor-and-drain intervals increased3.671s and4.375s against their
+ON constructor-and-drain intervals increased 3.671s and 4.375s against their
 paired OFF processes, and CPU memory was higher. Cold TTFT was mixed. The
 report retains all cold/hit, work, startup, memory, callback-batch tails and
 endpoint drift evidence without correction or pooled regional offsets.
@@ -80,7 +80,7 @@ production remains FFD9/58a/7ac/config928d, restored healthy at
 ## Experimental Delta4 tied-table integration
 
 The CT-only path is default-off (`delta4_head=False`), with bounded internal
-`delta4_reuse` choice1/2/4/8/16. Public `--delta4-head` activates the existing path
+`delta4_reuse` choice 1/2/4/8/16. Public `--delta4-head` activates the existing path
 at fixed reuse16 on Gemma CT NVFP4 MoE CUDA; it does not select an alternative
 activation precision. The owner accepted the observed decode/CPU-startup tradeoff
 and authorized deployment without making independent confirmation a prerequisite.
@@ -95,7 +95,7 @@ runtime/test bytes remain unchanged. The existing raw R16 CT path and ModelOpt/S
 separate and unchanged by default.
 
 The ordinary native command explicitly adds only `--delta4-head`/reuse16,
-preserving DFlash8/depth4, context131072, BF16 KV, vision, thinking/aliases and
+preserving DFlash8/depth4, context 131072, BF16 KV, vision, thinking/aliases and
 the owned Google template. DFlash graphs, clipping, shared/persistent caches and
 trig remain off. `production-current` selects `deploy-delta4-cli-20261103-v1`;
 old container `099563af`/image `8da9dff3` and its volumes remain stopped for rollback.
@@ -117,13 +117,13 @@ before independent confirmation. Performance evidence remains the stopped 07d/f9
 exploratory screen; no confirmed shipping-image gain, global fastest result or
 exhaustion follows. Earlier source/image results below retain their own scope.
 
-One owned `tensorfold.bf16.delta4.v1` descriptor stores64-word groups in100 base
-bytes plus128 raw bytes when the exponent span exceeds15. Encoding preserves
+One owned `tensorfold.bf16.delta4.v1` descriptor stores 64-word groups in 100 base
+bytes plus 128 raw bytes when the exponent span exceeds 15. Encoding preserves
 every BF16 bit, including signed zeros and exceptional payloads. The maintained
 path imports no protected untracked prototype module. Those original files
 remain an independent historical oracle, not a release dependency.
 
-CT loading reads the original tied table on CPU, packs it in bounded512-row
+CT loading reads the original tied table on CPU, packs it in bounded 512-row
 chunks, and uploads only the encoded fields. The caller-owned transfer status
 retains every source/destination and original failure until successful retirement
 or terminal process teardown. A failed copy/fence forbids any outer CUDA fence,
@@ -135,7 +135,7 @@ softcap stay at their original boundaries. Private FP8 DFlash construction uses
 the same row quantizer on bounded original-word lookup chunks.
 
 Ordinary engine prefill uses `output_logits=False` and projects only the final
-hidden row. Its1024-row chunks still need large embedding lookup. The direct
+hidden row. Its 1024-row chunks still need large embedding lookup. The direct
 head's17+ row contract uses bounded native ordered tiles, without a new prompt
 TensorCore arithmetic. Packed addresses remain fixed throughout graph lifetime;
 State/KV/prefix snapshot formats and cache identity are unchanged.
@@ -143,7 +143,7 @@ State/KV/prefix snapshot formats and cache identity are unchanged.
 Admission reserves worst-case valid escapes and the complete CPU encoding/
 reader/upload overlap, including UMA accounting. It never assumes the favorable
 AEON census from headers. For the pinned90c8601b original tied table, the earlier
-standalone census found1,476,395,008 raw bytes and1,158,125,312 packed bytes, a
+standalone census found 1,476,395,008 raw bytes and 1,158,125,312 packed bytes, a
 potential318,269,696-byte payload reduction. That is not a measured integrated
 VRAM saving: allocator granularity, graph pools, private FP8 copies, constructor
 transients and steady/peak retained memory require actual measurement.
@@ -158,13 +158,13 @@ documentation-only tree or an unbuilt image:
 | Application source UID | `f913d5f0974bc5701492361d7e4962d2c84ee3e69cafc049c28f82a978234c71` |
 | Runtime image | `43bc1cc12cbf2ed83efe9d0f09563b211013858ba88c49437e7642202d565872` |
 | Verification image | `73d349f84f7be5d1dbbd19957a94b41498586d5d3d44b797fafae1321faf8b8e` |
-| Hardware/runtime | GB10 SM12.1, CUDA13.4.3 / nvcc13.4.92, PyTorch2.16.0.dev20261014+cu134 |
+| Hardware/runtime | GB10 SM12.1, CUDA 13.4.3 / nvcc 13.4.92, PyTorch 2.16.0.dev20261014+cu134 |
 | Main/draft revisions | AEON `90c8601b1a439497bc15d8fba9e52990b45ea0cb` / DFlash `77d4202772dfe50b2396ec7bac9cfffc7b9e7057` |
 
-The final source checks passed508 CPU tests with15 existing CUDA-only skips;
-the final test-only alias-release correction passed45 affected tests. The
-installed wheel passed102 CPU tests with immutable test-support provenance.
-All16 actual GPU positives passed without skips: literal BF16 words, lookup,
+The final source checks passed 508 CPU tests with 15 existing CUDA-only skips;
+the final test-only alias-release correction passed 45 affected tests. The
+installed wheel passed 102 CPU tests with immutable test-support provenance.
+All 16 actual GPU positives passed without skips: literal BF16 words, lookup,
 projection reuse and long-row tiles, alignment/refusals, full pinned head,
 FP8-copy and graph replay. Eight fresh poisoned contexts independently proved
 the native malformed-metadata and lower/upper-ID assertions, retaining actual
@@ -172,8 +172,8 @@ owners until exact-container SIGKILL; no CUDA recovery was attempted.
 
 Fresh RAW and explicit Delta4R16 processes then passed full-model equivalence
 with raw attention, BF16 target/KV, FP8 DFlash depth4, vision enabled and the
-same Google template. Context was configured at131072; the exercised long
-prefixes contained65536 tokens, with fixed256-output ignore-EOS generation and
+same Google template. Context was configured at 131072; the exercised long
+prefixes contained 65536 tokens, with fixed 256-output ignore-EOS generation and
 a native short case. Every original unscaled vocabulary word, full private FP8
 code and scale fields, teacher hidden/logit/tap/effective-probability manifests,
 actual proposal distributions, complete output IDs, counters and cache fields
@@ -181,8 +181,8 @@ matched. The candidate had one typed packed authority, no raw-weight facade,
 and retired loader owners.
 
 At each recorded stage, process Torch allocated and peak-allocated counters
-were319,526,912 bytes (304.724609MiB) lower than RAW; reserved and peak-reserved
-counters were314,572,800 bytes (300MiB) lower. The logical table difference was
+were 319,526,912 bytes (304.724609MiB) lower than RAW; reserved and peak-reserved
+counters were 314,572,800 bytes (300MiB) lower. The logical table difference was
 318,269,696 bytes (303.525635MiB). CPU resident high-water usage increased, while
 current RSS varied by stage. These are separate observations, not a net
 physical GPU/RAM saving claim. RAW included cold native compilation; the
@@ -213,11 +213,11 @@ support, 32 extra scores, and partial repair. Every combination retained the sam
 complete generated sequences, and round/acceptance counts. A plateau wider than the guard still repairs
 from the complete immutable row; validation and probability normalization remain intact.
 
-The screen used the original AEON NVFP4 and BF16 DFlash revisions recorded below, CUDA13.4.3/Torch nightly cu134,
-ten fast GB10 CPU cores, VBoost0, context262144, BF16 target head/KV, vision loaded, five verification rows,
+The screen used the original AEON NVFP4 and BF16 DFlash revisions recorded below, CUDA 13.4.3/Torch nightly cu134,
+ten fast GB10 CPU cores, VBoost0, context 262144, BF16 target head/KV, vision loaded, five verification rows,
 one lane, and the pinned Google template. Global thinking stayed enabled; these requests explicitly disabled
-thinking and used T1/top-k64/top-p0.95/seed7, 64 output tokens, and ignored EOS. Prompt lengths were48 and8451.
-Both voice containers remained resident. All146 cold/proof/warm/timed requests passed. Each of two mirrored
+thinking and used T1/top-k64/top-p0.95/seed7, 64 output tokens, and ignored EOS. Prompt lengths were 48 and 8451.
+Both voice containers remained resident. All 146 cold/proof/warm/timed requests passed. Each of two mirrored
 timing positions per policy followed a full warm request; proof observers were removed during timing.
 
 | Workload | Original q256/G1/full-sort decode tok/s | q64/G32/partial decode tok/s |
@@ -226,7 +226,7 @@ timing positions per policy followed a full warm request; proof observers were r
 | Chat history, 8,451-token prompt | 20.42 | 44.85 |
 
 These are arithmetic means of two observations in a finite screen, not confidence bounds or a universal
-hardware rate. The selected arm required no draft full-row repairs across248 proposal rows, versus217
+hardware rate. The selected arm required no draft full-row repairs across 248 proposal rows, versus 217
 repairs with the incumbent; two
 target repairs remained in the history request. Partial selection's synthetic all-tied contiguous-ID rows
 can cost more than lexsort; this screen qualifies the stated model/workloads and makes no universal repair
@@ -238,7 +238,7 @@ passed the subsequent 256-token holdout: two cold, eight proof, two warm and 48 
 Each workload used six seeds (13/31/47/83/101/127), two observations per policy per seed, and alternating
 ABBA/BAAB orders. Prompt prefixes and compiled kernels were warm; identical completions were not prewarmed
 between timed positions. Both policies retained the same full output IDs and acceptance counts in each
-block. Probability-byte proof remained the separate seed7 check. The original container was restored and
+block. Probability-byte proof remained the separate seed 7 check. The original container was restored and
 the owned test container retired; both voice containers were preserved.
 
 | Workload | Original mean complete wall, seconds | Selected mean complete wall, seconds | Pooled decode tok/s, original → selected |
@@ -334,7 +334,7 @@ previous `d1436c99` is retained stopped for rollback. `production-current`
 points to `deploy-shared-prompt-cli-20261104-v1`; both speech services remain healthy.
 
 The explicit production options include `--prepare-global-prompt --delta4-head`
-with existing reuse16/private FP8 DFlash/depth4, BF16 KV,131072 context,
+with existing reuse16/private FP8 DFlash/depth4, BF16 KV, 131072 context,
 AEON90c860/DFlash77d420, thinking, vision and owned Google template/settings.
 The new flag forwards existing `prepare_global_prompt=True` through native
 CLI/server/family validation to Gemma4Engine. It defaults off for other
@@ -343,10 +343,10 @@ CT NVFP4 and ModelOpt MoE retain their existing header/admission/native math.
 No additional hardware/context/precision requirement or candidate activation
 is introduced by this frontend exposure.
 
-Source tests passed441 without skips/warnings; all-F/diff checks and combined
+Source tests passed 441 without skips/warnings; all-F/diff checks and combined
 review passed. Owned runtime/verification builds preserved the SDK. The runtime
-passed115 installed checks and its777 installed source files matched the
-capture, without a source overlay. All14 directed new-production checks and16
+passed 115 installed checks and its 777 installed source files matched the
+capture, without a source overlay. All 14 directed new-production checks and 16
 individual full API/cache/media functional checks passed. The seventeenth
 known short-SSE cancellation-counter assertion failed again; aggregate is
 false/exit1. Preserve that failure: it is neither dismissed as flaky/false
@@ -364,7 +364,7 @@ Actual `/v1/stats` planner values (bytes, estimates rather than physical memory)
 | Startup peak |27,514,210,564|27,514,210,564|0|
 
 The source/CLI/admitted-context/NativeReady proof implies one BF16 pair of
-shape131072×2×512 for keys and values:536870912 bytes total, once across
+shape 131072×2×512 for keys and values:536870912 bytes total, once across
 layers. This is a structural allocation inference; HTTP has no dedicated
 scratch-byte readback and planner values are not measured allocator residency,
 physical RAM/VRAM saving or runtime peaks. It is prompt workspace, not a
@@ -380,12 +380,12 @@ these later prose edits do not imply a rebuild or change the running image.
 Private immutable evidence manifest: `shared-prompt-cli-deployment-final-v1.json`,
 SHA256 `4b6eb49960dc8debdb986eab96a79836c41bc8aca223b180bbeb061990675a07`.
 It links the source/installed/source-transfer/build and actual deployment checks.
-The directed14 summary `shared-prompt-cli-production-directed-v1/summary.json`
+The directed 14 summary `shared-prompt-cli-production-directed-v1/summary.json`
 is SHA256 `3a4b3fc33b7dc2cd6769ad94142a7119ed76e7230bf51a095fd7d559dfcc3631`.
 The complete API packet summary is SHA256
 `dd337443771055fb578c0f0f0f62e5e35cec210f8c52de5c31a59c0707bb91d7`;
 its aggregatefalse/exit1 and failed seventeenth probe are retained alongside
-all16 passing individual functional results. These are bounded deployment
+all 16 passing individual functional results. These are bounded deployment
 records, not a new benchmark or a claim that every API/cancellation gate passed.
 
 ## W4A16 private-head CLI
@@ -404,28 +404,28 @@ The user accepted the audited broad D4 trade: cached T0 code/prose/short
 and cold T1 short−1.570%. Report38f2/final5235/review77bb describe the complete
 prior internal-policy scope; they do not establish all-region superiority or
 equivalence. This specific accepted trade is not permission to hide later
-regressions. The CLI bridge passed441 existing source and31 new flag checks;
-the same-SDK installed image passed462 checks and exact777-file inventory,
+regressions. The CLI bridge passed 441 existing source and 31 new flag checks;
+the same-SDK installed image passed 462 checks and exact 777-file inventory,
 with static/diff and combined reviews clear. Actual production now runs
 container `4b15d567`, image `2dff55cd`, source `723221fd`, configuration
-`d95ecbff`, started2026-11-05T02:17:39Z, with NativeReady, math4 and all14
+`d95ecbff`, started2026-11-05T02:17:39Z, with NativeReady, math4 and all 14
 directed production checks passing. Original model/drafter revisions,
-context131072/BF16KV, aliases/port, vision/thinking/Google template, Shared512,
+context 131072/BF16KV, aliases/port, vision/thinking/Google template, Shared512,
 Delta4R16/N64/DF8D4 and disabled clipping/A8/proposalgraph remain preserved.
 The active pointer selects `deploy-w4a16-head-cli-20261104-v1`; the previous
 Shared/FP8 container `ffd9c363` is stopped and retained as rollback, with speech
 services unchanged. New launches still default off unless the flag is explicit.
 
 The initial full API attempt refused its idle precondition before testing.
-A later single suite started at natural idle and passed16 functional/API/cache/
+A later single suite started at natural idle and passed 16 functional/API/cache/
 media checks, then failed `cancel-retirement`: aggregate passed/complete are
-false, exit1 is retained. Its raw stream already contained the normal256-token
+false, exit1 is retained. Its raw stream already contained the normal 256-token
 `length` completion before the client stopped parsing; it therefore did not
 exercise an observed-active disconnect. This establishes neither a server
 cancellation defect nor a cancellation pass. A separate stronger active witness then passed: visible thinking output and
-running health at six generated tokens, well below4096, before disconnect;
-cancellation counter0→1 and idle within the bounded cleanup contract; consumed
-recovery4 with normal EOS and final idle. Its summary SHA256 is
+running health at six generated tokens, well below 4096, before disconnect;
+cancellation counter 0→1 and idle within the bounded cleanup contract; consumed
+recovery 4 with normal EOS and final idle. Its summary SHA256 is
 `c92917b9bb2d3aa78a88b636bbddd4c6a8ef86534c8276a8508ad34a904d3d34`.
 This is wire/server evidence, not independent GPU-inflight or physical-retirement
 proof. The original full-suite assertion and aggregate remain failed and unchanged.
@@ -441,21 +441,21 @@ artifacts predate this docs-only status update; no new build is implied.
 
 The deployed723221fd runtime/image2dff55cd on GB10 SM121 was compared with
 all heads W4A16: accepted D4, then D2, D3, D3, D2, D4. Three genuine current-
-runtime cache producers each completed6 compiler and42 full256-token workloads;
+runtime cache producers each completed 6 compiler and 42 full 256-token workloads;
 each of the six fresh CPU-unrestricted measured processes rebuilt its own
-CUDA graphs through6 compiler and42 full warmups before42 measurements.
+CUDA graphs through 6 compiler and 42 full warmups before 42 measurements.
 The actual current69f4 compiler context was copied with its original keys;
 old5d2 model-law evidence retained its original identity and transferred only
 through the audited four-frontend source delta. No old warm producer was relabeled.
 
-All three same-policy and12 cross-policy T0-ID checks passed. Same-policy
+All three same-policy and 12 cross-policy T0-ID checks passed. Same-policy
 q/p, outputs, work and cache witnesses were exact; cross-depth T1 q/IDs/work
 were allowed to differ and all actual work remained charged. Accepted W4D4
 production was restored and checked before report analysis.
 
 The following cached primary rates are geometric means of two process-level
 six-hit medians (tokens/s), using unchanged e51 metrics. Seeds within a process
-are correlated; there are two fresh processes/config, not12 independent replicates.
+are correlated; there are two fresh processes/config, not 12 independent replicates.
 
 | Region | D4 | D2 | D3 | D2/D4 | D3/D4 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -468,31 +468,31 @@ are correlated; there are two fresh processes/config, not12 independent replicat
 
 Neither D2 nor D3 is selected for broad production. D3's cached T0-short and
 T1-short losses repeated in both halves (geometric deltas−4.885%/−8.935%);
-its cold T1-prose primary rate fell17.004% in both halves and whole-request
-duration rose1.947%. Cached T1 prose was mixed (−0.075%/+0.595%), despite its
+its cold T1-prose primary rate fell 17.004% in both halves and whole-request
+duration rose 1.947%. Cached T1 prose was mixed (−0.075%/+0.595%), despite its
 +0.259% geometric point. D2's small repeated cached T1-code gain (+0.187%)
 coexisted with cold-code loss and five other cached-cell losses. Gains do not
 offset the required-region conflicts under this screen's objective; they are
 preserved as scoped evidence, without a generic prompt/length classifier.
 
-Cold D3 T1-short decode improved8.454% and whole-request duration fell7.584%,
-while TTFT rose1.164%; those distinct costs are retained. All other cold/whole/
+Cold D3 T1-short decode improved 8.454% and whole-request duration fell 7.584%,
+while TTFT rose 1.164%; those distinct costs are retained. All other cold/whole/
 TTFT, callback tails, raw work and end/start drift remain in the full report.
 D3/D2 cached T1-short was lower in both halves (−0.696490%/−0.412556%,
 geometric−0.554624%): the zero-margin adjacent rule stops higher-depth
 exploration. D4 was the incumbent reference, not a new upward exploration;
 no D5, equivalence, noise or global depth-inferiority claim follows.
 
-Observed Torch allocated maxima were lower than D4 by16,200,704 bytes for D2
-and8,709,120 for D3; peak-reserved maxima were20,971,520 bytes lower for both.
+Observed Torch allocated maxima were lower than D4 by 16,200,704 bytes for D2
+and 8,709,120 for D3; peak-reserved maxima were 20,971,520 bytes lower for both.
 These allocator observations do not prove total physical-memory savings and
 cannot offset the regional losses. Constructor-plus-drain seconds were
 D4[34.434,35.096], D2[32.314,34.026], D3[32.214,32.828]; CPU high-water marks
-were mixed. Per-request graph keys/dispatch and48 warm q/p witnesses/process
+were mixed. Per-request graph keys/dispatch and 48 warm q/p witnesses/process
 were retained, with no measured main-graph growth or causal timing attribution.
 
 Report SHA256 `c5f36920466baf29a0f6e0b52763c62ab931ebd8a658acb648c2cd75ba9b6af4`,
-63-link final packet `b90a942b`, actual review `38ebe8dc`, final15-check result
+63-link final packet `b90a942b`, actual review `38ebe8dc`, final 15-check result
 `5a1a37d1` and exact production restoration `3aecc53e` record this finite scope.
 The depth-screen disposition itself changes no runtime/test behavior or depth
 deployment. The separate N128 screen below completed without production selection.
@@ -503,17 +503,17 @@ deployment. The separate N128 screen below completed without production selectio
 The archived four-warp candidate specialized CT (`direct_input=False`) GEGLU,
 width704/dims2816, rows1..5 decode/verification, retaining SK1/BF16 arithmetic
 and explicit prompt-role separation. Source385 checks (one documented existing
-GPU-assisted loader skip), installed277 checks/exact777 inventory, native57
+GPU-assisted loader skip), installed 277 checks/exact777 inventory, native 57
 independent cases and corrected full-model teacher/q/p/IDs/work/cache parity
 passed. Initial metadata/setup failures and the original full-model B1
 live-tuple versus JSON-list penalty-bias rejection remain preserved; lossless
 container normalization fixed that harness boundary without changing kernel
 math, numerical tolerances or the failed records. Fresh B2 passed.
 
-Four fresh processes ran BASE/CAND | CAND/BASE, each with six compiler32,
-42 full256 warm requests and42 measured requests. All retired safely, and
+Four fresh processes ran BASE/CAND | CAND/BASE, each with six compiler 32,
+42 full 256 warm requests and 42 measured requests. All retired safely, and
 same-role/cross-role semantic checks passed before reporting. Primary rates
-measure255 post-first outputs through explicit drain. Two processes per arm
+measure 255 post-first outputs through explicit drain. Two processes per arm
 are exploratory evidence; requests/seeds are correlated, and drift/tails remain
 in the raw report.
 
@@ -526,8 +526,8 @@ in the raw report.
 | T1 prose64K | -0.184264% / +0.083235% | -0.050604% | -0.237648% |
 | T1 short | -0.708961% / -0.443528% | -0.576333% | -0.438038% |
 
-Long-prefix prefill times improved0.09–0.27%; constructor+drain observations in
-cohort order were39.488447/34.624802/33.781945/35.048457s. The four Torch
+Long-prefix prefill times improved 0.09–0.27%; constructor+drain observations in
+cohort order were 39.488447/34.624802/33.781945/35.048457s. The four Torch
 allocated/reserved/peak counters and logical capacity maxima were identical;
 these counters do not establish total physical VRAM residency. Cold whole,
 TTFT, callback tails, CPU/cgroup memory and drift remain separately recorded.
@@ -535,12 +535,12 @@ TTFT, callback tails, CPU/cgroup memory and drift remain separately recorded.
 **Broad four-warp N128 is not selected.** Five repeated cached losses and the
 sixth negative mixed aggregate do not justify its retained cold/prefill/startup
 benefits under decode > prefill > VRAM > cache > other. This is not global
-inferiority, equivalence or a noise claim. At that closeout, the exact six runtime files and26
+inferiority, equivalence or a noise claim. At that closeout, the exact six runtime files and 26
 independent N64 oracles were restored to accepted preprototype `c8318787` bytes;
 only N128-specific selector controls are removed. Prototype Git `d0d44a50`,
 build capturea538, immutable fixture and private audit history remain intact.
 No performance gain is claimed from source cleanup, and no rebuild/restart is
-needed for exact runtime restoration. Accepted723/2dff W4D4/N64 production
+needed for exact runtime restoration. Accepted 723/2dff W4D4/N64 production
 was restored healthy at2026-11-05T08:43:20.49196889Z with unchanged configd95.
 
 Audit artifacts: `expert-n128-p3-v1/report-v1/summary.json` SHA256
@@ -553,14 +553,14 @@ cleanup hashes are recorded separately in `expert-n128-cleanup-v1`.
 
 The owner accepted the current W4D4/N64 mixed trade, superseding earlier broad
 clipping nonselection only for this measured profile. Four fresh processes
-OFF/ON | ON/OFF used GB10 AEON26+zlab, source723/image2dff, context131072,
-Shared512/Delta4R16/N64/DF8D4, original64K code/prose+short T0/T1, full256
+OFF/ON | ON/OFF used GB10 AEON26+zlab, source723/image2dff, context 131072,
+Shared512/Delta4R16/N64/DF8D4, original64K code/prose+short T0/T1, full 256
 outputs, cold/hit and matched warm/capture sequences. P0 pair54ba, strict
 quartet finalpacket30acae17/reportcbf38f2b/D139f02b2af bind the evidence.
-Cold T1 prose/short primary decode improved1.063165%/1.151823%, both halves;
-cached T1 code/short regressed0.052156%/0.172528%, while cached prose+0.042425%
+Cold T1 prose/short primary decode improved 1.063165%/1.151823%, both halves;
+cached T1 code/short regressed 0.052156%/0.172528%, while cached prose+0.042425%
 had mixed halves. Cold-prose full-request and prefill durations worsened
-0.188945%/0.305197%. T0 fluctuations receive no causal credit. The extra194560
+0.188945%/0.305197%. T0 fluctuations receive no causal credit. The extra 194560
 Torch allocated bytes are a cost, not a memory saving; startup is mixed.
 Two processes per arm are descriptive evidence, not equivalence/CI/global
 superiority. Ordered graph-key histories are observed insertion order, not
@@ -574,21 +574,21 @@ backends are refused; no format/precision/geometry restriction is invented.
 Generation/rejection, full q sampling/readback, target math and native kernels
 are unchanged. Only the pre-existing physical verification width/work change
 is activated; accepted/drafted ratios are not proposal-quality gains. The bridge
-passed its source gates and650 installed checks with an exact777-file inventory
+passed its source gates and 650 installed checks with an exact 777-file inventory
 on owned ae8d/b579. Actual production activation passed room-one sampled
-verification,14 directed checks, math4, aliases, pointer and speech health;
-closeout050a/READY1a3b and D13a3be retain the cutover evidence. The measured723/2dff
+verification, 14 directed checks, math4, aliases, pointer and speech health;
+closeout050a/READY1a3b and D13a3be retain the cutover evidence. The measured 723/2dff
 performance remains historical and does not establish new-image HTTP throughput
 or startup performance. A8, proposal graphs, trig and persistent cache remain off.
 
 
 ## Eight-warp and row-two NT2 candidates
 
-The isolated eight-warp NT2 source6dea/imageef88 prototype passed63 native
+The isolated eight-warp NT2 source6dea/imageef88 prototype passed 63 native
 cases with zero skips and full-word real-trained-bank chain comparisons.
-Same-image N64/four-warp/eight-warp diagnostics used60 real groups, all30 trained
-expert banks and two rotations totaling120 measured events per role. Eight-warp M2 latency was
-lower3.2502%/4.6215% than N64; M3–M5 were higher in both rotations. These eager
+Same-image N64/four-warp/eight-warp diagnostics used 60 real groups, all 30 trained
+expert banks and two rotations totaling 120 measured events per role. Eight-warp M2 latency was
+lower 3.2502%/4.6215% than N64; M3–M5 were higher in both rotations. These eager
 whole-chain events include fixture-pick staging and exclude routing; they do
 not establish serving gain, occupancy or independent process uncertainty.
 Broad eight-warp activation was not selected.
@@ -597,7 +597,7 @@ The subsequent row-two-only candidate retained the kernels/oracles and changed
 only Target dispatch: opt-in AND nonprompt AND actual rows==2. Exact clip-on
 full-model/own-q/p/teacher/IDs/work/cache/replay and actual M2 dispatch passed.
 Four fresh processes ran accepted ae8d/b579 v5 BASE/CAND/CAND/BASE, each with
-42 full256 warm and42 measured requests; all four safely retired and eight
+42 full 256 warm and 42 measured requests; all four safely retired and eight
 finite semantic comparisons passed. Primary points use each process's six-hit
 median and the geometric mean of two process rates per policy.
 
@@ -610,11 +610,11 @@ median and the geometric mean of two process rates per policy.
 | T1 prose64K | -0.124489% / -0.068099% | -0.096298% |
 | T1 short | -0.536525% / +0.359303% | -0.089615% |
 
-Long-prefix prefill duration increased0.084–0.372%, with both paired halves
+Long-prefix prefill duration increased 0.084–0.372%, with both paired halves
 higher. The four Torch allocated/reserved/peak counters were identical; these
 are not physical UMA equality or saving proofs. Cold/whole-request/TTFT/tails
 and process drift remain in the report. Constructor observations include the
-untimed dispatch observer and are not shipping startup evidence. The full256
+untimed dispatch observer and are not shipping startup evidence. The full 256
 warm T0 code/prose requests had zero M2 exposure; cold T1 prose/short also had
 zero exposure, so their retained apparent gains cannot be credited to NT2.
 Mixed cells are uncertain, not equivalent or automatically noise.
@@ -622,7 +622,7 @@ Mixed cells are uncertain, not equivalent or automatically noise.
 **Row-two eight-warp is not selected for current production.** Under decode >
 prefill > VRAM > cache > other, these results do not justify replacement of
 accepted W4D4/N64/clip-on ae8d/b579. This is not a global inferiority claim.
-At that closeout, seven runtime files and26 maintained independent N64 oracles were restored to
+At that closeout, seven runtime files and 26 maintained independent N64 oracles were restored to
 accepted bea344 bytes; only experimental selector CPU controls are removed.
 All prototype Git/images/fixtures/native63/raw results and failures remain
 preserved, including the pre-model producer-guard refusal and its metadata-only
@@ -641,7 +641,7 @@ room-one/math/aliases/pointer/speech checks (receipt `ef73`) before analysis.
 The archived sourcec137/runtime0a6/verify384 prototype fused ordered expert-slot
 combine into the MoE tail for CT128-expert/704/2816/top8 decode M1–5. It passed
 source444 checks with six explicit CUDA-required skips (the expert CUDA module
-was outside that source batch), installed709 checks/exact777 inventory, and
+was outside that source batch), installed 709 checks/exact777 inventory, and
 59 actual component cases with exact both-output byte words, changed-route
 replay/workspace lifetime and actual compiler-resource checks. No native C++
 ABI, SDK or precision change was made. Initial dependency-origin guard failure,
@@ -651,9 +651,9 @@ silently reclassified CUDA failures.
 
 The finite diagnostic used one process on GB10, synthetic resident BF16
 slots/residual/dense/norm/scalar data, FP32 routing and INT32 picks. Four banks
-of30 residual-dependent tails formed each120-tail CUDA graph; each M1–5 used
-four warm replays per arm and eight ABBA blocks with32 graph replays per timed
-CUDA-event sample. All160 samples completed. Both output words for every
+of 30 residual-dependent tails formed each 120-tail CUDA graph; each M1–5 used
+four warm replays per arm and eight ABBA blocks with 32 graph replays per timed
+CUDA-event sample. All 160 samples completed. Both output words for every
 layer were checked outside all timed intervals after warmup and each block.
 
 | M | Retained combine→tail graph ms, median | Fused graph ms, median | Paired eight-block geometric latency change |
@@ -673,20 +673,20 @@ input budget was128MiB; graphs, owners and outputs were retained until the
 successful per-M fence. Memory observations describe combined process/graph
 state and cumulative Torch peaks, not per-arm or physical VRAM savings.
 
-The earlier source723/W4D4/clipOFF profile3302 recorded only4.4–5.7ms combine
-GPU work per cached256-output request; it never predicted end-to-end or CPU
+The earlier source723/W4D4/clipOFF profile3302 recorded only 4.4–5.7ms combine
+GPU work per cached 256-output request; it never predicted end-to-end or CPU
 launch savings. Cold-prefix totals included prefill. The unfavorable graph
 screen does not establish a causal explanation or justify blind grid tuning;
 a later alternative requires a new bounded source/profile contract.
 
 At that closeout, four canonical runtime files were restored byte-for-byte to accepted
 b85235c7/bea34487 behavior. Fusion-only wiring/borrow tests are removed, while
-all26 independent native N64 cases, existing glue ROUND/norm tests and the
+all 26 independent native N64 cases, existing glue ROUND/norm tests and the
 new independent Torch ordered-BF16/cancellation/FP32-routing/uint8 oracle for
 legacy combine remain. Git4123602a/1430d492, c137 images/build capture,
-immutable fixtures, component59, raw screen samples and failure history remain
+immutable fixtures, component 59, raw screen samples and failure history remain
 available. Cleanup is not a runtime performance claim and requires no rebuild,
-GPU run or production restart when restored777 identity is verified.
+GPU run or production restart when restored 777 identity is verified.
 
 Accepted b579/ae8 N64/W4D4/clipping-ON production was restored healthy at
 2026-11-05T21:26:31.501396705Z with room-one/math/aliases/pointer/services
@@ -703,9 +703,9 @@ this fusion occurred; exploration beyond this finite variant remains open.
 
 Actual installed attention math and ordered merge were reused directly, with
 only `_global` launch metadata changing four/eight warps. SM121 used the actual
-AEON H16/globalHK2/G8/D512 config,64K history and131072 admitted context. All35
-causal/serial,20 graph advance/backward and five controlled stale-position/input-
-restoration checks passed before160 finite graph samples including merge.
+AEON H16/globalHK2/G8/D512 config, 64K history and 131072 admitted context. All 35
+causal/serial, 20 graph advance/backward and five controlled stale-position/input-
+restoration checks passed before 160 finite graph samples including merge.
 
 | Query rows | Eight/four latency paired geometric change |
 | --- | ---: |
@@ -731,15 +731,15 @@ resources and scope; the source LAUNCH remains four warps.
 
 The a411/ba1a private policy used the retained v6 four-warp NT2 primitive only
 for nonprompt Target rows==2. It completed source496/five CUDA-required skips,
-installed471/exact777, actual native57, fresh exact full-model reference/
+installed 471/exact777, actual native 57, fresh exact full-model reference/
 candidate P0 and a mirrored quartet. A later e1cc/7c7b variant removed redundant
 default Python selector work and false adapter keywords. Its source547/five
 CUDA-required skips and static checks passed; installed/current-provider
 qualification and explicit native LOAD-byte closure were followed by fresh
 short M1..5/q4p5/penalty/room-two/anchor/dirty-warm/cache checks. Historical full
 model/native proofs retained their own identities: the latter variant did not
-claim a new native57 or fresh12-generation/3-serial campaign. Both quartets ran
-full six compiler32 +42 full256 warm +42 measured requests in each of four
+claim a new native 57 or fresh 12-generation/3-serial campaign. Both quartets ran
+full six compiler 32 +42 full 256 warm +42 measured requests in each of four
 fresh processes, with safe retirements and all eight finite semantic checks.
 
 Both comparisons used accepted ae8d/b579 W4D4/N64/clipping-ON as reference.
@@ -757,14 +757,14 @@ faster. Raw cold/cache/whole/TTFT/tails, memory, drift and costs remain separate
 | T1 short | -0.132634% / +0.069541% | -0.031598% | -1.518877% / -0.371360% | -0.946780% |
 
 Positive cold observations remain evidence. For a411, T1-short decode improved
-0.533685% in both halves and whole-request duration fell0.510397%, while
-prefill/TTFT durations rose0.436404%/0.343286%. That cold workload had zero M2
+0.533685% in both halves and whole-request duration fell 0.510397%, while
+prefill/TTFT durations rose 0.436404%/0.343286%. That cold workload had zero M2
 exposure, so its gain receives no causal credit to the specialization. For
-e1cc, cold T0-short decode improved0.942411% (+1.212619%/+0.672924% halves)
-and whole-request duration fell0.820387%, while TTFT/prefill durations rose
-2.435649%/2.526104%. Cached T0-prose improved0.446718% in both halves; its
-full256 warm traffic had zero M2 (one M2 frame was compiler32-only). No gain is
-attributed to N128 where exposure is zero. Constructor120 M2 native
+e1cc, cold T0-short decode improved 0.942411% (+1.212619%/+0.672924% halves)
+and whole-request duration fell 0.820387%, while TTFT/prefill durations rose
+2.435649%/2.526104%. Cached T0-prose improved 0.446718% in both halves; its
+full 256 warm traffic had zero M2 (one M2 frame was compiler 32-only). No gain is
+attributed to N128 where exposure is zero. Constructor 120 M2 native
 observations stay separate from workload graph-frame counts.
 
 Warmed `Graphs.forward` replay bypasses Target staging/layers and the edited
@@ -781,7 +781,7 @@ variant's repeated sampled prose/short and greedy-short losses outweighed its
 retained gains under decode > prefill > VRAM > cache > other. No candidate
 cutover occurred. Exact accepted production was restored healthy at
 2026-11-06T03:42:14.24927315Z with API/room-one/math/aliases/pointer/services
-checks (restore14939017). Report hashes:
+checks (restore 14939017). Report hashes:
 
 - a411: `652274fe65c01e75e8aa0e3473d187f1be87228a5dc548efc4709727ae7fbc94`, packetd496212e, D1385e7940e.
 - e1cc: `59fdc68807132715cce24c1ede2a27ca64096d9db2c9240b4b1f414400ff1aba`, packetf0111d28, D132107afe8.
@@ -793,13 +793,13 @@ metadata. No numerical tolerance, source/payload, producer, guard or measurement
 protocol was weakened or rerun to bless those failures. Current P0 composition
 is explicit rather than relabeling old images as fresh execution.
 
-Canonical runtime7 and expert native/boundary tests are restored exactly to
-accepted8034c85 bytes. Only transient N128 selector controls are deleted; all26
+Canonical runtime 7 and expert native/boundary tests are restored exactly to
+accepted8034c85 bytes. Only transient N128 selector controls are deleted; all 26
 independent native N64 cases, the independent legacy-combine BF16/cancellation/
 FP32-routing/uint8 oracle and existing glue norm/ROUND tests remain. Attention's
 measured SM121 comment is byte-unchanged; the accepted AE8 runtime comparison
-has776 exact files and one AST-identical attention comment difference. Cleanup
-checks passed443 actual CPU cases (418 main plus25 host), five explicit
+has 776 exact files and one AST-identical attention comment difference. Cleanup
+checks passed 443 actual CPU cases (418 main plus 25 host), five explicit
 CUDA-required skips, all-F static/full deployment Ruff/diff, with CUDA
 uninitialized. Three unchanged slow scalar cases were carried structurally,
 not counted as fresh passes. No
@@ -816,7 +816,7 @@ The private QT8 candidate is **DEFERRED / UNQUALIFIED** after ProviderOne roadma
 reprioritization, not rejected for mathematical inferiority or a measured loss.
 Checkpoint `b45198c6529944220cbe573588c11199e423aad6`, source UID `c51ee503`,
 produced private runtime `a9541209` and verification image `32a5d12d`. Source
-checks passed435 cases and installed checks passed435 cases, each with six
+checks passed 435 cases and installed checks passed 435 cases, each with six
 CUDA-required skips and CUDA inactive. Installed inventory/default16 proofs
 established source and interface identity only.
 
@@ -824,18 +824,18 @@ No successful QT8 GPU catalogue, lowering/resource inspection, exact-word,
 serial/replay or timing result exists; zero QT8 GPU tests executed. The retained
 operator protocol `0e69d5bb` is a procedure, not execution evidence. The failed
 pre-CUDA collection/cache-metadata attempts remain historical failures. The
-latest actual online bootstrap/cache probe (original session9113, receipt
-`ad835fe7`) exited0 and passed SDK entrypoint/cache admission without tensor,
+latest actual online bootstrap/cache probe (original session 9113, receipt
+`ad835fe7`) exited 0 and passed SDK entrypoint/cache admission without tensor,
 JIT, pytest, operator or STOP work. It supplies no numerical or speed evidence.
 
 Canonical attention and the original CUDA attention tests are restored exactly
 to pre-prototype `b08380e6`; only the transient query-shape source/fixture-control
 suite is removed. All prototype source, controls, raw failures, receipts, images,
-caches and Git history are retained. Default16/four-warps, original float64,
+caches and Git history are retained. Default 16/four-warps, original float64,
 row-split, visual, sequential and rollback oracles and unrelated work remain.
 Accepted production `3cc80341`/`b579387b`/source `ae8d40be` was restored healthy
 at2026-11-06T05:35:53.382963622Z with API/pointer/service checks. This cleanup
-changes no selected default16 behavior and requires no new GPU build/restart.
-Cleanup source checks passed418 cases with six explicit CUDA-required skips,
+changes no selected default 16 behavior and requires no new GPU build/restart.
+Cleanup source checks passed 418 cases with six explicit CUDA-required skips,
 CUDA inactive, and clean static/full Ruff/diff checks. No new GPU result, QT8
 gain, equivalence or global-optimality claim follows.

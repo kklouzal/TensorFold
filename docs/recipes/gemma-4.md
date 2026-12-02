@@ -164,9 +164,10 @@ The native CT constructor accepts `delta4_head=False` by default. Explicit
 `delta4_head=True` is an internal investigation that replaces the original
 BF16 embedding/output allocation with one exact packed authority; it does not
 change checkpoint calibration, target arithmetic, KV, vision or the tokenizer.
-`delta4_reuse` is an explicitly bounded constructor choice from1/2/4/8/16,
-provisionally16, with no measured policy selected. There is no corresponding
-public CLI flag and no change to the ModelOpt-only `lossless_head` path.
+`delta4_reuse` is an explicitly bounded constructor choice from 1/2/4/8/16,
+provisionally 16, with no measured policy selected. The CLI exposes the table as
+`--delta4-head` (Gemma 4 CT NVFP4 MoE, fixed reuse 16, not combinable with
+`--lossless-head`); it does not change the ModelOpt-only `lossless_head` path.
 
 The owned Delta4 CPU encoder/descriptor/validator is independent of the protected
 private prototype files. Lookup returns original unscaled BF16 words; the target
@@ -174,7 +175,7 @@ keeps its existing BF16 sqrt(hidden) multiplication and applies its final logit
 softcap once. FP8 DFlash construction reads bounded raw lookup chunks and retains
 the existing quantization recipe. Original raw GPU storage is not retained.
 Ordinary prefill projects only its final hidden row; large prompt lookup and
-the existing17+ direct-head API use the same original numerical contracts,
+the existing 17+ direct-head API use the same original numerical contracts,
 without adding a different prompt-head GEMM.
 
 This remains unselected. The immutable GB10 `f913d5f0` capture passed installed
@@ -243,7 +244,9 @@ The server runs about 0.6 ms a token slower than a short in-process loop: back-t
 hot (12.05 ms rested against 12.64 ms after a 2,500-token run, same short context), and the step grows with
 context (12.6 to 14.3 ms over 2,500 tokens, the sliding-window caches filling to 1,024 keys).
 
-The pieces (`kernels/gemma/v1/kernels.py`), per layer:
+The pieces as first built in `kernels/gemma/v1/kernels.py`, per layer. That file was later split into
+`glue.py`, `moe.py` and `attention.py` under `src/tensorfold/kernels/gemma/v1/`; `qkv_norm` became
+`glue.qkv_prep`, which also applies RoPE, and decode attention is now the package's own:
 
 - q, k (and v on sliding layers) stacked into one quantized matmul; `qkv_norm` applies the three head norms
   in one kernel. RoPE, the cache update and attention stay mlx_lm's.
@@ -320,7 +323,9 @@ and its ramp-up and drain sit on the critical path. Dependent-chain latency per 
 - One-token steps run the fused kernels; prompts run mlx_lm's forward and fill the same caches. The fused
   arithmetic follows mlx_lm's (fp32 sums, bf16 where mlx_lm stores bf16) with its own sum orders (strategy C
   in the [recipe book](README.md)), so serial decoding through it is its own reference.
-- The family does not draft: without `multi_row_exact` the engine runs one row a round. The same limit as
+- Drafting needs exact multi-row windows: at load the model checks windows of up to 16 rows against one-row
+  steps (`check_windows`) and drafts only when they match (`multi_row_exact`); otherwise the engine runs one row
+  a round. The same limit as
   Flash Next and Nemotron applies to prompts: a one-token suffix after a cache hit goes through the fused
   step, a longer one through mlx_lm's forward.
 - Quality, judged against the same 4-bit weights run with fp32 activations (`tools/gemma4_truth_eval.py`), on
@@ -359,5 +364,4 @@ and its ramp-up and drain sit on the critical path. Dependent-chain latency per 
   per-layer chain, so it needs fewer dependent kernels a layer (one kernel per matmul and its tail, or a
   persistent kernel over the layer), not faster matvecs.
 - `expert_gateup` from about 215 toward 240 GB/s is worth about 0.3 ms a token.
-- A multi-row fused step with a load-time row check would allow copy windows (drafting).
 - Prefill through the fused step would remove the cache dependence of prompt bits.

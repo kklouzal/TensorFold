@@ -26,8 +26,9 @@ unselected optimization changes. That commit alone does not reproduce the
 recorded execution. Tested verification widths 1–8, selected 512/4K boundaries,
 rollback, native-head comparisons and request replay/callback checks do not
 replace held-out quality acceptance, quantized native 131,072-token capacity,
-multimodal input, HTTP or immutable installed-image gates. No performance winner
-or live E4B cutover is claimed; the existing E2B service is retained.
+multimodal input, HTTP or immutable installed-image gates. These runs claim no
+performance winner or live cutover; the later installed E4B deployment and its
+own checks are recorded in the [E4B recipe](../../../docs/recipes/gemma-4-e4b.md).
 
 The current pin is owned fork commit
 `a851b028ecbd5f843eb1fc05b93cc2d0abed0de3`, distributed in the
@@ -73,7 +74,7 @@ baseline. A source-mounted development run must be labeled separately.
 
 ### Bootstrap the wheel builder
 
-The base already has setuptools81 and wheel0.47. The missing build requirement
+The base already has setuptools81 and wheel 0.47. The missing build requirement
 is setuptools-scm; installing the optional `build` frontend is unnecessary.
 First capture the baseline with `role.py snapshot --output /work/baseline`. In that same native
 CPU environment run the full binary-only resolver (no installation):
@@ -91,7 +92,7 @@ and all five preparation flags below. This explicit kind permits only
 setuptools-scm>=8 and its reviewed vcs-versioning dependency; any further
 dependency requires a concrete review. The actual 2026-10-31 native report
 selects setuptools-scm10.3.4 and vcs-versioning2.6.0. The latter's packaging>=26.2
-is satisfied by unchanged baseline26.3. Hashes come from that actual report;
+is satisfied by unchanged baseline 26.3. Hashes come from that actual report;
 these descriptions do not substitute for the generated lock.
 
 Use the generated build-tools context with the same Dockerfile/named context
@@ -101,7 +102,7 @@ building source or importing ModelOpt.
 The original base has **no Git executable**. A successful Python backend import
 does not qualify it for SCM source building. Source-wheel execution remains
 blocked until the build-tools-only native Git addon is explicitly reviewed.
-Use authenticated Ubuntu24.04/ARM64 metadata, simulate no-recommends/no-upgrade,
+Use authenticated Ubuntu 24.04/ARM64 metadata, simulate no-recommends/no-upgrade,
 reject any proposed replacement of an installed package, and retain the exact
 new DEB closure (Depends/Pre-Depends, architecture, versions, URLs and SHA256).
 Materialize only reviewed artifacts offline; preserve every old dpkg version,
@@ -121,8 +122,8 @@ python3 /producer-tools/git_os.py plan \
 Execute it in the exact native container; it writes only the report and temporary
 container inspection files. Review the complete control scripts, dependencies,
 ELF SONAME/NEEDED entries, symlinks and existing-path collisions before install.
-The report binds its inspector source SHA. The actual14-artifact report contains
-1,273 payload entries and27 ELF files with no old non-directory collisions.
+The report binds its inspector source SHA. The actual 14-artifact report contains
+1,273 payload entries and 27 ELF files with no old non-directory collisions.
 Expected maintainer effects include the shared `ldconfig` cache; original SDK
 provider files and package versions remain protected independently.
 
@@ -134,7 +135,7 @@ and `debs/`. Add these arguments **only** to the build-tools image command:
 --build-context git-inputs=/ABSOLUTE/REVIEWED_GIT_CONTEXT
 ```
 
-The `git-sdk` stage materializes the14 artifacts offline through dpkg, checks
+The `git-sdk` stage materializes the 14 artifacts offline through dpkg, checks
 every old package's version/configuration status, and seals added files/links.
 Both the pre/post SDK audits and complete configuration are required; a failed
 install never publishes an OS seal. Python tools and dependency prefixes are
@@ -150,7 +151,7 @@ ELF libraries, helpers, conffiles or reincluded documentation remain errors.
 Present optional symlinks are sealed normally. No baseline filter is changed.
 This follows dpkg's documented last-match path-filter semantics; dpkg may retain
 extra directory/symlink entries to support included children.
-[Ubuntu24.04 dpkg path filters](https://manpages.ubuntu.com/manpages/noble/man1/dpkg.1.html).
+[Ubuntu 24.04 dpkg path filters](https://manpages.ubuntu.com/manpages/noble/man1/dpkg.1.html).
 
 Before the expensive role audits/source build, run the stdlib-only prerequisite
 check in the same CPU environment/user as the forthcoming build:
@@ -278,8 +279,9 @@ dedicated host backing mounted at `/cache`, preserving that logical namespace.
 Record compiled source, compiler flags, binary hashes, effective paths and
 provider checks. A build-body receipt is not successful final qualification:
 require the enclosing role's final audits and exit status as well. The bounded
-FP8 helper has passed CPU build/load checks; its CUDA numerical execution is
-still a separate gate.
+FP8 helper has passed CPU build/load checks and ran in the guarded synthetic GPU
+calibration ([evidence](EVIDENCE.md)); that small run does not qualify its full-model
+numerical behavior.
 
 For future GPU producer execution, preserve the **original** CUDA entrypoint →
 NVIDIA entrypoint → `foundation_guard.py checked-run` chain, and pass
@@ -289,13 +291,13 @@ prefix only after managed foundation activation. Actual weights, calibration
 data, resource guard, recipe/export coverage and quality gates remain separate.
 
 The consumer owns a temporary import namespace. Sealed Setuptools81 normally
-appends its `_vendor` fallback; that exposes its bundled wheel0.46.3 metadata
-alongside installed wheel0.47.0 without changing the effective public import.
+appends its `_vendor` fallback; that exposes its bundled wheel 0.46.3 metadata
+alongside installed wheel 0.47.0 without changing the effective public import.
 The role allows only that exact append after the selected paths and checks the
 loaded origins of the five adopted public build APIs. A public `wheel` or
 `packaging` alias to vendored code remains an error. On every outcome the role
 restores the entire original `sys.path` before independent package/file/provider
 audits; it does not discard distinct-distribution errors by package name.
-An actual fresh base-container control verified original public wheel0.47.0
+An actual fresh base-container control verified original public wheel 0.47.0
 and packaging module paths and the namespace restoration. It does not replace
 the subsequent two-wheel role-image smoke or actual source-wheel build gates.

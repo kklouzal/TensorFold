@@ -12,10 +12,10 @@ family selection.
 The private TP8/ETP4, HC4/D2560, bound NONE/MTP region preserves RN attention,
 expert banks, full session/context promises, GPU floor and runtime workspace.
 Decode/MTP Buffers of any positive logical row count own physical extents
-rounded up to a multiple of32 (120 rows at 24 lanes x MTP4 own 128; 160 rows at
+rounded up to a multiple of 32 (120 rows at 24 lanes x MTP4 own 128; 160 rows at
 32 lanes own 160). Each panel is an independent fixed-M32 product, so the row
 count has no kernel bound; the extra storage is charged by the forecast below.
-A C1 prefix can use a full owner; panel offsets (multiples of32) are bounded
+A C1 prefix can use a full owner; panel offsets (multiples of 32) are bounded
 against its actual initialized physical storage. Source/target overlap
 is declined before writes. Nonowned inputs may use the paid M32 input staging
 area. Unowned output layouts, including MTP `fc_e`/`fc_h` output storage, retain
@@ -24,8 +24,8 @@ the existing provider. Prefill and ordinary/global `_ENABLED` policy are unchang
 The operator remains the existing `GGUFDense.matmul_prepared`/`dense32` or
 `GGUFConcat.matmul_prepared`/`concat32` helper. Each original full-N M32 matrix
 product and Concat part order is retained; this adds no GEMM algorithm or vendor
-patch. Existing512-byte alignment eligibility remains in those helpers: e.g.
-FP16 projection width2060 at panel offsets32/96 can retain result-copy fallback. FP16 operands, FP16/FP32 outputs and FP32 HC partials retain their selected
+patch. Existing 512-byte alignment eligibility remains in those helpers: e.g.
+FP16 projection width2060 at panel offsets 32/96 can retain result-copy fallback. FP16 operands, FP16/FP32 outputs and FP32 HC partials retain their selected
 contracts. Numerical identity is explicit; no reference bit-identity, model
 quality or performance equivalence is claimed.
 
@@ -39,13 +39,13 @@ registration accepts a strided logical projection only when it is the exact paid
 logical shape/pointer/strides, and retains existing per-layer native pointer/stride
 checks; nonowner contiguous validation is unchanged.
 
-At the current configuration, both decode and MTP have120 rows. Each role adds
-2,989,824 bytes of padding,655,360 bytes of shared M32 input storage and329,728
-bytes of FP32 HC partial arenas:3,974,912 bytes per role,7,949,824 bytes per rank
+At the current configuration, both decode and MTP have 120 rows. Each role adds
+2,989,824 bytes of padding, 655,360 bytes of shared M32 input storage and 329,728
+bytes of FP32 HC partial arenas:3,974,912 bytes per role, 7,949,824 bytes per rank
 for both (6,596,992 bytes per role including the small-row split-K workspace).
 At 32 lanes x MTP4 (160 rows per role) no row padding is needed: 3,689,600 bytes
 per role including that workspace. These are raw tensor payload forecasts, not allocator/private-graph
-residency or a live-fit qualification. Entry-point/library warmup, actual full24
+residency or a live-fit qualification. Entry-point/library warmup, actual full 24
 session capacity, NUMA, partial commits, MTP4 and captured/eager model execution,
 output/unchanged teacher quality and uninstrumented matched throughput remain
 required before selection. Compare against both the original provider and the
@@ -79,7 +79,7 @@ preserves the supported shared-GGUF method path without applying vendor prefill
 to an unprepared MTP face. These exclusions release their tensor references on
 positive frame retirement.
 
-For a complete32-row contiguous prefill input, the existing fixed-M32 plan can
+For a complete 32-row contiguous prefill input, the existing fixed-M32 plan can
 read its live source directly when its stride and alignment satisfy the already
 sealed scratch-input contract. It uses the same plan, weight, full N and output
 selection. No runtime plan discovery or new arena is introduced. Partial tails,

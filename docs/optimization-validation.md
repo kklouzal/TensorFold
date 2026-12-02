@@ -117,7 +117,7 @@ installed-image, full-262K, concurrency or SC117 capacity qualification.
 
 ## Current HC typed-factory native gate
 
-`tests/cuda/test_sm70_bitblas_hc.py` defines15 component cases. The original
+`tests/cuda/test_sm70_bitblas_hc.py` defines 15 component cases. The original
 physical-M32 dyadic/row-law, independent Torch reference and random/actual-GGUF
 controls remain. Target decode now includes rows1/5/32/40/120 and prefill
 rows1/5/32/40/256; the two random/GGUF cases use the full E120/P256 capacities.
@@ -125,8 +125,8 @@ Three additional cases select decode, prefill or both through the real
 `owner_preparation._dense_backend` and current HC `Owner.prepare`, bind and
 adopt lifecycle, including mixer-down320 and layer-down324/up faces. No
 runtime, vendor export or observer implementation changes accompany this gate.
-The97 HC inventory still repeats dyadic/random or actual block0 HC3 weights;
-it is not evidence for97 distinct real model matrices.
+The 97 HC inventory still repeats dyadic/random or actual block0 HC3 weights;
+it is not evidence for 97 distinct real model matrices.
 
 The both-role factory case uses the existing `v100_native_contract_driver`
 observer with three exact HC ELF paths and the protected cudart path. Full
@@ -136,7 +136,7 @@ in the native DATA. A qualified UID/GID1000 CAP40-only purpose is required for
 this provider proof. The bundle stays a dedicated read-only10-file mount;
 no BitBLAS wheel install, filename-prefix allowance or loader fallback is used.
 Manifest/SHA and actual-GGUF environment selections must be supplied explicitly;
-qualification requires all15 cases with zero skips.
+qualification requires all 15 cases with zero skips.
 
 Graph consumers are fenced and retired before buffers or owners close. Failed
 fence/reset borrows remain retained and poisoned; primary and cleanup failures
@@ -226,7 +226,7 @@ floor, full-window and workspace commitments. It is minimum-free headroom,
 not a reservation or proof of peak native usage.
 
 This boundary is pinned to owned Torch source `05adb434bd30d298eb408a72420b0496ee05f8e3`
-and CUDA12.9. Its supported Python Chrome exporter streams to an owned pipe;
+and CUDA 12.9. Its supported Python Chrome exporter streams to an owned pipe;
 a drained fixed-buffer task refuses excess trace bytes before they reach the
 file. Five traces and their metadata share the cumulative `disk_bytes` quota.
 Producer, sink and cleanup errors remain failures, with no retry after uncertain
@@ -290,7 +290,7 @@ GPU capture; those remain separate gates.
 ## Gathered readback host metadata
 
 The readback packet and int64 ID payload forecast remains unchanged. For the
-C8 role envelope120 decode plus120 MTP rows it is990,720 bytes per rank; that
+C8 role envelope 120 decode plus 120 MTP rows it is 990,720 bytes per rank; that
 number excludes metadata. The owner now derives a controlled-header bound from
 the pinned runtime's actual Python/Torch/NumPy types using zero-logical-payload
 CPU prototypes and the same complete cold initializer as real owners. It
@@ -322,14 +322,14 @@ without readback is unchanged. Source-component CPU checks over the genuine
 Source40 SDK pass133 controls through affected reruns, including real CPU owners and maximum native
 pointer/storage-size metadata domains. Only three owned runtime modules are
 source-mounted; the installed FD owner is loaded first and source-matched.
-The initial121-test pass was followed by a pre-existing Ruff F821 on a valid
+The initial 121-test pass was followed by a pre-existing Ruff F821 on a valid
 synchronous exception callback; explicit default capture clarifies that
 lifetime, with the seven existing startup-failure controls and one new malformed
 peer control passing. Scoped Ruff is clear. Neither these checks nor the
 zero-payload prototypes qualify actual CUDA headers or an installed new app.
 The first accounting checkpoint omitted traversal scratch concurrent with all
 materialized roles. D13 found that peak; it is corrected and retained as a
-historical defect. The45-control readback batch includes all-live role and
+historical defect. The 45-control readback batch includes all-live role and
 forecast walks plus scratch exhaustion; unrelated passed controls are reused.
 An isolated cold-first test then exposed setup estimates depending on prior
 same-class split-dictionary history. The prototype now uses an unshared complete
@@ -362,28 +362,28 @@ BitBLAS/Flash exports still require the existing model-stage sealed bundles
 and fixed `/operator/...` paths. G3 DATA remains explicitly refused until its
 separate integration and quality authority is admitted.
 
-This path leaves the expert21 selector set, teacher schemas and numerical
-acceptance gates unchanged. Q8 retains its24 full windows and required
-C1/2/4/8/16/24 regions; Q4/ISO4 retains its separate32-window/C32 region. Matrix,
+This path leaves the expert 21 selector set, teacher schemas and numerical
+acceptance gates unchanged. Q8 retains its 24 full windows and required
+C1/2/4/8/16/24 regions; Q4/ISO4 retains its separate 32-window/C32 region. Matrix,
 profile, provider and workload identities remain distinct and must match in
 later comparisons. Generate model metadata using the same model namespace that
 the campaign will serve; another route's `config.json` hash is not reusable.
-The source-mounted producer contracts pass64 CPU controls and38 subtests using
+The source-mounted producer contracts pass64 CPU controls and 38 subtests using
 the genuine Source40 installed parser/strict JSON reader. Artifact/matrix
 inputs in these checks are explicitly bounded metadata fixtures, not model or
 SDK qualification. The first AST publication-boundary fixture failure remains
-recorded; only its11 affected controls were rerun after correction. New
+recorded; only its 11 affected controls were rerun after correction. New
 native/quality/performance combinations remain pending.
 
 ## Full32 ISO4 capacity gate
 
 `tools/v100_full32_q4_gate.py` is a separate versioned ordinary-API capacity
 operation. Its fixed region is SC117 TP8/ETP4, ISO4
-`rotorquant-iso4-sm70-v1`,32 resident262,144-token logical windows with the
+`rotorquant-iso4-sm70-v1`,32 resident 262,144-token logical windows with the
 actual MTP4 physical tail, P256 and E160. The C40 catalogue contains every C36
-key plus verify/MTP32-row32-participant and160-row32-participant keys. No key,
+key plus verify/MTP32-row32-participant and 160-row32-participant keys. No key,
 context, resident slot or required workspace is silently removed to fit.
-The independent original numerical provider profile and explicit grouped4
+The independent original numerical provider profile and explicit grouped 4
 expert path are retained. This is not a numerical-equivalence or Q4 quality
 certificate, and the existing C8 teacher remains24-Q8.
 
@@ -408,18 +408,18 @@ uses authenticated frozen application sources. A shared basename alone never
 grants tool or application authority. Whole-wheel/FD/SDK checks remain required.
 
 Each worker enters the installed CLI's existing typed qualification hook with
-E160. Before the ordinary listener, it records the actual32 distinct State
+E160. Before the ordinary listener, it records the actual 32 distinct State
 owners and full materialization, all-rank allocation baselines and future
 service promises, C40 captures/settlement/private storage/current usable memory,
 exact KV codec, retention, real startup provider binding, process PID/UID/GID
 and source origins. Whole installed application/wheel, FD and protected SDK
 checks precede the ordinary constructor; application identity is rechecked
 after its positive close. The real shared32-Q4 validator consumes this proof.
-No header or eight-active snapshot substitutes for32 actual owners.
+No header or eight-active snapshot substitutes for 32 actual owners.
 
 The callback then returns normally: followers enter their ordinary follow
 loop and rank0 reaches ordinary HTTP READY with zero inference requests. The
-Host consumes all eight proofs, binds all24 bootstrap/post-CUDA/ready NUMA
+Host consumes all eight proofs, binds all 24 bootstrap/post-CUDA/ready NUMA
 receipts to their actual worker PIDs, verifies capability-zero process facts,
 then uses the existing owned supervisor/child graceful retirement. Nonzero
 close, timeout, cleanup, changed evidence/source or result publication failures
@@ -431,7 +431,7 @@ be identical, while per-key accounting retains actual capture order. The final
 tool snapshot must include that corrected shared consumer; an old CPU fixture
 with both lists sorted cannot authorize native DATA.
 
-Full32 retirement includes the mandatory whole-application/FD/protected-SDK
+Full 32 retirement includes the mandatory whole-application/FD/protected-SDK
 postcheck after ordinary resource close. The fixed supervisor receives the
 host-established operation deadline and verifies that both processes share
 the same Linux boot and kernel monotonic offset before sharing that clock. Its private
@@ -443,14 +443,14 @@ An expired operation is refused before entering the launcher; the existing
 acquisition stop probe also prevents further rank acquisition if it expires
 during startup. Acquired ranks still retire through the original supervisor.
 Other launcher and
-short-container callers retain their30/90-second defaults. A full32 run that
+short-container callers retain their 30/90-second defaults. A full 32 run that
 reached capacity/C40 and READY but was interrupted during its postcheck remains
 an overall failure; successful allocation is only a separately named subclaim.
 
 The earlier assessment's independent kernel `map_files` origin requirement
 belongs to later CAP40 teacher acceptance. This allocation/graph-fit gate uses
 ordinary capability-zero source-bound origins, as the existing ragged transport
-does; it never relabels those as CAP40/VMA proof. Native full32/C40 fit, actual
+does; it never relabels those as CAP40/VMA proof. Native full 32/C40 fit, actual
 history contents, model/codec quality, teacher acceptance and matched P3 retain
 their distinct gates. CPU DTO/fault tests do not qualify hardware capacity.
 
@@ -458,15 +458,15 @@ The actual 2026-11-13 v4 operation
 `88d142f541c3b7905873796d3141a89ea769d25641af7c55fec9f4dd97d254e0`
 completed on the installed Source37 image `119b8595...` with separately sealed
 tools source `6429243b` and UID `7a2f9450...`. All eight ranks supplied validated
-32-State receipts: logical context262,144, physical capacity262,149, ISO4
-key/value identity, all40 keys/314 pieces, and ordinary READY with zero inference
-requests. Each rank charged3,128,950,784 graph bytes within8,327,872,512 bytes.
-The retained plan preserved2,147,483,648 workspace bytes and4,138,123,264 total
-future-service bytes; rank0's sampled physical free memory was9,318,170,624 bytes.
-All24 NUMA stage receipts matched actual worker PIDs and ordinary Cap0 facts.
+32-State receipts: logical context 262,144, physical capacity 262,149, ISO4
+key/value identity, all 40 keys/314 pieces, and ordinary READY with zero inference
+requests. Each rank charged 3,128,950,784 graph bytes within 8,327,872,512 bytes.
+The retained plan preserved 2,147,483,648 workspace bytes and 4,138,123,264 total
+future-service bytes; rank0's sampled physical free memory was 9,318,170,624 bytes.
+All 24 NUMA stage receipts matched actual worker PIDs and ordinary Cap0 facts.
 
 The full worker SDK postchecks and graceful close completed. The owning CLI
-and container exited0 after601.76 seconds, with no OOM, primary or cleanup
+and container exited 0 after 601.76 seconds, with no OOM, primary or cleanup
 errors. The exact container was removed, frozen evidence remained held, and
 all eight GPUs' health and empty-context checks matched the pre-run baseline.
 The owning receipt is `Root-actual-complete-milestone-v1.json` in build-cache
@@ -478,15 +478,15 @@ prefill/decode token/s or a selected implementation winner.
 ## Full-window graph headroom
 
 The 2026-11-13 user authority permits otherwise unused memory to fund graphs
-after the required24 Q8 or32 Q4 sessions retain the model-advertised262,144-token
+after the required 24 Q8 or 32 Q4 sessions retain the model-advertised262,144-token
 logical context and actual MTP physical tail. In that scoped automatic,
 resident SM70 unique-GPU-history NONE/MTP region, post-materialization admission
 uses current physical free memory and the remaining absolute project grant,
-with complete service promises charged once. It retains at least2 GiB of
+with complete service promises charged once. It retains at least 2 GiB of
 execution workspace, actual snapshot retention and replacement/copy overlap;
 fully materialized windows have zero remaining growth. Every rank validates
 its materialization and reports its allowance; the minimum governs capture.
-The personal profiles bind explicit ceilings of24 Q8 or32 Q4. With no session
+The personal profiles bind explicit ceilings of 24 Q8 or 32 Q4. With no session
 ceiling, automatic capacity retains its existing maximum-capacity semantics;
 extra resident sessions can consume headroom, so graph fit remains conditional
 on the resulting physical proof. This policy does not silently cap that API.
@@ -494,7 +494,7 @@ on the resulting physical proof. This policy does not silently cap that API.
 The scoped cold capacity calculation also omits the unused floor, so it cannot
 reject the required feasible capacity before materialization. It still applies
 the complete geometry, loading overlap and absolute grant; fewer than the
-required24/32 full-context slots is an explicit failure. Other cold routes keep
+required 24/32 full-context slots is an explicit failure. Other cold routes keep
 their previous floor. Historical floor-based receipts remain historical.
 The actual initial allocation baseline and header estimates remain in the
 receipt. The enclosing project ceiling derives from each baseline's actual
@@ -527,19 +527,19 @@ after the same transfers. MTP overlap snapshots and rollback ordering are
 unchanged. Flat token lists and original NumPy/int coercion remain: tested
 per-segment and all-scalar alternatives regressed required CPU shapes.
 
-On the historical owned CUDA12.9 SDK, Python3.12.3, Torch2.16 git05adb and
-NumPy2.5.4, 75 focused CPU checks pass. Fifteen randomized paired host-fill
-blocks cover C1, C8, P256,120 rows/24 segments,256 singleton segments and4096
+On the historical owned CUDA 12.9 SDK, Python 3.12.3, Torch 2.16 git 05adb and
+NumPy 2.5.4, 75 focused CPU checks pass. Fifteen randomized paired host-fill
+blocks cover C1, C8, P256,120 rows/24 segments, 256 singleton segments and 4096
 rows/16 segments. Cached-view median costs are below the reference in each
 tested region; this is local CPU evidence, not tokens/s or a full-model P3
 result. The containers used UID1000, two CPU credits on CPUs20–21/52–53 with
 memory-node1,4GiB, offline and GPUs hidden. This does not qualify later installed
 model images or asynchronous CUDA transfers.
 
-Each Buffers retains368 bytes of measured object-header payload:224 bytes for
-two NumPy headers and144 bytes for their two Tensor base wrappers, independent
+Each Buffers retains 368 bytes of measured object-header payload:224 bytes for
+two NumPy headers and 144 bytes for their two Tensor base wrappers, independent
 of the tested row count. The existing host/pinned/device backing payload is
-shared unchanged. Three roles retain1104 header bytes; Python attribute/dict
+shared unchanged. Three roles retain 1104 header bytes; Python attribute/dict
 and allocator/RSS effects remain separate fixed engine obligations, not new
 per-session history. The broader S26 factory counts are not driver allocation
 counts; its warmed trace's absence of named cudaMalloc/free events does not
@@ -548,9 +548,9 @@ make the remaining factory/copy operations free.
 ## Private ATen normalized attention owner
 
 The explicit trial family `aten-cutlass-q8-normalized-lse-owner-v1` uses the
-owned Torch2.16 CUDA12.9 `_efficient_attention_forward` operator with its
+owned Torch 2.16 CUDA 12.9 `_efficient_attention_forward` operator with its
 xFormers0.0.30-compatible schema. This is source/operator reuse, not an
-installation of the Torch2.7 xFormers wheel. The default remains unchanged.
+installation of the Torch 2.7 xFormers wheel. The default remains unchanged.
 
 Its preparation requires `trial: true`, owner `graph_family: uncaptured`, zero
 owner graph allowance and `aten_tiles` containing an explicit `panel_rows` and
@@ -563,7 +563,7 @@ the existing coordinate/State/prefix identity and all-rank agreement.
 Queries use the original four-rank head group. A native producer gathers only
 authoritative selected, visible, locally owned Q8 keys/values in original order
 into contiguous Half panels and reports validity independently. Every panel
-uses the same2051-key mask envelope; empty/unowned slots contribute zero mass.
+uses the same 2051-key mask envelope; empty/unowned slots contribute zero mass.
 Nonfinite valid producer data latches the existing State status. Local results
 are normalized Half output plus Float32 natural-log LSE. The statistics gather
 combines LSE with independent nonempty flags, then weights local outputs in
@@ -574,13 +574,13 @@ claimed. In particular, Float32 LSE can lose relative shard mass at large common
 scores. The retained adversarial counterexample is not waived by source-derived
 normalized-domain bounds.
 
-The genuine owned Torch2.16/CUDA12.9 SDK passes45 focused CPU controls and
+The genuine owned Torch 2.16/CUDA12.9 SDK passes45 focused CPU controls and
 CPU-only native compile/import with explicit SM70. The new native component
 passes13 cases on V100: four logical shards materialized by copies, both head
 groups, empty owners, stale generations, nonfinite status, changed Q8 bytes and
 selected masks under capture, and exact output/LSE bits for the tested live-row
 embedding/reordering fixture. An unequal-mass fixture records maximum absolute
-error0.0037984178511116795 against its mathematical output; this is diagnostic
+error 0.0037984178511116795 against its mathematical output; this is diagnostic
 data without an accepted tolerance. The packet is
 `build-cache/aten-owner-native-20261112-v1`; actual TP8 collectives, owner State
 admission, whole-model MTP4 outputs/quality, complete capacity accounting and
@@ -614,7 +614,7 @@ existing raw LSE mass-loss counterexample remains required.
 
 The maintained native gates in `tests/cuda/test_sm70_attention_backends.py` and
 `tests/cuda/test_sm70_aten_owner_attention.py` now include the original and
-fixed12 layouts. They retain the existing exact integer/uniform-value oracle
+fixed 12 layouts. They retain the existing exact integer/uniform-value oracle
 and within-layout live-row bit contract, add singleton LSE head-order and
 future-poison QSA visibility checks, and record cross-layout random differences
 without a fitted tolerance. Capture/nondefault-stream and output storage checks
@@ -706,7 +706,7 @@ owner graph allowance, and a `flash_tiles` object with exactly these fields:
 
 | Field | Contract |
 | --- | --- |
-| `panel_rows` | Integer1..256, fixed before preparation |
+| `panel_rows` | Integer 1..256, fixed before preparation |
 | `tensor_budget_bytes` | Explicit integer credit covering the complete aggregate role forecast |
 | `native_manifest` | `/operator/flash-v100/manifest.json` in the private campaign |
 | `native_manifest_sha256` | Exact lowercase SHA256 returned by the trusted seal producer |
@@ -751,7 +751,7 @@ is retained. Primitive/owner component passes remain separate from typed
 factory/campaign, actual eight-rank transport, model serial/verify consistency,
 PPL, complete capacity and matched NUMA/P3 acceptance.
 
-The first Source19 Flash model attempt reached full24 graph preparation and
+The first Source19 Flash model attempt reached full 24 graph preparation and
 then failed its private retained-Q8 startup receipt: that observer still
 required the RN family even though the actual owner prepares the same Q8
 capability for RN, ATen and Flash. The corrected receipt binds the actual
@@ -762,14 +762,14 @@ Q8 codec, state/role identity and module checks remain mandatory. This is a
 cold tool correction, with native implementation and sealed inputs unchanged;
 it does not qualify the failed model attempt or replace the fresh model gate.
 
-The fresh frozen Source20 run passed on eight V100s with Triton3.2/PTX8.3 and
-CUDA12.9: TP8/ETP4, panel16, P256/E120, all 24 allocated 262144-token Q8 windows,
+The fresh frozen Source20 run passed on eight V100s with Triton 3.2/PTX8.3 and
+CUDA 12.9: TP8/ETP4, panel16, P256/E120, all 24 allocated 262144-token Q8 windows,
 MTP4 and the 10-key paid graph catalogue. The exact role tensor forecast was
 205383960 bytes; cold residency and allocator costs were admitted separately.
 Captured graphs used 848 MiB within the remaining 1245 MiB allowance, preserving
 the original floor and workspace. All 24 placement receipts validated before
 generation and all eight ranks closed with 75 verify/62 MTP serving graph hits.
-Six complete texts and token-ID arrays match the Source19 Triton3.2 TensorFold reference,
+Six complete texts and token-ID arrays match the Source19 Triton 3.2 TensorFold reference,
 including the 64-token serial/MTP pair. The long Flash MTP request accepted
 31 of 67 drafted tokens; the reference accepted 32 of 70. Matching finite
 outputs does not establish identical intermediate numerics or general quality.
@@ -809,10 +809,10 @@ operator retains its original tensors/module through their owner lifetime.
 The reused kernel's numerical contract is unchanged: mode0 copies residual Half
 bits; mode3 sums rank0–7 Float32 partials in order with `--fmad=false`, rounds
 the update to Half, rounds the injected product to Half and rounds the residual
-sum to Half. PSS uses the pinned ATen contiguous Float32 vector4 reduction tree
-for256-element chunks. At HC4/D2560 and rows1–256 there are at least40 outputs,
-so the source's virtual reduction width remains32. Each CTA writes and reads
-its own256-element residual chunk across its local barrier; source and PSS
+sum to Half. PSS uses the pinned ATen contiguous Float32 vector 4 reduction tree
+for 256-element chunks. At HC4/D2560 and rows1–256 there are at least 40 outputs,
+so the source's virtual reduction width remains 32. Each CTA writes and reads
+its own 256-element residual chunk across its local barrier; source and PSS
 storages remain disjoint and the current-stream launch preserves ordering.
 The retained mode0/3 native, changed-input, signed-zero/NaN and mutation-version
 oracles remain independent evidence; their finite passes do not prove general
@@ -823,7 +823,7 @@ a causal speedup conclusion. It eliminates only the eligible writeback chain;
 normalization, mixing, activations, other modes and other work remain. Actual
 new-profile serving, full-capacity and MTP4 behavior, conditional output quality,
 and unprofiled matched end-to-end prefill/decode/tail measurements are required
-before selection. Preserve the original floor, workspace, full24 context and
+before selection. Preserve the original floor, workspace, full 24 context and
 all other required candidates during those comparisons.
 
 ## DFlash logits graph investigation
@@ -835,14 +835,14 @@ tensor-payload admission estimate. Tested capture source `2c3d7b0e`, runtime
 `d83610b5` and verification `5a9521b5` passed 519 source CPU tests (15 documented
 CUDA skips), 188 installed CPU tests and 37 native GPU tests without skips.
 Same-image OFF/ON matched all 11 progressive real prefills through committed
-position131071, 17 proposal/logit/q/state probes, two target-teacher comparisons
+position 131071, 17 proposal/logit/q/state probes, two target-teacher comparisons
 and 13 generation cases, with all required witnesses and no gaps; both workers
 retired safely. These immutable image/source identities precede this
 documentation-only update; runtime/test bytes remain unchanged. Earlier07d
 evidence is not inherited.
 
 HTTP/media/cancellation and usable full-window reply-room qualification remain
-pending. Production traffic during correctness (requests147 to152) excludes
+pending. Production traffic during correctness (requests 147 to 152) excludes
 performance inference, and private completed-cache copies confound startup
 comparisons. Allocator observations are not total physical UMA residency or
 capacity proof. No speed, execution-neutrality, production deployment or winner
@@ -864,7 +864,7 @@ Prompt on/off pairs retain identical application-controlled persistent-State
 bytes; allocator observations are not total physical UMA RAM proof.
 
 New prompt-enabled KV individual API/media, 14 directed regressions, tool history,
-cache transitions, usable131056+16 greedy/seeded replay and strong active
+cache transitions, usable 131056+16 greedy/seeded replay and strong active
 cancellation/recovery gates passed. K independently passed media/Responses
 parity, full-context/replay, cache and active cancellation/recovery. The original
 short-SSE cancellation-counter assertion remains failed/incomplete, not waived.
@@ -1105,7 +1105,7 @@ decode-cell intervals had positive lower bounds. These are pointwise intervals,
 not simultaneous family bounds; the independent representative block model
 remains an assumption. No equivalence margin or magnitude cutoff was used.
 
-| Prompt | Prompt cache | Compiler cache | BF16 tok/s | FP8 tok/s | F8/A pointwise95% interval |
+| Prompt | Prompt cache | Compiler cache | BF16 tok/s | FP8 tok/s | F8/A pointwise 95% interval |
 | --- | --- | --- | ---: | ---: | --- |
 | Short | Uncached | Cold | 42.559 | 46.141 | 1.08078–1.08760 |
 | Short | Uncached | Warm | 74.156 | 87.520 | 1.16996–1.19055 |
@@ -1994,8 +1994,8 @@ inputs until final reconciliation establishes which evidence remains applicable.
 
 
 DSpark C19 target-graph execution improved three quiet single-client512-token
-requests from C18's26.86/28.10/27.23 to43.16/45.19/44.27decode tokens/s on the
-same8×V100/depth3/confidence0 settings. All benchmark choices and9+12live
+requests from C18's26.86/28.10/27.23 to 43.16/45.19/44.27 decode tokens/s on the
+same 8×V100/depth3/confidence0 settings. All benchmark choices and 9+12live
 cases matched; actual target replay hits and DSpark counters were observed.
 This is experimental evidence, not a qualified backend promotion: the separate
 389-step numerical failure still requires expert and attention math repair.
@@ -2005,39 +2005,39 @@ MTP and DSpark and compare their real accepted-token latency; see the
 [full validation record](v100-flashnext-validation.md).
 
 C20's full-block greedy DSpark proposal graph increased the same three
-512-token screens to58.12/60.74/59.93decode tokens/s, with unchanged acceptance
-and complete output IDs/messages, one readback per captured proposal, and9+12
-live cases passed. It keeps C19 target arithmetic, so the broader389-step
+512-token screens to 58.12/60.74/59.93 decode tokens/s, with unchanged acceptance
+and complete output IDs/messages, one readback per captured proposal, and 9+12
+live cases passed. It keeps C19 target arithmetic, so the broader 389-step
 numerical failure remains a promotion blocker. DSpark method selection and
 shared engine/State/graph ownership are now maintained; optimized defaults are
 still pending numerical qualification.
 
 
-C21 repaired-target quality passed the unchanged325/389teacher suites
+C21 repaired-target quality passed the unchanged 325/389 teacher suites
 independently: KL0/PPL1/top1all and KL0.0000254874/PPL1.00004297/top1all.
 Actual native attention was observed at6k contexts. The remaining measured
 long-case variation is recorded explicitly; this is not universal byte identity.
 The optimized profile is now a normal engine selection through
 `TENSORFOLD_SM70_PROFILE`, with reference default, pinned TP8 geometry and
-65–8192native attention scope/original Torch fallback. Live/API/performance
+65–8192 native attention scope/original Torch fallback. Live/API/performance
 selection and the separate expert-parallel full-model comparison remain pending.
 
 C22 integrated serving repairs passed2679CPU/338GPU checks and actualTP8
-DSpark six-client R24 identity,9serial/draft pairs,12baselines, streaming,
+DSpark six-client R24 identity, 9 serial/draft pairs, 12 baselines, streaming,
 cancellation and prefix recovery. Its capped attention scratch changes
 allocation/validation only; target arithmetic remains the C21-qualified code.
 Full-context physical allocation and quiet method/depth performance are pending;
 see the [current validation](v100-flashnext-validation.md#c22-serving-and-capacity-closeout).
 
 C22 finite closeouts are complete through actual full-window MTP acceptance:
-three262144-token windows, all eight ranks materialized, full R12 concurrency/
-SSE/cancel/prefix and9+12live checks PASS. Best measured stockMTPdepth3
-single-client128-input/512-output decode52.86/53.29/58.93tokens/s; DSpark remains
-selectable (best depth3 in2/3/7screen). NativeR32/component+R24serving PASS;
-EPfull714quality FAIL/unselected; TP4graph-budget trial unqualified/closed.
-The plain shipping service is healthy on port8000: same607runtimehashes,
-all4benchmark outputs+3concurrent complete responses exact. Quiet128-input/
-512-output decode54.04/54.42/59.78tokens/s. All four closeouts complete;
+three 262144-token windows, all eight ranks materialized, full R12 concurrency/
+SSE/cancel/prefix and 9+12live checks PASS. Best measured stockMTPdepth3
+single-client128-input/512-output decode 52.86/53.29/58.93 tokens/s; DSpark remains
+selectable (best depth3 in 2/3/7 screen). NativeR32/component+R24serving PASS;
+EPfull714 quality FAIL/unselected; TP4graph-budget trial unqualified/closed.
+The plain shipping service is healthy on port 8000: same 607runtimehashes,
+all 4 benchmark outputs+3concurrent complete responses exact. Quiet 128-input/
+512-output decode 54.04/54.42/59.78 tokens/s. All four closeouts complete;
 100single-request tokens/s remains unmet and optimization pauses as agreed.
 
 ## Private Q8 window preparation
@@ -2061,9 +2061,9 @@ changed binding requires a new native source/build identity and actual target
 execution; historical binaries do not prove the new admission contract.
 
 The raw-IK guard runs once per window. Query/IQ version publication occurs once
-per window; sticky status has20 reference publications (eight guards and two
+per window; sticky status has 20 reference publications (eight guards and two
 quantizer status pairs), independent of row count. Two come from the retained
-raw-IK guard and18 are published after native dispatches. Each cache tensor
+raw-IK guard and 18 are published after native dispatches. Each cache tensor
 advances once per owned page span, including page-boundary crossings, rather
 than once per native launch. Foreign pages still compute Q/IQ and input/status
 validation. Full-window disjointness excludes cross-row aliases before any
@@ -2084,7 +2084,7 @@ transaction ordering, explicit cold rejection and fallback boundaries. Native
 oracles additionally cover exact output/cache/status bytes and versions across
 owned/foreign/page-crossing target and real negative-layer MTP windows, adverse
 operands, generation poisoning, and rejection below -1. Those native tests,
-new owned build, full24/MTP4 functional/conditional quality and matched
+new owned build, full 24/MTP4 functional/conditional quality and matched
 unprofiled prefill/decode/tail measurements are pending. Kernel-count reduction
 is motivation, not a causal speedup or adoption result; budgets, full context,
 capacity, floor and workspace are unchanged.
@@ -2113,14 +2113,14 @@ sensitive exact-byte oracles are still required; shared source is not a
 cross-compiler bit-identity or performance result.
 
 The original Y1 launch performs no collision scan. For larger windows every
-CTA's thread0 checks its validated physical destination's preimage in each
-active logical page. It considers only0<=page_offset<=destination before
+CTA's thread 0 checks its validated physical destination's preimage in each
+active logical page. It considers only 0<=page_offset<=destination before
 subtraction; page and logical arithmetic use bounded int64 values. If a forged
 page table maps another active logical row to that destination, all CTAs of
 both colliding rows poison32 and return before writing Q/IQ or cache data.
 The predicate is read-only and symmetric; it needs no inter-CTA wait, prepass
-or GPU workspace. At N<=256 this inspects at most3 pages for the actual128-token
-page geometry (at most65 under the native4-token minimum), including partial
+or GPU workspace. At N<=256 this inspects at most 3 pages for the actual 128-token
+page geometry (at most 65 under the native 4-token minimum), including partial
 last pages. Foreign pages retain input/status/Q/IQ work and mask only cache
 stores. The same-stream caller lease keeps the table and generation metadata
 stable throughout. The guard remains enabled during measurements.
@@ -2131,12 +2131,12 @@ actual role and one dispatch/window for grid; it explicitly supplies no
 invocation or P3 evidence. Whole-model Q8 selection cannot be inferred from
 that receipt alone.
 
-The maintained native gate retains all52 leaf-loop/single-row cases and adds
+The maintained native gate retains all 52 leaf-loop/single-row cases and adds
 grid/reference exact bytes and versions, explicit loop-versus-grid changed-input
 nondefault-stream comparison, sticky first-error preservation, invalid range
 and cross-row alias rejection, stale generations, extreme/invalid offsets,
 and symmetric exact/partial-page collision containment. These native cases,
-the new owned build, installed full24/MTP4 functional/conditional quality and
+the new owned build, installed full 24/MTP4 functional/conditional quality and
 matched unprofiled end-to-end comparisons are pending. Neither fewer launches
 nor shared leaf source selects a winner or justifies dropping the loop candidate.
 
@@ -2144,7 +2144,7 @@ nor shared leaf source selects a winner or justifies dropping the loop candidate
 
 `tools/v100_numerical_teacher.py` selects exactly three boolean preparation
 axes: `native_family`, `prepared_linears`, and `owned_q8_window_prepare`. Their
-eight combinations retain the expert21 selector. Old v1/v2 expert contracts
+eight combinations retain the expert 21 selector. Old v1/v2 expert contracts
 remain closed. The control has every numerical axis disabled and the incumbent
 expert selector. Candidate replay consumes its complete positively retired
 reference, forced tokens, raw full-vocabulary vectors, original model/frontend,
@@ -2190,15 +2190,15 @@ actual capacity and numerical quality remain required before deployment claims.
 ## Private C8/MTP4 forced-window teacher v4
 
 `tools/v100_target_window_teacher.py` and its sharded evidence reader extend the
-existing Host/Driver/Engine/NUMA/CAP40 owners. The older expert21 and C1 schemas
-remain closed. The v4 region retains all24 native262144-token Q8 windows, P256
+existing Host/Driver/Engine/NUMA/CAP40 owners. The older expert 21 and C1 schemas
+remain closed. The v4 region retains all 24 native 262144-token Q8 windows, P256
 prefill, E120 target/MTP buffers, TP8/ETP4 and the pinned shared-Q8 MTP companion.
-The same three numerical axes and21 expert selectors remain explicit. It does
+The same three numerical axes and 21 expert selectors remain explicit. It does
 not select a dataset, error tolerance, quality acceptance rule or performance
 winner.
 
-The SHA-bound plan contains eight explicit prompt/gold sequences (at most128
-outputs each), per-window widths1..5 and keep paths, model/frontend/profile
+The SHA-bound plan contains eight explicit prompt/gold sequences (at most 128
+outputs each), per-window widths 1..5 and keep paths, model/frontend/profile
 identities, confidence and the diagnostic proposal policy. All eight requests
 admit before prompt work begins. Their sampler still runs: raw original target
 choices and MTP choices/confidence values are recorded. Diagnostic gold tokens
@@ -2214,7 +2214,7 @@ IDs and validate the existing coordinate owner's actual issued frame before
 comparing all text coordinate rows. Focused source CPU controls exercise the
 production serial and batched draft loops with deliberately wrong low-probability
 original samples, plus actual eight-State MTP staging and rejected input, device-ID
-and coordinate drift. These retain the full248320 vocabulary contract and do not
+and coordinate drift. These retain the full 248320 vocabulary contract and do not
 establish GPU execution. Every target row retains case/absolute
 position, input/gold token, window and packed row, slot/generation and method
 metadata. The existing bounded Float32 NPY writer owns vectors. A dedicated
@@ -2224,7 +2224,7 @@ before the CPU vector is reused. Each vector is fsynced, hashed and closed befor
 its reference publishes.
 
 Partial keeps deliberately preserve overlapping and uncommitted target rows.
-The128-token/keep1 maximum is5008 vectors, about4.97GB of raw payload, plus
+The 128-token/keep1 maximum is 5008 vectors, about 4.97GB of raw payload, plus
 explicit bounded metadata. Summaries own sharded window/MTP-stage/MTP-pick
 indices. Readers open and retire one file at a time; comparisons retain at most
 three Float32 vocabulary vectors. Frame, metadata, disk and time grants are
@@ -2269,9 +2269,9 @@ gates complete.
 `preparation_contract: source30-rn12-candidates-v1` is an explicit extension on
 both the operation and its client. Omitting it preserves the original closed
 v4 preparation validation, three numerical booleans and 21 expert selectors.
-The extension retains RN12, uncaptured inner attention, TP8, all24 native
+The extension retains RN12, uncaptured inner attention, TP8, all 24 native
 windows, P256/E120 and the separate outer ExactStateGraphs owner. Its canonical
-observed-demand catalogue uses the actual24-State,120-row,depth4 envelope;
+observed-demand catalogue uses the actual24-State, 120-row,depth4 envelope;
 configured keys and evidence hashes do not establish capture, replay or fit.
 
 The finite options cover prepared serial routing, row sampling scratch, int64
@@ -2303,7 +2303,7 @@ Native, installed-image and actual quality gates remain separate.
 The first Source32 reference pilot failed before model workers, HTTP POSTs or
 raw vectors because its client required effective soft and hard stack limits
 to equal the64MiB admission. An actual same-image/file-capability CPU probe found
-8MiB soft,64MiB hard and Python's default thread-stack policy before and after
+8MiB soft, 64MiB hard and Python's default thread-stack policy before and after
 runtime imports. The client now requires a finite positive effective soft limit
 at most the unchanged64MiB hard limit and the default thread policy. Host DATA
 still declares64MiB soft/hard and pays64MiB for each of eight HTTP owners.
@@ -2398,29 +2398,29 @@ prefill/window data but is not a complete baseline or quality result.
 
 The fresh r5 reference and candidate both completed on application source
 `991c0282`, purpose image `8e9d2a5b`, and tool source `e3d82e0e`. Both retained
-24 Q8 windows at262,144 logical positions plus the speculative tail, TP8/ETP4,
-MTP depth4 and the C36 catalogue. Eight active requests used256-token prompts
-and16 forced continuation positions each. The reference disabled native-family,
+24 Q8 windows at 262,144 logical positions plus the speculative tail, TP8/ETP4,
+MTP depth4 and the C36 catalogue. Eight active requests used 256-token prompts
+and 16 forced continuation positions each. The reference disabled native-family,
 prepared-M32 and owned-Q8 preparation; the candidate enabled those declared
 preparation changes. Both kept incumbent GU, TensorFold down and TensorFold
 prefill. This pair does not select among the other expert/backend combinations.
 
 Both owning CLIs and containers exited zero, with all eight closed, nonfailed
-worker summaries, native/provider postchecks and24 NUMA receipts. Source/seal
+worker summaries, native/provider postchecks and 24 NUMA receipts. Source/seal
 holds, container removal and unchanged GPU health completed positively. The
-canonical CPU comparison streamed all528 full-vocabulary Float32 vectors and128
+canonical CPU comparison streamed all 528 full-vocabulary Float32 vectors and 128
 unique gold positions: all target vectors matched as UInt32 bits, top1 agreement
-was1, KL and NLL delta were0. On that small repository-document continuation
-corpus, both arms had mean NLL3.8534560981935453 and perplexity47.155756853146215.
+was 1, KL and NLL delta were 0. On that small repository-document continuation
+corpus, both arms had mean NLL3.8534560981935453 and perplexity 47.155756853146215.
 These are forced-prefix diagnostic measurements, not held-out accuracy or
 populated maximum-history qualification.
 
-The400 original MTP token observations also matched, but all400 recorded
+The 400 original MTP token observations also matched, but all 400 recorded
 probabilities differed in binary64. Mean absolute probability delta was
-0.001381911440091322 and maximum was0.11561892707657417. No recorded pair
-crossed the configured0.7 confidence boundary; forced continuation nevertheless
+0.001381911440091322 and maximum was 0.11561892707657417. No recorded pair
+crossed the configured 0.7 confidence boundary; forced continuation nevertheless
 does not establish ordinary proposal trajectories, acceptance rates or MTP-head
 equivalence. Source/axis and MTP-head investigation remains required before
 unforced quality or performance acceptance. The CPU comparison stayed within
-its4 GiB hard limit without OOM; its actual peak was not captured. No matched
+its 4 GiB hard limit without OOM; its actual peak was not captured. No matched
 token/s result or candidate adoption follows from this diagnostic pair.

@@ -55,7 +55,7 @@ restorable conversation frontiers.
 
 ## Work ownership and evidence gates
 
-Canonical source: `/home/kklouzal/TensorFold` on `sm-v100`; retained branch
+Canonical source: the TensorFold checkout on `sm-v100`; retained branch
 `python-0.6`. Baseline is commit `9d8587abecec70726bb74b41280d894f173bcf1e`.
 The GB10 checkout is only a mirror/push relay and immutable packaging source.
 One combined dedicated reviewer follows the user's current Lite D13 instruction,
@@ -452,8 +452,8 @@ The byte-budget archive above (serial Gemma CUDA) keeps its own retention policy
 (`prefix_cache.eviction_policy`). The eight-V100 `--tp 8` lane's slot cache is a
 different store: it shares Flash Next's kept-point placement
 (`families/qwen4_exp/cuda/prefixes.py`) and, since source branch
-`claude/prefix-index`, its block-hash lookup index and node value scoring
-(tokens saved x (1 + decayed reuse count) x 0.5^(age / `--prefix-value-halflife`),
+`claude/prefix-index` (merged by PR #18), its block-hash lookup index and node value scoring
+(tokens saved x (0.5 if never reused, else 1 + reuse count) x 0.5^(age / `--prefix-value-halflife`),
 canonical homes for points two forks copied, host-tier entries evicted by the
 same node values) in place of GreedyDual-Size clock values. The index, formula,
 counters and exactness invariants are documented in

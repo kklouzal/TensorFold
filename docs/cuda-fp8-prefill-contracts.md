@@ -3,7 +3,7 @@
 The shared prompt path selects FP8 glue only when `prompt_precision.fp8()` is
 enabled before loading and every consumed projection satisfies
 `Weights.fast_prefill`. MLX affine projections require four-bit words, groups
-of64, and bf16 scales and biases. EXL3 and checkpoint-specific NVFP4/FP8 math
+of 64, and bf16 scales and biases. EXL3 and checkpoint-specific NVFP4/FP8 math
 select their existing bf16 glue. NV full math exposes FP8 prompt projections
 when the option is enabled.
 

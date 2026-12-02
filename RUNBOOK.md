@@ -1,7 +1,7 @@
 # Installation runbook
 
 Use the backend that matches the host. TensorFold needs CPython 3.15 (3.15.2 is the supported runtime), Apple Silicon for MLX,
-or a supported NVIDIA CUDA environment. Choose one checkpoint from the [model table](README.md#supported-models-and-formats)
+or a supported NVIDIA CUDA environment. Choose one checkpoint from the [supported models](README.md#supported-models-and-formats)
 and check disk space and available memory before downloading it.
 
 ## Apple Silicon
@@ -30,7 +30,8 @@ changing the serial reference; keep MLX within the package requirements.
 
 For Qwen3.8-27B, optionally pull `z-lab/Qwen3.8-27B-DFlash2` too. M1 through M4 use the 4-bit row-exact
 simdgroup decoder; the M5 tensor-unit path also reads the documented lower and higher affine widths.
-Model-specific requirements are in the [recipes](docs/recipes/README.md).
+Model-specific requirements are in the [recipes](docs/recipes/README.md). To keep a server running as a
+per-user launchd service with a terminal dashboard, see the [control room](docs/control.md).
 
 ## Check the endpoint
 
@@ -62,7 +63,7 @@ The first start compiles kernels. Container removal discards an unpersisted inst
 use a retained container or configure persistent storage when downloads should survive removal.
 There is no `tensorfold[cuda]` extra. Qwen3.8-27B, Flash Next and Nemotron have one- and two-rank CUDA
 engines; Flash Next GGUF on V100s (SM70) also runs `--tp 4` and `--tp 8`; Gemma 4 26B-A4B on eight V100s
-requires `--tp 8`; GLM requires two ranks. Nemotron CUDA uses its included MTP head and 4-bit/group-64 weights.
+requires `--tp 8`; GLM requires two ranks. Flash Next needs `--no-drafts` when its checkpoint lacks an MTP head. Nemotron CUDA uses its included MTP head and 4-bit/group-64 weights.
 Qwen3.8-27B CUDA requires DFlash2 unless `--no-drafts` selects the serial reference. Flash Next also reads
 the NVFP4 (ModelOpt FP4) checkpoint `ukisai/Swift-1.5-Qwen3.8-Flash-Next-NVFP4` as it ships — its PLE layer
 included, whose table ships as BF16 rows with no per-shard `scales`, a layout the reader takes as it is.
@@ -113,8 +114,6 @@ different-port retry is enabled. A `TIME_WAIT` socket from an older listener tha
 did not enable reuse may still need to expire once. Native FD-handoff failure
 still requires the launcher's rank-process containment, rather than retrying an
 uncertain descriptor in that process.
-GLM requires two CUDA ranks; Flash Next can use one or two and needs `--no-drafts` when its checkpoint lacks an MTP
-head.
 
 ### Managed RTX CUDA installation
 
@@ -156,21 +155,27 @@ TENSORFOLD_MEMORY_LIMIT_GB=110 tensorfold serve TensorFold/Qwen3.8-Flash-Next-ML
 On a 128 GiB M4 Max this gives 110 GiB to the process and 107 GiB to MLX after the 3 GiB reserve.
 The same budget reaches concurrent admission; context and request memory checks still apply.
 
-On CUDA, a discrete card's admission budget is its own free memory; on a unified GPU it is the host's
-available memory less a floor of a tenth of RAM, at least 4 GiB. `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` caps that
+On CUDA, a discrete card's admission budget is its own free memory less a floor of a tenth of its memory, at
+least 4 GiB (`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` overrides that device floor, down to zero; explicit full-window
+headroom profiles use the free memory as-is); on a unified GPU it is the host's available memory less a floor of a
+tenth of RAM, at least 4 GiB. `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` caps that
 grant from above in GiB, an absolute budget like the MLX one; free memory still caps it:
 
 ```bash
 TENSORFOLD_CUDA_MEMORY_LIMIT_GB=31 tensorfold serve nvidia/Qwen3.8-27B-NVFP4
 ```
 
-A budget close to a shared pool can end requests with CUDA errors mid-reply, which is why a unified GPU keeps
-its floor; `TENSORFOLD_MEMORY_RESERVE_GIB` moves that floor. A discrete card's host need is its loading
+A budget close to a shared pool can end requests with CUDA errors mid-reply, which is why both keep a floor;
+`TENSORFOLD_MEMORY_RESERVE_GIB` (2 GiB or more) moves the unified floor, and the discrete one unless the device
+override is set. A discrete card's host need is its loading
 buffers, which startup checks on its own.
 Requested replies need cache space too. Reduce context, reply length, retained prefixes on MLX, or
 checkpoint size after a memory refusal. The MLX process budget reserves 3 GiB outside the allocator.
-The fork's bounded Source06 generation and API evidence is recorded in the
-[measured-results guide](docs/fork-reference.md#current-default-prefetch-reference); it is not universal release-qualified memory or speed. The tested notification and full-request optional expert-arena alternatives retained the original notification and fixed-cache policies. The seven-bit lookup decoder was selected only for the [controlled serial/MTP region](docs/fork-reference.md#controlled-rotorquant7-decoder-comparison), with the original decoder retained elsewhere and no new public flag. Aggregate-room clipping was inapplicable in the measured diagnostic workload; no arena-lending/clipping path is retained. Frozen selected-source shipping qualification is complete: both images passed 15 installed native controls without skips, the baked packaging batch passed 343 cases with eight explicit skips and no checkout mount, and the fresh serving API passed all seven groups with clean SIGINT/retirement. Exact frozen commit/image identities and the original measurement scopes are in the [shipping results](docs/fork-reference.md#frozen-source-shipping-qualification). See the
+Measured memory and speed for the RTX PRO 2000 desktop integration (Source06) are recorded in the
+[default-prefetch reference](docs/fork-reference.md#current-default-prefetch-reference), the
+[RotorQuant7 decoder comparison](docs/fork-reference.md#controlled-rotorquant7-decoder-comparison) and the
+[frozen-source shipping qualification](docs/fork-reference.md#frozen-source-shipping-qualification), each with
+its exact source, image and workload scope; they are not universal release-qualified memory or speed. See the
 [memory/context guide](docs/fork-reference.md#context-rope-and-yarn). Do not assume model-file size is the whole process
 footprint. Prompt caching uses token-derived message boundaries; `--prefill-grid` is no longer an option.
 

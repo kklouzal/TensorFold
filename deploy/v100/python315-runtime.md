@@ -98,12 +98,13 @@ wip image's stale protected install manifest.
   session against the two default 3.15 sessions was mixed (C1 decode −3% at 4K and
   −9% at 16K; C8 16K +9%; prefill within ±2.5%). Not enabled.
 - Free-threading: not applicable to this stack. The SM70 Triton 3.2 build, xgrammar,
-  the owned PyTorch build and the 3.11 limited-API FD owner are GIL builds, and
+  the owned PyTorch build and the 3.15 Limited API FD owner are GIL builds, and
   serving already uses one process per tensor-parallel rank.
 
 ## Remaining items
 
-- The media image's closures must be regenerated on CPython 3.15 before a media
-  image can be rebuilt (in progress separately).
-- GB10 (`deploy/gb10`) is ported in source; its ARM64 locks are generated and its
-  image is built natively on GB10.
+- The media image's closures were regenerated and the media image rebuilt on
+  CPython 3.15.2; see the [media foundation](media-foundation.md#cpython-3152-build).
+- GB10 (`deploy/gb10`) is ported in source and its ARM64 locks are generated natively
+  on GB10 (re-locked 2026-12-01); the ARM64 image build and qualification are pending
+  ([GB10 guide](../gb10/README.md)).

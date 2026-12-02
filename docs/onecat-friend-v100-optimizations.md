@@ -1,10 +1,10 @@
 # Friend's 1Cat-vLLM V100 deployment: optimization catalogue and TensorFold adoption map
 
 Status: research record (read-only survey, 2026-11-14). Maintained document: update the ranked list when an item is
-adopted, rejected or measured on our side. Sources are mirrored (text only) at `/home/kklouzal/build-cache/friend-1cat/`
+adopted, rejected or measured on our side. Sources are mirrored (text only) in a private build-cache directory, written `$FRIEND_1CAT/` below
 (`MANIFEST.md` lists source paths and sha256 values). Paths below of the form `R/...` are under
-`build-cache/friend-1cat/bench/results/`, `SNAP/` is the production snapshot
-`build-cache/friend-1cat/snap/lp-snap-c1es8-.../`, `top/` and `misc/` are the deploy-root copies.
+`$FRIEND_1CAT/bench/results/`, `SNAP/` is the production snapshot
+`$FRIEND_1CAT/snap/lp-snap-c1es8-.../`, `top/` and `misc/` are the deploy-root copies.
 
 Evidence labels: **VERIFIED** = number found in a result file (path given); **claim** = README/STATUS text without a result
 file; **contradiction** = the friend's own gate disagrees with what was adopted. "Ours" = TensorFold SC117 on our host.
@@ -39,7 +39,7 @@ file; **contradiction** = the friend's own gate disagrees with what was adopted.
   be informative but needs user approval.
 - **Completeness audit (Appendix E, same day):** every mirrored artifact (165 patch numbers, 52 overlays, 131 snapshots/trees,
   ~1030 result-run names, 722 top-level files, the Oct 23-24 TP8 research phase) is mapped in
-  `build-cache/friend-1cat/COVERAGE.md`. Biggest additions: their first phase was **stock 1Cat on TP8 + MTP2 (our layout):
+  `$FRIEND_1CAT/COVERAGE.md`. Biggest additions: their first phase was **stock 1Cat on TP8 + MTP2 (our layout):
   C1 77-83, C2 136, C6 234 tok/s** (E.2); MTP4 = MTP2 speed at TP8 C1; per-stage rows->ms curve; power by phase; real MoE
   routing skew; 266/201/210 failure mechanisms; upstream #1489 now carries opt-in analogs of their DS41 PP host-path work (E.5).
 
@@ -116,7 +116,7 @@ sections); the friend's data adds magnitude and a recipe.
 | 5 | **Packed pinned input staging** (350: one pinned rectangle -> one H2D into persistent buffers; reused metadata objects) | `input_preparation.py`, `position_coordinates.py`, `descriptor_upload.py` | 1-3 ms/round of the 3.1 ms verify staging + ~2.5 ms/MTP step; their +1.8-3% decode | Same family as survey item 1; concrete recipe |
 | 6 | **Expert-major (distinct-expert) MoE for multi-row verify** (110, 75) | `cuda/sm70/onecat_moe_gu.cu` / `onecat_moe_down.cu` are route-major (`grid(5, routes)`); `routing.cu` | C8 (400 routes, ~279 distinct of 512): ~30% fewer MoE bytes; C4 smaller; C1 none (keep per-route below ~16 rows: friend lost 6% there) | New |
 | 7 | **Dense one-weight-pass tiles for 17-40 rows + merged same-input projections** (112, 122) | `cuda/sm70/dense_small.{cu,py}` (MAX_ROWS 32, splits > 16), `dense_backends`, `dense_projections.py` | C4-C8 verify dense (our dense small GEMMs ~12 ms/round at C1, more at C8); their +3% each | New |
-| 8 | **Router batch kernel band 5..40 rows** (61: +2.9% c16; slower >= 12 rows in their shape) + **top-16 select** (78) | `cuda/sm70/routing_native.py` (native logits opt-in via `TENSORFOLD_PRIVATE_SM70_ROUTER_LOGITS`, a selector since removed), `routing.cu` | ~0.1-0.2 ms/round | Partially have |
+| 8 | **Router batch kernel band 5..40 rows** (61: +2.9% c16; slower >= 12 rows in their shape) + **top-16 select** (78) | `cuda/sm70/routing_native.py` (native serial logits selected by default for 1-256 rows; the former `TENSORFOLD_PRIVATE_SM70_ROUTER_LOGITS` opt-in was removed), `routing.cu` | ~0.1-0.2 ms/round | Partially have |
 | 9 | **Padded-row MoE masking** (19; neutral for them with dense graph sizes) | `multi.py:2301-2311` pads verify windows to depth+1 rows | measure expert-union widening first; matters only with coarse buckets | New, measure-first |
 | 10 | **Shared-memory bank-conflict audit (ncu) of SM70 prefill/MoE mma kernels** (340: pad A rows, warp 32x64, CTA_K 64; bit-identical) | `cuda/sm70/gguf_ops.cu`, `onecat_moe_*.cu`, `prefill_dense.cu`, `prompt_attention.cu` | prefill +5-6% if same conflict class | New (method) |
 | 11 | **Prefill MoE route/unroute and elementwise launch counts** (70: +18% prefill from one unroute kernel; 101 counting-sort route +1.2%; 140 device route sort, no host sync, +79%) | `gguf_prefill.py`, `onecat_experts.py` prefill path | count kernels in a prefill trace first | Check |
@@ -168,7 +168,7 @@ StreamDecoder generated-ids-only (490), no per-pass `empty_cache` (321).
 | Layer-sliced long prefill (210 dsls rev1-5) | rev4 NCCL deadlock (per-rank slice plans -> unequal collective counts); rev5 decode during 128K prefill x5.35 but steady c4x128K x0.34; in prod 8 min then removed | R/seqdsls-*.log |
 | Fused 2-launch decode sparse attention (250) / dense wm fix (251) | -1.1 to -1.8% (noise 0.4%) | R/seqdattn-t1.log, seqscreen-3.log |
 | Direct IQ2 MMA for prefill MoE (245) | 1.14x at 2K falling to 0.89-0.94x at large T; numerics l2rel ~1.2%; screen 0.00% | R/seqiq2mma-1.log, seqscreen-1.log |
-| Skew-tuned EM3 schedule / skew-fitted 340 rules | x0.994-0.999 / no changed entries | R/seqskewmoe-2.log, seqk340skew-2.log |
+| Skew-tuned EM3 schedule / skew-fitted 340 rules | x0.994-0.999 / no changed entries | R/seqskewmoe-2.log, seqk340 skew-2.log |
 | Decode-rate-floor prefill share (287) | GO=False: TTFT p95 x0.84 but decode x1.14 worse, gap > 2 s | R/seqdsshare-3/-4.log |
 | Tool-call separator round-trip fix (440) | uncached tokens/turn x0.797 but window TTFT median x1.37 (not positive); not adopted | R/seqdsreply-2.log |
 | GPU clock lock under 230 W cap | prefill +0.24-0.65% only | R/seqdstune-1.log |
@@ -243,7 +243,7 @@ Patch numbers that do not exist: 08, 09, 107-109. Category index (patch numbers)
 
 ## Appendix A: friend 1Cat patches 01-28 + Qwen measurement history (read-only survey, 2026-11-14)
 
-Sources (all under /home/kklouzal/build-cache/friend-1cat/): snap/lp-snap-*/README.md rows 22-47, snap/.../patches/0*-28*.py
+Sources (all under $FRIEND_1CAT/): snap/lp-snap-*/README.md rows 22-47, snap/.../patches/0*-28*.py
 (+ pp_files/, sampler_files/, moe_files/local_silu_mul.py, cache_files/, live_files/), top/runtime*.json, top/TODO.md s.1,
 top/TONIGHT.md, top/STATUS.md, bench/results/{seq19..seq29.log, ab-*, c-*, n-202122*, h-*, t-*, u-*, d-276061*, m-*, e-*,
 tp8-*, tp4-*, pp-*, final-*, g-*, cand*, p23-findings.md}. Numbers below were re-extracted from the result JSON summaries
@@ -423,7 +423,7 @@ policy; it is our per-round cost (host ~16 ms + verify 25 ms) vs their ~22 ms/st
 
 ## Appendix B: friend 1Cat Qwen patches 40, 50-52, 60-61, 70-79, 100-106 + Qwen q* overlays (read-only survey 2026-11-14)
 
-Paths below are relative to /home/kklouzal/build-cache/friend-1cat/ (SNAP = snap/lp-snap-c1es8-.../, R = bench/results/).
+Paths below are relative to $FRIEND_1CAT/ (SNAP = snap/lp-snap-c1es8-.../, R = bench/results/).
 Model scope of every patch in this file: Qwen3.8-Flash-Next UD-Q4_K_XL, PP2 x TP4, NO MTP (except 50-52), KV rotor4_planar,
 max-num-seqs 32, FULL CUDA graphs. Bench: decode tok/s aggregate at 1/8/16/32 users (512 in, 512/1024 out), prefill 8K/32K.
 Noise floor seen in their own A/A arms: c1 +-0.5..2 tok/s (x-base 80.4 vs x-71r2 78.2 same code), c32 +-3, prefill +-0.5-1%.
@@ -448,7 +448,7 @@ Greedy c1 identical across RESTARTS of the same config only 0-7/8 (TurboMind re-
 | 75 | moe_compact_dedup | compact grid with ONE slot per distinct expert (stock expert-sorted route + 1 Triton launch compacting offsets/records; grid = distinct experts) | R/seq42b.log zipf M16: stock 233.2, 72 244.0, 75 182.8, 75+74 156.9 us; M8 distinct 53/80. Serving R/seq42c.log u-737475 c32 899.4->966.5 (+7.4%) but c1 78.7->74.0, c8 453->435 (dedup costs at small M) -> DEDUP_MIN_M=16: R/seq45 cand4 79.0/453.3/717.9/973.0 | PRODUCTION (MIN_M 16) | ADOPTABLE for C>=4: our verify rows = C*5 (C4=20, C8=40 rows -> 200/400 routes, heavy expert reuse); per-route slots re-stream the same expert weights. Map: cuda/sm70/onecat_moe_gu.cu/onecat_moe_down.cu + routing.cu (route compaction). C1 (5 rows): keep per-route (their data: dedup loses below M=16) |
 | 76 | hc_prefill_splitk | HC down prefill as strided-batched split-K bmm | R/p76-bench.log M=3088 mm 228 us vs S4 258 (SLOWER), M=1884 132 vs 155 | rejected ("not recommended") | rejected |
 | 77 | moe_compact_gather | Triton gather of 6 x 16-B records + token row (replaces index_select 9.6 us 1-CTA + repeat_interleave 4.9 us per layer) | R/seq42b.log M8 72 174.6 -> 72+77 157.2; 72+74+77 125.7 | PRODUCTION | n/a (we have no per-layer index_select staging); generic lesson: hunt 1-CTA torch index ops in graphs |
-| 78 | router_top16 | decode top-k: tl.topk of 16 instead of bitonic sort of all 512 keys | R/p78-bench.log 5.0->3.7 us (w8); serving R/seq41.log t-78 71.1/424.6/650.4/900.7 vs t-base 70.7/422.2/648.0/898.9 (+0.2-0.6%) | PRODUCTION | low: our routing.cu select512 (128 thr/row); measure us/call vs ~3.7 |
+| 78 | router_top16 | decode top-k: tl.topk of 16 instead of bitonic sort of all 512 keys | R/p78-bench.log 5.0->3.7 us (w8); serving R/seq41.log t-78 71.1/424.6/650.4/900.7 vs t-base 70.7/422.2/648.0/898.9 (+0.2-0.6%) | PRODUCTION | low: our routing.cu select 512 (128 thr/row); measure us/call vs ~3.7 |
 | 79 | hcx_moe_pair | hand (routed, shared) MoE outputs to HCX consumer as a tuple: drops a [2M,2560] cat copy (2.9 us + gap x24/stage) | R/seq44.log v-79 80.6/462.1/727.7/906.1 vs v-base 78.4/454.9/717.5/901.8 (c1 +2.8%); R/seq46 cand5 80.3/459.5/725.5/977.2 | PRODUCTION | generic: remove concat/copy kernels between producer/consumer (our HC fused path hc_fused.py) |
 | 100 | hcx_batch_above | rows > N use the fork's older generic hcx_batch_kernel (heavier sync: fence+atomic+reset, serial peer polls) | R/seq42c.log u-100 c32 899.7->872.0 (-3.1%); u-1000 (all calls) 69.2/409.6/632.3/871.4 worse everywhere | rejected | lesson: grid-barrier protocol cost dominates at small M |
 | 101 | moe_route_count | prefill expert route: radix sort+searchsorted+gather+argsort (302 sort kernels 2.57 ms + gather 6.9 ms per 32K step) -> 3 Triton launches (histogram, scan, scatter+gather), exact | R/seq42.log M=3088 617.5->445.4 us; serving R/seq42c u-101 prefill 6652->6735 (+1.2%), 8033->8127 | PRODUCTION | CHECK our prefill route (see 70) |
@@ -499,7 +499,7 @@ NOT set: 50/51/52 (MTP off), 76, 100, 102 variants, 104, 106.
 | qpfx1 | partial prefix cache, model-name fallback, decode pace file | agent bench warm TTFT 3.45->2.64 s but warm decode/user x0.92; image-session arm 95/120 errors -> NO-GO (R/seqqpfx-1.log) | rejected |
 | imgtrim/qimgfix | 270 image_trim (oldest images -> text placeholder in batches of MAX-KEEP so prefix stays byte-stable; oversize downscale) | GO, speed x1.00 | PRODUCTION |
 | qshare | ports of DS 141/185/187/269/271 (prefill time share) | see timeline; x7 decode during long prefill, x2.6 TTFT | PRODUCTION (share 0.5) |
-| qtrim | 330 GC freeze (V2 runner), 331 lookup skip, 332 step timer, + arms EAGERTOK, NCCL (drop BUFFSIZE/MAX_CTAS), GRAPHS, CHUNK (6208) | GRAPHS c10 +19.9% (ADOPTED via qtune); GC/EAGERTOK/NCCL same; CHUNK 6208: pf32K x0.967 worse, turn1 x0.90 better, mixed16 x0.96 worse (R/seqqtrim-2.log) | GRAPHS adopted, rest rejected |
+| qtrim | 330 GC freeze (V2 runner), 331 lookup skip, 332 step timer, + arms EAGERTOK, NCCL (drop BUFFSIZE/MAX_CTAS), GRAPHS, CHUNK (6208) | GRAPHS c10 +19.9% (ADOPTED via qtune); GC/EAGERTOK/NCCL same; CHUNK 6208: pf32K x0.967 worse, turn 1 x0.90 better, mixed16 x0.96 worse (R/seqqtrim-2.log) | GRAPHS adopted, rest rejected |
 | qtune | 400: run 73/105 inside set_current_vllm_config + activate_runtime_resources (site-packages .pth hook, vllm tree byte-identical) | 18 descriptors tuned (5 faster, 75.7 us/call summed) in 4.7 s; c1 +1.8%, c8 +3.2%, c32 flat; PPL identical | PRODUCTION |
 | qcycle2 | DS cycle-2 (480-483, 490-492, 500/501) applicability; new 510 (GC freeze on V2 capture_model), 511 tool-call stats | 490 detok tail prime exact, -51 ms warm first text at 130K (within spread: no gain); 510 FRZ c8 x0.968 NEGATIVE; 511: streamed tool call gap 20 s before a 3049-char chunk (parser holds args) | nothing adopted |
 | qsched | DS model-agnostic scheduler set on Qwen | not GPU-run | pending |
@@ -581,7 +581,7 @@ Already have / known: 40 (TC prompt attention on Q8), 72/74 (per-route compact G
 
 ## Appendix C: friend's DS41 patches 80-90, 110-199, 220-276 + MULTIUSER_DESIGN/BRINGUP (read-only survey, 2026-11-14)
 
-Paths: M=/home/kklouzal/build-cache/friend-1cat ; README = M/snap/lp-snap-*/README.md (row `| NN `) ; patches M/snap/lp-snap-*/patches/ ;
+Paths: M=$FRIEND_1CAT ; README = M/snap/lp-snap-*/README.md (row `| NN `) ; patches M/snap/lp-snap-*/patches/ ;
 R = M/bench/results ; prod config = M/misc/ds41/runtime.ds41.production.json (+ live file M/misc/ds41-knobs/decode_cap:
 `{"cap":2048,"decode_first":0,"mixed_ms":0,"step_total":2048,"prefill_share":0.5,"prefill_depth":2,"small_first":16384,"share_boost":0.8,...,"prefill_train":4}`).
 VERIFIED = a results file supports the number. TF = TensorFold.
@@ -713,7 +713,7 @@ Status: P = production (env in prod config / live file), R = rejected/not adopte
 | 263 | dec_fuse | fuse norm/RoPE/QDQ glue: -83 launches/stage-step in graph | DS41 | SCREEN -1.05 % NEGATIVE | R | lesson: launch-count cuts inside graphs ~0 |
 | 267 | ctx_1m | 1M max-model-len | DS41 | CTX1M GO, short-ctx x0.99 | P | n/a |
 | 268 | long_prefill_mem | bounded transient allocations at 1M (granules, tile caps, empty_cache policy) | DS41 | MEMFIX FAIL (min free 1089 MiB < 1100) then adopted | P | agnostic: allocator fragmentation at long prefill |
-| 269 | step_prefill | per-pass total prefill tokens while decoding | sched | burst7 gap max 3.96->0.94 s (STEPBUD T1) | P (2048) | TF prompt_fill: one chunk per gap already |
+| 269 | step_prefill | per-pass total prefill tokens while decoding | sched | burst 7 gap max 3.96->0.94 s (STEPBUD T1) | P (2048) | TF prompt_fill: one chunk per gap already |
 | 270 | image_trim | drop oldest images | API | - | P | n/a |
 | 271 | prefill_share | prefill passes owe decode-only cool-down C(1-S)/S | sched | mixed8 decode/user during 128K 2.43 -> 21.9 tok/s, 128K TTFT x2.78 (SHARE2 T1) | P (0.5) | TF decode_share credit = already-have |
 | 272 | ram_numa | mbind tmpfs store files to node 1 (stage 0 on node 0 was OOM-killed with Engram) | NUMA | c32 x1.00, placement only (DSNUMA) | P (stage0:1) | TF numa_memory placement; lesson below |
@@ -751,7 +751,7 @@ Status: P = production (env in prod config / live file), R = rejected/not adopte
   0.45, stage_round 0.57) - measure at 128K vs 4K context to see if any grows with context.
 - Graph capture grid: filling holes (5,6,7,9-15,24) +4.5-9.6 % at those concurrencies, 0.33 GiB graphs; TF multi_graphs.py keys
   (streams, rows): confirm every live stream count has a key (else padded/eager).
-- 256 sum2: one launch + gap less per MoE layer by doing shared+routed FP16 add inside the AR push kernel (same rounding) -> TF
+- 256 sum 2: one launch + gap less per MoE layer by doing shared+routed FP16 add inside the AR push kernel (same rounding) -> TF
   custom all-reduce / small_gather could fuse the residual add. Small (+0.5-1 %).
 - Collectives seen in their c32 decode profile (R/prof-ds41-ref-c32-summary.txt): custom 1-stage push AR = 12.7 % of stage-0
   kernel time (63 us mean rank 0 vs 35.7 us rank 1 -> rank skew absorbed in the AR), NCCL AllGather RING_LL 293 us x80.
@@ -832,7 +832,7 @@ durability), NUMA host allocator (272), pinned staging.
 
 ## Appendix D: DS41 patches 300-503 (+277, cycle 2) and DS41 production config/number verification
 
-Mirror root M = /home/kklouzal/build-cache/friend-1cat. Snapshot S = M/snap/lp-snap-c1es8-.../ (README.md 502 lines; rows
+Mirror root M = $FRIEND_1CAT. Snapshot S = M/snap/lp-snap-c1es8-.../ (README.md 502 lines; rows
 300-351 at lines 129-134, 320/321/340/410/450/460 at 376-381, cycle 2 480-492 at 403-409, 500/501 at 415-416, 277 at 451,
 502 at 459, 321r4 at 482; 310 row in S/tokcache310r2/readme-row-310.md; 470 in S/ringkeep470/patches/ringkeep_files/
 local_ds41_ring_keep.py docstring; 503 in M/overlays/sesspin-overlay/readme-row-503.md). R = M/bench/results.
@@ -1026,12 +1026,12 @@ covered above only at status level.
 ## Appendix E: completeness audit additions (read-only, 2026-11-14)
 
 Method: every mirrored artifact was listed and mapped to a catalogue location, or marked THIN or NEW. The matrix is
-`build-cache/friend-1cat/COVERAGE.md`; the five helper reports are appended to it verbatim, with evidence paths for every
+`$FRIEND_1CAT/COVERAGE.md`; the five helper reports are appended to it verbatim, with evidence paths for every
 number. The mirror gained three areas:
 - `snap-history/`: all 123 `lp-snap-*` snapshots plus the 8 early `local-patches*` trees, sha256-deduplicated.
 - `extra/`: research, logs, iq2mma, kern340, screen and smaller dirs.
 
-`extra/` paths below are relative to `build-cache/friend-1cat/`. Line references "Lnnn" point to the pre-audit catalogue.
+`extra/` paths below are relative to `$FRIEND_1CAT/`. Line references "Lnnn" point to the pre-audit catalogue.
 Labels: VERIFIED means the number comes from a result file; claim means it comes from text only.
 
 ### E.1 Corrections to this catalogue
@@ -1127,7 +1127,7 @@ Setup:
 **`research/tensorfold-integration*-review.json`:** they reviewed TensorFold branches (base 437e61e5, then python-0.6 @94d84f51).
 - These files are metadata only: 31 files reviewed, no native V100 run, no performance result, preparation and arm build
   "UNRUN", CUDA 12.9.2 selected.
-- The findings are in `/home/kklouzal/TensorFold-iCat-V100-integration-handoff-final.md` on their host. That file was not
+- The findings are in `TensorFold-iCat-V100-integration-handoff-final.md` in the home directory on their host. That file was not
   mirrored and is not on ours. Ask the friend for it.
 
 **Upstream 1Cat v1.5.1 notes** (`research/1cat-release.json`):
@@ -1337,7 +1337,7 @@ VLLM_QWEN4EXP_PLE_HOST_GIB 8 (per-layer embeddings in host RAM), gpu-memory-util
    - TensorFold: check `media_plan.py` and `vision/qwen_processing.py` for per-image prompt re-scans.
    - Also flagged: our `families/qwen4_exp/cuda/multi.py:1500` calls `empty_cache()` on image admission without a media
      runtime. They measured about 33 ms of GPU idle per such call.
-9. **440 tool_sep** (NEW, reply2 overlay only):
+9. **440 tool_sep** (NEW, reply 2 overlay only):
    - A DSML "\n\n" separator came back as content and was re-rendered differently, which broke reply-prefix reuse on every
      tool turn.
    - The fix gave uncached tokens per turn x0.797. The window was not positive (TTFT median x1.37), so it was not adopted.
@@ -1444,10 +1444,10 @@ Pre-audit, the catalogue named 144 of 165 patch numbers in a table row and 37 of
 non-production snapshots/trees, the Oct 23-24 research/logs phase, or about 470 of 1030 result-run names was mapped.
 
 After this audit, every item below is mapped to a section, or explicitly dispositioned as operational or N/A, in
-`build-cache/friend-1cat/COVERAGE.md`:
+`$FRIEND_1CAT/COVERAGE.md`:
 - **165/165 patch numbers.** 201 and 440 were NEW; 210, 245, 250, 251, 266, 287, 420 and 430 were thin and are now
   detailed in E.4.
-- **52/52 overlays:** reply2 was NEW; asched, imgkeep2 and ram2/ram5 were thin.
+- **52/52 overlays:** reply 2 was NEW; asched, imgkeep2 and ram2/ram5 were thin.
 - **131/131 snapshot trees,** in the E.6 timeline.
 - **All result-run groups** (about 100 experiment groups; the remainder are operational logs).
 - **722/722 top-level files,** by class: 232 seq*.sh drivers map to their result runs; runtime/compose/production pointers
