@@ -45,6 +45,29 @@ def test_w576_experimental_math_flag_is_independent_of_packet_format():
         engine._step(entries, ids, [0], F_W576_FP32)
 
 
+def test_one_row_scored_chunk_never_replays_a_decode_graph():
+    """A scored chunk's logits_rows are its rows' next tokens: a one-row last chunk scored against token 0 matches
+    the decode-graph row pattern [0] but must run eagerly (the graph returns no prompt scores)."""
+    from tensorfold.families.deepseek_v4.cuda.engine import F_LAST, F_SCORE, DS41Engine
+
+    class Eager(Exception):
+        pass
+
+    def begin(step):
+        raise Eager
+
+    engine = object.__new__(DS41Engine)
+    engine.target = SimpleNamespace(device=torch.device("cpu"), pool=SimpleNamespace(owned={0: [1]}), begin=begin)
+    engine.expert_observer = None
+    engine._experimental_w576_fp32 = False
+    engine.slots = 2
+    engine.graphs = SimpleNamespace(sizes=[1], run=lambda *args, **options: pytest.fail("decode graph replayed"))
+    with pytest.raises(Eager):
+        engine._step([(0, 3, 1)], [42], [0], F_SCORE | F_LAST)
+    with pytest.raises(Eager):
+        engine._step([(0, 3, 1)], [42], [0], F_SCORE)
+
+
 # ----------------------------------------------------------------------------------------------- schedule
 
 def test_unit_costs_interpolate_inside_and_bound_outside_the_anchors():

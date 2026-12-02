@@ -27,9 +27,6 @@ import torch
 from tensorfold.cuda.sampling import (MARGIN, MASS, NUCLEUS, _draw_support, _group_choose, _group_packet, _shares,
                                       _support, one_rank, score_flags, validate_rows)
 
-GREEDY, TOPK, NUCLEUS_KIND, FORCED = "greedy", "topk", "nucleus", "forced"
-
-
 def unmasked(s) -> bool:
     """No grammar mask applies to the stream's next row: no grammar, or one idle at the chosen tokens."""
     idle = getattr(s.constraint, "idle", None)
@@ -136,21 +133,19 @@ class _Nucleus:
 
 
 class RowSampling:
-    """The full-row streams of one round: ``queue`` at launch (device work, no host wait), ``choose`` after the
-    round's done event. Members are row indices of the round's full logits."""
+    """The full-row streams of one round: constructed at launch (queues the device work, no host wait), ``choose``
+    after the round's done event. Members are row indices of the round's full logits; a forced stream's row is only
+    kept in ``scored`` (its probabilities sink), the caller takes the forced token."""
 
     def __init__(self, live, positions, rows: torch.Tensor, members):
-        self.rows, self.errors, self.scored = {}, {}, {}
-        self.kind, self.local = {}, {}
+        self.errors, self.scored = {}, {}
         greedy, topk, nucleus = [], {}, []
         width = rows.shape[1]
         for g in members:
             s = live[g]
             try:
                 row = rows[g:g + 1]
-                if s.forced is not None:
-                    self.kind[g] = FORCED
-                else:                           # ``Decoder._choose``'s order: grammar mask, then penalties
+                if s.forced is None:            # ``Decoder._choose``'s order: grammar mask, then penalties
                     if s.constraint is not None:
                         row = row.clone()
                         s.constraint.mask(row)
@@ -159,13 +154,10 @@ class RowSampling:
                     validate_rows(row, [positions[g]], s.sampling)
                     sampling = s.sampling
                     if sampling is None or sampling.temperature <= 0:
-                        self.kind[g] = GREEDY
                         greedy.append(g)
                     elif not sampling.top_k:
-                        self.kind[g] = NUCLEUS_KIND
                         nucleus.append(g)
                     else:
-                        self.kind[g] = TOPK
                         topk.setdefault(min(width, int(sampling.top_k) + MARGIN), []).append(g)
                 self.scored[g] = row
             except Exception as error:          # noqa: BLE001  (this request fails alone)
@@ -183,7 +175,7 @@ class RowSampling:
         self.live, self.positions = live, positions
 
     def choose(self) -> dict:
-        """{row g: token or Exception} after the round's packets landed."""
+        """{row g: token or Exception} for every unforced member, after the round's packets landed."""
         out = dict(self.errors)
         for count, group, scores, packet, kept in self.groups:
             words = packet.numpy()
@@ -202,7 +194,4 @@ class RowSampling:
                     out[g] = nucleus.choose(i, self.positions[g], self.live[g].sampling)
                 except Exception as error:      # noqa: BLE001
                     out[g] = error
-        for g, kind in self.kind.items():
-            if kind == FORCED and g not in out:
-                out[g] = None                   # the caller takes the forced token
         return out

@@ -26,6 +26,7 @@ from typing import Any
 
 from tensorfold.markup_lex import DSML41_CALLS, _call_end, markup_regions
 
+from . import prompts_v41
 from .prompts_v41 import SOURCE, render_literals
 from .vendor import encoding_dsv41 as native
 
@@ -34,7 +35,7 @@ _PARAMETER_END = f"/{native.dsml_token}{native.tool_parameter_tag_name}"
 _TAG_SUFFIXES = tuple(name + following
                      for name in (native.tool_calls_block_name, native.tool_call_tag_name,
                                   native.tool_parameter_tag_name) for following in (" ", ">"))
-EFFORTS = frozenset(("low", "medium", "high", "xhigh", "max"))   # names the encoder hears (prompts_v41.EFFORTS)
+EFFORTS = frozenset(prompts_v41.EFFORTS)   # the effort names the encoder hears
 _SOURCES = ("prompts_v41.py", "literal_prompts_v41.py", "vendor/encoding_dsv41.py",
             "serving_v41.py", "../../server/messages.py")
 # what the server's startup note and late-system probe read in place of Jinja source

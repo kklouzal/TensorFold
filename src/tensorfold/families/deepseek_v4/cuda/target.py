@@ -117,12 +117,9 @@ def window_ring_bytes(rotorquant: bool) -> int:
 class Pool:
     """Packed latent/index pages and one FP16 or RotorQuant window ring per layer and slot."""
 
-    def __init__(self, geometry: Geometry, pages: int, slots: int, device, *, layout=None):
+    def __init__(self, geometry: Geometry, pages: int, slots: int, device, *, layout):
         from .kernels.kv_pack import C_DIM, ROTOR_ROW
-        from .kernels.mu_packed import PackedLayout, RING
-        if layout is None:
-            sources = {layer: geometry.compress_ratios[layer] for layer in geometry.kv_sources}
-            layout = PackedLayout(sources, BLOCK)
+        from .kernels.mu_packed import RING
         self.layout = layout
         self.pages = pages
         self.cache = torch.zeros(pages, self.layout.page_bytes, dtype=torch.uint8, device=device)
@@ -359,7 +356,6 @@ class Target:
         from .kernels import index_shard
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import rope_qdq
-        from .weights import WORLD
         tokens = x.shape[0]
         query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
@@ -449,9 +445,6 @@ class Target:
                     expert_sample=step.expert_sample, req_slot=step.req_slot if step.single_token_slots else None,
                     scratch_slot=self.slots - 1,
                 )
-            elif expert_to_local is None:
-                local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                             len(self.local))
             else:
                 local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
                                              len(self.local), expert_to_local=expert_to_local)
@@ -642,10 +635,7 @@ class Target:
             else:
                 inputs, ffn_mix, rows = half
                 half = None
-                if moe_step is None:
-                    y = self.moe(ly, inputs, st["image"], shard, rows)
-                else:
-                    y = self.moe(ly, inputs, st["image"], shard, rows, step=moe_step)
+                y = self.moe(ly, inputs, st["image"], shard, rows, step=moe_step)
                 pre = ffn_mix[0]
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:

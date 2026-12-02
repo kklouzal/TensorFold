@@ -50,6 +50,8 @@ Snapshots live in pool pages, so the KV ledger (pages) bounds them with the slot
 
 from __future__ import annotations
 
+from bisect import bisect_right
+
 import torch
 
 from tensorfold.families.gemma4.sm70 import prefix as _gemma
@@ -123,7 +125,6 @@ def chunk_splits(points, start: int, n: int, rows: int) -> list[int]:
 
 def chunk_end(bounds, start: int, n: int) -> int:
     """Where the prompt chunk at ``start`` ends: the next split, or the prompt end."""
-    from bisect import bisect_right
     k = bisect_right(bounds, start)
     return bounds[k] if k < len(bounds) else n
 
@@ -180,14 +181,12 @@ class HostSlab:
     Next's ``default_bytes``; a power of two per rank, agreed as the smallest rank's by one collective). Nothing is
     pinned here: ``finish`` -> (capacity, ``HostArena``), which pins on demand (``HostTier._grow``)."""
 
-    def __init__(self, comm, rank: int, tp: int, requested: int | None, *, required_per_rank=None) -> None:
+    def __init__(self, comm, tp: int, requested: int | None, *, required_per_rank=None) -> None:
         from tensorfold.families.qwen4_exp.cuda.prefix_host import default_bytes, pinned_slab_bytes
         if requested is not None and (type(requested) is not int or requested < 0):
             raise ValueError("prefix_host_bytes must be a nonnegative byte count")
-        self.comm, self.rank, self.tp = comm, rank, tp
-        self.explicit = requested is not None
-        self.total = requested if self.explicit else default_bytes()
-        mine = torch.tensor([pinned_slab_bytes(self.total // tp)], dtype=torch.int64, device="cuda")
+        total = requested if requested is not None else default_bytes()
+        mine = torch.tensor([pinned_slab_bytes(total // tp)], dtype=torch.int64, device="cuda")
         agreed = torch.empty(tp, dtype=torch.int64, device="cuda")
         comm.all_gather(mine, agreed)
         self.per_rank = int(agreed.min())
@@ -223,12 +222,12 @@ class HostArena:
     restore), never during a CUDA graph capture (a pinned allocation is not allowed in a global-mode capture), and
     are kept until the process ends (no shrink: a released pinned block stays in torch's host cache anyway)."""
 
-    def __init__(self, cap: int, *, allocate=_pin) -> None:
+    def __init__(self, cap: int, *, allocate=None) -> None:
         if cap % BLOCK_BYTES:
             raise ValueError("the host prefix arena capacity must be whole 2 MiB blocks")
         self.cap = cap
         self.chunks: list = []                       # [(start byte, pinned uint8 tensor)]
-        self._allocate = allocate
+        self._allocate = _pin if allocate is None else allocate
 
     @classmethod
     def of(cls, tensor):
@@ -299,8 +298,9 @@ class Slot(_gemma.Slot):
 class PrefixOwner(_gemma.PrefixOwner):
     """The Gemma 4 SM70 prefix owner with this lane's surface: page-granular slot capacities, the page ledger
     (``e.budget``, ``e.slot_bytes``, ``e.snap_bytes``: snapshots are stored in pool pages) and the DeepSeek host
-    tier. The engine supplies ``e.context``, ``e.prompt_rows``, ``e.streams``, ``e.keep_slots``,
-    ``e.host_per_rank``, ``e.host_slab``, ``e.token_bytes`` and ``e.announce``."""
+    tier. The engine supplies ``e.context``, ``e.prompt_rows``, ``e.streams``, ``e.keep_slots``, ``e.snap_bytes``,
+    ``e.prefix_value_halflife``, ``e.prefix_pin``, ``e.host_per_rank``, ``e.host_slab``, ``e.kv_restored``,
+    ``e.layout`` and ``e.announce``."""
 
     def _init_prefix(self, engine, points) -> None:
         # The Gemma owner's fields (its _init_prefix reads Gemma's pool and drafter for the snapshot size).

@@ -92,8 +92,8 @@ def test_wrong_agreed_host_tier_refused_and_nothing_pinned_at_startup(monkeypatc
     monkeypatch.setattr(prefix, "_pin", lambda nbytes: pytest.fail("pinned at startup"))
     comm = SimpleNamespace(all_gather=lambda mine, agreed: None)
     with pytest.raises(ValueError, match="host prefix bytes per rank"):
-        prefix.HostSlab(comm, 0, 8, 16 << 30, required_per_rank=2 << 30)
-    capacity, arena = prefix.HostSlab(comm, 0, 8, 16 << 30).finish()
+        prefix.HostSlab(comm, 8, 16 << 30, required_per_rank=2 << 30)
+    capacity, arena = prefix.HostSlab(comm, 8, 16 << 30).finish()
     assert capacity == 1 << 30 and arena.cap == 1 << 30 and arena.pinned == 0
 
 

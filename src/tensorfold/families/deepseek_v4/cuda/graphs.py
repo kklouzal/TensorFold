@@ -1,7 +1,7 @@
 """Startup CUDA graphs for DeepSeek-V4.1 SM70 decode forwards (one row per stream, B streams).
 
-A ``Shape`` (bucket B) owns static device inputs: one staged int64 [3, B] upload per round (token ids, positions,
-slots), constant token_req / qsl / valid, and the batch's block table gathered inside the graph from ``SlotPages``
+A ``Shape`` (bucket B) owns static device inputs: one staged int64 [3..5, B] upload per round (token ids, positions,
+slots; the expert-sample and experimental W576 rows when enabled), constant token_req / qsl / valid, and the batch's block table gathered inside the graph from ``SlotPages``
 (every slot's KV pages at the fixed width of the admitted context, -1 past its pages). The graph body is the eager
 forward (``Target.begin/layers/end``) plus the logits all-gather, so a replay issues exactly the eager kernels and
 collectives. The graph's output is the compact greedy packet (per rank and row: shard maximum, its global column, a
@@ -190,7 +190,6 @@ class DecodeGraphs:
         t0 = time.perf_counter()
         pool = torch.cuda.graph_pool_handle()
         stream = torch.cuda.Stream()            # one capture stream (one cuBLAS workspace) for every bucket
-        self.trace = []                         # (bucket, device bytes in use after its capture, torch reserved)
         # Inference mode as every forward (the warm-up's persistent scratch is inference tensors); the static
         # inputs above stay normal tensors so staging works from any caller.
         with torch.inference_mode():
@@ -199,7 +198,6 @@ class DecodeGraphs:
                 shape.stage([], [])
                 shape.capture(pool, stream)
                 torch.cuda.synchronize()
-                self.trace.append((key, before - torch.cuda.mem_get_info()[0], torch.cuda.memory_reserved()))
         torch.cuda.synchronize()
         self.seconds = time.perf_counter() - t0
         self.warm_seconds = sum(shape.warm_seconds for shape in self.shapes.values())
