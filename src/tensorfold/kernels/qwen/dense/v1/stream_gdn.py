@@ -12,7 +12,7 @@ from tensorfold.kernels.qwen.dense.v1.lane_tree import tree_paths
 
 MAX_STREAMS = 8          # conv-state buffers per launch
 
-# Use lane_fuse gdn_pre arithmetic with each stream's conv state and window rows in the grouped layout.
+# Use lane_glue _GDN_PRE arithmetic with each stream's conv state and window rows in the grouped layout.
 _PRE = r"""
   // one simdgroup per (row w, head): q heads [0, NK), k heads [NK, 2 NK), v heads [2 NK, 2 NK + NV)
   const uint lane = thread_index_in_simdgroup;
@@ -66,10 +66,6 @@ _PRE = r"""
 
 _INPUTS = ["QKV", *[f"CS{i}" for i in range(MAX_STREAMS)], "CW", "windows", "Ain", "Bin", "ALOG", "DT", "row_stream"]
 _kernel_cache: list[Any] = []
-
-
-def source() -> str:
-    return _PRE
 
 
 def _kernel() -> Any:
@@ -307,7 +303,7 @@ class CommitPlan:
             meta += [len(rows), len(path)]
             rows += [int(first) + int(r) for r in path]
             tails += (list(range(n_keep)) + [n_keep + int(first) + int(r) for r in path])[-n_keep:]
-        self.streams, self.n_keep = len(paths), n_keep
+        self.n_keep = n_keep
         self.rows, self.meta, self.tails = ints(rows), ints(meta), ints(tails)
 
 
@@ -350,4 +346,4 @@ def sources() -> dict[str, str]:
 
 
 __all__ = ["CommitPlan", "ConvPlan", "MAX_STREAMS", "MAX_TREE", "TreePlan", "conv_tails", "gdn_pre", "replay",
-           "source", "sources", "tree"]
+           "sources", "tree"]
