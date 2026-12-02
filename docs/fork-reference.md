@@ -115,33 +115,10 @@ architecture. Both pipelines support native AMD64; that architecture alone does
 not select CUDA13 or establish V100 support. The labels below describe the
 existing workflows and are not new CLI flags.
 
-For GB10 ARM64, use the `modern-cuda13` input preparation with
-`TF_BUILD_ARCH=arm64`, then:
-
-```bash
-docker buildx build --platform linux/arm64 --load --target runtime \
-  --build-context "foundation_pins=$TF_FOUNDATION_PINS" \
-  --build-context "foundation_artifacts=$TF_FOUNDATION_ARTIFACTS" \
-  --build-arg "BASE_IMAGE=$TF_BASE_IMAGE" \
-  --build-arg "PYTHON_SHA256=$TF_PYTHON_SHA256" \
-  --build-arg "SOURCE_REVISION=$TF_SOURCE_REVISION" \
-  --build-arg "MAX_JOBS=$TF_BUILD_JOBS" \
-  -f deploy/gb10/Dockerfile -t tensorfold-gb10:candidate .
-```
-
-For x86 Blackwell, use the same `modern-cuda13` preparation with
-`TF_BUILD_ARCH=amd64`, then:
-
-```bash
-docker buildx build --platform linux/amd64 --load --target runtime \
-  --build-context "foundation_pins=$TF_FOUNDATION_PINS" \
-  --build-context "foundation_artifacts=$TF_FOUNDATION_ARTIFACTS" \
-  --build-arg "BASE_IMAGE=$TF_BASE_IMAGE" \
-  --build-arg "PYTHON_SHA256=$TF_PYTHON_SHA256" \
-  --build-arg "SOURCE_REVISION=$TF_SOURCE_REVISION" \
-  --build-arg "MAX_JOBS=$TF_BUILD_JOBS" \
-  -f deploy/gb10/Dockerfile -t tensorfold-x86-modern:candidate .
-```
+For GB10 ARM64 or x86 Blackwell, use the `modern-cuda13`
+[input preparation](../deploy/gb10/foundation.md#prepare-the-tracked-selected-inputs)
+with `TF_BUILD_ARCH=arm64` or `amd64` on a native builder, then build the
+`runtime` target with the [foundation build command](../deploy/gb10/foundation.md#build-and-audit).
 
 Existing supported Ada/Hopper paths retain their own capability and qualification
 contracts within this modern workflow; the x86 Blackwell example does not narrow
@@ -200,17 +177,11 @@ with `TF_BUILD_ARCH=amd64` for this example, or `arm64` with a native ARM64 buil
 It copies the seven selected files, derives the base and fetches the declared
 interpreter archive and each addon from its pin URL into a temporary file. It checks the complete SHA256
 before publishing a canonical `.deb` name. Keep the resulting variables in this
-same shell; no hand-copied hashes or private wheelhouse are needed.
+same shell; no hand-copied hashes or private wheelhouse are needed. Build the
+`runtime` target with the [foundation build command](../deploy/gb10/foundation.md#build-and-audit), tagged `tensorfold-fork:local`, and record
+its image ID:
 
 ```bash
-docker buildx build --platform "linux/$TF_BUILD_ARCH" --load --target runtime \
-  --build-context "foundation_pins=$TF_FOUNDATION_PINS" \
-  --build-context "foundation_artifacts=$TF_FOUNDATION_ARTIFACTS" \
-  --build-arg "BASE_IMAGE=$TF_BASE_IMAGE" \
-  --build-arg "PYTHON_SHA256=$TF_PYTHON_SHA256" \
-  --build-arg "SOURCE_REVISION=$TF_SOURCE_REVISION" \
-  --build-arg "MAX_JOBS=$TF_BUILD_JOBS" \
-  --tag tensorfold-fork:local --file deploy/gb10/Dockerfile .
 docker image inspect tensorfold-fork:local --format '{{.Id}}'
 ```
 
@@ -290,27 +261,15 @@ A healthy listener alone is insufficient: consume a complete generation. Check r
 
 ### GB10 Compose profile
 
-[deploy/gb10/compose.yaml](../deploy/gb10/compose.yaml) is a deployment-specific GB10 Flash Next profile: a captured model path, 114 GiB memory, host CPU affinity, four slots, a 1,048,576-token YaRN-4 context and `rotorquant8-norm` for both K and V. It is not a portable 16 GB GPU configuration. Review its memory, affinity, mounts, networking and flags before running it. `HF_CACHE`, `KERNEL_CACHE` and `TENSORFOLD_IMAGE` override its paths/image; its health check allows 15 minutes for initial compilation/loading. It sets `TENSORFOLD_FAILURE_CAPTURE_DIR` to a bounded directory under the kernel cache, where a reply that ended inside its think block is captured (redacted request, token IDs, statistics); a normal reply's request is never logged or captured. See the [deployment guide](../deploy/gb10/README.md).
-
-```bash
-docker compose -f deploy/gb10/compose.yaml config --quiet
-docker compose -f deploy/gb10/compose.yaml up -d
-docker compose -f deploy/gb10/compose.yaml ps
-docker compose -f deploy/gb10/compose.yaml logs --tail 100 -f tensorfold
-```
-
-Four slots share weights and an expert cache; they do not guarantee four simultaneous full-size contexts fit.
-
-That profile uses the shared local model store at `HF_CACHE=/models/hf`.
-It mounts the existing private token separately through `HF_TOKEN_FILE`, read-only,
-with host-path creation disabled. Override both variables for a different host
-layout; model data and authentication remain separate. See the
+[deploy/gb10/compose.yaml](../deploy/gb10/compose.yaml) is the captured profile of the
+retired GB10 Flash Next service: a captured model path, 114 GiB memory, host CPU
+affinity, four slots, a 1,048,576-token YaRN-4 context and `rotorquant8-norm` for
+both K and V. It is not a portable 16 GB GPU configuration, and four slots do not
+guarantee four simultaneous full-size contexts fit. Its overrides (`HF_CACHE`,
+`HF_TOKEN_FILE`, `KERNEL_CACHE`, `TENSORFOLD_IMAGE`), health check, failure-capture
+directory, cache binds and run commands are maintained in the
+[GB10 deployment guide](../deploy/gb10/README.md#deployment-upkeep), with the
 [model-location settings](../deploy/gb10/README.md#local-model-and-authentication-paths).
-
-It uses a separate cache directory for the Python image,
-preserving the previous image's compiled cache for rollback. See the
-[GB10 cache and deployment guide](../deploy/gb10/README.md) for the captured host
-paths and the source-specific cache override.
 
 The GB10 Gemma profile, [compose.gemma4.yaml](../deploy/gb10/compose.gemma4.yaml), defaults to its native 262,144-token context, a 16 GiB
 host-memory reserve, ten build/compute threads and CPUs `5-9,15-19`. Thinking is
@@ -1365,101 +1324,26 @@ GB10 Compose profile selects `--drafter-bits 8`; the general CLI default remains
 
 #### GB10 Flash Next configuration: YaRN 4× and RotorQuant8-norm
 
-Before the GB10 service moved to [Gemma 4](#gb10-gemma-4), the Flash Next service at
-**`http://192.168.1.50:8888/v1`** selected
-**1,048,576 prompt-plus-reply tokens, YaRN factor 4, four request slots and
-`rotorquant8-norm` for both keys and values**. This uses the same pinned ARM64
-image and affine 4-bit/group-32 checkpoint identified below. The canonical
-Compose profile changes only context, YaRN factor and KV format. Existing
-MTP/copy, sampler, SSD, vision/video, thinking and resource settings are retained.
-
-Fresh startup logs identify both effective KV formats and rotary amplitude
-**1.1386294**. Both native INT8 and RotorQuant reconstruct BF16 operands for
-attention; selecting the cache format does not select native INT8/FP8 attention
-arithmetic. The growing cache forecast is **17.47 GiB for one full window**,
-including scales and unchanged indexer/pooled state. It does not establish that
-four full windows fit or qualify filled-window quality/performance.
-
-The [configuration-change receipt](../deploy/gb10/deployment-rq8norm-yarn4-20261010.json)
-records actual startup, functional checks, restart and their limitations.
-Consumed JSON/SSE arithmetic, same-policy draft/serial token identity and prefix
-reuse passed. After a same-container restart, all six retained feature groups
-(image/video recognition and counting, typed tool arguments and xgrammar `TFOK`)
-and four synchronized short SSE arithmetic clients passed. The first cold image
-trial reached its 60-second client watchdog under shared traffic; the subsequent
-shared-service checks used 180-second media deadlines. No resource failure was
-observed in their snapshots. Filled-million-token capacity/quality and individual
-cancellation retirement under shared traffic remain unqualified.
-The INT8/YaRN-2 results below remain historical baseline measurements, not
-performance or quality results for the new configuration.
+Before the GB10 service moved to [Gemma 4](#gb10-gemma-4), the retired Flash Next
+service at **`http://192.168.1.50:8888/v1`** selected **1,048,576 prompt-plus-reply
+tokens, YaRN factor 4, four request slots and `rotorquant8-norm` for both keys and
+values** on the affine 4-bit/group-32 checkpoint. Both native INT8 and RotorQuant
+reconstruct BF16 operands for attention; selecting the cache format does not
+select native INT8/FP8 attention. Its startup observations, functional/restart
+results and limits are maintained in the
+[GB10 guide](../deploy/gb10/README.md#last-flash-next-yarn-4--rotorquant8-norm-configuration)
+and its [configuration-change receipt](../deploy/gb10/deployment-rq8norm-yarn4-20261010.json).
 
 #### Earlier GB10 deployment with YaRN 2×
 
-On **2026-10-10**, the ARM64 **NVIDIA GB10 / 128 GB unified-memory** host
-redeployed the latest runtime at **`http://192.168.1.50:8888/v1`** using the
-[GB10 Compose profile](../deploy/gb10/README.md). It retains
-**TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP**, revision
-`2b170fa6309d5d1ee380b35636075fac7945f286`, affine 4-bit/group-32 weights,
-**524,288 prompt-plus-reply tokens, YaRN factor 2, four slots, INT8 K/V,
-four MTP drafts at confidence 0.50, copy drafting, vision/video and thinking**.
-The production sampler remains temperature 1.0, top-p 0.95 and top-k 20;
-the default reply limit is 32,768. Weight/KV precision was preserved, and the
-quantized checkpoint is not an NVFP4 checkpoint. Resident experts share the
-GB10's physical memory; this deployment does not enable `--vram-experts`.
-
-The runtime image is
-`sha256:5b6627ba69d9cd7107016b55e37503a356e108a1ef5ec91bf6ce7740b478efec`,
-built from `5fe0e89d4697cf2c2f152a720df7de1c0d90ec8c`, with wheel SHA256
-`4ea0280726172616432a20f770ffd4fdbd98be7ceadf1d1915267ae2ebbae391`.
-All 465 installed package source/data files matched the audited source inputs.
-The deployment-documentation changes do not alter that runtime identity.
-The pinned stack is NGC CUDA 13.4.1, PyTorch
-`2.16.0.dev20261006+cu134`, Triton `3.9.0+gitaad2a60d` and xgrammar 0.2.8.
-Host driver 580.178.04 runs with NGC's validated forward-compatibility user
-driver 615.71.09; the launcher selects the actual SM 121 device.
-
-The selected profile increases `TENSORFOLD_PREFILL_ROWS` from 512 to **2,048**
-and sets `MAX_JOBS=20`. It preserves the CPU set `5-9,15-19`, containing all
-ten fast cores; compiler worker limits do not prove use of every CPU.
-
-| Measured workload | Result |
-| --- | --- |
-| Three solo, greedy 128-token replies, MTP enabled | Median **57.40 tokens/s**, including complete HTTP/SSE consumption |
-| Same three replies, target-only decoding | Median **36.21 tokens/s** |
-| Three warm batches of four concurrent requests, 512 generated tokens per batch | **115.16, 115.98, 114.63 tokens/s** aggregate; median **115.16** |
-| Fresh logical 1,886-token prompt, 64-token reply, target-only, no prefix reuse; 512 prefill rows | Prefill **0.9786, 0.9848, 0.9795 seconds** |
-| Same prompt/reply with 2,048 prefill rows | Prefill **0.2413, 0.2341, 0.2355 seconds** |
-
-These are local client measurements with warmed kernels, one excluded warmup,
-temperature 0, top-k 1, top-p 1, min-p 0 and seed 777. Reply counts include
-reasoning tokens. Short prompt pairs alternate draft/serial order AB/BA/AB;
-they are not perfectly order balanced. Medium-prompt requests reported zero
-cached tokens; their prefill timings come from the engine. All tested
-draft/serial, concurrent and medium-prompt token hashes matched the corresponding
-same-format references, including the 512-row baseline. This bounded identity
-check does not establish general model-quality equivalence or BF16 equivalence.
-
-The original 512-row profile measured 114.23 aggregate tokens/s, and its repeat
-measured 116.10. Six MTP drafts and disabling copy mode did not show a repeatable
-short-decode improvement, so four drafts/copy mode were retained. The selected
-profile's short-decode throughput is comparable within that observed variation;
-the measured improvement is medium-prompt prefill. Small samples and one warm
-process per selected configuration do not establish sustained tail latency or
-performance for other workloads.
-
-The 114 GiB container memory limit, equal memory-plus-swap limit, mounts, host
-network/IPC, port and restart policy are retained. Unified GPU allocations are
-not completely charged to the container's memory cgroup: monitor **host
-MemAvailable**, not only Docker memory usage. Startup reported **28.8–29.1 GiB** of
-cache room and **8.94 GiB** per complete context window. Four configured slots
-do **not** guarantee four simultaneously full 524k windows; cache growth,
-eviction and admission remain active. The latest image's full-window stress
-test was **not run**. The earlier 523,882-token retrieval belongs to its original
-image and is described in the [deployment guide](../deploy/gb10/README.md).
-Actual LAN generation, image/video input and media token counting, typed tool
-calls, and xgrammar constraints passed before and after a same-container
-restart. The deployed service was healthy; its old-image rollback remained stopped. The [deployment receipt](../deploy/gb10/deployment-20261010.json) records
-the image, configuration, observations, sample results and evidence hashes.
+The 2026-10-10 INT8/YaRN-2 deployment (524,288 tokens, four slots, MTP-4 at
+confidence 0.50 with copy drafting, 2,048 prefill rows; image
+`sha256:5b6627ba…`, source `5fe0e89d`) measured a median 57.40 tokens/s for one
+MTP request, 36.21 serial and 115.16 aggregate for four concurrent requests, and
+cut a 1,886-token prompt's prefill from about 0.98 s (512 rows) to 0.2355 s. The
+complete record, measurement scope and identity checks are in the
+[GB10 guide](../deploy/gb10/README.md#earlier-arm64-redeployment-with-int8-and-yarn-2)
+and its [deployment receipt](../deploy/gb10/deployment-20261010.json).
 
 #### Flash Next NVFP4 on GB10
 
@@ -4222,16 +4106,9 @@ Source installations print a live throughput line when attached to a terminal. R
 
 The [verification Docker target](../deploy/gb10/Dockerfile) adds pinned pytest, Git for the isolated editable-update regression, maintained tests/tools, `CHANGELOG.md` and the statistics API reference, readable by unprivileged test workers. Git installation is bracketed by full foundation audits in that target:
 
+Build it with the [foundation build command](../deploy/gb10/foundation.md#build-and-audit) (tag `tensorfold-fork:verification`), then:
+
 ```bash
-# Keep the selected input-preparation variables in this shell.
-docker buildx build --platform "linux/$TF_BUILD_ARCH" --load --target verification \
-  --build-context "foundation_pins=$TF_FOUNDATION_PINS" \
-  --build-context "foundation_artifacts=$TF_FOUNDATION_ARTIFACTS" \
-  --build-arg "BASE_IMAGE=$TF_BASE_IMAGE" \
-  --build-arg "PYTHON_SHA256=$TF_PYTHON_SHA256" \
-  --build-arg "SOURCE_REVISION=$TF_SOURCE_REVISION" \
-  --build-arg "MAX_JOBS=$TF_BUILD_JOBS" \
-  --tag tensorfold-fork:verification --file deploy/gb10/Dockerfile .
 docker run --rm --network none -e NVIDIA_VISIBLE_DEVICES=void --entrypoint python3 \
   tensorfold-fork:verification /opt/tensorfold-pins/foundation_guard.py run -- \
   python3 -m pytest -o pythonpath=tests -q tests/test_http_service_limits.py
@@ -4239,12 +4116,10 @@ docker run --rm --network none -e NVIDIA_VISIBLE_DEVICES=void --entrypoint pytho
 
 This command uses the baked tests with pytest's development `src` path overridden; it does not replace an installed-wheel origin/audit proof. GPU, distributed, model-quality, performance and native-origin gates require their declared hardware and controlled receipts. Missing or skipped hardware checks remain unrun. Follow [CONTRIBUTING.md](../CONTRIBUTING.md), [the runbook](../RUNBOOK.md), [family interfaces](../src/tensorfold/families/README.md) and [kernel layout](../src/tensorfold/kernels/README.md) before changing numerical or ownership contracts.
 
-Source `16ae6dfc` exposed the missing Git prerequisite in its full installed CPU
-run. Git-provisioned ARM verification images have since been rebuilt and audited.
-The later broad CPU run and focused fixture repairs retain their separate
-[results](gb10-nvfp4-validation.md#composite-checks-and-remaining-scope);
-a clean full-suite rerun for the final composed source remains pending. The
-earlier missing-Git failure is preserved. The runtime service image does not need Git.
+The verification target's Git history (source `16ae6dfc`'s missing-Git failure,
+the rebuilt Git-provisioned images and the pending clean full-suite rerun) is
+recorded in the [GB10 guide](../deploy/gb10/README.md); the later CPU results are in
+the [GB10 validation record](gb10-nvfp4-validation.md#composite-checks-and-remaining-scope).
 
 The completed installed-origin Linux CPU qualification used normal verification image `sha256:aeef439e98eb2c885e5c131105e2d9b612410e81336d6fa63c36078eb6522b64`, with the Source06 wheel `80f1…` above, Python 3.12 and pytest 8.4.2. A read-only qualified fixture supplied maintained tests/tools while the package and native provider remained the normal installed copies. The qualified Source06 manifest contained **387 modules**; its **386-path Linux inventory** completed in **25 successful chunks**, totaling **6,369 cases**: **6,214 non-skipped passes**, **zero failures/errors**, and **155 explicit skips**. One additional Apple-only module with two tests was excluded off target. Skips remain unrun for their declared targets; CPU source/fake controls do not qualify GPU/model numerics, Apple execution or true two-GPU behavior.
 

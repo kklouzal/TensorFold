@@ -10,17 +10,14 @@ deployment configuration.
 
 
 This guide separates the current selected image inputs and source-specific
-checkpoint validation from the dated deployment records below. The build uses NGC
-CUDA **13.4.3 cuDNN development**, CPython 3.15.2 (pinned python-build-standalone
-`20261110` archive per architecture) and genuine official nightlies.
-ARM64 selects Torch `2.17.0.dev20261201+cu134`, TorchVision
-`0.30.0.dev20261201+cu134` and the 2026-11-27 republished Triton
-`3.9.0+gitb7ddcf86` wheel ([2026-12-01 ARM64 refresh](foundation-refresh-20261201.md));
-AMD64 still selects Torch/TorchVision `20261111` and the same Triton version's pre-republish wheel hash. The protected installer is pip 26.3. [ARM64 pins](nightly-pins.json)
-and [AMD64 pins](nightly-pins-amd64.json) contain their separate authoritative
-child/index references and whole-wheel hashes. The cu134 wheel tag identifies a
-CUDA minor line; actual compiler and loaded-provider evidence establishes the
-selected toolkit patch. ARM64 candidate `e0bdd6b4` / source UID `1c166686`
+checkpoint validation from the dated deployment records below. The selected
+inputs (NGC CUDA 13.4.3 cuDNN development base, CPython 3.15.2, the
+per-architecture official nightly Torch/TorchVision/Triton wheels and protected
+pip 26.3) are described in the [managed CUDA foundation](foundation.md); the
+[ARM64 pins](nightly-pins.json) and [AMD64 pins](nightly-pins-amd64.json) hold
+their authoritative child/index references and whole-wheel hashes.
+
+Deployed service: ARM64 candidate `e0bdd6b4` / source UID `1c166686`
 passed installed CPU and selected AEON 26B/DFlash functional/media/cancellation/
 full 262,144-token context checks. It is deployed on port 8888 as `0aa83b4b` after
 explicit user approval with comparative P3 deferred. Exact profile/gold 4/4/cache
@@ -459,18 +456,12 @@ historical records.
 First run [input preparation](foundation.md#prepare-the-tracked-selected-inputs)
 from the repository root with `TF_BUILD_ARCH=arm64` for a native GB10 builder.
 Keep its exported variables in the same shell; no `generated-arm64` or
-`artifacts-arm64` directory is assumed to exist. Use a separate candidate tag
-until the final composed-source qualification closes:
+`artifacts-arm64` directory is assumed to exist. Build the `runtime` target with
+the [foundation build command](foundation.md#build-and-audit), using a separate
+candidate tag (for example `tensorfold-gb10-fork:candidate`) until the final
+composed-source qualification closes, then validate the Compose file:
 
 ```bash
-docker buildx build --platform "linux/$TF_BUILD_ARCH" --load --target runtime \
-  --build-context "foundation_pins=$TF_FOUNDATION_PINS" \
-  --build-context "foundation_artifacts=$TF_FOUNDATION_ARTIFACTS" \
-  --build-arg "BASE_IMAGE=$TF_BASE_IMAGE" \
-  --build-arg "PYTHON_SHA256=$TF_PYTHON_SHA256" \
-  --build-arg "SOURCE_REVISION=$TF_SOURCE_REVISION" \
-  --build-arg "MAX_JOBS=$TF_BUILD_JOBS" \
-  --tag tensorfold-gb10-fork:candidate --file deploy/gb10/Dockerfile .
 docker compose -f deploy/gb10/compose.yaml config --quiet
 ```
 
@@ -493,18 +484,7 @@ and its AMD64 counterpart use the model family's existing CUDA target. Hardware
 architecture is selected from the actual GPU when owned CUDA extensions build.
 
 For AMD64, repeat input preparation with `TF_BUILD_ARCH=amd64` on its native
-builder, then use the same Dockerfile:
-
-```bash
-docker buildx build --platform "linux/$TF_BUILD_ARCH" --load --target runtime \
-  --build-context "foundation_pins=$TF_FOUNDATION_PINS" \
-  --build-context "foundation_artifacts=$TF_FOUNDATION_ARTIFACTS" \
-  --build-arg "BASE_IMAGE=$TF_BASE_IMAGE" \
-  --build-arg "PYTHON_SHA256=$TF_PYTHON_SHA256" \
-  --build-arg "SOURCE_REVISION=$TF_SOURCE_REVISION" \
-  --build-arg "MAX_JOBS=$TF_BUILD_JOBS" \
-  --tag tensorfold-fork:amd64 --file deploy/gb10/Dockerfile .
-```
+builder, then run the same [foundation build command](foundation.md#build-and-audit).
 
 For a persistent service on a separate-VRAM AMD64 host, use the
 [discrete-GPU Compose profile](../discrete-gpu/README.md). Its context, slots
@@ -679,18 +659,13 @@ fixture repairs have [separate results](../../docs/gb10-nvfp4-validation.md#comp
 A clean full-suite rerun for the final composed source remains pending. The
 runtime service image does not need this test tool.
 
+Build the `verification` target with the [foundation build command](foundation.md#build-and-audit)
+(tag `tensorfold-fork:verification`), then run the selected tests:
+
 ```bash
-docker buildx build --platform "linux/$TF_BUILD_ARCH" --load --target verification \
-  --build-context "foundation_pins=$TF_FOUNDATION_PINS" \
-  --build-context "foundation_artifacts=$TF_FOUNDATION_ARTIFACTS" \
-  --build-arg "BASE_IMAGE=$TF_BASE_IMAGE" \
-  --build-arg "PYTHON_SHA256=$TF_PYTHON_SHA256" \
-  --build-arg "SOURCE_REVISION=$TF_SOURCE_REVISION" \
-  --build-arg "MAX_JOBS=$TF_BUILD_JOBS" \
-  --tag tensorfold-gb10-fork:verification --file deploy/gb10/Dockerfile .
 docker run --rm --network none --entrypoint python3 \
   -e NVIDIA_VISIBLE_DEVICES=void -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
-  tensorfold-gb10-fork:verification /opt/tensorfold-pins/foundation_guard.py run -- \
+  tensorfold-fork:verification /opt/tensorfold-pins/foundation_guard.py run -- \
   python3 -m pytest -o pythonpath=tests \
   tests/test_native_ssd.py tests/test_harness_tokenizer.py \
   tests/test_qwen4_exp_yarn.py -q
@@ -715,7 +690,7 @@ docker run --rm --network none --gpus all \
   -e MAX_JOBS="$TF_BUILD_JOBS" -e OMP_NUM_THREADS=1 \
   -e OPENBLAS_NUM_THREADS=1 \
   --entrypoint python3 \
-  tensorfold-gb10-fork:verification /opt/harness/cuda_entrypoint.py python3 -m pytest \
+  tensorfold-fork:verification /opt/harness/cuda_entrypoint.py python3 -m pytest \
   -o pythonpath=tests \
   tests/cuda/test_flashnext_yarn.py tests/cuda/test_flashnext_vision.py \
   tests/cuda/test_flashnext_forward.py tests/cuda/test_grammar_mask.py \
@@ -758,40 +733,8 @@ For an intentional refresh, use actual reports produced for that selection and
 the maintained [external-output generation workflow](foundation.md#refresh-selected-dependencies).
 The archived 2026-10-06 report can reproduce only its original profile/tooling;
 it is not an input to current schema3 generation. Owned sdist builds need a native
-report per architecture. The following command shape uses explicit new
-report/output paths:
-
-```bash
-# On an AMD64 host; the archive is the pins' downloaded interpreter.
-python3 deploy/gb10/resolve_dependencies.py --architecture amd64 \
-  --archive "$TF_FOUNDATION_ARTIFACTS/cpython-3.15.2+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
-  --constraints-manifest deploy/gb10/foundation-manifest-amd64.json \
-  --output new-reports/resolver-amd64.json
-python3 deploy/gb10/lock_dependencies.py --architecture amd64 \
-  --pins deploy/gb10/nightly-pins-amd64.json \
-  --report new-reports/resolver-amd64.json --output-directory new-generated/amd64
-
-# On an ARM64 host with the ARM64 archive. The constraints input is the ARM64
-# foundation-manifest.json with the intentionally refreshed distributions removed
-# (see foundation-refresh-20261201.md).
-python3 deploy/gb10/resolve_dependencies.py --architecture arm64 \
-  --archive "$TF_FOUNDATION_ARTIFACTS/cpython-3.15.2+20261110-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz" \
-  --constraints-manifest "$TF_ARM64_CONSTRAINTS" \
-  --output new-reports/resolver-arm64.json
-python3 deploy/gb10/lock_dependencies.py --architecture arm64 \
-  --pins deploy/gb10/nightly-pins.json \
-  --report new-reports/resolver-arm64.json --output-directory new-generated/arm64
-```
-
-The generator checks wheel architecture/ABI, Python versions, approved origins,
-nightly hashes and the full target dependency closure, including transitive
-extras. A cross report requires explicit declaration and retains its actual
-resolver architecture; kernel-dependent markers require native resolution.
-The new report must preserve the relevant genuine pip metadata and its original
-byte hash. Dependency selection/provenance does not replace native
-image installation, payload hash verification or CUDA/model checks.
-Update the image/cache identifiers with the pins and rerun CPU, GPU and model
-gates. Do not hand-edit generated requirement locks.
+report per architecture. The per-architecture command shape is in
+[Refresh selected dependencies](foundation.md#refresh-selected-dependencies).
 
 ## Deployment upkeep
 
@@ -811,7 +754,8 @@ directory; the verification stage makes its public project files readable to
 unprivileged test workers. No model or kernel cache belongs in a source checkout.
 
 For the GB10 profile, set `HF_CACHE`, `KERNEL_CACHE`, and `TENSORFOLD_IMAGE` for
-the selected paths and built image, then use:
+the selected paths and built image (its health check allows 15 minutes for initial
+compilation and loading), then use:
 
 ```bash
 docker compose -f deploy/gb10/compose.yaml config --quiet

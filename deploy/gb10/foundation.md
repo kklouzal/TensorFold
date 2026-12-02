@@ -5,7 +5,8 @@ the selected genuine official nightly wheels. The selected base is CUDA 13.4.3
 cuDNN development. ARM64 selects Torch 2.17.0.dev20261201, TorchVision
 0.30.0.dev20261201 and Triton 3.9.0+gitb7ddcf86 (the 2026-11-27 republished wheel;
 see the [2026-12-01 ARM64 refresh](foundation-refresh-20261201.md)); AMD64 still
-selects Torch/TorchVision 20261111. Both use protected pip 26.3, with distinct
+selects Torch/TorchVision 20261111 and the same Triton version's pre-republish
+wheel hash. Both use protected pip 26.3, with distinct
 architecture-specific whole-wheel hashes and explicit resolver metadata. The
 [refresh ledger](foundation-refresh-20261111.md) records the AMD64 and earlier
 ARM64 resolver, build and qualification status; the ARM64 re-lock's status is in
@@ -15,14 +16,11 @@ The declared native additions select cuSPARSELt 0.10.0.12-1 and NVSHMEM 3.8.0-1
 as latest compatible candidates outside the original base package inventory.
 Their documented/source ABI admission and the upstream Python distribution
 metadata remain separate from actual native/provider/model qualification.
-The GB10 runtime `e0bdd6b4` / source UID `1c166686` (built from the earlier
-CPython 3.12 Torch 20261111 ARM64 selection) passed installed CPU and
-selected AEON 26B/DFlash functional/media/cancellation/full 262,144-token context gates.
-It is deployed as `0aa83b4b` on port 8888 with profile/gold/cache reuse verified and
-replaced `7ea` retained stopped. The user explicitly deferred comparative P3;
-no gain/equivalence is claimed. AMD64 native, other models and NVSHMEM distributed
-execution remain outside these selected-profile passes. Exact hashes and
-deployment receipts are in the ledger.
+The deployed GB10 runtime `e0bdd6b4` was built from the earlier CPython 3.12
+Torch 20261111 ARM64 selection, not from these inputs; its status is maintained in
+the [GB10 deployment guide](README.md), and exact hashes and deployment receipts
+are in the ledger. The cu134 wheel tag identifies a CUDA minor line; actual
+compiler and loaded-provider evidence establishes the selected toolkit patch.
 
 The base supplies the CUDA
 headers, compiler, tools, cuDNN and NCCL. The selected nightly Torch/Triton and
@@ -151,16 +149,28 @@ file wheel reports are refused. Run both tools with Python 3.12+ and
 `packaging` installed:
 
 ```bash
+# On an AMD64 host; the archive is the pins' downloaded interpreter.
 python3 deploy/gb10/resolve_dependencies.py --architecture amd64 \
   --archive "$TF_FOUNDATION_ARTIFACTS/cpython-3.15.2+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
   --constraints-manifest deploy/gb10/foundation-manifest-amd64.json \
-  --output generated-amd64/resolver.json
+  --output new-reports/resolver-amd64.json
 python3 deploy/gb10/lock_dependencies.py --architecture amd64 \
-  --report generated-amd64/resolver.json --output-directory generated-amd64
+  --pins deploy/gb10/nightly-pins-amd64.json \
+  --report new-reports/resolver-amd64.json --output-directory new-generated/amd64
+
+# On an ARM64 host with the ARM64 archive. The constraints input is the ARM64
+# foundation-manifest.json with the intentionally refreshed distributions removed
+# (see foundation-refresh-20261201.md).
+python3 deploy/gb10/resolve_dependencies.py --architecture arm64 \
+  --archive "$TF_FOUNDATION_ARTIFACTS/cpython-3.15.2+20261110-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz" \
+  --constraints-manifest "$TF_ARM64_CONSTRAINTS" \
+  --output new-reports/resolver-arm64.json
+python3 deploy/gb10/lock_dependencies.py --architecture arm64 \
+  --pins deploy/gb10/nightly-pins.json \
+  --report new-reports/resolver-arm64.json --output-directory new-generated/arm64
 ```
 
-Use `--architecture arm64` with its ARM64 pins and archive on an ARM64 host. The
-generator still accepts a declared `--cross-report` for wheel-only selections,
+The generator still accepts a declared `--cross-report` for wheel-only selections,
 but pip's cross-platform mode cannot select the owned sdists, so the current
 selection needs native reports. The outputs are separate foundation, runtime,
 test and build locks, exact protected constraints and a provenance manifest. Do
@@ -169,6 +179,16 @@ every relationship between pins, manifest and all locks before publishing the
 native selection. Earlier schema1 data is archived byte-for-byte under [history/20261006](history/20261006/README.md); it is
 evidence and a test oracle, not a deployment fallback.
 A cross-architecture resolver report does not qualify native execution.
+
+The generator checks wheel architecture/ABI, Python versions, approved origins,
+nightly hashes and the full target dependency closure, including transitive
+extras. A cross report requires explicit declaration and retains its actual
+resolver architecture; kernel-dependent markers require native resolution.
+The new report must preserve the relevant genuine pip metadata and its original
+byte hash. Dependency selection/provenance does not replace native
+image installation, payload hash verification or CUDA/model checks.
+Update the image/cache identifiers with the pins and rerun CPU, GPU and model
+gates.
 
 ### First ARM64 generation after the CPython 3.15 port
 
@@ -245,8 +265,9 @@ or invented hash cannot qualify it.
 
 After the preparation block, keep the exported variables in the same shell.
 Both input directories are explicit Docker named contexts; they contain no
-model weights or private source checkout. This example builds the verification
-target; use `--target runtime` and your own tag for serving:
+model weights or private source checkout. This is the maintained build command
+for every Dockerfile target and architecture; other guides link here rather than
+repeating it. This example builds the verification target:
 
 ```bash
 docker buildx build --platform "linux/$TF_BUILD_ARCH" --load --target verification \
@@ -258,6 +279,12 @@ docker buildx build --platform "linux/$TF_BUILD_ARCH" --load --target verificati
   --build-arg "MAX_JOBS=$TF_BUILD_JOBS" \
   --tag tensorfold-fork:verification --file deploy/gb10/Dockerfile .
 ```
+
+For a serving image use `--target runtime` with your own tag: the
+[discrete-GPU profile](../discrete-gpu/README.md) expects `tensorfold-fork:local`, and
+GB10 uses a separate candidate tag until its composed-source qualification
+closes. Set `TF_BUILD_ARCH` (`arm64` or `amd64`) during input preparation on a
+native builder of that architecture.
 
 The optional `compose.build.yaml` overlay supports either maintained service
 profile. Set `TF_FOUNDATION_PINS`, `TF_FOUNDATION_ARTIFACTS`, `TF_PYTHON_SHA256`
