@@ -439,7 +439,7 @@ class MutableLane(unittest.TestCase):
                 for sk in range(1, 9):
                     for nt in ((16, 32, 64) if bits == 4 else (32,)):
                         admit(128, 512, 1024, group, nt, sk, bits)
-        # Preserve legal explicit policies above split_k's usual largest8.
+        # Preserve legal explicit policies above split_k's usual largest 8.
         admit(16, 64, 128, 64, 64, 9, 4)
         admit(16, 32, 128, 64, 32, 17, 4)
 

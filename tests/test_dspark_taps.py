@@ -185,15 +185,6 @@ def test_accepted_prefix_access_and_cache_version_identity_do_not_expose_rejecte
     batch.release()
 
 
-def test_cpu_capture_cannot_claim_a_cuda_graph_plan():
-    owner = TapWorkspace(config(before=(2,)), 1, "cpu")
-    capture = owner.begin(1)
-    capture.before_layer(2, torch.zeros(1, 1024, dtype=torch.float16))
-    with pytest.raises(ValueError, match="actual CUDA capture"):
-        capture.finish_capture(NS(replay=lambda: None))
-    capture.abort()
-
-
 def test_target_numeric_failure_or_storage_invalidation_never_blocks_lease_cleanup():
     owner, target = TapWorkspace(config(), 3, "cpu"), state(7)
     batch = captured(owner, 3, [(target, 0, 3)])

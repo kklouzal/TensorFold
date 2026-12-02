@@ -32,7 +32,7 @@ def metadata(value):
     if value is not None and (not isinstance(value, dict) or len(value) > 16 or not all(
             isinstance(k, str) and len(k) <= 64 and isinstance(v, str) and len(v) <= 512
             for k, v in value.items())):
-        raise RequestError("metadata must be null or at most16 string pairs (keys64, values512 characters)")
+        raise RequestError("metadata must be null or at most 16 string pairs (keys 64, values 512 characters)")
     return value
 
 
@@ -49,14 +49,14 @@ def pagination(path):
     try:
         limit = int(query.get("limit", ["20"])[0])
     except ValueError:
-        raise RequestError("limit must be an integer from1 to100") from None
+        raise RequestError("limit must be an integer from 1 to 100") from None
     return {"after": query.get("after", [None])[0], "limit": limit, "order": query.get("order", ["desc"])[0]}
 
 
 def _body(handler, store):
     try:
         value = _client_json(read_body(handler, limit=store.limits.max_operation_bytes) or b"{}")
-    except (ValueError, UnicodeDecodeError, RecursionError):
+    except (ValueError, RecursionError):     # UnicodeDecodeError is a ValueError
         raise RequestError("the request body is not a JSON object") from None
     if not isinstance(value, dict):
         raise RequestError("the request body must be a JSON object")

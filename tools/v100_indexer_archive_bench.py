@@ -8,7 +8,7 @@ TTFT and end-to-end timing are reported independently, including regressions.
 
 Default two repetition blocks give twelve timed requests/phase. Four distinct
 one-token fillers precede each block, outside timing. Every measured body must
-complete512 tokens; cold requires cached0, its immediate warm repeat cached127.
+complete 512 tokens; cold requires cached0, its immediate warm repeat cached127.
 Same-condition IDs/messages/finish must match within and across all three arms.
 Cold-vs-warm identity is separately visible, never assumed or hidden.
 

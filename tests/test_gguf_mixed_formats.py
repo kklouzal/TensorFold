@@ -50,13 +50,11 @@ def test_new_formats_are_inventoried_and_bounded_before_decode(kind, wire, tmp_p
         decode_rows(tensor, raw[:, :-1])
     with pytest.raises(ValueError, match="exact packed row bytes"):
         decode_rows(tensor, raw.astype(np.int8))
-    with pytest.raises(ValueError, match="complete"):
-        tensor.column_span(16, 80)
     with pytest.raises(ValueError, match="staging budget"):
         tensor.read_rows(None, 0, 8, max_bytes=raw.nbytes - 1)
     with pytest.raises(ValueError, match="outside"):
         tensor.row_span(7, 2)
-    # All source blocks are read unchanged, including a tensor beyond4GiB.
+    # All source blocks are read unchanged, including a tensor beyond 4GiB.
     large = PackedTensor("large", (2**32 + 9, bits.shape[1]), kind, path, 2**32 + 32,
                          (2**32 + 9) * raw.shape[1])
     assert large.row_span(2**32, 3) == (2**32 + 32 + 2**32 * raw.shape[1], 3 * raw.shape[1])

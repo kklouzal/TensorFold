@@ -43,9 +43,9 @@ def checkpoint(path):
 
 def test_raw_codes_scales_and_six_fp32_globals_match_authority_and_aligned_pool(tmp_path):
     _, infos = checkpoint(tmp_path)
-    # Per projection: one half-byte code and one E4M3 scale per16 weights,
+    # Per projection: one half-byte code and one E4M3 scale per 16 weights,
     # plus two FP32 calibration values. Six independent aligned scalar fields
-    # in the cache occupy64 bytes; raw scalar authority occupies24.
+    # in the cache occupy 64 bytes; raw scalar authority occupies 24.
     matrix = 128 * 64
     payload = 3 * (matrix // 2 + matrix // 16) + 24
     entry = 3 * (matrix // 2 + matrix // 16) + 64
@@ -134,7 +134,7 @@ def test_allocator_bound_and_old_live_pool_are_charged_at_transaction_peak(tmp_p
     # Independent small allocator oracle: the fifth cell crosses64KiB.
     rounded = lambda size: ((size + 65535) // 65536) * 65536
     result = pool(plan, native + 65536 + 17, old=plan.entry_bytes, allocator=rounded)
-    assert result["slots"] == 4  # four13888-byte cells fit one64KiB block; five do not
+    assert result["slots"] == 4  # four 13888-byte cells fit one 64KiB block; five do not
     assert result["requested_pool_bytes"] == 55552
     assert result["new_allocation_bound_bytes"] == 65536
     assert result["transaction_free_after_reservations_bytes"] == 17
@@ -174,7 +174,7 @@ def test_full_heretic_geometry_is_not_a_gpu_residency_estimate(tmp_path, monkeyp
     cfg.update(hidden_size=2048, moe_intermediate_size=512, num_hidden_layers=40, num_experts=256)
     monkeypatch.setattr(ram, "config", lambda path: cfg)
     monkeypatch.setattr(ram, "headers", lambda path, **kwargs: infos)
-    # Header validator separately has a real124k-field gate; this oracle isolates
+    # Header validator separately has a real 124k-field gate; this oracle isolates
     # full-model arithmetic without creating payload or relying on that helper.
     monkeypatch.setattr(ram, "bank_bases_a4", lambda entries, text: tuple(f"model.layers.{i}.mlp" for i in range(40)))
     plan = ram.layout(tmp_path, "auto")
@@ -231,7 +231,7 @@ def runtime_text():
 def test_single_runtime_keeps_all_prefix_states_and_every_retained_moe_shape():
     plan = ram.runtime_geometry(runtime_text(), streams=1, keep=4, max_rows=3, prompt_rows=512)
     small = plan.components(1024)
-    # Recurrent matrix2*8*4*F32 + two convolution rows of24 BF16 =352B.
+    # Recurrent matrix2*8*4*F32 + two convolution rows of 24 BF16 =352B.
     # Four kept prefixes + current + commit =six independently retained states.
     assert small["future_snapshot_bytes"] == 6 * 352
     # One layer's K and V map separately: each short tensor occupies one 2 MiB granule, no growth copy.
@@ -269,7 +269,7 @@ def test_parallel_runtime_reserves_each_private_and_kept_arena_mapping():
     assert small["future_kv_bytes"] == 4 * 2 * (2 << 20)
     assert small["future_snapshot_bytes"] == (2 * 4 + 3 + 2) * 352 + (3 + 1) * 2 * (2 << 20)
     assert large["future_snapshot_bytes"] == small["future_snapshot_bytes"]
-    # Calibration retains16,32,64-row decode buckets even for3-row requests.
+    # Calibration retains 16,32,64-row decode buckets even for 3-row requests.
     assert small["future_target_workspace_bytes"] == 28298752 + 221308 + 1222452 + 458752 + 69632
     assert plan.geometry.bytes_at(4096) == sum(large.values())
     assert large["future_kv_bytes"] + large["future_snapshot_bytes"] == 8 * 2 * (2 << 20) + 13 * 352

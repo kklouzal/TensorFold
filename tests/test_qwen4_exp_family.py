@@ -8,8 +8,8 @@ import pytest
 
 mx = pytest.importorskip("mlx.core")
 
-from tensorfold.families.qwen4_exp import model as q4  # noqa: E402
-from tensorfold.families.qwen4_exp.ngram_hash import _nth_prime_after  # noqa: E402
+from tensorfold.families.qwen4_exp import model as q4
+from tensorfold.families.qwen4_exp.ngram_hash import _nth_prime_after
 
 TEXT = {
     "hidden_size": 64, "num_hidden_layers": 4, "vocab_size": 97, "rms_norm_eps": 1e-6,
@@ -155,7 +155,7 @@ def test_lane_engine_resumes_from_a_grid_checkpoint_bit_identically():
     prompt = [int(t) for t in np.random.default_rng(3).integers(6, 97, size=18)]
 
     def engine_on(grid: int = 4) -> LaneEngine:
-        engine = LaneEngine(model, retain_finished_caches=True)
+        engine = LaneEngine(model)
         engine.prefill_plan = PrefillPlan(grid)       # the 2,048 grid, scaled to the tiny prompt
         assert engine.family
         return engine
@@ -169,7 +169,7 @@ def test_lane_engine_resumes_from_a_grid_checkpoint_bit_identically():
 
     whole_engine = engine_on()
     whole = run(whole_engine, "s", prompt, 12)
-    assert len(whole.emitted) == 12 and "s" not in whole_engine.finished_caches      # decoded states not kept
+    assert len(whole.emitted) == 12
     split = run(engine_on(), "c", prompt, 12, checkpoints_at=(9,))
     tokens, cache = split.history_checkpoints[0]
     assert split.emitted == whole.emitted and tokens == prompt[:8]                    # the checkpoint moves to the grid

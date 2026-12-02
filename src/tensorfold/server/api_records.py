@@ -136,7 +136,7 @@ class ApiRecordStore:
             record, before = self._files.open_descriptor(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
                                                           max_bytes=limits.max_database_bytes)
             if before.st_uid != os.geteuid() or before.st_mode & 0o077:
-                raise ValueError("API record database must be private to the service (chmod600)")
+                raise ValueError("API record database must be private to the service (chmod 600)")
             # A second process/store cannot reinterpret an in-flight mutation.
             # SQLite's own transactions still govern crash-atomic publication.
             fcntl.flock(record.owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -482,7 +482,7 @@ class ApiRecordStore:
 
     def _page(self, principal, kind, identifier, *, after, limit, order):
         if type(limit) is not int or not 1 <= limit <= 100 or order not in {"asc", "desc"}:
-            raise RequestError("item pagination requires limit1..100 and order asc or desc")
+            raise RequestError("item pagination requires limit 1..100 and order asc or desc")
         args = [principal, kind, identifier]
         boundary = ""
         if after is not None:

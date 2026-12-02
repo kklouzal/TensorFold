@@ -189,13 +189,6 @@ def test_dense_owned_blocks_validate_full_scale_metadata(tmp_path):
         dw._dense_fp8_arrays(ck, name, codes.shape, slice(0, 32), None)
 
 
-def test_greedy_accept():
-    from tensorfold.families.deepseek_v4.cuda.dspark_head import greedy_accept
-    drafts = torch.tensor([[1, 2, 3, 4, 5], [1, 9, 3, 4, 5], [7, 2, 3, 4, 5]])
-    target = torch.tensor([[1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6]])
-    assert greedy_accept(drafts, target).tolist() == [5, 1, 0]
-
-
 def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
     from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
 

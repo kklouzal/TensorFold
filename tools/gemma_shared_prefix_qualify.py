@@ -460,7 +460,7 @@ def run_raw(client, spec, cases):
     branch = client.generate("raw-B", "/v1/completions", {**controls, "prompt": b})
     json_ok(branch)
     require(branch["prompt"] == 12000, "B prompt usage differs from exact raw IDs")
-    client.feature(branch["cached"] == 4000, "B did not reuse exact4000 prefix")
+    client.feature(branch["cached"] == 4000, "B did not reuse exact 4000 prefix")
     repeat = client.generate("raw-A-repeat", "/v1/completions", {**controls, "prompt": a})
     same(first, repeat)
     json_ok(repeat)
@@ -562,7 +562,7 @@ def run_retention(client, spec, cases):
     for scenario in ("six", "ten"):
         case = cases[scenario]
         source = {**controls, "messages": case["long"]}
-        require(len(client.tokens(scenario + "-40K-authority", source)) == 40000, "original40K token alignment failed")
+        require(len(client.tokens(scenario + "-40K-authority", source)) == 40000, "original 40K token alignment failed")
         first = client.generate(scenario + "-long", "/v1/chat/completions", source)
         json_ok(first)
         for index, messages in enumerate(case["short"]):

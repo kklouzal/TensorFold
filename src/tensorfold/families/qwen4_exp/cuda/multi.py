@@ -136,7 +136,7 @@ class MultiDecoder:
                     or type(slots) is not int or not 0 < slots <= MAX_BATCH_STATES
                     or type(depth) is not int or not 0 <= depth < MAX_BATCH_WINDOW
                     or not any(layer.linear for layer in w.layers)):
-                raise ValueError('value8 capture requires resident Half H2/HV6 native exact GDN with at most32States/five-row windows')
+                raise ValueError('value8 capture requires resident Half H2/HV6 native exact GDN with at most 32 States/five-row windows')
         self.gdn_value8_prepared = gdn_value8_prepared
         self.gdn_value8_workspace = None
         budget = (multi_graphs.budget_bytes() if graphs or hc_graphs else 0) if graph_budget is ... else graph_budget
@@ -787,7 +787,7 @@ class MultiDecoder:
             if self.graphs is not None:
                 self.graphs.invalidate_state(st)
             st.resize(size)
-        except BaseException as error:  # noqa: BLE001 - charge attached storage even after interrupted replacement
+        except BaseException as error:  # charge attached storage even after interrupted replacement
             primary = error
             raise
         finally:
@@ -854,7 +854,7 @@ class MultiDecoder:
         try:
             self.free.append(st)
             self.failed_slots.remove(st)
-        except BaseException as primary:  # noqa: BLE001 - undo partial publication before a later retry
+        except BaseException as primary:  # undo partial publication before a later retry
             try:
                 self._quarantine(st)
             except BaseException as cleanup:  # noqa: BLE001 - preserve publication and ownership-repair failures
@@ -1537,7 +1537,7 @@ class MultiDecoder:
                 self._remember(list(s.prompt[:s.cached]), st, resume["state"], resume["tail"])
             mark_error_state_retired(error)
             raise
-        except BaseException as primary:  # noqa: BLE001 - recover the popped slot even after interrupted growth
+        except BaseException as primary:  # recover the popped slot even after interrupted growth
             try:
                 self._quarantine(st)
                 self._retire_failed_slot(st)
@@ -2948,7 +2948,7 @@ class MultiDecoder:
                 getattr(s.st, "indexer_history_owner", None) is not None for s, _, _ in todo)):
             settle_commits()
         if (handoff is not None and self._proposal_limit() == self.depth
-                and all(count == self.depth for count in room.values()) and handoff.try_draft(streams, new)):
+                and all(count == self.depth for count in room.values()) and handoff.try_draft(streams)):
             return
 
         for s, _, _ in streams:
@@ -3351,13 +3351,14 @@ class MultiDecoder:
                         continue
                 self._shrink(s.st)
                 self.free.append(s.st)
-            except BaseException as error:  # noqa: BLE001 - retire owned storage even on cancellation
-                errors.append(error)
+            except BaseException as failure:  # noqa: BLE001 - retire owned storage even on cancellation
+                # Never rebind ``error``: later retained streams still need the owning outcome.
+                errors.append(failure)
         for st in prior:
             try:
                 self._retire_failed_slot(st)
-            except BaseException as error:  # noqa: BLE001 - retire owned storage even on cancellation
-                errors.append(error)
+            except BaseException as failure:  # noqa: BLE001 - retire owned storage even on cancellation
+                errors.append(failure)
         raise_failures(None, errors)
         return live
 

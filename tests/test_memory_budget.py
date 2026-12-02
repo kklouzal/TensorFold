@@ -15,10 +15,7 @@ from tensorfold.server.memory_budget import (
     CacheMemory,
     cache_nbytes,
     configure_mlx,
-    fits,
-    largest_context,
     memory_limit_bytes,
-    needed_bytes,
 )
 from tests.cli_server_fixture import prepared_tokenizer
 from tests.mlx_host_protocol_fakes import cli_protocol
@@ -238,28 +235,6 @@ def test_sparse_indexer_price_is_steady_not_inflated_by_a_short_request():
     assert short.bytes_per_token == steady
     assert short.bytes_per_token == probe.bytes_per_token
     assert full.bytes_per_token == steady             # a full cache prices the same before and after the fix
-
-
-def test_admission_reserves_reply_work_and_checkpoint_copies():
-    profile = CacheMemory(100, 2, 16)
-    projected = needed_bytes(profile, 65, resident_bytes=1000, working_bytes=100,
-                             cache_copies=2, reserve_tokens=32)
-    assert projected == 1000 + 100 + 2 * (100 + 112 * 2)
-    assert fits(profile, 65, budget_bytes=projected, resident_bytes=1000, working_bytes=100,
-                cache_copies=2, reserve_tokens=32)
-    assert not fits(profile, 65, budget_bytes=projected - 1, resident_bytes=1000, working_bytes=100,
-                    cache_copies=2, reserve_tokens=32)
-
-
-def test_refusal_names_a_context_that_fits_and_leaves_reply_room():
-    profile = CacheMemory(100, 2, 16)
-    options = dict(budget_bytes=1500, resident_bytes=1000, working_bytes=100, reserve_tokens=32)
-    largest = largest_context(profile, 256, **options)
-    assert largest == 112
-    assert fits(profile, largest, **options)
-    assert not fits(profile, largest + 1, **options)
-    assert largest_context(profile, 96, **options) == 64
-    assert largest_context(profile, 256, budget_bytes=999, resident_bytes=1000) == 0
 
 
 def test_a_non_kv_entry_such_as_a_draft_slot_counts_as_fixed_memory():

@@ -13,7 +13,7 @@ from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
 from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine  # noqa: E402
 from tensorfold.families.qwen4_exp.cuda.reader import _Reader  # noqa: E402
 from test_flashnext_tp import _checkpoint, _save  # noqa: E402
-from test_host_experts import inputs  # noqa: E402
+from tests.cuda.test_host_experts import inputs  # noqa: E402
 
 
 @pytest.mark.parametrize("ids,shared", [([2, 0], False), ([1, 2], True)])

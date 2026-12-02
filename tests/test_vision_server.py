@@ -14,7 +14,7 @@ import pytest
 
 from tensorfold.cuda.server import App
 from tensorfold.cuda.streams import PrefixCache
-from tensorfold.engine.family_prefill import FamilyPrefill
+from tensorfold.engine.family_prefill import FamilyPrefill, drain
 from tensorfold.engine.lane_engine import LaneStream
 from tensorfold.engine.prefill_plan import PrefillPlan
 from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
@@ -334,7 +334,7 @@ class Checkpoints:
 
 def scheduler_fixture(memory=None):
     calls, checkpoints = [], Checkpoints()
-    engine = NS(prefill_guard=None, finished_caches={}, streams=[], prompt_chunks=PrefillPlan(2).chunks)
+    engine = NS(prefill_guard=None, streams=[], prompt_chunks=PrefillPlan(2).chunks)
     engine.model = NS(vision=NS(estimate_workspace_bytes=lambda prepared: 4096))
 
     def add_stream(stream, **kwargs):
@@ -359,9 +359,8 @@ def test_scheduler_image_jobs_bypass_checkpoint_reads_and_writes():
         job = ChatJob(str(index), [1, 2, 3, 4], 2, 0, history_len=2, shared_prefix_lens=(2,), vision=object())
         scheduler._start_job(job)
         stream, options = calls[-1]
-        assert job.error is None and stream.prompt_data is job.vision and not stream.retain
+        assert job.error is None and stream.prompt_data is job.vision
         assert options == dict(cache=None, cached_tokens=0, checkpoints_at=[])
-        scheduler.engine.finished_caches[job.job_id] = ([1, 2, 3, 4, 5], [object()])
         scheduler._retire(job)
         assert job.done.is_set() and job.cached_tokens == 0
     assert not checkpoints.calls
@@ -372,12 +371,22 @@ def test_scheduler_text_jobs_keep_checkpoint_reuse_and_storage():
     job = ChatJob("text", [1, 2, 3, 4], 2, 0, history_len=2, shared_prefix_lens=(2,))
     scheduler._start_job(job)
     stream, options = calls[-1]
-    assert job.error is None and stream.prompt_data is None and stream.retain
+    assert job.error is None and stream.prompt_data is None
     assert options["cache"] is checkpoints.cache and job.cached_tokens == 2
     assert checkpoints.calls == ["disk", "peek", "peek", "match", "insert"]     # at its admission, then its start
-    scheduler.engine.finished_caches[job.job_id] = ([1, 2, 3, 4, 5], [object()])
     scheduler._retire(job)
-    assert checkpoints.calls[-1] == "insert" and checkpoints.calls.count("insert") == 2
+    assert checkpoints.calls.count("insert") == 1                 # a decoded reply's state is not stored
+
+
+def test_scheduler_counts_a_preempted_job_as_replayed_not_completed():
+    scheduler, _, _ = scheduler_fixture()
+    for name, preempted in (("preempted", True), ("finished", False)):
+        job = ChatJob(name, [1, 2, 3, 4], 2, 0, history_len=2, shared_prefix_lens=(2,), background=preempted)
+        scheduler._start_job(job)
+        job.preempted = preempted
+        scheduler._retire(job)
+        assert job.done.is_set()
+    assert scheduler.completed == 1
 
 
 def test_scheduler_admits_image_memory_before_starting_prefill():
@@ -447,11 +456,16 @@ def family_prefill_fixture():
     return Engine(), calls
 
 
+def prefill(engine, stream, **kwargs):
+    """Run one stream's whole prefill steps, as the scheduler does between rounds."""
+    return drain(engine._family_prefill_steps(stream, **kwargs))
+
+
 def test_family_prefill_encodes_once_and_passes_each_image_chunk(numpy_mlx):
     engine, calls = family_prefill_fixture()
     prepared = object()
-    stream = LaneStream("image", [1, 2, 3, 4, 5], 2, prompt_data=prepared, retain=False)
-    engine._family_prefill(stream, cache=None, cached_tokens=0, checkpoints_at=[2, 4])
+    stream = LaneStream("image", [1, 2, 3, 4, 5], 2, prompt_data=prepared)
+    prefill(engine, stream, cache=None, cached_tokens=0, checkpoints_at=[2, 4])
     assert [call[0] for call in calls] == ["encode", "vision", "vision", "vision"]
     assert all(call[1] is calls[0][1] for call in calls[1:])
     assert [(call[2], call[3]) for call in calls[1:]] == [(0, 2), (2, 4), (4, 5)]
@@ -464,23 +478,23 @@ def test_an_image_prompt_skips_the_message_cuts_a_text_prompt_keeps(numpy_mlx):
     engine.prompt_chunks = engine.prefill_plan.chunks
     prompt = [7, 1, 2, 7, 3, 4]
     assert engine.prompt_chunks(prompt).between(0, 6) == [(0, 3), (3, 6)]     # text: cut at the second message
-    engine._family_prefill(LaneStream("image", prompt, 2, prompt_data=object(), retain=False),
-                           cache=None, cached_tokens=0, checkpoints_at=[3])
+    prefill(engine, LaneStream("image", prompt, 2, prompt_data=object()),
+            cache=None, cached_tokens=0, checkpoints_at=[3])
     assert [(call[2], call[3]) for call in calls if call[0] == "vision"] == [(0, 4), (4, 6)]      # image: the grid
 
 
 def test_family_prefill_refuses_any_cached_image_state(numpy_mlx):
     engine, calls = family_prefill_fixture()
     with pytest.raises(ValueError, match="fresh cache"):
-        engine._family_prefill(LaneStream("image", [1, 2, 3, 4], 2, prompt_data=object()),
-                               cache=engine.model.make_cache(), cached_tokens=2, checkpoints_at=[])
+        prefill(engine, LaneStream("image", [1, 2, 3, 4], 2, prompt_data=object()),
+                cache=engine.model.make_cache(), cached_tokens=2, checkpoints_at=[])
     assert not calls
 
 
 def test_family_prefill_text_retains_checkpoint_path(numpy_mlx):
     engine, calls = family_prefill_fixture()
     stream = LaneStream("text", [1, 2, 3, 4, 5], 2)
-    engine._family_prefill(stream, cache=None, cached_tokens=0, checkpoints_at=[2])
+    prefill(engine, stream, cache=None, cached_tokens=0, checkpoints_at=[2])
     assert [call[0] for call in calls] == ["text", "text", "text"]
     assert [len(tokens) for tokens, cache in stream.history_checkpoints] == [2]
 
@@ -495,9 +509,9 @@ def test_failed_image_prefill_does_not_keep_partial_checkpoint(numpy_mlx):
         return original(tokens, cache, prepared, begin, end)
 
     engine.model.prefill_vision = fail_second
-    stream = LaneStream("image", [1, 2, 3, 4, 5], 2, prompt_data=object(), retain=False)
+    stream = LaneStream("image", [1, 2, 3, 4, 5], 2, prompt_data=object())
     with pytest.raises(RuntimeError, match="interrupted"):
-        engine._family_prefill(stream, cache=None, cached_tokens=0, checkpoints_at=[2])
+        prefill(engine, stream, cache=None, cached_tokens=0, checkpoints_at=[2])
     assert stream.history_checkpoints == [] and len(calls) == 2
 
 
@@ -537,12 +551,12 @@ def test_image_preparation_is_bounded_and_refuses_with_capacity_errors(monkeypat
 
 
 def test_request_log_redacts_every_image_part():
-    from tensorfold.server.http import redact_images
+    from tensorfold.server.http import redact_media
 
     body = {"model": "m", "messages": [{"role": "user", "content": [
         {"type": "text", "text": "what is this"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "detail": "low"}}]}]}
-    logged = redact_images(body)
+    logged = redact_media(body)
     assert logged["messages"][0]["content"][1] == {"type": "image_url", "image_url": {"url": "<redacted>"}}
     assert logged["messages"][0]["content"][0] == body["messages"][0]["content"][0] and logged["model"] == "m"
     assert body["messages"][0]["content"][1]["image_url"]["url"].startswith("data:")    # the request is untouched

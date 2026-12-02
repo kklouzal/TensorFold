@@ -81,14 +81,14 @@ def load_plan(path):
     if plan["kind"] == "screen":
         if (set(policies) != set(POLICIES) or plan["tokens"] != 64 or len(blocks) != 1
                 or blocks[0]["seed"] != 7 or blocks[0]["order"] != policies + list(reversed(policies))):
-            raise ValueError("screen requires all12 policies,64 tokens,seed7 and the declared order plus reverse")
+            raise ValueError("screen requires all 12 policies,64 tokens,seed7 and the declared order plus reverse")
     elif plan["kind"] == "holdout":
         other = [p for p in policies if p != BASELINE]
         if (len(other) != 1 or plan["tokens"] != 256 or [b["seed"] for b in blocks] != [13, 31, 47, 83, 101, 127]
                 or [b["order"] for b in blocks] not in (
                     [[BASELINE, other[0], other[0], BASELINE], [other[0], BASELINE, BASELINE, other[0]]] * 3,
                     [[other[0], BASELINE, BASELINE, other[0]], [BASELINE, other[0], other[0], BASELINE]] * 3)):
-            raise ValueError("holdout requires256 tokens and six seeded alternating ABBA/BAAB blocks")
+            raise ValueError("holdout requires 256 tokens and six seeded alternating ABBA/BAAB blocks")
     else:
         raise ValueError("kind must be screen or holdout")
     identity = plan["artifact_id"]

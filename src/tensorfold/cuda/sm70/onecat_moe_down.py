@@ -36,7 +36,7 @@ def layout(rows, first, *, ggml_type, column_offset, row_bytes, method):
     if type(rows) is not int or not 1 <= rows <= 32:
         raise ValueError("down component requires R1..32")
     if type(first) is not int or first not in (0, 256):
-        raise ValueError("owned E256 first0|256 required")
+        raise ValueError("owned E256 first 0|256 required")
     if type(ggml_type) is not int or ggml_type != 20:
         raise ValueError("IQ4_NL only; Q2_0 remains incumbent")
     if (

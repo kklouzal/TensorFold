@@ -342,7 +342,10 @@ def test_native_template_preserves_malformed_replayed_arguments(template, argume
     assert '_invalid_arguments:' in rendered
     assert 'Invalid arguments; retry.' in rendered and 'Try again.' in rendered
     # Native parsing recovers the original failed value instead of silently replacing it with {}.
-    from tensorfold.server.gemma_values import gemma_envelopes, gemma_json
-    payload = gemma_envelopes(rendered)[0][2]
+    from tensorfold.markup_lex import markup_regions
+    from tensorfold.server.gemma_values import GEMMA_OPEN, gemma_json
+    call = next(region for region in markup_regions(rendered, finished=True)
+                if region.kind == 'call' and region.opener == GEMMA_OPEN and region.complete)
+    payload = rendered[call.payload_start:call.payload_end].strip()
     assert json.loads(gemma_json(payload[payload.index('{'):])) == {'_invalid_arguments': arguments}
     assert messages == original

@@ -10,7 +10,6 @@ import torch
 import triton
 import triton.language as tl
 
-TILE = 64
 CHUNK = 512
 MAX_NODES = 128
 QUERY_TILE = 16
@@ -165,7 +164,6 @@ class Plan:
     rows: torch.Tensor          # (W,) int32: each window row's stream
     streams: torch.Tensor       # (S, 4) int32: first row, rows, committed keys, chunks
     items: torch.Tensor         # (items, 3) int32: (stream, first (row, head) pair, chunk), chunk-major
-    parents: torch.Tensor       # (W,) int32 window rows, -1 at a root
     paths: torch.Tensor         # (W, MAX_NODES) int32
     depths: torch.Tensor        # (W,) int32
     chunks: int                 # the most chunks any stream has
@@ -187,7 +185,7 @@ def plan_host(parents: Sequence[Sequence[int]], lengths: Sequence[int], group: i
         w = len(local)
         if not 1 <= w <= MAX_NODES:
             raise ValueError(f"a stream's window takes 1..{MAX_NODES} rows")
-        nch = -(-(p + w) // CHUNK)
+        nch = slots(p, w)
         most = max(most, nch)
         rows += [s] * w
         streams += [start, w, p, nch]
@@ -206,7 +204,7 @@ def padded_host(parents: Sequence[int], context: int, group: int) -> tuple[list[
     w = len(parents)
     items = [x for chunk in range(context // CHUNK) for first in range(0, w * group, QUERY_TILE)
              for x in (0, first, chunk)]
-    return flat[:w + 4] + items + flat[w + 4:], len(items) // 3, -(-(context + w) // CHUNK)
+    return flat[:w + 4] + items + flat[w + 4:], len(items) // 3, slots(context, w)
 
 
 def plan(parents: Sequence[Sequence[int]], lengths: Sequence[int], group: int, device) -> Plan:
@@ -225,7 +223,7 @@ def from_packed(dev: torch.Tensor, streams: int, width: int, n_items: int, chunk
     paths = torch.empty((width, MAX_NODES), dtype=torch.int32, device=dev.device)
     depths = torch.empty((width,), dtype=torch.int32, device=dev.device)
     _paths[(width,)](parents, paths, depths, MAXD=MAX_NODES, num_warps=1)
-    return Plan(rows, table, items, parents, paths, depths, chunks, width)
+    return Plan(rows, table, items, paths, depths, chunks, width)
 
 
 def address_origin(inv_freq: torch.Tensor) -> torch.Tensor:

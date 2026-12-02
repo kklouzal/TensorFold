@@ -193,12 +193,12 @@ def _factory(monkeypatch, tmp_path, *, fail=False, global_gqa=False, sampled_q=F
                          **({'prefix_cache_bytes': cache_bytes} if cache_bytes is not None else {}))
         assert events == ['main-state', 'head', 'bind', 'head-state', 'graphs', 'no-taps', 'empty']
         assert engine.max_rows == 7 and not engine._tap_features
-        assert engine._prefix_funded_bytes == (default_credit if cache_bytes is None else cache_bytes)
-        assert engine._prefix_default_bytes == default_credit
+        assert engine.capacity_plan['prefix_cache_bytes'] == (default_credit if cache_bytes is None else cache_bytes)
+        assert engine.capacity_plan['prefix_cache_default_bytes'] == default_credit
         if cache_bytes == 0:
             assert engine._prefix_archive is None
         else:
-            assert engine._prefix_archive.store.budget_bytes == engine._prefix_funded_bytes
+            assert engine._prefix_archive.store.budget_bytes == engine.capacity_plan['prefix_cache_bytes']
         return engine
 
 
@@ -355,7 +355,11 @@ def test_engine_consumes_actual_admitted_archive_credit_without_legacy_ceiling(m
     # Admission owns physical fit; this boundary fixture supplies its returned
     # authority and proves Engine does not reconstruct/clamp legacy3F credit.
     engine = _factory(monkeypatch, tmp_path, cache_bytes=credit)
-    assert engine._prefix_budget_bytes == engine.capacity_plan['prefix_cache_bytes']
+    budget = engine.capacity_plan['prefix_cache_bytes']
+    if budget:
+        assert engine._prefix_archive.store.budget_bytes == budget
+    else:
+        assert engine._prefix_archive is None
 
 
 

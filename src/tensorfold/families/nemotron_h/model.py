@@ -554,14 +554,13 @@ def _mlx_quantized_linear_class() -> Any:
 
 _MLXQuantizedLinear = _mlx_quantized_linear_class()
 
-MTP_FILE = "mtp-4bit.safetensors"
-
 
 def find_mtp_head(model_dir: Path, choice: str = "") -> Path | None:
     """Resolve an explicit or environment-selected MTP head, then a sibling checkpoint or the default directory; "0" disables it."""
 
     import os
 
+    from tensorfold.families.nemotron_h import MTP_FILE
     from tensorfold.families.nemotron_h.mtp import DEFAULT_DIR
 
     choice = choice or os.environ.get("TF_NEMOTRON_MTP", "")

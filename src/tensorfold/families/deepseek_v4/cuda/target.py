@@ -117,12 +117,9 @@ def window_ring_bytes(rotorquant: bool) -> int:
 class Pool:
     """Packed latent/index pages and one FP16 or RotorQuant window ring per layer and slot."""
 
-    def __init__(self, geometry: Geometry, pages: int, slots: int, device, *, layout=None):
+    def __init__(self, geometry: Geometry, pages: int, slots: int, device, *, layout):
         from .kernels.kv_pack import C_DIM, ROTOR_ROW
-        from .kernels.mu_packed import PackedLayout, RING
-        if layout is None:
-            sources = {layer: geometry.compress_ratios[layer] for layer in geometry.kv_sources}
-            layout = PackedLayout(sources, BLOCK)
+        from .kernels.mu_packed import RING
         self.layout = layout
         self.pages = pages
         self.cache = torch.zeros(pages, self.layout.page_bytes, dtype=torch.uint8, device=device)
@@ -359,7 +356,6 @@ class Target:
         from .kernels import index_shard
         from .kernels import mu_packed as pk
         from .kernels.rope_qdq import rope_qdq
-        from .weights import WORLD
         tokens = x.shape[0]
         query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)

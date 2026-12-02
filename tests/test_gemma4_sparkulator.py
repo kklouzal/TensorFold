@@ -77,7 +77,7 @@ def test_ct_signed_nibbles_are_offset_biased_low_first_not_twos_complement():
 
 
 def test_group_boundaries_row64_tail_and_signed_zero_match_native_bf16_multiply():
-    words = torch.zeros((65, 32), dtype=torch.int32)  # nibble0 means signed-8, not0
+    words = torch.zeros((65, 32), dtype=torch.int32)  # nibble0 means signed-8, not 0
     scales = torch.tensor([0.25, 0.0], dtype=torch.bfloat16)[None].repeat(65, 1)
     decoded = decompress_int4_group128(words, scales, torch.tensor([65, 256]), (65, 256))
     expected = (torch.full((65, 2, 128), -8, dtype=torch.bfloat16) * scales[:, :, None]).reshape(65, 256)

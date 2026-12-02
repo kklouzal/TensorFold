@@ -6,7 +6,7 @@ engine's exact first-emission-batch decode rate. Standard library only.
 
   python3 tools/bench_openai.py http://127.0.0.1:8080 MODEL --tokens 64 --reps 5 --output out.json
 
-Response budgets: --response-mib defaults to16MiB, --sse-line-kib to64KiB.
+Response budgets: --response-mib defaults to 16MiB, --sse-line-kib to 64KiB.
 Raise them for larger valid replies or servers that batch a response into one
 SSE line. Event storage shares the response budget. Limits concern client
 measurement storage and never alter generation parameters. Inactivity timeouts

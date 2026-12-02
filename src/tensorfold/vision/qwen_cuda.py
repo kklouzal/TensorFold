@@ -13,7 +13,7 @@ from typing import Any
 
 MAX_PATCHES = 16384                  # an image request's patches, and a video's per tower call
 MAX_REQUEST_PATCHES = 16 * MAX_PATCHES
-MAX_VIDEO_PATCHES = 16 * 16384       # a request's video patches (~65k tokens), encoded MAX_PATCHES at a time
+MAX_VIDEO_PATCHES = 16 * MAX_PATCHES  # a request's video patches (~65k tokens), encoded MAX_PATCHES at a time
 WORKSPACE_BYTES = 4 * 1024**3
 # Flash Next's image requests (a chat's images, every turn's): up to 50 images (--vision-max-images sets the count)
 # sharing TENSORFOLD_IMAGE_TOKENS tokens, each at most TOKENS_PER_IMAGE (one image as before); the tower encodes runs
@@ -115,8 +115,6 @@ def checkpoint_vision(model_dir: str | Path) -> tuple[dict, int]:
         raise ValueError("checkpoint needs the complete unquantized Qwen vision tower; use its original MLX checkpoint")
     if any(tensors[key]["shape"] != expected for key, expected in shapes.items()):
         raise ValueError("vision tensor shapes differ from the checkpoint configuration")
-    if any(v["dtype"] not in {"BF16", "F16", "F32"} for v in tensors.values()):
-        raise ValueError("CUDA vision requires floating-point vision weights")
     h, p, t, channels = (config[k] for k in ("hidden_size", "patch_size", "temporal_patch_size", "in_channels"))
     shape = tensors["patch_embed.proj.weight"]["shape"]
     if shape not in ([h, t, p, p, channels], [h, channels, t, p, p]):

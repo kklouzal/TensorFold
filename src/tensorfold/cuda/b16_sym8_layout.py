@@ -1,4 +1,4 @@
-"""Pure metadata/owner bounds shared by the unconnected Sym8 consumer/loader.
+"""Pure metadata/owner bounds shared by the Sym8 consumer and the Gemma lossless-head loader.
 
 Format byte counts are exact. Pack temporary bounds sum named NumPy owners and
 expression intermediates without reusing storage credits; allocator/runtime
@@ -68,7 +68,7 @@ def header_bounds(shape, *, chunk_groups=PACK_CHUNK_GROUPS):
         'encode_sign_shift_multiply_u16_and_u8': 5 * w,
         'encode_match_bool_intermediates_and_previous': 4 * w,
         'encode_code_values_u8_and_selected_result': 2 * w,
-        # np.where with literal8 and uint8 sign returns uint8 in the pinned
+        # np.where with literal 8 and uint8 sign returns uint8 in the pinned
         # NumPy target; astype(uint8) owns its separate returned copy.
         'encode_last_where_u8_and_cast_u8': 2 * w,
         'encode_flag_u32_expression_intermediates': 24 * g,

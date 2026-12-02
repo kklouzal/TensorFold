@@ -79,7 +79,7 @@ def test_nvfp4_rows_are_the_checkpoint_format_byte_for_byte(m, k):
 @FP4_ONLY
 def test_original_ct_multiplier_retains_sensitive_e4m3_rounding():
     # Independent exact-rational/RNE counterexample: raw g*(.5*F32(1/6))
-    # lies on the E4M3 midpoint and rounds to even0x0a. F32(1/F32(1/g))
+    # lies on the E4M3 midpoint and rounds to even 0x0a. F32(1/F32(1/g))
     # shifts below that midpoint, producing0x09 instead.
     raw = float(torch.tensor(0x3E63FFFF, dtype=torch.int32).view(torch.float32))
     act = float(torch.tensor(1., dtype=torch.float32) / torch.tensor(raw))

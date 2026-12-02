@@ -190,14 +190,14 @@ class Shards:
 
     def _inventory(self, entry: Path, engram: Path):
         opener = self._open_inventory if self._files is not None else None
-        self.ck = GGUFCheckpoint.open(entry, opener=opener) if opener else GGUFCheckpoint.open(entry)
+        self.ck = GGUFCheckpoint.open(entry, opener=opener)
         self.tensors = dict(self.ck.tensors)
         if ENGRAM_TABLE in self.tensors:
             raise ValueError("this backbone carries the Engram table as a shard; pass the backbone only")
         # the llama.cpp file is shard 6 of ISTA's 6-shard set (its split metadata counts that set's tensors), read
         # here as one standalone shard
         path = Path(engram).resolve(strict=True)
-        _, entries = _shard(path, opener=opener) if opener else _shard(path)
+        _, entries = _shard(path, opener=opener)
         if [t.name for t in entries] != [ENGRAM_TABLE]:
             raise ValueError(f"{engram}: the llama.cpp Engram file holds exactly {ENGRAM_TABLE}")
         self.engram = entries[0]
@@ -499,7 +499,7 @@ class Layer:
     q_norm: object = None
     kv_norm: object = None
     wq_b: object = None
-    wo_a: object = None            # [1 group, 1024, 4096]
+    wo_a: object = None            # dmv13 group of this rank's [1024, 4096] output group
     wo_b: object = None            # [5120, 1024]
     sink: object = None            # [8] fp32
     comp_wkv: object = None        # ratio 2: fp32 [512, 5120]; ratio 1: fp16
@@ -509,7 +509,7 @@ class Layer:
     idx_proj: object = None        # [4, 5120]
     idx_wk: object = None          # [128, 512]
     idx_k_norm: object = None
-    gate: object = None            # [384, 5120] fp32
+    gate: object = None            # [384, 5120] BF16 when exact, else FP32 (Loader.router_gate)
     gate_bias: object = None
     gate_up_type: int = 0
     down_type: int = 0
@@ -539,7 +539,6 @@ class Weights:
     rank: int
     layers: list
     embed: object                  # Q5_K bytes of this rank's vocabulary rows [vocab / 8, row_bytes]
-    embed_type: int
     embed_first: int               # first vocabulary row of ``embed``
     head: object                   # dmv13 group of the head's [vocab / 8, 5120] rows
     norm: object
@@ -547,7 +546,6 @@ class Weights:
     engram_primes: object
     engram_offsets: object
     engram_multipliers: object
-    dense_scratch: object = None   # ds41_dense.Scratch shared by every dmv13 group of this rank
     expert_tensor_parallel_size: int = ETP
     compact_expert_down: bool = False
 
@@ -589,7 +587,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
     g = geometry
     f32 = torch.float32
     scratch = dense.Scratch(device)
-    group = lambda *members: dense.Group(members, scratch)   # noqa: E731
+    group = lambda *members: dense.Group(members, scratch)   # every dmv13 group of this rank shares one Scratch
     if expert_placement is not None:
         from .expert_transfer import expert_groups_changed, local_expert_layout
 
@@ -655,11 +653,11 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
         out.append(ly)
         torch.cuda.empty_cache()
     vocab = g.vocab // TP
-    embed, embed_type = _embedding_shard(shards, L.t * vocab, vocab, device)
+    embed = _embedding_shard(shards, L.t * vocab, vocab, device)
     head = group(L.planes("output.weight", rows=(L.t * vocab, vocab)))
-    return Weights(geometry=g, rank=rank, layers=out, embed=embed, embed_type=embed_type,
+    return Weights(geometry=g, rank=rank, layers=out, embed=embed,
                    expert_tensor_parallel_size=L.etp, compact_expert_down=L.compact_expert_down,
-                   embed_first=L.t * vocab, head=head, dense_scratch=scratch,
+                   embed_first=L.t * vocab, head=head,
                    norm=L.floating("output_norm.weight", f32),
                    engram_token_map=L.integers("engram_token_map.weight", torch.int32),
                    engram_primes=L.integers("engram_primes.weight", torch.int64),
@@ -673,7 +671,7 @@ def _embedding_shard(shards: Shards, first: int, count: int, device):
     t, data = shards.rows("token_embd.weight")
     if t.ggml_type != 13 or t.rows % TP:
         raise ValueError("token_embd must be a Q5_K table whose rows divide over the 8 ranks")
-    return torch.from_numpy(np.array(data[first:first + count])).to(device), t.ggml_type
+    return torch.from_numpy(np.array(data[first:first + count])).to(device)
 
 
 def engram_split(shards: Shards, geometry: Geometry) -> tuple[int, int]:

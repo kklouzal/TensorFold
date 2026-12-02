@@ -129,7 +129,7 @@ class DSparkConfig:
 
     @property
     def capture_before(self):
-        # SGLang0.5.21 Qwen3VL wrapper adds1, then the HF add-on captures
+        # SGLang 0.5.21 Qwen3VL wrapper adds 1, then the HF add-on captures
         # BEFORE the marked layer. IDs describe preceding layer outputs.
         return tuple(t + 1 for t in self.taps)
 

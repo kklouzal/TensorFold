@@ -71,7 +71,7 @@ class _Grammar:
         for i in range(len(marker)):
             choices = ['""']
             groups = {}
-            for char in set(marker):
+            for char in sorted(set(marker)):     # sorted: the same grammar text in every process
                 suffix = marker[:i] + char
                 if suffix.endswith(marker):
                     continue
@@ -327,10 +327,6 @@ class Plan(xml.Plan):
     def reader(self):
         return Reader(self)
 
-    def parse(self, answer, *, max_calls=None):
-        content, calls, _ = self.parse_finished(answer, max_calls=max_calls)
-        return content, calls
-
 
 class Reader:
     """Incrementally transcode grammar-admitted calls; retain truncated raw markup as text."""
@@ -405,8 +401,6 @@ class Reader:
                         break
                     else:
                         self.pos += 1
-                else:
-                    pass
                 if self._state == "text":
                     continue
                 self.transcode(answer[self._sent:self.pos])

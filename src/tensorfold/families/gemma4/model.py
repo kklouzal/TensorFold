@@ -34,14 +34,14 @@ class Gemma4:
     batch_rows = 64
     max_streams = 16
 
-    def __init__(self, model: Any, *, backend: str | None = None, head_backend: str | None = None, check: bool = True,
+    def __init__(self, model: Any, *, backend: str | None = None, check: bool = True,
                  tokenizer: Any = None, drafter: Any = None) -> None:
         realize(model)
         self.model = model
         self.text = getattr(model, "language_model", model)      # gemma4.Model wraps gemma4_text.Model
         self.backbone = self.text.model
         self.args = self.text.args
-        self.decode = RowDecode(self.text, backend or "rows", head_backend)
+        self.decode = RowDecode(self.text, backend or "rows")
         self.head_drafts = None
         self._last: dict[int, tuple[int, int]] = {}          # cache id -> its last forward's first position and row
         if drafter is not None:

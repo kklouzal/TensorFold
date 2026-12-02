@@ -1431,7 +1431,7 @@ class RetainedCatalog:
         generation = _next_generation(target.transfer_generation, "transfer")
         records = tuple((row["metadata"], tuple(PartSpec(**dict(spec, shape=tuple(spec["shape"]),
             semantic=tuple(spec["semantic"]))) for spec in row["specs"])) for row in handle.manifest)
-        extra = method_restore_resources(state, method_source["method"])
+        extra = method_restore_resources(method_source["method"])
         if (extra["device_bytes"] > self.policy.overlap_bytes or
                 2 * self.world * self.policy.chunk_bytes + self.world * extra["host_bytes"] > self.policy.progress_bytes):
             raise RetentionError("retained media coordinate restore exceeds admitted transfer progress/overlap")

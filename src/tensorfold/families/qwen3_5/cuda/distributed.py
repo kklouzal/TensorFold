@@ -74,16 +74,6 @@ def split_input(q: QLinear, rank: int, world_size: int = 2) -> QLinear:
                    q.biases[:, g0:g1].contiguous(), gs=q.gs, bits=q.bits)
 
 
-def local_input(x: torch.Tensor, rank: int, world_size: int = 2, *, group_size: int = 64) -> torch.Tensor:
-    """Select the activation columns corresponding to ``split_input``."""
-
-    _rank(rank, world_size)
-    if group_size not in (1, 32, 64, 128) or x.ndim != 2 or x.shape[1] % (group_size * world_size):
-        raise ValueError("activation input must be 2-D and group-aligned")
-    half = x.shape[1] // world_size
-    return x[:, rank * half:(rank + 1) * half].contiguous()
-
-
 @dataclass
 class LayerShard:
     """Layer weights with local heads and MLP width; norms remain replicated."""
@@ -133,7 +123,7 @@ def split_layer(layer: Layer, cfg: Config, rank: int, world_size: int = 2) -> La
 
 
 def split_weights(w: Weights, rank: int, world_size: int = 2, *, tiled: bool = False,
-                  fuse: bool = False, split_head: bool = False) -> Weights:
+                  split_head: bool = False) -> Weights:
     """Shard stored MLX words before optional bit-preserving tiling, optionally splitting head rows whose full dot products preserve logits and merged-candidate sampling."""
 
     _rank(rank, world_size)
@@ -145,12 +135,10 @@ def split_weights(w: Weights, rank: int, world_size: int = 2, *, tiled: bool = F
     for layer in w.layers:
         local = split_layer(layer, c, rank, world_size).layer
         if tiled:
-            from .qmm_fast import stack_small, tile
+            from .qmm_fast import tile
 
-            if fuse:
-                stack_small(local)
-            for owner, names in ((local, ("gate", "up", "down")), (local.gdn, ("qkv", "z", "b", "a", "out", "zba")),
-                                 (local.attn, ("q", "k", "v", "o", "kv"))):
+            for owner, names in ((local, ("gate", "up", "down")), (local.gdn, ("qkv", "z", "b", "a", "out")),
+                                 (local.attn, ("q", "k", "v", "o"))):
                 if owner is not None:
                     for name in names:
                         if getattr(owner, name) is not None:
@@ -255,14 +243,6 @@ def row_partial(x: torch.Tensor, q: QLinear, sk: int | None = None,
         total = m * q.n
         _reduce_slices[(triton.cdiv(total, 1024),)](part, out, total, SK=sk, BLOCK=1024, num_warps=4)
     return out
-
-
-def sum_rank_partials(partials: Sequence[torch.Tensor], dtype: torch.dtype = torch.bfloat16) -> torch.Tensor:
-    """Local rank-ordered sum, useful for one-GPU parity tests."""
-
-    if len(partials) != 2 or any(p.dtype != torch.float32 or p.shape != partials[0].shape for p in partials):
-        raise ValueError("expected two equally shaped fp32 partials in rank order")
-    return (partials[0] + partials[1]).to(dtype)
 
 
 def gather_rank_partials(local: torch.Tensor, group=None,

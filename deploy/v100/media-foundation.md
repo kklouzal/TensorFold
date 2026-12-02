@@ -15,7 +15,7 @@ Transformers wheels without deleting historical files. The input/configuration
 manifest and exact source revisions remain in [media-pins.json](media-pins.json).
 Current preparation/ownership controls passed 103 cases and six CPU build/export
 phases completed with exit0. Final application/media images passed protected
-audits, real software binding,25 installed controls and 88 frontend/replay checks.
+audits, real software binding, 25 installed controls and 88 frontend/replay checks.
 Full SC117 multimodal/full-history/performance qualification remains future
 work, separate from these bounded software checks and historical receipts.
 
@@ -176,7 +176,7 @@ silently treated as complete. Archive download retries are explicit.
 
 `prepare` verifies the generated `media-native-apt.json` native-requirements
 schema against the exact foundation APT manifest and installed versions. All
-eleven requirements are already satisfied in the selected 191-package SDK, so
+eleven requirements are already satisfied in the selected 181-package SDK, so
 there is no native download/reinstall or base write. It snapshots the inherited
 Transformers provider, installs only disjoint hash-locked media extras/build
 tools and verifies the provider unchanged. CPU source builds then run offline. PyAV follows its maintained `make` entry point, with
@@ -287,8 +287,8 @@ current-audit producer identities. The new policy accepts ordinary consumer
 extensions under the existing process audit while still refusing bundled
 accelerator-provider roots and substituted known library families. Exact CPU
 TorchVision bytes and `CUDA=-1` remain the media audit's responsibility.
-The corrected 04cf source SDK records the current source producer directly; its
-build does not inherit the earlier strict-policy producer identity. Rebinding
+At that checkpoint, the corrected 04cf source SDK recorded the then-current source
+producer directly; its build does not inherit the earlier strict-policy producer identity. Rebinding
 the media image to that corrected SDK reuses the exact pinned media wheel and
 native-prefix bytes with their original build receipts, followed by fresh
 consumer/source audits and controls. This does not claim a clean media source

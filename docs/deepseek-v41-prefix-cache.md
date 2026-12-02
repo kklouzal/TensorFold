@@ -5,7 +5,7 @@ Applies to the kept-point prefix caches built on `families/qwen4_exp/cuda/prefix
 concurrent decoder (`families/qwen4_exp/cuda/multi.py`). The Gemma serial byte-budget archive is a separate store
 ([gemma-shared-prefix-cache.md](gemma-shared-prefix-cache.md)).
 
-Status: implemented on branch `claude/prefix-index` with CPU unit and differential tests. Not yet measured on GPU:
+Status: implemented (merged into `python-0.6` through PR #18) with CPU unit and differential tests. Not yet measured on GPU:
 admission lookup times on 650K-token prompts, hit rates and throughput under the production objective matrix are
 pending.
 

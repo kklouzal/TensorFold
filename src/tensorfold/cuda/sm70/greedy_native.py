@@ -8,16 +8,13 @@ from pathlib import Path
 @lru_cache(maxsize=1)
 def extension():
     from tensorfold.cuda import build
-    from . import provider
+    from .provider import _native
     from .source_cache import stage_sources, update_source_digest
 
-    prepared = provider._native()
+    prepared = _native()
     root = Path(__file__).parent
     sources = [root / "greedy_bindings.cpp", root / "greedy.cu"]
     header = root.parent / "kernels/tensor_contracts.cuh"
-    pinned = Path(provider.__file__).parent.parent / "kernels/tensor_contracts.cuh"
-    if header.read_bytes() != pinned.read_bytes():
-        raise ValueError("greedy epilogue must retain the pinned TensorFold tensor-contract header")
     flags = ["-O3", "--fmad=false"]
     identity = hashlib.sha256(prepared.__name__.encode())
     identity.update(repr(flags).encode())

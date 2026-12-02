@@ -22,7 +22,7 @@ def _refuse(handler, message):
     raise RequestError(message)
 
 
-def content_length(handler, limit: int, *, require_nonempty: bool = False) -> int:
+def content_length(handler, limit: int) -> int:
     """Validate before allocation; identical duplicate/list lengths are valid."""
     if handler.headers.get_all('Transfer-Encoding'):
         _refuse(handler, 'Transfer-Encoding is unsupported; use Content-Length')
@@ -43,10 +43,7 @@ def content_length(handler, limit: int, *, require_nonempty: bool = False) -> in
     maximum = str(limit)
     if len(number) > len(maximum) or len(number) == len(maximum) and number > maximum:
         _refuse(handler, f'request body exceeds the {limit // (1 << 20)} MiB limit')
-    length = int(number)
-    if require_nonempty and not length:
-        _refuse(handler, 'request body must be nonempty and include Content-Length')
-    return length
+    return int(number)
 
 
 def read(handler, limit: int, *, credit=None) -> bytes:
@@ -131,7 +128,7 @@ class _DeadlineReader:
     read1 performs at most one raw read (BufferedReader and BytesIO contract).
     Framing lines consume one byte per read: the existing aggregate64KiB framing
     cap bounds that work and avoids reading/persisting the next request's bytes.
-    Payload reads are64KiB. Cancellation is checked before/after each actual
+    Payload reads are 64KiB. Cancellation is checked before/after each actual
     read; idle reads are bounded by the remaining absolute deadline. A timed-out
     socket file is never retried (its buffering may no longer be usable).
     """

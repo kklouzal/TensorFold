@@ -18,6 +18,11 @@ SIZES = ast.literal_eval(next(n.value for n in capacity_tree.body if isinstance(
                              and any(isinstance(t, ast.Name) and t.id == 'SIZES' for t in n.targets)))
 
 
+def loading_bytes(entries):
+    """The largest projection's conversion bytes: the schedule-independent envelope."""
+    return max(memory.projection_loading_bytes(entries).values(), default=0)
+
+
 def tensor(dtype, *shape):
     return {"dtype": dtype, "shape": list(shape)}
 
@@ -49,7 +54,7 @@ class Contracts(unittest.TestCase):
                 c = min(npad, 4096)
                 raw = n * k // 2 + n * k // 16 + 8
                 exact_formula = raw + npad * k // 2 + 4 * npad * k // 16 + 6 * npad * k // 64 + 32 * c * k + (4 << 20)
-                self.assertEqual(memory.loading_bytes(projection(n, k)), exact_formula)
+                self.assertEqual(loading_bytes(projection(n, k)), exact_formula)
                 # Independent source lifetime maxima in bytes per qmm cell:
                 # block=.5, q/picked=4, packed=.5, widened codes/shift=8.
                 points = [9.5, 17, 13, 25, 12.625]
@@ -57,31 +62,31 @@ class Contracts(unittest.TestCase):
 
     def test_head_alias_and_conversions(self):
         for stem in ("lm_head", "model.language_model.embed_tokens"):
-            self.assertEqual(memory.loading_bytes({stem + ".weight": tensor("BF16", 248320, 4096)}), 0)
-            self.assertEqual(memory.loading_bytes({stem + ".weight": tensor("F32", 8, 64)}), 6 * 8 * 64)
-        self.assertEqual(memory.loading_bytes({"m.input_layernorm.weight": tensor("BF16", 4096)}), 12 * 4096)
-        self.assertEqual(memory.loading_bytes({"m.input_layernorm.weight": tensor("F64", 4096)}), 24 * 4096)
-        self.assertEqual(memory.loading_bytes({"m.input_layernorm.weight": tensor("F8_E4M3", 4096)}), 11 * 4096)
-        self.assertEqual(memory.loading_bytes({"m.conv1d.weight": tensor("U8", 16, 1, 4)}), 11 * 16 * 4)
+            self.assertEqual(loading_bytes({stem + ".weight": tensor("BF16", 248320, 4096)}), 0)
+            self.assertEqual(loading_bytes({stem + ".weight": tensor("F32", 8, 64)}), 6 * 8 * 64)
+        self.assertEqual(loading_bytes({"m.input_layernorm.weight": tensor("BF16", 4096)}), 12 * 4096)
+        self.assertEqual(loading_bytes({"m.input_layernorm.weight": tensor("F64", 4096)}), 24 * 4096)
+        self.assertEqual(loading_bytes({"m.input_layernorm.weight": tensor("F8_E4M3", 4096)}), 11 * 4096)
+        self.assertEqual(loading_bytes({"m.conv1d.weight": tensor("U8", 16, 1, 4)}), 11 * 16 * 4)
         for dtype, size in SIZES.items():
             for name in ('m.conv1d.weight', 'm.norm.weight', 'm.input_layernorm.weight',
                          'm.post_attention_layernorm.weight', 'm.q_norm.weight', 'm.k_norm.weight'):
-                self.assertEqual(memory.loading_bytes({name: tensor(dtype, 16, 4)}),
+                self.assertEqual(loading_bytes({name: tensor(dtype, 16, 4)}),
                                  (size + 8 + max(2, size)) * 16 * 4)
-        self.assertEqual(memory.loading_bytes({"m.A_log": tensor("F32", 16)}), 12 * 16)
-        self.assertEqual(memory.loading_bytes({"m.weight_global_scale": tensor("F64", 1)}), 16)
-        self.assertEqual(memory.loading_bytes({"m.input_global_scale": tensor("I64", 1)}), 16)
+        self.assertEqual(loading_bytes({"m.A_log": tensor("F32", 16)}), 12 * 16)
+        self.assertEqual(loading_bytes({"m.weight_global_scale": tensor("F64", 1)}), 16)
+        self.assertEqual(loading_bytes({"m.input_global_scale": tensor("I64", 1)}), 16)
         for dtype, size in SIZES.items():
             expected = 0 if dtype == 'BF16' else (size + 2) * 128 * 64
-            self.assertEqual(memory.loading_bytes({'model.embed_tokens.weight': tensor(dtype, 128, 64)}), expected)
+            self.assertEqual(loading_bytes({'model.embed_tokens.weight': tensor(dtype, 128, 64)}), expected)
 
     def test_skips_and_maximum_not_sum(self):
         part = projection(4096, 12288)
-        peak = memory.loading_bytes(part)
+        peak = loading_bytes(part)
         other = {"n." + n: i for n, i in part.items()}
-        self.assertEqual(memory.loading_bytes(part | other), peak)
+        self.assertEqual(loading_bytes(part | other), peak)
         skipped = {"model.visual." + n: i for n, i in projection(248320, 4096).items()}
-        self.assertEqual(memory.loading_bytes(part | skipped), peak)
+        self.assertEqual(loading_bytes(part | skipped), peak)
 
     def test_schedule_excludes_proved_late_storage(self):
         def transform(name, info):
@@ -96,7 +101,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(memory.scheduled_loading_bytes(layer | dense, transform), 4 << 20)
         small = {"model.embed_tokens.weight": tensor("BF16", 128, 64),
                  "lm_head.weight": tensor("BF16", 128, 64)}
-        envelope = memory.loading_bytes(layer)
+        envelope = loading_bytes(layer)
         self.assertEqual(memory.scheduled_loading_bytes(layer | small, transform), envelope - 2 * 128 * 64 * 2 + (4 << 20))
         with self.assertRaises(ValueError):
             memory.scheduled_loading_bytes(layer, transform)
@@ -106,7 +111,7 @@ class Contracts(unittest.TestCase):
                        {"m.weight": tensor("I32", 128, 8)}, projection(128, 66),
                        {"m.weight": tensor("F8_E4M3", 128, 65)}):
             with self.assertRaises(ValueError):
-                memory.loading_bytes(header)
+                loading_bytes(header)
 
     def test_actual_engine_selects_only_the_supported_loading_region(self):
         source = ROOT / 'src/tensorfold/families/qwen3_5/cuda/engine.py'
@@ -209,7 +214,7 @@ class Contracts(unittest.TestCase):
         entries = projection(129, 4096)
         entries['m.weight_scale']['shape'] = [128, 256]
         with self.assertRaisesRegex(ValueError, 'block scales must have shape'):
-            memory.loading_bytes(entries)
+            loading_bytes(entries)
 
     def test_loading_schedule_and_pack_geometry_match_owned_source_contract(self):
         loader = ast.parse((ROOT / 'src/tensorfold/families/qwen3_5/cuda/nvfp4_load.py').read_bytes())

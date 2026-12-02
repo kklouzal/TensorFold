@@ -11,7 +11,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import sys
 import threading
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
@@ -59,21 +58,6 @@ class PreparedE2BMedia:
     def media_key(self) -> tuple:
         return (self.processor_fingerprint, self.feature_hash, self.image_hashes,
                 self.video_hashes, self.audio_hashes)
-
-    @property
-    def host_bytes(self) -> int:
-        """Retained feature buffers plus a conservative prompt-ID object bound."""
-        return (sum(value.numel() * value.element_size() for value in self.model_inputs.values())
-                + sys.getsizeof(self.token_ids) + len(self.token_ids) * sys.getsizeof(self.vocab_size))
-
-    @property
-    def visual_tokens(self) -> int:
-        image, video, _ = self.media_token_ids
-        return sum(token in (image, video) for token in self.token_ids)
-
-    @property
-    def audio_tokens(self) -> int:
-        return self.token_ids.count(self.media_token_ids[2])
 
     def continued(self, tokens: Sequence[int]) -> "PreparedE2BMedia":
         import torch
@@ -129,7 +113,6 @@ def _vision_blocks(mm_token_type_ids) -> tuple[tuple[int, int], ...]:
 class GemmaE2BProcessor:
     """Native image/video/audio processors, with bounded CPU request staging."""
 
-    audio = True
     videos = True
     responses_video = True
 
@@ -204,24 +187,11 @@ class GemmaE2BProcessor:
             raise ImageInputError("Gemma video must contain frames")
         return self._size(height, width, self.processor.video_processor)
 
-    def resource_geometry(self, context_limit: int | None = None,
-                          max_visual_tokens: int | None = None) -> dict[str, int]:
-        """Input geometry for admission; actual encoder workspace is model-owned."""
-        context = self.context_limit if context_limit is None else context_limit
-        image, video = self.processor.image_processor, self.processor.video_processor
-        return {
-            "max_prompt_tokens": context,
-            "max_visual_tokens": self.image_limits.max_visual_tokens if max_visual_tokens is None else max_visual_tokens,
-            "max_images": self.image_limits.max_images,
-            "max_video_frames": self.video_limits.max_videos * self.video_limits.max_frames,
-            "max_bidirectional_visual_rows": (min(context, self.image_limits.max_visual_tokens if max_visual_tokens is None else max_visual_tokens)
-                                              if self.raw.get("text_config", {}).get("use_bidirectional_attention") == "vision" else 0),
-            "image_patches_per_input": image.max_soft_tokens * image.pooling_kernel_size**2,
-            "video_patches_per_frame": video.max_soft_tokens * video.pooling_kernel_size**2,
-            "patch_pixels": 3 * image.patch_size**2,
-            "max_audio_samples_per_clip": self.audio_limits.max_samples if self.audio else 0,
-            "max_padded_audio_samples": (context * self.audio_limits.sample_rate * self.processor.audio_ms_per_token // 1000) if self.audio else 0,
-        }
+    def _audio_sample_budget(self, context: int) -> int:
+        """Padded audio samples an admitted context can carry; zero without an audio encoder."""
+        if not self.audio:
+            return 0
+        return context * self.audio_limits.sample_rate * self.processor.audio_ms_per_token // 1000
 
     def prepare_messages(self, messages: list[dict], render: Callable[[list[dict]], str], *,
                          max_prompt_tokens: int | None, max_visual_tokens: int | None = None,
@@ -234,7 +204,7 @@ class GemmaE2BProcessor:
             messages, limits=limits, allow_urls=self.allow_urls, allow_videos=True,
             video_limits=self.video_limits, allow_audio=self.audio, audio_limits=self.audio_limits)
         audio_sources = [s for s in sources if isinstance(s, AudioSource)]
-        sample_budget = self.resource_geometry(context)["max_padded_audio_samples"]
+        sample_budget = self._audio_sample_budget(context)
         # Each segment needs its BOA/EOA markers even before soft tokens. The
         # actual feature extraction below is per clip, never B*longest padding.
         if len(audio_sources) * 2 > context:
@@ -295,7 +265,7 @@ class GemmaE2BProcessor:
             _video_identity(item)
         if image_count + video_count > visual_limit:
             raise ImageInputError("Gemma processed images/videos exceed the visual-token budget")
-        sample_budget = self.resource_geometry(context)["max_padded_audio_samples"]
+        sample_budget = self._audio_sample_budget(context)
         if audios:
             if (len(audios) * 2 > context
                     or sum(len(a.samples) for a in audios) > sample_budget

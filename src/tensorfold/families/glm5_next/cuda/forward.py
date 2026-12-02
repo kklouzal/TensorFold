@@ -127,25 +127,15 @@ class Buffers:
         self.mcat = torch.empty((rows, 2 * D), dtype=bf, device=dev)
         self.mxs = torch.empty((rows, 2 * D // 64), dtype=f32, device=dev)
         self.mx = torch.empty((rows, D), dtype=bf, device=dev)
-        self._parents: dict[int, torch.Tensor] = {}
         # DFlash2 taps: the mean of the streams after chosen layers (``set_taps``), filled by every forward
         self.taps: list[torch.Tensor] = []
         self.tap_at: dict[int, list[int]] = {}
-        self.experts = c.experts
-        self.top_k = c.top_k
 
     def set_taps(self, layers: tuple[int, ...], hidden: int) -> None:
         self.tap_at = {}
         for i, layer in enumerate(layers):
             self.tap_at.setdefault(layer, []).append(i)
         self.taps = [torch.empty((self.rows, hidden), dtype=torch.bfloat16, device=self.ids.device) for _ in layers]
-
-    def parents(self, R: int) -> torch.Tensor:
-        p = self._parents.get(R)
-        if p is None:
-            p = torch.arange(-1, R - 1, dtype=torch.int32, device=self.ids.device)
-            self._parents[R] = p
-        return p
 
 
 class State:
@@ -172,8 +162,7 @@ class State:
         self.proj = torch.zeros((n, rows, width), dtype=torch.bfloat16, device=dev)
         self.scratch_set = kda_mod.KDAScratchSet(n, rows, LL, dev) if n else None
         self.scratch = self.scratch_set.views if n else []
-        self.latent = latent.ENABLED
-        if self.latent:              # one 512-wide latent a token and layer (kc), no separate values (vc)
+        if latent.ENABLED:           # one 512-wide latent a token and layer (kc), no separate values (vc)
             self.kc = [torch.zeros((capacity, c.kv_lora), dtype=torch.bfloat16, device=dev) for _ in dsa_layers]
             self.vc = [None for _ in dsa_layers]
         else:
@@ -182,7 +171,7 @@ class State:
         self.mtp_len = 0
         self.mtp_drafted = 0
         if w.mtp is not None:
-            if self.latent:
+            if latent.ENABLED:
                 self.mtp_kc = torch.zeros((capacity, c.kv_lora), dtype=torch.bfloat16, device=dev)
                 self.mtp_vc = None
             else:
@@ -214,24 +203,6 @@ class State:
     @property
     def parity(self) -> int:
         return self.cur[0] if self.cur else 0
-
-    def clone(self) -> State:
-        import copy
-
-        other = copy.copy(self)
-        other.conv = self.conv.clone()
-        other.rec = self.rec.clone()
-        other.cur = list(self.cur)
-        other.pos_dev = self.pos_dev.clone()
-        other.mtp_pos_dev = self.mtp_pos_dev.clone()
-        other.kc = [x.clone() for x in self.kc]
-        other.vc = [x.clone() if x is not None else None for x in self.vc]
-        if self.index is not None:
-            other.index = [tuple(x.clone() for x in trio) for trio in self.index]
-        if hasattr(self, "mtp_kc"):
-            other.mtp_kc = self.mtp_kc.clone()
-            other.mtp_vc = self.mtp_vc.clone() if self.mtp_vc is not None else None
-        return other
 
 
 # -- blocks ---------------------------------------------------------------------------------------------------
@@ -467,7 +438,7 @@ def stage(w: Weights, st: State, b: Buffers, tokens: Sequence[int]) -> int:
     return R
 
 
-def compute(w: Weights, st: State, b: Buffers, R: int, *, logits: bool = True, nch: int | None = None,
+def compute(w: Weights, st: State, b: Buffers, R: int, *, nch: int | None = None,
             host_pos: int | None = None, sparse_np: int | None = None, cut: Cut | None = None):
     """Run capturable GPU work on static buffers and device positions; eager long contexts use host_pos (graphs sparse_np) to select sparse attention."""
 
@@ -480,8 +451,6 @@ def compute(w: Weights, st: State, b: Buffers, R: int, *, logits: bool = True, n
         for slot in b.tap_at.get(layer.index, ()):
             glue.stream_mean(b.x[:R], b.taps[slot][:R])
     glue.stream_mean(b.x[:R], b.hidden[:R])
-    if not logits:
-        return None
     glue.rmsnorm(b.hidden[:R], w.norm, c.eps, b.fnormed[:R], b.fxs[:R])
     if b.prefill:                        # the head reads the last row only (fnormed keeps every row for the MTP)
         return mm(b, b.fnormed[R - 1:R], w.head, b.fxs[R - 1:R], b.logits[:1])
@@ -492,14 +461,6 @@ def chunks_for(st: State, R: int) -> int:
     from .attention import CHUNK
 
     return -(-(st.pos + R) // CHUNK)
-
-
-@torch.no_grad()
-def forward(w: Weights, st: State, b: Buffers, tokens: Sequence[int], *, logits: bool = True) -> torch.Tensor | None:
-    """Return logits and hidden buffer views for token rows, leaving committed state unchanged until commit."""
-
-    R = stage(w, st, b, tokens)
-    return compute(w, st, b, R, logits=logits, nch=chunks_for(st, R), host_pos=st.pos)
 
 
 @triton.jit

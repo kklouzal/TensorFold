@@ -194,7 +194,7 @@ def _engine(monkeypatch, *, with_head=True):
     engine.vision = None
     engine._closed, engine._owner, engine._prefix_error = False, None, None
     engine._native_retirement_error = None
-    engine._prefix_budget_bytes, engine._prefix_draft_kind = 1 << 20, 'dflash'
+    engine._prefix_draft_kind = 'dflash'
     engine._state.ring = 400
     engine._state.keys = torch.empty((1, 400, 1, 1), dtype=torch.bfloat16)
     engine._state.values = torch.empty_like(engine._state.keys)
@@ -209,7 +209,7 @@ def _engine(monkeypatch, *, with_head=True):
     engine._run_lock, engine._closed_lock = threading.Lock(), threading.Lock()
     engine._stream = SimpleNamespace(synchronize=lambda: None)
     from tensorfold.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
-    engine._prefix_archive = GemmaPrefixArchive(engine, engine._prefix_budget_bytes)
+    engine._prefix_archive = GemmaPrefixArchive(engine, 1 << 20)
     monkeypatch.setattr(torch.cuda, "stream", lambda stream: nullcontext())
     monkeypatch.setattr("tensorfold.cuda.sampling.sample_rows", sample)
     monkeypatch.setattr("tensorfold.cuda.sampling.effective_rows", _effective_cpu)
@@ -723,7 +723,7 @@ def _native_metadata_cache(monkeypatch):
     draft_cfg = SimpleNamespace(layer_types=['sliding_attention'] * 4 + ['full_attention'],
                                 sliding_window=2048, kv_heads=8, head_dim=128)
     engine._draft = DraftState(draft_cfg, 'meta', engine.context_window, rows=PREFILL_ROWS, block=5)
-    engine._prefix_budget_bytes = 3 * (capacity_bytes(cfg, engine.context_window, PREFILL_ROWS)
+    budget = 3 * (capacity_bytes(cfg, engine.context_window, PREFILL_ROWS)
         + sum(t.numel() * t.element_size() for t in (*engine._draft.keys, *engine._draft.values)))
     class Target:
         config, device = cfg, torch.device('meta')
@@ -736,7 +736,7 @@ def _native_metadata_cache(monkeypatch):
     engine.target = Target()
     engine._append_head = lambda draft, result, ids, **kwargs: setattr(draft, 'length', draft.length + len(ids))
     from tensorfold.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
-    engine._prefix_archive = GemmaPrefixArchive(engine, engine._prefix_budget_bytes)
+    engine._prefix_archive = GemmaPrefixArchive(engine, budget)
     return engine
 
 

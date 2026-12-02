@@ -127,7 +127,7 @@ def _allowances(operation, identifier, part):
 
 def _raw_allowance(operation, identifier, part):
     encoded, memory = _allowances(operation, identifier, part)
-    groups, tail = divmod(max(0, memory), 15)  # raw3 + three base64 copies4 each
+    groups, tail = divmod(max(0, memory), 15)  # raw 3 + three base64 copies of 4 each
     memory_raw = 3 * groups + (2 if tail >= 14 else 1 if tail >= 13 else 0)
     return max(0, min(3 * (encoded // 4), memory_raw))
 

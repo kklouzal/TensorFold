@@ -123,7 +123,7 @@ def test_actual_hc_known_answers_row_regroup_live_graph_and_funding(prepared,rol
     assert torch.equal(initial[:,320:],(values*1.25).expand(rows,4).to(initial.dtype))
     assert torch.equal(initial_up,(values*.078125).expand(rows,10240).half())
     # The existing physical-M32 proof is exercised through this complete staged
-    # publication pipeline at both smaller logical prefixes and a32+8 boundary.
+    # publication pipeline at both smaller logical prefixes and a 32+8 boundary.
     full=(frame.partials(hc.down,b.normed)[0] if role=='decode'
           else frame.matmul(b.normed,hc.down,b.dn)).clone()
     assert torch.equal(initial,full[:rows])

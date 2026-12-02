@@ -608,12 +608,12 @@ def main(argv=None):
     p.add_argument("--nvcc-sha256",required=True)
     p.add_argument("--device",default="cuda:0")
     p.add_argument("--phase",choices=("full","nondefault-stream","spans-state"),default="full",
-                   help="full runs all18 numerical cases and both splits; nondefault-stream runs only the stream control; spans-state runs the separate finite State diagnostics; legacy main cases remain unrun in both")
+                   help="full runs all 18 numerical cases and both splits; nondefault-stream runs only the stream control; spans-state runs the separate finite State diagnostics; legacy main cases remain unrun in both")
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--stream-trace-output",type=Path,required=True)
     p.add_argument("--owned-tilelang-attestation",type=Path,
                    help="Explicit immutable postbuild attestation; unattested TileLang is refused before import")
-    p.add_argument("--owned-attestation-bytes",type=int,help="Exact attestation metadata byte credit (at most16MiB)")
+    p.add_argument("--owned-attestation-bytes",type=int,help="Exact attestation metadata byte credit (at most 16MiB)")
     p.add_argument("--owned-attestation-sha256",help="Externally selected actual attestation SHA256")
     p.add_argument("--owned-tilelang-wheel",type=Path,help="Actual retained owned wheel whose bytes must match")
     p.add_argument("--owned-hash-byte-credit",type=int,
@@ -658,7 +658,7 @@ def main(argv=None):
     if (len(result["results"])!=len(expected)
             or {(r["rows"],r["case"]) for r in result["results"]}!=expected
             or result["main_numerical_cases"]!="completed"):
-        raise SystemExit("G3 full trial requires all18 main numerical cases")
+        raise SystemExit("G3 full trial requires all 18 main numerical cases")
     if any(not r["initial_unchanged"] or not r["initial_alias_refused"]
            or not r["output"]["finite"] or not r["final"]["finite"]
            or not r.get("exact_zero_output_and_final",True)

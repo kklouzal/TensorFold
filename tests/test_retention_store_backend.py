@@ -128,7 +128,7 @@ def early_factory():
         prefix.append(statement)
     function = ast.parse("def acquire(self, tp, rank, master, port, *, dflash_plan=None, media_requested=False, stage_identity_cohort=False):\n    pass\n").body[0]
     function.body = [ast.If(test=branch.test, body=prefix, orelse=[])]
-    namespace = {"__package__": source.__package__, "timedelta": timedelta}
+    namespace = {"__package__": source.__package__, "timedelta": timedelta, "STARTUP_SECONDS": source.STARTUP_SECONDS}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])), source.__file__, "exec"), namespace)
     return namespace["acquire"]
 

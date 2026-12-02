@@ -40,7 +40,7 @@ def prefill_boundaries(prompt, turn, rows=PREFILL_ROWS, *, blocks=()):
     is reusable only when it is also a boundary of the extended prompt.
     """
     if type(rows) is not int or rows not in (512, 1024, 2048):
-        raise ValueError("Gemma prefill rows must be512,1024 or2048")
+        raise ValueError("Gemma prefill rows must be 512,1024 or 2048")
     previous = 0
     for span in blocks:
         if (not isinstance(span, (tuple,list)) or len(span) != 2
@@ -152,7 +152,7 @@ def admit(model_dir, cfg, context, explicit, torch, draft_dir, max_rows, media, 
         kind, draft = companion_metadata(draft_dir, cfg)
         draft_bytes, draft_peak = draft.memory_bytes(drafter_bits)
     sampling = effective_workspace(max_rows, cfg.vocab, top_k=0) if draft else {"device_bytes": 0, "host_bytes": 0}
-    proposal = chain_workspace(max_rows - 1, cfg.vocab, streams=1, penalized=True) if draft else {"device_bytes": 0, "host_bytes": 0}
+    proposal = chain_workspace(max_rows - 1, cfg.vocab, streams=1) if draft else {"device_bytes": 0, "host_bytes": 0}
     bias = bias_workspace(max_rows, cfg.vocab)
     retained_q = 0
     if assistant_sampled_q:
@@ -170,7 +170,7 @@ def admit(model_dir, cfg, context, explicit, torch, draft_dir, max_rows, media, 
         cache = cfg.cache_bytes(slots, prefill_rows)
         companion = draft.state_bytes(slots) if draft else 0
         if kind == "assistant":
-            # Last native shared SWA window (512, not persistent511) plus
+            # Last native shared SWA window (512, not persistent 511) plus
             # accepted final hidden, including immutable prefix snapshots.
             companion += min(slots, cfg.window)*cfg.kv_heads*cfg.head_dim*4 + cfg.hidden*2
         # Live request plus bounded immutable prefix/snapshot owners.
@@ -251,11 +251,11 @@ class E2BEngine(Gemma4Engine):
         from tensorfold.token_metadata import load_tokenizer, resolve_eos
 
         if type(prefill_rows) is not int or prefill_rows not in (512, 1024, 2048):
-            raise ValueError("Gemma prefill rows must be512,1024 or2048")
+            raise ValueError("Gemma prefill rows must be 512,1024 or 2048")
         if type(streams) is not int or streams != 1:
             raise ValueError("Gemma E2B currently requires one exclusive request lane")
         if type(attention_query_rows) is not int or attention_query_rows not in (2, 4):
-            raise ValueError("Gemma canonical attention query packing must be2 or4")
+            raise ValueError("Gemma canonical attention query packing must be 2 or 4")
         if type(drafter_bits) is not int or drafter_bits not in (8, 16):
             raise ValueError("Gemma E2B DFlash2 proposal precision must be BF16(16) or private FP8(8)")
         assistant_options = {"assistant_attention_gqa": assistant_attention_gqa,

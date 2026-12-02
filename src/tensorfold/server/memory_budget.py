@@ -222,36 +222,5 @@ class CacheMemory:
         return self.fixed_bytes + positions * each
 
 
-def needed_bytes(memory: CacheMemory, tokens: int, *, resident_bytes: int, working_bytes: int = 0,
-                 cache_copies: int = 1, reserve_tokens: int = 0) -> int:
-    """Projected bytes; resident excludes the new cache, work includes prompt temporaries and KV growth."""
-
-    if min(tokens, resident_bytes, working_bytes, reserve_tokens) < 0 or cache_copies < 1:
-        raise ValueError("memory sizes and tokens must be nonnegative, cache copies positive")
-    return int(resident_bytes + working_bytes + cache_copies * memory.cache_bytes(tokens + reserve_tokens))
-
-
-def fits(memory: CacheMemory, tokens: int, *, budget_bytes: int, **kwargs: Any) -> bool:
-    return needed_bytes(memory, tokens, **kwargs) <= int(budget_bytes)
-
-
-def largest_context(memory: CacheMemory, window_tokens: int, *, budget_bytes: int, **kwargs: Any) -> int:
-    """Largest prompt in the full model window, leaving ``reserve_tokens`` for its reply."""
-
-    if window_tokens < 0:
-        raise ValueError("window tokens must be nonnegative")
-    if not fits(memory, 0, budget_bytes=budget_bytes, **kwargs):
-        return 0
-    lo, hi = 0, max(0, int(window_tokens) - int(kwargs.get("reserve_tokens", 0)))
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if fits(memory, mid, budget_bytes=budget_bytes, **kwargs):
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo
-
-
-__all__ = ["PROBE_REPEATS", "PROCESS_BYTES", "CacheMemory", "budget_ceiling", "cache_nbytes", "configure_mlx", "fits",
-           "largest_context", "memory_limit_bytes", "model_fraction", "needed_bytes", "process_footprint",
-           "raise_hint"]
+__all__ = ["PROBE_REPEATS", "PROCESS_BYTES", "CacheMemory", "budget_ceiling", "cache_nbytes", "configure_mlx",
+           "memory_limit_bytes", "model_fraction", "process_footprint", "raise_hint"]

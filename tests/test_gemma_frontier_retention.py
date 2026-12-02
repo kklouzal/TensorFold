@@ -79,7 +79,7 @@ def test_frontier_credit_refusal_precedes_export_and_remains_optional(monkeypatc
 
 def test_native262128_and_262130_latest_closures_survive_same_old_byte_budget(monkeypatch):
     engine = _native_metadata_cache(monkeypatch)
-    assert engine._prefix_budget_bytes == 12667846656
+    assert engine._prefix_archive.store.budget_bytes == 12667846656
     original = tuple([3] * 262120 + [11] + [4] * 7)
     engine._prefill(original, None, None, time.perf_counter())
     assert engine.prefix_cache_identity(original).position == 262128
@@ -173,7 +173,7 @@ def test_storage_chunks_inside_atomic_media_only_omit_intermediate_frontier():
     raw = tiny_config()
     raw['text_config']['max_position_embeddings'] = 4096
     cfg = Config.from_dict(raw)
-    target = State(cfg, 'cpu', 4096, rows=2048)  # whole1500-token bidirectional frame fits nativeforward
+    target = State(cfg, 'cpu', 4096, rows=2048)  # whole 1500-token bidirectional frame fits nativeforward
     draft = DraftState(SimpleNamespace(layer_types=('sliding_attention', 'full_attention'),
         sliding_window=8, kv_heads=1, head_dim=4), 'cpu', 4096, rows=2048, block=5)
     engine = SimpleNamespace(_state=target, _draft=draft, _prefix_draft_kind='dflash',

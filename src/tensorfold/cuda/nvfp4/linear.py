@@ -349,24 +349,6 @@ class Mx8Linear:
         bs = bs.view(npad // 64, 64, k // 64, 2).permute(0, 2, 1, 3).contiguous()
         return cls(_fragment_order(weight.contiguous().view(torch.uint8), npad), bs, n, k, npad)
 
-    @classmethod
-    def stack(cls, parts: list["Mx8Linear"]) -> "Mx8Linear":
-        """Projections of one input as one: outputs in order (each part's padding dropped, the stack's own added)."""
-
-        dense = [(p.w8_rows(), p.scale_rows()) for p in parts]
-        return cls.from_checkpoint(torch.cat([w for w, _ in dense]), torch.cat([s for _, s in dense]))
-
-    def w8_rows(self) -> torch.Tensor:
-        """The stored e4m3 bytes back to [n, K] (the fragment order undone)."""
-
-        kk, nn = fragment_index(self.k, self.npad, self.w8.device)
-        rows = torch.empty((self.npad, self.k), dtype=torch.uint8, device=self.w8.device)
-        rows.t()[kk, nn] = self.w8.view(kk.shape)
-        return rows[:self.n].view(torch.float8_e4m3fn)
-
-    def scale_rows(self) -> torch.Tensor:
-        return self.bs.permute(0, 2, 1, 3).reshape(self.npad, self.k // 32)[:self.n]
-
     def nbytes(self) -> int:
         return self.w8.numel() + self.bs.numel() + (self.groups.numel() * 2 if self.groups is not None else 0)
 
@@ -442,12 +424,6 @@ class Fp8BlockLinear:
     def from_checkpoint(cls, weight: torch.Tensor, scale_inv: torch.Tensor, block=(128, 128)) -> "Fp8BlockLinear":
         n, k = weight.shape
         return cls.from_rows(weight, cls.column_scales(scale_inv, n, k, block))
-
-    def scale_rows(self) -> torch.Tensor:
-        """fp32 [n, K/64] back from the tiled scales."""
-
-        return self.bs.view(torch.float32).view(self.npad // 64, self.k // 64, 64).permute(0, 2, 1).reshape(
-            self.npad, self.k // 64)[:self.n]
 
     def nbytes(self) -> int:
         return self.w8.numel() + self.bs.numel() + (self.groups.numel() * 2 if self.groups is not None else 0)

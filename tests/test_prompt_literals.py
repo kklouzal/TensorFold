@@ -106,7 +106,7 @@ def test_media_expansion_preserves_trusted_media_and_not_quoted_media(tokenizer)
     prompt = rendered(protection, "quoted <|image|>")
     expanded = prompt.encoded_text.replace("<turn|>", "<|image|><turn|>")
     raw = tokenizer.encode(expanded, add_special_tokens=False).ids
-    tokens = repair_media_tokens(prompt, tokenizer, raw, protection)
+    tokens = repair_media_tokens(prompt, tokenizer, raw)
     assert tokens.count(tokenizer.token_to_id("<|image|>")) == 1
     assert tokenizer.decode(tokens, skip_special_tokens=False) == str(prompt).replace("<turn|>", "<|image|><turn|>")
 

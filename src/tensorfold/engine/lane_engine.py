@@ -96,11 +96,9 @@ class SuffixLookupProposer:
                 best_end = end
                 if length >= self.max_extension:
                     break
-        self.last_confident = False
         self.last_match = best_len
         if best_end < 0 or best_len < self.min_match:
             return []
-        self.last_confident = best_len >= self.confident_match
         proposal = [int(t) for t in context[best_end : best_end + max_draft]]
         if proposal:
             self.proposals += 1
@@ -108,9 +106,6 @@ class SuffixLookupProposer:
         return proposal
 
     _last_key: tuple[int, ...] = ()
-    # A proposal backed by this many matching tokens may use a wide window.
-    confident_match = 24
-    last_confident = False
     last_match = 0          # matching tokens behind the last proposal
 
     def observe(self, proposed: int, accepted: int) -> None:
@@ -156,8 +151,6 @@ class LaneStream:
     cached_tokens: int = 0
     started_at: float = 0.0
     finished_at: float = 0.0
-    # Disable retention for lane fragments that will not resume to skip cache-row extraction.
-    retain: bool = True
     # Capture (tokens, single-row cache copy) at prefill boundaries the next turn can match.
     history_checkpoints: list[tuple[list[int], list[Any]]] = field(default_factory=list)
     # plan chunks each prefill forward took (1s: a chunk a forward; more: a prompt pass)
@@ -303,14 +296,13 @@ class RoundStats:
 class LaneEngine(FamilyRounds):
     """Exact streams of a family model, verified in shared rounds."""
 
-    # where prompt chunks start (None: anywhere, in ``prefill_step`` chunks, decoded states kept)
+    # where prompt chunks start (None: anywhere, in ``prefill_step`` chunks)
     prefill_plan: Any = PrefillPlan(2048)
     prefill_step = 2048
     # prompt chunks fed so far (every prefill path): the server's stall check counts them as progress
     prefill_chunks = 0
 
-    def __init__(self, model: Any, *, max_rows: int = 128, max_draft: int = 32,
-                 retain_finished_caches: bool = False, prefill_plan: Any = None,
+    def __init__(self, model: Any, *, max_rows: int = 128, max_draft: int = 32, prefill_plan: Any = None,
                  prefill_pass: int | None = None, pass_cache: int | None = None) -> None:
         if not getattr(model, "lane_family", False):
             raise TypeError(f"{type(model).__name__} is not a lane-engine family (engine.lane_family)")
@@ -319,15 +311,12 @@ class LaneEngine(FamilyRounds):
         self.model = model
         self.max_rows = int(max_rows)
         self.max_draft = int(max_draft)
-        # a finished stream's cache is handed to the caller for the next turn (never under a prefill plan)
-        self.retain_finished_caches = bool(retain_finished_caches)
         if prefill_plan is not None:
             self.prefill_plan = prefill_plan
         if prefill_pass is not None:
             self.prefill_pass = max(1, int(prefill_pass))
         if pass_cache is not None:
             self.pass_cache = max(0, int(pass_cache))
-        self.finished_caches: dict[str, tuple[list[int], list[Any]]] = {}
         self.streams: list[LaneStream] = []
         self.round_stats: list[RoundStats] = []
         self.family = True
@@ -346,11 +335,6 @@ class LaneEngine(FamilyRounds):
         if self.prefill_plan is None:
             return PromptChunks(None, len(prompt_ids), step=int(self.prefill_step))
         return self.prefill_plan.chunks(prompt_ids)
-
-    def _keeps_decoded(self, stream: LaneStream) -> bool:
-        """Whether a finished stream's decoded state is kept for the next turn (never under a plan: decoded rows)."""
-
-        return self.retain_finished_caches and stream.retain and self.prefill_plan is None
 
     @property
     def active_count(self) -> int:
@@ -388,7 +372,6 @@ class LaneEngine(FamilyRounds):
         stream.finished, stream.finish_reason, stream.finished_at = True, "cancelled", time.perf_counter()
         self._live[:] = [(s, cache) for s, cache in self._live if s is not stream]
         self._release_stream_state(stream.stream_id)
-        self.finished_caches.pop(stream.stream_id, None)
         if stream in self.streams:
             self.streams.remove(stream)
 
@@ -462,6 +445,3 @@ class LaneEngine(FamilyRounds):
                 for stream_id, tokens in landed.items():
                     if tokens:
                         on_tokens(stream_id, tokens)
-
-    def summary(self) -> dict[str, Any]:
-        return self._family_summary()

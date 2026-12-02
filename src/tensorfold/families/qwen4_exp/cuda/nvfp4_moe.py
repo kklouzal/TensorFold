@@ -255,17 +255,6 @@ def moe4_from_bf16(gate_up: torch.Tensor, down: torch.Tensor,
                 shared if isinstance(shared, Expert4) else expert4_from_bf16(*shared))
 
 
-def moe4_from_experts(gate: list, up: list, down: list, shared: tuple) -> MoE4:
-    """Per-expert FP4 triples and the bf16 shared expert -> a layer (the test path)."""
-
-    def stack(items):
-        return (torch.stack([t[0] for t in items]), torch.stack([t[1].view(torch.uint8) for t in items]),
-                torch.stack([torch.as_tensor(t[2], dtype=torch.float32).reshape(()) for t in items]).to(
-                    items[0][0].device))
-
-    return moe4_from_checkpoint(stack(gate), stack(up), stack(down), shared)
-
-
 def moe(x: torch.Tensor, xs: torch.Tensor, router_rows: torch.Tensor, ex: MoE4, buf, cfg) -> None:
     """Route rows x [R, D] and run their experts into buf (the shared ``moe`` contract); ``xs`` unused: no biases."""
 

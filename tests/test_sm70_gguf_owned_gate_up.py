@@ -23,5 +23,5 @@ def test_prepared_standalone_gu_calls_only_gu_and_publishes_its_mutations():
     assert calls[0][8] == 256
     assert [tensor._version for tensor in (x, picks, gate.data, up.data, local, activation, grouping)] == [
         version + int(index >= 4) for index, version in enumerate(versions)]
-    with pytest.raises(ValueError, match='first0'):
+    with pytest.raises(ValueError, match='first 0'):
         prepared.run(x, picks, gate, up, first=True, local=local, activation=activation, grouping=grouping)

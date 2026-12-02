@@ -420,9 +420,7 @@ class MultiDecoder:
         drafter = self.draft if self.drafts else None
         ends, pieces = [], []
         for s, stop in batch:
-            n = len(s.prompt)
-            end = entry_end(s.prompt) if (stop == n and s.draft and s.vision is None
-                                          and not (s.stops and n - s.stops[-1] < MIN_GAP)) else None
+            end = self._entry(s, stop)
             ends.append(end)
             pieces.append(Piece(s.prompt[:stop], s.st, end, s.snap if s.draft and drafter is not None else None))
         firsts = []
@@ -449,12 +447,24 @@ class MultiDecoder:
                 s.prefill_s += spent
         for (s, _), first in zip(batch, firsts):
             if first is not None:
-                s.copies = CopyIndex() if self.allow_copy and s.draft and self.rank == 0 else None
-                s.context = list(s.prompt)
-                s.started = time.perf_counter()
-                self.filling = [x for x in self.filling if x is not s]
-                self.streams[s.sid] = s
+                self._start(s)
         return firsts
+
+    def _entry(self, s: Stream, stop: int) -> int | None:
+        """Where a prefill to ``stop`` keeps the prompt's end: one token early, unless a message start covers it."""
+
+        n = len(s.prompt)
+        return entry_end(s.prompt) if (stop == n and s.draft and s.vision is None
+                                       and not (s.stops and n - s.stops[-1] < MIN_GAP)) else None
+
+    def _start(self, s: Stream) -> None:
+        """A prefilled stream starts decoding; called after every step that can fail, so a failure leaves it queued."""
+
+        s.copies = CopyIndex() if self.allow_copy and s.draft and self.rank == 0 else None
+        s.context = list(s.prompt)
+        s.started = time.perf_counter()
+        self.filling = [x for x in self.filling if x is not s]
+        self.streams[s.sid] = s
 
     def _step(self, s: Stream, stop: int) -> int | None:
         """Prefill prompt[pos:stop] (the same bits for any stops); at the end, sample the first token and start decoding."""
@@ -464,9 +474,8 @@ class MultiDecoder:
         try:
             if drafter is not None:
                 drafter.restore(s.snap)
-            n = len(s.prompt)             # the prompt end is kept one token early, unless a message start covers it
-            end = entry_end(s.prompt) if (stop == n and s.draft and s.vision is None
-                                          and not (s.stops and n - s.stops[-1] < MIN_GAP)) else None
+            n = len(s.prompt)
+            end = self._entry(s, stop)
             out = prefill_state(self.w, s.prompt[:stop], s.st, tp=self.world == 2, draft=drafter, keep_at=end,
                                 vision=s.vision)
             normed = out if end is None else out[0]
@@ -486,13 +495,8 @@ class MultiDecoder:
             raise
         finally:
             s.prefill_s += time.perf_counter() - t0
-        if first is None:
-            return None
-        s.copies = CopyIndex() if self.allow_copy and s.draft and self.rank == 0 else None
-        s.context = list(s.prompt)
-        s.started = time.perf_counter()
-        self.filling = [x for x in self.filling if x is not s]
-        self.streams[s.sid] = s                       # after every step that can fail: a failure leaves it queued
+        if first is not None:
+            self._start(s)
         return first
 
     @torch.no_grad()

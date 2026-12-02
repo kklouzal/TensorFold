@@ -184,7 +184,7 @@ def _inventory(source_inventory, cfg, stage, unused_policy, *, bf16_linears=()):
     _, active, unused = text_tensor_contract(cfg)
     if (len(active) != 258 or set(specs) != {name.removesuffix('.weight') for name in active}
             or any(spec.kind != 'nvfp4' or spec.activation_bits != 4 for spec in specs.values())):
-        raise ValueError('export must contain all258 selected W4A4 NVFP4 projections')
+        raise ValueError('export must contain all 258 selected W4A4 NVFP4 projections')
     expected = set(source_inventory) - active - unused
     if 'lm_head.weight' in inventory:
         raise ValueError('export must retain one canonical BF16 tied token/head authority')
@@ -210,8 +210,8 @@ def _inventory(source_inventory, cfg, stage, unused_policy, *, bf16_linears=()):
 
 
 def _unused_hashes(source, records, unused):
-    # Only the optional54 discarded donor tensors need new payload hashes. The
-    # original16GB source file hashes are REUSED, never reread wholesale here.
+    # Only the optional 54 discarded donor tensors need new payload hashes. The
+    # original 16GB source file hashes are REUSED, never reread wholesale here.
     from tensorfold.cuda.capacity import SIZES
     from tensorfold.tensor_file import read_header_stream
     result, observed = {}, {}
@@ -223,7 +223,7 @@ def _unused_hashes(source, records, unused):
                 stream.seek(offset + begin)
                 result[tensor] = _hash_range(stream, end - begin, tensor)
     if set(result) != unused:
-        raise ValueError('source lacks its complete54 unused shared-KV tensors')
+        raise ValueError('source lacks its complete 54 unused shared-KV tensors')
     return result
 
 
@@ -233,7 +233,7 @@ def export_target(owner, source, stage, *, admit_phase, source_revision,
     """Export calibrated live model once; caller MUST close/drain before reload.
 
     max_shard_size is a writer HINT, not a largest-tensor/host-allocation limit:
-    E4B's BF16 PLE tensor alone is approximately5.6GB. The trusted live admission
+    E4B's BF16 PLE tensor alone is approximately 5.6GB. The trusted live admission
     callback must charge provider state-dict/writer/single-tensor staging peaks.
     Neither this API nor the manifest publishes a canonical model directory.
     """
@@ -318,7 +318,7 @@ def export_target(owner, source, stage, *, admit_phase, source_revision,
         retained_hashes = (_unused_hashes(source, records, unused)
                            if unused_shared_kv_policy == 'retained-original-bf16' else {})
         # Validate only optional discarded tensor payloads here, not a duplicate
-        # pass over all16GB of original or all packed export payloads.
+        # pass over all 16GB of original or all packed export payloads.
         if retained_hashes:
             exported_hashes = _unused_hashes(stage, {name: None for name in _files(stage)
                                                    if name.endswith('.safetensors')}, unused)

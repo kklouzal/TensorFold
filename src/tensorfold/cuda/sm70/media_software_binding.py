@@ -78,14 +78,6 @@ def _load_producer(raw, path, source_module):
     return module
 
 
-class _MediaPreparation:
-    __slots__ = ("module", "manifest", "pins", "states", "protected")
-
-    def __init__(self, module, manifest, pins, states, protected):
-        self.module, self.manifest, self.pins = module, manifest, pins
-        self.states, self.protected = states, protected
-
-
 def _prepare_media(base):
     # Presence is checked before opening anything. Read/close errors below
     # propagate unchanged, including the native retained-owner failure marker.
@@ -121,7 +113,7 @@ def _prepare_media(base):
     if any(states[path] != item[1] for path, item in zip(_PROTECTED, read)):
         raise source.SoftwareBindingError("protected media metadata changed before audit")
     module = _load_producer(read[-1][0], _PRODUCER, base.module)
-    return _MediaPreparation(module, manifest, pins, states, protected)
+    return source._Preparation(module, manifest, pins, states, protected)
 
 
 def _audit(media):

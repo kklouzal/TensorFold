@@ -240,13 +240,13 @@ def packed_oracle_row(authority, codec, side, mode, variant):
     oracle = authority.oracle
     tiny = mode == 'tiny' or side == 'k' and mode in ('extreme-q', 'extreme-v')
     zero = mode == 'zero'
-    scale_bits = (1 if codec == 0 else 8) if tiny else (0x4C00 if codec == 0 else 0x4800)  #16 or8
+    scale_bits = (1 if codec == 0 else 8) if tiny else (0x4C00 if codec == 0 else 0x4800)  #16 or 8
     if zero:
         scale_bits = 0
     if mode == 'extreme-k' and side == 'k' or mode == 'extreme-v' and side == 'v':
         scale_bits = 0x7BFF
     if side == 'v' and not tiny and not zero and mode != 'extreme-v':
-        scale_bits = 0x3800 if codec == 0 else 0x4400  #1/2 or4
+        scale_bits = 0x3800 if codec == 0 else 0x4400  #1/2 or 4
     scale = oracle.bits_to_fraction(scale_bits, 16)
     codes, working = [], []
     for col in range(256):

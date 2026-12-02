@@ -388,8 +388,8 @@ def test_visual_row_allowance_and_lookahead_do_not_use_thw_units(tmp_path):
     assert coordinates.shape == (64, 3)
     p.target.validate_span(0, 64, coordinate_min=tuple(coordinates.amin(0).tolist()),
                            coordinate_max=tuple(coordinates.amax(0).tolist()))
-    # More than16 proposal rows may still share coordinates below16. Row
-    # lookahead is constrained by the64-row window, never a THW axis limit.
+    # More than 16 proposal rows may still share coordinates below 16. Row
+    # lookahead is constrained by the 64-row window, never a THW axis limit.
     p.validate_method("mtp", "actual-codec", 20, media_bounds=(15, 15, 15))
     with pytest.raises(ValueError, match="coordinate"):
         p.target.validate_span(0, 1, coordinate_min=(0, 0, 0), coordinate_max=(16, 0, 0))

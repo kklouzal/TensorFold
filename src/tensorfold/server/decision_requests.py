@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from tensorfold.server.checkpoints import shared_prefix_cuts
 from tensorfold.server.decisions import DecisionError, _render_text, _wording, build_response, prepare
 from tensorfold.server.errors import RequestError
 from tensorfold.server.scheduler import ChatJob
@@ -35,8 +36,7 @@ class DecisionRequests:
         shared = longest_common_prefix(prompt_ids, other)
         if not 512 <= shared < len(prompt_ids):
             return history_len, (), shared if 0 < shared < len(prompt_ids) else 0
-        cuts = tuple(n for n in (shared - 2048, shared - 512, shared) if n >= 512)
-        return history_len, cuts, shared
+        return history_len, shared_prefix_cuts(shared), shared
 
     def decisions(self, body: dict[str, Any]) -> dict[str, Any]:
         """Answer typed questions from the last row of a prompt-lane prefill. No text is generated."""

@@ -17,7 +17,7 @@ outer integrity/resource/retirement checks; see [evidence](EVIDENCE.md).
 2. Root runs native full pip dry-run with that requirements/constraints pair,
    acquires exact report-selected native wheels, then runs `prepare --baseline
    .../baseline.json --report ... --wheels ... --output ...`. The manifest
-   explicitly authorizes pytest9.2 replacement and new required plugins, never
+   explicitly authorizes pytest 9.2 replacement and new required plugins, never
    a protected accelerator replacement. Coverage's exact `a1_coverage.pth`
    source/hash must be reviewed as a TEST-only startup hook before install.
 3. Build the separate [test image recipe](../Dockerfile.calibration-test) from
@@ -61,7 +61,7 @@ outer integrity/resource/retirement checks; see [evidence](EVIDENCE.md).
    final namespace validation. GPU collection is not attempted in CPU smoke.
 
 Runtime uses native JUnit plus supported pytest collection/report hooks to
-reconcile all39 source-bound cases (27/6/6). It rejects empty/missing/duplicate
+reconcile all 39 source-bound cases (27/6/6). It rejects empty/missing/duplicate
 cases, skipped/failed/error/xfail/rerun outcomes, incomplete phases and XML/report
 contradictions. Every native report, including an initial rerun failure, is saved
 unchanged as outcome metadata; existing retry/timeout/plugin behavior still runs.

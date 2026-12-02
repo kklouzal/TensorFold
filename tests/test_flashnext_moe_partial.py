@@ -132,7 +132,8 @@ def test_glue_retains_selected_float32_kernel_and_existing_half_routes(monkeypat
         assert calls == [("family", (y, wts, out, 3))]
     else:
         assert calls == [("triton", (3, 10), (y, wts, out),
-                          {"D": 2560, "TOPK": 10, "SLOTS": 11, "BLOCK": 256, "num_warps": 2})]
+                          {"D": 2560, "TOPK": 10, "SLOTS": 11, "BLOCK": 256, "num_warps": 2,
+                           **glue._MOE_COMPILER_OPTIONS})]
     assert queries == []  # Original dispatch adds no per-call capability query.
 
 

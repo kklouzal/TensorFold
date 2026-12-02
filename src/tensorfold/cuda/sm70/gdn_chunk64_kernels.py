@@ -2,7 +2,7 @@
 # Licensed under the MIT License; see gdn_chunk64_LICENSE.txt.
 # Source-scoped extraction from 1Cat-vLLM v1.5.2 (wheel build 9f970d628).
 # Only the three SM70 generators are retained. The upstream gemm_v1 alias
-# is spelled gemm directly for pinned TileLang0.1.10, without patching its module.
+# is spelled gemm directly for pinned TileLang 0.1.10, without patching its module.
 # No upstream import-time CUDA query, serving code, wrappers or compiler override.
 
 import tilelang

@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import json
-import re
 import uuid
 from typing import Any
 
 from tensorfold.server.stopping import StopPolicy
 from tensorfold.server.text import hide_tool_calls as _hide_calls
-from tensorfold.server.tools import normalize_qwen_tool_markup, parse_glm_tool_call_block, _tool_json_object
+from tensorfold.server.tools import (_TOOL_FUNCTION_BLOCK_RE, normalize_qwen_tool_markup, parse_glm_tool_call_block,
+                                     _tool_json_object, tool_spec_name)
 from tensorfold.markup_lex import markup_regions, xml_parameter_fields
 from tensorfold.tool_parameters import decode_parameter, parameter_schemas
 
-_CALL_OPEN, _CALL_CLOSE = "<tool_call>", "</tool_call>"
-_TOOL_FUNCTION_BLOCK_RE = re.compile(r"^\s*<function=([^>\s]+)>\s*(.*?)\s*</function>\s*$", re.IGNORECASE | re.DOTALL)
+_CALL_OPEN = "<tool_call>"
 
 
 class StreamDecoder:
@@ -135,17 +134,12 @@ def hide_tool_calls(text: str, *, finished: bool) -> str:
     return _hide_calls(text, finished=finished, openers=(_CALL_OPEN,))
 
 
-def _tool_name(tool: dict[str, Any]) -> str:
-    fn = tool.get("function") if isinstance(tool, dict) else None
-    return str((fn or tool).get("name") or "").strip() if isinstance(tool, dict) else ""
-
-
 def parse_tool_calls(text: str, tools: list[dict[str, Any]], *, max_calls: int | None = None, finished: bool = True) -> tuple[str, list[dict[str, Any]] | None]:
     """Qwen ``<function=name><parameter=k>v</parameter></function>``, GLM ``name<arg_key>..`` or JSON calls."""
 
     if not tools:
         return text, None
-    known = {_tool_name(t).lower(): _tool_name(t) for t in tools}
+    known = {tool_spec_name(t).lower(): tool_spec_name(t) for t in tools}
     schemas = parameter_schemas(tools)
     text = normalize_qwen_tool_markup(text, finished=finished)
     calls: list[dict[str, Any]] = []
@@ -200,6 +194,3 @@ def parse_tool_calls(text: str, tools: list[dict[str, Any]], *, max_calls: int |
                                    "arguments": json.dumps(args, ensure_ascii=False, separators=(",", ":"))}})
     residue.append(text[cursor:])
     return "".join(residue).strip(), calls or None
-
-
-# -- chat template -------------------------------------------------------------------------

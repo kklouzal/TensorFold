@@ -65,18 +65,18 @@ def hc_norm(h: mx.array, *, streams: int, write_back: str = "none", branch: tupl
         raise ValueError("hc_norm: D must be a multiple of 256")
     names, inputs = ["H"], [h]
     if write_back == "none":
-        make = lambda: _HC_NORM.replace("BRANCH", "").replace("WRITEBACK", "")          # noqa: E731
+        make = lambda: _HC_NORM.replace("BRANCH", "").replace("WRITEBACK", "")
     elif write_back == "plain":
         if inject is None:
             raise ValueError("hc_norm: write-back needs the previous inject gates")
-        make = lambda: _HC_NORM.replace("WRITEBACK", _WRITEBACK).replace("BRANCH", _BRANCH_PLAIN)  # noqa: E731
+        make = lambda: _HC_NORM.replace("WRITEBACK", _WRITEBACK).replace("BRANCH", _BRANCH_PLAIN)
         names += ["INJ", "BR"]
         inputs += [inject, branch[0]]
     elif write_back == "grouped":
         if inject is None:
             raise ValueError("hc_norm: write-back needs the previous inject gates")
         y, weights, logits = branch
-        make = lambda: _HC_NORM.replace("WRITEBACK", _WRITEBACK).replace("BRANCH", _BRANCH_GROUPED)  # noqa: E731
+        make = lambda: _HC_NORM.replace("WRITEBACK", _WRITEBACK).replace("BRANCH", _BRANCH_GROUPED)
         names += ["INJ", "Y", "WTS", "LG"]
         inputs += [inject, y, weights, logits]
         extra = [("TOPK", int(weights.shape[-1])), ("NL", int(logits.shape[-1]))]

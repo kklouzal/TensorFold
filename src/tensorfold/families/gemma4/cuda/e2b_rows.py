@@ -29,7 +29,7 @@ class E2BRowPolicy:
             raise ValueError("Gemma prompt SDPA GQA selection must be boolean")
         self.prompt_sdpa_gqa = prompt_sdpa_gqa
         if type(attention_query_rows) is not int or attention_query_rows not in (2, 4):
-            raise ValueError("Gemma canonical attention query packing must be2 or4")
+            raise ValueError("Gemma canonical attention query packing must be 2 or 4")
         self.attention_query_rows = attention_query_rows
         self.prompt = True
         self.position = 0

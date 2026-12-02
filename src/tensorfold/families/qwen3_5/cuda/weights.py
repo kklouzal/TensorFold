@@ -33,9 +33,6 @@ class QLinear:
             return int(self.weight.shape[1])
         return int(self.weight.shape[1]) * 64 if self.layout == "tiled" else int(self.scales.shape[1]) * self.gs
 
-    def nbytes(self) -> int:
-        return sum(t.numel() * t.element_size() for t in (self.weight, self.scales, self.biases) if t is not None)
-
     @cached_property
     def fast(self) -> bool:
         return (self.bits, self.gs) == (4, 64) and self.layout != "dense" and all(
@@ -88,11 +85,6 @@ class Exl3:
     @property
     def k(self) -> int:
         return int(self.layer.k)
-
-    def nbytes(self) -> int:
-        lin = self.layer
-        parts = [lin.words, lin.suh, lin.svh, lin.counters] + ([lin.bias] if lin.bias is not None else [])
-        return sum(t.numel() * t.element_size() for t in parts)
 
     def __call__(self, x: torch.Tensor) -> torch.Tensor:
         if x.shape[0] <= 128:
@@ -194,9 +186,9 @@ class Config:
             raise ValueError("positive hidden width required for embedding and normalization")
         block = 1 << (self.hidden - 1).bit_length()
         if type(max_tensor_numel) is not int or max_tensor_numel < 64:
-            raise ValueError("installed Triton tensor capacity must admit64-cell normalization")
+            raise ValueError("installed Triton tensor capacity must admit 64-cell normalization")
         if block < 64 or block > max_tensor_numel:
-            raise ValueError("normalization block must admit complete64-cell groups within installed Triton capacity")
+            raise ValueError("normalization block must admit complete 64-cell groups within installed Triton capacity")
         if type(self.vocab) is not int or self.vocab <= 0:
             raise ValueError("positive vocabulary required for model token emission")
         if type(self.layers) is not int or self.layers < 0:
@@ -216,17 +208,17 @@ class Config:
                     or self.kv_heads <= 0 or self.heads % self.kv_heads or self.heads // self.kv_heads > 16):
                 raise ValueError("attention requires positive whole query/KV head groups of at most sixteen queries")
             # The required shared tree attention wrapper admits D128/256 and at
-            # most sixteen query heads per KV head. Its largest K/V block has64D
+            # most sixteen query heads per KV head. Its largest K/V block has 64D
             # elements, so the installed provider capacity applies to that product.
             if self.head_dim not in (128, 256) or 64 * self.head_dim > max_tensor_numel or self.rope_dims < 2:
-                raise ValueError("attention requires128/256-cell heads within installed64D tensor capacity and at least one stored frequency")
+                raise ValueError("attention requires 128/256-cell heads within installed 64D tensor capacity and at least one stored frequency")
         if linear:
             if (type(self.k_heads) is not int or self.k_heads <= 0 or type(self.v_heads) is not int
                     or self.v_heads <= 0 or self.v_heads % self.k_heads):
                 raise ValueError("GDN requires positive whole value/key head groups")
             # Required by shared GDN tree and prefill C++ entry contracts, not hardware inference.
             if type(self.dk) is not int or self.dk != 128 or type(self.dv) is not int or self.dv != 128 or type(self.conv_kernel) is not int or self.conv_kernel < 1:
-                raise ValueError("current GDN prompt/decode paths require128-key/value dimensions and positive convolution width")
+                raise ValueError("current GDN prompt/decode paths require 128-key/value dimensions and positive convolution width")
         if self.layers:
             if self.experts:
                 if (type(self.top_k) is not int or not 1 <= self.top_k <= self.experts
@@ -250,7 +242,7 @@ class Config:
         if type(world) is not int or world not in (1, 2):
             raise ValueError("FP8 prefill layout requires one or two declared ranks")
         if type(max_tensor_numel) is not int or max_tensor_numel < 64:
-            raise ValueError("installed Triton tensor capacity must admit64-cell FP8 glue")
+            raise ValueError("installed Triton tensor capacity must admit 64-cell FP8 glue")
         active = []
         if "full_attention" in self.layer_types if self.layer_types else self.layers >= self.interval:
             active.append((self.heads, self.head_dim, "attention"))
@@ -294,7 +286,6 @@ class GDN:
     A_log: torch.Tensor       # (Hv,) fp32
     dt_bias: torch.Tensor     # (Hv,) fp32
     norm: torch.Tensor        # (Dv,) bf16
-    zba: QLinear | None = None  # [z | b | a] stacked into one projection (``qmm_fast.stack``)
 
 
 @dataclass
@@ -305,7 +296,6 @@ class Attention:
     o: QLinear
     q_norm: torch.Tensor      # (head_dim,) bf16
     k_norm: torch.Tensor
-    kv: QLinear | None = None   # [k | v] stacked
 
 
 @dataclass
@@ -388,15 +378,6 @@ class Weights:
             elif any(not q.fast for q in modules):
                 return False
         return True
-
-    def nbytes(self) -> int:
-        total = self.embed.nbytes() + self.head.nbytes()
-        for layer in self.layers:
-            mods = [m for m in (layer.gate, layer.up, layer.down) if m is not None]
-            mods += [layer.gdn.qkv, layer.gdn.z, layer.gdn.b, layer.gdn.a, layer.gdn.out] if layer.gdn else []
-            mods += [layer.attn.q, layer.attn.k, layer.attn.v, layer.attn.o] if layer.attn else []
-            total += sum(m.nbytes() for m in mods)
-        return total
 
 
 class _Tensors:

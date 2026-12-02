@@ -24,8 +24,8 @@ def raw_input(kind, *, offset=256, strided=True, distinct=False):
     block = cpu.BLOCK_BYTES[kind]
     source = raw_rows(kind, 640, 11 if offset else 10)
     blocks = source.reshape(640, -1, block)
-    # The original archive repeats every8rows: vary BOTH metadata and codes
-    # so incorrect32-row tile/lane addressing cannot pass by periodicity.
+    # The original archive repeats every 8 rows: vary BOTH metadata and codes
+    # so incorrect 32-row tile/lane addressing cannot pass by periodicity.
     row_scales = ((np.arange(640) % 61 + 1) * 2.**-10).astype('<f2').view(np.uint8).reshape(640, 2)
     blocks[:, :, :2] = row_scales[:, None, :]
     blocks[:, :, 8 if kind == 23 else 2] ^= (np.arange(640) % 251).astype(np.uint8)[:, None]

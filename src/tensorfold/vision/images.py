@@ -169,7 +169,7 @@ def split_images(messages: list[dict[str, Any]], *, limits: ImageLimits = DEFAUL
                                             DEFAULT_AUDIO_LIMITS if audio_limits is None else audio_limits))
                 parts.append({"type": "audio"})
             elif kind == "video_url" and allow_videos:
-                from .videos import DEFAULT_VIDEO_LIMITS, video_source
+                from .videos import DEFAULT_VIDEO_LIMITS, VideoSource, video_source
 
                 current_video_limits = DEFAULT_VIDEO_LIMITS if video_limits is None else video_limits
 
@@ -177,7 +177,7 @@ def split_images(messages: list[dict[str, Any]], *, limits: ImageLimits = DEFAUL
                     raise ImageInputError("video_url parts are supported only in user messages")
                 if any(part.get(key) for key in _MEDIA - {"video_url"}):
                     raise ImageInputError("video_url parts cannot contain other media")
-                videos = sum(type(s).__name__ == "VideoSource" for s in sources)
+                videos = sum(isinstance(s, VideoSource) for s in sources)
                 if videos >= current_video_limits.max_videos:
                     raise ImageInputError(f"a request supports at most {current_video_limits.max_videos} videos")
                 sources.append(video_source(part.get("video_url"), current_video_limits, allow_urls))
@@ -194,9 +194,12 @@ def split_images(messages: list[dict[str, Any]], *, limits: ImageLimits = DEFAUL
                 image_count += 1
                 parts.append({"type": "image", "detail": source.detail})
             else:
-                raise ImageInputError("content parts must be text, image_url or video_url; audio is unsupported"
-                                      if allow_videos else
-                                      "content parts must be text or image_url; audio and video are unsupported")
+                allowed = ["text", "image_url", *(["video_url"] if allow_videos else []),
+                           *(["input_audio"] if allow_audio else [])]
+                missing = [name for name, admitted in (("audio", allow_audio), ("video", allow_videos)) if not admitted]
+                unsupported = (f"; {' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} unsupported"
+                               if missing else "")
+                raise ImageInputError(f"content parts must be {', '.join(allowed[:-1])} or {allowed[-1]}{unsupported}")
         output.append({**message, "content": parts})
     return output, sources
 

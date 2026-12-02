@@ -210,7 +210,7 @@ def test_grouped_native_boundary_refuses_empty_extreme_strides_before_launch():
     with pytest.raises(RuntimeError, match="x: BF16 rows"):
         ext.quantize(empty_input, plan, calibration, codes, scales)
     # Singleton dimensions permit unused extreme strides; their actual extent
-    # is only64 values, so checked geometry must preserve that supported case.
+    # is only 64 values, so checked geometry must preserve that supported case.
     out = torch.empty_strided((1, 1, n), (maximum, n, 1), dtype=torch.bfloat16, device="cuda")
     ext.gemm(codes, scales, blob, calibration, calibration, items, plan, out, n, k, 1, True)
     assert torch.count_nonzero(out) == 0

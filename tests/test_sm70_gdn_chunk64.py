@@ -219,7 +219,7 @@ def test_phase_cli_default_full_refuses_empty_main_and_stream_still_requires_pro
     if phase!="full":
         argv += ["--phase",phase]
     if phase=="full" or not proof:
-        with pytest.raises(SystemExit,match="all18" if phase=="full" else "stream proof failed"):
+        with pytest.raises(SystemExit,match="all 18" if phase=="full" else "stream proof failed"):
             trial.main(argv)
     else:
         trial.main(argv)

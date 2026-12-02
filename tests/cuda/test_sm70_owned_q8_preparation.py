@@ -123,7 +123,7 @@ def test_grid_faults_cannot_publish_colliding_or_invalid_rows(mtp, fault):
     if fault == 'generation':
         state.history_generations[0] += 1
     elif fault == 'collision':
-        cache.page_offsets[1] = 127  # logical127 and128 now share physical127.
+        cache.page_offsets[1] = 127  # logical127 and 128 now share physical127.
     else:
         cache.page_offsets.fill_({'negative': -(2**63), 'overflow': 2**63-1,
                                   'out-of-bounds': cache.capacity}[fault])
@@ -140,7 +140,7 @@ def test_grid_partial_last_page_collision_refuses_both_rows_and_all_their_ctas()
     p, state, layer, _weights, buffers = item
     cache = state.kc[0]
     state.pos = state.mtp_len = 373
-    cache.page_offsets[3] = 127  # rows383/384 collide; page3 has only one logical row.
+    cache.page_offsets[3] = 127  # rows 383/384 collide; page3 has only one logical row.
     module = ops.prepare_owned_q8(p.device, window_dispatch='grid-v1')
     before = [tensor.clone() for tensor in (buffers.q[-2:], buffers.iq[-2:],
               cache.k[127], cache.v[127], cache.ks[127], cache.vs[127])]
@@ -377,7 +377,7 @@ def test_binding_refuses_invalid_boundaries_before_native_publication(fault):
 @pytest.mark.parametrize('owned', [True, False])
 @torch.no_grad()
 def test_long_absolute_positions_all_pool_phases_and_final_context_writer_match_reference(start, owned):
-    # Full logical allowance and complete2049-entry table, but at most ONE
+    # Full logical allowance and complete 2049-entry table, but at most ONE
     # physical page is owned here. This is writer/domain testing, not a claim
     # that near-full history was populated or full-model quality was exercised.
     page = start // 128

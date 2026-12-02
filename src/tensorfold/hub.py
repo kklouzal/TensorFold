@@ -8,6 +8,8 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
+from tensorfold.gguf_file import is_gguf_source
+
 _REPO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 MOVED_ORG = "Vontra"           # the Hugging Face org TensorFold moved its models out of on 2 Oct 2026
 METADATA_FILES = (
@@ -175,8 +177,7 @@ def resolve(name: str, *, download: bool = True, cache_dir: Any = None,
     """A model directory for ``name``: the directory itself, or a repo id's snapshot (downloaded if needed)."""
 
     path = Path(str(name)).expanduser()
-    if path.suffix.lower() == ".gguf" or (path.is_dir() and not (path / "config.json").exists()
-                                           and any(path.glob("*.gguf"))):
+    if is_gguf_source(path):
         from tensorfold.families.qwen4_exp.gguf_assets import prepare
 
         return prepare(path)

@@ -194,9 +194,9 @@ def _pack_expert(raw, ggml_type):
 def pack_owned_into(raw, codes, scales, *, first, lane, ggml_type, column_offset=0):
     """Fill one E256 bank into caller-owned output planes, one expert at a time.
 
-    Source is the stable original512x640 expert bank (K may include a selected
+    Source is the stable original 512x640 expert bank (K may include a selected
     whole-block input offset). Lane selects original output rows lane*160.
-    Positive row strides and mmap inputs are accepted. An expert stride of0
+    Positive row strides and mmap inputs are accepted. An expert stride of 0
     intentionally permits stable repeated/broadcast source views: all source
     access is read-only, and caller stability/lifetime still applies. Nonzero
     expert strides must keep expert spans disjoint. Arbitrary subclass dispatch,
@@ -207,18 +207,18 @@ def pack_owned_into(raw, codes, scales, *, first, lane, ggml_type, column_offset
     """
     spec = requirements(ggml_type)
     if type(first) is not int or first not in (0, 256):
-        raise ValueError("owned E256 first must be0 or256")
+        raise ValueError("owned E256 first must be 0 or 256")
     if type(lane) is not int or lane not in (0, 1, 2, 3):
         raise ValueError("ETP4 width lane required")
     if type(column_offset) is not int or column_offset < 0 or column_offset % 256:
-        raise ValueError("GU input offset must retain original256-value blocks")
+        raise ValueError("GU input offset must retain original 256-value blocks")
     if type(raw) not in (np.ndarray, np.memmap) or raw.dtype != np.uint8 or raw.ndim != 3:
         raise TypeError("original UInt8 GGUF expert-bank array required")
     block = BLOCK_BYTES[ggml_type]
     start = column_offset // 256 * block
     width = 10 * block
     if raw.shape[:2] != (512, 640) or raw.shape[2] < start + width or raw.shape[2] % block:
-        raise ValueError("original512x640 SC117 bank extent differs")
+        raise ValueError("original 512x640 SC117 bank extent differs")
     if raw.strides[2] != 1 or raw.strides[1] < raw.shape[2] or raw.strides[0] < 0:
         raise ValueError("source requires contiguous original payload bytes and nonoverlapping positive rows")
     if raw.strides[0] and raw.strides[0] < (raw.shape[1] - 1) * raw.strides[1] + raw.shape[2]:

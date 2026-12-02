@@ -76,7 +76,7 @@ def _pair(root: Path, *, prefix: str = "", nested: bool = False, scale: np.float
     effective = np.float32(1.0 if scale is None else scale)
     rows = _reference(codes, effective)
     if scale is not None and scale == TABLE_SCALE:
-        midpoint = rows.reshape(-1)[0x38]  # byte0x38 decodes to1.0; this product is a BF16 halfway case.
+        midpoint = rows.reshape(-1)[0x38]  # byte0x38 decodes to 1.0; this product is a BF16 halfway case.
         assert midpoint.view(torch.int16) == torch.tensor(2.0**-15, dtype=torch.bfloat16).view(torch.int16)
     stem = table.removesuffix("shard_0.weight")
     if nested:

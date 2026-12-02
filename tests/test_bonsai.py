@@ -116,7 +116,7 @@ def test_widened_codes_are_chosen_only_where_they_fit(tmp_path):
               "vision_tower.x": {"dtype": "F16", "shape": [50], "data_offsets": [1400, 1500]}}
     raw = json.dumps(header).encode()
     (tmp_path / "model.safetensors").write_bytes(struct.pack("<Q", len(raw)) + raw)
-    assert pack.sizes(tmp_path) == (1400, 1200)
+    assert pack.widening(tmp_path) == (1400, [], 1200)
     assert pack.pre_m5_form(tmp_path, 2600 + pack.ROOM) == "widened"
     assert pack.pre_m5_form(tmp_path, 2599 + pack.ROOM) == "packed"
 

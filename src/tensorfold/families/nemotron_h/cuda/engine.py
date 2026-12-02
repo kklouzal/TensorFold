@@ -138,14 +138,23 @@ class Engine:
                    heads=c.m_heads, head_dim=c.m_head_dim, groups=c.m_groups, state_dim=c.m_state, lo=c.dt_min,
                    hi=c.dt_max)
         g, gxs = M.group_rmsnorm(y, m.gnorm, c.eps, c.m_groups)
-        return G.dense(g, m.out_proj, gxs)
+        return self._window_delta(g, m.out_proj, gxs)
 
-    def attention(self, a: Attention, normed, xs, rows: int, k_cache, v_cache, meta, cfg=None):
-        c = cfg or self.c
+    def _window_delta(self, x, q, xs):
+        """A window block's output projection as the next norm's delta (``TPEngine``: the ranks' fp32 partials)."""
+
+        return ("dense", G.dense(x, q, xs))
+
+    def _attend(self, a: Attention, normed, xs, rows: int, k_cache, v_cache, meta, c):
+        """The window's keys written, then its attention rows and their 64-group sums (before the output projection)."""
+
         qkv = G.dense(normed, a.qkv, xs)
         A.kv_write(qkv, k_cache, v_cache, meta, rows, q_dim=c.heads * c.head_dim)
-        out, oxs = A.attention(qkv, k_cache, v_cache, meta, rows, heads=c.heads, kv_heads=c.kv_heads,
-                               head_dim=c.head_dim, max_chunks=self.max_chunks)
+        return A.attention(qkv, k_cache, v_cache, meta, rows, heads=c.heads, kv_heads=c.kv_heads,
+                           head_dim=c.head_dim, max_chunks=self.max_chunks)
+
+    def attention(self, a: Attention, normed, xs, rows: int, k_cache, v_cache, meta, cfg=None):
+        out, oxs = self._attend(a, normed, xs, rows, k_cache, v_cache, meta, cfg or self.c)
         return G.dense(out, a.o, oxs)
 
     def moe(self, moe: MoE, normed, rows: int):
@@ -169,7 +178,7 @@ class Engine:
         for blk in w.blocks:
             x, normed, xs = self.norm(x, delta, blk.norm)
             if blk.kind == "M":
-                delta = ("dense", self.mamba(blk.mamba, normed, xs, rows, mj))
+                delta = self.mamba(blk.mamba, normed, xs, rows, mj)
                 mj += 1
             elif blk.kind == "*":
                 delta = ("dense", self.attention(blk.attn, normed, xs, rows, self.k_cache[aj], self.v_cache[aj],
@@ -193,7 +202,7 @@ class Engine:
         self.p_meta.fill_(pos)
         return self.p_meta
 
-    def mamba_rows(self, m, normed, xs, rows: int, j: int, cut=0, kept=None):
+    def mamba_rows(self, m, normed, rows: int, j: int, cut=0, kept=None):
         c = self.c
         proj = G.prefill_dense(normed, m.in_proj)
         M.conv_rows(proj, self.conv_base[j], self.p_xc[:rows], m.conv_w, m.conv_b, rows, xd=c.xd)
@@ -208,22 +217,24 @@ class Engine:
             rest = M.scan_rows(proj[cut:], self.p_xc[cut:rows], self.ssm[j], m.a, m.d, m.dt_bias,
                                rows - cut, **params)
             y = torch.cat((first, rest))
-        g, gxs = M.group_rmsnorm(y, m.gnorm, c.eps, c.m_groups)
-        return self._dense_delta(g, m.out_proj, gxs)
+        g, _ = M.group_rmsnorm(y, m.gnorm, c.eps, c.m_groups)
+        return self._dense_delta(g, m.out_proj)
 
-    def _dense_delta(self, x, q, xs):
+    def _dense_delta(self, x, q):
+        """A prompt chunk's output projection as the next norm's delta (``TPEngine``: the ranks' fp32 partials)."""
+
         return ("dense", G.prefill_dense(x, q))
 
-    def attention_rows(self, a: Attention, normed, xs, rows: int, k_cache, v_cache, cfg=None):
+    def attention_rows(self, a: Attention, normed, rows: int, k_cache, v_cache):
         """A chunk's rows at positions pos .. pos + rows - 1: keys written, then the shared prefill attention."""
 
-        c = cfg or self.c
+        c = self.c
         qkv = G.prefill_dense(normed, a.qkv)
         qd = c.heads * c.head_dim
         A.kv_write(qkv, k_cache, v_cache, self._meta_at(self.pos), rows, q_dim=qd)
         q = qkv[:, :qd].contiguous().view(rows, c.heads, c.head_dim)
         out = prefill_attention.attention(q, k_cache, v_cache, self.pos, scale=c.head_dim ** -0.5)
-        return self._dense_delta(out.view(rows, qd), a.o, None)
+        return self._dense_delta(out.view(rows, qd), a.o)
 
     def moe_rows(self, moe: MoE, normed, rows: int):
         """Each row's experts in the prefill form: ("moe", bf16 outputs by pair, weights)."""
@@ -241,7 +252,7 @@ class Engine:
     def prefill_moe(self, moe: MoE, normed, rows: int):
         return self.moe_rows(moe, normed, rows)
 
-    def sample_last(self, normed, xs) -> None:
+    def sample_last(self, normed) -> None:
         """The chunk's last row (its position pos - 1 once committed): sample the next token into ``p_sampled``."""
 
         logits = G.prefill_dense(normed, self.w.head)
@@ -267,19 +278,19 @@ class Engine:
         delta = None
         mj = aj = 0
         for blk in w.blocks:
-            x, normed, xs = self.norm(x, delta, blk.norm)
+            x, normed, _ = self.norm(x, delta, blk.norm)
             if blk.kind == "M":
-                delta = self.mamba_rows(blk.mamba, normed, xs, rows, mj, cut, kept)
+                delta = self.mamba_rows(blk.mamba, normed, rows, mj, cut, kept)
                 mj += 1
             elif blk.kind == "*":
-                delta = self.attention_rows(blk.attn, normed, xs, rows, self.k_cache[aj], self.v_cache[aj])
+                delta = self.attention_rows(blk.attn, normed, rows, self.k_cache[aj], self.v_cache[aj])
                 aj += 1
             else:
                 delta = self.prefill_moe(blk.moe, normed, rows)
-        _, normed, xs = self.norm(x, delta, w.norm_f)
+        _, normed, _ = self.norm(x, delta, w.norm_f)
         self.p_hidden[:rows].copy_(normed)
         self.pos += rows
-        self.sample_last(normed[rows - 1:rows], xs[rows - 1:rows])
+        self.sample_last(normed[rows - 1:rows])
         self._host_p.copy_(self.p_sampled, non_blocking=True)
         self._sampled_ready.record()
         return kept

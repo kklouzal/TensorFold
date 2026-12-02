@@ -37,7 +37,7 @@ def test_every_row_count_matches_original_half_and_pss_bits(prepared, mode):
     initial = torch.randn(b.h.shape, device='cuda', dtype=torch.float16, generator=gen) * .2
     b.g_branch.normal_(generator=gen)
     b.inj_a.copy_(torch.randn(b.inj_a.shape, device='cuda', dtype=torch.float16, generator=gen))
-    # The entire1..256 owner domain matters to ATen's output-count-dependent reduction program.
+    # The entire 1..256 owner domain matters to ATen's output-count-dependent reduction program.
     for rows in range(1, 257):
         h, pss = b.h[:rows], b.pss[:rows]
         h.copy_(initial[:rows])

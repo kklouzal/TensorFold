@@ -3,7 +3,7 @@
 The maintained candidate imports a manifest-declared ModelOpt recipe into the
 same Flash Next `Weights`, layer execution, scheduler, history allocator and
 capacity planner used by the GGUF provider. It retains row-major E2M1 bytes,
-E4M3 block scales per16 inputs and the source's direct `weight_scale_2` factor.
+E4M3 block scales per 16 inputs and the source's direct `weight_scale_2` factor.
 Original floating exclusions convert to the manifest's FP16 representation.
 This is software W4A16. It uses no native NVFP4/FP8 matrix instruction and does
 not expand the complete target to FP16.
@@ -69,7 +69,7 @@ retained bytes/shards, excluded conversions, host PLE mapping, bounded import
 spans, matrix/expert workspace, and actual preparation observations separately.
 Preparation exercises both FP16 and FP32 linear output entrypoints before its
 memory observation. Offline compile/link/import checks passed with the source
-Torch CUDA12.9 SDK and protected CCCL3.5/CUTLASS4.8.1 headers; they establish
+Torch CUDA 12.9 SDK and protected CCCL 3.5/CUTLASS4.8.1 headers; they establish
 build compatibility, while physical residency and device behavior stay pending.
 The reference expert provider uses a bounded CPU selection snapshot and fixed
 activation tiles. The separately named `--linear-kernel wmma` preparation choice

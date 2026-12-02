@@ -86,7 +86,7 @@ Short-request complete-throughput medians improved by 1.7–5.2% with DFlash and
 5.8–26.8% serially; these include prefill and parser costs. The small sample does
 not establish a general decode gain or equivalence bound.
 
-An earlier exact vector8/parser increment, before row-scaling fusion, also
+An earlier exact vector 8/parser increment, before row-scaling fusion, also
 passed all 15 serial requests with identical outputs. Prose/list streaming
 100-delta block means stayed approximately 5.0–5.22 ms through 500 deltas, versus
 earlier runs whose late blocks grew to approximately 8 ms. Complete-request

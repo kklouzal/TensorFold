@@ -56,13 +56,10 @@ def _mm_group(x, ws: list) -> list[torch.Tensor]:
     return [got[i] if i in got else _mm(x, w) for i, w in enumerate(ws)]
 
 
-FUSED_MLP = True           # checkpoint-math NVFP4 MLPs: SwiGLU inside the gate|up GEMM, its rows straight to down
-
-
 def _mlp(h, layer, pg, tp: bool) -> torch.Tensor:
     """A dense layer's MLP over prompt rows; checkpoint-math NVFP4 layers take the fused gate|up epilogue."""
 
-    if FUSED_MLP and not tp and torch.is_tensor(h) and getattr(layer.down, "act", None) is not None:
+    if not tp and torch.is_tensor(h) and getattr(layer.down, "act", None) is not None:
         from tensorfold.cuda.nvfp4 import checkpoint
 
         y = checkpoint.mlp_prompt(h, layer.gate, layer.up, layer.down)
@@ -109,15 +106,8 @@ def prefill_chunk(w: Weights, tokens: torch.Tensor, st: State, *, tp: bool = Fal
         x, h = pg.add_rmsnorm(x, pending, layer.input_norm, c.eps)
         if layer.linear:
             gdn = layer.gdn
-            if gdn.zba is not None:
-                qkv, zba = _mm_group(h, [gdn.qkv, gdn.zba])
-                vd = c.v_heads * c.dv
-                z = zba[:, :vd].contiguous().reshape(W, c.v_heads, c.dv)
-                b = zba[:, vd:vd + c.v_heads].contiguous()
-                a = zba[:, vd + c.v_heads:].contiguous()
-            else:
-                qkv, z, b, a = _mm_group(h, [gdn.qkv, gdn.z, gdn.b, gdn.a])
-                z = z.reshape(W, c.v_heads, c.dv)
+            qkv, z, b, a = _mm_group(h, [gdn.qkv, gdn.z, gdn.b, gdn.a])
+            z = z.reshape(W, c.v_heads, c.dv)
             q, k, v, g, beta = glue.gdn_pre(qkv, st.conv[i], gdn.conv, windows, a, b, gdn.A_log, gdn.dt_bias,
                                             kh=c.k_heads, vh=c.v_heads, dk=c.dk)
             final = torch.empty_like(st.rec[i])
@@ -133,14 +123,8 @@ def prefill_chunk(w: Weights, tokens: torch.Tensor, st: State, *, tp: bool = Fal
             st.rec[i] = final
         else:
             attn = layer.attn
-            if attn.kv is not None:
-                qg, kv = _mm_group(h, [attn.q, attn.kv])
-                kd = c.kv_heads * c.head_dim
-                key = kv[:, :kd].contiguous()
-                value = kv[:, kd:].contiguous().reshape(W, c.kv_heads, c.head_dim)
-            else:
-                qg, key, value = _mm_group(h, [attn.q, attn.k, attn.v])
-                value = value.reshape(W, c.kv_heads, c.head_dim)
+            qg, key, value = _mm_group(h, [attn.q, attn.k, attn.v])
+            value = value.reshape(W, c.kv_heads, c.head_dim)
             q, key = glue.attn_prep(qg, key, attn.q_norm, attn.k_norm, pos, w.inv_freq, c.eps, heads=c.heads,
                                     kv_heads=c.kv_heads, head_dim=c.head_dim, mrope_section=c.mrope_section,
                                     amplitude=c.rope_scale)
@@ -275,42 +259,29 @@ def prefill_rows(w: Weights, items: list[tuple[Sequence[int], State, int]], *, t
         x, h = pg.add_rmsnorm(x, pending, layer.input_norm, c.eps)
         if layer.linear:
             gdn = layer.gdn
-            if gdn.zba is not None:
-                qkv, zba = _mm_group(h, [gdn.qkv, gdn.zba])
-                vd = c.v_heads * c.dv
-                z = zba[:, :vd].contiguous().reshape(W, c.v_heads, c.dv)
-                b = zba[:, vd:vd + c.v_heads].contiguous()
-                a = zba[:, vd + c.v_heads:].contiguous()
-            else:
-                qkv, z, b, a = _mm_group(h, [gdn.qkv, gdn.z, gdn.b, gdn.a])
-                z = z.reshape(W, c.v_heads, c.dv)
+            qkv, z, b, a = _mm_group(h, [gdn.qkv, gdn.z, gdn.b, gdn.a])
+            z = z.reshape(W, c.v_heads, c.dv)
             q, k, v, g, beta = glue.gdn_pre(qkv, torch.cat([st.conv[i] for st in sts]), gdn.conv, windows, a, b,
                                             gdn.A_log, gdn.dt_bias, kh=c.k_heads, vh=c.v_heads, dk=c.dk,
                                             stream_ids=sids, nkeep=keep)
             ys = []
+            qkvgb = (q, k, v, g, beta)
             for st, part, (_, _, cut), (o, n) in zip(sts, parts, items, spans):
                 final = torch.empty_like(st.rec[i])
-                rows = lambda lo, hi: (q[lo:hi], k[lo:hi], v[lo:hi], g[lo:hi], beta[lo:hi])
                 if part is None:
-                    ys.append(deltanet.chain(*rows(o, o + n), st.rec[i], final))
+                    ys.append(deltanet.chain(*(t[o:o + n] for t in qkvgb), st.rec[i], final))
                 else:                                      # two launches, one launch's bits: the state at the cut
                     part.rec[i] = torch.empty_like(st.rec[i])
-                    ys.append(deltanet.chain(*rows(o, o + cut), st.rec[i], part.rec[i]))
-                    ys.append(deltanet.chain(*rows(o + cut, o + n), part.rec[i], final))
+                    ys.append(deltanet.chain(*(t[o:o + cut] for t in qkvgb), st.rec[i], part.rec[i]))
+                    ys.append(deltanet.chain(*(t[o + cut:o + n] for t in qkvgb), part.rec[i], final))
                     part.conv[i] = torch.cat([st.conv[i], qkv[o + max(0, cut - keep):o + cut]])[-keep:].contiguous()
                 st.conv[i] = torch.cat([st.conv[i], qkv[o + max(0, n - keep):o + n]])[-keep:].contiguous()
                 st.rec[i] = final
             r = _row_mm(pg.gated_norm(torch.cat(ys), z, gdn.norm, c.eps), gdn.out, tp)
         else:
             attn = layer.attn
-            if attn.kv is not None:
-                qg, kv = _mm_group(h, [attn.q, attn.kv])
-                kd = c.kv_heads * c.head_dim
-                key = kv[:, :kd].contiguous()
-                value = kv[:, kd:].contiguous().reshape(W, c.kv_heads, c.head_dim)
-            else:
-                qg, key, value = _mm_group(h, [attn.q, attn.k, attn.v])
-                value = value.reshape(W, c.kv_heads, c.head_dim)
+            qg, key, value = _mm_group(h, [attn.q, attn.k, attn.v])
+            value = value.reshape(W, c.kv_heads, c.head_dim)
             q, key = glue.attn_prep(qg, key, attn.q_norm, attn.k_norm, pos, w.inv_freq, c.eps, heads=c.heads,
                                     kv_heads=c.kv_heads, head_dim=c.head_dim, mrope_section=c.mrope_section,
                                     amplitude=c.rope_scale)

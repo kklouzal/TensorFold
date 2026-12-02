@@ -222,7 +222,7 @@ def mtp_compute(w: Weights, segs: Sequence, b: Buffers, *, last_only: bool = Tru
     # graph owners record it after replay on the real producing stream.
     if archive:
         history_runtime.enqueue(segs, prefill=b.prefill, mtp=True)
-        history_runtime.submitted(segs, prefill=b.prefill, mtp=True)
+        history_runtime.submitted(segs, prefill=b.prefill)
     if not logits:
         _kv_check(segs, comm=w.comm)
         return None

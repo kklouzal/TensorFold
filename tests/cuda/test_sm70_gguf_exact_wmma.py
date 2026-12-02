@@ -49,7 +49,7 @@ def test_all_formats_original_b8_outputs_and_serial_bits(bank, rows, dtype):
 def test_independent_scalar_down_coefficients_and_fp64_error(bank):
     (b, raw, physical), kind = bank
     # A single exactly represented coefficient fixes all native G/U values to
-    # x0=.25; the independent oracle covers all160 packed down coefficients.
+    # x0=.25; the independent oracle covers all 160 packed down coefficients.
     sparse = np.zeros((320, 2560), np.float32)
     sparse[:, 0] = 1.0
     packed = torch.tensor(sparse.view(np.uint8), device="cuda")

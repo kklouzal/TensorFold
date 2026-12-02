@@ -13,7 +13,6 @@ from tensorfold.families.qwen4_exp.cuda.dspark_config import DSparkConfig
 from tensorfold.families.qwen4_exp.cuda.dspark_weights import (
     tensor_shapes,
     plan_weights,
-    weight_byte_plan,
     load_reference,
 )
 
@@ -156,10 +155,6 @@ def test_reference_load_bounded_conversion_identity_and_plan(tmp_path):
     for name, tensor in w.tensors.items():
         assert torch.equal(tensor, original[name].to(tensor.dtype))
         assert tensor.device.type == "cpu"
-    plan = weight_byte_plan(c, header(c), capacity=16, slots=6, prefill_rows=4, chunk_bytes=256)
-    assert plan["resident_bytes"] == w.nbytes and plan["target_shared_weight_bytes"] == 0
-    assert plan["state_bytes"] == 6 * 2 * 16 * 2 * 4 * 4
-    assert plan["staging_bytes"] == 512 and plan["reference_execution_worlds"] == (1,)
     old = w.identity
     original["fc.weight"][0, 0] += 0.25
     save_file(original, tmp_path / "model.safetensors")
@@ -174,15 +169,6 @@ def test_nonfinite_conversion_rejected(tmp_path):
         load_reference(tmp_path, target=target(c))
 
 
-def test_invalid_budget_dimensions():
-    raw = config_dict()
-    raw["dflash_config"]["target_layer_ids"] = [0, 2]
-    c = DSparkConfig.from_dict(raw)
-    for kwargs in [{"capacity": 0}, {"capacity": 33}, {"capacity": 16, "block": 4}, {"capacity": 16, "slots": True}]:
-        with pytest.raises(ValueError):
-            weight_byte_plan(c, header(c), **kwargs)
-
-
 def test_real_pinned_header_matches_schema_and_exact_tp_allocations():
     root = Path(__file__).parent / "fixtures/dspark_qwen38"
     c = DSparkConfig.from_dict(json.loads((root / "dspark_config.json").read_text()))
@@ -193,10 +179,7 @@ def test_real_pinned_header_matches_schema_and_exact_tp_allocations():
     # matrix bytes, while projector/Markov-input/norm/confidence replicate.
     for world, expected in [(1, 1329209348), (4, 476913668), (8, 334864388)]:
         for rank in [0, world - 1]:
-            plan = weight_byte_plan(c, h, tp=(rank, world), capacity=32768, slots=6, prefill_rows=256)
-            assert plan["resident_bytes"] == expected
-            assert plan["state_bytes"] == 6 * 5 * 32768 * (8 // world) * 128 * 4
-            assert plan["serving_bytes"] == plan["resident_bytes"] + plan["state_bytes"] + plan["workspace_bytes"]
+            assert sum(p.nbytes for p in plan_weights(c, h, tp=(rank, world))) == expected
     assert (
         sum(info["data_offsets"][1] - info["data_offsets"][0] for name, info in h.items() if name != "__metadata__")
         == 1329139714

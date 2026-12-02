@@ -10,19 +10,6 @@ from typing import Any
 OFF = 'chat_template_kwargs {"enable_thinking": false}'
 
 
-def template_thinks(model_dir: Path) -> bool:
-    """Whether the checkpoint's chat template reads ``enable_thinking`` (its default decides a silent request)."""
-
-    template = Path(model_dir) / "chat_template.jinja"
-    if template.is_file() and "enable_thinking" in template.read_text(errors="ignore"):
-        return True
-    config = Path(model_dir) / "tokenizer_config.json"
-    try:
-        return "enable_thinking" in json.dumps(json.loads(config.read_text()).get("chat_template") or "")
-    except (OSError, ValueError):
-        return False
-
-
 def startup(model_dir: Path, thinking: bool, *, template_source: str | None = None) -> str | None:
     """The startup line when replies think by default, or None."""
 
@@ -77,4 +64,4 @@ def ended_thinking_note(request_id: str, prompt: int, reply: int, token: int, te
             f"block, so it has no answer: prompt={prompt} reply={reply} tokens")
 
 
-__all__ = ["ended_thinking", "ended_thinking_note", "startup", "template_thinks", "unanswered"]
+__all__ = ["ended_thinking", "ended_thinking_note", "startup", "unanswered"]

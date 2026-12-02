@@ -347,3 +347,21 @@ def test_cuda_http_unsupported_schema_refuses_before_engine_or_sse(tmp_path, gra
     with http_server(result) as port:
         status, response = post(port, _body(stream, tools=[tool("f", bad)]), True)
     assert status == 400 and "minLength" in response and not result.engine.calls
+
+
+def test_grammar_text_is_the_same_in_every_process():
+    """The raw-string delimiter rules come out in one order whatever the process's string hash seed."""
+
+    import os
+    import subprocess
+    import sys
+
+    code = ("import sys; sys.path[:0] = sys.argv[1:]\n"
+            "from tests.test_gemma_api_contract import plan\n"
+            "print(plan().spec.text)")
+    texts = set()
+    for seed in ("1", "2", "3"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        texts.add(subprocess.run([sys.executable, "-c", code, *sys.path], env=env, check=True,
+                                 capture_output=True, text=True).stdout)
+    assert len(texts) == 1 and "string_0" in texts.pop()

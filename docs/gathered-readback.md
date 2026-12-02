@@ -16,7 +16,7 @@ The same-host capacity plan charges world8 times that per-rank total in its
 existing steady host workspace obligation before any readback owner allocates.
 The role forecast and actual retained payload remain in the capacity receipt;
 no already-materialized credit or extra grant is added.
-At R256 this is532,480 pinned plus524,288 pageable bytes per role. NumPy view,
+At R256 this is 532,480 pinned plus 524,288 pageable bytes per role. NumPy view,
 Tensor, lock and binding metadata are reported separately; native allocator/RSS
 retention is not inferred from these payload figures.
 

@@ -142,7 +142,7 @@ def test_native_uniform_attention_matches_independent_probability_storage_oracle
     position.fill_(256)
     expected_probability = torch.tensor(1 / 257, dtype=torch.float16).float()
     values = value[:257, 0].cpu().float()
-    # Independent pinned small-N PV tree: four contiguous65-key partitions,
+    # Independent pinned small-N PV tree: four contiguous 65-key partitions,
     # sequential FP32 products/additions, then ascending partial reduction.
     partials = []
     for part in range(4):

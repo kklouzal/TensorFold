@@ -66,7 +66,7 @@ def prepare_head(incumbent: Plain, *, reuse_rows: int) -> Plain:
     final softcap remains outside the head and is applied exactly once.
     """
     if type(reuse_rows) is not int or reuse_rows not in (2, 4, 8, 16):
-        raise ValueError("Gemma exact head reuse_rows must be2,4,8 or16")
+        raise ValueError("Gemma exact head reuse_rows must be 2,4,8 or 16")
     if not _qualified(incumbent):
         raise ValueError("Gemma exact head reuse requires original contiguous CUDA BF16[262144,2816] on GB10SM12.1")
     return _RowsHead(incumbent, reuse_rows)
@@ -76,10 +76,10 @@ def prepare_head(incumbent: Plain, *, reuse_rows: int) -> Plain:
 class Delta4Table:
     """Experimental exact tied lookup/head authority, with no raw .weight.
 
-    Reuse is a bounded investigation choice, provisionally16; no performance
+    Reuse is a bounded investigation choice, provisionally 16; no performance
     policy is selected. Packed storage is immutable for all graph borrowers.
     Long-row projections use the same native ordered1/2/4/8/16-row tiles,
-    preserving the17+ direct-head contract without a second GEMM arithmetic.
+    preserving the 17+ direct-head contract without a second GEMM arithmetic.
     """
 
     packed: object
@@ -95,7 +95,7 @@ class Delta4Table:
             if type(lookup_limit) is not int or not 0 < lookup_limit <= MAX_I64 // packed.shape[1] // 2:
                 raise ValueError('positive admitted Delta4 lookup row bound required')
             if type(reuse_rows) is not int or reuse_rows not in (1, 2, 4, 8, 16):
-                raise ValueError('Delta4 reuse rows must be1/2/4/8/16')
+                raise ValueError('Delta4 reuse rows must be 1/2/4/8/16')
             object.__setattr__(self, 'packed', packed)
             object.__setattr__(self, 'lookup_limit', lookup_limit)
             object.__setattr__(self, 'reuse_rows', reuse_rows)

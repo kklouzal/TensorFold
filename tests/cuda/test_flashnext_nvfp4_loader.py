@@ -60,7 +60,7 @@ def test_the_loader_builds_the_nvfp4_faces(tiny: Path) -> None:
 
     # This decoder proves the W4A16 weight representation, independently of
     # the native checkpoint-A4 bank and its different six-field layout.
-    with precision.using(precision.FULL, asked=True):
+    with precision.using(precision.FULL):
         w = load(tiny, mtp=True, draft_vocab=None)
     assert w.cfg.quant == "modelopt"
     l0 = w.layers[0]
@@ -116,7 +116,7 @@ def test_the_reader_finds_the_published_naming(tmp_path: Path) -> None:
         pytest.skip("the loader builds CUDA tensors")
     # Both sides compare the four W4A16 fields by their public loader layout.
     # Other engine/graph tests in this module keep checkpoint-native defaults.
-    with precision.using(precision.FULL, asked=True):
+    with precision.using(precision.FULL):
         a, b = load(plain, mtp=True, draft_vocab=None), load(named, mtp=True, draft_vocab=None)
     assert b.cfg.quant == "modelopt" and len(b.layers) == len(a.layers)
     for i, (x, y) in enumerate(zip(a.layers, b.layers, strict=True)):
@@ -465,7 +465,7 @@ def test_fp8_expert_refusals(tmp_path: Path, monkeypatch, case: str) -> None:
              "mixed_dtype": "expected FP8 e4m3 MTP expert weights", "missing_scale": "need a tensor, row"}
     # These messages belong to the weight-only reader/packing contract. Native
     # checkpoint A4 reads routed payloads through get_rows instead of get.
-    with precision.using(precision.FULL, asked=True), pytest.raises(ValueError, match=match[case]):
+    with precision.using(precision.FULL), pytest.raises(ValueError, match=match[case]):
         load(path, mtp=True, draft_vocab=128)
 
 
@@ -491,8 +491,8 @@ def test_native_a4_refuses_fp8_routed_payload(tmp_path: Path, monkeypatch, exper
         return value
 
     monkeypatch.setattr(_Reader, "get_rows", altered)
-    with (precision.using(precision.CHECKPOINT, asked=True),
-          pytest.raises(ValueError, match="device A4 packing requires CUDA U8 codes and E4M3 scales")):
+    with (precision.using(precision.CHECKPOINT),
+          pytest.raises(ValueError, match="A4 packing requires CPU/CUDA U8 codes and E4M3 scales")):
         load(path, mtp=True, draft_vocab=128)
     assert injected == [target]
 

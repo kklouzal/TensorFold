@@ -64,9 +64,6 @@ class Weights:
 
         return cls(path.parent, {name: path.name for name in mx.load(str(checkpoint_path(path.parent, path.name)))})
 
-    def has(self, name: str) -> bool:
-        return name in self.where
-
     def get(self, name: str) -> mx.array:
         shard = self.where[name]
         if self._shard is None or self._shard[0] != shard:

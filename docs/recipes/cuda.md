@@ -47,9 +47,12 @@ Mia-AiLab's checkpoints on Hugging Face (30 Sep 2026):
   `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4` (found by its `model_type`, `qwen3_8_flash_next`).
 - Not tried yet: `Mia-AiLab/Qwen3.8-27B-EXL3`, `Mia-AiLab/Qwen3.8-27B-EXL3-2.0bpw`,
   `Mia-AiLab/Qwen3.8-27B-EXL3-3.5bpw`, `Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw` (a drafter),
-  `Mia-AiLab/DeepSeek-V4.1-Flash-EXL3-2.9bpw` and `-3.0bpw` (DeepSeek-V4 has no CUDA engine yet).
+  `Mia-AiLab/DeepSeek-V4.1-Flash-EXL3-2.9bpw` and `-3.0bpw` (DeepSeek-V4 then had no CUDA engine; the later
+  [DeepSeek-V4.1 V100 lane](deepseek-v41-v100.md) reads GGUF, not EXL3).
 - Not readable: the GGUF repositories (`Qwable-3.6-27b`, `Qwable-3.6-27b-MTP`, `Qwable-3.6-35b`,
-  `Gemmable-4-12B-MTP-GGUF`, `Gemmable-4-31B-MTP-GGUF`); TensorFold reads no GGUF.
+  `Gemmable-4-12B-MTP-GGUF`, `Gemmable-4-31B-MTP-GGUF`); TensorFold then read no GGUF. Its later GGUF readers
+  are the V100 Flash Next and DeepSeek-V4.1 lanes; GLM Q8_0 GGUFs are converted offline
+  ([GLM recipe](glm-5.3-flash.md#8-bit-from-a-q8_0-gguf-without-loss)).
 
 Prompts take bf16 activations by default. What that costs against the FP8 prompt path (`--prefill-fp8`), by
 format ([prompt precision](#prompt-precision)):
@@ -68,12 +71,10 @@ Each engine defines its own serial reference. A verify row uses the same group o
 rounding as that row alone. Attention partitions depend on absolute key position; router ties use a
 stable ID order. Recurrent commits replay the accepted path with the same update routine.
 
-A two-rank engine opens its communicator with `tensorfold.cuda.comm.open_comm`: NCCL, wrapped by a registered
-transport (a `Transport` subclass) when `TF_COMM_BACKEND` names one; NCCL stays the control channel, and the ranks
-refuse to start with different transports. A model exchange calls `fast_gather`, which takes the transport's
-`all_gather_fast` where there is one; `exchange` trades tensors with a peer (an NCCL send / receive group), and
-`check` raises a transport's recorded failure after a synchronizing exchange. A transport moves bytes, so a reply
-never depends on it.
+A multi-rank engine opens its communicator with `tensorfold.cuda.comm.open_comm`: NCCL (`TF_COMM_BACKEND`, when
+set, must name `nccl`), and the ranks refuse to start with different Store policies. Its `exchange` trades tensors
+with a peer (an NCCL send / receive group), and `check` raises a recorded transfer failure after a synchronizing
+exchange. A transport moves bytes, so a reply never depends on it.
 
 The default two-rank decode paths gather fp32 partials and add them in rank order. The dense Qwen
 prefill path gathers bf16 partials and adds them in fp32. Rank 0 chooses the window and both ranks
@@ -282,7 +283,7 @@ window. It accounts for stream count and retained caches where concurrency is en
 
 Two-rank Flash Next, Nemotron and GLM requests finish on both ranks after a client disconnects, keeping the
 collective sequence aligned. MLX disk snapshots and cache-budget flags do not configure these CUDA
-caches. The CUDA CLI also does not apply `--alias`; use `--name` for the served model ID. `--thinking`,
+caches. `--name` sets the served model ID and `--alias` adds IDs it also answers to, as on the Mac. `--thinking`,
 `--reasoning-effort` and `--thinking-budget` set the defaults a request's `chat_template_kwargs.enable_thinking`,
 `reasoning_effort` and `thinking_budget` override, as on the Mac.
 

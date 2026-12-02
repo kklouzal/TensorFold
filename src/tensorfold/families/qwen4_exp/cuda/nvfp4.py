@@ -192,17 +192,6 @@ def make_fp4(words: torch.Tensor, weight_scale: torch.Tensor, weight_scale_2) ->
                scale2=factor, packed=True)
 
 
-def stacked_fp4(words: torch.Tensor, weight_scale: torch.Tensor, scale2) -> FP4:
-    """Stacked experts (words [E, N, K/2], scales [E, N, K/16], scale2 [E]) -> one packed table, experts leading."""
-
-    e, n, k2 = words.shape
-    factors = torch.as_tensor(scale2, dtype=torch.float32, device=words.device)
-    if factors.numel() == e:                        # one factor an expert: the same for its whole row block
-        factors = factors.reshape(e, 1).expand(e, n)
-    return FP4(_tile_words(words), _fp8_bytes(weight_scale).permute(0, 2, 1).contiguous(), n, k2 * 2,
-               scale2=factors.reshape(e, n), packed=True)
-
-
 def fp4_from_rows(weight_bits: torch.Tensor, scale: torch.Tensor) -> FP4:
     """Patterns (uint16 [N, K]) and fp32 row scales [N, K/16] -> FP4, its factor made now (graphs never allocate)."""
 
@@ -240,10 +229,10 @@ def gpi_for(per: int, want: int) -> int:
 # -- the matmul kernel -------------------------------------------------------------------------------
 HAS_TRITON = True
 try:
-    import triton                             # noqa: E402
-    import triton.language as tl              # noqa: E402
+    import triton
+    import triton.language as tl
 
-    from .bf16 import _reduce                 # noqa: E402 - the K slices summed in slice order, as the BF16 matmul
+    from .bf16 import _reduce  # the K slices summed in slice order, as the BF16 matmul
 
     @triton.jit
     def _e2m1_pattern(code):

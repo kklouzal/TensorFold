@@ -7,7 +7,7 @@ import threading
 from typing import Any
 
 from tensorfold.server.errors import CapacityError, RequestError, refusal
-from tensorfold.server.messages import _normalize_tool_call_arguments, normalize_messages
+from tensorfold.server.messages import _normalize_tool_call_arguments, audio_capable, normalize_messages
 from tensorfold.vision.images import DEFAULT_LIMITS, ImageLimits
 
 
@@ -154,7 +154,7 @@ def prepare_prompt(app, messages, tools, thinking, prompt, fields):
         return RenderedPrompt(tokens, history)
     messages = _normalize_tool_call_arguments(normalize_messages(messages, late_system=app.late_system,
                                                                  allow_images=True,
-                                                                 allow_audio=bool(getattr(getattr(app, 'vision', None), 'audio', False))))
+                                                                 allow_audio=audio_capable(app)))
     effort = app.effort_for(fields.get('reasoning_effort'))
 
     def render(template):

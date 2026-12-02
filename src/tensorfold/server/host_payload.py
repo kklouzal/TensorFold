@@ -73,7 +73,7 @@ def json_wire_bound(value, *, maximum, depth_limit=10000, shape=None):
     Each Unicode codepoint needs at most twelve ASCII bytes: two escaped
     UTF16 surrogate units for an astral character. Object header/allocation
     sizes are NOT encoded lengths. Decimal int digits are bounded from bit length
-    and the selected 4300-digit policy; binary64 repr has at most24 characters.
+    and the selected 4300-digit policy; binary64 repr has at most 24 characters.
     Iterators/active ancestors are bounded by the selected C encoder's depth.
     """
     maximum = _bytes(maximum)
@@ -147,12 +147,11 @@ def json_wire_bound(value, *, maximum, depth_limit=10000, shape=None):
 
 class HostPayloadPool:
     def __init__(self, capacity, *, body_bound, generation_bound, encoding_bound,
-                 cache_bound, measurement_bytes, control_bound=None,
+                 cache_bound, control_bound=None,
                  prepaid_encoder_bytes=0, max_handlers=None, deadline_seconds=None):
         self.capacity = _bytes(capacity)
         self.body_bound, self.generation_bound = body_bound, generation_bound
         self.encoding_bound, self.cache_bound = encoding_bound, cache_bound
-        self.measurement_bytes = _bytes(measurement_bytes)
         self.prepaid_encoder_bytes = _bytes(prepaid_encoder_bytes)
         self.control_bound = control_bound
         if max_handlers is not None and (type(max_handlers) is not int or max_handlers <= 0):

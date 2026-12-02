@@ -289,28 +289,12 @@ class RowLinear(nn.QuantizedLinear):
 
     def __call__(self, x: mx.array) -> mx.array:
         rows = x.size // x.shape[-1]
-        if (rows > self.qmv_rows or x.dtype != mx.bfloat16 or (rows == 1 and getattr(self, "mlx_one_row", False))):
+        if rows > self.qmv_rows or x.dtype != mx.bfloat16:
             return super().__call__(x)
         y = qmv(x, self["weight"], self["scales"], self["biases"], self.group_size)
         if "bias" in self:
             y = y + self["bias"]
         return y
-
-
-def matches_mlx(linear: Any, *, seed: int = 0, trials: int = 64) -> bool:
-    """Check bit equality with MLX over ``trials`` random rows; only K divisible by 512 shares its one-row loop, and sparse bf16 differences need many trials."""
-
-    k = int(linear["weight"].shape[1]) * 8
-    if k % 512:
-        return False
-    x = (mx.random.normal((trials, k), key=mx.random.key(seed)) * 0.5).astype(mx.bfloat16)
-    ours = mx.concatenate([qmv(x[i:i + MAX_ROWS], linear["weight"], linear["scales"], linear["biases"],
-                               linear.group_size) for i in range(0, trials, MAX_ROWS)])
-    theirs = mx.concatenate([mx.quantized_matmul(x[i:i + 1], linear["weight"], scales=linear["scales"],
-                                                 biases=linear["biases"], transpose=True,
-                                                 group_size=linear.group_size, bits=linear.bits)
-                             for i in range(trials)])
-    return bool(mx.array_equal(ours, theirs).item())
 
 
 def linears(nemotron: Any) -> list[Any]:
@@ -331,10 +315,10 @@ def linears(nemotron: Any) -> list[Any]:
     return found
 
 
-def install(nemotron: Any, *, mlx_one_row: bool = False) -> dict[str, int]:
-    """Install and compile row-exact linears and experts, allowing MLX for one row only when ``mlx_one_row`` and ``matches_mlx`` both hold; return counts."""
+def install(nemotron: Any) -> dict[str, int]:
+    """Install and compile row-exact linears and experts; return counts."""
 
-    covered = mlx_rows = 0
+    covered = 0
     first: dict[tuple[int, int, int], Any] = {}
     for linear in linears(nemotron):
         mode = getattr(linear, "mode", "affine")
@@ -346,9 +330,6 @@ def install(nemotron: Any, *, mlx_one_row: bool = False) -> dict[str, int]:
         covered += 1
         first.setdefault((int(linear["weight"].shape[0]), int(linear["weight"].shape[1]), int(linear.group_size)),
                          linear)
-        same = bool(mlx_one_row) and matches_mlx(linear)
-        object.__setattr__(linear, "mlx_one_row", same)
-        mlx_rows += int(same)
     tables = [layer.mixer.switch_mlp for layer in nemotron.model.layers if layer.block_type == "E"]
     for table in tables:
         for fc in (table.fc1, table.fc2):
@@ -362,7 +343,7 @@ def install(nemotron: Any, *, mlx_one_row: bool = False) -> dict[str, int]:
         ids = mx.zeros((2, int(nemotron.args.num_experts_per_tok)), dtype=mx.uint32)
         warm.append(experts(tables[0], mx.zeros((2, dims), dtype=mx.bfloat16), ids))
     mx.eval(warm)
-    return {"linears": covered, "mlx_one_row": mlx_rows, "shapes": len(first), "expert_tables": len(tables)}
+    return {"linears": covered, "shapes": len(first), "expert_tables": len(tables)}
 
 
-__all__ = ["MAX_ROWS", "RowLinear", "experts", "fits", "install", "linears", "matches_mlx", "qmv"]
+__all__ = ["MAX_ROWS", "RowLinear", "experts", "fits", "install", "linears", "qmv"]

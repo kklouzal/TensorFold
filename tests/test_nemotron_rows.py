@@ -92,17 +92,13 @@ def test_row_linear_routes_by_row_count():
     linear.weight, linear.scales, linear.biases = q, s, b
     x = (mx.random.normal((40, 2688), key=mx.random.key(4)) * 0.5).astype(mx.bfloat16)
     mlx_out = linear(x)
-    mlx_one = linear(x[:1])
     linear.__class__ = rows.RowLinear
-    object.__setattr__(linear, "mlx_one_row", False)
     object.__setattr__(linear, "qmv_rows", 32)
     assert _same(linear(x[:7]), rows.qmv(x[:7], q, s, b, 64))
     assert _same(linear(x[:1]), rows.qmv(x[:1], q, s, b, 64))
     one_by_one = mx.concatenate([rows.qmv(x[i:i + 1], q, s, b, 64) for i in range(32)])
     assert _same(linear(x[:32]), one_by_one)             # a shared round past 16 rows: every row its one-row bits
     assert _same(linear(x), mlx_out)                     # past qmv_rows (prompt chunks): MLX's quantized matmul
-    object.__setattr__(linear, "mlx_one_row", True)
-    assert _same(linear(x[:1]), mlx_one)                 # one row: MLX's kernel when told its bits are the same
     assert _same(linear(x[:2]), rows.qmv(x[:2], q, s, b, 64))
 
 

@@ -25,8 +25,6 @@ from tensorfold.engine.snapshot_payload import capture_snapshot, publish_snapsho
 from tensorfold.engine.snapshot_registry import Registry
 from tensorfold.engine.snapshot_restore import restore_snapshot
 
-FORMAT = 2
-DEFAULT_DIR = Path.home() / ".cache" / "tensorfold" / "prefix-snapshots"
 _NAME = re.compile(r"[0-9a-f]{32}\.safetensors\Z")
 
 
@@ -317,7 +315,6 @@ def blocks_to_warm(directory: Path, model_id: str, *, registry: Registry):
 
 
 __all__ = [
-    "DEFAULT_DIR",
     "DiskBlocks",
     "blocks_to_warm",
     "load_snapshot",

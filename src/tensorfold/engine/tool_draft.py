@@ -43,12 +43,11 @@ class ToolCallProposer:
     name = "tool-call"
 
     def __init__(self, tokenizer: Any, tools: Sequence[dict[str, Any]] | None, prompt_len: int,
-                 fallback: Any = None, *, open_at_start: bool = True) -> None:
+                 fallback: Any = None) -> None:
         self.tokenizer = tokenizer
         self.schema = tool_schema(tools)
         self.prompt_len = int(prompt_len)
         self.fallback = fallback
-        self.open_at_start = bool(open_at_start)
         end = getattr(tokenizer, "convert_tokens_to_ids", None)
         end_id = end("<|im_end|>") if callable(end) else None
         self.end_ids = [int(end_id)] if isinstance(end_id, int) and end_id >= 0 else []
@@ -97,7 +96,7 @@ class ToolCallProposer:
         """The text that must follow ``text`` inside a tool call, if it is determined."""
 
         if not text.strip():
-            return f"{_OPEN}\n<function=" if self.open_at_start and self.schema else None
+            return f"{_OPEN}\n<function=" if self.schema else None
         start = text.rfind(_OPEN)
         if start < 0:
             return None
@@ -147,10 +146,6 @@ class ToolCallProposer:
         return f"<parameter={param}>\n"
 
     @property
-    def last_confident(self) -> bool:
-        return self._last_structural or bool(getattr(self.fallback, "last_confident", False))
-
-    @property
     def last_match(self) -> int:
         """Use the known structure's certain match count, or the fallback copy's own count."""
 
@@ -158,8 +153,6 @@ class ToolCallProposer:
 
     def propose(self, context: Sequence[int], max_draft: int) -> list[int]:
         self._last_structural = False
-        if self.fallback is not None:
-            self.fallback.last_confident = False
         if max_draft <= 0:
             return []
         text = self._output(context)
@@ -182,58 +175,6 @@ class ToolCallProposer:
         observe = getattr(self.fallback, "observe", None)
         if callable(observe):
             observe(proposed, accepted)
-
-    # lane-engine hooks for a fallback that reads hidden states (DFlash2)
-    @property
-    def sink(self) -> Any:
-        """The fallback's hidden-state feed (a proposer that drafts from hidden states), routed each forward."""
-        return getattr(self.fallback, "sink", None)
-
-    def on_prefill(self, prompt_len: int) -> None:
-        hook = getattr(self.fallback, "on_prefill", None)
-        if callable(hook):
-            hook(prompt_len)
-
-    def on_round(self, row: int, keep: int) -> None:
-        hook = getattr(self.fallback, "on_round", None)
-        if callable(hook):
-            hook(row, keep)
-
-    def invalidate(self) -> None:
-        hook = getattr(self.fallback, "invalidate", None)
-        if callable(hook):
-            hook()
-
-    def on_rows(self, rows: Any) -> None:
-        hook = getattr(self.fallback, "on_rows", None)
-        if callable(hook):
-            hook(rows)
-
-    def capture_target(self, positions: Any, cand: Any, vals: Any) -> None:
-        """The target's candidates behind committed tokens, for the drafter's capture (if it keeps one)."""
-
-        forward = getattr(self.fallback, "capture_target", None)
-        if callable(forward):
-            forward(positions, cand, vals)
-
-    def propose_tree(self, context: Any, max_nodes: int) -> tuple[list[int], list[int]]:
-        """The call's known structure as a chain, else the fallback's tree."""
-
-        self._last_structural = False
-        if self.fallback is not None:
-            self.fallback.last_confident = False
-        if max_nodes <= 0:
-            return [], []
-        follow = self.structure(self._output(context))
-        if follow:
-            draft = (self.end_ids if follow == _END else self._encode(follow))[:max_nodes]
-            if draft:
-                self._last_structural = True
-                self.structural_proposals += 1
-                self.structural_tokens += len(draft)
-                return draft, list(range(-1, len(draft) - 1))
-        tree = getattr(self.fallback, "propose_tree", None)
-        return tree(context, max_nodes) if callable(tree) else ([], [])
 
     def telemetry(self) -> dict[str, Any]:
         base = self.fallback.telemetry() if hasattr(self.fallback, "telemetry") else {}

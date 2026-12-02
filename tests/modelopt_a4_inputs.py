@@ -61,7 +61,7 @@ def quant_reference(x, direct_scale):
     """
     blocks = x.cpu().float().reshape(x.shape[0], -1, 16)
     inverse = torch.tensor(1., dtype=torch.float32) / torch.tensor(direct_scale, dtype=torch.float32)
-    # CUDA fmax starts from0 and ignores a NaN operand. The quantizer's
+    # CUDA fmax starts from 0 and ignores a NaN operand. The quantizer's
     # saturating E2M1 conversion maps a later NaN product to positive MAX_NORM.
     amax = torch.nan_to_num(blocks.abs(), nan=0., posinf=float("inf")).amax(-1)
     scale = (inverse * (amax * torch.tensor(1. / 6., dtype=torch.float32))).clamp(max=448.)

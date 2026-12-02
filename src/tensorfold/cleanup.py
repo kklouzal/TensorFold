@@ -38,13 +38,6 @@ def raise_grouped(primary, causes):
 
 
 def _transport(primary, errors):
-    if primary is None:
-        for error in errors:
-            if error is not None:
-                primary = error
-                break
-    if primary is None:
-        return
     previous = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary))
     try:
         dictionary = BaseException.__dict__['__dict__'].__get__(primary, type(primary))

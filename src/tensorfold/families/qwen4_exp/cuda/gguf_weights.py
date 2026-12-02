@@ -146,7 +146,6 @@ class TablePlan:
 class GGUFDense:
     kernel = "gguf"
     implementation = "reference"
-    wmma_policy = "sm70-m32-n64-k64-8cta-v1"
 
     def __init__(self, weight):
         if weight.dtype != torch.float16 or weight.ndim != 2 or not weight.is_contiguous():
@@ -155,7 +154,7 @@ class GGUFDense:
         self.n, self.k = map(int, weight.shape)
 
     def matmul(self, x, *, out=None, f32=False):
-        if self.implementation not in ("reference", "native32", "wmma"):
+        if self.implementation not in ("reference", "native32"):
             raise ValueError("unknown GGUF dense execution implementation")
         if self.implementation == "native32" and self._native32_eligible(x, out):
             if out is None:
@@ -167,8 +166,6 @@ class GGUFDense:
             if version is not None and out._version == version:
                 torch.autograd.graph.increment_version(out)
             return result
-        if self.implementation == "wmma" and x.shape[0] <= 32 and self.k % 16 == 0 and self.n <= 16384:
-            return self.matmul_wmma(x, out=out, f32=f32)
         return self.matmul_reference(x, out=out, f32=f32)
 
     def _native32_eligible(self, x, out):
@@ -200,11 +197,6 @@ class GGUFDense:
         if out is None:
             out = torch.empty((x.shape[0], self.n), dtype=torch.float32 if f32 else torch.float16, device=x.device)
         return gguf_ops.dense32(x, self.weight, out)
-
-    def matmul_wmma(self, x, *, out=None, f32=False):
-        if out is None:
-            out = torch.empty((x.shape[0], self.n), dtype=torch.float32 if f32 else torch.float16, device=x.device)
-        return gguf_ops.dense_wmma(x, self.weight, out)
 
     def matmul_reference(self, x, *, out=None, f32=False):
         if x.ndim != 2 or x.shape[1] != self.k or x.dtype != torch.float16 or x.device != self.weight.device:
@@ -434,7 +426,7 @@ class GGUFExperts:
     kernel = "gguf"
     capturable = True
     implementation = "reference"  # Select once, before engine warmup and state/cache preparation.
-    packed_rows = 32  # Six depth3 verification windows use24 rows; prompts keep explicit BMM dispatch.
+    packed_rows = 32  # Six depth3 verification windows use 24 rows; prompts keep explicit BMM dispatch.
 
     def __init__(self, gate, up, down, shared, *, count, width, dims, partition=None):
         self.partition = partition
@@ -472,40 +464,19 @@ class GGUFExperts:
             if self.implementation != "reference":
                 raise ValueError("partitioned GGUF experts require the explicit reference implementation")
             return self.forward_partitioned_reference(x, picks, out)
-        if self.implementation not in ("reference", "packed", "packed_splitk4", "packed_blocks", "packed_blocks2w", "packed_exact"):
+        if self.implementation not in ("reference", "packed_blocks2w", "packed_exact"):
             raise ValueError("unknown GGUF expert execution implementation")
-        if self.implementation == "packed" and x.shape[0] <= self.packed_rows:
-            return self.forward_packed(x, picks, out)
-        if self.implementation == "packed_splitk4" and x.shape[0] <= self.packed_rows:
-            return self.forward_splitk4(x, picks, out)
-        if self.implementation == "packed_blocks" and x.shape[0] <= self.packed_rows:
-            return self.forward_blocks(x, picks, out)
         if self.implementation == "packed_blocks2w" and x.shape[0] <= self.packed_rows:
             return self.forward_blocks2w(x, picks, out)
         if self.implementation == "packed_exact" and x.shape[0] <= self.packed_rows:
             return self.forward_exact(x, picks, out)
         return self.forward_reference(x, picks, out)
 
-    def forward_packed(self, x, picks, out=None):
-        if out is None:
-            out = torch.empty((*picks.shape, self.dims), dtype=torch.float32, device=x.device)
-        return gguf_ops.experts(x, picks, self.gate, self.up, self.down, self.shared, out)
-
-    def forward_splitk4(self, x, picks, out=None):
-        if out is None:
-            out = torch.empty((*picks.shape, self.dims), dtype=torch.float32, device=x.device)
-        return gguf_ops.experts(x, picks, self.gate, self.up, self.down, self.shared, out, split_k=4)
-
-    def forward_blocks(self, x, picks, out=None):
-        if out is None:
-            out = torch.empty((*picks.shape, self.dims), dtype=torch.float32, device=x.device)
-        return gguf_ops.experts(x, picks, self.gate, self.up, self.down, self.shared, out, blockwise=True)
-
     def forward_blocks2w(self, x, picks, out=None):
+        """Any-geometry packed provider; never profile-selected (see ``gguf_ops.experts_blocks2w``)."""
         if out is None:
             out = torch.empty((*picks.shape, self.dims), dtype=torch.float32, device=x.device)
-        return gguf_ops.experts(x, picks, self.gate, self.up, self.down, self.shared, out,
-                               blockwise=True, projection_warps=2)
+        return gguf_ops.experts_blocks2w(x, picks, self.gate, self.up, self.down, self.shared, out)
 
     def forward_exact(self, x, picks, out=None):
         """Retain original BMM bytes while executing eligible target banks packed."""
@@ -731,7 +702,7 @@ class Planner:
         if any(lo < 0 or count <= 0 or lo + count > source.shape[-1] for lo, count in segments):
             raise ValueError(f"{name}: invalid GGUF matrix column shard")
         result = MatrixPlan(source, ranges, segments, packed)
-        result.byte_segments  # Establish block-preserving segment geometry before IO/allocation.
+        result.byte_segments  # noqa: B018 - establish block-preserving segment geometry before IO/allocation.
         self.matrices.append(result)
         return result
 
@@ -1264,12 +1235,12 @@ def load_gguf(path, device="cuda", *, tp=None, mtp=False, rope=None, eos_token_i
     elif _position_prepared is not None:
         raise ValueError("prepared GGUF positional vectors lack their resolved profile")
     started = time.monotonic()
-    prototype, planner = model_plan(path, tp, rope=rope, eos_token_ids=eos_token_ids,
-                                    mtp=mtp, draft_vocab=draft_vocab, draft_ids=_draft_ids,
-                                    position_profile=position_profile, mtp_model_dir=mtp_model_dir,
-                                    **({"_pipeline_stage": _pipeline_stage} if _pipeline_stage is not None else {}),
-                                    **({"expert_tensor_parallel_size": expert_tensor_parallel_size}
-                                       if expert_tensor_parallel_size is not None else {}))
+    prototype, _ = model_plan(path, tp, rope=rope, eos_token_ids=eos_token_ids,
+                              mtp=mtp, draft_vocab=draft_vocab, draft_ids=_draft_ids,
+                              position_profile=position_profile, mtp_model_dir=mtp_model_dir,
+                              **({"_pipeline_stage": _pipeline_stage} if _pipeline_stage is not None else {}),
+                              **({"expert_tensor_parallel_size": expert_tensor_parallel_size}
+                                 if expert_tensor_parallel_size is not None else {}))
     # Even the direct legacy loader computes its exact small CPU vector before
     # Reader/device weight retention, rather than discovering range failure at
     # the end of a model import. Selected profiles adopt their prepared bytes.

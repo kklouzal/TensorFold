@@ -680,7 +680,7 @@ def test_cached_rows_remove_redundant_submissions_across_keys_and_transitions():
         inject = entry.inject[:24]
         assert owner(hc, b.h, 24, w.cfg.eps, 4, 320, inject)
     assert owner(w.mixer, b.streams, 24, w.cfg.eps, 4, 320, None)
-    assert scalar.fills == [24]  # No scalar submission for the entire97-key round.
+    assert scalar.fills == [24]  # No scalar submission for the entire 97-key round.
     for rows in (24, 24, 1, 1, 23, 23, 24, 1):
         assert invoke(owner, w, b, R=rows, inject=b.inj_a[:rows])
         assert owner(w.layers[0].mlp_hc, b.h, rows, w.cfg.eps, 4, 320, b.inj_m[:rows])

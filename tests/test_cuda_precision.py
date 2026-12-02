@@ -22,15 +22,15 @@ def test_the_flag_parses_and_defaults_to_the_checkpoints_math():
     assert precision.mode() == precision.CHECKPOINT
 
 
-@pytest.mark.parametrize("flags,mode,asked", [([], "checkpoint", False), (["--precision", "full"], "full", True),
-                                              (["--precision", "checkpoint"], "checkpoint", True)])
-def test_the_mode_is_set_before_loading_and_shown(tmp_path, monkeypatch, request, capsys, flags, mode, asked):
+@pytest.mark.parametrize("flags,mode", [([], "checkpoint"), (["--precision", "full"], "full"),
+                                        (["--precision", "checkpoint"], "checkpoint")])
+def test_the_mode_is_set_before_loading_and_shown(tmp_path, monkeypatch, request, capsys, flags, mode):
     import tensorfold.cuda.server as server
 
     seen = []
 
     def engine(*a, **k):
-        seen.append((precision.mode(), precision.asked()))
+        seen.append(precision.mode())
         return cuda_cli_engine(max_len=8192, w=SimpleNamespace(fast_prefill=False, precision=mode))
 
     family = _family(cuda_engine=engine)
@@ -41,7 +41,7 @@ def test_the_mode_is_set_before_loading_and_shown(tmp_path, monkeypatch, request
     try:
         assert cli._serve_cuda(args, family, tmp_path, 8192) == 0
         out = capsys.readouterr().out
-        assert seen == [(mode, asked)]
+        assert seen == [mode]
         assert ("prompts: the checkpoint math" in out) is (mode == "checkpoint")
     finally:
         precision.set_mode(precision.CHECKPOINT)
@@ -79,8 +79,7 @@ def test_each_chip_runs_the_formats_it_has_the_mma_for(capability, nvfp4, fp8):
 
 @pytest.mark.torch
 @pytest.mark.parametrize("capability,nvfp4,fp8", CHIPS)
-@pytest.mark.parametrize("asked", [False, True])
-def test_no_chip_is_refused_and_the_startup_line_names_the_math(monkeypatch, capability, nvfp4, fp8, asked):
+def test_no_chip_is_refused_and_the_startup_line_names_the_math(monkeypatch, capability, nvfp4, fp8):
     import torch
 
     from tensorfold.families.qwen3_5.cuda import nvfp4_load
@@ -88,7 +87,7 @@ def test_no_chip_is_refused_and_the_startup_line_names_the_math(monkeypatch, cap
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: capability)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA TEST")
-    with precision.using(precision.CHECKPOINT, asked=asked):
+    with precision.using(precision.CHECKPOINT):
         own, line = nvfp4_load.maths()
     assert own == {"nvfp4": nvfp4, "fp8": fp8}
     assert "its FP8 layers FP8 x FP8" in line
@@ -96,5 +95,5 @@ def test_no_chip_is_refused_and_the_startup_line_names_the_math(monkeypatch, cap
         assert line.startswith("checkpoint (") and "its NVFP4 layers FP4 x FP4" in line
     else:
         assert f"SM {capability[0]}.{capability[1]}" in line and "its NVFP4 layers W4A16" in line
-    with precision.using(precision.FULL, asked=True):
+    with precision.using(precision.FULL):
         assert nvfp4_load.maths() == ({"nvfp4": False, "fp8": False}, nvfp4_load.FULL_LINE)

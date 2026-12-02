@@ -932,7 +932,7 @@ def test_thinking_stays_free_and_a_valid_call_in_an_open_think_block_is_promoted
         assert arguments == ARGS and conforms(arguments, WEATHER)
         raw = MarkupTokenizer().decode(engine.actual)
         assert re.findall(r"<parameter=days>\n(.*?)\n</parameter>", raw, re.DOTALL) == ["3"]
-        # Actual published days bytes were masked to3, not repaired by the
+        # Actual published days bytes were masked to 3, not repaired by the
         # parser. Other9 digits (e.g. an unrelated UUID) are legitimate data.
 
 

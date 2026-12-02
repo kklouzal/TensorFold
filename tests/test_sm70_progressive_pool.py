@@ -81,7 +81,7 @@ def test_scalar_pooling_average_rounding_and_incomplete_groups():
     raw[:4] = torch.tensor([1, 3, 5, 7], dtype=torch.float16)[:, None]
     raw[4:8] = torch.tensor([-2, -4, -6, -8], dtype=torch.float16)[:, None]
     pooled = torch.full((5, 128), 19.0, dtype=torch.float16)
-    # Scalar oracle: means4 and-5; every coordinate is equal, so the RMS
+    # Scalar oracle: means 4 and -5; every coordinate is equal, so the RMS
     # inverse is 1/sqrt(mean^2+eps), then stored FP16. Zero frequencies make
     # rotary exactly identity. No raw future row may influence either group.
     ops.qsa_pool(raw, pooled, torch.tensor([3]), torch.ones(128), torch.zeros(4), 1e-6, NS(ratio=4), 5)

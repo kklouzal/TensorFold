@@ -101,7 +101,7 @@ def test_exact_quantizer_wire_and_analytic_activation_error(values):
         q = q if q < 128 else q - 256
         assert abs(Fraction(value) - dh * q) <= bound
     if values[:2] == [1, 254]:
-        assert wire[4] == 1  # roundf(.5) away; RN-even would0.
+        assert wire[4] == 1  # roundf(.5) away; RN-even would 0.
     if values[0] == Fraction(1, 2**24):
         assert dh == 0 and wire[4] == 127
     if values[0] == 65504:

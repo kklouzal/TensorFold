@@ -28,7 +28,7 @@ def admission(monkeypatch):
 
 
 def test_discrete_serving_host_scratch_does_not_coexist_with_loading_scratch(admission):
-    # Retained host20 + control9 + max(loading80, serving120) =149; adding both phases would reject149.
+    # Retained host20 + control9 + max(loading80, serving120) =149; adding both phases would reject 149.
     receipt = admission(host_free=149, host_resident=20, host_extra_staging=9,
                         host_workspace_bytes=120, device_workspace_bytes=200)
     assert receipt["total_bytes_estimate"] == 400

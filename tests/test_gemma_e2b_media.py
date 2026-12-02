@@ -266,8 +266,7 @@ def test_image_component_adapter_matches_whole_native_processor(native_frontend)
     text = "Describe <|image|>."
     prepared = native_frontend.prepare(text, [image], max_prompt_tokens=131_072)
     assert_native_equal(prepared, native_result(native_frontend, text, images=[image]))
-    assert prepared.visual_tokens > 0
-    assert prepared.host_bytes > 0
+    assert prepared.token_ids.count(prepared.media_token_ids[0]) > 0
 
 
 def test_audio_component_adapter_matches_whole_native_processor(native_frontend):
@@ -276,7 +275,7 @@ def test_audio_component_adapter_matches_whole_native_processor(native_frontend)
     text = "Transcribe <|audio|>."
     prepared = native_frontend.prepare(text, [], audios=[audio], max_prompt_tokens=131_072)
     assert_native_equal(prepared, native_result(native_frontend, text, audios=[audio]))
-    assert prepared.audio_tokens > 0
+    assert prepared.token_ids.count(prepared.media_token_ids[2]) > 0
 
 
 def test_variable_audio_batch_matches_native_padding_and_mixed_image(native_frontend):

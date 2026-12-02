@@ -1,5 +1,8 @@
 # Performance development paused 2026-10-21
 
+Historical record: optimization development later resumed; see the
+[SC117 optimization closeout](verification-sc117-optimization-closeout-20261115.md).
+
 Optimization development is paused at the user's request. No new candidate from
 this campaign completed all model/performance gates; no new performance gain is
 selected. The accepted source reference is `3b8cee82`. Its runtime sources are

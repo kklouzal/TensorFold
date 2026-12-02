@@ -1,7 +1,7 @@
 """Exact header plans and bounded CPU weight loading for optional DSpark.
 
-The reference execution is deliberately unsharded. TP plans describe the future
-shared-engine adapter, including replicated Markov input embeddings/projector.
+The CPU reference load is deliberately unsharded. TP plans serve the CUDA
+adapter (``dspark_cuda``), including replicated Markov input embeddings/projector.
 """
 
 from __future__ import annotations
@@ -122,58 +122,6 @@ def plan_weights(config, header, *, tp=(0, 1)):
             raise ValueError(f"DSpark payload intervals contain a gap/overlap: {name}")
         offset = hi
     return tuple(plans)
-
-
-def weight_byte_plan(
-    config, header, *, tp=(0, 1), capacity, slots=1, prefill_rows=256, block=None, chunk_bytes=LOAD_CHUNK
-):
-    plans = plan_weights(config, header, tp=tp)
-    local = config.partition(*tp)
-    block = config.block if block is None else block
-    for name, value in [
-        ("capacity", capacity),
-        ("slots", slots),
-        ("prefill_rows", prefill_rows),
-        ("block", block),
-        ("chunk_bytes", chunk_bytes),
-    ]:
-        if type(value) is not int or value <= 0:
-            raise ValueError(f"DSpark {name} must be a positive integer")
-    if capacity > config.context or block > config.block:
-        raise ValueError("DSpark capacity/block exceeds its configured limit")
-    if chunk_bytes < max(math.prod(p.source_shape[1:]) * 4 for p in plans):
-        raise ValueError("DSpark load chunk must fit one complete source row")
-    # K and V: one pair per layer for committed target context. Proposal K/V
-    # never persist. One staged accepted-prefix update is permitted per slot.
-    kv_row = local["kv_heads"] * config.head_dim
-    state = slots * config.layers * capacity * kv_row * 4
-    stage = config.layers * prefill_rows * kv_row * 4
-    features = prefill_rows * (len(config.taps) * config.hidden * 2 + config.hidden * 12)
-    # Conservative pure-Torch reference envelope: FP32 scores/probabilities,
-    # concatenated half K/V and FP32 cache operands; base/corrected/sampled
-    # proposal distributions and matrix/residual/MLP temporaries coexist.
-    attention = 8 * local["heads"] * block * (capacity + block) + 12 * (capacity + block) * kv_row
-    proposals = 12 * block * config.vocab + 16 * block * (
-        config.hidden + local["intermediate"] + local["heads"] * config.head_dim
-    )
-    reference_cast = max(math.prod(p.shape) * 4 for p in plans if not p.f32)
-    matrix_scratch = 32 * max(p.shape[0] + p.shape[1] for p in plans if len(p.shape) == 2) * 4
-    workspace = slots * stage + max(features, attention + proposals) + reference_cast + matrix_scratch
-    return {
-        "resident_bytes": sum(p.nbytes for p in plans),
-        "staging_bytes": 2 * chunk_bytes,
-        "host_staging_bytes": 2 * chunk_bytes,
-        "state_bytes": state,
-        "context_staging_bytes": stage,
-        "reference_weight_cast_bytes": reference_cast,
-        "matrix_scratch_bytes": matrix_scratch,
-        "workspace_bytes": workspace,
-        "serving_bytes": sum(p.nbytes for p in plans) + state + workspace,
-        "target_shared_weight_bytes": 0,
-        "reference_execution_worlds": (1,),
-        "planned_world": tp[1],
-        "planned_rank": tp[0],
-    }
 
 
 @dataclass

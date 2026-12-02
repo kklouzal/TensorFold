@@ -31,8 +31,8 @@ The primary metric is completed tokens divided by full client makespan, includin
 | C4 | +1.530% | +0.495% |
 | C8 | +3.651% | +1.507% |
 | C24 | +4.285% | -2.831% |
-| prefill4096 | -0.114% | -0.182% |
-| prefill16384 | -1.670% | +0.963% |
+| prefill 4096 | -0.114% | -0.182% |
+| prefill 16384 | -1.670% | +0.963% |
 
 C1/C4/C8 gains are recorded, not rounded away. They do not offset mixed C24/long-prompt results or establish equivalence for uncertain cases. Two processes per arm do not support a precise regional equivalence claim. A context cutoff chosen after seeing these results would require a new cost rationale and qualification.
 

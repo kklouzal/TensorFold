@@ -91,7 +91,7 @@ def sampled_assistant_chain(model, embedding_module, hidden, shared_kv_states, a
     if not isinstance(sampling, Sampling) or sampling.temperature <= 0:
         raise ValueError("Stochastic Gemma assistant q requires positive-temperature Sampling")
     if type(max_count) is not int or not 1 <= max_count <= 15:
-        raise ValueError("Stochastic Gemma assistant maximum must be1..15")
+        raise ValueError("Stochastic Gemma assistant maximum must be 1..15")
     if type(count) is not int or not 1 <= count <= max_count:
         raise ValueError("Stochastic Gemma assistant count exceeds its admitted maximum")
     vocab = model.config.get_text_config().vocab_size

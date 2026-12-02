@@ -25,7 +25,7 @@ its busy flag detects serial reentry and does not make shared workspace calls
 safe for concurrent host threads.
 
 Each additional slot pays `128 * owner.rows` pinned bytes. At decode/MTP/prefill
-owner rows120/120/256, this adds63,488 pinned bytes per rank (507,904 across
+owner rows120/120/256, this adds 63,488 pinned bytes per rank (507,904 across
 eight ranks), with actual Python/view/event metadata reported separately.
 There is no additional GPU tensor payload. The cold CUDA-event residency is
 included in existing physical preparation observations, without assuming it
@@ -35,6 +35,6 @@ measurements; the new pages require the ordinary native NUMA receipts.
 CPU ownership, payload/backpressure, failed-record/fence, partial-construction,
 unchanged descriptor-address/generation/tail and host-credit controls accompany
 the implementation. Actual SM70 upload ordering, eager/captured model execution,
-full24 capacity, unchanged output/teacher quality, NUMA and matched repeated
+full 24 capacity, unchanged output/teacher quality, NUMA and matched repeated
 single-slot versus two-slot throughput remain required. A removed host wait
 site is not a measured speedup; the event may already have completed.

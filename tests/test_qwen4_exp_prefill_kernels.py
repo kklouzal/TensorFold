@@ -11,9 +11,9 @@ mx = pytest.importorskip("mlx.core")
 if not mx.metal.is_available():
     pytest.skip("needs a Metal GPU", allow_module_level=True)
 
-from test_qwen4_exp_family import TEXT, _flat  # noqa: E402
+from test_qwen4_exp_family import TEXT, _flat
 
-from tensorfold.families.qwen4_exp import model as q4  # noqa: E402
+from tensorfold.families.qwen4_exp import model as q4
 
 
 def gpu_tiny(seed: int = 0) -> q4.Qwen4Exp:

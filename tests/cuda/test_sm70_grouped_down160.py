@@ -216,7 +216,7 @@ def test_all_etp_column_origins_keep_frozen_exact_dot(native_pair, offset, dtype
 
 @pytest.fixture(scope='module', params=[(18, 18, 20), (22, 22, 42)])
 def resident_256_banks(request):
-    """Two actual projection tuples; prior107 cover the remaining value decoders."""
+    """Two actual projection tuples; prior 107 cover the remaining value decoders."""
     kinds = request.param
     offset = 16
     block = FORMATS[kinds[2]][1]
@@ -236,7 +236,7 @@ def test_actual_256_expert_prefix_and_slot_bits(native_pair, resident_256_banks,
     foreign = 256 if first == 0 else 0
     top = [0, 127, 255, 1, 2, 31, 63, 64, 128, 254]
     unique = [[first + (expert + row * 13) % 256 for expert in top] + [512] for row in range(rows)]
-    # Deep bin255 has >256 arrivals at largeR; sparse bins exercise all257
+    # Deep bin255 has >256 arrivals at largeR; sparse bins exercise all 257
     # prefix offsets and multiple tiles per bin. Duplicate slots are an explicit
     # low-level native contract stress, separate from the unique router case.
     skew = [[first + 255] * 7 + [first, foreign, 512, 513] for _ in range(rows)]

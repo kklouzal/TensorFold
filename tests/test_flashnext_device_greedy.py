@@ -106,7 +106,7 @@ def test_fallback_eligibility_does_not_rewind_or_publish_state():
     owner.dec = NS(confidence=0, w=NS(mtp=NS(layer=NS(linear=False))), kv_cohort=object(),
                    _rotor_lookup=lambda value: False)
     owner.bound = NS(mtp_ready=lambda *args: False)
-    assert owner.eligible([(stream, 0, [2])], None) is None
+    assert owner.eligible([(stream, 0, [2])]) is None
     assert (state.mtp_len, state.mtp_drafted) == (10, 2)
 
 
@@ -125,7 +125,7 @@ def policy_owner(sampling, position=12):
 @pytest.mark.parametrize("policy", [None, Sampling(0, temperature=0), Sampling(0, temperature=-1)])
 def test_only_valid_greedy_sampling_can_enter_device_handoff(policy):
     owner, stream = policy_owner(policy)
-    assert owner.eligible([(stream, 0, [2])], None) == (stream, 0, [2], 3, 8)
+    assert owner.eligible([(stream, 0, [2])]) == (stream, 0, [2], 3, 8)
 
 
 @pytest.mark.parametrize("policy", [
@@ -137,14 +137,14 @@ def test_only_valid_greedy_sampling_can_enter_device_handoff(policy):
 def test_invalid_sampling_falls_back_to_original_validation_before_any_device_work(policy):
     owner, stream = policy_owner(policy)
     owner.bound.mtp_ready = lambda *args: pytest.fail("invalid policies must not inspect or stage graph keys")
-    assert owner.eligible([(stream, 0, [2])], None) is None
+    assert owner.eligible([(stream, 0, [2])]) is None
     assert (stream.st.mtp_len, stream.st.mtp_drafted, stream.st._kv_error) == (10, 2, None)
 
 
 @pytest.mark.parametrize("position", [-2, (1 << 64)-2])
 def test_all_known_draft_positions_keep_unsigned64_validation(position):
     owner, stream = policy_owner(None, position)
-    assert owner.eligible([(stream, 0, [2])], None) is None
+    assert owner.eligible([(stream, 0, [2])]) is None
 
 
 def test_declined_policy_preserves_original_absorb_codec_error_precedence(monkeypatch):
@@ -152,7 +152,7 @@ def test_declined_policy_preserves_original_absorb_codec_error_precedence(monkey
 
     policy = Sampling(0, temperature=float("nan"))
     owner, stream = policy_owner(policy)
-    assert owner.eligible([(stream, 0, [2])], None) is None
+    assert owner.eligible([(stream, 0, [2])]) is None
     monkeypatch.setattr(multi, "validate_rows", lambda *args: None)
     events = []
 
@@ -190,7 +190,7 @@ def test_device_handoff_observes_each_submitted_graph_span_without_a_new_readbac
     owner.dec.graphs = NS(mtp_step=submit)
     owner.storage = torch.zeros(1)
     owner.input_token = torch.zeros(1, dtype=torch.int32)
-    owner.eligible = lambda streams, new: (stream, 0, [40, 50], 3, 8)
+    owner.eligible = lambda streams: (stream, 0, [40, 50], 3, 8)
     primary = RuntimeError("controlled failed handoff")
     def gather(step, logits, state):
         if failed:
@@ -201,10 +201,10 @@ def test_device_handoff_observes_each_submitted_graph_span_without_a_new_readbac
                         [(windows[0][0], 0, len(windows[0][1]))])
     if failed:
         with pytest.raises(RuntimeError) as caught:
-            owner.try_draft([(stream, 0, [40, 50])], None)
+            owner.try_draft([(stream, 0, [40, 50])])
         assert caught.value is primary and state._kv_error is not None
     else:
-        assert owner.try_draft([(stream, 0, [40, 50])], None)
+        assert owner.try_draft([(stream, 0, [40, 50])])
     controller.work_observations.publish()
     reading = controller.record()["work_observations"]
     assert reading["totals"]["mtp_refresh_rows_submitted"] == 2

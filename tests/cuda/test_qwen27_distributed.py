@@ -9,8 +9,7 @@ import pytest
 import torch
 
 from tensorfold.families.qwen3_5.cuda.distributed import (
-    gather_rank_partials, local_input, output_rows, row_partial, split_input, split_layer,
-    split_output, sum_rank_partials,
+    gather_rank_partials, output_rows, row_partial, split_input, split_layer, split_output,
 )
 from tensorfold.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear
 
@@ -30,15 +29,26 @@ def _dequantize(q: QLinear) -> torch.Tensor:
     return vals * q.scales.float().repeat_interleave(64, 1) + q.biases.float().repeat_interleave(64, 1)
 
 
+def local_input(x: torch.Tensor, rank: int) -> torch.Tensor:
+    """The activation columns ``split_input(q, rank)`` reads (two ranks)."""
+
+    half = x.shape[1] // 2
+    return x[:, rank * half:(rank + 1) * half].contiguous()
+
+
+def sum_rank_partials(partials) -> torch.Tensor:
+    """``gather_rank_partials``' arithmetic on one GPU: rank 0 first in fp32, rounded once to bf16."""
+
+    return (partials[0] + partials[1]).to(torch.bfloat16)
+
+
 def test_group_aligned_splits_keep_packed_words_unchanged():
     q = _qlinear(128, 256)
-    x = torch.randn(7, q.k).to(torch.bfloat16)
     for rank in (0, 1):
         qi = split_input(q, rank)
         assert qi.k == 128
         assert torch.equal(qi.weight, q.weight[:, rank * 16:(rank + 1) * 16])
         assert torch.equal(_dequantize(qi), _dequantize(q)[:, rank * 128:(rank + 1) * 128])
-        assert torch.equal(local_input(x, rank), x[:, rank * 128:(rank + 1) * 128])
         qo = split_output(q, rank)
         assert torch.equal(qo.weight, q.weight[rank * 64:(rank + 1) * 64])
 
@@ -120,14 +130,6 @@ def test_real_mlx_projection_shards_when_checkpoint_is_available():
         shard = split_input(out, rank)
         assert shard.k == vd // 2
         assert torch.equal(shard.weight, out.weight[:, rank * vd // 16:(rank + 1) * vd // 16])
-
-
-def test_rank_sum_rounds_only_after_fp32_add():
-    a = torch.tensor([[1.00390625]], dtype=torch.float32)
-    b = torch.tensor([[1.0039065]], dtype=torch.float32)
-    expected = (a + b).to(torch.bfloat16)
-    assert torch.equal(sum_rank_partials((a, b)), expected)
-    assert not torch.equal(a.to(torch.bfloat16) + b.to(torch.bfloat16), expected)
 
 
 @pytest.mark.parametrize("n,k", [(128, 256), (5120, 6144)])

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from tensorfold.server.errors import RequestError
-from tensorfold.server.failure_capture import redact_images
+from tensorfold.server.failure_capture import redact_media
 from tensorfold.server.messages import audio_capable, normalize_messages, validate_modalities
 from tensorfold.server import prompts
 from tensorfold.server.responses_translate import _content, messages
@@ -81,7 +81,7 @@ def test_native_embedded_video_does_not_require_durable_conversation_store():
 
 def test_new_audio_payload_is_never_saved_in_failure_or_request_logs():
     value = {'messages': audio_message()}
-    safe = redact_images(value)
+    safe = redact_media(value)
     assert safe['messages'][0]['content'][1]['input_audio'] == {'data': '<redacted>', 'format': 'wav'}
     assert value['messages'][0]['content'][1]['input_audio']['data'] == 'AAAA'
 

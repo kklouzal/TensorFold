@@ -1,7 +1,7 @@
 """Cold-catalogue native allocation bounds for immutable-limit State lanes.
 
 This deliberately declines the configurable (1,10)MiB segment band. Outside
-that band the pinned native allocator uses2MiB small segments or2MiB large
+that band the pinned native allocator uses 2MiB small segments or 2MiB large
 rounding, independent of its unexposed large_segment_size setting. Its
 unlimited large-block splitting can retain at most a1MiB remainder. Cached
 storage is never credited as a new allocation grant.

@@ -9,8 +9,7 @@ import torch
 
 from tensorfold.families.qwen4_exp.cuda import dspark_reference as ref
 from tensorfold.families.qwen4_exp.cuda.dspark_config import DSparkConfig
-from tensorfold.families.qwen4_exp.cuda.dspark_cuda import DSparkCUDA, DeviceWeights, gqa_attention
-from tensorfold.families.qwen4_exp.cuda.dspark_provider import DraftSample
+from tensorfold.families.qwen4_exp.cuda.dspark_cuda import DSparkCUDA, DeviceWeights, DraftSample, gqa_attention
 from tensorfold.families.qwen4_exp.cuda.dspark_weights import DSparkWeights, plan_weights, tensor_shapes
 from tensorfold.families.qwen4_exp.cuda.sm70_mtp_weights import Dense
 

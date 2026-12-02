@@ -49,8 +49,8 @@ Any in-place reuse of b.gout for raw/core and final output needs a proof that
 all per-head source values are read before overwrite; do not infer this from
 matching shape. Allocate an explicit funded raw output until that proof exists.
 
-The new frontend's q/k/v/raw-log/beta tensor payload is2608 bytes/row. The
-current core scratch is792 bytes/row+21 bytes metadata, plus raw output1536
+The new frontend's q/k/v/raw-log/beta tensor payload is 2608 bytes/row. The
+current core scratch is 792 bytes/row+21 bytes metadata, plus raw output 1536
 bytes/row if kept separate. Thus a straightforward separate allocation needs
 4936 bytes/row+21, excluding existing final output, initial/final state and
 compiler/runtime retention. Reusing old scratch/output needs actual lifetime
@@ -58,9 +58,9 @@ and alias evidence and an updated admission receipt; no savings are asserted.
 
 ## Implemented fixed-capacity Half boundaries
 
-`gdn_chunk64_half.layout(capacity)` admits1..65535 rows (the owned native
-frontend/epilogue use grid-y). `allocate_workspace` requires4144 bytes/row
-explicit device credit before allocation:2608 for the frontend plus1536 for a
+`gdn_chunk64_half.layout(capacity)` admits 1..65535 rows (the owned native
+frontend/epilogue use grid-y). `allocate_workspace` requires 4144 bytes/row
+explicit device credit before allocation:2608 for the frontend plus 1536 for a
 separate raw Half core output. Existing final output/sums, FP32 state and the
 core's792 bytes/row+21 are independently funded. No storage savings are claimed.
 The owner cold-binds exact contiguous plain Half/F32 tensors, original conv
@@ -137,14 +137,14 @@ contract is verified; retain graph execution paths in the incumbent policy.
 ## Explicit segmented component owner
 
 `families.qwen4_exp.cuda.gdn_chunk64_prefill.prepare` requires complete device
-payload credit4936 bytes/capacity-row+21, the protected G3 compiler and an
+payload credit 4936 bytes/capacity-row+21, the protected G3 compiler and an
 already prepared same-device native-family shift helper. This resolves no
 helper or compiler during submission. The single completion event is also
 resolved cold; runtime/compiler retention remains separately accountable.
 `bind` borrows an actual Half `State`, one linear layer, its original conv
 history, a complete projection piece and independently funded output/sums.
 Every cut must already own full-layer FP32 recurrence and Half conv snapshot
-destinations. Their explicit additional grant is400896 bytes*layers*cuts;
+destinations. Their explicit additional grant is 400896 bytes*layers*cuts;
 no lazy cut allocation or incomplete snapshot publication occurs in this owner.
 `Cut.at` must match the declared prompt-buffer origin.
 
@@ -193,7 +193,7 @@ required-region capacity and end-to-end performance gates precede selection.
 ## Standalone native span/State diagnostics
 
 The maintained `tools/v100_gdn_chunk64_trial.py --phase spans-state` is a
-separate bounded native diagnostic phase. It leaves the historical18 main
+separate bounded native diagnostic phase. It leaves the historical 18 main
 numerical cases explicitly `unrun`; existing `full` and `nondefault-stream`
 phases retain their procedures. The phase requires a matching
 application/GDN artifact, protected Compiler/OwnedArtifact
@@ -204,7 +204,7 @@ The new group path requires its own matching artifact, native group controls
 and separate GPU/resource authorization; the standalone result does not qualify it.
 
 The finite census is `(rows,cut)`:63/31,64/3,65/1,129/63,129/64,129/65,
-131/65. Both independent owners fund maximum capacity131 once. Two real
+131/65. Both independent owners fund maximum capacity 131 once. Two real
 `State` linear layers with per-rank Hq2/Hv6/D128 geometry, nonzero FP32 state
 and Half conv history (including signed zero), cover stored GGUF A_neg and
 HF A_log in separate layers and share one serialized nondefault
@@ -294,8 +294,8 @@ The owner prepares one actual compiled core and one Half frontend/raw slab at
 4936P+21 bytes once per rank, independent of layer/segment count. The selected
 mode omits the old shared prefill replay allocation2608P whose sole consumer is
 the incumbent Half chain; decode State scratch and MTP absorb stay unchanged.
-AtP256 the new payload is1,263,637 bytes and the net tensor increase595,989;
-36 independent owners would instead allocate45,490,932 bytes before subtracting
+AtP256 the new payload is 1,263,637 bytes and the net tensor increase 595,989;
+36 independent owners would instead allocate 45,490,932 bytes before subtracting
 that one old replay slab. These are structural byte counts, not a measured
 throughput/startup gain. Source39 observed duplicate KKT/core compilation in its
 two-owner diagnostic; production uses one prepare call and no per-layer compile.
@@ -330,7 +330,7 @@ Scheduler worker handoff preserve the compiled owner thread/stream contract.
 Decode/MTP graph selection and all existing expert selectors remain unchanged.
 
 The group path, real packed-State pending-status lifecycle, worker handoff,
-full24/full32 fit, closed G3 model/quality contract and all end-to-end P3 regions
+full 24/full32 fit, closed G3 model/quality contract and all end-to-end P3 regions
 remain unqualified. The single-frame API and seven-case native oracle remain
 available independently. No source implementation alone selects this mode for
 ordinary serving or provides numerical tolerance/quality acceptance.
@@ -340,7 +340,7 @@ ordinary serving or provides numerical tolerance/quality acceptance.
 `tests/cuda/test_sm70_g3_target_group.py` is a separately authorized component
 procedure for the matching installed Source41 GDN image. It uses real Q8/ISO4
 State allocations with two GDN layers, one cold compiled kernel set and one
-P256 slab. It runs packed63/64/65 pieces and24/32-piece P256 shapes twice with
+P256 slab. It runs packed 63/64/65 pieces and 24/32-piece P256 shapes twice with
 changed frame ordering, nonzero recurrent/conv history, interior cuts and a
 real admitted actor handoff. It exercises epoch, alias, budget and actual
 codec-status failure boundaries. It does not substitute a fake TP8 communicator
@@ -355,20 +355,20 @@ including signed zero, against the actually produced source. No CPU numerical
 approximation is used as an exact-copy oracle. CPU serial and actual incumbent
 outputs/State errors are recorded without a new acceptance tolerance.
 
-The finite fixture tensor upper bound is216,639,189 bytes at32 pieces, below
+The finite fixture tensor upper bound is 216,639,189 bytes at 32 pieces, below
 the256MiB fixture grant. This includes diagnostic source clones and the
 serialized incumbent temporary. Allocator, compiler, native metadata and process
 RSS are separate measured envelope obligations. The proposed native envelope
-is4CPU/8GiB on Node0,1200 seconds,2GiB scratch and1GiB retained compiler cache;
+is4CPU/8GiB on Node0,1200 seconds, 2GiB scratch and1GiB retained compiler cache;
 these are proposal DATA, never execution authority. An external held input
 binds the actual source UID, immutable image, compiler and owned artifact.
-Native collection/execution, TP8 full24/full32 adoption, model/quality and P3
+Native collection/execution, TP8 full 24/full32 adoption, model/quality and P3
 remain separate required gates.
 
 The CPU fixture/real redispatch controls pass11 tests on the Source41 protected
 SDK without CUDA visibility or application overlay. Native execution was still
 unrun at that authoring checkpoint. A first combined gate preserved Ruff's read-only
-cache failure after the11 passes; a subsequent static-only gate fixed that
+cache failure after the 11 passes; a subsequent static-only gate fixed that
 procedure and passed scoped Ruff. Formatting retained exact ASTs. No numerical
 or native result follows from these CPU checks.
 
@@ -413,24 +413,24 @@ two actual passed-FD output/timeout controls and the affected actual installed
 ### Completed packed-group component run
 
 The matching Source41 image `8ff2eb4c` (application `a052c5b8`, procedure
-`233b0e4a`) passed one native pytest item containing all12 packed frames in
-311.526 seconds. The Q8 and ISO4 cases exercised tails63/64/65 and packed24/32
-P256 shapes with changed ordering/history and actor handoff. All472 State/layer
-measurements were finite;404 cuts produced808 exact actual-source layer copies.
+`233b0e4a`) passed one native pytest item containing all 12 packed frames in
+311.526 seconds. The Q8 and ISO4 cases exercised tails 63/64/65 and packed 24/32
+P256 shapes with changed ordering/history and actor handoff. All 472 State/layer
+measurements were finite; 404 cuts produced 808 exact actual-source layer copies.
 Pending-status, epoch, alias, budget, one-event/one-slab, refusal and controlled
 failure/drain assertions passed. Event observations cover the component's event
 API; they are not a count of every runtime wait.
 
 Eight required providers, including three actual callee DSOs, were bound through the
-strict VMA-backed FD/export checks. All60 cache files (12,172,995 bytes) were
+strict VMA-backed FD/export checks. All 60 cache files (12,172,995 bytes) were
 retained and rehashed before container removal, including copies matching the
 actual JIT payloads. Source/SDK postchecks, owning CLI/container exit, removal,
 cache unmount and unchanged all-eight-GPU health/context checks passed. The
 initial compiler-environment guard failure remains separate failed evidence;
 its corrected packet passed a full CPU compiler inspection before native use.
 
-Observed maximum incumbent-State error was approximately7.430e-5 and output
-error0.001953125. These finite diagnostics establish no numerical tolerance or
+Observed maximum incumbent-State error was approximately 7.430e-5 and output
+error 0.001953125. These finite diagnostics establish no numerical tolerance or
 model-quality equivalence. The fixture has two GDN layers and no real TP8 model
 adoption authority. Ordinary HTTP/full-model integration, populated full-history
 quality and all matched performance/selection gates remain pending.

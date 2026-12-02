@@ -13,7 +13,7 @@ import os
 from mmap import PAGESIZE
 from pathlib import Path
 
-from .capacity import GIB, reserve_bytes
+from .capacity import host_stream_reserve_bytes
 
 
 def _number(value: str, label: str) -> int:
@@ -54,8 +54,7 @@ def _host(path: Path) -> dict | None:
     # Use the already established host-stream reserve policy, not a second GPU
     # reserve. MemAvailable estimates reclaim without swapping or counting
     # unevictable pages as available.
-    reserve = (reserve_bytes(total, host=True)
-               if os.environ.get("TENSORFOLD_MEMORY_RESERVE_GIB", "").strip() else 2 * GIB)
+    reserve = host_stream_reserve_bytes(total)
     return dict(total_bytes=total, available_bytes=available, reserve_bytes=reserve,
                 room_bytes=max(0, available - reserve))
 

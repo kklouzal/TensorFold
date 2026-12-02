@@ -124,8 +124,8 @@ No communicator is created or changed in response to active request count.
 The actual subgroup residency is measured with all other preparation before
 the capacity baseline. All finite native bucket shapes and datatypes warm
 before admission. The still-eligible Torch reference uses exact counts, so
-startup also warms its full8 query, selection, statistics and PV transports for
-every count from1 through the owner bound (at most256). Reference execution
+startup also warms its full 8 query, selection, statistics and PV transports for
+every count from 1 through the owner bound (at most 256). Reference execution
 keeps its existing shapes and arithmetic. The policy and rank membership bind profile identity;
 neither variant qualifies the other. ReduceScatter is a separate unimplemented
 numerical/performance candidate.
@@ -155,8 +155,8 @@ final serving adoption validate addresses, shapes, strides and the fixed group
 policy. These private runtime addresses never enter a persistent profile key.
 Prepared workspaces have no serving resize or communicator replacement API.
 During supported in-process construction, subgroup initialization follows an
-all8 CPU owner/argument preparation phase. Subgroup submissions, capture entry
-and bare replay then use globally ordered construction frontiers on all8 ranks;
+all 8 CPU owner/argument preparation phase. Subgroup submissions, capture entry
+and bare replay then use globally ordered construction frontiers on all 8 ranks;
 each rank submits to its fixed quartet at the same global stage. Graph objects
 exist before capture readiness. Once GO is published, failure is fatal to the
 affected cohort. Close retires temporary object/replay-map/communicator bindings
@@ -181,7 +181,7 @@ With this binding active, NVCC's prepend/append argument channels and the C++
 strings add no flags). Caller-provided include roots, forced includes,
 preprocessor forwarding and response files are refused before compiling;
 recording their filenames or environment text cannot bind the consumed bytes.
-Ordinary ordered optimization flags remain supported. Torch2.14's JIT does not
+Ordinary ordered optimization flags remain supported. Torch 2.14's JIT does not
 consume `CPPFLAGS`/`CXXFLAGS`, and these C++ inputs do not consume
 `C_INCLUDE_PATH`; those variables are not blanket-banned. Other hardware and
 images without selected-source authority keep their existing builder behavior.

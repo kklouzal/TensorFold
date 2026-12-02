@@ -301,8 +301,7 @@ def prefetch_ngrams(model: Qwen4Exp) -> None:
             module.host.prefetch()
 
 
-def load(model_dir: Path, *, lazy: bool = False, ple_on_ssd: bool = False,
-         ssd_experts: float | None = None) -> tuple[Qwen4Exp, Any]:
+def load(model_dir: Path, *, ple_on_ssd: bool = False, ssd_experts: float | None = None) -> tuple[Qwen4Exp, Any]:
     from tensorfold.families.tokenizer import load_tokenizer
 
     on_host = ngrams_on_host(model_dir, ple_on_ssd)
@@ -339,8 +338,7 @@ def load(model_dir: Path, *, lazy: bool = False, ple_on_ssd: bool = False,
             if emb.host.rows != emb.shard_starts[-1]:
                 raise ValueError(f"{path}: n-gram tables hold {emb.host.rows} rows, expected {emb.shard_starts[-1]}")
         weights = {k: v for k, v in weights.items() if ".ple_embedding.shards." not in k}
-    if not lazy:
-        mx.eval(list(weights.values()))
+    mx.eval(list(weights.values()))
 
     def quantized(path: str, module: nn.Module) -> dict[str, Any] | bool:
         return hasattr(module, "to_quantized") and path in quantized_paths and quant_params(config, path)
@@ -368,14 +366,13 @@ def load(model_dir: Path, *, lazy: bool = False, ple_on_ssd: bool = False,
         shipped = np.array(value).astype(np.int64)
         if not np.array_equal(shipped, derived):
             raise ValueError(f"{key}: checkpoint {shipped} != derived {derived}")
-    if not lazy:
-        mx.eval(model.parameters())
-        if os.environ.get("TF_FLASH_FUSED", "1") != "0":
-            from tensorfold.families.qwen4_exp.decode import FusedDecode
+    mx.eval(model.parameters())
+    if os.environ.get("TF_FLASH_FUSED", "1") != "0":
+        from tensorfold.families.qwen4_exp.decode import FusedDecode
 
-            # kept out of the module tree (a plain attribute), so parameters() stays the checkpoint's
-            model.__dict__["fused"] = FusedDecode(model)
-            select_by_kernels(model.layers)
+        # kept out of the module tree (a plain attribute), so parameters() stays the checkpoint's
+        model.__dict__["fused"] = FusedDecode(model)
+        select_by_kernels(model.layers)
     eos = config.get("eos_token_id")
     tokenizer = load_tokenizer(Path(model_dir), eos_token_ids=eos if isinstance(eos, list) else None)
     return model, tokenizer

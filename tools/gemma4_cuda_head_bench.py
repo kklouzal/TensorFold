@@ -49,9 +49,9 @@ def _widths(value: str) -> tuple[int, ...]:
     try:
         widths = tuple(int(part) for part in value.split(","))
     except ValueError as error:
-        raise argparse.ArgumentTypeError("verify rows must be a comma-separated subset of3,5,11,16") from error
+        raise argparse.ArgumentTypeError("verify rows must be a comma-separated subset of 3,5,11,16") from error
     if not 1 <= len(widths) <= 3 or len(set(widths)) != len(widths) or any(x not in (3, 5, 11, 16) for x in widths):
-        raise argparse.ArgumentTypeError("choose1..3 distinct verify widths from3,5,11,16")
+        raise argparse.ArgumentTypeError("choose1..3 distinct verify widths from 3,5,11,16")
     return widths
 
 
@@ -258,7 +258,7 @@ def _pair_inputs(args):
     with args.input_manifest.open("rb") as stream:
         payload = stream.read(2 * 1024 * 1024 + 1)
     if len(payload) > 2 * 1024 * 1024:
-        raise ValueError("64K input manifest exceeds2MiB")
+        raise ValueError("64K input manifest exceeds 2MiB")
     if args.input_manifest_sha256 != PAIR_INPUT_SHA or hashlib.sha256(payload).hexdigest() != PAIR_INPUT_SHA:
         raise ValueError("64K input manifest SHA256 differs from the qualified fixture")
     data = json.loads(payload)
@@ -444,14 +444,14 @@ def main(argv=None) -> int:
     parser.add_argument("--chat-template", type=Path, help="explicit checkpoint-template override")
     parser.add_argument("--artifact-id", required=True, help="exact installed/test image or derived-source artifact ID")
     parser.add_argument("--out", type=Path, required=True, help="new JSONL evidence file; existing files are refused")
-    parser.add_argument("--rows", type=_widths, default=(3, 5, 11), help="verify widths, default3,5,11; at most3 entries")
+    parser.add_argument("--rows", type=_widths, default=(3, 5, 11), help="verify widths, default 3,5,11; at most 3 entries")
     parser.add_argument("--context", type=int, default=4096)
     parser.add_argument("--code-tokens", type=int, default=128)
     parser.add_argument("--chat-tokens", type=int, default=32)
     parser.add_argument("--head-pairs", type=int, default=2)
     parser.add_argument("--head-loops", type=int, default=2)
     parser.add_argument("--request-pairs", type=int, default=None,
-                        help="mirrored request blocks: default1 legacy,6 for the fixed64K pair; at most10")
+                        help="mirrored request blocks: default 1 legacy, 6 for the fixed 64K pair; at most 10")
     parser.add_argument("--pair-r8-r16", action="store_true",
                         help="fixed64K FP8/depth4 R16-incumbent versus R8; exact shared-prefix restoration")
     parser.add_argument("--input-manifest", type=Path, help="frozen native-thinking64K token-ID fixture")
@@ -469,11 +469,11 @@ def main(argv=None) -> int:
         args.request_pairs = 6 if args.pair_r8_r16 else 1
     maximum = 256 if args.pair_r8_r16 else 128
     if not 2 <= args.code_tokens <= maximum or not 2 <= args.chat_tokens <= maximum:
-        parser.error(f"bounded replies require2..{maximum} tokens")
+        parser.error(f"bounded replies require 2..{maximum} tokens")
     if min(args.context, args.head_pairs, args.head_loops, args.request_pairs) < 1:
         parser.error("context and repeat counts must be positive")
     if max(args.head_pairs, args.head_loops, args.request_pairs) > 10:
-        parser.error("bounded runs allow at most10 repeat pairs/loops")
+        parser.error("bounded runs allow at most 10 repeat pairs/loops")
     items = None
     if args.pair_r8_r16:
         if (args.rows != (5,) or args.context != 131072 or args.drafter_bits != 8
@@ -481,7 +481,7 @@ def main(argv=None) -> int:
                 or args.input_manifest_sha256 is None or not args.thinking
                 or args.code_tokens != 256 or args.chat_tokens != 256 or args.request_pairs < 6):
             parser.error("64K pair requires rows5/context131072/bits8/explicit template and manifest SHA/"
-                         "thinking/code256/chat256/at least6 paired blocks")
+                         "thinking/code256/chat256/at least 6 paired blocks")
         items = _pair_inputs(args)
     elif args.input_manifest is not None or args.input_manifest_sha256 is not None or args.drafter_bits != 16:
         parser.error("64K fixture and private FP8 options require --pair-r8-r16")

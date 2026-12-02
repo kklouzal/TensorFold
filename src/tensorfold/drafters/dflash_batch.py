@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any, Sequence
 
 import mlx.core as mx
@@ -27,19 +26,14 @@ def start_trees(drafter: Any, items: Sequence[tuple[Any, Sequence[int], int]]) -
         for part in (members[a:a + step] for a in range(0, len(members), step)):
             if len(part) < 2:
                 continue
-            started = time.perf_counter()
             lattices = batched_lattices(drafter, [items[i][0] for i in part], [items[i][1] for i in part], block)
-            built = time.perf_counter()
-            for i, (cands, unary, hproj) in zip(part, lattices):
-                _, _, copy_branch, nodes = states[i]
-                states[i] = ("lattice", cands, unary, hproj, copy_branch, nodes, started, built)
+            for i, lattice in zip(part, lattices):
+                states[i] = ("lattice", *lattice, states[i][2])
     for i, state in enumerate(states):
         if state[0] == "need":
             proposer, context, _ = items[i]
-            _, block, copy_branch, nodes = state
-            started = time.perf_counter()
-            cands, unary, hproj = proposer._lattice(context, block)
-            states[i] = ("lattice", cands, unary, hproj, copy_branch, nodes, started, time.perf_counter())
+            _, block, nodes = state
+            states[i] = ("lattice", *proposer._lattice(context, block), nodes)
     return states
 
 
@@ -87,30 +81,15 @@ def batched_lattices(drafter: Any, proposers: Sequence[Any], contexts: Sequence[
 def _attend_many(attn: Any, x: Any, x_ctx: Sequence[Any], rope: Any, caches: Sequence[Any], masks: dict) -> Any:
     """Project all streams' rows together, then run each stream's attention on its own cache."""
 
-    from mlx_lm.models.base import create_causal_mask
-
-    from tensorfold.kernels.qwen.dense.v1 import lane_fuse
+    from .dflash_attention import _block_mask, _project_kv, _window_context
 
     B, L, _ = x.shape
-    ctx = []
-    for rows, cache in zip(x_ctx, caches):
-        if attn.is_sliding and rows.shape[1] > attn.sliding_window - 1:
-            skip = rows.shape[1] - (attn.sliding_window - 1)
-            rows = rows[:, skip:]
-            cache.offset += skip
-        ctx.append(rows)
+    ctx = [_window_context(attn, rows, cache) for rows, cache in zip(x_ctx, caches)]
     sizes = [int(r.shape[1]) for r in ctx]
     nh, nkv = attn.n_heads, attn.n_kv_heads
     all_ctx = mx.concatenate(ctx, axis=1)
     queries = attn.q_proj(x)
-    kv_x, kv_ctx = lane_fuse.attn_kv(attn, x), lane_fuse.attn_kv(attn, all_ctx)
-    if kv_x is None or kv_ctx is None:
-        prop_keys, prop_values = attn.k_proj(x), attn.v_proj(x)
-        ctx_keys, ctx_values = attn.k_proj(all_ctx), attn.v_proj(all_ctx)
-    else:
-        half = kv_x.shape[-1] // 2
-        prop_keys, prop_values = kv_x[..., :half], kv_x[..., half:]
-        ctx_keys, ctx_values = kv_ctx[..., :half], kv_ctx[..., half:]
+    prop_keys, prop_values, ctx_keys, ctx_values = _project_kv(attn, x, all_ctx)
     queries = attn.q_norm(queries.reshape(B, L, nh, -1)).transpose(0, 2, 1, 3)
     prop_keys = attn.k_norm(prop_keys.reshape(B, L, nkv, -1)).transpose(0, 2, 1, 3)
     prop_values = prop_values.reshape(B, L, nkv, -1).transpose(0, 2, 1, 3)
@@ -127,18 +106,8 @@ def _attend_many(attn: Any, x: Any, x_ctx: Sequence[Any], rope: Any, caches: Seq
         ctx_len = keys.shape[2]
         keys = mx.concatenate([keys, pk], axis=2)
         values = mx.concatenate([values, prop_values[j:j + 1]], axis=2)
-        key = (attn.is_sliding, attn.is_causal, attn.sliding_window, L, ctx_len)
-        if key not in masks:
-            mask = create_causal_mask(L, offset=ctx_len) if attn.is_causal else None
-            if attn.is_sliding:
-                query = ctx_len + mx.arange(L)[:, None]
-                k_pos = mx.arange(ctx_len + L)[None]
-                block = k_pos >= ctx_len
-                if attn.is_causal:
-                    block = block & (k_pos <= query)
-                mask = ((k_pos < ctx_len) & (query - k_pos < attn.sliding_window)) | block
-            masks[key] = mask
-        outputs.append(mx.fast.scaled_dot_product_attention(q, keys, values, scale=attn.scale, mask=masks[key]))
+        mask = _block_mask(attn, L, ctx_len, masks)
+        outputs.append(mx.fast.scaled_dot_product_attention(q, keys, values, scale=attn.scale, mask=mask))
     output = mx.concatenate(outputs, axis=0)
     return attn.o_proj(output.transpose(0, 2, 1, 3).reshape(B, L, -1))
 

@@ -180,10 +180,6 @@ def multi_tree_forward(core: Any, head: Any, windows: Sequence[Sequence[int]], p
     hidden, x = lane_glue.norm_xs(hidden, pending, core.norm.weight, core.norm.eps)
     if tapped is not None:
         tapped[0][tapped[1]] = hidden
-    if lane_tree.HIDDEN_SINK is not None:            # a hidden-state proposer reads every row's post-norm hidden
-        lane_tree.HIDDEN_SINK.append(x)
-        if len(lane_tree.HIDDEN_SINK) > 1024:
-            del lane_tree.HIDDEN_SINK[0]
     return head(x[:, -1:] if last_only else x), records, offsets
 
 

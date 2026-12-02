@@ -62,7 +62,6 @@ OUT_DIM = 5120
 ROPE_THETA = 10000.0
 EPS = 1e-6
 PAD_COLOR = (127, 127, 127)
-IMAGE_START, IMAGE, IMAGE_NEW_LINE, IMAGE_END = range(4)
 
 BIAS_LAYERS, BIAS_EXPERTS = 40, 384
 # sha256 of layers.0..39.ffn.gate.bias_vl (40 x 384 little-endian F32) of deepseek-ai/DeepSeek-V4.1-Flash-1017
@@ -129,11 +128,6 @@ def plan_image_grid(width: int, height: int) -> tuple[int, int, int, int]:
         if num_image_tokens(n_llm_h, n_llm_w) > MAX_TOKENS:
             raise AssertionError("DeepSeek-V4.1 resize plan exceeds max_image_tokens")
     return n_llm_h, n_llm_w, best_height, best_width
-
-
-def image_token_types(n_llm_h: int, n_llm_w: int) -> np.ndarray:
-    types = [IMAGE_START] + ([IMAGE] * n_llm_w + [IMAGE_NEW_LINE]) * n_llm_h + [IMAGE_END]
-    return np.asarray(types, dtype=np.int64)
 
 
 # ------------------------------------------------------------------------------------------- preprocessing
@@ -572,12 +566,6 @@ class VisionTower:
         y = self._linear(x, self.mm1, self.mm1_b)
         y = F.gelu(y.float()).to(self.compute)
         return self._gather_linear(y, self.mm2, self.mm2_b)
-
-    def grid(self, patches, n_h: int, n_w: int):
-        """ViT + aligner: [ceil(n_h/3) * ceil(n_w/3), 5120] in compute dtype and reading order."""
-        st = self.begin(patches, n_h, n_w)
-        self.run(st, LAYERS)
-        return self.aligner(st)
 
     def span(self, st: dict, out_dtype=None):
         """The span [tokens, 5120] of the finished encode ``st``: START, rows of (grid row, NEWLINE), END."""

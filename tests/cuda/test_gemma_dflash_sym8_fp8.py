@@ -21,7 +21,7 @@ def check(original, seed):
     status = TransferStatus()
     packed = to_cuda(pack(original), status=status)
     # A small lookup_limit also forces multiple chunks for the synthetic case;
-    # actual native table uses its configured262144 limit and16k source chunks.
+    # actual native table uses its configured 262144 limit and 16k source chunks.
     table = Sym8Table(packed, min(262144, max(2, original.shape[0] // 3)))
     actual = _packed_fp8_head(table, softcap=30.)
     raw_oracle = original.to('cuda')

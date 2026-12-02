@@ -339,7 +339,7 @@ class OneCatOwner:
         if payload > self.spec.device_budget_bytes:
             raise MemoryError("1Cat plane residency exceeds explicit device credit")
         # Minimum payload alone is not a managed-heap/RSS certificate. The
-        # explicit GLOBAL caller credit must include all8 ranks and NumPy cost;
+        # explicit GLOBAL caller credit must include all 8 ranks and NumPy cost;
         # its physical adequacy is an independent qualification gate.
         if self.spec.global_host_bytes < 8 * (host_chunk + 217600):
             raise MemoryError("1Cat GLOBAL host credit cannot contain known simultaneous chunk payloads")

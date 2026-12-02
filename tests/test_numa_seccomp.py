@@ -296,7 +296,7 @@ def test_config_input_detects_mutation_during_read(tmp_path, monkeypatch):
         profile._read_json(path)
 
 
-def test_v100_compose_requires_worker_plan_and_override_preserves_it(tmp_path):
+def test_v100_compose_requires_the_worker_plan_and_seccomp(tmp_path):
     docker = shutil.which('docker')
     if docker is None:
         pytest.skip('requires host Docker Compose')
@@ -315,15 +315,11 @@ def test_v100_compose_requires_worker_plan_and_override_preserves_it(tmp_path):
         assert missing.returncode!=0 and name in missing.stderr
     base=run(command+['config','--format','json'],required)
     assert base.returncode==0,base.stderr
-    merged=run(command+['-f',str(ROOT/'deploy/v100/compose.numa.yaml'),'config','--format','json'],required)
-    assert merged.returncode==0,merged.stderr
-    expected,actual=json.loads(base.stdout),json.loads(merged.stdout)
-    service=actual['services']['tensorfold']
+    service=json.loads(base.stdout)['services']['tensorfold']
     assert service['security_opt']==['seccomp=/profiles/seccomp.json']
     assert service['cpuset']=='0-63' and service['environment']['NCCL_IGNORE_CPU_AFFINITY']=='0'
     assert '--numa-plan' in service['command'] and '--numa-plan-sha256' in service['command']
     assert any(v['target']=='/run/tensorfold-v100/numa/plan.json' and v['read_only']for v in service['volumes'])
-    assert actual==expected
 
 
 def test_worker_adds_only_exact_static_thread_binding_over_archive(baseline):

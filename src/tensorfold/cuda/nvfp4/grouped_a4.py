@@ -21,7 +21,7 @@ def _ext():
 
 
 def _windows(groups, capacity):
-    """At most128pairs and capacity distinct experts; same-expert items <=16."""
+    """At most 128 pairs and capacity distinct experts; same-expert items <=16."""
     batch, ids = [], []
     for expert in sorted(groups):
         for row, slot in groups[expert]:

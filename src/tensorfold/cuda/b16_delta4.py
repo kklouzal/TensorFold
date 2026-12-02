@@ -2,9 +2,9 @@
 
 Only the required CPU format logic is derived from the private b16_lossless
 prototype (63e8cf7e); that protected source remains an independent historical
-oracle, never an imported runtime dependency. One64-word block stores64 sign/
-mantissa bytes,32 exponent-delta bytes and one32-bit metadata word. A span>15
-additionally owns64 raw16-bit words; base slots remain charged on escape.
+oracle, never an imported runtime dependency. One 64-word block stores 64 sign/
+mantissa bytes, 32 exponent-delta bytes and one 32-bit metadata word. A span>15
+additionally owns 64 raw 16-bit words; base slots remain charged on escape.
 
 Fields preserve every original BF16 bit. They are borrowed immutable storage:
 the exclusive owner must retain inputs/fields through queued GPU consumers and

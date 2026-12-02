@@ -263,7 +263,7 @@ The remaining 291 selected RQ/KV nodes finished naturally on source297:
 **290 passed, one skipped, no failures or errors in 524.909 s**. The skip is the
 optional `exllamav3_ext` reference oracle, which is not installed. No warnings
 were reported; the outer/provider/retirement checks passed and minimum sampled
-MemAvailable was 121,700,069,376 B. The container had already exited0 when the
+MemAvailable was 121,700,069,376 B. The container had already exited 0 when the
 user-stop request was inspected; no stop signal was sent.
 
 The reviewed selection partitions exactly into **192 earlier individually named

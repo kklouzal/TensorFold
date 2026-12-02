@@ -18,8 +18,9 @@ route-weighted sum in route order rounded once to FP16 -- the stages of upstream
 Split ETP can defer the two routed casts with ``experts_partials`` and ``finish_partials``. The collective
 sums unweighted FP32 down planes per route and the separate shared-down plane before either is finalized.
 
-All operands CUDA, contiguous, one device. ``out``/scratch tensors are caller-owned and fully written; passing them
-keeps a call graph-capturable (no allocation). The caller retains operands until current-stream completion.
+All operands CUDA, contiguous, one device. Each call allocates its scratch (and returned output) from the
+current-stream caching allocator; ``experts_partials`` fully writes the caller's ``out``. The caller retains
+operands until current-stream completion.
 """
 
 from functools import lru_cache
@@ -56,36 +57,25 @@ def prepare():
     return extension()
 
 
-class Workspace:
-    """Preallocated scratch for M tokens x top routes over one bank geometry (graph-capturable calls)."""
-
-    def __init__(self, m, top, hidden, rows, device):
-        routes = m * top
-        self.m, self.top = m, top
-        self.xq = torch.empty(m, hidden // 32, Q8_BYTES, dtype=torch.uint8, device=device)
-        self.gate_up = torch.empty(routes, 2, rows, dtype=torch.float16, device=device)
-        self.inter = torch.empty(routes, rows, dtype=torch.float16, device=device)
-        self.iq = torch.empty(routes, rows // 32, Q8_BYTES, dtype=torch.uint8, device=device)
-        self.out = torch.empty(m, hidden, dtype=torch.float16, device=device)
-
-
-def experts(x, ids, probs, gate, gate_s, up, up_s, down, down_s, *, q8=False, ws=None):
+def experts(x, ids, probs, gate, gate_s, up, up_s, down, down_s, *, q8=False):
     """Routed experts: FP16 x [M, K], int32 ids / FP32 probs [M, top] -> FP16 [M, H] (this rank's partial)."""
     m, top = ids.shape
     if (x.dtype != torch.float16 or x.ndim != 2 or x.shape[0] != m or ids.dtype != torch.int32
             or probs.dtype != torch.float32 or probs.shape != ids.shape):
         raise ValueError("MXFP4 experts take FP16 [M, K] activations with int32 ids and FP32 probabilities")
-    if ws is None:
-        ws = Workspace(m, top, x.shape[1], gate.shape[1], x.device)
-    elif (ws.m, ws.top) != (m, top):
-        raise ValueError("MXFP4 workspace geometry differs from the call")
+    routes, hidden, rows, device = m * top, x.shape[1], gate.shape[1], x.device
+    xq = torch.empty(m, hidden // 32, Q8_BYTES, dtype=torch.uint8, device=device)
+    gate_up = torch.empty(routes, 2, rows, dtype=torch.float16, device=device)
+    inter = torch.empty(routes, rows, dtype=torch.float16, device=device)
+    iq = torch.empty(routes, rows // 32, Q8_BYTES, dtype=torch.uint8, device=device)
+    out = torch.empty(m, hidden, dtype=torch.float16, device=device)
     ext = extension()
     if q8:
-        ext.quantize(ws.xq, x)
-    ext.gate_up(ws.gate_up, x, ws.xq, ids, gate, gate_s, up, up_s, bool(q8))
-    ext.swiglu(ws.inter, ws.iq, ws.gate_up, bool(q8))
-    ext.down(ws.out, ws.inter, ws.iq, ids, probs, down, down_s, bool(q8))
-    return ws.out
+        ext.quantize(xq, x)
+    ext.gate_up(gate_up, x, xq, ids, gate, gate_s, up, up_s, bool(q8))
+    ext.swiglu(inter, iq, gate_up, bool(q8))
+    ext.down(out, inter, iq, ids, probs, down, down_s, bool(q8))
+    return out
 
 
 def experts_partials(x, ids, gate, gate_s, up, up_s, down, down_s, *, out):

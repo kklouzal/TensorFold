@@ -6,6 +6,8 @@
 # - @triton.jit -> triton_utils.jit: the same JITFunction; launches add the SM70 Triton 3.2 profile options
 #   (ptx_version=83, needed with CUDA 12.9 ptxas). Kernel arithmetic unchanged.
 # - vllm.triton_utils / fp8_software imports -> package-relative.
+# - TensorFold additions: the SM70 RotorQuant row (ROTOR_ROW, ROTOR_DIM, ROTOR_CENTROIDS from
+#   qwen4_exp.cuda.rotorquant_ref.CENTROIDS_4, unpack_rotor_row).
 """Packed V4.1 KV rows.
 
 The checkpoint stores QDQ values in the caches. Compressed latents use E2M1

@@ -509,9 +509,6 @@ class CachedExl3Experts:
     def bytes_per_expert(self):
         return self.cache.entry_bytes
 
-    def nbytes_read(self, ids):
-        return self._tables.nbytes_read(ids)
-
     def device_tensors(self):
         """Report shared device storage ownership for deduplicated model accounting."""
 
@@ -564,7 +561,7 @@ class _PackRanges:
 
 
 def _read_bound(items):
-    """Match gap0 ReadAhead groups, including Reader alignment-copy storage."""
+    """Match gap 0 ReadAhead groups, including Reader alignment-copy storage."""
 
     files = {}
     for _, file, begin, end, _ in items:
@@ -738,8 +735,8 @@ class CompactReadSession:
 def _payload_iterator(pk, metadata, ahead, queued):
     """Bounded complete bundles; borrowed views die after the consuming copy.
 
-    At most16MiB of Reader blocks and64 experts are queued. One worker plus
-    possible Reader alignment relocation needs at most32MiB payload scratch;
+    At most 16MiB of Reader blocks and 64 experts are queued. One worker plus
+    possible Reader alignment relocation needs at most 32MiB payload scratch;
     view/control metadata is separately bounded. No per-part clone is made.
     This iterator must be closed if its consumer fails.
     """

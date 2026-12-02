@@ -46,61 +46,6 @@ def test_native_rope_half_pairing_and_unchanged_tail(provider, rows, heads, widt
     np.testing.assert_array_equal(result[..., rotary:], data[..., rotary:])
 
 
-@pytest.mark.parametrize("width", [80, 640, 2560, 10240])
-def test_projection_reference_policy(provider, width):
-    torch.manual_seed(44)
-    x = torch.randn((3, width), device="cuda", dtype=torch.float16) * 0.1
-    w = torch.randn((17, width), device="cuda", dtype=torch.float16) * 0.1
-    expected = (x.cpu().double() @ w.cpu().double().T).half()
-    torch.testing.assert_close(provider.linear(x, w).cpu(), expected, rtol=0.002, atol=0.002)
-
-
-def test_gqa_causal_attention_against_scalar_head_reference(provider):
-    torch.manual_seed(81)
-    q = torch.randn((3, 4, 256), device="cuda", dtype=torch.float16)
-    k = torch.randn((11, 1, 256), device="cuda", dtype=torch.float16)
-    v = torch.randn_like(k)
-    expected = torch.empty_like(q, device="cpu")
-    for row in range(3):
-        for head in range(4):
-            scores = k[:9 + row, 0].cpu().double() @ q[row, head].cpu().double() / 16
-            expected[row, head] = scores.softmax(0) @ v[:9 + row, 0].cpu().double()
-    torch.testing.assert_close(provider.attention(q, k, v, start=8).cpu(), expected, rtol=0.003, atol=0.003)
-
-
-@pytest.mark.parametrize("rows", [0, 1, 4])
-def test_delta_tp8_state_and_chunk_equivalence(provider, rows):
-    torch.manual_seed(905)
-    q, k = [torch.randn((rows, 2, 128), device="cuda", dtype=torch.float16) * 0.01 for _ in range(2)]
-    v = torch.randn((rows, 6, 128), device="cuda", dtype=torch.float16)
-    decay = torch.full((rows, 6), 0.9, device="cuda")
-    beta = torch.full((rows, 6), 0.4, device="cuda")
-    state = torch.randn((6, 128, 128), device="cuda") * 0.01
-    saved = state.clone()
-    outputs, final = provider.delta_chain(q, k, v, decay, beta, state)
-    # Independent CPU FP64 head-by-head oracle, with state[value,key] layout.
-    ref = state.cpu().double()
-    expected = []
-    for row in range(rows):
-        out = []
-        for head in range(6):
-            key, query = k[row, head // 3].cpu().double(), q[row, head // 3].cpu().double()
-            ref[head] *= float(decay[row, head])
-            delta = (v[row, head].cpu().double() - ref[head] @ key) * float(beta[row, head])
-            ref[head] += delta[:, None] * key[None, :]
-            out.append((ref[head] @ query).half())
-        expected.append(torch.stack(out))
-    if rows:
-        torch.testing.assert_close(outputs.cpu(), torch.stack(expected), rtol=0.003, atol=0.001)
-    torch.testing.assert_close(final.cpu().double(), ref, rtol=2e-5, atol=2e-7)
-    torch.testing.assert_close(state, saved, rtol=0, atol=0)
-    split = min(1, rows)
-    left, middle = provider.delta_chain(q[:split], k[:split], v[:split], decay[:split], beta[:split], state)
-    right, end = provider.delta_chain(q[split:], k[split:], v[split:], decay[split:], beta[split:], middle)
-    torch.testing.assert_close(torch.cat((left, right)), outputs, rtol=0, atol=0)
-    torch.testing.assert_close(end, final, rtol=0, atol=0)
-
-
 def test_native_current_stream_and_graph_replay(provider):
     stream = torch.cuda.Stream()
     with torch.cuda.stream(stream):

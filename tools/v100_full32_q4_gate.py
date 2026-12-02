@@ -133,7 +133,7 @@ def _proof_resources():
     from tensorfold.families.qwen4_exp.cuda.retention_resources import (
         _json_payload_policy,_json_parse_payload,_json_tree_payload,_streamed_json_encoding_payload,_python_layout)
     policy=_json_payload_policy()
-    # Source proof is a bounded32-State/8-rank/C40 metadata projection; no tensors
+    # Source proof is a bounded 32-State/8-rank/C40 metadata projection; no tensors
     # or history contents are serialized. Oversize is fatal, never truncation.
     per_rank=(_json_parse_payload(OPERATION_LIMIT,policy)['total_bytes']
         +_json_tree_payload(OPERATION_LIMIT,policy)+2*_json_tree_payload(RECEIPT_LIMIT,policy)

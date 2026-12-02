@@ -485,7 +485,7 @@ def main(argv=None) -> int:
     from tensorfold.families.qwen4_exp.kv_formats import get_pair
 
     t_start = time.perf_counter()
-    log = lambda *a: print(*a, flush=True)                                     # noqa: E731
+    log = lambda *a: print(*a, flush=True)
     report: dict = {"tool": TOOL, "version": VERSION, "argv": sys.argv if argv is None else [sys.argv[0], *argv],
                     "args": vars(args), "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "host": platform.node(), "source": _source_sha(),

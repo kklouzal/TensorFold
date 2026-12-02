@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .gdn_chunk64_artifact import OwnedArtifact
+from .gdn_chunk64_half import _signature
 
 
 @dataclass(frozen=True)
@@ -104,13 +105,13 @@ class Compiler:
             raise RuntimeError("G3 requires retained Triton3.2.0")
         if packages["apache-tvm-ffi"] != "0.1.16":
             raise RuntimeError("G3 scoped stream API requires verified apache-tvm-ffi==0.1.16")
-        # The unpatched public0.1.10/FFI0.1.16 combination actually aborted at
+        # The unpatched public 0.1.10/FFI 0.1.16 combination actually aborted at
         # import. No version string, including that historical default, proves
         # patched ownership. Exact externally selected artifact evidence must
         # precede every TileLang import; unknown/unattested builds stay closed.
         if self.owned_artifact is None:
             raise RuntimeError("G3 TileLang requires an explicit owned artifact attestation; "
-                               "unpatched TileLang0.1.10/FFI0.1.16 is not admitted")
+                               "unpatched TileLang 0.1.10/FFI 0.1.16 is not admitted")
         if type(self.owned_artifact) is not OwnedArtifact:
             raise TypeError("G3 requires its closed owned artifact identity")
         headers, cutlass, cccl = self._headers()
@@ -186,10 +187,6 @@ class Prepared:
 def _span(tensor):
     start = tensor.data_ptr()
     return start, start + tensor.numel() * tensor.element_size()
-
-
-def _signature(tensor):
-    return (tensor.data_ptr(),tuple(tensor.shape),tuple(tensor.stride()),tensor.dtype,tensor.device)
 
 
 @dataclass(frozen=True)

@@ -17,7 +17,7 @@ from tensorfold.server.errors import CapacityError
 def pool(capacity=100, deadline=None):
     return hp.HostPayloadPool(capacity, body_bound=lambda n: 10 + n * 3,
         generation_bound=lambda n, out, extent: (n + out, out, 0, 0), encoding_bound=lambda n: n + 1,
-        cache_bound=lambda n, *, copying: n * (2 if copying else 1), measurement_bytes=0,
+        cache_bound=lambda n, *, copying: n * (2 if copying else 1),
         deadline_seconds=deadline)
 
 

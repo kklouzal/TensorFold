@@ -76,7 +76,7 @@ def test_chain_graph_rounds_equal_eager_rounds_across_requests_and_buckets(model
     w = model
     draft = make_draft(tmp_path, w)
     # This fixture exercises graph geometry, not confidence selection: the random drafter's default cutoff can
-    # reduce every round to one proposal, so explicitly retain its whole block to exercise widths2/3/4 below.
+    # reduce every round to one proposal, so explicitly retain its whole block to exercise widths 2/3/4 below.
     draft.stop_score = None
     runner = ChainGraphs(w, 512, bucket=64)
     buffers = runner._addresses()

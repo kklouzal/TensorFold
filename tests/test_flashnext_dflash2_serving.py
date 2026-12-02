@@ -160,7 +160,7 @@ def test_grammar_pruning_retains_original_q_packet_and_unreachable_tails(dflash_
 
     def mask(logits, *args):
         logits.fill_(-torch.inf)
-        logits[:, 50] = 0  # independent grammar permits only50, rejecting q's20
+        logits[:, 50] = 0  # independent grammar permits only 50, rejecting q's20
         return logits
 
     for stream in decoder.streams.values():

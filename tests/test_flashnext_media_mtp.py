@@ -490,7 +490,7 @@ def test_actual_ready_span_deferred_visual_lookahead_and_final_text_anchor(reque
         st.retire_media_input_span(cancelled=False)
     assert not lookups  # both visual chunks consumed actual next-position embeddings
     assert torch.equal(seen[0], positions[:1].long())
-    assert torch.equal(seen[1], positions[1:3].long())  # h1,h2 coords, not embedding rows2,3
+    assert torch.equal(seen[1], positions[1:3].long())  # h1,h2 coords, not embedding rows 2,3
     engine = object.__new__(Engine)
     engine.w, engine.st, engine.mbuf, engine.graphs = weights, st, buf, None
     absorb(engine, st.mtp_boundary.hidden, [5])  # permitted sampled text anchor after complete prompt

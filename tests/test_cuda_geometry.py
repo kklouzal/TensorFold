@@ -24,6 +24,8 @@ class Allocation:
         return Allocation(self.shape + other.shape, self.dtype, self.device)
     def contiguous(self):
         return self
+    def numpy(self):                     # a host borrower shares the counted tensor's storage
+        return self
     def view(self, *shape):
         assert math.prod(shape) == self.numel()
         return Allocation(shape, self.dtype, self.device)
@@ -161,7 +163,7 @@ def test_multi_graph_budget_reads_whole_mebibytes(monkeypatch, value, mib):
         monkeypatch.delenv(geometry.MULTI_GRAPH_ENV, raising=False)
     else:
         monkeypatch.setenv(geometry.MULTI_GRAPH_ENV, value)
-    assert geometry.multi_graph_bytes() == mib << 20
+    assert (geometry.multi_graph_request() or 0) == mib << 20
 
 
 @pytest.mark.parametrize("value", ["65537", "-1", "1.5", "0x10", "1e3", "+5", "512MiB", "abc", "\u0661\u0662",
@@ -169,7 +171,7 @@ def test_multi_graph_budget_reads_whole_mebibytes(monkeypatch, value, mib):
 def test_multi_graph_budget_refuses_anything_else_by_name(monkeypatch, value):
     monkeypatch.setenv(geometry.MULTI_GRAPH_ENV, value)
     with pytest.raises(ValueError, match=geometry.MULTI_GRAPH_ENV):
-        geometry.multi_graph_bytes()
+        geometry.multi_graph_request()
 
 
 @pytest.mark.parametrize("streams,each,mtp", [(2, 1, False), (3, 4, True), (4, 5, True)])
@@ -180,7 +182,7 @@ def test_indexed_stream_geometry_plans_the_static_tables_and_the_graph_budget(mo
     plan = geometry.indexed_stream_geometry(MULTI_TEXT, streams, each, 8, mtp=mtp)
     graphs = geometry.indexed_stream_geometry(MULTI_TEXT, streams, each, 8, mtp=mtp, graph_bytes=512 << 20)
     tables = geometry.multi_static_bytes(MULTI_TEXT, streams, each, mtp)
-    monkeypatch.setattr(geometry, "multi_static_bytes", lambda *args: 0)
+    monkeypatch.setattr(geometry, "multi_static_bytes", lambda *args, **kwargs: 0)
     bare = geometry.indexed_stream_geometry(MULTI_TEXT, streams, each, 8, mtp=mtp)
     for slots in (256, 4096, 65536):
         assert graphs.bytes_at(slots) - plan.bytes_at(slots) == 512 << 20
@@ -233,7 +235,8 @@ def test_indexed_state_actual_kv_and_serial_twin_are_budgeted(monkeypatch, alloc
                           index_budget=2048, low=320, experts=8, top_k=2, moe_width=512 // world,
                           shared_width=512 // world, heads_per_ngram=8, ple_dim=512)
     weights = SimpleNamespace(cfg=cfg, device="cpu", layers=[SimpleNamespace(index=i, linear=i % 2 == 0) for i in range(4)],
-                              mtp=SimpleNamespace() if mtp else None, meta={"world": world}, head=SimpleNamespace(n=1024 // world))
+                              mtp=SimpleNamespace() if mtp else None, meta={"world": world}, head=SimpleNamespace(n=1024 // world),
+                              positions=None)
     slots = 65536
     for child in (mod.attn_mod, mod.moe_mod):
         monkeypatch.setattr(child, "torch", fake)

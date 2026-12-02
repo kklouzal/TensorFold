@@ -35,17 +35,16 @@ def logits(x, weight, out):
 def extension():
     from tensorfold.cuda import build
     from .provider import _native
+    from .source_cache import stage_sources, update_source_digest
 
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / "routing_bindings.cpp", root / "routing.cu"]
+    header = root.parent / "kernels/tensor_contracts.cuh"
     identity = hashlib.sha256(prepared.__name__.encode())
-    from .source_cache import stage_sources, update_source_digest
-
-    update_source_digest(identity, [*sources, root.parent / "kernels/tensor_contracts.cuh"])
-
-    sources = stage_sources(sources, headers=[root.parent / "kernels/tensor_contracts.cuh"])
-    return build.load("tf_sm70_routing_" + identity.hexdigest()[:20], [str(p) for p in sources], need=(7, 0),
+    update_source_digest(identity, [*sources, header])
+    staged = stage_sources(sources, headers=[header])
+    return build.load("tf_sm70_routing_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cuda_cflags=["-O3", "--fmad=false"], extra_cflags=["-O3"])
 
 
@@ -78,7 +77,7 @@ class PreparedMoESelection:
                 or tensors[0].dtype != torch.float32 or tensors[0].shape != (rows, 513)
                 or tensors[1].dtype != torch.int32 or tensors[1].shape != (rows, 11)
                 or tensors[2].dtype != torch.float32 or tensors[2].shape != (rows, 11)):
-            raise ValueError('owned selection requires static Half/512/top10 buffers with1..256 rows')
+            raise ValueError('owned selection requires static Half/512/top10 buffers with 1..256 rows')
         spans = [(t.data_ptr(), t.data_ptr() + t.numel() * t.element_size()) for t in tensors]
         if any(a < d and c < b for index, (a, b) in enumerate(spans) for c, d in spans[index + 1:]):
             raise ValueError('owned selection buffers must be disjoint')

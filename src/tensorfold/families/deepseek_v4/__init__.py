@@ -24,9 +24,10 @@ MODELS = ("mlx-community/DeepSeek-V4-Flash-4bit",)
 DRAFTER = "TensorFold/DeepSeek-V4-Flash-DSpark-MLX"
 KERNEL_PACKAGE = "tensorfold.kernels.deepseek.v4"
 KERNEL_VERSION = "v1"
-# the shared GLM-5.3 pieces this engine runs (hyper-connections, row linears), hashed into snapshot keys
+# the shared GLM-5.3 pieces this engine runs (hyper-connections, row linears and the prompt-chunk matmul they
+# call), hashed into snapshot keys
 KERNEL_DEPENDENCIES = ("tensorfold.kernels.qdot", "tensorfold.kernels.glm.flash.v1", "tensorfold.families.glm5_next.linear",
-                       "tensorfold.families.glm5_next.model")
+                       "tensorfold.families.glm5_next.model", "tensorfold.kernels.qwen.flash_next.v1.prefill_mm")
 QUANT_METHODS = {"mlx": ("mlx",), "cuda": ("gguf",)}
 # buffers of 200 ops and 200 MB, so a prompt chunk's memory frees as it runs; no TF32: row kernels repeat fp32
 MLX_ENV = {"MLX_MAX_OPS_PER_BUFFER": "200", "MLX_MAX_MB_PER_BUFFER": "200", "MLX_ENABLE_TF32": "0"}

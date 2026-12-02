@@ -261,7 +261,7 @@ def make_handler(app: App):
             kind = "chat.completion.chunk" if chat else "text_completion"
             gone = socket_cancellation(self.connection, stopping=getattr(self.server, "stopping", None))          # the Mac server's check: the client has closed
             abort = getattr(self.server, "drain_abort", None) or threading.Event()   # the drain deadline passed
-            cancelled = lambda: gone.cancelled or abort.is_set()   # noqa: E731
+            cancelled = lambda: gone.cancelled or abort.is_set()
 
             def drain_aborted() -> bool:
                 return abort.is_set() and not self.server.stopping.is_set()
@@ -308,7 +308,7 @@ def make_handler(app: App):
                             # App emits accepted queue/prefill activity only
                             # after preparation/admission. Open deferred SSE
                             # here; later failures use the existing SSE error
-                            # +DONE path rather than a contradictory late503.
+                            # +DONE path rather than a contradictory late 503.
                             write(None)
                             self.wfile.write(b": keepalive\n\n")
                             self.wfile.flush()

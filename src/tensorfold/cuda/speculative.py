@@ -3,7 +3,7 @@
 Greedy packets preserve their cumulative confidence and cutoff. Sampled packets hold a bounded candidate set,
 draw under independent proposal noise and retain the actual normalized q for standard rejection verification.
 They do not build unused greedy confidences. Both apply penalties under the reply and prior proposals on the path.
-Historical2026-10-18 coupled/sharpened/offline rejection observations concern earlier implementations; they do not
+Historical 2026-10-18 coupled/sharpened/offline rejection observations concern earlier implementations; they do not
 select the current standard-rejection proposal schedule. ``Chains`` wraps one launch and retains foreign owners
 until its actual synchronous readback completes.
 """
@@ -27,7 +27,7 @@ PROPOSAL_CANDIDATES = 256  # explicit sparse proposal support; target probabilit
 _PROPOSAL_GUARD = 32
 
 
-def chain_workspace(rows: int, vocab: int, *, streams: int = 1, penalized: bool = True) -> dict[str, int]:
+def chain_workspace(rows: int, vocab: int, *, streams: int = 1) -> dict[str, int]:
     """Preparation charge for a live sampled packet and its CPU FP64 rows.
 
     Source logits/foreign launch owners remain charged to their producing operation. The device sum includes the
@@ -55,9 +55,10 @@ def chain_workspace(rows: int, vocab: int, *, streams: int = 1, penalized: bool 
     pointer = sys.getsizeof((None,)) - sys.getsizeof(())
     packet_headers = streams * (sys.getsizeof(ChainPacket((), (), 0)) + 2 * sys.getsizeof(()))
     # A tied row can convert one complete BF16 source row to FP32 before host repair (4*vocab device bytes).
-    # Seventeen FP64/int64 arrays and three Boolean masks upper-bound the explicit row preparation expressions;
-    # they are charged together even where their lifetimes do not overlap. Drawing uses fewer buffers.
-    scratch = max((17 * 8 + 3 + (16 if penalized else 0)) * s, (4 + 17 * 8 + 3) * vocab)
+    # Seventeen FP64/int64 arrays and three Boolean masks upper-bound the explicit row preparation expressions,
+    # plus 16 bytes a column for penalized rows (every packet is charged as penalized); they are charged together
+    # even where their lifetimes do not overlap. Drawing uses fewer buffers.
+    scratch = max((17 * 8 + 3 + 16) * s, (4 + 17 * 8 + 3) * vocab)
     host = (words + 4 * n * s + n * (16 * kept + row_header + sys.getsizeof(0) + 2 * pointer)
             + packet_headers + scratch)
     return {"device_bytes": device, "host_bytes": host}
@@ -72,8 +73,8 @@ class Chains:
     are checked before publication; cached host data remains immutable for this launch's lifetime. Producer and
     readback use the current CUDA stream; callers crossing streams must establish their execution dependency.
     An optional construction ``sampling`` policy narrows unpenalized sampled support to its positive top_k
-    through256. Such a packet must retain that top_k at sample(); seed/temperature/p/min_p remain independent
-    because they act after the identical canonical top-k filter. Other regions retain256 candidates.
+    through 256. Such a packet must retain that top_k at sample(); seed/temperature/p/min_p remain independent
+    because they act after the identical canonical top-k filter. Other regions retain 256 candidates.
     """
 
     def __init__(self, logits: torch.Tensor, histories: Sequence, rows: int, owners=None, *, sampled: bool = False,
@@ -89,7 +90,7 @@ class Chains:
             self._proposal_count = PROPOSAL_CANDIDATES
             self._bound_top_k = None
             # Without penalties, proposal_row keeps top_k BEFORE any FP64 normalization. Its canonical
-            # prefix is therefore identical whether read from256 candidates or directly with this guard.
+            # prefix is therefore identical whether read from 256 candidates or directly with this guard.
             # Binding the policy, rather than accepting an arbitrary cap, prevents a later wider q.
             if (sampling is not None and not any(h is not None for h in histories)
                     and 0 < sampling.top_k <= PROPOSAL_CANDIDATES):

@@ -11,6 +11,7 @@ from typing import Sequence
 import numpy as np
 import torch
 
+from tensorfold.cuda.geometry import PREFILL_ROWS  # rows of a prompt chunk
 from tensorfold.cuda.logprobs import capture
 
 from tensorfold.cuda.sampling import (
@@ -209,11 +210,6 @@ def _gathered_fits(sampling: Sampling | None) -> bool:
     """Whether a step's gathered candidates (CAND a rank) cover the sampler's top-k plus its margin."""
 
     return sampling is None or sampling.temperature <= 0 or (bool(sampling.top_k) and sampling.top_k + MARGIN <= CAND)
-
-
-PREFILL_ROWS = 2048      # rows of a prompt chunk
-
-
 
 
 class Engine:

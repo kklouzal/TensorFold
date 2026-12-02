@@ -1,6 +1,5 @@
 """Owned CUDA reader control with actual stdlib Futures, no accelerator imports."""
 import ast
-from concurrent.futures import Future
 import errno
 import json
 import os
@@ -23,13 +22,13 @@ def controls():
     path = ROOT / "src/tensorfold/cuda/direct_read.py"
     tree = ast.parse(path.read_bytes())
     selected = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
-                and node.name in ("ReadAhead", "Reader", "in_background", "wait_all")]
+                and node.name in ("ReadAhead", "Reader", "in_background")]
     body = [ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), *selected]
     namespace = {"torch": SimpleNamespace(_C=SimpleNamespace()), "threading": threading,
                  "Reader": object, "byte_range": byte_range, "os": os, "errno": errno, "PIECE": 64 << 20,
                  "raise_failures": raise_failures}
     exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), str(path), "exec"), namespace)
-    return SimpleNamespace(**{name: namespace[name] for name in ("ReadAhead", "Reader", "in_background", "wait_all")})
+    return SimpleNamespace(**{name: namespace[name] for name in ("ReadAhead", "Reader", "in_background")})
 
 
 class ReadControl(unittest.TestCase):
@@ -142,24 +141,6 @@ class ReadControl(unittest.TestCase):
             with self.assertRaises(ValueError):
                 owner.queue(items)
             self.assertIsNone(owner.pool)
-
-    def test_wait_all_observes_every_result_after_first_failure_or_cancel(self):
-        for cancelled in (False, True):
-            first, second, third = Future(), Future(), Future()
-            primary = RuntimeError("first")
-            if cancelled:
-                first.cancel()
-            else:
-                first.set_exception(primary)
-            second.set_exception(ValueError("second"))
-            third.set_result("ok")
-            futures = [first, second, third]
-            with self.assertRaises(BaseException) as caught:
-                self.api.wait_all(futures)
-            if not cancelled:
-                self.assertIs(caught.exception, primary)
-            self.assertFalse(futures)
-            self.assertEqual(len(caught.exception.__notes__), 1)
 
     def test_background_publication_failure_drains_started_job(self):
         entered, release, completed = threading.Event(), threading.Event(), threading.Event()

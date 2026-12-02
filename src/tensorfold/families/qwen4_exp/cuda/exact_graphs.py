@@ -189,7 +189,7 @@ class ExactStateGraphs:
         comm.all_gather(send, result)
         return bool(result.min().item())
 
-    def _round_ready(self, kind, segs):
+    def _round_ready(self, kind):
         """None when this role's keys capture attention inside the round graph."""
         source = self.dec.buf if kind == "verify" else self.dec.mbuf
         workspace = getattr(source, "history_owner", None)
@@ -386,7 +386,7 @@ class ExactStateGraphs:
         pieces = (self.owner.verify if kind == "verify" else self.owner.mtp).get(key)
         if pieces is None and self.preparing and self.selected_keys is not None and (kind, *key) in self.selected_keys:
             if kind not in self.round_reason:
-                self.round_reason[kind] = self._round_ready(kind, segs) or False
+                self.round_reason[kind] = self._round_ready(kind) or False
             # A role whose attention captures inside the round graph keeps only
             # that one capture per key (its selector covers every context the
             # States hold); other roles keep the piecewise capture.

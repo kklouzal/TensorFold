@@ -43,7 +43,7 @@ def nemotron(tmp_path, monkeypatch, fake_runtime):  # noqa: F811
     monkeypatch.setitem(sys.modules, prefix + ".engine", SimpleNamespace(ROWS=16, Engine=None))
     monkeypatch.setitem(sys.modules, prefix + ".mtp", SimpleNamespace(MTPHead=None))
     monkeypatch.setitem(sys.modules, prefix + ".attention", SimpleNamespace(CHUNK=512))
-    monkeypatch.setitem(sys.modules, prefix + ".weights", SimpleNamespace(MTP_FILE="mtp-4bit.safetensors", load=load))
+    monkeypatch.setitem(sys.modules, prefix + ".weights", SimpleNamespace(load=load))
     from tensorfold.families import nemotron_h
     return tmp_path, calls, capacity, nemotron_h
 

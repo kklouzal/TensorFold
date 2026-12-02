@@ -84,7 +84,7 @@ class CudaLiveBudgetTests(unittest.TestCase):
         live = torch_live(torch, capacity.available_bytes)
         gate = MemoryGate(live(), reserve=2 * GIB, live=live)
         self.assertTrue(gate.fits(17 * GIB))
-        gate.take(17 * GIB)
+        gate.held += 17 * GIB
         counters.allocated, counters.reserved, counters.free = 57 * GIB, 57 * GIB, 71 * GIB
         self.assertEqual(live(), 3 * GIB)
         self.assertTrue(gate.fits(GIB))

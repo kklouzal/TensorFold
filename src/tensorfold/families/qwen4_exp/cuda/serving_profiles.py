@@ -359,7 +359,7 @@ def prepare(root, name, *, initializer, fixed_options, verify_content=True, expe
             or not isinstance(raw.get("id"), str) or not 1 <= len(raw["id"]) <= 256
             or not isinstance(raw.get("options"), dict) or not isinstance(raw.get("api"), dict)
             or not isinstance(raw.get("artifacts"), list) or not raw["artifacts"]):
-        raise ValueError("a prepared serving profile requires its complete version1 schema")
+        raise ValueError("a prepared serving profile requires its complete version 1 schema")
     signature = inspect.signature(initializer)
     supported = set(signature.parameters) - FIXED - {"self", "model_dir"}
     options = dict(raw["options"])

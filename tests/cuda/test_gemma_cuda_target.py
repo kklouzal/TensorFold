@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from tensorfold.families.gemma4.cuda.experts import ExpertLinear, Experts
-from tensorfold.families.gemma4.cuda.forward import Gemma4Target, apply_rope, rms_norm
+from tensorfold.families.gemma4.cuda.forward import ForwardResult, Gemma4Target, apply_rope, rms_norm
 from tensorfold.families.gemma4.cuda.linear import Linear
 from tensorfold.families.gemma4.cuda.state import Snapshot, capacity_bytes
 from tensorfold.families.gemma4.cuda.weights import Config, Gemma4Weights, Layer
@@ -88,15 +88,30 @@ def test_proportional_rope_leaves_nonrotary_pairs_unchanged():
     assert not torch.equal(actual[:, :, :64], x[:, :, :64])
 
 
+def forward_serial(model, tokens, state, *, output_logits=True):
+    """Token-at-a-time oracle for row-count/rollback checks, with no visual blocks."""
+    if not isinstance(tokens, torch.Tensor):
+        tokens = torch.tensor(tokens, dtype=torch.int64, device=model.device)
+    tokens = tokens.reshape(-1)
+    # Whole-scan admission before the first row; each single-row forward rechecks its own state.
+    if state.poisoned or not 0 < tokens.numel() <= state.context - state.position:
+        raise ValueError("Gemma4 serial scan exceeds the admitted context or uses a poisoned state")
+    parts = [model.forward(tokens[i:i + 1], state, output_logits=output_logits) for i in range(tokens.numel())]
+    return ForwardResult(torch.cat([p.hidden for p in parts]),
+                         torch.cat([p.logits for p in parts]) if output_logits else None,
+                         {i: torch.cat([p.taps[i] for p in parts]) for i in model.tap_layers},
+                         parts[0].start_position)
+
+
 def test_layer_major_rows_match_serial_logits_taps_rollback_and_restore():
     model = target()
     a, b = model.make_state(128, rows=17), model.make_state(128, rows=17)
     model.forward(list(range(17)), a)
-    model.forward_serial(list(range(17)), b)
+    forward_serial(model, list(range(17)), b)
     snapshot = a.snapshot()
     tokens = torch.tensor([29, 31, 7, 90, 54], device="cuda", dtype=torch.int64)
     batch = model.forward(tokens, a)
-    serial = model.forward_serial(tokens, b)
+    serial = forward_serial(model, tokens, b)
     assert torch.equal(batch.hidden, serial.hidden)
     assert torch.equal(batch.logits, serial.logits)
     for layer in batch.taps:
@@ -120,7 +135,7 @@ def test_ring_wrap_prefill_chunks_and_bounded_rollback():
     out = [model.forward(tokens[i:i + 48], chunked).logits for i in range(0, 96, 48)]
     out.append(model.forward(tokens[96:], chunked).logits)
     one = model.make_state(256, rows=4)
-    serial = model.forward_serial(tokens, one).logits
+    serial = forward_serial(model, tokens, one).logits
     assert torch.equal(torch.cat(out), serial)
     assert chunked.ring == 64 and one.ring == 64                 # window 8 + rows, rounded: the ring wrapped
     model.forward([87, 88, 89, 90], one, output_logits=False)

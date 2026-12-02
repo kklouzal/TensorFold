@@ -57,7 +57,7 @@ class Staged:
         self.ids, self.pos = self.dev[:width], self.dev[width:2 * width]
         self.aplan = tree_attention.from_packed(self.dev[2 * width:], 1, width, items, chunks)
         self.aoffs = offsets(cache)
-        self.origin, self.caches = cache.origin, (cache.k, cache.v)
+        self.origin, self.caches = cache.origin, (cache.k, cache.v)     # the buffers ``aoffs`` addresses, held alive
         self.states = torch.zeros((width, hidden), dtype=torch.bfloat16, device=cache.k.device)
 
     def refresh(self, states: torch.Tensor, tokens: Sequence[int], p0: int) -> None:

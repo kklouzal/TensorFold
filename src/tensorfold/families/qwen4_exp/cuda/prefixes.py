@@ -370,7 +370,7 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
                 state = state if restored is None else {**state, "compact_indexer": restored}
                 _count(owner, "fork", n)
                 return spare, _resume(state, tail, end, best), n
-        except BaseException as primary:  # noqa: BLE001 - retain a popped fork slot even on cancellation
+        except BaseException as primary:  # retain a popped fork slot even on cancellation
             try:
                 owner._quarantine(spare)
                 owner._retire_failed_slot(spare)

@@ -67,7 +67,7 @@ def test_full_geometry_charges_each_window_initial_floor_resize_and_workspace(wi
     new = indexed_stream_geometry(TEXT, **args, full_windows=windows, workspace_bytes=2 * GIB)
 
     # Independent KV row oracle: FP16 has one two-byte dummy scale, INT8
-    # scales one half per32 coefficients. Per-slot index and pool stay separate.
+    # scales one half per 32 coefficients. Per-slot index and pool stay separate.
     def side(bits):
         return 256 * bits // 8 + (256 // 32 * 2 if bits == 8 else 0)
 
@@ -122,7 +122,7 @@ def test_all_slots_fit_full_growth_and_one_resize_without_borrowing_workspace(sl
     each = (8196 - 256) * (100 + aux)
     for st in states:
         assert gate.fits(each + cache_resize_overlap(st, st.limit, auxiliary=True))
-        gate.take(each)
+        gate.held += each
     assert gate.held == p["growth_bytes"]
     assert gate.room - gate.held >= gate.reserve + p["copy_overlap_bytes"]
     assert not gate.fits(p["copy_overlap_bytes"] + 1)

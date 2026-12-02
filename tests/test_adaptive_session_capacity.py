@@ -219,6 +219,9 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
     monkeypatch.setattr(torch.cuda, "set_device", lambda *a: None)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (7, 0))
+    # The engine resolves its prompt rows from the capability only when CUDA is
+    # available (indexed_prefill_rows, b0eb1cba); present the same SM70 device.
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (24 * 2**30, 32 * 2**30))
     monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", str(reserve_gib))
     monkeypatch.setattr(family_ops, "_NATIVE_FAMILY", False)
@@ -258,7 +261,8 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
     def gather_profile(t, g, values, world=2):
         peers = [list(values) for _ in range(world)]
         if etp == "mismatch":
-            assert len(values) == 11
+            # Eleven placement/session fields plus the HC writeback agreement word (91ef9427).
+            assert len(values) == 12
             assert values[4:7] == [8, 512, 640]
             peers[-1][4] = 4  # Local default8 differs from one peer before model admission.
         return peers
@@ -284,10 +288,13 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
         # Independent selected-ABI source bound at W=8,c=1024: native data
         # payload 33c plus eight 11,080-byte header/reallocation/NUL allowances.
         # Pinned+ordinary staging stays the explicitly supplied 16,384 bytes.
+        from tensorfold.cuda.rank_protocol import MAX_ACK_BYTES, tp_frame_bytes
         from tensorfold.families.qwen4_exp.cuda.retention_resources import (
             native_sync_fixed_payload, native_sync_prefix_payload, retention_header_resources,
         )
-        header = retention_header_resources(policy, 8)
+        # The engine sizes TP commands/ACKs for its logical context (e788db80), not the global cap.
+        header = retention_header_resources(policy, 8, frame_bytes=tp_frame_bytes(rope.context_limit),
+                                            ack_bytes=MAX_ACK_BYTES)
         assert header.global_host_native_data_bytes == (122432 if retention_tier == "ram" else 0)
         assert header.global_host_native_rpc_bytes > 0
         assert kwargs.get("host_workspace_bytes", 0) == header.global_host_bytes
@@ -318,7 +325,7 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
     owner._startup_store = owner._owner_preparation = owner._dflash_pairing = None
     owner._startup_store_origin = owner._store_use_libuv = None
     owner._profile_build = None  # __init__ normally establishes this lifecycle before _initialize.
-    owner._owned_qualification_host = ()  # Match __init__'s ordinary, non-observer default.
+    owner._owned_qualification_host = owner._owned_qualification_device = ()  # __init__'s non-observer defaults.
     owner._startup_reads = []
     expected = (pytest.raises(Inspected) if reserve_gib >= 4 else pytest.raises(ValueError, match="at least 4 GiB"))
     if etp == "mismatch" and reserve_gib >= 4:

@@ -85,14 +85,14 @@ def enqueue(segs, *, prefill=False, mtp=False):
         owner.frames[kind].enqueue(_layers(state, owner, mtp))
 
 
-def submitted(segs, *, prefill=False, mtp=False, stream=None):
+def submitted(segs, *, prefill=False):
     """Record actual completion outside capture, before the existing status wait."""
     records = _owned(segs)
     if _capturing(records):
         return
     kind = "prefill" if prefill else "decode"
     for _, owner, _, _ in records:
-        owner.frames[kind].mark_submitted(stream)
+        owner.frames[kind].mark_submitted()
 
 
 def abort(segs, *, prefill=None, fenced=False):

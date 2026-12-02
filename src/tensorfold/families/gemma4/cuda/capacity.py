@@ -19,7 +19,7 @@ def check_dflash_graph(enabled, bits, rows, kind):
         raise ValueError('dflash_graph must be a bool')
     if enabled and (kind != 'dflash' or type(bits) is not int or bits != 8
                     or type(rows) is not int or not 2 <= rows <= 16):
-        raise ValueError('dflash_graph requires an enabled FP8 DFlash block of2..16 rows')
+        raise ValueError('dflash_graph requires an enabled FP8 DFlash block of 2..16 rows')
 
 
 
@@ -43,7 +43,7 @@ def dflash_head_w4a16_memory(hidden: int, vocab: int, rows: int) -> dict[str, in
     from tensorfold.cuda.direct_read import ALIGN
     from tensorfold.cuda.requant import NVFP4_CHUNK_ROWS, resident_bytes, staging_bytes
     if any(type(value) is not int or value < 1 for value in (hidden, vocab, rows)) or hidden % 64:
-        raise ValueError('W4A16 head requires positive dimensions and hidden multiple64')
+        raise ValueError('W4A16 head requires positive dimensions and hidden multiple 64')
     resident = resident_bytes('nvfp4', vocab, hidden)
     cpu_fields = vocab * hidden // 2 + vocab * hidden // 16 + 4
     source = 2 * vocab * hidden
@@ -241,7 +241,7 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
     if type(delta4_head) is not bool:
         raise ValueError('delta4_head must be a bool')
     if lossless_head and max_rows > 16:
-        raise ValueError("lossless target head verification currently admits at most16 rows")
+        raise ValueError("lossless target head verification currently admits at most 16 rows")
     if type(prepare_global_prompt) is not bool:
         raise ValueError("prepare_global_prompt must be a bool")
     raw = read_config(model_dir)
@@ -361,11 +361,11 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
     if spark_sampled_q and (kind != 'sparkulator' or not modelopt):
         raise ValueError('Spark sampled q requires the actual Sparkulator/ModelOpt pair')
     if spark_sampled_q and not 2 <= max_rows <= 16:
-        raise ValueError('Spark sampled q verification currently admits2..16 rows')
+        raise ValueError('Spark sampled q verification currently admits 2..16 rows')
     if spark_global_gqa and (kind != 'sparkulator' or not modelopt):
         raise ValueError('Spark global GQA requires the actual Sparkulator/ModelOpt pair')
     if spark_global_gqa and (type(context) is not int or not 0 < context <= 131072):
-        raise ValueError('Spark global GQA requires an explicit context up to131072')
+        raise ValueError('Spark global GQA requires an explicit context up to 131072')
     if kind == "sparkulator":
         from ..sparkulator_metadata import checked_headers
         spark, _ = checked_headers(Path(drafter_dir))
@@ -443,7 +443,7 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
     # Without a companion the engine retains sample_rows and never enters sampled rejection verification.
     sampling = (effective_workspace(streams * max_rows, cfg.vocab, top_k=0)
                 if draft is not None or spark is not None else {"device_bytes": 0, "host_bytes": 0})
-    proposals = (chain_workspace(max_rows - 1, cfg.vocab, streams=streams, penalized=True)
+    proposals = (chain_workspace(max_rows - 1, cfg.vocab, streams=streams)
                  if draft is not None or spark is not None else {"device_bytes": 0, "host_bytes": 0})
     from tensorfold.engine.penalties import bias_workspace
     bias = bias_workspace(max_rows, cfg.vocab, streams=streams)
@@ -452,7 +452,7 @@ def admit(model_dir, context, context_explicit, *, drafter_dir=None, vision=Fals
     retained_q = 0
     if spark_sampled_q:
         # Same existing recurrent helper and immutable record as E4B. Spark's
-        # explicit q policy caps support at256; target sampling/p is unchanged.
+        # explicit q policy caps support at 256; target sampling/p is unchanged.
         from .e2b_engine import assistant_q_host_bytes
         q_extra = effective_workspace(1, cfg.vocab, top_k=min(cfg.vocab, 256))
         retained_q = assistant_q_host_bytes(max_rows - 1, min(cfg.vocab, 256), proposal_policy=True)

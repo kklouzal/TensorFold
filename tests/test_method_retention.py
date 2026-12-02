@@ -105,7 +105,7 @@ def test_actual_deferred_media_hc_reissues_cpu_coordinate_rows_in_current_genera
     assert handoff["pending_hc"] is restored.hidden
     assert inventory.host == {}
     assert inventory.future_bytes == (16 * 2 + 24) * 3
-    assert method_restore_resources(destination, inventory.metadata) == {"host_bytes": 24, "device_bytes": 12}
+    assert method_restore_resources(inventory.metadata) == {"host_bytes": 24, "device_bytes": 12}
 
 
 def test_legacy_text_hc_and_already_drawn_proposals_remain_exact_without_sampling(monkeypatch):
@@ -274,7 +274,7 @@ def test_protected_media_hc_coordinates_are_exported_and_reissued_without_old_pr
     assert boundary["coordinates"].proof.generation == restored["media_state"]["generation"] == 8
     assert torch.equal(boundary["coordinates"].tensor, torch.tensor([[5, 3, 4]]))
     assert torch.equal(boundary["hidden"], protected["media_state"]["mtp_boundary"]["hidden"])
-    assert method_restore_resources(destination, inventory.metadata) == {"host_bytes": 24, "device_bytes": 12}
+    assert method_restore_resources(inventory.metadata) == {"host_bytes": 24, "device_bytes": 12}
 
 
 def test_missing_protected_method_payload_or_excess_versions_cannot_be_ignored():

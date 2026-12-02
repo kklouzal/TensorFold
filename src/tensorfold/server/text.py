@@ -31,21 +31,8 @@ def split_thinking(text: str, *, finished: bool, markers: tuple[str, str] = THIN
         from tensorfold.server.gemma_values import split_gemma_thinking
         return split_gemma_thinking(text, finished=finished, opened=opened, expect_thinking=expect_thinking,
                                     allow_tool_calls=allow_tool_calls, answer_start=answer_start)
-    # Gemma 4 can open its thought channel after visible text. Strip that block wherever it opens.
-    opener, closer = markers
-    if opener and not text.startswith(opener):
-        start = unquoted_find(text, opener)
-        if start > 0:                                        # a thought channel opened after some visible text
-            prefix = text[:start]
-            prefix = prefix[: len(prefix) - _partial_tag(prefix, opener)]   # drop a stray/doubled partial opener
-            reasoning, answer = split_thinking(text[start:], finished=finished, markers=markers)
-            return reasoning, prefix + answer
-        if not finished:                                     # no opener yet: hold a tail that could begin one
-            return "", text[: len(text) - max(_partial_tag(text, tag)
-                                               for tag in (opener, closer, *(o for o, _ in _CALLS)))]
-        return "", text                                      # a finished reply that never opened the block
-    if opener:
-        text = text[len(opener):].lstrip("\n")
+    # THINK_MARKERS: the prompt opens the block, so the reply starts inside it
+    closer = markers[1]
     end = unquoted_find(text, closer)
     if end >= 0:
         return text[:end], text[end + len(closer):].lstrip("\n")

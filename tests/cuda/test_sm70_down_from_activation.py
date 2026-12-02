@@ -75,7 +75,7 @@ def test_exact_current_down_shared_and_foreign_slots_without_recomputing_gu(prep
     assert outputs["activation"]._version == activation_version
     assert [outputs[name]._version for name in ("local", "grouping", "out")] == [v + 1 for v in versions]
     # A changed supplied activation MUST change routed down output. Recomputing
-    # original GU would incorrectly restore1 and hide the new operator's work.
+    # original GU would incorrectly restore 1 and hide the new operator's work.
     outputs["activation"].reshape(rows, 11, 160)[:, :5].fill_(2.)
     prepared.run(*inputs, **outputs)
     torch.testing.assert_close(outputs["out"][:, :5], expected[:, :5] * 2, rtol=0, atol=0)

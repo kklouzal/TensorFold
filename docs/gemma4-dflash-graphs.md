@@ -1,7 +1,7 @@
 # Experimental DFlash logits-only graph
 
 `Gemma4Engine(..., dflash_graph=True)` is a default-off internal constructor
-candidate for an enabled private-FP8 DFlash companion with a block of2..16 rows.
+candidate for an enabled private-FP8 DFlash companion with a block of 2..16 rows.
 Depth4 uses five block rows. The ordinary eager path, BF16 companion profiles,
 other depths and public serving defaults retain their existing behavior when
 the option is false. There is no public CLI flag or deployment selection.
@@ -21,7 +21,7 @@ Same-image graph OFF/ON workers used AEON revision
 `90c8601b1a439497bc15d8fba9e52990b45ea0cb`, DFlash revision
 `77d4202772dfe50b2396ec7bac9cfffc7b9e7057`, private FP8/depth4, Delta4R16,
 cache NONE and a131072-token window on GB10/SM121. Both matched all 11 real
-progressive prefills through committed position131071, 17 proposal/logit/q/state
+progressive prefills through committed position 131071, 17 proposal/logit/q/state
 probes, two target-teacher comparisons and 13 generation cases. Required
 rejection, native-EOS, grammar/masked-verification and position-sensitive
 witnesses were present, with no witness gaps; both workers retired safely and
@@ -30,7 +30,7 @@ component/full-model correctness scope, not HTTP/media/cancellation or usable
 full-window reply-room qualification.
 
 No performance or production selection follows. Production requests advanced
-from147 to152 during correctness, and private completed-cache copies confound
+from 147 to 152 during correctness, and private completed-cache copies confound
 startup comparisons. Elapsed worker times and allocator observations are not
 controlled throughput, startup or physical UMA-residency evidence.
 

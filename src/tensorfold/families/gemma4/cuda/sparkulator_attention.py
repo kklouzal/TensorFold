@@ -8,19 +8,9 @@ fallback. Actual SM121 forced-provider and whole-head gates remain required.
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from ..sparkulator_metadata import global_gqa_workspace_bytes, validate_global_gqa_torch
+from ..sparkulator_metadata import validate_global_gqa_torch
 from .assistant_attention import AssistantAttentionPolicy
 from .e2b_attention import E2BTextAttention
-
-
-def candidate_workspace_bytes(context_limit):
-    """Pinned Torch efficient global inventory + native local/gather/aux owners.
-
-    Excludes original KV, bridge-derived KV and head parameters, charged by their
-    owners. This candidate profile MUST NOT replace baseline admission until the
-    forced provider is qualified. Allocator rounding/driver pools stay external.
-    """
-    return global_gqa_workspace_bytes(context_limit)
 
 
 def _validate_region(hidden, mask, shared, training):

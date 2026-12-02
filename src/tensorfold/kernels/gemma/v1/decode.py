@@ -39,7 +39,7 @@ class RowDecode:
     # a draft model's taps: (layer ids, the list it reads), each layer's output rows [1, N, D] written there
     taps: tuple[tuple[int, ...], list[Any]] | None = None
 
-    def __init__(self, text_model: Any, backend: str, head_backend: str | None = None) -> None:
+    def __init__(self, text_model: Any, backend: str) -> None:
         args = text_model.args
         if getattr(args, "hidden_size_per_layer_input", 0) or getattr(args, "num_kv_shared_layers", 0):
             raise ValueError("Gemma's decode kernels cover checkpoints without per-layer inputs or shared KV layers")
@@ -74,7 +74,7 @@ class RowDecode:
             self.router_norm.append(layer.router.scale * layer.router._root_size)
         mx.eval(self.inv_freq, self.router_norm)
         self.head = Projection([text_model.model.embed_tokens if text_model.tie_word_embeddings
-                                else text_model.lm_head], head_backend or backend)
+                                else text_model.lm_head], backend)
         self.softcap = text_model.final_logit_softcapping
         self._fronts: dict[int, Any] = {}
         self._backs: dict[int, Any] = {}

@@ -164,7 +164,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                           help="with --vision, select explicit bounded SM70 TP8 media resources, processor and mmproj; "
                                "requires --no-graphs; V100 qualification remains separate")
     endpoint.add_argument("--no-graphs", action="store_true",
-                          help="Flash Next CUDA: execute whole forwards eagerly; required by the initial SM70 media profile")
+                          help="Flash Next CUDA, or Gemma 4 and DeepSeek-V4.1 at --tp 8: execute whole forwards eagerly; "
+                               "required by the initial SM70 media profile")
     endpoint.add_argument("--vision-urls", action="store_true",
                           help="with --vision, accept public HTTP(S) image URLs (default: data URLs only)")
     endpoint.add_argument("--vision-offload", action="store_true",
@@ -318,9 +319,10 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="stream routed experts from the checkpoint into a GPU pool of this many GiB, for models "
                             "past the memory budget (the rest stays resident; output is the resident model's)")
     speed.add_argument("--vram-experts", type=_vram_experts, default=None, metavar="GIB|auto",
-                       help="Flash Next affine 4-bit, EXL3 or NVFP4 CUDA: keep experts in system RAM; use this many GiB "
-                            "for a shared GPU expert cache, or auto to use the room left after weights, slot state "
-                            "and workspace (routing and precision preserved; affine/NVFP4 also support expert ranks)")
+                       help="Flash Next affine 4-bit, EXL3 or NVFP4, or Qwen3.6 MoE CT NVFP4, on CUDA: keep experts in "
+                            "system RAM; use this many GiB for a shared GPU expert cache, or auto to use the room left "
+                            "after weights, slot state and workspace (routing and precision preserved; affine/NVFP4 "
+                            "also support expert ranks)")
     speed.add_argument("--ple-on-ssd", action="store_true",
                        help="Flash Next: read supported n-gram (PLE) table rows from SSD at lookup; CUDA supports "
                             "affine, BF16, FP8 and NVFP4 tables; EXL3 retains its native mapped table. "

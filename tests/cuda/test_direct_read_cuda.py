@@ -137,26 +137,3 @@ def test_flash_next_reader_read_ahead_matches_direct_reads(tmp_path):
         a, b = taken[name], alone.get(name)
         assert a.dtype == t.dtype and a.shape == t.shape and torch.equal(a, b) and torch.equal(a.cpu(), t), name
     ahead.close()
-
-def test_table_reads_are_waited_for_and_raise_their_errors():
-    import threading
-    import time
-
-    class Table:
-        def __init__(self, error=None):
-            self.error, self.done = error, threading.Event()
-
-        def prefetch(self):
-            time.sleep(0.2)
-            self.done.set()
-            if self.error:
-                raise self.error
-            return 0.2
-
-    reads: list = []
-    slow, failing = Table(), Table(OSError("unreadable table"))
-    direct_read.in_background(slow.prefetch, reads)
-    direct_read.in_background(failing.prefetch, reads)
-    with pytest.raises(OSError, match="unreadable table"):
-        direct_read.wait_all(reads)
-    assert slow.done.is_set() and failing.done.is_set() and not reads   # both waited for, the list emptied

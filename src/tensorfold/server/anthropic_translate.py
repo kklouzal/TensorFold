@@ -194,18 +194,17 @@ def translate(body: Any, *, count: bool = False) -> dict[str, Any]:
     thinking = body.get("thinking")
     if thinking is None:
         thinking = {"type": "disabled"}
-    if thinking is not None:
-        if not isinstance(thinking, dict) or thinking.get("type") not in ("disabled", "enabled", "adaptive"):
-            raise RequestError("thinking.type must be disabled, enabled or adaptive")
-        enabled = thinking["type"] != "disabled"
-        chat["chat_template_kwargs"] = {"enable_thinking": enabled}
-        if not enabled:
-            chat["reasoning_effort"] = "none"
-        if thinking["type"] == "enabled":
-            budget = thinking.get("budget_tokens")
-            if type(budget) is not int or budget <= 0 or (not count and budget >= body["max_tokens"]):
-                raise RequestError("thinking.budget_tokens must be positive and less than max_tokens")
-            chat["thinking_budget"] = budget
+    if not isinstance(thinking, dict) or thinking.get("type") not in ("disabled", "enabled", "adaptive"):
+        raise RequestError("thinking.type must be disabled, enabled or adaptive")
+    enabled = thinking["type"] != "disabled"
+    chat["chat_template_kwargs"] = {"enable_thinking": enabled}
+    if not enabled:
+        chat["reasoning_effort"] = "none"
+    if thinking["type"] == "enabled":
+        budget = thinking.get("budget_tokens")
+        if type(budget) is not int or budget <= 0 or (not count and budget >= body["max_tokens"]):
+            raise RequestError("thinking.budget_tokens must be positive and less than max_tokens")
+        chat["thinking_budget"] = budget
     return chat
 
 

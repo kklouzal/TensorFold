@@ -3,8 +3,8 @@
 Private int64 scratch; deterministic representative LFU/recency/tie patterns;
 alternated raw measurements. No registered authority, frequency, recency,
 resident or HOT timing mutation. Numeric order is identical for both algorithms.
-Caller declares startup workspace/work budgets and retains this receipt under
-its model/runtime ownership. The model-owned policy retains the selected cutoff and its raw provenance.
+The caller declares startup workspace/work budgets; ``expert_cache._Policy``
+keeps only the selected cutoff and ranks its victims with these same cores.
 """
 import platform
 import statistics

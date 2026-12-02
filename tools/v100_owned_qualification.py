@@ -124,7 +124,7 @@ def _router_input(path):
     with Path(path).open("rb") as source:
         raw = source.read(4097)
     if len(raw) > 4096:
-        raise ValueError("router-row input exceeds4096bytes")
+        raise ValueError("router-row input exceeds 4096 bytes")
     data = object_json(raw)
     if (set(data) != {"schema", "run_identity", "prompt_token_ids_sha256"}
             or data["schema"] != "tensorfold.router-row-input-v1"
@@ -239,7 +239,7 @@ class _RouterRows:
                 after.st_ino, after.st_dev, after.st_size, after.st_mtime_ns):
             raise ValueError("router stage marker changed during reading")
         if len(raw) > 512:
-            raise ValueError("router stage marker exceeds512bytes")
+            raise ValueError("router stage marker exceeds 512 bytes")
         marker = object_json(raw)
         if (set(marker) != {"schema", "run_identity", "stage"}
                 or marker["schema"] != "tensorfold.router-row-stage-v1"
@@ -286,7 +286,7 @@ class _RouterRows:
                 key = (stage, ordinal)
                 if ordinal in allowed and key not in self.seen and start + count == len(stream.prompt):
                     if len(stream.prompt) != 64 or stream.count != 128 or not stream.draft or wire is None:
-                        raise ValueError("router selected request differs from original64/128MTP")
+                        raise ValueError("router selected request differs from original 64/128MTP")
                     targets.append((key, rows + count - 1, record))
             rows += count
         if rows > self.decoder.pbuf.rows:
@@ -429,7 +429,7 @@ def _ragged_resources(args, cli, path):
     # field/scalar and source/receipt trees use the existing JSON payload policy.
     base = _history_resources(8 * (8 * cfg.layers + 32) + 128, 4096)
     source_bytes = Path(__file__).stat().st_size + Path(_ragged_module().__file__).stat().st_size
-    #36 per-key rows,24 State capacities and8 fixed headers, each<=1KiB.
+    #36 per-key rows,24 State capacities and 8 fixed headers, each<=1KiB.
     # Pay separate before/after trees and their bounded serializer payloads.
     accounting = _history_resources(36 + 24 + 8, 4096)
     # Size enforcement builds ASCII JSON plus bytes for both final sections;
@@ -492,7 +492,7 @@ def _ragged_accounting(record, capacity, *, rank, graph_budget, sample, states):
         raise ValueError('ragged accounting graph owner did not settle within its unchanged grant')
     measured = record['keys']
     if type(measured) is not list or len(measured) != 36:
-        raise ValueError('ragged accounting requires exactly36 measured keys')
+        raise ValueError('ragged accounting requires exactly 36 measured keys')
     observations, order, charged, pieces = [], [], 0, 0
     for index, item in enumerate(measured):
         observed = item['accounting']
@@ -566,7 +566,7 @@ def _ragged_accounting(record, capacity, *, rank, graph_budget, sample, states):
             or future['workspace_bytes'] != commitments['workspace_bytes'] or future['growth_bytes'] != 0):
         raise ValueError('ragged accounting changed full24/native context or service workspace')
     if type(states) is not list or len(states) != 24:
-        raise ValueError('ragged accounting requires all24 actual State records')
+        raise ValueError('ragged accounting requires all 24 actual State records')
     state_rows = [integers(row, ('slot', 'logical_context', 'capacity', 'pos', 'mtp_len', 'slot_generation')) for row in states]
     if (len({row['slot'] for row in state_rows}) != 24
             or [row['capacity'] for row in state_rows] != capacities
@@ -863,7 +863,7 @@ def prepare_prepared_features(engine, resources, output, grouped_gate_up):
 def _gdn_batch_preflight(args, cli):
     if (args.draft_method != 'none' or str(args.parallel).lower() == 'auto'
             or cli._parallel(args.parallel) != 24):
-        raise ValueError('GDN parity requires explicit NONE and24 fixed resident slots before construction')
+        raise ValueError('GDN parity requires explicit NONE and 24 fixed resident slots before construction')
 
 
 def _gdn_batch_resources(plan, output):
@@ -1239,7 +1239,7 @@ class _GDNBatchParity:
                     count = self.counts[layer]
                     complete = complete and count['calls'] > 0 and count['matched'] == count['rows']
                 if not complete:
-                    self.status[7] = ValueError('GDN parity lacks actual24-State/layer coverage or finite plan completion')
+                    self.status[7] = ValueError('GDN parity lacks actual 24-State/layer coverage or finite plan completion')
                     self.failed = True
             self.closed = True
             try:
@@ -1400,7 +1400,7 @@ class _Q8PreparationParity:
         self.mismatch = RuntimeError('Q8 preparation same-input raw-bit mismatch')
         self.layers = tuple(layer.index for layer in engine.w.layers if layer.attn is not None)
         if len(self.layers) != 12:
-            raise ValueError('Q8 witness requires actual12 attention layers')
+            raise ValueError('Q8 witness requires actual 12 attention layers')
         self.workspace = self.decoder.gdn.q
         if (self.workspace.dtype != torch.float32 or not self.workspace.is_contiguous()
                 or self.workspace.device != engine.w.device):
@@ -1471,7 +1471,7 @@ class _Q8PreparationParity:
                 self.primary = primary
             return
         if self.calls != 288 or self.matches != 288 or any(self.counts[index] != 24 for index in self.layers):
-            self._fail(ValueError('Q8 witness did not execute all24 States/all12 layers in its selected round'))
+            self._fail(ValueError('Q8 witness did not execute all 24 States/all 12 layers in its selected round'))
         self.completed = True
         self._publish()
 
@@ -4159,7 +4159,7 @@ def _qualification_failure_record(engine, primary, requested_rows):
               "capacity_plan": {"session_capacity": selected, "execution_envelope": execution, "kv_full_windows": kv},
               "scope": "private cold startup validation failure only; no profile/model/quality/performance pass"}
     if len(json.dumps(record, allow_nan=False).encode()) + 1 > 65536:
-        raise ValueError("qualification failure metadata exceeds65536bytes")
+        raise ValueError("qualification failure metadata exceeds 65536 bytes")
     return record
 
 

@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from tensorfold import __version__
 from tensorfold import cli_args
+from tensorfold.gguf_file import is_gguf_source
 from tensorfold.server import stacks, thinking_notes
 from tensorfold.server.memory_budget import MEMORY_FRACTION
 from tensorfold.serve_options import (
@@ -23,6 +24,7 @@ from tensorfold.serve_options import (
     prepare_service_options as _prepare_service_options,
     drafter_metadata_source as _drafter_metadata_source,
     name_priority as _name_priority,
+    served_name,
     vision_options as _vision_options,
 )
 
@@ -106,8 +108,7 @@ def _config_dir(model: str, *, latest: bool = False) -> Path:
     from tensorfold import hub
 
     path = Path(model).expanduser()
-    if path.suffix.lower() == ".gguf" or (path.is_dir() and not (path / "config.json").exists()
-                                           and any(path.glob("*.gguf"))):
+    if is_gguf_source(path):
         from tensorfold.families.qwen4_exp.gguf_assets import prepare
 
         return prepare(path)
@@ -345,8 +346,7 @@ def _drafter(family: Any, choice: str, backend: str = "mlx", *, mtp_drafts: int 
     if choice != "auto":
         if backend == "cuda" and getattr(family, "model_type", "") in ("qwen4_exp", "qwen3_8_flash_next"):
             path = Path(choice).expanduser()
-            if path.suffix.lower() == ".gguf" or (path.is_dir() and not (path / "config.json").exists()
-                                                   and any(path.glob("*.gguf"))):
+            if is_gguf_source(path):
                 return str(_drafter_metadata_source(choice))
         return str(hub.resolve(choice))
     # a family that drafts otherwise on CUDA (Qwen3.6 MoE: its MTP layer) declares CUDA_DRAFTER = ""
@@ -394,20 +394,19 @@ def _backend(choice: str, family: Any) -> str:
     return backend
 
 
-def _apply_prefill_rows(args: argparse.Namespace, environ: Any = os.environ) -> None:
+def _apply_prefill_rows(args: argparse.Namespace) -> None:
     """`--prefill-rows` takes precedence over TENSORFOLD_PREFILL_ROWS: the engine, every rank and the execution
     identity read the one resolver (geometry.indexed_prefill_rows) through that variable."""
 
     if getattr(args, "prefill_rows", None) is not None:
         from tensorfold.cuda.geometry import PREFILL_ROWS_ENV
 
-        environ[PREFILL_ROWS_ENV] = str(args.prefill_rows)
+        os.environ[PREFILL_ROWS_ENV] = str(args.prefill_rows)
 
 
 def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context: int | None = None) -> int:
     """Serve a CUDA configuration already validated by ``cmd_serve`` before its weight resolution."""
 
-    from tensorfold import hub
     qualification = _private_owned_qualification(args)
     _apply_prefill_rows(args)
 
@@ -528,7 +527,7 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         options["parallel"] = streams
     if getattr(args, "checkpoint_slots", None) is not None and getattr(family.package, "CUDA_CHECKPOINT_SLOTS", False):
         options["checkpoint_slots"] = int(args.checkpoint_slots)
-    served = args.name or (args.model.rstrip("/").split("/")[-1] if hub.is_repo_id(args.model) else model_dir.name)
+    served = served_name(args)
     where = f", rank {args.rank} of {args.tp}" if args.tp > 1 else ""
     print(f"[tensorfold] loading {served}: {family.title} ({family.model_type}) on CUDA{where}", flush=True)
     from tensorfold.cuda import precision, prompt_precision
@@ -536,7 +535,7 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
     asked = getattr(args, "prefill_fp8", None)
     prompt_precision.set_fp8(prompt_precision.FP8_BY_DEFAULT if asked is None else asked)  # before any weight loads
     chosen = getattr(args, "precision", None)
-    precision.set_mode(chosen or precision.CHECKPOINT, asked=chosen is not None)
+    precision.set_mode(chosen or precision.CHECKPOINT)
     engine = family.package.cuda_engine(model_dir, **options)
     if getattr(args, "family_manifest", None) is not None:
         args._prepared_family_plan = None
@@ -686,17 +685,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if qualification is not None and (backend != "cuda" or getattr(family.package, "__name__", "") != "tensorfold.families.qwen4_exp"):
         raise ValueError("private owned qualification requires Flash Next CUDA")
     _check_serve_options(args, family, backend, config_dir)
+    settings = families.read_config(config_dir)
     if backend == "mlx" and getattr(family.package, "MLX_MODEL_FILE", False):
         from tensorfold.families.model_code import authorize_model_code
 
         # Refuse executable metadata before downloading weights or starting MLX.
-        config = families.read_config(config_dir)
-        if config.get("model_file") is not None and not getattr(args, "trust_model_code", False):
+        if settings.get("model_file") is not None and not getattr(args, "trust_model_code", False):
             raise ValueError(
                 "this checkpoint's model_file executes Python code; use a maintained TensorFold "
                 "family recipe or explicitly authorize it with --trust-model-code"
             )
-    settings = families.read_config(config_dir)
     families.require_readable(family, settings, backend)
     if (backend == "cuda" and family.model_type == "qwen4_exp"
             and (families.quant_method(settings) == "gguf" or getattr(args, "family_manifest", None) is not None)
@@ -939,7 +937,7 @@ def _serve_mlx_start(
     owners: dict[str, Any],
 ) -> int:
     import mlx.core as mx
-    from tensorfold import families, hub
+    from tensorfold import families
     from tensorfold.engine.lane_engine import LaneEngine
     from tensorfold.engine.prefill_plan import PrefillPlan, message_markers
     from tensorfold.server.request_options import drop_penalties
@@ -976,7 +974,7 @@ def _serve_mlx_start(
         options["ple_on_ssd"] = True
     if args.ssd_experts is not None:
         options["ssd_experts"] = float(args.ssd_experts)
-    served = args.name or (args.model.rstrip("/").split("/")[-1] if hub.is_repo_id(args.model) else model_dir.name)
+    served = served_name(args)
     snapshot_dir = None if str(args.snapshot_dir).lower() == "none" else Path(args.snapshot_dir).expanduser()
     data_closure = data_identity = code_closure = code_identity = None
     identity_passes = {"model": [], "runtime": []}

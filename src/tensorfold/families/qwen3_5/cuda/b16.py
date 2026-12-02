@@ -27,7 +27,7 @@ def matmul(x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor | None = None) -
 
 
 def matmul_rows(x: torch.Tensor, w: torch.Tensor, rows: int) -> torch.Tensor:
-    """Bias-free BF16/FP16 projection sharing weight loads across2/4/8/16 rows.
+    """Bias-free BF16/FP16 projection sharing weight loads across 2/4/8/16 rows.
 
     Each row retains matmul's ordered FP32 FMA chain, XOR reduction and output
     rounding. The native boundary validates shape/device/alignment and rows.

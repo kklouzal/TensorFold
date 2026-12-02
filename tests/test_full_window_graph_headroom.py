@@ -116,7 +116,7 @@ def test_scoped_cold_baseline_cannot_reject_required_capacity_for_unused_floor(m
     scoped=capacity.device_allocation_baseline(runtime,reserve=0,preallocated_device_bytes=GIB,
                                                full_window_headroom=True)
     assert original['usable_serving_budget_bytes']==26*GIB
-    assert scoped['usable_serving_budget_bytes']==28*GIB # absolute29 minus preallocated1, notphysical30+alreadyallocated.
+    assert scoped['usable_serving_budget_bytes']==28*GIB # absolute 29 minus preallocated 1, not physical30+already allocated.
     assert scoped['effective_device_floor_bytes']==0
     assert capacity.available_bytes(runtime,reserve=0,full_window_headroom=True)==29*GIB
     assert capacity.available_bytes(runtime)==26*GIB

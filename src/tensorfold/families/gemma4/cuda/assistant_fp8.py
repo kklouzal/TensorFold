@@ -30,7 +30,7 @@ class FP8Memory:
 
 
 def projection_shapes(config: AssistantConfig) -> dict[str, tuple[int, int]]:
-    """Exact22 ordinary core matrices; the entire masked vocabulary path stays BF16."""
+    """Exact 22 ordinary core matrices; the entire masked vocabulary path stays BF16."""
     return {key.removesuffix('.weight'): shape for key, shape in config.shapes().items()
             if len(shape) == 2 and not key.startswith('masked_embedding.')
             and key not in ('model.embed_tokens.weight', 'lm_head.weight')}
@@ -46,7 +46,7 @@ def memory_bytes(config: AssistantConfig) -> FP8Memory:
     from tensorfold.cuda.requant import resident_bytes, staging_bytes
     shapes = projection_shapes(config)
     if len(shapes) != 22 or any(k % 64 for _, k in shapes.values()):
-        raise ValueError('assistant FP8 core requires its22 supported K/64 projections')
+        raise ValueError('assistant FP8 core requires its 22 supported K/64 projections')
     resident = sum(resident_bytes('fp8', n, k) for n, k in shapes.values())
     staging = max(staging_bytes('fp8', n, k) for n, k in shapes.values())
     original = sum(2 * n * k for n, k in shapes.values())
@@ -167,7 +167,7 @@ class AssistantFP8Core:
             operation = None
 
     def install(self):
-        """Publish all22 prepared modules without changing unrelated module owners."""
+        """Publish all 22 prepared modules without changing unrelated module owners."""
         if self._state != 'prepared':
             raise RuntimeError('assistant private projections install exactly once from prepared state')
         for _path, parent, name, native in self._bindings:

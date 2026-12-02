@@ -78,7 +78,7 @@ def resources(max_events, *, graph_attempts=False):
                 'graph_binding_credit_policy': GRAPH_BINDING_CREDIT_POLICY,
                 'scope': 'diagnostic host rows/bindings/histogram storage;no GPU allowance'}
     return {'maximum_events': max_events, 'retained_event_bytes': max_events * len(COLUMNS) * 8,
-            # Native signed integers take at most20 digits. Reserve a second
+            # Native signed integers take at most 20 digits. Reserve a second
             # materialization of Python rows plus bounded JSON/failure metadata.
             'serialization_bytes': max_events * (len(COLUMNS) * 80 + 256) + 8192,
             'scope': 'diagnostic host storage; no model workload or GPU allowance'}

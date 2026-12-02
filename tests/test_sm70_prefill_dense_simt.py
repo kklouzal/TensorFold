@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from tensorfold.cuda.sm70 import prefill_dense_simt as simt, foundation_headers, provider
-from test_sm70_prefill_dense import Native
+from tests.test_sm70_prefill_dense import Native
 
 
 @pytest.fixture

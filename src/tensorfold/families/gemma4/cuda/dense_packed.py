@@ -72,7 +72,7 @@ class PackedProjectionSpec:
                 raise ValueError(f"{name}: FP8 block projection requires BF16 activation math")
             allowed.add("weight_scale_inv")
             if k % 128 or normalized["weight_scale_inv"] != ("F32", [(n+127)//128, k//128]):
-                raise ValueError(f"{name}: FP8 block scales require original128x128 geometry")
+                raise ValueError(f"{name}: FP8 block scales require original 128x128 geometry")
             declared = metadata.policy.resolve(name) or {}
             if (declared.get("weights") or {}).get("block_structure") != [128, 128]:
                 raise ValueError(f"{name}: FP8 block metadata must explicitly declare128x128")

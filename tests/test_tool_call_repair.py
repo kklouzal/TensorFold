@@ -87,6 +87,15 @@ def test_text_that_is_not_a_complete_call_stays_text(name):
     assert calls is None and content == text.strip()
 
 
+def test_a_tool_whose_function_field_is_not_an_object_is_named_by_its_own_name():
+    """The request normalizer's rule: a non-object ``function`` leaves the tool's own ``name`` (no AttributeError)."""
+
+    tools = [{"type": "function", "function": "x", "name": "bash"}]
+    for parse in (parse_tool_calls, parse_tool_calls_from_content):
+        _, calls = parse(CALL, tools)
+        assert calls_of(calls) == LS, parse.__module__
+
+
 def test_the_normalizer_is_idempotent_and_closes_the_last_envelope():
     for text, _ in CASES.values():
         once = normalize_qwen_tool_markup(text)

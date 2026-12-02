@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tensorfold.tensor_file import MAX_HEADER_BYTES, read_metadata_json
-from tensorfold.engine.model_identity import ModelIdentity, canonical_runtime_json, capture_model_identity
+from tensorfold.engine.model_identity import ModelIdentity, canonical_runtime_json
 
 from .dflash2_config import DFlash2Config
 from .execution_identity import SCHEMA, VERSION
@@ -102,7 +102,6 @@ class PairingBinding:
     authority: ModelIdentity
     contract_json: str
     source_sha256: str
-    draft_weights_name: str
     plan: object
 
     @property
@@ -122,26 +121,6 @@ class PairingBinding:
                 "eligible_execution": "requires-independent-live-correctness-resources-performance-evidence"}
 
 
-def preflight_pairing(manifest, *, files, target_config, draft_plan, context, kv_identity, target_numerics,
-                      authorize, max_file_bytes, max_total_bytes, reuse=None, capture=None):
-    """Verify exact files and pairing before device allocation.
-
-    ``files`` is the actual loader-derived target/draft/prepared-metadata closure,
-    with the existing logical names. Paths are authorized by the owning engine.
-    The caller preserves immutability through load and subsequent reuse.
-    """
-    prepared = prepare_pairing_inputs(manifest, files=files, target_config=target_config, draft_plan=draft_plan,
-                                      context=context, kv_identity=kv_identity, target_numerics=target_numerics)
-    from .execution_identity import header_identified
-
-    capture = capture_model_identity if capture is None else capture
-    authority = capture({name: path for name, path in files.items() if not header_identified(name)},
-        runtime_identity={"schema": SCHEMA, "version": VERSION},
-        authorize=authorize, max_file_bytes=max_file_bytes, max_total_bytes=max_total_bytes,
-        reuse=reuse, reuse_is_immutable=reuse is not None)
-    return bind_pairing(prepared, authority)
-
-
 @dataclass(frozen=True)
 class PreparedPairing:
     """Immutable local preflight result crossing the all-rank content frontier."""
@@ -157,7 +136,7 @@ class PreparedPairing:
 def prepare_pairing_inputs(manifest, *, files, target_config, draft_plan, context, kv_identity, target_numerics):
     """Pure semantic admission; every rank agrees before content collectives."""
     if manifest.get("schema") != SCHEMA or type(manifest.get("version")) is not int or manifest["version"] != VERSION:
-        raise ValueError("DFlash2 pairing extends the existing execution-profile manifest version1")
+        raise ValueError("DFlash2 pairing extends the existing execution-profile manifest version 1")
     section, expected = manifest.get("draft_pairing"), manifest.get("artifacts")
     if not isinstance(section, dict) or set(section) != PAIRING_KEYS:
         raise ValueError("DFlash2 requires an explicit complete draft_pairing contract")
@@ -254,4 +233,4 @@ def bind_pairing(prepared, authority):
     authority.verify_unchanged()
     identity = digest({"contents": observed, "pairing": contract})
     bound_plan = replace(draft_plan, source_sha256=source_hash)
-    return PairingBinding(identity, authority, encoded, source_hash, section["draft_weights"], bound_plan)
+    return PairingBinding(identity, authority, encoded, source_hash, bound_plan)

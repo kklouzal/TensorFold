@@ -22,7 +22,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen4_exp.cuda import exl3, exl3_mm, exl3_pack  # noqa: E402
+from tensorfold.families.qwen4_exp.cuda import exl3, exl3_mm, exl3_pack
 
 DEV = "cuda"
 MODEL = os.environ.get("TENSORFOLD_EXL3_FLASHNEXT", "")

@@ -6,6 +6,7 @@
 #include <torch/extension.h>
 #include <stdint.h>
 
+#include "kernel_configuration.cuh"
 #include "qmm_frag.cuh"
 
 namespace {
@@ -254,9 +255,8 @@ void launch(const at::Tensor& q, const at::Tensor& k, const at::Tensor& v, at::T
     constexpr int NS = (SMEM_MAX - QBYTES) / SLOT < 8 ? (SMEM_MAX - QBYTES) / SLOT : 8;
     static_assert(NS >= 2, "shared memory for two slots");
     constexpr int smem = NS * SLOT + QBYTES;
-    static const cudaError_t configured =
-        cudaFuncSetAttribute(pattn_kernel<D, WARPS, HPC, NS>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
-    TORCH_CHECK(configured == cudaSuccess, "prompt attention needs ", smem, " bytes of shared memory a block");
+    static tensorfold::KernelConfiguration configured;  // per device: D128/256 slots exceed the 48 KB default
+    configured.configure(pattn_kernel<D, WARPS, HPC, NS>, smem, q.get_device());
     const int W = static_cast<int>(q.size(0)), H = static_cast<int>(q.size(1)), HK = static_cast<int>(k.size(1));
     const int G = H / HK, rows = 16 * (WARPS / HPC);
     const dim3 grid((W + rows - 1) / rows, HK * (G / HPC));
@@ -264,6 +264,7 @@ void launch(const at::Tensor& q, const at::Tensor& k, const at::Tensor& v, at::T
         reinterpret_cast<const __nv_bfloat16*>(q.data_ptr()), reinterpret_cast<const __nv_bfloat16*>(k.data_ptr()),
         reinterpret_cast<const __nv_bfloat16*>(v.data_ptr()), reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), p0,
         W, H, HK, G, scale);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
 template <int D>

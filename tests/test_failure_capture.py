@@ -124,7 +124,7 @@ def test_a_failed_write_prints_why_and_never_raises(tmp_path, capsys, monkeypatc
 def test_the_request_log_redaction_covers_videos_too():
     body = {"messages": [{"role": "user", "content": [IMAGE, {"type": "video_url", "video_url": {"url": "x.mp4"}},
                                                       {"type": "text", "text": "keep"}]}]}
-    redacted = failure_capture.redact_images(body)["messages"][0]["content"]
+    redacted = failure_capture.redact_media(body)["messages"][0]["content"]
     assert redacted[0]["image_url"] == redacted[1]["video_url"] == {"url": "<redacted>"}
     assert redacted[2] == {"type": "text", "text": "keep"} and body["messages"][0]["content"][0] == IMAGE
 

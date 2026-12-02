@@ -170,9 +170,8 @@ class Store:
             if entry is None or entry.principal != principal:
                 return False
             self.entries.pop(rid)
-            if entry is not None:
-                self.bytes -= entry.size
-            return entry is not None
+            self.bytes -= entry.size
+            return True
 
     def conversation(self, rid: Any, *, principal=None) -> list[dict[str, Any]]:
         """Every message of a stored response's chain, oldest first (the chain stays newest in the store)."""
@@ -276,7 +275,7 @@ def _read(handler: Any, app: Any) -> tuple[Any, str]:
     payload = read_body(handler, limit=limit)
     try:
         body = _client_json(payload or b"{}")
-    except (ValueError, UnicodeDecodeError, RecursionError):
+    except (ValueError, RecursionError):     # UnicodeDecodeError is a ValueError
         raise RequestError("the request body is not JSON") from None
     return body, requested_model(app, body)
 
@@ -422,9 +421,7 @@ def post(handler: Any, app: Any) -> None:
         durable = getattr(store, "durable_conversations", False)
         request = translate(body, store, principal=principal, history=[] if durable else None,
                             **_media_options(app, store))
-    except RequestError as exc:
-        return _refused(handler, exc, store=store)
-    except ValueError as exc:
+    except ValueError as exc:            # RequestError and malformed input alike
         return _refused(handler, exc, store=store)
     except Exception as error:
         json_output.allocation_failed(handler, error)

@@ -56,7 +56,7 @@ def policy(directory,yarn):
 
 def same_state(a,b):
     assert a.pos == b.pos and a.mtp_len == b.mtp_len
-    # Restore canonicalizes the physical recurrence bank to0. Its authoritative
+    # Restore canonicalizes the physical recurrence bank to 0. Its authoritative
     # per-layer value, not incidental parity or old scratch, is the contract.
     for index,(left,right) in enumerate(zip(a.cur,b.cur)):
         assert torch.equal(a.rec[left,index],b.rec[right,index])
@@ -309,7 +309,7 @@ def test_public_engine_admission_scheduler_prefix_and_pool_match_resident(checkp
         serial,_ = run(cached,prompts[0],draft=False)
         assert serial == repeated
         assert cache.misses > cells
-        # A capacity1 forward visiting3+ distinct IDs can legitimately miss
+        # A capacity1 forward visiting 3+ distinct IDs can legitimately miss
         # every time. Prove warm hits with an independently controlled reuse.
         experts=cached.w.layers[0].moe.experts
         size=int(cache._layers[0].authority.trellis_bytes[0])

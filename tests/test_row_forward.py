@@ -208,8 +208,7 @@ def test_aligned_prefill_resumes_exactly(tiny, monkeypatch):
     model, _, _ = tiny
     monkeypatch.setattr(LaneEngine, "prefill_plan", PrefillPlan(8))
     family = Qwen35Family(model, widest=row_matmul.WINDOW_ROWS, rows=True)
-    engine = LaneEngine(family, max_rows=family.exact_width, max_draft=family.exact_width - 1,
-                        retain_finished_caches=True)
+    engine = LaneEngine(family, max_rows=family.exact_width, max_draft=family.exact_width - 1)
     mx.random.seed(21)
     prompt = [int(t) for t in mx.random.randint(0, 512, (29,)).tolist()]
 
@@ -225,10 +224,6 @@ def test_aligned_prefill_resumes_exactly(tiny, monkeypatch):
     assert all(_same(a, b) for a, b in zip(arrays(fresh), arrays(resumed)))
     off_grid = engine.prefill_prefix(prompt, cache=LaneEngine.copy_single_cache(cache), cached_tokens=13)
     assert all(_same(a, b) for a, b in zip(arrays(fresh), arrays(off_grid)))
-    stream = LaneStream("decoded", prompt, max_new_tokens=3)
-    engine.add_stream(stream)
-    engine.run()
-    assert "decoded" not in engine.finished_caches
 
 
 def test_tree_window_nodes_equal_serial_paths(tiny, monkeypatch):

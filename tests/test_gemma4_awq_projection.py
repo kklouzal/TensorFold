@@ -69,7 +69,7 @@ def test_bf16_rounding_precedes_quantization_for_prompt_and_decode_without_input
     module = PackedProjection(spec, operation(), SimpleNamespace(prompt=prompt), pre_quant_scale=scale)
     output = module(value)
     assert captured[0].dtype == torch.bfloat16
-    # 1.0078125**2 is1.01568603515625; BF16 must round BEFORE FP4's quantizer.
+    # 1.0078125**2 is 1.01568603515625; BF16 must round BEFORE FP4's quantizer.
     # Expected raw BF16 words are independent of a repeated tensor multiply.
     assert captured[0].view(torch.int16)[0, :3].tolist() == [0x3f82, -0x407e, -0x8000]
     assert torch.equal(output.view(torch.int16), captured[0].view(torch.int16))
