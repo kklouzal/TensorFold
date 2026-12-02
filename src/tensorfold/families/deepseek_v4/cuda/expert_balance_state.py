@@ -16,7 +16,9 @@ from .expert_transfer import ExpertTransferPlan, plan_expert_transfers
 
 _PHASES = 2  # Prefill and decode, in the device snapshot's order.
 _MAX_EXPOSURE = (1 << 64) - 1
-_MAX_EPOCH = (1 << 64) - 1
+# epochs travel in signed int64 fields (the engine's startup history status, its control-frame header and
+# expert_rebalance_wire), so a saved or committed epoch stays within that range
+_MAX_EPOCH = (1 << 63) - 1
 # At most one live rebalance per hour, measured in wall time across restarts.
 MIN_REBALANCE_INTERVAL_S = 3600.0
 

@@ -36,8 +36,12 @@ _TAG_SUFFIXES = tuple(name + following
                      for name in (native.tool_calls_block_name, native.tool_call_tag_name,
                                   native.tool_parameter_tag_name) for following in (" ", ">"))
 EFFORTS = frozenset(prompts_v41.EFFORTS)   # the effort names the encoder hears
-_SOURCES = ("prompts_v41.py", "literal_prompts_v41.py", "vendor/encoding_dsv41.py",
-            "serving_v41.py", "../../server/messages.py")
+# the renderer's identity (chat_template_sha256, provenance): every module that turns a request into prompt ids,
+# from message normalization through the origin-tracking encoder (literal_prompts' origin view and templates) to
+# the literal-protected tokenization (server prompt_origin and prompt_literals)
+_SOURCES = ("prompts_v41.py", "literal_prompts_v41.py", "literal_prompts.py", "vendor/encoding_dsv41.py",
+            "serving_v41.py", "../../server/messages.py", "../../server/prompt_origin.py",
+            "../../server/prompt_literals.py")
 # what the server's startup note and late-system probe read in place of Jinja source
 _DESCRIPTION = (f"{SOURCE}: thinking by enable_thinking (chat_template_kwargs.thinking), reasoning_effort "
                 "none/low/medium/high/xhigh/max or 1-100")

@@ -386,15 +386,14 @@ class DS41Engine:
                 placement_options.pop("expert_placement", None)
             else:
                 placement_options["expert_placement"] = active_placement
-        # The persisted KV image's identity (kv_persist) names the checkpoint, not the expert placement: KV computed
-        # under another placement differs only by reduction order, so prefixes survive placement changes.
+        # The persisted KV image's identity (kv_persist) names the checkpoint (every shard and the Engram file), not
+        # the expert placement: KV computed under another placement differs only by reduction order, so prefixes
+        # survive placement changes.
         if bind_files:
             self._kv_checkpoint = checkpoint
         else:
             from .expert_placement import placement_identity
-            files = [(str(resolve(p).resolve()), os.stat(resolve(p)).st_size, os.stat(resolve(p)).st_mtime_ns)
-                     for p in (entry, engram_file)]
-            self._kv_checkpoint = placement_identity(files, raw)
+            self._kv_checkpoint = placement_identity(shards.placement_files(), raw)
         self._kv_dspark = draft_root is not None
         layers = range(min(smoke, g.layers)) if smoke > 0 else None
         self.engram = None
