@@ -5,9 +5,10 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from tensorfold.server.checkpoints import shared_prefix_cuts
 from tensorfold.server.decisions import DecisionError, _render_text, _wording, build_response, prepare
 from tensorfold.server.errors import RequestError
-from tensorfold.server.scheduler import ChatJob, shared_prefix_cuts
+from tensorfold.server.scheduler import ChatJob
 
 
 class DecisionRequests:

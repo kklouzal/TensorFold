@@ -9,6 +9,13 @@ import time
 from typing import Any, Callable
 
 
+def shared_prefix_cuts(shared: int) -> tuple[int, ...]:
+    """Where a prompt's shared prefix of ``shared`` tokens is snapshotted: at its end and 512 and 2,048 tokens before,
+    so a reusable state survives a tail that differs between sessions; none shorter than 512 tokens."""
+
+    return tuple(n for n in (shared - 2048, shared - 512, shared) if n >= 512)
+
+
 def longest_common_prefix(a: list[int], b: list[int]) -> int:
     n = 0
     for x, y in zip(a, b):

@@ -404,8 +404,8 @@ def test_second_turn_reuses_the_history_checkpoint() -> None:
         history_len = len(render_prompt_ids(app.tokenizer, first, add_generation_prompt=False))
         reply = app.chat(first, max_tokens=9)
         assert reply["cached_tokens"] == 0
-        # one entry at the history boundary, one at the absorbed end of the reply
-        assert app.checkpoints is not None and len(app.checkpoints) == 2
+        # one entry at the history boundary; a decoded reply's state is not stored
+        assert app.checkpoints is not None and len(app.checkpoints) == 1
         second = [*first, {"role": "assistant", "content": reply["content"]}, {"role": "user", "content": "more"}]
         _, text = expected_reply(app, second, 7)
         reply2 = app.chat(second, max_tokens=7)
@@ -419,31 +419,6 @@ def test_second_turn_reuses_the_history_checkpoint() -> None:
         reply3 = app.chat(third, max_tokens=5)
         assert reply3["cached_tokens"] == third_history
         assert reply3["content"] == expected_reply(app, third, 5)[1]
-    finally:
-        app.close()
-
-
-def test_finish_checkpoint_serves_a_verbatim_continuation() -> None:
-    app = make_app(lanes=1, checkpoint_slots=4)
-    try:
-        first = [{"role": "user", "content": "verbatim"}]
-        reply = app.chat(first, max_tokens=8)
-        stream = app.engine.streams[-1] if app.engine.streams else None
-        prompt1 = render_prompt_ids(app.tokenizer, first)
-        # a raw continuation that literally extends prompt + reply tokens
-        absorbed = None
-        for entry in app.checkpoints._entries:  # type: ignore[union-attr]
-            if len(entry.tokens) > len(prompt1):
-                absorbed = entry.tokens
-        assert absorbed is not None and absorbed[: len(prompt1)] == prompt1
-        del stream, reply
-        continuation_ids = absorbed + [5, 6, 7]
-        job_prompt = [{"role": "user", "content": app.tokenizer.decode(continuation_ids)}]
-        rendered = render_prompt_ids(app.tokenizer, job_prompt)
-        assert rendered[: len(absorbed)] == absorbed
-        reply2 = app.chat(job_prompt, max_tokens=4)
-        assert reply2["cached_tokens"] == len(absorbed)
-        assert reply2["content"] == expected_reply(app, job_prompt, 4)[1]
     finally:
         app.close()
 

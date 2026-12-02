@@ -13,7 +13,9 @@ from tensorfold.engine.lane_engine import LaneEngine, SuffixLookupProposer
 from tensorfold.engine import grammar
 from tensorfold.server.admission import concurrency
 from tensorfold.server.request_limits import RequestLimit, optional_limit
-from tensorfold.server.checkpoints import CheckpointStore, prune_conversations, save_conversations, spill_conversation
+from tensorfold.server.checkpoints import (
+    CheckpointStore, prune_conversations, save_conversations, shared_prefix_cuts, spill_conversation,
+)
 from tensorfold.server.cancellation import Cancellation, RequestCancelled
 from tensorfold.server.errors import CONTEXT_LIMIT, ContextLengthError, RequestError, RoundError
 from tensorfold.server.decision_requests import DecisionRequests
@@ -23,7 +25,7 @@ from tensorfold.server.stats import token_sha
 from tensorfold.server.request_options import RequestOptions, thinking_budget
 from tensorfold.server.http import served_model_ids
 from tensorfold.server import metrics
-from tensorfold.server.scheduler import ChatJob, Scheduler, shared_prefix_cuts
+from tensorfold.server.scheduler import ChatJob, Scheduler
 from tensorfold.server.stopping import StopPolicy, matched_stop
 from tensorfold.server.thinking_notes import unanswered
 from tensorfold.vision.images import DEFAULT_LIMITS, ImageLimits
