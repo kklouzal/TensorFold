@@ -3,7 +3,7 @@
 Greedy packets preserve their cumulative confidence and cutoff. Sampled packets hold a bounded candidate set,
 draw under independent proposal noise and retain the actual normalized q for standard rejection verification.
 They do not build unused greedy confidences. Both apply penalties under the reply and prior proposals on the path.
-Historical2026-10-18 coupled/sharpened/offline rejection observations concern earlier implementations; they do not
+Historical 2026-10-18 coupled/sharpened/offline rejection observations concern earlier implementations; they do not
 select the current standard-rejection proposal schedule. ``Chains`` wraps one launch and retains foreign owners
 until its actual synchronous readback completes.
 """
@@ -72,8 +72,8 @@ class Chains:
     are checked before publication; cached host data remains immutable for this launch's lifetime. Producer and
     readback use the current CUDA stream; callers crossing streams must establish their execution dependency.
     An optional construction ``sampling`` policy narrows unpenalized sampled support to its positive top_k
-    through256. Such a packet must retain that top_k at sample(); seed/temperature/p/min_p remain independent
-    because they act after the identical canonical top-k filter. Other regions retain256 candidates.
+    through 256. Such a packet must retain that top_k at sample(); seed/temperature/p/min_p remain independent
+    because they act after the identical canonical top-k filter. Other regions retain 256 candidates.
     """
 
     def __init__(self, logits: torch.Tensor, histories: Sequence, rows: int, owners=None, *, sampled: bool = False,
@@ -89,7 +89,7 @@ class Chains:
             self._proposal_count = PROPOSAL_CANDIDATES
             self._bound_top_k = None
             # Without penalties, proposal_row keeps top_k BEFORE any FP64 normalization. Its canonical
-            # prefix is therefore identical whether read from256 candidates or directly with this guard.
+            # prefix is therefore identical whether read from 256 candidates or directly with this guard.
             # Binding the policy, rather than accepting an arbitrary cap, prevents a later wider q.
             if (sampling is not None and not any(h is not None for h in histories)
                     and 0 < sampling.top_k <= PROPOSAL_CANDIDATES):

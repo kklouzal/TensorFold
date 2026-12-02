@@ -216,7 +216,7 @@ def supervise(commands, environments, *, grace=10.0, failure_probe=None, pass_fd
             retain_unresolved(index, child, error)
     try:
         errors = [error for error in cleanup_errors if error is not None]
-    except BaseException as diagnostic:  # noqa: BLE001 - all retirements attempted; retain original statuses in frame
+    except BaseException as diagnostic:  # all retirements attempted; retain original statuses in frame
         if primary is None:
             for error in cleanup_errors:
                 if error is not None:
@@ -228,7 +228,7 @@ def supervise(commands, environments, *, grace=10.0, failure_probe=None, pass_fd
     if errors and primary is None and result:
         try:
             primary = RuntimeError(f"expert rank group failed with status {result}")
-        except BaseException as diagnostic:  # noqa: BLE001 - original cleanup status and owners remain authoritative
+        except BaseException as diagnostic:  # original cleanup status and owners remain authoritative
             raise errors[0] from diagnostic
     raise_failures(primary, errors)
     return result

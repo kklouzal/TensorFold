@@ -41,8 +41,8 @@ def unpack(weight: PackedDelta4):
 def matmul_rows(x, weight: PackedDelta4, rows=8):
     """Original operands, one ordered FP32 chain per row; no decoded mirror.
 
-    Input uses bounded1/2/4/8/16-row native tiles, including17+ callers.
-    Aligned vector accesses require low8/delta4/
+    Input uses bounded 1/2/4/8/16-row native tiles, including 17+ callers.
+    Aligned vector accesses require low 8/delta4/
     metadata4/raw16/input16-byte base alignment; the native boundary rejects
     misaligned contiguous views before allocation or GPU work. No different
     prompt GEMM arithmetic contract is selected.
