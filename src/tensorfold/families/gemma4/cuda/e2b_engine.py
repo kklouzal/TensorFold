@@ -152,7 +152,7 @@ def admit(model_dir, cfg, context, explicit, torch, draft_dir, max_rows, media, 
         kind, draft = companion_metadata(draft_dir, cfg)
         draft_bytes, draft_peak = draft.memory_bytes(drafter_bits)
     sampling = effective_workspace(max_rows, cfg.vocab, top_k=0) if draft else {"device_bytes": 0, "host_bytes": 0}
-    proposal = chain_workspace(max_rows - 1, cfg.vocab, streams=1, penalized=True) if draft else {"device_bytes": 0, "host_bytes": 0}
+    proposal = chain_workspace(max_rows - 1, cfg.vocab, streams=1) if draft else {"device_bytes": 0, "host_bytes": 0}
     bias = bias_workspace(max_rows, cfg.vocab)
     retained_q = 0
     if assistant_sampled_q:

@@ -27,7 +27,7 @@ PROPOSAL_CANDIDATES = 256  # explicit sparse proposal support; target probabilit
 _PROPOSAL_GUARD = 32
 
 
-def chain_workspace(rows: int, vocab: int, *, streams: int = 1, penalized: bool = True) -> dict[str, int]:
+def chain_workspace(rows: int, vocab: int, *, streams: int = 1) -> dict[str, int]:
     """Preparation charge for a live sampled packet and its CPU FP64 rows.
 
     Source logits/foreign launch owners remain charged to their producing operation. The device sum includes the
@@ -55,9 +55,10 @@ def chain_workspace(rows: int, vocab: int, *, streams: int = 1, penalized: bool 
     pointer = sys.getsizeof((None,)) - sys.getsizeof(())
     packet_headers = streams * (sys.getsizeof(ChainPacket((), (), 0)) + 2 * sys.getsizeof(()))
     # A tied row can convert one complete BF16 source row to FP32 before host repair (4*vocab device bytes).
-    # Seventeen FP64/int64 arrays and three Boolean masks upper-bound the explicit row preparation expressions;
-    # they are charged together even where their lifetimes do not overlap. Drawing uses fewer buffers.
-    scratch = max((17 * 8 + 3 + (16 if penalized else 0)) * s, (4 + 17 * 8 + 3) * vocab)
+    # Seventeen FP64/int64 arrays and three Boolean masks upper-bound the explicit row preparation expressions,
+    # plus 16 bytes a column for penalized rows (every packet is charged as penalized); they are charged together
+    # even where their lifetimes do not overlap. Drawing uses fewer buffers.
+    scratch = max((17 * 8 + 3 + 16) * s, (4 + 17 * 8 + 3) * vocab)
     host = (words + 4 * n * s + n * (16 * kept + row_header + sys.getsizeof(0) + 2 * pointer)
             + packet_headers + scratch)
     return {"device_bytes": device, "host_bytes": host}
