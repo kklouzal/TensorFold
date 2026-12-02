@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .gdn_chunk64_artifact import OwnedArtifact
+from .gdn_chunk64_half import _signature
 
 
 @dataclass(frozen=True)
@@ -186,10 +187,6 @@ class Prepared:
 def _span(tensor):
     start = tensor.data_ptr()
     return start, start + tensor.numel() * tensor.element_size()
-
-
-def _signature(tensor):
-    return (tensor.data_ptr(),tuple(tensor.shape),tuple(tensor.stride()),tensor.dtype,tensor.device)
 
 
 @dataclass(frozen=True)

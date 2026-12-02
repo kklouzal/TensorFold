@@ -319,7 +319,7 @@ def decode_oracle(data, *, codec=CODEC):
         raise ValueError("compact RotorQuant wire data needs complete 68-byte blocks")
     output = []
     for start in range(0,len(data),BLOCK_BYTES):
-        norm,reserved = struct.unpack('<ee',data[start:start+4])
+        norm = struct.unpack('<e',data[start:start+2])[0]
         if not math.isfinite(norm) or norm < 0 or data[start+2:start+4] != b'\0\0':
             raise ValueError("compact RotorQuant wire metadata is invalid")
         if codec == ISO_CODEC:

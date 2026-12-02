@@ -65,7 +65,7 @@ def test_provisional_or_unsupported_formats_cannot_enter_pv_or_value_merge(monke
     monkeypatch.setattr(operator, "extension", lambda: pytest.fail("unsupported format acquired native code"))
     with pytest.raises(ValueError, match="ordinary Q8"):
         operator.normalized_partial(None, None, None, None, None, group_start=0, page_tokens=128, layer=0,
-                                     key_bits=8, key_codec=0, value_bits=4, value_codec=5, scale=1/16)
+                                     key_bits=8, key_codec=0, value_bits=4, value_codec=6, scale=1/16)
     with pytest.raises(ValueError, match="rank"):
         operator.merge_values(None, None, None, rank=8, page_tokens=128, layer=0, value_bits=8, value_codec=0)
     with pytest.raises(ValueError, match="homogeneous"):

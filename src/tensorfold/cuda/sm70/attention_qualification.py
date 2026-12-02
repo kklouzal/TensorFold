@@ -5,7 +5,7 @@ the existing Torch attention path, and eager execution when no graph is qualifie
 """
 
 from collections.abc import Mapping
-from functools import lru_cache
+from functools import cache
 
 REQUIRED_IDENTITY = {
     "torch": "2.14.1+cu126",
@@ -36,7 +36,7 @@ def supports(*, rows, heads, kv_heads, head_dim, context, first_end, identity,
             and all(key in identity and identity[key] == value for key, value in REQUIRED_IDENTITY.items()))
 
 
-@lru_cache(maxsize=None)
+@cache
 def runtime_identity(device):
     """Record actual settings; query package identity only for its legacy build.
 

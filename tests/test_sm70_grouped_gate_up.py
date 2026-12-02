@@ -76,7 +76,7 @@ def test_prepared_identity_and_arena_bind_private_variant_without_extra_storage(
            y=torch.empty((3, 11, 2560), dtype=torch.float32), pick=torch.empty((3, 11), dtype=torch.int64)))
     arena = candidate.arena(b)
     calls = []
-    bank = NS(_owned_expert_plan=candidate, implementation=owned_experts.POLICY,
+    bank = NS(_owned_expert_plan=candidate, implementation=owned_experts.POLICY, shared=(),
               forward_partitioned_native_candidate=lambda *a, **kw: calls.append(kw))
     arena.execute(bank, torch.empty((3, 2560), dtype=torch.float16), b.moe.pick, b.moe.y)
     assert calls[0]["_gate_up"] is selection
@@ -98,6 +98,7 @@ def test_family_boundary_carries_the_private_selector(monkeypatch):
     down = NS(matmul=lambda *a, **kw: torch.zeros((1, 2560)))
     bank = NS(partition=NS(etp=4, width=160, world=8, first=0, experts=512),
               shared=(gate, gate, down), gate=object(), up=object(), down=object(), width=160)
+    bank.owned_shared_result = lambda value: GGUFExperts.owned_shared_result(bank, value)
     monkeypatch.setattr(gguf_ops, "experts_owned", lambda *a, **kw: calls.append(kw))
     GGUFExperts.forward_partitioned_native_candidate(bank, x, torch.zeros((1, 11)),
         local=object(), activation=object(), out=object(), grouping=object(), _gate_up=selection)

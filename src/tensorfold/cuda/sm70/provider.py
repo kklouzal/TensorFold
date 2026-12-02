@@ -1,8 +1,10 @@
-"""Small FP16 reference provider for the Flash Next SM70 bring-up.
+"""SM70 foundation admission and the native FP16 component probe.
 
-No existing BF16 provider or public serving admission is changed. Projections
-and attention deliberately use FP32 arithmetic followed by one FP16 rounding;
-this reference policy is independent of the modern providers' rounding order.
+``_native`` validates the Volta device, sm_70 PyTorch wheel and CUDA 12.x
+toolchain once and builds the primitive extension; every SM70 extension loader
+retains that admission and folds its module name into its own identity.
+``SM70Provider`` exposes the native RMSNorm/RoPE components for probes.
+No existing BF16 provider or public serving admission is changed.
 """
 
 from dataclasses import dataclass
@@ -55,17 +57,6 @@ def _native():
                       extra_cuda_cflags=flags, extra_cflags=host_flags)
 
 
-def _half(*tensors):
-    import torch
-
-    if not tensors:
-        return
-    device = tensors[0].device
-    for tensor in tensors:
-        if tensor.device.type != "cuda" or tensor.device != device or tensor.dtype != torch.float16:
-            raise ValueError("SM70 operands must be FP16 on the same CUDA device")
-
-
 @dataclass(frozen=True)
 class SM70Provider:
     """Component API, not a full-model engine; recurrence state is always FP32."""
@@ -90,61 +81,3 @@ class SM70Provider:
     def rope(self, x, inv_freq, positions):
         """Text rotary: pair the two halves of the rotary prefix; preserve its tail."""
         return _native().rope(x, inv_freq, positions)
-
-    def linear(self, x, weight):
-        _half(x, weight)
-        self.prepare()
-        if x.ndim != 2 or weight.ndim != 2 or x.shape[1] != weight.shape[1]:
-            raise ValueError("linear expects [rows, input] and [output, input]")
-        return (x.float() @ weight.float().T).half()
-
-    def attention(self, q, k, v, *, start=0, scale=None):
-        """Bounded dense causal GQA reference; sparse QSA selection is a later adapter."""
-        import torch
-
-        _half(q, k, v)
-        self.prepare()
-        if (q.ndim != 3 or k.ndim != 3 or v.shape != k.shape or q.shape[2] != k.shape[2]
-                or k.shape[1] <= 0 or q.shape[1] <= 0 or q.shape[2] <= 0 or q.shape[1] % k.shape[1]):
-            raise ValueError("attention expects Q[R,H,D], K/V[T,HK,D] with HK dividing H")
-        if type(start) is not int or start < 0 or start + q.shape[0] != k.shape[0]:
-            raise ValueError("attention history must end at start + query rows")
-        factor = q.shape[-1] ** -0.5 if scale is None else float(scale)
-        if not math.isfinite(factor) or factor <= 0:
-            raise ValueError("attention scale must be finite and positive")
-        heads = torch.arange(q.shape[1], device=q.device) // (q.shape[1] // k.shape[1])
-        scores = torch.einsum("rhd,thd->hrt", q.float(), k[:, heads].float()) * factor
-        mask = torch.arange(k.shape[0], device=q.device)[None, :] > (
-            start + torch.arange(q.shape[0], device=q.device)[:, None])
-        scores.masked_fill_(mask[None], -torch.inf)
-        return torch.einsum("hrt,thd->rhd", scores.softmax(-1), v[:, heads].float()).half()
-
-    def delta_chain(self, q, k, v, decay, beta, state):
-        """Unnormalized delta-rule core; caller owns conv, Q/K norms and output gate.
-
-        State [HV,DV,DK] is read-only; return disjoint final state. Supports the
-        actual TP8 2/6-head geometry, without altering the existing BF16 GDN ABI.
-        """
-        import torch
-
-        _half(q, k, v)
-        self.prepare()
-        if (q.ndim != 3 or q.shape != k.shape or v.ndim != 3 or v.shape[0] != q.shape[0]
-                or q.shape[1] <= 0 or v.shape[1] <= 0 or q.shape[2] <= 0 or v.shape[2] <= 0
-                or v.shape[1] % q.shape[1]):
-            raise ValueError("delta rows require Q/K[R,HK,DK], V[R,HV,DV], HK dividing HV")
-        if (state.shape != (v.shape[1], v.shape[2], q.shape[2])
-                or decay.shape != v.shape[:2] or beta.shape != decay.shape):
-            raise ValueError("delta state or gate geometry does not match its rows")
-        if any(t.dtype != torch.float32 or t.device != q.device for t in (state, decay, beta)):
-            raise ValueError("delta state, decay and beta must be FP32 on the rows' device")
-        current = state.clone()
-        heads = torch.arange(v.shape[1], device=q.device) // (v.shape[1] // q.shape[1])
-        outputs = []
-        for row in range(q.shape[0]):
-            key, query = k[row, heads].float(), q[row, heads].float()
-            current = current * decay[row, :, None, None]
-            residual = (v[row].float() - torch.einsum("hvk,hk->hv", current, key)) * beta[row, :, None]
-            current = current + residual[:, :, None] * key[:, None, :]
-            outputs.append(torch.einsum("hvk,hk->hv", current, query).half())
-        return (torch.stack(outputs) if outputs else v.new_empty(v.shape)), current

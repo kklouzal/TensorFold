@@ -35,17 +35,16 @@ def logits(x, weight, out):
 def extension():
     from tensorfold.cuda import build
     from .provider import _native
+    from .source_cache import stage_sources, update_source_digest
 
     prepared = _native()
     root = Path(__file__).parent
     sources = [root / "routing_bindings.cpp", root / "routing.cu"]
+    header = root.parent / "kernels/tensor_contracts.cuh"
     identity = hashlib.sha256(prepared.__name__.encode())
-    from .source_cache import stage_sources, update_source_digest
-
-    update_source_digest(identity, [*sources, root.parent / "kernels/tensor_contracts.cuh"])
-
-    sources = stage_sources(sources, headers=[root.parent / "kernels/tensor_contracts.cuh"])
-    return build.load("tf_sm70_routing_" + identity.hexdigest()[:20], [str(p) for p in sources], need=(7, 0),
+    update_source_digest(identity, [*sources, header])
+    staged = stage_sources(sources, headers=[header])
+    return build.load("tf_sm70_routing_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cuda_cflags=["-O3", "--fmad=false"], extra_cflags=["-O3"])
 
 

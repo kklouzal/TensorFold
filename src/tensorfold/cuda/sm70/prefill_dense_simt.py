@@ -22,7 +22,6 @@ from pathlib import Path
 from .prefill_dense import Prepared as _Owner, _plain
 
 FOUNDATION_MANIFEST_SHA256 = '491f93dab1f592da675221d60552e19f0ed1aa6b4e803f2eacd082fad19c0e53'
-CUTLASS_SOURCE_COMMIT = '2c85f497547eb441f0fe80bfb0fb2e6f9add1719'
 
 
 @lru_cache(maxsize=1)

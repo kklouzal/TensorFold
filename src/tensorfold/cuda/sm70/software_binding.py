@@ -184,7 +184,7 @@ def _issued(authority):
         raise SoftwareBindingError("source software authority is forged, unverified or from another process")
 
 
-class _SourcePreparation:
+class _Preparation:
     """Owned verified metadata/producer bytes awaiting the final process audit."""
 
     __slots__ = ("module", "manifest", "pins", "states", "protected")
@@ -229,7 +229,7 @@ def _prepare_source(*, required):
     protected = {path.name: {"path": str(path), "bytes": len(item[0]),
                             "sha256": hashlib.sha256(item[0]).hexdigest()}
                  for path, item in zip(_PROTECTED, read)}
-    return _SourcePreparation(module, manifest, pins, states, protected)
+    return _Preparation(module, manifest, pins, states, protected)
 
 
 

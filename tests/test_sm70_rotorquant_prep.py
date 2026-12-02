@@ -31,7 +31,8 @@ def test_preparation_build_declares_shared_q4_basis_and_exact_table_inputs(compi
     module = family_native.extension()
     assert [path.name for path in compiler[0]["sources"]] == ["family_bindings.cpp", "family.cu"]
     assert {path.name for path in compiler[0]["headers"]} == {
-        "torch_reduce.cuh", "tensor_contracts.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh"
+        "torch_reduce.cuh", "tensor_contracts.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh",
+        "qsa_select512.cuh", "paged_attention_descriptor.cuh",
     }
     assert compiler[1]["need"] == (7, 0)
     assert compiler[1]["extra_cuda_cflags"] == ["-O3", "--fmad=false"]

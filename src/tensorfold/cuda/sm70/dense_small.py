@@ -14,7 +14,7 @@ must not share it. Counters start zero and every completed launch leaves them
 zero.
 """
 
-from functools import lru_cache
+from functools import cache, lru_cache
 import hashlib
 from pathlib import Path
 
@@ -51,7 +51,7 @@ def workspace_bytes():
     return 4 * (WORKSPACE_FLOATS + WORKSPACE_COUNTERS)
 
 
-@lru_cache(maxsize=None)
+@cache
 def _plan(rows, n, k):
     return tuple(extension().requirement(rows, n, k))
 

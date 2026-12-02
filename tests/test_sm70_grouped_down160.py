@@ -66,7 +66,7 @@ def _prepare():
         assert receipt['grouping_arena_bytes'] == 0
     arena = owners[0].owned_experts
     calls = []
-    bank = NS(_owned_expert_plan=plan, implementation=POLICY,
+    bank = NS(_owned_expert_plan=plan, implementation=POLICY, shared=(),
               forward_partitioned_native_candidate=lambda *a, **kw: calls.append(kw))
     picks = owners[0].moe.pick[:3]
     arena.execute(bank, torch.empty((3, 2560), dtype=torch.float16), picks, arena.output[:3])
