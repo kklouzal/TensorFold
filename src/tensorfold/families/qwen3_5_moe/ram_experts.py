@@ -59,7 +59,6 @@ class Layout:
     authority_allocations: tuple[int, ...]
     banks: tuple[str, ...]
     expert_count: int
-    experts_per_bank: int
     runtime_workspace_bytes: int
     metadata_host_bytes: int
     control_host_bytes: int
@@ -69,10 +68,6 @@ class Layout:
     automatic: bool
     format: str = "ct-nvfp4-a4"
     authority_padding_bytes: int = 0
-
-    def routed_tensor(self, name):
-        """Only fields of the banks completely validated at this boundary."""
-        return routed_tensor_a4(name) and name.split(".experts.", 1)[0] in self.banks
 
     def transform(self, resident):
         """Remove CPU authority only; shared experts, router and backbone stay resident."""
@@ -156,7 +151,7 @@ def layout(model_dir: str | Path, gib: float | str, *, tp=1) -> Layout:
                 + 192 * _PAIR_WINDOW * (text["num_experts_per_tok"] + 1) + 65536)
     runtime = 16 * _PAIR_WINDOW * (dims + width) + 65536
     return Layout(entry, slots, slots * entry, logical * entry, staging, loading,
-                  allocations, banks, logical, count, runtime, metadata, controls,
+                  allocations, banks, logical, runtime, metadata, controls,
                   _READ_PIECE, header_bytes, largest_header, gib == "auto",
                   authority_padding_bytes=logical * (entry - raw_entry))
 

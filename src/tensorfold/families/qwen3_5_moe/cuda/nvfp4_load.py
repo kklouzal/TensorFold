@@ -21,9 +21,6 @@ class SharedExpert:
     up: object
     down: object
 
-    def nbytes(self) -> int:
-        return sum(projection.nbytes() for projection in (self.gate, self.up, self.down))
-
 
 class NativeMoE:
     """Prepared router/bank/shared execution with the family's ordered combine.
@@ -141,7 +138,7 @@ def load_nvfp4(model_dir: str | Path, device: str = "cuda", *, expert_factory: C
     text = raw.get("text_config", raw)
     width = int(text.get("shared_expert_intermediate_size", text["moe_intermediate_size"]))
     if width <= 0 or width % 64:
-        raise ValueError("Qwen NVFP4 shared expert width must be a positive multiple of64")
+        raise ValueError("Qwen NVFP4 shared expert width must be a positive multiple of 64")
 
     def mlp(prefix, context, cfg):
         router = _router(context, prefix, cfg)

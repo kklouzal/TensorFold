@@ -18,16 +18,16 @@ MTP_FILE = "mtp-4bit.safetensors"      # the MTP layer beside a checkpoint whose
 GS = 64
 
 
-def dequantize(words: torch.Tensor, scales: torch.Tensor, biases: torch.Tensor, gs: int = GS) -> torch.Tensor:
-    """MLX affine words [..., K * bits / 32] with scales and biases [..., K / gs] -> fp32 [..., K] (s * q + b)."""
+def dequantize(words: torch.Tensor, scales: torch.Tensor, biases: torch.Tensor) -> torch.Tensor:
+    """MLX affine words [..., K * bits / 32] with scales and biases [..., K / GS] -> fp32 [..., K] (s * q + b)."""
 
-    k = scales.shape[-1] * gs
+    k = scales.shape[-1] * GS
     bits = 32 * words.shape[-1] // k
     per = 32 // bits
     w = words.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
     shifts = torch.arange(per, device=words.device, dtype=torch.int64) * bits
     q = ((w[..., None] >> shifts) & ((1 << bits) - 1)).reshape(*words.shape[:-1], k).to(torch.float32)
-    return q * scales.float().repeat_interleave(gs, -1) + biases.float().repeat_interleave(gs, -1)
+    return q * scales.float().repeat_interleave(GS, -1) + biases.float().repeat_interleave(GS, -1)
 
 
 def routed(prefix: str, get: Callable, top_k: int) -> Routed:
@@ -103,7 +103,7 @@ def mtp_tensors(model_dir: str | Path) -> dict[str, torch.Tensor] | None:
     return out or None
 
 
-def load_mtp(model_dir: str | Path, w: Weights, device: str = "cuda") -> MTP | None:
+def load_mtp(model_dir: str | Path, w: Weights) -> MTP | None:
     """The MTP layer on the GPU, packed like the model's own layers, or None if the checkpoint has none."""
 
     from tensorfold.families.qwen3_5.cuda.qmm_fast import tile
@@ -113,7 +113,7 @@ def load_mtp(model_dir: str | Path, w: Weights, device: str = "cuda") -> MTP | N
         return None
 
     def get(name: str) -> torch.Tensor:
-        return raw.pop("mtp." + name).to(device)
+        return raw.pop("mtp." + name).to("cuda")
 
     def qlinear(name: str) -> QLinear:
         words = get(name + ".weight")
