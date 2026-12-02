@@ -164,9 +164,10 @@ The native CT constructor accepts `delta4_head=False` by default. Explicit
 `delta4_head=True` is an internal investigation that replaces the original
 BF16 embedding/output allocation with one exact packed authority; it does not
 change checkpoint calibration, target arithmetic, KV, vision or the tokenizer.
-`delta4_reuse` is an explicitly bounded constructor choice from1/2/4/8/16,
-provisionally16, with no measured policy selected. There is no corresponding
-public CLI flag and no change to the ModelOpt-only `lossless_head` path.
+`delta4_reuse` is an explicitly bounded constructor choice from 1/2/4/8/16,
+provisionally 16, with no measured policy selected. The CLI exposes the table as
+`--delta4-head` (Gemma 4 CT NVFP4 MoE, fixed reuse 16, not combinable with
+`--lossless-head`); it does not change the ModelOpt-only `lossless_head` path.
 
 The owned Delta4 CPU encoder/descriptor/validator is independent of the protected
 private prototype files. Lookup returns original unscaled BF16 words; the target

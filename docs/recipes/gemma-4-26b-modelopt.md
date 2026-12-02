@@ -2,7 +2,11 @@
 
 ## Installed deployment: 2026-11-01
 
-`gemma4-26b-a4b-tf` serves port `8888` using
+The [AEON compressed-tensors replacement](#aeon-compressed-tensors-replacement-under-validation)
+took port `8888` on 2026-11-02 ([deployment record](../../deploy/gb10/deployment-gemma4-aeon26b-20261102.json)).
+This section records the ModelOpt deployment as installed at that point.
+
+`gemma4-26b-a4b-tf` served port `8888` using
 [llmfan46/gemma-4-26B-A4B-it-qat-q4_0-uncensored-heretic-NVFP4](https://huggingface.co/llmfan46/gemma-4-26B-A4B-it-qat-q4_0-uncensored-heretic-NVFP4),
 revision `a9e81e26ed81f541ec1d7314e72c61237a24566f`.
 It runs alone, without a drafter, at the explicitly configured **131,072-token**

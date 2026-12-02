@@ -46,9 +46,11 @@ text; audio input support does not add audio generation. See the
 context and request admission limits remain active. URL fetching requires the
 separate `--vision-urls` opt-in and existing public URL policy.
 
-## Deployed correctness baseline
+## Deployed correctness baseline (2026-10-31, since replaced)
 
-The GB10 service `gemma4-e2b-tf` serves port `8888` and retains the API model alias
+The [E4B deployment](gemma-4-e4b.md) replaced this service on 2026-11-01; the
+container, image and cache were stopped and preserved for rollback. At its
+deployment, the GB10 service `gemma4-e2b-tf` served port `8888` and retained the API model alias
 `gemma4-26b` for existing clients. The loaded weights are the E2B pair above.
 The baseline uses BF16 target weights, BF16 KV and a BF16 DFlash2 companion with
 eight verification rows (seven proposals), one request lane, the native

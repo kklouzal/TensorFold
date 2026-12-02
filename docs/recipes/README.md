@@ -9,9 +9,9 @@ Each family page describes its supported checkpoint, kernels and operating limit
 | Qwen3.8 Flash Next | [MLX prefill and CUDA](qwen3.8-flash-next.md), [CUDA images](flash-next-vision.md) |
 | Ternary Bonsai 2 27B | [MLX](ternary-bonsai-2.md) |
 | GLM-5.3-Flash | [MLX on a 256 GB Mac, two-rank CUDA](glm-5.3-flash.md) |
-| Gemma 4 26B-A4B | [Deployed GB10 ModelOpt NVFP4/BF16](gemma-4-26b-modelopt.md); [MLX, fused one-row decode](gemma-4.md) |
+| Gemma 4 26B-A4B | [GB10 ModelOpt NVFP4/BF16 and the deployed AEON CT NVFP4 replacement](gemma-4-26b-modelopt.md); [MLX, fused one-row decode](gemma-4.md) |
 | Gemma 4 31B | [Dense NVFP4-AWQ development record, not serving-qualified](gemma-4-31b.md) |
-| Gemma 4 E2B | [Deployed CUDA BF16/DFlash2 correctness baseline](gemma-4-e2b.md) |
+| Gemma 4 E2B | [Historical CUDA BF16/DFlash2 correctness baseline, retained rollback](gemma-4-e2b.md) |
 | Gemma 4 E4B | [Historical mixed NVFP4/BF16 deployment, retained rollback](gemma-4-e4b.md) |
 | DeepSeek-V4-Flash | [MLX on a 256 GB Mac, DSpark and MTP drafts](deepseek-v4-flash.md) |
 | DeepSeek-V4.1-Flash | [Eight V100s, TP8/ETP4 x EP2, GGUF + host-RAM Engram](deepseek-v41-v100.md) |
@@ -77,8 +77,8 @@ python3 tools/bench_openai.py http://127.0.0.1:8080 bench \
 
 The client warms each cell, uses seeds 1234 through 1238, and reports the median decode rate after the
 first token. Sampled cells use temperature 1, top-k 20 and top-p 0.95. The client sends `ignore_eos: true`;
-MLX, GLM CUDA and the Qwen3.8-27B and Qwen3.6 CUDA engines honor it, while the Flash Next and Nemotron CUDA engines can stop
-at EOS before the requested limit.
+MLX and the GLM, Qwen3.8-27B, Qwen3.6, Flash Next and Nemotron CUDA engines honor it (Flash Next and Nemotron
+since 0.5.0).
 It measures throughput; it does not itself prove token equality. Record checkpoint and tokenizer revisions,
 runtime versions, backend, rank count, launch command and output hashes with a result. Compare serial and drafted output separately.
 

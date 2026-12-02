@@ -123,7 +123,7 @@ that fits one run is encoded in one call, as before. The byte and pixel limits s
 counts against the context window.
 
 ```bash
-tensorfold serve Vontra/Qwen3.8-Flash-Next-MLX-4bit-MTP --parallel 2 --vision \
+tensorfold serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --parallel 2 --vision \
   --vision-max-images 50 --vision-image-tokens 16384
 ```
 
