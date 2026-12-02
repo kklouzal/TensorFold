@@ -239,7 +239,7 @@ def interleave_thread_memory():
             raise_failures(primary, [OSError(ctypes.get_errno(), "restoring the thread NUMA memory policy failed")])
 
 
-def sample_page_nodes(address, length, *, samples=4096, page_size=None):
+def sample_page_nodes(address, length, *, samples=4096):
     """Count which NUMA node backs ``samples`` resident pages of a mapping, one at a seeded random page of each of
     ``samples`` equal strata (get_mempolicy with MPOL_F_NODE|MPOL_F_ADDR: no page-table walk of the whole range;
     interleaved placement alternates page by page, so a fixed stride would alias to one node). Returns
@@ -250,7 +250,7 @@ def sample_page_nodes(address, length, *, samples=4096, page_size=None):
     if calls is None or length <= 0:
         return None
     ctypes, libc, (_, get_call) = calls
-    page = int(os.sysconf("SC_PAGE_SIZE")) if page_size is None else page_size
+    page = os.sysconf("SC_PAGE_SIZE")
     pages = max(1, length // page)
     count, pick = min(samples, pages), random.Random(0)
     counts, node = {}, ctypes.c_int(-1)

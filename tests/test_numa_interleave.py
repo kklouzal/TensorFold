@@ -90,18 +90,18 @@ def test_sample_page_nodes_counts_resident_pages_of_a_mapping():
 
 def test_sample_page_nodes_does_not_alias_page_by_page_interleaving(monkeypatch):
     # interleaved pages alternate nodes; an even fixed stride would see one node only
-    asked = []
+    asked, page = [], os.sysconf("SC_PAGE_SIZE")
 
     class Libc:
         def syscall(self, number, node, mask, maxnode, address, flags):
             asked.append(address.value)
-            node._obj.value = address.value // 4096 % 2
+            node._obj.value = address.value // page % 2
             return 0
 
     monkeypatch.setattr(numa_memory, "_mempolicy_calls", lambda: (ctypes, Libc(), (238, 239)))
-    counts = numa_memory.sample_page_nodes(1 << 30, 4096 * 4096, samples=256, page_size=4096)
+    counts = numa_memory.sample_page_nodes(1 << 30, 4096 * page, samples=256)
     assert sum(counts.values()) == 256 and min(counts.get(0, 0), counts.get(1, 0)) >= 96
-    assert len(set(asked)) == 256 and all((1 << 30) <= at < (1 << 30) + 4096 * 4096 for at in asked)
+    assert len(set(asked)) == 256 and all((1 << 30) <= at < (1 << 30) + 4096 * page for at in asked)
 
 
 def test_engram_fill_faults_every_chunk_inside_the_interleave_scope(monkeypatch):
