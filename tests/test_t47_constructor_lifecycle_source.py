@@ -270,34 +270,33 @@ class ConstructorLifecycleTests(unittest.TestCase):
                       and isinstance(node.func, ast.Name) and node.func.id == "NCCL"]
             self.assertEqual(direct, [])
 
-    def test_factory_journals_open_before_backend_failure_and_preserves_failed_retirement(self):
+    def test_factory_journals_open_before_post_open_failure_and_preserves_failed_retirement(self):
         path = ROOT / "src/tensorfold/cuda/comm.py"
         tree = ast.parse(path.read_bytes())
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "open_comm")
-        primary, cleanup = RuntimeError("backend wrapper failed"), OSError("native retirement failed")
+        cleanup = OSError("native retirement failed")
         calls = []
+        class Store:                         # the peer advertised a different Store policy
+            def set(self, key, value):
+                calls.append(("set", key))
+            def get(self, key):
+                return b"nccl" if key.endswith("/0") else b"nccl\0owned-unique-store-v1"
         class Owner:
-            store = None
+            store = Store()
             def open(self, *args, **kwargs):
                 calls.append("open")
             def close(self, *, abort):
                 calls.append(("close", abort))
                 raise cleanup
         owned = Owner()
-        def wrap(base):
-            self.assertIs(base, owned)
-            self.assertEqual(calls, ["open"])
-            raise primary
-        namespace = {"NCCL": lambda: owned, "BACKENDS": {"broken": wrap},
+        namespace = {"NCCL": lambda: owned, "os": SimpleNamespace(environ={}),
                      "rollback": rollback, "BACKEND_ENV": "TF_COMM_BACKEND"}
         exec(compile(ast.fix_missing_locations(ast.Module([ast.ImportFrom("__future__", [ast.alias("annotations")], 0), function], [])), str(path), "exec"), namespace)
-        with self.assertRaises(RuntimeError) as caught:
-            namespace["open_comm"](0, 2, "host", 1, backend="broken")
-        self.assertIs(caught.exception, primary)
-        self.assertEqual(calls, ["open", ("close", True)])
-        self.assertIs(primary.__dict__["_tensorfold_retained_owners"][0], owned)
-        self.assertIs(primary.__cause__, cleanup)
-
+        with self.assertRaisesRegex(RuntimeError, "different communication") as caught:
+            namespace["open_comm"](0, 2, "host", 1)
+        self.assertEqual(calls, ["open", ("set", "tf_comm_backend/0"), ("close", True)])
+        self.assertIs(caught.exception.__dict__["_tensorfold_retained_owners"][0], owned)
+        self.assertIs(caught.exception.__cause__, cleanup)
 
 if __name__ == "__main__":
     unittest.main()
