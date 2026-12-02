@@ -178,6 +178,83 @@ def bind_rank_to_gpu_node(tp, *, device=0):
           f"({len(placement.cpus)} CPUs)", flush=True)
     return placement
 
+
+# Thread memory policy syscalls (glibc has no wrappers; libnuma is not required for these two calls).
+_MEMPOLICY_SYSCALLS = {"x86_64": (238, 239), "aarch64": (237, 236)}     # (set_mempolicy, get_mempolicy)
+_MPOL_INTERLEAVE = 3
+_MPOL_F_NODE, _MPOL_F_ADDR = 1, 2
+_MASK_BITS = 1024
+
+
+@lru_cache(maxsize=1)
+def _mempolicy_calls():
+    import ctypes
+    import platform
+    numbers = _MEMPOLICY_SYSCALLS.get(platform.machine())
+    if sys.platform != "linux" or numbers is None:
+        return None
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    return ctypes, libc, numbers
+
+
+@contextmanager
+def interleave_thread_memory():
+    """While active, pages this OS thread allocates, including page cache it reads in, alternate over the
+    process's allowed NUMA nodes; the thread's previous policy is restored on exit.
+
+    For memory shared by ranks on several nodes (the DS41 Engram table's file pages), so its placement does not
+    depend on which rank's thread touches a page first. Yields True when the policy is active; a host with one
+    allowed node, or whose kernel/container refuses the call (Docker's default seccomp without CAP_SYS_NICE),
+    yields False and leaves the default policy, since placement is a performance property, not a contract.
+    """
+    calls = _mempolicy_calls()
+    status = next((line.split(":", 1)[1] for line in Path("/proc/self/status").read_text().splitlines()
+                   if line.startswith("Mems_allowed_list:")), "") if calls else ""
+    nodes = sorted(_ids(status)) if status.strip() else []
+    if len(nodes) < 2 or max(nodes) >= _MASK_BITS:
+        yield False
+        return
+    ctypes, libc, (set_call, get_call) = calls
+    words = _MASK_BITS // (8 * ctypes.sizeof(ctypes.c_ulong))
+    previous, previous_mask = ctypes.c_int(0), (ctypes.c_ulong * words)()
+    if libc.syscall(get_call, ctypes.byref(previous), previous_mask, ctypes.c_ulong(_MASK_BITS), None,
+                    ctypes.c_ulong(0)) != 0:
+        yield False
+        return
+    mask = (ctypes.c_ulong * words)()
+    width = 8 * ctypes.sizeof(ctypes.c_ulong)
+    for node in nodes:
+        mask[node // width] |= 1 << (node % width)
+    if libc.syscall(set_call, ctypes.c_int(_MPOL_INTERLEAVE), mask, ctypes.c_ulong(_MASK_BITS)) != 0:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        if libc.syscall(set_call, previous, previous_mask, ctypes.c_ulong(_MASK_BITS)) != 0:
+            raise OSError(ctypes.get_errno(), "restoring the thread NUMA memory policy failed")
+
+
+def sample_page_nodes(address, length, *, samples=4096, page_size=None):
+    """Count which NUMA node backs ``samples`` evenly spaced resident pages of a mapping (get_mempolicy with
+    MPOL_F_NODE|MPOL_F_ADDR: no page-table walk of the whole range). Returns {node: pages}, or None when the
+    query is unavailable."""
+    calls = _mempolicy_calls()
+    if calls is None or length <= 0:
+        return None
+    ctypes, libc, (_, get_call) = calls
+    page = int(os.sysconf("SC_PAGE_SIZE")) if page_size is None else page_size
+    pages = max(1, length // page)
+    counts, node = {}, ctypes.c_int(-1)
+    for i in range(min(samples, pages)):
+        at = address + (i * pages // min(samples, pages)) * page
+        if libc.syscall(get_call, ctypes.byref(node), None, ctypes.c_ulong(0), ctypes.c_void_p(at),
+                        ctypes.c_ulong(_MPOL_F_NODE | _MPOL_F_ADDR)) != 0:
+            return None
+        counts[node.value] = counts.get(node.value, 0) + 1
+    return counts
+
 def backing_bytes(size, *, page_size=None):
     if type(size) is not int or size < 0:
         raise ValueError("host byte extent must be a nonnegative integer")
