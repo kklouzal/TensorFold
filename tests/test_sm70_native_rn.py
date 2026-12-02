@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import paged_attention as native
+from tensorfold.cuda.sm70 import family_ops, paged_attention as native
 from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
 from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
 from tensorfold.families.qwen4_exp.cuda.owner_execution import (
@@ -64,6 +64,17 @@ def test_controller_selects_only_actual_prepared_family_and_retains_reference_de
     control._check_family(dict(REFERENCE), 40)
 
 
+@pytest.fixture
+def owned_q8(monkeypatch):
+    """Stand-in for the SM70-only owned-Q8 operator resolution done during family configuration."""
+    resolved = NS(name='owned-q8')
+    def prepare(device, **kwargs):
+        assert torch.device(device).type == 'cpu' and not kwargs
+        return resolved
+    monkeypatch.setattr(family_ops, 'prepare_owned_q8', prepare)
+    return resolved
+
+
 def workspace(rows=5):
     weights = NS(cfg=NS(heads=3, head_dim=256), device='cpu', meta={'rank': 0},
                  comm=NS(world=8, rank=0, all_gather=None))
@@ -73,10 +84,11 @@ def workspace(rows=5):
 
 
 @pytest.mark.parametrize('rows', [1, 5, 40, 160, 256])
-def test_half_probability_borrows_only_receive_slab_and_exact_prefix(rows):
+def test_half_probability_borrows_only_receive_slab_and_exact_prefix(rows, owned_q8):
     owner = workspace(rows)
     old_bytes = owner.nbytes
     owner.configure_native_family(RN_KERNEL_FAMILY, 1)
+    assert owner.owned_q8_preparation is owned_q8
     for count in (1, rows):
         view = owner.native_views(count)
         p = view['probability']
@@ -93,7 +105,7 @@ def test_half_probability_borrows_only_receive_slab_and_exact_prefix(rows):
 
 @pytest.mark.parametrize('family', [None, KERNEL_FAMILY, RN_KERNEL_FAMILY], ids=['default', 'WMMA', 'RN'])
 @pytest.mark.parametrize('rows', [1, 5])
-def test_native_view_returns_keep_order_shape_stride_aliases_and_freshness(family, rows):
+def test_native_view_returns_keep_order_shape_stride_aliases_and_freshness(family, rows, owned_q8):
     owner = workspace(rows)
     try:
         if family is not None:
@@ -130,10 +142,8 @@ def test_native_view_returns_keep_order_shape_stride_aliases_and_freshness(famil
                 assert tensor.stride() == tuple(reversed(expected_stride))
                 assert tensor.untyped_storage().data_ptr() == storage[name].untyped_storage().data_ptr()
                 assert tensor.dtype == (torch.float16 if name == 'probability' else storage[name].dtype)
-            again = owner.native_views(count)
-            assert again is not views and tuple(again) == keys
-            views.pop('out')
-            assert tuple(owner.native_views(count)) == keys
+            # Views are memoized per bucket while the slab addresses are unchanged.
+            assert owner.native_views(count) is views
         assert owner.nbytes == paid
         assert (owner.native_kernel_family, owner.native_heads_per_block, owner._native_family_configured) == policy
         for invalid in (False, 0, rows+1):
@@ -152,7 +162,7 @@ def test_foreign_or_insufficient_probability_storage_rejected_before_policy_publ
     owner.close()
 
 
-def test_five_phases_keep_probability_live_until_all_pv_reads_then_receive_overwrite(monkeypatch):
+def test_five_phases_keep_probability_live_until_all_pv_reads_then_receive_overwrite(monkeypatch, owned_q8):
     owner = workspace()
     owner.configure_native_family(RN_KERNEL_FAMILY, 4)
     view = owner.native_views(5)
@@ -202,10 +212,12 @@ def test_invalid_block_geometry_never_acquires_native_code(monkeypatch, heads):
 def test_rn_source_metadata_cannot_relabel_an_old_native_binary(monkeypatch):
     from tensorfold.cuda import build
     from tensorfold.cuda.sm70 import provider, source_cache, paged_attention_descriptor as descriptor
+    from tensorfold.cuda.sm70.attention_backends import OWNER_FAMILY, OWNER_MAX_KEYS
     monkeypatch.setattr(provider, '_native', lambda: NS(__name__='pinned-source-foundation'))
     monkeypatch.setattr(source_cache, 'stage_sources', lambda sources, **kwargs: [str(p) for p in sources])
     old = NS(descriptor_abi=descriptor.ABI_VERSION, descriptor_words=descriptor.WORDS,
-             descriptor_schema_id=descriptor.SCHEMA_ID)
+             descriptor_schema_id=descriptor.SCHEMA_ID, aten_owner_family=OWNER_FAMILY,
+             aten_owner_max_keys=OWNER_MAX_KEYS)
     monkeypatch.setattr(build, 'load', lambda *args, **kwargs: old)
     native.extension.cache_clear()
     try:
