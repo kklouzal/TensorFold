@@ -20,6 +20,10 @@ from tensorfold.cuda.cohort import FAILURE_FD_ENV
 from tensorfold.cuda.expert_launch import supervise
 
 
+# Every rank without a sealed NUMA plan starts through this prefix: bind to its GPU's NUMA node, then exec the rank.
+RANK_NUMA_EXEC = (sys.executable, "-m", "tensorfold.cuda.numa_memory", "--")
+
+
 def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_probe=None,
          _retirement_grace=30.0) -> int:
     if (isinstance(_retirement_grace,bool) or not isinstance(_retirement_grace,(int,float))
@@ -96,7 +100,7 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
                          '--plan',args.numa_plan,'--sha256',args.numa_plan_sha256,
                          '--rank',str(rank),'--',*command]
             else:      # bind to the GPU's NUMA node before the rank's interpreter starts (numa_memory)
-                command = [sys.executable, "-m", "tensorfold.cuda.numa_memory", "--", *command]
+                command = [*RANK_NUMA_EXEC, *command]
             commands.append(command)
             environments.append(env)
 

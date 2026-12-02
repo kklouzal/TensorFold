@@ -191,5 +191,6 @@ def test_launcher_starts_every_rank_through_the_pre_exec_bind(monkeypatch):
     assert launch_cuda_tp.main(['--gpus', '0,1,2,3', '--', 'MODEL'], _command_prefix=['python', 'worker.py']) == 0
     assert len(calls[0]) == 4
     for command in calls[0]:
-        assert command[:4] == [launch_cuda_tp.sys.executable, '-m', 'tensorfold.cuda.numa_memory', '--']
+        assert tuple(command[:4]) == launch_cuda_tp.RANK_NUMA_EXEC == (
+            launch_cuda_tp.sys.executable, '-m', 'tensorfold.cuda.numa_memory', '--')
         assert command[4:7] == ['python', 'worker.py', 'MODEL']

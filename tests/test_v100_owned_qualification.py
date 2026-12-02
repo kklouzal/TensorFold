@@ -125,6 +125,8 @@ def test_parent_delegates_eight_ranks_and_borrows_supervised_pipe(monkeypatch, t
                        "--", "model", "--backend", "cuda"]) == 23
     assert [env["CUDA_VISIBLE_DEVICES"] for env in captured["environments"]] == ["1", "2", "3", "4", "5", "6", "7", "0"]
     for command in captured["commands"]:
+        assert tuple(command[:4]) == launcher.RANK_NUMA_EXEC
+        command = command[4:]
         assert command[:3] == [sys.executable, str(Path(owned.__file__).resolve()), "--worker"]
         if dense is None:
             assert "--dense-implementation" not in command
@@ -415,7 +417,7 @@ def test_normal_launcher_default_command_is_byte_equivalent(monkeypatch):
     seen = []
     monkeypatch.setattr(launcher, "supervise", lambda commands, envs, **kwargs: seen.extend(commands) or 0)
     assert launcher.main(["--gpus", "0,1", "--", "model", "--context", "8192"]) == 0
-    assert seen == [[sys.executable, "-m", "tensorfold", "serve", "model", "--context", "8192",
+    assert seen == [[*launcher.RANK_NUMA_EXEC, sys.executable, "-m", "tensorfold", "serve", "model", "--context", "8192",
                      "--tp", "2", "--rank", str(rank), "--master", "127.0.0.1", "--master-port", "29551"]
                     for rank in (1, 0)]
 
