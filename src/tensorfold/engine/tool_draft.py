@@ -146,10 +146,6 @@ class ToolCallProposer:
         return f"<parameter={param}>\n"
 
     @property
-    def last_confident(self) -> bool:
-        return self._last_structural or bool(getattr(self.fallback, "last_confident", False))
-
-    @property
     def last_match(self) -> int:
         """Use the known structure's certain match count, or the fallback copy's own count."""
 
@@ -157,8 +153,6 @@ class ToolCallProposer:
 
     def propose(self, context: Sequence[int], max_draft: int) -> list[int]:
         self._last_structural = False
-        if self.fallback is not None:
-            self.fallback.last_confident = False
         if max_draft <= 0:
             return []
         text = self._output(context)
