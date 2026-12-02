@@ -27,7 +27,7 @@ def controls():
     direct = ROOT / 'src/tensorfold/cuda/direct_read.py'
     selected = [node for node in ast.parse(direct.read_bytes()).body
                 if isinstance(node, (ast.FunctionDef, ast.ClassDef))
-                and node.name in ('ReadAhead', 'in_background', 'wait_all')]
+                and node.name in ('ReadAhead', 'in_background')]
     scope = dict(threading=threading, torch=NS(_C=NS()), Reader=object, raise_failures=cleanup.raise_failures)
     exec(compile(ast.fix_missing_locations(ast.Module([
         ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), *selected], [])),
@@ -81,39 +81,6 @@ class Controls(unittest.TestCase):
         future = Future()
         future.set_exception(error)
         return future
-
-    def test_wait_all_retains_every_distinct_terminal_future_error(self):
-        first, second, root = ValueError('first'), OSError('second'), RuntimeError('prior cause')
-        first.__cause__ = root
-        futures = [self.failed(first), self.failed(second), self.failed(first)]
-        with self.assertRaises(ValueError) as caught:
-            self.api.wait_all(futures)
-        self.assertIs(caught.exception, first)
-        self.assertStatuses(caught.exception, first, second, root)
-        self.assertEqual(futures, [])
-
-    def test_malformed_notes_cannot_replace_multi_future_primary(self):
-        first, second = RuntimeError('first'), OSError('second')
-        first.__notes__ = object()
-        with self.assertRaises(RuntimeError) as caught:
-            self.api.wait_all([self.failed(first), self.failed(second)])
-        self.assertIs(caught.exception, first)
-        self.assertStatuses(caught.exception, first, second)
-
-    def test_status_observation_interruption_retains_future_for_retry(self):
-        primary, status = RuntimeError('job'), KeyboardInterrupt('status')
-        future = self.failed(primary)
-        original = future.done
-        future.done = lambda: (_ for _ in ()).throw(status)
-        futures = [future]
-        with self.assertRaises(RuntimeError) as caught:
-            self.api.wait_all(futures)
-        self.assertStatuses(caught.exception, primary, status)
-        self.assertEqual(futures, [future])
-        future.done = original
-        with self.assertRaises(RuntimeError):
-            self.api.wait_all(futures)
-        self.assertEqual(futures, [])
 
     def test_unpublished_job_observed_after_shutdown_failure_and_worker_reaped(self):
         primary, shutdown, job_error = ValueError('publication'), RuntimeError('shutdown'), OSError('worker')

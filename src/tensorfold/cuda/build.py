@@ -306,4 +306,4 @@ def _say(text: str) -> None:
     print(f"[tensorfold] {text}", flush=True)
 
 
-__all__ = ["CLUSTERS", "MIN_CAPABILITY", "arch_flags", "load", "pip_toolkit"]
+__all__ = ["CLUSTERS", "MIN_CAPABILITY", "arch_flags", "load", "load_cpu", "pip_toolkit", "refuse_old_gpu"]

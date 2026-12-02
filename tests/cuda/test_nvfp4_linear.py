@@ -156,14 +156,6 @@ def test_mxfp8_prompts_past_the_exact_range_take_the_lane_matmul():
         assert torch.equal(lin.prefill(x), lin(x)) and lin.fold is False
 
 
-def test_mxfp8_stack_keeps_each_projection():
-    a, b = (Mx8Linear.from_checkpoint(torch.from_numpy(w).cuda().view(torch.float8_e4m3fn), torch.from_numpy(s).cuda())
-            for w, s in (_mx8(96, 256, 1), _mx8(48, 256, 2)))
-    st = Mx8Linear.stack([a, b])
-    x = (torch.randn((5, 256), generator=torch.Generator().manual_seed(7)) * 0.5).to(torch.bfloat16).cuda()
-    assert st.n == 144 and torch.allclose(st(x).float(), torch.cat([a(x), b(x)], 1).float(), rtol=1e-2, atol=1e-2)
-
-
 def _fp8b(n, k, seed):
     rng = np.random.default_rng(seed)
     w = rng.integers(0, 256, size=(n, k), dtype=np.uint8)

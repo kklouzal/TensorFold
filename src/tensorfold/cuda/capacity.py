@@ -691,7 +691,7 @@ def choose(plan: Plan, peers: list[list[int]] | None = None, *, window_kind: str
 
 
 def floor(model_dir: str | Path) -> tuple[int, int]:
-    """The compute capability a checkpoint's kernels need: 8.9 for every format (clusters are taken where present)."""
+    """The compute capability a checkpoint's kernels need: 7.0 for GGUF, otherwise ``build.MIN_CAPABILITY`` (8.9; clusters are taken where present)."""
 
     from tensorfold.cuda import build
 
@@ -711,7 +711,6 @@ def admit(model_dir: str | Path, requested: int | None, explicit: bool | None, t
           gather: Callable | None = None, draft_dir: Path | None = None,
           draft_geometry: Geometry | Callable | None = None, startup_copies: int = 0,
           extra_files: tuple[Path, ...] = (), files: list[Path] | None = None,
-          draft_transform: Callable | None = None,
           draft_weights: Callable[[Path], Weights] | None = None,
           weight_estimator: Callable[[Path], tuple[Weights, int]] | None = None,
           context_limit: int | None = None, original_context: int | None = None,
@@ -731,7 +730,7 @@ def admit(model_dir: str | Path, requested: int | None, explicit: bool | None, t
     GPU load overlap, and a separate host staging allowance, as ``(Weights,
     host_bytes)``. The default uses the generic estimate for both staging
     domains. A backend estimate must be a nonnegative integer byte contract.
-    The draft model uses ``draft_weights`` or a transform.
+    The draft model uses ``draft_weights`` or the generic at-least-4-byte header estimate.
     Additional serving workspaces exclude buffers already charged by geometry.
     Device and host workspaces coexist during serving. On discrete GPUs the
     host workspace replaces loading scratch in the host peak; on unified GPUs
@@ -810,8 +809,7 @@ def admit(model_dir: str | Path, requested: int | None, explicit: bool | None, t
             if session_geometry is not None and draft_geometry is not None:
                 raise ValueError("automatic session geometry must include the draft history for every session")
             draft = draft_weights(draft_dir) if draft_weights is not None else estimate_weights(
-                draft_dir, draft_transform or (lambda name, info: (math.prod(info["shape"]) * max(4, itemsize(info, name)),
-                                                                   0)))
+                draft_dir, lambda name, info: (math.prod(info["shape"]) * max(4, itemsize(info, name)), 0))
             host_staging = max(host_staging, draft.staging)
             # the drafter loads after the target: the peak is the larger of either load's
             weights = Weights(weights.resident + draft.resident, max(weights.staging - draft.resident, draft.staging),

@@ -98,10 +98,10 @@ def _write(descriptor, data, deadline):
         view = view[written:]
 
 
-def _read_exact(descriptor, size, deadline, *, poller=None):
+def _read_exact(descriptor, size, deadline):
     """Exactly ``size`` bytes, None on end-of-file before the first byte."""
     buffer = bytearray(size)
-    view, filled = memoryview(buffer), 0
+    view, filled, poller = memoryview(buffer), 0, None
     while filled < size:
         try:
             count = os.readv(descriptor, [view[filled:]])
@@ -300,7 +300,7 @@ class ControlPipes:
             raise
 
     # Shared ------------------------------------------------------------------
-    def _frame(self, descriptor, deadline, *, departed=PeerDeparted, limit=MAX_MESSAGE_BYTES):
+    def _frame(self, descriptor, deadline, *, limit, departed=PeerDeparted):
         header = _read_exact(descriptor, _HEADER.size, deadline)
         if header is None:
             if departed is None:

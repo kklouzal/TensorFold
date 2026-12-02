@@ -251,7 +251,7 @@ def sample_rows(logits: torch.Tensor, positions: Sequence[int], sampling: Sampli
     scores = logits.float()
     count = 1 if greedy else min(width, int(sampling.top_k) + MARGIN) if sampling.top_k else width
     if greedy:
-        cols = (scores if with_prob else logits).argmax(dim=-1, keepdim=True)
+        cols = scores.argmax(dim=-1, keepdim=True)
         values = scores.gather(1, cols)
     elif count < width:
         values, cols = torch.topk(scores, count, dim=-1, sorted=False)
@@ -624,12 +624,6 @@ def _draw_support(support, positions, s: Sampling):
     return drawn
 
 
-def _draw(got, positions, s: Sampling) -> list[tuple[int, float]] | None:
-    """Each row's token/mass share; None when complete shard fallback is required."""
-    support = _support(got, s)
-    return None if support is None else _draw_support(support, positions, s)
-
-
 def effective_rows(logits: torch.Tensor, sampling: Sampling, *, id_map=None):
     """Immutable probabilities of the actual target sampler after its masks/history/filtering.
 
@@ -948,10 +942,7 @@ def sample_shards(logits: torch.Tensor, positions: Sequence[int], sampling: Samp
                         and values[rank, row].min() >= cutoff:
                     repair.add(row)
                     break
-    narrowed_greedy = greedy
-    chosen = _tp_choose(values, tokens, positions, sampling, narrowed_greedy=narrowed_greedy)
-    probability_values = values
-    probability_tokens = tokens
+    chosen = _tp_choose(values, tokens, positions, sampling, narrowed_greedy=greedy)
     if repair:
         # Every rank derives this ordered list from the same gathered packet.
         # Full shards retain the original score evaluation and mapping.
@@ -982,7 +973,7 @@ def sample_shards(logits: torch.Tensor, positions: Sequence[int], sampling: Samp
         probs = []
         for row, token in enumerate(chosen):
             v, ids = (repaired_values[row] if row in repair
-                      else (probability_values[:, row], probability_tokens[:, row]))
+                      else (values[:, row], tokens[:, row]))
             real = ids.reshape(-1) >= 0
             result = probability(v.reshape(-1)[real][None], ids.reshape(-1)[real][None], [token], sampling)
             if len(result) != 1 or not math.isfinite(result[0]) or not 0.0 <= result[0] <= 1.0:
@@ -1001,7 +992,7 @@ def sample_shards(logits: torch.Tensor, positions: Sequence[int], sampling: Samp
         raise ValueError("FP32 confidence normalization is nonfinite across vocabulary shards")
     probs = []
     for row, token in enumerate(chosen):
-        v, ids = probability_values[:, row], probability_tokens[:, row]
+        v, ids = values[:, row], tokens[:, row]
         if row in repair:
             v, ids = repaired_values[row]
         hit = np.nonzero(ids.reshape(-1) == token)[0]

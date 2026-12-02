@@ -131,7 +131,7 @@ def test_compact_bytes_original_scales_and_logical_identity(cb, signs):
     assert authority.codebook == cb and tables.cb == fmt.CODEBOOKS.index(cb)
     assert tables.count == len(pk.names) and tables.dims == pk.dims and tables.width == pk.width
     assert tables.k2_gu == (4, 8) and tables.k2_d == (2, 8)
-    assert tables.keep == [] and tables.nbytes_read([0, 2]) == expected_sizes[0] + expected_sizes[2]
+    assert tables.keep == [] and tables.trellis_bytes.tolist() == expected_sizes
     for ptr in (tables.gate_ptr, tables.up_ptr, tables.down_ptr):
         assert ptr.tolist() == [0] * len(pk.names)
     mats = pk.matrices("cpu")

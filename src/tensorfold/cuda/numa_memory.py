@@ -175,7 +175,7 @@ def _native():
     return load_cpu("tf_host_numa_"+key, staged, with_cuda=False, extra_cflags=["-O2"], verbose=False)
 
 
-def _proc_nodes(mapping, placement):
+def _proc_nodes(mapping):
     start, stop = mapping.address, mapping.address+mapping.extent
     spans = []
     for line in Path("/proc/self/maps").read_text().splitlines():
@@ -200,7 +200,7 @@ def _verify(mapping, placement):
         if error.errno not in (errno.EPERM, errno.EACCES, errno.ENOSYS):
             raise
         method, unavailable = "guarded-vma-numa_maps", error.errno
-        nodes = _proc_nodes(mapping, placement)
+        nodes = _proc_nodes(mapping)
     pages = mapping.extent//placement.page_size
     if nodes != {placement.node: pages}:
         raise RuntimeError(f"host pages are not entirely on GPU NUMA node {placement.node}: {nodes}")

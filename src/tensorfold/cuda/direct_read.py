@@ -509,7 +509,7 @@ class ReadAhead:
 
 
 def in_background(job, futures: list) -> None:
-    """Start ``job`` on a thread of its own and append its future to ``futures`` (``wait_all`` waits for them)."""
+    """Start ``job`` on a thread of its own and append its future to ``futures``; the caller drains them."""
 
     from concurrent.futures import ThreadPoolExecutor
 
@@ -540,40 +540,4 @@ def in_background(job, futures: list) -> None:
         pool.shutdown(wait=False)                    # the thread ends with its one job
 
 
-def wait_all(futures: list) -> None:
-    """Wait for every future (none is left running), then raise the first one's error, if any."""
-
-    errors, remaining, prior = [], [], None
-
-    def record(error):
-        nonlocal prior
-        if not errors:
-            prior = (BaseException.__cause__.__get__(error), BaseException.__context__.__get__(error),
-                     BaseException.__suppress_context__.__get__(error))
-        errors.append(error)
-
-    for future in futures:
-        try:
-            future.result()
-        except BaseException as error:
-            record(error)
-            try:
-                if not future.done():
-                    remaining.append(future)
-                elif not future.cancelled():
-                    actual = future.exception(timeout=0)
-                    if actual is not None and actual is not error:
-                        record(actual)
-            except BaseException as status:
-                record(status)
-                remaining.append(future)
-    futures[:] = remaining
-    if errors:
-        primary = errors[0]
-        BaseException.__cause__.__set__(primary, prior[0])
-        BaseException.__context__.__set__(primary, prior[1])
-        BaseException.__suppress_context__.__set__(primary, prior[2])
-        raise_failures(primary, errors)
-
-
-__all__ = ["ALIGN", "DTYPES", "PIECE", "ReadAhead", "Reader", "SafeTensors", "in_background", "read_header", "wait_all"]
+__all__ = ["ALIGN", "DTYPES", "PIECE", "ReadAhead", "Reader", "SafeTensors", "in_background", "read_header"]

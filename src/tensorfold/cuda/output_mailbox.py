@@ -92,7 +92,7 @@ class OutputMailbox:
         if wake is not None:
             wake()
 
-    def put(self, item, block=True, timeout=None):
+    def put(self, item):
         """Publish without waiting for a consumer, preserving token chunk order.
 
         The producer transfers ownership of each fresh token list and must not

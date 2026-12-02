@@ -87,7 +87,6 @@ public:
     }
     uintptr_t address() const { return reinterpret_cast<uintptr_t>(data_); }
     size_t extent() const { return extent_; }
-    size_t reserved() const { return reserved_; }
     py::buffer_info buffer() {
         return py::buffer_info(data_, sizeof(unsigned char), py::format_descriptor<unsigned char>::format(),
                                1, {py::ssize_t(extent_)}, {1});
@@ -131,6 +130,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
         .def_buffer(&Mapping::buffer)
         .def_property_readonly("address", &Mapping::address)
         .def_property_readonly("extent", &Mapping::extent)
-        .def_property_readonly("reserved", &Mapping::reserved)
         .def("nodes", &Mapping::nodes, py::call_guard<py::gil_scoped_release>());
 }
