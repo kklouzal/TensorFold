@@ -383,4 +383,5 @@ if __name__ == "__main__":
         time.sleep(2)
     codes = [p.wait() for p in procs]
     print(f"[prof] exit codes {codes}, wall {time.perf_counter() - t0:.1f} s", flush=True)
-    sys.exit(max(codes))
+    # A signal-killed rank reports a negative code, which max() would hide behind successful ranks.
+    sys.exit(1 if any(codes) else 0)
