@@ -1630,7 +1630,7 @@ class Decoder(PrefixOwner):
         self.finishing = None
         self._absorb()
         if self.timed:
-            raise RuntimeError("expert placement found unread prompt events after the device fence")
+            raise RuntimeError(f"{purpose} found unread prompt events after the device fence")
 
     def usage(self) -> dict:
         """/stats' KV-memory, prefix-cache and memory-wait readings.

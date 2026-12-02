@@ -137,14 +137,17 @@ def _exec_calls(monkeypatch, discovered):
             raise discovered
         return discovered
 
-    def execv(path, argv):
+    def execvp(path, argv):
         calls.append(('exec', path, argv, numa_memory.os.environ.get(numa_memory.RANK_NODE_ENV)))
         raise _Exec
 
+    # exec_rank_on_gpu_node sets RANK_NODE_ENV in os.environ; record its absence so the test process gets it back.
+    monkeypatch.setenv(numa_memory.RANK_NODE_ENV, '')
+    monkeypatch.delenv(numa_memory.RANK_NODE_ENV)
     monkeypatch.setattr(numa_memory, '_driver_gpu_uuid', lambda: 'uuid-of-device-0')
     monkeypatch.setattr(numa_memory, 'discover_gpu_uuid', discover)
     monkeypatch.setattr(numa_memory.os, 'sched_setaffinity', lambda pid, cpus: calls.append(('affinity', pid, cpus)))
-    monkeypatch.setattr(numa_memory.os, 'execv', execv)
+    monkeypatch.setattr(numa_memory.os, 'execvp', execvp)
     return numa_memory, calls
 
 

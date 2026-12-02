@@ -4,6 +4,8 @@
 V100 NUMA recipe: --gpus GPU-uuid0,...,GPU-uuid7 --numa-plan /sealed/plan.json
 --numa-plan-sha256 SHA -- MODEL --context 4096 --no-drafts. Other declared
 legacy regions may omit the plan; the new V100 campaign/recipe requires it.
+Without a plan every rank starts bound to its GPU's NUMA-node CPUs
+(``python -m tensorfold.cuda.numa_memory``, RANK_NUMA_EXEC).
 Arguments after ``--`` are passed to ``tensorfold serve`` on every rank.
 """
 

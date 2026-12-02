@@ -155,6 +155,9 @@ def bind_process_to_placement(placement, *, proc=Path("/proc")):
             continue  # the thread exited after the listing
 
 
+RANK_NODE_ENV = "TENSORFOLD_RANK_NUMA_NODE"   # set by exec_rank_on_gpu_node: the node this rank was started on
+
+
 def bind_rank_to_gpu_node(tp):
     """Run every host thread of a tensor-parallel rank on its GPU's NUMA node, unless a strict NUMA plan or
     ``exec_rank_on_gpu_node`` (tools/launch_cuda_tp.py) already placed this worker or there is a single rank.
@@ -178,10 +181,6 @@ def bind_rank_to_gpu_node(tp):
     print(f"[tensorfold] rank host threads bound to GPU {placement.pci_bus_id} NUMA node {placement.node} "
           f"({len(placement.cpus)} CPUs)", flush=True)
     return placement
-
-
-
-RANK_NODE_ENV = "TENSORFOLD_RANK_NUMA_NODE"   # set by exec_rank_on_gpu_node: the node this rank was started on
 
 
 def _driver_gpu_uuid():
@@ -216,9 +215,9 @@ def exec_rank_on_gpu_node(command):
         os.environ[RANK_NODE_ENV] = str(placement.node)
         print(f"[tensorfold] rank host threads bound to GPU {placement.pci_bus_id} NUMA node {placement.node} "
               f"({len(placement.cpus)} CPUs) before start", flush=True)
-    sys.stdout.flush()
     sys.stderr.flush()
-    os.execv(command[0], command)
+    os.execvp(command[0], command)      # PATH lookup, as subprocess.Popen and rank_placement's exec do
+
 
 # Thread memory policy syscalls (glibc has no wrappers; libnuma is not required for these two calls).
 _MEMPOLICY_SYSCALLS = {"x86_64": (238, 239), "aarch64": (237, 236)}     # (set_mempolicy, get_mempolicy)
