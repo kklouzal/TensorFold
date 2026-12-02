@@ -8,7 +8,7 @@ import torch
 
 from tensorfold.engine.exact_sampling import Sampling
 
-from .decode import DecodeResult, DepthPolicy, Engine, _sync, absorb, draft
+from .decode import DecodeResult, DepthPolicy, Engine, absorb, draft
 from .forward import commit
 
 
@@ -87,7 +87,7 @@ def auto_decode(e: Engine, drafter, pending: int, count: int, sampling: Sampling
     keeps: list[int] = []
     arms: list[str] = []
     last = {"m": (0, 0), "f": (0, 0)}
-    _sync(w)
+    torch.cuda.synchronize()
     start = time.perf_counter()
     while len(out) < count and not (stop_eos and out[-1] in w.cfg.eos):
         arm = choice.pick() if choice is not None else "m"
@@ -153,9 +153,8 @@ def auto_decode(e: Engine, drafter, pending: int, count: int, sampling: Sampling
         stages["forward"] += t2 - t1
         stages["sample"] += t3 - t2
         stages["commit"] += t4 - t3
-    _sync(w)
+    torch.cuda.synchronize()
     seconds = time.perf_counter() - start
     if drafter is not None and n_f:
         drafter.add_taps(f_taps[:n_f])          # DFlash2's context ends where the committed rows end
-    return DecodeResult(out[:count], seconds, rounds, drafted, accepted, stages, depths, keeps, "".join(arms),
-                        m_rows[:len(m_next)])
+    return DecodeResult(out[:count], seconds, rounds, drafted, accepted, stages, depths, keeps, "".join(arms))

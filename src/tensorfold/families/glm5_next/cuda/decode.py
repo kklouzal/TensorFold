@@ -174,7 +174,7 @@ class Engine:
 
         return self.buf.fnormed[rows]
 
-    def draft_hidden(self, row: int) -> torch.Tensor:
+    def draft_hidden(self) -> torch.Tensor:
         """The MTP head's own output row a chained draft reads (after an MTP step): its shared_head.norm output."""
 
         return self.mbuf.fnormed[0:1]
@@ -204,7 +204,6 @@ def draft(e: Engine, hidden: torch.Tensor, next_tokens: Sequence[int], position:
     st = e.st
     logits = absorb(e, hidden, next_tokens)
     drafts: list[int] = []
-    n = len(next_tokens)
     chain = 1.0
     for j in range(count):
         probs: list[float] = []
@@ -217,7 +216,7 @@ def draft(e: Engine, hidden: torch.Tensor, next_tokens: Sequence[int], position:
             if chain < confidence:            # a further draft could not pass either: skip its MTP step
                 break
         if j + 1 < count:
-            prev = e.draft_hidden(n - 1 if j == 0 else 0)
+            prev = e.draft_hidden()
             logits = e.mtp([d], prev)
             st.set_mtp_len(st.mtp_len + 1)
             st.mtp_drafted += 1
@@ -425,15 +424,6 @@ class DecodeResult:
     depths: list[int] = field(default_factory=list)
     keeps: list[int] = field(default_factory=list)
     arms: str = ""                          # auto_decode: the drafter of each round, "m" (MTP) or "f" (DFlash2)
-    pending: torch.Tensor | None = None     # auto_decode: MTP input rows of committed positions not absorbed yet
-
-    @property
-    def tokens_per_second(self) -> float:
-        return (len(self.tokens) - 1) / self.seconds if self.seconds else 0.0
-
-
-def _sync(w: Weights) -> None:
-    torch.cuda.synchronize()
 
 
 @torch.no_grad()
@@ -444,7 +434,7 @@ def serial_decode(e: Engine, pending: int, count: int, sampling: Sampling | None
     w, st, b = e.w, e.st, e.buf
     out = [pending]
     stages = {"forward": 0.0, "sample": 0.0, "commit": 0.0}
-    _sync(w)
+    torch.cuda.synchronize()
     start = time.perf_counter()
     while len(out) < count and not (stop_eos and out[-1] in w.cfg.eos):
         t0 = time.perf_counter()
@@ -462,7 +452,7 @@ def serial_decode(e: Engine, pending: int, count: int, sampling: Sampling | None
         out.append(tok)
         if on_tokens is not None:
             on_tokens([tok])
-    _sync(w)
+    torch.cuda.synchronize()
     return DecodeResult(out, time.perf_counter() - start, len(out) - 1, stages=stages)
 
 
@@ -495,7 +485,7 @@ def mtp_decode(e: Engine, pending: int, count: int, sampling: Sampling | None, *
     rounds = drafted = accepted = 0
     depths: list[int] = []
     keeps: list[int] = []
-    _sync(w)
+    torch.cuda.synchronize()
     start = time.perf_counter()
     t0 = time.perf_counter()
     depth = min(policy.next(0, 0), count - len(out))
@@ -537,7 +527,7 @@ def mtp_decode(e: Engine, pending: int, count: int, sampling: Sampling | None, *
         drafts = (draft(e, e.main_hidden(slice(0, keep)), sampled[:keep], st.pos + 1, depth, sampling,
                         policy.confidence) if depth > 0 else [])
         stages["draft"] += time.perf_counter() - t4
-    _sync(w)
+    torch.cuda.synchronize()
     return DecodeResult(out[:count], time.perf_counter() - start, rounds, drafted, accepted, stages, depths, keeps)
 
 
@@ -553,7 +543,7 @@ def dflash_decode(e: Engine, drafter, pending: int, count: int, sampling: Sampli
     rounds = drafted = accepted = 0
     depths: list[int] = []
     keeps: list[int] = []
-    _sync(w)
+    torch.cuda.synchronize()
     start = time.perf_counter()
     depth = min(policy.next(0, 0), count - len(out))
     while len(out) < count and not (stop_eos and out[-1] in w.cfg.eos):
@@ -591,5 +581,5 @@ def dflash_decode(e: Engine, drafter, pending: int, count: int, sampling: Sampli
         stages["sample"] += t3 - t2
         stages["commit"] += t4 - t3
         depth = min(policy.next(len(drafts), keep - 1), count - len(out))
-    _sync(w)
+    torch.cuda.synchronize()
     return DecodeResult(out[:count], time.perf_counter() - start, rounds, drafted, accepted, stages, depths, keeps)

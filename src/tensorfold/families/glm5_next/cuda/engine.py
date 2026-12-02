@@ -9,6 +9,7 @@ import struct
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,7 @@ def encode_policy(spec: str) -> list[int]:
             explore, every, margin = (int(parts[1]), int(parts[2]), float(parts[3])) if len(parts) == 4 else (2, 8, 0.03)
             if explore < 1 or every < 0 or not 0 <= margin < 1:
                 raise bad
-            return [4 if len(parts) == 1 else 5, explore, every, int(round(margin * 1e6))]
+            return [4 if len(parts) == 1 else 5, explore, every, round(margin * 1e6)]
         if spec.startswith("f"):
             code = encode_policy(spec[1:])
             return [code[0] + 10] + code[1:] if code[0] else code
@@ -50,13 +51,13 @@ def encode_policy(spec: str) -> list[int]:
             if parts[0] != "a" or len(parts) not in (1, 3):
                 raise bad
             low, high = (float(parts[1]), float(parts[2])) if len(parts) == 3 else (0.8, 0.9)
-            return [2, 3, int(round(low * 1e6)), int(round(high * 1e6))]
+            return [2, 3, round(low * 1e6), round(high * 1e6)]
         if spec.startswith("c"):
             most_text, conf = spec[1:].split(":")
             most = int(most_text)
             if not 0 < most < MAX_ROWS:
                 raise bad
-            return [3, most, int(round(float(conf) * 1e6)), 0]
+            return [3, most, round(float(conf) * 1e6), 0]
         most = int(spec)
     except ValueError:
         raise bad from None
@@ -127,7 +128,9 @@ class GlmEngine:
         self.torch = self.comm = self.w = self.e = self.drafter = None
         self._owns_comm = comm is None
         self._stop_sent = False
-        self.cache, self.live = [], []
+        # kept conversations (decode.Snapshot, least recently used first) and the live caches' ids; states and saved rows stay within cache_bytes
+        self.cache: list = []
+        self.live: list[int] = []
         try:
             self._initialize(model_dir, rank=rank, master=master, port=port, policy=policy, drafter=drafter,
                              context=context, context_explicit=context_explicit, serial_only=serial_only,
@@ -252,9 +255,6 @@ class GlmEngine:
         self.eos = tuple(w.cfg.eos)
         self.model_dir = Path(model_dir)
         self.request = threading.local()    # the calling request's policy and stop-at-EOS (``app.GlmApp``)
-        # kept conversations (decode.Snapshot, least recently used first) and the live caches' ids; states and saved rows stay within cache_bytes
-        self.cache: list = []
-        self.live: list[int] = []
         self.cache_entries = int(os.environ.get("TF_GLM_CACHE_ENTRIES", "8"))
 
     def shutdown(self) -> None:
@@ -316,7 +316,7 @@ class GlmEngine:
             st.set_mtp_len(start)
             st.mtp_drafted = 0
 
-        pieces: dict[str, tuple] = {f"v{r}": (lambda w=tokens(r): e.forward(w), None) for r in range(1, MAX_ROWS + 1)}
+        pieces: dict[str, tuple] = {f"v{r}": (partial(e.forward, tokens(r)), None) for r in range(1, MAX_ROWS + 1)}
         if self.w.mtp is not None:
             pieces["m1"] = (lambda: draft(e, hidden[:1], one, st.pos + 1, 1, None), rewind)
             pieces["m3"] = (lambda: draft(e, hidden[:1], one, st.pos + 1, 3, None), rewind)

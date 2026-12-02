@@ -25,7 +25,6 @@ class Weights:
         index = json.loads(checkpoint_path(model_dir, "model.safetensors.index.json").read_text())["weight_map"]
         if (not isinstance(index, dict) or any(not isinstance(shard, str) or not shard for shard in index.values())):
             raise ValueError("checkpoint weight_map must map tensor names to nonempty relative file names")
-        self.dir = model_dir
         # Resolve unique immutable checkpoint targets once, before lazy MLX loads.
         # Standard HF snapshot links into this model's own blobs remain valid.
         self._paths = {shard: checkpoint_path(model_dir, shard) for shard in dict.fromkeys(index.values())}
@@ -38,7 +37,6 @@ class Weights:
                 self.where[short] = shard
         self.default, stated = quant_formats(json.loads((model_dir / "config.json").read_text()))
         self.overrides = {layouts.canonical(key, mtp_layer) or key: fmt for key, fmt in stated.items()}
-        self._shard: tuple[str, dict[str, mx.array]] | None = None
         self._cache: dict[str, dict[str, mx.array]] = {}
 
     def _short(self, name: str) -> str | None:

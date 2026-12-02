@@ -6,7 +6,8 @@ from typing import Any
 
 import mlx.core as mx
 
-from tensorfold.kernels.glm.flash.v1.fused import SQ_FMA, _kernel, metal
+from tensorfold.kernels.glm.flash.v1.fused import SQ_FMA, _kernel
+from tensorfold.kernels.glm.flash.v1.kernels import metal
 
 # simdgroup (row, head); lane l < D / 4 holds dims 4l..4l+3, as MLX's rms_norm reads a row of D <= 128 (4 a thread)
 _KDA_PRE = r"""

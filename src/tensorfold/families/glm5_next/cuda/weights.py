@@ -39,7 +39,6 @@ class Config:
     qk_dim: int
     v_dim: int
     lin_heads: int
-    lin_dim: int
     conv: int
     lower: float
     experts: int
@@ -91,7 +90,6 @@ class Config:
             heads=int(t["num_attention_heads"]), q_lora=int(t["q_lora_rank"]), kv_lora=int(t["kv_lora_rank"]),
             qk_dim=int(t["qk_nope_head_dim"]) + int(t.get("qk_rope_head_dim", 0)), v_dim=int(t["v_head_dim"]),
             lin_heads=int(lin.get("num_heads", t.get("linear_num_heads", 64))),
-            lin_dim=int(lin.get("head_dim", t.get("linear_head_dim", 128))),
             conv=int(lin.get("short_conv_kernel_size", t.get("linear_conv_kernel_dim", 4))),
             lower=float(lin.get("gate_lower_bound", t.get("linear_lower_bound", -5.0))),
             experts=int(t["n_routed_experts"]), top_k=int(t["num_experts_per_tok"]),

@@ -17,8 +17,8 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.glm5_next.cuda import split  # noqa: E402
+from tensorfold.engine.exact_sampling import Sampling
+from tensorfold.families.glm5_next.cuda import split
 
 D, V, S = 512, 1024, 4
 MOE = 256                 # expert width: each rank's half (128) a whole EXL3 Hadamard block
@@ -374,7 +374,7 @@ def test_prompt_chunks_leave_the_same_state(engine):
     """Any prompt chunking leaves bit-identical states and first tokens; decode windows land within bf16 rounding."""
 
     from tensorfold.families.glm5_next.cuda.decode import Engine, prefill
-    from tensorfold.families.glm5_next.cuda.forward import commit, forward
+    from tensorfold.families.glm5_next.cuda.forward import commit
 
     w = engine.w
     prompt = [int(t) for t in np.random.default_rng(5).integers(0, 1000, size=100)]
@@ -391,7 +391,7 @@ def test_prompt_chunks_leave_the_same_state(engine):
     dec.reset()
     for s0 in range(0, len(prompt), 8):
         chunk = prompt[s0:s0 + 8]
-        last = forward(w, dec.st, dec.buf, chunk)[len(chunk) - 1:len(chunk)].float()
+        last = dec.forward(chunk)[len(chunk) - 1:len(chunk)].float()      # eager: dec has no graphs
         commit(w, dec.st, dec.buf, len(chunk), len(chunk))
     a, b = want[0], dec.st.rec[dec.st.cur[0]]
     assert float((a - b).abs().max()) <= 2e-2 * float(b.abs().max())
@@ -479,8 +479,8 @@ def test_resumed_prompts_equal_fresh_prefills(engine, sampling):
 def test_exl3_checkpoint_drafted_equals_serial(engine_x, sampling):
     """An EXL3 checkpoint through the same engine: every policy's reply equals serial decoding."""
 
-    from tensorfold.families.glm5_next.cuda.engine import EXL3_AUTO, encode_policy
     from tensorfold.cuda.exl3.experts import Exl3RoutedExperts
+    from tensorfold.families.glm5_next.cuda.engine import EXL3_AUTO, encode_policy
 
     assert isinstance(engine_x.w.layers[1].moe.experts, Exl3RoutedExperts)
     assert engine_x.w.layers[1].moe.shared is not None
@@ -489,7 +489,7 @@ def test_exl3_checkpoint_drafted_equals_serial(engine_x, sampling):
     prompt = np.random.default_rng(8).integers(0, 1000, size=45).tolist()
     serial, _ = _generate(engine_x, prompt, sampling, draft=False, tokens=32)
     for policy in (None, "auto:1:1:0", "f3", "fc5:0.3", "2", "c3:0.35", "a:0.6:0.85"):
-        drafted, stats = _generate(engine_x, prompt, sampling, policy=policy, tokens=32)
+        drafted, _ = _generate(engine_x, prompt, sampling, policy=policy, tokens=32)
         assert drafted == serial, policy
 
 
@@ -760,6 +760,7 @@ def test_prompt_cut_keeps_fresh_prefix_bits_and_full_forward(engine_f, point, mo
 @pytest.mark.parametrize("sampling", [None, Sampling(23, 1.0, 20, 0.95)])
 def test_three_resends_preserve_every_kept_glm_state(engine, sampling):
     from prefix_checks import same_tokens
+
     from tensorfold.families.glm5_next.cuda import decode
 
     _forget(engine)
