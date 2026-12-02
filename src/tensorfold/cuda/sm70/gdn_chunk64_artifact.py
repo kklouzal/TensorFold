@@ -209,7 +209,7 @@ def validate(value):
             or hashlib.sha256(json.dumps(ffi["installed_members"], sort_keys=True,
                                         separators=(",", ":")).encode()).hexdigest() != FFI_MEMBERS_SHA256
             or ffi["installed_members"].get("tvm_ffi/lib/libtvm_ffi.so") != FFI_CORE):
-        raise ValueError("G3 owned artifact must retain the exact protected FFI0.1.16")
+        raise ValueError("G3 owned artifact must retain the exact protected FFI 0.1.16")
     env = value["compiler_environment"]
     _fields(env, ("cuda_home", "nvcc_sha256", "headers"))
     if type(env["cuda_home"]) is not str or not Path(env["cuda_home"]).is_absolute():

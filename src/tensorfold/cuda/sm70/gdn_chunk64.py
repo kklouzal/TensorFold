@@ -111,7 +111,7 @@ class Compiler:
         # precede every TileLang import; unknown/unattested builds stay closed.
         if self.owned_artifact is None:
             raise RuntimeError("G3 TileLang requires an explicit owned artifact attestation; "
-                               "unpatched TileLang0.1.10/FFI0.1.16 is not admitted")
+                               "unpatched TileLang 0.1.10/FFI 0.1.16 is not admitted")
         if type(self.owned_artifact) is not OwnedArtifact:
             raise TypeError("G3 requires its closed owned artifact identity")
         headers, cutlass, cccl = self._headers()
