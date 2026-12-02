@@ -48,7 +48,7 @@ def bind_target(config, target, tp):
 
 def selector_lattice(candidate_ids, unary_logits, projected, predecessor, successor, anchors):
     """FP32 transition scores for all candidates; codebooks stay on device."""
-    batch, slots, top = candidate_ids.shape
+    batch, _, top = candidate_ids.shape
     before = torch.cat((anchors[:, None, None].expand(batch, 1, top), candidate_ids[:, :-1]), 1)
     predecessors = predecessor[before].float()
     successors = successor[candidate_ids].float()

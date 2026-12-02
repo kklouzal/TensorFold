@@ -314,8 +314,8 @@ def load(model_dir: str | Path, device: str = "cuda", *, mtp: bool = True, tp: t
             return MoEW(router, CachedExperts(host, expert_cache, layer_id))
         w_, sw_ = full.moe_width, full.shared_width
         # a rank takes its half of every expert's intermediate width: gate/up rows, down input groups
-        gu = lambda t, width: _rows(t, rank * width // world, (rank + 1) * width // world)          # noqa: E731
-        dn = lambda t, width: _groups(t, rank * width // world // 32, (rank + 1) * width // world // 32)  # noqa: E731
+        gu = lambda t, width: _rows(t, rank * width // world, (rank + 1) * width // world)
+        dn = lambda t, width: _groups(t, rank * width // world // 32, (rank + 1) * width // world // 32)
         def table(routed, shared):
             return tuple(torch.cat([r, t[None]]) for r, t in zip(routed, shared))
 

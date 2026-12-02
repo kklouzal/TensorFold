@@ -731,7 +731,7 @@ class Planner:
         if any(lo < 0 or count <= 0 or lo + count > source.shape[-1] for lo, count in segments):
             raise ValueError(f"{name}: invalid GGUF matrix column shard")
         result = MatrixPlan(source, ranges, segments, packed)
-        result.byte_segments  # Establish block-preserving segment geometry before IO/allocation.
+        result.byte_segments  # noqa: B018 - establish block-preserving segment geometry before IO/allocation.
         self.matrices.append(result)
         return result
 
@@ -1264,12 +1264,12 @@ def load_gguf(path, device="cuda", *, tp=None, mtp=False, rope=None, eos_token_i
     elif _position_prepared is not None:
         raise ValueError("prepared GGUF positional vectors lack their resolved profile")
     started = time.monotonic()
-    prototype, planner = model_plan(path, tp, rope=rope, eos_token_ids=eos_token_ids,
-                                    mtp=mtp, draft_vocab=draft_vocab, draft_ids=_draft_ids,
-                                    position_profile=position_profile, mtp_model_dir=mtp_model_dir,
-                                    **({"_pipeline_stage": _pipeline_stage} if _pipeline_stage is not None else {}),
-                                    **({"expert_tensor_parallel_size": expert_tensor_parallel_size}
-                                       if expert_tensor_parallel_size is not None else {}))
+    prototype, _ = model_plan(path, tp, rope=rope, eos_token_ids=eos_token_ids,
+                              mtp=mtp, draft_vocab=draft_vocab, draft_ids=_draft_ids,
+                              position_profile=position_profile, mtp_model_dir=mtp_model_dir,
+                              **({"_pipeline_stage": _pipeline_stage} if _pipeline_stage is not None else {}),
+                              **({"expert_tensor_parallel_size": expert_tensor_parallel_size}
+                                 if expert_tensor_parallel_size is not None else {}))
     # Even the direct legacy loader computes its exact small CPU vector before
     # Reader/device weight retention, rather than discovering range failure at
     # the end of a model import. Selected profiles adopt their prepared bytes.

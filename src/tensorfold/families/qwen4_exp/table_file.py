@@ -37,8 +37,7 @@ class TableFile:
         if self._scope is None:
             if self._stream is not None:
                 raise ValueError("table file slot already used")
-            self._stream = open(self.name, "rb", buffering=0,
-                                opener=lambda name, flags: os.open(name, flags))
+            self._stream = open(self.name, "rb", buffering=0)
             info = os.fstat(self._stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size < self.minimum or (self.maximum is not None and info.st_size > self.maximum):
                 raise ValueError("table input must be a regular file within its declared byte budget")
