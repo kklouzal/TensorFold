@@ -337,31 +337,24 @@ def test_packed_expert_provider_requires_explicit_selection_and_keeps_large_prom
 
     bank = GGUFExperts(None, None, None, (), count=2, width=80, dims=256)
     monkeypatch.setattr(bank, "forward_reference", lambda *a: "reference")
-    monkeypatch.setattr(bank, "forward_packed", lambda *a: "packed")
-    monkeypatch.setattr(bank, "forward_splitk4", lambda *a: "splitk4")
-    monkeypatch.setattr(bank, "forward_blocks", lambda *a: "blocks")
+    monkeypatch.setattr(bank, "forward_blocks2w", lambda *a: "blocks2w")
     assert bank.forward(SimpleNamespace(shape=(1, 256)), None) == "reference"
-    bank.implementation = "packed"
-    assert bank.forward(SimpleNamespace(shape=(32, 256)), None) == "packed"
-    assert bank.forward(SimpleNamespace(shape=(33, 256)), None) == "reference"
-    bank.implementation = "packed_blocks"
-    assert bank.forward(SimpleNamespace(shape=(32, 256)), None) == "blocks"
-    assert bank.forward(SimpleNamespace(shape=(33, 256)), None) == "reference"
-    bank.implementation = "packed_splitk4"
-    assert bank.forward(SimpleNamespace(shape=(32, 256)), None) == "splitk4"
+    bank.implementation = "packed_blocks2w"
+    assert bank.forward(SimpleNamespace(shape=(32, 256)), None) == "blocks2w"
     assert bank.forward(SimpleNamespace(shape=(33, 256)), None) == "reference"
     monkeypatch.setattr(bank, "forward_exact", lambda *a: "exact")
     bank.implementation = "packed_exact"
     for rows in (1, 18, 19, 24, 32):
         assert bank.forward(SimpleNamespace(shape=(rows, 256)), None) == "exact"
     assert bank.forward(SimpleNamespace(shape=(33, 256)), None) == "reference"
-    bank.implementation = "unqualified"
-    with pytest.raises(ValueError, match="implementation"):
-        bank.forward(SimpleNamespace(shape=(1, 256)), None)
+    for retired in ("unqualified", "packed", "packed_splitk4", "packed_blocks"):
+        bank.implementation = retired
+        with pytest.raises(ValueError, match="implementation"):
+            bank.forward(SimpleNamespace(shape=(1, 256)), None)
 
 
 @pytest.mark.torch
-@pytest.mark.parametrize("implementation", ["reference", "packed", "packed_splitk4", "packed_blocks", "packed_exact"])
+@pytest.mark.parametrize("implementation", ["reference", "packed_blocks2w", "packed_exact"])
 @pytest.mark.parametrize("rows", [1, 18, 19, 24, 32, 33, 2048])
 def test_prompt_phase_keeps_one_reference_provider_for_short_cache_tails_and_large_chunks(
     monkeypatch, implementation, rows,

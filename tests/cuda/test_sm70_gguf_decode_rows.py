@@ -38,16 +38,13 @@ def bank_fixture(kind, *, dims=256, width=80, count=2, up_kind=None, down_kind=N
 
 
 @pytest.mark.parametrize("kind", [0, 1, 30, 8, 7, 12, 13, 20])
-@pytest.mark.parametrize(
-    "implementation,method", [("packed", "forward_packed"), ("packed_blocks2w", "forward_blocks2w")]
-)
-def test_r19_r24_r32_all_formats_and_both_outputs_match_native_serial_rows(kind, implementation, method):
+def test_r19_r24_r32_all_formats_and_both_outputs_match_native_serial_rows(kind):
     bank = bank_fixture(kind)
-    bank.implementation = implementation
+    bank.implementation = "packed_blocks2w"
     torch.manual_seed(5745)
     xx = (torch.randn(32, 256, device="cuda") * 0.1).half()
     picks = torch.arange(32 * 11, device="cuda").reshape(32, 11).remainder(3).long().contiguous()
-    one = getattr(bank, method)
+    one = bank.forward_blocks2w
     for rows in (19, 24, 32):
         for dtype in (torch.float16, torch.float32):
             expected = torch.cat([one(xx[r : r + 1], picks[r : r + 1]).to(dtype) for r in range(rows)])
@@ -90,10 +87,9 @@ def test_larger_decode_capture_replays_global_slot_maps_and_preserves_output_sen
     assert storage[0] == storage[-1] == -97
 
 
-@pytest.mark.parametrize("implementation", ["packed", "packed_blocks2w"])
-def test_r32_output_shape_alias_and_pair_budget_checks_happen_before_launch(implementation):
+def test_r32_output_shape_alias_and_pair_budget_checks_happen_before_launch():
     bank = bank_fixture(12, down_kind=7)
-    bank.implementation = implementation
+    bank.implementation = "packed_blocks2w"
     x = torch.randn(32, 256, device="cuda", dtype=torch.float16)
     picks = torch.zeros((32, 11), device="cuda", dtype=torch.int64)
     with pytest.raises(RuntimeError, match="rows,slots,hidden"):

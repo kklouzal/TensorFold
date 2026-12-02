@@ -60,26 +60,18 @@ def decode(packed, ggml_type, columns, *, column_offset=0, dtype=torch.float16, 
                               ids is not None, dtype == torch.float32)
 
 
-def experts(x, picks, gate, up, down, shared, out, *, split_k=1, blockwise=False, projection_warps=1):
-    """Small-row packed expert provider; coefficients and SwiGLU round to FP16.
+def experts_blocks2w(x, picks, gate, up, down, shared, out):
+    """Small-row packed expert provider for any geometry; coefficients and SwiGLU round to FP16.
 
-    FP32 dot reductions have a fixed warp order independent of the batch shape.
-    This provider requires separate model-quality qualification against the
-    reference cuBLAS route before its execution identity can be selected.
+    Gate/up are the two-warp projections ``experts_exact`` and the owned
+    candidate also run; the down projection is the generic eight-lane
+    reduction, so its bytes differ from the original BMM. Never selected by a
+    profile; it is the arithmetic control for the owned candidate's generic
+    hidden-size path.
     """
-    if split_k not in (1, 4):
-        raise ValueError("packed expert K split must be1 or4")
-    if blockwise and split_k != 1:
-        raise ValueError("blockwise packed experts retain the unsplit v1 reduction")
-    if projection_warps not in (1, 2) or projection_warps == 2 and not blockwise:
-        raise ValueError("two projection warps require the unsplit blockwise expert provider")
-    module = extension()
-    method = (module.experts_blocks2w if projection_warps == 2 else module.experts_blocks if blockwise
-              else module.experts if split_k == 1 else module.experts_splitk4)
-    method(x, picks, gate.data, gate.ggml_type, gate.column_offset,
-           up.data, up.ggml_type, up.column_offset,
-           down.data, down.ggml_type, down.column_offset,
-           *(part.weight for part in shared), out)
+    extension().experts_blocks2w(x, picks, gate.data, gate.ggml_type, gate.column_offset,
+        up.data, up.ggml_type, up.column_offset, down.data, down.ggml_type, down.column_offset,
+        *(part.weight for part in shared), out)
     return out
 
 
@@ -93,7 +85,7 @@ def experts_exact(x, picks, gate, up, down, shared, out):
     """Original BMM arithmetic for the qualified D2560/K80 or K160 packed target route.
 
     The owning family evaluates its shared expert with the original Dense
-    projections. Old packed operator entrypoints remain independent controls.
+    projections.
     """
     extension().experts_exact(x, picks, gate.data, gate.ggml_type, gate.column_offset,
         up.data, up.ggml_type, up.column_offset, down.data, down.ggml_type, down.column_offset,
@@ -104,12 +96,6 @@ def experts_exact(x, picks, gate, up, down, shared, out):
 def concat32(x, weights, out):
     """Share staging while retaining each original fixed-M32 ATen product."""
     extension().concat32(x, tuple(weights), out)
-    return out
-
-
-def dense_wmma(x, weight, out):
-    """Optional fixed-partition Volta WMMA provider; separate math qualification required."""
-    extension().dense_wmma(x, weight, out)
     return out
 
 
