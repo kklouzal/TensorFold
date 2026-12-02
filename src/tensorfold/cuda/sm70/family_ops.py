@@ -474,7 +474,7 @@ def attn_prep(p, pos0, q_scale, k_scale, i_scale, inv_freq, q, kc, vc, iq, ikc, 
         else:
             target.index_copy_(0, positions, value)
 
-    options = dict(rope=rope, delta=delta, length=length, sections=sections, scale=rope_scale)
+    options = {"rope": rope, "delta": delta, "length": length, "sections": sections, "scale": rope_scale}
     prepared_q = _guard(rotary(normalize(queries, q_scale), inv_freq, positions, **options), status, 1, layer, valid_rows)
     if kf:
         _rotor_rotate(prepared_q, q[:rows], codec=kf, status=status, error=1, layer=layer, valid_rows=valid_rows)

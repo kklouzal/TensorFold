@@ -19,8 +19,6 @@ import torch
 # 1/5/16/32 rows and 39.2/46.0/53.8/69.6 vs 77.4/77.4/78.0/77.8 at 33/40/48/64 rows (error vs FP64 equal to the
 # reference's at every row count); width 128 8.7/14.3/31.5/56.5 vs 43.7/39.9/38.5/39.1 at 1/5/16/32 rows.
 MAX_ROWS = 64
-
-
 CUDA_FLAGS = ("-O3", "--fmad=false")
 
 
@@ -37,7 +35,7 @@ def extension():
     digest = hashlib.sha256(prepared.__name__.encode() + repr(CUDA_FLAGS).encode())
     update_source_digest(digest, [*sources, header])
     staged = stage_sources(sources, headers=[header])
-    return build.load("tf_sm70_shared_ffn_" + digest.hexdigest()[:20], [str(p) for p in staged], need=(7, 0),
+    return build.load("tf_sm70_shared_ffn_" + digest.hexdigest()[:20], staged, need=(7, 0),
                       extra_cuda_cflags=list(CUDA_FLAGS), extra_cflags=["-O3"])
 
 
