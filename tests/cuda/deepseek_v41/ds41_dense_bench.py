@@ -17,6 +17,7 @@ import numpy as np
 import torch
 
 from tensorfold.cuda.sm70 import ds41_dense as dense
+from tensorfold.families.deepseek_v4.cuda.staging import Staging
 from tensorfold.families.deepseek_v4.cuda.weights import TP, Loader, Shards
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -116,7 +117,7 @@ def main(out_path):
     config = json.loads(MODEL.read_text())
     shards = Shards(Path(config["gguf_file"]), Path(config["engram_file"]))
     device = torch.device("cuda")
-    loader = Loader(shards, RANK, device)
+    loader = Loader(shards, RANK, device, Staging())
     scratch = dense.Scratch(device)
     report = {"rank": RANK, "layers_cycled": LAYERS, "device": torch.cuda.get_device_name(), "ops": {}}
     torch.manual_seed(0)
