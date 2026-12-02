@@ -61,6 +61,21 @@ def token_ids(value: Any, vocab: int | None, field: str = "tokens") -> list[int]
     return list(value)
 
 
+def _chat_ids(app: Any, messages: list[dict[str, Any]], tools: Any, fields: dict[str, Any], *,
+              generation: bool = True) -> list[int]:
+    """The Mac's prompt ids for normalized ``messages``, as ``ChatApp.chat`` renders them (image prompts through
+    generation's preparation)."""
+
+    thinking = fields.get("enable_thinking", app.enable_thinking)
+    if has_images(messages):
+        return prepare_prompt(app, messages, tools, thinking, None, fields).tokens
+    with app.tokenizer_lock:
+        return render_prompt_ids(app.tokenizer, messages, tools=tools, enable_thinking=thinking,
+                                 reasoning_effort=app.effort_for(fields.get("reasoning_effort")),
+                                 add_generation_prompt=generation, late_system=app.late_system,
+                                 renderer=getattr(app, "_prompt_renderer", None))
+
+
 def count_chat(app: Any, chat: dict[str, Any]) -> int:
     """A chat request's prompt tokens, rendered as generation renders them (the same tokenizer, template, tools,
     thinking controls and image expansion), without running generation: CUDA's own preparation, or the Mac's. A
@@ -81,24 +96,14 @@ def count_chat(app: Any, chat: dict[str, Any]) -> int:
             rollback(prepared, primary, retire)
         retire()
         return count
-    from tensorfold.server.request_options import heard_effort
-
     fields = thinking_fields(chat, app.effort_levels)
-    thinking = fields.get("enable_thinking", app.enable_thinking)
     try:
         tools = active_tool_specs(chat.get("tools"), chat.get("tool_choice"))
     except ValueError as exc:
         raise RequestError(str(exc)) from None
     msgs = normalize_messages(chat["messages"], allow_images=getattr(app, "vision", None) is not None,
                               allow_audio=audio_capable(app))
-    if has_images(msgs):                          # as /tokenize and generation prepare an image prompt
-        count = len(prepare_prompt(app, msgs, tools, thinking, None, fields).tokens)
-    else:
-        effort = heard_effort(fields.get("reasoning_effort"), app.reasoning_effort, app.effort_levels)
-        with app.tokenizer_lock:
-            count = len(render_prompt_ids(app.tokenizer, msgs, tools=tools, enable_thinking=thinking,
-                                          reasoning_effort=effort, late_system=app.late_system,
-                                          renderer=getattr(app, "_prompt_renderer", None)))
+    count = len(_chat_ids(app, msgs, tools, fields))
     window = int(getattr(app, "context_window", 0) or 0)
     if window and count >= window:
         raise ContextLengthError(f"{CONTEXT_LIMIT} {window} tokens, but the rendered prompt has {count} tokens and "
@@ -122,18 +127,9 @@ def tokenize(app: Any, body: Any) -> dict[str, Any]:
         except ValueError as exc:
             raise RequestError(str(exc)) from None
         fields = thinking_fields(body, getattr(app, "effort_levels", frozenset()))
-        requested = fields.get("enable_thinking")
-        thinking = app.enable_thinking if requested is None else bool(requested)
-        if has_images(messages):
-            if not generation:
-                raise RequestError("add_generation_prompt false is not supported with images")
-            ids = prepare_prompt(app, messages, tools, thinking, None, fields).tokens
-        else:
-            with app.tokenizer_lock:
-                ids = render_prompt_ids(app.tokenizer, messages, tools=tools, enable_thinking=thinking,
-                                        reasoning_effort=app.effort_for(fields.get("reasoning_effort")),
-                                        add_generation_prompt=generation, late_system=app.late_system,
-                                        renderer=getattr(app, "_prompt_renderer", None))
+        if not generation and has_images(messages):
+            raise RequestError("add_generation_prompt false is not supported with images")
+        ids = _chat_ids(app, messages, tools, fields, generation=generation)
     else:
         text = body.get("prompt")
         if not isinstance(text, str):

@@ -62,8 +62,7 @@ def snapshot(app: Any, *, server: Any = None,
     sched = getattr(engine, "scheduler", None) if engine is not None else None     # a CUDA concurrent engine's
     decoder = getattr(sched, "decoder", None) if sched is not None else None
     usage = decoder.usage() if callable(getattr(decoder, "usage", None)) else None
-    mac = getattr(app, "scheduler", None)
-    mac = mac if mac is not None and hasattr(mac, "active") and hasattr(mac, "waiting") else None
+    mac = metrics.mac_scheduler(app)
     running, waiting = metrics.requests_now(app)
     if decoder is not None:
         streams = list(getattr(decoder, "streams", {}).values())
@@ -174,8 +173,7 @@ def _fixed(app: Any) -> dict[str, Any]:
 
 def _describe(app: Any) -> dict[str, Any]:
     engine = getattr(app, "engine", None)
-    mac = getattr(app, "scheduler", None)
-    mac = mac if mac is not None and hasattr(mac, "active") and hasattr(mac, "waiting") else None
+    mac = metrics.mac_scheduler(app)
     cuda = engine is not None and mac is None
     sched = getattr(engine, "scheduler", None) if cuda else None
     decoder = getattr(sched, "decoder", None) if sched is not None else None

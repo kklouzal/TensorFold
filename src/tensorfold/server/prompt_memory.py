@@ -175,6 +175,14 @@ class PromptMemory:
     def _used(self) -> int:
         return int(self.runtime.get_active_memory() + self.runtime.get_cache_memory())
 
+    def freeable(self, keep: Any = None) -> int:
+        """What reclaiming could release: MLX's freed buffers and every retained prefix but ``keep``."""
+
+        store = self.store
+        stored = 0 if store is None else store.nbytes - (0 if keep is None else
+                                                         sum(e.nbytes for e in store._entries if e is keep))
+        return int(self.runtime.get_cache_memory()) + stored
+
     def held(self) -> int:
         """MLX memory no admission can take back: live buffers less retained prefixes (freed buffers count as free)."""
 
@@ -303,8 +311,7 @@ class PromptMemory:
             saved = self.prompt, self.reply, self.current
             self.prompt, self.reply, self.current = int(prompt), int(reply), None  # beside every open prompt
             try:
-                freeable = int(self.runtime.get_cache_memory()) + (self.store.nbytes if self.store is not None else 0)
-                return self.projected(self.prompt) - freeable <= self.budget
+                return self.projected(self.prompt) - self.freeable() <= self.budget
             finally:
                 self.prompt, self.reply, self.current = saved
 
@@ -537,10 +544,8 @@ class PromptMemory:
     def _extra_fits_after_reclaim(self, size: int, *, current_cache: Any = None, keep: Any = None) -> bool:
         """Do not evict prefixes for a copy or a prompt that still cannot fit with every reclaimable buffer gone."""
 
-        store = self.store
-        stored = 0 if store is None else store.nbytes - sum(e.nbytes for e in store._entries if e is keep)
-        freeable = int(self.runtime.get_cache_memory()) + stored
-        return self.projected(self.prompt, current_cache=current_cache, extra_bytes=size) - freeable <= self.budget
+        return (self.projected(self.prompt, current_cache=current_cache, extra_bytes=size) - self.freeable(keep)
+                <= self.budget)
 
     def _make_room(self, size: int, current_cache: Any = None, *, keep: Any = None) -> bool:
         """Reclaim for ``size`` more bytes, first checking at every step that what is left to free could make room."""

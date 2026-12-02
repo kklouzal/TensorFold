@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import gc
 import threading
-from types import SimpleNamespace
 from typing import Any
 
 from tensorfold.engine.memory import Admission, StreamMemory
@@ -26,11 +25,13 @@ class Held:
 
     def __init__(self, used: int, cache: int = 0, store: Any = None) -> None:
         self.base, self.cache, self.store = used, cache, store
-        self.runtime = SimpleNamespace(get_cache_memory=lambda: self.cache)
         self._memory_lock = threading.RLock()
 
     def _used(self) -> int:
         return self.base + self.cache + (self.store.nbytes if self.store is not None else 0)
+
+    def freeable(self) -> int:
+        return self.cache + (self.store.nbytes if self.store is not None else 0)
 
     def _reclaim(self) -> bool:
         if self.cache:

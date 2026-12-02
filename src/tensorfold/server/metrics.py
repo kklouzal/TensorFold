@@ -519,11 +519,18 @@ def _histogram(lines: list[str], name: str, help_text: str, hist: Histogram) -> 
     lines.append(f"{full}_count {hist.n}")
 
 
+def mac_scheduler(app: Any) -> Any:
+    """The Mac server's scheduler (it counts ``active`` and ``waiting`` jobs), or None on CUDA."""
+
+    scheduler = getattr(app, "scheduler", None)
+    return scheduler if scheduler is not None and hasattr(scheduler, "active") and hasattr(scheduler, "waiting") else None
+
+
 def requests_now(app: Any) -> tuple[int, int]:
     """(running, waiting). Prefilling Mac prompts are running and not yet in the active set."""
 
-    scheduler = getattr(app, "scheduler", None)
-    if scheduler is not None and hasattr(scheduler, "active") and hasattr(scheduler, "waiting"):
+    scheduler = mac_scheduler(app)
+    if scheduler is not None:
         filling = len(getattr(scheduler, "filling", None) or ())
         return int(scheduler.active) + filling, int(scheduler.waiting)
     engine = getattr(app, "engine", None)
@@ -551,8 +558,8 @@ def requests_now(app: Any) -> tuple[int, int]:
 def _disconnects(app: Any, reading: Metrics) -> int | None:
     """Requests whose client left: the Mac scheduler's own count, else (CUDA) the requests that ended in ``abort``."""
 
-    scheduler = getattr(app, "scheduler", None)
-    if scheduler is not None and hasattr(scheduler, "active") and hasattr(scheduler, "waiting"):
+    scheduler = mac_scheduler(app)
+    if scheduler is not None:
         return _count(scheduler, "cancelled")
     return reading.outcomes["abort"] if getattr(app, "engine", None) is not None else None
 
@@ -560,8 +567,8 @@ def _disconnects(app: Any, reading: Metrics) -> int | None:
 def preemptions(app: Any) -> int | None:
     """Background requests that gave their lane up, where the server counts them (Mac jobs, CUDA lane yields)."""
 
-    scheduler = getattr(app, "scheduler", None)
-    if scheduler is not None and hasattr(scheduler, "active") and hasattr(scheduler, "waiting"):
+    scheduler = mac_scheduler(app)
+    if scheduler is not None:
         return _count(scheduler, "preemptions")
     engine = getattr(app, "engine", None)
     sched = getattr(engine, "scheduler", None) if engine is not None else None

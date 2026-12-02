@@ -23,7 +23,7 @@ from tensorfold.server.stats import token_sha
 from tensorfold.server.request_options import RequestOptions, thinking_budget
 from tensorfold.server.http import served_model_ids
 from tensorfold.server import metrics
-from tensorfold.server.scheduler import ChatJob, Scheduler
+from tensorfold.server.scheduler import ChatJob, Scheduler, shared_prefix_cuts
 from tensorfold.server.stopping import StopPolicy, matched_stop
 from tensorfold.server.thinking_notes import unanswered
 from tensorfold.vision.images import DEFAULT_LIMITS, ImageLimits
@@ -520,10 +520,7 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
                 max_tokens=limit,
                 temperature=float(temperature),
                 history_len=history_len,
-                # Snapshot before the system block ends to retain reusable prefixes when session-specific tails differ.
-                shared_prefix_lens=tuple(n for n in (system_len - 2048, system_len - 512, system_len) if n >= 512)
-                if system_len
-                else (),
+                shared_prefix_lens=shared_prefix_cuts(system_len),
                 sampling=spec,
                 background=background,
                 drafts=drafts,
