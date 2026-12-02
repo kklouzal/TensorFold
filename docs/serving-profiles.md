@@ -29,7 +29,7 @@ Operators control the local directory and checkpoint files. The HTTP body
 cannot provide arbitrary constructor options, remote repositories or downloads.
 `profile_manifest` remains the distinct execution-proof registration API.
 
-A profile is a `tensorfold.serving-profile`, version1 JSON object with exactly
+A profile is a `tensorfold.serving-profile`, version 1 JSON object with exactly
 `schema`, `version`, `id`, `model_dir`, `options`, `api` and `artifacts`.
 `options` uses supported `FlashNextEngine._initialize` arguments, requires an
 explicit `max_len` prompt-plus-reply context, and can select `kv_dtype`, ordered

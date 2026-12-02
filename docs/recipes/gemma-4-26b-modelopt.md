@@ -339,7 +339,7 @@ Gemma 4 native CT NVFP4 and ModelOpt MoE CUDA serving accepts
 `--prepare-global-prompt`, default off. It forwards the existing admitted shared
 BF16 full-attention prompt K/V scratch path; affine and dense Gemma are
 unsupported. Workspace scales with the admitted context, not layers. The
-accepted AEON131072/Delta4R16/FP8-DFlash-D4 GB10 profile uses one512 MiB pair and
+accepted AEON131072/Delta4R16/FP8-DFlash-D4 GB10 profile uses one 512 MiB pair and
 retains unchanged target arithmetic; its prefill/retained-memory tradeoff was
 accepted separately. Other context/model shapes must use their actual header
 admission. This option is independent of ModelOpt's `--lossless-head` and does
@@ -347,13 +347,13 @@ not turn on other experimental graph/cache/precision choices. The accepted AEON 
 ordinary native CLI with both `--prepare-global-prompt --delta4-head`, on source
 `7ac9307b…`/image `58a280bb…`, container `ffd9c363`. Existing model/drafter,
 131072 context, thinking, vision and Google template/settings are preserved;
-old `d1436c99` remains rollback. Source441 and installed115/777-source checks,
-all14 directed production checks and16 individual API/cache/media functional
+old `d1436c99` remains rollback. Source441 and installed 115/777-source checks,
+all 14 directed production checks and 16 individual API/cache/media functional
 checks passed. The known seventeenth short-SSE cancellation-counter test failed
 again, leaving aggregatefalse/exit1; no blanket API or new strong HTTP
 cancellation qualification is claimed. See the [exact deployment scope and
 planner estimates](../gemma4-cuda-validation.md#shared-global-prompt-scratch-cli).
-The512 MiB pair is inferred from source/CLI/context/NativeReady, not an HTTP
+The 512 MiB pair is inferred from source/CLI/context/NativeReady, not an HTTP
 physical-VRAM measurement. This documents an accepted prefill/retained-memory
 tradeoff, not a new P3 result. The CLI/image artifacts predate this docs-only
 status refresh. Other launches remain default off.
@@ -366,18 +366,18 @@ The flag defaults off; it changes only the private proposal head. Keep the
 selected model/drafter revisions, context, BF16 KV, vision/thinking/template,
 Shared512 and Delta4/R16 settings unchanged when reproducing the accepted GB10
 D4 policy. It does not activate clipping, A8 or proposal graphs. The user
-explicitly accepted the mixed measured trade, including the2.146% cached T1
+explicitly accepted the mixed measured trade, including the 2.146% cached T1
 code loss; it is not a universal speed claim. The new public frontend's
 installed build/readback is complete: production `4b15d567`, image `2dff55cd`,
 source `723221fd`, config `d95ecbff`, NativeReady/math4/14 directed checks.
 The pointer selects `deploy-w4a16-head-cli-20261104-v1`; prior Shared/FP8
 `ffd9c363` is stopped and retained as rollback with speech/settings preserved.
-Source441-existing+31-new and installed462/exact777 checks passed. The later
-full API suite passed16 checks and failed its cancellation-counter assertion;
+Source441-existing+31-new and installed 462/exact777 checks passed. The later
+full API suite passed 16 checks and failed its cancellation-counter assertion;
 aggregatefalse/exit1 are retained. Its256-token stream had already completed
 before the client stopped parsing. A separate observed-active witness passed
-with reasoning-visible progress6/4096, running health, counter0→1 plus idle,
-and consumed recovery4. The earlier idle refusal and original failed aggregate
+with reasoning-visible progress 6/4096, running health, counter 0→1 plus idle,
+and consumed recovery 4. The earlier idle refusal and original failed aggregate
 remain preserved; no blanket API or physical GPU-retirement claim follows. Planner
 estimates are not physical RAM; see the [validation scope](../gemma4-cuda-validation.md#w4a16-private-head-cli).
 
@@ -387,7 +387,7 @@ estimates are not physical RAM; see the [validation scope](../gemma4-cuda-valida
 For the accepted AEON/zlab Shared512/Delta4R16/N64/W4D4 deployment, add
 `--clip-sampled-verification` alongside the existing
 `--dflash-head-w4a16 --drafter-bits 8 --prepare-global-prompt --delta4-head`
-options. Keep models/revisions, context131072, BF16 KV, DF8/D4, vision,
+options. Keep models/revisions, context 131072, BF16 KV, DF8/D4, vision,
 thinking/template, target graphs and port unchanged. This independent flag is
 default off, requires Gemma4 non-dense CUDA with enabled DFlash, and does not
 enable A8/proposal graphs/trig/persistent caching. It retains the full proposal
@@ -395,7 +395,7 @@ packet while limiting target verification to remaining output room.
 
 The owner accepted the specific source723/2dff GB10 trade: cold sampled prose
 and short decode+1.063165%/+1.151823%, versus cached sampled code/short
--0.052156%/-0.172528%, additional194560 Torch allocated bytes and mixed
+-0.052156%/-0.172528%, additional 194560 Torch allocated bytes and mixed
 startup; cold prose full-request/prefill durations worsen0.188945%/0.305197%.
 This is not all-region superiority or a memory saving. See the [evidence and
 pending bridge qualification](../gemma4-cuda-validation.md#sampled-verification-clipping-accepted-trade).

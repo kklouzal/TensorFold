@@ -1,7 +1,7 @@
 # Managed CUDA foundation
 
 The Docker build requires an immutable official NGC CUDA development base and
-the selected genuine official nightly wheels. The selected base is CUDA13.4.3
+the selected genuine official nightly wheels. The selected base is CUDA 13.4.3
 cuDNN development. ARM64 selects Torch 2.17.0.dev20261201, TorchVision
 0.30.0.dev20261201 and Triton 3.9.0+gitb7ddcf86 (the 2026-11-27 republished wheel;
 see the [2026-12-01 ARM64 refresh](foundation-refresh-20261201.md)); AMD64 still
@@ -11,7 +11,7 @@ architecture-specific whole-wheel hashes and explicit resolver metadata. The
 ARM64 resolver, build and qualification status; the ARM64 re-lock's status is in
 its own record. Earlier native ARM/model results retain their
 recorded inputs and do not qualify this refreshed foundation.
-The declared native additions select cuSPARSELt0.10.0.12-1 and NVSHMEM3.8.0-1
+The declared native additions select cuSPARSELt 0.10.0.12-1 and NVSHMEM 3.8.0-1
 as latest compatible candidates outside the original base package inventory.
 Their documented/source ABI admission and the upstream Python distribution
 metadata remain separate from actual native/provider/model qualification.
@@ -46,7 +46,7 @@ official wheel identities, owned source builds and the two required native
 runtime addons. The existing `platform_pins.py` mapping selects its companion
 locks, constraints and manifest.
 
-Run the following from the repository root in Bash with Git, Python3.11+, curl,
+Run the following from the repository root in Bash with Git, Python 3.11+, curl,
 GNU coreutils and Docker Buildx available. Choose `amd64` for a native AMD64
 builder or `arm64` for a native ARM64 builder. A client can use a remote native
 builder; the platform flag alone does not establish native hardware execution.

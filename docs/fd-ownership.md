@@ -57,5 +57,5 @@ Startup supplier checks bind `_ownership_version == 2`,
 `_limited_api == 0x030F0000`, and `_source_sha256` to the installed maintained C
 source. They also verify the binary's wheel `RECORD` hash, installed path,
 platform/ABI tag and approved source manifest. These metadata describe build
-inputs and do not authenticate an untrusted binary. Protocol1 constructor
+inputs and do not authenticate an untrusted binary. Protocol 1 constructor
 acquisition was task-scoped and has no retained compatibility path.

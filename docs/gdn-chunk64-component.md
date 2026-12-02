@@ -13,7 +13,7 @@ continuation and alias-refusal controls; value equality alone misses signed
 zero changes. Nonzero-state cases include negative zero as an adverse input.
 The serial oracle consumes the saved pre-launch initial bank. Observed
 preservation failures remain sticky through later alias-refusal checks.
-The selected TileLang0.1.10 compile API receives the explicit target dictionary
+The selected TileLang 0.1.10 compile API receives the explicit target dictionary
 `{'kind': 'cuda', 'arch': 'sm_70'}`. The legacy target string was rejected at the
 first native preparation before GDN compilation; that failure is retained.
 The corrected Source36 run completed the 18 main native cases and both split
@@ -25,7 +25,7 @@ Its nondefault-stream diagnostic stopped before profiling because the symbol
 parser counted one forward declaration and definition twice. The corrected
 parser requires one unique entry; the actual stream proof remains a native gate.
 
-The helper defaults to `--phase full`, retaining all18 main cases and both
+The helper defaults to `--phase full`, retaining all 18 main cases and both
 continuations before the stream diagnostic. `--phase nondefault-stream` runs
 the same stream diagnostic alone and emits `phase: nondefault-stream`,
 `main_numerical_cases: unrun` and an empty `results` list. It claims no main
@@ -46,7 +46,7 @@ triangular solve and chunk state/output updates through Volta-oriented GEMMs.
 It differs from the existing scalar recurrence: FP16 q/k/v/A and shared state,
 FP32 accumulation/final state, exp2 fast math and block reassociation are a new
 numerical mode. No bit identity, tolerance, quality equivalence or speedup is
-claimed. Only the upstream `T.gemm_v1` spelling becomes pinned TileLang0.1.10
+claimed. Only the upstream `T.gemm_v1` spelling becomes pinned TileLang 0.1.10
 `T.gemm`; the upstream initializer makes this same alias globally. The owned
 module avoids changing the installed language module. The imported MIT source
 and exact original/adapted version/extraction identities are
@@ -63,16 +63,16 @@ allocation or mutation. Graph capture is refused by this first component;
 no unverified replay/version-counter guarantee is implied.
 
 `prepare(rows, device, workspace_budget_bytes=..., compiler=Compiler(...))`
-is cold, outside capture. It requires the protected CUDA12.9 nvcc path/hash,
+is cold, outside capture. It requires the protected CUDA 12.9 nvcc path/hash,
 preconfigured CUDA_HOME/PATH and TL_CUTLASS_PATH selecting the protected
-CUTLASS4.8.1 include root, an explicitly attested owned TileLang artifact,
-verified protected FFI0.1.16 and
-preserved Triton3.2.0.
+CUTLASS 4.8.1 include root, an explicitly attested owned TileLang artifact,
+verified protected FFI 0.1.16 and
+preserved Triton 3.2.0.
 It records and checks installed TileLang base requirements without installing
 anything. It does not import vLLM/FlashQLA, change global compiler callbacks,
 patch installed libraries or select pip CUDA headers. The selected foundation header manifest is verified. Public
 `get_tir`/`tilelang.compile` explicitly select SM70 and the TVM-FFI backend;
-its NVCC callback takes the selected CCCL3.5 include before implicit toolkit
+its NVCC callback takes the selected CCCL 3.5 include before implicit toolkit
 headers. This supported configuration changes no callbacks. Actual compilation
 and generated-header evidence remain admission gates. Run this optional compiler in a dedicated component process, never the
 live server. Do not install the upstream full requirements stack.
@@ -107,7 +107,7 @@ outputs/final states with an independent CPU float64 serial delta rule at
 rows1/63/64/65/128/129, zero and nonzero initial states, and raw gates whose exp
 underflows. It checks immutable initial-bank ownership, alias refusal,
 finite/full outputs and exact zero known answers. The nonzero-initial controls
-retain separate-bank continuations at128=65+63 and129=65+64. Numerical errors are
+retain separate-bank continuations at 128=65+63 and 129=65+64. Numerical errors are
 reported without an invented tolerance; a zero process exit does not qualify
 the numerical mode. Use only a coordinator-granted GPU/resource lease and keep
 all failures. Compiler failure produces a structured failure report.
@@ -129,7 +129,7 @@ whole-model TPS observation qualifies this component.
   scalar/native recurrence remains the admissible serving baseline.
 - Candidate: exact source-scoped original chunk64 algorithm, new numerical
   trial. Status: source implemented; unproven, not adopted.
-- Hard invariants: protected CUDA12.9/Triton3.2; distinct FP32 VLK initial/final;
+- Hard invariants: protected CUDA 12.9/Triton3.2; distinct FP32 VLK initial/final;
   no committed-bank mutation, no hidden cuts/conv publication, no log(exp),
   fixed workspace credit, single-owner/thread/stream lifetime.
 - Decisive integration blockers: guarded raw-gate/normalization frontend,
@@ -138,8 +138,8 @@ whole-model TPS observation qualifies this component.
 - Verification schedule: implementation precedes tests. Source23 paired
   measured windows prohibit heavyweight CPU compilation/tests; coordinator
   leases and Root GPU authorization are required before those actions.
-  Focused CPU checks passed14 tests in2.42s using image2cad with the isolated
-  source overlay,4CPU/8GiB/node1/runc/NVIDIAvoid/netnone. Ruff for all four
+  Focused CPU checks passed 14 tests in 2.42s using image2cad with the isolated
+  source overlay, 4CPU/8GiB/node1/runc/NVIDIAvoid/netnone. Ruff for all four
   affected Python files, AST and diff checks pass. These are cold boundary and
   independent-reference checks. D13 source review cleared the standalone
   unqualified checkpoint, including resolved failure-evidence and pinned-API
@@ -148,17 +148,17 @@ whole-model TPS observation qualifies this component.
 - Finite stop: component source plus focused resource/state/numerical evidence;
   no full engine hook, no automatic dependency changes, no serving adoption.
 
-The exact optional TileLang0.1.10 CPython Linux x86_64 wheel inspected for this
+The exact optional TileLang 0.1.10 CPython Linux x86_64 wheel inspected for this
 boundary has published SHA256
 `85180d1a96defeecdf52d5d075a31c3fc551d8485981e6b636762a9cd7eb02fe`.
-Its base metadata requires FFI `>=0.1.10,~=0.1.0`, so the owned FFI0.1.16 is
+Its base metadata requires FFI `>=0.1.10,~=0.1.0`, so the owned FFI 0.1.16 is
 metadata-admissible; it does not require Triton or CUDA13. The optional `nvcc`
 extra requires CUDA13 and is outside this trial. Tensor/FFI integration with the
-owned Torch2.16 developer build still requires actual component execution.
+owned Torch 2.16 developer build still requires actual component execution.
 
 ## Owned artifact admission
 
-The unpatched public TileLang0.1.10 with the protected FFI0.1.16 actually aborted
+The unpatched public TileLang 0.1.10 with the protected FFI 0.1.16 actually aborted
 while importing its embedded TVM reflection registrations. Metadata dependency
 compatibility did not establish runtime compatibility. `Compiler.inspect()`
 now refuses that unattested tuple and every other unattested version before
@@ -174,7 +174,7 @@ their measured sum, separately from metadata, existing SDK/header inspection
 and compiler/runtime/allocator memory. No guessed wheel size or version is
 supplied. Package contents exclude wheel `RECORD` and runtime bytecode; package
 extra/missing files and symlinks are refused. The exact protected FFI wheel,
-256-member inventory and core remain fixed to the observed0.1.16 foundation.
+256-member inventory and core remain fixed to the observed 0.1.16 foundation.
 
 The closed schema `tensorfold.g3-owned-tilelang-attestation-v1` has exactly:
 
@@ -258,14 +258,14 @@ the failed upstream purpose image cannot qualify this new path. Actual owned
 artifact admission, generated SM70 code, stream/math/state and model/quality/P3
 gates remain pending.
 
-The focused source-overlay gate passed61 controlled CPU cases in0.70s on the
+The focused source-overlay gate passed 61 controlled CPU cases in 0.70s on the
 genuine Source30 SDK/application image `0ad2d11d`, with its installed FD
 extension, UID1000,2CPU/4GiB, runc/VOID and no network. TileLang remained
 unimported and CUDA unavailable. Scoped Ruff and whitespace checks pass;
 source hashes held and the check containers were inspected and
 removed. These fixtures validate the identity/credit/origin/error boundaries;
 they are not an actual owned artifact or compiler/native result.
-The bundled CUTLASS4.1.0 is not adopted: the configured selected4.8.1 headers
+The bundled CUTLASS 4.1.0 is not adopted: the configured selected 4.8.1 headers
 must compile successfully. No dependency lock or shipping image is changed.
 
 Cold compilation makes exactly three public `tilelang.compile` calls without
@@ -281,16 +281,16 @@ implicitly and has not run a compiler.
 The pinned TileLang TVM-FFI adapter describes current-stream thunks in prose,
 but its actual `_convert_torch_func` comments out that thunk and calls the
 runtime executable directly. The CUDA module launches with
-`TVMFFIEnvGetStream`. Torch2.16's C-DLPack exchange API exposes its current
+`TVMFFIEnvGetStream`. Torch 2.16's C-DLPack exchange API exposes its current
 stream, but that alone is not proof that this adapter installs it. The owned
-boundary explicitly enters the supported FFI0.1.16 `use_raw_stream` scope for
+boundary explicitly enters the supported FFI 0.1.16 `use_raw_stream` scope for
 the admitted Torch stream and restores the prior FFI context on every exit.
 This supports the caller's original nondefault stream; no default-only
 restriction or global compiler/runtime callback is introduced.
 
 Focused CPU scope/restoration controls are added for success and launch failure;
 they are not actual device-stream evidence. After Source24 retirement, the
-coordinator-granted CPU-only source-overlay check passed18 tests in2.06s,
+coordinator-granted CPU-only source-overlay check passed 18 tests in 2.06s,
 including all four scope/restoration cases; Ruff for all four affected Python
 files and syntax/whitespace checks passed. The check container retired and was
 removed. No compiler or GPU job ran. The native procedure now requires a distinct
@@ -313,11 +313,11 @@ package compatibility, not a verified stream contract for every allowed FFI
 version. Other FFI versions are refused; no SDK patch or dependency install is
 performed by this guard. At that checkpoint a mocked-toolkit control checked rejection of
 0.1.10/0.1.15/0.1.17/0.2.0 and progression to remaining dependency inspection
-for0.1.16; it did not establish actual compiler admission. The owned-artifact
+for 0.1.16; it did not establish actual compiler admission. The owned-artifact
 guard above now additionally requires complete explicit identity evidence
 before that dependency inspection can continue.
 
-The five new version controls passed in0.37s in the genuine Source25 SDK image
+The five new version controls passed in 0.37s in the genuine Source25 SDK image
 with the isolated source overlay (UID1000,2CPU/4GiB,Node1,runc/NVIDIAvoid/netnone);
 18 prior unaffected checks were deselected and reused. Ruff for the three
 checked Python files, syntax and whitespace checks pass. No installed-source

@@ -535,14 +535,14 @@ docker compose -f deploy/v100/compose.yaml \
 The overlay requires an explicit nonempty `TENSORFOLD_V100_IMAGE` and clears
 only the legacy `TRITON_CACHE_DIR` override with Compose's
 `!reset` support, allowing the new image's SDK/runtime-lock-bound cache and
-protected CUDA12.9 compiler bindings to apply. It keeps the existing writable
+protected CUDA 12.9 compiler bindings to apply. It keeps the existing writable
 `/cache` volume. Exact render and create/inspect-only environment proof belong
 to the refresh evidence before GPU/model launch. The base profile alone and
 the explicit old-image command above retain their legacy cache behavior.
 
-The refreshed Triton3.9 restricted FP32 MoE partial passed actual SM70 component
+The refreshed Triton 3.9 restricted FP32 MoE partial passed actual SM70 component
 checks through R160 against an independent ordered-FMA oracle using protected
-CUDA12.9 ptxas/libdevice. The final installed SDK passed all six scoped cases
+CUDA 12.9 ptxas/libdevice. The final installed SDK passed all six scoped cases
 with persistent checked bindings, and actual Compose render/create-only proof
 confirmed cache inheritance without starting a GPU/model process. Other
 native/collective and full model qualification remain separate; this does not
@@ -1119,7 +1119,7 @@ TF_DRAFT_CONFIDENCE=0
 
 `DRAFTER_DIRECTORY` overrides the legacy `MTP_DIRECTORY` variable; both paths
 refer to directories inside the read-only model mount. DSpark checkpoint metadata
-and tensor shapes are checked before target payload loading. Greedy, confidence0,
+and tensor shapes are checked before target payload loading. Greedy, confidence 0,
 full-depth proposal blocks may use the admitted graph path; stochastic sampling,
 short final blocks and declined graph keys use the ordinary proposal provider.
 The target sampler remains the authority in each case. Experimental throughput
@@ -1140,11 +1140,11 @@ its own source/native/model qualification gates.
 It selects canonical `packed_exact` experts (R≤32), original shared Dense math,
 prepared linears, native family operations and the admitted graph paths for
 DSpark and MTP. Native attention is qualified only for local H3/KV1/D256 and
-real query ends65–8192. Other decode windows use the original Torch operator at
+real query ends 65–8192. Other decode windows use the original Torch operator at
 each query's actual end and decline unsupported graphs before binding; the
 allocated KV window and ordinary context limit remain unchanged.
 
-C21 passed both fixed target-distribution suites325/389 independently, with
+C21 passed both fixed target-distribution suites 325/389 independently, with
 full top-1 agreement; see the [quality record](../../docs/v100-flashnext-validation.md).
 Live method/depth performance and final service selection were then still in progress;
 the current selection is the [production launch](#production-launch-compose-default).
@@ -1167,7 +1167,7 @@ growth/full-window contracts.
 
 ## Personal concurrency ceilings
 
-The personal deployment and benchmark launch recipes cap **INT8/Q8 at24** and
+The personal deployment and benchmark launch recipes cap **INT8/Q8 at 24** and
 the Q4 profiles (`rotorquant-iso64-norm4-h64`, the Compose default, and the earlier
 `rotorquant-iso4-sm70-v1`) at **32** complete windows.
 These are administrative ceilings for VRAM headroom, not changes to the generic
@@ -1176,9 +1176,9 @@ ordinary memory guards can select/refuse a smaller capacity.
 
 | Profile | KV codec | Parallel/full-window ceiling | Default P/H/W at L262144, MTP4 |
 | --- | --- | --- | --- |
-| Personal Q8 | `int8` | 24 | 48 / 49 / 452986176bytes |
-| Personal Q4 (default) | `rotorquant-iso64-norm4-h64` | 32 | 64 / 65 / 603981568bytes |
-| Personal Q4 (earlier compact) | `rotorquant-iso4-sm70-v1` | 32 | 64 / 65 / 603981568bytes |
+| Personal Q8 | `int8` | 24 | 48 / 49 / 452986176 bytes |
+| Personal Q4 (default) | `rotorquant-iso64-norm4-h64` | 32 | 64 / 65 / 603981568 bytes |
+| Personal Q4 (earlier compact) | `rotorquant-iso4-sm70-v1` | 32 | 64 / 65 / 603981568 bytes |
 
 Use the maintained environment example with the same Compose recipe:
 
@@ -1191,7 +1191,7 @@ docker compose --env-file deploy/v100/personal-q8.env.example -f deploy/v100/com
 
 `personal_profile.sh` maps missing/`auto` parallel and full-window settings to the
 codec's finite ceiling. Explicit positive lower settings remain lower; explicit
-values above24/32 fail before Python/model loading. The effective GPU ceiling is
+values above 24/32 fail before Python/model loading. The effective GPU ceiling is
 the minimum of the two settings. Default P is twice that effective count (one
 bounded FIFO queue as deep as the active windows); explicit P may be lower, or
 higher up to twice the personal ceiling. Queued requests
@@ -1202,7 +1202,7 @@ preflight, without a new universal HTTP cap.
 Only the pinned SC117 GPU-history full-context262144/MTP4 `mtp`/`auto` profile gets the default
 W=P×9437212, using its actual full-prompt input claim. Other contexts/methods must
 supply their existing explicit qualified input credit; the helper invents no
-input-size formula for them. Context262144 and MTP depth4 remain these personal
+input-size formula for them. Context 262144 and MTP depth4 remain these personal
 profiles' defaults; explicit context/draft settings are retained. Other codec
 profiles are unchanged. Source the same helper before constructing raw Docker or
 benchmark server arguments, as in the maintained full-context Bash recipe above.
@@ -1218,10 +1218,10 @@ timing are recorded in the C22/Q4 sections below.
 ## Measured full-window host configuration (C22)
 
 The context-first candidate on this eight-V100 host uses stock MTP depth3,
-confidence0, INT8 KV and three complete262144-token windows. All eight ranks
-materialized three262148-slot target/MTP caches (8833339008owned cache bytes
+confidence 0, INT8 KV and three complete262144-token windows. All eight ranks
+materialized three262148-slot target/MTP caches (8833339008 owned cache bytes
 per rank). The R12 concurrent graph workload retained653821400bytes within
-692445232bytes of graph room, with no context or reserve reduction.
+692445232 bytes of graph room, with no context or reserve reduction.
 
 After building the pinned image and setting existing model/cache variables (this
 three-window MTP3 configuration has no tracked production packet, so it uses the
@@ -1235,7 +1235,7 @@ export DRAFTER_DIRECTORY=/models/mtp-stock TF_DRAFTS=3 TF_DRAFT_CONFIDENCE=0
 docker compose -f deploy/v100/compose.yaml up -d
 ```
 
-DSpark remains maintained and selectable. Its best depth in the bounded2/3/7
+DSpark remains maintained and selectable. Its best depth in the bounded 2/3/7
 screen was 3: use `TF_V100_LAUNCH=reference`, `TF_DRAFT_METHOD=dspark`,
 `DRAFTER_DIRECTORY=/models/dspark-shadowpa-3f74bdfa`, `TF_DRAFTS=3`,
 `TF_PARALLEL=2`, `TF_KV_FULL_WINDOWS=2`, and `TF_CONTEXT=262140`.
@@ -1245,7 +1245,7 @@ counts are specific to this checkpoint/host/configuration. Full-window cache
 allocation is not a full262K generation or numerical-quality benchmark.
 
 For the same128-input/512-output quiet greedy screen, MTP D3 measured
-52.86/53.29/58.93decode tokens/s; DSpark D3 measured50.41/53.92/54.67.
+52.86/53.29/58.93decode tokens/s; DSpark D3 measured 50.41/53.92/54.67.
 MTP retained127prompt tokens on its final repeated prompt; DSpark's two-slot
 configuration evicted that prefix. These are configuration screens, not an
 isolated-method causal gain or a statistical equivalence claim.100single-request
@@ -1254,10 +1254,10 @@ passed; the [validation record](../../docs/v100-flashnext-validation.md)
 tracks their final status.
 
 At that checkpoint the plain shipping service was healthy on port 8000 with three
-equal 262,144-token windows. Its128-input/512-output quiet decode measured54.04/54.42/59.78tokens/s;
+equal 262,144-token windows. Its128-input/512-output quiet decode measured 54.04/54.42/59.78tokens/s;
 all complete benchmark outputs and three simultaneous responses matched the
 qualified candidate. Existing C3 remains stopped for rollback. The finite
-closeouts are complete;100single-request tokens/s remains unmet.
+closeouts are complete; 100single-request tokens/s remains unmet.
 
 ## RotorQuant Q4 validation
 
@@ -1288,20 +1288,20 @@ docker compose -f deploy/v100/compose.yaml up -d
 ```
 
 Each rank materialized four262148-slot caches (context plus speculation),
-8069964032owned bytes, with4GiBdevice floor and2GiBworkspace preserved.
+8069964032 owned bytes, with4GiBdevice floor and2GiBworkspace preserved.
 Use `TF_KV_DTYPE=rotorquant-signed64-norm4` for the existing norm-preserving
 variant. Both formats force cold preparation in serial and concurrent serving
 until prompt-prefix reuse meets same-format identity checks. Request-local KV
 caching, MTP, cache precision, copy/resize and mixed-side interfaces remain.
 Repeated prompts therefore have cold TTFT rather than the INT8 prefix-hit cost.
 
-Signed128 Q4 passed21serial/draft pairs,4concurrent replies,SSE,cancellation and
-recovery. Short128-input/512-output greedy decode measured51.2476/50.2409/
-50.2750tokens/s, with coldprefill1.6512/1.6418/1.6255s. These are descriptive
+Signed128 Q4 passed21serial/draft pairs, 4 concurrent replies,SSE,cancellation and
+recovery. Short128-input/512-output greedy decode measured 51.2476/50.2409/
+50.2750 tokens/s, with coldprefill1.6512/1.6418/1.6255s. These are descriptive
 configuration screens; format/output/cache state differs from the INT8 screen,
 so no isolated speed gain/equivalence or global optimum is claimed.
 The broader quality suite measuredPPLratio1.006522/top1agreement.974293 for
-signed128, versus1.008041/.976864 for signed64norm; old numerical comparison
+signed128, versus 1.008041/.976864 for signed64norm; old numerical comparison
 gates failed for both. Their native implementation gates passed separately.
 Production selection remains subject to the user's quality/latency preference.
 

@@ -175,7 +175,7 @@ keeps its existing BF16 sqrt(hidden) multiplication and applies its final logit
 softcap once. FP8 DFlash construction reads bounded raw lookup chunks and retains
 the existing quantization recipe. Original raw GPU storage is not retained.
 Ordinary prefill projects only its final hidden row; large prompt lookup and
-the existing17+ direct-head API use the same original numerical contracts,
+the existing 17+ direct-head API use the same original numerical contracts,
 without adding a different prompt-head GEMM.
 
 This remains unselected. The immutable GB10 `f913d5f0` capture passed installed

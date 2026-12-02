@@ -17,7 +17,7 @@ base; the final source checks include that caller of the publisher helper.
 | --- | --- | --- |
 | C01 | `33578d83ea35d96b074674604da238ead2d01691`: final benchmark-output helper and its complete independent failure controls | Report stream/FD/path ownership and error publication only; no numerical or performance policy change. |
 | C02 | `f80c4f87c662085a32e2737835b981011df5abf0`: raw string/nonblank new tool-definition names and focused endpoint controls | Existing tool output/replay, supported names and shared reserved-template-kwargs refusal remain intact. |
-| C03 | `7459b4af3f516e8977d71dd6fb5dfa592e69b17f` / `d339fe707035c71a3dcf2d76e5e37654fe4b2a27`: native32 wrapper eligibility and raw-copy mutation publication | Source correctness repair only; unchanged eligible CUDA math, f76 M32 reuse and default reference selection. Direct/prepared calls have their own contracts. Actual SM70/installed/model/capture and private-selector wrapper-cost checks remain pending. |
+| C03 | `7459b4af3f516e8977d71dd6fb5dfa592e69b17f` / `d339fe707035c71a3dcf2d76e5e37654fe4b2a27`: native 32 wrapper eligibility and raw-copy mutation publication | Source correctness repair only; unchanged eligible CUDA math, f76 M32 reuse and default reference selection. Direct/prepared calls have their own contracts. Actual SM70/installed/model/capture and private-selector wrapper-cost checks remain pending. |
 | C04 | `d3314e2ffdea1a3eac888f61873c53c0dc8ebdec`: reserved claims snapshot only during shutdown | Lifecycle controls cover the source change. No matched serving speedup or deployment qualification is claimed. |
 | C05 | `c9284c500dd9c983a9673f42ad6061ef190dc591`: retained host-word view in the existing explicitly prepared native owner, with ndarray/base-Tensor metadata accounting | Same pinned payload, device copy, stream/event and retirement frontiers. Ordinary reference owners do not stage native descriptors. Actual DMA/SM70/installed/model/physical resource and performance qualification remains pending. Python header sizes do not bound native allocator or RSS overhead. |
 | C07 | `80f2402d9dc89a0eb428a87aecb99167b7e4f1ca` then `a5fd784f35f64d2ebe8fa3933c65b1ad9f97068d`: separate finite projection fixture, generator/provenance and CLI/CPU controls | Original full-range corpus and known overflow evidence remain intact. K2560/K80 fixture bounds do not qualify other widths, native kernels or models. |
@@ -32,7 +32,7 @@ excluded. No complete branch merge is performed.
 ## Qualification candidates
 
 C03 is integrated as a host dispatch/mutation correctness repair. Its normal
-reference and WMMA branches do not execute the new native32 predicate. Native32
+reference and WMMA branches do not execute the new native 32 predicate. Native 32
 requires an explicit existing private selector; publication uses PyTorch's
 documented version API without extra GPU payload work. This does not select or
 qualify that private trial. Native/graph/model checks remain pending, including
@@ -102,9 +102,9 @@ Keep `python-0.6`. Validated checkpoint
 The initial complete application at `d3fb277d` produced image
 `sha256:031b609d6ae1aa0709f1b23a4d30c571839d8e45db90c0d69793b5dafcf58d14`;
 its 786 installed runtime files match the expected inventory, retaining owned
-Torch `04cf2557` and the protected CUDA12.9/SM70 foundation. All 654 affected
+Torch `04cf2557` and the protected CUDA 12.9/SM70 foundation. All 654 affected
 installed CPU tests passed without skips. Actual component results are Dense
-native32 131, pinned descriptor 6, paged attention 42, query packing 15 and
+native 32 131, pinned descriptor 6, paged attention 42, query packing 15 and
 reference arithmetic 18 tests, each with zero skips. These results are scoped
 component evidence, not complete release or performance qualification.
 The separate installed lifetime module also passed all 16 cases (5 host and
@@ -186,7 +186,7 @@ failed run retired cleanly without OOM or residual GPU contexts.
 
 | Open item | Remaining action |
 | --- | --- |
-| Q03 | Complete repaired prepared/bound-graph tests, then actual SC117 native32 selector, wrapper and complete-request cost/quality checks on immutable identities. |
+| Q03 | Complete repaired prepared/bound-graph tests, then actual SC117 native 32 selector, wrapper and complete-request cost/quality checks on immutable identities. |
 | Q05 | Complete release-image qualification, physical allocation/admission and repeated-lifecycle checks, and the actual native-owner model/performance gates. The corrected graph fixture passed all 36 CPU/GPU cases with all 16 child-origin records; this does not establish complete physical bounds or model admission. The 16-case lifetime module passed on the bound image; Python header sizes still do not bound native metadata, allocator pages or RSS. |
 | Q06 | The exact seven-path C06 packet (`3ce6e830bed4db18b9fe33123330bf45229ac2dcbe9a363ed80712b86887aee7`) is recovered and independently restored. The isolated candidate passed 163 installed CPU and 50 SM70 component cases against unchanged indexed references. Complete full-method/context/capacity, quality, resource and matched serving gates before adoption. No adoption or extra runtime switch is selected. |
 | Q-GLM | Preserve legacy raw-tokenizer compatibility, as explicitly selected by the user, and complete actual model/context/stop serving checks for available platform/checkpoint pairs. The capitalization/complete-header frontend repairs passed the bound installed 253-test verification; full checkpoint CUDA and applicable MLX inference remain unqualified without their actual inputs. |

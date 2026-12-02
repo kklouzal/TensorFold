@@ -15,7 +15,7 @@ Transformers wheels without deleting historical files. The input/configuration
 manifest and exact source revisions remain in [media-pins.json](media-pins.json).
 Current preparation/ownership controls passed 103 cases and six CPU build/export
 phases completed with exit0. Final application/media images passed protected
-audits, real software binding,25 installed controls and 88 frontend/replay checks.
+audits, real software binding, 25 installed controls and 88 frontend/replay checks.
 Full SC117 multimodal/full-history/performance qualification remains future
 work, separate from these bounded software checks and historical receipts.
 

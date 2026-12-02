@@ -42,7 +42,7 @@ The callable `gate_needle(..., evidence_out=PATH)` exposes the same bounded outp
 
 This evidence does not change the diagnostic needle metric: `found` still means
 the expected code appears anywhere in the answer, and its summary answer remains
-limited to600 characters. It is not an exact requested JSON map or completed-answer
+limited to 600 characters. It is not an exact requested JSON map or completed-answer
 quality pass. A qualification consumer can inspect the complete record under its
 declared finite known-answer contract, retaining native baseline misses and any
 candidate miss of a code the matching native reference retrieved. No new recall
@@ -52,7 +52,7 @@ Determinism's extra chat next-turn probe now checks the actual rendered input
 plus reply budget against the served context before submission. If it cannot fit,
 the reported-only witness is held with explicit counts/reason and the gate is
 incomplete. Its required exact-token-ID extension and warm/cold comparisons keep
-their existing budgets, equality and90%/10% exercise rules. Neither a long-prefill
+their existing budgets, equality and 90%/10% exercise rules. Neither a long-prefill
 override nor available memory permits an over-context request. A separate near-full
 cache witness must leave space for both its first reply and extension; it cannot
 replace the larger full-window benchmark/identity workload.

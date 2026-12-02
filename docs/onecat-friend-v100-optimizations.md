@@ -448,7 +448,7 @@ Greedy c1 identical across RESTARTS of the same config only 0-7/8 (TurboMind re-
 | 75 | moe_compact_dedup | compact grid with ONE slot per distinct expert (stock expert-sorted route + 1 Triton launch compacting offsets/records; grid = distinct experts) | R/seq42b.log zipf M16: stock 233.2, 72 244.0, 75 182.8, 75+74 156.9 us; M8 distinct 53/80. Serving R/seq42c.log u-737475 c32 899.4->966.5 (+7.4%) but c1 78.7->74.0, c8 453->435 (dedup costs at small M) -> DEDUP_MIN_M=16: R/seq45 cand4 79.0/453.3/717.9/973.0 | PRODUCTION (MIN_M 16) | ADOPTABLE for C>=4: our verify rows = C*5 (C4=20, C8=40 rows -> 200/400 routes, heavy expert reuse); per-route slots re-stream the same expert weights. Map: cuda/sm70/onecat_moe_gu.cu/onecat_moe_down.cu + routing.cu (route compaction). C1 (5 rows): keep per-route (their data: dedup loses below M=16) |
 | 76 | hc_prefill_splitk | HC down prefill as strided-batched split-K bmm | R/p76-bench.log M=3088 mm 228 us vs S4 258 (SLOWER), M=1884 132 vs 155 | rejected ("not recommended") | rejected |
 | 77 | moe_compact_gather | Triton gather of 6 x 16-B records + token row (replaces index_select 9.6 us 1-CTA + repeat_interleave 4.9 us per layer) | R/seq42b.log M8 72 174.6 -> 72+77 157.2; 72+74+77 125.7 | PRODUCTION | n/a (we have no per-layer index_select staging); generic lesson: hunt 1-CTA torch index ops in graphs |
-| 78 | router_top16 | decode top-k: tl.topk of 16 instead of bitonic sort of all 512 keys | R/p78-bench.log 5.0->3.7 us (w8); serving R/seq41.log t-78 71.1/424.6/650.4/900.7 vs t-base 70.7/422.2/648.0/898.9 (+0.2-0.6%) | PRODUCTION | low: our routing.cu select512 (128 thr/row); measure us/call vs ~3.7 |
+| 78 | router_top16 | decode top-k: tl.topk of 16 instead of bitonic sort of all 512 keys | R/p78-bench.log 5.0->3.7 us (w8); serving R/seq41.log t-78 71.1/424.6/650.4/900.7 vs t-base 70.7/422.2/648.0/898.9 (+0.2-0.6%) | PRODUCTION | low: our routing.cu select 512 (128 thr/row); measure us/call vs ~3.7 |
 | 79 | hcx_moe_pair | hand (routed, shared) MoE outputs to HCX consumer as a tuple: drops a [2M,2560] cat copy (2.9 us + gap x24/stage) | R/seq44.log v-79 80.6/462.1/727.7/906.1 vs v-base 78.4/454.9/717.5/901.8 (c1 +2.8%); R/seq46 cand5 80.3/459.5/725.5/977.2 | PRODUCTION | generic: remove concat/copy kernels between producer/consumer (our HC fused path hc_fused.py) |
 | 100 | hcx_batch_above | rows > N use the fork's older generic hcx_batch_kernel (heavier sync: fence+atomic+reset, serial peer polls) | R/seq42c.log u-100 c32 899.7->872.0 (-3.1%); u-1000 (all calls) 69.2/409.6/632.3/871.4 worse everywhere | rejected | lesson: grid-barrier protocol cost dominates at small M |
 | 101 | moe_route_count | prefill expert route: radix sort+searchsorted+gather+argsort (302 sort kernels 2.57 ms + gather 6.9 ms per 32K step) -> 3 Triton launches (histogram, scan, scatter+gather), exact | R/seq42.log M=3088 617.5->445.4 us; serving R/seq42c u-101 prefill 6652->6735 (+1.2%), 8033->8127 | PRODUCTION | CHECK our prefill route (see 70) |
@@ -499,7 +499,7 @@ NOT set: 50/51/52 (MTP off), 76, 100, 102 variants, 104, 106.
 | qpfx1 | partial prefix cache, model-name fallback, decode pace file | agent bench warm TTFT 3.45->2.64 s but warm decode/user x0.92; image-session arm 95/120 errors -> NO-GO (R/seqqpfx-1.log) | rejected |
 | imgtrim/qimgfix | 270 image_trim (oldest images -> text placeholder in batches of MAX-KEEP so prefix stays byte-stable; oversize downscale) | GO, speed x1.00 | PRODUCTION |
 | qshare | ports of DS 141/185/187/269/271 (prefill time share) | see timeline; x7 decode during long prefill, x2.6 TTFT | PRODUCTION (share 0.5) |
-| qtrim | 330 GC freeze (V2 runner), 331 lookup skip, 332 step timer, + arms EAGERTOK, NCCL (drop BUFFSIZE/MAX_CTAS), GRAPHS, CHUNK (6208) | GRAPHS c10 +19.9% (ADOPTED via qtune); GC/EAGERTOK/NCCL same; CHUNK 6208: pf32K x0.967 worse, turn1 x0.90 better, mixed16 x0.96 worse (R/seqqtrim-2.log) | GRAPHS adopted, rest rejected |
+| qtrim | 330 GC freeze (V2 runner), 331 lookup skip, 332 step timer, + arms EAGERTOK, NCCL (drop BUFFSIZE/MAX_CTAS), GRAPHS, CHUNK (6208) | GRAPHS c10 +19.9% (ADOPTED via qtune); GC/EAGERTOK/NCCL same; CHUNK 6208: pf32K x0.967 worse, turn 1 x0.90 better, mixed16 x0.96 worse (R/seqqtrim-2.log) | GRAPHS adopted, rest rejected |
 | qtune | 400: run 73/105 inside set_current_vllm_config + activate_runtime_resources (site-packages .pth hook, vllm tree byte-identical) | 18 descriptors tuned (5 faster, 75.7 us/call summed) in 4.7 s; c1 +1.8%, c8 +3.2%, c32 flat; PPL identical | PRODUCTION |
 | qcycle2 | DS cycle-2 (480-483, 490-492, 500/501) applicability; new 510 (GC freeze on V2 capture_model), 511 tool-call stats | 490 detok tail prime exact, -51 ms warm first text at 130K (within spread: no gain); 510 FRZ c8 x0.968 NEGATIVE; 511: streamed tool call gap 20 s before a 3049-char chunk (parser holds args) | nothing adopted |
 | qsched | DS model-agnostic scheduler set on Qwen | not GPU-run | pending |
@@ -713,7 +713,7 @@ Status: P = production (env in prod config / live file), R = rejected/not adopte
 | 263 | dec_fuse | fuse norm/RoPE/QDQ glue: -83 launches/stage-step in graph | DS41 | SCREEN -1.05 % NEGATIVE | R | lesson: launch-count cuts inside graphs ~0 |
 | 267 | ctx_1m | 1M max-model-len | DS41 | CTX1M GO, short-ctx x0.99 | P | n/a |
 | 268 | long_prefill_mem | bounded transient allocations at 1M (granules, tile caps, empty_cache policy) | DS41 | MEMFIX FAIL (min free 1089 MiB < 1100) then adopted | P | agnostic: allocator fragmentation at long prefill |
-| 269 | step_prefill | per-pass total prefill tokens while decoding | sched | burst7 gap max 3.96->0.94 s (STEPBUD T1) | P (2048) | TF prompt_fill: one chunk per gap already |
+| 269 | step_prefill | per-pass total prefill tokens while decoding | sched | burst 7 gap max 3.96->0.94 s (STEPBUD T1) | P (2048) | TF prompt_fill: one chunk per gap already |
 | 270 | image_trim | drop oldest images | API | - | P | n/a |
 | 271 | prefill_share | prefill passes owe decode-only cool-down C(1-S)/S | sched | mixed8 decode/user during 128K 2.43 -> 21.9 tok/s, 128K TTFT x2.78 (SHARE2 T1) | P (0.5) | TF decode_share credit = already-have |
 | 272 | ram_numa | mbind tmpfs store files to node 1 (stage 0 on node 0 was OOM-killed with Engram) | NUMA | c32 x1.00, placement only (DSNUMA) | P (stage0:1) | TF numa_memory placement; lesson below |
@@ -751,7 +751,7 @@ Status: P = production (env in prod config / live file), R = rejected/not adopte
   0.45, stage_round 0.57) - measure at 128K vs 4K context to see if any grows with context.
 - Graph capture grid: filling holes (5,6,7,9-15,24) +4.5-9.6 % at those concurrencies, 0.33 GiB graphs; TF multi_graphs.py keys
   (streams, rows): confirm every live stream count has a key (else padded/eager).
-- 256 sum2: one launch + gap less per MoE layer by doing shared+routed FP16 add inside the AR push kernel (same rounding) -> TF
+- 256 sum 2: one launch + gap less per MoE layer by doing shared+routed FP16 add inside the AR push kernel (same rounding) -> TF
   custom all-reduce / small_gather could fuse the residual add. Small (+0.5-1 %).
 - Collectives seen in their c32 decode profile (R/prof-ds41-ref-c32-summary.txt): custom 1-stage push AR = 12.7 % of stage-0
   kernel time (63 us mean rank 0 vs 35.7 us rank 1 -> rank skew absorbed in the AR), NCCL AllGather RING_LL 293 us x80.
@@ -1337,7 +1337,7 @@ VLLM_QWEN4EXP_PLE_HOST_GIB 8 (per-layer embeddings in host RAM), gpu-memory-util
    - TensorFold: check `media_plan.py` and `vision/qwen_processing.py` for per-image prompt re-scans.
    - Also flagged: our `families/qwen4_exp/cuda/multi.py:1500` calls `empty_cache()` on image admission without a media
      runtime. They measured about 33 ms of GPU idle per such call.
-9. **440 tool_sep** (NEW, reply2 overlay only):
+9. **440 tool_sep** (NEW, reply 2 overlay only):
    - A DSML "\n\n" separator came back as content and was re-rendered differently, which broke reply-prefix reuse on every
      tool turn.
    - The fix gave uncached tokens per turn x0.797. The window was not positive (TTFT median x1.37), so it was not adopted.
@@ -1447,7 +1447,7 @@ After this audit, every item below is mapped to a section, or explicitly disposi
 `build-cache/friend-1cat/COVERAGE.md`:
 - **165/165 patch numbers.** 201 and 440 were NEW; 210, 245, 250, 251, 266, 287, 420 and 430 were thin and are now
   detailed in E.4.
-- **52/52 overlays:** reply2 was NEW; asched, imgkeep2 and ram2/ram5 were thin.
+- **52/52 overlays:** reply 2 was NEW; asched, imgkeep2 and ram2/ram5 were thin.
 - **131/131 snapshot trees,** in the E.6 timeline.
 - **All result-run groups** (about 100 experiment groups; the remainder are operational logs).
 - **722/722 top-level files,** by class: 232 seq*.sh drivers map to their result runs; runtime/compose/production pointers

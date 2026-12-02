@@ -45,7 +45,7 @@ experiment directories. The managed loader selects native core providers and
 only the exact protected TorchVision bundled-runtime exceptions permitted by
 the [foundation contract](foundation.md).
 
-The earlier CUDA13.4.1 / 2026-10-06 pin and lock inputs are archived under
+The earlier CUDA 13.4.1 / 2026-10-06 pin and lock inputs are archived under
 [history/20261006](history/20261006/README.md). The dated GB10 deployment and AMD64
 measurements below keep their original source, image, checkpoint and cache
 identities. They do not qualify the refreshed foundation. The recorded Compose

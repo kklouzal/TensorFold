@@ -61,7 +61,7 @@ The CUDA backend defaults to a compute-capability floor of **8.9** and refuses u
 
 The [2026-11-11 foundation refresh ledger](../deploy/gb10/foundation-refresh-20261111.md)
 records the current upgrade, candidate discovery and remaining gates for GB10,
-x86 Blackwell and x86 V100. The CUDA13.4.3 pins below belong to Blackwell; the
+x86 Blackwell and x86 V100. The CUDA 13.4.3 pins below belong to Blackwell; the
 expanded V100 refresh must retain a separately supported CUDA12.x/SM70 stack. Original
 NGC CUDA SDK and compiler/runtime packages are captured and held before OS
 dependency updates; application installers retain their protected-prefix
@@ -78,8 +78,8 @@ The [Dockerfile](../deploy/gb10/Dockerfile) uses the selected CUDA **13.4.3 cuDN
 | ARM64 | `2.17.0.dev20261201+cu134` | `0.30.0.dev20261201+cu134` | `3.9.0+gitb7ddcf86` (2026-11-27 republished wheel) | [ARM64 pins](../deploy/gb10/nightly-pins.json) |
 
 The selected foundation also protects the pinned pip 26.3 installer and its full
-transitive closure. Declared native add-ons are cuSPARSELt0.10.0.12-1
-and NVSHMEM3.8.0-1. Their selected GB10 consumer/provider evidence is recorded;
+transitive closure. Declared native add-ons are cuSPARSELt 0.10.0.12-1
+and NVSHMEM 3.8.0-1. Their selected GB10 consumer/provider evidence is recorded;
 NVSHMEM distributed execution and AMD64 native execution remain unqualified.
 Native ARM64 and AMD64 resolution (the AMD64 report is a native CPython 3.15.2 report) remain
 distinct from hardware/model qualification; the
@@ -850,31 +850,31 @@ That policy was first activated in container `3cc80341`, image `b579387b`, sourc
 explicitly enables `--dflash-head-w4a16 --drafter-bits 8` alongside
 `--prepare-global-prompt --delta4-head --clip-sampled-verification` (reuse16).
 Companion transformer FP8,
-BF16 KV,131072 context, original model/drafter revisions, aliases, port, vision,
+BF16 KV, 131072 context, original model/drafter revisions, aliases, port, vision,
 thinking and Google template are preserved; A8 and proposal graphs remain disabled.
 At that activation the prior W4 container `4b15d567` and earlier Shared/FP8
 container `ffd9c363` were stopped and retained for rollback, and both speech
 services remained healthy. NativeReady, math4 and actual header/CLI
 readback establish activation of the existing policy.
 
-The earlier723 W4 CLI bridge passed441 existing source checks and31 new flag checks, static/diff
-checks and combined review; the new same-SDK installed image passed462 checks
-and exact777-file inventory. All14 directed production checks passed. A full
-API/cache/media suite then passed16 individual checks and failed its seventeenth
+The earlier 723 W4 CLI bridge passed 441 existing source checks and 31 new flag checks, static/diff
+checks and combined review; the new same-SDK installed image passed 462 checks
+and exact777-file inventory. All 14 directed production checks passed. A full
+API/cache/media suite then passed 16 individual checks and failed its seventeenth
 cancellation-counter assertion; aggregate passed/complete remain false and
 exit1 is retained. The raw stream had already completed its256-token length
 limit before the client stopped parsing, so that attempt did not witness an
 active cancellation. A separate4096-budget thinking-enabled witness observed six generated tokens
-and running health before disconnect, cancellation counter0→1 plus idle, and
-a consumed recovery answer4. It passed its bounded wire/server contract;
+and running health before disconnect, cancellation counter 0→1 plus idle, and
+a consumed recovery answer 4. It passed its bounded wire/server contract;
 the original full-suite aggregate remains false, without a physical GPU-retirement claim.
 The earlier idle-precondition refusal and historical failures are preserved.
 
 At the earlier Shared512 cutover, the owner accepted its prefill/retained-memory
 tradeoff. That historical `/v1/stats` comparison increased estimated cache workspace
-and serving peak by536870912 bytes each; startup estimate is unchanged.
-The one512 MiB BF16 K/V pair is inferred structurally from verified source,
-CLITrue forwarding, admitted131072 context and NativeReady, not measured by
+and serving peak by 536870912 bytes each; startup estimate is unchanged.
+The one 512 MiB BF16 K/V pair is inferred structurally from verified source,
+CLITrue forwarding, admitted 131072 context and NativeReady, not measured by
 an HTTP scratch-byte field or as physical VRAM. No new throughput, equivalence,
 VRAM-saving or global-optimality claim follows. The CLI flag defaults off for
 other launches and only supports Gemma4 CT NVFP4/ModelOpt MoE CUDA; it does not
@@ -904,8 +904,8 @@ No N32 production deployment or performance gain is claimed. See [kernel contrac
 **Private W4A16 head: user-accepted mixed trade, deployed.**
 The audited D4 screen on Shared512/Delta4-R16/N64/DF8-D4 improved all T0
 cold/cached primary rates in both halves (cached code/prose/short
-+6.915/+2.475/+2.514%). Cached T1 code was lower by2.146% and cold T1 short
-by1.570%; other cells and lifecycle costs retain their recorded mixed scope.
++6.915/+2.475/+2.514%). Cached T1 code was lower by 2.146% and cold T1 short
+by 1.570%; other cells and lifecycle costs retain their recorded mixed scope.
 The owner explicitly accepted this disclosed overall trade and directed
 promotion before further tuning. This is not all-region superiority or a new
 blanket regression tolerance. `--dflash-head-w4a16` now exposes the existing
@@ -920,7 +920,7 @@ See [CLI policy and qualification](gemma4-cuda-validation.md#w4a16-private-head-
 
 **W4A16 depth2/3 screen (not selected for broad production):** the current
 723221fd runtime completed three full cache preparations and six fresh
-processes in D4–D2–D3–D3–D2–D4 order, with all15 semantic checks passing.
+processes in D4–D2–D3–D3–D2–D4 order, with all 15 semantic checks passing.
 D3 retained gains in several long-context cells but repeatedly lost short
 workloads and cold sampled prose; D2 lost five of six cached cells. Accepted
 W4D4 remains deployed. The D3/D2 sampled-short loss ends higher-depth
@@ -933,44 +933,44 @@ for Gemma4 MoE CUDA with DFlash. Default off/omitted preserves prior launches;
 unsupported families/backends, dense E2B and disabled DFlash are rejected.
 Full proposal sampling/readback remains intact. On the exact GB10 AEON/zlab
 Shared512/R16/N64/W4D4 source723/2dff matched quartet, cold T1 prose/short
-primary decode improved1.063165%/1.151823% in both halves. Cached T1 code/short
-regressed0.052156%/0.172528%; cached prose+0.042425% had mixed halves. The owner
+primary decode improved 1.063165%/1.151823% in both halves. Cached T1 code/short
+regressed 0.052156%/0.172528%; cached prose+0.042425% had mixed halves. The owner
 accepted this specific trade, including cold-prose whole-request+0.188945%
 and prefill+0.305197% duration costs, +194560 Torch allocated bytes and mixed
 startup. No causal T0 gain, memory saving, equivalence or universal superiority
-is claimed. The public CLI bridge passed650 installed checks and exact777-file
+is claimed. The public CLI bridge passed 650 installed checks and exact777-file
 inventory on the newae8d/b579 image; only five Python CLI/constructor files
-changed, with native/sampler and772 other runtime files unchanged. Actual
-production room-one sampled verification,14 directed checks, math4, aliases,
+changed, with native/sampler and 772 other runtime files unchanged. Actual
+production room-one sampled verification, 14 directed checks, math4, aliases,
 pointer and speech health passed; deployment receipt050a/READY1a3b and D13a3be
 retain the exact cutover proof.
-These checks do not relabel the earlier723 full-API aggregate failure or its
+These checks do not relabel the earlier 723 full-API aggregate failure or its
 observed-active cancellation witness as new-image coverage.
 See [scope and qualification](gemma4-cuda-validation.md#sampled-verification-clipping-accepted-trade).
 
 **Fused expert-up N128 screen (not selected):** the four-warp CT specialization
-passed source385, installed277 and native57 checks plus corrected exact
+passed source385, installed 277 and native 57 checks plus corrected exact
 full-model parity. Its four-process matched screen lost five cached decode
 regions in both halves; all six cached geometric means were negative. Cold
-T0-prose decode improved0.347% and long-prefix prefill time improved0.09–0.27%,
+T0-prose decode improved 0.347% and long-prefix prefill time improved 0.09–0.27%,
 with better startup observations but no Torch memory gain. These benefits do
 not justify this design's decode trade under the current objective. At that closeout, canonical
-runtime and the26 independent N64 oracles were restored to the accepted baseline;
+runtime and the 26 independent N64 oracles were restored to the accepted baseline;
 prototype source, tests, failures and results remain archived. Accepted W4D4/N64
 production then used the separately qualified clipping CLI image ae8d/b579. See [results and limits](gemma4-cuda-validation.md#fused-expert-up-n128-candidate).
 
-**Eight-warp NT2 investigation (not selected):** source6dea/imageef88 passed63
+**Eight-warp NT2 investigation (not selected):** source6dea/imageef88 passed 63
 native cases and exact real-trained-bank chain checks. M2 chain latency was
 lower in both rotations, but M3–M5 were higher; broad activation was not selected.
 A subsequent row-two-only candidate passed exact clip-on full-model and actual
 M2 dispatch checks, then the matched accepted-v5 BASE/CAND/CAND/BASE screen.
-Cached T1 code/prose throughput fell0.328606%/0.096298% in both paired halves;
-long-prefix prefill duration increased0.084–0.372% in both halves, with identical
-Torch memory counters. T0 code improved0.390367% in both halves, but its full256
+Cached T1 code/prose throughput fell 0.328606%/0.096298% in both paired halves;
+long-prefix prefill duration increased 0.084–0.372% in both halves, with identical
+Torch memory counters. T0 code improved 0.390367% in both halves, but its full 256
 warm request had no M2 exposure, so that gain is retained without causal credit
 to NT2. Other mixed regions remain uncertain. Row-two eight-warp is not selected;
 this establishes no global inferiority, equivalence or noise claim. At that closeout, the seven
-runtime files and maintained26 independent N64 oracles were restored to accepted
+runtime files and maintained 26 independent N64 oracles were restored to accepted
 bea344 bytes, with only experiment-specific CPU controls removed. Accepted production then remained ae8d/b579 W4D4/N64 with clipping enabled. Historical Git,
 images, fixtures, failures and results remain intact; row-two four-warp N128
 remained open at that closeout. See [results and limits](gemma4-cuda-validation.md#eight-warp-and-row-two-nt2-candidates).
@@ -990,7 +990,7 @@ This is scoped nonselection, not global N128 inferiority or exhaustion. See
 
 **Raw-global attention launch screen (four warps retained):** all exact causal,
 serial, graph-position and controlled-sensitivity/input-restoration checks passed
-before timing. Eight warps were slower10.95–32.73% across M1–5, including ordered
+before timing. Eight warps were slower 10.95–32.73% across M1–5, including ordered
 merge, with every paired block slower. This synthetic SM121/64K operator result
 is not a full-model throughput or occupancy claim; no model/P3 advance occurred.
 [Evidence and limits](gemma4-cuda-validation.md#raw-global-four-versus-eight-warps).
@@ -1000,7 +1000,7 @@ constructor policy can run only the private FP8 proposal vocabulary head with
 existing dynamic per-token E4M3 activations and explicit FP32 output/single
 softcap. Its code/column-scale tensors alias the original private copy; target
 weights/math and other companion projections are unchanged. Initial scope is
-SM121, FP8 DFlash/depth4, hidden2816/vocabulary262144, with DFlash graph disabled;
+SM121, FP8 DFlash/depth4, hidden 2816/vocabulary262144, with DFlash graph disabled;
 there is no CLI flag or production activation. Eager activation/output admission
 and provider readiness are part of the prototype. Changed proposal q must feed
 the existing rejection law: cross-policy greedy target IDs remain an oracle,
@@ -1018,10 +1018,10 @@ Narrower policy evidence remains open. There is no CLI or HTTP activation,
 and production was unchanged.
 See [kernel contracts](cuda-kernel-contracts.md).
 
-The ordered combine-to-MoE-tail prototype completed exact component59 and
+The ordered combine-to-MoE-tail prototype completed exact component 59 and
 compiler-resource checks but is **not advanced to model/P3**: its one-process
 synthetic CUDA-graph tail screen had per-M paired geometric latency
-increases of33–85% across M1–5, with all paired blocks slower. At that closeout, the four runtime files were restored to the accepted baseline;
+increases of 33–85% across M1–5, with all paired blocks slower. At that closeout, the four runtime files were restored to the accepted baseline;
 useful independent legacy-combine BF16-order/FP32-routing/word oracles remain.
 Prototype source, images, raw results and failures are preserved. This is a
 scoped negative diagnostic, not global inferiority or a model-performance
@@ -1029,11 +1029,11 @@ measurement. See [results and limits](gemma4-cuda-validation.md#ordered-combine-
 
 The private global-attention query-width8 prototype is **deferred and
 unqualified** following the ProviderOne roadmap reprioritization. Source and
-installed checks passed435 cases each with six CUDA-required skips and CUDA
-inactive, including the default16 proof. No QT8 GPU words, lowering or timing
+installed checks passed 435 cases each with six CUDA-required skips and CUDA
+inactive, including the default 16 proof. No QT8 GPU words, lowering or timing
 were qualified; this is not a mathematical-inferiority or performance verdict.
-Attention and its original tests are restored to the pre-prototype default16
-baseline; cleanup checks passed418 cases with six CUDA-required skips and
+Attention and its original tests are restored to the pre-prototype default 16
+baseline; cleanup checks passed 418 cases with six CUDA-required skips and
 clean static/Ruff/diff checks. Prototype source, controls, images and failure/
 probe evidence remain preserved. See [scope and disposition](gemma4-cuda-validation.md#deferred-query-width8-prototype).
 
@@ -1077,7 +1077,7 @@ or measured performance claim.
 #### Default-off Gemma constructor investigations
 
 - The CT Gemma constructor has a default-off `delta4_head` path with bounded internal
-  `delta4_reuse=1/2/4/8/16`; public `--delta4-head` uses fixed16. One owned lossless BF16 table supplies raw embedding lookup and the original
+  `delta4_reuse=1/2/4/8/16`; public `--delta4-head` uses fixed 16. One owned lossless BF16 table supplies raw embedding lookup and the original
   ordered vocabulary projection; the DFlash FP8 copy still comes from unscaled original rows. This is
   an explicit CT MoE CUDA CLI option, separate from ModelOpt Sym8. Header admission reserves worst-case escapes and
   CPU/upload overlap, while the loader reports actual packed bytes and retains no raw GPU table.
@@ -1110,7 +1110,7 @@ or measured performance claim.
   Header admission charges graph tensor payloads and the return copy. Tested capture source `2c3d7b0e`
   / runtime `d83610b5` passed 519 source CPU tests (15 documented CUDA skips), 188 installed CPU tests
   and 37 native GPU tests without skips. Same-image graph OFF/ON matched 11 real prefills through
-  committed131071, 17 probes, two target-teacher comparisons and 13 generation cases with no witness gaps;
+  committed 131071, 17 probes, two target-teacher comparisons and 13 generation cases with no witness gaps;
   both workers retired safely. HTTP/media/cancellation, usable full-window reply room and controlled
   performance remain pending. Production traffic during correctness and private-cache reuse exclude
   speed/startup comparisons; no production deployment or winner is selected.
@@ -1939,7 +1939,7 @@ measurements with a full reserved window, not262K generation measurements.
 **100 single-request decode tokens/s remains unmet.**
 
 DSpark remains maintained and selectable through `--draft-method auto|mtp|dspark`
-and `--drafter /path/to/checkpoint`. Its best tested depth in the bounded2/3/7
+and `--drafter /path/to/checkpoint`. Its best tested depth in the bounded 2/3/7
 screen was 3, measuring 50.41/53.92/54.67 decode tokens/s with two fully allocated
 262,140-token windows. MTP's three-slot run retained a repeated prefix that the
 two-slot DSpark run evicted; these screens do not isolate a method-only gain.
@@ -2914,15 +2914,15 @@ retirement was clean. This verifies allocation at context 262,144; simultaneous
 activity, populated near-full histories and throughput remain separate gates.
 See [the resident allocation result](v100-adaptive-validation.md#automatic-resident-allocation-on-eight-v100s).
 
-A separate maintained full32 ISO4 capacity gate uses the ordinary installed
-API and shared capacity producer. It requires32 actual native-context State
-owners per rank, MTP4/E160 and all40 graph keys, retaining the original36. It
+A separate maintained full 32 ISO4 capacity gate uses the ordinary installed
+API and shared capacity producer. It requires 32 actual native-context State
+owners per rank, MTP4/E160 and all 40 graph keys, retaining the original 36. It
 does not widen the24-Q8 C8 teacher or infer populated-history correctness,
 independent CAP40 origins, model quality or P3. The native v3 run produced all
-eight valid full32 capacity receipts, captured all40 keys and reached ordinary
+eight valid full 32 capacity receipts, captured all 40 keys and reached ordinary
 READY with zero inference requests. Its post-close SDK audit was interrupted
 during shutdown, so v3 remains an overall failure. The corrected v4 run passed
-all eight capacity/READY proofs and full SDK postchecks, exited0 and retired
+all eight capacity/READY proofs and full SDK postchecks, exited 0 and retired
 with unchanged GPU health. This verifies the declared capacity/lifecycle region,
 not populated-history correctness, quality or throughput; see
 [its contract](optimization-validation.md#full32-iso4-capacity-gate).
@@ -2930,20 +2930,20 @@ The gate preserves the declared absolute model namespace inside its container
 so generated GGUF metadata retains its sealed target and MTP paths.
 Its import-origin checks distinguish authenticated installed application modules
 from tool imports when filenames coincide.
-Full32 retirement pays the required post-close SDK audit within the existing
+Full 32 retirement pays the required post-close SDK audit within the existing
 operation deadline; expiry and cleanup failures remain failed outcomes.
 
 Automatic graph admission for the complete resident SC117 region now derives
-its allowance from observed worst-rank headroom after24 Q8 or32 Q4 full-context
+its allowance from observed worst-rank headroom after 24 Q8 or 32 Q4 full-context
 windows and all remaining service promises. Unused startup reserve can fund
 graphs; required workspace, snapshots, copy overlap and absolute grants remain
 protected. The Q4 v3 run supplies scoped physical-capacity/graph evidence;
 positive Q4 lifecycle closure is verified. The Source40 Q8 forced-prefix pair
-also completed: all528 target-logit vectors matched bitwise, while recorded MTP
+also completed: all 528 target-logit vectors matched bitwise, while recorded MTP
 probabilities differed. Unforced MTP quality and matched performance remain
 pending. See
 [admission scope](optimization-validation.md#full-window-graph-headroom).
-Personal profiles use explicit24/32 ceilings. Uncapped automatic capacity still
+Personal profiles use explicit 24/32 ceilings. Uncapped automatic capacity still
 maximizes sessions; graph fit depends on the headroom left by that selection.
 
 The private C8 teacher can request `capacity_contract=full-window-physical-headroom-v1`.
@@ -3359,8 +3359,8 @@ normalized FP16 local outputs and FP32 LSE with ordered four-rank weighting.
 It reuses the compatible operator in the pinned owned Torch SDK; no xFormers
 wheel is installed. Its arithmetic differs from the reference's globally
 normalized FP16 probabilities. Aggregate persistent packing and operator
-temporaries require explicit admission. On the owned CUDA12.9 SDK and V100,
-45 focused CPU checks and13 native owner component controls pass, including
+temporaries require explicit admission. On the owned CUDA 12.9 SDK and V100,
+45 focused CPU checks and 13 native owner component controls pass, including
 changed-KV/mask graph replay and a live-row bit-invariance fixture. TP8 owner
 transport, model/MTP, quality, capacity and performance remain pending. See
 [validation scope](optimization-validation.md#private-aten-normalized-attention-owner).
@@ -3440,8 +3440,8 @@ The private G3 component now has explicit, default-off owned Half frontend and
 epilogue boundaries: unscaled Half q/k, direct FP32 raw gates, Half-rounded beta
 and a separately funded raw output. The incumbent GDN path remains selected.
 The explicit component also binds funded maximum-row spans and segmented State
-cuts without a serving hook or request-time compilation. Source38 passed42 native
-Half-boundary diagnostics and19 Value8 compatibility controls. Source39 passed
+cuts without a serving hook or request-time compilation. Source38 passed 42 native
+Half-boundary diagnostics and 19 Value8 compatibility controls. Source39 passed
 the seven bounded span/State cases and controlled host-failure probe. These
 finite component results do not establish full-model quality, a general error
 bound or performance selection; see the [integration contract](gdn-chunk64-prefill-integration.md).
@@ -3450,20 +3450,20 @@ A separate default-off private `g3_prefill` preparation policy now connects the
 candidate to explicit accepted target-prefill frames, using one funded slab and
 one pass-boundary retirement across packed States/layers. It preserves the final
 codec check, existing decode/MTP paths and retained cuts. This group integration
-is unqualified; native group, full24/full32 model/quality/resource and performance
+is unqualified; native group, full 24/full32 model/quality/resource and performance
 gates remain pending. See the [integration contract](gdn-chunk64-prefill-integration.md).
 
 The maintained G3 trial also has an authored `spans-state` native diagnostic
 phase for bounded cuts, real State banks and exact copy/retirement checks. Its
 matching Source39 native run completed on image `59d619d0` (source `361cb6b1`)
 with retained generated sources/cache, positive retirement and unchanged GPU
-health. This does not qualify the new group integration, historical18 numerical
+health. This does not qualify the new group integration, historical 18 numerical
 cases or stream profiler in that phase, full-model quality, capacity or P3.
 
 The GDN chunk64 compiler now requires an explicit immutable owned-TileLang
 attestation, retained wheel and cold hashing credit. It verifies the installed
-package members, protected FFI0.1.16, compiler/header identity and a dedicated
-cache namespace before TileLang import. The unpatched public0.1.10/FFI0.1.16
+package members, protected FFI 0.1.16, compiler/header identity and a dedicated
+cache namespace before TileLang import. The unpatched public 0.1.10/FFI0.1.16
 tuple is refused after its observed import abort. The owned build and matching
 derived application images have actual CPU identity/import admission evidence;
 Source39 also completed the scoped native State controls above. Whole-model
@@ -3476,16 +3476,16 @@ before import. V1 remains unchanged. A matching application image and explicit
 actual artifact/native gates are required before this path can be used.
 
 The private [Value8 registered-batch candidate](value8-c32.md) now admits
-up to32 States and160 verification rows in source. It reuses the existing paid
+up to 32 States and 160 verification rows in source. It reuses the existing paid
 GDN Q workspace and retains the same per-State arithmetic. The candidate stays
-default-off. Source41 passed73 native component cases, including32-State frames
+default-off. Source41 passed 73 native component cases, including32-State frames
 and captured accepted prefixes, with independent incumbent/kernel provenance
 and clean retirement. Integrated model/quality and performance gates remain pending.
 
 The maintained packed-group G3 native test now authors real Q8/ISO4 State,
 actor-handoff, pending-codec, cut-copy and one-slab controls against the matching
-Source41 GDN artifact. Its native suite passed12 packed frames,472 State/layer
-measurements and808 exact cut-layer copies, with loaded-binary provenance and
+Source41 GDN artifact. Its native suite passed 12 packed frames, 472 State/layer
+measurements and 808 exact cut-layer copies, with loaded-binary provenance and
 clean retirement. TP8 model adoption, quality and performance remain pending. The
 [finite native contract](gdn-chunk64-prefill-integration.md#packed-group-native-diagnostics)
 preserves the separate standalone seven-case oracle.
@@ -3668,7 +3668,7 @@ CUTLASS, GGML, FlashAttention-V100 and FlashQLA mechanisms, plus separate
 cuBLAS/cuBLASLt, BitBLAS and compatible ATen attention trials. The reference
 TP8/ETP4 model has completed bounded eager and paid-catalog graph MTP4 smoke
 runs. Matched throughput and held-out quality qualification remain open. The isolated Triton 3.2
-profile uses explicit PTX8.3 with the real CUDA12.9 compiler. Its ordered FP32 kernel and changed-input
+profile uses explicit PTX 8.3 with the real CUDA 12.9 compiler. Its ordered FP32 kernel and changed-input
 graph replay passed on V100, alongside a Volta MMA dot-product probe. The frozen
 Source19 NUMA model also passed TP8/ETP4, 24 allocated full-context Q8
 windows, MTP4 and paid graph replay; all six complete output-ID sequences match
@@ -3684,7 +3684,7 @@ Component capture controls pass; model and performance gates remain pending. The
 `bitblas-hc` dense selector now binds the sealed HC-only reference through the
 same prepared-owner lifecycle, with a read-only ten-file operator bundle.
 Its model and performance selection remains pending.
-The maintained HC native gate now defines15 cases through the real typed factory,
+The maintained HC native gate now defines 15 cases through the real typed factory,
 with target E120/P256 windows and explicit full-path VMA-backed FD checks for
 all three HC libraries and protected cudart. The new native run remains pending;
 component diagnostics are not full-model quality or performance acceptance.
@@ -3695,11 +3695,11 @@ See [candidate status](development-checkpoint.md#additional-v100-library-candida
 The unique-history graph
 candidate captures expert, linear and HC GPU pieces around live attention,
 recurrent-state and PLE handoffs. The frozen source15 TensorFold reference
-passed bounded MTP4 serving with a paid graph catalog, all24 full-context
+passed bounded MTP4 serving with a paid graph catalog, all 24 full-context
 windows admitted, and exact64-token serial/MTP agreement. Full 1Cat model
 quality and matched performance qualification remain pending. The frozen repaired image
-passed679 installed CPU tests plus11 subtests and163 actual V100 component tests,
-including37 raw-IQ2 and12 Q8-slot cases. Later prefill-selection changes retain
+passed 679 installed CPU tests plus 11 subtests and 163 actual V100 component tests,
+including 37 raw-IQ2 and 12 Q8-slot cases. Later prefill-selection changes retain
 their separate source and verification scope. These are private trials,
 not selected serving defaults. See the [development checkpoint](development-checkpoint.md).
 
@@ -4296,7 +4296,7 @@ qualification remains separate from the qualified production images.
 The [branch consolidation](branch-consolidation.md) hardens benchmark
 publication, new tool-definition validation and optional segment-cache failure
 accounting, removes an unused normal-round FIFO snapshot, and adds a separate
-finite GGML projection fixture. The Dense native32 wrapper also validates its
+finite GGML projection fixture. The Dense native 32 wrapper also validates its
 input/output contract and publishes raw-copy mutation metadata. Its CUDA math,
 default selection and prepared entry points are unchanged. The explicitly
 prepared native owner fills descriptor words through a retained host view with
@@ -4304,7 +4304,7 @@ separately accounted metadata; pinned payload, DMA and device math stay intact.
 Installed SM70/model qualification remains pending; Tail/Pool preparation stays
 in a qualification patch. No deployment profile or measured gain is promoted.
 The fresh `d3fb277d` installed application passed 654 affected CPU tests with
-zero skips. Its Dense native32, pinned descriptor, paged-attention, query-pack
+zero skips. Its Dense native 32, pinned descriptor, paged-attention, query-pack
 and reference-arithmetic component checks also passed on V100. Prepared/graph,
 physical-resource and model gates remain open; see the
 [remaining consolidation work](branch-consolidation.md#remaining-work).

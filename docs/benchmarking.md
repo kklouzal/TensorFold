@@ -801,7 +801,7 @@ No build, profiler or other target job ran during timing.
 
 Prefill/decode are the established inclusive CUDA-stream envelopes; HTTP is
 separate wall throughput. All nine measured requests per run were uncached,
-with coherent active-owner peaks1/8 and clean lifecycle/health/source checks.
+with coherent active-owner peaks 1/8 and clean lifecycle/health/source checks.
 
 | Run | Concurrency | Prefill tok/s | Decode tok/s | HTTP tok/s |
 | --- | ---: | ---: | ---: | ---: |
@@ -1139,7 +1139,7 @@ No ready/key rewrite or extra model-weight copy was used.
 All eight startup/profile and closed/nonfailed summaries, eight child VMA-FD
 records and four full-vector hashes were verified. The parent remained CUDA-
 uninitialized; nine held asset checks completed, all rank/CLI/typed operation
-and outer Host gates returned0, and retirement left no GPU contexts, OOM,
+and outer Host gates returned 0, and retirement left no GPU contexts, OOM,
 cleanup errors or source/health drift. HTTP instance identity matches rank0;
 followers correctly have their own process instances. Nine c10d socket
 EAFNOSUPPORT97 warnings were retained and were nonfatal in this run; no direct
@@ -1466,8 +1466,8 @@ Ordinary serving, graph defaults and absent-observer dispatch remain unchanged.
 Each rank preallocates signed integer rows and bounded replay-binding slots.
 The admitted event credit also bounds retained graph proxies; insufficient
 binding credit fails before installation. Declared binding slots use the shared
-versioned172-byte credit, derived from verified host CPython3.14 (172 bytes) and
-SDK CPython3.12 (164 bytes) footprints. Each runtime must fit within that credit
+versioned172-byte credit, derived from verified host CPython 3.14 (172 bytes) and
+SDK CPython 3.12 (164 bytes) footprints. Each runtime must fit within that credit
 before retained allocation; its measured footprint is recorded separately.
 Host/worker declared resource specifications remain exactly equal. Host grant computation includes those
 bindings, report materialization and bounded histogram/JSON encoding. Event
@@ -1493,7 +1493,7 @@ retained. Miss reasons distinguish uncaptured keys, device-greedy arguments,
 rotor and media exclusions; original model errors remain errors. Calls bypassing
 `ExactStateGraphs.forward` entirely—such as logits-free MTP, explicit next inputs
 or caller-level media exclusion—are outside this attempt histogram. In the
-specified C1/C8 plan, participant counts at least2 identify C8 work; count1 mixes
+specified C1/C8 plan, participant counts at least 2 identify C8 work; count 1 mixes
 C1 warmup/measured work and C8 tails. No cohort label is inferred for those rows.
 All rates from this instrumented run remain diagnostic, never P3 acceptance.
 

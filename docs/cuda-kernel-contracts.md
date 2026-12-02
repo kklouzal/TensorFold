@@ -64,8 +64,8 @@ owned through current-stream completion or captured replay. The Q4 paths add
 no persistent attention workspace or per-call host readback.
 
 SM70 Rotor Q4 prompt-prefix borrowing is not yet numerically qualified. A real
-cold serial/MTP pair matched all128 IDs while a cached127suffix first differed
-at61; no particular floating-point operator was proved responsible. The request
+cold serial/MTP pair matched all 128 IDs while a cached127suffix first differed
+at 61; no particular floating-point operator was proved responsible. The request
 policy therefore denies borrowing for registered Rotor sides in both supported
 SM70 profiles, without changing codec math or drafting. Serial/twin selection
 applies the same qualification before `_resume`/peer request sharing. Immutable
@@ -505,7 +505,7 @@ uses BF16-default output, even with a supplied FP32 buffer, and is not this head
 contract. Existing `quant8_token` and native FP8 lane math/ABI remain authoritative;
 no kernel or calibration changes are introduced. Inputs are BF16 M1–4 rows on
 the weight device; the initial Engine policy requires an actual FP8 DFlash D4
-companion, hidden2816/vocabulary262144 and SM121. Unsupported opt-ins and
+companion, hidden 2816/vocabulary262144 and SM121. Unsupported opt-ins and
 DFlash-graph combinations fail explicitly; defaults and target graphs remain
 unchanged. The loader prepares the checkpoint provider and device shape metadata
 before ready. Untimed candidate-image qualification exercised the actual
@@ -513,7 +513,7 @@ N262144/K2816 head shape in the OFF/ON full-model bridge.
 
 Eager admission charges M*(3K+4) activation bytes (possible BF16 normalization,
 E4M3 codes and FP32 row scales), plus a bound of three simultaneous FP32
-head/softcap tensors. At M4/K2816/V262144 these are33808 and12582912 bytes.
+head/softcap tensors. At M4/K2816/V262144 these are 33808 and 12582912 bytes.
 The head/logit arithmetic bound takes a maximum with target transient arithmetic,
 not a sum: `Chains._readback` synchronously completes publication and clears its
 GPU source/owners, then `Engine.generate` sets `chains=None` before target
@@ -548,7 +548,7 @@ penalty, EOS and cooperative-stop/recovery checks; fixed-history target teachers
 payloads and greedy committed IDs matched under the policy contracts above.
 The same b4/image8ed/verification213 candidate completed a GB10 SM121 four-process
 OFF–ON–ON–OFF pilot on Shared512/Delta4-R16/N64/DFlash-D4, target graphs enabled,
-BF16 KV and context131072. Each process completed six compiler warmups, 42 full
+BF16 KV and context 131072. Each process completed six compiler warmups, 42 full
 workload warmups and 42 measured 256-token requests across greedy/sampled
 code64k, prose64k and native short prompts. Two same-policy comparisons and four
 cross-policy greedy committed-ID comparisons passed. Private report `8b44b0ce`,
@@ -588,7 +588,7 @@ allocation, not mmap. The authoritative original model directory/index selects
 before model allocation. One complete CPU `nvfp4_rows` call computes ONE
 tensor-wide FP32 global scale. It never re-quantizes FP8 fields or invents
 activation calibration. `Fp4Linear(act=None)` uses W4A16 reconstructed BF16
-MMA, with existing `Head` allocating FP32 logits and applying one softcap30.
+MMA, with existing `Head` allocating FP32 logits and applying one softcap 30.
 No kernel, quantizer, native ABI, CLI or SDK path is added.
 
 A successful pre-CPU fence finishes preceding transformer FP8 conversion;
@@ -616,8 +616,8 @@ Target law/greedy committed IDs must remain exact. Sampled seeded coupling,
 proposal quality and work may change: actual normalized new q must flow through
 unchanged rejection/residual verification. Same-policy cache/seed/rollback,
 grammar/EOS/cancellation and actual target-p on identical histories require
-qualification. Canonical-source and installed-wheel verification each passed430
-CPU tests with17 explicit CUDA-only skips; all5 native cases passed, including
+qualification. Canonical-source and installed-wheel verification each passed 430
+CPU tests with 17 explicit CUDA-only skips; all 5 native cases passed, including
 the two K2816 supplemental cases. The actual OFF/ON model-law gate passed:
 actual normalized q and target p on each arm's own history are retained,
 same-policy reproducibility/cache/rollback remains strict, and cross-policy
@@ -633,14 +633,14 @@ reserved peaks do not prove a physical-memory reduction; CPU memory/startup
 costs remain charged. See [the source/image/workload pins and regional results](gemma4-cuda-validation.md#private-w4a16-head-d4-screen).
 The public flag defaults off. The accepted policy is now active on
 `4b15d567`/image `2dff55cd`/source `723221fd`/config `d95ecbff`, with native
-CLI/header readback, NativeReady, math4 and14 directed production checks.
-The bridge passed441 existing source plus31 new flag checks; installed462
-and exact777 inventory/static/diff/combined review are clear. The later full
-API suite passed16 checks and failed its cancellation-counter assertion;
-aggregatefalse/exit1 remain preserved. The stream had already completed256
+CLI/header readback, NativeReady, math4 and 14 directed production checks.
+The bridge passed 441 existing source plus 31 new flag checks; installed 462
+and exact 777 inventory/static/diff/combined review are clear. The later full
+API suite passed 16 checks and failed its cancellation-counter assertion;
+aggregatefalse/exit1 remain preserved. The stream had already completed 256
 tokens before the client stopped parsing, so no active abort was witnessed.
-A separate thinking-enabled4096-budget witness passed with live progress6,
-running health, counter0→1 plus idle, and consumed recovery4. This closes only
+A separate thinking-enabled4096-budget witness passed with live progress 6,
+running health, counter 0→1 plus idle, and consumed recovery 4. This closes only
 its bounded wire/server cancellation contract; it does not rewrite the failed
 full-suite result or prove physical GPU retirement/all-region superiority. The previous
 Shared/FP8 service is stopped and retained for rollback, settings/speech
@@ -651,7 +651,7 @@ candidates; this screen establishes neither global inferiority nor exhaustion.
 
 
 The subsequent current-runtime W4 depth2/3 screen passed genuine own-depth
-warm q/p/work validation, all six complete processes and15 finite semantic
+warm q/p/work validation, all six complete processes and 15 finite semantic
 checks. Neither depth is selected for broad production: repeated short-case
 losses and D3 cold sampled-prose loss remain. The adjacent D3/D2 sampled-short
 loss ends higher-depth exploration under the declared rule. Accepted W4D4
@@ -661,14 +661,14 @@ scope](gemma4-cuda-validation.md#w4a16-depth-2-and-3-screen).
 
 
 The archived four-warp fused-up N128 CT decode/verification candidate completed
-source385, installed277/exact777, native57 and corrected full-model parity
+source385, installed 277/exact777, native 57 and corrected full-model parity
 qualification. Its matched four-process screen did not justify selection:
 five cached decode losses repeated in both halves, all six cached aggregates
 were negative, and Torch memory counters were unchanged. Cold T0-prose decode
 +0.347%, long-prefix prefill time improvements0.09–0.27% and startup benefits
 remain evidence rather than being discarded. No global inferiority,
 equivalence or noise claim follows. At that closeout, six canonical runtime files
-and26 retained independent N64 oracles were restored byte-for-byte to accepted preprototype
+and 26 retained independent N64 oracles were restored byte-for-byte to accepted preprototype
 `c8318787`; only N128-only CPU selector controls are removed. The complete
 prototype, native ABI v6, tests and failures remain in Git/build/immutable audit
 captures. Production now uses the separately qualified ae8d clipping CLI image
@@ -679,10 +679,10 @@ limits](gemma4-cuda-validation.md#fused-expert-up-n128-candidate).
 ### Archived eight-warp and row-two NT2 investigations
 
 The source6dea/imageef88 ABIv7 prototype retained explicit N64, four-warp N128
-and eight-warp N128 controls. It passed63 independent native cases with zero
+and eight-warp N128 controls. It passed 63 independent native cases with zero
 skips and exact words across real-trained-bank chain comparisons. The isolated
-NT2 mapping preserved K traversal, alpha/BF16/GELU/product and per16 CT
-quantization; CTA-specific copy strides, width704 final64 tail and changed-picks
+NT2 mapping preserved K traversal, alpha/BF16/GELU/product and per 16 CT
+quantization; CTA-specific copy strides, width704 final 64 tail and changed-picks
 graph replay were checked. These historical tests and all prototype sources
 remain retained, rather than being reclassified as dead candidates.
 
@@ -692,11 +692,11 @@ NT2 only for immutable opt-in, nonprompt calls with exactly two actual rows.
 Its exact clip-on full-model/M2 dispatch qualification passed, but the matched
 accepted-v5 screen did not justify selection: repeated T1 code/prose cached
 losses, repeated long-prefill duration increases and no Torch memory saving
-accompanied mixed other regions. The repeated T0-code gain had zero full256 warm
+accompanied mixed other regions. The repeated T0-code gain had zero full 256 warm
 M2 exposure and cannot be credited to NT2. See [all regional points and
 limits](gemma4-cuda-validation.md#eight-warp-and-row-two-nt2-candidates).
 
-At that closeout seven runtime files and the maintained26 independent N64
+At that closeout seven runtime files and the maintained 26 independent N64
 oracles were restored byte-for-byte to accepted bea344/ae8d/b579, including the
 v5 native ABI and original Target/caller signatures. Only experiment-specific
 CPU selector controls were removed. No eight-warp constructor policy or native
@@ -720,10 +720,10 @@ Warmed graph replay bypasses the edited per-layer Python path, so those cached
 results do not isolate the removed selector call. No noise, equivalence,
 physical-memory saving or global-inferiority conclusion follows.
 
-Canonical runtime7 files and baseline expert boundary/native tests are restored
+Canonical runtime 7 files and baseline expert boundary/native tests are restored
 exactly to accepted8034c85 bytes. Native ABI v5/N64 is the maintained path;
 private row-two flags/selector/helper and transient selector controls are
-removed without fallback or compatibility shim. The original26 native N64
+removed without fallback or compatibility shim. The original 26 native N64
 oracles, per-slot CT quantization/ordered BF16 combine checks and useful new
 independent legacy-combine word/cancellation/FP32-routing oracle remain. The
 measured SM121 attention comment and attention implementation, independent glue
@@ -731,11 +731,11 @@ norm/ROUND tests, protected work and other supported roles are unchanged.
 
 This restoration preserves original packed banks, ordered K/alpha/BF16/GELU/
 per16-quantization, native arguments, routing and combination semantics. The
-accepted runtime map is776 files byte-exact plus attention with an unchanged
-AST and retained comment-only difference. Cleanup checks passed443 CPU cases with five explicit CUDA-required skips;
+accepted runtime map is 776 files byte-exact plus attention with an unchanged
+AST and retained comment-only difference. Cleanup checks passed 443 CPU cases with five explicit CUDA-required skips;
 static/full deployment Ruff/diff checks passed. This source proof requires no
 new production image, GPU job or restart and makes no cleanup performance claim.
-Prototype Git364200/e1cc, builds, native57, fixtures, model/dispatch proofs,
+Prototype Git364200/e1cc, builds, native 57, fixtures, model/dispatch proofs,
 complete raw quartets and all earlier failures remain immutable history. Full
 qualification scopes and retained regional gains are recorded in
 [validation](gemma4-cuda-validation.md#row-two-four-warp-n128-investigation).
@@ -749,18 +749,18 @@ this is not a mathematical-inferiority or measured-performance conclusion.
 pre-prototype `b08380e6`. The private `QUERY_ROWS` parameters and transient
 source/fixture controls are removed from maintained code; their exact source
 and independent failure controls remain archived with the prototype evidence.
-Ordinary query tiles remain16, with the selected four-warp launch, original
+Ordinary query tiles remain 16, with the selected four-warp launch, original
 chunk arithmetic, ordered merge, ownership and workspace contracts unchanged.
 The float64, default/split-row, visual, sequential and rollback oracles remain.
 
-Private checkpoint `b45198c6`/source `c51ee503` passed435 source checks and435
+Private checkpoint `b45198c6`/source `c51ee503` passed 435 source checks and 435
 installed checks, each with six CUDA-required skips and CUDA inactive; the
 installed/default16 identity proof did not qualify QT8 execution. Zero QT8 GPU
 tests completed, and no lowering, word, replay or performance gate passed.
-The later session9113 online bootstrap/cache probe passed its admission-only
+The later session 9113 online bootstrap/cache probe passed its admission-only
 contract without tensor, JIT, pytest, operator or STOP work. Earlier collection
 and metadata/procedure failures remain preserved. Restoring the exact baseline
 requires no new native build, GPU qualification or production restart. Cleanup
-source checks passed418 cases with six explicit CUDA-required skips and CUDA
+source checks passed 418 cases with six explicit CUDA-required skips and CUDA
 inactive; static/full Ruff/diff checks passed. These results establish the
 restored source contract, not a new QT8 or GPU execution result.

@@ -24,14 +24,14 @@ complete-workload evidence; no performance or equivalence claim is made here.
 
 ## CPU checkpoint
 
-The first original2a source-overlay run recorded443 passes,18 skips and12
+The first original2a source-overlay run recorded 443 passes, 18 skips and 12
 failures: two new test mocks used the wrong positional Geometry argument, and
 10 inherited reader paths lacked the source worktree's compiled `_fd_owner`.
 No parser fallback or weakened assertion was introduced. Corrected the test
 index and built the existing owned C extension via `setup.py build_ext --inplace`
-in original2a with its managed compiler, network disabled, no GPU,4GiB RAM/no
-swap, quota2 on host-managed CPUs5-9,15-19. The same17-file suite then passed
-**456 tests with17 optional processor skips**, CUDA uninitialized. Build changed
+in original2a with its managed compiler, network disabled, no GPU, 4GiB RAM/no
+swap, quota 2 on host-managed CPUs5-9,15-19. The same17-file suite then passed
+**456 tests with 17 optional processor skips**, CUDA uninitialized. Build changed
 no tracked source; C SHA `f85d2c923adfaa14e819250e8def3c3166b8c8624295a37572916e62ad20c1f2`.
 The inherited setuptools license deprecations are packaging advisories outside
 this storage integration; no compiler warning/error occurred. Changed Python
@@ -39,7 +39,7 @@ scope Ruff and diff whitespace checks pass. Exact commands, full logs, selected
 tests and binary receipt are retained by the primary under
 `integration-preparation/packed-integration-cpu-v{1,2}.*`.
 
-The reader overlap bound includes two64MiB host owners plus8192 alignment bytes:
+The reader overlap bound includes two64MiB host owners plus 8192 alignment bytes:
 `Reader._to_host` can clone a misaligned view while its aligned input lives.
 No allocator-reuse credit is inferred. GPU/model/HTTP/quality/performance checks
 and D13/D14 source review remain pending at this CPU checkpoint.
@@ -68,9 +68,9 @@ remediations await a new granted CPU run and reviewer recheck.
 
 ## Remediation CPU checkpoint
 
-The same17-file suite on original2a passed **464 tests with17 optional-media
+The same17-file suite on original2a passed **464 tests with 17 optional-media
 skips**, CUDA uninitialized, no warnings. All actual parameters/nonpersistent
-buffers from the allocation-free HF5.17 topology model were META; complete native
+buffers from the allocation-free HF 5.17 topology model were META; complete native
 schema, altered-media preconstructor refusal, actual current-cgroup admission,
 no duplicate UMA charge, marker-absent unsafe load ownership and transport-OOM
 primary/native-root preservation controls passed. Source hashes were unchanged

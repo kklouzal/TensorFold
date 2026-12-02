@@ -641,7 +641,7 @@ controls remain scoped references. These model/device gates remain unrun.
 For the qualified eight-V100 geometry, `TENSORFOLD_SM70_PROFILE=optimized` selects
 the canonical SM70 operators before admission/loading; Compose uses
 `TF_SM70_PROFILE`. The reference profile remains the general default. Native
-attention has an explicit65–8192real-query-end scope with original Torch
+attention has an explicit 65–8192real-query-end scope with original Torch
 fallback elsewhere. This operator profile is independent of `--draft-method`.
 
 For resident GGUF concurrent serving, reserve equal full windows with
@@ -654,7 +654,7 @@ restriction. The default CLI shared growth policy is unchanged.
 The selected eight-V100 C22 configuration is stock MTP depth3/confidence0,
 INT8 K/V, `--context 262144 --parallel 3 --kv-full-windows 3`. All eight ranks
 preallocate three complete windows; full-window concurrency/SSE/cancel/prefix
-and9+12live quality cases passed. DSpark's bounded best depth was3 with two
+and 9+12live quality cases passed. DSpark's bounded best depth was 3 with two
 262140-token windows. See the validation note for measured workload/quality
 limits; these allocations are not a full262K numerical benchmark.
 
@@ -664,6 +664,6 @@ For native V100 Q4, select `--kv-dtype rotorquant-signed128-4` or
 basis/norm identities. Four full262144-token windows were materialized on the
 eight-V100 host. Q4 prompt-prefix borrowing is currently unqualified: serial
 and concurrent requests prefill cold while retaining request-local KV and MTP.
-Both modes completed714teacher steps; their broader PPL ratios1.00652/1.00804
+Both modes completed714teacher steps; their broader PPL ratios 1.00652/1.00804
 versusINT8 mean they are explicit lossy choices, not quality-equivalent defaults.
 See the V100 validation before selecting a production format.
