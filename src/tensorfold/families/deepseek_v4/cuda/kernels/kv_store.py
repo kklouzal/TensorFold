@@ -5,42 +5,17 @@
 # TensorFold changes (kernel arithmetic verbatim):
 # - @triton.jit -> triton_utils.jit: the same JITFunction; launches add the SM70 Triton 3.2 profile options
 #   (ptx_version=83, needed with CUDA 12.9 ptxas). Kernel arithmetic unchanged.
-# - Only the two Triton kernels are vendored: _insert_c (pack complete groups into the hot ring and, on the
-#   writing rank, the host rows) and _fill_selected (copy each decode token's selected 288-byte rows from the hot
-#   ring or host rows into the `selected` buffer that attention_ops._gather_attention_packed reads).
-# - Not vendored: the V41PackedKV owner (SharedHostArena memfd, socket sharing, rank roles, staging), which
-#   TensorFold's cache owner replaces. Callers own all buffers: hot [HOT_ROWS, 288] u8, host [rows, 288] u8
-#   (int32-aligned base), selected [<= 8, 512, 288] u8; positions are the forward's positions (newest last).
-# - vllm.triton_utils / kv_pack imports -> package-relative.
-"""V4.1 packed long-context KV (G4b) row kernels; the owner lives in TensorFold."""
+# - Only the _fill_selected Triton kernel is vendored (copy each decode token's selected 288-byte rows from the hot
+#   ring or host rows into the `selected` buffer that attention_ops._gather_attention_packed reads); the ported
+#   tests/cuda/deepseek_v41/test_packed_attn.py uses it. Callers own all buffers: hot [HOT_ROWS, 288] u8, host
+#   [rows, 288] u8 (int32-aligned base), selected [<= 8, 512, 288] u8; positions are the forward's positions
+#   (newest last).
+# - Not vendored: _insert_c and the V41PackedKV owner (SharedHostArena memfd, socket sharing, rank roles, staging);
+#   TensorFold serves from its own packed pages (mu_packed).
+# - vllm.triton_utils imports -> package-relative.
+"""V4.1 packed long-context KV (G4b) selected-row gather kernel (upstream reference for the ported test)."""
 
-from .kv_pack import pack_c_group
 from .triton_utils import jit, tl
-
-
-@jit(do_not_specialize=["HOT_ROWS"])
-def _insert_c(
-    values,
-    positions,
-    valid_tokens,
-    hot,
-    host,
-    HOT_ROWS,
-    RATIO: tl.constexpr,
-    WRITE_HOST: tl.constexpr,
-):
-    token = tl.program_id(0)
-    group = tl.program_id(1)
-    position = tl.load(positions + token).to(tl.int64)
-    valid = (
-        tl.load(valid_tokens + token) & ((position + 1) % RATIO == 0) & (position >= 0)
-    )
-    if valid:
-        c = position // RATIO
-        x = values + token.to(tl.int64) * 512
-        pack_c_group(x, hot + (c % HOT_ROWS) * 288, group)
-        if WRITE_HOST:
-            pack_c_group(x, host + c * 288, group)
 
 
 @jit(do_not_specialize=["T", "HOT_ROWS"])

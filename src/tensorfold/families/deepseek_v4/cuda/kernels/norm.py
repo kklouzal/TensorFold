@@ -2,12 +2,14 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Provenance: 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f
 #   vllm/models/deepseek_v41/norm.py (blob 9f32f42bdfa6c0e107cc681ab1597a17fa1c48e4)
-# TensorFold changes (kernel arithmetic verbatim):
+# TensorFold changes (upstream kernel arithmetic verbatim):
 # - @triton.jit -> triton_utils.jit: the same JITFunction; launches add the SM70 Triton 3.2 profile options
 #   (ptx_version=83, needed with CUDA 12.9 ptxas). Kernel arithmetic unchanged.
 # - vllm.triton_utils -> triton_utils.
 # - rms_norm uses on_triton_device(x) (identical in compiled runs; CPU only under TRITON_INTERPRET).
 # - The wide path follows the pinned ATen four-value mean load and reduction order.
+# - TensorFold additions: upstream short_rms_norm is rms_norm, which also takes 65..8192 rows of the RMS_WIDTHS
+#   widths through the added _prefill_rms kernel and keeps the torch expression for every other input.
 """One-launch FP32 RMS arithmetic for V4.1's FP16 rows."""
 
 import torch
