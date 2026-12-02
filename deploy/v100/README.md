@@ -3,7 +3,10 @@
 ## Production launch (Compose default)
 
 `docker compose -f deploy/v100/compose.yaml up -d` starts the measured SC117
-production path (`TF_V100_LAUNCH=production`, the default):
+production path (`TF_V100_LAUNCH=production`, the default). Besides `MODEL_ROOT` and
+`GGUF_FILE`, the Compose file requires the sealed NUMA plan inputs `TF_NUMA_PLAN`,
+`TF_NUMA_PLAN_SHA256`, `TF_NUMA_CPUSET`, `TF_NUMA_SECCOMP` and `TF_GPU_UUIDS`
+([GPU-local placement](#gpu-local-cpu-and-host-memory-placement)). The launch selects:
 
 - the owned-routed parent `tools/v100_owned_qualification.py` instead of
   `launch_cuda_tp.py`: native TP8/ETP4 routed experts (`--expert-tensor-parallel-size 4`,
@@ -40,7 +43,8 @@ experts and family operations, whose prompts are orders of magnitude slower
 
 Measured on 8x V100 (150 W cap, SC117 IQ3_S + shared Q8_0 MTP, this Compose
 service rendered by `docker compose config` and run without the host-specific
-NUMA plan; image 4b2661d8 with the current source overlaid):
+NUMA plan, which the maintained Compose file now requires; image 4b2661d8 with the
+current source overlaid):
 
 | Measure | Result |
 | --- | --- |
@@ -362,7 +366,8 @@ The historical source SDK `413c39b1` and media environment `dc85d796` remain
 component inputs for that checkpoint with their original scope.
 
 This is a CPU/software qualification candidate, not a released V100 serving
-configuration. Current source selects the corrected owned Torch04cf2557 SDK;
+configuration. At that checkpoint the source selected the corrected owned Torch 04cf2557 SDK
+(current source pins owned Torch 05adb434 in `source-pins.json`);
 its native CPU failure-path and actual ABI/content controls pass. A fresh
 corrected-stack ordinary application image
 `sha256:e99c7284234376f43634c7103fcd6fe313fee4b61c073ad79965a100b2b1baef`
@@ -546,7 +551,7 @@ establish general Triton-on-Volta support. See the
 
 ### Triton/V100 compatibility and persistent caches
 
-The legacy04cf source-SDK profile keeps its recorded Triton3.8 scalar/FMA path.
+The legacy 04cf source-SDK profile keeps its recorded Triton 3.8 scalar/FMA path.
 Its old explicit cache command above is a legacy launch, not a command for the
 refreshed SDK; use the new overlay for that image.
 Its broad hardware matrix lists CC8.0+, but
@@ -565,9 +570,10 @@ Compose profile likewise sets `/cache/triton` and keeps `/cache` in its named
 must retain that volume and the host cache directory; do not delete them or
 run `docker compose down --volumes` as routine restart cleanup. Set
 `TRITON_CACHE_DIR=/cache/triton` before any Triton driver/utility import; retain
-its C helpers, PTX/cubin and metadata. The selected source SDK's native C++
-cache remains
-`TORCH_EXTENSIONS_DIR=/cache/sm70-source-cu1292-torch2141-cccl35-nccl2323`, including
+its C helpers, PTX/cubin and metadata. The legacy 04cf launch above uses
+`TORCH_EXTENSIONS_DIR=/cache/sm70-source-cu1292-torch2141-cccl35-nccl2323`; the
+refreshed image's Dockerfile default is an identity-named
+`/cache/volta-sm70-source-<identity>` directory. Either cache includes
 staged source/header/build metadata and native modules. Retain the entire cache
 trees, plus `/cache/gguf_assets`, rather than copying only binaries. Ensure the
 rank UID can write the cache and load its verified shared modules. Do not rely
@@ -717,16 +723,16 @@ docker run --rm --network none tensorfold-v100:source-development \
 ```
 
 The [source foundation procedure](source-foundation.md) prepares that bundle and
-records the remaining device/compiler/model gates. The following wheel matrix,
-build examples and serving receipts are historical reference information.
+records the remaining device/compiler/model gates. The historical wheel-based
+reference build was removed (see [Historical cu126 reference](#historical-cu126-reference)).
 
 The adaptive native source candidate targets the source-built foundation in
 the governing specification. When its protected source installation receipt is
 present, owned SM70 JIT modules use its explicitly ordered CCCL/CUTLASS include
 roots and actual content/flags cache identity. See the
 [preparation and header binding contract](../../docs/execution-profile-manifest.md#opt-in-native-preparation-and-qualification-trials).
-The wheel-based image described below remains the historical reference build;
-its source/CPU or compile checks do not qualify the new source-built stack.
+The removed wheel-based reference build's source/CPU or compile checks do not
+qualify the new source-built stack.
 
 ## Prefill rows (prompt-piece size)
 
@@ -1045,7 +1051,8 @@ on SM70.
 The maintained [Compose profile](compose.yaml) runs the
 [production launch](#production-launch-compose-default) by default: stock MTP,
 RotorQuant Q4 KV, 32 complete 262,144-token windows. Set `MODEL_ROOT` to the
-host model directory and `GGUF_FILE` to its container first-shard path, then:
+host model directory and `GGUF_FILE` to its container first-shard path, export the
+[NUMA plan variables](#gpu-local-cpu-and-host-memory-placement), then:
 
 ```bash
 MODEL_ROOT=/path/to/models GGUF_FILE=/models/Flash-Next-00001-of-00004.gguf \
@@ -1080,7 +1087,7 @@ Independent scalar/FP64 oracles, real checkpoint slices, tiny family execution,
 and full-model answers have separate evidence scopes in the
 [qualification note](../../docs/v100-flashnext-validation.md).
 
-The qualified host deployment uses the same profile with `TF_CONTEXT=237598`,
+An earlier qualified host deployment used the same profile with `TF_CONTEXT=237598`,
 `TF_PARALLEL=6` and `TF_KV_DTYPE=int8`. Its checks exercise bounded real prompts,
 not a complete 237,598-token quality benchmark or six simultaneous full windows.
 The operator environment pins image digest
@@ -1099,9 +1106,11 @@ and the existing position-keyed target verifier. Stock MTP and DSpark remain
 separate providers in the same engine and scheduler. `--no-drafts` selects serial
 execution; `--mtp-drafts` controls proposal depth for either provider.
 
-For Compose, keep the stock defaults or set:
+For Compose, keep the stock defaults or set (DSpark needs the reference launch,
+since the production launch accepts only stock MTP):
 
 ```dotenv
+TF_V100_LAUNCH=reference
 TF_DRAFT_METHOD=dspark
 DRAFTER_DIRECTORY=/models/dspark-checkpoint
 TF_DRAFTS=3
@@ -1137,7 +1146,8 @@ allocated KV window and ordinary context limit remain unchanged.
 
 C21 passed both fixed target-distribution suites325/389 independently, with
 full top-1 agreement; see the [quality record](../../docs/v100-flashnext-validation.md).
-Live method/depth performance and final service selection are still in progress.
+Live method/depth performance and final service selection were then still in progress;
+the current selection is the [production launch](#production-launch-compose-default).
 
 ## Equal full context windows
 
@@ -1173,7 +1183,7 @@ ordinary memory guards can select/refuse a smaller capacity.
 Use the maintained environment example with the same Compose recipe:
 
 ```bash
-# Set MODEL_ROOT, GGUF_FILE and the verified image reference separately.
+# Set MODEL_ROOT, GGUF_FILE, the NUMA plan variables and the verified image reference separately.
 docker compose --env-file deploy/v100/personal-q8.env.example -f deploy/v100/compose.yaml config
 docker compose --env-file deploy/v100/personal-q8.env.example -f deploy/v100/compose.yaml up -d
 # personal-q4.env.example spells out the default Q4 production profile.
@@ -1213,9 +1223,12 @@ materialized three262148-slot target/MTP caches (8833339008owned cache bytes
 per rank). The R12 concurrent graph workload retained653821400bytes within
 692445232bytes of graph room, with no context or reserve reduction.
 
-After building the pinned image and setting existing model/cache variables:
+After building the pinned image and setting existing model/cache variables (this
+three-window MTP3 configuration has no tracked production packet, so it uses the
+reference launch):
 
 ```bash
+export TF_V100_LAUNCH=reference
 export TF_SM70_PROFILE=optimized TF_CONTEXT=262144 TF_PARALLEL=3
 export TF_KV_FULL_WINDOWS=3 TF_KV_DTYPE=int8 TF_DRAFT_METHOD=mtp
 export DRAFTER_DIRECTORY=/models/mtp-stock TF_DRAFTS=3 TF_DRAFT_CONFIDENCE=0
@@ -1223,7 +1236,7 @@ docker compose -f deploy/v100/compose.yaml up -d
 ```
 
 DSpark remains maintained and selectable. Its best depth in the bounded2/3/7
-screen was3: use `TF_DRAFT_METHOD=dspark`,
+screen was 3: use `TF_V100_LAUNCH=reference`, `TF_DRAFT_METHOD=dspark`,
 `DRAFTER_DIRECTORY=/models/dspark-shadowpa-3f74bdfa`, `TF_DRAFTS=3`,
 `TF_PARALLEL=2`, `TF_KV_FULL_WINDOWS=2`, and `TF_CONTEXT=262140`.
 The model root must contain the matching pinned checkpoint. Actual memory
@@ -1240,8 +1253,8 @@ decode tokens/s remains unmet. All final full-window API cases and plain service
 passed; the [validation record](../../docs/v100-flashnext-validation.md)
 tracks their final status.
 
-The plain shipping service is healthy on port8000 with three equal262144-token
-windows. Its128-input/512-output quiet decode measured54.04/54.42/59.78tokens/s;
+At that checkpoint the plain shipping service was healthy on port 8000 with three
+equal 262,144-token windows. Its128-input/512-output quiet decode measured54.04/54.42/59.78tokens/s;
 all complete benchmark outputs and three simultaneous responses matched the
 qualified candidate. Existing C3 remains stopped for rollback. The finite
 closeouts are complete;100single-request tokens/s remains unmet.
@@ -1261,9 +1274,11 @@ The result is not INT8 quality equivalence.
 
 Build/select a Q4-capable verified image first. The old C22 INT8 rollback
 image rejects Q4; an existing host `.env` can otherwise keep that old image
-pinned. The signed128 Q4 live configuration has four equal full native windows:
+pinned. The signed128 Q4 live configuration had four equal full native windows;
+`rotorquant-signed128-4` has no personal profile, so it needs the reference launch:
 
 ```bash
+export TF_V100_LAUNCH=reference
 export TENSORFOLD_V100_IMAGE=local/tensorfold-v100:rotor-q4-r5
 export TF_SM70_PROFILE=optimized TF_KV_DTYPE=rotorquant-signed128-4
 export TF_CONTEXT=262144 TF_PARALLEL=4 TF_KV_FULL_WINDOWS=4
@@ -1330,7 +1345,7 @@ and drafter. TP8 stock-MTP live checks passed four full INT8 windows and eight
 260,060-token Q4 windows, including frozen same-format output comparisons,
 concurrency, SSE, cancellation and recovery. These are allocation and bounded
 workload checks; full-context payloads and RAM/DSpark remain unqualified.
-The host currently runs INT8 with GPU history and three full native windows;
+At that checkpoint the host ran INT8 with GPU history and three full native windows;
 the preceding throughput measurements use their named configurations.
 
 Each rank resolves its actual GPU UUID/PCI device to a NUMA node, binds owned
@@ -1365,6 +1380,7 @@ seccomp=/absolute/new/numa-profile/seccomp.json` to Docker and
 `--indexer-history ram` to the TensorFold command. For Compose:
 
 ```bash
+export TF_V100_LAUNCH=reference  # the production launch requires GPU indexer history
 export TF_INDEXER_HISTORY=ram
 export TF_PARALLEL=4 TF_KV_FULL_WINDOWS=4
 export TF_NUMA_SECCOMP=/absolute/new/numa-profile/seccomp.json

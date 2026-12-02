@@ -1,8 +1,10 @@
 # ModelOpt Triton 3.9 source candidate
 
 This incremental Git bundle contains TensorFold's local ModelOpt compatibility
-commit, based on the upstream revision in `source.json`. It is **not yet GPU
-qualified or admitted as a producer image**. The readable patch is generated
+commit, based on the upstream revision in `source.json`. Its source wheel and
+producer image have since been admitted and its focused GPU checks passed (see
+[EVIDENCE.md](../EVIDENCE.md)); full-model quality and inference performance are not
+qualified. The readable patch is generated
 from that same commit; edit the canonical fork, then regenerate these artifacts.
 
 The change replaces removed block pointers in the dynamic NVFP4 activation
@@ -29,7 +31,7 @@ uses a dedicated local build-signing key; its public key is recorded there. This
 is local signature verification, not a claim of GitHub-verified identity. The
 private key remains outside tracked files in the fork's Git metadata.
 
-Required next gates are a clean source wheel, compatible producer image, the
-focused native GPU tests under their declared test dependencies, and the full
-guarded calibration smoke. Full-model quality and inference performance remain
+The clean source wheel (`0.48.0rc1.dev268+ga851b028e`), compatible producer image,
+focused native GPU tests and guarded synthetic calibration have since passed; see
+[EVIDENCE.md](../EVIDENCE.md). Full-model quality and inference performance remain
 separate requirements.

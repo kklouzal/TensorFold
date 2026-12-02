@@ -120,8 +120,9 @@ is produced from canonical source with the selected native providers. The text
 profile does not require TorchVision; its old CUDA 12.6 provider is not imported.
 
 Lint tooling has a separate pinned environment. The historical SDK used the
-following tooling; the refresh's Python3.11.18/tool-lock selection and actual lint
-execution remain separately recorded in the shared ledger. Historical Spin0.18 requires Click below
+following tooling; the refresh's lint interpreter is now the pinned CPython 3.15.2
+(`lint_python` in `source-pins.json`), and its earlier Python 3.11.18 tool-lock
+selection and actual lint execution remain recorded in the shared ledger. Historical Spin0.18 requires Click below
 8.4, whereas the application's HF Hub requires at least 8.4.2. The lint environment
 uses Spin 0.18, UV 0.11.15, lintrunner 0.12.7, cmakelint 1.4.1 and the pinned host
 codegen prerequisites. The supported `spin quicklint -- -a <paths>` dispatches
@@ -141,7 +142,8 @@ blocker. Source pins, lint/checks, artifact publication and final SDK
 qualification gates remain; authorization does not establish a completed build.
 
 The refreshed `lint-prepare` uses UV's supported local registry to select the
-exact pinned HTTPS PBS Python3.11.18/build20261110 URL and whole-file hash.
+exact pinned HTTPS PBS CPython 3.15.2 (build 20261110) URL and whole-file hash from
+`source-pins.json` `lint_python`.
 That managed-Python preparation requires bounded HTTPS access or an already
 verified UV-managed cache before the offline finalizer/lint phase. Merely staging
 the archive in the release bundle does not make UV install it offline; the
@@ -195,8 +197,8 @@ python3 -I -B /src/deploy/v100/fetch_source_artifacts.py \
 ```
 
 The byte cap includes cache hits and repeated destination paths. The refreshed
-plan is derived from its actual191-DEB inventory and selected Python/lint locks;
-the earlier197-destination plan belonged to the dated acquisition below. Each payload verifies its full
+plan is derived from its actual 181-DEB inventory and selected Python/lint locks;
+the earlier 197-destination plan belonged to the dated acquisition below. Each payload verifies its full
 SHA256 before durable, no-overwrite publication; identical verified payloads
 share storage where the filesystem permits it. Cache hits are fully rehashed
 and synced. Existing conflicting files and unsafe paths refuse staging.
@@ -528,7 +530,8 @@ Run the audit as a separate process, as shown above, to keep its library-map
 scope consistent. No environment boolean or version string proves provenance.
 
 The installed application selects the same source NCCL through its supported
-`TF_NCCL_LIB=/opt/tensorfold-native/nccl-2.32.3/lib/libnccl.so.2` input. The image
+`TF_NCCL_LIB=/opt/tensorfold-native/nccl-2.32.6/lib/libnccl.so.2` input (the
+historical 04cf SDK used `nccl-2.32.3`). The image
 checks the real `tensorfold.cuda.comm._library()` path/version after installing
 TensorFold. Torch's own RPATH alone does not configure that independent consumer.
 

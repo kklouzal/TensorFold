@@ -16,7 +16,7 @@ CUDA **13.4.3 cuDNN development**, CPython 3.15.2 (pinned python-build-standalon
 ARM64 selects Torch `2.17.0.dev20261201+cu134`, TorchVision
 `0.30.0.dev20261201+cu134` and the 2026-11-27 republished Triton
 `3.9.0+gitb7ddcf86` wheel ([2026-12-01 ARM64 refresh](foundation-refresh-20261201.md));
-AMD64 still selects Torch/TorchVision `20261111` and its earlier Triton hash. The protected installer is pip 26.3. [ARM64 pins](nightly-pins.json)
+AMD64 still selects Torch/TorchVision `20261111` and the same Triton version's pre-republish wheel hash. The protected installer is pip 26.3. [ARM64 pins](nightly-pins.json)
 and [AMD64 pins](nightly-pins-amd64.json) contain their separate authoritative
 child/index references and whole-wheel hashes. The cu134 wheel tag identifies a
 CUDA minor line; actual compiler and loaded-provider evidence establishes the
@@ -272,12 +272,16 @@ to the bridge image above. Keep both image IDs and cache directories.
 See [the deployment receipt](deployment-python-20261012.json) for exact identities,
 settings, successful checks and coverage limits.
 
-## Current YaRN-4 / RotorQuant8-norm configuration
+## Last Flash Next YaRN-4 / RotorQuant8-norm configuration
 
-The service at **192.168.1.50:8888** uses **YaRN factor 4**, a configured
+This `qwen38-flash-next-tf` service was retired on 2026-10-18 (see the
+[NVFP4 deployment](nvfp4.md)); port 8888 has since served the Gemma 4 deployments
+recorded at the top of this guide and in its `deployment-gemma4-*` receipts.
+
+The service at **192.168.1.50:8888** used **YaRN factor 4**, a configured
 **1,048,576-token prompt-plus-reply limit**, and **`rotorquant8-norm` for both
 keys and values**. The model revision, four slots, sampler, MTP/copy, SSD reads,
-vision/video, thinking and resource limits are preserved. The current image is
+vision/video, thinking and resource limits were preserved. Its last image was
 the qualified Python deployment above. This configuration was introduced by
 three Compose argument changes on 2026-10-10; the Python image replacement on
 2026-10-12 retains those values. The existing Compose project name
@@ -521,12 +525,13 @@ Neither dependency tree is modified.
 The historical CUDA 13.4.1 image defaults put compiled artifacts under
 `/cache/cu1341-torch216-dev20261006-triton39-aad2a60d/arm64/` or the sibling
 `/amd64/`, separate from each other and older Torch/CUDA caches. This GB10's
-Compose profile retains **ARM64-only, unsuffixed**
+Compose profile once pinned **ARM64-only, unsuffixed**
 `/cache/cu1341-torch216-dev20261006-triton39-aad2a60d/` directories for Torch
-extensions, Triton, CUDA, Inductor and XDG caches. Its default host bind is now
-`/home/kklouzal/services/qwen3.8-flash-next/cache-python-0.6-perf-20261013`,
-separate from the earlier images' `cache-python-0.6-audit-20261013`,
-`cache-python-0.6-2edfaa51` and `cache` binds.
+extensions, Triton, CUDA, Inductor and XDG caches; the tracked `compose.yaml` no
+longer sets those variables. Its default host bind is
+`/home/kklouzal/services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219`,
+separate from the earlier images' `cache-python-0.6-perf-20261013`,
+`cache-python-0.6-audit-20261013`, `cache-python-0.6-2edfaa51` and `cache` binds.
 Retain those old directories for their recorded rollback images. Refreshed
 managed images derive cache identity from the sealed foundation and installed
 TensorFold wheel; do not force them into these old override paths. Use a new
@@ -574,19 +579,18 @@ and included three simultaneous short requests, all correct in about 2.3 seconds
 while the large prompt was prefilling. This single retrieval is a bounded
 capacity/quality check; it does not establish uniform long-context accuracy.
 
-`compose.yaml` preserves the current sampler, MTP, vision and model/cache mounts,
-request slots, memory/swap settings, CPU set, health checks, and restart policy.
-Cache paths explicitly preserve this host's existing ARM64 namespace as described
-above. Its container
-name and port are the existing production service's. Rendering the
+`compose.yaml` preserves the retired Flash Next service's sampler, MTP, vision and
+model/cache mounts, request slots, memory/swap settings, CPU set, health checks, and
+restart policy. Its container name and port are those of that retired
+`qwen38-flash-next-tf` service. Rendering the
 configuration is read-only; applying it is a service replacement and belongs to
 the deployment step after validation.
 
-The current Compose project is named `tensorfold-gb10-yarn2`, separating the
-retained native fork container from the new managed service. After a controlled
-cutover, manage it from this repository with
-`docker compose -f deploy/gb10/compose.yaml up -d`, or restart the existing
-container with `docker restart qwen38-flash-next-tf`. A simple rename of a
+That Compose project is named `tensorfold-gb10-yarn2`, separating the
+retained native fork container from the managed service. After its controlled
+cutover, the service was managed from this repository with
+`docker compose -f deploy/gb10/compose.yaml up -d`, or restarted with
+`docker restart qwen38-flash-next-tf`. A simple rename of a
 Compose-owned old container is not safe rollback preservation: its Compose
 ownership labels can still cause replacement or removal. During the historical
 2026-10-10 cutover,
@@ -598,7 +602,7 @@ removed. It is retained in **Created/stopped** state. Stop the current service
 before starting a rollback on the same ports; validate its health and complete
 generations. Capture the previous configuration before future replacements,
 and keep rollback containers outside the active Compose ownership labels.
-For the current Python deployment, use the old `5b6627ba…` image and
+For that Python deployment, use the old `5b6627ba…` image and
 `qwen38-flash-next-tf-rollback-python-20261012` identified in
 [the 2026-10-12 deployment section](#python-integration-deployment-2026-10-12).
 The earlier recipe and Harness launch scripts manage their captured images;
@@ -702,8 +706,9 @@ rejection of changed, invalid, unreadable or missing source and of changed
 blocks or bindings; effort defaults; and code provenance. YaRN tests compare frequencies against the pinned Transformers
 reference and test context/memory admission.
 
-Synthetic CUDA verification uses the NGC entrypoint to enable the same driver
-compatibility setup as the runtime image. It allocates no full model weights:
+Synthetic CUDA verification runs through the project CUDA launcher
+(`/opt/harness/cuda_entrypoint.py`) to enable the same driver compatibility setup
+as the runtime image. It allocates no full model weights:
 
 ```bash
 docker run --rm --network none --gpus all \
@@ -766,10 +771,12 @@ python3 deploy/gb10/lock_dependencies.py --architecture amd64 \
   --pins deploy/gb10/nightly-pins-amd64.json \
   --report new-reports/resolver-amd64.json --output-directory new-generated/amd64
 
-# On an ARM64 host with the ARM64 archive.
+# On an ARM64 host with the ARM64 archive. The constraints input is the ARM64
+# foundation-manifest.json with the intentionally refreshed distributions removed
+# (see foundation-refresh-20261201.md).
 python3 deploy/gb10/resolve_dependencies.py --architecture arm64 \
   --archive "$TF_FOUNDATION_ARTIFACTS/cpython-3.15.2+20261110-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz" \
-  --constraints-manifest deploy/gb10/foundation-manifest-amd64.json \
+  --constraints-manifest "$TF_ARM64_CONSTRAINTS" \
   --output new-reports/resolver-arm64.json
 python3 deploy/gb10/lock_dependencies.py --architecture arm64 \
   --pins deploy/gb10/nightly-pins.json \
@@ -788,7 +795,7 @@ gates. Do not hand-edit generated requirement locks.
 
 ## Deployment upkeep
 
-This Compose file is the captured **GB10 deployment profile**. Its memory limit,
+`compose.yaml` is the captured **GB10 Flash Next deployment profile**. Its memory limit,
 CPU set, local model path, context and slot configuration are specific to that
 recorded deployment. It does not substitute the source-specific NVFP4 validation above.
 Start a different machine with its own model, resource budget and context using
@@ -857,11 +864,15 @@ reusing native compilation evidence only where its actual inputs still match.
 
 ## Gemma 4 E2B deployment baseline
 
-The complete BF16 E2B target and BF16 DFlash2 companion are deployed as
-`gemma4-e2b-tf` on port `8888`, retaining the client model alias `gemma4-26b`.
+On 2026-10-31 the complete BF16 E2B target and BF16 DFlash2 companion were deployed as
+`gemma4-e2b-tf` on port `8888`; the [receipt](deployment-gemma4-e2b-baseline-20261031.json)
+records the client model alias `gemma4-26b`, which the tracked `compose.gemma4-e2b.yaml`
+does not set. The [E4B cutover](deployment-gemma4-e4b-20261101.json) and the 26B-A4B
+deployments ([2026-11-01](deployment-gemma4-26b-a4b-20261101.json),
+[AEON, 2026-11-02](deployment-gemma4-aeon26b-20261102.json)) later replaced it on that port.
 The baseline enables native image/video/audio input, text output, eight
 verification rows and a 131,072-token configured context, with the checkpoint's
-own template. The former 26B container is stopped and retained for rollback.
+own template. The former 26B container was stopped and retained for rollback.
 The [E2B recipe](../../docs/recipes/gemma-4-e2b.md),
 [validation record](../../docs/gemma4-e2b-validation.md) and
 [immutable baseline receipt](deployment-gemma4-e2b-baseline-20261031.json)

@@ -81,28 +81,20 @@ The selected foundation also protects the pinned pip 26.3 installer and its full
 transitive closure. Declared native add-ons are cuSPARSELt0.10.0.12-1
 and NVSHMEM3.8.0-1. Their selected GB10 consumer/provider evidence is recorded;
 NVSHMEM distributed execution and AMD64 native execution remain unqualified.
-Native ARM64 resolution and explicitly cross-resolved AMD64 metadata remain
+Native ARM64 and AMD64 resolution (the AMD64 report is a native CPython 3.15.2 report) remain
 distinct from hardware/model qualification; the
 [refresh ledger](../deploy/gb10/foundation-refresh-20261111.md) records their current scope.
 
-CPython 3.15.2 port status (2026-11-17): the AMD64 inputs come from a native
-3.15.2 resolver report, and the AMD64 `verification` and `runtime` targets built
-natively on a non-GB10 x86 host, passing every Dockerfile gate (selection,
-interpreter and add-on checks, owned pyyaml/xgrammar builds, seal, full audits,
-`pip check`, the installed TensorFold/xgrammar import). In-image CPU tests,
-native-provider proof and any GPU execution (Blackwell sm_121 included) are
-unrun. The ARM64 inputs were [generated natively](../deploy/gb10/foundation.md#first-arm64-generation-after-the-cpython-315-port)
-on GB10 (`476fbeea`) and re-locked on 2026-12-01 ([ARM64 refresh](../deploy/gb10/foundation-refresh-20261201.md));
-their image build and qualification are pending. The deployed ARM64 runtime `e0bdd6b4` and its qualification remain CPython 3.12.
+The CPython 3.15.2 port status (AMD64 `verification` and `runtime` targets built
+natively with in-image CPU, native-provider and GPU execution unrun; ARM64 inputs
+re-locked on 2026-12-01 with their image build and qualification pending) is
+maintained in the [GB10 deployment guide](../deploy/gb10/README.md).
 
 A fresh checkout can [stage the seven tracked inputs and acquire the pinned CPython 3.15.2 archive and two declared native addons](../deploy/gb10/foundation.md#prepare-the-tracked-selected-inputs) without re-resolving dependencies or using private artifacts. Native ARM images and the [GB10 checkpoint protocols](gb10-nvfp4-validation.md) passed at their recorded bd1 source; final composed-source qualification remains separate. Older deployment profiles and measured rates retain their own identities.
 
-The ARM64 runtime `e0bdd6b4`, source UID `1c166686`, passed installed CPU and
-the selected AEON 26B/DFlash functional, media, cancellation and full 262,144-token context
-protocols on GB10. It is now deployed on port 8888 as container `0aa83b4b`, with
-the exact profile, gold 4/4 and 23/23 cache reuse verified. The replaced `7ea`
-service is retained stopped for rollback. Comparative P3 was explicitly deferred
-by the user; no gain/equivalence is claimed. AMD64 native qualification is unrun. The
+The deployed GB10 service (ARM64 runtime `e0bdd6b4` on CPython 3.12, container
+`0aa83b4b` on port 8888, `7ea` retained for rollback, comparative P3 deferred) is
+described in the [GB10 deployment guide](../deploy/gb10/README.md); the
 [ledger](../deploy/gb10/foundation-refresh-20261111.md) binds the full image/source,
 profile, receipt hashes and coverage limits.
 

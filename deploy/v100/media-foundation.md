@@ -176,7 +176,7 @@ silently treated as complete. Archive download retries are explicit.
 
 `prepare` verifies the generated `media-native-apt.json` native-requirements
 schema against the exact foundation APT manifest and installed versions. All
-eleven requirements are already satisfied in the selected 191-package SDK, so
+eleven requirements are already satisfied in the selected 181-package SDK, so
 there is no native download/reinstall or base write. It snapshots the inherited
 Transformers provider, installs only disjoint hash-locked media extras/build
 tools and verifies the provider unchanged. CPU source builds then run offline. PyAV follows its maintained `make` entry point, with

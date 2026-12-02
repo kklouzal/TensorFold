@@ -260,11 +260,12 @@ docker buildx build --platform "linux/$TF_BUILD_ARCH" --load --target verificati
 ```
 
 The optional `compose.build.yaml` overlay supports either maintained service
-profile. Set `TF_FOUNDATION_PINS`, `TF_FOUNDATION_ARTIFACTS` and
-`TF_SOURCE_REVISION`, then use, for example:
+profile. Set `TF_FOUNDATION_PINS`, `TF_FOUNDATION_ARTIFACTS`, `TF_PYTHON_SHA256`
+and `TF_SOURCE_REVISION`, plus the service profile's own required variables (for
+the discrete-GPU profile, its `.env` file), then use, for example:
 
 ```bash
-docker compose -f deploy/discrete-gpu/compose.yaml \
+docker compose --env-file deploy/discrete-gpu/.env -f deploy/discrete-gpu/compose.yaml \
   -f deploy/gb10/compose.build.yaml build
 ```
 

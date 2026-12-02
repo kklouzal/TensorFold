@@ -26,8 +26,9 @@ unselected optimization changes. That commit alone does not reproduce the
 recorded execution. Tested verification widths 1–8, selected 512/4K boundaries,
 rollback, native-head comparisons and request replay/callback checks do not
 replace held-out quality acceptance, quantized native 131,072-token capacity,
-multimodal input, HTTP or immutable installed-image gates. No performance winner
-or live E4B cutover is claimed; the existing E2B service is retained.
+multimodal input, HTTP or immutable installed-image gates. These runs claim no
+performance winner or live cutover; the later installed E4B deployment and its
+own checks are recorded in the [E4B recipe](../../../docs/recipes/gemma-4-e4b.md).
 
 The current pin is owned fork commit
 `a851b028ecbd5f843eb1fc05b93cc2d0abed0de3`, distributed in the
@@ -278,8 +279,9 @@ dedicated host backing mounted at `/cache`, preserving that logical namespace.
 Record compiled source, compiler flags, binary hashes, effective paths and
 provider checks. A build-body receipt is not successful final qualification:
 require the enclosing role's final audits and exit status as well. The bounded
-FP8 helper has passed CPU build/load checks; its CUDA numerical execution is
-still a separate gate.
+FP8 helper has passed CPU build/load checks and ran in the guarded synthetic GPU
+calibration ([evidence](EVIDENCE.md)); that small run does not qualify its full-model
+numerical behavior.
 
 For future GPU producer execution, preserve the **original** CUDA entrypoint →
 NVIDIA entrypoint → `foundation_guard.py checked-run` chain, and pass
