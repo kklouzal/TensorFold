@@ -836,11 +836,6 @@ class Scheduler(PromptFill):
         stream = job.stream
         if stream is not None and getattr(stream, "error", None) is not None and job.error is None:
             job.error = stream.error  # its grammar failed: this request alone answers with the error
-        retained = self.engine.finished_caches.pop(job.job_id, None)
-        if retained is not None and self.checkpoints is not None and job.vision is None:
-            tokens, cache = retained
-            if len(tokens) > len(job.prompt_ids):
-                self.checkpoints.insert(tokens, cache, last_prompt=job.prompt_ids)
         if stream is not None and stream in self.engine.streams:
             self.engine.streams.remove(stream)
         self.completed += 1

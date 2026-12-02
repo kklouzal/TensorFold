@@ -152,7 +152,6 @@ def test_a_decision_fills_beside_a_live_stream():
         active_count = 1
         prefill_chunks = 0
         streams: list = []
-        finished_caches: dict = {}
         round_stats: list = []
         seen = None
 

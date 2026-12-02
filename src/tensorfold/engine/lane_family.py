@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from tensorfold.engine.family_common import _PROFILE, _ROUND_LOG, drop_spares
+from tensorfold.engine.family_common import _PROFILE, _ROUND_LOG
 from tensorfold.engine.family_depth import DraftDepth, extend_costs
 from tensorfold.engine.family_prefill import FamilyPrefill
 from tensorfold.engine.family_shared import SharedRounds
@@ -122,10 +122,6 @@ class FamilyRounds(FamilyPrefill, SharedRounds, DraftDepth):
             if stream.finished:
                 stream.finished_at = time.perf_counter()
                 self._release_stream_state(stream.stream_id)
-                if self._keeps_decoded(stream):
-                    # one-token rounds leave the last token absorbed when they ran ahead; ``cache_len`` counts it
-                    self.finished_caches[stream.stream_id] = (stream.context[: stream.cache_len],
-                                                              drop_spares(self.copy_single_cache(cache)))
         self._live = [(s, c) for s, c in self._live if not s.finished]
         return landed
 

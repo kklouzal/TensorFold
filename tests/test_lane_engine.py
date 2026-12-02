@@ -141,7 +141,6 @@ def test_fake_target_streams_match_their_serial_decodes() -> None:
     assert any(r.streams > 1 for r in engine.round_stats)          # shared rounds
     assert any(r.rollbacks for r in engine.round_stats)            # windows kept in part
     assert engine.active_count == 0
-    assert engine.finished_caches == {}
 
 
 def test_streams_can_join_mid_flight() -> None:
@@ -157,26 +156,6 @@ def test_streams_can_join_mid_flight() -> None:
     assert first.emitted == fake_serial([1, 1], 12, set())
     assert second.emitted == fake_serial([2, 2, 2], 9, set())
     assert max(r.streams for r in engine.round_stats) == 2
-
-
-def test_retained_cache_holds_exactly_the_absorbed_prefix_and_resumes() -> None:
-    engine = FakeEngine(max_rows=16, max_draft=4, retain_finished_caches=True)
-    prompt = [5, 6, 7]
-    stream = LaneStream("a", prompt, 14, proposer=PatternProposer([2, 0, 5]))
-    engine.add_stream(stream)
-    engine.run()
-    reference = fake_serial(prompt, 14, set())
-    assert stream.emitted == reference
-    absorbed, cache = engine.finished_caches["a"]
-    assert absorbed == (prompt + reference)[: stream.cache_len]
-    assert cache[0].rows[0] == absorbed
-    next_prompt = prompt + reference + [40, 41]
-    resumed = LaneStream("b", next_prompt, 9, proposer=PatternProposer([3]))
-    engine.add_stream(resumed, cache=engine.copy_single_cache(cache), cached_tokens=len(absorbed))
-    assert engine.prefill_calls[-1] == ("b", len(absorbed))
-    engine.run()
-    assert resumed.emitted == fake_serial(next_prompt, 9, set())
-    assert resumed.cached_tokens == len(absorbed)
 
 
 def test_prefill_checkpoints_snapshot_each_boundary_in_order() -> None:

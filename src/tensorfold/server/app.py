@@ -134,9 +134,7 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
         self.stop_ids = eos_ids_of(tokenizer)
         self.model_dir = model_dir  # response_format's grammar compiler reads its tokenizer
         self.late_system = template_late_system(tokenizer)
-        self.engine = factory(
-            model, max_rows=int(max_rows), max_draft=int(max_draft), retain_finished_caches=int(checkpoint_slots) > 0
-        )
+        self.engine = factory(model, max_rows=int(max_rows), max_draft=int(max_draft))
         self.snapshot_registry = snapshot_registry
         snapshot_profile = None
         persistence = snapshot_dir is not None and int(checkpoint_slots) > 0
