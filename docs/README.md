@@ -11,7 +11,7 @@
 | Benchmarks and reproducibility | [Benchmark guide](benchmarking.md), [testing methodology](testing-methodology.md), [validation evidence](optimization-validation.md) |
 | Recorded performance and earlier deployments | [Fork reference](fork-reference.md#measured-performance-and-tested-hardware), [October qualification ledger](history/2026-10-07-qualification-ledger.md) |
 | Release notes | [Changelog](../CHANGELOG.md) |
-| ProviderOne architecture | [Canonical design](../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md), [implementation status](providerone/implementation-status.md) |
+| ProviderOne architecture | [Canonical design](../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md), [implementation status](providerone/implementation-status.md); companions: [adaptivity review](../ProviderOne%20Implementation%20Docs/ProviderOne_Adaptivity_Review.md), [parallelism research](../ProviderOne%20Implementation%20Docs/ProviderOne_V100_Parallelism_Research.md), [SC117 memory and parallelism options](../ProviderOne%20Implementation%20Docs/SC117_Memory_and_Parallelism_Options.md), [experimental candidates](../ProviderOne%20Implementation%20Docs/Experimental_Optimization_Candidates.md) |
 | Contribution and licensing | [Contributing](../CONTRIBUTING.md), [license](../LICENSE), [third-party notices](../THIRD_PARTY_NOTICES.md) |
 
 Measurements in the reference and validation documents apply to their recorded
