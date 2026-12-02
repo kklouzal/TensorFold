@@ -19,7 +19,6 @@ from tensorfold.cleanup import raise_failures
 from tensorfold.cuda.cohort import FAILURE_FD_ENV
 from tensorfold.cuda.expert_launch import supervise
 
-
 # Every rank without a sealed NUMA plan starts through this prefix: bind to its GPU's NUMA node, then exec the rank.
 RANK_NUMA_EXEC = (sys.executable, "-m", "tensorfold.cuda.numa_memory", "--")
 
