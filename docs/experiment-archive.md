@@ -30,3 +30,35 @@ The commands below restore the setup-first D0 branch as an example.
 git fetch origin archive/deepseek-experiments
 git branch recovered-d0-setup-first 98a27e374668c43967dcf62bd98f669abd0abff2
 ```
+
+## Repository-wide retirement (2026-12-02)
+
+All remaining experiment branches, local worktree heads and checkpoint refs
+were retired on 2026-12-02. Only `python-0.6` and this archive branch remain on
+GitHub. The commits after `f4ce1408` on this branch keep every retired
+tip reachable. Their first parent is the previous archive tip, and each extra
+parent is one independent experiment tip. They add no source changes.
+
+[`experiment-archive-manifest.tsv`](experiment-archive-manifest.tsv) maps
+each retired ref name to its exact commit. Its `status` column means:
+
+| Status | Meaning |
+| --- | --- |
+| `merged` | The commit is an ancestor of `python-0.6`. |
+| `patch-equivalent` | Every commit has an identical patch in `python-0.6`. The exact commit is still kept here. |
+| `archived` | Unmerged experimental work, kept reachable from this branch. |
+| `in-archive` | The commit was already preserved by the DeepSeek archive above. |
+
+Ref prefixes: `heads/` were local branches, `remotes/origin/` were GitHub
+branches, `checkpoints/` were hidden checkpoint refs, and `wt-heads/` were
+detached worktree heads, named after their directory. Ignored
+`task-artifacts/` evidence from the removed worktrees is kept on the
+development host, not in Git.
+
+To restore one, look up its commit in the manifest and create a branch:
+
+```sh
+git fetch origin archive/deepseek-experiments
+grep 'heads/codex/ds41-fastrua-d7-staged-c1' docs/experiment-archive-manifest.tsv
+git branch codex/ds41-fastrua-d7-staged-c1 6ff9d7fb973cc2ea45371f0b5cfabb6583207451
+```

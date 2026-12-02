@@ -1,0 +1,628 @@
+ref	commit	date	status	subject
+checkpoints/cap40-fixture-integrated-v1-local-0	6c997651e4a4ea8865555ce07833ba21d9861728	2026-11-12	patch-equivalent	Document isolated expert teacher CPU verification groups
+checkpoints/cap40-fixture-integrated-v1-local-1	fb75c78f98d9e2bfbc74802cbb50641a83128301	2026-11-12	patch-equivalent	Add fixed CAP40 NUMA capture authority
+checkpoints/cap40-fixture-integrated-v1-local-2	f6f1ff6dba7281760e16d2fbaf767f23c9cbd384	2026-11-12	patch-equivalent	Isolate injected driver runtime fixtures from imported modules
+checkpoints/cuda-profiler-fix-integrated-v1-local	046a8adb150d20696a88a4650ed40922ab9f6f20	2026-11-12	patch-equivalent	Initialize CUDA profiling before CPU-only tracing and verify GPU activity
+checkpoints/flash-preparation-integrated-v1-local	aed3404ba2b272f1d7b831108d5d79a662398d07	2026-11-12	patch-equivalent	Integrate sealed Flash attention preparation and campaign staging
+checkpoints/flash-q8-fix-integrated-v1-local	46332ae397f92741b443ffc54cda1f7b5845643d	2026-11-12	patch-equivalent	Bind Q8 qualification receipts to actual prepared attention family
+checkpoints/full-window-half-local-02f193	02f193c73e7dbe9c22f013cfe337fdbc219ee7a7	2026-11-13	archived	Guard retained G3 Half view metadata before native dispatch
+checkpoints/full32-complete-http-local-4ed2	4ed2c94eb2a607b00134610dc51f8188f47f2a9f	2026-11-13	archived	Record completed full32 ISO4 capacity and lifecycle verification
+checkpoints/g3-native-tools-c8-results-local-dec9	dec9dba6bf8976e7457862bcb3ce1433286f5501	2026-11-13	archived	Record completed C8 target comparison and MTP probability limits
+checkpoints/gdn-spans-state-tool-6e862e00	6e862e0066d96f482f6fa148407db5188bc009d6	2026-11-13	archived	Assert odd bank publication and scoped readonly bits in G3 diagnostics
+checkpoints/hot36-actual-docs-local	3851fdf9270e59161ac140867fb5f3b80b8c72a8	2026-11-13	patch-equivalent	Record exact hot36 eight-rank replay and fit evidence
+checkpoints/native-family-integrated-v1-local	c17da4cd40c701dfcf9b563d6aedd811e353e365	2026-11-13	archived	Run private functional checks before the throughput matrix in one model
+checkpoints/native54-actual-docs-local	961ddaecda6944eb3f87f0ac2f0c1d876405f328	2026-11-13	patch-equivalent	Record verified Source33 native attention layout coverage
+checkpoints/numa-campaign-parser-fix-v1-local	c9ef95c64db2245e37faee2575f3293a3bae9920	2026-11-12	patch-equivalent	Fix required NUMA campaign settings acceptance
+checkpoints/numa-model-docs-v1-local	8364eb8a77cd82624f6139520b98c216a598f79d	2026-11-12	patch-equivalent	Record full-model V100 NUMA validation
+checkpoints/onecat-v100-20261112-flash-local	cc01b869c1e12d367641a079dc0a1262977e20cd	2026-11-12	patch-equivalent	Add prepared GPU-compacted Flash26.10 varlen primitive
+checkpoints/onecat-v100-20261112-local	a09b6104f5f7e090c4a962cbf7fb8dd81bbcc0c9	2026-11-12	patch-equivalent	feat: checkpoint V100 expert and graph qualification candidates
+checkpoints/onecat-v100-20261112-local-v2	982658c9e14bca4396f3e92245dbe26ca6831717	2026-11-12	patch-equivalent	Prepare Volta library candidates and graph allocation diagnostics
+checkpoints/onecat-v100-20261112-local-v3	4f1b046d0fe2c60a1d939cb33a71235967acdd21	2026-11-12	patch-equivalent	Add explicit paid exact-graph catalog policy with eager coverage
+checkpoints/onecat-v100-20261112-local-v4	e5b27b6201b3851f701210ba86f053cbfa254dd1	2026-11-12	patch-equivalent	Add graph-only native HC writeback trial and MTP continuation control
+checkpoints/onecat-v100-20261112-local-v5	3911eaa5f4316951fb2edc37d4d472195a811253	2026-11-12	patch-equivalent	Admit typed OneCat trials and prepare attention and HC reference adapters
+checkpoints/onecat-v100-20261112-s17-local-0	f1912ca24707b2661de44f6ce3d5c563c0418602	2026-11-12	patch-equivalent	Add private value8 GDN registered-batch component
+checkpoints/onecat-v100-20261112-s17-local-1	50e3828c8fc13a56b2ba5a5a14088139581fac93	2026-11-12	patch-equivalent	Verify value8 batch window variants and JSON metadata
+checkpoints/onecat-v100-20261112-s17-local-2	f3ce3159029ffdbbbc4558c00c82c5027c771638	2026-11-12	patch-equivalent	Normalize OneCat runtime records and integrate sealed HC trial preparation
+checkpoints/onecat-v100-20261112-s18-local-0	cbffa10fe4bacb04b1f72c8efcf5daeb008eb749	2026-11-12	patch-equivalent	Add sealed Flash owner bridge with paid fixed panels
+checkpoints/onecat-v100-20261112-s18-local-1	44fe2e5b57c9c766ea12189e1c7674f468b81784	2026-11-12	patch-equivalent	Enforce GPU-local NUMA worker placement and verify container policy
+checkpoints/prepared-teacher-numa-phase2-local	095cfb343950fdcdc9d0168f2d9172fd07438a76	2026-11-12	patch-equivalent	Bind prepared teacher NUMA execution to CAP40 placement evidence
+checkpoints/prepared-teacher-phase1-local	d7f54f73267721954086570e71b2b63cf0289501	2026-11-12	patch-equivalent	Add closed prepared expert teacher diagnostics
+checkpoints/q8-m32-integrated-v1-local	49665a5029aca2c7d4ad95ba7e866d3c5d676441	2026-11-13	archived	Verify independent composition of native preparation trials
+checkpoints/ragged32-actual-docs-local	4b9d1ab6991973432af4ba5f9a2522afbf7d6d64	2026-11-13	patch-equivalent	Record actual eight-rank ragged replay and graph budget evidence
+checkpoints/scheduler-diagnostic-integrated-v1-local	2b545e611902b424e5b38aab7bcc7fbd18567320	2026-11-12	patch-equivalent	Add bounded five-window scheduler profiling diagnostics
+checkpoints/source19-tr32-model-docs-local	6fbfa879fe35305690e683cb876c9f528ad215a6	2026-11-12	patch-equivalent	Record Source19 Triton 3.2 full-model NUMA qualification
+checkpoints/source20-flash-model-docs-local	1e55b433f1e01b2f33550019ef444c1720788558	2026-11-12	patch-equivalent	Record full-model Flash attention NUMA validation
+checkpoints/source25-integrated-v1-local	5062ec8f9546a76b8ab03eda03194ae57fb8f137	2026-11-13	archived	Specify actual NONE role rows in numerical property control
+checkpoints/source26-integrated-v1-local	ad911f9209be346065bb7195018ead979d55201f	2026-11-13	archived	Require verified FFI 0.1.16 for G3 stream binding
+checkpoints/source27-integrated-v1-local	343f1dab78dc43795d911430e0605e02ad0d42d4	2026-11-13	archived	Add private two-slot descriptor upload ownership trial
+checkpoints/source28-integrated-v1-local	a29fc3cd40e15a24007a447602c5e786623e64ec	2026-11-13	archived	Compose vendor prefill with prepared decode and MTP owners
+checkpoints/source29-integrated-v1-local	919571577c376717527ec7c530b77e0d5d2d3ae8	2026-11-13	archived	Resolve scoped coordinate staging diagnostics and preserve DMA cancellation context
+checkpoints/source30-ragged-export-local	304ae67e0a27f13d8d88053b89c5a29eebe96941	2026-11-13	patch-equivalent	Export bounded per-rank settled ragged graph accounting
+checkpoints/source31-host-gate-local	e5b27ca8fae4870b30758cd38a8afeaf0507db43	2026-11-13	patch-equivalent	Add standalone authorized host gate for native ragged replay
+checkpoints/source32-integrated-local	020ed1c72f8204dafafb95309cc6d5593669b707	2026-11-13	archived	Extend controlled native gate to observed hot MTP groups
+checkpoints/source33-integrated-local	86a0913d8773c5f5803514ffebf47a083a291388	2026-11-13	archived	Prepare native ATen head-row mapping and QSA controls
+checkpoints/source34-fixes-local	0d3f5e51c6b33cd0962aa67155b7f2abe9fb689d	2026-11-13	archived	Preserve real failures across nullable cleanup status slots
+checkpoints/source35-integrated-local	741b2847bb96005fdcfedad1f0694ee78043f7ed	2026-11-13	archived	Validate complete held execution-profile artifacts before C8 launch
+checkpoints/source35-verification-local-741b	741b2847bb96005fdcfedad1f0694ee78043f7ed	2026-11-13	archived	Validate complete held execution-profile artifacts before C8 launch
+checkpoints/source36-native-envelope-local	45f02ff0713cccd884cdfa8779250c1460bcb4b1	2026-11-13	archived	Check native GDN initial-state preservation by FP32 storage bits
+checkpoints/source36-native-oracle-local	c4e44582b4e9750c89ff6d5a5e633d8c3305f67c	2026-11-13	archived	Keep GDN oracle input independent and preservation failures sticky
+checkpoints/source36-published-local	93605bd8d34a049184a0703c635cafcd70ffab4e	2026-11-13	archived	Record GDN target API failure and CPU-verified correction
+checkpoints/source36-verification-local-93605	93605bd8d34a049184a0703c635cafcd70ffab4e	2026-11-13	archived	Record GDN target API failure and CPU-verified correction
+checkpoints/source37-verification-local-da40c2f6	da40c2f6b65a63dd7bf734a9872169981f4eb31a	2026-11-13	archived	Derive full-window graph headroom from actual rank commitments
+checkpoints/source38-verification-local-097d5041	097d50413ed93cecd3c5a612d4bfac80c0cb3b6f	2026-11-13	merged	Fund full-context graphs from physical headroom and add explicit GDN Half boundaries
+checkpoints/source39-verification-local-361cb6b1	361cb6b1363e23e74efd0dcc42f21701b4159522	2026-11-13	archived	Bind generic native Host CPU and memory-node allowance
+checkpoints/source40-verification-local-991c0282	991c028294a18d5a8df625357773651b467b0203	2026-11-13	archived	Retain verified shared execution content without follower authority
+checkpoints/source42-verification-local-4c0064d6	4c0064d642b476fe383ff75231dd30bfb1f273f2	2026-11-14	merged	Clarify the affected readback CPU batch count
+checkpoints/target-eager-hc-integrated-v1-local	1319a30b8031909e41b20afd6c9424b0da2ed991	2026-11-12	patch-equivalent	Add default-off native HC target-eager writeback trial
+checkpoints/v100-funded-candidates-local-8ec49	8ec49b4e90df82de23f7bbe40c631b4a0b9437a7	2026-11-13	archived	Allow cold FIFO prefill before forced C8 decode windows
+checkpoints/v100-shared-content-native-milestone-local-519	519bce9576c3f4a9454670d863842c8188d6989d	2026-11-13	archived	Reconcile current V100 component and partial capacity verification status
+checkpoints/value8-native73-window-close-local-4e943	4e943ba195268b9efbc0d0bfeba99ce5ca84cea1	2026-11-13	archived	Bind C8 native retirement to the complete WindowTeacher owner
+heads/claude/c2-1	8759f2e9d2591282f8cb144296cb0c55adefc078	2026-11-28	patch-equivalent	qwen4_exp cuda: drop write-only fields (greedy_reason, lane_declines, _dflash2_plan, pool.cache_max_bytes)
+heads/claude/c2-2	80946962ef57949467e6ccb293b3adc613e5d16d	2026-11-28	patch-equivalent	qwen4_exp cuda: drop dead _prompt_head row arg, share merged-embedding and GDN channel checks
+heads/claude/c2-3	dec29b3704e13de37a66005f19026391367da017	2026-11-28	patch-equivalent	deepseek_v4: drop write-only fields and a redundant import, fix dspark_serving docstring
+heads/claude/c2-4	1e655c2f18c3faff17560efb0e679d58c4ceb728	2026-11-28	patch-equivalent	sm70.family_ops: share the owned Q8 autograd/inference eligibility guard
+heads/claude/c2-5	5fcc8905cc29afa15bb93dd51b0af01fe21fb266	2026-11-28	patch-equivalent	nemotron_h: drop repeated tensor_units() check in _install_lane_matmul
+heads/claude/c2-6	c28d4616744ea41ad6751d0fa6f30c125e419ad6	2026-11-28	patch-equivalent	Inline GLM drafter forwarders and drop never-passed block override
+heads/claude/c2-7	bd774da5ecaf7e905585e94f907c3e6921d824b2	2026-11-28	patch-equivalent	tests: scheduler FIFO stub accepts the hold_admission keyword
+heads/claude/c2-8	f47dadb648555fb1c05f0dcab3ef0d1bc9088728	2026-11-28	patch-equivalent	server: strict tool plans read through self.reader(), dropping subclass copies
+heads/claude/cleanup2-20261128	bed4e7e8d222cf725ee30fff89e83142fa6abde3	2026-11-28	archived	Revert "Drop never-varied bm parameter from qwen3_5 b16.prompt"
+heads/claude/ds41-host-persist	3820513ddcb5d6d222588b27a201bd328d39dc9d	2026-11-29	merged	DeepSeek-V4.1 host prefix tier: pin on demand, value-aware eviction, opt-in KV persistence across restarts
+heads/claude/ds41-reasoning-replay	fcfa7efe5ad5b994c96a1f1e3649f96105526dcc	2026-11-28	merged	Replay earlier DeepSeek-V4.1 reasoning under any field and recall what clients drop
+heads/claude/ds41-sampled-dspark	dd00e2c9460132a62f6b47f24690bd9ca0a5890b	2026-11-28	merged	Document sampled DeepSeek DSpark and device sampling
+heads/claude/fix-paused-overlap	8cf51ff3be72593291143c6baad552ad9335edec	2026-11-29	merged	Merge remote-tracking branch 'origin/claude/exact-hit-drafts' into claude/fix-paused-overlap
+heads/claude/host-spill-fix	a3cf80f8d9e5529c6cf6d58f31b1b87faee69043	2026-11-29	merged	Test: a host restore keeps its entry through its destination eviction's spill; restoring cleared on failure
+heads/claude/shutdown-drain	893833008dfadb2ffc05749e5dfb74bc4486c070	2026-11-29	merged	CUDA serve: graceful SIGTERM drain before close
+heads/codex/deepseek-pp2-direct-expanded	0658ea352929c9f14dde5cdcda94be4e1a4f7c5c	2026-11-27	archived	Prototype direct expanded PP2 packet packing and its paired oracle
+heads/codex/deepseek-pp2-direct-expanded-engram	6f01d122193d62ba1c3b21294cceb8896776e4a4	2026-11-27	archived	Bind direct-expanded PP2 clocks to observed arm order
+heads/codex/deepseek-pp2-striped-handoff-20261126	aa56a88709bbf2d49f5b71e02ac677420e3cb8a6	2026-11-26	archived	Add isolated DeepSeek TP4 PP2 striped handoff probe
+heads/codex/deepseek-pp2-striped-peer-witness	3798964062ffa9cc7c64bf09cfcb60b216a4bfbb	2026-11-27	archived	Verify distinct direct PP2 peer packets outside timing
+heads/codex/deepseek-sm70-prefill-index-width-20261127	b0e59bd770870e5704aa76ee2e7b004464071ef6	2026-11-27	archived	Bound DeepSeek row-split indexer score tiles by key width
+heads/codex/ds41-adaptive-four-width-20261129	24679a4af20422deade7ca79f6ef74d887f3ad02	2026-11-29	archived	Add isolated four-width adaptive DSpark catalogue
+heads/codex/ds41-adaptive-three-width-20261129	cc44080a133645257f47321b9687babd78583f25	2026-11-29	archived	Restore the simulated CUDA matmul backend cleanly
+heads/codex/ds41-adaptive-three-width-shared-20261129	b01d6d8c31e6ddcdc9ab9677c849fa2f608d329e	2026-11-29	archived	Preserve single-shape verifier preparation path
+heads/codex/ds41-adaptive-two-width-20261129	d21803ccc8f1bc944344fe918ef21d77195e4658	2026-11-29	archived	Add isolated two-width adaptive DSpark catalogue
+heads/codex/ds41-attention-stage-trace	4d5f19ed73994a60966e33a49f28356a0fa7f531	2026-11-22	archived	Expose selected fused attention intermediates in an isolated diagnostic
+heads/codex/ds41-attn-legacy-compressed	2c0b51d1785463d864aaa1a07d84374f32cc9737	2026-11-22	archived	Isolate long prefill compressed attention arithmetic
+heads/codex/ds41-attn-legacy-window	c9ccde252755fcfa201143302fe5b4ece0ad441c	2026-11-22	archived	Isolate long prefill window attention arithmetic
+heads/codex/ds41-c1-index-classes-20261122	7e183d9bdc9febd5427be2b480f336b6768839a2	2026-11-22	archived	Screen shorter C1 decode captures within the existing graph reserve
+heads/codex/ds41-c2-projection	b61aebb88889b6d3e2547e689a38c71c2936e35b	2026-11-22	archived	Keep C2 row-view address products wide
+heads/codex/ds41-codebook-slot-retirement-20261123	04a4cee1af8ba1bb3ed8d84b1fb18a43a75fa208	2026-11-23	patch-equivalent	Align dynamic GEMM storage for IQ1_M staging
+heads/codex/ds41-codebook-stage-selected-20261123	9503c0dccc9dc1af81e1f049ffc5b21536448e63	2026-11-23	patch-equivalent	Align dynamic GEMM storage for IQ1_M staging
+heads/codex/ds41-cold-slot-detach-20261123	5d9cd9e27f0fb33e663fdfda74b627c9fa659200	2026-11-23	archived	Skip sorting the DeepSeek KV freelist on empty detach
+heads/codex/ds41-compact-logit-reduction	fc75e8b57adadb630890735291a2b9289970ed15	2026-11-22	archived	Use wide row addresses for the vocabulary reduction
+heads/codex/ds41-corrected-profile	b46ee0b9940fa0bdde956a0c74e8feb914ddb570	2026-11-22	archived	Profile DeepSeek decode with independent live histories
+heads/codex/ds41-current-dspark-20261127	519f767194fe2c7dfb9276ea175a35439858c915	2026-11-27	archived	Document DeepSeek D3 native qualification limits
+heads/codex/ds41-current-mxfp4-shared-codebook	d7582a8efbe15df67cdb3ea918c6d3902424ca4f	2026-11-29	archived	Stage MXFP4 codebook in shared memory for single-stream DSpark
+heads/codex/ds41-current-pp2-draft	140c7808cbb5367bf3d53b979b384114d2980127	2026-11-29	in-archive	Reject scratch-owned rows at the PP2 tap boundary
+heads/codex/ds41-current-pp2-input-speculation	0e911473b8fbaf87fbad9bda28ad326039db80d0	2026-11-29	in-archive	Bind normalized PP2 verify rows and check sticky commit status
+heads/codex/ds41-current-pp2-proposal-embedding	8438f4ce4bd82eabb15d17eded18186407fe50e2	2026-11-29	in-archive	Drive PP2 stage-one DSpark proposals from native input-stage embeddings
+heads/codex/ds41-current-pp2-spec-commit	ca586f2a19aa143d5195cc929ec23aadfad17fd6	2026-11-29	in-archive	Require sticky device status checks in PP2 commit fence contract
+heads/codex/ds41-current-pp2-transport	51677b0561ee9ef8c92957df268d99fc1eaa5ee1	2026-11-29	in-archive	Compare donor and agreed-frame DeepSeek PP2 transports in the eager actor
+heads/codex/ds41-current-pp2-weights	9a98f19cd966a3fcb83c2cbfaf67401476b6de6e	2026-11-29	in-archive	Port the DeepSeek eager PP2 tape witness to current source
+heads/codex/ds41-current-pp2-window-rollback	22f0f9df7a210c65c6aaca9aa31d99406a1f4742	2026-11-29	in-archive	Query local restore completion without releasing the block
+heads/codex/ds41-current-pp2-wo-b-attribution	ace1d709627fea4f255f3551b4e22740c8d6ec8d	2026-11-29	archived	Attribute widened DeepSeek PP2 projections on the current native tape
+heads/codex/ds41-d0-setup-first-20261129	98a27e374668c43967dcf62bd98f669abd0abff2	2026-11-29	in-archive	Stage D0 target setup before native KV sizing
+heads/codex/ds41-d3-cli-20261127	833834d830ae1e64ff8073c26bfed5b2522aff00	2026-11-27	patch-equivalent	Report committed DSpark rounds by active request count
+heads/codex/ds41-decode-down-input	3cf7a33b171786bfb5e87a2a2810d8e7ee1ebe8a	2026-11-22	archived	Store aligned Q8 groups for DeepSeek decode experts
+heads/codex/ds41-decode-rope-phases	0cf4d4b2aebac6ccd9ab2498c99f4ad3f4d84ecc	2026-11-22	archived	Reuse fixed-order FP32 rotary phases in decode graphs
+heads/codex/ds41-decode-warp-plan	6839c1e3808830e798c546941b103e26d9cee924	2026-11-22	archived	Plan small DeepSeek decode expert routes within one warp
+heads/codex/ds41-dense-q8-scale-plane	7bfabc6d8d2eb3b283e517b88df6cea4d4547100	2026-11-22	archived	Pack dense Q8_0 scales as their original half words
+heads/codex/ds41-dense-q8-scale-plane-current	ce5d1253f0b5ea5aa303ebe5448664cc6cbdc80a	2026-11-29	archived	Pack DeepSeek dense Q8 scales as original half words
+heads/codex/ds41-dense-single-row-direct	c50727060bc598b11f12668c63954557d291c87b	2026-11-23	archived	Check exact DeepSeek single-row dense graph replay
+heads/codex/ds41-device-ahead-frame	7cd422604aaf97cf42957bc0c10bc23d183abcbd	2026-11-22	archived	Advance stable decode graph frames on device
+heads/codex/ds41-device-greedy-decision	5c6878c036429887b200cd9b80d1c31095a0cbff	2026-11-22	archived	Finish compact greedy decisions inside decode graphs
+heads/codex/ds41-draft-bypass-native-witness	7db8001849e7bae1b706d3213d080d9cc995a9d7	2026-11-29	archived	Validate threshold witness terminal and vocabulary bounds
+heads/codex/ds41-draft-projection-prefix-20261129	17d71ac9e3007a7a33ee41648b05d13b95aee075	2026-11-29	archived	Keep full-shape DeepSeek draft RMS before projection compaction
+heads/codex/ds41-dspark-broadcast-block-scales-20261123	fb3131d6b684af79994a8efc1c65ed714a9371e8	2026-11-23	archived	Broadcast DSpark FP8 block scales without expansion
+heads/codex/ds41-dspark-d3-projection-prefix-20261124	02afd4a44d3a0b50fd5e59d1c341ef69d27aad08	2026-11-24	archived	Keep D3 prefix projection on the installed head class
+heads/codex/ds41-dspark-depth4-private-20261124	586c1520a3fb11cdfc8d29f2c880e2ee263f08e7	2026-11-24	archived	Admit a private five-row DSpark verify shape
+heads/codex/ds41-dspark-ft-attn-fp32-partials-20261123	2e4f45f08a600b2c81c3bc2153a3fb7ab46707e7	2026-11-23	archived	Round the later DSpark attention projections after reduction
+heads/codex/ds41-dspark-ft-fp32-partials	2d3c34fd596767cbf11f57257d50ba45fdbb67e1	2026-11-23	archived	Round DSpark stage-zero attention once after TP reduction
+heads/codex/ds41-dspark-ft-later-precise-20261123	0653ede23078c340f1205cfe126eaba36892d2c2	2026-11-23	archived	Test precise attention in both later TP8 DSpark stages
+heads/codex/ds41-dspark-ft-stage1-precise-20261123	64df1284b85e58e668193765743e96a14ea8657a	2026-11-23	archived	Isolate precise DSpark attention to TP8 stage one
+heads/codex/ds41-dspark-markov-rank-merge-20261124	b920f6c12696304daa3c29226c2ee7a559578b78	2026-11-24	archived	Merge DSpark TP8 Markov packets in rank order on device
+heads/codex/ds41-dspark-mxfp4-gate-up-table-20261124	2fbfcc181c3b420e2f67145070958ce4a7bce81e	2026-11-24	archived	Stage MXFP4 coefficients with DSpark gate-up activations
+heads/codex/ds41-dspark-mxfp4-m10-20261124	f3e3dda96ced76eecb4e296b72fe00fd4f25637e	2026-11-24	archived	Use the MXFP4 gate-up coefficient table for ten rows
+heads/codex/ds41-dspark-owned-dense-20261123	0823c00bdc1d95cdd5df0fae9e2109306bac8483	2026-11-23	archived	Decode only rank-owned DSpark dense weights at startup
+heads/codex/ds41-dspark-owned-scale-broadcast	27416dfc65ba908cc07555cada69e9723d9ef55b	2026-11-29	archived	Broadcast aligned owned DSpark FP8 block scales
+heads/codex/ds41-dspark-rotorquant-ft-stage0	393187673380d5da0a4b1cf7cdb6d89b6d9fe68b	2026-11-23	archived	Screen a requestwise FP32 stage-zero correction for DSpark
+heads/codex/ds41-dspark-shared-attention-keys-20261123	ec273a7dbe13893918f7590ceb322ae04932b71e	2026-11-23	archived	Reuse per-request DSpark attention keys across proposal rows
+heads/codex/ds41-dspark-stage0-moe-partials-20261123	28b7769cd2cf7d4c63c069d9589bc76e417e072f	2026-11-24	archived	Keep DSpark Stage0 expert and shared reductions in FP32 until complete
+heads/codex/ds41-dspark-stage1-complete-moe-20261124	ce96fe6361591c76c68538d5c3d824bf41b443a8	2026-11-24	archived	Preserve complete expert rounding at DSpark stage one
+heads/codex/ds41-dspark-stage1-reference-qk-20261124	de250a2d8a2477506bedcd20de4ef4591974ac7f	2026-11-24	archived	Preserve generic DSpark attention dispatch contracts
+heads/codex/ds41-dspark-stage2-shared-keys-20261123	bc788b7c790c78a019a14658837fc73f1b709291	2026-11-23	archived	Share per-request attention keys only in DSpark TP8 stage two
+heads/codex/ds41-dspark-state-invariants	31cc783401b97197889fae24a4f72313528d9f74	2026-11-22	archived	Record only consumed DSpark round statistics
+heads/codex/ds41-eager-native-regression-20261127	01a0c2272cd800db591b94fdd3a8f3f7c77e20e0	2026-11-27	archived	Reject noncanonical DeepSeek index padding in native fixture
+heads/codex/ds41-eager-slot-native-pair-20261127	f51c95d735f3868fab2c9e46ca1e6c28534e06bb	2026-11-27	archived	Pair DeepSeek eager and slot publication native regressions
+heads/codex/ds41-eight-cell-matrix-20261122	5aad7883047a38ecbc942dee7546c3edf1bdf595	2026-11-22	archived	Describe DeepSeek native prompt count checks
+heads/codex/ds41-em3-down-products-20261123	7850941c9cea89343a71bd334d125c646174bd98	2026-11-23	archived	Use conflict-free shared product stores in staged EM3 down
+heads/codex/ds41-em3-prep-128	bac6f488fde50307c4f5393e04263a4b1aa381c3	2026-11-22	archived	Use narrower EM3 prepare blocks for short supported steps
+heads/codex/ds41-em3-prep-256	f878eb722b753df758bd3817112edf12e8efd6a2	2026-11-22	archived	Measure EM3 preparation with 256-thread blocks
+heads/codex/ds41-em3-swiglu-scale-only	074864124db200858845b063e2faee115d79f4ea	2026-11-23	archived	Skip unused activation sums in DeepSeek EM3 SwiGLU
+heads/codex/ds41-em3-table-slot-retirement-20261123	409ea9e76e4738259c74765f7a94e241755797f5	2026-11-23	archived	Stage replicated EM3 IQ2 lookup entries in aligned pairs
+heads/codex/ds41-em3-table-stage-20261123	204d3a0f632ce139be9dcf2a16dc1920613a35d3	2026-11-23	archived	Stage replicated EM3 IQ2 lookup entries in aligned pairs
+heads/codex/ds41-empty-detach-after-retirement-20261123	80c5a98f1800d2518ea9bc15e39b8f28eef7eba2	2026-11-23	archived	Skip sorting the DeepSeek KV freelist on empty detach
+heads/codex/ds41-engram-decode-commit	54a6e622ff7fb6d3c7ac983756dcc1cab9bcfc28	2026-11-22	patch-equivalent	Commit Engram history with both decode hash channels
+heads/codex/ds41-engram-directed-gather	42d759e6d6ac6408cecdcfff71a25f0e1451cdf1	2026-11-22	archived	Reject a different rank shard before directed transfer
+heads/codex/ds41-engram-packed-transfer	a1ed28dc3480f4881b3c5c9feaf4cada871c5fc3	2026-11-22	archived	Prototype sharing packed current-step DeepSeek Engram rows
+heads/codex/ds41-engram-prefetch	9d5245181d5a9550f42911552b7b6e2020822990	2026-11-22	archived	Overlap Engram lookup with preceding prefill experts
+heads/codex/ds41-engram-reset-seed-20261123	d5909651e56a72cba68a4f822e9ffc4cfd7f94bd	2026-11-23	archived	Keep DeepSeek Engram slot reset seed on the device
+heads/codex/ds41-engram-shard-gather	10ac2e14d5213a90a7f9e04e6dbd711ad7406606	2026-11-22	archived	Keep ordinary feature gathering and test explicit shard ownership
+heads/codex/ds41-etp1-live-shared-scratch-20261126	77d1a6a7b5d1f43ea1bc17be5334b726e9c49557	2026-11-26	archived	Stage shared lattice scratch for live DeepSeek ETP1
+heads/codex/ds41-etp2-compact-current-20261129	e387aa19b9bf93072f9c4937b958a83ee7000a24	2026-11-29	archived	Port opt-in compact ETP2 down carriers to current DeepSeek source
+heads/codex/ds41-etp2-compact-live-20261126	e04e1fa853c209ebe782227e4e8ef8931bfe7ea0	2026-11-26	archived	Stage compact DeepSeek ETP2 expert banks with live FP32 placement math
+heads/codex/ds41-etp2-compact-native1m-20261127	585744ece8b0c30cacca49a508e9989f00c27534	2026-11-27	archived	Stage identity-only native 1M ETP2 expert storage comparison
+heads/codex/ds41-etp2-compact-shared-scratch-20261126	91bab3831293e25d94bf64609ac61d4785c92ae0	2026-11-26	archived	Stage shared lattice scratch for compact DeepSeek ETP2
+heads/codex/ds41-etp2-nonsp-combine-diagnostic-20261129	35fed160fe2564c69864e7ca52637a19eb12f2a3	2026-11-29	archived	Keep native gate and up pairs interleaved in ETP probe
+heads/codex/ds41-etp4-live-shared-scratch-20261126	5d2d190dbbb23b4eb3eb6fcff6512073cb64ddcd	2026-11-26	archived	Stage shared lattice banks with live DeepSeek ETP4 placement
+heads/codex/ds41-etp4-wide-lattice-candidate-20261129	62bbfef9da2e4963163a56a1b40f35ea4c823365	2026-11-29	archived	Prototype full ETP4 lattice tile within the existing bank budget
+heads/codex/ds41-exact-kernel-release-20261122	7ad7e00de5ce6ae95a921c55cc2f1cfc2e5d6846	2026-11-22	archived	Record DeepSeek combined-kernel serving qualification
+heads/codex/ds41-exact-kernel-stack-rope-phases	4839d9569a0cc4f8802d9fad952dfb65c0733ad4	2026-11-22	archived	Reuse fixed-order FP32 rotary phases in decode graphs
+heads/codex/ds41-exact-profile-20261122	4a58201c7cab1557e26fc7f1fbc397df7b8a52c6	2026-11-22	archived	Profile distinct DeepSeek histories with the deployed capacity
+heads/codex/ds41-expert-swap-prune-20261126	394ebf925144724bf4b6d18d9f2cc4757372bb2e	2026-11-26	archived	Skip expert swaps that cannot lower any phase maximum
+heads/codex/ds41-fastrua-common-history	8a3245e45be3da79913349074389ffe5b36dcc01	2026-11-30	archived	Trace first DSpark proposals on cold shared-history probes
+heads/codex/ds41-fastrua-d7-c2-first	59eb0296df2958c86ec3000b5e8a0dc0b37458ce	2026-11-30	archived	Trace actual first-token FastRUA C2 projection and commit operands
+heads/codex/ds41-fastrua-d7-c2-state-sweep	0783693589f208e497a3a8cbee6bc26032684204	2026-11-30	archived	Match grouped FP32 C2 projections in singleton D7 decode
+heads/codex/ds41-fastrua-d7-draft-projection	3209f22e2e912e9ad0270a3ca9b79d49067558b2	2026-11-30	archived	Reuse the fused FP32 residual sum in DSpark
+heads/codex/ds41-fastrua-d7-greedy-sweep	da9132d9e1f46a535caaa8518a7ceaf8070cd49c	2026-11-30	archived	Trace the remaining greedy D7 state difference
+heads/codex/ds41-fastrua-d7-greedy-window	0687dca298e6bf1e630da07257c7d9d5a01f12f6	2026-11-30	archived	Localize the first greedy D7 packed-state difference by layer
+heads/codex/ds41-fastrua-d7-half-logits	c4525937c82492845947cb5c826605d0cdbab568	2026-11-30	archived	Prototype widening DSpark logits at Markov load
+heads/codex/ds41-fastrua-d7-index-state-sweep	dfc43ee3b6b1647151cdf1632b18d5f391e61247	2026-11-30	archived	Trace the exact native sampled prefix through position 8596
+heads/codex/ds41-fastrua-d7-layer0	bdcdc912bef8180b0bcd7d113b1366ce55f0c249	2026-11-30	archived	Localize FastRUA target layer-zero numerical differences
+heads/codex/ds41-fastrua-d7-layer20	4f5f46660f102e3a3a4e52b5b3bb765210038877	2026-11-30	archived	Trace the first remaining FastRUA layer20 window divergence
+heads/codex/ds41-fastrua-d7-paired-state	7695284a3f80a9ad7048c37e5b4462fe6f68e9b0	2026-11-30	archived	Bind matched-state continuation to the observed serial token
+heads/codex/ds41-fastrua-d7-post-commit	6368fef5f6f5412ed27a5a61a4f5672a4ab3f368	2026-11-30	archived	Separate committed FastRUA KV rows from preserved history
+heads/codex/ds41-fastrua-d7-prefix-head	a013cb6fa4a2bac53b62f86a791cff3aee0f966a	2026-12-01	archived	Align the FastRUA prefix projection candidate with the current verifier
+heads/codex/ds41-fastrua-d7-ratio-state	62c95d51de836b0721ca1c28f7e6de6e0f5929de	2026-11-30	archived	Share grouped FP16 ratio-one compression in singleton D7
+heads/codex/ds41-fastrua-d7-same-history	e899a7aea4c09525ce50f6472f5eefe37868e3ce	2026-11-30	archived	Compare one FastRUA verifier frame from matched target state
+heads/codex/ds41-fastrua-d7-second-window	8fe2fa9557bad432ec52f47a91619e5adde8e74f	2026-11-30	archived	Localize the second natural FastRUA D7 window-state difference
+heads/codex/ds41-fastrua-d7-serial-qk	844faf41949256d2be2df5525afbbf74d1526032	2026-11-30	archived	Evaluate ordinary QK arithmetic for singleton D7 verification
+heads/codex/ds41-fastrua-d7-stage2-banks	2cf7d5f05cd68a57a8ec68dcf4d4c4a04f8851bd	2026-11-30	archived	Prototype retaining widened FastRUA D7 attention banks
+heads/codex/ds41-fastrua-d7-staged-c1	6ff9d7fb973cc2ea45371f0b5cfabb6583207451	2026-12-01	archived	Cap matched target-only KV fit for the FastRUA depth screen
+heads/codex/ds41-fastrua-d7-staged-component	48baefcfed77a1bcf4b97ec1558b43be6511c61e	2026-11-30	archived	Add private prepared-tape D7 verifier component
+heads/codex/ds41-fastrua-d7-staged-cost	d9a500b1ff595f3997e81bef847e3c8b24ed6624	2026-11-30	archived	Measure private target-only D7 verify replay widths
+heads/codex/ds41-fastrua-d7-staged-cost-sweep	035b3f683490bec05bc763bdf8ea8883aa46671e	2026-11-30	archived	Compare private D7 target replay costs across prefix widths
+heads/codex/ds41-fastrua-d7-staged-eager-suffix	109cf78564b461913d2727aad5314118f338b888	2026-11-30	archived	Warm the private staged D7 suffix without capturing it
+heads/codex/ds41-fastrua-d7-staged-six-two	7673e1f8e5fffbb5b4c44832512bd7d89b5092eb	2026-11-30	archived	Trace a natural native D7 six-plus-two verification
+heads/codex/ds41-fastrua-d7-staged-witness	c59fbff08ea998c29a2320aecf652eeea17a4b88	2026-11-30	archived	Refuse leader shutdown with a staged verify pending
+heads/codex/ds41-fastrua-d7-state-sweep	6d541a150c9ffe46be5fcbd0ed94ff29bd1feb0d	2026-11-30	archived	Find the first natural D7 target-state difference
+heads/codex/ds41-fastrua-verify-row-trace	3ffc5e5a685fbbb09b5fd52edba34e6b76abf59a	2026-11-30	archived	Capture exact FastRUA verifier row diagnostics
+heads/codex/ds41-full-gate-diagnostic	ad52cf7a871df5374e546d23329c14c12ba6debc	2026-11-22	archived	Verify full gate projection preserves rank-local route exchange
+heads/codex/ds41-fused-query-rope	ed5c58d86211afa8575b632de00a8f314e82436d	2026-11-22	archived	Test fused query RoPE against separately rotated attention
+heads/codex/ds41-gate-dot-unroll2	a1c6312d05deb9c543edfbe153425bf9bb62b0cf	2026-11-22	archived	Unroll the five-chunk router FP32 dot by 2
+heads/codex/ds41-gate-dot-unroll5	ad6da11a05611f1b37d97c30f651735e808684d2	2026-11-22	archived	Unroll the five-chunk router FP32 dot by 5
+heads/codex/ds41-gather-cache-isolated-20261123	923a82e4253ffc027d8c73fdd395c57cefb4d052	2026-11-23	archived	Keep the staged CUDA build directory out of the legacy cache
+heads/codex/ds41-gather-source-cache-20261123	302e603897406c5026f883c3b4e5998ed3a90c15	2026-11-23	archived	Reuse immutable small-gather CUDA sources on Linux SM70
+heads/codex/ds41-graph-local-hist	04e0f93d4daf088d5ff4839327e25196ba6da0ad	2026-11-22	archived	Reuse segmented selector scratch for decode graph histograms
+heads/codex/ds41-graph-page-bound	9ec2c470a81a6536645d40121470b947bbc12568	2026-11-22	archived	Check class-bound page reads and slot reuse
+heads/codex/ds41-h64-cold-full-chunk-20261123	a179998b28e05a7b7a1035221f16ac1062e053e3	2026-11-23	archived	Screen legacy working operands for full cold H64 prefill chunks
+heads/codex/ds41-h64-compressed-gather-table-20261123	7974511555ef7d198a85d1247a214c2466952642	2026-11-23	patch-equivalent	Use H64 centroid tables only for compressed gathers
+heads/codex/ds41-h64-context128-small-index-20261124	9f8769b73be9fc369a08252f175f4a454ed06a8f	2026-11-24	archived	Retain a 64K decode index class in small long-context buckets
+heads/codex/ds41-h64-decode-ring-write-20261123	61da31aae20c472e438f9dbf4ef47b4afd794fa9	2026-11-23	archived	Mirror packed H64 windows into ordinary decode rings
+heads/codex/ds41-h64-dspark-experiment-20261124	1b0030f80e82a1a6ae9fe6f14aa509d26ae9f80a	2026-11-24	archived	Record the measured experimental H64 DSpark stack
+heads/codex/ds41-h64-dspark-fixed-batch-20261124	d24a56038a2798dce821065d33c07c0bc8e896be	2026-11-24	archived	Give the full fixed-depth shape fixture the deployed token budget
+heads/codex/ds41-h64-dspark-fixed-batch-http-20261124	6a648334b05359f8b6bbc0b681ed8a316c20e274	2026-11-24	archived	Join the private HTTP scheduler before fixed draft shutdown
+heads/codex/ds41-h64-dspark-host-copy-20261124	e3880a773a47273e39ea58cf25b415929c3a0925	2026-11-24	archived	Overlap DSpark decision packet copies with verification completion
+heads/codex/ds41-h64-dspark-ll-half-input-20261124	dba9d8a6ded6a1261b18af9482df4643cfee27b7	2026-11-24	archived	Check W4 half-input LL across all half words and eight ranks
+heads/codex/ds41-h64-dspark-noise-embedding-20261123	383b8e30975721d82afe460685b02ad037b97f37	2026-11-23	archived	Prepare one target NOISE embedding for DSpark proposals
+heads/codex/ds41-h64-dspark-paced-prefill-20261124	e3edac521cf4b770f0a09e204afeef03e96b11c7	2026-11-24	archived	Check paced-vector owner identity and prefill resume order
+heads/codex/ds41-h64-dspark-preallocated-bank-20261124	6a07777e955ae9817dabfe1c4d2cf56b2ea440c9	2026-11-24	archived	Reserve widened DSpark banks before decoding their weights
+heads/codex/ds41-h64-dspark-prefill-tap-broadcast-20261124	0d543404fab87679b4410dfa048a7b3eb2e2a675	2026-11-24	archived	Bind tap broadcast to the admitted communicator backend
+heads/codex/ds41-h64-dspark-scalar-depth-study	2f790527b8657e7b1e2333ce93fdd310c8e08f0a	2026-11-24	archived	Test the existing scalar attention route at every depth
+heads/codex/ds41-h64-dspark-sinkhorn-stack-20261124	713d11989f0a5caeb22de919cca6033e947324c1	2026-11-24	archived	Reuse the native Sinkhorn body for Stage 0 DSpark mixes
+heads/codex/ds41-h64-dspark-stage1-qk-taps-20261124	007dec034d8c632243669b9d55f6d78a8476b968	2026-11-24	archived	Compose Stage 1 QK correction with prefill tap broadcast
+heads/codex/ds41-h64-dspark-verify-key-reuse-20261124	eb90058bf4fac230aea34e7c55acb0977f51f16f	2026-11-24	archived	Reuse compressed attention keys across a single DSpark verify step
+heads/codex/ds41-h64-em3-bounded-carriers-20261125	9ba8bffe64ccedd7337e80c6263ea5107a3915d6	2026-11-25	patch-equivalent	Bound aligned DeepSeek EM3 final carrier loads
+heads/codex/ds41-h64-etp1-decode-fold-20261125	d6b9434c0f72a117b48d369a03c74fb0a5c49657	2026-11-25	archived	Include the folded IQ1 down table in the ETP1 comparison
+heads/codex/ds41-h64-etp1-decode-fold-live-20261126	903e7bc59f4a23abbdf7c252d73fcd8e89869469	2026-11-26	archived	Restore opt-in ETP1 decode down schedule probes
+heads/codex/ds41-h64-etp1-decode-tiling-20261125	8f459138a61bdb74171cb67c8121d13588be177f	2026-11-25	archived	Isolate table copy count in the ETP1 tiling comparison
+heads/codex/ds41-h64-etp1-fp32-combine-20261125	73f38712663d7189a6ce773b3e5ac17ff94846c5	2026-11-25	archived	Fuse the shared contribution into DeepSeek ETP1 FP32 prefill combine
+heads/codex/ds41-h64-etp1-fp32-combine-shared-scratch-20261125	0fd5f6426949833c70cbef5098d0943cb5eb8efe	2026-11-25	archived	Share ordered lattice scratch for fused ETP1 prefill
+heads/codex/ds41-h64-etp1-fp32-prefill-20261125	e1d5e3e9d0f58a956e17dbc58aee2cfcc5e4b71e	2026-11-25	archived	Scope prefill precision probe to the 128K text profile
+heads/codex/ds41-h64-etp1-fp32-short-prefill-20261125	2869212c99268dd938a6ad71cadb1ed042d27601	2026-11-25	archived	Cover short grouped ETP1 prefill selection and FP32 transport
+heads/codex/ds41-h64-etp1-live-graph1792-20261126	bd3d198c60737e1b73fd8dc714392f8f1c9da00b	2026-11-26	archived	Stage scoped DeepSeek live ETP1 graph allowance trial
+heads/codex/ds41-h64-etp1-shared-scratch-20261125	971fbc7ce26116844ac58f5ac541ddc921f36709	2026-11-25	archived	Share sequential lattice scratch for DeepSeek ETP1
+heads/codex/ds41-h64-etp2-compact-component-20261125	59b9725651bf740317245d0d21dc1b803aab2479	2026-11-25	archived	Read compact ETP2 down fragments in EM3 variant 4
+heads/codex/ds41-h64-etp2-compact-fp32-replay-20261125	dce10e326e1a3a97b90fd8da0f4141e194ec1233	2026-11-25	archived	Reject aliased DeepSeek ETP2 FP32 combine outputs
+heads/codex/ds41-h64-etp2-compact-lattice-20261125	581e01d8e3dc531e292bc59a006b33db9a3dada1	2026-11-25	archived	Transcode compact ETP2 down fragments to lattice packets
+heads/codex/ds41-h64-etp2-compact-loader-20261125	28c13509ac4904e88010fb089034325296a6b4db	2026-11-25	archived	Load compact down weights for ordinary ETP2
+heads/codex/ds41-h64-etp2-compact-pitch264-20261125	8decd2796799c4d491721ab3f3f7571b01ddc31a	2026-11-25	archived	Pad wide compact IQ1_M rows in shared transcode memory
+heads/codex/ds41-h64-etp2-fp32-replay-20261125	bb53702f07ca45f6f161d374d1bd786af91ffee5	2026-11-25	archived	Exercise the routed epilogue under the Triton interpreter
+heads/codex/ds41-h64-etp2-fp32-routed-probe-20261125	d166bfd2974a5729272c09ea30ba5a9e36365938	2026-11-25	archived	Probe the ETP2 decode rank-local MoE rounding boundary
+heads/codex/ds41-h64-etp2-raw-shared-scratch-20261125	450c0d3ece778285b451bf5f06c2c64f6cf65259	2026-11-25	archived	Share ordered lattice scratch for raw ETP2
+heads/codex/ds41-h64-etp2-shared-scratch-20261125	99af3fca11ba5354ec83c3df04dd684159f2dc3e	2026-11-25	archived	Share sequential lattice scratch for DeepSeek ETP2
+heads/codex/ds41-h64-etp4-compact-graph1536-mhc-linear-20261125	09050689d9dc8aed43f81b0fce3bd40ac7c613ae	2026-11-25	archived	Port packed mHC loads to compact 128K ETP4 graphs
+heads/codex/ds41-h64-etp4-compact-graph1536-shared-down-20261125	31874ff1501a7ef8595509002c00347ebc562ca0	2026-11-25	archived	Keep fused shared down addition within sixteen captured rows
+heads/codex/ds41-h64-etp4-compact-graph1536-shared-scratch-20261125	99e42e41c330e91571d71d5a064bab560015e637	2026-11-25	archived	Share ordered lattice scratch for compact ETP4
+heads/codex/ds41-h64-etp4-down-fragments-20261125	a1aba6f63cdf3c142e1c94ca732d017fc3e055cc	2026-11-25	archived	Bound aligned EM3 code loads at the final carrier row
+heads/codex/ds41-h64-etp4-down-fragments-lattice-20261125	8df2bf1c16d36d553f17c11bec1d692f09638173	2026-11-25	archived	Check exact SM70 lattice packets for compact down rows
+heads/codex/ds41-h64-etp4-down-fragments-lattice-r2-20261125	ed44f0efe6c8ac73cbf3ea8e4d57cf88b19270fc	2026-11-25	archived	Type the lattice argument validation array explicitly
+heads/codex/ds41-h64-etp4-live-engram-alias-20261126	1a44d89123606171b293739091e90b4c7521323c	2026-11-26	archived	Reuse DeepSeek ETP4 lattice backing for Engram rows
+heads/codex/ds41-h64-etp4-sp-fp32-lattice-20261125	190293c8ca79f997c6f1a193af7b28944d53bf28	2026-11-25	archived	Keep compact ETP4 SP lattice sums in the FP32 collective send
+heads/codex/ds41-h64-expert-balance-etp2-moved-c1-fp32-20261126	4bc24f56d1c3f5e67661e2e8e490fb9a5e20435b	2026-11-26	archived	Restore active routes for the final W1152 replay check
+heads/codex/ds41-h64-expert-balance-etp2-moved-sp-fp32-20261126	9fd31c7865f4ff05d6c7d4960d5b9d79454c8659	2026-11-26	archived	Retain ETP2 SP precision only on cross-owner layers
+heads/codex/ds41-h64-expert-balance-etp2-sp-fp32-20261126	b6aa015774a0323a95766bf2fd4a86d65b72dd86	2026-11-26	archived	Retain routed FP32 for scoped raw ETP2 sequence-parallel prefill
+heads/codex/ds41-h64-expert-balance-etp4-moved-route-fp32-20261126	75503bbc9170f10083272509bb28ada21858ec86	2026-11-26	archived	Validate the full EM3 mask before dispatching any chunk
+heads/codex/ds41-h64-expert-balance-fast-detach-20261125	8a6d199fc057fdcde4b158c2217e13886cd5c246	2026-11-25	archived	Skip DeepSeek page sort when releasing a lower ordered run
+heads/codex/ds41-h64-expert-balance-graph1536-20261125	0b44efc793f89f4d466359f1ead775d49523652a	2026-11-25	merged	Carry scoped compact ETP4 graph allowance into live expert balance
+heads/codex/ds41-h64-fused-window-rms-rope-20261123	db1a70626edb4e1438a8d3836cc5c3bc958c7660	2026-11-23	archived	Use the retained concurrency sizes in the H64 window witness
+heads/codex/ds41-h64-gather-table-20261123	e2c756b5c0773f8ebe67853643be23a18aabdc2f	2026-11-23	patch-equivalent	Use a resident table for H64 gathered centroids
+heads/codex/ds41-h64-graph-budget-1536-20261125	29ce16ede34f5fb3ee31d7cc7e240fbd7409c5b0	2026-11-25	archived	Show the qualified 128K H64 graph-budget configuration
+heads/codex/ds41-h64-graph-page-bound-20261126	6c882ee72e311af514ccd2b895616c00608798c5	2026-11-26	archived	Gather only causal page columns for DeepSeek decode graphs
+heads/codex/ds41-h64-inplace-rotate-20261126	a3a1bb49311305e6a60cd5f78e97210b616d13db	2026-11-26	archived	Experiment with in-place H64 rotations on owned DeepSeek rows
+heads/codex/ds41-h64-lattice-combined-20261124	844bd4136ab24658e06114d69292b5ef1d2d1761	2026-11-24	merged	Compose the exact strided transcode and IQ1_M codebook staging
+heads/codex/ds41-h64-lattice-shared-scratch-20261125	78662beb6b502c737ac48b75f8b8583ad7c13222	2026-11-25	archived	Share sequential DeepSeek lattice projection scratch
+heads/codex/ds41-h64-live-state-slots-20261125	95f4f833f39ebcd3afe1caa21c586c98699affbf	2026-11-25	archived	Keep DeepSeek developer smoke on the original slot layout
+heads/codex/ds41-h64-masked-rotate-20261123	097329d8aaaedbafd3a7c067ce6065e11ac1cd36	2026-11-23	patch-equivalent	Fuse the DeepSeek H64 row mask into native rotation
+heads/codex/ds41-h64-memory-combined-20261125	3cf429015e2a3de5227bbe4837bd1fb27b8cc281	2026-11-25	archived	Share sequential DeepSeek lattice projection scratch
+heads/codex/ds41-h64-mhc-linear-20261125	82854b27215ea6016ac4fafbffab71f0e40c1c8a	2026-11-25	archived	Limit packed mHC coefficient loads to H64 graphs
+heads/codex/ds41-h64-mhc-linear-r2560-20261125	cdd36d432a0e646bc0f5d08dd74a39d20ec3f2f1	2026-11-25	archived	Limit packed mHC coefficient loads to H64 graphs
+heads/codex/ds41-h64-native-profile-docs-20261124	9159ee8ccb4984a25f02c56e051f4b7028e9a8a6	2026-11-24	archived	Document the selected DeepSeek 128K text recipe
+heads/codex/ds41-h64-phase-aware-prefill-20261127	a8d348c673ab4a16229ddeb7a66a160e66c15e0b	2026-11-27	archived	Use phase-aware prompt pacing feedback on DeepSeek V4.1 SM70
+heads/codex/ds41-h64-position-score-tile-20261125	e291d05f40dfaafd10178f34e1dccaeb92586bde	2026-11-25	archived	Retile RotorQuant position-sharded decode scores
+heads/codex/ds41-h64-prefill-compact-expand	8eead9b65966e3db497407991dd15bb9e842a6a0	2026-11-24	archived	Reuse decoded H64 compact rows during cold long prefill
+heads/codex/ds41-h64-prefill-current-window-20261123	e30a760d2203ecdfff44e722083aed1c61a06d43	2026-11-23	archived	Decode current H64 prefill window rows once
+heads/codex/ds41-h64-prefill-direct-selector-20261124	b17239307910235d01873fc49006b4639cab11d0	2026-11-24	archived	Return the packed selector output for a covering prefill
+heads/codex/ds41-h64-prefill-query-rope-20261125	328e5d15f97ce3829710569935cc0b34d04af02e	2026-11-25	archived	Fuse table-backed prefill query RoPE into H64 rotation
+heads/codex/ds41-h64-reuse-decode-keys-20261123	7246cde0ab933da4b28d3383dca4614ee2af410c	2026-11-23	archived	Reuse gathered H64 decode keys within each index epoch
+heads/codex/ds41-h64-shared-down-add-20261125	1311b00144aa31cecd685bd6c536dcc2257be7d1	2026-11-25	archived	Use current staged loader for the real dense projection witness
+heads/codex/ds41-h64-throughput-reuse-20261123	193e9289b2e940e5000e8f2f4fcee491ca4294d6	2026-11-23	merged	Elide the compressed branch in window-only gather specializations
+heads/codex/ds41-h64-throughput-ring-20261124	f558ef55c1da4dfde2e78c56108d5341d7502292	2026-11-24	merged	Mirror packed H64 windows into ordinary decode rings
+heads/codex/ds41-h64-uniform-bounded-ld8-20261125	87ba9bcd82c1e3c06a4c76c438790973b6fb1ab5	2026-11-25	archived	Share exact-width IQ2 loads across expert partitions
+heads/codex/ds41-h64-warp-rotation-20261123	95fbf101638aae296e43d8b68af7900f15418ac7	2026-11-23	archived	Use warp shuffles for the local H64 rotation stages
+heads/codex/ds41-h64-wide-window-rope-20261124	ee652f5c3979975d1c6e98992f5fa020df011c8d	2026-11-24	archived	Fuse H64 prefill window RMS and RoPE with the original wide reduction
+heads/codex/ds41-harness-bridge-20261122	d94781b5cde5b15b0f6984bc43b1d8a0f220664e	2026-11-22	merged	Select fixed-order DeepSeek prefill RMS
+heads/codex/ds41-hc-graph-packed-20261122	1042b84fe12dbe88dc534047b2a671e3bfe8cada	2026-11-22	archived	Describe graph-owned forward specializations
+heads/codex/ds41-hc-graph-paired-20261122	75ee445aa565308a7b69fdaf1d9843a7cc02a0de	2026-11-22	archived	Describe graph-owned forward specializations
+heads/codex/ds41-hc-graph-producer-g12-20261122	92b0bb287a5bd636e60e9720c7e8aa47be01c0ee	2026-11-22	archived	Trial 12 mHC producer groups in decode graphs
+heads/codex/ds41-hc-graph-producer-g3-20261122	b371f0294740ea9e1f6f23aaa6bca94630558140	2026-11-22	archived	Trial 3 mHC producer groups in decode graphs
+heads/codex/ds41-hc-graph-producer-g4-20261122	c2f4e10265867a538ac42e6f6d702ac0abecd017	2026-11-22	archived	Trial 4 mHC producer groups in decode graphs
+heads/codex/ds41-hc-graph-producer-g6-20261122	4b7ae4fa599fce0c5ee3af0209ee99f3309deae2	2026-11-22	archived	Tune mHC producer grouping within small decode graphs
+heads/codex/ds41-hc-packed-finish	abc7d12ee33f4d0d791c2b6746e839d145981eb9	2026-11-22	archived	Pack small-row mHC coefficient accumulation
+heads/codex/ds41-hc-pair-finish	423c02576383c07639d425dd1a706b5fcf359df6	2026-11-22	archived	Pass transpose axes separately for Triton 3.2
+heads/codex/ds41-index-direct-prefill	12a73aa1e89fad9be3b268500edc221c95ec08ab	2026-11-22	archived	Keep direct selector output allocation on prefill paths
+heads/codex/ds41-index-direct-result	029c7c70405ffdc21c0f07fffb3ddb2a4045d253	2026-11-22	archived	Use the packed selector result without redundant fills
+heads/codex/ds41-index-exponent-word-20261123	f20c90f6ae63b0b8b3d9538dc8c4f38d43e3d059	2026-11-23	archived	Load packed decode index exponents as one aligned word
+heads/codex/ds41-index-fp4-pair	a8b381059f8e739fe936add17a1bae864ee5a985	2026-11-22	archived	Expand packed decode index keys directly as FP16 pairs
+heads/codex/ds41-index-query-packet	5244fcc15da5ed76c80f4b54ca7a77368b6d97bf	2026-11-22	archived	Cover exact FP16 payloads and padded indexer requests
+heads/codex/ds41-index-rank-layout	7b45bb4e45970af21c726d2a5cd531081b0d605a	2026-11-22	archived	Prototype exact top-k scans on rank-major DeepSeek scores
+heads/codex/ds41-index-selected-gather	c36505d05f4ae65b1491be5b6c3eda673b753ccb	2026-11-22	archived	Keep the distributed selection oracle focused on score order
+heads/codex/ds41-index-shortlist-operator-bench	af95cc6f6b5d919acd5b532a90754b3bf94ce73c	2026-11-29	archived	Prepare isolated physical TP8 publisher shortlist ABBA benchmark
+heads/codex/ds41-index-shortlist-reference-20261129	798fdffb9cace630b0b00dd7fba332cd85352de6	2026-11-29	archived	Fence shortlist sentinel arithmetic and pin peer oracle to NCCL
+heads/codex/ds41-inplace-query-rope	192d2face5ea9477b6faddbc2c8cb7a28309c168	2026-11-22	archived	Check suffix-only rotary values at the lookup boundary
+heads/codex/ds41-k34-exact	779f6aeaded9d6630083dabf722e6f647af2fc7e	2026-11-22	archived	DS41 dense oracle: use the production staging loader
+heads/codex/ds41-k38-corrected-serving	d7734fb34aa27d8d076648e34f5c4d9a3c868a36	2026-11-22	archived	Merge commit 'aef6e42a' into codex/ds41-k38-corrected-serving
+heads/codex/ds41-k38-pacing-anchor	fcbd6d8218f0e6aa23fb3d591f09e71cff22514c	2026-11-22	archived	Check late anchor acquisition and preserve other rescaling
+heads/codex/ds41-k38b-capture-order	8e16731c16dd633258262af66b68c379f2bb1338	2026-11-22	archived	Preserve DeepSeek decode capture state when preparing direct prefill
+heads/codex/ds41-k38b-evidence	d5d472eb79e32e3044404311677f935612ac3a0a	2026-11-22	archived	Record uncertain DeepSeek control timing changes
+heads/codex/ds41-k38b-release-screen	1bcd17aea2213671e5c51192934ac8689024fe2e	2026-11-22	archived	Screen DeepSeek direct lattice experts through 1024 rows
+heads/codex/ds41-k38b-review-warm	2394c8a74f1f2aa5b28db337532f49502955ccaa	2026-11-22	archived	Define DeepSeek direct lattice carrier bounds and packed half operations
+heads/codex/ds41-k39-integrated	4a5e187d65ff0707c1dbca31cf8ee37e94b96581	2026-11-22	merged	Record eight-V100 DeepSeek TP8 vision qualification
+heads/codex/ds41-kv-bulk-pages-20261127	8bbfddde8290ffaa754986f4249ba9ab0a9e0ec3	2026-11-27	archived	Batch DeepSeek KV page grants in physical order
+heads/codex/ds41-kv-local-retire-20261127	9ed91a422249ec2e8628d7f0b653f5fa54edafec	2026-11-27	archived	Limit ordering work on local DeepSeek KV page returns
+heads/codex/ds41-kv-page-bulk	95dfaa64b78b444bd939f85eb60341b810b4b08d	2026-11-30	archived	Avoid sorting DeepSeek free pages on empty retirement
+heads/codex/ds41-kv-page-intervals	d89160d9834161204a711250a46f3d6b8a3d7fc6	2026-11-30	archived	Track DeepSeek KV free pages with staged intervals
+heads/codex/ds41-kv-page-lifecycle-bench-20261127	478236d9c73a26ce8961e42f2b0ff3a467470c39	2026-11-27	archived	Add model-free DeepSeek KV page lifecycle benchmark
+heads/codex/ds41-kv-rope-fusion	cb52ed31e93ec5469d1c8eb3cc9adc5d779c0be0	2026-11-22	archived	Use the pinned Triton pair exchange for fused RoPE
+heads/codex/ds41-large-prefill-anchor	aa2333de66d925bac543e2a668bdd6fdad7873fe	2026-11-23	archived	Seed DeepSeek concurrent pacing with a full prompt chunk
+heads/codex/ds41-late-logit-widening	39ca23ad7a29e964976a564ff01de53b1c6b5806	2026-11-22	archived	Verify half-logit ownership and FP32 graph results
+heads/codex/ds41-lattice-codebook-stage-20261123	fa64aea84d1890caf23989d1fa59bd6ae74aa539	2026-11-23	patch-equivalent	Align dynamic GEMM storage for IQ1_M staging
+heads/codex/ds41-lattice-exact-convert-20261123	3f18ce50de75042cb32e03f454803d1a9456e941	2026-11-23	archived	Reuse exact lattice packet decode and overflow guard
+heads/codex/ds41-lattice-gemm-overlap-20261123	a1924ee4da52d3ef28bfdb1f2c064ad69a3f6597	2026-11-23	archived	Launch the first down conversion beside the gate GEMM
+heads/codex/ds41-lattice-lookahead	2530ccb5dcbbc3ff2c10c5e9641c671f852aada2	2026-11-23	archived	Look ahead two K tiles in DeepSeek lattice prefill GEMMs
+heads/codex/ds41-lattice-m-tail	ae0f661aa938d34aec50b91b639ddb7eb0dd4ab9	2026-11-23	archived	Skip empty row fragments in DeepSeek lattice GEMM tails
+heads/codex/ds41-lattice-overflow-range-20261123	90b360fb3e50737b86fb1219e8bcaa2f39172802	2026-11-23	archived	Skip exact lattice overflow arithmetic below safe half magnitudes
+heads/codex/ds41-lattice-prefetch-20261122	ba4a1429753fa836b916afe199530614907be561	2026-11-22	archived	Evaluate overlapping the first long-prefill down-bank transcode
+heads/codex/ds41-lattice-tile-prep-20261123	5cb84c469d0e92d824ea608f10fddb0fb0a22900	2026-11-23	archived	Prepare lattice expert offsets and tile lists together
+heads/codex/ds41-lead-logit-assembly	4d545881dc3e709b2a8fd26f7de0422d68b8556d	2026-11-22	archived	Keep logit assembly launch geometry inside the CUDA grid envelope
+heads/codex/ds41-legacy-gather-overlap	b66d11998105511a59785cfbca2ff4b9b069d92c	2026-11-22	archived	Check pipelined attention parity and stream interruption
+heads/codex/ds41-legacy-key-reuse	11371636cd3205c2567ef8517ce8b1f63e3f26f8	2026-11-22	archived	Pass packed-row width as a Triton launch constant
+heads/codex/ds41-legacy-softmax-ratio1	ddbbf631b89ce878b718dedf2507758a5ed4d276	2026-11-22	archived	Isolate legacy softmax to ratio-1 prefill sources
+heads/codex/ds41-legacy-softmax-ratio2	ef9a0c49674bdff6469f2cad84b35e614e66592c	2026-11-22	archived	Isolate legacy softmax to ratio-2 prefill sources
+heads/codex/ds41-legacy-softmax-with-sp	587dae5d05702a2c7f190f7b7ac31c06bb048041	2026-11-22	archived	Restore the cuBLAS split-K setting as well as precision
+heads/codex/ds41-legacy-window-view	5ec0fa0c255c3f24b0ea0758221f792c09a29159	2026-11-22	archived	Keep window views in the cuBLAS backend region
+heads/codex/ds41-live-device-greedy-20261126	35f03255e8957fc26c5d649247a50a5bf13ff971	2026-11-26	archived	Stage fused greedy decision landing on live DeepSeek Q4
+heads/codex/ds41-load-adaptive-runahead	4d90997a2ffd69e9d2aa59c707bb1b1b30dc8e59	2026-11-29	archived	Document DeepSeek DSpark scheduler experiment counters
+heads/codex/ds41-local-pp2-expanded-mhc-20261127	a94e533adaa00b70a4174e45811bbdcf675e107d	2026-11-27	archived	Prototype the expanded FP32 DeepSeek pipeline boundary
+heads/codex/ds41-local-pp2-two-cohort-probe-20261127	f9bb23e68beb2748eeff4ea0fcd2885a1b95f689	2026-11-27	archived	Probe closed-loop two-cohort DeepSeek TP4 pipeline overlap
+heads/codex/ds41-long-prefill-bank	a1905e6098f86307f3df3851fba18306f5942e8b	2026-11-22	archived	Reuse DeepSeek canonical expert scratch across projections
+heads/codex/ds41-long-prefill-gemm-20261122	abc0d8b6f7afa681f00224ae06735928a25d254a	2026-11-22	archived	Evaluate exact long-prefill down-projection tile on SM70
+heads/codex/ds41-matrix-dspark-deltas	f1871198a388beb7791f5aafb602ad2490b11035	2026-11-29	archived	Require known sessions for numeric DSpark evidence
+heads/codex/ds41-native-full-windows-20261127	c34fb5a50dd7bca2b7df66c31ad201e6b3f26bef	2026-11-27	archived	Select DeepSeek native full-window lanes from rank-min KV budget
+heads/codex/ds41-native1m-eager-pages-20261127	0eb468a1a8ac22d256c26892b3f05e4bbd6b3358	2026-11-27	archived	Bound native DeepSeek eager prefill page-table extent
+heads/codex/ds41-native1m-graph-classes-20261127	eef4b1afa20fc670e4bef1702e0f33f8a9644c8b	2026-11-27	archived	Scope DeepSeek page gathers to native 1M RotorQuant classes
+heads/codex/ds41-native1m-slot-publication-20261127	47fbc5b19b497b763e5862a08a3026c3a15fac3a	2026-11-27	archived	Limit native DeepSeek slot publication to touched columns
+heads/codex/ds41-official-defaults-20261127	3b178791305b4b9b6d083a582e087436d593362f	2026-11-27	patch-equivalent	Honor official DeepSeek sampling defaults and scope FP32 KV experiments
+heads/codex/ds41-official-indexer-20261127	78b0bf0bb14540517c01cf1f6400d91256b2094b	2026-11-27	patch-equivalent	Apply the DeepSeek 1017 hierarchical decoder indexer
+heads/codex/ds41-official-serving-20261127	118e8ac47089b980048bbe1ca3c3bb07cac892e5	2026-11-27	patch-equivalent	Authenticate every generated DeepSeek DSML delimiter
+heads/codex/ds41-official-swa-20261127	b2ab04383a8951050bdf616aaed62bbcf02cc657	2026-11-27	patch-equivalent	Match DeepSeek official attention FP8 group widths
+heads/codex/ds41-official-tools	73320cfce5b18cb390aebeffafaf533815d376d2	2026-11-27	patch-equivalent	Authenticate every generated DeepSeek DSML delimiter
+heads/codex/ds41-pacing-section-feedback-20261122	354aebdf8d820909cf1490eac631815bf920a067	2026-11-22	archived	Initialize the pacing boundary in the timeline fixture
+heads/codex/ds41-packed-embedding-gather	8d50127241dc154890e434c490c018d922de45e9	2026-11-22	archived	Check malformed embedding geometry before loading shard bytes
+heads/codex/ds41-packed-legacy-softmax	318abb19a0e1a62a46d57121b119e67983913d89	2026-11-22	archived	Exercise packed softmax on resumed long prefill dispatch
+heads/codex/ds41-packed-legacy-softmax-tail	cccbe5ee48e5bfd116075c0e4d66c6c8a7780ea7	2026-11-22	archived	Restore the cuBLAS split-K setting as well as precision
+heads/codex/ds41-packed-softmax-bank-padding	26df48230748e201a2836849ba07873d20c677f8	2026-11-22	archived	Distribute packed softmax partials across shared banks
+heads/codex/ds41-page-return	41454ed960579f3fc9c6e27340aef24744343c7f	2026-11-22	archived	Bound temporary work when returning widely separated KV pages
+heads/codex/ds41-page-table-traffic	268cb17571933ca41804b7a6942b76bd3f0427ee	2026-11-22	archived	Check DeepSeek slot-page suffix clearing and reuse
+heads/codex/ds41-phase-same-history-quality-20261127	a23f0f40177f1cfbd6fb982ed7cb534b641ec06c	2026-11-27	archived	Require the completed warmup before mixed continuation replay
+heads/codex/ds41-position-index-fp4-tile-20261122	aeb2237a3b80cb87d9b2c73428afa9f84dcee88e	2026-11-22	archived	Compose packed FP4 expansion with tiled position scoring
+heads/codex/ds41-position-index-tile-20261122	8280852f972900af0b804e64624fb99ff5abe6c7	2026-11-22	archived	Tile position-sharded index scoring at 32 keys
+heads/codex/ds41-position-index-tile4-20261122	6df9143f47a67a611da4e8f6e16d8e1b83aac213	2026-11-22	archived	Use four position-index score tiles per CTA
+heads/codex/ds41-pp2-d0-device-sampling	4118a6827bcbcd2648de99bf25dd05fb9ee8abe2	2026-12-01	archived	Retire cancelled PP2 lanes exactly once
+heads/codex/ds41-pp2-d0-dispatch	8aa29a9a52e22b8305a277c54e49a6e20b838426	2026-11-29	archived	Run nonterminal DeepSeek PP2 prompt chunks without vocabulary scoring
+heads/codex/ds41-pp2-d0-http	78c8c66d430d8021ae0101cbba687995f54ff393	2026-11-29	archived	Join all PP2 control pipes before publishing the listener
+heads/codex/ds41-pp2-d0-scheduler	c8f1015ece0d0e6761f579a0194725cb2186a7e6	2026-11-29	archived	Witness native DeepSeek PP2 FIFO against the fixed direct batch
+heads/codex/ds41-pp2-d0-teacher-corpus	396ac49cb4082c67120026b007d53b662939d6cd	2026-11-29	archived	Bind corpus score publication to executable and stage ownership receipts
+heads/codex/ds41-pp2-decode-feedback	acb77b2843e1c5ca2efc4e74ee195054fede88dc	2026-11-29	in-archive	Drive bounded DeepSeek PP2 continuation and verify donor replay
+heads/codex/ds41-pp2-eager-index-boundary-20261129	217371aab1d3de8823a3a160e4ffbb67ebbdd55e	2026-11-29	archived	Stage untimed PP2 short-index mixed frontier parity witness
+heads/codex/ds41-pp2-eager-index-class-20261129	b8ea4a20b9222907d3b52b185ed943d8f7593378	2026-11-29	archived	Preserve absent index hints on ordinary PP2 callers
+heads/codex/ds41-pp2-fifo-choice-ack	9c1720386ed16a950f84a115e2ec65efdd9e9a55	2026-11-29	archived	Verify private HTTP receipt binds the FIFO score option
+heads/codex/ds41-pp2-fifo-etp124	9e9100f529d5632ce7ec4e03797b3d3ed842f467	2026-11-30	archived	Cover lower target ETP in the native PP2 draft FIFO witness
+heads/codex/ds41-pp2-forced-native-verify	4b20c302e0c1a8dbcfb409dbb15f93235fc950ea	2026-11-29	archived	Verify native PP2 witness grants and retained C2 frontier
+heads/codex/ds41-pp2-http-funded-context	c7a2658095b45ec6a2d2b4e27a88f0d154d48301	2026-11-29	archived	Fund one native context in the private PP2 HTTP witness
+heads/codex/ds41-pp2-native-1m-config	70c0c0d5af651b94aa620aa9639950d089058ccc	2026-11-29	in-archive	Bind native 1M target geometry in the private PP2 8K batch witness
+heads/codex/ds41-pp2-native-8k-batch	5dfb9b86492707d3cbb58a036e61a22df305319a	2026-11-29	in-archive	Witness frozen 8K DeepSeek PP2 D0 batch continuation
+heads/codex/ds41-pp2-native-batch-tokenizer-bind-20261129	ef0d733874fa5208f1ff7122dcfab657c82c317e	2026-11-29	in-archive	Bind PP2 batch token IDs to the native checkpoint tokenizer
+heads/codex/ds41-pp2-native-c1-fifo	9cfca92d68c4dc2d121fe5d23fac37877b381874	2026-11-29	archived	Use reachable greedy verification errors in the PP2 FIFO producer
+heads/codex/ds41-pp2-native-multiround	28013dffbfc80c003dd4cadbb0729de0c3b82179	2026-11-29	archived	Witness consecutive real PP2 DSpark rounds with accepted FT taps
+heads/codex/ds41-pp2-native-multiround-8k	ed324e308d57363619e89163bd4460fd878581c2	2026-11-29	archived	Witness 8K striped prefix taps before consecutive PP2 draft rounds
+heads/codex/ds41-pp2-native-proposal-verify	5774b15be1627f042cb060925383f65b55a7aef3	2026-11-29	archived	Witness actual DeepSeek PP2 FT proposals through target commit
+heads/codex/ds41-pp2-proposal-slot-gate-20261129	46cde1d2f5dbc6f8c21d501bd7bcdb33975d9548	2026-11-29	in-archive	Validate admitted PP2 proposal pages and readable draft taps
+heads/codex/ds41-pp2-spec-receipts	f2d0cda8c313cab4b36d8fbb70e45a17e6c99b21	2026-11-29	archived	Bind bounded PP2 proposal and verdict packets to fenced retirement
+heads/codex/ds41-pp2-spec-settlement-host	b696ec145d1723e3449a2bd032379f4db68fa674	2026-11-29	archived	Respect admitted PP2 mailbox capacity and settle EOS before apply
+heads/codex/ds41-pp2-stage-decode-graph	96601fb0c081d43984fd1b6a13bd014625fb64ee	2026-11-29	archived	Normalize the stage graph startup memory receipt
+heads/codex/ds41-pp2-stage-profile	13decba500ce95e6512c154305d659d25e0e43db	2026-11-29	archived	Clarify PP2 profile ordinal and launcher power evidence
+heads/codex/ds41-pp2-two-ready-d0	eefadf406a1f4a9b367dec89099c0d0d0c766015	2026-11-29	archived	Match native parity sampling default in the overlap witness
+heads/codex/ds41-pp2-typed-state-witness	558315f14c0012348879b335c7145c13d533f61c	2026-11-29	archived	Localize typed PP2 mismatches by logical row and plane
+heads/codex/ds41-pp2-verify-table-bind-20261129	5db12c3347fd231c5f3fb9c5cb817ededa5e22fb	2026-11-29	in-archive	Bind private DeepSeek PP2 verify tables to owned pages
+heads/codex/ds41-pp2-vision-prefill	28a130eba26fb7df23cf2de5c784203c28db1f9e	2026-11-29	archived	Witness an immutable vision span across both private DeepSeek pipeline stages
+heads/codex/ds41-pp2-wo-b-attribution	c6ecb7d8c3c8660a6b2a4168bb0623bda8f59863	2026-11-29	archived	Attribute DeepSeek PP2 stage-0 output projection rounding
+heads/codex/ds41-prefill-duty-capture-20261127	8c982d5075ed90d2ed31fa46941b784410de40a8	2026-11-27	archived	Stop private duty capture before a split prompt cancellation
+heads/codex/ds41-prefill-duty-offline-20261127	1d21c211fd4d2f450028cf6e6cc646336905f050	2026-11-27	archived	Require causal CUDA launch ownership in duty attribution
+heads/codex/ds41-prefill-exact-epilogue	db0263348759926e624cdd5da135afba8e3fe51b	2026-11-22	archived	Fuse exact DeepSeek lattice gate activation into the GEMM epilogue
+heads/codex/ds41-prefill-group-candidate-20261129	94a95f097d8a25562b2fb2f1aa3f695324ccde49	2026-11-29	archived	Prototype fuller DeepSeek prefill groups under the decode gap budget
+heads/codex/ds41-prefill-host-frame	9ccf58f1e1dc6d2b4da30fb22f24375ffc3e5d98	2026-11-22	archived	Reduce eager DeepSeek prefill frame assembly
+heads/codex/ds41-prefill-index-all-to-all	0b96bfdab07702f820087b91d33075500b23ae4a	2026-11-22	archived	Keep raw NCCL boundary fixtures aligned with stream and import contracts
+heads/codex/ds41-prefill-index-exchange	9dc010cca21306ab821423f03da7db7ae991947e	2026-11-22	archived	Scope packet transport lookup to prefill
+heads/codex/ds41-prefill-pacing-idle-20261123	6c86d7ae0ee3191f31f1cc0a9afc1c0d86bbcbed	2026-11-23	archived	Bypass the pause planner when no streams decode
+heads/codex/ds41-prefill-pacing-observations-20261123	e590a0261aad986a6c1fd372e82476a4c2e20107	2026-11-23	archived	Reuse completed DeepSeek prefill group timings
+heads/codex/ds41-prefill-pacing-split-20261123	b431d6ebcb215fb5b74427f580517a61e1213d9b	2026-11-23	archived	Keep prefill timing observations only for paused chunks
+heads/codex/ds41-prefill-pair-restore	665ee41c0c4a4de5b797c27f2f88dc533847b23b	2026-11-22	archived	Guard device capture and retire scratch after a failed restore join
+heads/codex/ds41-prefill-row-partition-20261127	f3e80cc5aa19d988a7a065b54956c34266f29d97	2026-11-27	archived	Build DeepSeek mixed decode indices from short request spans
+heads/codex/ds41-prefill-segmented-topk-20261127	1ba7303991f680344f6284df2c7418b14f6c1f30	2026-11-27	archived	Segment long DeepSeek prefill index selection
+heads/codex/ds41-prefill-segmented-topk-bench-20261127	3b29bf64d06dbc5a2b10d22be2631f75da206944	2026-11-27	archived	Verify every timed DeepSeek top-k destination write
+heads/codex/ds41-prefill-window-ring-tail	6de9cdd6aa0b55112936667a02dc6bacca13f304	2026-11-22	archived	Document packed tail metadata and exercise an invalid final row
+heads/codex/ds41-prefix-boundary-compare-20261123	98a27cf3158d4178d529fd45705eae745c28c64d	2026-11-23	archived	Compare prompt prefix boundaries before the exact interior
+heads/codex/ds41-prefix-fanout-20261122	f821a0016857b9b9e2f0af60e68d6ef6d5b72f25	2026-11-22	archived	Reuse a completed shared system prefix between cold prompt chunks
+heads/codex/ds41-prefix-filter-20261123	5764d72e887ce4f9a341f436cdb43f11b3adace4	2026-11-23	archived	Checkpoint shared-prefix hash filter for host timing comparison
+heads/codex/ds41-q4-yarn2-20261123	0390bdce1c971f62a654a90c7351aa036b767300	2026-11-23	archived	Check DeepSeek YaRN phases within FP32 rounding
+heads/codex/ds41-q4-yarn2-dspark-head	c6132a1bd0b8deb051c249b32396d66dd9458a9f	2026-11-23	archived	Stage the historical DSpark head against the DeepSeek FP4 baseline
+heads/codex/ds41-q4-yarn2-dspark-markov-depth	94cfbf4e4b3158bac0ff92ab28458974a8864f8c	2026-11-23	archived	Stop DSpark Markov gathers at the requested draft depth
+heads/codex/ds41-q5k-calibrated-20261123	2a2576c7c09ccd76f61771367423d33abb431e81	2026-11-23	archived	Calibrate DeepSeek Q5_K half coefficients at pack time
+heads/codex/ds41-quality-no-long-fused-attn	ec9af74eaf62a30ab4cc2f6de105ab7c2652634d	2026-11-22	archived	Isolate long-prefill quality ablation no-long-fused-attn
+heads/codex/ds41-quality-no-sp	fa100ce8e576ee5e73d3e954cc64edda81878401	2026-11-22	archived	Isolate long-prefill quality ablation no-sp
+heads/codex/ds41-quality-no-sp-no-long-fused	073003b185ea120494910af62b20fb60d8b804ad	2026-11-22	archived	Isolate long-prefill quality ablation no-sp-no-long-fused
+heads/codex/ds41-quality-sp-allreduce	72b084bac5b24c9a567572a22ff97c7276e4eb91	2026-11-22	archived	Isolate collective summation order under DeepSeek sequence parallelism
+heads/codex/ds41-ready-memory-observer-20261127	f8caa8a4882efa919ad05839cdda30aed8829084	2026-11-27	archived	Measure DeepSeek ready-resident memory outside KV stores
+heads/codex/ds41-release-profile	e39145fd282a80c4c0b177f8306825bbc506300b	2026-11-22	archived	Profile DeepSeek decode with independent live histories
+heads/codex/ds41-remaining-combined	ba621b1ee6d31b34cf82c8888e4cc5f8c2b36e41	2026-11-22	archived	Merge commit '8e16731c16dd633258262af66b68c379f2bb1338' into codex/ds41-remaining-combined
+heads/codex/ds41-replicated-embedding-20261122	ad4c0dc2403caff394c9af5a3efae109eb1be936	2026-11-22	archived	Evaluate packed vocabulary replication at the deployed KV geometry
+heads/codex/ds41-restore-header-reuse	2b51bcd08f1a017a6500712c6621ba4df581e709	2026-11-23	archived	Reuse aligned Q5_K headers across DeepSeek restore steps
+heads/codex/ds41-reuse-decode-key-gather	f62ca2ae2ac09d96fdc05ecd91e0bee44ed3dfa5	2026-11-22	archived	Exercise the decode gather refresh across actual model layer roles
+heads/codex/ds41-rms-prefill-host-frame	88eafb2a2797321e3f4440d48d006e1130b0aa88	2026-11-22	archived	Reduce eager DeepSeek prefill frame assembly
+heads/codex/ds41-rms-prefill-index-all-to-all	01eb5c8822f895b79e48e5089106131da8a7ba9c	2026-11-22	archived	Compose prefill index all-to-all with fixed-order RMS
+heads/codex/ds41-rms-prefill-transport-composed	1a55ce7df0134ae571988d5a62f17a037554810d	2026-11-22	archived	Reduce eager DeepSeek prefill frame assembly
+heads/codex/ds41-rms-preserve-aten-order	3e86f455f2dc44f688793ab37b76aac285d9bae4	2026-11-22	archived	Fuse wide RMS with the pinned ATen FP32 reduction order
+heads/codex/ds41-rms-rotary-embedding	a5c38155d09da228985f00ba3ad2b5b0b851a3c4	2026-11-22	archived	Compose packed rotary and sharded embeddings with fixed-order RMS
+heads/codex/ds41-rms-router-direct-upload	4cfe1875c7a878bfde10aff478a96cfc11d262d6	2026-11-22	archived	Upload finite BF16 router weights directly from GGUF
+heads/codex/ds41-rope-fp8-direct-round	9125f741a1b848953be838865520d35bcf629643	2026-11-22	archived	Round fused RoPE FP8 values without byte intermediates
+heads/codex/ds41-rope-fp8-reciprocal	04ccd14ee9b7e1c51135e0a17f5c8bf169bd81ac	2026-11-22	archived	Resolve FP8 normalization mode before Triton compilation
+heads/codex/ds41-rope-phase-release-20261122	f828d6fa9d5c516ffc9be8dea73d5109ca402e69	2026-11-22	archived	Reuse fixed-order FP32 rotary phases in decode graphs
+heads/codex/ds41-rope-phase-retirement-20261123	8938f27774e26d68948e510a7d77639a11e3eb16	2026-11-23	archived	Reuse fixed-order FP32 rotary phases in decode graphs
+heads/codex/ds41-rotary-cache-write	f199fe72349a2eafc5e5f64cc32dd09f960b32ae	2026-11-22	archived	Keep cache writer vector widths local to their Triton branches
+heads/codex/ds41-rotary-sharded-embedding	9d66b743e4f6cd7e680c69dfe45f29e3c0735cfe	2026-11-22	archived	Keep cache writer vector widths local to their Triton branches
+heads/codex/ds41-rotorquant-dense-single-row-direct	2660b74488ab7d31b49668da2f0ab990f3e075fd	2026-11-23	archived	Check exact DeepSeek single-row dense graph replay
+heads/codex/ds41-rotorquant-lattice-lookahead	c9797042a15b65f7bf647e92947d2681a5495f46	2026-11-23	archived	Look ahead two K tiles in DeepSeek lattice prefill GEMMs
+heads/codex/ds41-rotorquant-lattice-m-tail	b2e5affc79872f35ef2b853478083e1f8a633f7b	2026-11-23	archived	Skip empty row fragments in DeepSeek lattice GEMM tails
+heads/codex/ds41-rotorquant-lattice-tile-prep-20261123	613da796b72f43209cef82082d60c9b77295ce0e	2026-11-23	archived	Prepare lattice expert offsets and tile lists together
+heads/codex/ds41-rotorquant-native-default-docs-20261123	5941eb6f8d509a4cd4f5662761aaf2b9f8b35971	2026-11-23	archived	Select the measured RotorQuant Q4 recipe for DeepSeek
+heads/codex/ds41-rotorquant-optimization-20261129	3fc2abfae244bc2928f84cffb63bf1e54b678e6d	2026-11-29	archived	Document DSpark shared-graph output lifetime
+heads/codex/ds41-rotorquant-q8-native-defaults-20261123	c89757ccc88f90038011f1fa63f293ff7b4cef62	2026-11-23	archived	Revert "Add the registered RotorQuant Q8 format to DeepSeek attention"
+heads/codex/ds41-rotorquant-yarn2-dspark-head	8db2fff6e350f90ff6bec0c64368d409b001b0a9	2026-11-23	archived	Bind the DSpark head diagnostic to the qualified RotorQuant native source
+heads/codex/ds41-rotorquant-yarn2-dspark-markov-depth	82bd0187f2ffc5d996a7b685f1b869e0fedf2743	2026-11-23	archived	Bind the DSpark depth candidate to the same RotorQuant source
+heads/codex/ds41-rotorquant-yarn2-fp32-pv	c4ae96b0afb89fd85329213c7163ac1a77b88c7a	2026-11-23	archived	Keep RotorQuant PV accumulation in FP32 through inverse rotation
+heads/codex/ds41-rotorquant-yarn2-fresh-cold-20261123	fe0764b85f62a5bcdf64363a34199eee223cb6a9	2026-11-23	archived	Screen fresh FP16 prefill operands with persistent RotorQuant KV
+heads/codex/ds41-rotorquant-yarn2-iso64	45294aedb4b86fcac1d546e990c0378f099d3238	2026-11-23	archived	Screen unsigned Iso64 RotorQuant Q4 for DeepSeek latents
+heads/codex/ds41-rotorquant-yarn2-physical-cold	a881cd7201b179f8c6bb5ecba3f2ac9d61127ff9	2026-11-23	archived	Screen physical reconstruction of RotorQuant cold prefill rows
+heads/codex/ds41-rotorquant-yarn2-signed64	00bf18bbf66c3a1671ae94585f401a86307918cb	2026-11-23	archived	Screen registered Signed64 RotorQuant Q4 for DeepSeek latents
+heads/codex/ds41-rotorquant-yarn2-signed64-fp32-pv	6999261453a7303fbde1c6b868872c6e1af5abc3	2026-11-23	archived	Keep RotorQuant PV accumulation in FP32 through inverse rotation
+heads/codex/ds41-route-packet	3c3f7386d1ac2b58d8e4906858eb2730d3b8d2bb	2026-11-22	archived	Validate the packed route bias geometry
+heads/codex/ds41-router-direct-upload	6fb9e447920973682129b4af903441ea1008c0d5	2026-11-22	archived	Upload finite BF16 router weights directly from GGUF
+heads/codex/ds41-router-packed-key	fce74db57c80a6c01509e77cc324d3c557fa60fa	2026-11-22	archived	Use an unsigned word mask for packed router inversion
+heads/codex/ds41-router-paired-reduce	4cf6e963d86884fa59c6316ef0257bd043f5687e	2026-11-22	archived	Preserve the router score zero sign after selection
+heads/codex/ds41-row-split-exchange-component-20261127	9502b36d0da0181152ef2430404030ae4da3789e	2026-11-27	archived	Witness zero-only DeepSeek row exchange receives
+heads/codex/ds41-sampler-packing-candidate-20261129	70d1c5bce7f7ec1be53461e3550f93a833120cfc	2026-11-29	archived	Prototype direct pinned policy packing for DeepSeek sampling
+heads/codex/ds41-scaled-router-gate	dc3b14e507e5fbe1adbb609551e80798c1a224cb	2026-11-22	archived	Restore projection import formatting
+heads/codex/ds41-scaled-router-host-pack	304d43bde4da618752093189d92745702ceab4bb	2026-11-22	archived	Prepare scaled router weights before the GPU upload
+heads/codex/ds41-score-rows	6ba7888a5679e75a8b87e2fb7f65ba80569ff603	2026-11-22	archived	Prototype gathering only the requested DeepSeek head row
+heads/codex/ds41-segment-local-hist	a3c755620f7e053faa0fdac0cf751498c113a554	2026-11-22	archived	Derive short segmented top-k counts from local histograms
+heads/codex/ds41-select-head-rows	508edeb8d65bfc602100fb932e91087d9e81a220	2026-11-22	archived	Verify owner and exact bytes of selected sharded head rows
+heads/codex/ds41-shared-down-add-epilogue	885f2596fd9f48e2454698d01f5e4cd6412582d2	2026-11-22	archived	Keep vector alignment and row offsets valid at the fused boundary
+heads/codex/ds41-short-draft-graph-20261129	b14baa5738d781e4934d551354b0be86174a7707	2026-11-29	archived	Validate DSpark short-shape types before admission
+heads/codex/ds41-short-draft-shape-types-20261129	f6cd64d6129944d46aed1e26fbc10bcdfed84633	2026-11-29	archived	Validate DSpark short-shape types before admission
+heads/codex/ds41-slot-publication-native-20261127	2c3073300b36ae63d6462cc6674558885038cb01	2026-11-27	archived	Exercise native DeepSeek partial slot-table publication
+heads/codex/ds41-slot-retirement-verification-20261123	031d140226bb7b14d5ed5c8f1080e46b99f2a7d4	2026-11-23	archived	Document DeepSeek KV retirement serving qualification
+heads/codex/ds41-sm70-prefill-share-accounting-20261127	de69cd109f9bbf272bda5b8e1bbe52057ae6e477	2026-11-27	archived	Use shared CUDA prefill credit accounting in DeepSeek experiment
+heads/codex/ds41-sm70-prefill-share-budget-20261127	a60bafd12b1c231ae88df6aa9df9e750a028b0a1	2026-11-27	archived	Account for actual GPU time in experimental DeepSeek prefill pacing
+heads/codex/ds41-sp-embedding-scatter	912b5a0adcd23d173e60503ddec257538bcaa42a	2026-11-22	archived	Reduce-scatter text embeddings directly to prefill row owners
+heads/codex/ds41-sp-inplace-hc-gather	b8acf05290a298577c574c2412bf5a6a551ccdaa	2026-11-22	archived	Release the short-lived view of gathered expert inputs
+heads/codex/ds41-sp-sum	bd61db2f7f393a8636c8cb4ab28785c2d65f8c81	2026-11-22	archived	Keep the CPU routing witness independent of CUDA summation
+heads/codex/ds41-sparse-attention-empty-qk	1e2676163784a78c656037bb190f6e98dbb60de1	2026-11-22	archived	Skip QK tiles with no compressed key at short history
+heads/codex/ds41-sparse-attention-scale-decode	d860deab25fcbc07e2a5aa68929c643c34afc507	2026-11-22	patch-equivalent	Convert packed scale subnormals with an exact byte table
+heads/codex/ds41-sparse-attention-scale-words	6ca3736055028eb1f7264facb3d8ccd75573b5f3	2026-11-22	patch-equivalent	Read packed attention scale bytes four at a time
+heads/codex/ds41-strided-expert-transcode	c5d6a98e02a057ccfede60bba83aaf2c33c51070	2026-11-22	patch-equivalent	Check sliced expert bases and aligned, bounded packet spans
+heads/codex/ds41-strided-transcode-current-20261123	d24c9b82e0a52d1cc53857af5240c25f0964332c	2026-11-23	patch-equivalent	Check sliced expert bases and aligned, bounded packet spans
+heads/codex/ds41-tokenizer-gather-cache-20261123	2d5eb39ae3b749bdc41e884a7d4a171625e8d727	2026-11-23	archived	Reuse immutable small-gather CUDA sources on Linux SM70
+heads/codex/ds41-tokenizer-qualification-20261123	7a981a06bdc506a301fb5913bcb8819fd96b4e5f	2026-11-23	archived	Document the qualified DeepSeek tokenizer reuse profile
+heads/codex/ds41-tokenizer-strided-20261123	49041fbbdc9984baf0faf32bf8cd5714afd7a84e	2026-11-23	patch-equivalent	Check sliced expert bases and aligned, bounded packet spans
+heads/codex/ds41-tokenizer-strided-retirement-20261123	27526a8f3b0ca8cc7b2e7462f286d42a2c4c9f76	2026-11-23	patch-equivalent	Check sliced expert bases and aligned, bounded packet spans
+heads/codex/ds41-two-cohort-profile-20261127	e1bd47996d33312df7d68fc2344f30376fd0909a	2026-11-27	archived	Profile DeepSeek pipeline stages after the timed overlap visits
+heads/codex/ds41-unfiltered-route-base	46103091d5b065c7744a8d44f3192ef8b861be87	2026-11-22	archived	Settle round sampler readbacks before testing host draws
+heads/codex/ds41-unfiltered-sampling	0b1446f3077f479276f810157b065797727c5a46	2026-11-22	archived	Settle round sampler readbacks before testing host draws
+heads/codex/ds41-vision-copy-screen	f695555566d2cade644158407fe40e0fc975290d	2026-11-22	archived	Screen exact DeepSeek vision copy elimination
+heads/codex/ds41-w8-kv-page-intervals	724361361214853f430b2cb0b84ced29d493755f	2026-11-30	archived	Track DeepSeek KV free pages with staged intervals
+heads/codex/ds41-w8-lattice-verifier-16	dbbc6823f0839bb68efff2afe399ec720e13b611	2026-12-01	archived	Add private held-out W4 host-cache verifier scorer
+heads/codex/ds41-w8-shared-verify-32	0bcd62508ae547e66e3ce0f19ed5982d87e4f431	2026-11-29	archived	Keep default verifier preparation call shapes unchanged
+heads/codex/ds41-wide-rms	389115d6c9d6fe3ccfd3aa33660d4c6145291608	2026-11-22	archived	Preserve RMS fallback layouts outside the fused path
+heads/codex/ds41-window-ring-reset-20261123	6d93939fa6527ec77fb6046480e96073a2035ed0	2026-11-23	archived	Clear DeepSeek window rings with one prepared CUDA launch
+heads/codex/gemma4-crl07-final-layer-raw-v-20261127	2308a7d37a31049cde4350cdbfe339674fe4c9a7	2026-11-27	archived	Wire private Gemma crl07 score arms through the normal TP owner
+heads/codex/gemma4-deepseek-parity-20261126	241b58e8348e52eea4f121c18f49cf2820f1a5b0	2026-11-26	archived	Pin teacher scoring to serial decode when requested
+heads/codex/gemma4-expert-maintenance-20261126	7df7213c490bdea021c0ac78f5529b3dee89147d	2026-11-26	archived	Reuse the CUDA worker maintenance boundary for Gemma expert placement
+heads/codex/gemma4-expert-observer-20261126	0e9dfa2f681dd75bc542f07a055ac49a375b9a9b	2026-11-26	archived	Share the SM70 expert route sampling observer
+heads/codex/gemma4-expert-placement-20261126	89101c495444ec1fb5c56f42882b6a12e3228a86	2026-11-26	archived	Move Gemma expert banks over matching ETP lanes
+heads/codex/gemma4-expert-swap-prune-20261126	510435175a8d6ef40162f197fd6fbdc9875e44d1	2026-11-26	archived	Reuse exact expert swap pruning in the shared CUDA planner
+heads/codex/gemma4-k-only-q4-fixed-v-20261127	5f6610eb60564f78cfcd94f3843a5bdaf0c7d311	2026-11-27	archived	Require Target-owned scratch for raw-key query output
+heads/codex/gemma4-live-expert-integration-20261126	5bd4a3290ba58574998e3e2b82279fc7db1a944a	2026-11-26	archived	Measure Gemma live placement memory at the KV guard
+heads/codex/gemma4-live-expert-prereq-20261126	286fc7cf6078a6a0212763fd381299724563d936	2026-11-26	archived	Make expert history creation and temporary writes durable
+heads/codex/gemma4-live-memory-probe-20261126	8dd1ea86201e274a960b4bca5b2001da95ba8d82	2026-11-26	archived	Trace cold and warmed Gemma prompt workspace for live placement
+heads/codex/gemma4-local-pp2-first-divergence-20261127	2ff1be9fcce4aea235b58317319e0ea9a9302672	2026-11-27	archived	Trace private Gemma PP2 layer divergence on the frozen tape
+heads/codex/gemma4-mixed-kv-numerics-20261127	474eb9ecce2ff06e13967bd94b689cc6df184fc7	2026-11-27	archived	Add calibrated Gemma mixed K/V numerical diagnostic
+heads/codex/gemma4-observer-batched-20261126	045a60d33144278f460a8127e1aaf7b31f9ee192	2026-11-26	archived	Batch sampled Gemma decode expert histograms after graph replay
+heads/codex/gemma4-paired-prefill-shared-scratch-20261126	c74f461d7ac0bb9d6cc498c01b7e51ca00c7c64b	2026-11-26	archived	Share weight scratch across exact-shape Gemma prompt pairs
+heads/codex/gemma4-pp2-etp2-layer5-h2-oracle-20261127	9e0293c8949ce75883e21be2f87388b56cfd67a3	2026-11-27	archived	Trace Gemma ETP2 layer-five H4 versus native H2 attention
+heads/codex/gemma4-pp2-layer0-kv-replay-20261127	5e6b257510b0d925b37a4be31c2cd1a5b74ecd7e	2026-11-27	archived	Own verified Gemma PP2 replay operands before use
+heads/codex/gemma4-pp2-layer0-projection-replay-20261127	f1554f8efb0fa28133b3b7414d9fc94764ba20a6	2026-11-27	archived	Isolate Gemma PP2 prompt QKV projection width in native probe
+heads/codex/gemma4-pp2-layer0-replays-20261127	323b80755909adf2fddb5051892a1b769d22609e	2026-11-27	archived	Merge the exact Gemma KV replay with disjoint prompt observations
+heads/codex/gemma4-pp2-narrow-layer0-qkv-20261127	f50a3509eb460b3e91aa0d5e138e0034fdfdcb4a	2026-11-27	archived	Match Gemma PP2 layer-zero prompt projection groups
+heads/codex/gemma4-pp2-o-attribution-20261127	3f63d78008cb589654b70f33f7178317bd6a04fe	2026-11-27	archived	Attribute Gemma PP2 layer-zero O differences on shared inputs
+heads/codex/gemma4-pp2-stage0-tied-shard-20261127	97ca21161d712658161d522e04b1f3cecbafaf97	2026-11-27	archived	Prototype stage-local Gemma pipeline embedding shards
+heads/codex/gemma4-prefill-gather-wide-20261126	94c1745338011580c74ac37d4a7881f02d841c6d	2026-11-26	archived	Limit Gemma direct prefill gather to wide chunks
+heads/codex/gemma4-prefill-static-routes-20261126	513c0c8947de2a9bdd5863bc20b681acd10a2fb8	2026-11-26	archived	Keep eight distinct uneven routes at every Gemma ETP degree
+heads/codex/gemma4-prefill-zero-row-gather-20261126	fabacb65276db4883c7be491013aca17e58f421d	2026-11-26	archived	Gather Gemma prompt routes without augmenting the activation input
+heads/codex/gemma4-pressure-allocator-20261127	aeaf0cbd0179056156061767d62696c225c35e15	2026-11-27	archived	Capture optional allocator phases in Gemma pressure diagnostic
+heads/codex/gemma4-q4-v-scale-fit-diagnostic-20261127	9474021210a15435fa55b4c98945235654da954f	2026-11-27	archived	Probe same-code Gemma Q4 value scale fitting
+heads/codex/gemma4-sm70-adaptive-prefill-yield-20261126	c52284605532680e3e71b51bfa5a408ea395a50c	2026-11-26	archived	Replan Gemma prefill slices as decode batches change
+heads/codex/gemma4-sm70-combined-prefill-geglu-20261126	709f6cb8da7c0b4bca854563e6b16a2ea50e92e2	2026-11-26	archived	Fuse dense and expert Gemma prompt GEGLU together
+heads/codex/gemma4-sm70-compact-expert-down-scales-20261126	f67eec4b27a0b0c58d639b302b8217edcabec85e	2026-11-26	archived	Store one FP32 scale per Gemma expert down projection
+heads/codex/gemma4-sm70-compact-scale-prompt-shared-20261126	e605da187171946ac8c9ce89796e93ccc1cf6880	2026-11-26	archived	Share compact Gemma prompt-combine metadata within each tile
+heads/codex/gemma4-sm70-compact-scales-live-20261126	02a63a69d21bd4feed9536dc21cd11e9b7229e36	2026-11-26	archived	Move compact Gemma expert scales in the resident bank layout
+heads/codex/gemma4-sm70-dense-prefill-geglu-20261126	693f6fdb1a47a6eda08c751932e025a449a0d4d8	2026-11-26	archived	Evaluate Gemma GEGLU fusion on dense prefill alone
+heads/codex/gemma4-sm70-device-greedy-finish-20261126	9c4831a2ddf8bc1123690aca96c2fd53437bddee	2026-11-26	archived	Keep SM70 compiler options out of the CPU interpreter launch
+heads/codex/gemma4-sm70-dflash-bucket-control-20261126	ffa7ba2b25c74ebb9592e302628ccede39a437c4	2026-11-26	archived	Track Gemma DFlash yield by decode bucket
+heads/codex/gemma4-sm70-dflash-normalize-gathered-20261126	41144c6b613cf7109fd081e662aaa8c9640e489f	2026-11-26	archived	Normalize rank-major Gemma DFlash context directly
+heads/codex/gemma4-sm70-dflash-ring-20261126	1c461cbd961f2da7ffde21d7305ea698287d0e93	2026-11-26	archived	Size Gemma DFlash sliding rings for verification
+heads/codex/gemma4-sm70-fused-expert-map-20261126	a155718ac64b9d9a0bd3be21b744b241c82d101c	2026-11-26	archived	Fuse Gemma SM70 expert placement into routing
+heads/codex/gemma4-sm70-grouped-sampling-20261126	6c8fab91c82c8e9edd71650b19e8535db6a1438e	2026-11-26	archived	Keep grouped Gemma sampling inside request failure bounds
+heads/codex/gemma4-sm70-k64-fused-keys-20261126	0f60d847c9c3611412727ac28ff8ae34c6fb63c8	2026-11-26	archived	Prototype one-pass signed Gemma K64 keys
+heads/codex/gemma4-sm70-k64-verify-20261126	5e858985ba06ac78b36548c4cda5644554d7b11d	2026-11-26	archived	Stage exact Gemma K64 sampling for full verify buckets
+heads/codex/gemma4-sm70-live-retained-drain-20261126	e43e0a57ff1399f4e5cf2f28f3dd67b3a5aeade2	2026-11-26	archived	Retire fenced Gemma decode batches after cancelled clients drain
+heads/codex/gemma4-sm70-live-retained-graphs-20261126	16b05dd71bf00add27607ae31366232fd5725285	2026-11-26	archived	Retain Gemma decode captures across stable expert moves
+heads/codex/gemma4-sm70-live-route-map-20261126	8972e88f08a1f5a500c70f47e4747f778ac5eeb1	2026-11-26	archived	Keep Gemma live expert route maps at stable addresses
+heads/codex/gemma4-sm70-local-pp2-20261126	6027af2ba307efbb1d1882e985b49611c686006d	2026-11-26	archived	Stage real-model local pipeline target comparison
+heads/codex/gemma4-sm70-local-pp2-etp-bound-logits-20261127	1a0a9146748248d875617919e363157028549ef4	2026-11-27	archived	Bind Gemma pipeline score reduction to captured logits
+heads/codex/gemma4-sm70-local-pp2-etp124-20261127	426dd9bb2073ab9a475808fdda99a8125e8783de	2026-11-27	archived	Document the accepted Gemma pipeline expert lane degrees
+heads/codex/gemma4-sm70-paired-prompt-20261126	9134249b2890c0d2ec9d5a9bd70392d192d48269	2026-11-26	archived	Pair aligned Gemma prefill chunks before decode
+heads/codex/gemma4-sm70-paired-weight-reuse-20261126	b096773374d73065e8563c6968b40bba8c7cd996	2026-11-26	archived	Reuse expert prompt weights across exact-shape pairs
+heads/codex/gemma4-sm70-prefill-geglu-20261126	7ccf8b5f890a4f50543f789beba273307d451906	2026-11-26	archived	Fuse Gemma expert prompt GEGLU output processing
+heads/codex/gemma4-sm70-prefill-group-input-20261126	308bfba3538237cc625f71f595216bc39a68cadb	2026-11-26	archived	Bound Gemma SM70 prompt expert input by active group
+heads/codex/gemma4-sm70-prefill-phase-scratch-20261126	8c24500aca69adf677cff72450a82ae5a9a88043	2026-11-26	archived	Share Gemma expert prefill weight storage across phases
+heads/codex/gemma4-sm70-prefill-phase-scratch-wide-guard-20261126	82c2259b93df8c538462cc40dcfcfb59f7a34a8e	2026-11-26	archived	Honor supported SM70 prefill width in Gemma expert combine
+heads/codex/gemma4-sm70-prefill-recut-20261127	f326d0b44504584f61c420fcdf6f1afe12eed7e5	2026-11-27	archived	Keep eager Gemma prompt tails out of paused layer scheduling
+heads/codex/gemma4-sm70-prefill-share-20261127	65dfc3109931fc6c189b8e97ef03210078989e70	2026-11-27	archived	Meter Gemma mixed prefill slices with measured decode credit
+heads/codex/gemma4-sm70-prefill-share-retirement-20261127	0216976864244c7bac9da678b1bbc8b783a63f27	2026-11-27	archived	Schedule whole Gemma prompt chunks once decode retires
+heads/codex/gemma4-sm70-prompt-scratch-alias-20261126	4a01d6b2f21eb14c09e93b254513cd94e8f11253	2026-11-26	archived	Reuse dense prefill weights scratch for Gemma experts
+heads/codex/gemma4-sm70-prompt-scratch-alias-wide-guard-20261126	e50637ceb74e285b048f53bcc665af144dd7dab6	2026-11-26	archived	Honor supported SM70 prefill width in Gemma expert combine
+heads/codex/gemma4-sm70-ring-lane-major-20261126	cbc217f7648ed17ab249e2bdf94514dc53a0b814	2026-11-26	archived	Store leased Gemma SM70 rings contiguously by bank
+heads/codex/gemma4-sm70-ring-leases-20261126	d77fefb34234007c9807197b7d8a7d812e91af86	2026-11-26	archived	Lease Gemma SM70 sliding KV banks only to admitted slots
+heads/codex/gemma4-sm70-ring-retained-graphs-20261126	538273aee91a7281e66332cdcf9d6524486cb5f7	2026-11-26	archived	Combine Gemma sliding-bank leases with retained expert graphs
+heads/codex/gemma4-sm70-shard-topk-20261126	8cf29aa4765aa5d6392794adca0bf3b9c4538cb1	2026-11-26	archived	Add a canonical Gemma SM70 vocabulary shortlist diagnostic
+heads/codex/gemma4-sm70-shard-topk-tp8-20261126	6374be52c142e4f51b5dba713902d89970cf92a6	2026-11-26	archived	Stage Gemma K64 shortlist TP8 component timing
+heads/codex/gemma4-sm70-skip-unused-greedy-packet-20261126	823add2aa66d092b119aeb3804c85215d5011dd4	2026-11-26	archived	Skip Gemma greedy packet landing for full-logit batches
+heads/codex/gemma4-sm70-tied-embedding-int32-20261127	6717869a57968bc1f077876e03004669833be2d5	2026-11-27	archived	Reject negated views at the NCCL INT32 sum boundary
+heads/codex/gemma4-sm70-v-only-q4-diagnostic-20261126	a749e178537ccc7032a4a59980eefec4782e1d5a	2026-11-26	archived	Add private Gemma format-11 V capture and replay diagnostic
+heads/codex/gemma4-sm70-wide-expert-combine-20261126	0c56b4f6a3d6f341d47620211ce32f39971b055e	2026-11-26	archived	Honor supported SM70 prefill width in Gemma expert combine
+heads/codex/gemma4-sm70-wide-score-inplace-logsumexp-20261126	be2d6192dea085fcfae124554b6047abf459cb81	2026-11-26	archived	Stage in-place Gemma wide prompt score normalization
+heads/codex/gemma4-tied-gather-convert-20261127	e1178afa60a19e57e4128352dc622bb9ce890ffd	2026-11-27	archived	Prototype fused gather selection and BF16 Gemma embedding conversion
+heads/codex/gemma4-tied-hybrid-20261127	fbc66dac9644bb9ef3e74347f06938f7ad96fd5d	2026-11-27	archived	Guard fused Gemma embedding by native vocabulary geometry
+heads/codex/gemma4-v-only-q4-fixed-qk-20261127	0d48d59dd9846eef2e086621fc4b550a64923ed2	2026-11-27	archived	Calibrate Gemma fixed-QK raw-V native replay
+heads/codex/native-cuda-tokenize-metadata-20261122	83628f5b2f290dd019581ff8f970f2cdbae45bd1	2026-11-22	patch-equivalent	Expose exact chat tokenization metadata in native CUDA serving
+heads/codex/w8-fixed-d4-transition	1550277448a599909d833663480b205b006bc06a	2026-11-30	archived	Bind W8 transition witness to 16-lane draft profiles
+heads/ds41-dec	632d7f9b50dbf9bf15b601d64d6e763fa0652f68	2026-11-21	merged	DS41 K4: one-row batches keep the head-sharded indexer (measured 5 us per layer faster at 1 row)
+heads/ds41-dec-nok10	6199857cc6f143e7eb71c7cd5f2dda7c0b0a3730	2026-11-21	archived	DS41 K4: every index layer (ratio 1 widths too): gathered shards restored to position order, then the head-sharded path's own top-k (index_topk / index_topk_parallel)
+heads/ds41-dense	939e13a3e09f715f8b9fa86958339e0cb2ee2d1d	2026-11-21	merged	sm70: ds41 dense restore transposes through shared memory, dense_rows band to 64 rows (measured); mhc fp32_projection reads BF16 coefficients as widened bits on SM70
+heads/ds41-dspark	a974d7c8dd2c0ae1cfc46a130283ede67039b472	2026-11-21	archived	deepseek_v4: DSpark head groundwork (MXFP4 SM70 expert op, audited FP8->FP16 loader, head forward, torch reference, tests)
+heads/ds41-dspark3	9b6ca77283b8c106c57f36b825d56f095ed853f2	2026-11-21	archived	DS41 DSpark: skip idle commits in serial decode graphs
+heads/ds41-em2	c2b163842a42419ee5adf0a9934097b3827e729c	2026-11-21	merged	decode MoE: keep the friend's EM3 schedule on our V100 evidence; prefill threshold note
+heads/ds41-int3	e68d06a3da42c1a816a8645199d108a367a7e896	2026-11-21	merged	Merge ds41-sample 31b39e3d (K9: compact device greedy argmax + batched round sampling, one host wait; K5 index classes)
+heads/ds41-int6	1c093114ddb0943fe87ff12ef02d9f771ba6fb86	2026-11-22	merged	Merge branch 'codex/ds41-int6-d13-review' into codex/ds41-int6-release-docs
+heads/ds41-k38b	de00775247c904d35e8feeddbf11967fbcb1664f	2026-11-21	archived	DS41 K38b: direct experts: one CTA row per 32-route pass (device work items; hot experts' passes in parallel)
+heads/ds41-k39	503cb5692092690aa53b8c54eb22b34b496cb78d	2026-11-21	archived	docs: DS41 TP8 vision tower (recipe image input section with K39 measurements, README); vision docstrings
+heads/ds41-kv	46790f11033caf4d973285a5af64e7d84a13138a	2026-11-21	archived	deepseek_v4: owner-sharded KV groundwork (page placement/bookkeeping, exact distributed indexer merge, 170 owner pieces, prefix snapshots)
+heads/ds41-prefill	f08a06004909e8f38e4cbad32f500dc005418eee	2026-11-21	merged	deepseek_v4: Target.moe runs the grouped prefill experts from MIN_TOKENS (128) rows
+heads/ds41-prefix3	0d0e1eeae8e1d19a06ef5b49bbb0b89b6c63e249	2026-11-21	merged	quality_eval cachecheck: --prime-first primes every document before scoring any (host-tier hits)
+heads/ds41-profile	6d59c0c0e12a62ac3ed00320844115105ef1fd99	2026-11-21	archived	Merge branch 'ds41-int2' into ds41-profile
+heads/ds41-sample	31b39e3d6ae09539a456fd3bb40cd8c01e17d362	2026-11-21	merged	Merge ds41-int3 63035a85 into ds41-sample (K9/K5 over EM3 decode MoE, lattice prefill, prefix2, unit schedule)
+heads/ds41-sched	507088ba8ef773924148bdb650f70aac9ce75e51	2026-11-21	patch-equivalent	deepseek_v4: prompt layer groups cut at half-layer units (attention / experts), every round, from a per-unit cost model
+heads/ds41-stall	d53519d60088ba9d6baca921e666f843d82bf800	2026-11-21	merged	DS41: time the Decoder's warm-up cost sample on a second chunk (root cause of the unsplit 4K/16K chunks)
+heads/ds41-vision	5889240292d39928cfb75691d97b44e58d6ce4d9	2026-11-21	patch-equivalent	tests: DS41 vision GPU gate places upstream's CPU RoPE tables on the device
+heads/ds41port	fa3ca06e753dbcb12ca0609cb0f78e3a268dad07	2026-11-21	merged	Merge branch 'ds41-image' into ds41port
+heads/python-0.6	b6c3cbac83149ec9e8f67b6599282d0a6cba9e0a	2026-12-01	merged	Merge pull request #24 from kklouzal/codex/code-dedup-followup
+remotes/bundle/deepseek-vision-ingest	d79317e7eb26d594ad7d4ebebbe5e2be8753e022	2026-11-28	merged	Return a context overflow error for DeepSeek image expansion
+remotes/origin/HEAD	74cd03cbb634dcfe3e8f936c85dfc9d94df11ad2	2026-12-01	merged	Merge pull request #25 from kklouzal/foundation-refresh-20261201
+remotes/origin/archive/deepseek-experiments	f4ce14088dea4cdd9b4a4c32d047509ce0079467	2026-12-01	in-archive	Close the retired DeepSeek branch refs
+remotes/origin/codex/ds41-adaptive-three-width-shared-20261129	b01d6d8c31e6ddcdc9ab9677c849fa2f608d329e	2026-11-29	archived	Preserve single-shape verifier preparation path
+remotes/origin/codex/ds41-adaptive-two-width-20261129	d21803ccc8f1bc944344fe918ef21d77195e4658	2026-11-29	archived	Add isolated two-width adaptive DSpark catalogue
+remotes/origin/codex/ds41-current-mxfp4-shared-codebook	d7582a8efbe15df67cdb3ea918c6d3902424ca4f	2026-11-29	archived	Stage MXFP4 codebook in shared memory for single-stream DSpark
+remotes/origin/codex/ds41-current-pp2-wo-b-attribution	ace1d709627fea4f255f3551b4e22740c8d6ec8d	2026-11-29	archived	Attribute widened DeepSeek PP2 projections on the current native tape
+remotes/origin/codex/ds41-d0-matched-kv-20261129	451e83a764d1e844aee311e3563b9edb6cd89aeb	2026-11-29	archived	Allow matching D0 KV pages without relaxing prompt reserve
+remotes/origin/codex/ds41-dense-q8-scale-plane-current	ce5d1253f0b5ea5aa303ebe5448664cc6cbdc80a	2026-11-29	archived	Pack DeepSeek dense Q8 scales as original half words
+remotes/origin/codex/ds41-draft-projection-prefix-20261129	17d71ac9e3007a7a33ee41648b05d13b95aee075	2026-11-29	archived	Keep full-shape DeepSeek draft RMS before projection compaction
+remotes/origin/codex/ds41-draft-six-lane-candidate-20261129	bec1e07c05786b0411389bdf8bbfa95fa8c748df	2026-11-29	archived	Screen six-lane D1 capture under the existing draft graph allowance
+remotes/origin/codex/ds41-dspark-owned-scale-broadcast	27416dfc65ba908cc07555cada69e9723d9ef55b	2026-11-29	archived	Broadcast aligned owned DSpark FP8 block scales
+remotes/origin/codex/ds41-eight-cell-matrix-20261122	5aad7883047a38ecbc942dee7546c3edf1bdf595	2026-11-22	archived	Describe DeepSeek native prompt count checks
+remotes/origin/codex/ds41-etp2-compact-current-20261129	e387aa19b9bf93072f9c4937b958a83ee7000a24	2026-11-29	archived	Port opt-in compact ETP2 down carriers to current DeepSeek source
+remotes/origin/codex/ds41-etp2-nonsp-combine-diagnostic-20261129	35fed160fe2564c69864e7ca52637a19eb12f2a3	2026-11-29	archived	Keep native gate and up pairs interleaved in ETP probe
+remotes/origin/codex/ds41-etp4-wide-lattice-candidate-20261129	62bbfef9da2e4963163a56a1b40f35ea4c823365	2026-11-29	archived	Prototype full ETP4 lattice tile within the existing bank budget
+remotes/origin/codex/ds41-fastrua-d7-staged-c1	6ff9d7fb973cc2ea45371f0b5cfabb6583207451	2026-12-01	archived	Cap matched target-only KV fit for the FastRUA depth screen
+remotes/origin/codex/ds41-h64-dspark-experiment-20261124	e3d012ddd5fc0b6c4dcaab1d972cd785c58749d9	2026-11-25	archived	Publish the measured DeepSeek DSpark opt-in profile
+remotes/origin/codex/ds41-h64-native-profile-docs-20261124	9159ee8ccb4984a25f02c56e051f4b7028e9a8a6	2026-11-24	archived	Document the selected DeepSeek 128K text recipe
+remotes/origin/codex/ds41-index-shortlist-operator-bench	af95cc6f6b5d919acd5b532a90754b3bf94ce73c	2026-11-29	archived	Prepare isolated physical TP8 publisher shortlist ABBA benchmark
+remotes/origin/codex/ds41-pp2-d0-device-sampling	4118a6827bcbcd2648de99bf25dd05fb9ee8abe2	2026-12-01	archived	Retire cancelled PP2 lanes exactly once
+remotes/origin/codex/ds41-pp2-d0-teacher-corpus	396ac49cb4082c67120026b007d53b662939d6cd	2026-11-29	archived	Bind corpus score publication to executable and stage ownership receipts
+remotes/origin/codex/ds41-pp2-eager-index-boundary-20261129	217371aab1d3de8823a3a160e4ffbb67ebbdd55e	2026-11-29	archived	Stage untimed PP2 short-index mixed frontier parity witness
+remotes/origin/codex/ds41-pp2-fifo-choice-ack	9c1720386ed16a950f84a115e2ec65efdd9e9a55	2026-11-29	archived	Verify private HTTP receipt binds the FIFO score option
+remotes/origin/codex/ds41-pp2-fifo-etp124	9e9100f529d5632ce7ec4e03797b3d3ed842f467	2026-11-30	archived	Cover lower target ETP in the native PP2 draft FIFO witness
+remotes/origin/codex/ds41-pp2-native-multiround-8k	ed324e308d57363619e89163bd4460fd878581c2	2026-11-29	archived	Witness 8K striped prefix taps before consecutive PP2 draft rounds
+remotes/origin/codex/ds41-pp2-prompt-segmentation	325f3dbe064d341e72d954515eac494fc045a982	2026-11-29	archived	Probe DeepSeek PP2 prompt segmentation without weakening exact parity
+remotes/origin/codex/ds41-pp2-stage-decode-graph	96601fb0c081d43984fd1b6a13bd014625fb64ee	2026-11-29	archived	Normalize the stage graph startup memory receipt
+remotes/origin/codex/ds41-pp2-stage-profile	13decba500ce95e6512c154305d659d25e0e43db	2026-11-29	archived	Clarify PP2 profile ordinal and launcher power evidence
+remotes/origin/codex/ds41-pp2-two-ready-d0	eefadf406a1f4a9b367dec89099c0d0d0c766015	2026-11-29	archived	Match native parity sampling default in the overlap witness
+remotes/origin/codex/ds41-pp2-typed-state-witness	558315f14c0012348879b335c7145c13d533f61c	2026-11-29	archived	Localize typed PP2 mismatches by logical row and plane
+remotes/origin/codex/ds41-pp2-vision-prefill	28a130eba26fb7df23cf2de5c784203c28db1f9e	2026-11-29	archived	Witness an immutable vision span across both private DeepSeek pipeline stages
+remotes/origin/codex/ds41-pp2-wo-b-attribution	c6ecb7d8c3c8660a6b2a4168bb0623bda8f59863	2026-11-29	archived	Attribute DeepSeek PP2 stage-0 output projection rounding
+remotes/origin/codex/ds41-prefill-group-candidate-20261129	94a95f097d8a25562b2fb2f1aa3f695324ccde49	2026-11-29	archived	Prototype fuller DeepSeek prefill groups under the decode gap budget
+remotes/origin/codex/ds41-rotorquant-optimization-20261129	3fc2abfae244bc2928f84cffb63bf1e54b678e6d	2026-11-29	archived	Document DSpark shared-graph output lifetime
+remotes/origin/codex/ds41-sampler-packing-candidate-20261129	70d1c5bce7f7ec1be53461e3550f93a833120cfc	2026-11-29	archived	Prototype direct pinned policy packing for DeepSeek sampling
+remotes/origin/codex/ds41-short-draft-shape-types-20261129	f6cd64d6129944d46aed1e26fbc10bcdfed84633	2026-11-29	archived	Validate DSpark short-shape types before admission
+remotes/origin/codex/ds41-w8-kv-page-intervals	724361361214853f430b2cb0b84ced29d493755f	2026-11-30	archived	Track DeepSeek KV free pages with staged intervals
+remotes/origin/codex/ds41-w8-lattice-verifier-16	dbbc6823f0839bb68efff2afe399ec720e13b611	2026-12-01	archived	Add private held-out W4 host-cache verifier scorer
+remotes/origin/codex/gemma4-deepseek-parity-20261126	241b58e8348e52eea4f121c18f49cf2820f1a5b0	2026-11-26	archived	Pin teacher scoring to serial decode when requested
+remotes/origin/codex/w8-fixed-d4-transition	1550277448a599909d833663480b205b006bc06a	2026-11-30	archived	Bind W8 transition witness to 16-lane draft profiles
+remotes/origin/foundation-refresh-20261201	28ab6ee5f38eb83c2eaedee9a5ce162ad5dcbdd8	2026-12-01	merged	Correct stale ARM64 foundation status and record re-lock constraints recipe
+remotes/origin/python-0.6	74cd03cbb634dcfe3e8f936c85dfc9d94df11ad2	2026-12-01	merged	Merge pull request #25 from kklouzal/foundation-refresh-20261201
+wt-heads/1921ae48	1921ae486396687a9c6f3dd2d606005f090ec6fc	2026-11-21	merged	DS41: --vision admits deepseek_v41 checkpoints; recipe image-input section (draft)
+wt-heads/22c50b4e	22c50b4e8738f789bde1e0b26d6b007e77a9b25f	2026-11-21	archived	DS41 K39: tower GEMM outputs FP32 throughout (column-parallel too; FP16 only as GEMM/SDPA operands); parity gates per image rel L2 + mean token cosine, worst token over the set
+wt-heads/TensorFold	b6c3cbac83149ec9e8f67b6599282d0a6cba9e0a	2026-12-01	merged	Merge pull request #24 from kklouzal/codex/code-dedup-followup
+wt-heads/b2	6938e2e4b08ece5cad1b65b6bbaeda68f9547668	2026-11-28	merged	Merge pull request #9 from kklouzal/claude/cleanup-20261128
+wt-heads/current	1c093114ddb0943fe87ff12ef02d9f771ba6fb86	2026-11-22	merged	Merge branch 'codex/ds41-int6-d13-review' into codex/ds41-int6-release-docs
+wt-heads/d0dcffbc	d0dcffbc77220c0a8c693d2510e142510368d286	2026-11-21	merged	DS41 K39: TP8 vision tower (Megatron heads/MLP columns, FP32 all-reduce of row-parallel partials), every rank encodes in step, no feature broadcast
+wt-heads/fixed	aef6e42a5937579b3c733637103b628e99188b66	2026-11-22	merged	Verify sequence-parallel routes reach both DeepSeek expert banks
+wt-heads/h2	b98a17b8ff2e67611a7abc124a70be8cf10d2359	2026-11-28	merged	deepseek_v4: drop write-only fields and a redundant import, fix dspark_serving docstring
+wt-heads/int4-452ecdb2	452ecdb249e45f14622785569d00e2a82f51f992	2026-11-21	merged	DS41: remove the friend's FP16 lattice prefill arithmetic (R2); lane recipe and README
+wt-heads/int5-5a12f56c	5a12f56c79dd8797db18a8a5d5182e1358929a6a	2026-11-21	merged	DS41 triton_utils: resolve the active Triton driver at the first cached launch, not at kernel import
+wt-heads/reference	fa3ca06e753dbcb12ca0609cb0f78e3a268dad07	2026-11-21	merged	Merge branch 'ds41-image' into ds41port
+wt-heads/wt-int3-nosched	c7c8f33ffc40636fc72e206c8caf5aef9045f644	2026-11-21	archived	A/B arm (not for merge): K35 prompt group cuts rounded up to whole layers
+wt-heads/wt-k38b-release-base	1c093114ddb0943fe87ff12ef02d9f771ba6fb86	2026-11-22	merged	Merge branch 'codex/ds41-int6-d13-review' into codex/ds41-int6-release-docs
+wt-heads/wt-k39-base	1c093114ddb0943fe87ff12ef02d9f771ba6fb86	2026-11-22	merged	Merge branch 'codex/ds41-int6-d13-review' into codex/ds41-int6-release-docs
+wt-heads/wt-sample-k9	8ecff0207fdf4f7bd2d2d7a22f8c55863be9d850	2026-11-21	patch-equivalent	DS41 K9 fix: batched nucleus scaling multiplies by the FP64 reciprocal, as nucleus_rows' Python-scalar divide does on CUDA
+wt-heads/wt-sched-c1	507088ba8ef773924148bdb650f70aac9ce75e51	2026-11-21	patch-equivalent	deepseek_v4: prompt layer groups cut at half-layer units (attention / experts), every round, from a per-unit cost model
