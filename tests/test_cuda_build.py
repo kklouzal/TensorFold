@@ -813,9 +813,8 @@ def test_the_gpu_suite_skips_only_the_builds_own_refusal_of_a_lower_gpu(monkeypa
     with pytest.raises(ValueError) as startup:
         build.refuse_old_gpu()
     assert device_refusal(startup.value, (7, 0)) is not None
-    with pytest.raises(AssertionError) as mismatch:
-        with pytest.raises(RuntimeError, match="no MTP head"):
-            raise refused.value
+    with pytest.raises(AssertionError) as mismatch, pytest.raises(RuntimeError, match="no MTP head"):
+        raise refused.value
     assert device_refusal(mismatch.value, (7, 0)) is not None
     try:
         try:

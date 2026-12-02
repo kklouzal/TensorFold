@@ -50,10 +50,9 @@ def test_interleave_masks_the_allowed_nodes_and_restores_the_saved_policy_keepin
     real = numa_memory.Path.read_text
     monkeypatch.setattr(numa_memory.Path, "read_text", lambda self, *a, **k: (
         "Mems_allowed_list:\t0-1\n" if str(self) == "/proc/self/status" else real(self, *a, **k)))
-    with pytest.raises(KeyError) as failed:
-        with numa_memory.interleave_thread_memory() as active:
-            assert active is True
-            raise KeyError("scope")
+    with pytest.raises(KeyError) as failed, numa_memory.interleave_thread_memory() as active:
+        assert active is True
+        raise KeyError("scope")
     (get, (_, saved, *rest)), (set_, (mode, mask, width)), (restore, (old, old_mask, old_width)) = calls
     bits = numa_memory._MASK_BITS + 1
     assert (get, set_, restore) == (239, 238, 238) and rest[0].value == bits and rest[1:] == [None, rest[2]]
