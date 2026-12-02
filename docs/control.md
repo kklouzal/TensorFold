@@ -98,7 +98,8 @@ process-group cleanup to launchd.
 
 ## Terminal dashboard
 
-Service commands use the standard library. The dashboard needs `prompt_toolkit` in the same venv.
+Service commands use the standard library. The dashboard needs `prompt_toolkit` in the same venv; the
+package's `tui` extra installs it together with `rich`.
 
 ```bash
 python -m pip install 'prompt-toolkit>=3.0.51,<4'
@@ -173,5 +174,9 @@ A healthy HTTP response and a loaded launchd job are separate rows.
 python -m pytest tests/control -q -m 'not macos'
 ```
 
-That command uses stand-in launchd replies. It loads no model. A real LaunchAgent check belongs
-on a logged-in Mac after this branch is installed.
+That command uses stand-in launchd replies. It loads no model. The real LaunchAgent check is opt-in;
+it also loads no model. Run it in a logged-in macOS session with this source installed:
+
+```bash
+TENSORFOLD_TEST_LAUNCHD=1 python -m pytest tests/control -q -m macos
+```

@@ -10,6 +10,7 @@ Each family page describes its supported checkpoint, kernels and operating limit
 | Ternary Bonsai 2 27B | [MLX](ternary-bonsai-2.md) |
 | GLM-5.3-Flash | [MLX on a 256 GB Mac, two-rank CUDA](glm-5.3-flash.md) |
 | Gemma 4 26B-A4B | [Deployed GB10 ModelOpt NVFP4/BF16](gemma-4-26b-modelopt.md); [MLX, fused one-row decode](gemma-4.md) |
+| Gemma 4 31B | [Dense NVFP4-AWQ development record, not serving-qualified](gemma-4-31b.md) |
 | Gemma 4 E2B | [Deployed CUDA BF16/DFlash2 correctness baseline](gemma-4-e2b.md) |
 | Gemma 4 E4B | [Historical mixed NVFP4/BF16 deployment, retained rollback](gemma-4-e4b.md) |
 | DeepSeek-V4-Flash | [MLX on a 256 GB Mac, DSpark and MTP drafts](deepseek-v4-flash.md) |
@@ -25,6 +26,8 @@ Quoted from the family pages, not measured per card.
 | CUDA, other families | Compute capability 8.9 or newer: Ada RTX 40, Hopper, and Blackwell cards (RTX 50, RTX PRO 6000, DGX Spark GB10). RTX 30 (8.6) is not supported yet. |
 | Flash Next, CUDA | The maintained modern path targets sm_120 and sm_121: DGX Spark GB10, RTX 50, RTX PRO 6000. The separate [V100 SM70 GGUF source candidate](../../deploy/v100/README.md#current-v6-source-candidate) uses the selected source-built CUDA 12.9 envelope; actual v6 V100 model, quality and performance qualification remains pending. This does not provide general Volta support for other quantized/native NVFP4 routes. |
 | MLX, Apple Silicon | GLM-5.3-Flash is written for a 256 GB Mac, about 151 GiB resident. DeepSeek-V4-Flash is the same, about 151 GiB resident. Flash Next's default command sizes to a 128 GiB M4 Max. Qwen3.8-27B on a 32 GB Mac needs more than the default 22.4 GiB. Machine classes, not measured minimums. |
+
+[CUDA experts backed by system RAM](ram-experts.md) (`--vram-experts`) describes Flash Next's bounded GPU expert cache.
 
 Contributor guides cover [adding an MLX family](adding-a-family.md),
 [adding a CUDA family](adding-a-cuda-family.md) and [CUDA implementation rules](cuda.md).

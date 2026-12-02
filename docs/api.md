@@ -22,7 +22,7 @@ Unnamed keys receive `cli-N`, `env-N` or `file-N` labels. Labels contain at most
 underscores or hyphens; choose non-secret labels.
 
 `tensorfold service install MODEL --api-key-file PATH` forwards the file to its server.
-For the control room, `tensorfold tui --url URL --token-env VARIABLE` sends that variable's value as a bearer key.
+For the [control room](control.md), `tensorfold tui --url URL --token-env VARIABLE` sends that variable's value as a bearer key.
 Prefer a restricted file over command-line keys, which can appear in the operating system's process list.
 
 | Route | Behavior |

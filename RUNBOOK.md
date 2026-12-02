@@ -30,7 +30,8 @@ changing the serial reference; keep MLX within the package requirements.
 
 For Qwen3.8-27B, optionally pull `z-lab/Qwen3.8-27B-DFlash2` too. M1 through M4 use the 4-bit row-exact
 simdgroup decoder; the M5 tensor-unit path also reads the documented lower and higher affine widths.
-Model-specific requirements are in the [recipes](docs/recipes/README.md).
+Model-specific requirements are in the [recipes](docs/recipes/README.md). To keep a server running as a
+per-user launchd service with a terminal dashboard, see the [control room](docs/control.md).
 
 ## Check the endpoint
 
@@ -169,8 +170,11 @@ its floor; `TENSORFOLD_MEMORY_RESERVE_GIB` moves that floor. A discrete card's h
 buffers, which startup checks on its own.
 Requested replies need cache space too. Reduce context, reply length, retained prefixes on MLX, or
 checkpoint size after a memory refusal. The MLX process budget reserves 3 GiB outside the allocator.
-The fork's bounded Source06 generation and API evidence is recorded in the
-[measured-results guide](docs/fork-reference.md#current-default-prefetch-reference); it is not universal release-qualified memory or speed. The tested notification and full-request optional expert-arena alternatives retained the original notification and fixed-cache policies. The seven-bit lookup decoder was selected only for the [controlled serial/MTP region](docs/fork-reference.md#controlled-rotorquant7-decoder-comparison), with the original decoder retained elsewhere and no new public flag. Aggregate-room clipping was inapplicable in the measured diagnostic workload; no arena-lending/clipping path is retained. Frozen selected-source shipping qualification is complete: both images passed 15 installed native controls without skips, the baked packaging batch passed 343 cases with eight explicit skips and no checkout mount, and the fresh serving API passed all seven groups with clean SIGINT/retirement. Exact frozen commit/image identities and the original measurement scopes are in the [shipping results](docs/fork-reference.md#frozen-source-shipping-qualification). See the
+Measured memory and speed for the RTX PRO 2000 desktop integration (Source06) are recorded in the
+[default-prefetch reference](docs/fork-reference.md#current-default-prefetch-reference), the
+[RotorQuant7 decoder comparison](docs/fork-reference.md#controlled-rotorquant7-decoder-comparison) and the
+[frozen-source shipping qualification](docs/fork-reference.md#frozen-source-shipping-qualification), each with
+its exact source, image and workload scope; they are not universal release-qualified memory or speed. See the
 [memory/context guide](docs/fork-reference.md#context-rope-and-yarn). Do not assume model-file size is the whole process
 footprint. Prompt caching uses token-derived message boundaries; `--prefill-grid` is no longer an option.
 

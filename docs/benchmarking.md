@@ -1,7 +1,16 @@
-# V100 one-session phase matrix
+# Benchmarking
 
 How to test a change, and which of the procedures below decides what, is defined
-in the [testing methodology](testing-methodology.md).
+in the [testing methodology](testing-methodology.md). This guide holds:
+
+- the [V100 one-session phase matrix](#v100-one-session-phase-matrix) for SC117 and
+  its historical trial records;
+- the [serving matrix](#serving-matrix-prefill-and-decode-across-concurrency-and-prompt-length)
+  (`tools/matrix_benchmark.py`) with its predeclared scoring rule, the
+  [DeepSeek V4.1 production matrix](#deepseek-v41-production-matrix) and the
+  [Gemma 4 SM70 runs](#running-it-on-gemma-4-sm70).
+
+## V100 one-session phase matrix
 
 Use the maintained `tools/bench_concurrent.py` matrix mode with the private
 `tools/v100_owned_qualification.py` observer. This attaches to one loaded

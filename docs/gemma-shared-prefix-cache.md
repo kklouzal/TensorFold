@@ -452,7 +452,7 @@ The byte-budget archive above (serial Gemma CUDA) keeps its own retention policy
 (`prefix_cache.eviction_policy`). The eight-V100 `--tp 8` lane's slot cache is a
 different store: it shares Flash Next's kept-point placement
 (`families/qwen4_exp/cuda/prefixes.py`) and, since source branch
-`claude/prefix-index`, its block-hash lookup index and node value scoring
+`claude/prefix-index` (merged by PR #18), its block-hash lookup index and node value scoring
 (tokens saved x (1 + decayed reuse count) x 0.5^(age / `--prefix-value-halflife`),
 canonical homes for points two forks copied, host-tier entries evicted by the
 same node values) in place of GreedyDual-Size clock values. The index, formula,
