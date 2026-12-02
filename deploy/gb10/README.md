@@ -63,8 +63,8 @@ producer is separate from the serving image and does not install on the host.
 
 The Compose profile defaults `HF_CACHE` to `/models/hf`, the shared local Hugging
 Face store. It binds that directory at the existing in-container HF home. The
-private token remains outside the model store: `HF_TOKEN_FILE` defaults to
-`/home/kklouzal/.cache/huggingface/token` and is mounted separately, read-only,
+private token remains outside the model store: `HF_TOKEN_FILE` defaults to the
+original deployment host's `.cache/huggingface/token` path (see `compose.yaml`) and is mounted separately, read-only,
 with `create_host_path: false`. Provision the existing token file before creating
 the container, or override the path for your host. Override `HF_CACHE` when your
 shared model store uses another location.
@@ -528,8 +528,8 @@ The historical CUDA 13.4.1 image defaults put compiled artifacts under
 Compose profile once pinned **ARM64-only, unsuffixed**
 `/cache/cu1341-torch216-dev20261006-triton39-aad2a60d/` directories for Torch
 extensions, Triton, CUDA, Inductor and XDG caches; the tracked `compose.yaml` no
-longer sets those variables. Its default host bind is
-`/home/kklouzal/services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219`,
+longer sets those variables. Its default host bind (`KERNEL_CACHE`) is the original deployment host's
+`services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219` directory,
 separate from the earlier images' `cache-python-0.6-perf-20261013`,
 `cache-python-0.6-audit-20261013`, `cache-python-0.6-2edfaa51` and `cache` binds.
 Retain those old directories for their recorded rollback images. Refreshed

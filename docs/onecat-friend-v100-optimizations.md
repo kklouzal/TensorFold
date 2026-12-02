@@ -1,10 +1,10 @@
 # Friend's 1Cat-vLLM V100 deployment: optimization catalogue and TensorFold adoption map
 
 Status: research record (read-only survey, 2026-11-14). Maintained document: update the ranked list when an item is
-adopted, rejected or measured on our side. Sources are mirrored (text only) at `/home/kklouzal/build-cache/friend-1cat/`
+adopted, rejected or measured on our side. Sources are mirrored (text only) in a private build-cache directory, written `$FRIEND_1CAT/` below
 (`MANIFEST.md` lists source paths and sha256 values). Paths below of the form `R/...` are under
-`build-cache/friend-1cat/bench/results/`, `SNAP/` is the production snapshot
-`build-cache/friend-1cat/snap/lp-snap-c1es8-.../`, `top/` and `misc/` are the deploy-root copies.
+`$FRIEND_1CAT/bench/results/`, `SNAP/` is the production snapshot
+`$FRIEND_1CAT/snap/lp-snap-c1es8-.../`, `top/` and `misc/` are the deploy-root copies.
 
 Evidence labels: **VERIFIED** = number found in a result file (path given); **claim** = README/STATUS text without a result
 file; **contradiction** = the friend's own gate disagrees with what was adopted. "Ours" = TensorFold SC117 on our host.
@@ -39,7 +39,7 @@ file; **contradiction** = the friend's own gate disagrees with what was adopted.
   be informative but needs user approval.
 - **Completeness audit (Appendix E, same day):** every mirrored artifact (165 patch numbers, 52 overlays, 131 snapshots/trees,
   ~1030 result-run names, 722 top-level files, the Oct 23-24 TP8 research phase) is mapped in
-  `build-cache/friend-1cat/COVERAGE.md`. Biggest additions: their first phase was **stock 1Cat on TP8 + MTP2 (our layout):
+  `$FRIEND_1CAT/COVERAGE.md`. Biggest additions: their first phase was **stock 1Cat on TP8 + MTP2 (our layout):
   C1 77-83, C2 136, C6 234 tok/s** (E.2); MTP4 = MTP2 speed at TP8 C1; per-stage rows->ms curve; power by phase; real MoE
   routing skew; 266/201/210 failure mechanisms; upstream #1489 now carries opt-in analogs of their DS41 PP host-path work (E.5).
 
@@ -243,7 +243,7 @@ Patch numbers that do not exist: 08, 09, 107-109. Category index (patch numbers)
 
 ## Appendix A: friend 1Cat patches 01-28 + Qwen measurement history (read-only survey, 2026-11-14)
 
-Sources (all under /home/kklouzal/build-cache/friend-1cat/): snap/lp-snap-*/README.md rows 22-47, snap/.../patches/0*-28*.py
+Sources (all under $FRIEND_1CAT/): snap/lp-snap-*/README.md rows 22-47, snap/.../patches/0*-28*.py
 (+ pp_files/, sampler_files/, moe_files/local_silu_mul.py, cache_files/, live_files/), top/runtime*.json, top/TODO.md s.1,
 top/TONIGHT.md, top/STATUS.md, bench/results/{seq19..seq29.log, ab-*, c-*, n-202122*, h-*, t-*, u-*, d-276061*, m-*, e-*,
 tp8-*, tp4-*, pp-*, final-*, g-*, cand*, p23-findings.md}. Numbers below were re-extracted from the result JSON summaries
@@ -423,7 +423,7 @@ policy; it is our per-round cost (host ~16 ms + verify 25 ms) vs their ~22 ms/st
 
 ## Appendix B: friend 1Cat Qwen patches 40, 50-52, 60-61, 70-79, 100-106 + Qwen q* overlays (read-only survey 2026-11-14)
 
-Paths below are relative to /home/kklouzal/build-cache/friend-1cat/ (SNAP = snap/lp-snap-c1es8-.../, R = bench/results/).
+Paths below are relative to $FRIEND_1CAT/ (SNAP = snap/lp-snap-c1es8-.../, R = bench/results/).
 Model scope of every patch in this file: Qwen3.8-Flash-Next UD-Q4_K_XL, PP2 x TP4, NO MTP (except 50-52), KV rotor4_planar,
 max-num-seqs 32, FULL CUDA graphs. Bench: decode tok/s aggregate at 1/8/16/32 users (512 in, 512/1024 out), prefill 8K/32K.
 Noise floor seen in their own A/A arms: c1 +-0.5..2 tok/s (x-base 80.4 vs x-71r2 78.2 same code), c32 +-3, prefill +-0.5-1%.
@@ -581,7 +581,7 @@ Already have / known: 40 (TC prompt attention on Q8), 72/74 (per-route compact G
 
 ## Appendix C: friend's DS41 patches 80-90, 110-199, 220-276 + MULTIUSER_DESIGN/BRINGUP (read-only survey, 2026-11-14)
 
-Paths: M=/home/kklouzal/build-cache/friend-1cat ; README = M/snap/lp-snap-*/README.md (row `| NN `) ; patches M/snap/lp-snap-*/patches/ ;
+Paths: M=$FRIEND_1CAT ; README = M/snap/lp-snap-*/README.md (row `| NN `) ; patches M/snap/lp-snap-*/patches/ ;
 R = M/bench/results ; prod config = M/misc/ds41/runtime.ds41.production.json (+ live file M/misc/ds41-knobs/decode_cap:
 `{"cap":2048,"decode_first":0,"mixed_ms":0,"step_total":2048,"prefill_share":0.5,"prefill_depth":2,"small_first":16384,"share_boost":0.8,...,"prefill_train":4}`).
 VERIFIED = a results file supports the number. TF = TensorFold.
@@ -832,7 +832,7 @@ durability), NUMA host allocator (272), pinned staging.
 
 ## Appendix D: DS41 patches 300-503 (+277, cycle 2) and DS41 production config/number verification
 
-Mirror root M = /home/kklouzal/build-cache/friend-1cat. Snapshot S = M/snap/lp-snap-c1es8-.../ (README.md 502 lines; rows
+Mirror root M = $FRIEND_1CAT. Snapshot S = M/snap/lp-snap-c1es8-.../ (README.md 502 lines; rows
 300-351 at lines 129-134, 320/321/340/410/450/460 at 376-381, cycle 2 480-492 at 403-409, 500/501 at 415-416, 277 at 451,
 502 at 459, 321r4 at 482; 310 row in S/tokcache310r2/readme-row-310.md; 470 in S/ringkeep470/patches/ringkeep_files/
 local_ds41_ring_keep.py docstring; 503 in M/overlays/sesspin-overlay/readme-row-503.md). R = M/bench/results.
@@ -1026,12 +1026,12 @@ covered above only at status level.
 ## Appendix E: completeness audit additions (read-only, 2026-11-14)
 
 Method: every mirrored artifact was listed and mapped to a catalogue location, or marked THIN or NEW. The matrix is
-`build-cache/friend-1cat/COVERAGE.md`; the five helper reports are appended to it verbatim, with evidence paths for every
+`$FRIEND_1CAT/COVERAGE.md`; the five helper reports are appended to it verbatim, with evidence paths for every
 number. The mirror gained three areas:
 - `snap-history/`: all 123 `lp-snap-*` snapshots plus the 8 early `local-patches*` trees, sha256-deduplicated.
 - `extra/`: research, logs, iq2mma, kern340, screen and smaller dirs.
 
-`extra/` paths below are relative to `build-cache/friend-1cat/`. Line references "Lnnn" point to the pre-audit catalogue.
+`extra/` paths below are relative to `$FRIEND_1CAT/`. Line references "Lnnn" point to the pre-audit catalogue.
 Labels: VERIFIED means the number comes from a result file; claim means it comes from text only.
 
 ### E.1 Corrections to this catalogue
@@ -1127,7 +1127,7 @@ Setup:
 **`research/tensorfold-integration*-review.json`:** they reviewed TensorFold branches (base 437e61e5, then python-0.6 @94d84f51).
 - These files are metadata only: 31 files reviewed, no native V100 run, no performance result, preparation and arm build
   "UNRUN", CUDA 12.9.2 selected.
-- The findings are in `/home/kklouzal/TensorFold-iCat-V100-integration-handoff-final.md` on their host. That file was not
+- The findings are in `TensorFold-iCat-V100-integration-handoff-final.md` in the home directory on their host. That file was not
   mirrored and is not on ours. Ask the friend for it.
 
 **Upstream 1Cat v1.5.1 notes** (`research/1cat-release.json`):
@@ -1444,7 +1444,7 @@ Pre-audit, the catalogue named 144 of 165 patch numbers in a table row and 37 of
 non-production snapshots/trees, the Oct 23-24 research/logs phase, or about 470 of 1030 result-run names was mapped.
 
 After this audit, every item below is mapped to a section, or explicitly dispositioned as operational or N/A, in
-`build-cache/friend-1cat/COVERAGE.md`:
+`$FRIEND_1CAT/COVERAGE.md`:
 - **165/165 patch numbers.** 201 and 440 were NEW; 210, 245, 250, 251, 266, 287, 420 and 430 were thin and are now
   detailed in E.4.
 - **52/52 overlays:** reply 2 was NEW; asched, imgkeep2 and ram2/ram5 were thin.

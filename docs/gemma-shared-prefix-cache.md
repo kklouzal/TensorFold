@@ -55,7 +55,7 @@ restorable conversation frontiers.
 
 ## Work ownership and evidence gates
 
-Canonical source: `/home/kklouzal/TensorFold` on `sm-v100`; retained branch
+Canonical source: the TensorFold checkout on `sm-v100`; retained branch
 `python-0.6`. Baseline is commit `9d8587abecec70726bb74b41280d894f173bcf1e`.
 The GB10 checkout is only a mirror/push relay and immutable packaging source.
 One combined dedicated reviewer follows the user's current Lite D13 instruction,
