@@ -7,8 +7,8 @@ and HTTP server. No vLLM inference or vendor operators are used.
 
 ## Repaired target checkpoint (C21)
 
-C21 source archive`f781094322c6083bbb1986475d1db84aadd45b462401d3100aefce4de8c54e0b`,
-installed image`28061391762e292cf85ad37a865dc47c13a914f0fdc5d461a8767c3699f26f98`,
+C21 source archive `f781094322c6083bbb1986475d1db84aadd45b462401d3100aefce4de8c54e0b`,
+installed image `28061391762e292cf85ad37a865dc47c13a914f0fdc5d461a8767c3699f26f98`,
 passed both fixed teacher suites independently. No threshold changed:
 
 | Suite | Teacher tokens | Mean KL | Perplexity ratio | Top-1 agreement |
@@ -67,8 +67,8 @@ cached-versus-cold NLL equivalence is in [the API notes](api.md).
 
 ## C22 serving and capacity closeout
 
-C22 source archive`58d321629b528624d1a70471fcd0b9fdf64ab06724eba75b728f71e7775ccf0a`,
-installed image`ea40a2b74843614fbc49e790087ad83e0998d21384b6b7db773de0de169aa68b`,
+C22 source archive `58d321629b528624d1a70471fcd0b9fdf64ab06724eba75b728f71e7775ccf0a`,
+installed image `ea40a2b74843614fbc49e790087ad83e0998d21384b6b7db773de0de169aa68b`,
 passed2679CPU checks (2 skips, 41 subtests);607 installed runtime source hashes match.
 The runtime-identical initial build passed338GPU checks, including large 262144
 KV ownership with exact per-query native outputs/replay through 8192 and 331
@@ -99,7 +99,7 @@ no262K generation/quality workload was run.
 
 ## Full-window method selection and final acceptance
 
-All runs use installed C22 image`ea40a2b74843614fbc49e790087ad83e0998d21384b6b7db773de0de169aa68b`,
+All runs use installed C22 image `ea40a2b74843614fbc49e790087ad83e0998d21384b6b7db773de0de169aa68b`,
 TP8 on eight V100-SXM2-32GB/200W, INT8 K/V, confidence 0, the pinned target/drafter
 and explicit optimized profile. Every selected full window was physically
 materialized on every rank. Quiet single-client screen:128prompt tokens,
@@ -155,7 +155,7 @@ experiments are closed. Final plain port 8000 restoration/verification passed as
 
 ## Shipping service verification
 
-Ordinary Compose project`tensorfold-closeouts` runs healthy container
+Ordinary Compose project `tensorfold-closeouts` runs healthy container
 `tensorfold-flash-next` on the preserved port 8000 binding. Immutable image
 `1443fc46f8df311d72024b8444b97840302064b24ce18a2005fa9aa0745a2b8e`
 comes from shipping archive
@@ -176,7 +176,7 @@ measurements are recorded independently from private-observer screens and
 are not a causal estimate of observer removal. No other GPU job was active.
 
 Authoritative receipt: `task-artifacts/v100-optimize/FINAL-CLOSEOUT.json`;
-raw benchmark`final-service-live/`, plain concurrent proof`final-service-functional/`.
+raw benchmark `final-service-live/`, plain concurrent proof `final-service-functional/`.
 The original C3 container/image is preserved stopped under
 `tensorfold-flash-next-c3-rollback-20261024`; original deployment files and
 private environment retain their permissions in the host rollback directory.
@@ -895,7 +895,7 @@ wins this host's eventual qualified performance comparison.
 
 ### C20 captured DSpark proposals
 
-C20 image`b7cac25e49e10d7db059d9547744ab5a52453d63a7493c172b8b7d6165d5f3e1`
+C20 image `b7cac25e49e10d7db059d9547744ab5a52453d63a7493c172b8b7d6165d5f3e1`
 keeps the C19 target arithmetic and adds full-block greedy/confidence0 proposal
 graphs in the same admitted RoundGraphs pool. Each proposal performs one final
 status/token readback. Stochastic requests, partial final blocks, confidence
@@ -916,8 +916,8 @@ selection are separate pending qualification.
 
 The maintained code now retains DSpark, explicit launch method selection and
 shared State/graph ownership. Default kernel flags and the optional proposal
-graph flag are still unpromoted. Compose accepts`TF_DRAFT_METHOD`,
-`DRAFTER_DIRECTORY`, `TF_DRAFTS` and`TF_DRAFT_CONFIDENCE`; the legacy
+graph flag are still unpromoted. Compose accepts `TF_DRAFT_METHOD`,
+`DRAFTER_DIRECTORY`, `TF_DRAFTS` and `TF_DRAFT_CONFIDENCE`; the legacy
 `MTP_DIRECTORY` path remains a fallback.
 
 
@@ -947,7 +947,7 @@ Other RotorQuant/INT4 formats remain unadmitted on this provider.
 
 ### Component and same-format evidence
 
-Canonical installed R3 image`e82b37d8bd17d81904cdf0ac5945b40ead5f5d3e990248c865fb41c4e3e11d85`
+Canonical installed R3 image `e82b37d8bd17d81904cdf0ac5945b40ead5f5d3e990248c865fb41c4e3e11d85`
 matched614runtime source hashes and passed2983CPU cases (2 skips, 41 subtests).
 Native cohorts passed59codec/copy, 177fused-prep/legacy, 653 attention/legacy/capacity,
 and8full-forward fallback GPU cases. All16ordered raw/INT8/CODEC4/CODEC5 pairs
@@ -1008,7 +1008,7 @@ filler prompts restored cold state and exact identity. This isolates cached
 preparation, not a specific floating-point operator. The invalid warm result is
 preserved and excluded as an admissible performance reference.
 
-R4 image`f1c1c3e1c881e29edf25d4ec2a101fc00db5994dc0b9783d7bc078219621701f`
+R4 image `f1c1c3e1c881e29edf25d4ec2a101fc00db5994dc0b9783d7bc078219621701f`
 therefore qualifies Q4 for cold prompt preparation in serial/twin and concurrent
 paths. Drafting and request-local KV stay active. Raw/INT8 reuse policies stay
 unchanged; malformed-sampling precedence is preserved. Registered immutable
