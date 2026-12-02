@@ -1579,7 +1579,9 @@ had seven equivalent and five inconclusive checks, with no established
 regression. The complete 8K throughput comparison was deferred.
 [Decoder indexing](recipes/deepseek-v41-v100.md#decoder-indexing)
 
-The development profiler `tools/ds41_profile.py` takes its text input from `--corpus TEXT_FILE`.
+The development profiler `tools/ds41_profile.py` takes its text input from `--corpus TEXT_FILE`. Its ranks start
+through the same NUMA pre-exec (`RANK_NUMA_EXEC`) and device selection as `tools/launch_cuda_tp.py`, so profiles
+run under the production rank placement.
 
 The optional native-context RotorQuant profile at `20862048` funded nine
 1,048,576-token windows on eight V100s at 185 W with TP8/ETP4. The native
