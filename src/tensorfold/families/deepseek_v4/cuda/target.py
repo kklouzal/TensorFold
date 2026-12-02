@@ -445,6 +445,9 @@ class Target:
                     expert_sample=step.expert_sample, req_slot=step.req_slot if step.single_token_slots else None,
                     scratch_slot=self.slots - 1,
                 )
+            elif expert_to_local is None:
+                local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
+                                             len(self.local))
             else:
                 local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
                                              len(self.local), expert_to_local=expert_to_local)
@@ -635,7 +638,10 @@ class Target:
             else:
                 inputs, ffn_mix, rows = half
                 half = None
-                y = self.moe(ly, inputs, st["image"], shard, rows, step=moe_step)
+                if moe_step is None:
+                    y = self.moe(ly, inputs, st["image"], shard, rows)
+                else:
+                    y = self.moe(ly, inputs, st["image"], shard, rows, step=moe_step)
                 pre = ffn_mix[0]
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
