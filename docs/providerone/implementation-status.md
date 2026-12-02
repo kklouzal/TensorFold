@@ -57,7 +57,7 @@ headroom after full window materialization. Earlier floor-based receipts remain
 historical; native capacity/C36 fit and output/performance qualification of this
 new policy remain pending. Other profiles retain their scoped admission rules.
 
-The [branch consolidation scope](../branch-consolidation.md) records the
+The [branch consolidation scope](../history/branch-consolidation.md) records the
 independently ported boundary/tool/fixture changes, the Dense wrapper correctness
 repair and the prepared native-owner host-word component. Tail/Pool preparation
 remains outside integration for target qualification. Those source checks do not

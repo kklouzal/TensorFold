@@ -53,8 +53,7 @@ record is not a selected default unless the guides above say so.
   [smaller pretrained NVFP4](small-nvfp4-validation.md), [Qwen3.6 CT NVFP4](qwen36-ct-nvfp4-validation.md)
 - [CUDA DFlash rejection sampling](rejection-sampling-validation.md)
 - Gemma 4: [native NVFP4 on GB10](gemma4-cuda-validation.md), [E2B deployment](gemma4-e2b-validation.md),
-  [packed E4B integration](packed-e4b-integration-ledger.md), [DFlash logits-only graph](gemma4-dflash-graphs.md),
-  [persistent CT global cache](gemma4-persistent-global-cache.md)
+  [DFlash logits-only graph](gemma4-dflash-graphs.md), [persistent CT global cache](gemma4-persistent-global-cache.md)
 - Gemma 4 on eight V100s: [concurrent serving](gemma4-sm70-concurrency.md),
   [2026-11-15 throughput checkpoint](gemma4-sm70-throughput-20261115.md)
 
@@ -62,7 +61,6 @@ record is not a selected default unless the guides above say so.
 
 - [Adaptive V100 source implementation and qualification](v100-adaptive-validation.md)
 - [Flash Next on eight V100 GPUs](v100-flashnext-validation.md)
-- [Development handoff checkpoint](development-checkpoint.md)
 - [SC117 optimization closeout, 2026-11-15](verification-sc117-optimization-closeout-20261115.md)
 - [1Cat-vLLM V100 optimization catalogue](onecat-friend-v100-optimizations.md)
 - [Campaign evidence boundaries](campaign-evidence.md), [private observed graph demand](observed-graph-demand.md)
@@ -80,6 +78,8 @@ record is not a selected default unless the guides above say so.
 
 - [October qualification ledger](history/2026-10-07-qualification-ledger.md)
 - [Performance development pause, 2026-10-21](performance-pause-20261021.md)
-- [Branch consolidation scope](branch-consolidation.md)
+- [Branch consolidation scope](history/branch-consolidation.md)
+- [Development handoff checkpoint](history/development-checkpoint.md)
+- [Packed Gemma 4 E4B integration ledger](history/packed-e4b-integration-ledger.md)
 
 Machine-readable `verification-*.json` receipts are linked from the documents that cite them.

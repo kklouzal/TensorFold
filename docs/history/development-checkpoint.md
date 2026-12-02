@@ -111,7 +111,7 @@ differ, so intermediate numerical identity is not claimed. The installed gate
 passed 1570 tests and 235 subtests with one existing Compose availability skip.
 The original Source19 RN-only receipt failure remains retained. Exact source,
 image and seal identities and remaining quality/performance gates are in the
-[Flash validation record](optimization-validation.md#private-sealed-flash-attention-owner).
+[Flash validation record](../optimization-validation.md#private-sealed-flash-attention-owner).
 
 
 The Triton 3.2.0 candidate retains the last inspected upstream MMAv1/SM70
@@ -162,9 +162,9 @@ handoff, admission and full-model gates remain pending.
 
 ## Continue development
 
-Use the current procedures in [the V100 deployment guide](../deploy/v100/README.md),
-[source foundation guide](../deploy/v100/source-foundation.md) and
-[benchmarking guide](benchmarking.md). Build containers on the V100 host with
+Use the current procedures in [the V100 deployment guide](../../deploy/v100/README.md),
+[source foundation guide](../../deploy/v100/source-foundation.md) and
+[benchmarking guide](../benchmarking.md). Build containers on the V100 host with
 the maintained parallel-build arguments and persistent native caches. Keep
 runtime dependencies and verification containerized.
 

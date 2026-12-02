@@ -3572,7 +3572,7 @@ The maintained HC native gate now defines 15 cases through the real typed factor
 with target E120/P256 windows and explicit full-path VMA-backed FD checks for
 all three HC libraries and protected cudart. The new native run remains pending;
 component diagnostics are not full-model quality or performance acceptance.
-See [candidate status](development-checkpoint.md#additional-v100-library-candidates).
+See [candidate status](history/development-checkpoint.md#additional-v100-library-candidates).
 
 ### CUDA graph policies
 
@@ -3585,7 +3585,7 @@ quality and matched performance qualification remain pending. The frozen repaire
 passed 679 installed CPU tests plus 11 subtests and 163 actual V100 component tests,
 including 37 raw-IQ2 and 12 Q8-slot cases. Later prefill-selection changes retain
 their separate source and verification scope. These are private trials,
-not selected serving defaults. See the [development checkpoint](development-checkpoint.md).
+not selected serving defaults. See the [development checkpoint](history/development-checkpoint.md).
 
 The private `observed-demand-v1` exact-graph policy can request bounded
 ragged row totals and participant counts absent from the original 30-key
@@ -4163,12 +4163,12 @@ a pointer, not a second full contract. Companion experiments remain conditional
 under the governing design. Existing untracked `!` drafts are not maintained
 authority and are not part of this checkpoint.
 
-The [development handoff checkpoint](development-checkpoint.md) records the
+The [development handoff checkpoint](history/development-checkpoint.md) records the
 preserved V100 trials, research drafts and known unfinished comparison controls.
 Their inclusion on `python-0.6` preserves ongoing development; combined target
 qualification remains separate from the qualified production images.
 
-The [branch consolidation](branch-consolidation.md) hardens benchmark
+The [branch consolidation](history/branch-consolidation.md) hardens benchmark
 publication, new tool-definition validation and optional segment-cache failure
 accounting, removes an unused normal-round FIFO snapshot, and adds a separate
 finite GGML projection fixture. The Dense native 32 wrapper also validates its
@@ -4182,7 +4182,7 @@ The fresh `d3fb277d` installed application passed 654 affected CPU tests with
 zero skips. Its Dense native 32, pinned descriptor, paged-attention, query-pack
 and reference-arithmetic component checks also passed on V100. Prepared/graph,
 physical-resource and model gates remain open; see the
-[remaining consolidation work](branch-consolidation.md#remaining-work).
+[remaining consolidation work](history/branch-consolidation.md#remaining-work).
 
 ## Documentation upkeep and license
 

@@ -935,7 +935,7 @@ all 24 placement receipts validated before generation and remained unchanged
 through clean retirement. The same image/NUMA authority also passed maximal
 1Cat and capture-only GDN Value8 checks with matching complete six-case IDs.
 The source/image identities and remaining quality
-and performance gates are recorded in the [development checkpoint](../../docs/development-checkpoint.md#required-numa-deployment-region).
+and performance gates are recorded in the [development checkpoint](../../docs/history/development-checkpoint.md#required-numa-deployment-region).
 Shared file-cache pages and necessary TP8
 cross-socket/NVLink traffic are not claimed to disappear.
 
