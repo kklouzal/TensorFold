@@ -772,8 +772,6 @@ class App:
         return asked if isinstance(asked, str) and asked in self.model_ids else self.served
 
     def _check_fields(self, body: dict[str, Any]) -> str | None:
-        import inspect
-
         if not isinstance(body, dict):
             return "the request body must be a JSON object"
         try:
@@ -2378,7 +2376,7 @@ class App:
         opening = self.tok.encode(opens, add_special_tokens=False).ids if opens else ()
         think = [opening[0] if opening else self.tok.token_to_id("<think>"), self.tok.token_to_id(closes)]
         think = [-1 if token is None else token for token in think]
-        names = [str((t.get("function") or t).get("name") or "") for t in tools] if lead is not None else []
+        names = [tool_spec_name(t) for t in tools] if lead is not None else []
         return CallGate.after_prompt(prompt, self.tok.token_to_id(opener), blank, think_open=think[0],
                                      thinking=thinking, decode=self.tok.decode,
                                      think_end=think[1], text=text, lead=lead or "", names=names, tail=tail or "",
@@ -2429,4 +2427,4 @@ def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: l
           flush=True)
 
 
-from tensorfold.cuda.http import Server, make_handler, serve, usage_of  # noqa: E402,F401  (the HTTP side)
+from tensorfold.cuda.http import Server, make_handler, serve  # noqa: F401  (the HTTP side)
