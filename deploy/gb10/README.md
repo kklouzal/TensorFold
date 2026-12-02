@@ -1,7 +1,8 @@
 # GB10 Flash Next deployment
 
 The [2026-11-11 foundation refresh ledger](foundation-refresh-20261111.md)
-records the active dependency upgrade and its pending image/native/model gates.
+records the active dependency upgrade and its pending image/native/model gates;
+the [2026-12-01 ARM64 re-lock](foundation-refresh-20261201.md) supersedes its ARM64 wheel selection.
 The refresh uses the NGC CUDA development base with protected original SDK and
 compiler/runtime packages. It preserves the selected production Gemma model and
 profile; this historical Flash Next Compose example is not the live Gemma
@@ -11,10 +12,11 @@ deployment configuration.
 This guide separates the current selected image inputs and source-specific
 checkpoint validation from the dated deployment records below. The build uses NGC
 CUDA **13.4.3 cuDNN development**, CPython 3.15.2 (pinned python-build-standalone
-`20261110` archive per architecture) and genuine official nightlies:
-Torch `2.16.0.dev20261111+cu134`, TorchVision
-`0.30.0.dev20261111+cu134` and Triton `3.9.0+gitb7ddcf86` on both maintained
-architectures. The protected installer is pip 26.3. [ARM64 pins](nightly-pins.json)
+`20261110` archive per architecture) and genuine official nightlies.
+ARM64 selects Torch `2.17.0.dev20261201+cu134`, TorchVision
+`0.30.0.dev20261201+cu134` and the 2026-11-27 republished Triton
+`3.9.0+gitb7ddcf86` wheel ([2026-12-01 ARM64 refresh](foundation-refresh-20261201.md));
+AMD64 still selects Torch/TorchVision `20261111` and its earlier Triton hash. The protected installer is pip 26.3. [ARM64 pins](nightly-pins.json)
 and [AMD64 pins](nightly-pins-amd64.json) contain their separate authoritative
 child/index references and whole-wheel hashes. The cu134 wheel tag identifies a
 CUDA minor line; actual compiler and loaded-provider evidence establishes the
@@ -32,8 +34,9 @@ natively on a non-GB10 x86 host, passing every Dockerfile gate (selection,
 interpreter and add-on checks, owned pyyaml/xgrammar builds, seal, full audits,
 `pip check`, the installed TensorFold/xgrammar import). In-image CPU tests,
 native-provider proof and any GPU execution (Blackwell sm_121 included) are
-unrun. The ARM64 inputs await [native generation](foundation.md#first-arm64-generation-after-the-cpython-315-port)
-on GB10; the deployed ARM64 runtime `e0bdd6b4` and its qualification remain CPython 3.12.
+unrun. The ARM64 inputs were [generated natively](foundation.md#first-arm64-generation-after-the-cpython-315-port)
+on GB10 (`476fbeea`) and re-locked on 2026-12-01 ([ARM64 refresh](foundation-refresh-20261201.md));
+their image build and qualification are pending. The deployed ARM64 runtime `e0bdd6b4` and its qualification remain CPython 3.12.
 
 Use the [fresh-checkout input preparation](foundation.md#prepare-the-tracked-selected-inputs)
 to stage the seven tracked files and fetch the interpreter archive and two native
