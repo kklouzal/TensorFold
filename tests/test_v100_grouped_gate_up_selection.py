@@ -27,6 +27,8 @@ def test_parent_places_selection_before_separator_on_every_rank(monkeypatch, tmp
                        "--", "model", "--no-drafts"]) == 0
     assert len(seen) == 8
     for command in seen:
+        assert tuple(command[:4]) == launcher.RANK_NUMA_EXEC
+        command = command[4:]
         assert "--normalization-parity" not in command
         if rows is None:
             assert "--grouped-gate-up-rows" not in command

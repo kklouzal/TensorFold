@@ -187,6 +187,27 @@ def test_live_commit_is_epoch_bound_and_resumes_exact_placement(tmp_path):
     resumed.close()
 
 
+def test_saved_epoch_beyond_the_int64_wire_is_refused_and_the_last_one_does_not_commit(tmp_path):
+    # the startup status (engine _EXPERT_EPOCH) and the rebalance wire carry signed int64 epochs
+    path = tmp_path / "history.json"
+    live = state(path)
+    assert live.record((((4, 4, 0, 0),), ((4, 4, 0, 0),)))
+    epoch, proposal = live.live_recommendation(minimum_routes=4)
+    assert live.commit_live_placement(proposal, expected_epoch=epoch) == 1
+    live.close()
+    saved = json.loads(path.read_bytes())
+    path.write_text(json.dumps({**saved, "epoch": 1 << 63}))
+    with pytest.raises(ValueError, match="invalid committed expert placement epoch"):
+        state(path, current=proposal.proposed)
+    path.write_text(json.dumps({**saved, "epoch": (1 << 63) - 1}))
+    last = state(path, current=proposal.proposed)
+    assert last.placement_snapshot()[0] == (1 << 63) - 1
+    back = plan_expert_transfers(proposal.proposed, proposal.current, etp=4)
+    with pytest.raises(OverflowError, match="exceeded the history encoding"):
+        last.validate_live_placement(back, expected_epoch=(1 << 63) - 1)
+    last.close()
+
+
 @pytest.mark.parametrize("after_replace", [False, True])
 def test_failed_live_commit_prevents_any_further_publication(tmp_path, monkeypatch, after_replace):
     path = tmp_path / "history.json"

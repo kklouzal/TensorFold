@@ -75,7 +75,9 @@ Packages: `src/tensorfold/families/gemma4/` and `src/tensorfold/kernels/gemma/v1
 The AEON compressed-tensors NVFP4 export also runs on eight V100-SXM2-32GB GPUs (SM70, one host) through
 the separate provider in `src/tensorfold/families/gemma4/sm70/`, selected by `--tp 8`. Every rank is an
 ordinary `tensorfold serve` process supervised by `tools/launch_cuda_tp.py`; rank 0 serves HTTP and drives
-the others over same-host control pipes.
+the others over same-host control pipes. The launcher starts each rank with its host threads bound to its GPU's
+NUMA-node CPUs (`python -m tensorfold.cuda.numa_memory`; logged and left unbound when the NVIDIA PCI topology is
+not observable). The binding's throughput effect on this lane is not measured.
 
 Layout: sliding attention TP8 (two query heads and one KV head per rank), full attention two query heads
 per rank with its KV head replicated over four ranks, dense MLP 272/256 rows per rank, routed experts

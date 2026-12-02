@@ -4,6 +4,8 @@
 V100 NUMA recipe: --gpus GPU-uuid0,...,GPU-uuid7 --numa-plan /sealed/plan.json
 --numa-plan-sha256 SHA -- MODEL --context 4096 --no-drafts. Other declared
 legacy regions may omit the plan; the new V100 campaign/recipe requires it.
+Without a plan every rank starts bound to its GPU's NUMA-node CPUs
+(``python -m tensorfold.cuda.numa_memory``, RANK_NUMA_EXEC).
 Arguments after ``--`` are passed to ``tensorfold serve`` on every rank.
 """
 
@@ -18,6 +20,9 @@ import sys
 from tensorfold.cleanup import raise_failures
 from tensorfold.cuda.cohort import FAILURE_FD_ENV
 from tensorfold.cuda.expert_launch import supervise
+
+# Every rank without a sealed NUMA plan starts through this prefix: bind to its GPU's NUMA node, then exec the rank.
+RANK_NUMA_EXEC = (sys.executable, "-m", "tensorfold.cuda.numa_memory", "--")
 
 
 def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_probe=None,
@@ -95,6 +100,8 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
                 command=[sys.executable,'-m','tensorfold.cuda.rank_placement','exec',
                          '--plan',args.numa_plan,'--sha256',args.numa_plan_sha256,
                          '--rank',str(rank),'--',*command]
+            else:      # bind to the GPU's NUMA node before the rank's interpreter starts (numa_memory)
+                command = [*RANK_NUMA_EXEC, *command]
             commands.append(command)
             environments.append(env)
 

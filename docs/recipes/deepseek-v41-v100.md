@@ -185,6 +185,16 @@ JIT-build the native extensions builds all six at once (about 210 s of compilati
 713 s one after another). The model file must not be rewritten in place while a server runs: its pages are the
 registered Engram table.
 
+`tools/launch_cuda_tp.py` starts each rank through `python -m tensorfold.cuda.numa_memory -- …`, which resolves the
+rank's GPU through the CUDA driver (no context), restricts itself to that GPU's NUMA-node CPUs and then execs the
+rank, so every host thread and every page the rank touches, from the interpreter on, stays on that node (skipped
+under a sealed NUMA plan; logged and left unbound when the NVIDIA PCI topology is not observable). Ranks started by
+other launchers bind in the engine right after selecting the device instead. The Engram fill reads pages that are
+not yet in the page cache under a thread interleave policy, so the one shared copy splits about evenly over the
+allowed nodes; pages already cached keep their placement. The interleave needs `set_mempolicy`, which Docker's
+default seccomp profile allows only with `--cap-add SYS_NICE`; without it the fill keeps the default first-touch
+placement. Rank 0 logs the sampled per-node split.
+
 | Flag | DeepSeek-V4.1 SM70 |
 | --- | --- |
 | `--parallel N` | 1-32 concurrent streams. Requests beyond N wait in the queue. |

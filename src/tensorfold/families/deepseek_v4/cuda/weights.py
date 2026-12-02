@@ -133,6 +133,11 @@ class Geometry:
                 or g.engram_layers != (1, 14) or g.swiglu_limit != 10.0 or len(g.compress_ratios) != 40):
             raise ValueError("DeepSeek-V4.1 CUDA lane admits the V4.1 Flash geometry only (the ported 1Cat kernels' "
                              f"contract); this checkpoint has {actual}")
+        # the kernels fix the 64-dim RoPE tail (quant_rope, the KV row layout) and the hyper-connection Sinkhorn
+        # (kernels.mhc/mhc_fused, DSpark: eps 1e-6, 20 iterations); another checkpoint value would be ignored
+        if (g.rope_dim, g.hc_eps, g.hc_iters) != (64, 1e-6, 20):
+            raise ValueError("DeepSeek-V4.1 CUDA requires a 64-dim RoPE tail and hyper-connection Sinkhorn eps 1e-6 "
+                             f"over 20 iterations; this checkpoint has {(g.rope_dim, g.hc_eps, g.hc_iters)}")
         if (g.candidate_source, g.candidate_blocks, g.candidate_block) not in ((-1, 0, 0), (20, 2048, 8)):
             raise ValueError("DeepSeek-V4.1 CUDA requires the released hierarchical index geometry")
         if g.candidate_source == 20 and any(g.compress_ratios[i] != 1 for i in g.index_sources if i >= 20):
@@ -206,7 +211,10 @@ class Shards:
 
     @staticmethod
     def _file_stamp(fd):
-        info = os.fstat(fd)
+        return Shards._stamp(os.fstat(fd))
+
+    @staticmethod
+    def _stamp(info):
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("DeepSeek checkpoint data must be a regular file")
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
@@ -254,6 +262,12 @@ class Shards:
                 raise ValueError(f"{path}: the bound DeepSeek checkpoint changed during startup")
 
     def placement_files(self):
+        """(resolved path, dev, inode, size, mtime_ns, ctime_ns) of every backbone shard and the Engram file, in
+        inventory order: the checkpoint's file identity (expert placement/balance state and the persisted KV image's
+        ``checkpoint``). Bound files are stamped through their parsed descriptors; unbound ones by path."""
+        if self._files is None:
+            return tuple((str(path.resolve(strict=True)), *self._stamp(os.stat(path)))
+                         for path in (*self.ck.paths, self.engram.path))
         self.verify_placement_files()
         return tuple((resolved, *stamp) for _, resolved, stamp in self._files.values())
 

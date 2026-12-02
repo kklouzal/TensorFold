@@ -2,8 +2,9 @@
 
 The caller supplies admitted byte grants and drains all CPU/DMA consumers before
 close. Exported Tensor views retain their native mapping even after owner close.
-Only owned ranges are bound; thread memory policies and unrelated PLE mappings
-are never changed. CPU copy workers must enter Placement.scope themselves.
+Only owned ranges are bound; unrelated PLE mappings are never changed, and a thread
+memory policy only inside interleave_thread_memory's scope, which restores it. CPU
+copy workers must enter Placement.scope themselves.
 """
 
 from __future__ import annotations
@@ -152,6 +153,154 @@ def bind_process_to_placement(placement, *, proc=Path("/proc")):
             os.sched_setaffinity(int(task.name), cpus)
         except ProcessLookupError:
             continue  # the thread exited after the listing
+
+
+RANK_NODE_ENV = "TENSORFOLD_RANK_NUMA_NODE"   # set by exec_rank_on_gpu_node: the node this rank was started on
+
+
+def bind_rank_to_gpu_node(tp):
+    """Run every host thread of a tensor-parallel rank on its GPU's NUMA node, unless a strict NUMA plan or
+    ``exec_rank_on_gpu_node`` (tools/launch_cuda_tp.py) already placed this worker or there is a single rank.
+    This in-process bind serves the other rank launchers; memory first touched before it may be remote.
+
+    Call it right after the rank selects its device and before it starts helper threads or allocates host memory:
+    later threads inherit the mask, and with the default (local) memory policy their first touches then land on
+    the GPU's node, so launches, pinned staging and host-tier buffers stay off the socket interconnect.
+    Unobservable topology (no Linux NVIDIA PCI inventory, no online GPU node or no allowed node-local CPU) is
+    logged and leaves the threads unbound; an observed node whose allowed CPUs are refused is a fault.
+    """
+    if tp < 2 or any(name in os.environ for name in
+                     ("TENSORFOLD_NUMA_PLAN", "TENSORFOLD_NUMA_PLAN_SHA256", "TENSORFOLD_NUMA_RANK", RANK_NODE_ENV)):
+        return None
+    try:
+        placement = configure_gpu_numa(0)
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        print(f"[tensorfold] rank host threads left unbound: GPU NUMA topology unavailable ({error})", flush=True)
+        return None
+    bind_process_to_placement(placement)
+    print(f"[tensorfold] rank host threads bound to GPU {placement.pci_bus_id} NUMA node {placement.node} "
+          f"({len(placement.cpus)} CPUs)", flush=True)
+    return placement
+
+
+def _driver_gpu_uuid():
+    """UUID of CUDA device 0 as this process's CUDA_VISIBLE_DEVICES/CUDA_DEVICE_ORDER select it, through the
+    driver API: cuInit loads the driver but creates no context."""
+    import ctypes
+    cuda = ctypes.CDLL("libcuda.so.1")
+    device, raw = ctypes.c_int(), (ctypes.c_ubyte * 16)()
+    get_uuid = getattr(cuda, "cuDeviceGetUuid_v2", None) or cuda.cuDeviceGetUuid
+    for name, call in (("cuInit", lambda: cuda.cuInit(0)), ("cuDeviceGet", lambda: cuda.cuDeviceGet(ctypes.byref(device), 0)),
+                       ("cuDeviceGetUuid", lambda: get_uuid(raw, device))):
+        code = call()
+        if code != 0:
+            raise RuntimeError(f"{name} failed (CUresult {code})")
+    return uuid.UUID(bytes=bytes(raw))
+
+
+def exec_rank_on_gpu_node(command):
+    """Start a tensor-parallel rank already bound to its GPU's NUMA node: resolve the GPU this environment selects,
+    restrict this (single) thread to the node's allowed CPUs, then exec ``command``, which inherits the mask.
+
+    Binding before exec means every page of the rank, from the interpreter and imports through the CUDA context,
+    is first touched on the GPU's node (the in-process bind_rank_to_gpu_node runs only after those). The exec'd
+    rank sees RANK_NODE_ENV and does not bind again. Unobservable topology is logged and the rank runs unbound.
+    """
+    try:
+        placement = discover_gpu_uuid(_driver_gpu_uuid())
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        print(f"[tensorfold] rank host threads left unbound: GPU NUMA topology unavailable ({error})", flush=True)
+    else:
+        os.sched_setaffinity(0, placement.cpus)
+        os.environ[RANK_NODE_ENV] = str(placement.node)
+        print(f"[tensorfold] rank host threads bound to GPU {placement.pci_bus_id} NUMA node {placement.node} "
+              f"({len(placement.cpus)} CPUs) before start", flush=True)
+    sys.stderr.flush()
+    os.execvp(command[0], command)      # PATH lookup, as subprocess.Popen and rank_placement's exec do
+
+
+# Thread memory policy syscalls (glibc has no wrappers; libnuma is not required for these two calls).
+_MEMPOLICY_SYSCALLS = {"x86_64": (238, 239), "aarch64": (237, 236)}     # (set_mempolicy, get_mempolicy)
+_MPOL_INTERLEAVE = 3
+_MPOL_F_NODE, _MPOL_F_ADDR = 1, 2
+_MASK_BITS = 1024           # node mask buffer; the calls take maxnode = bits + 1 (the kernel reads maxnode - 1 bits)
+
+
+@lru_cache(maxsize=1)
+def _mempolicy_calls():
+    import ctypes
+    import platform
+    numbers = _MEMPOLICY_SYSCALLS.get(platform.machine())
+    if sys.platform != "linux" or numbers is None:
+        return None
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    return ctypes, libc, numbers
+
+
+@contextmanager
+def interleave_thread_memory():
+    """While active, pages this OS thread allocates, including page cache it reads in, alternate over the
+    process's allowed NUMA nodes; the thread's previous policy is restored on exit.
+
+    For memory shared by ranks on several nodes (the DS41 Engram table's file pages), so its placement does not
+    depend on which rank's thread touches a page first. Yields True when the policy is active; a host with one
+    allowed node, or whose kernel/container refuses the call (Docker's default seccomp without CAP_SYS_NICE),
+    yields False and leaves the default policy, since placement is a performance property, not a contract.
+    """
+    calls = _mempolicy_calls()
+    status = next((line.split(":", 1)[1] for line in Path("/proc/self/status").read_text().splitlines()
+                   if line.startswith("Mems_allowed_list:")), "") if calls else ""
+    nodes = sorted(_ids(status)) if status.strip() else []
+    if len(nodes) < 2 or max(nodes) >= _MASK_BITS:
+        yield False
+        return
+    ctypes, libc, (set_call, get_call) = calls
+    width = 8 * ctypes.sizeof(ctypes.c_ulong)
+    words, maxnode = _MASK_BITS // width, ctypes.c_ulong(_MASK_BITS + 1)
+    previous, previous_mask, mask = ctypes.c_int(0), (ctypes.c_ulong * words)(), (ctypes.c_ulong * words)()
+    if libc.syscall(ctypes.c_long(get_call), ctypes.byref(previous), previous_mask, maxnode, None,
+                    ctypes.c_ulong(0)) != 0:
+        yield False
+        return
+    for node in nodes:
+        mask[node // width] |= 1 << (node % width)
+    if libc.syscall(ctypes.c_long(set_call), ctypes.c_int(_MPOL_INTERLEAVE), mask, maxnode) != 0:
+        yield False
+        return
+    primary = None
+    try:
+        yield True
+    except BaseException as error:
+        primary = error
+        raise
+    finally:
+        if libc.syscall(ctypes.c_long(set_call), previous, previous_mask, maxnode) != 0:
+            raise_failures(primary, [OSError(ctypes.get_errno(), "restoring the thread NUMA memory policy failed")])
+
+
+def sample_page_nodes(address, length, *, samples=4096):
+    """Count which NUMA node backs ``samples`` resident pages of a mapping, one at a seeded random page of each of
+    ``samples`` equal strata (get_mempolicy with MPOL_F_NODE|MPOL_F_ADDR: no page-table walk of the whole range;
+    interleaved placement alternates page by page, so a fixed stride would alias to one node). Returns
+    {node: pages}, or None when the query is unavailable."""
+    import random
+
+    calls = _mempolicy_calls()
+    if calls is None or length <= 0:
+        return None
+    ctypes, libc, (_, get_call) = calls
+    page = os.sysconf("SC_PAGE_SIZE")
+    pages = max(1, length // page)
+    count, pick = min(samples, pages), random.Random(0)
+    counts, node = {}, ctypes.c_int(-1)
+    for i in range(count):
+        at = address + pick.randrange(i * pages // count, (i + 1) * pages // count) * page
+        if libc.syscall(ctypes.c_long(get_call), ctypes.byref(node), None, ctypes.c_ulong(0), ctypes.c_void_p(at),
+                        ctypes.c_ulong(_MPOL_F_NODE | _MPOL_F_ADDR)) != 0:
+            return None
+        counts[node.value] = counts.get(node.value, 0) + 1
+    return counts
 
 
 def backing_bytes(size, *, page_size=None):
@@ -368,3 +517,9 @@ def verify_node_grants(rows, allowances):
     if any(row["requested_bytes"] > row["allowance_bytes"] for row in result):
         raise MemoryError("rank archives and stages exceed a GPU-local NUMA node allowance")
     return {"nodes": result, "admitted": True, "snapshot_is_reservation": False}
+
+
+if __name__ == "__main__":       # python -m tensorfold.cuda.numa_memory -- COMMAND...: exec_rank_on_gpu_node
+    if len(sys.argv) < 3 or sys.argv[1] != "--":
+        raise SystemExit("usage: python -m tensorfold.cuda.numa_memory -- COMMAND [ARG...]")
+    exec_rank_on_gpu_node(sys.argv[2:])

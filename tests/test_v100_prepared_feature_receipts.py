@@ -261,7 +261,8 @@ def test_parent_flag_precedes_separator_for_every_rank(monkeypatch, tmp_path):
     owned.main(["--prepared-feature-receipts", "--benchmark-plan", "plan", "--gpus", "0,1,2,3,4,5,6,7",
                 "--out", str(tmp_path / "out"), "--", "model"])
     assert len(commands) == 8
-    assert all(c.index("--prepared-feature-receipts") < c.index("--") for c in commands)
+    assert all(tuple(c[:4]) == launcher.RANK_NUMA_EXEC for c in commands)
+    assert all(c.index("--prepared-feature-receipts") < c.index("--", 4) for c in commands)
 
 
 def test_falsey_metadata_primary_is_not_replaced_by_cleanup_selection(tmp_path):

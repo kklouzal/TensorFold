@@ -205,8 +205,9 @@ raise SystemExit(m.main(['--gpus', {','.join(map(str, range(ranks)))!r}, '--', {
         while len(pidfds) < ranks:
             # Pin each live ready worker before stop, including partial startup.
             for ready in tmp_path.glob("ready-*"):
-                if ready.name not in pidfds:
-                    pidfds[ready.name] = os.pidfd_open(int(ready.read_text()))
+                pid = ready.read_text() if ready.name not in pidfds else ""
+                if pid:      # write_text creates the file before writing it: empty means not written yet
+                    pidfds[ready.name] = os.pidfd_open(int(pid))
             assert parent.poll() is None, parent.communicate()
             assert time.monotonic() < deadline, "rank readiness timed out"
             time.sleep(.01)

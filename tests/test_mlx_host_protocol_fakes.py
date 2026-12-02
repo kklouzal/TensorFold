@@ -162,3 +162,26 @@ def test_shared_qdot_source_invalidates_each_consuming_family_version(monkeypatc
             after = [families.kernel_version(family, None) for family in consumers]
         assert all(old != new for old, new in zip(before, after))
         assert [families.kernel_version(family, None) for family in consumers] == before
+
+
+@pytest.mark.parametrize("dependency", ["tensorfold.kernels.qwen.dense.v1.simd_qmm", "tensorfold.families.glm5_next.config",
+                                        "tensorfold.families.glm5_next.runtime"])
+def test_deepseek_snapshot_version_names_the_shared_modules_it_computes_with(monkeypatch, dependency):
+    # decode rows' dense projections (simd_qmm), GLM's row-kernel selection and activation dtype (config) and the
+    # inherited GLM runtime's routing and cache trims all set a DeepSeek snapshot's bits
+    from tensorfold import families
+
+    read_bytes = Path.read_bytes
+    with cli_protocol(monkeypatch, "deepseek-dependency-contract"):
+        family = families.families()["deepseek_v4"]
+        source = Path(importlib.import_module(dependency).__file__).resolve()
+        before = families.kernel_version(family, None)
+
+        def changed(path):
+            content = read_bytes(path)
+            return content + b"\n# source identity changed\n" if path.resolve() == source else content
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(Path, "read_bytes", changed)
+            assert families.kernel_version(family, None) != before
+        assert families.kernel_version(family, None) == before

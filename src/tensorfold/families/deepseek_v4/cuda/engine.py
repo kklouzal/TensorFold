@@ -263,6 +263,10 @@ class DS41Engine:
             from tensorfold.token_metadata import resolve_eos
             self.eos = resolve_eos(model_dir, g.eos, vocab_size=self.vocab)
         torch.cuda.set_device(0)
+        # Before the prebuild/Engram/staging threads start and before any host allocation: keep this rank's launches
+        # and first-touch host memory on its GPU's NUMA node (the UPI link between the sockets is not on the path).
+        from tensorfold.cuda.numa_memory import bind_rank_to_gpu_node
+        bind_rank_to_gpu_node(tp)
         torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
         device = torch.device("cuda", 0)
         started = time.perf_counter()
@@ -386,15 +390,14 @@ class DS41Engine:
                 placement_options.pop("expert_placement", None)
             else:
                 placement_options["expert_placement"] = active_placement
-        # The persisted KV image's identity (kv_persist) names the checkpoint, not the expert placement: KV computed
-        # under another placement differs only by reduction order, so prefixes survive placement changes.
+        # The persisted KV image's identity (kv_persist) names the checkpoint (every shard and the Engram file), not
+        # the expert placement: KV computed under another placement differs only by reduction order, so prefixes
+        # survive placement changes.
         if bind_files:
             self._kv_checkpoint = checkpoint
         else:
             from .expert_placement import placement_identity
-            files = [(str(resolve(p).resolve()), os.stat(resolve(p)).st_size, os.stat(resolve(p)).st_mtime_ns)
-                     for p in (entry, engram_file)]
-            self._kv_checkpoint = placement_identity(files, raw)
+            self._kv_checkpoint = placement_identity(shards.placement_files(), raw)
         self._kv_dspark = draft_root is not None
         layers = range(min(smoke, g.layers)) if smoke > 0 else None
         self.engram = None
@@ -1280,7 +1283,7 @@ class DS41Engine:
             return False        # A previous successful application superseded this queued proposal.
 
         try:
-            self.decoder.drain_placement_work()
+            self.decoder.drain_idle_work("expert placement")
             self.expert_observer.pause_for_placement()
             try:
                 applied = self.expert_live.apply(plan, expected_epoch=epoch, history=self.expert_observer.history)
@@ -1462,10 +1465,12 @@ class DS41Engine:
         persist, decoder = getattr(self, "_kv_persist", None), getattr(self, "decoder", None)   # a partial startup
         if persist is None or decoder is None:
             return False
-        if (decoder.broken is not None or self.pipes.broken or decoder.inflight is not None
-                or decoder.split is not None):
+        if decoder.broken is not None or self.pipes.broken or not decoder.idle():
             print("[tensorfold] DeepSeek-V4.1 SM70: KV image not persisted (the decoder is not idle)", flush=True)
             return False
+        # The last reply's run-ahead successor can still be in flight after it ended on EOS: fence it rather than
+        # skip the image (the scheduler stopped, so no later round would collect it).
+        decoder.drain_idle_work("persisting the KV image")
         started = time.perf_counter()
         published = decoder.persist_prefixes(persist)
         if published:
@@ -1600,26 +1605,32 @@ class Decoder(PrefixOwner):
     def live(self) -> int:
         return len(self.streams) + len(self.filling)
 
-    def drain_placement_work(self) -> None:
-        """Fence the last DeepSeek graph and retire its metadata at a maintenance boundary."""
+    def idle(self) -> bool:
+        """No prompt, decode or image work remains. The decode batch in flight may still be set: the run-ahead
+        successor of a stream that an EOS or cancellation retired (drain_idle_work fences it)."""
+        engine = self.e
+        return not (self.live() or self.ahead is not None or self.split is not None or engine.part is not None
+                    or self.timing is not None or engine.layer_marks is not None
+                    or engine.image_features is not None or engine.tower_states or engine.tower_spans
+                    or self.finishing not in (None, (None, None, None)))
+
+    def drain_idle_work(self, purpose: str) -> None:
+        """Fence the last DeepSeek graph and retire its metadata at a maintenance boundary (expert placement, the
+        shutdown KV image); ``purpose`` names it in the refusal."""
         import torch
 
         self._check()
-        engine = self.e
-        if (self.live() or self.ahead is not None or self.split is not None or engine.part is not None
-                or self.timing is not None or engine.layer_marks is not None
-                or engine.image_features is not None or engine.tower_states or engine.tower_spans
-                or self.finishing not in (None, (None, None, None))):
-            raise RuntimeError("expert placement requires drained prompt, decode, and image work")
+        if not self.idle():
+            raise RuntimeError(f"{purpose} requires drained prompt, decode, and image work")
         # An EOS/cancellation can retire the last logical stream after its successor was already submitted.
         # The scheduler cannot rely on another decoding round to observe that successor's completion.
         if self.inflight is not None and self._collect():
-            raise RuntimeError("expert placement found a live decision at the drained decode boundary")
-        torch.cuda.current_stream(engine.target.device).synchronize()
+            raise RuntimeError(f"{purpose} found a live decision at the drained decode boundary")
+        torch.cuda.current_stream(self.e.target.device).synchronize()
         self.finishing = None
         self._absorb()
         if self.timed:
-            raise RuntimeError("expert placement found unread prompt events after the device fence")
+            raise RuntimeError(f"{purpose} found unread prompt events after the device fence")
 
     def usage(self) -> dict:
         """/stats' KV-memory, prefix-cache and memory-wait readings.
