@@ -838,7 +838,8 @@ class Scheduler(PromptFill):
             job.error = stream.error  # its grammar failed: this request alone answers with the error
         if stream is not None and stream in self.engine.streams:
             self.engine.streams.remove(stream)
-        self.completed += 1
+        if not job.preempted:              # a preempted job is replayed by its caller, not completed
+            self.completed += 1
         self._finish(job)
 
     def _finish(self, job: ChatJob) -> None:

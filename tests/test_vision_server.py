@@ -378,6 +378,17 @@ def test_scheduler_text_jobs_keep_checkpoint_reuse_and_storage():
     assert checkpoints.calls.count("insert") == 1                 # a decoded reply's state is not stored
 
 
+def test_scheduler_counts_a_preempted_job_as_replayed_not_completed():
+    scheduler, _, _ = scheduler_fixture()
+    for name, preempted in (("preempted", True), ("finished", False)):
+        job = ChatJob(name, [1, 2, 3, 4], 2, 0, history_len=2, shared_prefix_lens=(2,), background=preempted)
+        scheduler._start_job(job)
+        job.preempted = preempted
+        scheduler._retire(job)
+        assert job.done.is_set()
+    assert scheduler.completed == 1
+
+
 def test_scheduler_admits_image_memory_before_starting_prefill():
     admitted, workspace = [], []
     memory = NS(begin=lambda *args, admit: admitted.append(admit), end=lambda: None,
