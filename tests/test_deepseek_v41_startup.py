@@ -253,7 +253,12 @@ def test_unbound_deepseek_checkpoint_identity_covers_every_shard(tmp_path):
     shards = Shards(first, engram)
     try:
         before = shards.placement_files()
-        assert [path for path, *_ in before] == [str(first), str(second), str(engram)]
+        assert [path for path, *_ in before] == [str(first.resolve()), str(second.resolve()), str(engram.resolve())]
+        bound = Shards(first, engram, bind_files=True)   # the same identity as the bound (production) startup
+        try:
+            assert bound.placement_files() == before
+        finally:
+            bound.close()
         with second.open("ab") as stream:
             stream.write(b"changed")
         assert shards.placement_files() != before

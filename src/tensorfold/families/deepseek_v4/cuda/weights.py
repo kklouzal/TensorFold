@@ -266,7 +266,8 @@ class Shards:
         inventory order: the checkpoint's file identity (expert placement/balance state and the persisted KV image's
         ``checkpoint``). Bound files are stamped through their parsed descriptors; unbound ones by path."""
         if self._files is None:
-            return tuple((str(path), *self._stamp(os.stat(path))) for path in (*self.ck.paths, self.engram.path))
+            return tuple((str(path.resolve(strict=True)), *self._stamp(os.stat(path)))
+                         for path in (*self.ck.paths, self.engram.path))
         self.verify_placement_files()
         return tuple((resolved, *stamp) for _, resolved, stamp in self._files.values())
 
