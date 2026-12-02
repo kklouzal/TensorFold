@@ -171,7 +171,7 @@ def test_tentative_mtp_pages_and_pools_are_never_marked_immutable_backing():
     parts = {part.name: part for part in _history_parts(value)}
     assert parts[f"history.kv.{ordinal}.0.0.k"].category == "state"
     assert parts[f"history.pool.{ordinal}.0"].category == "state"
-    # Once all of the first128 rows are committed, that full page is immutable;
+    # Once all of the first 128 rows are committed, that full page is immutable;
     # the incomplete tail remains a mutable state object.
     value.mtp_drafted = 1
     parts = {part.name: part for part in _history_parts(value)}

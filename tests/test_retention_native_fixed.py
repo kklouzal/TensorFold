@@ -12,7 +12,7 @@ def test_fixed_rows_cover_actual_sdk_layout_and_each_protocol_owner():
     receipt = native_sync_fixed_payload(world=2, ram=True, slots=3, fd_limit=8)
     # Two ranks: base2+worker2+control2+sender1+receiver1. Four prefix
     # boundaries, two RPC keys, eight initial keys (including the control-pipe
-    # rendezvous directory and one peer answer), and44 retention keys.
+    # rendezvous directory and one peer answer), and 44 retention keys.
     assert receipt["current_client_owner_bound"] == 8
     assert receipt["active_caller_bound"] == 5
     assert receipt["client_key_slots_per_array"] == 9
@@ -22,7 +22,7 @@ def test_fixed_rows_cover_actual_sdk_layout_and_each_protocol_owner():
     # The sealed C++20 SDK measured node72, string32, vector24, Store216,
     # TCPClient8, daemon288, shared TCPServer control block32 and the
     # independently observed GCC13 member-function thread-state allocation32.
-    # The daemon already embeds the8-byte std::thread handle.
+    # The daemon already embeds the 8-byte std::thread handle.
     assert terms["stored_key_chars_and_nodes"] == 58 * (8193 + 72)
     assert terms["client_and_handler_string_objects"] == 32 * 32
     assert terms["client_and_handler_vector_objects"] == 29 * 24
@@ -63,7 +63,7 @@ def test_actual_hard_limit_is_paid_even_when_soft_limit_is_smaller(monkeypatch):
 def test_new_descriptor_highwater_keeps_old_poll_array_during_growth():
     before = native_sync_fixed_payload(world=2, ram=True, slots=3, fd_limit=17)
     after = native_sync_fixed_payload(world=2, ram=True, slots=3, fd_limit=18)
-    # The17-entry poll vector needs new32 while old16 still exists.
+    # The 17-entry poll vector needs new32 while old16 still exists.
     assert before["terms"]["poll_vector_storage"] == (8 + 16) * 8
     assert after["terms"]["poll_vector_storage"] == (16 + 32) * 8
     assert after["global_native_fixed_payload_bytes"] > before["global_native_fixed_payload_bytes"]
@@ -89,7 +89,7 @@ def test_larger_state_envelope_pays_additional_outstanding_prefix_keys():
 
 def test_sparse_native_prime_table_gap_is_in_the_bucket_bound():
     # Adjacent entries from the sealed runtime14 table. The successor exceeds
-    # twice its predecessor by211; a generic P(n)<2n bound is insufficient.
+    # twice its predecessor by 211; a generic P(n)<2n bound is insufficient.
     previous, successor = 2251799813685119, 4503599627370449
     accepted = (previous + 1) // 2
     receipt = native_sync_fixed_payload(world=2, ram=True, slots=3, fd_limit=accepted + 3)

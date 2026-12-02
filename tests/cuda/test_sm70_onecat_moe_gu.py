@@ -18,7 +18,7 @@ def prepared():
 def operands(rows, first):
     facts = gu.layout(rows, first, "IQ4_XS")
     # Every nibble8 decodes to IQ4NL value+1. Four repeated scale halves
-    # describe each128-column group in the independent pinned LUT4 layout.
+    # describe each 128-column group in the independent pinned LUT4 layout.
     gc = torch.full(facts["codes_shape"], 0x88, dtype=torch.uint8, device="cuda")
     gs = torch.full((256, facts["scales_shape"][1] // 2), 256., dtype=torch.float16, device="cuda").view(torch.uint8)
     uc = gc.clone()
@@ -40,7 +40,7 @@ def test_exact_finite_operand_overflow_boundary_and_complete_panels(prepared, ro
     prepared.gate_up(*args, first=first, format_name="IQ4_XS", method=method)
     actual = args[-1].reshape(rows, 11, 160)
     # Independent dyadic dot: g=256*256=65536, u=256*2^-24=2^-16.
-    # Original epilogue yields1. Upstream earlyHalf g overflows to+Inf.
+    # Original epilogue yields 1. Upstream earlyHalf g overflows to+Inf.
     expected = torch.full_like(actual[:, :10], 1. if method == gu.METHODS[0] else float("inf"))
     torch.testing.assert_close(actual[:, :10], expected, rtol=0, atol=0)
     assert torch.count_nonzero(actual[:, 10]) == 0

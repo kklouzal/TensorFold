@@ -112,7 +112,7 @@ def test_retained_512_inputs_match_public_native_assistant_padding_masks(prefix)
     state = SimpleNamespace(position=position, poisoned=False, attention_mask=mask,
                             cache=SimpleNamespace(layers=[None]*23+[full]))
     actual = held.view(state)
-    # Independent native-style donor output: last512ofacceptedfullprefix.
+    # Independent native-style donor output: last 512 of accepted full prefix.
     expected_shared = {"sliding_attention": (tensor(max(0,position-512),position),
                                              tensor(max(0,position-512),position)+1024),
                        "full_attention": (full.keys, full.values)}

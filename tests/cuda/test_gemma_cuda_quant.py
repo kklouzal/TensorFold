@@ -138,8 +138,8 @@ def test_geglu_and_weighted_slots_match_separate_contract_and_serial_rows(down_b
 
 
 def test_six_bit_full_vocabulary_head_uses_valid_cuda_launch_geometry():
-    # The real262144-output tied head has65536 four-output tiles. CUDA gridY
-    # is limited to65535; the vocabulary tiles must occupy gridX.
+    # The real 262144-output tied head has 65536 four-output tiles. CUDA gridY
+    # is limited to 65535; the vocabulary tiles must occupy gridX.
     n, k = 262144, 64
     words, scales, biases, codes = _weights((n, k), 6, 97)
     head = Linear(words, scales, biases, bits=6)

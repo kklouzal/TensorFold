@@ -82,8 +82,8 @@ def test_service_formula_shares_overlapping_workspace_without_reserving_all_resi
     one = future_service(w, slots, streams=2, retained=9, growth_bytes=max(each),
                          vision_workspace_bytes=17, minimum_workspace_bytes=120)
     # One complete window:900; old/new layer overlap:200. Each snapshot
-    # contains8FP32+3BF16+5BF16+8BF16 values=64bytes; nine snapshots=576.
-    # Head/hidden clones112 plus vision17 exceed the overlapping120 allowance.
+    # contains 8FP32+3BF16+5BF16+8BF16 values=64bytes; nine snapshots=576.
+    # Head/hidden clones 112 plus vision17 exceed the overlapping120 allowance.
     assert one == {"growth_bytes": 900, "copy_overlap_bytes": 200, "snapshot_bytes_each": 64,
                    "snapshot_bytes": 576, "transient_bytes": 129, "workspace_bytes": 129,
                    "future_bytes": 1805}
@@ -133,7 +133,7 @@ def test_owned_private_pool_spare_is_not_general_service_room(monkeypatch):
                        memory_allocated=lambda: 60 * GIB, memory_reserved=lambda: 68 * GIB))
     owner = object()
     room = torch_live(torch, capacity.available_bytes, unavailable_spare_bytes=6 * GIB, owner=owner)
-    assert room() == 14 * GIB  #12physical +2ordinary cached, never the6private cached
+    assert room() == 14 * GIB  #12physical +2ordinary cached, never the 6 private cached
     assert room.__defaults__ == (owner,)
     monkeypatch.setenv(capacity.LIMIT_ENV, "70")
     assert room() == 10 * GIB  # exclusions precede the absolute-cap min, not a second cap charge

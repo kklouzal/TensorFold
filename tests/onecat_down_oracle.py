@@ -13,7 +13,7 @@ from tensorfold.families.qwen4_exp.gguf_tables import KVALUES_IQ4NL
 
 def q8_block(half_bits):
     if len(half_bits) != 32:
-        raise ValueError("one32-value block required")
+        raise ValueError("one 32-value block required")
     values = [bits_to_fraction(int(v), 16) for v in half_bits]
     maximum = max(map(abs, values))
     sums = [round_fraction(v, negative_zero=int(bits) == 0x8000) for v, bits in zip(values, half_bits)]

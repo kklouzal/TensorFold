@@ -159,7 +159,7 @@ def test_disjoint_softmax_merge_matches_analytic_uniform_attention_and_masks_fut
     result = sum(normalized_partial(query, cache, selected, selected < 256, dims ** -0.5,
                                     maximum, denominator) for cache in caches)
     # Exactly representable powers-of-two denominators and integer values make
-    # this an exact oracle: 128*2 + 128*4, divided by256, is3 in every lane.
+    # this an exact oracle: 128*2 + 128*4, divided by 256, is 3 in every lane.
     assert torch.equal(result, torch.full((4, dims), 3.0))
 
 

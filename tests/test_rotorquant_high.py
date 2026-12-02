@@ -14,7 +14,7 @@ def unpack_independent(payload,bits):
     if bits == 8:
         return list(payload)
     if len(payload)%112:
-        raise ValueError("seven-bit integer oracle requires complete112-byte groups")
+        raise ValueError("seven-bit integer oracle requires complete 112-byte groups")
     values = []
     for start in range(0,len(payload),112):
         low = int.from_bytes(payload[start:start+64],"little")

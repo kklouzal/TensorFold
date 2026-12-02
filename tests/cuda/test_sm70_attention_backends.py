@@ -145,7 +145,7 @@ def test_ineligible_tile_regimes_keep_actual_native_gqa_request_and_outputs(chan
 @pytest.mark.parametrize('codec', ['q8', 'iso4-working'])
 def test_registered_working_operands_keep_exact_uniform_value_identity(codec, query_layout):
     from tensorfold.cuda.sm70 import family_ops, rotorquant_compact, rotorquant_q4_native
-    count = 8  # The existing uniform-score oracle uses exactly represented1/8.
+    count = 8  # The existing uniform-score oracle uses exactly represented 1/8.
     if codec == 'q8':
         codes = torch.zeros((count, 1, 256), dtype=torch.int8, device='cuda')
         metadata = torch.full((count, 1, 8), 256., dtype=torch.float16, device='cuda')

@@ -224,7 +224,7 @@ def test_endpoint_witness_preserves_masks_and_scalar_vector_key_bits():
 def test_metal_23bit_midpoints_are_already_exact_and_strictly_interior():
     from fractions import Fraction
 
-    # Binary32 has24significandbits: (2*b+1)*2^-24 is exact for every23bit bin.
+    # Binary32 has 24 significand bits: (2*b+1)*2^-24 is exact for every 23bit bin.
     for word in (0, 1, (1 << 22), (1 << 23) - 2, (1 << 23) - 1):
         actual = float((np.float32(word) + np.float32(.5)) * np.float32(2.**-23))
         assert Fraction(*actual.as_integer_ratio()) == Fraction(2 * word + 1, 1 << 24)

@@ -53,7 +53,7 @@ def shard(degree, rank, *, rows=2, group=0, sparse=True, key=(8, 0), value=(8, 0
                 generations.data_ptr(), status.data_ptr(), position.data_ptr(), live.data_ptr(),
                 0, logical, physical, 4, row, 0, 0] for row in range(rows)]
     descriptor = torch.tensor(records, dtype=torch.int64, device="cuda")
-    # Row0dense has7keys, so this fixture uses one dense row at end8 below.
+    # Row0dense has 7 keys, so this fixture uses one dense row at end8 below.
     if not sparse:
         position.fill_(7)
         live.fill_(1)
@@ -138,7 +138,7 @@ def test_global_normalization_precedes_half_rounding_with_unequal_shard_mass():
     gathered_stats = torch.zeros((8, 2, 12, 2), dtype=torch.float32, device="cuda")
     gathered_stats[..., 0].fill_(-torch.inf)
     for rank, state in enumerate(states):
-        state.vs.fill_(256 * 13)  # Every decoded value is exactly13.
+        state.vs.fill_(256 * 13)  # Every decoded value is exactly 13.
         state.selection[0, :, :9] = chosen
         state.selection[0, :, -2] = 9
         gathered_stats[rank].copy_(statistics(state))

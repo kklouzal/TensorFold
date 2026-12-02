@@ -239,7 +239,7 @@ def test_prompt_consumes_real_cached_readers_partitions_media_restore_and_graphs
             assert calls == [(rows, one is model and mode == 'k', one is model and mode == 'kv')]
         compare(results)
 
-    # Both <=16 parallel and >=17 sequential readers, and absolute32/512 boundaries.
+    # Both <=16 parallel and >=17 sequential readers, and absolute 32/512 boundaries.
     for rows in (17, 15, 480, 512):
         prompt(rows)
     prompt(1024, media=True)

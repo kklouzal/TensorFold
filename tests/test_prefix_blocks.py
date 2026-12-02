@@ -224,7 +224,7 @@ class PrefixBlockTests(unittest.TestCase):
         for start in range(0,len(tokens),1024):
             self.publish(store,tokens,start,min(start+1024,len(tokens)),groups=('full','hidden'))
         # No structural mutation: independent group batch lookup should not
-        # copy/rescan all100K IDs for every1024-row group request.
+        # copy/rescan all 100K IDs for every 1024-row group request.
         store._drop_path()
         with patch.object(store,'_scan_path',wraps=store._scan_path) as scan:
             for start in range(0,len(tokens),1024):
@@ -547,7 +547,7 @@ class PrefixBlockTests(unittest.TestCase):
                     length = 2200+400*n
                     capture(tuple(range(100000+10000*n,100000+10000*n+length)))
                 # Complete closure fits original credit; no budget increase or
-                # approximation of39999 is accepted as full40000 endpoint.
+                # approximation of 39999 is accepted as full40000 endpoint.
                 complete = store.match(long,windows)
                 self.assertIsNotNone(complete)
                 self.assertEqual(complete.length,40000)

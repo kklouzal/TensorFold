@@ -40,7 +40,7 @@ class Context:
                     "input_global_scale": torch.tensor([19 + 5 * expert + 11 * p], dtype=torch.float32)}
                 if expert == 0 and p == 0:
                     # BF16amax0.5 produces an E4M3 rounding boundary for this
-                    # original multiplier; reciprocal roundtrip changes0x0a to0x09.
+                    # original multiplier; reciprocal roundtrip changes0x0a to 0x09.
                     values["input_global_scale"][0] = struct.unpack("f", struct.pack("I", 0x3e63ffff))[0]
                 for suffix, value in values.items():
                     name = base + "." + suffix

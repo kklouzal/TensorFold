@@ -151,7 +151,7 @@ def test_direct_alpha_uses_original_scale_without_double_reciprocal():
     plan = torch.tensor([[0, 0, 0]], dtype=torch.int32, device="cuda")
     output = torch.empty((1, 1, 64), dtype=torch.float32, device="cuda")
     _ext().gemm(codes, scales, blob, weight, inputs, items, plan, output, 64, 64, 1, True, True)
-    # Every product is exactly1, their exact sum64, and multiplication by64
+    # Every product is exactly 1, their exact sum64, and multiplication by 64
     # only shifts the exponent. The original direct FP32 bits remain visible.
     assert torch.equal(output, torch.full_like(output, 64 * direct))
     rounded = float(1. / (1. / torch.tensor(direct, dtype=torch.float32)))
@@ -257,9 +257,9 @@ def test_proven_row_shared_input_matches_general_plan_and_individual_reference(p
 def test_direct_rn_subnormal_scale_intermediate_is_not_flushed_or_reassociated():
     from tensorfold.cuda.nvfp4.format import native_calibration
 
-    # Both input scales and the ordinary BF16tiny input are exactly2^-126;
+    # Both input scales and the ordinary BF16tiny input are exactly 2^-126;
     # the second row is BF16's smallest subnormal2^-133. The FP32 first
-    # product A*float32(1/6) must survive before multiplication by2^126.
+    # product A*float32(1/6) must survive before multiplication by 2^126.
     direct = 2.**-126
     assert native_calibration(direct, 1., name="independent subnormal boundary") == direct
     x = torch.tensor([[0x0080] * 128, [0x0001] * 128], dtype=torch.uint16, device="cuda").view(torch.bfloat16)
@@ -269,9 +269,9 @@ def test_direct_rn_subnormal_scale_intermediate_is_not_flushed_or_reassociated()
     scales = torch.empty((2, 2, 8), dtype=torch.uint8, device="cuda")
     _ext().quantize(x, plan, calibration, codes, scales, False, True)
     # Independent integer derivation: float32(1/6)=11184811*2^-26.
-    # First products in units2^-149 round to1398101 and10923. Multiplying
-    # by2^126 gives1398101/2^23 and10923/2^23; nearest E4M3 encodings are
-    # 0x23(.171875) and0x01(2^-9). G/SF overflowsFP32 in both rows, so
+    # First products in units 2^-149 round to 1398101 and 10923. Multiplying
+    # by 2^126 gives 1398101/2^23 and 10923/2^23; nearest E4M3 encodings are
+    # 0x23(.171875) and 0x01(2^-9). G/SF overflowsFP32 in both rows, so
     # positive values saturate to E2M1+6/code7. FTZ would instead yieldSF0.
     assert torch.equal(scales[:, 0], torch.full_like(scales[:, 0], 0x23))
     assert torch.equal(scales[:, 1], torch.full_like(scales[:, 1], 0x01))
@@ -297,7 +297,7 @@ def test_legacy_native_tensor_arguments_keep_omitted_boolean_defaults():
     up = torch.stack((blob, blob)).view(1, 2, -1)
     items = torch.tensor([[0, 0, 1]], dtype=torch.int32, device="cuda")
     output = torch.empty((2, 1, 64), dtype=torch.bfloat16, device="cuda")
-    # 64 exactly represented products6*.171875 sum to66. Internal optional
+    # 64 exactly represented products 6*.171875 sum to 66. Internal optional
     # plan ownership is absent, without exposing PythonNone to a Tensor caster.
     ext.gemm(codes, scales, up, calibration, calibration, items, plan, output, 64, 64, 1, False)
     assert torch.equal(output, torch.full_like(output, 66.))

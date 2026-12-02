@@ -14,7 +14,7 @@ from rotorquant_math import f32, phi
 
 def mass(lower, upper):
     # Both bounds are nonnegative: use survival-function subtraction to avoid
-    # losing tail precision through1-CDF cancellation.
+    # losing tail precision through 1-CDF cancellation.
     return (math.erfc(lower / math.sqrt(2)) - math.erfc(upper / math.sqrt(2))) / 2
 
 

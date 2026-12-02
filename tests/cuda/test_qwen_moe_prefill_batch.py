@@ -26,7 +26,7 @@ from tensorfold.families.qwen3_5_moe.dflash_metadata import DraftConfig
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-# New row counts1/5/17/129 span the router's16-row tile and A4's128-row
+# New row counts 1/5/17/129 span the router's16-row tile and A4's128-row
 # grouping boundary. Includes fresh/resumed, end/start/interior/no kept prefix.
 CASES = [(1, 0, 1), (7, 2, 2), (20, 3, None), (132, 3, 68)]
 

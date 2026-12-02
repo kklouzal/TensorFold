@@ -12,7 +12,7 @@ from tensorfold.cuda.sm70 import triton_driver
 
 
 def _install(monkeypatch, root, *, arch=70, during=None, version='3.9.0'):
-    # This fixture models the legacy default profile. Explicit3.2 cases select
+    # This fixture models the legacy default profile. Explicit 3.2 cases select
     # their own profile below; the container's real SDK must not choose it.
     monkeypatch.delenv(triton_driver.PROFILE_ENV, raising=False)
     module = SimpleNamespace(__file__=str(root / 'key/cuda_utils.test.so'))
@@ -35,7 +35,7 @@ def _install(monkeypatch, root, *, arch=70, during=None, version='3.9.0'):
 
 def _install32(monkeypatch, root, **kwargs):
     active, _ = _install(monkeypatch, root, version='3.2.0', **kwargs)
-    # The actual3.2 distribution has no Knobs API. A missing field must never
+    # The actual 3.2 distribution has no Knobs API. A missing field must never
     # accidentally choose the legacy branch or an unverified cache fallback.
     del sys.modules['triton'].knobs
     class FileCacheManager:
@@ -43,7 +43,7 @@ def _install32(monkeypatch, root, **kwargs):
             self.cache_dir = str(root / key)
     def get_manager(key):
         assert len(key) == 64
-        bytes.fromhex(key)  # The real3.2 API accepts a digest, not an arbitrary cache label.
+        bytes.fromhex(key)  # The real 3.2 API accepts a digest, not an arbitrary cache label.
         return FileCacheManager(key)
     cache = SimpleNamespace(FileCacheManager=FileCacheManager, __cache_cls=FileCacheManager,
                             get_cache_manager=get_manager)
