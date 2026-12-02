@@ -393,7 +393,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
     if pin not in ("off", "auto", "on") or pin != "off" and (ram is None or backend != "cuda"):
         raise ValueError("--vram-experts-pin requires supported CUDA --vram-experts and off, auto or on")
     if getattr(args, "ssd_experts", None) is not None and backend == "cuda":
-        raise ValueError("--ssd-experts is supported on MLX only; Flash Next CUDA supports --vram-experts GIB")
+        raise ValueError("--ssd-experts is supported on MLX only; on CUDA, RAM-backed experts use --vram-experts GIB")
     if ram is not None:
         if ram != "auto" and (isinstance(ram, bool) or not isinstance(ram, (int, float))
                               or not math.isfinite(ram) or ram <= 0):

@@ -22,7 +22,7 @@ from tensorfold.server import anthropic, conversations, json_output, live, reque
 from tensorfold.server.tools import (active_tool_specs, parse_tool_calls_from_content, stream_tool_call_deltas,
                                      tool_choice_requires_call)
 from tensorfold.server.decisions import DecisionError
-from tensorfold.server.failure_capture import redact_images
+from tensorfold.server.failure_capture import redact_media
 from tensorfold.server.errors import (ModelNotFound, RequestError, error_body, invalid_request, retry_headers,
                                      server_error, status_of, unknown_route)
 from tensorfold.server.request_options import parse_logit_bias, parse_numbers, thinking_fields
@@ -39,11 +39,12 @@ from tensorfold.server.request_body import read_body
 _REQUEST_LOG = os.environ.get("TENSORFOLD_REQUEST_LOG", "")
 
 
-def _memory(reset_peak: bool, *, admission: Any = None) -> dict[str, int]:
-    """MLX's memory in bytes: live buffers, its cache of freed ones, and the peak (since the last reset)."""
+def _memory(reset_peak: bool, *, prompt_memory: Any = None) -> dict[str, int]:
+    """MLX's memory in bytes: live buffers, its cache of freed ones, and the peak (since the last reset); with the
+    server's ``PromptMemory``, its reading, which adds the admission budgets; {} on the CUDA server."""
 
-    if admission is not None:
-        return admission.memory_snapshot(reset_peak)
+    if prompt_memory is not None:
+        return prompt_memory.memory_snapshot(reset_peak)
     try:
         import mlx.core as mx
     except ImportError:          # the CUDA server
@@ -527,7 +528,7 @@ def make_handler(app: Any) -> type[BaseHTTPRequestHandler]:
             if route in stats.ROUTES:               # the Mac's own: MLX memory (no peak reset) and the live meters
                 scheduler = getattr(app, "scheduler", None)
                 return stats.send(self, app, {"mlx": {
-                    "memory": _memory(False, admission=getattr(app, "prompt_memory", None)),
+                    "memory": _memory(False, prompt_memory=getattr(app, "prompt_memory", None)),
                     "live": live.snapshot(scheduler) if hasattr(scheduler, "decoded") else None}})
             if route in {"", "/health"}:
                 if getattr(getattr(app, "auth", None), "enabled", False):
@@ -543,7 +544,7 @@ def make_handler(app: Any) -> type[BaseHTTPRequestHandler]:
                         "max_batch_size": app.max_batch_size,
                         "warming": bool(getattr(app, "warming", False)),
                         **({"warmup_error": f"saved-prefix warmup failed: {failure.error_type}"} if failure else {}),
-                        "memory": _memory("reset_peak=1" in self.path, admission=getattr(app, "prompt_memory", None)),
+                        "memory": _memory("reset_peak=1" in self.path, prompt_memory=getattr(app, "prompt_memory", None)),
                         **({"admission": capacities} if (capacities := metrics.capacity_snapshot(app, server=self.server)) else {}),
                         **({"live": live.snapshot(app.scheduler)} if getattr(app, "scheduler", None) is not None else {}),
                     }
@@ -630,7 +631,7 @@ def make_handler(app: Any) -> type[BaseHTTPRequestHandler]:
                 named = requested_model(app, body)      # the id the request asked for, as vLLM names it
                 if _REQUEST_LOG and body.get("priority") != "background":   # batch jobs are not client traffic
                     with open(_REQUEST_LOG, "a") as handle:
-                        handle.write(json_output.dumps(self, redact_images(body), suffix="\n"))
+                        handle.write(json_output.dumps(self, redact_media(body), suffix="\n"))
                 raw_kw: dict[str, Any] = {}
                 if is_chat_completion:
                     messages = normalize_messages(body.get("messages"), allow_images=getattr(app, "vision", None) is not None,

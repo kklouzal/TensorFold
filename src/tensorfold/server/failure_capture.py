@@ -32,11 +32,11 @@ _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")        # a request id's characters a fi
 _WRITING = threading.Lock()         # one capture at a time: its bound check and write are one step
 
 
-def redact_images(value: Any) -> Any:
-    """A request body to record: every image or video part's URL or data replaced, the rest kept."""
+def redact_media(value: Any) -> Any:
+    """A request body to record: every image, video or audio part's URL or data replaced, the rest kept."""
 
     if isinstance(value, list):
-        return [redact_images(item) for item in value]
+        return [redact_media(item) for item in value]
     if not isinstance(value, dict):
         return value
     if value.get("type") in ("image_url", "video_url"):
@@ -46,7 +46,7 @@ def redact_images(value: Any) -> Any:
         payload = value.get(kind)
         return {**value, kind: {"data": "<redacted>",
                                         "format": payload.get("format") if isinstance(payload, dict) else None}}
-    return {key: redact_images(item) for key, item in value.items()}
+    return {key: redact_media(item) for key, item in value.items()}
 
 
 def directory() -> str | None:
@@ -64,7 +64,7 @@ def capture(kind: str, request_id: str, body: Any, record: dict[str, Any]) -> Pa
         return None
     try:
         document = {"kind": kind, "request_id": request_id, "time_unix_s": round(time.time(), 3),
-                    "server_version": __version__, **record, "body": redact_images(body)}
+                    "server_version": __version__, **record, "body": redact_media(body)}
         data = json.dumps(document).encode()        # a body nested past the recursion limit: RecursionError, skipped
         with _WRITING:
             folder = Path(configured)
@@ -99,4 +99,4 @@ def capture(kind: str, request_id: str, body: Any, record: dict[str, Any]) -> Pa
     return target
 
 
-__all__ = ["ENV", "MAX_BYTES", "MAX_FILES", "capture", "directory", "redact_images"]
+__all__ = ["ENV", "MAX_BYTES", "MAX_FILES", "capture", "directory", "redact_media"]

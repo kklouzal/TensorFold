@@ -551,12 +551,12 @@ def test_image_preparation_is_bounded_and_refuses_with_capacity_errors(monkeypat
 
 
 def test_request_log_redacts_every_image_part():
-    from tensorfold.server.http import redact_images
+    from tensorfold.server.http import redact_media
 
     body = {"model": "m", "messages": [{"role": "user", "content": [
         {"type": "text", "text": "what is this"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "detail": "low"}}]}]}
-    logged = redact_images(body)
+    logged = redact_media(body)
     assert logged["messages"][0]["content"][1] == {"type": "image_url", "image_url": {"url": "<redacted>"}}
     assert logged["messages"][0]["content"][0] == body["messages"][0]["content"][0] and logged["model"] == "m"
     assert body["messages"][0]["content"][1]["image_url"]["url"].startswith("data:")    # the request is untouched
