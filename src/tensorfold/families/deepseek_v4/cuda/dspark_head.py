@@ -36,12 +36,10 @@ TensorFold changes, recorded:
   each greedy step takes every rank's local maximum (lowest index on ties) and one small all-gather picks the
   first rank holding the global maximum: exactly upstream's argmax over the concatenated row. ``main_proj`` is
   row-sharded (640 output features per rank, all-gathered): 137 MiB less replicated memory per rank.
-- MXFP4 experts: exact weight decode, FP32 accumulation (see mxfp4_ds41; the dp4a Q8 mode is an A/B option).
+- MXFP4 experts: exact weight decode, FP32 accumulation (see mxfp4_ds41).
 """
 
 from __future__ import annotations
-
-from dataclasses import dataclass
 
 import torch
 
@@ -63,14 +61,6 @@ class LocalComm:
         return part.contiguous()
 
 
-@dataclass
-class Proposal:
-    tokens: torch.Tensor         # int64 [B, 5] drafts (positions p+1 .. p+5)
-    logits: torch.Tensor         # FP32 [B, 5, V] Markov-corrected logits (None on the fused greedy path)
-    confidence: torch.Tensor     # FP32 [B, 5] confidence logits (sigmoid = conditional acceptance estimate)
-    hidden: torch.Tensor         # FP32 [B, 5, 5120] collapsed draft hidden (diagnostics/tests)
-
-
 class DSparkHead:
     """One rank's DSpark head: the per-slot draft window ring and the batched proposal forward.
 
@@ -78,16 +68,15 @@ class DSparkHead:
     world 1. ``vocab_first``: this rank's first vocabulary row (the target head's shard).
     ``target_embed`` optionally prepares one NOISE row from the installed target before graph capture."""
 
-    def __init__(self, w: dw.DSparkWeights, *, slots: int, comm=None, device="cuda", q8_experts=False,
+    def __init__(self, w: dw.DSparkWeights, *, slots: int, comm=None, device="cuda",
                  vocab_first: int = 0, target_embed=None, window_rope=None):
         from .kernels import quant_rope
         self.w, self.comm = w, comm or LocalComm()
         if w.layout.world > 1 and comm is None:
             raise ValueError("a TP8 DSpark head needs the lane's 8-rank FP32 communicator")
         self.device = torch.device(device)
-        self.q8 = bool(q8_experts)
         self._use_stage0_exact_loop = False
-        if (w.layout.world == 8 and not self.q8 and self.device.type == "cuda"
+        if (w.layout.world == 8 and self.device.type == "cuda"
                 and torch.version.git_version == stage0.SINKHORN_TORCH_GIT):
             from .kernels.triton_utils import INTERPRET, triton
 
@@ -297,7 +286,7 @@ class DSparkHead:
         local = ids - self.first
         mine = (local >= 0) & (local < self.local)
         local = torch.where(mine, local, torch.full_like(local, -1)).to(torch.int32).contiguous()
-        if s.index == 0 and self.w.layout.world == 8 and not self.q8:
+        if s.index == 0 and self.w.layout.world == 8:
             partials = torch.empty((dw.TOP_K + 1, x.shape[0], s.exp_down.shape[1]), dtype=torch.float32,
                                    device=x.device)
             mx.experts_partials(x.contiguous(), local, s.exp_gate, s.exp_gate_scale, s.exp_up, s.exp_up_scale,
@@ -306,7 +295,7 @@ class DSparkHead:
             torch.mm(shared, s.sh_down.t(), out_dtype=torch.float32, out=partials[-1])
             return mx.finish_partials(self.comm.sum(partials), ids, probs, experts=s.gate.shape[0])
         routed = mx.experts(x.contiguous(), local, probs.contiguous(), s.exp_gate, s.exp_gate_scale, s.exp_up,
-                            s.exp_up_scale, s.exp_down, s.exp_down_scale, q8=self.q8)
+                            s.exp_up_scale, s.exp_down, s.exp_down_scale)
         shared = self._linear(swiglu(self._linear(x, s.sh_gate), self._linear(x, s.sh_up)), s.sh_down)
         return self.comm.sum(routed.float() + shared.float())
 
@@ -415,42 +404,3 @@ class DSparkHead:
             prev = markov.step(base[:, step], prev, keyed)
             tokens[:, step] = prev
         return tokens
-
-    def propose(self, anchors, anchor_pos, slots, embed, head, *, sampler=None):
-        """Draft 5 tokens per request (world 1: full-vocabulary ``head``; tests and single-GPU checks).
-        ``sampler(logits FP32 [B, V], step) -> int64 [B]`` (None: greedy, upstream MarkovGreedy)."""
-        b = anchors.shape[0]
-        h = self.forward(anchors, anchor_pos, slots, embed)
-        base = head(self.head_input(h))
-        if base.shape != (b * dw.BLOCK, dw.VOCAB):
-            raise ValueError("the target head callback returns full-vocabulary logits [B*5, V]")
-        base = base.float().view(b, dw.BLOCK, dw.VOCAB)
-        tokens = torch.empty(b, dw.BLOCK, dtype=torch.int64, device=self.device)
-        corrected = None
-        if sampler is None:
-            markov = self._sharded()
-            prev = anchors
-            for step in range(dw.BLOCK):
-                prev = markov.step(base[:, step].contiguous(), prev)
-                tokens[:, step] = prev
-        else:
-            corrected = torch.empty_like(base)
-            prev = anchors
-            markov = self._sharded()
-            for step in range(dw.BLOCK):
-                corrected[:, step] = base[:, step] + markov.bias(prev.clamp(0, dw.VOCAB - 1))
-                prev = sampler(corrected[:, step], step)
-                tokens[:, step] = prev
-        previous = torch.cat((anchors[:, None], tokens[:, :-1]), 1)
-        embeds = self.w.markov_embed[previous].float()
-        hidden = h.view(b, dw.BLOCK, dw.HIDDEN)
-        confidence = (torch.cat((hidden, embeds), -1) @ self.w.confidence.t()).squeeze(-1)
-        return Proposal(tokens, corrected, confidence, hidden)
-
-
-def greedy_accept(drafts, target_argmax):
-    """Exact greedy verification. drafts int64 [B, 5] (positions p+1..p+5); target_argmax int64 [B, 6] = the
-    target's argmax over its verify rows [anchor, d1..d5] at positions p..p+5. Returns accepted counts [B] (0..5):
-    the request emits d_1..d_k then target_argmax[:, k] (the bonus / next anchor)."""
-    match = (drafts == target_argmax[:, :-1]).to(torch.int64)
-    return match.cumprod(1).sum(1)

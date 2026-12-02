@@ -12,23 +12,6 @@ def sampled_draftable(sampling) -> bool:
     return sampling is not None and math.isfinite(sampling.temperature) and sampling.temperature > 0
 
 
-def prepare_128k_verifier(engine, weights: dw.DSparkWeights, *, bucket: int, depth: int):
-    """Build a detached eager owner from preloaded weights for a stopped TP8 scheduler.
-
-    The private caller owns draft residency, startup budgeting and any later
-    graph capture. This function never installs the verifier on the engine.
-    """
-    target = engine.target
-    if (engine.context != 131072 or engine.yarn_factor != 16 or target.rotor_cache is None or engine.graphs is None
-            or engine._closed or engine.scheduler is not None or engine.part is not None or target.pool.owned
-            or getattr(engine, "_draft_verify", None) is not None):
-        raise ValueError("DSpark preparation requires an idle private 128K H64 target with decode graphs")
-    if (type(bucket) is not int or not 1 <= bucket <= min(3, engine.streams)
-            or type(depth) is not int or not 1 <= depth <= dw.BLOCK):
-        raise ValueError("DSpark preparation requires an explicit supported bucket and depth")
-    return prepare_verifier(engine, weights, ((bucket, depth),))
-
-
 def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int, int], ...]):
     """Construct the shared head and rollback owner before capture and admission; ``shapes``: (vector width,
     drafts per stream) for consecutive widths from one."""
