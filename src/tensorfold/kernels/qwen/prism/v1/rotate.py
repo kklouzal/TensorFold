@@ -118,10 +118,4 @@ def dense_rows(x: mx.array, weight: mx.array) -> mx.array:
     return out.reshape(*x.shape[:-1], n)
 
 
-def sources() -> dict[str, str]:
-    """Every kernel body, for the snapshot fingerprint."""
-
-    return {"rotate": _ROTATE, "embed": _EMBED, "dense": _DENSE}
-
-
-__all__ = ["BLOCK", "dense_rows", "embed_rows", "rotate_rows", "sources"]
+__all__ = ["BLOCK", "dense_rows", "embed_rows", "rotate_rows"]

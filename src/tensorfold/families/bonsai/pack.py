@@ -126,13 +126,6 @@ def widening(model_dir: str | Path) -> tuple[int, list[int], int]:
     return sum(v for k, v in size.items() if k.startswith(PREFIX)), [layers[i] for i in sorted(layers)], rest
 
 
-def sizes(model_dir: str | Path) -> tuple[int, int]:
-    """(the language model's bytes, the bytes widening its projections to 4 bits adds), from the header alone."""
-
-    model, layers, rest = widening(model_dir)
-    return model, sum(layers) + rest
-
-
 def pre_m5_form(model_dir: str | Path, budget: int) -> str:
     """Before M5: widen codes to 4 bits where the budget fits: all projections, N layers, or the pack's own."""
 
@@ -272,4 +265,4 @@ def _module_keys(lm: Any) -> set[str]:
 
 
 __all__ = ["BLOCK", "FORMS", "MODEL_TYPE", "ROOM", "build", "contract", "fingerprint", "module_form", "pre_m5_form",
-           "refusal", "sizes", "transform_refusal", "widen", "widening"]
+           "refusal", "transform_refusal", "widen", "widening"]
