@@ -8,7 +8,7 @@ from typing import Any
 
 # the decode path's widest call: wider inputs (prompt chunks) take MLX's batched prefill path
 DECODE_ROWS = 16
-# decode steps that take a window's rows in one kernel, each row with its one-row bits (tests switch them off)
+# decode steps that take a window's rows in one kernel, each row with its one-row bits
 ROW_KERNELS = ("router", "experts", "compressor", "hc", "moe")
 ENABLED = frozenset(ROW_KERNELS)
 # the decode graph goes to the GPU every this many layers, so the GPU starts while Python builds the rest
