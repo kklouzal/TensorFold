@@ -82,14 +82,8 @@ class DFlashDrafter:
             return None
         return mx.concatenate(states, axis=-1)
 
-    def release_taps(self) -> None:
-        states = getattr(self.target, "_hidden_states", None)
-        if states:
-            for i in range(len(states)):
-                states[i] = None
-
-    def proposer(self, copy: Any = None, sampling: Any = None) -> "DFlashProposer":
-        return DFlashProposer(self, copy=copy, sampling=sampling)
+    def proposer(self, sampling: Any = None) -> "DFlashProposer":
+        return DFlashProposer(self, sampling=sampling)
 
     # Restrict draft candidates only; target verification still spans the full vocabulary.
     draft_vocab: tuple[tuple[int, int], ...] = ((0, 98304), (248032, 248320))
@@ -104,29 +98,18 @@ class DFlashDrafter:
         if sub is None:
             plain = self._plain_sub_head()
             if plain is None:
-                logits = head(hidden) * self.model.config.output_multiplier
-                cap = self.model.config.final_logit_softcapping
-                return (mx.tanh(logits / cap) * cap if cap is not None and cap > 0 else logits), None
+                return self._scaled(head(hidden)), None
             # Draft logits need no row-exact matmul; use views of the draft vocabulary's head rows.
             from tensorfold.kernels.qwen.dense.v1.row_matmul import draft_matmul
 
             parts, ids, group_size, bits = plain
-            logits = mx.concatenate([draft_matmul(hidden, w, sc, b, group_size, bits) for w, sc, b in parts],
-                                    axis=-1)
-            logits = logits * self.model.config.output_multiplier
-            cap = self.model.config.final_logit_softcapping
-            if cap is not None and cap > 0:
-                logits = mx.tanh(logits / cap) * cap
-            return logits, ids
+            return self._scaled(mx.concatenate([draft_matmul(hidden, w, sc, b, group_size, bits)
+                                                for w, sc, b in parts], axis=-1)), ids
         from tensorfold.kernels.qwen.dense.v1 import lane_qmm
 
         weight, sbt, ids, nt, group = sub
         # the head's own group size (oQ4e keeps lm_head at 4-bit/32; read at 64, almost no draft was accepted)
-        logits = lane_qmm.lane_matmul(hidden, weight, sbt, tiled=True, nt=nt, group=group)
-        logits = logits * self.model.config.output_multiplier
-        cap = self.model.config.final_logit_softcapping
-        if cap is not None and cap > 0:
-            logits = mx.tanh(logits / cap) * cap
+        logits = self._scaled(lane_qmm.lane_matmul(hidden, weight, sbt, tiled=True, nt=nt, group=group))
         if not getattr(self, "_sub_checked", False):
             self._sub_checked = True
             if not self._sub_matches_head(hidden, head, logits, ids):
@@ -134,14 +117,17 @@ class DFlashDrafter:
                 return self.candidate_logits(hidden)
         return logits, ids
 
+    def _scaled(self, logits: mx.array) -> mx.array:
+        """Head logits times the output multiplier, then the final soft cap when the config has one."""
+
+        logits = logits * self.model.config.output_multiplier
+        cap = self.model.config.final_logit_softcapping
+        return mx.tanh(logits / cap) * cap if cap is not None and cap > 0 else logits
+
     def _sub_matches_head(self, hidden: mx.array, head: Any, logits: mx.array, ids: mx.array) -> bool:
         """Once, on the first draft: the reduced head's logits against the full head's on the same rows."""
 
-        full = head(hidden) * self.model.config.output_multiplier
-        cap = self.model.config.final_logit_softcapping
-        if cap is not None and cap > 0:
-            full = mx.tanh(full / cap) * cap
-        kept = mx.take(full, ids, axis=-1).astype(mx.float32)
+        kept = mx.take(self._scaled(head(hidden)), ids, axis=-1).astype(mx.float32)
         diff = float(mx.max(mx.abs(logits.astype(mx.float32) - kept)).item())
         scale = float(mx.max(mx.abs(kept)).item())
         if diff <= SUB_HEAD_TOLERANCE * max(scale, 1e-6):

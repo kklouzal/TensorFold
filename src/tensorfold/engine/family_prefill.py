@@ -27,11 +27,10 @@ class FamilyPrefill:
     prefill_pass = 8            # plan chunks one forward may take while a prompt fills alone (1: a chunk a forward)
     pass_cache = 16 * 1024**3   # MLX's cache of freed buffers during a pass, where the memory budget has room for it
 
-    def _family_feed(self, tokens: Sequence[int], cache: list[Any], chunks: Sequence[tuple[int, int]],
-                     prompt_data: Any = None) -> Any:
+    def _family_feed(self, tokens: Sequence[int], cache: list[Any], chunks: Sequence[tuple[int, int]]) -> Any:
         """Absorb the ``chunks`` ([begin, end) of ``tokens``); the last hidden state [1, 1, D], draft head fed too."""
 
-        return drain(self._family_feed_steps(tokens, cache, chunks, prompt_data))
+        return drain(self._family_feed_steps(tokens, cache, chunks))
 
     def _family_feed_steps(self, tokens: Sequence[int], cache: list[Any], chunks: Sequence[tuple[int, int]],
                            prompt_data: Any = None, wide: bool = False,
@@ -139,11 +138,6 @@ class FamilyPrefill:
             return self.model.make_cache(), 0
         adopt = getattr(self.model, "adopt_cache", None)
         return (adopt(cache) if adopt is not None else cache), int(cached_tokens)
-
-    def _family_prefill(self, stream: Any, *, cache: list[Any] | None, cached_tokens: int,
-                        checkpoints_at: Sequence[int]) -> list[Any]:
-        return drain(self._family_prefill_steps(stream, cache=cache, cached_tokens=cached_tokens,
-                                                checkpoints_at=checkpoints_at))
 
     def _family_prefill_steps(self, stream: Any, *, cache: list[Any] | None, cached_tokens: int,
                               checkpoints_at: Sequence[int]) -> Iterator[None]:
@@ -286,23 +280,6 @@ class FamilyPrefill:
         if not math.isfinite(total) or any(not math.isfinite(value) for value in values):
             raise ValueError("label scoring produced a non-finite logit")
         return values, total
-
-    def score_labels(self, prompt_ids: Sequence[int], label_ids: Sequence[int]) -> tuple[list[float], float]:
-        """Last-position logits of ``label_ids`` and the full-vocabulary logsumexp. No token is sampled."""
-
-        prompt = [int(token) for token in prompt_ids]
-        labels = [int(token) for token in label_ids]
-        if not prompt:
-            raise ValueError("empty prompt")
-        if not labels:
-            raise ValueError("empty labels")
-        chunks = self.prompt_chunks(prompt)
-        work, start = self._family_start(None, 0, chunks)
-        try:
-            hidden = self._family_feed(prompt, work, chunks.between(start, len(prompt)))
-            return self._label_logits(hidden, labels)
-        finally:
-            del work
 
     def _family_add_stream(self, stream: Any, *, cache: list[Any] | None, cached_tokens: int,
                            checkpoints_at: Sequence[int]) -> Iterator[None]:

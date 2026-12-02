@@ -1,7 +1,7 @@
 """Independent T4 fixture matrix: classification, literal data and every delta boundary."""
 import pytest
 
-from tensorfold.markup_lex import CALL_MARKS, markup_regions, structural_tool_opener
+from tensorfold.markup_lex import CALL_MARKS, markup_regions
 from tensorfold.server.gemma_values import (GEMMA_OPEN, GEMMA_CLOSE, THOUGHT_OPEN, THOUGHT_CLOSE,
                                            hide_gemma_calls, split_gemma_thinking)
 
@@ -94,16 +94,23 @@ def test_removing_reasoning_never_synthesizes_a_tool_opener():
     assert not any(region.kind == 'call' for region in markup_regions(answer))
 
 
+def _lexical_opener(text, opener):
+    """Whether the suffix is an actual lexical call opener, not quoted data/a nested argument."""
+    start = len(text) - len(opener)
+    return any(region.kind == 'call' and region.start == start and region.opener == opener
+               for region in markup_regions(text))
+
+
 @pytest.mark.parametrize('opener,closer', CALL_MARKS)
 @pytest.mark.parametrize('prefix', ['', 'Thought. ', '```text\n', '`', '{"value":"', '<|"|>'])
-def test_shared_grammar_opener_predicate_never_activates_quoted_data(opener, closer, prefix):
-    assert structural_tool_opener(prefix + opener, opener) is (prefix in ('', 'Thought. '))
+def test_lexer_never_activates_an_opener_in_quoted_data(opener, closer, prefix):
+    assert _lexical_opener(prefix + opener, opener) is (prefix in ('', 'Thought. '))
 
 
 def test_xml_parameter_quotes_and_unicode_do_not_hide_following_real_envelope():
     first = '<tool_call><function=run><parameter=cmd>İ echo `unterminated</parameter></function></tool_call>'
     second = '<tool_call>'
-    assert structural_tool_opener(first + second, second)
+    assert _lexical_opener(first + second, second)
 
 
 def test_literal_stream_decoder_preserves_control_data_and_utf8_boundaries():

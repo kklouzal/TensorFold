@@ -47,6 +47,23 @@ def _spec(value: dict, *, default_bits: int | None = None) -> AffineSpec:
     return AffineSpec(bits, value.get('group_size', 64), value.get('mode') or 'affine')
 
 
+def _alias_spec(values: list, global_spec: AffineSpec, path: str) -> AffineSpec | None:
+    """One module's spec from its aliases' per-module values: off, the global spec, or its own; they must agree."""
+    specs = []
+    for value in values:
+        if value is False or value == {}:
+            specs.append(None)
+        elif value is True:
+            specs.append(global_spec)
+        elif isinstance(value, dict):
+            specs.append(_spec(value, default_bits=4))
+        else:
+            raise ValueError(f'invalid per-module quantization metadata: {path}')
+    if any(spec != specs[0] for spec in specs[1:]):
+        raise ValueError(f'conflicting quantization aliases for {path}')
+    return specs[0]
+
+
 def resolve_affine(config: dict, path: str | None = None) -> AffineSpec | None:
     block = quantization_block(config)
     if block is None:
@@ -61,19 +78,7 @@ def resolve_affine(config: dict, path: str | None = None) -> AffineSpec | None:
     matches = [value for key, value in block.items() if canonical_path(str(key)) == wanted]
     if not matches:
         return global_spec
-    specs = []
-    for value in matches:
-        if value is False or value == {}:
-            specs.append(None)
-        elif value is True:
-            specs.append(global_spec)
-        elif isinstance(value, dict):
-            specs.append(_spec(value, default_bits=4))
-        else:
-            raise ValueError(f'invalid per-module quantization metadata: {path}')
-    if any(spec != specs[0] for spec in specs[1:]):
-        raise ValueError(f'conflicting quantization aliases for {path}')
-    return specs[0]
+    return _alias_spec(matches, global_spec, path)
 
 
 def _affine_resolver(config: dict) -> Callable[[str | None], AffineSpec | None]:
@@ -100,19 +105,7 @@ def _affine_resolver(config: dict) -> Callable[[str | None], AffineSpec | None]:
         values = aliases.get(canonical_path(path))
         if values is None:
             return global_spec
-        specs = []
-        for value in values:
-            if value is False or value == {}:
-                specs.append(None)
-            elif value is True:
-                specs.append(global_spec)
-            elif isinstance(value, dict):
-                specs.append(_spec(value, default_bits=4))
-            else:
-                raise ValueError(f'invalid per-module quantization metadata: {path}')
-        if any(spec != specs[0] for spec in specs[1:]):
-            raise ValueError(f'conflicting quantization aliases for {path}')
-        return specs[0]
+        return _alias_spec(values, global_spec, path)
 
     return resolve
 

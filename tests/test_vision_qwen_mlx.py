@@ -12,7 +12,7 @@ import pytest
 
 from tensorfold.vision import qwen_mlx, qwen_processing
 from tensorfold.vision.qwen_checkpoint import load_vision_weights, quantization_predicate, vision_tensors
-from tensorfold.vision.qwen_processing import QwenImageProcessor, _processor_options, image_positions
+from tensorfold.vision.qwen_processing import QwenImageProcessor, _processor_options, media_positions
 
 
 CONFIG = {"model_type": "qwen3_5", "image_token_id": 10, "video_token_id": 11,
@@ -70,6 +70,12 @@ def write_shard(path: Path, tensors: dict):
         raw += data
     metadata = json.dumps(header).encode()
     path.write_bytes(struct.pack("<Q", len(metadata)) + metadata + raw)
+
+
+def image_positions(tokens, grids, config):
+    """Image-only rotary positions, continuation delta and spans (videos refused)."""
+    positions, delta, spans, _ = media_positions(tokens, grids, None, config)
+    return positions, delta, spans
 
 
 def test_image_positions_match_spatial_grid_and_shift_following_text():
@@ -265,7 +271,7 @@ def test_encode_uses_target_embeddings_and_replaces_only_visual_rows():
 
 
 def test_a_continued_image_prompt_extends_positions_as_a_fresh_prepare_would():
-    from tensorfold.vision.qwen_processing import continued, image_positions
+    from tensorfold.vision.qwen_processing import continued
 
     front = QwenImageProcessor(CONFIG, ImageProcessor(), Tokenizer())
     prepared = front.prepare("a<start><image><end>b", [image()])

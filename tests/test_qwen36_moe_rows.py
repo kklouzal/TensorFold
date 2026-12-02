@@ -112,9 +112,7 @@ def test_dflash_v1_chains_even_with_a_draft_vocabulary(monkeypatch):
     proposer = DFlashProposer.__new__(DFlashProposer)
     proposer.drafter = SimpleNamespace(model=SimpleNamespace(), block_size=4, mask_id=0, _sub_head=lambda: None,
                                        _plain_sub_head=lambda: object(), _trim=lambda cache, n: None)
-    proposer.copy, proposer.model_cap, proposer.ready = None, None, True
-    proposer.context, proposer.cache = object(), [item]
-    proposer.draft_ms, proposer.proposals, proposer.proposed_tokens = 0.0, 0, 0
+    proposer.ready, proposer.context, proposer.cache = True, object(), [item]
     assert proposer.propose([1, 2, 3], 3) == [5, 6, 7]
 
 

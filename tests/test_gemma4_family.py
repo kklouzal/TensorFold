@@ -194,12 +194,12 @@ def test_a_prompt_resumed_from_a_grid_checkpoint_equals_a_fresh_one(text, backen
     model = family(text, backend)
     first = tokens(150, seed=40)
     reply, engine = _reply(model, first, 12)
-    engine = LaneEngine(model, max_rows=16, max_draft=15, retain_finished_caches=True)
+    engine = LaneEngine(model, max_rows=16, max_draft=15)
     stream = LaneStream(stream_id="a", prompt_ids=list(first), max_new_tokens=12)
     engine.add_stream(stream, checkpoints_at=(len(first),))
     engine.run()
     ((at, checkpoint),) = [(len(t), c) for t, c in stream.history_checkpoints]
-    assert at == 128 and not engine.finished_caches  # on the grid only; decoded states are not kept
+    assert at == 128                                 # on the grid only
     follow = first + reply + tokens(20, seed=41)
     fresh, _ = _reply(model, follow, 16)
     resumed, _ = _reply(model, follow, 16, cache=copy(checkpoint), cached=at)

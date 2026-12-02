@@ -515,7 +515,7 @@ sections below; `tensorfold serve --help` remains authoritative.
 | `--dflash-head-w4a16` | Gemma 4 CT NVFP4 or ModelOpt MoE on CUDA: original-BF16 private W4A16 proposal head; requires enabled DFlash and `--drafter-bits 8`; default off. See [W4A16 head](#gemma-4-selection-screens). |
 | `--lossless-head` | Gemma 4 ModelOpt MoE on CUDA: losslessly pack the tied BF16 embedding/output head; default off. Cannot combine with `--delta4-head`. |
 | `--spark-global-gqa`, `--spark-sampled-q` | Experimental Gemma 4 ModelOpt Sparkulator global GQA (requires explicit `--context` ≤ 131072) and sampled proposals (target sampling unchanged); default off, model gates pending. |
-| `--no-graphs` | Flash Next CUDA: execute whole forwards eagerly; required by the initial SM70 media profile. |
+| `--no-graphs` | Flash Next CUDA, or Gemma 4 and DeepSeek-V4.1 at `--tp 8`: execute whole forwards eagerly; required by the initial SM70 media profile. |
 | `--indexer-history gpu\|ram` | Flash Next GGUF/SM70: `gpu` (default) keeps full raw indexer history on the GPU; `ram` uses a bounded GPU ring with a NUMA-local RAM archive. See [eight V100s](#eight-v100s-sm70). |
 | `--expert-tensor-parallel-size 8\|4\|2\|1` | TP8 routed-expert degree. Flash Next GGUF supports 8, 4, or 2 (PP1). DeepSeek-V4.1 GGUF defaults to 4 and has experimental 1 and 2 options. Shared experts stay TP8. |
 | `--media-profile-manifest FILE` | With `--vision`, bounded SM70 TP8 media resources, processor and mmproj; requires `--no-graphs`. |
@@ -638,7 +638,7 @@ These read once at startup on Apple Silicon; defaults are the qualified paths.
   reference-prefill kernels (see the Flash Next recipe).
 - Diagnostics, off by default: `TF_DRAFT_PROFILE=1`, `TF_FAMILY_PROFILE=1` (host time per
   phase), `TF_FAMILY_ROUND_LOG=path`, `TF_DRAFT_LOG=path` (input to
-  `tools/fit_draft_calibration.py`), `TF_DRAFT_CAPTURE=dir`, `TF_TREE_TRACE=path`.
+  `tools/fit_draft_calibration.py`).
 
 ## KV cache formats
 

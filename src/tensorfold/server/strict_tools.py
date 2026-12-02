@@ -1161,10 +1161,7 @@ class Plan:
     def parse(self, answer: str, *, max_calls: int | None = None) -> tuple[str, list[dict[str, Any]] | None]:
         """(content, calls) of a finished answer; an unfinished last call (the reply ran out) stays text."""
 
-        reader = self.reader()
-        reader.read(answer, finished=True)
-        calls = reader.calls if max_calls is None else reader.calls[:max_calls]
-        return "".join(reader.text).strip(), calls or None
+        return self.parse_finished(answer, max_calls=max_calls)[:2]
 
     def content(self, answer: str, *, finished: bool) -> str:
         """The text outside calls so far (a possible opener or an unfinished call held back while streaming)."""
@@ -1174,15 +1171,14 @@ class Plan:
         return "".join(reader.text)
 
     def parse_finished(self, answer: str, *, max_calls: int | None = None):
-        """Return parsed content/calls and whether every opened call completed.
+        """``parse`` plus whether every opened call completed.
 
-        The completion observer is separate from legacy parse/content callers;
-        a truncated final call stays text and never changes an earlier call.
+        A truncated final call stays text and never changes an earlier call.
         """
         reader = self.reader()
         reader.read(answer, finished=True)
         calls = reader.calls if max_calls is None else reader.calls[:max_calls]
-        return "".join(reader.text).strip(), calls or None, not getattr(reader, "_unfinished", False)
+        return "".join(reader.text).strip(), calls or None, not reader._unfinished
 
 
 def _too_large() -> RequestError:
@@ -1227,6 +1223,7 @@ class Reader:
         self._loose: dict[str, Any] | None = None   # a tool that is not strict: its arguments, sent whole at its close
         self._param: Param | None = None
         self._start = 0                        # where the current value's text begins
+        self._unfinished = False               # the answer ended inside a call (set by _wait)
         self._sent = 0                         # how much of a raw value has gone out as deltas
 
     def feed(self, answer: str) -> list[dict[str, Any]]:

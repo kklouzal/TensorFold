@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from tensorfold.engine.family_common import _PROFILE, _ROUND_LOG, drop_spares
+from tensorfold.engine.family_common import _PROFILE, _ROUND_LOG
 from tensorfold.engine.family_depth import DraftDepth, extend_costs
 from tensorfold.engine.family_prefill import FamilyPrefill
 from tensorfold.engine.family_shared import SharedRounds
@@ -33,6 +33,9 @@ class FamilyRounds(FamilyPrefill, SharedRounds, DraftDepth):
         # a copy's first window; alone, one that lands whole doubles the next (rows) and one that breaks starts over
         self.first_copy = max(1, min(self.max_copy, int(getattr(model, "first_copy_rows", 0) or self.family_width) - 1))
         self._copy_width: dict[str, int] = {}        # stream id -> tokens its next copy may take while it runs alone
+        # stream id -> (context length, width, copy): a round asks for its copy more than once (depth planning, then
+        # the window), and a proposer's propose is stateful (its back-off and counters advance a call)
+        self._copied: dict[str, tuple[int, int, list[int]]] = {}
         self._alone = True                           # this step has one live stream: its copies may take their ramp
         self.base_width = min(self.family_width, self.first_copy + 1)   # forced windows and shared rounds keep it
         self.family_mtp = (getattr(model, "mtp", None) is not None and self.family_width >= 2
@@ -119,10 +122,6 @@ class FamilyRounds(FamilyPrefill, SharedRounds, DraftDepth):
             if stream.finished:
                 stream.finished_at = time.perf_counter()
                 self._release_stream_state(stream.stream_id)
-                if self._keeps_decoded(stream):
-                    # one-token rounds leave the last token absorbed when they ran ahead; ``cache_len`` counts it
-                    self.finished_caches[stream.stream_id] = (stream.context[: stream.cache_len],
-                                                              drop_spares(self.copy_single_cache(cache)))
         self._live = [(s, c) for s, c in self._live if not s.finished]
         return landed
 
@@ -141,20 +140,24 @@ class FamilyRounds(FamilyPrefill, SharedRounds, DraftDepth):
         stream.force = list(hit[1][1:])
         return int(hit[1][0])
 
-    def _copy_proposal(self, stream: Any, min_match: int | None = None) -> list[int]:
+    def _copy_proposal(self, stream: Any) -> list[int]:
         """Propose copied spans backed by ``enter_match`` matching tokens or a tool call's known structure."""
 
         if stream.proposer is None or self.max_copy <= 0 or stream.force:
             return []
+        width = self._copy_width.get(stream.stream_id, self.first_copy) if self._alone else self.first_copy
+        width = min(width, stream.draft_room - 1)
+        asked = self._copied.get(stream.stream_id)
+        if asked is not None and asked[:2] == (len(stream.context), width):
+            return list(asked[2])                   # this round's proposal, already asked for
         try:
-            width = self._copy_width.get(stream.stream_id, self.first_copy) if self._alone else self.first_copy
-            copied = [int(t) for t in stream.proposer.propose(stream.context, min(width, stream.draft_room - 1))]
+            copied = [int(t) for t in stream.proposer.propose(stream.context, width)]
         except Exception:  # noqa: BLE001 - a proposer must never break a stream
-            return []
-        need = self.enter_match if min_match is None else min_match
-        if len(copied) < 2 or int(getattr(stream.proposer, "last_match", 0) or 0) < need:
-            return []
-        return copied
+            copied = []
+        if len(copied) < 2 or int(getattr(stream.proposer, "last_match", 0) or 0) < self.enter_match:
+            copied = []
+        self._copied[stream.stream_id] = (len(stream.context), width, copied)
+        return list(copied)
 
     def _pipelined_round(self, stream: Any, cache: list[Any]) -> tuple[list[int], int, int]:
         """One token, the next forward queued first; a copied continuation ahead switches to verify windows."""
@@ -430,7 +433,7 @@ class FamilyRounds(FamilyPrefill, SharedRounds, DraftDepth):
 
     def _release_stream_state(self, stream_id: str) -> None:
         for table in (self._inflight, self._next, self._mode, self._depth_state, self._served, self._granted,
-                      self._grammar_window, self._copy_width):
+                      self._grammar_window, self._copy_width, self._copied):
             table.pop(stream_id, None)
 
     def _family_reset(self) -> None:
@@ -443,7 +446,4 @@ class FamilyRounds(FamilyPrefill, SharedRounds, DraftDepth):
         self._granted = {}
         self._grammar_window = {}
         self._copy_width = {}
-
-    def _family_summary(self) -> dict[str, Any]:
-        return {"engine": "lanes", "family": True, "rounds": len(self.round_stats), "streams": len(self.streams),
-                "drafted": self.drafted, "accepted": self.accepted, "exact_width": self.family_width}
+        self._copied = {}

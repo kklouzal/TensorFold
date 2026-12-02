@@ -160,24 +160,12 @@ class PackedTensor:
             raise ValueError("packed GGUF row range is outside the tensor")
         return self.offset + start * self.row_bytes, count * self.row_bytes
 
-    def column_span(self, start, count):
-        """A per-row byte slice only if both logical boundaries preserve blocks.
-
-        TP8's 640/8=80 is deliberately rejected for block32/block256 storage;
-        the later loader must decode/repack or choose another decomposition.
-        """
-        _, block, size = FORMATS[self.ggml_type]
-        if (type(start) is not int or type(count) is not int or start < 0 or count <= 0
-                or start + count > self.shape[-1] or start % block or count % block):
-            raise ValueError(f"{self.encoding} column shard must preserve complete {block}-value blocks")
-        return start // block * size, count // block * size
-
-    def read_rows(self, reader, start, count, *, device="cpu", max_bytes=64 << 20):
+    def read_rows(self, reader, start, count, *, max_bytes=64 << 20):
         """Borrow the supplied owned byte reader; never read a whole expert/PLE bank implicitly."""
         offset, length = self.row_span(start, count)
         if type(max_bytes) is not int or max_bytes <= 0 or length > max_bytes:
             raise ValueError("packed GGUF row read exceeds its staging budget")
-        return reader.read(self.path, offset, length, device).reshape(count, self.row_bytes)
+        return reader.read(self.path, offset, length, "cpu").reshape(count, self.row_bytes)
 
 
 def _shard(path, consumed=None, *, opener=None):
@@ -328,6 +316,12 @@ def header_sha256(path):
         _shard(path, consumed)
         header = consumed[0][1]
     return hashlib.sha256(header).hexdigest()
+
+
+def is_gguf_source(path: Path) -> bool:
+    """A ``.gguf`` path, or a directory of GGUF files without a safetensors ``config.json``."""
+    return path.suffix.lower() == ".gguf" or (path.is_dir() and not (path / "config.json").exists()
+                                           and any(path.glob("*.gguf")))
 
 
 def resolve_gguf(path):

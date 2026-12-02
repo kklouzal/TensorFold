@@ -50,8 +50,8 @@ class ChunkModel:
         pass
 
 
-def _engine(retain: bool = True, markers: bool = False) -> LaneEngine:
-    engine = LaneEngine(ChunkModel(), retain_finished_caches=retain)
+def _engine(markers: bool = False) -> LaneEngine:
+    engine = LaneEngine(ChunkModel())
     engine.prefill_plan = PrefillPlan(GRID, (OPEN,), 2, (OPEN, ASSIST)) if markers else PrefillPlan(GRID)
     return engine
 
@@ -84,12 +84,11 @@ def test_a_prompt_resumed_from_a_grid_checkpoint_equals_a_fresh_one():
     assert resumed.emitted == fresh.emitted
 
 
-def test_a_state_off_the_grid_is_not_resumed_and_decoded_states_are_not_kept():
+def test_a_state_off_the_grid_is_not_resumed():
     prompt = list(range(30, 43))
     fresh = LaneStream("fresh", prompt, 6)
     engine = _engine()
     _run(engine, fresh)
-    assert engine.finished_caches == {}                              # decoded rows are not a prefill's
 
     engine = _engine()
     off = engine.model.make_cache()
@@ -100,14 +99,6 @@ def test_a_state_off_the_grid_is_not_resumed_and_decoded_states_are_not_kept():
         engine.step()
     assert again.cached_tokens == 0
     assert again.emitted == fresh.emitted
-
-
-def test_without_a_plan_decoded_states_are_kept():
-    engine = LaneEngine(ChunkModel(), retain_finished_caches=True)
-    engine.prefill_plan = None
-    stream = LaneStream("a", list(range(5)), 4)
-    _run(engine, stream)
-    assert "a" in engine.finished_caches
 
 
 def test_every_prompt_chunk_counts_as_progress():

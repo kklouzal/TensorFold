@@ -10,6 +10,7 @@ import os
 import stat
 from pathlib import Path
 
+from tensorfold.gguf_file import is_gguf_source
 from tensorfold.tensor_file import MAX_HEADER_BYTES, _regular_stream, checkpoint_path, read_metadata_json
 
 _EXL3_FIELDS = ("quant_method", "version", "bits", "head_bits", "mtp_bits", "vision_bits", "codebook", "out_scales")
@@ -73,8 +74,7 @@ def read_config(model_dir: str | Path) -> dict:
     from tensorfold.checkpoint_quantization import effective_config
 
     root = Path(model_dir)
-    if root.suffix.lower() == ".gguf" or (root.is_dir() and not (root / "config.json").exists()
-                                           and any(root.glob("*.gguf"))):
+    if is_gguf_source(root):
         from tensorfold.gguf_file import GGUFCheckpoint, resolve_gguf
 
         entry = resolve_gguf(root)

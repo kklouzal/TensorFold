@@ -210,7 +210,7 @@ class MediaProbe:
         return self.grid_thw[0]
 
     def temporal_timestamps(self):
-        """Actual-PTS adapter: exact temporal means; pinned Qwen display format."""
+        """Actual-PTS adapter: exact temporal means of each frame pair (an odd last frame pairs with itself)."""
         from fractions import Fraction
         times = [Fraction(*pts) for pts in self.selected_pts]
         if not times:
@@ -218,9 +218,6 @@ class MediaProbe:
         if len(times) % 2:
             times.append(times[-1])
         return tuple((times[i] + times[i + 1]) / 2 for i in range(0, len(times), 2))
-
-    def timestamp_markers(self):
-        return tuple(f"<{float(pts):.1f} seconds>" for pts in self.temporal_timestamps())
 
     def record(self):
         return asdict(self)

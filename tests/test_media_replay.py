@@ -1,6 +1,7 @@
 """Explicit replay/resource/lifetime contracts, independent of CUDA and models."""
 import base64
 from dataclasses import asdict
+from fractions import Fraction
 import io
 import json
 from pathlib import Path
@@ -178,11 +179,11 @@ def test_bounded_source_hook_precedes_eager_decode_and_preserves_interleaving(tm
     assert PreparedReplayMedia  # public owner exists; actual lifetime is exercised below
 
 
-def test_actual_pts_adapter_has_explicit_identity_and_pinned_format():
+def test_actual_pts_adapter_has_explicit_identity_and_exact_temporal_means():
     ref = ReplayRef("/tmp/owned", "0" * 64, 1, 0, "video", "auto")
     probed = MediaProbe(ref, "env", "processor", 64, 48, 3, (0, 1, 2), ((0, 1), (3, 5), (9, 5)),
                         (2, 1), "actual-pts-v1", (64, 64), (2, 4, 4), 3 * 64 * 48, 3 * 64 * 48 * 3)
-    assert probed.timestamp_markers() == ("<0.3 seconds>", "<1.8 seconds>")
+    assert probed.temporal_timestamps() == (Fraction(3, 10), Fraction(9, 5))
     assert MediaProbe.from_record(json.loads(json.dumps(probed.record()))) == probed
 
 

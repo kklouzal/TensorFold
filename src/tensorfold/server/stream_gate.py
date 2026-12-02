@@ -34,10 +34,6 @@ class StreamGate:
         work = -(-self.work * min(len(streams), self.lanes) // self.lanes)
         return int(self.memory._used()) + sum(self.growth(now, most) for _, now, most in streams) + work
 
-    def _freeable(self) -> int:
-        store = self.memory.store
-        return int(self.memory.runtime.get_cache_memory()) + (store.nbytes if store is not None else 0)
-
     def plan(self, streams: Sequence[tuple[str, int, int]]) -> Plan:
         """``streams`` oldest first as (id, tokens now, tokens it may reach)."""
 
@@ -45,7 +41,7 @@ class StreamGate:
         with self.memory._memory_lock:
             while True:
                 # freed buffers and retained prefixes go first, only while what is left could make room (#74)
-                while self.need(running) > self.budget and self.need(running) - self._freeable() <= self.budget:
+                while self.need(running) > self.budget and self.need(running) - self.memory.freeable() <= self.budget:
                     if not self.memory._reclaim():
                         break
                 if self.need(running) <= self.budget or len(running) == 1:

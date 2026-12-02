@@ -249,7 +249,9 @@ class RequestOptions:
                 think_open = int(self.tokenizer.encode(opens, add_special_tokens=False)[0])
         else:
             think_open = self._token_id("<think>")
-        names = [str((t.get("function") or t).get("name") or "") for t in tools or ()]
+        # a tool's name sits in its function object, else on the tool itself (normalize_tool_specs's rule)
+        names = [str((t["function"] if isinstance(t.get("function"), dict) else t).get("name") or "")
+                 for t in tools or ()]
         return CallGate.after_prompt(prompt_ids, opener, self._blank, think_open=think_open,
                                      think_end=self._token_id(closes), text=self._text, encode=self._encode,
                                      lead=form[1] or "", names=names if form[1] is not None else (), tail=form[2] or "")
@@ -336,14 +338,12 @@ class RequestOptions:
         """The forced close and its end token, or -1 when the tokenizer has no think-end token."""
 
         if self._think_tokens is None:
-            convert = getattr(self.tokenizer, "convert_tokens_to_ids", None)
-            with self.tokenizer_lock:
-                end = convert("</think>") if convert is not None else None
-                unk = getattr(self.tokenizer, "unk_token_id", None)
-                if not isinstance(end, int) or end < 0 or end == unk:
-                    self._think_tokens = ((), -1)
-                else:
+            end = self._token_id("</think>")
+            if end < 0:
+                self._think_tokens = ((), -1)
+            else:
+                with self.tokenizer_lock:
                     lead = self.tokenizer.encode("\n", add_special_tokens=False)
                     trail = self.tokenizer.encode("\n\n", add_special_tokens=False)
-                    self._think_tokens = ((*lead, end, *trail), int(end))
+                self._think_tokens = ((*lead, end, *trail), end)
         return self._think_tokens

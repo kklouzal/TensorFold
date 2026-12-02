@@ -13,7 +13,9 @@ from tensorfold.engine.lane_engine import LaneEngine, SuffixLookupProposer
 from tensorfold.engine import grammar
 from tensorfold.server.admission import concurrency
 from tensorfold.server.request_limits import RequestLimit, optional_limit
-from tensorfold.server.checkpoints import CheckpointStore, prune_conversations, save_conversations, spill_conversation
+from tensorfold.server.checkpoints import (
+    CheckpointStore, prune_conversations, save_conversations, shared_prefix_cuts, spill_conversation,
+)
 from tensorfold.server.cancellation import Cancellation, RequestCancelled
 from tensorfold.server.errors import CONTEXT_LIMIT, ContextLengthError, RequestError, RoundError
 from tensorfold.server.decision_requests import DecisionRequests
@@ -64,7 +66,6 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
         lanes: int = 1,
         max_rows: int = 16,
         max_draft: int = 32,
-        min_match: int = 4,
         default_max_tokens: int = 4096,
         context_window: int = 0,
         enable_thinking: bool = False,
@@ -135,9 +136,7 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
         self.stop_ids = eos_ids_of(tokenizer)
         self.model_dir = model_dir  # response_format's grammar compiler reads its tokenizer
         self.late_system = template_late_system(tokenizer)
-        self.engine = factory(
-            model, max_rows=int(max_rows), max_draft=int(max_draft), retain_finished_caches=int(checkpoint_slots) > 0
-        )
+        self.engine = factory(model, max_rows=int(max_rows), max_draft=int(max_draft))
         self.snapshot_registry = snapshot_registry
         snapshot_profile = None
         persistence = snapshot_dir is not None and int(checkpoint_slots) > 0
@@ -207,7 +206,7 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
         self.background_grace_s = 0.15
         self._preparing = 0
         self._preparing_lock = threading.Lock()
-        self.min_match = int(min_match)
+        self.min_match = 4  # matching tokens a copy-span draft needs
         self.use_proposer = bool(use_proposer)
         self.prompt_memory: Any = None
         self.context_fitted = False  # the window is what the memory budget fits, below the configured one
@@ -523,10 +522,7 @@ class ChatApp(RequestOptions, PromptBlocks, DecisionRequests):
                 max_tokens=limit,
                 temperature=float(temperature),
                 history_len=history_len,
-                # Snapshot before the system block ends to retain reusable prefixes when session-specific tails differ.
-                shared_prefix_lens=tuple(n for n in (system_len - 2048, system_len - 512, system_len) if n >= 512)
-                if system_len
-                else (),
+                shared_prefix_lens=shared_prefix_cuts(system_len),
                 sampling=spec,
                 background=background,
                 drafts=drafts,

@@ -117,7 +117,6 @@ class PromptFill:
             call_gate=job.call_gate,
             constraint=job.constraint,
             prompt_data=job.vision,
-            retain=job.vision is None,
         )
         if job.label_ids:
             stream.label_ids = tuple(job.label_ids)     # the prefill stops at these logits and draws nothing

@@ -47,7 +47,6 @@ class LoaderClosure:
         extra_files: dict[str, Path] | None = None,
         max_files: int = 65536,
         max_name_bytes: int = 4096,
-        exclude_directories: frozenset[str] = frozenset(),
     ):
         if (
             type(roots) is not dict
@@ -56,15 +55,12 @@ class LoaderClosure:
             or max_files <= 0
             or type(max_name_bytes) is not int
             or max_name_bytes <= 0
-            or type(exclude_directories) is not frozenset
-            or any(type(name) is not str for name in exclude_directories)
             or len(roots) > max_files
             or extra_files is not None
             and (type(extra_files) is not dict or len(extra_files) > max_files)
         ):
             raise ValueError("explicit bounded loader input roots required")
         self.max_files, self.max_name_bytes = max_files, max_name_bytes
-        self.exclude_directories = exclude_directories
         for name in roots:
             self._name(name)
         self.roots = tuple(
@@ -105,8 +101,6 @@ class LoaderClosure:
                 ancestors = (*ancestors, resolved)
                 with os.scandir(directory) as entries:
                     for entry in entries:
-                        if entry.name in self.exclude_directories and entry.is_dir(follow_symlinks=False):
-                            continue
                         visited += 1
                         if visited > self.max_files:
                             raise ValueError("loader closure exceeds its declared entry-count budget")

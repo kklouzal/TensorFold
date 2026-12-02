@@ -69,184 +69,6 @@ def test_parents_come_first_and_budget_holds():
 # -- the session n-gram prior -------------------------------------------------------------------
 
 
-def _reference_with_prior(cands, unary, hproj, noise, anchor, pred, succ, prior, context, temp, edge, noise_weight,
-                          tau, kids, nodes):
-    """The offline study's tree: each expansion's log-softmax, plus the bonus, renormalized."""
-
-    def children(token, depth, history):
-        edges = succ[cands[depth]].astype(np.float64) @ (pred[token] * hproj[depth])
-        if noise is not None:
-            edges = edges / temp
-        s = unary[depth] + edge * edges
-        if noise is not None:
-            s = s + noise_weight * noise[depth]
-        s = s / tau
-        s = s - s.max()
-        s = s - np.log(np.exp(s).sum())
-        s = s + prior(tuple(history), depth)
-        s = s - s.max()
-        return s - np.log(np.exp(s).sum())
-
-    tokens, parents, hist, heap = [], [], [], []
-    base = list(context[-3:])
-    first = children(anchor, 0, base)
-    for i in np.argsort(-first)[:kids]:
-        heapq.heappush(heap, (-first[i], -1, int(cands[0][i]), 0))
-    while heap and len(tokens) < nodes:
-        neg, parent, token, depth = heapq.heappop(heap)
-        h = (hist[parent] if parent >= 0 else base) + [token]
-        tokens.append(token)
-        parents.append(parent)
-        hist.append(h[-3:])
-        if depth + 1 < cands.shape[0]:
-            ls = children(token, depth + 1, h[-3:])
-            for i in np.argsort(-ls)[:kids]:
-                heapq.heappush(heap, (neg - ls[i], len(tokens) - 1, int(cands[depth + 1][i]), depth + 1))
-    return tokens, parents
-
-
-def _lattice(rng, vocab=300, rank=16, depth=8):
-    pred = rng.normal(size=(vocab, rank)).astype(np.float32)
-    succ = rng.normal(size=(vocab, rank)).astype(np.float32)
-    cands = np.stack([rng.choice(vocab, size=16, replace=False) for _ in range(depth)])
-    return pred, succ, cands, rng.normal(size=(depth, 16)) * 3, rng.normal(size=(depth, rank)) * 0.3
-
-
-def test_tree_with_a_prior_matches_the_offline_study():
-    from tensorfold.drafters.draft_ngram import SessionNGram
-
-    rng = np.random.default_rng(2)
-    for trial in range(20):
-        pred, succ, cands, unary, hproj = _lattice(rng)
-        noise = rng.gumbel(size=cands.shape) if trial % 2 else None
-        # a context that repeats lattice tokens, so every n-gram order has something to say
-        context = [int(t) for t in rng.choice(cands.ravel(), size=400)]
-        model = SessionNGram()
-        model.update(context)
-        prior = model.rescorer(cands.astype(np.int64), 0.3)
-        want = _reference_with_prior(cands, unary, hproj, noise, context[-1], pred, succ, prior, context, 1.0, 0.6,
-                                     0.7, 1.5, 4, 15)
-        got = best_first_tree(cands, unary, hproj, noise, context[-1], pred, succ, temperature=1.0, edge=0.6,
-                              noise_weight=0.7, tau=1.5, children=4, max_nodes=15, prior=prior, history=context[-3:])
-        assert got == want
-        plain = best_first_tree(cands, unary, hproj, noise, context[-1], pred, succ, temperature=1.0, edge=0.6,
-                                noise_weight=0.7, tau=1.5, children=4, max_nodes=15)
-        zero = best_first_tree(cands, unary, hproj, noise, context[-1], pred, succ, temperature=1.0, edge=0.6,
-                               noise_weight=0.7, tau=1.5, children=4, max_nodes=15,
-                               prior=lambda history, depth: np.zeros(16), history=context[-3:])
-        assert zero == plain                               # a flat bonus changes nothing, bit for bit
-
-
-def test_lattice_gain_is_the_true_tokens_log_softmax_change():
-    from tensorfold.drafters.dflash_tree import lattice_gain
-
-    rng = np.random.default_rng(3)
-    pred, succ, cands, unary, hproj = _lattice(rng)
-    noise = rng.gumbel(size=cands.shape)
-    table = {}
-
-    def prior(history, depth):
-        return table.setdefault((history, depth), rng.normal(size=16))
-
-    truth = [int(cands[d][int(rng.integers(0, 16))]) for d in range(5)] + [10**6]   # leaves the lattice at 5
-    context = [11, 12, 13]
-    gain = lattice_gain(cands, unary, hproj, noise, 13, pred, succ, truth, prior, context, temperature=1.0, edge=0.6,
-                        noise_weight=0.7, tau=1.5)
-    want, hist, parent = 0.0, (11, 12, 13), 13
-    for d in range(5):
-        j = list(cands[d]).index(truth[d])
-        s = (unary[d] + 0.6 * (succ[cands[d]].astype(np.float64) @ (pred[parent] * hproj[d])) + 0.7 * noise[d]) / 1.5
-        b = s + prior(hist, d)
-        want += (b[j] - np.log(np.exp(b).sum())) - (s[j] - np.log(np.exp(s).sum()))
-        hist, parent = (hist[1], hist[2], truth[d]), truth[d]
-    assert abs(gain - want) < 1e-9
-
-
-def _fake_proposer(monkeypatch, lattices, vocab=300, rank=16, **attrs):
-    """A DFlashProposer whose drafter forward is replaced by the given lattices, one per round."""
-
-    import types
-
-    mx = pytest.importorskip("mlx.core")
-    from tensorfold.drafters.dflash_drafter import DFlashProposer
-
-    rng = np.random.default_rng(4)
-    drafter = types.SimpleNamespace(
-        model=types.SimpleNamespace(config=types.SimpleNamespace(vocab_size=vocab)),
-        _codes=(rng.normal(size=(vocab, rank)).astype(np.float32), rng.normal(size=(vocab, rank)).astype(np.float32)),
-        _trim=lambda cache, n: None)
-    prop = object.__new__(DFlashProposer)
-    prop.__dict__.update(dict(drafter=drafter, sampling=None, cache=[types.SimpleNamespace(offset=0)],
-                              context=mx.zeros((1, 1, 4)), ready=True, copy=None, last_confident=False, proposals=0,
-                              proposed_tokens=0, accepted_tokens=0, copy_rounds=0, draft_ms=0.0, build_ms=0.0,
-                              wait_ms=0.0, search_ms=0.0, _last_was_copy=False, _copy_level=0, _ngram=None,
-                              _ngram_last=None, _ngram_gain=0.0, ngram_rounds=0, ngram_ms=0.0, trace_path=""))
-    prop.__dict__.update(attrs)
-    rounds = iter(lattices)
-
-    def fake_lattice(context, block):
-        cands, unary, hproj = next(rounds)
-        return mx.array(cands.astype(np.int32)), mx.array(unary.astype(np.float32)), mx.array(hproj[None].astype(np.float32))
-
-    monkeypatch.setattr(prop, "_lattice", fake_lattice)
-    return prop
-
-
-def test_proposer_prior_is_off_at_weight_zero_and_gated_by_its_record(monkeypatch):
-    mx = pytest.importorskip("mlx.core")
-    from tensorfold.drafters.draft_ngram import SessionNGram
-
-    rng = np.random.default_rng(5)
-    phrase = [int(t) for t in rng.choice(300, size=40, replace=False)]
-    context = phrase * 20                                  # text that repeats: the n-gram predicts it well
-    lattices = []
-    for r in range(12):
-        n = len(context) + 3 * r
-        full = (phrase * 40)[: n + 15]
-        cands = np.stack([rng.permutation([t for t in range(300) if t != full[n + d]])[:16] for d in range(15)])
-        for d in range(15):
-            cands[d][int(rng.integers(0, 16))] = full[n + d]            # the truth is in the lattice ...
-        unary = rng.normal(size=(15, 16)) * 2.0                          # ... but the drafter is unsure
-        lattices.append((cands, unary, rng.normal(size=(15, 16)) * 0.3))
-    pred, succ = None, None
-    outputs = {}
-    for label, attrs in (("off", dict(ngram_weight=0.0)), ("always", dict(ngram_weight=0.1, ngram_gate=None)),
-                         ("gated", dict(ngram_weight=0.1, ngram_gate=1.0))):
-        prop = _fake_proposer(monkeypatch, lattices, **attrs)
-        pred, succ = prop.drafter._codes
-        trees, gains = [], []
-        for r in range(12):
-            ctx = (phrase * 40)[: len(context) + 3 * r]
-            prop.cache[0].offset = len(ctx) - 1
-            prop.context = mx.zeros((1, 1, 4))               # the kept rows' taps (on_rows)
-            trees.append(prop.propose_tree(ctx, 15))
-            gains.append(prop._ngram_gain)
-        outputs[label] = (trees, gains, prop)
-    plain = []
-    model = SessionNGram(vocab=300)                        # the fake drafter's vocabulary
-    with_prior = []
-    for r in range(12):
-        ctx = (phrase * 40)[: len(context) + 3 * r]
-        cands, unary, hproj = lattices[r]
-        args = (cands.astype(np.int64), unary.astype(np.float32).astype(np.float64),
-                hproj.astype(np.float32).astype(np.float64), None, ctx[-1], pred, succ)
-        kw = dict(temperature=1.0, edge=0.6, noise_weight=0.7, tau=1.5, children=4, max_nodes=15)
-        plain.append(best_first_tree(*args, **kw))
-        model.update(ctx)
-        with_prior.append(best_first_tree(*args, **kw, prior=model.rescorer(args[0], 0.1), history=ctx[-3:]))
-    off_trees, _, off = outputs["off"]
-    assert off_trees == plain and off._ngram is None and "ngram_rounds" not in off.telemetry()
-    assert outputs["always"][0] == with_prior and with_prior != plain
-    trees, gains, gated = outputs["gated"]
-    assert trees[0] == plain[0] and gains[0] == 0.0          # no record yet: the plain tree
-    assert gains[-1] > 1.0                                    # the prior kept raising the tokens that came
-    # a round's tree uses the prior when the record, scored on the rounds before it, is above the gate
-    on = [gains[r] > 1.0 for r in range(12)]
-    assert 0 < sum(on) < 12
-    assert all(trees[r] == (with_prior[r] if on[r] else plain[r]) for r in range(12))
-    assert gated.telemetry()["ngram_rounds"] == sum(on)
-
-
 def test_pipelined_forward_is_the_models_forward_bit_for_bit():
     """``DFlashProposer._lattice`` (the graph sent to the GPU in pieces) against ``hidden_states`` in one piece."""
 
@@ -277,11 +99,13 @@ def test_pipelined_forward_is_the_models_forward_bit_for_bit():
     drafter.model, drafter.target, drafter.block_size, drafter.mask_id = model, target, 8, 1000
     drafter.window, drafter._trim = 47, vendor._trim_recent_cache
     ours, theirs = drafter.proposer(), drafter.proposer()
-    ours.async_layers = (-1, 0, 1)
+    ours.async_layers = (0, 1)
     taps = (mx.random.normal((1, 40, 2 * 128)) * 0.5).astype(mx.bfloat16)
     context = [int(t) for t in np.random.default_rng(6).integers(0, 1000, size=41)]
-    for prop in (ours, theirs):
-        prop.prefill_taps(len(context) - 1, taps)
+    for prop in (ours, theirs):                          # a prefill's taps, as DraftSlot.absorb keeps them
+        for item in prop.cache:
+            item.offset = len(context) - 1 - int(taps.shape[1])
+        prop.context, prop.ready = mx.contiguous(taps), True
     for step in range(6):
         rows = 1 + (5 * step) % 9                          # the sliding window fills and rotates
         more = (mx.random.normal((1, rows, 2 * 128)) * 0.5).astype(mx.bfloat16)

@@ -281,8 +281,6 @@ def translate(body: Any, store: Store, *, principal=None, history=None, allow_vi
                            "text in its reasoning item, and nothing is encrypted")
     if body.get("truncation") not in (None, "disabled"):
         raise RequestError('truncation must be "disabled": a prompt too long for the context is refused')
-    if body.get("top_logprobs"):
-        raise RequestError("top_logprobs is not supported")
     metadata = {} if body.get("metadata") is None else body["metadata"]
     if not isinstance(metadata, dict) or len(metadata) > 16 or not all(
             isinstance(k, str) and len(k) <= 64 and isinstance(v, str) and len(v) <= 512 for k, v in metadata.items()):

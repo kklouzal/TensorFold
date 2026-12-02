@@ -260,13 +260,6 @@ def markup_regions(text: str, *, finished=False, call_headers=None) -> list[Mark
     return result
 
 
-def structural_tool_opener(text: str, opener: str) -> bool:
-    """Whether the suffix is an actual lexical opener, not quoted data/a nested argument."""
-    start = len(text) - len(opener)
-    return start >= 0 and text.endswith(opener) and any(
-        region.kind == 'call' and region.start == start and region.opener == opener for region in markup_regions(text))
-
-
 def partial_call_suffix(text: str, openers=None) -> int:
     """Length of an unfinished lexical opener, including XML namespaces/case.
 
@@ -326,10 +319,10 @@ def pending_call_header(text: str, opener: str, headers) -> int | None:
     return start
 
 
-def unquoted_find(text: str, marker: str, start: int = 0) -> int:
+def unquoted_find(text: str, marker: str) -> int:
     """Find framing outside code, string data and existing call payloads."""
     spans = markup_regions(text)
-    at = text.find(marker, start)
+    at = text.find(marker)
     while at >= 0:
         region = next((r for r in spans if r.start <= at < r.end), None)
         if region is None:

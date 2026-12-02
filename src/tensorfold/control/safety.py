@@ -56,7 +56,7 @@ def private_dir(path: Path) -> None:
     path.chmod(0o700)
 
 
-def private_read(path: Path, maximum: int = 1 << 20, *, owner_only: bool = True) -> bytes:
+def private_read(path: Path, maximum: int = 1 << 20) -> bytes:
     """Use O_NOFOLLOW where available, and validate the opened descriptor, not just its name."""
     no_symlinks(path)
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -66,7 +66,7 @@ def private_read(path: Path, maximum: int = 1 << 20, *, owner_only: bool = True)
             raise ControlError(f"not a regular file: {path}")
         if hasattr(os, "getuid") and st.st_uid != os.getuid():
             raise ControlError(f"file is not owned by this user: {path}")
-        if owner_only and os.name != "nt" and st.st_mode & 0o077:
+        if os.name != "nt" and st.st_mode & 0o077:
             raise ControlError(f"private file must be mode 0600: {path}")
         if st.st_size > maximum:
             raise ControlError(f"file exceeds {maximum} bytes: {path}")
