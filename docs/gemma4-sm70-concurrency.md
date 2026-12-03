@@ -57,7 +57,7 @@ and serial rounds in any round.
 
 `prefix.py` keeps prompt states and resumes later requests from the longest kept point that prefixes their prompt,
 with Flash Next's retention policy (`families/qwen4_exp/cuda/prefixes.py`: resume in place, fork a copy into a free
-slot, a block-hash lookup index, node values of tokens saved x decayed reuse x recency, a chain ladder of spare
+slot or the slot a cold placement would evict, a block-hash lookup index, node values of tokens saved x decayed reuse x recency, a chain ladder of spare
 points; [deepseek-v41-prefix-cache.md](deepseek-v41-prefix-cache.md) describes the shared index and values). Every request without media and with
 drafting allowed reuses, at any temperature: the sampler does not change prompt state. A `"draft": false` request
 neither borrows nor keeps. Usage reports the reused tokens as `prompt_tokens_details.cached_tokens`; `/stats`

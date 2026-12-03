@@ -2145,7 +2145,7 @@ turns), spill bytes fell 30% and the tier kept 107 entries instead of 66. Later-
 TTFT median fell from 0.183 to 0.149 s.
 A temperature-0.7 extension of a 14.6K-token prompt now starts after 0.31 s (5.16 s
 cold). `/stats` `prefix_cache` reports lookups and hits/tokens by tier (resumed in
-place, forked into a free slot, restored from host) and the host tier's record;
+place, forked into another slot, restored from host) and the host tier's record;
 Prometheus has `prefix_cache_tier_hits_total`, `prefix_cache_tier_tokens_total` and
 `prefix_host_*`. Raising the GPU kept-point limit (8) was not adopted: a host restore
 costs milliseconds, while each GPU point costs 14.6 MB per rank at 32 full windows.

@@ -14,6 +14,8 @@ Policies (the value recency factor; the reuse count's decay is the same exponent
   exp1800    0.5^(age/1800 s), pins 3600 s (a deployment workaround: --prefix-value-halflife 1800 --prefix-pin-ttl 3600)
   hypvram    hyp120 for VRAM values only (``prefixes``), exp120 for host entries (attribution)
   hyphost    hyp120 for host entries only (``HostTier._value`` and a spill's own value), exp120 in VRAM (attribution)
+A ``-nofork`` suffix runs a policy without ``prefixes._fork_into_victim`` (a point to fork with no free slot goes
+cold, as before 2026-12-03).
 
 Workloads (fixed before any comparison):
   a  agent churn (AGENTS loops: 12K shared preamble + 13K task, +0.5-2K per turn, 5-30 s between turns, 15-60 turns
@@ -28,7 +30,7 @@ Re-prefilled tokens: per request, the tokens of its prompt an earlier request al
 previous turn's prompt and reply, or a shared preamble already served) minus what it resumed (``cached``).
 
     python tools/prefix_retention_sim.py --workload a --policy hyp120 --host-gib 2 --seed 1 --idle 15
-    python tools/prefix_retention_sim.py --matrix out.jsonl --jobs 8
+    python tools/prefix_retention_sim.py --matrix out.jsonl --jobs 8 [--policies exp120 exp120-nofork ...]
 """
 
 from __future__ import annotations
@@ -125,7 +127,7 @@ def owner(policy, host_bytes, clock):
     from tensorfold.families.deepseek_v4.cuda import prefix
     from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
-    kind, halflife, pin_ttl = POLICIES[policy]
+    kind, halflife, pin_ttl = POLICIES[policy.removesuffix("-nofork")]
 
     class Index(PrefixIndex):
         host = False                          # inside a host-tier value (``Tier``)
@@ -167,14 +169,18 @@ def owner(policy, host_bytes, clock):
 
 
 @contextmanager
-def _no_slab_copies():
+def _patched(policy):
+    """No slab copies (the ranks' work); a ``-nofork`` policy without fork-into-victim."""
     from tensorfold.families.gemma4.sm70 import prefix_host
-    saved = prefix_host._to_slab
+    from tensorfold.families.qwen4_exp.cuda import prefixes
+    saved = prefix_host._to_slab, prefixes._fork_into_victim
     prefix_host._to_slab = lambda slab, offset, tensor: tensor
+    if policy.endswith("-nofork"):
+        prefixes._fork_into_victim = lambda owner, fork, prompt, extent: None
     try:
         yield
     finally:
-        prefix_host._to_slab = saved
+        prefix_host._to_slab, prefixes._fork_into_victim = saved
 
 
 class Conversation:
@@ -379,7 +385,7 @@ def run(workload, policy, host_gib, seed, idle=None):
     started = time.perf_counter()
     sim = Sim(policy, host_gib, seed)
     result = {"workload": workload, "policy": policy, "host_gib": host_gib, "seed": seed}
-    with _no_slab_copies():
+    with _patched(policy):
         if workload == "a":
             sim.start_agents(AGENTS)
             sim.run(WARMUP)
@@ -443,15 +449,20 @@ SEEDS = (1, 2, 3)
 HOSTS = (2, 12)
 
 
-def matrix():
-    """Every workload for the three policies at both host sizes; the attribution variants at 2 GiB/rank."""
+MATRIX = ("exp120", "hyp120", "exp120-nofork", "hyp120-nofork")
+ALL = tuple(p + s for p in POLICIES for s in ("", "-nofork"))
+
+
+def matrix(policies=MATRIX):
+    """Every workload for ``policies`` at both host sizes (the attribution variants: 2 GiB/rank, idle 15/30 min)."""
     jobs = []
     for host in HOSTS:
         for seed in SEEDS:
-            for policy in POLICIES:
-                if policy in ("hypvram", "hyphost") and host != 2:
+            for policy in policies:
+                attribution = policy.removesuffix("-nofork") in ("hypvram", "hyphost")
+                if attribution and host != 2:
                     continue
-                idles = IDLES if policy not in ("hypvram", "hyphost") else (15, 30)
+                idles = (15, 30) if attribution else IDLES
                 jobs += [("a", policy, host, seed, idle) for idle in idles]
                 jobs += [("b", policy, host, seed, None), ("c", policy, host, seed, None)]
     return jobs
@@ -464,18 +475,19 @@ def _job(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--workload", choices=("a", "b", "c"))
-    parser.add_argument("--policy", choices=tuple(POLICIES), default="hyp120")
+    parser.add_argument("--policy", choices=ALL, default="exp120")
     parser.add_argument("--host-gib", type=float, default=2)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--idle", type=float, default=15, help="minutes the long conversation idles (workload a)")
     parser.add_argument("--matrix", type=Path, help="run every workload/policy/host/seed and append JSON lines")
+    parser.add_argument("--policies", nargs="+", choices=ALL, default=MATRIX, help="the matrix's policies")
     parser.add_argument("--jobs", type=int, default=1)
     args = parser.parse_args(argv)
     if args.matrix is None:
         print(json.dumps(run(args.workload, args.policy, args.host_gib, args.seed,
                              args.idle if args.workload == "a" else None)))
         return
-    jobs = matrix()
+    jobs = matrix(args.policies)
     done = set()
     if args.matrix.exists():
         for line in args.matrix.read_text().splitlines():

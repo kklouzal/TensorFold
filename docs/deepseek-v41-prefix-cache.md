@@ -58,6 +58,12 @@ value is
 - Canonical home: a point with `refs >= 2`. It is never a ladder's spare point, worth all its tokens, forks of it
   copy from an idle home when one holds it, and a prompt that would resume it in place forks it into a free slot
   instead when one can hold the copy.
+- Fork into the cold victim (2026-12-03): a prompt whose point must be copied (its slot busy, its chain longer, a
+  canonical home) finds no free slot, cannot resume in place, and would go cold: the cold path's victim (the idle
+  chain that costs least, `evict`'s order: pins last, busy and the source excluded) is evicted as before and the
+  point is forked into its slot instead of a cold prefill (`prefixes._fork_into_victim`; counted as a fork). The
+  fork's source is never the victim; when the source's chain is itself the cheapest, the prompt resumes it in place
+  or goes cold as before. Without room for the copy the evicted slot serves the cold placement.
 
 Eviction:
 
@@ -109,12 +115,45 @@ formula is unchanged. Attribution: hyperbolic in VRAM values only regresses (b) 
 178K. Diagnostic (workload b, seed 1): 25 of 101 new agent sessions went cold under hyperbolic recency (1 under
 exponential) although a kept point held their shared 12K-token preamble: all 32 slots held kept chains, so the fork
 had no free slot, resuming in place would discard more than going cold, and the cold placement then evicted an idle
-chain anyway. Long-tailed values keep idle chains holding slots; a fork that takes the cold path's victim slot would
-remove that loss (a separate candidate, not implemented). The deployment workaround (1800 s half-life, 3600 s pins)
+chain anyway. Long-tailed values keep idle chains holding slots; a fork that takes the cold path's victim slot
+removes that loss (implemented and re-evaluated below). The deployment workaround (1800 s half-life, 3600 s pins)
 is worse than the default on every workload here. Simulation limits: synthetic traces, fixed service-time model
 (3,000 prefill tok/s, 40 decode tok/s per stream), no prefill serialization; small numeric differences change
 individual runs (an earlier run differing only in the floating-point rounding of the hyperbolic factor had (c)
 seed 2 at 2 GiB as a loss, 2.86M against 2.42M, where this run has a gain), so per-seed values matter more than any one mean.
+
+### Fork into the cold victim, and hyperbolic recency with it (2026-12-03)
+
+The same simulator and matrix (workloads a/b/c, seeds 1-3, 2 and 12 GiB/rank) for exponential 120 s and hyperbolic
+120 s, each with and without the fork into the cold victim (`-nofork` policies); (b) and (c) also over seeds 4-9.
+The `-nofork` runs reproduce the earlier matrix exactly (120 of 120 runs). Noise: the traces are chaotic, so any
+placement difference reshuffles later evictions. Changing the prefill rate from 3,000 to 2,999.9 tok/s (no fork)
+moves a seed's total by up to 89K (b, 2 GiB), 84K (b, 12 GiB), 2.0M (c, 2 GiB) and 1.75M (c, 12 GiB); a
+rounding-only change of the recency factor moves nothing. Re-prefilled tokens (thousands) per seed 1-9:
+
+| Host/rank | Workload | exponential 120 s, no fork | exponential 120 s with the fork (adopted) | hyperbolic 120 s with the fork |
+|---|---|---|---|---|
+| 2 GiB | (b) per hour | 111 55 94 170 130 125 106 50 100 | 99 55 129 170 130 40 47 72 100 | 181 147 198 211 155 160 109 114 167 |
+| 2 GiB | (c) per 2 h | 5501 2420 5248 2514 3426 3963 1563 2712 3510 | 5501 2749 5248 2514 3426 4013 1563 2712 3476 | 2509 2391 1715 2018 1875 1668 1562 3866 2346 |
+| 12 GiB | (b) per hour | 0 26 13 36 20 24 0 0 20 | 0 26 13 0 0 0 0 0 13 | 151 38 13 85 62 13 122 16 83 |
+| 12 GiB | (c) per 2 h | 2908 1374 3268 1751 2500 2796 1976 614 977 | 2908 1367 3260 1751 2500 2877 1421 614 977 | 756 1084 986 785 684 2002 1205 1248 1537 |
+
+Workload (a), seeds 1-3: with the fork, exponential recency returns exactly as without it (chain lost on return at
+idle 15 / 20 / 30 min in 3/3/3 seeds at 2 GiB, 1/3/3 at 12 GiB; kept for 705-715 s and 895-1045 s); the agents'
+own re-prefill during (a) is unchanged at 2 GiB and lower at 12 GiB (idle 60 min: 52/44/45K to 0/44/13K).
+Hyperbolic with the fork: lost in 1/2/3 seeds at 2 GiB and 0/1/3 at 12 GiB, kept for 745-1425 s and 1145-1395 s.
+
+Fork into the cold victim: every per-seed change is within the timing noise, 20 of 36 (b)/(c) runs are identical,
+and the sums over seeds 1-9 are -99K (b) and +345K (c) at 2 GiB, -87K (b) and -489K (c) at 12 GiB. The largest
+increase, (c) seed 2 at 2 GiB (+329K), has one fork into a victim (6,100.7 s), which saved its 8,001 tokens; the
+rest is 14 later requests whose placements diverged (six human returns lost, one 240K-token return kept), the
+same divergence the timing perturbation shows. Adopted (it only replaces cold placements by forks).
+
+Hyperbolic recency with the fork: the fork recovers about two thirds of its (b) loss (seeds 1-3 mean 471K to 175K
+at 2 GiB, 235K to 67K at 12 GiB), but (b) still regresses against exponential on 9 of 9 seeds at 2 GiB (+25K to
++120K, above +60K on 6 and beyond the 89K noise on 2) and 8 of 9 at 12 GiB, while (c) gains on 8 of 9 and 7 of 9.
+By the adoption rule (no (b) regression per seed) it stays not adopted; the serving formula is unchanged.
+Evidence: `build-cache/prefix-retention-20261203/` (`m3*.jsonl`, `m3-summary.txt`, the noise and trace scripts).
 
 ## Session pins (`prefix_pins.Pins`)
 

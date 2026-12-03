@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from tensorfold.families.gemma4.sm70.ops import OP_RESTORE
+from tensorfold.families.qwen4_exp.cuda import prefixes
 
 torch = pytest.importorskip("torch")
 
@@ -723,6 +724,35 @@ turn of either chain reuses it: its value grows)."""
         _serve(o, a)
     assert any(k[0] == preamble for k in o.kept)              # each of a's turns reused it too: it stays
     assert _serve(o, preamble + [U] + _msg(6, 500) + [A, T])[0] == shared
+    assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
+    assert set(o.e.snaps) == o.snap_ids
+
+
+def test_owner_forks_a_shared_preamble_into_the_slot_a_cold_placement_would_evict(monkeypatch):
+    """Every slot keeps a chain and the preamble's chain is too long to resume in place: the new session's request
+    spills and evicts the cheapest idle chain (what the cold path evicts) and forks the preamble into that slot; the
+    victim's spill is announced before the copy that overwrites its rows, and the page ledger stays exact."""
+    from tensorfold.families.gemma4.sm70 import prefix_host
+    from tensorfold.families.gemma4.sm70.ops import OP_COPY, OP_HSPILL
+    monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)   # the ranks' copies
+    o = _host_owner()
+    preamble = [1] + _msg(1, 300) + [U] + _msg(2, 1200)
+    _serve(o, preamble + [U] + _msg(3, 5000) + [A, T])
+    source = next(k[1] for k in o.kept if k[0] == preamble)
+    for i in range(len(o.slots) - 1):
+        _age(o, 1.0)
+        _serve(o, [1] + _msg(100 + i, 300 + 100 * i) + [U] + _msg(200 + i, 200) + [A, T])
+    victim = next(k[1] for k in o.kept if len(k[0]) == 503)              # the cheapest idle chain
+    assert not o.free and prefixes._idle(o, o._busy())[1] is victim
+    chain = sorted(len(k[0]) for k in o.kept if k[1] is source)
+    ops, forks = len(o.e.ops), o.prefix_counters["fork_hits"]
+    cached, _ = _serve(o, preamble + [U] + _msg(9, 400) + [A, T])
+    assert cached == len(preamble) and o.prefix_counters["fork_hits"] == forks + 1
+    new = [x[0] for x in o.e.ops[ops:]]
+    copy = new.index(OP_COPY)
+    assert OP_HSPILL in new[:copy] and o.e.ops[ops + copy][1:3] == (source.index, victim.index)
+    assert sorted(len(k[0]) for k in o.kept if k[1] is source) == chain         # the source chain stays whole
+    assert any(len(ids) == 503 for e in o.host_tier.entries for ids, _ in e["points"])    # the victim spilled
     assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
     assert set(o.e.snaps) == o.snap_ids
 

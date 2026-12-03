@@ -337,6 +337,84 @@ def test_an_idle_chain_held_elsewhere_or_in_host_costs_less_to_evict():
     assert prefixes._idle(owner, set())[1] is a               # a's point is also in host RAM: half its cost
 
 
+def _all_kept(owner, chains):
+    """Pop one free slot per chain and keep each chain's points there (``remember``); returns the slots."""
+    slots = []
+    for points in chains:
+        st = owner.free.pop()
+        for ids in points:
+            prefixes.remember(owner, ids, st, {"pos": len(ids), "mtp_len": len(ids)}, None)
+        slots.append(st)
+    return slots
+
+
+def _preamble_chains():
+    preamble = list(range(1000))
+    source = [preamble, preamble + list(range(50_000, 55_000))]          # the preamble, then a long conversation
+    cheap = [list(range(20_000, 20_500))]
+    costly = [list(range(30_000, 33_000))]
+    return preamble, [source, cheap, costly]
+
+
+def test_a_fork_takes_the_slot_a_cold_placement_would_evict():
+    """Every slot keeps a chain and the shared preamble's chain is too long to resume in place: the prompt forks the
+    preamble into the slot the cold path evicts (the cheapest idle chain) instead of prefilling it."""
+    owner = Owner(slots=3, keep=64)
+    preamble, chains = _preamble_chains()
+    source, cheap, costly = _all_kept(owner, chains)
+    assert not owner.free
+    st, cached = serve(owner, preamble + [7] * 40)
+    assert st is cheap and cached == len(preamble) and st.copied == (source, len(preamble))
+    assert owner.prefix_counters["fork_hits"] == 1
+    assert {len(k[0]) for k in owner.kept if k[1] is source} == {1000, 6000}       # the source chain stays whole
+    assert any(k[1] is costly for k in owner.kept)
+
+
+def test_fork_into_victim_never_evicts_its_source_and_a_busy_source_still_forks():
+    owner = Owner(slots=3, keep=64)
+    preamble = list(range(1000))
+    _all_kept(owner, [[preamble], [list(range(20_000, 23_000))], [list(range(30_000, 34_000))]])
+    fork = next(k for k in owner.kept if k[0] == preamble)
+    assert prefixes._fork_into_victim(owner, fork, preamble + [7] * 40, None) is None   # the source costs least
+    assert len(owner.kept) == 3 and fork in owner.kept and not owner.free
+    owner = Owner(slots=3, keep=64)
+    preamble, chains = _preamble_chains()
+    source, cheap, costly = _all_kept(owner, chains)
+    owner.busy = {id(source)}                                                       # a live request in the source
+    st, cached = serve(owner, preamble + [7] * 40)
+    assert st is cheap and cached == len(preamble) and st.copied == (source, len(preamble))
+    assert any(k[1] is costly for k in owner.kept)
+
+
+def test_fork_into_victim_takes_pinned_chains_last():
+    from tensorfold.families.qwen4_exp.cuda.prefix_pins import Pins
+    owner = Owner(slots=3, keep=64)
+    owner.e, owner._chain_bytes = SimpleNamespace(budget=10**12), lambda st: 0
+    owner.prefix_pins = Pins(ttl=30.0, slots=4, fraction=1.0, clock=owner.clock)
+    preamble, chains = _preamble_chains()
+    source, cheap, costly = _all_kept(owner, chains)
+    owner.prefix_pins.pin(owner, cheap)
+    st, cached = serve(owner, preamble + [7] * 40)
+    assert st is costly and cached == len(preamble) and owner.prefix_pins.overrides == 0
+    assert st.copied == (source, len(preamble))
+    assert any(k[1] is cheap for k in owner.kept)
+
+
+def test_fork_into_victim_changes_nothing_with_a_free_slot_or_without_room():
+    owner = Owner(slots=4, keep=64)
+    preamble, chains = _preamble_chains()
+    source, cheap, costly = _all_kept(owner, chains)
+    free = owner.free[0]
+    st, cached = serve(owner, preamble + [7] * 40)
+    assert st is free and cached == len(preamble) and st.copied == (source, len(preamble))
+    assert {id(k[1]) for k in owner.kept} == {id(source), id(cheap), id(costly), id(free)}
+    owner = Owner(slots=3, keep=64)
+    _, cheap, _ = _all_kept(owner, chains)
+    owner._grow = lambda st, rows, *, protect=None: False                           # no room for the copy
+    st, cached = serve(owner, preamble + [7] * 40)
+    assert st is cheap and cached == 0 and not hasattr(st, "copied")             # the cold path's own victim
+
+
 # ----------------------------------------------------------------------------------- instrumentation
 def test_lookup_times_and_evicted_then_reused_points_are_recorded():
     owner = Owner(slots=1)
