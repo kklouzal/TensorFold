@@ -5,13 +5,11 @@ It drives the real DeepSeek-V4.1 rank-0 owner (``families/deepseek_v4/cuda/prefi
 grown ``HostArena``) through the Decoder's call sequence (``place``, ``keep_before`` per chunk, ``keep_end``,
 ``keep_reply``, ``retire_slot``) with a recording engine stand-in: announcements are recorded only (no GPU or slab
 copies), the KV ledger, snapshot sizes and host extent bytes use production's per-rank sizes. Time is simulated
-(one injected wall clock for the owner's value clock, the index's instrumentation and the pins); a request holds its
-slot for its prefill (computed tokens / ``PREFILL_TPS``) and decode (reply tokens / ``DECODE_TPS``) time.
-Everything is a function of the seed.
+(one injected clock for the index and the pins); a request holds its slot for its prefill (computed tokens /
+``PREFILL_TPS``) and decode (reply tokens / ``DECODE_TPS``) time. Everything is a function of the seed.
 
-Policies (the value recency factor in VRAM values (``prefixes``) and in host-entry values (``PrefixIndex.weight``
-with ``host=True``: ``HostTier._value`` and a spill's own value); the reuse count's decay is the VRAM factor's
-exponential in all):
+Policies (the value recency factor in VRAM values (``prefixes``) and in host-entry values (``HostTier._value`` and a
+spill's own value); the reuse count's decay is the VRAM factor's exponential in all):
   exp120     0.5^(age/120 s) in both, pins 30 s   (the serving defaults before 2026-12-03)
   hyp120     1/(1 + age/120 s) in both, pins 30 s (it also halves at one half-life, with a long tail)
   exp1800    0.5^(age/1800 s) in both, pins 3600 s (a deployment workaround: --prefix-value-halflife 1800
@@ -19,12 +17,10 @@ exponential in all):
   hypvram    hyp120 in VRAM, exp120 for host entries
   hyphost    exp120 in VRAM, hyp120 for host entries
   host600    exp120 in VRAM, 0.5^(age/600 s) for host entries
-  host1800   exp120 in VRAM, 0.5^(age/1800 s) for host entries (``HOST_HALFLIFE``, the serving defaults)
+  host1800   exp120 in VRAM, 0.5^(age/1800 s) for host entries (``HOST_HALFLIFE``: ``PrefixIndex.weight`` with
+             ``host=True``, the serving defaults)
 A ``-nofork`` suffix runs a policy without ``prefixes._fork_into_victim`` (a point to fork with no free slot goes
-cold, as before 2026-12-03). An ``@mode`` suffix picks the value clock ``now`` (none: ``wall``):
-  wall       wall time (the serving clock before 2026-12-03)
-  busy       ``prefix_index.ActivityClock``: wall time while a request is admitted, filling or decoding, frozen
-             otherwise (the serving clock since 2026-12-03)
+cold, as before 2026-12-03).
 
 Workloads (fixed before any comparison):
   a  agent churn (AGENTS loops: 12K shared preamble + 13K task, +0.5-2K per turn, 5-30 s between turns, 15-60 turns
@@ -34,10 +30,6 @@ Workloads (fixed before any comparison):
   b  the same agent churn for 60 min after the warmup, no long conversation (regression check).
   c  MIX_AGENTS agent loops and HUMANS human-paced conversations (initial length log-uniform 5K-700K, idle times
      log-normal with a 3 min median, sigma 1) for 120 min after the warmup.
-  d  one person's server for OWNER_HOURS h, no warmup (``Sim.single_owner``): a long conversation (300K-700K) and
-     bursts of 4-12 agent loops for 5-20 min alternate, each after an idle gap (log-normal, 15 min median, sigma 1,
-     at most 2 h); the conversation resumes for 1-4 turns (2 min median between them) after each gap. The first
-     sessions' shared preambles count as re-prefilled (the same in every policy).
 
 Re-prefilled tokens: per request, the tokens of its prompt an earlier request already computed (``known``: the
 previous turn's prompt and reply, or a shared preamble already served) minus what it resumed (``cached``).
@@ -74,16 +66,12 @@ WARMUP = 900.0
 AGENTS, MIX_AGENTS, HUMANS = 12, 8, 10
 PROBE = 10.0
 LONG = 644_000
-OWNER_HOURS = 8
 
 # name: ((VRAM factor, half-life s), (host-entry factor, half-life s), pin TTL s)
 POLICIES = {"exp120": (("exp", 120.0), ("exp", 120.0), 30.0), "hyp120": (("hyp", 120.0), ("hyp", 120.0), 30.0),
             "exp1800": (("exp", 1800.0), ("exp", 1800.0), 3600.0),
             "hypvram": (("hyp", 120.0), ("exp", 120.0), 30.0), "hyphost": (("exp", 120.0), ("hyp", 120.0), 30.0),
             "host600": (("exp", 120.0), ("exp", 600.0), 30.0), "host1800": (("exp", 120.0), ("exp", 1800.0), 30.0)}
-# value clock modes (a policy's ``@mode`` suffix; none: wall): wall time or activity time (``ActivityClock``, the
-# serving clock)
-MODES = ("wall", "busy")
 U, A, T, E = 3, 4, 5, 6                                         # message start, assistant, think, end of turn
 
 
@@ -145,43 +133,32 @@ class Engine:
 
 def owner(policy, host_bytes, clock):
     from tensorfold.families.deepseek_v4.cuda import prefix
-    from tensorfold.families.qwen4_exp.cuda.prefix_index import HOST_HALFLIFE
+    from tensorfold.families.qwen4_exp.cuda.prefix_index import HOST_HALFLIFE, PrefixIndex
 
-    base, mode = _split(policy)
-    in_vram, in_host, pin_ttl = POLICIES[base]
+    in_vram, in_host, pin_ttl = POLICIES[policy.removesuffix("-nofork")]
+    halflife = in_vram[1]
+
+    class Index(PrefixIndex):
+        def weight(self, ids, *, host=False):
+            kind, h = in_host if host else in_vram
+            if kind == "exp" and h == (HOST_HALFLIFE if host else self.halflife):
+                return super().weight(ids, host=host)
+            node = self.nodes.get(self.key(ids))
+            if node is None:
+                return 0.0
+            age = max(0.0, self.clock() - node.last)
+            recency = 0.5 ** (age / h) if kind == "exp" else 1.0 / (1.0 + age / h)
+            return (1.0 + node.hits if node.hits else 0.5) * recency
 
     class Owner(prefix.PrefixOwner):
         broken = None
 
     o = Owner()
-    o.e, o.streams, o.filling = Engine(in_vram[1], pin_ttl, host_bytes), {}, []
+    o.e, o.streams, o.filling = Engine(halflife, pin_ttl, host_bytes), {}, []
     o._init_prefix(o.e, None)
-    index = o.prefix_index
-    if any(kind != "exp" for kind, _h in (in_vram, in_host)) or in_host[1] != HOST_HALFLIFE:
-        index.weight = _weight(index, in_vram, in_host)
-    o.prefix_activity.wall = index.wall = o.prefix_pins.clock = clock
-    if mode == "wall":
-        index.clock = clock
+    o.prefix_index = Index(halflife=halflife, clock=clock)
+    o.prefix_pins.clock = clock
     return o
-
-
-def _weight(index, in_vram, in_host):
-    """A policy's value per token (``PrefixIndex.weight``'s formula with the policy's recency factors)."""
-    def weight(ids, *, host=False):
-        kind, h = in_host if host else in_vram
-        node = index.nodes.get(index.key(ids))
-        if node is None:
-            return 0.0
-        age = max(0.0, index.clock() - node.last)
-        recency = 0.5 ** (age / h) if kind == "exp" else 1.0 / (1.0 + age / h)
-        return (1.0 + node.hits if node.hits else 0.5) * recency
-    return weight
-
-
-def _split(policy):
-    """(recency policy, clock mode) of a policy name ``base[-nofork][@clock]``."""
-    name, _, mode = policy.partition("@")
-    return name.removesuffix("-nofork"), mode or "wall"
 
 
 @contextmanager
@@ -191,7 +168,7 @@ def _patched(policy):
     from tensorfold.families.qwen4_exp.cuda import prefixes
     saved = prefix_host._to_slab, prefixes._fork_into_victim
     prefix_host._to_slab = lambda slab, offset, tensor: tensor
-    if policy.partition("@")[0].endswith("-nofork"):
+    if policy.endswith("-nofork"):
         prefixes._fork_into_victim = lambda owner, fork, prompt, extent: None
     try:
         yield
@@ -229,12 +206,6 @@ class Sim:
         self.marks: dict[int, tuple] = {}
         self.queue, self.sid = [], 0
         self.stats: dict[str, list[int]] = {}           # class -> [requests, known, cached]
-        self.computed = 0                               # prompt tokens computed (not resumed) since the stats began
-
-    def reset(self):
-        """Start counting (after a warmup)."""
-        self.stats.clear()
-        self.computed = 0
 
     def fresh(self, n):
         return [self.tok.randrange(16, 120_000) for _ in range(n)]
@@ -291,7 +262,6 @@ class Sim:
             row[3] += max(0, s.known - s.cached)
             self.marks.pop(id(s.prompt), None)
             s.computed = n - s.cached
-            self.computed += s.computed
             self.at(self.now + s.computed / PREFILL_TPS + len(s.reply) / DECODE_TPS, lambda s=s: self.finish(s))
 
     def finish(self, s):
@@ -305,12 +275,9 @@ class Sim:
         self.admit()
 
     # ------------------------------------------------------------------------------------------ sessions
-    def agent(self, preamble, kind="agent", turns=None, task=13_000, then=None, stop=None):
+    def agent(self, preamble, kind="agent", turns=None, task=13_000, then=None):
         """One agent session: ``preamble`` (shared Conversation tokens) + a task, then tool-call turns; sub-agents
-        (shared sub preamble) now and then, the parent waiting for each. ``then`` runs when it ends. From ``stop``
-        (a time) on it submits nothing more (a burst's end)."""
-        if stop is not None and self.now >= stop:
-            return
+        (shared sub preamble) now and then, the parent waiting for each. ``then`` runs when it ends."""
         rng = self.rng
         conv = Conversation(self, preamble.tokens, preamble.marks)
         conv.add(task)
@@ -318,8 +285,6 @@ class Sim:
         state = {"left": turns, "known": len(preamble.tokens)}
 
         def turn():
-            if stop is not None and self.now >= stop:
-                return
             prompt = conv.prompt()
             reply = self.fresh(rng.randint(100, 700)) + [E]
             self.submit(prompt, reply, state["known"], kind, done)
@@ -338,15 +303,15 @@ class Sim:
                     conv.add(rng.randint(500, 2000))
                     turn()
                 self.at(self.now + rng.uniform(1, 5),
-                        lambda: self.agent(self.sub, "sub", rng.randint(3, 15), rng.randint(2000, 6000), back, stop))
+                        lambda: self.agent(self.sub, "sub", rng.randint(3, 15), rng.randint(2000, 6000), back))
                 return
             conv.add(rng.randint(300, 1500))
             self.at(self.now + rng.uniform(5, 30), turn)
 
         turn()
 
-    def agent_loop(self, stop=None):
-        self.agent(self.preamble, then=lambda: self.agent_loop(stop), stop=stop)
+    def agent_loop(self):
+        self.agent(self.preamble, then=self.agent_loop)
 
     def human(self, length, stop):
         rng = self.rng
@@ -382,54 +347,6 @@ class Sim:
         for _ in range(n):
             self.at(self.rng.uniform(0, 30), self.agent_loop)
 
-    def single_owner(self, stop):
-        """Workload (d): one person's server. A long conversation (300K-700K tokens) and bursts of agent loops
-        alternate, each after an idle gap: human session (1-4 turns), gap, burst (4-12 agent loops for 5-20 min), gap,
-        human session (the conversation resumed), ... until ``stop``."""
-        rng = self.rng
-        self.start_agents(0)
-        state = {}
-
-        def gap():
-            return min(7200.0, rng.lognormvariate(math.log(900.0), 1.0))
-
-        def new_conversation():
-            conv = Conversation(self)
-            conv.add(1000)                                         # system prompt
-            conv.add(rng.randint(300_000, 700_000) - 1000)         # the first message (a codebase, a document)
-            state.update(conv=conv, known=0)
-
-        def session(turns):
-            if self.now >= stop:
-                return
-            if len(state["conv"].tokens) + 5000 + MAX_TOKENS > CONTEXT:     # full: a new conversation
-                new_conversation()
-            prompt = state["conv"].prompt()
-            reply = self.fresh(rng.randint(200, 3000)) + [E]
-            self.submit(prompt, reply, state["known"], "human", lambda s: done(s, turns))
-
-        def done(s, turns):
-            conv = state["conv"]
-            conv.tokens = s.prompt + s.reply
-            conv.marks.append(len(s.prompt))
-            state["known"] = len(conv.tokens) - 1
-            conv.add(rng.randint(50, 2000))
-            if turns > 1:
-                self.at(self.now + rng.lognormvariate(math.log(120.0), 1.0), lambda: session(turns - 1))
-            else:
-                self.at(self.now + gap(), burst)
-
-        def burst():
-            if self.now >= stop:
-                return
-            end = self.now + rng.uniform(300.0, 1200.0)
-            for _ in range(rng.randint(4, 12)):
-                self.at(self.now + rng.uniform(0, 30), lambda: self.agent_loop(end))
-            self.at(end + gap(), lambda: session(rng.randint(1, 4)))
-
-        new_conversation()
-        session(rng.randint(1, 4))
-
     # ------------------------------------------------------------------------------------------ probes
     def servable(self, prompt) -> int:
         """The longest kept or host point that prefixes ``prompt`` (tokens are random: a head, a last-token and a
@@ -454,9 +371,6 @@ class Sim:
         out["host"] = None if host is None else {k: host.counters[k] for k in ("spills", "evictions", "spill_bytes",
                                                                                "restores", "spill_skipped")}
         out["counters"] = dict(self.o.prefix_counters)
-        out["computed"] = self.computed
-        clock = self.o.prefix_index.clock
-        out["value_clock_s"] = round(clock(), 1)
         return out
 
 
@@ -468,7 +382,7 @@ def run(workload, policy, host_gib, seed, idle=None):
         if workload == "a":
             sim.start_agents(AGENTS)
             sim.run(WARMUP)
-            sim.reset()
+            sim.stats.clear()
             conv = Conversation(sim)
             conv.add(2000)
             while len(conv.tokens) < LONG:
@@ -506,7 +420,7 @@ def run(workload, policy, host_gib, seed, idle=None):
         elif workload == "b":
             sim.start_agents(AGENTS)
             sim.run(WARMUP)
-            sim.reset()
+            sim.stats.clear()
             sim.run(WARMUP + 3600.0)
         elif workload == "c":
             sim.start_agents(MIX_AGENTS)
@@ -515,13 +429,8 @@ def run(workload, policy, host_gib, seed, idle=None):
                 length = int(math.exp(sim.rng.uniform(math.log(5000), math.log(700_000))))
                 sim.at(sim.rng.uniform(0, WARMUP), lambda length=length: sim.human(length, stop))
             sim.run(WARMUP)
-            sim.reset()
+            sim.stats.clear()
             sim.run(stop)
-        elif workload == "d":
-            sim.single_owner(OWNER_HOURS * 3600.0)
-            sim.run(OWNER_HOURS * 3600.0)
-            while sim.o.streams or sim.queue:                    # the last requests finish
-                sim.run(sim.now + PROBE)
         else:
             raise ValueError(workload)
     result.update(sim.summary(), sim_s=round(sim.now, 1), wall_s=round(time.perf_counter() - started, 1))
@@ -534,7 +443,7 @@ HOSTS = (2, 12)
 
 
 MATRIX = ("exp120", "hyp120", "exp120-nofork", "hyp120-nofork")
-ALL = tuple(p + s + m for p in POLICIES for s in ("", "-nofork") for m in ("", *("@" + m for m in MODES[1:])))
+ALL = tuple(p + s for p in POLICIES for s in ("", "-nofork"))
 
 
 def matrix(policies=MATRIX):
@@ -548,7 +457,7 @@ def matrix(policies=MATRIX):
                     continue
                 idles = (15, 30) if attribution else IDLES
                 jobs += [("a", policy, host, seed, idle) for idle in idles]
-                jobs += [(w, policy, host, seed, None) for w in "bcd"]
+                jobs += [("b", policy, host, seed, None), ("c", policy, host, seed, None)]
     return jobs
 
 
@@ -558,7 +467,7 @@ def _job(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--workload", choices=("a", "b", "c", "d"))
+    parser.add_argument("--workload", choices=("a", "b", "c"))
     parser.add_argument("--policy", choices=ALL, default="exp120")
     parser.add_argument("--host-gib", type=float, default=2)
     parser.add_argument("--seed", type=int, default=1)

@@ -342,8 +342,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
     speed.add_argument("--prefix-value-halflife", type=float, default=None, metavar="SECONDS",
                        help="Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8): half-life of a kept prompt point's "
                             "retention value (tokens saved x decayed reuse count x recency; default 120; host-tier "
-                            "entries' recency halves every 1800), in seconds while TensorFold has work: values age "
-                            "only while a request is admitted, prefilling or decoding")
+                            "entries' recency halves every 1800)")
     speed.add_argument("--prefix-pin-ttl", type=float, default=None, metavar="SECONDS",
                        help="Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8): seconds a finished request's kept "
                             "prefix chain is evicted last (refreshed by each turn of the same session: the OpenAI "

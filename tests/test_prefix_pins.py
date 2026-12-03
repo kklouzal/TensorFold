@@ -254,33 +254,3 @@ def test_a_pinned_point_is_its_slots_own_not_an_equal_point_elsewhere():
     pins.pin(o, a)
     assert pins.points() == {(id(a), id(root_a))}
     assert tuple(root_b) in pins.keys()                   # host entries still match by key (a spilled chain)
-
-
-def test_values_age_only_while_the_owner_has_work_and_pins_keep_wall_time():
-    """The owner's value clock (``ActivityClock``) runs from an admission until the last live request retires;
-    session pins expire by wall time."""
-    e = FakeEngine(budget=10**9, streams=2, keep_slots=2)
-    e.prefix_pin = (30.0, None, 1.0)
-    o = Owner(e)
-    clock = Clock()
-    o.prefix_activity.wall = o.prefix_index.wall = o.prefix_pins.clock = clock
-    assert o.prefix_index.clock is o.prefix_activity
-    first = turn(o, [7] * 1600)                         # admitted and retired at once: no activity
-    ids = max((k[0] for k in o.kept), key=len)
-    assert o.prefix_activity() == 0.0 and o.prefix_pins.slots_of(o)
-    clock.now += 3600.0                                  # an idle hour: values frozen, the pin expired
-    assert o.prefix_index.weight(ids) == 0.5 and not o.prefix_pins.slots_of(o)
-    live = stream([8] * 1600)
-    o.place(live, 2048, True)                            # admission starts the clock
-    o.filling.append(live)
-    clock.now += 120.0
-    assert o.prefix_index.weight(ids) == 0.25            # one half-life of activity
-    turn(o, [9] * 1600)                                  # retires while ``live`` fills: still running
-    clock.now += 10.0
-    assert o.prefix_activity() == 130.0
-    o.filling.remove(live)
-    o.retire_slot(live)                                  # the last live request: frozen
-    clock.now += 1000.0
-    assert o.prefix_activity() == 130.0 and o.prefix_usage()["value_clock_running"] is False
-    assert o.prefix_usage()["value_clock_s"] == 130.0
-    assert first.st is None

@@ -24,7 +24,7 @@ node for the same key (the point kept again, or re-keyed by a host restore) star
 keeps its reuse history. A host-tier entry's value (``weight(ids, host=True)``: Gemma 4 SM70 and DeepSeek-V4.1
 ``HostTier``) uses the same count with its own recency half-life, ``HOST_HALFLIFE``: a host entry costs host RAM, not
 a VRAM slot, so an idle conversation's spilled chain outlasts a burst of agent churn (the reuse count still decays
-with ``halflife``). ``clock`` (the value clock) is injectable; ``wall`` (instrumentation ages) defaults to it.
+with ``halflife``). ``clock`` is injectable for tests.
 
 Instrumentation (/stats ``prefix_cache``): admission lookup time (the index work of one placement: hashing, candidate
 matching, verification) over the last ``SAMPLES`` admissions, and points the VRAM cache evicted by value that a
@@ -106,40 +106,6 @@ def checked_halflife(value) -> float:
     return float(value)
 
 
-class ActivityClock:
-    """The value clock of an engine's prefix cache: seconds of activity, i.e. ``wall`` (monotonic) time that passes
-    while the owner has work, frozen while it is idle. Values matter only when a placement or spill must evict, which
-    only work causes, so an idle period ages nothing: the first burst after a quiet hour does not outrank the
-    conversation the user is about to return to. Under continuous load it is the wall clock.
-
-    The owner marks transitions (``active``: admission, and a retirement leaving no live request) on rank 0's
-    scheduler thread; a read is one tuple load (``/stats`` reads ``record`` from an HTTP thread)."""
-
-    __slots__ = ("_state", "wall")
-
-    def __init__(self, wall=time.monotonic) -> None:
-        self.wall = wall
-        self._state = (0.0, None)      # (activity seconds before the current busy period, its wall start or None)
-
-    def __call__(self) -> float:
-        base, since = self._state
-        return base if since is None else base + max(0.0, self.wall() - since)
-
-    def active(self, busy: bool) -> None:
-        """The owner has work (``busy``) or none: start or stop the clock (no-op without a transition)."""
-        base, since = self._state
-        if busy and since is None:
-            self._state = (base, self.wall())
-        elif not busy and since is not None:
-            self._state = (base + max(0.0, self.wall() - since), None)
-
-    def record(self) -> dict:
-        """/stats fields: activity seconds so far and whether the clock runs."""
-        base, since = self._state
-        now = base if since is None else base + max(0.0, self.wall() - since)
-        return {"value_clock_s": round(now, 1), "value_clock_running": since is not None}
-
-
 class Node:
     __slots__ = ("hits", "last", "refs")
 
@@ -179,10 +145,9 @@ class _Hashed:
 
 
 class PrefixIndex:
-    def __init__(self, *, halflife: float = HALFLIFE, clock=time.monotonic, wall=None) -> None:
+    def __init__(self, *, halflife: float = HALFLIFE, clock=time.monotonic) -> None:
         self.halflife = checked_halflife(halflife)
-        self.clock = clock                             # values: last uses, decay
-        self.wall = clock if wall is None else wall    # instrumentation: eviction ages (/stats seconds)
+        self.clock = clock
         self._keys: dict[int, tuple] = {}             # id(sequence) -> (sequence, key, int32 tokens or None)
         self._verified: dict[tuple, tuple] = {}       # (id(prompt), id(ids)) -> (prompt, ids): verified since the admission began
         self._prompts: OrderedDict = OrderedDict()   # id(prompt) -> _Hashed (a few recent prompts)
@@ -415,7 +380,7 @@ class PrefixIndex:
         if not k:
             return
         held = self._evicted.pop(h, None)
-        self._evicted[h] = (k, self.wall(), n if held is None or held[0] != k else max(n, held[2]))
+        self._evicted[h] = (k, self.clock(), n if held is None or held[0] != k else max(n, held[2]))
         while len(self._evicted) > EVICTED_CAP:
             self._evicted.popitem(last=False)
 
@@ -442,7 +407,7 @@ class PrefixIndex:
         if not self._matched:
             return
         start = time.perf_counter()
-        now = self.wall()
+        now = self.clock()
         longest = 0
         for h, _k, when, n in self._matched:
             if self._evicted.pop(h, None) is None:
