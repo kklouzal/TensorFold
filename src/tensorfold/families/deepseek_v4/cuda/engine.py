@@ -173,11 +173,9 @@ class DS41Engine:
         if not expert_balance_live and expert_balance_state is not None:
             raise ValueError("expert balance history requires live serving")
         if expert_balance_live and expert_balance_state is None:
-            from .weights import checked_etp
-
-            degree = checked_etp(expert_tensor_parallel_size)
+            # Route history is ETP-agnostic; the sidecar keeps each ETP's committed placement inside it.
             model_path = Path(model_dir).resolve(strict=True)
-            name = f"expert-balance-etp{degree}.json"
+            name = "expert-balance.json"
             expert_balance_state = model_path / name if model_path.is_dir() else model_path.with_name(f"{model_path.name}.{name}")
         options = dict(rank=rank, tp=tp, master=master, master_port=master_port, context=context, slots=slots,
                        parallel=parallel, serve=serve, queue_timeout_s=queue_timeout_s,
@@ -344,6 +342,7 @@ class DS41Engine:
             )
         self.expert_observer = None
         self.expert_live = None
+        self._expert_startup_commits = 0
         self._draft_verify = None
         if expert_balance_state is not None:
             key = "deepseek-v41/expert-history-startup-v1"
@@ -356,10 +355,18 @@ class DS41Engine:
                                                  layers=g.layers, experts=g.experts, half_life_routes=expert_balance_half_life,
                                                  current=placement_options.get("expert_placement"))
                     startup.history = history
+                    # Balance from the saved routes before any expert bank loads; an explicit plan is kept as given.
+                    if expert_placement is None:
+                        committed = history.startup_rebalance(minimum_routes=expert_balance_half_life)
+                        if committed is not None:
+                            previous, epoch, changed = committed
+                            self._expert_startup_commits = 1
+                            print(f"[tensorfold] DeepSeek expert startup rebalance from epoch {previous}: "
+                                  f"{changed} layers changed; placement epoch {epoch} committed", flush=True)
                     self.expert_observer = ExpertObserver(device, history, sample_every=expert_balance_sample_every,
                                                           minimum_routes=expert_balance_half_life)
                     startup.observer = self.expert_observer
-                except (OSError, ValueError, RuntimeError) as exc:
+                except (OSError, ValueError, RuntimeError, OverflowError) as exc:
                     from tensorfold.cleanup import rollback
 
                     error = str(exc).encode(errors="replace")[:1024]
@@ -718,7 +725,8 @@ class DS41Engine:
                 self._expert_proposal_lock = Lock()
                 self._expert_proposal = None
                 self._expert_refused = None
-                self._expert_events = {"proposed": 0, "committed": 0, "refused": 0, "superseded": 0}
+                self._expert_events = {"proposed": 0, "committed": 0, "refused": 0, "superseded": 0,
+                                       "startup_committed": self._expert_startup_commits}
                 options["worker_maintenance"] = self._expert_maintenance
                 self.expert_observer.publish_live = self._publish_expert_proposal
             self.scheduler = Scheduler(self.decoder, max_streams=slots, queue_timeout_s=queue_timeout_s, **options)

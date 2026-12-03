@@ -135,8 +135,9 @@ def test_live_open_migrates_v1_loads_and_exposures_without_selecting_old_proposa
     assert (epoch, plan.current) == (0, ((0, 1, 2, 3),))
     assert advisory.read_bytes() == prior_advisory
     saved = json.loads(path.read_bytes())
-    assert saved == {**before, "version": 3, "epoch": 0, "placement": [[0, 1, 2, 3]],
-                     "basis": [[0], [0]], "committed_at": None}
+    expected = {key: value for key, value in before.items() if key != "etp"}
+    assert saved == {**expected, "version": 4, "placements": {"4": {
+        "epoch": 0, "placement": [[0, 1, 2, 3]], "basis": [[0], [0]], "committed_at": None}}}
     live.close()
 
 
@@ -168,7 +169,7 @@ def test_live_commit_is_epoch_bound_and_resumes_exact_placement(tmp_path):
     # New routes after a commit must also wait out the rebalance interval.
     crowded = tuple(4 if expert in proposal.proposed[0][:2] else 0 for expert in range(4))
     live.record(((crowded,), (crowded,)))
-    committed_at = json.loads(path.read_bytes())["committed_at"]
+    committed_at = json.loads(path.read_bytes())["placements"]["4"]["committed_at"]
     interval = expert_balance_state.MIN_REBALANCE_INTERVAL_S
     assert live.live_recommendation(minimum_routes=4, now=committed_at + interval - 1) is None
     assert live.live_recommendation(minimum_routes=4, now=committed_at + interval) is not None
@@ -196,10 +197,12 @@ def test_saved_epoch_beyond_the_int64_wire_is_refused_and_the_last_one_does_not_
     assert live.commit_live_placement(proposal, expected_epoch=epoch) == 1
     live.close()
     saved = json.loads(path.read_bytes())
-    path.write_text(json.dumps({**saved, "epoch": 1 << 63}))
+    saved["placements"]["4"]["epoch"] = 1 << 63
+    path.write_text(json.dumps(saved))
     with pytest.raises(ValueError, match="invalid committed expert placement epoch"):
         state(path, current=proposal.proposed)
-    path.write_text(json.dumps({**saved, "epoch": (1 << 63) - 1}))
+    saved["placements"]["4"]["epoch"] = (1 << 63) - 1
+    path.write_text(json.dumps(saved))
     last = state(path, current=proposal.proposed)
     assert last.placement_snapshot()[0] == (1 << 63) - 1
     back = plan_expert_transfers(proposal.proposed, proposal.current, etp=4)

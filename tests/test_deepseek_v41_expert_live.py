@@ -148,14 +148,14 @@ def test_live_placement_poisons_the_cohort_after_a_partial_apply():
 
 
 @pytest.mark.parametrize("degree", (None, 1, 2, 4))
-def test_live_placement_uses_degree_specific_model_sidecar(tmp_path, monkeypatch, degree):
+def test_live_placement_uses_one_model_sidecar_for_every_degree(tmp_path, monkeypatch, degree):
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
 
     options = []
     monkeypatch.setattr(DS41Engine, "_initialize", lambda self, model_dir, **kw: options.append(kw))
 
     DS41Engine(tmp_path, rank=0, tp=8, serve=True, expert_tensor_parallel_size=degree)
-    assert options[0]["expert_balance_state"] == tmp_path / f"expert-balance-etp{degree or 4}.json"
+    assert options[0]["expert_balance_state"] == tmp_path / "expert-balance.json"
     assert options[0]["expert_balance_live"] is True
 
     explicit = tmp_path / "store" / "explicit.json"

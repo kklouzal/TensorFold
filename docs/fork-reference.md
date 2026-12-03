@@ -1612,7 +1612,9 @@ performance qualification is pending. [Expert placement recipe](recipes/deepseek
 Live expert balancing is the DeepSeek TP8 serving default in this
 development branch. It applies eligible placements at an in-service
 maintenance boundary, at most hourly, with decode weighted three times prefill
-and route counts that persist across restarts; `/stats` reports its imbalance
+and route counts that persist across restarts and are shared by every ETP
+degree. Startup applies a placement planned from the saved routes before the
+expert weights load; `/stats` reports its imbalance
 and progress. `--no-expert-balance` disables it. The `dcce7d0c`
 ETP4 transition passed with the generic 2,048 MiB allowance. [Live placement settings](recipes/deepseek-v41-v100.md#routed-expert-placement)
 
