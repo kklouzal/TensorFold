@@ -499,3 +499,23 @@ class ExpertBalanceState:
             self._placement_poisoned = True
             raise
         return next_epoch
+
+
+def open_startup_history(path, *, checkpoint, etp, layers, experts, half_life_routes, explicit=None):
+    """Open one ETP's history before its expert banks load and rebalance it from the saved routes.
+
+    The startup plan needs one half-life of routes in the least observed layer.
+    An explicit placement must match this ETP's committed one and is kept as
+    given. Returns the open history and `startup_rebalance`'s result.
+    """
+    history = ExpertBalanceState(path, checkpoint=checkpoint, etp=etp, layers=layers, experts=experts,
+                                 half_life_routes=half_life_routes, current=explicit)
+    try:
+        committed = None if explicit is not None else history.startup_rebalance(minimum_routes=half_life_routes)
+    except BaseException as error:
+        try:
+            history.close()
+        except OSError as cleanup:
+            raise error from cleanup
+        raise
+    return history, committed

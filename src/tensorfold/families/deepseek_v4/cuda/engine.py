@@ -347,22 +347,20 @@ class DS41Engine:
         if expert_balance_state is not None:
             key = "deepseek-v41/expert-history-startup-v1"
             if rank == 0:
-                from .expert_balance_state import ExpertBalanceState
+                from .expert_balance_state import open_startup_history
                 from .expert_observer import ExpertObserver
 
                 try:
-                    history = ExpertBalanceState(Path(expert_balance_state), checkpoint=checkpoint, etp=etp,
-                                                 layers=g.layers, experts=g.experts, half_life_routes=expert_balance_half_life,
-                                                 current=placement_options.get("expert_placement"))
-                    startup.history = history
                     # Balance from the saved routes before any expert bank loads; an explicit plan is kept as given.
-                    if expert_placement is None:
-                        committed = history.startup_rebalance(minimum_routes=expert_balance_half_life)
-                        if committed is not None:
-                            previous, epoch, changed = committed
-                            self._expert_startup_commits = 1
-                            print(f"[tensorfold] DeepSeek expert startup rebalance from epoch {previous}: "
-                                  f"{changed} layers changed; placement epoch {epoch} committed", flush=True)
+                    history, committed = open_startup_history(
+                        Path(expert_balance_state), checkpoint=checkpoint, etp=etp, layers=g.layers, experts=g.experts,
+                        half_life_routes=expert_balance_half_life, explicit=placement_options.get("expert_placement"))
+                    startup.history = history
+                    if committed is not None:
+                        previous, epoch, changed = committed
+                        self._expert_startup_commits = 1
+                        print(f"[tensorfold] DeepSeek expert startup rebalance from epoch {previous}: "
+                              f"{changed} layers changed; placement epoch {epoch} committed", flush=True)
                     self.expert_observer = ExpertObserver(device, history, sample_every=expert_balance_sample_every,
                                                           minimum_routes=expert_balance_half_life)
                     startup.observer = self.expert_observer

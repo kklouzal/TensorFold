@@ -6,7 +6,7 @@ from threading import Event
 import pytest
 
 from tensorfold.families.deepseek_v4.cuda import expert_balance_state
-from tensorfold.families.deepseek_v4.cuda.expert_balance_state import ExpertBalanceState
+from tensorfold.families.deepseek_v4.cuda.expert_balance_state import ExpertBalanceState, open_startup_history
 from tensorfold.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
 
 
@@ -238,3 +238,205 @@ def test_failed_live_commit_prevents_any_further_publication(tmp_path, monkeypat
     resumed = state(path)
     assert resumed.placement_snapshot() == ((1, proposed) if after_replace else (0, start))
     resumed.close()
+
+
+def legacy_v3(*, etp=4, epoch=3, placement=((0, 2, 1, 3),), exposures=((8,), (6,)), basis=((4,), (2,)),
+              committed_at=1796261951.3339124, loads=(((0.25, 0.25, 0.25, 0.25),), ((0.5, 0.5, 0.0, 0.0),))):
+    return {"version": 3, "checkpoint": "fixture", "etp": etp, "layers": 1, "experts": 4, "half_life_routes": 4,
+            "loads": loads, "exposures": exposures, "epoch": epoch, "placement": placement, "basis": basis,
+            "committed_at": committed_at}
+
+
+def as_json(value):
+    return json.loads(json.dumps(value))
+
+
+def entry(data):
+    return {key: data[key] for key in ("epoch", "placement", "basis", "committed_at")}
+
+
+def test_v3_file_migrates_in_place_with_exact_history_and_placement(tmp_path):
+    path = tmp_path / "expert-balance-etp4.json"
+    before = as_json(legacy_v3())
+    path.write_text(json.dumps(before))
+    history = state(path, current=((0, 2, 1, 3),))
+    try:
+        assert history.placement_snapshot() == (3, ((0, 2, 1, 3),))
+        assert history.snapshot() == ((((0.25, 0.25, 0.25, 0.25),), ((0.5, 0.5, 0.0, 0.0),)), ((8,), (6,)))
+        assert history.report(minimum_routes=4)["routes_since_commit"] == 8
+    finally:
+        history.close()
+    saved = json.loads(path.read_bytes())
+    assert saved == {"version": 4, "checkpoint": "fixture", "layers": 1, "experts": 4, "half_life_routes": 4,
+                     "loads": before["loads"], "exposures": before["exposures"], "placements": {"4": entry(before)}}
+
+
+def test_missing_history_imports_legacy_siblings_and_leaves_them_unchanged(tmp_path):
+    etp4 = as_json(legacy_v3())
+    etp2 = as_json(legacy_v3(etp=2, epoch=5, placement=((2, 1, 0, 3),), exposures=((2,), (1,)), basis=((1,), (1,)),
+                             committed_at=1.5, loads=(((0.5, 0.5, 0.0, 0.0),), ((1.0, 0.0, 0.0, 0.0),))))
+    (tmp_path / "expert-balance-etp4.json").write_text(json.dumps(etp4))
+    (tmp_path / "expert-balance-etp2.json").write_text(json.dumps(etp2))
+    originals = {name: (tmp_path / name).read_bytes() for name in ("expert-balance-etp4.json", "expert-balance-etp2.json")}
+    path = tmp_path / "expert-balance.json"
+    held = state(tmp_path / "expert-balance-etp2.json", etp=2, current=((2, 1, 0, 3),))
+    try:
+        # A running writer of a legacy sibling refuses the import.
+        with pytest.raises(RuntimeError, match="already has a writer"):
+            state(path)
+        assert not path.exists()
+    finally:
+        held.close()
+    (tmp_path / "expert-balance-etp2.json").write_bytes(originals["expert-balance-etp2.json"])
+    history = state(path, etp=2)
+    try:
+        assert history.placement_snapshot() == (5, ((2, 1, 0, 3),))
+        # The most observed sibling supplies the shared routes; the other's gate restarts at the import.
+        assert history.snapshot()[1] == ((8,), (6,))
+        assert history.report(minimum_routes=4)["routes_since_commit"] == 0
+    finally:
+        history.close()
+    saved = json.loads(path.read_bytes())
+    assert saved["loads"] == etp4["loads"] and saved["exposures"] == etp4["exposures"]
+    assert saved["placements"] == {"2": {**entry(etp2), "basis": etp4["exposures"]}, "4": entry(etp4)}
+    assert {name: (tmp_path / name).read_bytes() for name in originals} == originals
+    # The ETP-agnostic file now exists, so the siblings are not read again.
+    (tmp_path / "expert-balance-etp4.json").write_text("not valid state")
+    again = state(path)
+    assert again.placement_snapshot() == (3, ((0, 2, 1, 3),))
+    again.close()
+
+
+def test_legacy_sibling_of_another_etp_or_identity_is_refused(tmp_path):
+    (tmp_path / "expert-balance-etp2.json").write_text(json.dumps(legacy_v3(etp=4)))
+    with pytest.raises(ValueError, match="another ETP degree"):
+        state(tmp_path / "expert-balance.json")
+    (tmp_path / "expert-balance-etp2.json").write_text(json.dumps(legacy_v3(etp=2)))
+    with pytest.raises(ValueError, match="another checkpoint"):
+        state(tmp_path / "expert-balance.json", checkpoint="other")
+    assert not (tmp_path / "expert-balance.json").exists()
+
+
+def test_etp_switch_keeps_routes_and_separate_placements(tmp_path):
+    path = tmp_path / "expert-balance.json"
+    identity = (tuple(range(8)),)
+
+    def wide(etp, current=None):
+        return ExpertBalanceState(path, checkpoint="fixture", etp=etp, layers=1, experts=8, half_life_routes=4,
+                                  current=current)
+
+    crowded = ((4, 4, 4, 4, 0, 0, 0, 0),)
+    four = wide(4)
+    assert four.record((crowded, crowded))
+    epoch, plan = four.live_recommendation(minimum_routes=4)
+    assert four.commit_live_placement(plan, expected_epoch=epoch) == 1
+    four.flush()
+    routes = four.snapshot()
+    four.close()
+
+    two = wide(2)
+    assert two.snapshot() == routes
+    # A new ETP starts from the identity at epoch 0 and counts every saved route.
+    assert two.placement_snapshot() == (0, identity)
+    assert two.report(minimum_routes=4)["routes_since_commit"] == 32
+    assert two.startup_rebalance(minimum_routes=4) == (0, 1, 1)
+    two_placement = two.placement_snapshot()[1]
+    assert two_placement not in (identity, plan.proposed)
+    assert two.record((crowded, crowded))
+    two.flush()
+    routes = two.snapshot()
+    two.close()
+
+    again = wide(4, current=plan.proposed)
+    try:
+        assert again.placement_snapshot() == (1, plan.proposed)
+        assert again.snapshot() == routes
+    finally:
+        again.close()
+    saved = json.loads(path.read_bytes())
+    assert sorted(saved["placements"]) == ["2", "4"]
+    assert as_json(two_placement) == saved["placements"]["2"]["placement"]
+    with pytest.raises(ValueError, match="conflicts with the committed epoch"):
+        wide(2, current=identity)
+
+
+def test_startup_rebalance_needs_routes_and_gain_and_resets_the_live_gate(tmp_path):
+    path = tmp_path / "history.json"
+    history = state(path)
+    history.record((((2, 2, 0, 0),), ((0, 0, 0, 0),)))
+    history.flush()
+    before = path.read_bytes()
+    # Below one half-life in the least observed layer: nothing changes.
+    assert history.startup_rebalance(minimum_routes=5) is None
+    assert history.placement_snapshot() == (0, ((0, 1, 2, 3),))
+    history.close()
+    assert path.read_bytes() == before
+
+    history = state(path)
+    previous, epoch, changed = history.startup_rebalance(minimum_routes=4)
+    assert (previous, epoch, changed) == (0, 1, 1)
+    _, placement = history.placement_snapshot()
+    assert placement != ((0, 1, 2, 3),) and {placement[0][0], placement[0][1]} != {0, 1}
+    saved = json.loads(path.read_bytes())["placements"]["4"]
+    assert saved["epoch"] == 1 and saved["basis"] == [[4], [0]] and saved["committed_at"] is not None
+    # Startup bypasses the live gate but restarts it.
+    assert history.report(minimum_routes=4)["routes_since_commit"] == 0
+    assert history.record((((2, 2, 0, 0),), ((2, 2, 0, 0),)))
+    assert history.live_recommendation(minimum_routes=4) is None
+    # A balanced placement is not moved again.
+    assert history.startup_rebalance(minimum_routes=4) is None
+    history.close()
+    resumed = state(path, current=placement)
+    assert resumed.placement_snapshot() == (1, placement)
+    resumed.close()
+
+
+def test_startup_rebalance_keeps_moves_below_min_gain(tmp_path):
+    path = tmp_path / "history.json"
+    history = ExpertBalanceState(path, checkpoint="fixture", etp=4, layers=1, experts=4, half_life_routes=1 << 20)
+    # 101 + 100 against 100 + 99 routes: the busiest group is 0.5% above the mean.
+    history.record((((101, 100, 100, 99),), ((101, 100, 100, 99),)))
+    assert history.startup_rebalance(minimum_routes=800) is None
+    assert history.placement_snapshot() == (0, ((0, 1, 2, 3),))
+    history.close()
+
+
+def test_open_startup_history_rebalances_unless_the_placement_is_explicit(tmp_path):
+    path = tmp_path / "history.json"
+    seed = state(path)
+    seed.record((((4, 4, 0, 0),), ((4, 4, 0, 0),)))
+    seed.flush()
+    seed.close()
+    options = {"checkpoint": "fixture", "etp": 4, "layers": 1, "experts": 4, "half_life_routes": 4}
+    history, committed = open_startup_history(path, explicit=((0, 1, 2, 3),), **options)
+    assert committed is None and history.placement_snapshot() == (0, ((0, 1, 2, 3),))
+    history.close()
+    history, committed = open_startup_history(path, **options)
+    assert committed[:2] == (0, 1) and history.placement_snapshot()[0] == 1
+    history.close()
+    with pytest.raises(ValueError, match="conflicts with the committed epoch"):
+        open_startup_history(path, explicit=((0, 1, 2, 3),), **options)
+
+
+@pytest.mark.parametrize("change", [
+    {"half_life_routes": 8}, {"layers": 2}, {"checkpoint": "other"}, {"etp": 4},
+    {"placements": {"8": None}}, {"version": 5},
+])
+def test_v4_history_refuses_another_identity_or_layout(tmp_path, change):
+    path = tmp_path / "history.json"
+    state(path).close()
+    saved = json.loads(path.read_bytes())
+    path.write_text(json.dumps({**saved, **change}))
+    with pytest.raises(ValueError):
+        state(path)
+
+
+def test_v4_entry_basis_and_placement_are_validated(tmp_path):
+    path = tmp_path / "history.json"
+    state(path).close()
+    saved = json.loads(path.read_bytes())
+    for bad, message in (({"basis": [[1], [0]]}, "basis exceeds"), ({"placement": [[0, 0, 1, 2]]}, "every expert"),
+                         ({"extra": 1}, "entry")):
+        path.write_text(json.dumps({**saved, "placements": {"2": {**saved["placements"]["4"], **bad}}}))
+        with pytest.raises(ValueError, match=message):
+            state(path)
