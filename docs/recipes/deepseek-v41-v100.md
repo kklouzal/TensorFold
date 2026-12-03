@@ -105,6 +105,57 @@ Every fixed FastRUA depth had lower aggregate decode point estimates than both
 controls in all 12 cells. The screening yielded no change to production and
 does not qualify the fixed depths for release.
 
+## FastRUA drafter on this stack (2026-12-03)
+
+FastRUA (`skx618/DeepSeek-V4.1-Flash-FastRUA` @c426cc3e) changes only the
+`mtp.*` draft weights. It retrains every class except the gate biases and the
+unused confidence head, including all routed experts. Under SGLang its card
+reports about 5–8% longer accepted blocks than the stock 1017 draft. On this
+stack it is clearly worse.
+
+Production setup: W4, TP8, bypass width 4, RotorQuant Q4. The adaptive depth
+is width 1 → D5 and width 2 → D4. Prompts are the canonical cold 8K, measured
+at C1 and C2 with five repeats each. The accepted counts for a given arithmetic
+are deterministic: a repeated control reproduced them exactly.
+
+| Drafter (ETP4) | C1 decode greedy / sampled t/s | Tokens per round greedy / sampled | Mean proposals kept (width 1) |
+| --- | ---: | ---: | ---: |
+| Avifenesh FT (production) | 100.8 / 111.6 | 3.00 / 3.16 | 2.12 |
+| Stock 1017 draft | 102.5 / 112.5 | 3.04 / 3.14 | 2.10 |
+| FastRUA | 94.9 / 91.4 | 2.64 / 2.59 | 1.63 |
+
+- **Thinking mode:** thinking-mode prompts did not narrow the gap. Mean
+  proposals kept was 1.35 for FastRUA, 1.86 for Avifenesh and 1.87 for stock.
+- **Lower ETP:** the C1 loss persists at 12–16% at ETP2 and ETP1. FastRUA kept
+  1.60 and 1.57 proposals per round, against 2.08 and 2.02 for Avifenesh.
+- **12-cell matrix:** the full production matrix at ETP4 measured −4.4%
+  geometric-mean aggregate decode (95% interval −7.2% to −1.5%). Sampled C1 was
+  −20% and C2 −14%. C4–C16 decode without drafts and were within 0.7%. Prefill
+  and the fitted KV pool were unchanged.
+- **Perplexity:** teacher-forced perplexity is independent of the drafter,
+  because the scorer forces ordinary rows.
+
+Excluded causes:
+
+- **Convention:** SGLang's DSPARK path, SpecForge's V4.1 trainer and the
+  official reference all match this engine on taps, query block, positions,
+  window, mHC, Markov and head.
+- **Draft FP8 QDQ:** the window and attention-output QDQ group made no
+  difference. Group 128 (default), group 32 (the reference's `act_quant` block)
+  and no QDQ (FastRUA's BF16 training path) left both drafters' acceptance
+  within 1%.
+- **Task-vector merges:** merges of the form
+  `official + a(FastRUA − official) + b(Avifenesh − official)` lose acceptance
+  monotonically in `a`: 2.10 at a = 0, 1.83 at a = 0.5 and 1.64 at a = 1. The
+  Avifenesh delta is neutral.
+
+The fine-tune does not transfer to this quantized target and workload. It was
+trained on computer-use agent traces with full-precision target features. A
+proposal-count change cannot recover the loss: FastRUA's deficit is largest at
+the deepest positions, where P(≥5 kept) is 0.08 against stock's 0.16.
+Avifenesh stays in production. Retraining FastRUA on this target's features was
+not pursued.
+
 ## The model
 
 - Backbone: GSQ-RCO IQ2_XXS GGUF (four shards, routed experts IQ2_XXS / IQ2_XS / IQ1_M, dense Q8_0 / Q5_K).

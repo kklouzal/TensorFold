@@ -175,9 +175,8 @@ class DSparkHead:
     def context_kv(self, states, positions):
         """Per stage FP16 [T, 512] window rows for context states at positions."""
         from .kernels import quant_rope as qr
-        return [stage0.qdq_group(qr.apply_rope(self._norm1(self._linear(states, s.wkv), s.kv_norm), positions,
-                                               self.rope), lambda x, g: qr.attention_qdq(x, group=g))
-                for s in self.w.stages]
+        return [qr.attention_qdq(qr.apply_rope(self._norm1(self._linear(states, s.wkv), s.kv_norm), positions,
+                                               self.rope), group=128) for s in self.w.stages]
 
     def insert_context(self, slots, taps, positions, *, padding=None):
         """Store context rows: slots int64 [T] (one slot per row), FP16 taps [T, 15360], positions int64 [T].
@@ -258,8 +257,8 @@ class DSparkHead:
         heads = s.sink.shape[0]
         qrow = self._norm(self._linear(x, s.wq_a), s.q_norm)
         q = qr.apply_rope(self._linear(qrow, s.wq_b).view(n, heads, 512).contiguous(), positions, self.rope)
-        kv = stage0.qdq_group(qr.apply_rope(self._norm(self._linear(x, s.wkv), s.kv_norm), positions, self.rope),
-                              lambda x, g: qr.attention_qdq(x, group=g))
+        kv = qr.attention_qdq(qr.apply_rope(self._norm(self._linear(x, s.wkv), s.kv_norm), positions, self.rope),
+                              group=128)
         b = slots.shape[0]
         at, live = self._window(slots, anchor_pos)                                        # [B, 128]
         window = self.ring[slots[:, None], s.index, at % RING]                            # [B, 128, 512]
@@ -274,8 +273,7 @@ class DSparkHead:
         out = torch.empty_like(q)
         _attend_fused(q, keys.contiguous(), unused, 512 ** -0.5, s.sink, out, scores)
         out = qr.apply_rope(out, positions, self.rope, inverse=True)
-        out = stage0.qdq_group(out.reshape(n, s.wo_a.shape[0], -1).contiguous(),
-                               lambda x, g: qr.attention_qdq(x, group=g))
+        out = qr.attention_qdq(out.reshape(n, s.wo_a.shape[0], -1).contiguous(), group=128)
         projected = torch.bmm(out.transpose(0, 1), s.wo_a.transpose(1, 2)).transpose(0, 1).reshape(n, -1)
         return self.comm.sum(self._linear(projected, s.wo_b))
 

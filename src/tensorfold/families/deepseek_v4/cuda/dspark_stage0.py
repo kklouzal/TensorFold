@@ -7,8 +7,6 @@ The head owns the tensor-parallel reduction and the native MoE.
 
 from __future__ import annotations
 
-import os
-
 import torch
 
 EPS = 1e-20
@@ -40,27 +38,8 @@ def _rope(x, cos, sin):
     return out
 
 
-def _experiment_qdq_group():
-    """Draft window/attention-output FP8 QDQ group: 128 (1Cat port, default), 32 (the official reference's
-    act_quant block) or 0 (no QDQ, FastRUA's BF16 training path). Diagnostic only."""
-    value = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_DRAFT_QDQ_GROUP", "128")
-    if value not in ("128", "32", "0"):
-        raise ValueError("TENSORFOLD_DS41_EXPERIMENT_DRAFT_QDQ_GROUP must be 128, 32 or 0")
-    return int(value)
-
-
-QDQ_GROUP = _experiment_qdq_group()
-
-
-def qdq_group(x, qdq):
-    """The configured draft QDQ: ``qdq(x, group)`` or x unchanged when disabled."""
-    return x if QDQ_GROUP == 0 else qdq(x, QDQ_GROUP)
-
-
 def _qdq(x):
-    if QDQ_GROUP == 0:
-        return x
-    values = x.float().view(*x.shape[:-1], -1, QDQ_GROUP)
+    values = x.float().view(*x.shape[:-1], -1, 128)
     amax = values.abs().amax(-1, keepdim=True).clamp_min(1e-4)
     mantissa, exponent = torch.frexp(amax / 448.0)
     scale = torch.ldexp(torch.ones_like(mantissa), torch.where(mantissa == 0.5, exponent - 1, exponent))
