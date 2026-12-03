@@ -79,6 +79,43 @@ Eviction:
 The values replace GreedyDual-Size clock values (`used`, `clock`, `_worth`), DeepSeek's `prefix_protected` (forked
 snapshot ids and each chain's latest turn) and `shared`. The clock is injectable (`PrefixIndex(clock=...)`) for tests.
 
+### Recency factor: hyperbolic candidate, not adopted (2026-12-03)
+
+Production (DeepSeek-V4.1 TP8, agent load) loses an idle long conversation's chain after ~10-15 min: an exponential
+recency factor lets a chain L times longer outlast a short one by only log2(L) half-lives. The candidate replaced
+0.5^(age / halflife) in the value with 1 / (1 + age / halflife) (same half-life, long tail; the reuse count's decay
+unchanged). `tools/prefix_retention_sim.py` replays deterministic traces through the real DeepSeek owner
+(`PrefixOwner`, `prefixes`, `prefix_index`, `prefix_pins`, the DS41 `HostTier` over a lazily grown `HostArena`) with a
+recording engine stand-in at production sizes (16 streams, 16 keep slots, 96 points, 7.32M-token pool, 850 B/token,
+~5.2 MiB snapshots, 32K max_tokens) and a simulated clock; its docstring defines the workloads: (a) 12 agent loops
+(25K-token prompts +0.5-2K/turn, sub-agents, new sessions) around one 644K-token conversation idle 0-60 min,
+(b) the agent churn alone, (c) 8 agent loops and 10 human-paced conversations (5K-700K tokens, log-normal idle,
+3 min median). Metric: re-prefilled tokens (tokens an earlier request computed that a request did not resume).
+Seeds 1-3, host tier 2 and 12 GiB/rank. Results (means of the three seeds; per-seed values in the evidence files):
+
+| Host/rank | Policy | (a) 644K chain kept for | (a) chain lost on return, seeds of 3, idle 15 / 20 / 30 min | (b) re-prefilled per hour | (c) re-prefilled per 2 h |
+|---|---|---|---|---|---|
+| 2 GiB | exponential 120 s (serving default) | 705-715 s | 3 / 3 / 3 | 87K | 4.39M |
+| 2 GiB | hyperbolic 120 s | 985-1305 s | 0 / 2 / 3 | 471K | 2.29M |
+| 2 GiB | exponential 1800 s, pins 3600 s | 545-1175 s | 1 / 3 / 3 | 1.04M | 8.02M |
+| 12 GiB | exponential 120 s | 895-1045 s | 1 / 3 / 3 | 13K | 2.52M |
+| 12 GiB | hyperbolic 120 s | 1255-2225 s | 0 / 0 / 1 | 235K | 1.12M |
+| 12 GiB | exponential 1800 s, pins 3600 s | 1165-2265 s | 0 / 1 / 1 | 780K | 3.45M |
+
+Hyperbolic recency keeps the long chain about 1.5-2x longer and halves (c)'s re-prefill, but it regresses pure agent
+churn (b) 5-18x (agent hit rate 0.992-0.999 against 0.998-1.0), and past its longer survival (a) costs the agents
+more while the chain is lost anyway. By the adoption rule (no regression of (b)) it was not adopted; the serving
+formula is unchanged. Attribution: hyperbolic in VRAM values only regresses (b) to 365K, in host entries only to
+178K. Diagnostic (workload b, seed 1): 25 of 101 new agent sessions went cold under hyperbolic recency (1 under
+exponential) although a kept point held their shared 12K-token preamble: all 32 slots held kept chains, so the fork
+had no free slot, resuming in place would discard more than going cold, and the cold placement then evicted an idle
+chain anyway. Long-tailed values keep idle chains holding slots; a fork that takes the cold path's victim slot would
+remove that loss (a separate candidate, not implemented). The deployment workaround (1800 s half-life, 3600 s pins)
+is worse than the default on every workload here. Simulation limits: synthetic traces, fixed service-time model
+(3,000 prefill tok/s, 40 decode tok/s per stream), no prefill serialization; small numeric differences change
+individual runs (an earlier run differing only in the floating-point rounding of the hyperbolic factor had (c)
+seed 2 at 2 GiB as a loss, 2.86M against 2.42M, where this run has a gain), so per-seed values matter more than any one mean.
+
 ## Session pins (`prefix_pins.Pins`)
 
 Gemma 4 and DeepSeek-V4.1 `--tp 8` (Flash Next creates no pins; its `/stats` reports zeros). When a request
