@@ -559,7 +559,7 @@ class HostTier(_gemma_host.HostTier):
         above = tuple(k[0] for k in self.owner.kept
                       if k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top))
         self._whole = not above
-        self._incoming = len(top) * self.owner.prefix_index.weight(top)      # the new entry's ``_value``
+        self._incoming = len(top) * self.owner.prefix_index.weight(top, host=True)   # the new entry's ``_value``
         last = self.entries[-1] if self.entries else None
         try:
             super().spill(points, principal)

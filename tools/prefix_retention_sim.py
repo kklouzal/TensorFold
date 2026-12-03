@@ -10,14 +10,15 @@ copies), the KV ledger, snapshot sizes and host extent bytes use production's pe
 
 Policies (the value recency factor in VRAM values (``prefixes``) and in host-entry values (``HostTier._value`` and a
 spill's own value); the reuse count's decay is the VRAM factor's exponential in all):
-  exp120     0.5^(age/120 s) in both, pins 30 s   (``PrefixIndex.weight``, the serving defaults)
+  exp120     0.5^(age/120 s) in both, pins 30 s   (the serving defaults before 2026-12-03)
   hyp120     1/(1 + age/120 s) in both, pins 30 s (it also halves at one half-life, with a long tail)
   exp1800    0.5^(age/1800 s) in both, pins 3600 s (a deployment workaround: --prefix-value-halflife 1800
              --prefix-pin-ttl 3600)
   hypvram    hyp120 in VRAM, exp120 for host entries
   hyphost    exp120 in VRAM, hyp120 for host entries
   host600    exp120 in VRAM, 0.5^(age/600 s) for host entries
-  host1800   exp120 in VRAM, 0.5^(age/1800 s) for host entries
+  host1800   exp120 in VRAM, 0.5^(age/1800 s) for host entries (``HOST_HALFLIFE``: ``PrefixIndex.weight`` with
+             ``host=True``, the serving defaults)
 A ``-nofork`` suffix runs a policy without ``prefixes._fork_into_victim`` (a point to fork with no free slot goes
 cold, as before 2026-12-03).
 
@@ -132,39 +133,22 @@ class Engine:
 
 def owner(policy, host_bytes, clock):
     from tensorfold.families.deepseek_v4.cuda import prefix
-    from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+    from tensorfold.families.qwen4_exp.cuda.prefix_index import HOST_HALFLIFE, PrefixIndex
 
     in_vram, in_host, pin_ttl = POLICIES[policy.removesuffix("-nofork")]
     halflife = in_vram[1]
 
     class Index(PrefixIndex):
-        host = False                          # inside a host-tier value (``Tier``)
-
-        def weight(self, ids):
-            kind, h = in_host if self.host else in_vram
-            if kind == "exp" and h == self.halflife:
-                return super().weight(ids)
+        def weight(self, ids, *, host=False):
+            kind, h = in_host if host else in_vram
+            if kind == "exp" and h == (HOST_HALFLIFE if host else self.halflife):
+                return super().weight(ids, host=host)
             node = self.nodes.get(self.key(ids))
             if node is None:
                 return 0.0
             age = max(0.0, self.clock() - node.last)
             recency = 0.5 ** (age / h) if kind == "exp" else 1.0 / (1.0 + age / h)
             return (1.0 + node.hits if node.hits else 0.5) * recency
-
-    class Tier(prefix.HostTier):
-        def _value(self, entry):
-            return self._as_host(super()._value, entry)
-
-        def spill(self, points, principal):
-            return self._as_host(super().spill, points, principal)
-
-        def _as_host(self, fn, *args):
-            index = self.owner.prefix_index
-            outer, index.host = index.host, True
-            try:
-                return fn(*args)
-            finally:
-                index.host = outer
 
     class Owner(prefix.PrefixOwner):
         broken = None
@@ -173,8 +157,6 @@ def owner(policy, host_bytes, clock):
     o.e, o.streams, o.filling = Engine(halflife, pin_ttl, host_bytes), {}, []
     o._init_prefix(o.e, None)
     o.prefix_index = Index(halflife=halflife, clock=clock)
-    if o.host_tier is not None:
-        o.host_tier = Tier(o, host_bytes)
     o.prefix_pins.clock = clock
     return o
 

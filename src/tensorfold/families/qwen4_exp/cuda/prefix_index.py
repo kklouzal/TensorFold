@@ -21,7 +21,10 @@ never reused counts its tokens at half weight (a value prior), so one-shot check
 end) rank below proven shared prefixes of similar size. A reused node forgotten because no kept point or host entry holds
 its key any more (an eviction, a host drop) leaves its (hits, last use) in a bounded LRU (``HISTORY_CAP`` keys); a later
 node for the same key (the point kept again, or re-keyed by a host restore) starts from it, decayed by its age, instead of fresh: a shared preamble evicted by churn
-keeps its reuse history. ``clock`` is injectable for tests.
+keeps its reuse history. A host-tier entry's value (``weight(ids, host=True)``: Gemma 4 SM70 and DeepSeek-V4.1
+``HostTier``) uses the same count with its own recency half-life, ``HOST_HALFLIFE``: a host entry costs host RAM, not
+a VRAM slot, so an idle conversation's spilled chain outlasts a burst of agent churn (the reuse count still decays
+with ``halflife``). ``clock`` is injectable for tests.
 
 Instrumentation (/stats ``prefix_cache``): admission lookup time (the index work of one placement: hashing, candidate
 matching, verification) over the last ``SAMPLES`` admissions, and points the VRAM cache evicted by value that a
@@ -41,6 +44,7 @@ import numpy as np
 
 BLOCK = 64                  # tokens per hashed block
 HALFLIFE = 120.0            # seconds: default value half-life (--prefix-value-halflife)
+HOST_HALFLIFE = 1800.0      # seconds: host-tier entries' recency half-life (fixed)
 REUSE_WINDOW = 60.0         # seconds: an evicted point a prompt extends within this counts as evicted-then-reused
 EVICTED_CAP = 4096          # evicted point hashes remembered (the most recent evictions, at any age)
 AGE_BANDS = ((60.0, "le_1m"), (600.0, "le_10m"), (3600.0, "le_1h"), (float("inf"), "gt_1h"))   # evicted_extended
@@ -312,8 +316,8 @@ class PrefixIndex:
         self._pending = 0.0
 
     # ------------------------------------------------------------------------------------------ values
-    def _decay(self, age: float) -> float:
-        return 0.5 ** (max(0.0, age) / self.halflife)
+    def _decay(self, age: float, halflife: float | None = None) -> float:
+        return 0.5 ** (max(0.0, age) / (self.halflife if halflife is None else halflife))
 
     def node(self, ids) -> Node:
         key = self.key(ids)
@@ -359,12 +363,13 @@ class PrefixIndex:
         node = self.nodes.get(self.key(ids))
         return 0 if node is None else node.refs
 
-    def weight(self, ids) -> float:
-        """(0.5 if never reused else 1 + hits) x decay(now - last use): a point's value per token it saves."""
+    def weight(self, ids, *, host: bool = False) -> float:
+        """(0.5 if never reused else 1 + hits) x decay(now - last use): a point's value per token it saves. ``host``:
+        a host-tier entry's, its recency decaying with ``HOST_HALFLIFE`` (the module docstring)."""
         node = self.nodes.get(self.key(ids))
         if node is None:
             return 0.0
-        d = self._decay(self.clock() - node.last)
+        d = self._decay(self.clock() - node.last, HOST_HALFLIFE if host else None)
         return (1.0 + node.hits if node.hits else 0.5) * d
 
     # ------------------------------------------------------------------------------------------ instrumentation

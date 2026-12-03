@@ -242,6 +242,24 @@ def test_value_weight_decays_by_the_half_life_and_hits_go_through_prefixes():
     assert index.refs(turn) == 1 and index.refs(root) == 0
 
 
+def test_host_entries_decay_with_the_host_half_life_and_vram_points_with_theirs():
+    clock = Clock()
+    index = PrefixIndex(clock=clock)                          # VRAM: the default 120 s
+    ids = list(range(200))
+    index.kept(ids)
+    index.hit(ids)                                            # 1 hit: (1 + 1) x recency
+    assert index.weight(ids) == index.weight(ids, host=True) == 2.0
+    clock.now = prefix_index.HALFLIFE
+    assert index.weight(ids) == pytest.approx(1.0)
+    assert index.weight(ids, host=True) == pytest.approx(2.0 * 0.5 ** (prefix_index.HALFLIFE / 1800.0))
+    assert prefix_index.HOST_HALFLIFE == 1800.0
+    clock.now = 1800.0
+    assert index.weight(ids, host=True) == pytest.approx(1.0)
+    assert index.weight(ids) == pytest.approx(2.0 * 0.5 ** 15)
+    index.kept(ids)                                           # the reuse count still decays with the VRAM half-life
+    assert index.nodes[index.key(ids)].hits == pytest.approx(0.5 ** 15)
+
+
 def test_a_forgotten_reused_node_keeps_its_history_when_kept_again():
     clock = Clock()
     index = PrefixIndex(halflife=10, clock=clock)

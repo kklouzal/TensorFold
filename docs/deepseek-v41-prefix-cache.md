@@ -77,8 +77,12 @@ Eviction:
 - An idle slot chain (`evict`, `_idle`, Gemma/DeepSeek `_room`): the chain that costs least, the sum over its points
   no other slot holds of the tokens each saves past the chain's previous point x its node weight, halved where the
   host tier also holds that point.
-- Host tier (Gemma 4 and DeepSeek-V4.1): the entry whose longest point's tokens x node weight is lowest; an entry a
-  restore left holding only older exact ends is stale and goes first. DeepSeek keeps its whole/partial classes
+- Host tier (Gemma 4 and DeepSeek-V4.1): the entry whose longest point's tokens x host weight is lowest; an entry a
+  restore left holding only older exact ends is stale and goes first. The host weight is the node weight with its
+  recency factor at a fixed 1,800 s half-life (`prefix_index.HOST_HALFLIFE`, `PrefixIndex.weight(ids, host=True)`;
+  the reuse count still decays with `halflife`): a host entry costs host RAM, not a VRAM slot, so an idle
+  conversation's spilled chain outlasts a burst of agent churn. A spill's own value (DeepSeek's partial-spill rule)
+  uses the same weight. DeepSeek keeps its whole/partial classes
   (a partial spill evicts only partial entries; a whole spill evicts partial entries first). Flash Next's host tier
   keeps its own GreedyDual-Size-Frequency values.
 
@@ -154,6 +158,28 @@ at 2 GiB, 235K to 67K at 12 GiB), but (b) still regresses against exponential on
 +120K, above +60K on 6 and beyond the 89K noise on 2) and 8 of 9 at 12 GiB, while (c) gains on 8 of 9 and 7 of 9.
 By the adoption rule (no (b) regression per seed) it stays not adopted; the serving formula is unchanged.
 Evidence: `build-cache/prefix-retention-20261203/` (`m3*.jsonl`, `m3-summary.txt`, the noise and trace scripts).
+
+### Host-entry recency half-life 1800 s (adopted 2026-12-03)
+
+The simulator's policies separate the VRAM recency factor from the host-entry one (`host600`, `host1800`, `hyphost`:
+exponential 120 s in VRAM, then 600 s, 1,800 s or hyperbolic 120 s for host entries), with the fork, (a) seeds 1-3,
+(b)/(c) seeds 1-9, against exponential 120 s in both. At the deployment's host tier (12 GiB/rank), re-prefilled tokens
+(thousands) per seed 1-9:
+
+| Workload | exponential 120 s in both | timing noise (2,999.9 tok/s) | host entries 1,800 s |
+|---|---|---|---|
+| (b) per hour | 0 26 13 0 0 0 0 0 13 | 0 -26 0 0 40 13 13 0 -13 | 39 5 47 43 58 27 55 87 3 (sum +312K, 7 seeds worse) |
+| (c) per 2 h | 2908 1367 3260 1751 2500 2877 1421 614 977 | -996 666 -1667 794 -1055 -1156 1219 -83 285 | 910 1527 1411 931 1560 1158 1151 867 1132 (sum -7.03M, 6 seeds better) |
+
+(a): the 644K chain stays servable 1,875-2,395 s instead of 895-1,045 s, returns whole after a 30 min idle in 3 of 3
+seeds (0 of 3 before) and is lost at 45 and 60 min as before. At 2 GiB/rank: (b) sum +54K (4 worse, 4 better), (c)
+-4.07M, (a) kept 825-1,005 s against 705-715 s. 600 s and hyperbolic host recency keep the chain for less and gain
+less in (c). The (b) cost (agent churn's one-shot chains outlive their usefulness in host RAM a little longer, so a
+few new sessions' spills displace each other: about +35K tokens per hour, about 12 s of prefill at 3,000 tok/s)
+was accepted for (a)/(c) by the user. Implemented as `HOST_HALFLIFE` (no flag: `--prefix-value-halflife` stays the
+VRAM half-life); the simulator's `host1800` now runs the serving code and reproduces these runs exactly (workload b,
+seed 1, 12 GiB: 39,560 tokens, identical host and placement counters). Gemma 4 SM70 shares the host tier and its
+values, so the change applies there too (no Gemma-specific measurement). Evidence: `m4.jsonl`, `m4-summary.txt`.
 
 ## Session pins (`prefix_pins.Pins`)
 
