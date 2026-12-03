@@ -1241,7 +1241,8 @@ class DS41Engine:
 
     def settle_draft(self) -> None:
         """Rank 0: announce the pending vector's commit (and join its acknowledgments) now: the decided counts, or
-        a run-ahead vector's device decision under its registered rooms."""
+        a run-ahead vector's device decision under its registered rooms. Refuses a pending vector with neither
+        (a run-ahead vector whose predecessor was not collected), before any other operation is sent."""
         verifier = getattr(self, "_draft_verify", None)
         if verifier is None:
             return
@@ -1252,6 +1253,8 @@ class DS41Engine:
             sequence, rooms, stops = verifier.settle_rooms
             self.announce(OP_DRAFT_COMMIT_DEVICE, sequence, len(rooms), len(self.eos),
                           ids=[*(v for pair in zip(rooms, stops) for v in pair), *self.eos])
+        if verifier.pending is not None:
+            raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
         verifier = getattr(self, "_draft_verify", None)
@@ -1266,8 +1269,6 @@ class DS41Engine:
                     tail = [v for row in verifier.decided[1] for v in row]
             if not tail:
                 self.settle_draft()
-            if verifier.pending is not None and not tail:
-                raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
         if op in DRAFT_VECTOR_OPS:
             payload = array.array("i", ids)
             payload.extend(tail)
