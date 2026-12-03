@@ -110,13 +110,26 @@ TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the 
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
 
 
-def _experiment_draft_bypass_width():
-    value = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
+def _experiment_width(name):
+    value = os.environ.get(name)
     if value is None:
         return None
     if value not in map(str, range(1, MAX_STREAMS + 1)):
-        raise ValueError(f"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH must be an integer from 1 to {MAX_STREAMS}")
+        raise ValueError(f"{name} must be an integer from 1 to {MAX_STREAMS}")
     return int(value)
+
+
+def _experiment_draft_bypass_width():
+    """(steady, filling) admitted widths from which rounds run ordinarily, or None. The filling width (default: the
+    steady one) applies while a prompt fills: drafted rounds then shrink the prompt's share of each decode gap."""
+    width = _experiment_width("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
+    filling = _experiment_width("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH")
+    if width is None:
+        if filling is not None:
+            raise ValueError("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH requires "
+                             "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
+        return None
+    return width, width if filling is None else filling
 
 
 def draft_blockers(s, history=False) -> tuple[str, ...]:
@@ -736,9 +749,9 @@ class DS41Engine:
             from ..prompts_v41 import message_points
             self.points = message_points(load_tokenizer(model_dir).token_to_id)
             if draft_bypass_width is not None:
-                self.decoder = LoadAdaptiveDraftDecoder(self, draft_bypass_width)
+                self.decoder = LoadAdaptiveDraftDecoder(self, *draft_bypass_width)
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental ordinary rounds at admitted width "
-                      f"{draft_bypass_width} or higher", flush=True)
+                      f"{draft_bypass_width[0]} or higher ({draft_bypass_width[1]} while a prompt fills)", flush=True)
             else:
                 self.decoder = FixedDraftDecoder(self) if self._draft_verify is not None else Decoder(self)
             # Requests beyond --parallel wait in the scheduler's queue; --queue-timeout-s bounds that wait (503 after).
@@ -2701,18 +2714,21 @@ class FixedDraftDecoder(Decoder):
 class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
     """Use the ordinary scheduler for a loaded cohort while retaining its DSpark state."""
 
-    def __init__(self, engine, bypass_width):
+    def __init__(self, engine, bypass_width, fill_bypass_width=None):
         super().__init__(engine)
         self.draft_bypass_width = bypass_width
+        self.draft_fill_bypass_width = bypass_width if fill_bypass_width is None else fill_bypass_width
         self.draft_bypass_rounds = 0
 
     def round(self):
         # Filling includes the paused/finishing prompt, so a cold wave uses ordinary scheduling
         # from admission. The scheduler owns both collections, with no pending verify across turns.
-        if self.live() >= self.draft_bypass_width:
+        limit = (self.draft_fill_bypass_width if self.filling or self.split is not None
+                 else self.draft_bypass_width)
+        if self.live() >= limit:
             width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
                         for s in chain(self.streams.values(), self.filling))
-            if width >= self.draft_bypass_width:
+            if width >= limit:
                 # _launch still marks draft windows stale. Run-ahead uses those same lanes.
                 done = self._settle()
                 done += Decoder.round(self)

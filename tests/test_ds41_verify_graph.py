@@ -871,7 +871,8 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     decoder._draft_round_ms = None
     decoder.eos, decoder.decode_math = (99,), 0
     decoder.flip, decoder.rounds = 0, RoundCosts()
-    decoder.draft_bypass_width, decoder.draft_bypass_rounds = 3, 0
+    decoder.draft_bypass_width = decoder.draft_fill_bypass_width = 3
+    decoder.draft_bypass_rounds = 0
     decoder.verify_rounds_by_active = [0, 0]
     decoder.accepted_by_active = [[], [0] * 6]
     decoder.events = [
@@ -992,7 +993,8 @@ def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
     cancelled = Event()
     cancelled.set()
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
-    decoder.draft_bypass_width, decoder.draft_bypass_rounds = 2, 0
+    decoder.draft_bypass_width = decoder.draft_fill_bypass_width = 2
+    decoder.draft_bypass_rounds, decoder.split = 0, None
     decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None)
     decoder.streams = {0: SimpleNamespace(done=False, cancel=None)}
     decoder.filling = [SimpleNamespace(done=False, cancel=cancelled)]
@@ -1001,6 +1003,26 @@ def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
     assert decoder.round() == ["draft"] and decoder.draft_bypass_rounds == 0
     cancelled.clear()
     assert decoder.round() == ["ordinary"] and decoder.draft_bypass_rounds == 1
+
+
+def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder, LoadAdaptiveDraftDecoder
+
+    decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
+    decoder.draft_bypass_width, decoder.draft_fill_bypass_width = 6, 3
+    decoder.draft_bypass_rounds, decoder.split = 0, None
+    decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None)
+    lane = lambda: SimpleNamespace(done=False, cancel=None)   # noqa: E731
+    decoder.streams = {i: lane() for i in range(2)}
+    decoder.filling = [lane()]
+    monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
+    monkeypatch.setattr(FixedDraftDecoder, "round", lambda self: ["draft"])
+    assert decoder.round() == ["ordinary"]                  # 3 admitted while a prompt fills
+    decoder.streams[2], decoder.filling = decoder.filling[0], []
+    assert decoder.round() == ["draft"]                     # the same 3 lanes once filled: steady width 6
+    decoder.split = ("paused", None, 0)
+    assert decoder.round() == ["ordinary"]                  # a paused prompt chunk counts as filling
+    assert decoder.draft_bypass_rounds == 2
 
 
 @pytest.mark.parametrize(("value", "width"), [(None, None), ("1", 1), ("32", 32), ("33", -1), ("0", -1),
@@ -1013,11 +1035,26 @@ def test_experimental_draft_bypass_width_environment(monkeypatch, value, width):
         monkeypatch.delenv(key, raising=False)
     else:
         monkeypatch.setenv(key, value)
+    monkeypatch.delenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH", raising=False)
     if width == -1:
         with pytest.raises(ValueError, match="must be an integer from 1 to 32"):
             _experiment_draft_bypass_width()
     else:
-        assert _experiment_draft_bypass_width() == width
+        assert _experiment_draft_bypass_width() == (None if width is None else (width, width))
+
+
+def test_experimental_draft_fill_bypass_width_environment(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda.engine import _experiment_draft_bypass_width
+
+    monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH", "3")
+    monkeypatch.delenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH", raising=False)
+    with pytest.raises(ValueError, match="requires TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"):
+        _experiment_draft_bypass_width()
+    monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH", "6")
+    assert _experiment_draft_bypass_width() == (6, 3)
+    monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH", "0")
+    with pytest.raises(ValueError, match="FILL_BYPASS_WIDTH must be an integer from 1 to 32"):
+        _experiment_draft_bypass_width()
 
 
 def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
