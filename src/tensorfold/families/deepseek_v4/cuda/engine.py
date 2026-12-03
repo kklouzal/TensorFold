@@ -87,6 +87,17 @@ def _experiment_draft_depths():
 
 
 DRAFT_DEPTHS = _experiment_draft_depths()
+DRAFT_GRAPH_SHAPE_BYTES, DRAFT_GRAPH_ROW_BYTES = 48 << 20, 9 << 20
+
+
+def draft_graph_allowance(shapes) -> int:
+    """Device memory reserved for the verify captures of ``shapes`` ((width, depth) pairs): DRAFT_GRAPH_BYTES per
+    shape, or a per-shape plus per-verify-row bound when that is larger. The default five shapes keep 840 MiB. Wider
+    tables measured (2026-12-03, rank 0, kv.memory.draft_graph_measured_bytes) 848 MiB for 8 shapes / 72 rows,
+    1110 MiB / 108 rows, 1196 MiB / 114 rows and 1394 MiB / 144 rows, and five shapes 600-848 MiB for 60-90 rows:
+    about 8-9 MiB per row."""
+    rows = sum(width * (depth + 1) for width, depth in shapes)
+    return max(len(shapes) * DRAFT_GRAPH_BYTES, len(shapes) * DRAFT_GRAPH_SHAPE_BYTES + rows * DRAFT_GRAPH_ROW_BYTES)
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
@@ -569,7 +580,7 @@ class DS41Engine:
             if dspark_fixed_depth is not None:
                 width_limit = min(len(DRAFT_SHAPES), MAX_DRAFT_VERIFY_ROWS // (dspark_fixed_depth + 1))
                 draft_shapes = tuple((width, dspark_fixed_depth) for width in range(1, width_limit + 1))
-            draft_budget = dict(draft_graph_bytes=len(draft_shapes) * DRAFT_GRAPH_BYTES,
+            draft_budget = dict(draft_graph_bytes=draft_graph_allowance(draft_shapes),
                                 draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
         if full_windows_auto:
             from .prefix import full_window_plan
