@@ -42,6 +42,9 @@ value is
 
     value = saved_tokens x (0.5 if hits == 0 else 1 + hits) x 0.5^((now - last_use) / halflife)
 
+`now` and `last_use` are readings of the owner's value clock (`prefix_index.ActivityClock`): seconds while the engine
+has work, not wall time (below).
+
 - `saved_tokens`: the tokens past the next shorter point of its chain; all of its tokens for a chain's end, a lone
   point or a canonical home.
 - `hits`: decays with the same half-life; +1 per resume, fork or host restore of the node or of a point extending
@@ -53,8 +56,20 @@ value is
   drop), its `(hits, last_use)` goes to a bounded LRU of 4,096 keys. A later node for the same key (the point kept
   again, or re-keyed by a host restore) starts from that history, decayed by its age, rather than fresh, so a shared
   preamble evicted by churn regains its rank on its next keep.
-- `halflife`: `--prefix-value-halflife` seconds (Gemma 4 and DeepSeek-V4.1 `--tp 8`; default 120; positive and
-  finite; Flash Next uses the default).
+- `halflife`: `--prefix-value-halflife` seconds of activity (Gemma 4 and DeepSeek-V4.1 `--tp 8`; default 120;
+  positive and finite; Flash Next uses the default, on wall time).
+- Value clock (2026-12-03): Gemma 4 SM70 and DeepSeek-V4.1 age values (recency and the reuse count's decay, VRAM
+  points and host entries alike) by an activity clock: it runs from an admission (`place`) until a retirement
+  (`retire_slot`) leaves no request admitted, prefilling or decoding, and is frozen otherwise. Under continuous load
+  it is the wall clock. Rank 0's owner holds it (`prefix_activity`; explicit state, one tuple, monotonic, a wall
+  read per transition or reading; never announced, so rank op order is unchanged). Values matter only when work
+  must evict, so an idle period ages nothing: a conversation left overnight keeps its rank against the next morning's
+  first burst. Exponential decay is memoryless, so freezing never reorders entries that already exist (all age by
+  the same factor); it only removes the advantage the first new entries after an idle period had over every older
+  one, the returning conversation's and the previous burst's alike. Session pins stay on wall time (a pin bridges a
+  client's turnaround, a wall-clock interval), and the eviction ages in `/stats` (`evicted_extended_by_age`, ...)
+  stay wall seconds; `value_clock_s` and `value_clock_running` report the clock. Flash Next's index keeps wall time
+  (its admission and retirement paths, retained requests and FIFO subruns, are not wired to the clock).
 - Canonical home: a point with `refs >= 2`. It is never a ladder's spare point, worth all its tokens, forks of it
   copy from an idle home when one holds it, and a prompt that would resume it in place forks it into a free slot
   instead when one can hold the copy.
@@ -87,7 +102,8 @@ Eviction:
   keeps its own GreedyDual-Size-Frequency values.
 
 The values replace GreedyDual-Size clock values (`used`, `clock`, `_worth`), DeepSeek's `prefix_protected` (forked
-snapshot ids and each chain's latest turn) and `shared`. The clock is injectable (`PrefixIndex(clock=...)`) for tests.
+snapshot ids and each chain's latest turn) and `shared`. The clocks are injectable (`PrefixIndex(clock=..., wall=...)`,
+`ActivityClock(wall)`) for tests.
 
 ### Recency factor: hyperbolic candidate, not adopted (2026-12-03)
 
@@ -181,6 +197,34 @@ VRAM half-life); the simulator's `host1800` now runs the serving code and reprod
 seed 1, 12 GiB: 39,560 tokens, identical host and placement counters). Gemma 4 SM70 shares the host tier and its
 values, so the change applies there too (no Gemma-specific measurement). Evidence: `m4.jsonl`, `m4-summary.txt`.
 
+### Activity value clock (adopted 2026-12-03)
+
+Candidates: (A) the activity clock above; (B) an activity clock whose rate is the recent prefill rate over a
+reference rate, capped at 1 (slower aging at low load). Added workload (d), one person's server for 8 h: a long
+conversation (300K-700K tokens) and bursts of 4-12 agent loops for 5-20 min alternate after idle gaps (log-normal,
+15 min median, at most 2 h), the conversation resuming for 1-4 turns after each gap (simulator docstring). Host
+1,800 s, fork on, wall clock against (A) (`host1800` against `host1800@busy`); noise: the wall clock at 2,999.9
+prefill tok/s. Re-prefilled tokens (thousands) per seed:
+
+| Host/rank | Workload | wall clock | timing noise | activity clock (A) |
+|---|---|---|---|---|
+| 12 GiB | (b) per hour, seeds 1-9 | 40 6 47 43 59 28 56 87 3 | -26 -6 30 19 -44 -15 -22 -56 39 | 57 0 104 29 60 14 27 39 3 (sum -36K) |
+| 12 GiB | (c) per 2 h, seeds 1-9 | 910 1528 1411 931 1560 1159 1151 867 1133 | 614 -565 836 64 -161 -281 0 -350 -1 | 1117 1573 1370 1171 1680 1103 857 1403 862 (sum +486K) |
+| 12 GiB | (d) per 8 h, seeds 1-9 | 20 on every seed | 0 on every seed | 20 20 20 20 33 60 47 20 20 |
+| 2 GiB | (d) per 8 h, seeds 1-9 | 24 20 20 49 39 647 20 33 20 | -4 0 0 -4 -19 -18 13 25 13 | 20 90 54 47 52 34 47 47 47 (sum -434K) |
+
+(d)'s 20K is the first sessions' shared preambles (no miss). The long conversation's own re-prefill in (d): 0 on
+every seed under both clocks at 12 GiB; at 2 GiB the wall clock lost it once (seed 6, 603K), the activity clock never.
+(A) costs agent sessions a few cold starts in (d) (12 GiB: +13K, +40K, +27K on 3 of 9 seeds where the timing noise
+moves nothing; 2 GiB: 6 of 9 seeds +14K to +70K): the previous burst's finished sessions keep the value the wall
+clock's idle period used to take from them, so a new burst competes with them. (a), seeds 1-3: the 644K chain stays
+servable 2,365 / 1,565 / 1,805 s against 2,395 / 1,875 / 1,995 s (noise: 2,445 / 1,815 / 1,705 s) and is lost on
+return after a 30 min idle in 2 of 3 seeds (wall 0, noise 1); (b)/(c) are within the noise (the clock runs
+99-100 % of the time there; brief idle gaps between agent turns still perturb the chaotic traces). Under the
+adoption rule set before the runs (no per-seed regression beyond noise) the evidence was mixed; the user adopted
+(A) for its idle behaviour (a server idle overnight keeps every value). (B) was not run and is not implemented.
+Evidence: `m5.jsonl`, `m5-summary.txt`.
+
 ## Session pins (`prefix_pins.Pins`)
 
 Gemma 4 and DeepSeek-V4.1 `--tp 8` (Flash Next creates no pins; its `/stats` reports zeros). When a request
@@ -234,7 +278,7 @@ drop lazily at the next pin, eviction or lookup of the pin set. Rank 0 decides; 
   chain after a token comparison), so the first admission's lookup hashes only its own prompt (production had
   measured ~1 s of lookup and a 2.7 s TTFT for a 37-token prompt after restoring 59 points of up to ~700K tokens). The persisted `value` field now
   records the entry's node value at export (0 marks a stale entry), read back only as that stale mark.
-- Rank 0 decides; values use its monotonic clock and are never announced, so ranks stay replicated.
+- Rank 0 decides; values use its activity clock (monotonic) and are never announced, so ranks stay replicated.
 
 ## Not in scope
 

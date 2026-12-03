@@ -60,7 +60,6 @@ from tensorfold.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_H
                                                  OP_SNAP)
 from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 from .kernels.kv_pack import I_ROW
 from .target import BLOCK
@@ -319,7 +318,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.slots = [Slot(self, i) for i in range(engine.streams + engine.keep_slots)]
         self.free = list(reversed(self.slots))          # prefixes pops from the end
         self.kept: list = []
-        self.prefix_index = PrefixIndex(halflife=engine.prefix_value_halflife)
+        self.prefix_activity, self.prefix_index = _gemma.value_clock(engine)
         self.prefix_pins = _gemma.pins_for(engine)
         self.keep = kept_points(engine.keep_slots)      # kept points (a prompt: its splits and its end)
         self.depth = 0                                   # no drafter rows past the prompt

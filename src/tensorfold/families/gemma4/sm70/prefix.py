@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from tensorfold.cuda.memory_gate import NoRoom
 from tensorfold.families.qwen4_exp.cuda import prefixes
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from tensorfold.families.qwen4_exp.cuda.prefix_index import ActivityClock, PrefixIndex
 from tensorfold.families.qwen4_exp.cuda.prefix_pins import Pins
 
 from .ops import OP_ATTACH, OP_COPY, OP_DETACH, OP_DROP, OP_GROW, OP_RESTORE, OP_SNAP
@@ -30,6 +30,13 @@ def pins_for(engine) -> Pins:
     """The engine's session pins (``prefix_pins``): ``engine.prefix_pin`` = (ttl, slots or None, fraction)."""
     ttl, slots, fraction = engine.prefix_pin
     return Pins(ttl=ttl, slots=engine.keep_slots // 2 if slots is None else slots, fraction=fraction)
+
+
+def value_clock(engine):
+    """The owner's activity clock (``prefix_index.ActivityClock``) and its index valued on it (instrumentation ages
+    on the wall clock). Session pins keep the wall clock: a pin bridges a client's turnaround, wall time."""
+    activity = ActivityClock()
+    return activity, PrefixIndex(halflife=engine.prefix_value_halflife, clock=activity, wall=activity.wall)
 
 
 class Slot:
@@ -65,7 +72,7 @@ class PrefixOwner:
         self.slots = [Slot(self, i) for i in range(engine.streams + engine.keep_slots)]
         self.free = list(reversed(self.slots))          # prefixes pops from the end
         self.kept: list = []
-        self.prefix_index = PrefixIndex(halflife=engine.prefix_value_halflife)
+        self.prefix_activity, self.prefix_index = value_clock(engine)
         self.prefix_pins = pins_for(engine)
         self.keep = 4 * max(1, engine.keep_slots)        # kept points (a prompt keeps up to four)
         self.depth = engine.block - 1
@@ -181,6 +188,7 @@ class PrefixOwner:
         """Choose ``s``'s slot (reuse a kept point, or cold) with ``capacity`` full-cache rows; NoRoom when the
         live streams hold the memory. Sets ``s.st``, ``s.slot``, ``s.cached``, ``s.pos`` and ``s.head`` (an exact
         repeat's stored last-row logits)."""
+        self.prefix_activity.active(True)                # a request is being admitted: the value clock runs
         self._extent = capacity
         before = dict(self.prefix_counters)
         try:
@@ -291,7 +299,9 @@ class PrefixOwner:
         return (0, None) if found is None else (len(found[0]), found[1][2]["sid"])
 
     def retire_slot(self, s) -> None:
-        """A finished stream's slot: idle kept when it holds points, else free (its caches released)."""
+        """A finished stream's slot: idle kept when it holds points, else free (its caches released). The caller
+        has removed ``s`` from ``streams``/``filling``: the last retirement stops the value clock."""
+        self.prefix_activity.active(bool(self.streams or self.filling))
         st, s.st = s.st, None
         if st is None:
             return
@@ -304,4 +314,4 @@ class PrefixOwner:
         self._release(st)
 
     def prefix_usage(self) -> dict:
-        return prefixes.usage(self, self.kept, snapshots=len(self.snap_ids))
+        return prefixes.usage(self, self.kept, snapshots=len(self.snap_ids), **self.prefix_activity.record())

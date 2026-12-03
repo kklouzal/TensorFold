@@ -11,7 +11,7 @@ from tensorfold.families.gemma4.sm70 import prefix as gemma
 from tensorfold.families.gemma4.sm70 import prefix_host as gemma_host
 from tensorfold.families.qwen4_exp.cuda import prefix_host as qwen_host
 from tensorfold.families.qwen4_exp.cuda import prefix_index, prefixes
-from tensorfold.families.qwen4_exp.cuda.prefix_index import BLOCK, PrefixIndex, checked_halflife
+from tensorfold.families.qwen4_exp.cuda.prefix_index import BLOCK, ActivityClock, PrefixIndex, checked_halflife
 
 _UNSCOPED = prefixes._UNSCOPED
 
@@ -258,6 +258,36 @@ def test_host_entries_decay_with_the_host_half_life_and_vram_points_with_theirs(
     assert index.weight(ids) == pytest.approx(2.0 * 0.5 ** 15)
     index.kept(ids)                                           # the reuse count still decays with the VRAM half-life
     assert index.nodes[index.key(ids)].hits == pytest.approx(0.5 ** 15)
+
+
+def test_the_activity_clock_runs_only_while_the_owner_has_work():
+    wall = Clock()
+    activity = ActivityClock(wall)
+    wall.now = 100.0
+    assert activity() == 0.0 and activity.record() == {"value_clock_s": 0.0, "value_clock_running": False}
+    activity.active(True)
+    wall.now = 130.0
+    activity.active(True)                                     # no transition: no effect
+    assert activity() == 30.0
+    activity.active(False)                                    # idle: frozen
+    wall.now = 4000.0
+    assert activity() == 30.0
+    activity.active(False)
+    activity.active(True)
+    wall.now = 4010.5
+    assert activity() == 40.5 and activity.record() == {"value_clock_s": 40.5, "value_clock_running": True}
+    index = PrefixIndex(clock=activity, wall=wall)            # values age by activity, evictions by wall time
+    ids = list(range(10 * BLOCK))
+    index.kept(ids)
+    index.evicted(ids)
+    activity.active(False)
+    wall.now += 7200.0                                        # two idle hours
+    assert index.weight(ids) == 0.5
+    index.admitting()
+    index.note_reuse(ids + [1])
+    index.resumed(0)
+    index.admitted()
+    assert index.record()["evicted_extended_max_age_s"] == 7200.0
 
 
 def test_a_forgotten_reused_node_keeps_its_history_when_kept_again():
