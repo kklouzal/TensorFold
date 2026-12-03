@@ -625,6 +625,10 @@ class DS41Engine:
             print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier up to {self.host_per_rank >> 20} MiB/rank, "
                   f"pinned on demand ({self.host_slab.pinned >> 20 if self.host_slab is not None else 0} MiB now)",
                   flush=True)
+            if slab.shortfall():
+                print(f"[tensorfold] DeepSeek-V4.1 SM70: WARNING: the host prefix tier is {self.host_per_rank >> 20} "
+                      f"MiB/rank, {slab.shortfall() >> 20} MiB/rank below the requested "
+                      f"{slab.requested_per_rank >> 20} MiB/rank (the smallest rank's share)", flush=True)
         # Decode forwards replay startup CUDA graphs (every rank, same order, no control frames; never lazily).
         # The Engram lookup trace (rank 0) reads ids on the host every forward, so tracing keeps the eager decode;
         # every rank decides from the same environment (all ranks capture, or none).
