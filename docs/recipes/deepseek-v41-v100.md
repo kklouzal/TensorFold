@@ -374,8 +374,10 @@ crossings and near-tied stage-2 routes make the three-stage function
 discontinuous. When only the summation order changes, the oracle differs from
 itself by up to 0.1 relative L2 per row, and by up to 1.34 on a route flip. It
 needs one free GPU with about 4 GiB available. The bounds come from CPU
-measurements (Triton interpreter, MXFP4 contract model); the V100 confirmation
-run is pending.
+measurements (Triton interpreter, MXFP4 contract model). On one V100 (2026-12-03,
+tree 30a75c1d), all four cases passed. Same-input stage outputs differed by
+1e-4 to 3.3e-3 relative L2, well inside the bounds. End-to-end rows matched
+the earlier record: 0.012 to 0.050, plus one route-flip row at 0.949.
 
 A reply grammar such as strict tool calling constrains nothing until the reply
 reaches it. While a stream's grammar is idle, for example during thinking, the
