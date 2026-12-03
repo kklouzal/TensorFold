@@ -15,8 +15,8 @@ Restored rows and snapshots are byte copies, so a restored point resumes exactly
 A restore also keeps the entry's shorter points along the restored one (a conversation's system block and earlier
 message starts), so they travel with the chain to its next spill; the entry, left holding only older requests' exact
 ends, is stale: evicted before any other entry. Otherwise entries holding no pinned point (``prefix_pins``) go
-first, each group in order of value: their longest point's tokens x its ``prefix_index`` node weight (decayed reuse x
-recency, the VRAM cache's own values).
+first, each group in order of value: their longest point's tokens x its ``prefix_index`` node host weight (the VRAM
+cache's decayed reuse count x a host recency factor with the longer ``HOST_HALFLIFE``).
 
 Rank 0 owns the entry table and decides; every rank executes the same copies (``OP_HSPILL``/``OP_HRESTORE``) and
 derives identical slab offsets from identical tensor shapes. Nothing is persisted.
@@ -97,11 +97,11 @@ class HostTier:
 
     def _value(self, entry) -> float:
         """Eviction order (lowest first): 0 for a stale entry (``restore``), else its longest point's tokens x its
-        node weight in the owner's ``prefix_index``."""
+        node's host weight in the owner's ``prefix_index`` (``weight(ids, host=True)``)."""
         if entry["stale"]:
             return 0.0
         ids = max((point[0] for point in entry["points"]), key=len)
-        return len(ids) * self.owner.prefix_index.weight(ids)
+        return len(ids) * self.owner.prefix_index.weight(ids, host=True)
 
     def _victim(self, entries):
         """The entry to evict: the lowest ``_value`` among entries holding no pinned point (``prefix_pins``), else

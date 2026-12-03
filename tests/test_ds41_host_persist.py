@@ -129,6 +129,58 @@ def test_arena_views_never_straddle_chunks_and_next_size_respects_the_cap(monkey
         arena.grow(4 * MIB)
 
 
+def test_host_slab_rounds_each_share_to_whole_blocks_and_reports_a_shortfall(monkeypatch):
+    """96 GiB over eight ranks is 12 GiB each (a power-of-two rounding pinned at most 8 GiB of it); a rank whose
+    share is smaller sets every rank's, reported as a shortfall; the experimental FP32 profile still gets 2 GiB."""
+    from types import SimpleNamespace
+
+    from tensorfold.families.deepseek_v4.cuda import prefix
+
+    class Agreed:
+        def __init__(self):
+            self.values = []
+
+        def min(self):
+            return min(self.values)
+
+    others = []
+
+    def all_gather(mine, agreed):
+        agreed.values = [mine[0], *others]
+
+    monkeypatch.setattr(prefix, "torch", SimpleNamespace(tensor=lambda values, **_: values,
+                                                         empty=lambda n, **_: Agreed(), int64=None))
+    monkeypatch.setattr(prefix, "_pin", lambda nbytes: pytest.fail("pinned at startup"))
+    comm = SimpleNamespace(all_gather=all_gather)
+    slab = prefix.HostSlab(comm, 8, 96 << 30)
+    capacity, arena = slab.finish()
+    assert capacity == arena.cap == 12 << 30 and arena.pinned == 0 and not slab.shortfall()
+    slab = prefix.HostSlab(comm, 8, (100 << 30) + 12345)    # 12.5 GiB + 1543 B each: whole blocks
+    assert slab.per_rank == 25 << 29 and not slab.shortfall()
+    others[:] = [10 << 30]
+    slab = prefix.HostSlab(comm, 8, 96 << 30)
+    assert slab.per_rank == 10 << 30 and slab.shortfall() == 2 << 30
+    others[:] = []
+    assert prefix.HostSlab(comm, 8, 16 << 30, required_per_rank=2 << 30).per_rank == 2 << 30
+
+
+def test_a_capacity_that_is_not_a_power_of_two_is_pinned_whole():
+    """Chunks double up to the largest power of two within half the capacity; the room left takes the largest power
+    of two that fits it, so every block of a whole-block capacity can be pinned."""
+    from types import SimpleNamespace
+
+    from tensorfold.families.deepseek_v4.cuda import prefix
+
+    for cap, tail in (((12 << 30), [4096]), ((12 << 30) + 6 * MIB, [4096, 4, 2])):
+        arena = prefix.HostArena(cap, allocate=lambda n: SimpleNamespace(numel=lambda n=n: n))
+        sizes = []
+        while size := arena.next_size(2 * MIB):
+            arena.grow(size)
+            sizes.append(size >> 20)
+        assert sizes == [256, 256, 512, 1024, 2048, 4096, *tail] and arena.pinned == arena.cap
+        assert max(blocks for _, blocks in arena.spans()) * 2 * MIB == 4 << 30     # the largest placeable run
+
+
 def test_a_refused_pin_on_any_rank_releases_the_chunk_everywhere_and_lowers_the_capacity(monkeypatch, capsys):
     rig = _Rig(monkeypatch, cap=32 * MIB, chunk=4 * MIB)
     rig.spill(rig.chain(640, 1))
@@ -328,6 +380,33 @@ def test_round_trip_restores_every_chain_bytes_and_logits(monkeypatch, tmp_path,
         restored.owner._release(dst)
         restored.owner.free.append(dst)
     assert "987" not in capsys.readouterr().out            # no token ids in any log line
+
+
+def test_restored_points_are_keyed_at_startup_not_by_the_first_lookup(monkeypatch, tmp_path):
+    """Production: the first admission after restoring 59 points (~700K-token chains) spent ~1 s hashing them in its
+    lookup. The restore keys them (each entry's longest hashed once, the shorter points from its chain), so the
+    first lookup hashes only its own prompt."""
+    from tensorfold.families.qwen4_exp.cuda import prefix_index
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    meta, state = _restore(monkeypatch, root)
+    chains, real_chain = [], prefix_index._chain
+    monkeypatch.setattr(prefix_index, "_chain", lambda values, n: chains.append(n) or real_chain(values, n))
+    restored = _Rig(monkeypatch, restored=meta, arena=state.slab, target=state.target,
+                    tables=(state.host_layout, state.host_extents))
+    tier, index = restored.tier, restored.owner.prefix_index
+    points = [ids for entry in tier.entries for ids, _meta in entry["points"]]
+    assert len(points) > len(tier.entries) and len(chains) == len(tier.entries)    # one hash per entry
+    assert all(index._keys[id(ids)][1] == prefix_index.key_of(ids) for ids in points)
+    longest = max(points, key=len)
+    prompt = [int(str(t)) for t in longest] + [5, 6]          # a new list, as an admission's prompt
+    chains.clear()
+    index.admitting()
+    found = tier.best(prompt, None, index)
+    index.admitted()
+    ids = found[0]["points"][found[1]][0]
+    assert ids and prompt[:len(ids)] == ids
+    assert chains == [len(prompt) // prefix_index.BLOCK]       # the prompt's own chain only
 
 
 @pytest.mark.parametrize("key", sorted(IDENTITY))

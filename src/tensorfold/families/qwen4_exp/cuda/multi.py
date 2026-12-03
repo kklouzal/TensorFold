@@ -942,7 +942,8 @@ class MultiDecoder:
         return ended
 
     def _slot_for(self, prompt: list[int], reuse: bool, *, principal=None, extent=None):
-        """Reuse the longest kept point, copying a fork into a free slot when the memory gate permits it.
+        """Reuse the longest kept point, copying a fork into a free slot (or the slot a cold placement would evict)
+        when the memory gate permits it.
 
         ``extent`` (mixed windows only) restricts placement to slots whose resident window holds it."""
 

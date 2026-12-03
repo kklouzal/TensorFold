@@ -177,21 +177,30 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
 
 
 class HostSlab:
-    """The host tier's per-rank capacity (Gemma 4 SM70's sizing: ``requested`` bytes across the ranks, unset: Flash
-    Next's ``default_bytes``; a power of two per rank, agreed as the smallest rank's by one collective). Nothing is
-    pinned here: ``finish`` -> (capacity, ``HostArena``), which pins on demand (``HostTier._grow``)."""
+    """The host tier's per-rank capacity: ``requested`` bytes across the ranks (unset: Flash Next's
+    ``default_bytes``), each rank's share rounded down to whole 2 MiB blocks and agreed as the smallest rank's by one
+    collective (``requested_per_rank``: the share before rounding and agreement). Nothing is pinned here: ``finish``
+    -> (capacity, ``HostArena``), which pins on demand (``HostTier._grow``) in power-of-two chunks, so the capacity
+    itself need not be a power of two (Gemma 4 SM70 and Flash Next pin one fixed slab: they round down to one)."""
 
     def __init__(self, comm, tp: int, requested: int | None, *, required_per_rank=None) -> None:
-        from tensorfold.families.qwen4_exp.cuda.prefix_host import default_bytes, pinned_slab_bytes
+        from tensorfold.families.qwen4_exp.cuda.prefix_host import default_bytes
         if requested is not None and (type(requested) is not int or requested < 0):
             raise ValueError("prefix_host_bytes must be a nonnegative byte count")
         total = requested if requested is not None else default_bytes()
-        mine = torch.tensor([pinned_slab_bytes(total // tp)], dtype=torch.int64, device="cuda")
+        self.requested_per_rank = total // tp
+        mine = torch.tensor([self.requested_per_rank // BLOCK_BYTES * BLOCK_BYTES], dtype=torch.int64, device="cuda")
         agreed = torch.empty(tp, dtype=torch.int64, device="cuda")
         comm.all_gather(mine, agreed)
         self.per_rank = int(agreed.min())
         if required_per_rank is not None and self.per_rank != required_per_rank:
             raise ValueError(f"experimental FP32 requires {required_per_rank} host prefix bytes per rank")
+
+    def shortfall(self) -> int:
+        """Bytes per rank the agreed capacity falls short of the requested share by beyond the block rounding (a
+        rank whose default share was smaller), or 0."""
+        short = self.requested_per_rank - self.per_rank
+        return short if short >= BLOCK_BYTES else 0
 
     def finish(self):
         return (self.per_rank, HostArena(self.per_rank)) if self.per_rank else (0, None)
@@ -216,7 +225,8 @@ class HostArena:
 
     Byte offsets address one virtual range: chunk i covers [its start, start + size), the chunks back to back from 0,
     each a power of two (the pinned allocator's granularity) of at least ``CHUNK_BYTES``, the run that needed it and
-    the bytes already pinned (``next_size``).
+    the bytes already pinned (``next_size``), except that the last chunks take the largest power of two the
+    remaining room holds (``cap`` is whole blocks, not necessarily a power of two).
     Every view (``arena[a:b]``) lies inside one chunk: ``HostTier._run`` never places a run across a chunk boundary.
     Chunks are added only by ``grow`` on every rank alike (``OP_HGROW`` in the ordered op stream, or the startup
     restore), never during a CUDA graph capture (a pinned allocation is not allowed in a global-mode capture), and
@@ -263,9 +273,11 @@ class HostArena:
         """The chunk bytes a ``need``-byte run grows by (0: the capacity does not allow it): at least what is pinned
         already, so the pinned total doubles and the largest chunk stays at least half of it. A run lies inside one
         chunk, so smallest-size chunks for many small spills would leave no chunk a long chain fits, for the life of
-        the process (and the shutdown image replays the layout); doubling keeps every run up to half the capacity
-        placeable (a power-of-two capacity). The size is a power of two even when what is pinned is not (a run
-        larger than the chunk grew it): the pinned allocator rounds a request up to one."""
+        the process (and the shutdown image replays the layout); doubling keeps every run up to the largest power of
+        two not above half the capacity placeable (half of a power-of-two capacity; 4 GiB of 12 GiB: two 4 GiB
+        chunks). Past the doublings the remaining room takes the largest power of two that fits it. The size is a
+        power of two even when what is pinned is not (a run larger than the chunk grew it): the pinned allocator
+        rounds a request up to one."""
         room = self.cap - self.pinned
         size = max(CHUNK_BYTES, 1 << max(0, need - 1, self.pinned - 1).bit_length())   # a power of two
         if size > room:
@@ -547,7 +559,7 @@ class HostTier(_gemma_host.HostTier):
         above = tuple(k[0] for k in self.owner.kept
                       if k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top))
         self._whole = not above
-        self._incoming = len(top) * self.owner.prefix_index.weight(top)      # the new entry's ``_value``
+        self._incoming = len(top) * self.owner.prefix_index.weight(top, host=True)   # the new entry's ``_value``
         last = self.entries[-1] if self.entries else None
         try:
             super().spill(points, principal)
@@ -655,7 +667,9 @@ class HostTier(_gemma_host.HostTier):
                                  "principal": e["principal"], "whole": True})   # (nothing is in VRAM now)
             self.taken[e["start"]:e["start"] + e["blocks"]] = bytes([1]) * e["blocks"]
             if points:      # a restored entry's longest point starts with a fresh node (the index is not persisted)
-                self.owner.prefix_index.kept(max((ids for ids, _meta in points), key=len))
+                index = self.owner.prefix_index
+                index.prime([ids for ids, _meta in points])     # keyed now: the first lookup hashes nothing
+                index.kept(max((ids for ids, _meta in points), key=len))
         for x in extents.values():
             if not x["refs"]:
                 raise ValueError("a restored host prefix extent has no referrer")

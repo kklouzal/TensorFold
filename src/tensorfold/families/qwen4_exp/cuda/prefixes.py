@@ -13,7 +13,9 @@ tokens each saves past the chain's previous point x its node weight, halved wher
 Past ``keep``, a chain's spare points go before any value: a chain keeps one point a doubling of distance from its end
 (its ``LADDER``), so a prompt that diverges anywhere in it resumes within about that distance again, not cold.
 Canonical homes are never a ladder's spare, forks of one copy from an idle home when one holds it, and a prompt that
-would resume one in place forks it instead when a free slot can hold the copy.
+would resume one in place forks it instead when a free slot can hold the copy. A prompt whose point must be copied
+(its slot busy, its chain longer, a home) with no free slot, and that would otherwise go cold, forks it into the slot
+the cold placement evicts (never the point's own: ``_fork_into_victim``).
 
 An owner may carry session pins (``prefix_pins``, ``owner.prefix_pins``): pinned chains and points are evicted after
 every unpinned one (value order within each group) and taken, counted, only when nothing else is left.
@@ -36,8 +38,8 @@ def entry_end(prompt) -> int:
     return max(1, len(prompt) - 1)
 
 
-# Automatic prefix reuse by tier (``slot_for``): lookups, and hits/tokens resumed in place, forked into a free slot or
-# restored from host RAM (the owner's ``prefix_counters``).
+# Automatic prefix reuse by tier (``slot_for``): lookups, and hits/tokens resumed in place, forked into another slot
+# (free, or the cold placement's victim) or restored from host RAM (the owner's ``prefix_counters``).
 COUNTERS = ("lookups", "resume_hits", "resume_tokens", "fork_hits", "fork_tokens", "host_hits", "host_tokens")
 
 
@@ -312,6 +314,8 @@ def slot_for(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, exte
         index.note_reuse(prompt)
     try:
         placed = _place(owner, prompt, reuse, principal=principal, extent=extent)
+        if reuse:
+            index.resumed(placed[2])
     finally:
         _tidy(owner)
         if reuse:
@@ -347,36 +351,18 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
     index = owner.prefix_index
     best = _best(owner, prompt, principal=principal,      # a canonical home's forks copy from an idle home
                  prefer=lambda k: id(k[1]) not in busy or not _home(owner, k)) if reuse else None
+    fork = None             # a point to copy that found no free slot: the cold path's victim slot may take the copy
     if best is not None and (id(best[1]) in busy or _longer(owner.kept, best) or not fits(best[1], extent)
                              or _home(owner, best)):
         spare = _take_free(owner, extent)
+        if spare is None:
+            fork = best
     else:
         spare = None
     if spare is not None:
-        try:
-            if owner._grow(spare, len(prompt) + owner.depth + 2, protect=best[1]):
-                spare.begin_sequence_generation()
-                if getattr(owner, "host_tier", None) is not None:
-                    from .prefix_host import await_spill
-
-                    await_spill(spare)                  # the fork writes this slot before slot_for returns
-                state, tail, n, end = _resumed(best, prompt)
-                restored = spare.copy_prefix(best[1], n, state["mtp_len"],
-                    **({"indexer_snapshot": state["compact_indexer"], "poison_control": owner.poison_control}
-                       if spare.compact_indexer is not None else {}))
-                if getattr(owner, "host_tier", None) is not None:   # the copied rows equal the source's host rows
-                    owner.host_tier.hold(spare, owner.host_tier.held(best[1]), n, state["mtp_len"])
-                index.hit(best[0], fork=True, prompt=prompt)
-                state = state if restored is None else {**state, "compact_indexer": restored}
-                _count(owner, "fork", n)
-                return spare, _resume(state, tail, end, best), n
-        except BaseException as primary:  # retain a popped fork slot even on cancellation
-            try:
-                owner._quarantine(spare)
-                owner._retire_failed_slot(spare)
-            except BaseException as cleanup:  # noqa: BLE001 - preserve fork and exclusive-retirement failures
-                raise_failures(primary, [cleanup])
-            raise
+        placed = _fork(owner, best, spare, prompt)
+        if placed is not None:
+            return placed
         owner.free.append(spare)        # no room for the copy: a cold prefill would need as much, so resume in place
     best = _best(owner, prompt, busy, principal=principal, extent=extent) if reuse else None
     if best is not None:
@@ -416,12 +402,69 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
             owner.free.append(idle)
             raise
         return idle, None, 0
+    if fork is not None:
+        placed = _fork_into_victim(owner, fork, prompt, extent)
+        if placed is not None:
+            return placed
     idle = evict(owner, None, new_sequence=True, extent=extent)
     if idle is None:
         if extent is not None and (owner.free or _idle(owner, owner._busy()) is not None):
             raise NoRoom(f"a {extent}-row request waits for a slot whose resident window holds it")
         raise RuntimeError("no free stream slot")
     return idle, None, 0
+
+
+def _fork(owner, best, spare, prompt):
+    """Copy ``best``'s state into the popped slot ``spare`` (grown for the prompt, ``best``'s slot protected from the
+    room it makes): the placement, or None without room (``spare`` is the caller's again)."""
+    try:
+        if not owner._grow(spare, len(prompt) + owner.depth + 2, protect=best[1]):
+            return None
+        spare.begin_sequence_generation()
+        if getattr(owner, "host_tier", None) is not None:
+            from .prefix_host import await_spill
+
+            await_spill(spare)                  # the fork writes this slot before slot_for returns
+        state, tail, n, end = _resumed(best, prompt)
+        restored = spare.copy_prefix(best[1], n, state["mtp_len"],
+            **({"indexer_snapshot": state["compact_indexer"], "poison_control": owner.poison_control}
+               if spare.compact_indexer is not None else {}))
+        if getattr(owner, "host_tier", None) is not None:   # the copied rows equal the source's host rows
+            owner.host_tier.hold(spare, owner.host_tier.held(best[1]), n, state["mtp_len"])
+        owner.prefix_index.hit(best[0], fork=True, prompt=prompt)
+        state = state if restored is None else {**state, "compact_indexer": restored}
+        _count(owner, "fork", n)
+        return spare, _resume(state, tail, end, best), n
+    except BaseException as primary:  # retain a popped fork slot even on cancellation
+        try:
+            owner._quarantine(spare)
+            owner._retire_failed_slot(spare)
+        except BaseException as cleanup:  # noqa: BLE001 - preserve fork and exclusive-retirement failures
+            raise_failures(primary, [cleanup])
+        raise
+
+
+def _fork_into_victim(owner, fork, prompt, extent):
+    """A prompt with a point to fork but no free slot that would otherwise go cold: the cold path evicts the idle
+    chain that costs least (``evict``) anyway, so evict that same chain and copy the point into its slot instead of
+    prefilling it (a shared preamble whose slots are all kept). Never the fork's source: when the source's chain is
+    the least valuable, the cold path stays (``_place`` resumes such a source in place before it gets here). Without
+    room for the copy the victim slot serves the cold placement it was evicted for. None: no victim."""
+    victim = _idle(owner, owner._busy(), extent=extent)
+    if victim is None or victim[1] is fork[1]:
+        return None
+    spare = evict(owner, None, fork[1], extent=extent)      # the same chain: only a costlier one is excluded
+    if spare is None:
+        return None
+    placed = _fork(owner, fork, spare, prompt)
+    if placed is not None:
+        return placed
+    try:
+        spare.begin_sequence_generation()
+    except BaseException:
+        owner.free.append(spare)
+        raise
+    return spare, None, 0
 
 
 def evict(owner, keep, protect=None, *, new_sequence=False, extent=None, where=None):

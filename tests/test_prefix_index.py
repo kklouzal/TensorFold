@@ -242,6 +242,24 @@ def test_value_weight_decays_by_the_half_life_and_hits_go_through_prefixes():
     assert index.refs(turn) == 1 and index.refs(root) == 0
 
 
+def test_host_entries_decay_with_the_host_half_life_and_vram_points_with_theirs():
+    clock = Clock()
+    index = PrefixIndex(clock=clock)                          # VRAM: the default 120 s
+    ids = list(range(200))
+    index.kept(ids)
+    index.hit(ids)                                            # 1 hit: (1 + 1) x recency
+    assert index.weight(ids) == index.weight(ids, host=True) == 2.0
+    clock.now = prefix_index.HALFLIFE
+    assert index.weight(ids) == pytest.approx(1.0)
+    assert index.weight(ids, host=True) == pytest.approx(2.0 * 0.5 ** (prefix_index.HALFLIFE / 1800.0))
+    assert prefix_index.HOST_HALFLIFE == 1800.0
+    clock.now = 1800.0
+    assert index.weight(ids, host=True) == pytest.approx(1.0)
+    assert index.weight(ids) == pytest.approx(2.0 * 0.5 ** 15)
+    index.kept(ids)                                           # the reuse count still decays with the VRAM half-life
+    assert index.nodes[index.key(ids)].hits == pytest.approx(0.5 ** 15)
+
+
 def test_a_forgotten_reused_node_keeps_its_history_when_kept_again():
     clock = Clock()
     index = PrefixIndex(halflife=10, clock=clock)
@@ -337,6 +355,84 @@ def test_an_idle_chain_held_elsewhere_or_in_host_costs_less_to_evict():
     assert prefixes._idle(owner, set())[1] is a               # a's point is also in host RAM: half its cost
 
 
+def _all_kept(owner, chains):
+    """Pop one free slot per chain and keep each chain's points there (``remember``); returns the slots."""
+    slots = []
+    for points in chains:
+        st = owner.free.pop()
+        for ids in points:
+            prefixes.remember(owner, ids, st, {"pos": len(ids), "mtp_len": len(ids)}, None)
+        slots.append(st)
+    return slots
+
+
+def _preamble_chains():
+    preamble = list(range(1000))
+    source = [preamble, preamble + list(range(50_000, 55_000))]          # the preamble, then a long conversation
+    cheap = [list(range(20_000, 20_500))]
+    costly = [list(range(30_000, 33_000))]
+    return preamble, [source, cheap, costly]
+
+
+def test_a_fork_takes_the_slot_a_cold_placement_would_evict():
+    """Every slot keeps a chain and the shared preamble's chain is too long to resume in place: the prompt forks the
+    preamble into the slot the cold path evicts (the cheapest idle chain) instead of prefilling it."""
+    owner = Owner(slots=3, keep=64)
+    preamble, chains = _preamble_chains()
+    source, cheap, costly = _all_kept(owner, chains)
+    assert not owner.free
+    st, cached = serve(owner, preamble + [7] * 40)
+    assert st is cheap and cached == len(preamble) and st.copied == (source, len(preamble))
+    assert owner.prefix_counters["fork_hits"] == 1
+    assert {len(k[0]) for k in owner.kept if k[1] is source} == {1000, 6000}       # the source chain stays whole
+    assert any(k[1] is costly for k in owner.kept)
+
+
+def test_fork_into_victim_never_evicts_its_source_and_a_busy_source_still_forks():
+    owner = Owner(slots=3, keep=64)
+    preamble = list(range(1000))
+    _all_kept(owner, [[preamble], [list(range(20_000, 23_000))], [list(range(30_000, 34_000))]])
+    fork = next(k for k in owner.kept if k[0] == preamble)
+    assert prefixes._fork_into_victim(owner, fork, preamble + [7] * 40, None) is None   # the source costs least
+    assert len(owner.kept) == 3 and fork in owner.kept and not owner.free
+    owner = Owner(slots=3, keep=64)
+    preamble, chains = _preamble_chains()
+    source, cheap, costly = _all_kept(owner, chains)
+    owner.busy = {id(source)}                                                       # a live request in the source
+    st, cached = serve(owner, preamble + [7] * 40)
+    assert st is cheap and cached == len(preamble) and st.copied == (source, len(preamble))
+    assert any(k[1] is costly for k in owner.kept)
+
+
+def test_fork_into_victim_takes_pinned_chains_last():
+    from tensorfold.families.qwen4_exp.cuda.prefix_pins import Pins
+    owner = Owner(slots=3, keep=64)
+    owner.e, owner._chain_bytes = SimpleNamespace(budget=10**12), lambda st: 0
+    owner.prefix_pins = Pins(ttl=30.0, slots=4, fraction=1.0, clock=owner.clock)
+    preamble, chains = _preamble_chains()
+    source, cheap, costly = _all_kept(owner, chains)
+    owner.prefix_pins.pin(owner, cheap)
+    st, cached = serve(owner, preamble + [7] * 40)
+    assert st is costly and cached == len(preamble) and owner.prefix_pins.overrides == 0
+    assert st.copied == (source, len(preamble))
+    assert any(k[1] is cheap for k in owner.kept)
+
+
+def test_fork_into_victim_changes_nothing_with_a_free_slot_or_without_room():
+    owner = Owner(slots=4, keep=64)
+    preamble, chains = _preamble_chains()
+    source, cheap, costly = _all_kept(owner, chains)
+    free = owner.free[0]
+    st, cached = serve(owner, preamble + [7] * 40)
+    assert st is free and cached == len(preamble) and st.copied == (source, len(preamble))
+    assert {id(k[1]) for k in owner.kept} == {id(source), id(cheap), id(costly), id(free)}
+    owner = Owner(slots=3, keep=64)
+    _, cheap, _ = _all_kept(owner, chains)
+    owner._grow = lambda st, rows, *, protect=None: False                           # no room for the copy
+    st, cached = serve(owner, preamble + [7] * 40)
+    assert st is cheap and cached == 0 and not hasattr(st, "copied")             # the cold path's own victim
+
+
 # ----------------------------------------------------------------------------------- instrumentation
 def test_lookup_times_and_evicted_then_reused_points_are_recorded():
     owner = Owner(slots=1)
@@ -356,6 +452,41 @@ def test_lookup_times_and_evicted_then_reused_points_are_recorded():
     record = prefixes.usage(owner, owner.kept)
     assert record["evicted_reused"] == 1 and record["lookup_samples"] == 4
     assert record["lookup_us_p99"] >= record["lookup_us_p50"]
+    # at any age: both extensions counted, with the tokens their placements did not resume and their ages
+    assert record["evicted_extended"] == 2
+    assert record["evicted_extended_by_age"] == {"le_1m": 1, "le_10m": 1, "le_1h": 0, "gt_1h": 0}
+    assert record["evicted_extended_max_age_s"] == 170.0
+    assert record["evicted_extended_tokens"] == 3 * BLOCK + 2 * BLOCK       # both were cold placements
+
+
+def test_an_evicted_point_counts_once_its_placement_succeeds_and_at_any_age():
+    """A failed placement (a held request) leaves its matches remembered for the retry; an eviction an hour old
+    still counts, and a resume that reaches part of it loses only the rest."""
+    index = PrefixIndex(clock=Clock())
+    long = list(range(10 * BLOCK))
+    index.evicted(long)
+    index.clock.now = 5000.0
+    prompt = long + [7, 8]
+    index.admitting()
+    index.note_reuse(prompt)
+    index.admitted()                                          # NoRoom: nothing resumed, nothing counted
+    assert index.record()["evicted_extended"] == 0
+    index.admitting()
+    index.note_reuse(prompt)
+    index.resumed(4 * BLOCK)                                  # a host or shorter point resumed 4 blocks of it
+    index.admitted()
+    record = index.record()
+    assert record["evicted_extended"] == 1 and record["evicted_reused"] == 0
+    assert record["evicted_extended_tokens"] == 6 * BLOCK
+    assert record["evicted_extended_by_age"]["gt_1h"] == 1 and record["evicted_extended_max_age_s"] == 5000.0
+    index.admitting()
+    index.note_reuse(prompt)                                  # counted once
+    index.resumed(0)
+    index.admitted()
+    assert index.record()["evicted_extended"] == 1
+    for i in range(prefix_index.EVICTED_CAP + 1):             # bounded: the most recent evictions
+        index.evicted(list(range(BLOCK * (i + 2))))
+    assert len(index._evicted) == prefix_index.EVICTED_CAP
 
 
 def test_point_keys_from_a_hashed_prompt_equal_fresh_keys():

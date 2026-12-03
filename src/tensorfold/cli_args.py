@@ -341,7 +341,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "requests longer than it wait for a full window")
     speed.add_argument("--prefix-value-halflife", type=float, default=None, metavar="SECONDS",
                        help="Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8): half-life of a kept prompt point's "
-                            "retention value (tokens saved x decayed reuse count x recency; default 120)")
+                            "retention value (tokens saved x decayed reuse count x recency; default 120; host-tier "
+                            "entries' recency halves every 1800)")
     speed.add_argument("--prefix-pin-ttl", type=float, default=None, metavar="SECONDS",
                        help="Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8): seconds a finished request's kept "
                             "prefix chain is evicted last (refreshed by each turn of the same session: the OpenAI "
@@ -358,7 +359,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "pinned host RAM (all ranks together) "
                             "that keeps prompt points the GPU prefix cache evicts, restored on a hit instead of "
                             "prefilled again; written to disk only with --kv-persist-dir (DeepSeek-V4.1); DeepSeek-V4.1 "
-                            "pins it on demand in 256 MiB+ chunks up to this size; each rank's share is rounded down to a power of two (the pinned allocator's granularity). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
+                            "pins it on demand in 256 MiB+ power-of-two chunks up to this size, each rank's share rounded down to whole 2 MiB blocks (startup warns when the agreed size falls short of the share); Gemma 4 and Flash Next round each rank's share down to a power of two (the pinned allocator's granularity: one fixed slab). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
     speed.add_argument("--kv-persist-dir", type=Path, default=None, metavar="DIR",
                        help="DeepSeek-V4.1 --tp 8 serving: on a graceful shutdown write the host prefix tier (every "
                             "retained conversation prefix, spilled from VRAM first) to DIR and restore it at the next "

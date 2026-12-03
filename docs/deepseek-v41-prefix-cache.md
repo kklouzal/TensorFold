@@ -58,6 +58,12 @@ value is
 - Canonical home: a point with `refs >= 2`. It is never a ladder's spare point, worth all its tokens, forks of it
   copy from an idle home when one holds it, and a prompt that would resume it in place forks it into a free slot
   instead when one can hold the copy.
+- Fork into the cold victim (2026-12-03): a prompt whose point must be copied (its slot busy, its chain longer, a
+  canonical home) finds no free slot, cannot resume in place, and would go cold: the cold path's victim (the idle
+  chain that costs least, `evict`'s order: pins last, busy and the source excluded) is evicted as before and the
+  point is forked into its slot instead of a cold prefill (`prefixes._fork_into_victim`; counted as a fork). The
+  fork's source is never the victim; when the source's chain is itself the cheapest, the prompt resumes it in place
+  or goes cold as before. Without room for the copy the evicted slot serves the cold placement.
 
 Eviction:
 
@@ -71,13 +77,126 @@ Eviction:
 - An idle slot chain (`evict`, `_idle`, Gemma/DeepSeek `_room`): the chain that costs least, the sum over its points
   no other slot holds of the tokens each saves past the chain's previous point x its node weight, halved where the
   host tier also holds that point.
-- Host tier (Gemma 4 and DeepSeek-V4.1): the entry whose longest point's tokens x node weight is lowest; an entry a
-  restore left holding only older exact ends is stale and goes first. DeepSeek keeps its whole/partial classes
+- Host tier (Gemma 4 and DeepSeek-V4.1): the entry whose longest point's tokens x host weight is lowest; an entry a
+  restore left holding only older exact ends is stale and goes first. The host weight is the node weight with its
+  recency factor at a fixed 1,800 s half-life (`prefix_index.HOST_HALFLIFE`, `PrefixIndex.weight(ids, host=True)`;
+  the reuse count still decays with `halflife`): a host entry costs host RAM, not a VRAM slot, so an idle
+  conversation's spilled chain outlasts a burst of agent churn. A spill's own value (DeepSeek's partial-spill rule)
+  uses the same weight. DeepSeek keeps its whole/partial classes
   (a partial spill evicts only partial entries; a whole spill evicts partial entries first). Flash Next's host tier
   keeps its own GreedyDual-Size-Frequency values.
 
 The values replace GreedyDual-Size clock values (`used`, `clock`, `_worth`), DeepSeek's `prefix_protected` (forked
 snapshot ids and each chain's latest turn) and `shared`. The clock is injectable (`PrefixIndex(clock=...)`) for tests.
+
+### Recency factor: hyperbolic candidate, not adopted (2026-12-03)
+
+Production (DeepSeek-V4.1 TP8, agent load) loses an idle long conversation's chain after ~10-15 min: an exponential
+recency factor lets a chain L times longer outlast a short one by only log2(L) half-lives. The candidate replaced
+0.5^(age / halflife) in the value with 1 / (1 + age / halflife) (same half-life, long tail; the reuse count's decay
+unchanged). `tools/prefix_retention_sim.py` replays deterministic traces through the real DeepSeek owner
+(`PrefixOwner`, `prefixes`, `prefix_index`, `prefix_pins`, the DS41 `HostTier` over a lazily grown `HostArena`) with a
+recording engine stand-in at production sizes (16 streams, 16 keep slots, 96 points, 7.32M-token pool, 850 B/token,
+~5.2 MiB snapshots, 32K max_tokens) and a simulated clock; its docstring defines the workloads: (a) 12 agent loops
+(25K-token prompts +0.5-2K/turn, sub-agents, new sessions) around one 644K-token conversation idle 0-60 min,
+(b) the agent churn alone, (c) 8 agent loops and 10 human-paced conversations (5K-700K tokens, log-normal idle,
+3 min median). Metric: re-prefilled tokens (tokens an earlier request computed that a request did not resume).
+Seeds 1-3, host tier 2 and 12 GiB/rank. Results (means of the three seeds; per-seed values in the evidence files):
+
+| Host/rank | Policy | (a) 644K chain kept for | (a) chain lost on return, seeds of 3, idle 15 / 20 / 30 min | (b) re-prefilled per hour | (c) re-prefilled per 2 h |
+|---|---|---|---|---|---|
+| 2 GiB | exponential 120 s (serving default) | 705-715 s | 3 / 3 / 3 | 87K | 4.39M |
+| 2 GiB | hyperbolic 120 s | 985-1305 s | 0 / 2 / 3 | 471K | 2.29M |
+| 2 GiB | exponential 1800 s, pins 3600 s | 545-1175 s | 1 / 3 / 3 | 1.04M | 8.02M |
+| 12 GiB | exponential 120 s | 895-1045 s | 1 / 3 / 3 | 13K | 2.52M |
+| 12 GiB | hyperbolic 120 s | 1255-2225 s | 0 / 0 / 1 | 235K | 1.12M |
+| 12 GiB | exponential 1800 s, pins 3600 s | 1165-2265 s | 0 / 1 / 1 | 780K | 3.45M |
+
+Hyperbolic recency keeps the long chain about 1.5-2x longer and halves (c)'s re-prefill, but it regresses pure agent
+churn (b) 5-18x (agent hit rate 0.992-0.999 against 0.998-1.0), and past its longer survival (a) costs the agents
+more while the chain is lost anyway. By the adoption rule (no regression of (b)) it was not adopted; the serving
+formula is unchanged. Attribution: hyperbolic in VRAM values only regresses (b) to 365K, in host entries only to
+178K. Diagnostic (workload b, seed 1): 25 of 101 new agent sessions went cold under hyperbolic recency (1 under
+exponential) although a kept point held their shared 12K-token preamble: all 32 slots held kept chains, so the fork
+had no free slot, resuming in place would discard more than going cold, and the cold placement then evicted an idle
+chain anyway. Long-tailed values keep idle chains holding slots; a fork that takes the cold path's victim slot
+removes that loss (implemented and re-evaluated below). The deployment workaround (1800 s half-life, 3600 s pins)
+is worse than the default on every workload here. Simulation limits: synthetic traces, fixed service-time model
+(3,000 prefill tok/s, 40 decode tok/s per stream), no prefill serialization; small numeric differences change
+individual runs (an earlier run differing only in the floating-point rounding of the hyperbolic factor had (c)
+seed 2 at 2 GiB as a loss, 2.86M against 2.42M, where this run has a gain), so per-seed values matter more than any one mean.
+
+### Fork into the cold victim, and hyperbolic recency with it (2026-12-03)
+
+The same simulator and matrix (workloads a/b/c, seeds 1-3, 2 and 12 GiB/rank) for exponential 120 s and hyperbolic
+120 s, each with and without the fork into the cold victim (`-nofork` policies); (b) and (c) also over seeds 4-9.
+The `-nofork` runs reproduce the earlier matrix exactly (120 of 120 runs). Noise: the traces are chaotic, so any
+placement difference reshuffles later evictions. Changing the prefill rate from 3,000 to 2,999.9 tok/s (no fork)
+moves a seed's total by up to 89K (b, 2 GiB), 84K (b, 12 GiB), 2.0M (c, 2 GiB) and 1.75M (c, 12 GiB); a
+rounding-only change of the recency factor moves nothing. Re-prefilled tokens (thousands) per seed 1-9:
+
+| Host/rank | Workload | exponential 120 s, no fork | exponential 120 s with the fork (adopted) | hyperbolic 120 s with the fork |
+|---|---|---|---|---|
+| 2 GiB | (b) per hour | 111 55 94 170 130 125 106 50 100 | 99 55 129 170 130 40 47 72 100 | 181 147 198 211 155 160 109 114 167 |
+| 2 GiB | (c) per 2 h | 5501 2420 5248 2514 3426 3963 1563 2712 3510 | 5501 2749 5248 2514 3426 4013 1563 2712 3476 | 2509 2391 1715 2018 1875 1668 1562 3866 2346 |
+| 12 GiB | (b) per hour | 0 26 13 36 20 24 0 0 20 | 0 26 13 0 0 0 0 0 13 | 151 38 13 85 62 13 122 16 83 |
+| 12 GiB | (c) per 2 h | 2908 1374 3268 1751 2500 2796 1976 614 977 | 2908 1367 3260 1751 2500 2877 1421 614 977 | 756 1084 986 785 684 2002 1205 1248 1537 |
+
+Workload (a), seeds 1-3: with the fork, exponential recency returns exactly as without it (chain lost on return at
+idle 15 / 20 / 30 min in 3/3/3 seeds at 2 GiB, 1/3/3 at 12 GiB; kept for 705-715 s and 895-1045 s); the agents'
+own re-prefill during (a) is unchanged at 2 GiB and lower at 12 GiB (idle 60 min: 52/44/45K to 0/44/13K).
+Hyperbolic with the fork: lost in 1/2/3 seeds at 2 GiB and 0/1/3 at 12 GiB, kept for 745-1425 s and 1145-1395 s.
+
+Fork into the cold victim: every per-seed change is within the timing noise, 20 of 36 (b)/(c) runs are identical,
+and the sums over seeds 1-9 are -99K (b) and +345K (c) at 2 GiB, -87K (b) and -489K (c) at 12 GiB. The largest
+increase, (c) seed 2 at 2 GiB (+329K), has one fork into a victim (6,100.7 s), which saved its 8,001 tokens; the
+rest is 14 later requests whose placements diverged (six human returns lost, one 240K-token return kept), the
+same divergence the timing perturbation shows. Adopted (it only replaces cold placements by forks).
+
+Hyperbolic recency with the fork: the fork recovers about two thirds of its (b) loss (seeds 1-3 mean 471K to 175K
+at 2 GiB, 235K to 67K at 12 GiB), but (b) still regresses against exponential on 9 of 9 seeds at 2 GiB (+25K to
++120K, above +60K on 6 and beyond the 89K noise on 2) and 8 of 9 at 12 GiB, while (c) gains on 8 of 9 and 7 of 9.
+By the adoption rule (no (b) regression per seed) it stays not adopted; the serving formula is unchanged.
+Evidence: `build-cache/prefix-retention-20261203/` (`m3*.jsonl`, `m3-summary.txt`, the noise and trace scripts).
+
+### Host-entry recency half-life 1800 s (adopted 2026-12-03)
+
+The simulator's policies separate the VRAM recency factor from the host-entry one (`host600`, `host1800`, `hyphost`:
+exponential 120 s in VRAM, then 600 s, 1,800 s or hyperbolic 120 s for host entries), with the fork, (a) seeds 1-3,
+(b)/(c) seeds 1-9, against exponential 120 s in both. At the deployment's host tier (12 GiB/rank), re-prefilled tokens
+(thousands) per seed 1-9:
+
+| Workload | exponential 120 s in both | timing noise (2,999.9 tok/s) | host entries 1,800 s |
+|---|---|---|---|
+| (b) per hour | 0 26 13 0 0 0 0 0 13 | 0 -26 0 0 40 13 13 0 -13 | 39 5 47 43 58 27 55 87 3 (sum +312K, 7 seeds worse) |
+| (c) per 2 h | 2908 1367 3260 1751 2500 2877 1421 614 977 | -996 666 -1667 794 -1055 -1156 1219 -83 285 | 910 1527 1411 931 1560 1158 1151 867 1132 (sum -7.03M, 6 seeds better) |
+
+(a): the 644K chain stays servable 1,875-2,395 s instead of 895-1,045 s, returns whole after a 30 min idle in 3 of 3
+seeds (0 of 3 before) and is lost at 45 and 60 min as before. At 2 GiB/rank: (b) sum +54K (4 worse, 4 better), (c)
+-4.07M, (a) kept 825-1,005 s against 705-715 s. 600 s and hyperbolic host recency keep the chain for less and gain
+less in (c). The (b) cost (agent churn's one-shot chains outlive their usefulness in host RAM a little longer, so a
+few new sessions' spills displace each other: about +35K tokens per hour, about 12 s of prefill at 3,000 tok/s)
+was accepted for (a)/(c) by the user. Implemented as `HOST_HALFLIFE` (no flag: `--prefix-value-halflife` stays the
+VRAM half-life); the simulator's `host1800` now runs the serving code and reproduces these runs exactly (workload b,
+seed 1, 12 GiB: 39,560 tokens, identical host and placement counters). Gemma 4 SM70 shares the host tier and its
+values, so the change applies there too (no Gemma-specific measurement). Evidence: `m4.jsonl`, `m4-summary.txt`.
+
+### Pausing decay while idle: evaluated, not adopted (2026-12-03)
+
+Candidate: values age only while the engine has work, and are frozen while it is idle. Under exponential decay this
+cannot reorder existing entries: an idle period multiplies every value by the same factor. Nothing is evicted while
+idle (there is no pressure), so idle time alone never costs a kept point. Freezing only removes the head start that
+entries created after the idle period have over older ones. That keeps the previous burst's finished sessions as
+strong as a returning conversation, and they compete with it.
+
+Simulation used `tools/prefix_retention_sim.py` with fork-into-victim, host 1800 s and 12 GiB/rank, comparing the
+frozen clock with wall time:
+- (b) and (c) moved within timing noise.
+- On a single-owner trace (one long conversation, agent bursts, log-normal idle gaps), agent cold starts rose on 3 of
+  9 seeds where the noise was 0.
+- In (a), the 644K chain was lost after a 30-minute idle on 2 of 3 seeds, against 0 with wall time.
+
+The implementation was reverted. Raw data: `m5.jsonl` in the evidence directory.
 
 ## Session pins (`prefix_pins.Pins`)
 
@@ -115,7 +234,10 @@ drop lazily at the next pin, eviction or lookup of the pin set. Rank 0 decides; 
 |---|---|
 | `lookup_us_p50`, `lookup_us_p99` | Index time of one admission lookup (hashing, candidate matching, verification, value bookkeeping), over the last 1,024 admissions; a held retry is an admission |
 | `lookup_samples` | Admissions looked up so far |
-| `evicted_reused` | Points the GPU cache evicted by value that a later prompt extended within 60 s (64-token block granularity; each eviction counts once; 4,096 remembered) |
+| `evicted_reused` | Points the GPU cache evicted by value that a later prompt extended within 60 s (64-token block granularity; each eviction counts once, at the admission whose placement succeeds: a held request's retry counts it; the 4,096 most recent evictions remembered) |
+| `evicted_extended` | The same, at any age (while the eviction is among the 4,096 most recent) |
+| `evicted_extended_tokens` | Tokens those extensions lost: per admission, the longest extended evicted point's length less the tokens its placement resumed (a host restore or a shorter point may resume part of it; counted before DeepSeek's `_resume_at` alignment, which lowers a resume by at most the distance to the point below) |
+| `evicted_extended_by_age`, `evicted_extended_max_age_s` | Those extensions by the eviction's age at the admission: `le_1m`, `le_10m`, `le_1h`, `gt_1h` (counts), and the largest age in seconds |
 | `index_collisions` | Hash-matched candidates whose tokens differed (skipped) |
 | `session_pins`, `pin_expired`, `pin_overrides`, `pinned_slots`, `pinned_bytes` | Session pins made or refreshed, expired, evictions forced onto a pinned victim, slots pinned now and their chains' ledger bytes |
 
@@ -124,7 +246,10 @@ drop lazily at the next pin, eviction or lookup of the pin set. Rank 0 decides; 
 - The index stores only existing snapshot points: no new point kinds, snapshot formats or resume positions. A point
   served after the index is the point the token comparison it replaced would have served.
 - DSpark ring reset, chunk splits, persistence identity and the persisted entry format are unchanged. The index is
-  never persisted; a restored host entry's longest point starts with a fresh node. The persisted `value` field now
+  never persisted; a restored host entry's longest point starts with a fresh node. The restore keys every restored
+  point at startup (`PrefixIndex.prime`: each entry's longest point hashed once, its shorter points keyed from that
+  chain after a token comparison), so the first admission's lookup hashes only its own prompt (production had
+  measured ~1 s of lookup and a 2.7 s TTFT for a 37-token prompt after restoring 59 points of up to ~700K tokens). The persisted `value` field now
   records the entry's node value at export (0 marks a stale entry), read back only as that stale mark.
 - Rank 0 decides; values use its monotonic clock and are never announced, so ranks stay replicated.
 
