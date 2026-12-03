@@ -29,8 +29,10 @@ TensorFold changes, recorded:
   never read before being overwritten. Positions past 16K rotate on the fly (upstream VLLM_V41_PACKED_KV=1 mode).
 - Requests are batched: B requests x 5 rows in one pass; row-sensitive reductions (RMS norms, mHC and gate FP32
   projections) launch upstream's M<=6 row kernels over all rows, so every row has upstream's M<=6 reduction
-  boundaries in stages 1 and 2. Stage 0 attention and HC retain the per-request FP32 arithmetic and the
-  original FP16 cut points. All stages use the native batched MoE.
+  boundaries in stages 1 and 2. Stage 0 attention and HC (and, at TP8, stages 1-2 attention) keep the FP32
+  arithmetic and the original FP16 cut points, batched over the requests (``dspark_stage0``: one request is
+  bit-identical to the per-request form; several may differ in last FP32 bits). All stages use the native batched
+  expert-major MoE. The last stage's routed experts run only the rows the requested draft depth reads.
 - Markov embedding in its exact BF16 (upstream rounds it to FP16: 1 flushed, ~350 rounded values, see the audit).
 - TP8 vocabulary: the target head is vocabulary-sharded (rank r: rows [V/8 r, +V/8)), so the Markov head is too;
   each greedy step takes every rank's local maximum (lowest index on ties) and one small all-gather picks the

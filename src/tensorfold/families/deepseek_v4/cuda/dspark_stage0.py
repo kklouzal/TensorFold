@@ -1,9 +1,11 @@
 """FP32 arithmetic for the first DSpark stage (and TP8 requestwise attention), with the original FP16 cuts.
 
-Every tensor carries a leading request dimension B: one launch per operation serves all requests. Each matrix
-multiply retains the five-token request shape as one batch entry (a stride-0 batched GEMM over the shared weight),
-and every reduction is per row, so a request's arithmetic does not depend on B. Widen one projection bank at a
-time and share that temporary across the requests. The head owns the tensor-parallel reduction and the native MoE.
+Every tensor carries a leading request dimension B: one launch per operation serves all requests. The weight
+projections are single GEMMs over all B*5 rows and attention is a batched GEMM per request. A single request
+(B = 1) keeps the original one-request arithmetic bit for bit; with more requests a row may differ in its last
+FP32 bits (GEMM reduction splits and reduction configurations depend on the row count), which changes only draft
+proposals (acceptance is the measured contract). Widen one projection bank at a time and share that temporary
+across the requests. The head owns the tensor-parallel reduction and the native MoE.
 """
 
 from __future__ import annotations
@@ -21,8 +23,10 @@ def _rms(x, weight):
 
 
 def _shared(rows, matrix):
-    """rows FP32 [B, M, K] @ matrix FP32 [K, N] -> [B, M, N]: one [M, K] x [K, N] GEMM per request."""
-    return torch.bmm(rows, matrix.expand(rows.shape[0], *matrix.shape))
+    """rows FP32 [B, M, K] @ matrix FP32 [K, N] -> [B, M, N] as one [B*M, K] x [K, N] GEMM (the weight is read
+    once). With B = 1 this is the one-request GEMM; with more requests cuBLAS may choose another reduction
+    split for the taller GEMM, so a row can differ in its last FP32 bits from its one-request value."""
+    return (rows.reshape(-1, rows.shape[-1]) @ matrix).view(*rows.shape[:-1], matrix.shape[-1])
 
 
 def _linears(rows, weight, *, output_dtype=torch.float16):
