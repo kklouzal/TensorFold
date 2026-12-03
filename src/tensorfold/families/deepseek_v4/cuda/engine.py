@@ -70,7 +70,23 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 # startup (kv.memory.device_free_min_bytes), so prompt transients peaked near 2.5 GiB.
 # DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
 # Above five decoding streams, five draft at depth one and the rest decode ordinarily.
-DRAFT_DEPTHS = (5, 4, 3, 2, 1)
+DEFAULT_DRAFT_DEPTHS = (5, 4, 3, 2, 1)
+
+
+def _experiment_draft_depths():
+    """TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS="d1,d2,...": the depth of a vector of 1, 2, ... streams. Its
+    length is the verify bucket (more ready streams decode ordinarily in the same turn); each depth is 1..5."""
+    value = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS")
+    if value is None:
+        return DEFAULT_DRAFT_DEPTHS
+    parts = value.split(",")
+    if not 1 <= len(parts) <= 16 or any(part not in ("1", "2", "3", "4", "5") for part in parts):
+        raise ValueError("TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS must list 1 to 16 depths from 1 to 5, "
+                         "comma-separated (the depth of a vector of 1, 2, ... streams)")
+    return tuple(map(int, parts))
+
+
+DRAFT_DEPTHS = _experiment_draft_depths()
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
@@ -282,7 +298,8 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0]
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
+                        sum(depth * 6 ** i for i, depth in enumerate(DRAFT_DEPTHS))]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -1356,6 +1373,12 @@ class DS41Engine:
         free = torch.cuda.mem_get_info()[0]
         used = before - free - state
         self.draft_graph_measured_bytes = used
+        if self.rank == 0:
+            shapes = self._draft_verify.shapes
+            print("[tensorfold] DeepSeek DSpark verify captures: " + ", ".join(
+                f"width {shape.bucket} depth {shape.depth} {taken >> 20} MiB"
+                for shape, taken in zip(shapes, self._draft_verify.capture_bytes, strict=True))
+                + f"; {used >> 20} MiB in all", flush=True)
         # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
         # counts both, as the decode-graph check does.
         spare = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
