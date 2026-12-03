@@ -27,7 +27,7 @@ def deferred(owner, announce):
     ``settle_draft`` announces them as the acknowledged commit. Returns ``settle_draft``."""
     from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_COMMIT_BATCH
 
-    owner.decided = None
+    owner.decided = owner.device_settled = None
 
     def decide(sequence, decisions):
         owner.decided = sequence, decisions
@@ -427,7 +427,7 @@ def test_engine_waits_for_exact_followers_before_completing_vector_commit(monkey
 
     class Verifier:
         bucket = 3
-        pending = decided = None
+        pending = decided = settle_rooms = None
 
         def __init__(self, rank):
             self.rank = rank
@@ -516,6 +516,62 @@ def test_continuing_vector_commits_inside_the_next_verify_and_an_ending_one_sett
     # The frame must carry exactly the pending vector's commits, in its order.
     with pytest.raises(ValueError, match="pending slots"):
         ranks[1][0]._run(OP_DRAFT_VERIFY_BATCH, 3, 1, 0, 0, [0, 9, 13, 2, 1])
+
+
+def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowledged():
+    import array
+
+    from tensorfold.families.deepseek_v4.cuda.dspark_serving import decide
+    from tensorfold.families.deepseek_v4.cuda.engine import (
+        _HEAD, DS41Engine, OP_DRAFT_COMMIT_DEVICE, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH,
+    )
+    from tensorfold.families.deepseek_v4.cuda.round_sampling import greedy_tokens
+
+    frames, echoes, ranks = [], [], []
+
+    def send(frame):
+        frames.append(frame)
+        payload = array.array("i")
+        payload.frombytes(frame[_HEAD.size:])
+        ranks[1][0]._run(*_HEAD.unpack_from(frame), list(payload))
+
+    for rank in range(2):
+        engine, head, spec, events = owners(torch.device("cpu"))
+        owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
+        leader = DS41Engine.__new__(DS41Engine)
+        leader.rank, leader.world, leader.part, leader._draft_verify = rank, 2, None, owner
+        leader.eos = (2,)
+        leader.pipes = SimpleNamespace(send=send, acknowledge=echoes.append, acknowledgments=lambda: echoes[-1:],
+                                       broken=False)
+        ranks.append((leader, owner, events))
+    leader, owner, _ = ranks[0]
+    first = leader.announce(OP_DRAFT_VERIFY_BATCH, 0, 2, ids=(0, 3, 11, 2, 5, 12))
+    # The host's decision from the same packet: the oracle for every rank's device decision.
+    choices = greedy_tokens(first.compact.clone(), 8)
+    drafts = first.drafts[:2].tolist()
+    rooms, stops = (30, 0), (1, 1)
+    want = [decide(choices[:4], 11, drafts[0], 30, (2,)), None]       # a room of zero commits nothing
+    ahead = leader.announce(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, ids=(30, 1, 0, 1, 2))
+    assert frames[1] == _HEAD.pack(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, 0) + array.array("i", (30, 1, 0, 1, 2)).tobytes()
+    counts, _ = ahead.accepted
+    assert counts.tolist() == [len(want[0]), 0]
+    for _, rank_owner, events in ranks:
+        staged = rank_owner.shape._staged
+        assert staged[:5, :2].tolist() == [[want[0][-1], 12], [3 + len(want[0]), 5], [0, 2],
+                                           [len(want[0]), 0], [0, 2]]
+        assert ("commit", [0, 2, 5], [len(want[0]), 0, -1]) in events            # inside the run-ahead verify
+        assert rank_owner.pending == (1, (0, 2)) and rank_owner.next_sequence == 2
+    assert ranks[1][1]._pending_positions is None and echoes == []
+    # Another operation first: the leader settles the run-ahead vector on every device under its rooms.
+    owner.locate({0: 3 + len(want[0]), 2: 5})
+    owner.settle_rooms = (1, rooms, stops)
+    leader.settle_draft()
+    assert _HEAD.unpack_from(frames[2])[:4] == (OP_DRAFT_COMMIT_DEVICE, 1, 2, 1) and echoes == [frames[2]]
+    for _, rank_owner, events in ranks:
+        assert rank_owner.pending is None and rank_owner.device_settled[0] == 1
+    assert owner.device_settled[1][1] == 0
+    with pytest.raises(ValueError, match="device-decision frame"):
+        ranks[1][0]._run(OP_DRAFT_VERIFY_AHEAD, 2, 2, 1, 0, [30, 1, 0, 1, 2])
 
 
 def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
@@ -889,6 +945,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
                                 step=step, context=64, target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})),
                                 settle_draft=deferred(owner, announce))
     decoder._fill = fill
+    decoder._can_run_ahead_vector = lambda vector: False     # the settle paths, not run-ahead verification
     monkeypatch.setattr(cohort, "notify_failure", lambda: calls.append("retire cohort"))
     assert decoder.round() == []
     # The continuing lane's count waits for its next verify or the commit before another operation.
@@ -1540,6 +1597,59 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
     decoder.e.settle_draft()
     assert sent[1] == (OP_DRAFT_COMMIT_BATCH, 4, 2, 0, 0, (0, 4, 1, 3))
     assert greedy.out == [5, 10, 11, 12, 13] and sampled.out == [6, 4, 4, 9]
+
+
+def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane_can_end():
+    from tensorfold.cuda.streams import Stream
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
+    from tensorfold.families.deepseek_v4.cuda.engine import (
+        FixedDraftDecoder, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH,
+    )
+
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.eos = (99,)
+    decoder.verify_rounds_by_active = [0, 0]
+    decoder.accepted_by_active = [[], [0] * 4]
+    decoder._broken = decoder.inflight = decoder.split = decoder.finishing = None
+    decoder.filling = []
+    lane = Stream([1] * 10, 12, out=[5])
+    lane.slot, lane.draft_seed, lane.forced, lane.draft_stale = 0, True, None, False
+    decoder.streams = {0: lane}
+    target = lambda q: 100 + q          # the target's token after position q; each block keeps two drafts
+    sent, device = [], {}
+
+    def block(position, accepted=None):
+        device["at"] = position
+        rows = [target(position + 1 + j) for j in range(4)]
+        return VerifyOutput(clean(torch.tensor([[[1., float(t), 0.] for t in rows]])),
+                            torch.tensor([[rows[0], rows[1], 7]]), None, accepted=accepted)
+
+    def announce(op, seq, count, c=0, d=0, *, ids):
+        sent.append((op, seq, tuple(ids)))
+        if op == OP_DRAFT_VERIFY_BATCH:
+            owner.pending, owner.next_sequence = (seq, (0,)), seq + 1
+            return block(ids[1])
+        if op == OP_DRAFT_VERIFY_AHEAD:     # the device keeps the anchor and two drafts, within the room
+            kept = min(3, ids[0])
+            owner.pending, owner.next_sequence = (seq, (0,)), seq + 1
+            return block(device["at"] + kept, (torch.tensor([kept]), None))
+        assert op == OP_DRAFT_COMMIT_BATCH
+        owner.pending = None
+
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=0, depth=3, bucket=1, depth_for=lambda _count: 3,
+                            pending=None, settle_rooms=None, locate=lambda positions: located.append(positions))
+    located = []
+    decoder.e = SimpleNamespace(_draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
+                                target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})), announce=announce)
+    assert decoder.round() == [] and decoder.round() == [] and decoder.round() == []
+    assert decoder.round() == [lane]
+    # Each AHEAD frame decides the vector in flight under the room before its tokens: the host's same decision.
+    assert sent == [(OP_DRAFT_VERIFY_BATCH, 0, (0, 10, 5)), (OP_DRAFT_VERIFY_AHEAD, 1, (11, 1, 99)),
+                    (OP_DRAFT_VERIFY_AHEAD, 2, (8, 1, 99)), (OP_DRAFT_VERIFY_AHEAD, 3, (5, 1, 99)),
+                    (OP_DRAFT_COMMIT_BATCH, 3, (0, 2))]
+    assert lane.out == [5, *range(111, 122)] and lane.fed == 21 and lane.done
+    assert located == [{0: 13}, {0: 16}, {0: 19}] and decoder.vector is None
+    assert decoder.accepted_by_active[1] == [0, 0, 4, 0]
 
 
 def test_idle_strict_grammar_lane_uses_unmasked_choices_until_the_grammar_starts():

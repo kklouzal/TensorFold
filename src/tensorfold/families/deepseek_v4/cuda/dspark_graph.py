@@ -37,7 +37,10 @@ class VerifyOutput(NamedTuple):
     drafts: torch.Tensor
     local_logits: torch.Tensor
     full_logits: torch.Tensor | None = None
-    sampled: torch.Tensor | None = None      # rank 0: device-sampled lanes' keyed tokens, their rows in vector order
+    sampled: torch.Tensor | None = None      # device-sampled lanes' keyed tokens, their rows in vector order
+    # rank 0 after a run-ahead launch: the preceding vector's device-committed counts (pinned host) and the event
+    # after which they and that vector's outputs have landed
+    accepted: tuple[torch.Tensor, object] | None = None
 
 
 class SpecShape:
@@ -218,10 +221,45 @@ class SpecShape:
     def run(self, entries) -> VerifyOutput:
         """Enqueue this shape on the current stream; its first kernels commit the entries' pending blocks."""
         self._stage(entries)
+        return self.replay()
+
+    def replay(self) -> VerifyOutput:
+        """Enqueue this shape over its staged frame (``run``, or ``accept`` for a run-ahead successor)."""
         if self.graph is None:
             return self._body()
         self.graph.replay()
         return self._graph_out
+
+    def accept(self, output: VerifyOutput, sampled, sampled_lanes, rooms, stops, eos, count: int) -> torch.Tensor:
+        """Every rank, on the device, after this shape's last run ``output`` over ``count`` live lanes: each lane's
+        committed input count exactly as rank 0's ``dspark_serving.decide`` chooses it from the same gathered packet
+        and device draws. A row's token is the first maximal rank's ID, or the lane's keyed draw (``sampled``,
+        lane-major rows of the lanes ``sampled_lanes``); a NaN/+inf flag or a non-finite maximum errors a reached
+        row; a row continues to the next while its token is the next draft, is not an end token (``eos``) of a
+        stopping lane (``stops``) and the count stays below the lane's ``rooms``. An erroring lane, or a room of
+        zero (a lane that ended or was cancelled), commits nothing and keeps its anchor.
+
+        Stages the counts as this shape's pending commit and the next anchors and positions as its entries (slots
+        and keyed noise unchanged), so ``replay`` verifies the lanes' next blocks; returns the counts [count]."""
+        n, staged = count, self._staged
+        packet = output.compact[:, :n * self.rows]
+        rank = packet[:, :, 0].argmax(0)                      # the first maximal rank, as greedy_tokens chooses
+        best = packet.gather(0, rank.view(1, -1, 1).expand(1, -1, 3))[0]
+        tokens = best[:, 1].long().view(n, self.rows)
+        error = (packet[:, :, 2].ne(0).any(0) | ~torch.isfinite(best[:, 0])).view(n, self.rows)
+        if sampled is not None:
+            tokens[sampled_lanes] = sampled.view(-1, self.rows)
+        head = tokens[:, :-1]
+        go = ((head == output.drafts[:n]) & ~(torch.isin(head, eos) & stops[:, None])
+              & (self.offsets[1:] < rooms[:, None]))
+        chosen = 1 + go.long().cumprod(1).sum(1)
+        failed = (error & (self.offsets < chosen[:, None])).any(1) | (rooms <= 0)
+        counts = torch.where(failed, 0, chosen)
+        staged[0, :n] = torch.where(failed, staged[0, :n], tokens.gather(1, (chosen - 1)[:, None])[:, 0])
+        staged[1, :n] += counts
+        staged[3, :n] = counts
+        staged[4, :n] = staged[2, :n]
+        return counts
 
     @torch.inference_mode()
     def capture(self, pool, stream) -> None:
@@ -259,7 +297,11 @@ class FixedVerifyOwner:
     output, then settles the vector either inside the next verify frame (every
     pending slot continues at its committed position) or with ``commit_batch``,
     whose acknowledgments it joins before any other operation or slot reuse.
-    A failed CUDA submission poisons the cohort.
+    A vector whose lanes can only continue may instead be decided on every
+    device (``verify_ahead``: its successor verifies at once and commits the
+    device's counts, which rank 0 checks against its own decision), or settled
+    by ``commit_device`` under rank 0's rooms. A failed CUDA submission poisons
+    the cohort.
     """
 
     def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = ()):
@@ -277,9 +319,16 @@ class FixedVerifyOwner:
         self.next_sequence = 0
         self.pending: tuple[int, tuple[int, ...]] | None = None
         self._pending_rows = 0
-        self._pending_positions: dict[int, int] = {}
+        self._pending_positions: dict[int, int] | None = {}   # None: staged on the device (a run-ahead vector)
+        self._pending_output: VerifyOutput | None = None
+        self.draws: tuple[int, tuple[int, ...]] = (0, ())     # the pending vector's keyed lanes (mask, words)
+        self._sampled = None                                 # their device draws (``note_draws``)
         # rank 0: (sequence, ((slot, count), ...)) decided for ``pending``, not yet announced
         self.decided: tuple[int, tuple[tuple[int, int], ...]] | None = None
+        # rank 0: (sequence, rooms, stops) that settle the pending run-ahead vector on the device (``commit_device``)
+        self.settle_rooms: tuple[int, tuple[int, ...], tuple[int, ...]] | None = None
+        # rank 0: (sequence, counts) a ``commit_device`` committed
+        self.device_settled: tuple[int, tuple[int, ...]] | None = None
         self._host_slots = np.full(shape.bucket, shape.scratch, dtype=np.int32)
         self._host_counts = np.full(shape.bucket, -1, dtype=np.int64)
         self._slots = torch.from_numpy(self._host_slots).to(shape.target.device, copy=True)
@@ -309,10 +358,18 @@ class FixedVerifyOwner:
             shape.capture(torch.cuda.graph_pool_handle(), stream)
         torch.cuda.synchronize()
 
-    def carried(self, decisions) -> dict[int, VerifyCommit]:
-        """The pending vector's commits, by slot, as entries of the next verify carry them."""
-        return {slot: VerifyCommit(self._pending_positions[slot], self._pending_rows, count)
-                for slot, count in decisions}
+    def carried(self, decisions, positions) -> dict[int, VerifyCommit]:
+        """The pending vector's commits, by slot, as the next verify's entries at ``positions`` (by slot) carry them.
+        A run-ahead vector's positions were staged on the device: rank 0 checked they lead to these entries."""
+        known = self._pending_positions
+        return {slot: VerifyCommit(known[slot] if known is not None else positions[slot] - count,
+                                   self._pending_rows, count) for slot, count in decisions}
+
+    def locate(self, positions: dict[int, int]) -> None:
+        """Rank 0: the pending run-ahead vector's positions, by slot, once its predecessor's tokens are decided."""
+        if self.pending is None or set(positions) != set(self.pending[1]):
+            raise ValueError("DSpark positions must name the pending vector's slots")
+        self._pending_positions = dict(positions)
 
     def carries(self, entries) -> bool:
         """Rank 0: whether the decided pending vector can settle inside a verify of ``entries`` ((slot, position)
@@ -322,6 +379,64 @@ class FixedVerifyOwner:
         positions = dict(entries)
         return all(positions.get(slot) == self._pending_positions[slot] + count for slot, count in self.decided[1])
 
+    def note_draws(self, draws, sampled) -> None:
+        """Every rank, after a verify with keyed lanes: their (mask, words) and device draws (a run-ahead verify
+        keeps them: the same lanes draw again)."""
+        self.draws, self._sampled = draws, sampled
+
+    def _accept(self, rooms, stops, eos):
+        count = len(self.pending[1])
+        shape = self._shape_for(count)
+        if shape.rows != self._pending_rows or len(rooms) != count or len(stops) != count:
+            raise ValueError("a DSpark device decision must cover the pending vector's lanes")
+        device = shape.target.device
+        lanes = [i for i in range(count) if self.draws[0] >> i & 1]
+        # one staged upload: rooms, stops, keyed lanes, end tokens
+        values = torch.tensor([*rooms, *stops, *lanes, *eos], dtype=torch.int64)
+        values = values.pin_memory() if device.type == "cuda" else values
+        values = values.to(device, non_blocking=True)
+        n, k = count, len(lanes)
+        return shape, shape.accept(self._pending_output, self._sampled if lanes else None, values[2 * n:2 * n + k],
+                                   values[:n], values[n:2 * n].bool(), values[2 * n + k:], count)
+
+    def verify_ahead(self, sequence: int, rooms, stops, eos, *, snapshot: bool = False) -> VerifyOutput:
+        """Every rank: decide the pending vector on the device (``SpecShape.accept``), then verify the same lanes'
+        next blocks; that run's first kernels commit the decided counts. ``snapshot`` (rank 0): copy the counts to
+        pinned host memory before the run reuses the outputs, behind one event (``VerifyOutput.accepted``)."""
+        if self.pending is None or self.decided is not None or type(sequence) is not int \
+                or sequence != self.next_sequence:
+            raise ValueError("a DSpark run-ahead verify needs the undecided pending vector and the next sequence")
+        shape, counts = self._accept(rooms, stops, eos)
+        accepted = None
+        if snapshot:
+            event = torch.cuda.Event() if counts.is_cuda else None
+            host = counts.to("cpu", non_blocking=True)
+            if event is not None:
+                event.record()
+            accepted = host, event
+        output = shape.replay()
+        self.pending = sequence, self.pending[1]
+        self._pending_positions = None
+        self._pending_output = output
+        self.settle_rooms = self.device_settled = None
+        self.next_sequence += 1
+        return output._replace(accepted=accepted)
+
+    def commit_device(self, sequence: int, rooms, stops, eos) -> tuple[int, ...]:
+        """Every rank: decide the pending vector on the device and commit it (checked, as ``commit_batch``)."""
+        if self.pending is None or self.decided is not None or sequence != self.pending[0]:
+            raise ValueError("a DSpark device commit needs the undecided pending vector")
+        shape, counts = self._accept(rooms, stops, eos)
+        n = counts.shape[0]
+        slots = torch.full_like(self._slots, self.shape.scratch)
+        slots[:n] = shape._staged[2, :n]
+        full = torch.full_like(self._counts, -1)
+        full[:n] = counts
+        self.shape.commit_checked(slots, full)    # fences this rank: the counts below are already landed
+        self.pending = self.settle_rooms = None
+        self.device_settled = sequence, tuple(counts.tolist())
+        return self.device_settled[1]
+
     def verify_batch(self, sequence: int, entries: tuple[VerifyEntry, ...]) -> VerifyOutput:
         """Verify ``entries``. With a pending vector, the entries of its slots carry their commits (``carried``):
         every pending slot exactly once; the other entries carry none."""
@@ -330,9 +445,10 @@ class FixedVerifyOwner:
                 or any(type(entry) is not VerifyEntry for entry in entries)):
             raise ValueError("invalid fixed DSpark verify sequence or owner count")
         carried = [entry.slot for entry in entries if entry.pending is not None]
+        known = self._pending_positions
         if sorted(carried) != sorted(self.pending[1] if self.pending is not None else ()) or any(
                 entry.pending.rows != self._pending_rows
-                or entry.pending.position != self._pending_positions[entry.slot]
+                or known is not None and entry.pending.position != known[entry.slot]
                 for entry in entries if entry.pending is not None):
             raise ValueError("a DSpark verify must carry exactly its pending vector's commits")
         shape = self._shape_for(count)
@@ -340,7 +456,9 @@ class FixedVerifyOwner:
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self._pending_rows = shape.rows
         self._pending_positions = {entry.slot: entry.position for entry in entries}
-        self.decided = None
+        self._pending_output = output
+        self.decided = self.settle_rooms = self.device_settled = None
+        self.draws, self._sampled = (0, ()), None
         self.next_sequence += 1
         return output
 
@@ -368,4 +486,4 @@ class FixedVerifyOwner:
         self._slots.copy_(torch.from_numpy(self._host_slots), non_blocking=True)
         self._counts.copy_(torch.from_numpy(self._host_counts), non_blocking=True)
         self.shape.commit_checked(self._slots, self._counts)
-        self.pending = self.decided = None
+        self.pending = self.decided = self.settle_rooms = None
