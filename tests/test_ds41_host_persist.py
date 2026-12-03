@@ -382,6 +382,33 @@ def test_round_trip_restores_every_chain_bytes_and_logits(monkeypatch, tmp_path,
     assert "987" not in capsys.readouterr().out            # no token ids in any log line
 
 
+def test_restored_points_are_keyed_at_startup_not_by_the_first_lookup(monkeypatch, tmp_path):
+    """Production: the first admission after restoring 59 points (~700K-token chains) spent ~1 s hashing them in its
+    lookup. The restore keys them (each entry's longest hashed once, the shorter points from its chain), so the
+    first lookup hashes only its own prompt."""
+    from tensorfold.families.qwen4_exp.cuda import prefix_index
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    meta, state = _restore(monkeypatch, root)
+    chains, real_chain = [], prefix_index._chain
+    monkeypatch.setattr(prefix_index, "_chain", lambda values, n: chains.append(n) or real_chain(values, n))
+    restored = _Rig(monkeypatch, restored=meta, arena=state.slab, target=state.target,
+                    tables=(state.host_layout, state.host_extents))
+    tier, index = restored.tier, restored.owner.prefix_index
+    points = [ids for entry in tier.entries for ids, _meta in entry["points"]]
+    assert len(points) > len(tier.entries) and len(chains) == len(tier.entries)    # one hash per entry
+    assert all(index._keys[id(ids)][1] == prefix_index.key_of(ids) for ids in points)
+    longest = max(points, key=len)
+    prompt = [int(str(t)) for t in longest] + [5, 6]          # a new list, as an admission's prompt
+    chains.clear()
+    index.admitting()
+    found = tier.best(prompt, None, index)
+    index.admitted()
+    ids = found[0]["points"][found[1]][0]
+    assert ids and prompt[:len(ids)] == ids
+    assert chains == [len(prompt) // prefix_index.BLOCK]       # the prompt's own chain only
+
+
 @pytest.mark.parametrize("key", sorted(IDENTITY))
 def test_any_identity_mismatch_rejects_and_discards_the_image(monkeypatch, tmp_path, key):
     root = tmp_path / "kv"

@@ -25,8 +25,10 @@ keeps its reuse history. ``clock`` is injectable for tests.
 
 Instrumentation (/stats ``prefix_cache``): admission lookup time (the index work of one placement: hashing, candidate
 matching, verification) over the last ``SAMPLES`` admissions, and points the VRAM cache evicted by value that a
-later prompt extends within ``REUSE_WINDOW`` seconds (whole-block granularity: the point's block hash; at most
-``EVICTED_CAP`` remembered).
+later prompt extends (whole-block granularity: the point's block hash; the ``EVICTED_CAP`` most recent evictions
+remembered), counted once at the admission whose placement succeeds: within ``REUSE_WINDOW`` seconds
+(``evicted_reused``) and at any age (``evicted_extended``, by age band, with the tokens the placement did not resume).
+A restored host tier's points are keyed at startup (``prime``), not by the first admission's lookup.
 """
 
 from __future__ import annotations
@@ -40,7 +42,8 @@ import numpy as np
 BLOCK = 64                  # tokens per hashed block
 HALFLIFE = 120.0            # seconds: default value half-life (--prefix-value-halflife)
 REUSE_WINDOW = 60.0         # seconds: an evicted point a prompt extends within this counts as evicted-then-reused
-EVICTED_CAP = 4096          # evicted point hashes remembered
+EVICTED_CAP = 4096          # evicted point hashes remembered (the most recent evictions, at any age)
+AGE_BANDS = ((60.0, "le_1m"), (600.0, "le_10m"), (3600.0, "le_1h"), (float("inf"), "gt_1h"))   # evicted_extended
 HISTORY_CAP = 4096          # evicted nodes' reuse histories remembered (LRU)
 SAMPLES = 1024              # admission lookup times kept for the percentiles
 
@@ -145,12 +148,17 @@ class PrefixIndex:
         self._verified: dict[tuple, tuple] = {}       # (id(prompt), id(ids)) -> (prompt, ids): verified since the admission began
         self._prompts: OrderedDict = OrderedDict()   # id(prompt) -> _Hashed (a few recent prompts)
         self.nodes: dict[tuple, Node] = {}
-        self._evicted: OrderedDict = OrderedDict()   # (blocks, hash) -> eviction time
+        self._evicted: OrderedDict = OrderedDict()   # block hash -> (blocks, eviction time, point length)
+        self._matched: list = []                     # this admission's remembered evictions its prompt extends
         self._history: OrderedDict = OrderedDict()   # key -> (hits, last use) of evicted reused nodes
         self._ring = [0.0] * SAMPLES                 # admission lookup times (seconds), a ring
         self._count = 0
         self._pending = 0.0
         self.evicted_reused = 0
+        self.evicted_extended = 0
+        self.evicted_extended_tokens = 0
+        self.evicted_extended_max_age = 0.0
+        self.evicted_extended_ages = {name: 0 for _, name in AGE_BANDS}
         self.collisions = 0
 
     # ------------------------------------------------------------------------------------------ keys
@@ -284,11 +292,24 @@ class PrefixIndex:
         return hashed.tokens[:len(ids)] == ids
 
     def admitted(self) -> None:
-        """One admission's lookup is done: record its index time."""
+        """One admission's lookup is done: record its index time. Evictions its prompt extends that ``resumed`` did
+        not count (a placement that failed: the request is held and retried) stay remembered."""
         self._ring[self._count % SAMPLES] = self._pending
         self._count += 1
         self._pending = 0.0
         self._verified.clear()          # a pair serves one admission's prompt only: no prompt list outlives it
+        self._matched = []
+
+    def prime(self, points) -> None:
+        """Key one chain's points now (a restored host entry, at startup), not at the first admission's lookup: the
+        longest is hashed once and each shorter point a prefix of it (``_covering``: verified token by token) takes
+        its chain's hash, no hashing of its own. Not admission time."""
+        if not points:
+            return
+        self._prompt(max(points, key=len))
+        for ids in points:
+            self.key(ids)
+        self._pending = 0.0
 
     # ------------------------------------------------------------------------------------------ values
     def _decay(self, age: float) -> float:
@@ -353,26 +374,47 @@ class PrefixIndex:
         k = n // BLOCK
         if not k:
             return
-        self._evicted.pop((k, h), None)
-        self._evicted[(k, h)] = self.clock()
+        held = self._evicted.pop(h, None)
+        self._evicted[h] = (k, self.clock(), n if held is None or held[0] != k else max(n, held[2]))
         while len(self._evicted) > EVICTED_CAP:
             self._evicted.popitem(last=False)
 
     def note_reuse(self, prompt) -> None:
-        """Count remembered evictions this prompt extends (within ``REUSE_WINDOW``); each counts once."""
+        """Find the remembered evictions this prompt extends (``resumed`` counts them once its placement succeeds):
+        a walk over the shorter of the remembered evictions and the prompt's block chain."""
         if not self._evicted:
             return
         start = time.perf_counter()
-        now = self.clock()
-        while self._evicted:
-            first = next(iter(self._evicted.values()))
-            if now - first <= REUSE_WINDOW:
-                break
-            self._evicted.popitem(last=False)
         chain_ = self._prompt(prompt).chain
-        for k, h in [kh for kh in self._evicted if kh[0] <= len(chain_) and chain_[kh[0] - 1] == kh[1]]:
-            del self._evicted[(k, h)]
-            self.evicted_reused += 1
+        if len(self._evicted) < len(chain_):
+            self._matched = [(h, *held) for h, held in self._evicted.items()
+                             if held[0] <= len(chain_) and chain_[held[0] - 1] == h]
+        else:
+            evicted = self._evicted
+            self._matched = [(h, *evicted[h]) for k, h in enumerate(chain_, 1)
+                             if h in evicted and evicted[h][0] == k]
+        self._pending += time.perf_counter() - start
+
+    def resumed(self, cached: int) -> None:
+        """The admission's placement succeeded resuming ``cached`` tokens: count each remembered eviction its prompt
+        extends once (``evicted_reused`` within ``REUSE_WINDOW``; ``evicted_extended`` at any age, by age band) and
+        the tokens lost: the longest such point's length past what the placement resumed."""
+        if not self._matched:
+            return
+        start = time.perf_counter()
+        now = self.clock()
+        longest = 0
+        for h, _k, when, n in self._matched:
+            if self._evicted.pop(h, None) is None:
+                continue
+            age = max(0.0, now - when)
+            self.evicted_reused += int(age <= REUSE_WINDOW)
+            self.evicted_extended += 1
+            self.evicted_extended_ages[next(name for bound, name in AGE_BANDS if age <= bound)] += 1
+            self.evicted_extended_max_age = max(self.evicted_extended_max_age, age)
+            longest = max(longest, n)
+        self.evicted_extended_tokens += max(0, longest - cached)
+        self._matched = []
         self._pending += time.perf_counter() - start
 
     def record(self) -> dict:
@@ -384,4 +426,8 @@ class PrefixIndex:
             return None if not samples else round(samples[min(len(samples) - 1, int(q * len(samples)))] * 1e6, 1)
 
         return {"lookup_us_p50": pct(0.5), "lookup_us_p99": pct(0.99), "lookup_samples": count,
-                "evicted_reused": self.evicted_reused, "index_collisions": self.collisions}
+                "evicted_reused": self.evicted_reused, "evicted_extended": self.evicted_extended,
+                "evicted_extended_tokens": self.evicted_extended_tokens,
+                "evicted_extended_by_age": dict(self.evicted_extended_ages),
+                "evicted_extended_max_age_s": round(self.evicted_extended_max_age, 1),
+                "index_collisions": self.collisions}

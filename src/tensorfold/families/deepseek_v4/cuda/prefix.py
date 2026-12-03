@@ -667,7 +667,9 @@ class HostTier(_gemma_host.HostTier):
                                  "principal": e["principal"], "whole": True})   # (nothing is in VRAM now)
             self.taken[e["start"]:e["start"] + e["blocks"]] = bytes([1]) * e["blocks"]
             if points:      # a restored entry's longest point starts with a fresh node (the index is not persisted)
-                self.owner.prefix_index.kept(max((ids for ids, _meta in points), key=len))
+                index = self.owner.prefix_index
+                index.prime([ids for ids, _meta in points])     # keyed now: the first lookup hashes nothing
+                index.kept(max((ids for ids, _meta in points), key=len))
         for x in extents.values():
             if not x["refs"]:
                 raise ValueError("a restored host prefix extent has no referrer")

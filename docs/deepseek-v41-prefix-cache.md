@@ -115,7 +115,10 @@ drop lazily at the next pin, eviction or lookup of the pin set. Rank 0 decides; 
 |---|---|
 | `lookup_us_p50`, `lookup_us_p99` | Index time of one admission lookup (hashing, candidate matching, verification, value bookkeeping), over the last 1,024 admissions; a held retry is an admission |
 | `lookup_samples` | Admissions looked up so far |
-| `evicted_reused` | Points the GPU cache evicted by value that a later prompt extended within 60 s (64-token block granularity; each eviction counts once; 4,096 remembered) |
+| `evicted_reused` | Points the GPU cache evicted by value that a later prompt extended within 60 s (64-token block granularity; each eviction counts once, at the admission whose placement succeeds: a held request's retry counts it; the 4,096 most recent evictions remembered) |
+| `evicted_extended` | The same, at any age (while the eviction is among the 4,096 most recent) |
+| `evicted_extended_tokens` | Tokens those extensions lost: per admission, the longest extended evicted point's length less the tokens its placement resumed (a host restore or a shorter point may resume part of it; counted before DeepSeek's `_resume_at` alignment, which lowers a resume by at most the distance to the point below) |
+| `evicted_extended_by_age`, `evicted_extended_max_age_s` | Those extensions by the eviction's age at the admission: `le_1m`, `le_10m`, `le_1h`, `gt_1h` (counts), and the largest age in seconds |
 | `index_collisions` | Hash-matched candidates whose tokens differed (skipped) |
 | `session_pins`, `pin_expired`, `pin_overrides`, `pinned_slots`, `pinned_bytes` | Session pins made or refreshed, expired, evictions forced onto a pinned victim, slots pinned now and their chains' ledger bytes |
 
@@ -124,7 +127,10 @@ drop lazily at the next pin, eviction or lookup of the pin set. Rank 0 decides; 
 - The index stores only existing snapshot points: no new point kinds, snapshot formats or resume positions. A point
   served after the index is the point the token comparison it replaced would have served.
 - DSpark ring reset, chunk splits, persistence identity and the persisted entry format are unchanged. The index is
-  never persisted; a restored host entry's longest point starts with a fresh node. The persisted `value` field now
+  never persisted; a restored host entry's longest point starts with a fresh node. The restore keys every restored
+  point at startup (`PrefixIndex.prime`: each entry's longest point hashed once, its shorter points keyed from that
+  chain after a token comparison), so the first admission's lookup hashes only its own prompt (production had
+  measured ~1 s of lookup and a 2.7 s TTFT for a 37-token prompt after restoring 59 points of up to ~700K tokens). The persisted `value` field now
   records the entry's node value at export (0 marks a stale entry), read back only as that stale mark.
 - Rank 0 decides; values use its monotonic clock and are never announced, so ranks stay replicated.
 

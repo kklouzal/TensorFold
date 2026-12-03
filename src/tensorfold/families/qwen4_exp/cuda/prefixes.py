@@ -312,6 +312,8 @@ def slot_for(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, exte
         index.note_reuse(prompt)
     try:
         placed = _place(owner, prompt, reuse, principal=principal, extent=extent)
+        if reuse:
+            index.resumed(placed[2])
     finally:
         _tidy(owner)
         if reuse:

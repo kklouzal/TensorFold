@@ -356,6 +356,41 @@ def test_lookup_times_and_evicted_then_reused_points_are_recorded():
     record = prefixes.usage(owner, owner.kept)
     assert record["evicted_reused"] == 1 and record["lookup_samples"] == 4
     assert record["lookup_us_p99"] >= record["lookup_us_p50"]
+    # at any age: both extensions counted, with the tokens their placements did not resume and their ages
+    assert record["evicted_extended"] == 2
+    assert record["evicted_extended_by_age"] == {"le_1m": 1, "le_10m": 1, "le_1h": 0, "gt_1h": 0}
+    assert record["evicted_extended_max_age_s"] == 170.0
+    assert record["evicted_extended_tokens"] == 3 * BLOCK + 2 * BLOCK       # both were cold placements
+
+
+def test_an_evicted_point_counts_once_its_placement_succeeds_and_at_any_age():
+    """A failed placement (a held request) leaves its matches remembered for the retry; an eviction an hour old
+    still counts, and a resume that reaches part of it loses only the rest."""
+    index = PrefixIndex(clock=Clock())
+    long = list(range(10 * BLOCK))
+    index.evicted(long)
+    index.clock.now = 5000.0
+    prompt = long + [7, 8]
+    index.admitting()
+    index.note_reuse(prompt)
+    index.admitted()                                          # NoRoom: nothing resumed, nothing counted
+    assert index.record()["evicted_extended"] == 0
+    index.admitting()
+    index.note_reuse(prompt)
+    index.resumed(4 * BLOCK)                                  # a host or shorter point resumed 4 blocks of it
+    index.admitted()
+    record = index.record()
+    assert record["evicted_extended"] == 1 and record["evicted_reused"] == 0
+    assert record["evicted_extended_tokens"] == 6 * BLOCK
+    assert record["evicted_extended_by_age"]["gt_1h"] == 1 and record["evicted_extended_max_age_s"] == 5000.0
+    index.admitting()
+    index.note_reuse(prompt)                                  # counted once
+    index.resumed(0)
+    index.admitted()
+    assert index.record()["evicted_extended"] == 1
+    for i in range(prefix_index.EVICTED_CAP + 1):             # bounded: the most recent evictions
+        index.evicted(list(range(BLOCK * (i + 2))))
+    assert len(index._evicted) == prefix_index.EVICTED_CAP
 
 
 def test_point_keys_from_a_hashed_prompt_equal_fresh_keys():
