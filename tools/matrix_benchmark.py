@@ -298,7 +298,7 @@ def environment(args) -> dict:
 def request_body(args, mode: str, key: str, text: str) -> dict:
     body = {"model": args.model, "messages": [{"role": "user", "content": text}], "max_tokens": args.output_tokens,
             "stream": True, "stream_options": {"include_usage": True}, "ignore_eos": True,
-            "chat_template_kwargs": {"enable_thinking": False}}
+            "chat_template_kwargs": {"enable_thinking": args.enable_thinking}}
     if mode == "greedy":
         body["temperature"] = 0
     else:  # the server's default sampling parameters, reproducible per request
@@ -639,7 +639,7 @@ def run(args) -> int:
                else arrival_name(args.stagger_ms))
     report = {"schema": SCHEMA, "version": SCHEMA_VERSION, "label": args.label, "note": args.note,
               "created_unix_s": time.time(), "argv": sys.argv, "url": base, "model": args.model,
-              "output_tokens": args.output_tokens, "arrival": arrival, "stagger_ms": args.stagger_ms,
+              "output_tokens": args.output_tokens, "enable_thinking": args.enable_thinking, "arrival": arrival, "stagger_ms": args.stagger_ms,
               "plan_sha256": sha256(plan_bytes), "corpus_sha256": plan["corpus_sha256"],
               "environment": environment(args), "server_models": models, "server_lanes": lanes,
               "server_context": context, "kv_tokens": args.kv_tokens,
@@ -744,7 +744,7 @@ def session_of(data: dict, name: str) -> str:
 def load_arm(spec: str) -> dict:
     """One arm's result files grouped by server session: session -> cell key -> {repeat: cell}. Files of the same
     server process merge; a repeat measured twice in one session is an error."""
-    arm = {"files": [], "sessions": {}, "gated": {}, "plan": set(), "output_tokens": set()}
+    arm = {"files": [], "sessions": {}, "gated": {}, "plan": set(), "output_tokens": set(), "thinking": set()}
     for name in spec.split(","):
         data = json.loads(Path(name).read_text(encoding="utf-8"))
         if data.get("schema") != SCHEMA:
@@ -754,6 +754,7 @@ def load_arm(spec: str) -> dict:
                              "sha256": sha256(Path(name).read_bytes())})
         arm["plan"].add(data["plan_sha256"])
         arm["output_tokens"].add(data["output_tokens"])
+        arm["thinking"].add(data.get("enable_thinking", False))
         session = arm["sessions"].setdefault(session_id, {})
         for cell in data["cells"]:
             key = cell_key(cell["mode"], cell["arrival"], cell["c"], cell["length"])
@@ -770,8 +771,8 @@ def load_arm(spec: str) -> dict:
     arm["cells"] = {key for session in arm["sessions"].values() for key in session}
     for key in arm["cells"]:
         arm["gated"].pop(key, None)
-    if len(arm["plan"]) != 1 or len(arm["output_tokens"]) != 1:
-        raise ValueError(f"arm {spec} mixes plans or output lengths")
+    if len(arm["plan"]) != 1 or len(arm["output_tokens"]) != 1 or len(arm["thinking"]) != 1:
+        raise ValueError(f"arm {spec} mixes plans, output lengths or thinking modes")
     return arm
 
 
@@ -961,11 +962,13 @@ def compare(args) -> int:
     scored = (AGGREGATE_DECODE, *SCORED) if args.aggregate_decode else SCORED
     ref, cand = load_arm(args.reference), load_arm(args.candidate)
     calibration = [load_arm(spec) for spec in args.calibration]
-    if ref["plan"] != cand["plan"] or ref["output_tokens"] != cand["output_tokens"]:
-        raise ValueError("arms use different prompt plans or output lengths: not comparable")
+    contract = ("plan", "output_tokens", "thinking")
+    if any(ref[k] != cand[k] for k in contract):
+        raise ValueError("arms use different prompt plans, output lengths or thinking modes: not comparable")
     for group in calibration:
-        if group["plan"] != ref["plan"] or group["output_tokens"] != ref["output_tokens"]:
-            raise ValueError(f"calibration group {group['files'][0]['path']} uses another plan or output length")
+        if any(group[k] != ref[k] for k in contract):
+            raise ValueError(f"calibration group {group['files'][0]['path']} uses another plan, output length or "
+                             "thinking mode")
     arms = [ref, cand, *calibration]
     seen = {}
     for index, group in enumerate(arms):
@@ -1149,6 +1152,9 @@ def main() -> int:
                         "must run the same repeats)")
     p.add_argument("--warmup-lengths", type=int_list, help="C=1 warmup requests per mode (default: every length)")
     p.add_argument("--output-tokens", type=int, default=512)
+    p.add_argument("--enable-thinking", action="store_true",
+                   help="render requests in thinking mode (the plan's token counts were cut without it; pair with "
+                        "--allow-prompt-token-drift where the generation prompt differs)")
     p.add_argument("--stagger-ms", type=float, default=0.0, help="start request i at i x this many ms")
     p.add_argument("--newcomer-after-pieces", type=int, default=0, metavar="N",
                    help="send the final request once every incumbent has delivered N nonempty SSE text pieces; "
