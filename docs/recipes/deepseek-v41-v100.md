@@ -572,12 +572,15 @@ ignores the hour and routes-since-commit gates, which pay for live moves, and
 restarts them for the next live proposal.
 
 Earlier releases wrote one `expert-balance-etpN.json` per ETP (versions 1 to
-3). Such a file at the configured path is migrated in place. When the
+3). Such a file at the configured path is migrated in place; earlier
+releases cannot read version 4, so keep a copy of the file to roll back. When the
 configured `expert-balance.json` does not exist, its siblings
 `expert-balance-etp1.json`, `-etp2.json` and `-etp4.json` in the same
 directory are imported: the one with the most route exposures supplies the
 route history, and each keeps its placement, epoch and commit time under its
-ETP. An imported placement whose sibling did not supply the route history
+ETP. A sibling already migrated in place is imported too; an ETP entry found
+in several siblings comes from the route source, else from that ETP's own
+sibling. An imported placement whose sibling did not supply the route history
 restarts its routes-since-commit count at the import. The legacy files are
 left unchanged, and an import refuses a sibling that still has a running
 writer. For a custom path `NAME.json`, the siblings are `NAME-etpN.json`.

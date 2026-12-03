@@ -55,7 +55,7 @@ def _placement(values, layers, experts):
     return rows
 
 
-def legacy_history_paths(path):
+def _legacy_history_paths(path):
     """Version 1-3 sidecars named after one ETP, next to an ETP-agnostic history path.
 
     `expert-balance.json` has the legacy siblings `expert-balance-etp1.json`,
@@ -119,7 +119,7 @@ class ExpertBalanceState:
     Route loads and exposures are shared by every ETP. Each ETP's committed
     placement, epoch, gate basis and commit time are kept separately in the
     same file; other ETPs' entries are preserved unchanged on every save.
-    A missing file imports the legacy per-ETP siblings (`legacy_history_paths`):
+    A missing file imports the legacy per-ETP siblings (`_legacy_history_paths`):
     the one with the most route exposures supplies the loads and exposures, and
     each keeps its placement under its ETP. The siblings are left in place.
     """
@@ -161,23 +161,19 @@ class ExpertBalanceState:
                 self._loads, self._exposures, entries, current_format = saved
             entry = entries.pop(etp, None)
             self._others = entries
-            basis = None
+            # New history or a new ETP: every saved route counts toward the first proposal.
+            self._basis = ((0,) * layers,) * _PHASES
             if entry is not None:
-                saved_epoch, saved_placement, basis, self._committed_at = entry
+                saved_epoch, saved_placement, self._basis, self._committed_at = entry
                 if explicit and self._current != saved_placement:
                     raise ValueError(f"startup expert placement conflicts with the committed epoch: {self.path}")
                 self._current = saved_placement
                 self._epoch = saved_epoch
-            if basis is None:
-                # New history, a new ETP or a version 1/2 entry: every saved route counts toward the first proposal.
-                self._basis = ((0,) * layers,) * _PHASES
-                self._save(epoch=self._epoch, placement=self._current)
+            if entry is not None and current_format:
+                self._saved_exposures = self._exposures
             else:
-                self._basis = basis
-                if current_format:
-                    self._saved_exposures = self._exposures
-                else:
-                    self._save(epoch=self._epoch, placement=self._current)
+                # Publish this ETP's new entry, or migrate a legacy or imported history.
+                self._save(epoch=self._epoch, placement=self._current)
         except BaseException as error:
             try:
                 self.close()
@@ -222,13 +218,17 @@ class ExpertBalanceState:
         self._saved_exposures = self._exposures
 
     def _import_legacy(self, fds):
-        """Merge the per-ETP version 1-3 siblings of a missing ETP-agnostic history.
+        """Merge the per-ETP siblings of a missing ETP-agnostic history.
 
-        Each sibling's writer lock is held (in `fds`) until the caller has saved
-        the merged history, so a running older writer refuses the import.
+        A sibling is usually a version 1-3 file of its named ETP; one already
+        migrated in place to version 4 may hold several ETPs' entries. Each
+        ETP's entry comes from the route source if it has one, else from that
+        ETP's own sibling, else from the lowest other sibling. Each sibling's
+        writer lock is held (in `fds`) until the caller has saved the merged
+        history, so a running writer refuses the import.
         """
         found = {}
-        for etp, sibling in legacy_history_paths(self.path).items():
+        for etp, sibling in _legacy_history_paths(self.path).items():
             if not os.path.lexists(sibling):
                 continue
             fds.append(_claim_history(sibling))
@@ -241,11 +241,13 @@ class ExpertBalanceState:
         source = max(sorted(found), key=lambda etp: (sum(map(sum, found[etp][1])), etp == self._etp))
         loads, exposures, _, _ = found[source]
         entries = {}
-        for etp, (_, _, saved_entries, _) in found.items():
-            if etp not in saved_entries:
+        for etp in _ETPS:
+            holders = [sibling for sibling in sorted(found) if etp in found[sibling][2]]
+            if not holders:
                 continue
-            epoch, placement, basis, committed_at = saved_entries[etp]
-            if etp != source:
+            holder = max(holders, key=lambda sibling: (sibling == source, sibling == etp))
+            epoch, placement, basis, committed_at = found[holder][2][etp]
+            if holder != source:
                 # Its gate basis counted another history's routes: restart it at the imported exposures.
                 basis = exposures
             entries[etp] = (epoch, placement, basis, committed_at)
@@ -254,8 +256,8 @@ class ExpertBalanceState:
     def _read(self, path, *, legacy_etp=None):
         """Return (loads, exposures, {etp: (epoch, placement, basis, committed_at)}, current format) or None.
 
-        `legacy_etp` names the ETP of a legacy sibling, which must be a version 1-3 file of that ETP.
-        Version 2 entries have no basis (None); version 1 files have no entry.
+        `legacy_etp` names the ETP of a sibling; a version 1-3 sibling must belong to that ETP.
+        Version 2 entries count every saved route (a zero basis); version 1 files have no entry.
         """
         phases, layers, experts = self._shape
         # Finite binary64 proportions need at most 24 characters in JSON;
@@ -284,8 +286,7 @@ class ExpertBalanceState:
         except (ValueError, RecursionError) as exc:
             raise ValueError(f"invalid expert balance history JSON: {path}") from exc
         version = payload.get("version") if type(payload) is dict else None
-        supported = (1, 2, 3) if legacy_etp is not None else (1, 2, 3, _VERSION)
-        if type(version) is not int or version not in supported:
+        if type(version) is not int or version not in (1, 2, 3, _VERSION):
             raise ValueError(f"unsupported expert balance history version: {path}")
         fields = self._metadata.keys() | {"version", "loads", "exposures"}
         if version == _VERSION:
@@ -336,7 +337,7 @@ class ExpertBalanceState:
             raise ValueError(f"invalid committed expert placement epoch: {path}")
         placement = _placement(payload["placement"], layers, experts)
         if version == 2:
-            return epoch, placement, None, None
+            return epoch, placement, ((0,) * layers,) * phases, None
         basis = _table(payload["basis"], (phases, layers),
                        lambda v: type(v) is int and 0 <= v <= _MAX_EXPOSURE, "expert route basis")
         if any(old > new for phase, start in zip(exposures, basis, strict=True)

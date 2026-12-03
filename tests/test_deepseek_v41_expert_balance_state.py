@@ -440,3 +440,43 @@ def test_v4_entry_basis_and_placement_are_validated(tmp_path):
         path.write_text(json.dumps({**saved, "placements": {"2": {**saved["placements"]["4"], **bad}}}))
         with pytest.raises(ValueError, match=message):
             state(path)
+
+
+def test_version_2_entry_of_another_etp_resaves_with_a_zero_basis(tmp_path):
+    v2 = as_json(legacy_v3(etp=2, placement=((2, 1, 0, 3),)))
+    for key in ("basis", "committed_at"):
+        del v2[key]
+    v2["version"] = 2
+    (tmp_path / "expert-balance-etp2.json").write_text(json.dumps(v2))
+    path = tmp_path / "expert-balance.json"
+    state(path).close()
+    assert json.loads(path.read_bytes())["placements"]["2"] == {
+        "epoch": 3, "placement": [[2, 1, 0, 3]], "basis": [[0], [0]], "committed_at": None}
+    # The other ETP's entry stays readable after the migration.
+    resumed = state(path, etp=2)
+    try:
+        assert resumed.placement_snapshot() == (3, ((2, 1, 0, 3),))
+        assert resumed.report(minimum_routes=4)["routes_since_commit"] == 14
+    finally:
+        resumed.close()
+
+
+def test_import_accepts_a_sibling_already_migrated_in_place(tmp_path):
+    etp4 = tmp_path / "expert-balance-etp4.json"
+    etp4.write_text(json.dumps(legacy_v3()))
+    state(etp4, current=((0, 2, 1, 3),)).close()
+    migrated = json.loads(etp4.read_bytes())
+    assert migrated["version"] == 4
+    etp2 = as_json(legacy_v3(etp=2, epoch=5, placement=((2, 1, 0, 3),), exposures=((2,), (1,)), basis=((1,), (1,)),
+                             loads=(((0.5, 0.5, 0.0, 0.0),), ((1.0, 0.0, 0.0, 0.0),))))
+    (tmp_path / "expert-balance-etp2.json").write_text(json.dumps(etp2))
+    path = tmp_path / "expert-balance.json"
+    history = state(path)
+    try:
+        assert history.placement_snapshot() == (3, ((0, 2, 1, 3),))
+    finally:
+        history.close()
+    saved = json.loads(path.read_bytes())
+    assert saved["exposures"] == migrated["exposures"]
+    assert saved["placements"] == {"2": {**entry(etp2), "basis": migrated["exposures"]},
+                                   "4": migrated["placements"]["4"]}
