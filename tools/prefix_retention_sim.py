@@ -8,12 +8,16 @@ copies), the KV ledger, snapshot sizes and host extent bytes use production's pe
 (one injected clock for the index and the pins); a request holds its slot for its prefill (computed tokens /
 ``PREFILL_TPS``) and decode (reply tokens / ``DECODE_TPS``) time. Everything is a function of the seed.
 
-Policies (the value recency factor; the reuse count's decay is the same exponential in all):
-  exp120     0.5^(age/120 s), pins 30 s   (``PrefixIndex.weight``, the serving defaults)
-  hyp120     1/(1 + age/120 s), pins 30 s (the candidate: it also halves at one half-life, with a long tail)
-  exp1800    0.5^(age/1800 s), pins 3600 s (a deployment workaround: --prefix-value-halflife 1800 --prefix-pin-ttl 3600)
-  hypvram    hyp120 for VRAM values only (``prefixes``), exp120 for host entries (attribution)
-  hyphost    hyp120 for host entries only (``HostTier._value`` and a spill's own value), exp120 in VRAM (attribution)
+Policies (the value recency factor in VRAM values (``prefixes``) and in host-entry values (``HostTier._value`` and a
+spill's own value); the reuse count's decay is the VRAM factor's exponential in all):
+  exp120     0.5^(age/120 s) in both, pins 30 s   (``PrefixIndex.weight``, the serving defaults)
+  hyp120     1/(1 + age/120 s) in both, pins 30 s (it also halves at one half-life, with a long tail)
+  exp1800    0.5^(age/1800 s) in both, pins 3600 s (a deployment workaround: --prefix-value-halflife 1800
+             --prefix-pin-ttl 3600)
+  hypvram    hyp120 in VRAM, exp120 for host entries
+  hyphost    exp120 in VRAM, hyp120 for host entries
+  host600    exp120 in VRAM, 0.5^(age/600 s) for host entries
+  host1800   exp120 in VRAM, 0.5^(age/1800 s) for host entries
 A ``-nofork`` suffix runs a policy without ``prefixes._fork_into_victim`` (a point to fork with no free slot goes
 cold, as before 2026-12-03).
 
@@ -62,8 +66,11 @@ AGENTS, MIX_AGENTS, HUMANS = 12, 8, 10
 PROBE = 10.0
 LONG = 644_000
 
-POLICIES = {"exp120": ("exp", 120.0, 30.0), "hyp120": ("hyp", 120.0, 30.0), "exp1800": ("exp", 1800.0, 3600.0),
-            "hypvram": ("vram", 120.0, 30.0), "hyphost": ("host", 120.0, 30.0)}
+# name: ((VRAM factor, half-life s), (host-entry factor, half-life s), pin TTL s)
+POLICIES = {"exp120": (("exp", 120.0), ("exp", 120.0), 30.0), "hyp120": (("hyp", 120.0), ("hyp", 120.0), 30.0),
+            "exp1800": (("exp", 1800.0), ("exp", 1800.0), 3600.0),
+            "hypvram": (("hyp", 120.0), ("exp", 120.0), 30.0), "hyphost": (("exp", 120.0), ("hyp", 120.0), 30.0),
+            "host600": (("exp", 120.0), ("exp", 600.0), 30.0), "host1800": (("exp", 120.0), ("exp", 1800.0), 30.0)}
 U, A, T, E = 3, 4, 5, 6                                         # message start, assistant, think, end of turn
 
 
@@ -127,18 +134,22 @@ def owner(policy, host_bytes, clock):
     from tensorfold.families.deepseek_v4.cuda import prefix
     from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
-    kind, halflife, pin_ttl = POLICIES[policy.removesuffix("-nofork")]
+    in_vram, in_host, pin_ttl = POLICIES[policy.removesuffix("-nofork")]
+    halflife = in_vram[1]
 
     class Index(PrefixIndex):
         host = False                          # inside a host-tier value (``Tier``)
 
         def weight(self, ids):
-            if kind == "exp" or kind == ("host" if not self.host else "vram"):
+            kind, h = in_host if self.host else in_vram
+            if kind == "exp" and h == self.halflife:
                 return super().weight(ids)
             node = self.nodes.get(self.key(ids))
             if node is None:
                 return 0.0
-            return (1.0 + node.hits if node.hits else 0.5) / (1.0 + max(0.0, self.clock() - node.last) / self.halflife)
+            age = max(0.0, self.clock() - node.last)
+            recency = 0.5 ** (age / h) if kind == "exp" else 1.0 / (1.0 + age / h)
+            return (1.0 + node.hits if node.hits else 0.5) * recency
 
     class Tier(prefix.HostTier):
         def _value(self, entry):
@@ -459,7 +470,7 @@ def matrix(policies=MATRIX):
     for host in HOSTS:
         for seed in SEEDS:
             for policy in policies:
-                attribution = policy.removesuffix("-nofork") in ("hypvram", "hyphost")
+                attribution = policy.removesuffix("-nofork") == "hypvram"
                 if attribution and host != 2:
                     continue
                 idles = (15, 30) if attribution else IDLES
