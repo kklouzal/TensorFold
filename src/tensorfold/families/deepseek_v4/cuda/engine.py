@@ -51,6 +51,15 @@ OP_TOWER = 32
 OP_EXPERT_PLACEMENT = 33
 OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH = 35, 36
 OP_DRAFT_WINDOW = 37       # ids: (slot, start) pairs; each rank's draft head masks ring rows before start (a resume)
+# The pending vector decided on each rank's device (``SpecShape.accept``): a=sequence, b=lanes, c=end tokens; ids:
+# (room, stop) per lane, then the end tokens. AHEAD verifies the same lanes' next blocks (committing the decided
+# counts in that run); COMMIT_DEVICE commits them and is acknowledged like OP_DRAFT_COMMIT_BATCH.
+OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE = 40, 41
+DRAFT_VECTOR_OPS = (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE)
+_OPS = (OP_STOP, OP_ATTACH, OP_DETACH, OP_STEP, OP_LAYERS, OP_TOWER, OP_EXPERT_PLACEMENT, OP_DRAFT_WINDOW,
+        *DRAFT_VECTOR_OPS, *PREFIX_OPS)
+if len(set(_OPS)) != len(_OPS):
+    raise ImportError("DeepSeek-V4.1 control operation codes must be distinct")
 _EXPERT_EPOCH = struct.Struct("<q")
 T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
 SCORE_TOP = 20
@@ -70,7 +79,23 @@ DRAFT_GRAPH_BYTES = 168 << 20   # DSpark verify capture per shape (sizing bound)
 # startup (kv.memory.device_free_min_bytes), so prompt transients peaked near 2.5 GiB.
 # DSpark verify depth by the number of streams in the vector (1..5): about ten to twelve verify rows per vector.
 # Above five decoding streams, five draft at depth one and the rest decode ordinarily.
-DRAFT_DEPTHS = (5, 4, 3, 2, 1)
+DEFAULT_DRAFT_DEPTHS = (5, 4, 3, 2, 1)
+
+
+def _experiment_draft_depths():
+    """TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS="d1,d2,...": the depth of a vector of 1, 2, ... streams. Its
+    length is the verify bucket (more ready streams decode ordinarily in the same turn); each depth is 1..5."""
+    value = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS")
+    if value is None:
+        return DEFAULT_DRAFT_DEPTHS
+    parts = value.split(",")
+    if not 1 <= len(parts) <= 16 or any(part not in ("1", "2", "3", "4", "5") for part in parts):
+        raise ValueError("TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS must list 1 to 16 depths from 1 to 5, "
+                         "comma-separated (the depth of a vector of 1, 2, ... streams)")
+    return tuple(map(int, parts))
+
+
+DRAFT_DEPTHS = _experiment_draft_depths()
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
@@ -85,13 +110,26 @@ TRACE = bool(os.environ.get("TENSORFOLD_DS41_SCHED_TRACE"))   # diagnostic: the 
 TRACE_DRAFT = os.environ.get("TENSORFOLD_DS41_DRAFT_TRACE") == "1"
 
 
-def _experiment_draft_bypass_width():
-    value = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
+def _experiment_width(name):
+    value = os.environ.get(name)
     if value is None:
         return None
     if value not in map(str, range(1, MAX_STREAMS + 1)):
-        raise ValueError(f"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH must be an integer from 1 to {MAX_STREAMS}")
+        raise ValueError(f"{name} must be an integer from 1 to {MAX_STREAMS}")
     return int(value)
+
+
+def _experiment_draft_bypass_width():
+    """(steady, filling) admitted widths from which rounds run ordinarily, or None. The filling width (default: the
+    steady one) applies while a prompt fills: drafted rounds then shrink the prompt's share of each decode gap."""
+    width = _experiment_width("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
+    filling = _experiment_width("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH")
+    if width is None:
+        if filling is not None:
+            raise ValueError("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH requires "
+                             "TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
+        return None
+    return width, width if filling is None else filling
 
 
 def draft_blockers(s, history=False) -> tuple[str, ...]:
@@ -282,7 +320,8 @@ class DS41Engine:
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
-            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0]
+            settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
+                        sum(depth * 6 ** i for i, depth in enumerate(DRAFT_DEPTHS))]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
@@ -710,9 +749,9 @@ class DS41Engine:
             from ..prompts_v41 import message_points
             self.points = message_points(load_tokenizer(model_dir).token_to_id)
             if draft_bypass_width is not None:
-                self.decoder = LoadAdaptiveDraftDecoder(self, draft_bypass_width)
+                self.decoder = LoadAdaptiveDraftDecoder(self, *draft_bypass_width)
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental ordinary rounds at admitted width "
-                      f"{draft_bypass_width} or higher", flush=True)
+                      f"{draft_bypass_width[0]} or higher ({draft_bypass_width[1]} while a prompt fills)", flush=True)
             else:
                 self.decoder = FixedDraftDecoder(self) if self._draft_verify is not None else Decoder(self)
             # Requests beyond --parallel wait in the scheduler's queue; --queue-timeout-s bounds that wait (503 after).
@@ -1056,7 +1095,7 @@ class DS41Engine:
 
     def _run(self, op, a, b, c, d, ids):
         verifier = getattr(self, "_draft_verify", None)
-        if verifier is not None and verifier.pending is not None and op != OP_DRAFT_COMMIT_BATCH:
+        if verifier is not None and verifier.pending is not None and op not in DRAFT_VECTOR_OPS:
             raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
         if op == OP_ATTACH:
             return self._attach(a, b)
@@ -1087,7 +1126,7 @@ class DS41Engine:
             if self.rank != 0:
                 self.pipes.acknowledge(receipt)
             return receipt
-        if op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH):
+        if op in DRAFT_VECTOR_OPS:
             return self._run_draft_vector(op, a, b, c, d, ids)
         if op == OP_DRAFT_WINDOW:
             if (verifier is None or a < 1 or len(ids) != 2 * a
@@ -1113,16 +1152,23 @@ class DS41Engine:
 
     def _check_draft_vector(self, op, sequence, count, c, d, ids):
         """c: lanes whose full rows rank 0 gathers (grammar); d: lanes drawing keyed tokens on the device, whose
-        ``device_sampling`` words follow the entries in lane order (verification only; disjoint from c)."""
+        ``device_sampling`` words follow the entries in lane order (verification only; disjoint from c). A verify
+        after a pending vector ends with that vector's (slot, count) commits in its frame order."""
         from .device_sampling import WORDS
 
         verifier = getattr(self, "_draft_verify", None)
         width = 3 if op == OP_DRAFT_VERIFY_BATCH else 2
         verify = op == OP_DRAFT_VERIFY_BATCH
+        if op in (OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE):
+            if (verifier is None or verifier.pending is None or count != len(verifier.pending[1]) or d != 0
+                    or not 0 <= c <= 16 or len(ids) != 2 * count + c):
+                raise ValueError("invalid DeepSeek DSpark device-decision frame")
+            return verifier, width
         if (verifier is None or not 1 <= count <= verifier.bucket or sequence < 0
                 or (not (0 <= c < (1 << count) and 0 <= d < (1 << count) and not c & d) if verify
                     else c != 0 or d != 0)
-                or len(ids) != count * width + (WORDS * d.bit_count() if verify else 0)):
+                or len(ids) != count * width + (WORDS * d.bit_count() if verify else 0)
+                + (2 * len(verifier.pending[1]) if verify and verifier.pending is not None else 0)):
             raise ValueError("invalid DeepSeek DSpark control frame")
         if op == OP_DRAFT_VERIFY_BATCH and self.part is not None:
             paused_slots = self.part[2]
@@ -1143,14 +1189,22 @@ class DS41Engine:
         if op == OP_DRAFT_VERIFY_BATCH:
             from .device_sampling import WORDS, lane_noise
 
-            words = ids[count * width:]
+            end = count * width + WORDS * d.bit_count()
+            words, tail = ids[count * width:end], ids[end:]
             lanes = [i for i in range(count) if d >> i & 1]
             noise = {i: lane_noise(words[k * WORDS:(k + 1) * WORDS]) for k, i in enumerate(lanes)}
-            output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, noise=noise.get(i))
+            carried = {}
+            if tail:
+                decisions = tuple(tuple(tail[i:i + 2]) for i in range(0, len(tail), 2))
+                verifier._check_decisions(verifier.pending[0], decisions)
+                carried = verifier.carried(decisions, {row[0]: row[1] for row in rows})
+            output = verifier.verify_batch(sequence, tuple(VerifyEntry(*row, pending=carried.get(row[0]),
+                                                                       noise=noise.get(i))
                                                            for i, row in enumerate(rows)))
             lane_rows = verifier.depth_for(count) + 1 if c or d else 0     # verify rows per lane
             if d:
-                output = self._sample_draft_rows(output, rows, d, words, lane_rows)
+                output = self._sample_draft_rows(output, verifier, count, d, words)
+                verifier.note_draws((d, tuple(words)), output.sampled)
             if c:
                 if c == (1 << count) - 1:
                     local = output.local_logits[:count * lane_rows]
@@ -1163,40 +1217,82 @@ class DS41Engine:
                 if self.rank == 0:
                     output = output._replace(full_logits=full)
             return output
-        verifier.commit_batch(sequence, rows)
+        if op == OP_DRAFT_VERIFY_AHEAD:
+            rooms, stops, eos = ids[0:2 * count:2], ids[1:2 * count:2], ids[2 * count:]
+            output = verifier.verify_ahead(sequence, rooms, stops, eos, snapshot=self.rank == 0)
+            lanes, words = verifier.draws
+            if lanes:
+                output = self._sample_draft_rows(output, verifier, count, lanes, list(words))
+                verifier.note_draws((lanes, words), output.sampled)
+            return output
+        if op == OP_DRAFT_COMMIT_DEVICE:
+            verifier.commit_device(sequence, ids[0:2 * count:2], ids[1:2 * count:2], ids[2 * count:])
+        else:
+            verifier.commit_batch(sequence, rows)
         # commit_batch fences the local device and checks sticky errors first.
         if self.rank != 0:
             self.pipes.acknowledge(_HEAD.pack(op, sequence, count, c, d) + array.array("i", ids).tobytes())
         return None
 
-    def _sample_draft_rows(self, output, entries, lanes, words, width):
+    def _sample_draft_rows(self, output, verifier, count, lanes, words):
         """Every rank: the keyed draw of each row of the ``lanes`` bitmask's lanes (row j of a lane at position
-        p samples p + 1 + j, the serial decoder's key), from the vector's local logits and gathered packet."""
+        p samples p + 1 + j, the serial decoder's key; p as staged on the device, a run-ahead lane's included), from
+        the vector's local logits and gathered packet."""
         from .device_sampling import WORDS
 
-        chosen = [i for i in range(len(entries)) if lanes >> i & 1]
+        shape = verifier._shape_for(count)
+        width = shape.rows
+        chosen = [i for i in range(count) if lanes >> i & 1]
         index = self.sampler.upload([i * width + j for i in chosen for j in range(width)])
-        positions = self.sampler.upload([entries[i][1] + 1 + j for i in chosen for j in range(width)])
+        positions = (shape._staged[1].index_select(0, index[::width] // width)[:, None]
+                     + shape.offsets + 1).reshape(-1)
         per_row = [w for k in range(len(chosen)) for _ in range(width) for w in words[k * WORDS:(k + 1) * WORDS]]
         tokens = self.sampler.sample(output.local_logits.index_select(0, index).contiguous(),
                                      output.compact[:, index, 0].max(0).values, positions,
                                      self.sampler.words(per_row, len(index)))
-        return output._replace(sampled=tokens) if self.rank == 0 else output
+        return output._replace(sampled=tokens)
+
+    def settle_draft(self) -> None:
+        """Rank 0: announce the pending vector's commit (and join its acknowledgments) now: the decided counts, or
+        a run-ahead vector's device decision under its registered rooms. Refuses a pending vector with neither
+        (a run-ahead vector whose predecessor was not collected), before any other operation is sent."""
+        verifier = getattr(self, "_draft_verify", None)
+        if verifier is None:
+            return
+        if verifier.decided is not None:
+            sequence, decisions = verifier.decided
+            self.announce(OP_DRAFT_COMMIT_BATCH, sequence, len(decisions), ids=[v for row in decisions for v in row])
+        elif verifier.settle_rooms is not None:
+            sequence, rooms, stops = verifier.settle_rooms
+            self.announce(OP_DRAFT_COMMIT_DEVICE, sequence, len(rooms), len(self.eos),
+                          ids=[*(v for pair in zip(rooms, stops) for v in pair), *self.eos])
+        if verifier.pending is not None:
+            raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
         verifier = getattr(self, "_draft_verify", None)
-        if verifier is not None and verifier.pending is not None and op != OP_DRAFT_COMMIT_BATCH:
-            raise RuntimeError("DeepSeek DSpark must settle its pending vector before another control operation")
-        if op in (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH):
+        tail = ()
+        if verifier is not None and verifier.pending is not None and op not in (
+                OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE):
+            # A decided vector settles inside the next verify when every slot continues there; otherwise its
+            # acknowledged commit precedes this operation.
+            if op == OP_DRAFT_VERIFY_BATCH:
+                ids = list(ids)
+                if verifier.carries((ids[i], ids[i + 1]) for i in range(0, 3 * b, 3)):
+                    tail = [v for row in verifier.decided[1] for v in row]
+            if not tail:
+                self.settle_draft()
+        if op in DRAFT_VECTOR_OPS:
             payload = array.array("i", ids)
+            payload.extend(tail)
             self._check_draft_vector(op, a, b, c, d, payload)
             frame = _HEAD.pack(op, a, b, c, d) + payload.tobytes()
             try:
                 self.pipes.send(frame)
                 result = self._run(op, a, b, c, d, payload)
-                if op == OP_DRAFT_COMMIT_BATCH:
-                    # Publication is permitted only after all seven followers
-                    # echo the exact sequence and ordered slot/count payload.
+                if op in (OP_DRAFT_COMMIT_BATCH, OP_DRAFT_COMMIT_DEVICE):
+                    # Any later operation (and a vector's slot reuse) waits for all
+                    # seven followers to echo the exact commit frame.
                     if self.pipes.acknowledgments() != [frame] * (self.world - 1):
                         raise RuntimeError("invalid DeepSeek DSpark commit acknowledgment")
                 return result
@@ -1356,6 +1452,12 @@ class DS41Engine:
         free = torch.cuda.mem_get_info()[0]
         used = before - free - state
         self.draft_graph_measured_bytes = used
+        if self.rank == 0:
+            shapes = self._draft_verify.shapes
+            print("[tensorfold] DeepSeek DSpark verify captures: " + ", ".join(
+                f"width {shape.bucket} depth {shape.depth} {taken >> 20} MiB"
+                for shape, taken in zip(shapes, self._draft_verify.capture_bytes, strict=True))
+                + f"; {used >> 20} MiB in all", flush=True)
         # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
         # counts both, as the decode-graph check does.
         spare = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
@@ -1391,6 +1493,7 @@ class DS41Engine:
         if handle >= (1 << 31):
             raise OverflowError("DeepSeek-V4.1 vision exhausted control-frame tower handles")
         pixels = pinned_patches(frame)
+        self.settle_draft()
         self.pipes.send(_HEAD.pack(OP_TOWER, T_BEGIN, handle, frame.n_vit_h, frame.n_vit_w))
         self._tower(T_BEGIN, handle, frame.n_vit_h, frame.n_vit_w, (), pixels)
         return handle
@@ -1529,6 +1632,8 @@ class DS41Engine:
         def stop():
             nonlocal stopped
             verifier = getattr(self, "_draft_verify", None)
+            if verifier is not None and not self.pipes.broken:
+                self.settle_draft()
             if verifier is not None and verifier.pending is not None:
                 raise RuntimeError("cannot stop DeepSeek DSpark with an unsettled verification")
             self.pipes.send(_HEAD.pack(OP_STOP, 0, 0, 0, 0))
@@ -2212,8 +2317,32 @@ class Decoder(PrefixOwner):
             sink.origins([nxt], ["prompt-end" if nxt == len(s.prompt) else (0, 1)])
 
 
+class _Vector:
+    """Rank 0's record of one verify vector from its launch to its collection. ``entries``: (slot, position, anchor)
+    per lane (a run-ahead vector's: set when its predecessor is collected); ``host``/``event``: its packet, proposals
+    and draws copied to pinned memory; ``accepted``: its device-decided counts, when its run-ahead successor
+    committed them (``VerifyOutput.accepted``)."""
+
+    def __init__(self, live, entries, sequence, depth, device, full, sampled, output):
+        self.live, self.entries, self.sequence = live, entries, sequence
+        self.depth, self.width = depth, depth + 1
+        self.device, self.full, self.sampled, self.output = device, full, sampled, output
+        self.accepted = None
+        tensors = (output.compact, output.drafts[:len(live)], *((output.sampled,) if sampled else ()))
+        self.host = [t.to("cpu", non_blocking=True) for t in tensors]      # pinned for a device source
+        self.event = None
+        if output.compact.is_cuda:
+            import torch
+
+            self.event = torch.cuda.Event()
+            self.event.record()
+
+
 class FixedDraftDecoder(Decoder):
-    """D3 serving with one complete verify and commit per scheduler turn."""
+    """D3 serving: one verify vector per scheduler turn, collected in that turn or, under run-ahead, in the next
+    one while its successor (decided on the device) verifies."""
+
+    vector = None              # the run-ahead vector in flight (``_Vector``), collected next turn
 
     def __init__(self, engine):
         super().__init__(engine)
@@ -2316,11 +2445,12 @@ class FixedDraftDecoder(Decoder):
         self._check()
         finishing = self.finishing
         joining = finishing[0] if finishing is not None else None
-        if not ((joining is not None and joining.draft_seed)
-                or any(s.draft_seed and not s.done for s in self.streams.values())):
+        if self.vector is None and not ((joining is not None and joining.draft_seed)
+                                        or any(s.draft_seed and not s.done for s in self.streams.values())):
             # Preserve the target-only run-ahead path when no draft lane can
             # join this turn.
-            return super().round()
+            done = self._settle()
+            return done + super().round()
         import torch
 
         try:
@@ -2336,8 +2466,15 @@ class FixedDraftDecoder(Decoder):
                     self.finishing = None
                     if joining is not None:
                         done += self._filled(*finishing)
+                vector, self.vector = self.vector, None
+                if vector is not None:
+                    done += self._continue(vector)
+                    if self.vector is not None:
+                        return done             # steady run-ahead: these lanes alone, no prompt work
                 ready, ordinary, cancelled = self._decode_groups()
                 done.extend(cancelled)
+                if not ready:
+                    self.e.settle_draft()
                 filling = bool(self.filling) or self.split is not None
                 if ready:
                     self._restart_windows(ready)
@@ -2359,20 +2496,51 @@ class FixedDraftDecoder(Decoder):
         finally:
             self._draft_round_ms = None
 
+    def drain_idle_work(self, purpose: str) -> None:
+        if self._settle():
+            raise RuntimeError(f"{purpose} found a live decision at the drained verify boundary")
+        super().drain_idle_work(purpose)
+
+    def drop(self, error=None) -> list:
+        self.vector = None
+        return super().drop(error)
+
+    def _settle(self) -> list:
+        """Before an ordinary turn or a drain: collect a run-ahead vector still in flight, then announce the last
+        vector's commit if still pending (fails the cohort closed). Returns the streams that collection ended."""
+        import torch
+
+        self._check()
+        try:
+            done = []
+            vector, self.vector = self.vector, None
+            if vector is not None:
+                with torch.inference_mode():
+                    done = self._collect_vector(vector)
+            self.e.settle_draft()
+            return done
+        except BaseException as error:
+            self.broken = error
+            raise
+
     def _prefill_round_ms(self):
         if self._draft_round_ms is not None:
             return self._draft_round_ms
         return super()._prefill_round_ms()
 
     def _fixed_round(self, live, entries):
+        """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``)."""
+        return self._continue(self._launch_vector(live, entries))
+
+    def _launch_vector(self, live, entries):
         from .device_sampling import eligible, row_words
-        from .dspark_serving import decide, decide_constrained, decide_sampled, decide_unmasked, sampled_draftable
-        from .round_sampling import greedy_tokens, unmasked
+        from .dspark_serving import sampled_draftable
+        from .round_sampling import unmasked
 
         e = self.e
         owner = e._draft_verify
         sequence, depth = owner.next_sequence, owner.depth_for(len(entries))
-        count, width = len(entries), depth + 1
+        count = len(entries)
         # Lanes whose grammar (if any) is idle at the anchor choose on the device: sampled lanes draw keyed tokens
         # (``device_sampling``), greedy lanes read the compact packet. Lanes with an active grammar and other
         # sampling policies read their full rows (gathered in vector order).
@@ -2384,21 +2552,81 @@ class FixedDraftDecoder(Decoder):
         words = [w for s, on in zip(live, device) if on for w in row_words(s.sampling)]
         output = e.announce(OP_DRAFT_VERIFY_BATCH, sequence, count, full, sampled,
                             ids=[*(value for entry in entries for value in entry), *words])
-        choices = greedy_tokens(output.compact[:, :count * width].cpu(), count * width)
-        drawn = iter(output.sampled.tolist()) if sampled else None
-        proposals = output.drafts[:count].tolist()
+        return _Vector(tuple(live), tuple(entries), sequence, depth, device, full, sampled, output)
+
+    def _continue(self, vector):
+        """Launch ``vector``'s run-ahead successor when its lanes can only continue, then collect ``vector``."""
+        if self._can_run_ahead_vector(vector):
+            self.vector = self._launch_vector_ahead(vector)
+        return self._collect_vector(vector)
+
+    def _can_run_ahead_vector(self, vector) -> bool:
+        """``vector`` (uncollected) is the only work and each lane can only continue whatever it decides: every
+        live stream is one of its lanes, each decided on the device (greedy or keyed draws, no grammar), not
+        cancelled, with more room than a block and draft room for the successor's block; nothing fills."""
+        from .dspark_weights import BLOCK as DRAFT_BLOCK
+        from .round_sampling import device_decided
+        from .target import BLOCK
+
+        e = self.e
+        owner = e._draft_verify
+        pending = getattr(owner, "pending", None)
+        if (vector.full or pending is None or pending[0] != vector.sequence or owner.decided is not None
+                or self.filling or self.split is not None or self.finishing is not None or self.inflight is not None
+                or e.part is not None):
+            return False
+        lanes = {id(s) for s in vector.live}
+        if any(id(s) not in lanes for s in self.streams.values() if not s.done):
+            return False
+        for s, (slot, at, _) in zip(vector.live, vector.entries, strict=True):
+            end = at + vector.width                  # the successor's furthest anchor position
+            if (s.done or (s.cancel is not None and s.cancel.is_set()) or not s.draft_seed
+                    or s.constraint is not None or not device_decided(s) or s.count - len(s.out) <= vector.width
+                    or max(end + DRAFT_BLOCK, end + owner.depth + 1) > e.context
+                    or end + owner.depth + 1 > len(e.target.pool.owned[slot]) * BLOCK):
+                return False
+        return True
+
+    def _launch_vector_ahead(self, vector):
+        """Every rank decides ``vector`` on the device and verifies its lanes' next blocks (OP_DRAFT_VERIFY_AHEAD)."""
+        e = self.e
+        rooms = [(s.count - len(s.out), int(s.stop_eos)) for s in vector.live]
+        output = e.announce(OP_DRAFT_VERIFY_AHEAD, vector.sequence + 1, len(vector.live), len(self.eos),
+                            ids=[*(v for pair in rooms for v in pair), *self.eos])
+        vector.accepted = output.accepted
+        return _Vector(vector.live, None, vector.sequence + 1, vector.depth, vector.device, 0, vector.sampled,
+                       output._replace(accepted=None))
+
+    def _collect_vector(self, vector):
+        """Wait for ``vector``'s landed results, decide each lane on the host and publish. A vector whose commit
+        ran on the device (its run-ahead successor, or ``OP_DRAFT_COMMIT_DEVICE``) must have decided every
+        uncancelled lane exactly so; otherwise the counts commit in the next verify or an acknowledged commit."""
+        from .dspark_graph import refuse_poisoned
+        from .dspark_serving import decide, decide_constrained, decide_sampled, decide_unmasked, sampled_draftable
+        from .round_sampling import greedy_tokens
+
+        e = self.e
+        owner = e._draft_verify
+        live, entries, count, depth, width = vector.live, vector.entries, len(vector.live), vector.depth, vector.width
+        if vector.event is not None:
+            vector.event.synchronize()
+        compact, proposals = vector.host[0], vector.host[1].tolist()
+        refuse_poisoned(compact)               # every rank's status after this vector and its carried commit
+        choices = greedy_tokens(compact[:, :count * width], count * width)
+        drawn = iter(vector.host[2].tolist()) if vector.sampled else None
+        ended = [s.done for s in live]         # a lane that ended before this run-ahead vector was collected
         resolved = []
         full_at = 0
         for i, (s, (_, at, anchor), drafts) in enumerate(zip(live, entries, proposals, strict=True)):
             chosen = error = None
             rows = choices[i * width:(i + 1) * width]
-            if device[i]:                       # the packet's NaN/+inf/finite errors stay with each row
+            if vector.device[i]:                # the packet's NaN/+inf/finite errors stay with each row
                 rows = [(next(drawn), error) for _, error in rows]
             logits = None
-            if full >> i & 1:
-                logits = output.full_logits[full_at:full_at + width]
+            if vector.full >> i & 1:
+                logits = vector.output.full_logits[full_at:full_at + width]
                 full_at += width
-            if s.cancel is None or not s.cancel.is_set():
+            if not ended[i] and (s.cancel is None or not s.cancel.is_set()):
                 try:
                     room, eos = s.count - len(s.out), self._ends(s)
                     if logits is None and s.constraint is not None:
@@ -2420,20 +2648,38 @@ class FixedDraftDecoder(Decoder):
                 except Exception as failed:  # Roll back this slot and settle the rest of the vector.
                     error = failed
             resolved.append((chosen, error))
-        for i, s in enumerate(live):
-            if s.cancel is not None and s.cancel.is_set():
+        cancelled = [not ended[i] and s.cancel is not None and s.cancel.is_set() for i, s in enumerate(live)]
+        for i in range(count):
+            if cancelled[i]:
                 resolved[i] = (None, None)
-        e.announce(OP_DRAFT_COMMIT_BATCH, sequence, count,
-                   ids=(value for (slot, _, _), (chosen, _) in zip(entries, resolved, strict=True)
-                        for value in (slot, len(chosen) if chosen is not None else 0)))
-        for s, (slot, at, _), (chosen, _) in zip(live, entries, resolved, strict=True):
-            s.fed = at + (len(chosen) if chosen is not None else 0)   # the anchor and accepted drafts are committed
-            self.e._draft_verify.head.note_rows(slot, at, s.fed)   # their ring rows (the verify block's kept rows)
+        counts = [len(chosen) if chosen is not None else 0 for chosen, _ in resolved]
+        committed = None                       # the device's counts, when the device committed this vector
+        if vector.accepted is not None:
+            host, event = vector.accepted
+            if event is not None:
+                event.synchronize()
+            committed = host.tolist()
+        elif owner.device_settled is not None and owner.device_settled[0] == vector.sequence:
+            committed, owner.device_settled = list(owner.device_settled[1]), None
+        if committed is not None:
+            if any(c != n and not cancelled[i] for i, (c, n) in enumerate(zip(committed, counts))):
+                raise RuntimeError(f"DeepSeek DSpark device decisions {committed} differ from the host's {counts}")
+            counts = committed                 # a cancelled lane keeps what the device committed (s.fed below)
+        else:
+            # The counts commit inside the next verify of these slots, or in an acknowledged commit before any
+            # other operation (``DS41Engine.announce``); publication needs only this vector's clean status rows.
+            owner.decide(vector.sequence, tuple((slot, n) for (slot, _, _), n in zip(entries, counts, strict=True)))
+        for s, (slot, at, _), n, gone in zip(live, entries, counts, ended, strict=True):
+            if not gone:
+                s.fed = at + n                 # the anchor and accepted drafts are committed
+                owner.head.note_rows(slot, at, s.fed)   # their ring rows (the verify block's kept rows)
         self.verify_rounds_by_active[count] += 1
         histogram = self.accepted_by_active[count]
 
         finished = []
-        for s, (chosen, error), drafts in zip(live, resolved, proposals, strict=True):
+        for s, (chosen, error), drafts, gone in zip(live, resolved, proposals, ended, strict=True):
+            if gone:
+                continue
             if chosen is None:
                 s.error, s.done, s.finished = error, True, time.perf_counter()
             else:
@@ -2447,26 +2693,45 @@ class FixedDraftDecoder(Decoder):
                 s.take(chosen, self._ends(s))
             if s.done:
                 finished.append(s)
+        successor = self.vector
+        if successor is not None and successor.sequence == vector.sequence + 1:
+            # The successor verifies each lane where the device committed this vector: its anchor is the last
+            # chosen token (an uncancelled lane's host choice equals the device's).
+            successor.entries = tuple((slot, at + n, chosen[-1] if chosen else anchor)
+                                      for (slot, at, anchor), n, (chosen, _) in zip(entries, counts, resolved))
+            owner.locate({slot: at for slot, at, _ in successor.entries})
+            # Settling it before its collection (another operation first) commits the device's decision under
+            # these rooms: an ended or cancelled lane's zero commits nothing.
+            owner.settle_rooms = (successor.sequence,
+                                  tuple(0 if s.done or (s.cancel is not None and s.cancel.is_set())
+                                        else s.count - len(s.out) for s in live),
+                                  tuple(int(s.stop_eos) for s in live))
+        if any(chosen is None for chosen, _ in resolved) or finished:
+            e.settle_draft()                # an ending slot is read, kept or reused before any later verify
         return finished
 
 
 class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
     """Use the ordinary scheduler for a loaded cohort while retaining its DSpark state."""
 
-    def __init__(self, engine, bypass_width):
+    def __init__(self, engine, bypass_width, fill_bypass_width=None):
         super().__init__(engine)
         self.draft_bypass_width = bypass_width
+        self.draft_fill_bypass_width = bypass_width if fill_bypass_width is None else fill_bypass_width
         self.draft_bypass_rounds = 0
 
     def round(self):
         # Filling includes the paused/finishing prompt, so a cold wave uses ordinary scheduling
         # from admission. The scheduler owns both collections, with no pending verify across turns.
-        if self.live() >= self.draft_bypass_width:
+        limit = (self.draft_fill_bypass_width if self.filling or self.split is not None
+                 else self.draft_bypass_width)
+        if self.live() >= limit:
             width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
                         for s in chain(self.streams.values(), self.filling))
-            if width >= self.draft_bypass_width:
+            if width >= limit:
                 # _launch still marks draft windows stale. Run-ahead uses those same lanes.
-                done = Decoder.round(self)
+                done = self._settle()
+                done += Decoder.round(self)
                 self.draft_bypass_rounds += 1
                 return done
         # The fixed scheduler collects any ordinary replay before restarting windows and verifying.

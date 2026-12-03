@@ -72,6 +72,45 @@ W4 was installed in the stopped production container with an independent copy
 of the existing prefix-cache and expert-placement state. The previous W8
 container retains its original state for rollback.
 
+## Faster drafted rounds and W6 drafting (2026-12-03)
+
+Source `4498b251` (branch `claude/draft-speed-20261203`) makes drafted rounds cheaper so DSpark pays off at
+more concurrent requests. Measured on eight 32 GiB V100s at 185 W per GPU, TP8, RotorQuant Q4, 16 lanes, the
+Avifenesh drafter and the 12-cell production matrix (8,192-token cold prompts, 512-token replies, greedy and
+sampled, one visit per configuration against same-day production baselines):
+
+- **Draft head.** Expert-major MXFP4 draft experts read each active expert once per round instead of once per
+  route (bit-equal to the previous kernels in a 54-case sweep on the real weights); the per-request stage-0 and
+  TP8 requestwise attention loops run as one batched pass (B=1 bit-identical; acceptance unchanged for B>=2);
+  the last stage skips rows past the draft depth. One-GPU head forward at 1..5 requests: 5.25/8.47/11.85/16.14/
+  19.20 ms became 3.21/4.18/4.78/5.43/6.15 ms.
+- **Host gap.** A round's commit runs inside the next verify graph, each rank's status travels in the compact
+  packet, and when every live lane can only continue, every rank decides acceptance on its device and replays the
+  next verify ahead (rank 0 still checks its host decision and refuses a mismatch before publishing). Drafted
+  rounds lost 1.3-1.9 ms of GPU-idle time.
+- **Width and depth.** Steady full-width rates (width x (1 + mean kept) / round) now beat ordinary decoding
+  through width 5. Experiment settings used:
+  `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=5,3,3,3,2` (verify depth per lane count; its length is the verify
+  bucket), `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=6`, and
+  `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=2` (ordinary rounds at two or more admitted requests while a
+  prompt fills, so drafted rounds do not shrink the prompt's share of each decode gap).
+
+| ETP | Aggregate decode | Aggregate prefill | KV pages |
+| --- | ---: | ---: | ---: |
+| 4 (table 5,3,3,3,2) | **+8.0%** (+4.8% to +11.3%) | **+2.5%** (+1.8% to +3.3%) | 114,443 (unchanged) |
+| 2 (table 5,4,3,2,2) | **+7.2%** (+4.0% to +10.4%) | **+2.3%** (+1.6% to +3.0%) | 130,210 (unchanged) |
+| 1 (table 5,4,3,2,2) | **+7.6%** (+4.5% to +10.9%) | **+2.8%** (+2.0% to +3.5%) | 141,505 (unchanged) |
+
+Intervals are the matrix tool's whole-matrix 95% intervals with the `avifenesh-w4-c16` A/A calibration; no cell
+regressed. ETP4 per cell, greedy decode C1..C16: 96.6/117.2/136.8/163.3/170.0/176.7 became
+108.3/142.5/158.6/165.2/170.8/177.5 t/s; sampled 104.0/113.1/134.7/161.0/167.5/174.3 became
+116.4/138.8/149.8/162.2/168.5/175.4; C2 prefill rose 15.6% (greedy) and 15.6% (sampled). Width 6-8 verify vectors
+(+5-9% at full width) were not adopted: each extra verify shape reserves 168 MiB and cost 8.5-15% of the KV pages.
+Production image `d7863471` and the candidate (ETP4, table 5,3,3,3,2) returned identical teacher-forced scores on
+all 7,167 rows of the standard quality corpus (`quality_eval` with drafting enabled for continuation rows): prefill
+perplexity 3.2078 and decode perplexity 2.2388 in both. The DSpark CUDA reference test passed on the candidate
+image (4 tests).
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -374,6 +413,11 @@ depth policy. The drafter and its memory remain resident. Test runs can check
 `dspark.verify_rounds_by_active` in `/v1/stats`. The selector requires
 an explicit setting. See the [verified W8 profile](#verified-16-lane-w8-profile)
 for the measured width-eight configuration.
+`TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N` (1–32, requires the bypass setting; default: the same
+width) sets the threshold that applies while a prompt or paused prompt chunk fills; `/v1/stats` reports it as
+`dspark.fill_bypass_width`. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...` (1–16 entries, each 1–5; default
+`5,4,3,2,1`) sets the verify depth for each vector width; its length is the verify bucket. Each shape adds
+168 MiB to the verify-capture allowance, which the KV pool funds, and every rank must agree on the table.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`

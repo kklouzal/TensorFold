@@ -116,12 +116,12 @@ def attention(s, x, positions, window, valid):
     return linear(projected, s.wo_b).float()
 
 
-def moe(s, x, first, local_count, q8=False):
+def moe(s, x, first, local_count):
     probs, ids = route(x, s.gate, s.gate_bias)
     local = ids - first
     local = torch.where((local >= 0) & (local < local_count), local, torch.full_like(local, -1)).to(torch.int32)
     routed = mx.reference(x, local, probs, s.exp_gate, s.exp_gate_scale, s.exp_up, s.exp_up_scale, s.exp_down,
-                          s.exp_down_scale, q8=q8)
+                          s.exp_down_scale)
     shared = linear(shared_swiglu(linear(x, s.sh_gate), linear(x, s.sh_up)), s.sh_down)
     return routed.float() + shared.float()
 
@@ -131,7 +131,7 @@ def context_rows(w, taps, positions):
     return [qdq_fp8(rope(rms(linear(states, s.wkv), s.kv_norm), positions)) for s in w.stages]
 
 
-def stage(w, s, hidden, pre, positions, window, valid, q8=False):
+def stage(w, s, hidden, pre, positions, window, valid):
     """One draft stage: FP32 HC hidden [5, 4, H] and the previous sub-layer's pre-mix [5, 4] -> (hidden, pre-mix
     for the next sub-layer, the MoE routing keys [5, experts])."""
     hc = s.hc
@@ -139,7 +139,7 @@ def stage(w, s, hidden, pre, positions, window, valid, q8=False):
     hidden = expand(attention(s, collapse(hidden, pre, s.attn_norm), positions, window, valid), hidden, post, comb)
     pre, post, comb = hc_mixes(hidden, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"])
     x = collapse(hidden, a_pre, s.ffn_norm)
-    hidden = expand(moe(s, x, w.first_expert, len(w.layout.experts), q8), hidden, post, comb)
+    hidden = expand(moe(s, x, w.first_expert, len(w.layout.experts)), hidden, post, comb)
     return hidden, pre, route_keys(x, s.gate, s.gate_bias)[1]
 
 
@@ -151,12 +151,12 @@ def initial(embeds):
     return hidden, pre
 
 
-def forward_one(w, embeds, anchor_pos, windows, valid, q8=False):
+def forward_one(w, embeds, anchor_pos, windows, valid):
     """One request: embeds FP16 [5, H] of [anchor, noise x4]; windows per stage FP16 [128, 512]."""
     positions = anchor_pos + torch.arange(dw.BLOCK, device=embeds.device)
     hidden, pre = initial(embeds)
     for s, window in zip(w.stages, windows):
-        hidden, pre, _ = stage(w, s, hidden, pre, positions, window, valid, q8)
+        hidden, pre, _ = stage(w, s, hidden, pre, positions, window, valid)
     return collapse(hidden, pre)
 
 

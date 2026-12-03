@@ -29,8 +29,10 @@ TensorFold changes, recorded:
   never read before being overwritten. Positions past 16K rotate on the fly (upstream VLLM_V41_PACKED_KV=1 mode).
 - Requests are batched: B requests x 5 rows in one pass; row-sensitive reductions (RMS norms, mHC and gate FP32
   projections) launch upstream's M<=6 row kernels over all rows, so every row has upstream's M<=6 reduction
-  boundaries in stages 1 and 2. Stage 0 attention and HC retain the per-request FP32 arithmetic and the
-  original FP16 cut points. All stages use the native batched MoE.
+  boundaries in stages 1 and 2. Stage 0 attention and HC (and, at TP8, stages 1-2 attention) keep the FP32
+  arithmetic and the original FP16 cut points, batched over the requests (``dspark_stage0``: one request is
+  bit-identical to the per-request form; several may differ in last FP32 bits). All stages use the native batched
+  expert-major MoE. The last stage's routed experts run only the rows the requested draft depth reads.
 - Markov embedding in its exact BF16 (upstream rounds it to FP16: 1 flushed, ~350 rounded values, see the audit).
 - TP8 vocabulary: the target head is vocabulary-sharded (rank r: rows [V/8 r, +V/8)), so the Markov head is too;
   each greedy step takes every rank's local maximum (lowest index on ties) and one small all-gather picks the
@@ -240,16 +242,17 @@ class DSparkHead:
 
     # ------------------------------------------------------------------ one stage
     def _requestwise_attention(self, s, inputs, positions, slots, anchor_pos):
+        """inputs FP16 [B, 5, H] -> FP16 [B*5, H] (stage 0's FP32 arithmetic, batched over the requests)."""
         at, live = self._window(slots, anchor_pos)
         windows = self.ring[slots[:, None], s.index, at % RING]
-        partial = stage0.attention_partials(s, inputs, positions.split(dw.BLOCK), windows,
+        partial = stage0.attention_partials(s, inputs, positions.view(-1, dw.BLOCK), windows,
                                             live, self.stage0_frequencies)
-        return self.comm.sum(partial, torch.float16)
+        return self.comm.sum(partial.view(-1, partial.shape[-1]), torch.float16)
 
     def _attention(self, s, x, positions, slots, anchor_pos):
         # The TP8 trace finds same-input attention drift in both later stages.
         if s.index in (1, 2) and self.w.layout.world == 8:
-            return self._requestwise_attention(s, x.split(dw.BLOCK), positions, slots, anchor_pos)
+            return self._requestwise_attention(s, x.view(-1, dw.BLOCK, x.shape[-1]), positions, slots, anchor_pos)
 
         from .kernels import quant_rope as qr
         from .kernels.attention_ops import _attend_fused
@@ -277,7 +280,8 @@ class DSparkHead:
         projected = torch.bmm(out.transpose(0, 1), s.wo_a.transpose(1, 2)).transpose(0, 1).reshape(n, -1)
         return self.comm.sum(self._linear(projected, s.wo_b))
 
-    def _moe(self, s, x):
+    def _moe(self, s, x, used=None):
+        """``used``: optional bool [rows]; routed experts skip the other rows (their routed output is zero)."""
         from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
         from .kernels.activations import swiglu
         from .kernels.router import route_topk
@@ -285,6 +289,8 @@ class DSparkHead:
         probs, ids = route_topk(logits, s.gate_bias, dw.TOP_K, 1.5)
         local = ids - self.first
         mine = (local >= 0) & (local < self.local)
+        if used is not None:
+            mine &= used[:, None]
         local = torch.where(mine, local, torch.full_like(local, -1)).to(torch.int32).contiguous()
         if s.index == 0 and self.w.layout.world == 8:
             partials = torch.empty((dw.TOP_K + 1, x.shape[0], s.exp_down.shape[1]), dtype=torch.float32,
@@ -301,34 +307,24 @@ class DSparkHead:
 
     def _first_stage(self, s, hidden, positions, previous_pre, slots, anchor_pos):
         hc = s.hc
-        blocks = hidden.split(dw.BLOCK)
-        pre, post, comb = zip(*(
-            stage0.mixes(block, hc["attn_fn"], hc["attn_scale"], hc["attn_base"],
-                         fuse_normalization=self._use_stage0_exact_loop) for block in blocks
-        ), strict=True)
-        inputs = [stage0.collapse(block, prev, s.attn_norm)
-                  for block, prev in zip(blocks, previous_pre.split(dw.BLOCK), strict=True)]
-        outputs = self._requestwise_attention(s, inputs, positions, slots, anchor_pos).split(dw.BLOCK)
-        after_attention = [
-            stage0.expand(out, block, mix, matrix)
-            for out, block, mix, matrix in zip(outputs, blocks, post, comb, strict=True)
-        ]
+        b = slots.shape[0]
+        fuse = self._use_stage0_exact_loop
+        hidden = hidden.view(b, dw.BLOCK, *hidden.shape[1:])
+        pre, post, comb = stage0.mixes(hidden, hc["attn_fn"], hc["attn_scale"], hc["attn_base"],
+                                       fuse_normalization=fuse)
+        inputs = stage0.collapse(hidden, previous_pre.view(b, dw.BLOCK, -1), s.attn_norm)
+        outputs = self._requestwise_attention(s, inputs, positions, slots, anchor_pos)
+        hidden = stage0.expand(outputs.view(b, dw.BLOCK, -1), hidden, post, comb)
+        next_pre, post, comb = stage0.mixes(hidden, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"],
+                                            fuse_normalization=fuse)
+        outputs = self._moe(s, stage0.collapse(hidden, pre, s.ffn_norm).view(b * dw.BLOCK, -1))
+        hidden = stage0.expand(outputs.view(b, dw.BLOCK, -1), hidden, post, comb)
+        return hidden.view(b * dw.BLOCK, *hidden.shape[2:]), next_pre.view(b * dw.BLOCK, -1)
 
-        next_pre, post, comb = zip(*(
-            stage0.mixes(block, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"],
-                         fuse_normalization=self._use_stage0_exact_loop) for block in after_attention
-        ), strict=True)
-        inputs = torch.cat([stage0.collapse(block, mix, s.ffn_norm)
-                            for block, mix in zip(after_attention, pre, strict=True)])
-        outputs = self._moe(s, inputs).split(dw.BLOCK)
-        updated = [
-            stage0.expand(out, block, mix, matrix)
-            for out, block, mix, matrix in zip(outputs, after_attention, post, comb, strict=True)
-        ]
-        return torch.cat(updated), torch.cat(next_pre)
-
-    def _stage(self, s, hidden, positions, previous_pre, slots, anchor_pos):
+    def _stage(self, s, hidden, positions, previous_pre, slots, anchor_pos, used=None):
         if s.index == 0:
+            if used is not None:
+                raise ValueError("every row of the first DSpark stage feeds the later stages' attention")
             return self._first_stage(s, hidden, positions, previous_pre, slots, anchor_pos)
         from .kernels.mhc import collapse_hc, expand_hc
         hc = s.hc
@@ -337,7 +333,7 @@ class DSparkHead:
         hidden = expand_hc(self._attention(s, inputs, positions, slots, anchor_pos), hidden, post, comb)
         next_pre, post, comb = self._mixes(hidden, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"])
         inputs = collapse_hc(hidden, pre, s.ffn_norm)
-        return expand_hc(self._moe(s, inputs), hidden, post, comb), next_pre
+        return expand_hc(self._moe(s, inputs, used), hidden, post, comb), next_pre
 
     # ------------------------------------------------------------------ proposal
     def _proposal_rows(self, anchors, embed):
@@ -353,11 +349,13 @@ class DSparkHead:
             raise ValueError("the target embedding callback returns FP16 [B*5, 5120]")
         return x
 
-    def forward(self, anchors, anchor_pos, slots, embed):
+    def forward(self, anchors, anchor_pos, slots, embed, *, depth: int = dw.BLOCK):
         """Draft hidden for B requests with anchors, anchor positions and slots as int64 [B].
 
         Pass ``embed(ids [B*5]) -> FP16 [B*5, 5120]`` for standalone use or ``None`` for the installed target.
         The installed path takes contiguous anchor IDs from the proposal input buffer.
+        Only rows j < ``depth`` of each request are exact: the last stage's routed experts skip the others.
+        Everything after the last attention is row-wise, so the kept rows are unchanged bit for bit.
         """
         from .kernels.mhc import collapse_hc
         b = anchors.shape[0]
@@ -366,8 +364,12 @@ class DSparkHead:
         hidden = x.float()[:, None].expand(-1, 4, -1).contiguous()
         pre = torch.zeros(b * dw.BLOCK, 4, dtype=torch.float32, device=self.device)
         pre[:, 0] = 1
+        used = None
+        if depth < dw.BLOCK:
+            used = (torch.arange(b * dw.BLOCK, device=self.device) % dw.BLOCK) < depth
         for s in self.w.stages:
-            hidden, pre = self._stage(s, hidden, positions, pre, slots, anchor_pos)
+            last = s.index == len(self.w.stages) - 1
+            hidden, pre = self._stage(s, hidden, positions, pre, slots, anchor_pos, used if last else None)
         return collapse_hc(hidden, pre)                           # FP32 [B*5, 5120], unnormalized
 
     def head_input(self, h):
@@ -386,7 +388,8 @@ class DSparkHead:
         """Drafts int64 [B, depth] (positions p+1 .. p+depth; greedy, or keyed ``noise`` rows), graph-capturable.
 
         Depth is fixed for the graph and shared by every rank. The bidirectional forward and target head retain
-        all five rows per request. Only the sequential Markov steps are limited to the requested prefix.
+        all five rows per request, except that the last stage's routed experts run only the requested prefix
+        rows (the rest is row-wise and unread). The sequential Markov steps are limited to that prefix.
         ``head(fp16 [B*5, 5120]) -> FP32 [B*5, V_local]`` is this rank's vocabulary shard of the target head.
         ``noise``: (seeds int64 [B], inverse temperatures FP64 [B]): rows with a positive inverse temperature propose
         the keyed Gumbel maximum the target's sampler draws at each draft position (coupled proposals).
@@ -394,7 +397,7 @@ class DSparkHead:
         if type(depth) is not int or not 1 <= depth <= dw.BLOCK:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {dw.BLOCK}]")
         b = anchors.shape[0]
-        h = self.forward(anchors, anchor_pos, slots, embed)
+        h = self.forward(anchors, anchor_pos, slots, embed, depth=depth)
         base = head(self.head_input(h)).view(b, dw.BLOCK, -1)
         markov = self._sharded()
         tokens = torch.empty(b, depth, dtype=torch.int64, device=self.device)
