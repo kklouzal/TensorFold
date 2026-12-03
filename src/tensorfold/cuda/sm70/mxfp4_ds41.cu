@@ -34,6 +34,9 @@ constexpr int kWarps = 8;
 constexpr int kChunk = 4;           // routes per unit (one expert)
 constexpr int kMaxRoutes = 4096;    // plan_kernel shared memory bound
 constexpr int kMaxExperts = 1024;
+// The default per-block shared-memory limit (no opt-in attribute) covers the dynamic activation rows
+// (2 * K * kChunk bytes) plus each kernel's static E2M1 table: K <= 6112.
+constexpr int64_t kMaxRowBytes = 48 * 1024 - 16 * sizeof(float);
 
 __device__ __forceinline__ float block_scale(uint8_t s) {
   // 2^(s - 128) for the doubled E2M1 integers; s - 128 in [-128, 127] is exact in FP32 (s = 0: subnormal).
@@ -369,7 +372,7 @@ void mxfp4_gate_up(torch::Tensor inter, const torch::Tensor& x, const torch::Ten
   const int64_t experts = gate.size(0), n = gate.size(1), k = gate.size(2) * 2;
   TORCH_CHECK(gate_s.size(0) == experts && gate_s.size(1) == n && gate_s.size(2) * 32 == k && k % 32 == 0,
               "gate scales do not cover the bank");
-  TORCH_CHECK(x.dim() == 2 && x.size(1) == k && k * 2 * kChunk <= 48 * 1024, "x [M, K] with K <= 6144");
+  TORCH_CHECK(x.dim() == 2 && x.size(1) == k && k * 2 * kChunk <= kMaxRowBytes, "x [M, K] with K <= 6112");
   TORCH_CHECK(top >= 1 && top <= 8, "top 1..8");
   const int64_t routes = x.size(0) * top;
   check_plan(ws, routes);
@@ -401,8 +404,8 @@ void mxfp4_down(torch::Tensor out, const torch::Tensor& inter, const torch::Tens
   TORCH_CHECK(down_s.size(0) == experts && down_s.size(1) == hidden && down_s.size(2) * 32 == k && k % 32 == 0,
               "down scales do not cover the bank");
   TORCH_CHECK(top >= 1 && top <= 8 && inter.dim() == 2 && inter.size(1) == k && inter.size(0) % top == 0
-              && k * 2 * kChunk <= 48 * 1024 && hidden % kWarps == 0 && hidden <= std::numeric_limits<int>::max(),
-              "inter [routes, K] with K <= 6144");
+              && k * 2 * kChunk <= kMaxRowBytes && hidden % kWarps == 0 && hidden <= std::numeric_limits<int>::max(),
+              "inter [routes, K] with K <= 6112");
   const int64_t routes = inter.size(0), tokens = routes / top;
   check_plan(ws, routes);
   if (partials) {
