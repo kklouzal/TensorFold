@@ -4,23 +4,25 @@ Banks are one rank's original checkpoint bytes: gate/up uint8 [E, N, K/2] (two E
 even input) with E8M0 scales uint8 [E, N, K/32]; down uint8 [E, H, Kd/2] with scales [E, H, Kd/32]. Route ids are
 int32 local expert indices, -1 for a route another rank owns (exactly zero contribution, no reads).
 
-Modes (``q8``):
-- False (default): the reference contract of 1Cat-vLLM's TurboMind MXFP4 path (``mxfp4_sm70_moe.py`` @4d57473d):
-  FP16 activations x exact weights, FP32 accumulation. Expected to differ from TurboMind only by FP32 summation
-  order, with one unverified caveat: the release's expert scales span 2^[-16, 0] (``dspark_weights.Audit``) while
-  TurboMind decodes scales into an FP16 exponent field (2^[-14, 15] normal; ``e8m0_to_half2`` /
-  ``AdjustUe8m0ScaleForHalf``); unless its global-factor rebasing covers them, its 91,072 blocks at 2^-15/2^-16
-  (of 467M) would differ there. Here every block is exact.
-- True: 1Cat dp4a style -- activations quantized per 32 to int8 with an FP32 scale; exact int32 dp4a; FP32 block
-  accumulation. An explicit activation quantization (NOT the reference's FP16 activations).
+Arithmetic: the reference contract of 1Cat-vLLM's TurboMind MXFP4 path (``mxfp4_sm70_moe.py`` @4d57473d):
+FP16 activations x exact weights, FP32 accumulation. Expected to differ from TurboMind only by FP32 summation
+order, with one unverified caveat: the release's expert scales span 2^[-16, 0] (``dspark_weights.Audit``) while
+TurboMind decodes scales into an FP16 exponent field (2^[-14, 15] normal; ``e8m0_to_half2`` /
+``AdjustUe8m0ScaleForHalf``); unless its global-factor rebasing covers them, its 91,072 blocks at 2^-15/2^-16
+(of 467M) would differ there. Here every block is exact.
 Rounding boundaries: FP16 gate/up; vLLM ``silu_and_mul_with_clamp`` SwiGLU (limit 10); FP16 per-route down; FP32
 route-weighted sum in route order rounded once to FP16 -- the stages of upstream ``execute_fp4``.
 Split ETP can defer the two routed casts with ``experts_partials`` and ``finish_partials``. The collective
 sums unweighted FP32 down planes per route and the separate shared-down plane before either is finalized.
 
+Schedule: expert-major (each active local expert's weights are read and decoded once per unit of up to four of
+its routes); every output element is one fixed FP32 operation sequence of its own route, so results are
+independent of the batch and of the other routes (the route-major kernels this replaced give identical bits).
+
 All operands CUDA, contiguous, one device. Each call allocates its scratch (and returned output) from the
-current-stream caching allocator; ``experts_partials`` fully writes the caller's ``out``. The caller retains
-operands until current-stream completion.
+current-stream caching allocator and enqueues 3-4 kernels with grids fixed by the shapes (capturable, any
+routing on replay); ``experts_partials`` fully writes the caller's ``out``. The caller retains operands until
+current-stream completion.
 """
 
 from functools import lru_cache
@@ -30,7 +32,6 @@ from pathlib import Path
 import torch
 
 E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0)
-Q8_BYTES = 36
 
 
 @lru_cache(maxsize=1)
@@ -57,41 +58,39 @@ def prepare():
     return extension()
 
 
-def experts(x, ids, probs, gate, gate_s, up, up_s, down, down_s, *, q8=False):
+def _gate_up(ext, x, ids, gate, gate_s, up, up_s):
+    """The expert-major plan and the SwiGLU rows FP16 [routes, N] (rows of unowned routes are never written)."""
+    if (x.dtype != torch.float16 or x.ndim != 2 or ids.dtype != torch.int32 or ids.ndim != 2
+            or ids.shape[0] != x.shape[0] or any(t.device != x.device for t in (ids, gate, gate_s, up, up_s))):
+        raise ValueError("MXFP4 experts take same-device FP16 [M, K] activations with int32 [M, top] ids")
+    routes, top = ids.numel(), ids.shape[1]
+    plan = torch.empty(ext.workspace_ints(routes), dtype=torch.int32, device=x.device)
+    ext.plan(plan, ids.contiguous(), gate.shape[0])
+    inter = torch.empty((routes, gate.shape[1]), dtype=torch.float16, device=x.device)
+    ext.gate_up(inter, x.contiguous(), plan, top, gate, gate_s, up, up_s)
+    return plan, inter
+
+
+def experts(x, ids, probs, gate, gate_s, up, up_s, down, down_s):
     """Routed experts: FP16 x [M, K], int32 ids / FP32 probs [M, top] -> FP16 [M, H] (this rank's partial)."""
-    m, top = ids.shape
-    if (x.dtype != torch.float16 or x.ndim != 2 or x.shape[0] != m or ids.dtype != torch.int32
-            or probs.dtype != torch.float32 or probs.shape != ids.shape):
-        raise ValueError("MXFP4 experts take FP16 [M, K] activations with int32 ids and FP32 probabilities")
-    routes, hidden, rows, device = m * top, x.shape[1], gate.shape[1], x.device
-    xq = torch.empty(m, hidden // 32, Q8_BYTES, dtype=torch.uint8, device=device)
-    gate_up = torch.empty(routes, 2, rows, dtype=torch.float16, device=device)
-    inter = torch.empty(routes, rows, dtype=torch.float16, device=device)
-    iq = torch.empty(routes, rows // 32, Q8_BYTES, dtype=torch.uint8, device=device)
-    out = torch.empty(m, hidden, dtype=torch.float16, device=device)
+    if probs.dtype != torch.float32 or probs.shape != ids.shape:
+        raise ValueError("MXFP4 experts take FP32 probabilities shaped like the ids")
     ext = extension()
-    if q8:
-        ext.quantize(xq, x)
-    ext.gate_up(gate_up, x, xq, ids, gate, gate_s, up, up_s, bool(q8))
-    ext.swiglu(inter, iq, gate_up, bool(q8))
-    ext.down(out, inter, iq, ids, probs, down, down_s, bool(q8))
+    plan, inter = _gate_up(ext, x, ids, gate, gate_s, up, up_s)
+    rows = torch.empty((ids.numel(), down.shape[1]), dtype=torch.float16, device=x.device)
+    ext.down(rows, inter, plan, ids.shape[1], down, down_s, False)
+    out = torch.empty((x.shape[0], down.shape[1]), dtype=torch.float16, device=x.device)
+    ext.combine(out, rows, ids.contiguous(), probs.contiguous())
     return out
 
 
 def experts_partials(x, ids, gate, gate_s, up, up_s, down, down_s, *, out):
     """Write one unweighted FP32 down plane per route, with +0 for unowned expert ids."""
-    if (x.dtype != torch.float16 or x.ndim != 2 or ids.dtype != torch.int32
-            or ids.ndim != 2 or ids.shape[0] != x.shape[0]
-            or any(t.device != x.device for t in (ids, gate, gate_s, up, up_s, down, down_s, out))):
-        raise ValueError("MXFP4 split experts require [M,K] FP16 rows and same-device [M,top] int32 ids")
-    routes, channels = ids.numel(), gate.shape[1]
-    gate_up = torch.empty((routes, 2, channels), dtype=torch.float16, device=x.device)
-    inter = torch.empty((routes, channels), dtype=torch.float16, device=x.device)
+    if out.device != x.device:
+        raise ValueError("MXFP4 split experts require a same-device output")
     ext = extension()
-    # Q8 buffers are unused by the FP16 gate/up and SwiGLU variants.
-    ext.gate_up(gate_up, x, x, ids, gate, gate_s, up, up_s, False)
-    ext.swiglu(inter, x, gate_up, False)
-    ext.down_partials(out, inter, ids, down, down_s)
+    plan, inter = _gate_up(ext, x, ids, gate, gate_s, up, up_s)
+    ext.down(out, inter, plan, ids.shape[1], down, down_s, True)
 
 
 def finish_partials(planes, ids, probs, *, experts):
@@ -120,21 +119,13 @@ def silu_and_mul_clamp(gate, up, limit=10.0):
     return ((g / (1.0 + torch.exp(-g))).half().float() * u.float()).half()
 
 
-def quantize_q8(x):
-    """The Q8 mode's activation quantization: per 32, d = amax/127, q = rint(x/d) (dequantized FP32 values)."""
-    v = x.float().view(*x.shape[:-1], -1, 32)
-    d = v.abs().amax(-1, keepdim=True) / 127.0
-    q = torch.where(d == 0, torch.zeros_like(v), torch.round(v / torch.where(d == 0, torch.ones_like(d), d)))
-    return (q * d).view(x.shape)
-
-
-def reference(x, ids, probs, gate, gate_s, up, up_s, down, down_s, *, q8=False, dtype=torch.float32):
-    """Torch model of the kernel contract with the same rounding boundaries; ``dtype`` FP64 with q8=False gives
-    the near-exact reference for error budgets (FP16 boundaries kept)."""
+def reference(x, ids, probs, gate, gate_s, up, up_s, down, down_s, *, dtype=torch.float32):
+    """Torch model of the kernel contract with the same rounding boundaries; ``dtype`` FP64 gives the near-exact
+    reference for error budgets (FP16 boundaries kept)."""
     m, top = ids.shape
     out = torch.zeros(m, down.shape[1], dtype=dtype, device=x.device)
     for t in range(m):
-        xin = quantize_q8(x[t:t + 1]) if q8 else x[t:t + 1].float()
+        xin = x[t:t + 1].float()
         for r in range(top):
             e = int(ids[t, r])
             if e < 0:
@@ -142,7 +133,7 @@ def reference(x, ids, probs, gate, gate_s, up, up_s, down, down_s, *, q8=False, 
             g = (xin.to(dtype) @ decode(gate[e], gate_s[e], dtype).T).half()
             u = (xin.to(dtype) @ decode(up[e], up_s[e], dtype).T).half()
             h = silu_and_mul_clamp(g, u)
-            hin = quantize_q8(h) if q8 else h.float()
+            hin = h.float()
             y = (hin.to(dtype) @ decode(down[e], down_s[e], dtype).T).half()
             out[t] += y[0].to(dtype) * probs[t, r].to(dtype)
     return out.half()

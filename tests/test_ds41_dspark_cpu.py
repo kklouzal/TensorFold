@@ -205,10 +205,10 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
     state.w = SimpleNamespace(norm=norm_weight)
     calls, steps = [], []
 
-    def forward(ids, pos, slot_ids, embedding):
+    def forward(ids, pos, slot_ids, embedding, *, depth):
         assert (ids is anchors and pos is positions and slot_ids is slots and embedding is embed)
         assert all(not t.is_contiguous() for t in (ids, pos, slot_ids))
-        calls.append("forward")
+        calls.append(("forward", depth))
         return hidden
 
     def norm(h, weight):
@@ -235,7 +235,7 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
     args = anchors, positions, slots, embed, head
     full = state.draft(*args)
     assert full.shape == (b, dw.BLOCK) and full.dtype == torch.int64
-    assert calls == ["forward", "norm", "head"] + ["markov"] * dw.BLOCK
+    assert calls == [("forward", dw.BLOCK), "norm", "head"] + ["markov"] * dw.BLOCK
     full_steps = steps.copy()
     for i, (rows, previous) in enumerate(full_steps):
         assert torch.equal(rows, base.view(b, dw.BLOCK, vocab)[:, i])
@@ -246,7 +246,7 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
         steps.clear()
         drafted = state.draft(*args, depth=depth)
         assert drafted.dtype == full.dtype and torch.equal(drafted, full[:, :depth])
-        assert calls == ["forward", "norm", "head"] + ["markov"] * depth
+        assert calls == [("forward", depth), "norm", "head"] + ["markov"] * depth
         for (rows, previous), (expected_rows, expected_previous) in zip(steps, full_steps[:depth], strict=True):
             assert torch.equal(rows, expected_rows) and torch.equal(previous, expected_previous)
 
