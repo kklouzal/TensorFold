@@ -181,6 +181,23 @@ VRAM half-life); the simulator's `host1800` now runs the serving code and reprod
 seed 1, 12 GiB: 39,560 tokens, identical host and placement counters). Gemma 4 SM70 shares the host tier and its
 values, so the change applies there too (no Gemma-specific measurement). Evidence: `m4.jsonl`, `m4-summary.txt`.
 
+### Pausing decay while idle: evaluated, not adopted (2026-12-03)
+
+Candidate: values age only while the engine has work, and are frozen while it is idle. Under exponential decay this
+cannot reorder existing entries: an idle period multiplies every value by the same factor. Nothing is evicted while
+idle (there is no pressure), so idle time alone never costs a kept point. Freezing only removes the head start that
+entries created after the idle period have over older ones. That keeps the previous burst's finished sessions as
+strong as a returning conversation, and they compete with it.
+
+Simulation used `tools/prefix_retention_sim.py` with fork-into-victim, host 1800 s and 12 GiB/rank, comparing the
+frozen clock with wall time:
+- (b) and (c) moved within timing noise.
+- On a single-owner trace (one long conversation, agent bursts, log-normal idle gaps), agent cold starts rose on 3 of
+  9 seeds where the noise was 0.
+- In (a), the 644K chain was lost after a 30-minute idle on 2 of 3 seeds, against 0 with wall time.
+
+The implementation was reverted. Raw data: `m5.jsonl` in the evidence directory.
+
 ## Session pins (`prefix_pins.Pins`)
 
 Gemma 4 and DeepSeek-V4.1 `--tp 8` (Flash Next creates no pins; its `/stats` reports zeros). When a request
