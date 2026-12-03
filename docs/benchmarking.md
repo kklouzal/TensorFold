@@ -1510,7 +1510,10 @@ C4, C8 and C16** in two decoding modes:
   derived from the prompt key (on Gemma 4 SM70 this is serial decoding).
 
 Every request is a streamed chat completion with thinking off, `ignore_eos` and a
-fixed 512-token output. A cell's C requests start together behind a barrier
+fixed 512-token output. `run --enable-thinking` renders the same prompts in thinking
+mode instead (a separate workload: the plan's token counts were cut without it, so pair
+it with `--allow-prompt-token-drift`); the result records the mode and `compare`
+refuses to mix modes. A cell's C requests start together behind a barrier
 (`sync`); `--stagger-ms X` starts request i at i·X ms instead, a separate arrival
 REGION with its own prompt keys.
 For targeted workloads, set `--lengths` and `--concurrency` to matching values
