@@ -7,12 +7,38 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry
+from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
+    FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry, refuse_poisoned,
+)
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
 _RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False)
+
+
+def clean(compact):
+    """A fake gathered packet plus every rank's clean status row (SpecShape appends it)."""
+    return torch.cat((compact, torch.zeros((compact.shape[0], 1, 3))), 1)
+
+
+def deferred(owner, announce):
+    """DS41Engine's deferred-commit hooks for decoder fakes: the owner records a vector's counts (``decide``);
+    ``settle_draft`` announces them as the acknowledged commit. Returns ``settle_draft``."""
+    from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_COMMIT_BATCH
+
+    owner.decided = None
+
+    def decide(sequence, decisions):
+        owner.decided = sequence, decisions
+
+    def settle():
+        if owner.decided is not None:
+            (sequence, decisions), owner.decided = owner.decided, None
+            announce(OP_DRAFT_COMMIT_BATCH, sequence, len(decisions), ids=[v for row in decisions for v in row])
+
+    owner.decide = decide
+    return settle
 
 
 def owners(device):
@@ -107,9 +133,11 @@ def inspect(shape, output, head, wanted_ids, wanted_positions):
         (shape.bucket - len(wanted_ids)) * shape.rows)
     assert (step.block_table[len(wanted_ids):] == -1).all()
     assert output.local_logits[:, 2].long().tolist() == (step.ids + step.positions).tolist()
-    assert output.compact.shape == (8, shape.bucket * shape.rows, 3)
+    assert output.compact.shape == (8, shape.bucket * shape.rows + 1, 3)
+    assert output.compact[:, -1].tolist() == [[0., 0., 0.]] * 8     # every rank's clean status row
+    refuse_poisoned(output.compact)
     # An anchor at position zero ties columns 0 and 2, so the first wins.
-    assert output.compact[0, :, 1].long().tolist() == [0 if p == 0 else 2 for p in step.positions.tolist()]
+    assert output.compact[0, :-1, 1].long().tolist() == [0 if p == 0 else 2 for p in step.positions.tolist()]
     n = len(wanted_ids) * shape.rows
     assert head.rotary[shape.scratch, n:n + shape.rows].tolist() == list(range(shape.rows))
 
@@ -146,7 +174,7 @@ def test_fixed_shape_has_two_real_requests_and_one_pad(depth):
     inspect(shape, output, head, [list(range(11, 12 + depth)), list(range(31, 32 + depth))],
             [list(range(65, 66 + depth)), list(range(14, 15 + depth))])
     assert output.drafts.shape == (3, depth)
-    assert events[0] == ("draft", depth)
+    assert events[:2] == [("commit", [5, 5, 5], [-1, -1, -1]), ("draft", depth)]   # nothing pending: all skipped
 
 
 def test_fixed_bucket_coverage_for_every_active_count():
@@ -262,15 +290,16 @@ def test_capture_prewarms_only_scratch_with_live_commit_buffers(monkeypatch):
     shape.capture(None, startup)
     assert target_scratch.item() == 0
     assert not torch.is_inference_mode_enabled() and not shape._staged.is_inference()
-    assert commits == [(startup, [5, 5, 5, 5], [-1, -1, -1, -1])]
+    # The warm-up body, then the captured one: the graph's first kernels commit the staged rows.
+    assert commits == [(startup, [5, 5, 5, 5], [-1, -1, -1, -1]), (current, [5, 5, 5, 5], [-1, -1, -1, -1])]
     assert events[0] == ("commit", [5, 5, 5, 5], [-1, -1, -1, -1])
-    assert len([event for event in events if event[0] == "commit"]) == 1
 
     events.clear()
     shape.run([VerifyEntry(2, 16, 33, VerifyCommit(14, 4, 2))])
+    assert shape._staged[3:5].tolist() == [[2, -1, -1, -1], [2, 5, 5, 5]]
     shape.run([VerifyEntry(0, 65, 11)])
-    assert commits[1:] == [(current, [2, 5, 5, 5], [2, -1, -1, -1])]
-    assert events == [("commit", [2, 5, 5, 5], [2, -1, -1, -1]), ("replay",), ("replay",)]
+    assert shape._staged[3:5].tolist() == [[-1, -1, -1, -1], [5, 5, 5, 5]]
+    assert len(commits) == 2 and events == [("replay",), ("replay",)]     # no eager commit outside the graph
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph required")
@@ -285,7 +314,7 @@ def test_captured_shape_replays_changed_live_slots_and_commits_once():
         assert events == []
         second = shape.run([VerifyEntry(2, 16, 33, VerifyCommit(14, 4, 2))])
         inspect(shape, second, head, [[33, 34, 35, 36]], [[16, 17, 18, 19]])
-        assert events == [("commit", [2, 5, 5, 5], [2, -1, -1, -1])]
+        assert events == [] and shape._staged[3:5].tolist() == [[2, -1, -1, -1], [2, 5, 5, 5]]
         assert first.compact.data_ptr() == second.compact.data_ptr()
         assert first.local_logits.data_ptr() == second.local_logits.data_ptr()
 
@@ -301,6 +330,8 @@ def test_fixed_vector_owner_settles_once_and_omits_scratch_from_commit(active):
     owner.verify_batch(0, entries)
     assert owner.pending == (0, slots)
     with pytest.raises(ValueError, match="verify sequence"):
+        owner.verify_batch(0, entries)
+    with pytest.raises(ValueError, match="pending vector's commits"):
         owner.verify_batch(1, entries)
     with pytest.raises(ValueError, match="pending slots"):
         owner.commit_batch(1, tuple((slot, 1) for slot in slots))
@@ -355,9 +386,13 @@ def test_verify_refuses_poisoned_rank_before_commit_writes(sticky_owner):
     with pytest.raises(RuntimeError, match="poisoned verification state"):
         owner.commit_batch(0, ((0, 0),))
     assert owner.pending == (0, (0,)) and events == []
+    # A commit carried by the next verify runs in that graph; rank 0 reads the poisoned rank's status row in the
+    # packet before publishing anything decided from it.
+    output = owner.verify_batch(1, (VerifyEntry(0, 3, 11, VerifyCommit(3, 4, 0)),))
+    assert events[0] == ("commit", [0, 5, 5], [0, -1, -1])
+    assert output.compact[0, -1].tolist() == ([1., 4., 0.] if sticky_owner == "engram" else [1., 0., 4.])
     with pytest.raises(RuntimeError, match="poisoned verification state"):
-        shape.run([VerifyEntry(0, 3, 11, VerifyCommit(0, 4, 3))])
-    assert events == []
+        refuse_poisoned(output.compact)
 
 
 def test_verify_commit_does_not_release_local_pending_on_post_commit_failure(monkeypatch):
@@ -392,7 +427,7 @@ def test_engine_waits_for_exact_followers_before_completing_vector_commit(monkey
 
     class Verifier:
         bucket = 3
-        pending = None
+        pending = decided = None
 
         def __init__(self, rank):
             self.rank = rank
@@ -436,6 +471,51 @@ def test_engine_waits_for_exact_followers_before_completing_vector_commit(monkey
         leader.announce(OP_DRAFT_COMMIT_BATCH, 2, 2, ids=iter((0, 0, 2, 3)))
         assert not leader.pipes.broken and notices == []
     assert all(row[2] == ((0, 0), (2, 3)) for row in commits)
+
+
+def test_continuing_vector_commits_inside_the_next_verify_and_an_ending_one_settles_first():
+    import array
+
+    from tensorfold.families.deepseek_v4.cuda.engine import _HEAD, DS41Engine, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH
+
+    frames, echoes, ranks = [], [], []
+
+    def send(frame):
+        frames.append(frame)
+        payload = array.array("i")
+        payload.frombytes(frame[_HEAD.size:])
+        ranks[1][0]._run(*_HEAD.unpack_from(frame), list(payload))
+
+    for rank in range(2):
+        engine, head, spec, events = owners(torch.device("cpu"))
+        owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
+        leader = DS41Engine.__new__(DS41Engine)
+        leader.rank, leader.world, leader.part, leader._draft_verify = rank, 2, None, owner
+        leader.pipes = SimpleNamespace(send=send, acknowledge=echoes.append, acknowledgments=lambda: echoes[-1:],
+                                       broken=False)
+        ranks.append((leader, owner, events))
+    leader, owner, _ = ranks[0]
+    leader.announce(OP_DRAFT_VERIFY_BATCH, 0, 1, ids=(0, 3, 11))
+    owner.decide(0, ((0, 2),))
+    # Slot 0 continues at 3 + 2: the counts ride at the end of the next verify frame; no commit frame or echo.
+    leader.announce(OP_DRAFT_VERIFY_BATCH, 1, 1, ids=(0, 5, 13))
+    assert frames[1] == _HEAD.pack(OP_DRAFT_VERIFY_BATCH, 1, 1, 0, 0) + array.array("i", (0, 5, 13, 0, 2)).tobytes()
+    assert echoes == []
+    for _, rank_owner, events in ranks:
+        assert rank_owner.shape._staged[3:5].tolist() == [[2, -1, -1], [0, 5, 5]]
+        assert rank_owner.pending == (1, (0,)) and rank_owner.decided is None
+        assert ("commit", [0, 5, 5], [2, -1, -1]) in events
+    # A slot that does not continue at its committed position settles with the acknowledged commit first.
+    owner.decide(1, ((0, 1),))
+    leader.announce(OP_DRAFT_VERIFY_BATCH, 2, 1, ids=(0, 9, 13))
+    assert [_HEAD.unpack_from(frame)[0] for frame in frames[2:]] == [OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH]
+    assert echoes == [frames[2]] and len(frames[3]) == _HEAD.size + 3 * 4
+    for _, rank_owner, events in ranks:
+        assert ("commit", [0, 5, 5], [1, -1, -1]) in events            # the eager, checked commit
+        assert rank_owner.pending == (2, (0,)) and rank_owner.shape._staged[3:5].tolist() == [[-1] * 3, [5] * 3]
+    # The frame must carry exactly the pending vector's commits, in its order.
+    with pytest.raises(ValueError, match="pending slots"):
+        ranks[1][0]._run(OP_DRAFT_VERIFY_BATCH, 3, 1, 0, 0, [0, 9, 13, 2, 1])
 
 
 def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
@@ -499,7 +579,7 @@ def test_exact_live_widths_share_one_pending_transaction():
     owner.release_graphs()
 
 
-def test_fixed_scheduler_cancels_a_lane_and_publishes_only_after_commit():
+def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
     from threading import Event
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import (
@@ -520,28 +600,28 @@ def test_fixed_scheduler_cancels_a_lane_and_publishes_only_after_commit():
         stream.draft_seed = True
     # Row 2/3 are not reachable on the first stream due to the cap. The
     # second stream cancels after the vector starts, before any commit.
-    compact = torch.tensor([[[1., 10., 0.], [1., 11., 0.], [0., 0., 1.], [0., 0., 1.],
-                             [1., 12., 0.], [1., 13., 0.], [1., 14., 0.], [1., 15., 0.]]])
+    compact = clean(torch.tensor([[[1., 10., 0.], [1., 11., 0.], [0., 0., 1.], [0., 0., 1.],
+                                   [1., 12., 0.], [1., 13., 0.], [1., 14., 0.], [1., 15., 0.]]]))
 
     def announce(op, seq, count, grammar=0, sampled=0, *, ids):
         assert grammar == sampled == 0
         sent.append((op, seq, count, tuple(ids)))
-        assert emitted == []
         if op == OP_DRAFT_VERIFY_BATCH:
             cancel.set()
             return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [12, 13, 14]]))
 
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, next_sequence=7, depth=3, bucket=3,
-                                                                depth_for=lambda _count: 3), context=32,
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=7, depth=3, bucket=3, depth_for=lambda _count: 3)
+    decoder.e = SimpleNamespace(_draft_verify=owner, context=32, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     lanes = [first, second]
     entries = [decoder._draft_entry(stream) for stream in lanes]
     assert entries == [(0, 10, 5), (1, 10, 6)]
     assert decoder._fixed_round(lanes, entries) == lanes
+    # The clean vector publishes; its ending lanes then settle it with the acknowledged commit.
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 7, 2, (0, 10, 5, 1, 10, 6)),
                     (OP_DRAFT_COMMIT_BATCH, 7, 2, (0, 2, 1, 0))]
-    assert emitted == [(OP_DRAFT_COMMIT_BATCH, [10, 11])]
+    assert emitted == [(OP_DRAFT_VERIFY_BATCH, [10, 11])] and owner.decided is None
     assert (first.drafted, first.accepted, second.drafted) == (3, 2, 0)
     assert decoder.verify_rounds_by_active == [0, 0, 1, 0]
     assert decoder.accepted_by_active[2] == [0, 0, 1, 0]      # the live lane kept two drafts; the cancelled one none
@@ -629,7 +709,7 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
                       emit=lambda tokens, lane=slot: emitted.append((lane, sent[-1][0], tokens)))
                for slot, event, constraint in ((0, None, first_constraint), (1, None, None),
                                                 (2, cancel_event, last_constraint))]
-    compact = torch.tensor([[[1., float(index + 10), 0.] for index in range(12)]])
+    compact = clean(torch.tensor([[[1., float(index + 10), 0.] for index in range(12)]]))
     full_logits = torch.arange(8, dtype=torch.float32).view(-1, 1)
 
     def decision(constraint, logits, choices, anchor, drafts, room, eos):
@@ -645,7 +725,6 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
 
     def announce(op, sequence, count, grammar=0, sampled=0, *, ids):
         sent.append((op, sequence, count, grammar, tuple(ids)))
-        assert not emitted
         if op == OP_DRAFT_VERIFY_BATCH:
             return SimpleNamespace(
                 compact=compact, drafts=torch.tensor([[10, 11, 12], [14, 15, 16], [18, 19, 20]]),
@@ -653,14 +732,14 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
             )
 
     monkeypatch.setattr(serving, "decide_constrained", decision)
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, next_sequence=5, depth=3, depth_for=lambda _count: 3),
-                                announce=announce)
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=5, depth=3, depth_for=lambda _count: 3)
+    decoder.e = SimpleNamespace(_draft_verify=owner, announce=announce, settle_draft=deferred(owner, announce))
     assert decoder._fixed_round(streams, [(0, 10, 5), (1, 10, 6), (2, 10, 7)]) == streams
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 5, 3, 0b101, (0, 10, 5, 1, 10, 6, 2, 10, 7)),
                     (OP_DRAFT_COMMIT_BATCH, 5, 3, 0, (0, 1, 1, 1, 2, 0))]
     assert advanced == ([(0, [10])] if cancel else [(0, [10]), (2, [18])])
     assert streams[-1].error is (None if cancel else rejected)
-    assert emitted == [(0, OP_DRAFT_COMMIT_BATCH, [10]), (1, OP_DRAFT_COMMIT_BATCH, [14])]
+    assert emitted == [(0, OP_DRAFT_VERIFY_BATCH, [10]), (1, OP_DRAFT_VERIFY_BATCH, [14])]
 
 
 def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeypatch):
@@ -789,7 +868,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
             owner.pending = sequence
             calls.append(("verify", sequence, ids[:3]))
             target = list(range(ids[2] + 1, ids[2] + 7))
-            return SimpleNamespace(compact=packet(target), drafts=torch.tensor([[90, 91, 92, 93, 94]]),
+            return SimpleNamespace(compact=clean(packet(target)), drafts=torch.tensor([[90, 91, 92, 93, 94]]),
                                    sampled=torch.tensor(target) if sampled else None)
         assert op == OP_DRAFT_COMMIT_BATCH and owner.pending == sequence and ids == (first.slot, 1)
         calls.append(("commit", sequence))
@@ -800,17 +879,20 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
         return None
 
     def fill():
+        decoder.e.settle_draft()          # a prompt group's announce settles a decided vector first
         assert owner.pending is None
         decoder.split = (prompt, (), 8)
         calls.append("prompt group")
         return []
 
     decoder.e = SimpleNamespace(graphs=SimpleNamespace(sizes=(1, 2)), _draft_verify=owner, announce=announce,
-                                step=step, context=64, target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})))
+                                step=step, context=64, target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})),
+                                settle_draft=deferred(owner, announce))
     decoder._fill = fill
     monkeypatch.setattr(cohort, "notify_failure", lambda: calls.append("retire cohort"))
     assert decoder.round() == []
-    assert calls == [("verify", 0, (0, 12, 10)), ("commit", 0), ("emit", 0, (11,))]
+    # The continuing lane's count waits for its next verify or the commit before another operation.
+    assert calls == [("verify", 0, (0, 12, 10)), ("emit", 0, (11,))] and owner.decided == (0, ((0, 1),))
 
     # Two decoding requests plus a filling request are enough to bypass. The paused
     # prompt is carried into the resumed draft turn and owns a different slot.
@@ -819,24 +901,27 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     calls.clear()
     assert decoder.round() == []
     assert decoder.round() == []
-    assert calls == [("ordinary", ((0, 13, 1), (1, 12, 1)), (11, 30)), "prompt group",
+    assert calls == [("commit", 0), ("ordinary", ((0, 13, 1), (1, 12, 1)), (11, 30)), "prompt group",
                      ("ahead", ((0, 14, 1), (1, 13, 1)), (12, 31)), "drain",
                      ("emit", 0, (12,)), ("emit", 1, (31,)), "prompt group"]
     assert first.draft_stale and second.draft_stale and decoder.draft_bypass_rounds == 2
     second.done = True  # A client-side stop retired its lane after the ahead replay launched.
     calls.clear()
-    expected = ["drain", ("emit", 0, (13,)), ("window", (0, 15)), ("verify", 1, (0, 15, 13)), ("commit", 1)]
+    # The prompt group settles the decided vector first; its failed acknowledgment retires the cohort after the
+    # clean vector's token was published.
+    expected = ["drain", ("emit", 0, (13,)), ("window", (0, 15)), ("verify", 1, (0, 15, 13)), ("emit", 0, (14,)),
+                ("commit", 1)]
     if commit_fails:
         with pytest.raises(RuntimeError, match="missing all-rank commit acknowledgment"):
             decoder.round()
         assert calls == expected + ["retire cohort"]
-        assert first.out == [10, 11, 12, 13] and first.fed == 15 and owner.pending == 1
+        assert first.out == [10, 11, 12, 13, 14] and first.fed == 16 and owner.pending == 1
         with pytest.raises(RuntimeError, match="out of step") as broken:
             decoder.round()
         assert broken.value.__cause__ is failed and calls == expected + ["retire cohort"]
     else:
         assert decoder.round() == []
-        assert calls == expected + [("emit", 0, (14,)), "prompt group"]
+        assert calls == expected + ["prompt group"]
         assert first.out == [10, 11, 12, 13, 14] and first.fed == 16 and not first.draft_stale
         assert owner.pending is None and decoder.verify_rounds_by_active == [0, 2]
     assert second.out == [30, 31] and decoder.draft_bypass_rounds == 2
@@ -851,6 +936,7 @@ def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
     cancelled.set()
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
     decoder.draft_bypass_width, decoder.draft_bypass_rounds = 2, 0
+    decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None)
     decoder.streams = {0: SimpleNamespace(done=False, cancel=None)}
     decoder.filling = [SimpleNamespace(done=False, cancel=cancelled)]
     monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
@@ -881,7 +967,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3), settle_draft=lambda: None)
     decoder._broken = decoder.inflight = decoder.finishing = decoder.split = None
     options = dict(draft=True, background=False, owed=False, token_limit=None, head=None, pos=0, prompt=[1, 2],
                    forced=None, constraint=None, history=None, probabilities=None, sampling=None,
@@ -1429,8 +1515,8 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
     sampled = Stream([1] * 10, 8, policy, out=[6])
     for slot, stream in enumerate((greedy, sampled)):
         stream.slot, stream.draft_seed = slot, True
-    compact = torch.tensor([[[1., 10., 0.], [1., 11., 0.], [1., 12., 0.], [1., 13., 0.],
-                             [1., 1., 0.], [1., 1., 0.], [1., 1., 0.], [1., 1., 0.]]])
+    compact = clean(torch.tensor([[[1., 10., 0.], [1., 11., 0.], [1., 12., 0.], [1., 13., 0.],
+                                   [1., 1., 0.], [1., 1., 0.], [1., 1., 0.], [1., 1., 0.]]]))
 
     def announce(op, seq, count, grammar=0, lanes=0, *, ids):
         sent.append((op, seq, count, grammar, lanes, tuple(ids)))
@@ -1439,8 +1525,8 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
             return SimpleNamespace(compact=compact, drafts=torch.tensor([[10, 11, 12], [4, 4, 2]]),
                                    sampled=torch.tensor([4, 4, 9, 3]))
 
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, next_sequence=4, depth=3, bucket=3,
-                                                                depth_for=lambda _count: 3), context=64,
+    owner = SimpleNamespace(head=_RING_HEAD, next_sequence=4, depth=3, bucket=3, depth_for=lambda _count: 3)
+    decoder.e = SimpleNamespace(_draft_verify=owner, context=64, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0], 1: [1]})),
                                 announce=announce)
     lanes = [greedy, sampled]
@@ -1449,6 +1535,9 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
     op, _, _, grammar, device, ids = sent[0]
     assert (op, grammar, device) == (OP_DRAFT_VERIFY_BATCH, 0, 0b10)
     assert list(ids[6:]) == row_words(policy) and len(ids) == 6 + WORDS
+    # Both lanes continue: their counts wait for the next verify (or the commit before another operation).
+    assert len(sent) == 1 and owner.decided == (4, ((0, 4), (1, 3)))
+    decoder.e.settle_draft()
     assert sent[1] == (OP_DRAFT_COMMIT_BATCH, 4, 2, 0, 0, (0, 4, 1, 3))
     assert greedy.out == [5, 10, 11, 12, 13] and sampled.out == [6, 4, 4, 9]
 
