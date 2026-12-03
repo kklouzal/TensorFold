@@ -48,8 +48,11 @@ class SpecShape:
 
     The caller owns pending blocks across all shapes. Supply a pending commit
     exactly once for a still-owned previous block, only after rank 0 read every
-    rank's clean status row of that block's packet; the run's first kernels
-    write it, and the next packet's status rows report its failure. Settle
+    rank's clean status row of that block's packet, except that a run-ahead
+    successor (``accept``) commits the block before rank 0 reads it, and rank 0
+    refuses the block's packet before publishing anything decided from it. The
+    run's first kernels write the commit, and the next packet's status rows
+    report its failure. Settle
     ending/canceled slots before any read, detach, reset or reuse. The slot-page table, target
     state, head weights and draft ring must retain their storage for this
     shape's entire graph lifetime. Do not run two shapes concurrently on
@@ -209,12 +212,11 @@ class SpecShape:
 
     def commit_checked(self, slots: torch.Tensor, counts: torch.Tensor) -> None:
         """Fence this rank before writes and before its commit may be acknowledged."""
-        status = (self.target.hash_state.err, *(state.err for state in self.target.c2.values()))
-        before = torch.cat(status).tolist()
+        before = torch.cat(self._status).tolist()
         if any(before):
             raise RuntimeError(f"DeepSeek DSpark refused a poisoned verification state: {before}")
         self.spec.commit(slots, counts)
-        after = torch.cat(status).tolist()
+        after = torch.cat(self._status).tolist()
         if any(after):
             raise RuntimeError(f"DeepSeek DSpark commit failed: {after}")
 
