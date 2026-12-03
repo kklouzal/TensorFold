@@ -449,6 +449,23 @@ def test_snapshot_keys_name_the_prefill_path(monkeypatch):
     assert len(keys) == 3 and all(k.startswith("qwen4_exp-v1-") for k in keys)
 
 
+def test_snapshot_keys_name_the_decode_route(monkeypatch):
+    # a window of up to fused_rows rows (a prompt's tail too) runs the decode kernels: TF_FLASH_DENSE's route and
+    # the fused stack each round differently
+    from tensorfold.families.qwen4_exp import decode
+    from tensorfold.families.qwen4_exp.runtime import FlashNext
+
+    runtime = FlashNext.__new__(FlashNext)                              # the key reads ``fused`` and the route
+    runtime.fused = object()
+    keys = set()
+    for route in ("lane", "rows", "matrix"):
+        monkeypatch.setattr(decode, "DENSE", route)
+        keys.add(runtime.decode_key)
+    runtime.fused = None
+    keys.add(runtime.decode_key)
+    assert len(keys) == 4 and "flash-decode=dense:matrix;fused:0" in keys
+
+
 def test_prefill_identity_is_fixed_before_snapshot_keys(monkeypatch):
     """The key names the matmul route; once resolved, a changed prefill mode is refused, not keyed as before."""
 

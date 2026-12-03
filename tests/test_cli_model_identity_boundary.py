@@ -76,6 +76,7 @@ class IdentityStartup(unittest.TestCase):
         family = SimpleNamespace(title="owned metadata", model_type=mtp_family or "owned", package=package)
         core, mlx = ModuleType("mlx.core"), ModuleType("mlx")
         core.__version__ = "owned-host-1"
+        core.metal = SimpleNamespace(is_available=lambda: False)  # GPU generation metadata only: no Metal device
         mlx.core = core
         lane, plan, choose, prompt, residency, app, nemotron, qwen = [
             ModuleType(name)

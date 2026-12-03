@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 
+from tensorfold.file_io import file_stamp
 from tensorfold.tensor_file import MAX_HEADER_BYTES, _metadata_object, _regular_stream, checkpoint_path, read_header
 
 from .dflash2_config import DFlash2Config, count
@@ -21,17 +22,13 @@ LOAD_CHUNK = 8 << 20
 
 
 def source_stat(path):
-    return _stat_identity(Path(path).stat())
-
-
-def _stat_identity(value):
-    return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
+    return file_stamp(Path(path).stat())
 
 
 def _config_capture(path):
     """Parse/hash the same bounded opened JSON version, preserving strict parser rules."""
     with _regular_stream(path) as stream:
-        before = _stat_identity(os.fstat(stream.fileno()))
+        before = file_stamp(os.fstat(stream.fileno()))
         size = before[2]
         if not 0 < size <= MAX_HEADER_BYTES:
             raise ValueError("DFlash2 config metadata exceeds the existing JSON byte bound")
@@ -40,7 +37,7 @@ def _config_capture(path):
             raise ValueError("DFlash2 config changed during its bounded read")
         value = _metadata_object(raw, path)
         digest = hashlib.sha256(raw).hexdigest()
-        if _stat_identity(os.fstat(stream.fileno())) != before or source_stat(path) != before:
+        if file_stamp(os.fstat(stream.fileno())) != before or source_stat(path) != before:
             raise ValueError("DFlash2 config changed during parse/hash capture")
     return value, digest, before
 

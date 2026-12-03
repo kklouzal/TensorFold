@@ -2530,6 +2530,27 @@ resource bounds and matched per-count performance remain unqualified. No
 production cutover, token/s gain or waiver for the four Q03 strict numerical
 failures follows from these component results.
 
+### 2026-12-03 enclosure re-pin
+
+The enclosure source pins (`ENCLOSURE_SOURCES` in
+`tests/cuda/test_sm70_native_rn.py`) had drifted. From about 2026-11-12, 14 of
+the 17 pinned files no longer matched, so the gate failed closed at setup on
+every run. Each pinned file was reviewed against what the oracle models for
+codecs 0, 9 and 10. The changes were the score/fold kernel split, the
+MERGE_ORDER peer sums, the split-out device and host headers, and RotorQuant
+additions for other codecs. None changes the modeled arithmetic, so the pins
+were renewed.
+
+Two gaps were closed. The split-out `paged_attention_device.cuh` and
+`paged_attention_host.cuh` are now pinned, and setup refuses a pinned source
+that includes an unpinned project header. The fold check now adds peers in
+the fixture's MERGE_ORDER, the same order as the oracle.
+
+On one V100 (tree 30a75c1d, image f3461f60), all 52 SM70 cases passed,
+including the 19 enclosure cases, and so did the 33 oracle cases. The gate does
+not cover RN-family prefill rows, which run through `prompt_attention`, or
+codecs 1–5, 8, 11 and 12. NativeRN remains unselected.
+
 ## C06 isolated preparation component checkpoint
 
 The exact C06-only packet SHA256 is

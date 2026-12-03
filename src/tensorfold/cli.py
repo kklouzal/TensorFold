@@ -1117,11 +1117,14 @@ def _serve_mlx_start(
             # Arbitrary trusted Python can import state outside the checkpoint.
             # Its disk caches cannot assert equivalent semantics across restarts.
             model_identity = f"custom-code-v1:{hashlib.sha256(model_identity.encode()).hexdigest()}:{uuid4().hex}"
-    # Both libraries, the active prompt kernels and how prompts are cut determine a snapshot's bits.
+    from tensorfold.kernels import device
+
+    # Both libraries, the active prompt kernels, the GPU generation that selected them (lane or per-row matmuls,
+    # tile shapes) and how prompts are cut determine a snapshot's bits.
     model_id = (
         f"{model_identity}|runtime={'' if code_identity is None else code_identity.model_prefix}"
         f"|mlx={mx.__version__}|mlx_lm={version('mlx-lm')}"
-        f"|kernels={families.kernel_version(family, model)}"
+        f"|kernels={families.kernel_version(family, model)}|gpu=g{device.generation()}"
         f"|prefill={plan.name}|tensorfold={__version__}"
     )
     gib = args.prompt_cache_gib

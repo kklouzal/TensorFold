@@ -181,7 +181,9 @@ def kernel_version(model: Any) -> str:
              for layer in getattr(model, "layers", ()) if hasattr(layer, "self_attn")]
     source = kernel_source_version(families()["qwen4_exp"])
     prefill = getattr(model, "prefill_key", None)                     # the prefill path, matmul route and GPU
-    return f"{source}|prompt_attention={','.join(modes)}" + (f"|{prefill}" if prefill else "")
+    decode = getattr(model, "decode_key", None)                       # the decode-path dense route and fused stack
+    return (f"{source}|prompt_attention={','.join(modes)}" + (f"|{prefill}" if prefill else "")
+            + (f"|{decode}" if decode else ""))
 
 
 # the CUDA engine reads MLX affine weights of this (bits, group size), or NVFP4 (ModelOpt) routed experts

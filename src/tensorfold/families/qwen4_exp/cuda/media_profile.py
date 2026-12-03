@@ -14,6 +14,7 @@ import os
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
+from tensorfold.file_io import file_stamp
 from tensorfold.tensor_file import (
     MAX_HEADER_BYTES, _metadata_object, _regular_stream, checkpoint_path,
 )
@@ -40,10 +41,6 @@ def _integer(value, name, *, minimum=1, maximum=_INT64_MAX):
     return value
 
 
-def _stat_identity(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
 def _capture(path):
     # read_metadata_json uses these same owned IO/strict JSON primitives. Keep
     # its captured bytes here so the content identity needs no second read.
@@ -53,9 +50,9 @@ def _capture(path):
             raise ValueError("media profile manifest exceeds the checkpoint metadata byte bound")
         raw = stream.read(before.st_size + 1)
         if (len(raw) != before.st_size
-                or _stat_identity(os.fstat(stream.fileno())) != _stat_identity(before)):
+                or file_stamp(os.fstat(stream.fileno())) != file_stamp(before)):
             raise ValueError("media profile manifest changed during its read")
-    return _metadata_object(raw, path), raw, _stat_identity(before)
+    return _metadata_object(raw, path), raw, file_stamp(before)
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,11 +184,11 @@ def read_media_profile(manifest_path, *, model_dir, target_hidden, world, contex
         raise ValueError("media profile requires two replay borrows for one live encoder job")
     if envelope.max_expanded_rows > context_rows:
         raise ValueError("media profile CPU expanded rows exceed the selected context")
-    before = _stat_identity(vision_path.stat())
+    before = file_stamp(vision_path.stat())
     if before[2] != size:
         raise ValueError("media profile vision byte length differs from its actual source")
     plan = plan_mmproj(vision_path, layout)
-    if _stat_identity(vision_path.stat()) != before:
+    if file_stamp(vision_path.stat()) != before:
         raise ValueError("media profile vision source changed during header planning")
     if plan.resident_bytes > _INT64_MAX:
         raise ValueError("media profile retained vision weights exceed signed-int64 accounting")

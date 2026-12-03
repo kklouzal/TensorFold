@@ -50,7 +50,8 @@ fits, the prompt path queues one layer at a time instead of two. Cold and resume
 rendered-token boundaries, and reuse starts only at these cuts. Templates without detected markers use
 the same fixed chunks. A chunk's sorted expert rows reach MLX's gather in slices of at most 32,768
 (its M5 kernel keeps row offsets in 16 bits through MLX 0.32.2). Snapshots include the prefill
-path, resolved matmul route and GPU identity; changing arithmetic requires a fresh cache.
+path, resolved matmul route and GPU identity, and the decode kernels' dense route (`TF_FLASH_DENSE`) and fused stack
+(`TF_FLASH_FUSED`), which also compute a prompt's short tail; changing arithmetic requires a fresh cache.
 
 Load-time shared-forward checks compare each stream with its own call. A failed check limits forwards
 to one stream, while successful checks allow the lane engine to combine requests.

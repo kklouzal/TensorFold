@@ -77,10 +77,15 @@ def expand(x, residual, post, comb):
     return torch.einsum("tij,tih->tjh", comb, residual.float()) + post[..., None] * x[:, None].float()
 
 
+def route_keys(x, gate, bias):
+    """FP32 sqrtsoftplus scores and the biased selection keys [T, experts]."""
+    score = torch.sqrt(torch.nn.functional.softplus(x.float() @ gate.t()))
+    return score, score + bias
+
+
 def route(x, gate, bias, top=3, scale=1.5):
-    logits = x.float() @ gate.t()
-    score = torch.sqrt(torch.nn.functional.softplus(logits))
-    ids = (score + bias).topk(top, -1).indices
+    score, keys = route_keys(x, gate, bias)
+    ids = keys.topk(top, -1).indices
     p = score.gather(1, ids)
     return p / (p.sum(-1, keepdim=True) + 1e-20) * scale, ids
 
@@ -126,20 +131,32 @@ def context_rows(w, taps, positions):
     return [qdq_fp8(rope(rms(linear(states, s.wkv), s.kv_norm), positions)) for s in w.stages]
 
 
-def forward_one(w, embeds, anchor_pos, windows, valid, q8=False):
-    """One request: embeds FP16 [5, H] of [anchor, noise x4]; windows per stage FP16 [128, 512]."""
-    positions = anchor_pos + torch.arange(dw.BLOCK, device=embeds.device)
+def stage(w, s, hidden, pre, positions, window, valid, q8=False):
+    """One draft stage: FP32 HC hidden [5, 4, H] and the previous sub-layer's pre-mix [5, 4] -> (hidden, pre-mix
+    for the next sub-layer, the MoE routing keys [5, experts])."""
+    hc = s.hc
+    a_pre, post, comb = hc_mixes(hidden, hc["attn_fn"], hc["attn_scale"], hc["attn_base"])
+    hidden = expand(attention(s, collapse(hidden, pre, s.attn_norm), positions, window, valid), hidden, post, comb)
+    pre, post, comb = hc_mixes(hidden, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"])
+    x = collapse(hidden, a_pre, s.ffn_norm)
+    hidden = expand(moe(s, x, w.first_expert, len(w.layout.experts), q8), hidden, post, comb)
+    return hidden, pre, route_keys(x, s.gate, s.gate_bias)[1]
+
+
+def initial(embeds):
+    """The HC-expanded proposal rows and the first pre-mix (stream 0)."""
     hidden = embeds.float()[:, None].expand(-1, 4, -1).clone()
     pre = torch.zeros(dw.BLOCK, 4, device=embeds.device)
     pre[:, 0] = 1
-    first, count = w.first_expert, len(w.layout.experts)
+    return hidden, pre
+
+
+def forward_one(w, embeds, anchor_pos, windows, valid, q8=False):
+    """One request: embeds FP16 [5, H] of [anchor, noise x4]; windows per stage FP16 [128, 512]."""
+    positions = anchor_pos + torch.arange(dw.BLOCK, device=embeds.device)
+    hidden, pre = initial(embeds)
     for s, window in zip(w.stages, windows):
-        hc = s.hc
-        a_pre, post, comb = hc_mixes(hidden, hc["attn_fn"], hc["attn_scale"], hc["attn_base"])
-        hidden = expand(attention(s, collapse(hidden, pre, s.attn_norm), positions, window, valid), hidden, post,
-                        comb)
-        pre, post, comb = hc_mixes(hidden, hc["ffn_fn"], hc["ffn_scale"], hc["ffn_base"])
-        hidden = expand(moe(s, collapse(hidden, a_pre, s.ffn_norm), first, count, q8), hidden, post, comb)
+        hidden, pre, _ = stage(w, s, hidden, pre, positions, window, valid, q8)
     return collapse(hidden, pre)
 
 
