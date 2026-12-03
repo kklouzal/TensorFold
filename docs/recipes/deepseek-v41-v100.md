@@ -487,7 +487,7 @@ stays at 2.5 GiB per GPU.
 python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backend cuda \
   --name deepseek-v4.1-flash --parallel 32 --context 131072 --prefix-host-bytes 17179869184 \
   --kv-dtype rotorquant-iso64-norm4-h64 --expert-tensor-parallel-size 4 \
-  --expert-balance-state /state/expert-balance-etp4.json --port 8000
+  --expert-balance-state /state/expert-balance.json --port 8000
 ```
 
 `shape_keys` in `src/tensorfold/families/deepseek_v4/cuda/graphs.py` owns
@@ -548,16 +548,46 @@ count all saved routes toward the first proposal. When a proposal is eligible,
 the scheduler can apply it in the running server and logs the proposal and the
 commit. `/stats` reports `expert_balance`: history state (open, closed or poisoned), epoch, gate progress, prefill,
 decode and objective imbalance (busiest group over the mean, per-layer mean and
-worst) and proposal, commit and refusal counts. It stores the committed placement and rolling history in
-`expert-balance-etpN.json` in the model directory, where `N` is the expert
-tensor-parallel degree. A restart loads that placement before the workers
-load the expert weights or capture graphs. For a read-only model mount, use
+worst) and proposal, commit, refusal and startup commit counts.
+
+The sidecar is `expert-balance.json` in the model directory. Route loads and
+exposures do not depend on the expert tensor-parallel degree, so one file
+holds them for every ETP of a checkpoint, geometry and half-life, and keeps
+each ETP's committed placement, epoch and gate (routes and time since its
+last commit) separately. Changing ETP keeps the route history and returns to
+that ETP's own placement. The file is refused if its checkpoint, geometry or
+half-life differs. For a read-only model mount, use
 `--expert-balance-state FILE` with a writable directory for the sidecar.
 In a container, mount that directory on a persistent volume so atomic file
 replacement and restart recovery use the same storage.
+
+At startup, rank 0 opens the sidecar before the workers load the expert
+weights or capture graphs. If the saved history has at least one half-life
+of routes (prefill plus decode, in the least observed layer), it plans a
+placement from those routes starting at this ETP's committed placement, with
+the same 2% `MIN_GAIN` per layer. A changed placement is committed as the
+next epoch, logged and counted in `/stats` (`startup_committed`), and the
+weights load directly in it, so no live transfer is needed. The startup plan
+ignores the hour and routes-since-commit gates, which pay for live moves, and
+restarts them for the next live proposal.
+
+Earlier releases wrote one `expert-balance-etpN.json` per ETP (versions 1 to
+3). Such a file at the configured path is migrated in place; earlier
+releases cannot read version 4, so keep a copy of the file to roll back. When the
+configured `expert-balance.json` does not exist, its siblings
+`expert-balance-etp1.json`, `-etp2.json` and `-etp4.json` in the same
+directory are imported: the one with the most route exposures supplies the
+route history, and each keeps its placement, epoch and commit time under its
+ETP. A sibling already migrated in place is imported too; an ETP entry found
+in several siblings comes from the route source, else from that ETP's own
+sibling. An imported placement whose sibling did not supply the route history
+restarts its routes-since-commit count at the import. The legacy files are
+left unchanged, and an import refuses a sibling that still has a running
+writer. For a custom path `NAME.json`, the siblings are `NAME-etpN.json`.
 Use `--expert-placement` to seed a new state file. For later restarts, omit
 that startup option to load the committed sidecar placement. If supplied,
-the explicit plan must agree with the saved placement.
+the explicit plan must agree with this ETP's saved placement, and startup
+does not rebalance it.
 Use `--no-expert-balance` to disable balancing. This also disables history
 collection and loading of a saved placement.
 

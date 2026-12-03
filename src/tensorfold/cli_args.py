@@ -395,9 +395,11 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                       help="routed-expert tensor parallel degree on TP8 CUDA: Flash Next GGUF (2, 4, 8; PP1), "
                            "DeepSeek-V4.1 GGUF (1, 2 or 4; default 4). Shared experts stay TP8. Gemma 4 TP8 uses 4.")
     cuda.add_argument("--expert-placement", type=Path, metavar="PLAN",
-                      help="load a checkpoint-bound DeepSeek-V4.1 routed expert placement before CUDA graph capture")
+                      help="load a checkpoint-bound DeepSeek-V4.1 routed expert placement before CUDA graph capture "
+                           "(skips the startup rebalance from saved history)")
     cuda.add_argument("--expert-balance-state", type=Path, metavar="FILE",
-                      help="override the DeepSeek-V4.1 placement and rolling history JSON sidecar")
+                      help="override the DeepSeek-V4.1 rolling history and per-ETP placement JSON sidecar "
+                           "(default expert-balance.json in the model directory, shared by every ETP degree)")
     cuda.add_argument("--no-expert-balance", action="store_true",
                       help="disable live DeepSeek-V4.1 expert balancing and its persistent history")
     cuda.add_argument("--expert-balance-sample-every", type=int, metavar="N",
