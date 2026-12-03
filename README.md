@@ -114,6 +114,11 @@ matched the 7,167 teacher-forced scores, and recorded the same sampled peak
 outside the target KV pool and window rings.
 [W4 measurements](docs/recipes/deepseek-v41-v100.md#measured-w4-threshold)
 
+Cheaper drafted rounds (batched draft head, expert-major draft experts, verify run-ahead) let drafting run through
+five concurrent requests: on the same 12-cell matrix, aggregate decode rose **8.0%** at ETP4, **7.2%** at ETP2 and
+**7.6%** at ETP1 over W4, with prefill up 2.3-2.8% and unchanged KV pages.
+[Drafted-round measurements](docs/recipes/deepseek-v41-v100.md#faster-drafted-rounds-and-w6-drafting-2026-12-03)
+
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
 exactly, and the timing comparison found no established change.
