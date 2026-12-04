@@ -36,8 +36,7 @@ Q5K, Q8 = 1, 4                       # dmv13 plane formats
 FORMAT = {8: Q8, 13: Q5K}            # GGUF type -> plane format
 MAX_ROWS = 32                        # dense_rows: up to 4 8-row tiles per weight pass
 ROWS_BAND = 64                       # dense_rows (in 32-row passes) up to here, restore + cuBLAS above (measured)
-TARGET_CTAS = 80                     # 1Cat VLLM_V41_DMV_CTAS default
-_TILE4 = {(4, 1)}                    # (warps, tp) configs whose 4-tile instance fits shared memory
+TARGET_CTAS = 80                     # 1Cat VLLM_V41_DMV_CTAS default (= the V100's SM count)
 RESTORE_BYTES = 40 << 20             # FP16 restore chunk for rows > MAX_ROWS: every projection but the head in one
                                      # GEMM (engram_wkv 3200 x 6144 = 37.5 MiB)
 
@@ -179,12 +178,22 @@ class Group:
         self.widths = [m.n for m in members]
         tiles = sum(m.tiles for m in members)
         groups = -(-(self.k // 32) // 4)
-        # dense_tm.SmallM: split K so the launch covers about TARGET_CTAS CTAs, >= 4 K-groups per split
+        # Launch shape (V100 sweep of every DS41 rank-0 group on real weights, rows 1..32: higher splits, 2 warps
+        # and tiles-per-CTA at split > 1 or 8 warps were all slower). dense_tm.SmallM: split K so the launch
+        # covers about TARGET_CTAS CTAs, >= 4 K-groups per split. 8 warps (K slots) per tile when split or when
+        # the grid has fewer CTAs than SMs (qa_kv's 56 tiles: 1-2 % faster), else 4. ``split`` and ``warps`` fix
+        # every output's FP32 summation order, so both are per Group (rows are independent of the row count).
         split = max(1, min(8, round(TARGET_CTAS / tiles), groups // 4))
-        split = max(c for c in (1, 2, 3, 4, 6, 8) if c <= split)
-        self.warps, self.tp, self.split = (8, 1, split) if split > 1 else (4, 1, 1)
+        self.split = max(c for c in (1, 2, 3, 4, 6, 8) if c <= split)
+        self.warps = 8 if self.split > 1 or tiles < TARGET_CTAS else 4
+        # Tiles per CTA (tp) by 8-row tiles per pass (mt): two weight tiles share one CTA's activation loads.
+        # It changes no summation order (bit-identical rows), only speed: tp 2 at 4 warps for passes of 2 and 4
+        # 8-row tiles (wq_b, wo_b, sh_down, engram_wkv, head: up to 24 % faster at 16 rows) and for 1-tile
+        # passes when TARGET_CTAS <= tiles < 2 TARGET_CTAS (wq_b, engram_wkv); slower for fewer tiles or 8 warps.
+        self.tp = {1: 2 if self.warps == 4 and TARGET_CTAS <= tiles < 2 * TARGET_CTAS else 1,
+                   2: 2 if self.warps == 4 else 1, 4: 2 if self.warps == 4 else 1}
         self.tiles = tiles
-        scratch.reserve(tiles * self.split * self.tp * 256 * 4 if self.split > 1 else 0, tiles)
+        scratch.reserve(tiles * self.split * 256 * 4 if self.split > 1 else 0, tiles)   # split > 1: tp 1
         self._codes = [m.codes for m in members]
         self._high = [m.high for m in members]
         self._scale = [m.scale for m in members]
@@ -197,15 +206,14 @@ class Group:
     def _rows(self, x, outs):
         rows = x.shape[0]
         native = extension()
-        mt_max = 4 if (self.warps, self.tp) in _TILE4 else 2
-        step = 8 * mt_max
+        step = 32 if self.warps == 4 else 16     # 8 warps x 4 tiles exceeds the 96 KiB of shared memory
         for start in range(0, rows, step):
             part = x[start:start + step]
             count = part.shape[0]
             mt = 1 if count <= 8 else 2 if count <= 16 else 4
             native.dense_rows(part, self._codes, self._high, self._scale, [o[start:start + step] for o in outs],
                               self._fmts, self.widths, self.k, self.split, self.warps, self.scratch.ws,
-                              self.scratch.cnt, self.tp, mt)
+                              self.scratch.cnt, self.tp[mt], mt)
 
     def _gemm(self, x, member):
         buffer = self.scratch.restore
