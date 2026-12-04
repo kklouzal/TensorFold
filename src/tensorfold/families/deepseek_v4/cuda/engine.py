@@ -812,10 +812,11 @@ class DS41Engine:
         unit 1 alone and then, its measured progress scaled by those inflated predictions, every other unit in one
         group (``Decoder._stop``): a whole 4096-row chunk between two decode rounds."""
         import torch
-        from tensorfold.cuda.sm70 import ds41_lattice_moe, ds41_sparse_attention, onecat_ds41
+        from tensorfold.cuda.sm70 import ds41_gate, ds41_lattice_moe, ds41_sparse_attention, onecat_ds41
         from .target import DECODE_MAX
         clock = self.timeline
         with clock.phase("warm-ext"):
+            ds41_gate.prepare()
             ds41_lattice_moe.prepare()
             ds41_sparse_attention.prepare()
             onecat_ds41.prepare()

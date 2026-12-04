@@ -20,7 +20,10 @@ us per call, tests/cuda/deepseek_v41/ds41_band_bench.py, gpuq/runs/dec-band2r):
   * ``GATE_ROWS`` (12): the unnormalized FP32 projection (router gate, BF16 [384, 5120]) on ``_row_projection``'s
     row grid (M8 21.7 vs 40.5 us for the FP32 GEMM with its BF16 widening; M16 44.1 vs 42.3, M32 96.3 vs 44.9:
     the GEMM above). A column-program variant reading each weight row once per row group was not faster (M16
-    40.7-52.1, M32 85-101 us) and was removed. The normalized mHC projection keeps upstream's 6 rows (unmeasured);
+    40.7-52.1, M32 85-101 us) and was removed. On SM70, aligned FP16 rows 3..64 take ``ds41_gate`` instead (the
+    row grid's bits, weight blocks read once per row tile: M8 13.1 vs 20.7 us, M16 21.0 vs 45.2 (GEMM), M64 63.2
+    vs 65.8; measurements in ds41_gate.py); the row grid keeps 1..2 rows (one launch) and other devices / layouts.
+    The normalized mHC projection keeps upstream's 6 rows (unmeasured);
   * ``HC_ROWS`` (16): the V3 fused HC transition (bitwise the windowed per-token kernels at every M measured:
     M12 25.9 vs 29.2 us, M16 28.7 vs 29.0, M24 40.1 vs 35.4, M32 50.2 vs 47.2).
 """
