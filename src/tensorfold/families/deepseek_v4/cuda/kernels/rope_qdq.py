@@ -19,8 +19,8 @@ from .triton_utils import jit, on_triton_device, tl
 
 
 @jit
-def _rope_qdq(x, positions, table, out, ring, req_slot, valid, weight, LENGTH, HEADS: tl.constexpr, D: tl.constexpr,
-              INVERSE: tl.constexpr, GROUP: tl.constexpr, FP4: tl.constexpr, E4M3_SCALE: tl.constexpr,
+def _rope_qdq(x, positions, table, out, ring, req_slot, valid, weight, LENGTH, OUT_ROW, HEADS: tl.constexpr,
+              D: tl.constexpr, INVERSE: tl.constexpr, GROUP: tl.constexpr, FP4: tl.constexpr, E4M3_SCALE: tl.constexpr,
               RING_ROWS: tl.constexpr, RING_SLOTS: tl.constexpr, NORMALIZE: tl.constexpr, EPS: tl.constexpr,
               QDQ: tl.constexpr):
     token, head = tl.program_id(0), tl.program_id(1)
@@ -70,7 +70,7 @@ def _rope_qdq(x, positions, table, out, ring, req_slot, valid, weight, LENGTH, H
             scale = _ceil_power_two(amax * (1.0 / 448.0))
             quant = fp8_e4m3fn_bits_to_fp32_bitcast(fp32_to_fp8_e4m3fn_bits(tl.div_rn(groups, scale[:, None])))
         result = tl.reshape(quant * scale[:, None], (D,)).to(tl.float16)
-    tl.store(out + base + col, result)
+    tl.store(out + token * OUT_ROW + head * D + col, result)
     if RING_ROWS:
         slot = tl.load(req_slot + token).to(tl.int64)
         live = (tl.load(valid + token) != 0) & (slot >= 0) & (slot < RING_SLOTS) & (position >= 0)
@@ -78,9 +78,10 @@ def _rope_qdq(x, positions, table, out, ring, req_slot, valid, weight, LENGTH, H
 
 
 def rope_qdq(x, positions, table, *, inverse=False, fp4=False, group=128, e4m3_scale=False,
-             decode_ring=None, decode_norm=None):
+             decode_ring=None, decode_norm=None, out=None):
     """attention_qdq(apply_rope(x, positions, table, inverse=inverse), fp4=fp4, group=group, e4m3_scale=...)
-    for FP16 x [T, D] or [T, H, D] (D 128 / 512), in one launch; returns x's shape.
+    for FP16 x [T, D] or [T, H, D] (D 128 / 512), in one launch; returns x's shape (``out``: a caller's FP16 tensor
+    of that shape whose rows may be strided, e.g. ``index_shard.query_buffer``'s query view).
 
     ``decode_ring`` carries (ring, request slots, valid rows) for a window projection with one row per live
     slot. The caller supplies nonnegative positions, orders these writes before attention, and guarantees
@@ -125,10 +126,17 @@ def rope_qdq(x, positions, table, *, inverse=False, fp4=False, group=128, e4m3_s
                 or weight.shape != (512,) or weight.dtype != torch.float32
                 or weight.device != x.device or not weight.is_contiguous()):
             raise ValueError("V4.1 fused decode window RMS requires short FP16 rows and a local FP32 weight")
-    out = torch.empty_like(x)
+    if out is None:
+        out = torch.empty_like(x)
+    elif out.shape != shape or out.dtype != torch.float16 or out.device != x.device:
+        raise ValueError("V4.1 fused RoPE + QDQ writes FP16 rows of the input's shape")
+    else:
+        out = out.view(x.shape)
+        if out.stride(-1) != 1 or (x.shape[1] > 1 and out.stride(1) != x.shape[-1]):
+            raise ValueError("V4.1 fused RoPE + QDQ rows must be contiguous (any row stride)")
     if x.shape[0]:
         _rope_qdq[(x.shape[0], x.shape[1])](
-            x, positions, table, out, ring, req_slot, valid, weight, table.shape[0] - 1,
+            x, positions, table, out, ring, req_slot, valid, weight, table.shape[0] - 1, out.stride(0),
             HEADS=x.shape[1], D=x.shape[-1], INVERSE=inverse, GROUP=group, FP4=fp4, E4M3_SCALE=e4m3_scale,
             RING_ROWS=0 if ring is None else ring.shape[1], RING_SLOTS=0 if ring is None else ring.shape[0] - 1,
             NORMALIZE=weight is not None, EPS=eps, QDQ=True,
@@ -151,7 +159,7 @@ def decode_window_rope(x, positions, table, weight, eps):
         raise ValueError("V4.1 H64 window RoPE requires short contiguous FP16 rows and a local FP32 RMS weight")
     out = torch.empty_like(x)
     _rope_qdq[(x.shape[0], 1)](
-        x, positions, table, out, None, None, None, weight, table.shape[0] - 1,
+        x, positions, table, out, None, None, None, weight, table.shape[0] - 1, 512,
         HEADS=1, D=512, INVERSE=False, GROUP=128, FP4=False, E4M3_SCALE=False,
         RING_ROWS=0, RING_SLOTS=0, NORMALIZE=True, EPS=eps, QDQ=False,
         num_warps=4, enable_fp_fusion=False,

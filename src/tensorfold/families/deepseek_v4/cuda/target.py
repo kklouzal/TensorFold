@@ -275,12 +275,17 @@ class Target:
             if ly.owns_kv:
                 latent = self._compress(ly, x, step)
                 key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
-                key = qr_ops.apply_rope(key, (positions - (ly.ratio - 1)).clamp_min(0), table)
+                # Index key and compressed latent rotate at the window's first position, max(p - (ratio - 1), 0).
+                key = qr_ops.apply_rope(key, positions, table, shift=ly.ratio - 1)
                 pk.insert_rows(pool.cache, key, positions, valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=False)
-                compact = qr_ops.apply_rope(latent, (positions - ly.ratio + 1).clamp_min(0), table)
+                compact = qr_ops.apply_rope(latent, positions, table, shift=ly.ratio - 1)
                 if rotor is not None:
-                    live = valid if ly.ratio == 1 else valid & ((positions + 1) % ly.ratio == 0)
+                    # Rows that complete a compressed window: the same for every KV-owning layer of a ratio in this
+                    # forward (valid and positions are fixed for it), so computed once and kept in ``shared``.
+                    live = valid if ly.ratio == 1 else shared.get(("compressed_live", ly.ratio))
+                    if live is None:
+                        live = shared[("compressed_live", ly.ratio)] = valid & ((positions + 1) % ly.ratio == 0)
                     if cold is not None:
                         # Consumers read only the latest source. Keep its scratch pages across a layer pause.
                         scratch = pk.PackedLayout({ly.index: ly.ratio}, pool.layout.block_size)
@@ -358,8 +363,6 @@ class Target:
         from .kernels.rope_qdq import rope_qdq
         tokens = x.shape[0]
         query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
-        query = rope_qdq(query, step.positions, table, fp4=True, group=32)
-        weights = index_shard.head_weights(x, ly.idx_proj)
         width = self.index_context // ly.ratio
         hierarchy = None
         block = self.g.candidate_block
@@ -385,10 +388,16 @@ class Target:
             # decode rows: every rank scores all 32 heads over its 1/8 of the key blocks (K4, index_shard). One row
             # also takes it: the head-sharded scores pad 4 heads to a 16-head tile over every key and all-reduce a
             # full-width FP32 row, 15.5 vs 14.1 ms per token at 4K and 19.8 vs 15.5 ms at 512K (2026-11-28).
-            return index_shard.select_decode(query, weights, step.positions, step.valid, step.token_req,
+            # The query and head weights are written straight into the all-gather operand.
+            packed, query_out, weights_out = index_shard.query_buffer(tokens, query.shape[1], query.device)
+            rope_qdq(query, step.positions, table, fp4=True, group=32, out=query_out)
+            index_shard.head_weights(x, ly.idx_proj, out=weights_out)
+            return index_shard.select_decode(packed, step.positions, step.valid, step.token_req,
                                              self.pool.cache, step.block_table, layout=self.pool.layout,
                                              source=ly.source, ratio=ly.ratio, width=width, rank=self.w.rank,
                                              comm=self.c.world, hierarchy=hierarchy)
+        query = rope_qdq(query, step.positions, table, fp4=True, group=32)
+        weights = index_shard.head_weights(x, ly.idx_proj)
         return pk.select_positions(query, weights, step.positions, step, self.pool.cache, step.block_table,
                                    layout=self.pool.layout, source=ly.source, ratio=ly.ratio,
                                    width=width, all_reduce=self._sum_half,

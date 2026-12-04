@@ -7,6 +7,8 @@
 #   (ptx_version=83, needed with CUDA 12.9 ptxas). Kernel arithmetic unchanged.
 # - vllm.triton_utils / fp8_software imports -> package-relative.
 # - attention_qdq / apply_rope: x.is_cuda -> on_triton_device(x) (identical in compiled runs; CPU only under TRITON_INTERPRET).
+# - apply_rope(shift=s) / _rotate SHIFT (TensorFold, 2026-12-04): rotates at position max(p - s, 0), the caller's
+#   former (positions - s).clamp_min(0) tensor computed per row in the kernel (exact integer arithmetic).
 """SM70 software attention QDQ and V4.1 interleaved rotary embeddings."""
 
 import math
@@ -140,10 +142,12 @@ def _rotate(
     table,
     out,
     LENGTH,
+    SHIFT,
     HEADS: tl.constexpr,
     D: tl.constexpr,
     INVERSE: tl.constexpr,
     BLOCK: tl.constexpr,
+    SHIFTED: tl.constexpr,
 ):
     token, head = tl.program_id(0), tl.program_id(1)
     col = tl.arange(0, BLOCK)
@@ -152,6 +156,8 @@ def _rotate(
     tl.store(out + base + col, tl.load(x + base + col, nonrotary, 0), nonrotary)
     i = tl.arange(0, 32)
     position = tl.load(positions + token).to(tl.int64)
+    if SHIFTED:
+        position = tl.maximum(position - SHIFT, 0)
     if position < LENGTH:
         c, s = (
             tl.load(table + position * 64 + i),
@@ -168,7 +174,8 @@ def _rotate(
     tl.store(out + base + D - 64 + 2 * i + 1, a * s + b * c)
 
 
-def apply_rope(x, positions, table, *, inverse=False, inplace=False):
+def apply_rope(x, positions, table, *, inverse=False, inplace=False, shift=None):
+    """RoPE of FP16 x [T, D] or [T, H, D] at ``positions`` (``shift``: at max(positions - shift, 0) instead)."""
     original_shape = x.shape
     if x.ndim == 2:
         x = x.unsqueeze(1)
@@ -194,10 +201,12 @@ def apply_rope(x, positions, table, *, inverse=False, inplace=False):
         table,
         result,
         table.shape[0] - 1,
+        0 if shift is None else shift,
         HEADS=x.shape[1],
         D=x.shape[-1],
         INVERSE=inverse,
         BLOCK=triton.next_power_of_2(x.shape[-1]),
+        SHIFTED=shift is not None,
         num_warps=4,
         enable_fp_fusion=False,
     )

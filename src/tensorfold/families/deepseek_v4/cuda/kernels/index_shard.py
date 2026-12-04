@@ -11,8 +11,12 @@ arithmetic per key block and head: unscaled E2M1 keys, one FP32 dot per 32-wide 
 round, ReLU, x weight, FP16 round), sums the 32 heads in FP32 and rounds once to FP16 (the head-sharded path sums
 4 heads per rank, then the 8 rank partials, in FP32, and rounds once: the same values, summed in another order).
 An FP16 all-gather of the [rows, width / 8] shards (a quarter of the FP32 all-reduce's bytes per rank) gives
-every rank the whole row in rank-major block order; one copy restores position order and the head-sharded path's
-own selection (``mu_topk.topk``: index_topk / index_topk_parallel) picks the top k. Each rank unpacks 1/8 of the keys and runs 4x fewer head dots than the padded head-sharded kernel.
+every rank the whole row in rank-major block order, and the head-sharded path's own selection (``mu_topk.topk``:
+index_topk / index_topk_parallel) picks the top k, reading the rank-major shards in place
+(``index_topk.score_rows``). Each rank unpacks 1/8 of the keys and runs 4x fewer head dots than the padded
+head-sharded kernel. The rank's queries and head weights are written straight into the gather operand
+(``query_buffer``) and the kernels read the gathered per-rank head groups through strides
+(``mu_reindex.query_heads``): no packing or reordering copies.
 """
 
 import torch
@@ -29,8 +33,8 @@ HEADS = 32
 HEAD_WEIGHT_ROWS = 64     # decode/verify rows; prompt chunks keep cuBLAS
 
 
-@jit(do_not_specialize=["X_STRIDE"])
-def _head_weights(x, w, out, X_STRIDE, K: tl.constexpr, N: tl.constexpr, BLOCK: tl.constexpr):
+@jit(do_not_specialize=["X_STRIDE", "OUT_STRIDE"])
+def _head_weights(x, w, out, X_STRIDE, OUT_STRIDE, K: tl.constexpr, N: tl.constexpr, BLOCK: tl.constexpr):
     """out[t, h] = FP16(sum_k x[t, k] w[h, k] / 64): one program per (row, head), FP32 products and sum."""
     t, h = tl.program_id(0), tl.program_id(1)
     index = tl.arange(0, BLOCK)
@@ -39,30 +43,37 @@ def _head_weights(x, w, out, X_STRIDE, K: tl.constexpr, N: tl.constexpr, BLOCK: 
         k = first * BLOCK + index
         a = tl.load(x + t.to(tl.int64) * X_STRIDE + k, k < K, 0).to(tl.float32)
         acc += a * tl.load(w + h * K + k, k < K, 0).to(tl.float32)
-    tl.store(out + t * N + h, (tl.sum(acc, 0) * (1.0 / 64.0)).to(tl.float16))
+    tl.store(out + t * OUT_STRIDE + h, (tl.sum(acc, 0) * (1.0 / 64.0)).to(tl.float16))
 
 
-def head_weights(x, weight):
+def head_weights(x, weight, out=None):
     """The indexer's per-head weights ``(x @ weight.T) / 64`` as FP16 [rows, heads] (``weight``: this rank's FP16
-    [heads, hidden] ``idx_proj`` shard). cuBLAS runs the decode-sized product as one 32-thread block (~89 us per
-    call on V100, 8 indexer layers per step); one program per (row, head) takes a few us. Each row keeps one FP32
-    reduction order at every row count; prompt chunks keep cuBLAS (rounded to FP16, then scaled: the same up to
-    rounding order)."""
+    [heads, hidden] ``idx_proj`` shard), into ``out`` (any row stride; e.g. ``query_buffer``'s view) or a new
+    tensor. cuBLAS runs the decode-sized product as one 32-thread block (~89 us per call on V100, 8 indexer layers
+    per step); one program per (row, head) takes a few us. Each row keeps one FP32 reduction order at every row
+    count; prompt chunks keep cuBLAS (rounded to FP16, then scaled: the same up to rounding order)."""
     rows, k = x.shape
+    if out is not None and (out.shape != (rows, weight.shape[0]) or out.dtype != torch.float16 or out.stride(1) != 1):
+        raise ValueError("indexer head weights are written to FP16 [rows, heads] with unit column stride")
     if not on_triton_device(x) or rows > HEAD_WEIGHT_ROWS or x.stride(1) != 1 or not weight.is_contiguous():
-        return torch.matmul(x, weight.t()) * (1.0 / 64.0)
-    out = torch.empty(rows, weight.shape[0], dtype=torch.float16, device=x.device)
+        weights = torch.matmul(x, weight.t()) * (1.0 / 64.0)
+        return weights if out is None else out.copy_(weights)
+    if out is None:
+        out = torch.empty(rows, weight.shape[0], dtype=torch.float16, device=x.device)
     if rows:
-        _head_weights[(rows, weight.shape[0])](x, weight, out, x.stride(0), K=k, N=weight.shape[0], BLOCK=1024)
+        _head_weights[(rows, weight.shape[0])](x, weight, out, x.stride(0), out.stride(0), K=k, N=weight.shape[0],
+                                               BLOCK=1024)
     return out
 
 
-@jit(do_not_specialize=["N_OUT", "TABLE_STRIDE"])
+@jit(do_not_specialize=["N_OUT", "TABLE_STRIDE", "Q_ROW", "Q_GROUP", "W_ROW", "W_GROUP"])
 def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, out, N_OUT, TABLE_STRIDE, RANK,
+                  Q_ROW, Q_GROUP, W_ROW, W_GROUP,
                   PAGE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RATIO: tl.constexpr, OFFSET: tl.constexpr,
-                  H: tl.constexpr, BN_: tl.constexpr, BLOCKS: tl.constexpr, WORLD_: tl.constexpr):
+                  H: tl.constexpr, HR: tl.constexpr, BN_: tl.constexpr, BLOCKS: tl.constexpr, WORLD_: tl.constexpr):
     """Scores of token t over its request's key blocks RANK, RANK + WORLD, ... into out[t, j * BN + i] (block j of
-    this rank); _pk_index_scores' per-block arithmetic over H heads."""
+    this rank); _pk_index_scores' per-block arithmetic over H heads. Head h's query row is
+    q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128, its weight likewise in w (``mu_reindex.query_heads``)."""
     t, part = tl.program_id(0), tl.program_id(1)
     r = tl.load(token_req + t).to(tl.int64)
     position = tl.load(positions + t).to(tl.int64)
@@ -73,12 +84,12 @@ def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, 
     for _ in range(((first_j * WORLD_ + RANK) * BN_ < end).to(tl.int32)):
         h = tl.arange(0, H)
         d = tl.arange(0, 32)
-        row = (t * H + h)[:, None] * 128
+        row = (t.to(tl.int64) * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128)[:, None]
         qv0 = tl.load(q + row + d[None, :])
         qv1 = tl.load(q + row + 32 + d[None, :])
         qv2 = tl.load(q + row + 64 + d[None, :])
         qv3 = tl.load(q + row + 96 + d[None, :])
-        wv = tl.load(w + t * H + h).to(tl.float32)
+        wv = tl.load(w + t.to(tl.int64) * W_ROW + (h // HR) * W_GROUP + h % HR).to(tl.float32)
         for j in range(first_j, first_j + BLOCKS):
             n0 = (j * WORLD_ + RANK) * BN_
             for _live in range((n0 < end).to(tl.int32)):      # 0/1-trip loop around the dots (sm70 codegen, as upstream)
@@ -109,78 +120,97 @@ def eligible(heads: int, world: int, width: int) -> bool:
     return heads * world == HEADS and world == WORLD and width % (WORLD * BN) == 0
 
 
-def select_decode(query, weights, positions, valid, token_req, cache, block_table, *, layout, source, ratio, width,
+def shard_scores(q, w, cache, block_table, positions, valid, token_req, out, *, layout, source, rank):
+    """This rank's key blocks (b % WORLD == rank) of every row's scores, all heads, into FP16 out [T, width / WORLD]
+    (``q`` / ``w``: ``mu_reindex.query_heads``)."""
+    from .mu_reindex import query_heads
+
+    q, w, q_row, q_group, w_row, w_group, heads, per = query_heads(q, w)
+    tokens, part = out.shape
+    if q.dtype != torch.float16 or heads != HEADS or out.dtype != torch.float16 or out.stride(1) != 1 or part % BN:
+        raise ValueError("position-sharded indexer scores need FP16 queries of all heads and FP16 key-block rows")
+    ratio, _rows, _c, i_offset = layout.regions[source]
+    blocks = part // BN
+    per_program = 4
+    if tokens:
+        _shard_scores[(tokens, triton.cdiv(blocks, per_program))](
+            q, w, cache, block_table, positions, valid, token_req, out, out.stride(0), block_table.stride(0), rank,
+            q_row, q_group, w_row, w_group, PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio,
+            OFFSET=i_offset, H=HEADS, HR=per, BN_=BN, BLOCKS=per_program, WORLD_=WORLD, num_warps=8)
+    return out
+
+
+def query_buffer(tokens, heads, device):
+    """``select_decode``'s gather operand [T, heads * 128 + heads] FP16 and its two parts, written in place by the
+    caller: this rank's indexer queries [T, heads, 128] (``rope_qdq(..., out=)``) and head weights [T, heads]
+    (``head_weights(..., out=)``)."""
+    packed = torch.empty(tokens, heads * 129, dtype=torch.float16, device=device)
+    return packed, packed[:, :heads * 128].unflatten(1, (heads, 128)), packed[:, heads * 128:]
+
+
+def select_decode(packed, positions, valid, token_req, cache, block_table, *, layout, source, ratio, width,
                   rank, comm, out=None, k=512, hierarchy=None):
     """Top-k compressed positions [T, k] int32 (ascending, -1 padded) of decode rows from this rank's indexer
-    heads query [T, 4, 128] FP16 (after RoPE + FP4 QDQ) and weights [T, 4] FP16; ``comm.all_gather`` is the
-    8-rank gather (every rank calls this with the same shapes)."""
-    tokens, heads = query.shape[0], query.shape[1]
-    device = query.device
-    # 1. queries and head weights of all 32 heads (global head 4 r + i), one FP16 gather
-    packed = torch.cat([query.reshape(tokens, heads * 128), weights.reshape(tokens, heads)], 1).contiguous()
+    heads: ``packed`` (``query_buffer``) holds the queries [T, 4, 128] FP16 (after RoPE + FP4 QDQ) and weights
+    [T, 4] FP16; ``comm.all_gather`` is the 8-rank gather (every rank calls this with the same shapes)."""
+    tokens = packed.shape[0]
+    heads = packed.shape[1] // 129
+    device = packed.device
+    # 1. queries and head weights of all 32 heads (global head 4 r + i), one FP16 gather, read in place
     gathered = torch.empty((WORLD,) + tuple(packed.shape), dtype=torch.float16, device=device)
     comm.all_gather(packed, gathered)
-    q_all = gathered[:, :, :heads * 128].reshape(WORLD, tokens, heads, 128).permute(1, 0, 2, 3).reshape(
-        tokens, HEADS, 128).contiguous()
-    w_all = gathered[:, :, heads * 128:].permute(1, 0, 2).reshape(tokens, HEADS).contiguous()
+    q_all = gathered[:, :, :heads * 128].unflatten(2, (heads, 128)).permute(1, 0, 2, 3)   # [T, WORLD, heads, 128]
+    w_all = gathered[:, :, heads * 128:].permute(1, 0, 2)                                 # [T, WORLD, heads]
     if hierarchy is not None and not hierarchy[2]:
         return _select_candidates(q_all, w_all, positions, valid, token_req, cache, block_table, layout=layout,
                                   source=source, ratio=ratio, width=width, rank=rank, comm=comm, out=out, k=k,
                                   hierarchy=hierarchy)
     # 2. this rank's key blocks, all heads
-    part = width // WORLD
-    shard = torch.empty(tokens, part, dtype=torch.float16, device=device)
-    ratio_, _rows, _c, i_offset = layout.regions[source]
-    blocks = part // BN
-    per = 4
-    _shard_scores[(tokens, triton.cdiv(blocks, per))](
-        q_all, w_all, cache, block_table, positions, valid, token_req, shard, shard.stride(0),
-        block_table.stride(0), rank, PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio_,
-        OFFSET=i_offset, H=HEADS, BN_=BN, BLOCKS=per, WORLD_=WORLD, num_warps=8)
-    # 3. every rank: the whole rows (rank-major blocks -> position order), then the head-sharded path's selection
-    rows = torch.empty((WORLD, tokens, part), dtype=torch.float16, device=device)
+    shard = torch.empty(tokens, width // WORLD, dtype=torch.float16, device=device)
+    shard_scores(q_all, w_all, cache, block_table, positions, valid, token_req, shard, layout=layout, source=source,
+                 rank=rank)
+    # 3. every rank: the whole rows (rank-major blocks, read in place), then the head-sharded path's selection
+    rows = torch.empty((WORLD,) + tuple(shard.shape), dtype=torch.float16, device=device)
     comm.all_gather(shard, rows)
     return select_gathered(rows, positions, valid, ratio, out=out, k=k, hierarchy=hierarchy)
 
 
 def select_gathered(rows, positions, valid, ratio, *, out=None, k=512, hierarchy=None):
-    """Top-k [T, k] of the all-gathered shards rows [WORLD, T, width / WORLD] (rank-major key blocks)."""
-    _, tokens, part = rows.shape
-    scores = rows.view(WORLD, tokens, part // BN, BN).permute(1, 2, 0, 3).reshape(tokens, WORLD * part)
+    """Top-k [T, k] of the all-gathered shards rows [WORLD, T, width / WORLD] (rank-major key blocks of BN
+    positions: the selection reads them in place, ``index_topk.score_rows``)."""
+    tokens = rows.shape[1]
     result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=rows.device)
     if hierarchy is not None:
         from .mu_reindex import select_ranked
 
         candidates, block, publish = hierarchy
-        return select_ranked(result, scores, positions, valid, ratio, mu_topk.topk,
-                             candidates=candidates, block=block, publish=publish)
-    return mu_topk.topk(result, scores, positions, valid, ratio, k)
+        return select_ranked(result, rows, positions, valid, ratio, mu_topk.topk,
+                             candidates=candidates, block=block, publish=publish, group=BN)
+    return mu_topk.topk(result, rows, positions, valid, ratio, k, group=BN)
 
 
 def _select_candidates(q_all, w_all, positions, valid, token_req, cache, block_table, *, layout, source, ratio, width,
                        rank, comm, out, k, hierarchy):
     """A consumer layer of the decoder candidate pool: score only the pool's slots. Rank r scores candidate blocks
     [r * C / 8, (r + 1) * C / 8) for all 32 heads (``mu_reindex._rx_scores``: ``_shard_scores``' per-key arithmetic,
-    FP32 head sum, one FP16 round), one FP16 all-gather assembles the compact slots in candidate order, and the
-    compact ranker of ``mu_reindex.select_ranked`` picks the top k. The compact scores equal those ``select_ranked``
-    compacts from the full row (dead slots -inf), so the selection is the same; each rank scores 1/8 of the pool
-    instead of 1/8 of every visible key."""
-    from .mu_reindex import candidate_lengths, candidate_scores, compact_to_positions
+    FP32 head sum, one FP16 round; -inf at dead slots and rows), one FP16 all-gather assembles the compact slots in
+    candidate order (rank-major chunks), and ``index_topk.candidate_topk`` (``mu_reindex.select_ranked``'s compact
+    ranker) picks the top k from them in place. The compact scores equal those ``select_ranked`` compacts from the
+    full row (dead slots -inf), so the selection is the same; each rank scores 1/8 of the pool instead of 1/8 of
+    every visible key."""
+    from .index_topk import candidate_topk
+    from .mu_reindex import candidate_scores
 
     candidates, block, _ = hierarchy
     tokens, blocks = candidates.shape
     if blocks % WORLD:
         raise ValueError("the decoder candidate pool must split evenly over the ranks")
     per = blocks // WORLD
-    shard = torch.full((tokens, per * block), float("-inf"), dtype=torch.float16, device=q_all.device)
+    shard = torch.empty((tokens, per * block), dtype=torch.float16, device=q_all.device)
     candidate_scores(q_all, w_all, cache, block_table, positions, valid, token_req,
-                     candidates[:, rank * per:(rank + 1) * per], layout=layout, layer=source, block=block, out=shard)
+                     candidates[:, rank * per:(rank + 1) * per], layout=layout, layer=source, block=block, out=shard,
+                     fill=True)
     rows = torch.empty((WORLD, tokens, per * block), dtype=torch.float16, device=q_all.device)
     comm.all_gather(shard, rows)
-    compact = rows.permute(1, 0, 2).reshape(tokens, blocks * block)
-    lengths = torch.where(valid != 0, ((positions + 1) // ratio).clamp(min=0, max=width), 0)
-    picked = torch.empty((tokens, k), dtype=torch.int32, device=q_all.device)
-    mu_topk.topk(picked, compact, candidate_lengths(candidates, lengths, block) - 1, valid, 1, k)
-    result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=q_all.device)
-    result.copy_(compact_to_positions(picked, candidates, block))
-    return result
+    result = out if out is not None else torch.empty((tokens, k), dtype=torch.int32, device=q_all.device)
+    return candidate_topk(result, rows, positions, valid, ratio, width, candidates, block, group=per * block)
