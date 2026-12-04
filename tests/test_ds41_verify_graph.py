@@ -14,7 +14,7 @@ from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
-_RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False)
+_RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False, masks=lambda *args: False)
 
 
 def clean(compact):
@@ -889,6 +889,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
         return s
 
     first, second, prompt = stream(0, 10), stream(1, 30), stream(2, 50, cancel=Event())
+    prompt.pos = 0
     decoder.streams, decoder.filling = {0: first}, []
     owner = SimpleNamespace(head=_RING_HEAD, bucket=1, depth=5, depth_for=lambda n: 5, next_sequence=0,
                             pending=None)
@@ -944,6 +945,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
 
     decoder.e = SimpleNamespace(graphs=SimpleNamespace(sizes=(1, 2)), _draft_verify=owner, announce=announce,
                                 step=step, context=64, target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})),
+                                prompt_rows=8192,
                                 settle_draft=deferred(owner, announce))
     decoder._fill = fill
     decoder._can_run_ahead_vector = lambda vector: False     # the settle paths, not run-ahead verification
@@ -995,9 +997,9 @@ def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
     decoder.draft_bypass_width = decoder.draft_fill_bypass_width = 2
     decoder.draft_bypass_rounds, decoder.split = 0, None
-    decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None)
+    decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
     decoder.streams = {0: SimpleNamespace(done=False, cancel=None)}
-    decoder.filling = [SimpleNamespace(done=False, cancel=cancelled)]
+    decoder.filling = [SimpleNamespace(done=False, cancel=cancelled, prompt=[0] * 100, pos=0)]
     monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
     monkeypatch.setattr(FixedDraftDecoder, "round", lambda self: ["draft"])
     assert decoder.round() == ["draft"] and decoder.draft_bypass_rounds == 0
@@ -1011,8 +1013,8 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
     decoder.draft_bypass_width, decoder.draft_fill_bypass_width = 6, 3
     decoder.draft_bypass_rounds, decoder.split = 0, None
-    decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None)
-    lane = lambda: SimpleNamespace(done=False, cancel=None)   # noqa: E731
+    decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
+    lane = lambda: SimpleNamespace(done=False, cancel=None, prompt=[0] * 8300, pos=8200)   # noqa: E731
     decoder.streams = {i: lane() for i in range(2)}
     decoder.filling = [lane()]
     monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
@@ -1021,12 +1023,15 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     decoder.split = ("paused", None, 0)
     assert decoder.round() == ["ordinary"]                  # 3 admitted while a chunk is paused across turns
     decoder.split = None
+    decoder.filling[0].pos = 100
+    assert decoder.round() == ["ordinary"]                  # more than a chunk cap left: its chunk boundaries too
+    decoder.filling[0].pos = 8200
     decoder.streams[2], decoder.filling = decoder.filling[0], []
     assert decoder.round() == ["draft"]                     # the same 3 lanes once filled
     decoder.split = ("paused", None, 0)
     decoder.streams = {0: lane()}
     assert decoder.round() == ["draft"]                     # 1 admitted lane: below the fill width
-    assert decoder.draft_bypass_rounds == 1
+    assert decoder.draft_bypass_rounds == 2
 
 
 @pytest.mark.parametrize(("value", "width"), [(None, None), ("1", 1), ("32", 32), ("33", -1), ("0", -1),
@@ -1775,6 +1780,7 @@ def test_draft_ring_coverage_tracks_contiguous_rows_resets_and_wrap():
     head.note_rows(1, 1300, 1340)
     head.restart_window([1], [1310])                       # a restart inside written rows keeps them covered
     assert head.coverage[1][:2] == (1310, 1340)
+    assert head.masks(1, 1300) and not head.masks(1, 1310)  # a rewound resume's window from 1300 is masked
     head.reset_slot(1)
     assert 1 not in head.coverage
 
@@ -1786,13 +1792,13 @@ def _cached_resume(**fields):
     return SimpleNamespace(**(base | fields))
 
 
-def _admitting_decoder(covered):
+def _admitting_decoder(covered, masked=False):
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     asked = []
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=SimpleNamespace(
-        covers=lambda *args: asked.append(args) or covered)))
+        covers=lambda *args: asked.append(args) or covered, masks=lambda *args: asked.append(args) or masked)))
     return decoder, asked
 
 
@@ -1800,7 +1806,7 @@ def test_short_tail_keeps_the_full_window_when_the_slot_ring_holds_it():
     stream = _cached_resume()
     decoder, asked = _admitting_decoder(True)
     decoder._admitted(stream)
-    assert asked == [(1, 1255 - 128, 1215, 1255)]
+    assert asked == [(1, 1255 - 128, 1215, 1255), (1, 1255 - 128)]
     assert stream.draft_seed and not stream.draft_stale and stream.draft_window_from is None
 
 
@@ -1819,7 +1825,7 @@ def test_exact_repeat_without_ring_rows_drafts_from_an_empty_window():
     stream = _cached_resume(head=object(), pos=1255, slot=2)
     decoder, asked = _admitting_decoder(True)
     decoder._admitted(stream)
-    assert asked == [(2, 1255 - 128, 1255, 1255)] and stream.draft_seed and not stream.draft_stale
+    assert asked[0] == (2, 1255 - 128, 1255, 1255) and stream.draft_seed and not stream.draft_stale
     decoder, _ = _admitting_decoder(False)                 # a fork into another slot: its ring is empty
     decoder._admitted(stream)
     assert stream.draft_seed and stream.draft_stale and stream.draft_window_from == 1255
@@ -1829,7 +1835,16 @@ def test_long_uncached_prompt_needs_no_ring_rows():
     stream = _cached_resume(pos=1000)                     # the prompt's own forward taps the whole window
     decoder, asked = _admitting_decoder(False)
     decoder._admitted(stream)
-    assert asked == [] and stream.draft_seed and not stream.draft_stale
+    assert asked == [(1, 1255 - 128)] and stream.draft_seed and not stream.draft_stale
+    assert stream.draft_window_from is None
+    # A window restarted past it (the anchor of a reply this resume rewinds) would mask its rows: restart first.
+    decoder, _ = _admitting_decoder(False, masked=True)
+    decoder._admitted(stream)
+    assert not stream.draft_stale and stream.draft_window_from == 1255 - 128
+    sent = []
+    decoder.e.announce = lambda op, count, *, ids: sent.append((op, count, list(ids)))
+    decoder._restart_windows([(stream, (1, 1255, 7))])
+    assert sent[0][1:] == (1, [1, 1255 - 128]) and stream.draft_window_from is None
 
 
 def test_ordinary_round_before_the_first_vector_restarts_at_the_anchor(monkeypatch):

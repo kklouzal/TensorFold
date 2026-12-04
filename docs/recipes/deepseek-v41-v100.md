@@ -414,7 +414,9 @@ depth policy. The drafter and its memory remain resident. Test runs can check
 an explicit setting. See the [verified W8 profile](#verified-16-lane-w8-profile)
 for the measured width-eight configuration.
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N` (1–32, requires the bypass setting; default: the same
-width) sets the threshold that applies while a prompt or paused prompt chunk fills; `/v1/stats` reports it as
+width) sets the threshold that applies during a long fill: while a prompt chunk is paused across scheduler turns,
+or while a prompt has more than one 8192-row chunk left. A prompt chunk that runs within one turn (such as a short
+tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` reports it as
 `dspark.fill_bypass_width`. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...` (1–16 entries, each 1–5; default
 `5,4,3,2,1`) sets the verify depth for each vector width; its length is the verify bucket. Each shape adds
 168 MiB to the verify-capture allowance, which the KV pool funds, and every rank must agree on the table.
@@ -541,7 +543,8 @@ Set `TENSORFOLD_DS41_DRAFT_TRACE=1` to include DSpark admission reasons in
 completed-request logs, including on a target-only deployment. The trace
 records eligibility labels without recording prompt or tool content.
 When a D3 stream falls back after admission the log also records ordinary
-decoding. A one-token prompt chunk can supply its draft tap through the eager
+decoding (`ordinary_decode`), a partial draft window after a cached resume
+(`partial_window`), or a lack of draft room (`insufficient_draft_room`). A one-token prompt chunk can supply its draft tap through the eager
 forward instead of losing the draft seed.
 
 On the eight-V100 native-context profile at source `9a23665e`, the
@@ -728,11 +731,13 @@ qualification remain pending.
 - DSpark after a cached resume: the 128-row draft window needs the target's layer 37-39 hidden rows for the last
   128 positions, which neither KV pages nor prefix snapshots hold. A resume in place of a slot's own chain keeps
   the slot's draft ring (its rows below the resume point stay valid; the server tracks which positions they
-  cover), so a short uncached tail, or an exact repeat served from kept logits, still drafts. A resume that lands
-  on another slot (a fork, a host restore) starts with an empty ring: with a tail shorter than 128 rows it does
-  not draft that request (`short_uncached_tail`, or `exact_cache_hit` for an exact repeat). In production, short
-  tails that decoded without drafts ran at 25-45 tok/s near 390K context; with the kept ring they drafted at
-  83-164 tok/s.
+  cover), so a short uncached tail, or an exact repeat served from kept logits, drafts with a full window. When
+  the ring lacks those rows (a resume on another slot such as a fork or host restore, or ordinary rounds near the
+  end of the previous reply), the request drafts from a window that starts at its own uncached tail (empty for an
+  exact repeat) and fills as the reply drafts; the draft trace records `dspark_fallback=partial_window`. Before
+  this change such requests did not draft. In production, short tails that decoded without drafts ran at 25-45
+  tok/s near 390K context; with the kept ring they drafted at 83-164 tok/s. The partial-window path is not yet
+  measured.
 
 ## Measurements
 

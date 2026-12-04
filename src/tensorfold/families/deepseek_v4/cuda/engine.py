@@ -121,7 +121,8 @@ def _experiment_width(name):
 
 def _experiment_draft_bypass_width():
     """(steady, filling) admitted widths from which rounds run ordinarily, or None. The filling width (default: the
-    steady one) applies while a prompt fills: drafted rounds then shrink the prompt's share of each decode gap."""
+    steady one) applies during a long fill (``LoadAdaptiveDraftDecoder.round``): drafted rounds then shrink the
+    prompt's share of each decode gap."""
     width = _experiment_width("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
     filling = _experiment_width("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH")
     if width is None:
@@ -2352,19 +2353,22 @@ class FixedDraftDecoder(Decoder):
         # exact earlier state). This prompt's own forward taps from ``fresh`` on: the uncached tail, nothing for an
         # exact repeat served from kept logits. A resume in place of the slot's own chain may still hold the rows
         # before it. Otherwise the window restarts at ``fresh``, as a stream resuming after ordinary rounds restarts
-        # at its anchor, and refills as the reply drafts.
+        # at its anchor, and refills as the reply drafts. A full window restarts at its first row when the slot's
+        # window was restarted past it (the anchor of a continuation this resume rewinds), which would mask it.
         from .dspark_head import WINDOW
 
         n = len(s.prompt)
         blockers = draft_blockers(s)
         s.draft_seed = not blockers
         s.draft_stale, s.draft_window_from = False, None
-        fresh = n if s.head is not None else s.pos
-        if (s.draft_seed and fresh > max(0, n - WINDOW)
-                and not self.e._draft_verify.head.covers(s.slot, max(0, n - WINDOW), fresh, n)):
-            s.draft_stale, s.draft_window_from = True, fresh
-            if TRACE_DRAFT:
-                s.dspark_fallback = "partial_window"
+        if s.draft_seed:
+            lo, fresh = max(0, n - WINDOW), n if s.head is not None else s.pos
+            if fresh > lo and not self.e._draft_verify.head.covers(s.slot, lo, fresh, n):
+                s.draft_stale, s.draft_window_from = True, fresh
+                if TRACE_DRAFT:
+                    s.dspark_fallback = "partial_window"
+            elif fresh and self.e._draft_verify.head.masks(s.slot, lo):    # a cold prompt's slot was just reset
+                s.draft_window_from = lo
         if TRACE_DRAFT:
             s.dspark_admission = blockers
 
@@ -2434,9 +2438,12 @@ class FixedDraftDecoder(Decoder):
 
     def _restart_windows(self, ready):
         """Before a vector: streams resuming after ordinary rounds read only ring rows from their anchor on; a
-        stream admitted without the rows before its uncached tail reads from the tail on (``_admitted``)."""
-        stale = [(s.slot, entry[1] if (start := getattr(s, "draft_window_from", None)) is None else start)
-                 for s, entry in ready if getattr(s, "draft_stale", False)]
+        newly admitted stream reads from the start ``_admitted`` chose (its uncached tail, or its full window)."""
+        stale = []
+        for s, entry in ready:
+            start = getattr(s, "draft_window_from", None)
+            if start is not None or getattr(s, "draft_stale", False):
+                stale.append((s.slot, entry[1] if start is None else start))
         if stale:
             self.e.announce(OP_DRAFT_WINDOW, len(stale), ids=[value for pair in stale for value in pair])
             for s, _ in ready:
@@ -2722,11 +2729,13 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
         self.draft_bypass_rounds = 0
 
     def round(self):
-        # Filling includes the paused/finishing prompt, so a cold wave uses ordinary scheduling
-        # from admission. The scheduler owns both collections, with no pending verify across turns.
-        # The fill width applies while a prompt chunk is paused across turns (a long fill, ``_stop``); a prompt
-        # whose chunk runs within one turn (a cached resume's short tail) leaves the decoding streams drafting.
-        limit = self.draft_fill_bypass_width if self.split is not None else self.draft_bypass_width
+        # The width counts filling prompts (the paused/finishing one included), so a cold wave counts from
+        # admission. The scheduler owns both collections, with no pending verify across turns.
+        # The fill width applies to a long fill: a prompt chunk paused across turns (``_stop``), or a prompt with
+        # more than a chunk cap of rows left (its chunk boundaries too). A prompt whose chunk runs within one turn
+        # (a cached resume's short tail) leaves the decoding streams drafting: ordinary rounds restart every window.
+        long_fill = self.split is not None or any(len(s.prompt) - s.pos > self.e.prompt_rows for s in self.filling)
+        limit = self.draft_fill_bypass_width if long_fill else self.draft_bypass_width
         if self.live() >= limit:
             width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
                         for s in chain(self.streams.values(), self.filling))
