@@ -171,6 +171,16 @@ class SpecShape:
         return self.target._linear(value, self.target.w.head).float()
 
     def _body(self):
+        # Every sum of the frame, the drafter's and the target's, selects its path with the verify limit; the
+        # path is chosen here, at capture, so replays keep it (collectives.py).
+        coll = self.target.c
+        prior_ll, coll.ll_max = coll.ll_max, coll.verify_ll_max
+        try:
+            return self._frame()
+        finally:
+            coll.ll_max = prior_ll
+
+    def _frame(self):
         target, step = self.target, self.step
         # The staged pending blocks commit first (scratch slots and count -1 skip), before this frame's snapshot,
         # backups and writes; any failure stays in the sticky status this run's packet reports.
@@ -189,15 +199,14 @@ class SpecShape:
         step.positions.copy_((positions[:, None] + self.offsets).reshape(-1))
         torch.index_select(self._page_table, 0, step.req_slot[:self.bucket], out=step.block_table)
 
-        prior, prior_ll = target.index_context, target.c.ll_max
+        prior = target.index_context
         target.index_context = self.index_context
-        target.c.ll_max = target.c.verify_ll_max      # the sums' path is chosen here, at capture (collectives.py)
         try:
             state = target.begin(step)
             target.layers_with_draft_taps(state, target.units, self.row_indices, self.taps)
             logits = target.end(state, self.row_indices)
         finally:
-            target.index_context, target.c.ll_max = prior, prior_ll
+            target.index_context = prior
         # Only live slots can expose draft context. Scratch rows use distinct
         # physical destinations and retain the staged rotary positions.
         self.head.insert_context(slots.repeat_interleave(self.rows), self.taps, step.positions,

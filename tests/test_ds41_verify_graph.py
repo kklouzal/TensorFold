@@ -108,6 +108,7 @@ def owners(device):
         @staticmethod
         def draft(anchors, positions, owner, embed, project, *, depth, noise=None):
             events.append(("draft", depth))
+            target.draft_ll_max = target.c.ll_max
             return project(embed(anchors)).long() + torch.arange(1, depth + 1, device=device)
 
         def insert_context(self, owners, out, pos, *, padding):
@@ -151,8 +152,9 @@ def test_verify_frame_checked_prefix_commit_and_depth_zero():
     assert events == [("commit", [0, 5, 5, 5], [2, -1, -1, -1]), ("draft", 3),
                       ("begin", 8192, [0, 4, 8, 12, 16])]
     assert engine.target.index_context == engine.context
-    # The frame's sums select with the verify limit; the ordinary limit is back afterwards.
-    assert engine.target.begin_ll_max == 11 * 5120 and engine.target.c.ll_max == 16 * 5120
+    # The frame's sums (drafter and target) select with the verify limit; the ordinary limit is back afterwards.
+    assert engine.target.draft_ll_max == engine.target.begin_ll_max == 11 * 5120
+    assert engine.target.c.ll_max == 16 * 5120
     assert shape.step.spec is spec and not shape.step.single_token_slots
     inspect(shape, output, head, [[11, 12, 13, 14], [31, 32, 33, 34]], [[65, 66, 67, 68], [14, 15, 16, 17]])
     assert shape.step.block_table[:2].tolist() == [[0, 1, 2], [9, 10, 11]]
