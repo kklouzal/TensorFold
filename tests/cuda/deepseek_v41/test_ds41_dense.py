@@ -144,6 +144,49 @@ def test_rows_band(specs):
             assert bool((err <= bound + 1e-6).all()), float(err.max())
 
 
+def _legacy_shape(tiles, k):
+    """Commit 83d6126a's launch shape (split, warps, tp): the reference the current rule must not be less accurate
+    than."""
+    groups = -(-(k // 32) // 4)
+    split = max(1, min(8, round(80 / tiles), groups // 4))
+    split = max(c for c in (1, 2, 3, 4, 6, 8) if c <= split)
+    return (split, 8, 1) if split > 1 else (1, 4, 1)
+
+
+def _accuracy(outs, x, weights):
+    """(rel L2, outputs that are not the correctly rounded FP16 value) vs the FP64 product."""
+    num = den = 0.0
+    wrong = 0
+    for got, w in zip(outs, weights):
+        ref = x.double() @ w.double().t()
+        num += float(((got.double() - ref) ** 2).sum())
+        den += float((ref ** 2).sum())
+        wrong += int((got != ref.half()).sum())
+    return (num / den) ** 0.5, wrong
+
+
+# DeepSeek-V4.1 TP8 rank shapes: qa_kv, wq_b, wo_a, wo_b, sh_gu, sh_down, engram_wkv
+@pytest.mark.parametrize("specs", [[(8, 1280, 5120), (8, 512, 5120)], [(13, 4096, 1280)], [(13, 1024, 4096)],
+                                   [(13, 5120, 1024)], [(13, 288, 5120), (13, 288, 5120)], [(13, 5120, 288)],
+                                   [(13, 3200, 6144)]])
+def test_launch_shape_no_less_accurate_than_legacy(specs):
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+    group, weights, _ = _group(specs, 100 + len(specs) + specs[0][1])
+    legacy = dense.Group(group.members, group.scratch)
+    legacy.split, legacy.warps, tp = _legacy_shape(group.tiles, group.k)
+    legacy.tp = {1: tp, 2: tp, 4: tp}
+    torch.manual_seed(1)
+    x = torch.randn(64, group.k, dtype=torch.float16, device="cuda")
+    if (group.split, group.warps) == (legacy.split, legacy.warps):
+        # tiles per CTA share activation loads only: the same FP32 summation order, the same bits
+        for m in (1, 6, 8, 16, 24, 32, 64):
+            assert all(torch.equal(a, b) for a, b in zip(group(x[:m].clone()), legacy(x[:m].clone())))
+    else:
+        # another summation order: over all 64 rows (each row is the same in any row count, test_rows_band)
+        new_err, old_err = _accuracy(group(x), x, weights), _accuracy(legacy(x), x, weights)
+        assert new_err[0] <= old_err[0] and new_err[1] <= old_err[1], (new_err, old_err)
+
+
 def test_rows_k_bound_ignores_columns_past_k():
     group, _, _ = _group([(13, 5120, 288)], 7)
     wide = torch.full((8, 384), float("nan"), dtype=torch.float16, device="cuda")

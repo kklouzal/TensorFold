@@ -16,7 +16,9 @@
 //   * dense_rows: patch 112's kernel with MT in {1, 2, 4} (MT 1 is dmv13's
 //     dense_mv order) and a K bound on the activation loads, so K % 128 != 0
 //     (K = 288) reads zero activations against zero padded planes instead of
-//     requiring DMV_FULLK's K % 128 == 0.
+//     requiring DMV_FULLK's K % 128 == 0. Instances (warps, tp): (4, 1) and
+//     (8, 1) as dense_tm, plus (4, 2) (two tiles per CTA, the same per-tile
+//     summation order) for ds41_dense.Group's measured launch-shape rule.
 //   * restore_planes: planes -> FP16 [rows, K] for the prefill GEMMs: Q8_0 with
 //     dmv13's own decode (exactly the ggml FP16 decode), Q5_K with the exact
 //     FP32 sub-block coefficients of the kept super-block headers (exactly the
@@ -568,6 +570,9 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   FMTS(4, 1, 2);
   FMTS(8, 1, 2);
   FMTS(4, 1, 4);
+  FMTS(4, 2, 1);
+  FMTS(4, 2, 2);
+  FMTS(4, 2, 4);
 #undef FMTS
 #undef CFG
   TORCH_CHECK(false, "ds41_dense: unsupported warps/tp/formats/tiles ", warps, "/", tp, "/", fa,
