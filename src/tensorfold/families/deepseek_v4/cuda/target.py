@@ -275,12 +275,17 @@ class Target:
             if ly.owns_kv:
                 latent = self._compress(ly, x, step)
                 key = self._norm(self._linear(latent, ly.idx_wk), ly.idx_k_norm)
-                key = qr_ops.apply_rope(key, (positions - (ly.ratio - 1)).clamp_min(0), table)
+                # Index key and compressed latent rotate at the window's first position, max(p - (ratio - 1), 0).
+                key = qr_ops.apply_rope(key, positions, table, shift=ly.ratio - 1)
                 pk.insert_rows(pool.cache, key, positions, valid, step.token_req, step.block_table,
                                layout=pool.layout, layer=ly.index, compressed=False)
-                compact = qr_ops.apply_rope(latent, (positions - ly.ratio + 1).clamp_min(0), table)
+                compact = qr_ops.apply_rope(latent, positions, table, shift=ly.ratio - 1)
                 if rotor is not None:
-                    live = valid if ly.ratio == 1 else valid & ((positions + 1) % ly.ratio == 0)
+                    # Rows that complete a compressed window: the same for every KV-owning layer of a ratio in this
+                    # forward (valid and positions are fixed for it), so computed once and kept in ``shared``.
+                    live = valid if ly.ratio == 1 else shared.get(("compressed_live", ly.ratio))
+                    if live is None:
+                        live = shared[("compressed_live", ly.ratio)] = valid & ((positions + 1) % ly.ratio == 0)
                     if cold is not None:
                         # Consumers read only the latest source. Keep its scratch pages across a layer pause.
                         scratch = pk.PackedLayout({ly.index: ly.ratio}, pool.layout.block_size)
