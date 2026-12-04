@@ -155,6 +155,37 @@ unchanged (0.996) and prefill was 1.0% lower (worst cell -4.2%). The 40K and 175
 warm decode, with no undrafted replies. The 7,167 teacher-forced scores were identical (perplexity 3.2078 / 2.2388),
 and the KV pool kept 114,443 pages.
 
+## Shared verify capture pool (2026-12-04)
+
+Each DSpark verify width used to capture its graph into a private memory pool. With table `5,3,3,3,2`, the five
+pools reserved 576 MiB per GPU, and the allowance was sized at 840 MiB. Only one verify frame runs at a time, on
+one stream, so every width now captures into one shared pool, widest first. Each width copies its drafts and
+logits into buffers allocated outside capture, so a frame's outputs survive later frames. The captures now take
+256 MiB, and the allowance is sized at 568 MiB (see the depth-table setting above). The 264 MiB headroom of the
+old allowance is kept for long cold prefills.
+
+Measured on eight V100s at 185 W, TP8/ETP4, RotorQuant Q4, Avifenesh drafter, bypass width 6, fill width 2, table
+`5,3,3,3,2`, against `2b77ac7e`:
+
+| Check | Result |
+| --- | --- |
+| KV pool | 114,443 to **119,685 pages (+4.6%, +335K tokens)** |
+| 12-cell matrix, aggregate decode / prefill | 0.999 / 1.003 (parity) |
+| 40K / 175K agent replay, warm decode | 89.5 / 75.1 tok/s (`2b77ac7e`: 88.7 / 74.2) |
+| 7,167 teacher-forced scores | Identical (perplexity 3.2078 / 2.2388) |
+| DSpark CUDA tests on the image (NVIDIA 580.196.07) | 44 passed |
+
+The same campaign settled three related choices:
+
+- **One depth table for every ETP.** At ETP2 and ETP1, table `5,3,3,3,2` beat `5,4,3,2,2` in two sessions each:
+  aggregate decode +1.4% (ETP2) and +1.2% (ETP1); ETP2 prefill +0.5%.
+- **Width 6-8 verify (table `5,3,3,3,2,3,3,3`, bypass width 9) not adopted.** With the shared pool it costs
+  240 MiB more allowance (about 3.9% of the KV pages), not 3 x 168 MiB. A C5-C7 screen gained 4.5% and 2.1% greedy
+  decode at C6 and C7, but sampled decode moved +1.6% at C6, +0.3% at C7, and -1% at C5, within noise.
+- **Low-latency all-reduce up to 16 rows everywhere not adopted.** Two sessions gave whole-matrix decode 0.999 and
+  prefill 1.000: C12 gained 1.2-1.5%, but C4 greedy lost 2.5%, which falls in verify frames. A variant that keeps
+  verify frames at 11 rows is under test (`TENSORFOLD_DS41_EXPERIMENT_LL_MAX_ROWS`).
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -462,8 +493,12 @@ width) sets the threshold that applies during a long fill: while a prompt chunk 
 or while a prompt has more than one 8192-row chunk left. A prompt chunk that runs within one turn (such as a short
 tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` reports it as
 `dspark.fill_bypass_width`. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...` (1–16 entries, each 1–5; default
-`5,4,3,2,1`) sets the verify depth for each vector width; its length is the verify bucket. Each shape adds
-168 MiB to the verify-capture allowance, which the KV pool funds, and every rank must agree on the table.
+`5,4,3,2,1`) sets the verify depth for each vector width; its length is the verify bucket. Every width's verify
+graph captures into one shared memory pool. The verify-capture allowance, which the KV pool funds, is 32 MiB per
+width plus 9 MiB per row of the widest frame (width x (depth + 1)), plus 264 MiB of headroom for cold prefills.
+That is 568 MiB for `5,3,3,3,2`. Every rank must agree on the table.
+`TENSORFOLD_DS41_EXPERIMENT_LL_MAX_ROWS=N` (1-22; default 11) sets how many 5120-wide rows an all-reduce sends
+over the low-latency path instead of NCCL, outside DSpark verify frames. Verify frames always keep 11.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`

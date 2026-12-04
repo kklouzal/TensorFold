@@ -123,6 +123,9 @@ fix drafts cached resumes from a restarted window and sizes prompt groups from d
 the previous deployment, it measured +7.6% aggregate decode and +1.5% prefill on the matrix, with no undrafted
 replies in the new [agent-session replay](docs/benchmarking.md#agent-session-replay). Scores were unchanged.
 [Regression and fix](docs/recipes/deepseek-v41-v100.md#agent-session-regression-and-fix-2026-12-04)
+DSpark verify graphs now share one capture pool, which returned 272 MiB per GPU to the KV cache: **119,685 pages,
++4.6%**, at matrix and agent-replay parity with identical scores. One depth table, `5,3,3,3,2`, now serves ETP4,
+ETP2, and ETP1. [Shared verify pool](docs/recipes/deepseek-v41-v100.md#shared-verify-capture-pool-2026-12-04)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
