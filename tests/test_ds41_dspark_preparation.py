@@ -36,7 +36,7 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
     def build(name):
         def factory(*args, **options):
             created.setdefault(name, []).append((args, options))
-            return (name, *args[3:5]) if name == "shape" else name
+            return (name, *args[3:6]) if name == "shape" else name
         return factory
 
     monkeypatch.setattr(dspark_head, "DSparkHead", build("head"))
@@ -51,12 +51,16 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
         "head": [((weights,), {"slots": 7, "comm": engine.coll, "device": device,
                                "vocab_first": 16160, "target_embed": target.embed, "window_rope": target.window_rope})],
         "transaction": [((target,), {})],
-        "shape": [((engine, "head", "transaction", 3, 5, 131072), {"use_prepared_embedding": True})],
-        "owner": [((("shape", 3, 5),), {})],
+        # every width at each index class of the context, as the decode buckets
+        "shape": [((engine, "head", "transaction", 3, 5, context), {"use_prepared_embedding": True})
+                  for context in (8192, 32768, 131072)],
+        "owner": [((("shape", 3, 5, 8192), ("shape", 3, 5, 32768), ("shape", 3, 5, 131072)), {})],
     }
     created.clear()
+    engine.context = 32768
     assert prepare(engine, weights, ((1, 5), (2, 4))) == "owner"
-    assert created["owner"] == [((("shape", 2, 4),), {"narrower": (("shape", 1, 5),)})]
+    assert created["owner"] == [((("shape", 1, 5, 8192), ("shape", 1, 5, 32768),
+                                  ("shape", 2, 4, 8192), ("shape", 2, 4, 32768)), {})]
     created.clear()
     weights.layout = dspark_weights.Layout(0, 8, 4)
     with pytest.raises(ValueError, match="rank's head"):

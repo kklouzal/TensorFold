@@ -53,7 +53,8 @@ OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH = 35, 36
 OP_DRAFT_WINDOW = 37       # ids: (slot, start) pairs; each rank's draft head masks ring rows before start (a resume)
 # The pending vector decided on each rank's device (``SpecShape.accept``): a=sequence, b=lanes, c=end tokens; ids:
 # (room, stop) per lane, then the end tokens. AHEAD verifies the same lanes' next blocks (committing the decided
-# counts in that run); COMMIT_DEVICE commits them and is acknowledged like OP_DRAFT_COMMIT_BATCH.
+# counts in that run) at the index class covering d, their furthest row end (``FixedVerifyOwner.ahead_end``);
+# COMMIT_DEVICE (d=0) commits them and is acknowledged like OP_DRAFT_COMMIT_BATCH.
 OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE = 40, 41
 DRAFT_VECTOR_OPS = (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE)
 _OPS = (OP_STOP, OP_ATTACH, OP_DETACH, OP_STEP, OP_LAYERS, OP_TOWER, OP_EXPERT_PLACEMENT, OP_DRAFT_WINDOW,
@@ -70,22 +71,31 @@ H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
                             # 490 MiB of device memory in all (kv.memory.graph_measured_bytes), so 800 MiB holds ~60%.
-# DSpark verify captures (sizing bound): every width's frame shares one capture pool, so the graphs take a
-# per-width part (its own output buffers and warm-up growth) plus the pool, which the widest frame's verify rows size.
-# Measured 2026-12-04 on 8x V100 (kv.memory.draft_graph_measured_bytes): widths 1-5 at depths 5,3,3,3,2 (widest frame
-# 16 rows) took 256 MiB, widths 1-8 at 5,3,3,3,2,3,3,3 (32 rows) 504 MiB. The bound adds the 264 MiB of headroom the
-# per-width private pools left (840 MiB sized, 576 MiB used): a 680K-token cold prefill needed the margin (a trim to
-# 136 MiB per width was reverted), and the reserve check after the capture counts torch's cached memory as the
-# decode-graph check does.
-DRAFT_GRAPH_WIDTH_BYTES = 32 << 20
+# DSpark verify captures (sizing bound): every captured shape (a width at one index class) shares one capture pool,
+# so the graphs take a per-shape part (its own static inputs and output buffers, its graph's nodes and warm-up
+# growth) plus the pool, which the widest frame's verify rows at the widest class size (captured first; a narrower
+# class's indexer temporaries are smaller and reuse it).
+# Measured 2026-12-04 on 8x V100 (kv.memory.draft_graph_measured_bytes), one class per width: widths 1-5 at depths
+# 5,3,3,3,2 (widest frame 16 rows) took 256 MiB, widths 1-8 at 5,3,3,3,2,3,3,3 (32 rows) 504 MiB. The bound adds the
+# 264 MiB of headroom the per-width private pools left (840 MiB sized, 576 MiB used): a 680K-token cold prefill needed
+# the margin (a trim to 136 MiB per width was reverted), and the reserve check after the capture counts torch's cached
+# memory as the decode-graph check does.
+# Each width is now also captured at the index classes below the context (graphs.index_classes): until those
+# captures are measured, every shape is charged the per-width part those measurements fit (32 MiB), so the pool
+# and headroom terms are unchanged and each added class adds 32 MiB per width (5 widths, 3 classes: 888 MiB).
+DRAFT_GRAPH_SHAPE_BYTES = 32 << 20
 DRAFT_GRAPH_ROW_BYTES = 9 << 20
 DRAFT_GRAPH_HEADROOM_BYTES = 264 << 20
 
 
-def draft_graph_bytes(shapes):
-    """The verify-capture allowance for ``shapes`` ((width, depth), ...)."""
+def draft_graph_bytes(shapes, context):
+    """The verify-capture allowance for ``shapes`` ((width, depth), ...), each captured at every index class of
+    ``context``."""
+    from .graphs import index_classes
+
     rows = max(width * (depth + 1) for width, depth in shapes)
-    return len(shapes) * DRAFT_GRAPH_WIDTH_BYTES + rows * DRAFT_GRAPH_ROW_BYTES + DRAFT_GRAPH_HEADROOM_BYTES
+    captured = len(shapes) * len(index_classes(context))
+    return captured * DRAFT_GRAPH_SHAPE_BYTES + rows * DRAFT_GRAPH_ROW_BYTES + DRAFT_GRAPH_HEADROOM_BYTES
 
 
 # RESERVE stays 3 GiB: a 1.04M-token cold prefill on 8x V100 (2026-11-29) left 1.27 GiB of the 3.74 GiB free after
@@ -599,7 +609,7 @@ class DS41Engine:
             if dspark_fixed_depth is not None:
                 width_limit = min(len(DRAFT_SHAPES), MAX_DRAFT_VERIFY_ROWS // (dspark_fixed_depth + 1))
                 draft_shapes = tuple((width, dspark_fixed_depth) for width in range(1, width_limit + 1))
-            draft_budget = dict(draft_graph_bytes=draft_graph_bytes(draft_shapes),
+            draft_budget = dict(draft_graph_bytes=draft_graph_bytes(draft_shapes, self.context),
                                 draft_state_bytes=draft_state, min_lanes=len(draft_shapes))
         if full_windows_auto:
             from .prefix import full_window_plan
@@ -1168,9 +1178,11 @@ class DS41Engine:
         width = 3 if op == OP_DRAFT_VERIFY_BATCH else 2
         verify = op == OP_DRAFT_VERIFY_BATCH
         if op in (OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE):
-            if (verifier is None or verifier.pending is None or count != len(verifier.pending[1]) or d != 0
-                    or not 0 <= c <= 16 or len(ids) != 2 * count + c):
+            if (verifier is None or verifier.pending is None or count != len(verifier.pending[1])
+                    or op == OP_DRAFT_COMMIT_DEVICE and d != 0 or not 0 <= c <= 16 or len(ids) != 2 * count + c):
                 raise ValueError("invalid DeepSeek DSpark device-decision frame")
+            if op == OP_DRAFT_VERIFY_AHEAD:
+                verifier.ahead_shape(d)   # d: the rows' furthest end; rank 0 checks it before sending the frame
             return verifier, width
         if (verifier is None or not 1 <= count <= verifier.bucket or sequence < 0
                 or (not (0 <= c < (1 << count) and 0 <= d < (1 << count) and not c & d) if verify
@@ -1227,7 +1239,7 @@ class DS41Engine:
             return output
         if op == OP_DRAFT_VERIFY_AHEAD:
             rooms, stops, eos = ids[0:2 * count:2], ids[1:2 * count:2], ids[2 * count:]
-            output = verifier.verify_ahead(sequence, rooms, stops, eos, snapshot=self.rank == 0)
+            output = verifier.verify_ahead(sequence, rooms, stops, eos, d, snapshot=self.rank == 0)
             lanes, words = verifier.draws
             if lanes:
                 output = self._sample_draft_rows(output, verifier, count, lanes, list(words))
@@ -1248,7 +1260,7 @@ class DS41Engine:
         the vector's local logits and gathered packet."""
         from .device_sampling import WORDS
 
-        shape = verifier._shape_for(count)
+        shape = verifier.pending_shape
         width = shape.rows
         chosen = [i for i in range(count) if lanes >> i & 1]
         index = self.sampler.upload([i * width + j for i in chosen for j in range(width)])
@@ -1463,7 +1475,7 @@ class DS41Engine:
         if self.rank == 0:
             shapes = self._draft_verify.shapes
             print("[tensorfold] DeepSeek DSpark verify captures: " + ", ".join(
-                f"width {shape.bucket} depth {shape.depth} {taken >> 20} MiB"
+                f"width {shape.bucket} depth {shape.depth} index {shape.index_context} {taken >> 20} MiB"
                 for shape, taken in zip(shapes, self._draft_verify.capture_bytes, strict=True))
                 + f"; {used >> 20} MiB in all", flush=True)
         # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
@@ -2641,7 +2653,12 @@ class FixedDraftDecoder(Decoder):
         """Every rank decides ``vector`` on the device and verifies its lanes' next blocks (OP_DRAFT_VERIFY_AHEAD)."""
         e = self.e
         rooms = [(s.count - len(s.out), int(s.stop_eos)) for s in vector.live]
-        output = e.announce(OP_DRAFT_VERIFY_AHEAD, vector.sequence + 1, len(vector.live), len(self.eos),
+        # Its rows are staged on the device: every rank replays the index class for the furthest rows the lanes can
+        # reach from their located positions (``FixedVerifyOwner.ahead_end``).
+        end = e._draft_verify.ahead_end()
+        if end is None:
+            raise RuntimeError("a DSpark run-ahead verify needs the located positions of the vector in flight")
+        output = e.announce(OP_DRAFT_VERIFY_AHEAD, vector.sequence + 1, len(vector.live), len(self.eos), end,
                             ids=[*(v for pair in rooms for v in pair), *self.eos])
         vector.accepted = output.accepted
         return _Vector(vector.live, None, vector.sequence + 1, vector.depth, vector.device, 0, vector.sampled,

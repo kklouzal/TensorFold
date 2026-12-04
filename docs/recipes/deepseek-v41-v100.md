@@ -220,6 +220,28 @@ No cell regressed in either step. The 7,167 teacher-forced scores were identical
 (perplexity 3.2078 / 2.2388). With `773aae62`, warm decode in the agent-session replay reached 94.4 tok/s at 40K
 context and 100.0 tok/s at 175K, with no undrafted replies.
 
+## Verify graphs per index class (2026-12-04)
+
+Ordinary decode buckets of four or more streams are captured at index classes of 8,192 and 32,768 positions below
+`--context`, and a replay takes the smallest class covering every row. DSpark verify graphs used only the full
+context. At a 1M context, every verify frame's indexer scored about 1,536 blocks instead of about 64, all-gathered
+about 32,768 positions per row per rank through NCCL, and took the segmented top-k path. A node-level profile
+(rank 0) measured one index layer at 248 us in a width-1 verify frame against 126 us in an ordinary C8 frame, and
+about 263 against 56 us at width 4.
+
+Each verify width is now captured at every index class, since a verify frame holds 6-16 rows. A frame replays the
+smallest class covering every row it verifies (position + depth + 1). A run-ahead frame's positions are staged on
+the device, so rank 0 picks the class from the located positions of the vector in flight: each lane can commit at
+most its whole block, then verify another one. The AHEAD control frame carries that bound to every rank. A rank
+that holds the positions refuses any other value, and rank 0 checks it before sending. Every shape is captured at
+startup into the shared verify pool, widest frame at the widest class first. The verify-capture allowance charges
+32 MiB for each captured shape, so a 1M context with table `5,3,3,3,2` (15 shapes) is sized at 888 MiB instead of
+568 MiB until the captures are measured. The startup log lists each shape's capture.
+
+The 12-cell matrix (8,192-token prompts, 512-token replies) runs in the 32,768 class. Agent sessions beyond 32,768
+positions still use the full-context shapes. Pending measurements: capture memory and startup time per extra shape,
+KV pages, the 12-cell matrix, the agent-session replay, and the teacher-forced scores.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -501,8 +523,9 @@ when few streams share a vector. `--mtp-drafts` accepts only the deepest
 value, 5. When more than five streams are decoding, five draft at depth 1 and
 the others decode in that turn's ordinary batch. Foreground streams take the
 vector first, then streams whose draft window is current. Each vector width
-is a separately captured graph, five in all, which the full-window plan funds
-before it sizes the KV pool. With fewer than five funded lanes the drafter is
+is captured at every index class below the context and at the context, as
+the decode buckets are (15 graphs at a 1M context). The full-window plan
+funds them before it sizes the KV pool. With fewer than five funded lanes the drafter is
 refused.
 
 For fixed-depth calibration, replace `--mtp-drafts 5` with
@@ -528,9 +551,10 @@ or while a prompt has more than one 8192-row chunk left. A prompt chunk that run
 tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` reports it as
 `dspark.fill_bypass_width`. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...` (1–16 entries, each 1–5; default
 `5,4,3,2,1`) sets the verify depth for each vector width; its length is the verify bucket. Every width's verify
-graph captures into one shared memory pool. The verify-capture allowance, which the KV pool funds, is 32 MiB per
-width plus 9 MiB per row of the widest frame (width x (depth + 1)), plus 264 MiB of headroom for cold prefills.
-That is 568 MiB for `5,3,3,3,2`. Every rank must agree on the table.
+graph captures into one shared memory pool, at every index class. The verify-capture allowance, which the KV pool
+funds, is 32 MiB per captured shape (width and index class) plus 9 MiB per row of the widest frame (width x
+(depth + 1)), plus 264 MiB of headroom for cold prefills. For `5,3,3,3,2`, that is 888 MiB at a context above
+32,768 (three classes) and 568 MiB at 8,192 or less (one class). Every rank must agree on the table.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`
