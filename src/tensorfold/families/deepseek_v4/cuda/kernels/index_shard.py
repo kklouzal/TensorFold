@@ -30,11 +30,11 @@ BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
 
 
-HEAD_WEIGHT_ROWS = 64     # decode/verify rows; prompt chunks keep cuBLAS
+HEAD_WEIGHT_ROWS = 64     # decode / verify frames up to 64 rows; larger frames and prompt chunks keep cuBLAS
 
 
 @jit(do_not_specialize=["X_STRIDE", "OUT_STRIDE"])
-def _head_weights(x, w, out, X_STRIDE, OUT_STRIDE, K: tl.constexpr, N: tl.constexpr, BLOCK: tl.constexpr):
+def _head_weights(x, w, out, X_STRIDE, OUT_STRIDE, K: tl.constexpr, BLOCK: tl.constexpr):
     """out[t, h] = FP16(sum_k x[t, k] w[h, k] / 64): one program per (row, head), FP32 products and sum."""
     t, h = tl.program_id(0), tl.program_id(1)
     index = tl.arange(0, BLOCK)
@@ -50,8 +50,9 @@ def head_weights(x, weight, out=None):
     """The indexer's per-head weights ``(x @ weight.T) / 64`` as FP16 [rows, heads] (``weight``: this rank's FP16
     [heads, hidden] ``idx_proj`` shard), into ``out`` (any row stride; e.g. ``query_buffer``'s view) or a new
     tensor. cuBLAS runs the decode-sized product as one 32-thread block (~89 us per call on V100, 8 indexer layers
-    per step); one program per (row, head) takes a few us. Each row keeps one FP32 reduction order at every row
-    count; prompt chunks keep cuBLAS (rounded to FP16, then scaled: the same up to rounding order)."""
+    per step); one program per (row, head) takes a few us. Up to HEAD_WEIGHT_ROWS rows, a row's value is independent
+    of the row count (one FP32 reduction order per row); more rows keep cuBLAS (rounded to FP16, then scaled: the
+    same up to rounding order)."""
     rows, k = x.shape
     if out is not None and (out.shape != (rows, weight.shape[0]) or out.dtype != torch.float16 or out.stride(1) != 1):
         raise ValueError("indexer head weights are written to FP16 [rows, heads] with unit column stride")
@@ -61,8 +62,7 @@ def head_weights(x, weight, out=None):
     if out is None:
         out = torch.empty(rows, weight.shape[0], dtype=torch.float16, device=x.device)
     if rows:
-        _head_weights[(rows, weight.shape[0])](x, weight, out, x.stride(0), out.stride(0), K=k, N=weight.shape[0],
-                                               BLOCK=1024)
+        _head_weights[(rows, weight.shape[0])](x, weight, out, x.stride(0), out.stride(0), K=k, BLOCK=1024)
     return out
 
 

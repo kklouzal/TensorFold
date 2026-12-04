@@ -235,6 +235,7 @@ def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, to
         or out.shape[1] != width
         or out.dtype not in (torch.float16, torch.float32)
         or out.stride(1) != 1
+        or out.stride(0) != width        # _rx_scores' N_OUT is both the row stride and the slot count
         or cand.dtype != torch.int32
         or cand.stride(1) != 1
         or heads > 64
