@@ -26,7 +26,7 @@ Index classes: buckets of at least ``CLASS_MIN`` streams are also captured with 
 holding every row's position + 1, so the indexer's per-rank FP32 scores, their 8-rank sum and the top-512 read
 cover the live lengths, not the context (every row's top-512 reads only its own (position + 1) // ratio scores
 either way). The cross-rank sum's collective follows the narrower size (``Collectives.path``). DSpark verify frames
-(``dspark_graph``) take the same classes at every vector width: a verify frame is 6-16 rows.
+(``dspark_graph``) take ``VERIFY_INDEX_CLASSES`` below the context at every vector width (a verify frame is 6-16 rows).
 """
 
 from __future__ import annotations
@@ -42,15 +42,20 @@ from .target import Step
 BUCKETS = tuple(range(1, 17)) + (24, 32)
 INDEX_CLASSES = (8192, 32768)
 CLASS_MIN = 4
+# Verify frames take only the 32K class below the context. Measured 2026-12-04 on 8x V100 (ETP4, depths 5,3,3,3,2,
+# 8K-prompt matrix, whose rows all pass position 8192): the 8K and 32K classes at every width gave decode 1.012x
+# (1.009-1.015) and took 212 MiB more capture memory; the 8K class's ~100 MiB (~1,900 KV pages) bought no measured
+# gain, since only frames whose rows end below position 8192 replay it.
+VERIFY_INDEX_CLASSES = (32768,)
 
 
 def buckets(streams: int) -> tuple[int, ...]:
     return tuple(sorted({b for b in BUCKETS if b < streams} | {streams}))
 
 
-def index_classes(context: int) -> list[int]:
-    """The ascending index contexts captured below the admitted ``context``, then ``context`` itself."""
-    return [*(c for c in INDEX_CLASSES if c < context), context]
+def index_classes(context: int, classes=INDEX_CLASSES) -> list[int]:
+    """The ascending index contexts of ``classes`` captured below the admitted ``context``, then ``context`` itself."""
+    return [*(c for c in classes if c < context), context]
 
 
 def smallest_class(classes, need: int) -> int:

@@ -51,16 +51,15 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
         "head": [((weights,), {"slots": 7, "comm": engine.coll, "device": device,
                                "vocab_first": 16160, "target_embed": target.embed, "window_rope": target.window_rope})],
         "transaction": [((target,), {})],
-        # every width at each index class of the context, as the decode buckets
+        # every width at each verify index class below the context, then the context
         "shape": [((engine, "head", "transaction", 3, 5, context), {"use_prepared_embedding": True})
-                  for context in (8192, 32768, 131072)],
-        "owner": [((("shape", 3, 5, 8192), ("shape", 3, 5, 32768), ("shape", 3, 5, 131072)), {})],
+                  for context in (32768, 131072)],
+        "owner": [((("shape", 3, 5, 32768), ("shape", 3, 5, 131072)), {})],
     }
     created.clear()
     engine.context = 32768
     assert prepare(engine, weights, ((1, 5), (2, 4))) == "owner"
-    assert created["owner"] == [((("shape", 1, 5, 8192), ("shape", 1, 5, 32768),
-                                  ("shape", 2, 4, 8192), ("shape", 2, 4, 32768)), {})]
+    assert created["owner"] == [((("shape", 1, 5, 32768), ("shape", 2, 4, 32768)), {})]
     created.clear()
     weights.layout = dspark_weights.Layout(0, 8, 4)
     with pytest.raises(ValueError, match="rank's head"):

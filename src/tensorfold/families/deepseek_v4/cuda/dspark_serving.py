@@ -14,10 +14,11 @@ def sampled_draftable(sampling) -> bool:
 
 def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int, int], ...]):
     """Construct the shared head and rollback owner before capture and admission; ``shapes``: (vector width,
-    drafts per stream) for consecutive widths from one, each prepared at every index class of the context."""
+    drafts per stream) for consecutive widths from one, each prepared at every verify index class of the context
+    (``graphs.VERIFY_INDEX_CLASSES``)."""
     from .dspark_graph import FixedVerifyOwner, SpecShape
     from .dspark_head import DSparkHead
-    from .graphs import index_classes
+    from .graphs import VERIFY_INDEX_CLASSES, index_classes
     from .speculation import Speculation
 
     target = engine.target
@@ -34,7 +35,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple[int,
                      vocab_first=vocab_first, target_embed=target.embed, window_rope=target.window_rope)
     spec = Speculation(target)
     return FixedVerifyOwner(*(SpecShape(engine, head, spec, bucket, depth, index_context, use_prepared_embedding=True)
-                              for bucket, depth in shapes for index_context in index_classes(engine.context)))
+                              for bucket, depth in shapes for index_context in index_classes(engine.context, VERIFY_INDEX_CLASSES)))
 
 
 def decide(choices, anchor, proposed, room, eos):

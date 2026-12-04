@@ -80,22 +80,24 @@ GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-
 # 264 MiB of headroom the per-width private pools left (840 MiB sized, 576 MiB used): a 680K-token cold prefill needed
 # the margin (a trim to 136 MiB per width was reverted), and the reserve check after the capture counts torch's cached
 # memory as the decode-graph check does.
-# Each width is now also captured at the index classes below the context (graphs.index_classes): until those
-# captures are measured, every shape is charged the per-width part those measurements fit (32 MiB), so the pool
-# and headroom terms are unchanged and each added class adds 32 MiB per width (5 widths, 3 classes: 888 MiB).
-DRAFT_GRAPH_SHAPE_BYTES = 32 << 20
+# Each width is also captured at the verify index classes below the context (graphs.VERIFY_INDEX_CLASSES); those
+# shapes reuse the pool and took 14-26 MiB each (measured 2026-12-04, kv.memory.draft_graph_measured_bytes: 15
+# shapes at the 8K, 32K and 1M classes took 388 MiB, the 5 at 1M alone 176 MiB), so each is charged 24 MiB.
+DRAFT_GRAPH_WIDTH_BYTES = 32 << 20
+DRAFT_GRAPH_CLASS_BYTES = 24 << 20
 DRAFT_GRAPH_ROW_BYTES = 9 << 20
 DRAFT_GRAPH_HEADROOM_BYTES = 264 << 20
 
 
 def draft_graph_bytes(shapes, context):
-    """The verify-capture allowance for ``shapes`` ((width, depth), ...), each captured at every index class of
-    ``context``."""
-    from .graphs import index_classes
+    """The verify-capture allowance for ``shapes`` ((width, depth), ...), each captured at every verify index class
+    of ``context``."""
+    from .graphs import VERIFY_INDEX_CLASSES, index_classes
 
     rows = max(width * (depth + 1) for width, depth in shapes)
-    captured = len(shapes) * len(index_classes(context))
-    return captured * DRAFT_GRAPH_SHAPE_BYTES + rows * DRAFT_GRAPH_ROW_BYTES + DRAFT_GRAPH_HEADROOM_BYTES
+    narrower = len(shapes) * (len(index_classes(context, VERIFY_INDEX_CLASSES)) - 1)
+    return (len(shapes) * DRAFT_GRAPH_WIDTH_BYTES + narrower * DRAFT_GRAPH_CLASS_BYTES + rows * DRAFT_GRAPH_ROW_BYTES
+            + DRAFT_GRAPH_HEADROOM_BYTES)
 
 
 # RESERVE stays 3 GiB: a 1.04M-token cold prefill on 8x V100 (2026-11-29) left 1.27 GiB of the 3.74 GiB free after

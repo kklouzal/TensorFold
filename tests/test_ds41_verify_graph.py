@@ -644,10 +644,12 @@ def test_exact_live_widths_share_one_pending_transaction():
 
 
 def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
-    from tensorfold.families.deepseek_v4.cuda.graphs import index_classes, smallest_class
+    from tensorfold.families.deepseek_v4.cuda.graphs import VERIFY_INDEX_CLASSES, index_classes, smallest_class
 
     assert index_classes(16_384) == [8192, 16_384] and index_classes(8192) == [8192]
     assert index_classes(1 << 20) == [8192, 32_768, 1 << 20]
+    assert index_classes(1 << 20, VERIFY_INDEX_CLASSES) == [32_768, 1 << 20]
+    assert index_classes(32_768, VERIFY_INDEX_CLASSES) == [32_768]
     assert [smallest_class([8192, 32_768], need) for need in (1, 8192, 8193, 32_768)] == [8192, 8192, 32_768, 32_768]
     with pytest.raises(ValueError, match="past every captured index class"):
         smallest_class([8192, 32_768], 32_769)
@@ -724,12 +726,12 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
     assert events[0] == ("commit", [0], [1]) and [e[1] for e in events if e[0] == "begin"] == [16_384]
 
 
-def test_verify_capture_allowance_counts_every_width_at_every_index_class():
+def test_verify_capture_allowance_counts_every_width_at_every_verify_class():
     from tensorfold.families.deepseek_v4.cuda.engine import draft_graph_bytes
 
     table = ((1, 5), (2, 3), (3, 3), (4, 3), (5, 2))
     assert draft_graph_bytes(table, 8192) == (5 * 32 + 16 * 9 + 264) << 20       # one class: 568 MiB
-    assert draft_graph_bytes(table, 1 << 20) == (15 * 32 + 16 * 9 + 264) << 20   # three classes: 888 MiB
+    assert draft_graph_bytes(table, 1 << 20) == (5 * 32 + 5 * 24 + 16 * 9 + 264) << 20   # 32K and 1M: 688 MiB
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():

@@ -314,8 +314,8 @@ class FixedVerifyOwner:
     by ``commit_device`` under rank 0's rooms. A failed CUDA submission poisons
     the cohort.
 
-    Every vector width is prepared at each index class (``graphs.index_classes``), as ordinary decode buckets are,
-    and a frame replays its width's smallest class covering every row it verifies (``graphs.smallest_class``). A
+    Every vector width is prepared at each of the same index classes (``graphs.VERIFY_INDEX_CLASSES`` below the
+    context, then the context), and a frame replays its width's smallest class covering every row it verifies (``graphs.smallest_class``). A
     run-ahead frame's rows are staged on the device, so its class covers the furthest rows its lanes can reach
     (``ahead_end``), which rank 0 computes from the located positions and the frame carries to every rank.
     """
