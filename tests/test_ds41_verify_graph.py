@@ -803,6 +803,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
 
     calls = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
     decoder._broken = decoder.inflight = decoder.split = None
     decoder.streams = {}
@@ -867,6 +868,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
 
     calls = []
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
+    decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
     decoder._broken = decoder.inflight = decoder.ahead = decoder.finishing = decoder.split = None
     decoder._draft_round_ms = None
     decoder.eos, decoder.decode_math = (99,), 0
@@ -1070,6 +1072,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3), settle_draft=lambda: None)
     decoder._broken = decoder.inflight = decoder.finishing = decoder.split = None
     options = dict(draft=True, background=False, owed=False, token_limit=None, head=None, pos=0, prompt=[1, 2],
@@ -1106,6 +1109,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
 
     calls = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
     decoder._broken = decoder.ahead = decoder.split = decoder._draft_round_ms = None
     decoder.eos = (99,)
     decoder.rounds = SimpleNamespace(
@@ -1783,6 +1787,19 @@ def test_draft_ring_coverage_tracks_contiguous_rows_resets_and_wrap():
     assert head.masks(1, 1300) and not head.masks(1, 1310)  # a rewound resume's window from 1300 is masked
     head.reset_slot(1)
     assert 1 not in head.coverage
+
+
+class _TimingEvent:
+    """A CUDA timing event stand-in: drafted rounds that run beside a prompt fill time themselves on the device."""
+
+    def record(self):
+        pass
+
+    def synchronize(self):
+        pass
+
+    def elapsed_time(self, other):
+        return 30.0
 
 
 def _cached_resume(**fields):

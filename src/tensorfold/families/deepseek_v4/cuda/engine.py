@@ -2487,10 +2487,17 @@ class FixedDraftDecoder(Decoder):
                 if ready:
                     self._restart_windows(ready)
                     live, entries = zip(*ready, strict=True)
-                    start = time.perf_counter() if filling else None
+                    timing = self._draft_events() if filling else None
+                    if timing is not None:
+                        timing[0].record()
                     done += self._fixed_round(live, entries)
-                    if start is not None:
-                        self._draft_round_ms = (time.perf_counter() - start) * 1000
+                    if timing is not None:
+                        # The round's own device time, as ordinary rounds measure theirs: its verify queues behind
+                        # the prompt group launched last turn, so host time around it would count that group too
+                        # and shrink the next one (``_stop``), cutting prefill throughput by about a fifth.
+                        timing[1].record()
+                        timing[1].synchronize()
+                        self._draft_round_ms = timing[0].elapsed_time(timing[1])
                         if ordinary:
                             self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
                 if ordinary:
@@ -2530,6 +2537,15 @@ class FixedDraftDecoder(Decoder):
         except BaseException as error:
             self.broken = error
             raise
+
+    def _draft_events(self):
+        events = getattr(self, "_draft_round_events", None)
+        if events is None:
+            import torch
+
+            events = self._draft_round_events = (torch.cuda.Event(enable_timing=True),
+                                                 torch.cuda.Event(enable_timing=True))
+        return events
 
     def _prefill_round_ms(self):
         if self._draft_round_ms is not None:
