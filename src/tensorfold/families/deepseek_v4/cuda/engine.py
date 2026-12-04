@@ -330,13 +330,13 @@ class DS41Engine:
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
             settings = [etp, int(expert_placement is not None), mode, dspark_fixed_depth or 0,
-                        sum(depth * 6 ** i for i, depth in enumerate(DRAFT_DEPTHS)), self.coll.ll_max]
+                        sum(depth * 6 ** i for i, depth in enumerate(DRAFT_DEPTHS))]
             local = torch.tensor(settings, dtype=torch.int64, device=device)
             agreed = torch.empty(tp * len(settings), dtype=torch.int64, device=device)
             self.comm.all_gather(local, agreed)
             if agreed.tolist() != settings * tp:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on KV storage, full-window, draft and vision modes, "
-                                 "ETP degree, expert placement, experimental math and the LL all-reduce limit")
+                                 "ETP degree, expert placement and experimental math")
             del local, agreed
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
         from .prefix import HostSlab, default_keep_slots

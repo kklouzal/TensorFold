@@ -184,8 +184,9 @@ The same campaign settled three related choices:
   240 MiB more allowance (about 3.9% of the KV pages), not 3 x 168 MiB. A C5-C7 screen gained 4.5% and 2.1% greedy
   decode at C6 and C7, but sampled decode moved +1.6% at C6, +0.3% at C7, and -1% at C5, within noise.
 - **Low-latency all-reduce up to 16 rows everywhere not adopted.** Two sessions gave whole-matrix decode 0.999 and
-  prefill 1.000: C12 gained 1.2-1.5%, but C4 greedy lost 2.5%, which falls in verify frames. A variant that keeps
-  verify frames at 11 rows is under test (`TENSORFOLD_DS41_EXPERIMENT_LL_MAX_ROWS`).
+  prefill 1.000: C12 gained 1.2-1.5%, but C4 greedy lost 2.5%, which falls in verify frames. Keeping verify
+  frames at 11 rows did not help: on two further session pairs, decode was 0.999 both times. Per-request decode
+  rose about 1-2% at C12 and C16, but sampled C2 regressed. The setting was removed.
 
 ## FastRUA fixed-depth screening
 
@@ -498,8 +499,6 @@ tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` repo
 graph captures into one shared memory pool. The verify-capture allowance, which the KV pool funds, is 32 MiB per
 width plus 9 MiB per row of the widest frame (width x (depth + 1)), plus 264 MiB of headroom for cold prefills.
 That is 568 MiB for `5,3,3,3,2`. Every rank must agree on the table.
-`TENSORFOLD_DS41_EXPERIMENT_LL_MAX_ROWS=N` (1-22; default 11) sets how many 5120-wide rows an all-reduce sends
-over the low-latency path instead of NCCL, outside DSpark verify frames. Verify frames always keep 11.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`
