@@ -4,7 +4,8 @@ Runs one production-layout rank (TP8 rank 0, ETP4 x EP2, widened requestwise ban
 served 1017 FT drafter on one GPU. With ``LocalComm`` every cross-rank sum is this rank's partial, and the oracle
 reads the same rank-local heads and experts, so both compute the identical function: the rank-0 partial of each
 stage. That exercises the serving code paths rather than a world-1 variant. At TP8 every stage's attention is the
-requestwise torch path (``dspark_stage0.attention_partials``), which shares the oracle's arithmetic; the kernels
+requestwise torch arithmetic (``dspark_stage0.attention_partials``; its elementwise chains run as glue kernels that
+test_dspark_glue.py holds bit-identical to the torch expressions), which shares the oracle's arithmetic; the kernels
 under test are the mHC mixes/collapse/expand (Triton, including stage 0's fused Sinkhorn loop on the pinned
 toolchain), the router, the RMS norms, and the MXFP4 expert op (stage 0's partial planes and ``finish_partials``,
 stages 1-2's ``experts``). The fused attention kernel (``_attend_fused``) runs only at world 1 and is not covered.
