@@ -94,7 +94,9 @@ def owners(device):
             assert step.spec in (self, None)
 
         def commit(self, slots, counts):
-            events.append(("commit", slots.tolist(), counts.tolist()))
+            # A capture records the real commit kernels; reading device values there would synchronize the capture.
+            if not torch.cuda.is_current_stream_capturing():
+                events.append(("commit", slots.tolist(), counts.tolist()))
 
     spec = Spec()
     spec.slots = scratch
