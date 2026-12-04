@@ -11,8 +11,14 @@
 # - Removed paths unreachable at those values: V2 (_transition_parts2/_transition_finish2/_hc_transition2),
 #   the vLLM CUDA-extension path (_cuda_ready/_hc_transition_cuda) and the token-blocked tl.dot path
 #   (_transition_parts_tok/_hc_transition_tok). hc_transition dispatch: V3 for 1..8 tokens, otherwise the
-#   windowed per-token kernels, as upstream at these values; V3 up to band.HC_ROWS (16) tokens (the friend's
-#   patch 89 band, cut at the measured crossover; V3 and the windowed kernels give the same bits, band.py).
+#   windowed per-token kernels, as upstream at these values; V3 up to band.HC_ROWS (32) tokens (the friend's
+#   patch 89 band, extended to the measured crossover; V3 and the windowed kernels give the same bits, band.py).
+# - V3 scheduling (2026-12-04; same bits, tests/cuda/deepseek_v41/test_ds41_hc_transition.py against the previous
+#   kernels kept as v41_hc_transition_oracle): _transition_parts3's grid is (token block, chunk, fn-row group) and,
+#   with HOIST, a program loads its fn rows once and serves TPP tokens (_V3_SPLIT picks groups/TPP per token
+#   count); without HOIST it is upstream's body. The mixes (_hc_mixes, shared with _transition_finish) hold the
+#   [4, 4] Sinkhorn matrix as four column vectors and spell out the reduction trees upstream's tl.sum/tl.max lower
+#   to; _transition_finish3 runs them in a program of their own per token at num_warps 1.
 # - Triton 3.2 rewrites: none.
 """Fused V4.1 HC transition: expand (in place) + next mixes + delayed collapse.
 
@@ -26,6 +32,11 @@ which previously took five launches and a fresh [T, 4, H] FP32 residual. Here
 K1 updates the residual in place and emits fixed-order partial reductions; K2
 finishes the mixes, Sinkhorn and the normalized FP16 collapse. Reduction order
 is fixed per row, so M1..M6 graphs produce identical routes for a token.
+
+Bitwise contract: every kernel configuration (split, tokens per program, warps
+of finish3, V3 or windowed path) computes each token's values with the same
+per-element operations and the same reduction trees; enable_fp_fusion=False
+keeps multiplies and adds unfused.
 """
 
 import torch
@@ -124,6 +135,74 @@ def _transition_parts(
 
 
 @jit
+def _hc_mixes(dots, squares, scale, base, pre, post, comb, t, H: tl.constexpr, CHUNKS: tl.constexpr,
+              NORM_EPS: tl.constexpr, HC_EPS: tl.constexpr, ITERS: tl.constexpr):
+    # Upstream's [4, 4] `value` as four [4]-vectors v<c> = value[:, c] (lane = row), so each element sees the same
+    # operations in the same order. Upstream's tl.sum/tl.max over either axis of its [4, 4] layout reduce four
+    # unique lanes by butterflies (xor 2, then xor 1): ((x0 + x2) + (x1 + x3)) in every lane (FP add commutes).
+    # Row reductions (axis 1) are now that tree in-lane; column reductions (axis 0) are tl.sum of a [4]-vector, one
+    # element per lane (sizePerThread 1 at 1..4 warps), the same butterflies. The row max differs from upstream's
+    # only in the sign of a zero maximum, which exp(value - max) cannot see (x - (+0) and x - (-0) differ only for
+    # x = -0, and exp(-0) = exp(+0) = 1).
+    i = tl.arange(0, 4)
+    sq = tl.full((), 0, tl.float32)
+    for c in tl.static_range(CHUNKS):
+        sq += tl.load(squares + t * CHUNKS + c)
+    rs = tl.rsqrt(sq / (4 * H) + NORM_EPS)
+    p = tl.zeros((4,), tl.float32)
+    q = tl.zeros((4,), tl.float32)
+    m0 = tl.zeros((4,), tl.float32)
+    m1 = tl.zeros((4,), tl.float32)
+    m2 = tl.zeros((4,), tl.float32)
+    m3 = tl.zeros((4,), tl.float32)
+    for c in tl.static_range(CHUNKS):
+        row = dots + (t * CHUNKS + c) * 24
+        p += tl.load(row + i)
+        q += tl.load(row + 4 + i)
+        m0 += tl.load(row + 8 + i * 4 + 0)
+        m1 += tl.load(row + 8 + i * 4 + 1)
+        m2 += tl.load(row + 8 + i * 4 + 2)
+        m3 += tl.load(row + 8 + i * 4 + 3)
+    p = p * rs * tl.load(scale) + tl.load(base + i)
+    q = q * rs * tl.load(scale + 1) + tl.load(base + 4 + i)
+    tl.store(pre + t * 4 + i, tl.sigmoid(p) + HC_EPS)
+    tl.store(post + t * 4 + i, 2.0 * tl.sigmoid(q))
+    s2 = tl.load(scale + 2)
+    v0 = m0 * rs * s2 + tl.load(base + 8 + i * 4 + 0)
+    v1 = m1 * rs * s2 + tl.load(base + 8 + i * 4 + 1)
+    v2 = m2 * rs * s2 + tl.load(base + 8 + i * 4 + 2)
+    v3 = m3 * rs * s2 + tl.load(base + 8 + i * 4 + 3)
+    top = tl.maximum(tl.maximum(v0, v2), tl.maximum(v1, v3))
+    v0 = tl.exp(v0 - top)
+    v1 = tl.exp(v1 - top)
+    v2 = tl.exp(v2 - top)
+    v3 = tl.exp(v3 - top)
+    total = (v0 + v2) + (v1 + v3)
+    v0 = v0 / total + HC_EPS
+    v1 = v1 / total + HC_EPS
+    v2 = v2 / total + HC_EPS
+    v3 = v3 / total + HC_EPS
+    v0 = v0 / (tl.sum(v0, 0) + HC_EPS)
+    v1 = v1 / (tl.sum(v1, 0) + HC_EPS)
+    v2 = v2 / (tl.sum(v2, 0) + HC_EPS)
+    v3 = v3 / (tl.sum(v3, 0) + HC_EPS)
+    for _ in range(ITERS - 1):
+        total = (v0 + v2) + (v1 + v3) + HC_EPS
+        v0 = v0 / total
+        v1 = v1 / total
+        v2 = v2 / total
+        v3 = v3 / total
+        v0 = v0 / (tl.sum(v0, 0) + HC_EPS)
+        v1 = v1 / (tl.sum(v1, 0) + HC_EPS)
+        v2 = v2 / (tl.sum(v2, 0) + HC_EPS)
+        v3 = v3 / (tl.sum(v3, 0) + HC_EPS)
+    tl.store(comb + t * 16 + i * 4 + 0, v0)
+    tl.store(comb + t * 16 + i * 4 + 1, v1)
+    tl.store(comb + t * 16 + i * 4 + 2, v2)
+    tl.store(comb + t * 16 + i * 4 + 3, v3)
+
+
+@jit
 def _transition_finish(
     dots,
     squares,
@@ -154,32 +233,7 @@ def _transition_finish(
         v = tl.load(cbuf + t * H + col) * inv * tl.load(norm + col)
         tl.store(out + t * H + col, v.to(tl.float16))
     if MIX:
-        i = tl.arange(0, 4)
-        sq = tl.full((), 0, tl.float32)
-        for c in range(CHUNKS):
-            sq += tl.load(squares + t * CHUNKS + c)
-        rs = tl.rsqrt(sq / (4 * H) + NORM_EPS)
-        p = tl.zeros((4,), tl.float32)
-        q = tl.zeros((4,), tl.float32)
-        location = i[:, None] * 4 + i[None, :]
-        m = tl.zeros((4, 4), tl.float32)
-        for c in range(CHUNKS):
-            row = dots + (t * CHUNKS + c) * 24
-            p += tl.load(row + i)
-            q += tl.load(row + 4 + i)
-            m += tl.load(row + 8 + location)
-        p = p * rs * tl.load(scale) + tl.load(base + i)
-        q = q * rs * tl.load(scale + 1) + tl.load(base + 4 + i)
-        tl.store(pre + t * 4 + i, tl.sigmoid(p) + HC_EPS)
-        tl.store(post + t * 4 + i, 2.0 * tl.sigmoid(q))
-        value = m * rs * tl.load(scale + 2) + tl.load(base + 8 + location)
-        value = tl.exp(value - tl.max(value, 1)[:, None])
-        value = value / tl.sum(value, 1)[:, None] + HC_EPS
-        value = value / (tl.sum(value, 0)[None, :] + HC_EPS)
-        for _ in range(ITERS - 1):
-            value = value / (tl.sum(value, 1)[:, None] + HC_EPS)
-            value = value / (tl.sum(value, 0)[None, :] + HC_EPS)
-        tl.store(comb + t * 16 + location, value)
+        _hc_mixes(dots, squares, scale, base, pre, post, comb, t, H, CHUNKS, NORM_EPS, HC_EPS, ITERS)
 
 
 _WINDOW = 2048
@@ -291,7 +345,15 @@ def hc_transition(
     return out, ((pre, post_n, comb_n) if mix else None)
 
 
-_V3_GROUPS = 8
+_V3_GROUPS = (4, 6, 8, 12, 24)  # fn-row groups _transition_parts3 supports (ROWS = 24 // groups <= 6)
+# tokens -> (fn-row groups, tokens per program, hoist) of _transition_parts3 with mixes. Up to 8 tokens upstream's
+# V3 split (8, 1, unhoisted): node profiles of serving decode (2026-12-04, 8x V100 ETP4, 185 W) measured the hoisted
+# splits that won the isolated sweep slower there (8 rows: 11.0 -> 11.8 us per call). From 9 tokens 4 groups of
+# ceil(tokens / 4), hoisted (tests/cuda/deepseek_v41/ds41_hc_transition_bench.py sweep: M16 parts3 20.7 -> 15.6 us;
+# whole calls above 16 rows replace the windowed kernels, M24 37.8 -> 29.5, M32 48.5 -> 36.3).
+_V3_SPLIT = {t: (8, 1, False) for t in range(1, 9)}
+_V3_SPLIT.update({t: (4, -(-t // 4), True) for t in range(9, HC_ROWS + 1)})
+_FINISH_WARPS = 1  # finish3 has no 256-column reduction; its [4]-vector reductions use the same lanes at 1-4 warps
 
 
 @jit
@@ -336,6 +398,37 @@ def _v3_new_residual(residual, y, post, comb, t, col, H: tl.constexpr):
 
 
 @jit
+def _fn_row(fn, r, col, H: tl.constexpr):
+    w = fn + r * 4 * H
+    return tl.load(w + 0 * H + col), tl.load(w + 1 * H + col), tl.load(w + 2 * H + col), tl.load(w + 3 * H + col)
+
+
+@jit
+def _fn_dot(dots, at, w0, w1, w2, w3, n0, n1, n2, n3):
+    d = w0 * n0 + w1 * n1 + w2 * n2 + w3 * n3
+    tl.store(dots + at, tl.sum(d, 0))
+
+
+@jit
+def _parts_collapse(cpre, cbuf, squares, csquares, n0, n1, n2, n3, t, chunk, col, MIX: tl.constexpr,
+                    H: tl.constexpr, CHUNKS: tl.constexpr):
+    pc = cpre + t * 4
+    coll = (
+        n0 * tl.load(pc + 0)
+        + n1 * tl.load(pc + 1)
+        + n2 * tl.load(pc + 2)
+        + n3 * tl.load(pc + 3)
+    )
+    tl.store(cbuf + t * H + col, coll)
+    tl.store(csquares + t * CHUNKS + chunk, tl.sum(coll * coll, 0))
+    if MIX:
+        tl.store(
+            squares + t * CHUNKS + chunk,
+            tl.sum(n0 * n0 + n1 * n1 + n2 * n2 + n3 * n3, 0),
+        )
+
+
+@jit(do_not_specialize=["tokens"])
 def _transition_parts3(
     residual,
     y,
@@ -347,43 +440,89 @@ def _transition_parts3(
     dots,
     squares,
     csquares,
+    tokens,
     MIX: tl.constexpr,
     H: tl.constexpr,
     COLS: tl.constexpr,
     CHUNKS: tl.constexpr,
     ROWS: tl.constexpr,
+    TPP: tl.constexpr,
+    HOIST: tl.constexpr,
 ):
-    # v1 arithmetic, but the 24 fn rows are split over program_id(2) and the
+    # v1 arithmetic, but the 24 fn rows are split over program_id(2) (ROWS each) and the
     # residual is left untouched here (finish3 stores the identical update).
-    t, chunk, grp = tl.program_id(0), tl.program_id(1), tl.program_id(2)
+    # HOIST: a program serves TPP tokens of its chunk and loads its fn rows once, before them (they were re-read
+    # per token). Otherwise one token per program with the fn rows loaded at use: upstream's V3 body verbatim.
+    # The per-token expressions and their 256-column reductions (COLS, num_warps 4, one layout) are the same in
+    # both, so the partials are the same bits.
+    blk, chunk, grp = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     col = chunk * COLS + tl.arange(0, COLS)
-    n0, n1, n2, n3 = _v3_new_residual(residual, y, post, comb, t, col, H)
-    if grp == 0:
-        pc = cpre + t * 4
-        coll = (
-            n0 * tl.load(pc + 0)
-            + n1 * tl.load(pc + 1)
-            + n2 * tl.load(pc + 2)
-            + n3 * tl.load(pc + 3)
-        )
-        tl.store(cbuf + t * H + col, coll)
-        tl.store(csquares + t * CHUNKS + chunk, tl.sum(coll * coll, 0))
+    if HOIST:
+        first = grp * ROWS
         if MIX:
-            tl.store(
-                squares + t * CHUNKS + chunk,
-                tl.sum(n0 * n0 + n1 * n1 + n2 * n2 + n3 * n3, 0),
-            )
-    if MIX:
-        for i in tl.static_range(ROWS):
-            r = grp * ROWS + i
-            w = fn + r * 4 * H
-            d = (
-                tl.load(w + 0 * H + col) * n0
-                + tl.load(w + 1 * H + col) * n1
-                + tl.load(w + 2 * H + col) * n2
-                + tl.load(w + 3 * H + col) * n3
-            )
-            tl.store(dots + (t * CHUNKS + chunk) * 24 + r, tl.sum(d, 0))
+            a0, a1, a2, a3 = _fn_row(fn, first + 0, col, H)
+            if ROWS > 1:
+                b0, b1, b2, b3 = _fn_row(fn, first + 1, col, H)
+            if ROWS > 2:
+                c0, c1, c2, c3 = _fn_row(fn, first + 2, col, H)
+            if ROWS > 3:
+                d0, d1, d2, d3 = _fn_row(fn, first + 3, col, H)
+            if ROWS > 4:
+                e0, e1, e2, e3 = _fn_row(fn, first + 4, col, H)
+            if ROWS > 5:
+                f0, f1, f2, f3 = _fn_row(fn, first + 5, col, H)
+        for t in range(blk * TPP, tl.minimum(blk * TPP + TPP, tokens)):
+            n0, n1, n2, n3 = _v3_new_residual(residual, y, post, comb, t, col, H)
+            if grp == 0:
+                _parts_collapse(cpre, cbuf, squares, csquares, n0, n1, n2, n3, t, chunk, col, MIX, H, CHUNKS)
+            if MIX:
+                at = (t * CHUNKS + chunk) * 24 + first
+                _fn_dot(dots, at + 0, a0, a1, a2, a3, n0, n1, n2, n3)
+                if ROWS > 1:
+                    _fn_dot(dots, at + 1, b0, b1, b2, b3, n0, n1, n2, n3)
+                if ROWS > 2:
+                    _fn_dot(dots, at + 2, c0, c1, c2, c3, n0, n1, n2, n3)
+                if ROWS > 3:
+                    _fn_dot(dots, at + 3, d0, d1, d2, d3, n0, n1, n2, n3)
+                if ROWS > 4:
+                    _fn_dot(dots, at + 4, e0, e1, e2, e3, n0, n1, n2, n3)
+                if ROWS > 5:
+                    _fn_dot(dots, at + 5, f0, f1, f2, f3, n0, n1, n2, n3)
+    else:
+        t = blk
+        n0, n1, n2, n3 = _v3_new_residual(residual, y, post, comb, t, col, H)
+        if grp == 0:
+            _parts_collapse(cpre, cbuf, squares, csquares, n0, n1, n2, n3, t, chunk, col, MIX, H, CHUNKS)
+        if MIX:
+            for i in tl.static_range(ROWS):
+                r = grp * ROWS + i
+                w = fn + r * 4 * H
+                d = (
+                    tl.load(w + 0 * H + col) * n0
+                    + tl.load(w + 1 * H + col) * n1
+                    + tl.load(w + 2 * H + col) * n2
+                    + tl.load(w + 3 * H + col) * n3
+                )
+                tl.store(dots + (t * CHUNKS + chunk) * 24 + r, tl.sum(d, 0))
+
+
+@jit
+def _finish_chunk(residual, y, post_in, comb_in, csquares, cbuf, norm, out, t, chunk, H: tl.constexpr,
+                  COLS: tl.constexpr, CHUNKS: tl.constexpr, NORM_EPS: tl.constexpr):
+    col = chunk * COLS + tl.arange(0, COLS)
+    n0, n1, n2, n3 = _v3_new_residual(residual, y, post_in, comb_in, t, col, H)
+    rb = residual + t * 4 * H
+    total = tl.full((), 0, tl.float32)
+    for c in tl.static_range(CHUNKS):
+        total += tl.load(csquares + t * CHUNKS + c)
+    inv = tl.rsqrt(total / H + NORM_EPS)
+    v = tl.load(cbuf + t * H + col) * inv * tl.load(norm + col)
+    tl.store(out + t * H + col, v.to(tl.float16))
+    # Every program has read its residual chunk (n above) before storing it.
+    tl.store(rb + 0 * H + col, n0)
+    tl.store(rb + 1 * H + col, n1)
+    tl.store(rb + 2 * H + col, n2)
+    tl.store(rb + 3 * H + col, n3)
 
 
 @jit
@@ -411,49 +550,17 @@ def _transition_finish3(
     HC_EPS: tl.constexpr,
     ITERS: tl.constexpr,
 ):
-    t, chunk = tl.program_id(0), tl.program_id(1)
-    col = chunk * COLS + tl.arange(0, COLS)
-    n0, n1, n2, n3 = _v3_new_residual(residual, y, post_in, comb_in, t, col, H)
-    rb = residual + t * 4 * H
-    total = tl.full((), 0, tl.float32)
-    for c in tl.static_range(CHUNKS):
-        total += tl.load(csquares + t * CHUNKS + c)
-    inv = tl.rsqrt(total / H + NORM_EPS)
-    v = tl.load(cbuf + t * H + col) * inv * tl.load(norm + col)
-    tl.store(out + t * H + col, v.to(tl.float16))
-    if MIX:  # noqa: SIM102
-        if chunk == 0:
-            i = tl.arange(0, 4)
-            sq = tl.full((), 0, tl.float32)
-            for c in tl.static_range(CHUNKS):
-                sq += tl.load(squares + t * CHUNKS + c)
-            rs = tl.rsqrt(sq / (4 * H) + NORM_EPS)
-            p = tl.zeros((4,), tl.float32)
-            q = tl.zeros((4,), tl.float32)
-            location = i[:, None] * 4 + i[None, :]
-            m = tl.zeros((4, 4), tl.float32)
-            for c in tl.static_range(CHUNKS):
-                row = dots + (t * CHUNKS + c) * 24
-                p += tl.load(row + i)
-                q += tl.load(row + 4 + i)
-                m += tl.load(row + 8 + location)
-            p = p * rs * tl.load(scale) + tl.load(base + i)
-            q = q * rs * tl.load(scale + 1) + tl.load(base + 4 + i)
-            tl.store(pre + t * 4 + i, tl.sigmoid(p) + HC_EPS)
-            tl.store(post + t * 4 + i, 2.0 * tl.sigmoid(q))
-            value = m * rs * tl.load(scale + 2) + tl.load(base + 8 + location)
-            value = tl.exp(value - tl.max(value, 1)[:, None])
-            value = value / tl.sum(value, 1)[:, None] + HC_EPS
-            value = value / (tl.sum(value, 0)[None, :] + HC_EPS)
-            for _ in range(ITERS - 1):
-                value = value / (tl.sum(value, 1)[:, None] + HC_EPS)
-                value = value / (tl.sum(value, 0)[None, :] + HC_EPS)
-            tl.store(comb + t * 16 + location, value)
-    # Every program has read its residual chunk (n above) before storing it.
-    tl.store(rb + 0 * H + col, n0)
-    tl.store(rb + 1 * H + col, n1)
-    tl.store(rb + 2 * H + col, n2)
-    tl.store(rb + 3 * H + col, n3)
+    # With MIX, program_id(1) == 0 computes the token's mixes (the longest dependency chain, in a program of its
+    # own that starts first); programs 1..CHUNKS store chunk program_id(1) - 1. Without MIX, chunk program_id(1).
+    t, slot = tl.program_id(0), tl.program_id(1)
+    if MIX:
+        if slot == 0:
+            _hc_mixes(dots, squares, scale, base, pre, post, comb, t, H, CHUNKS, NORM_EPS, HC_EPS, ITERS)
+        else:
+            _finish_chunk(residual, y, post_in, comb_in, csquares, cbuf, norm, out, t, slot - 1, H, COLS, CHUNKS,
+                          NORM_EPS)
+    else:
+        _finish_chunk(residual, y, post_in, comb_in, csquares, cbuf, norm, out, t, slot, H, COLS, CHUNKS, NORM_EPS)
 
 
 def _hc_transition3(
@@ -481,11 +588,12 @@ def _hc_transition3(
         pre = torch.empty(tokens, 4, dtype=torch.float32, device=device)
         post_n = torch.empty_like(pre)
         comb_n = torch.empty(tokens, 4, 4, dtype=torch.float32, device=device)
+        groups, per_program, hoist = _V3_SPLIT[tokens]
     else:
         dots = sq = pre = post_n = comb_n = csq
+        groups, per_program, hoist = 1, 1, False
     out = torch.empty(tokens, H, dtype=torch.float16, device=device)
-    groups = _V3_GROUPS if mix else 1
-    _transition_parts3[(tokens, CHUNKS, groups)](
+    _transition_parts3[(-(-tokens // per_program), CHUNKS, groups)](
         residual,
         y,
         post,
@@ -496,15 +604,18 @@ def _hc_transition3(
         dots,
         sq,
         csq,
+        tokens,
         MIX=mix,
         H=H,
         COLS=COLS,
         CHUNKS=CHUNKS,
         ROWS=24 // groups,
+        TPP=per_program,
+        HOIST=hoist,
         num_warps=4,
         enable_fp_fusion=False,
     )
-    _transition_finish3[(tokens, CHUNKS)](
+    _transition_finish3[(tokens, CHUNKS + mix)](
         residual,
         y,
         post,
@@ -527,7 +638,7 @@ def _hc_transition3(
         NORM_EPS=norm_eps,
         HC_EPS=hc_eps,
         ITERS=iters,
-        num_warps=4,
+        num_warps=_FINISH_WARPS,
         enable_fp_fusion=False,
     )
     return out, ((pre, post_n, comb_n) if mix else None)

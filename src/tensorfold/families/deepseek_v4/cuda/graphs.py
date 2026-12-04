@@ -25,7 +25,8 @@ Index classes: buckets of at least ``CLASS_MIN`` streams are also captured with 
 ``INDEX_CLASSES`` positions below the admitted context (``Target.index_context``): a replay takes the smallest class
 holding every row's position + 1, so the indexer's per-rank FP32 scores, their 8-rank sum and the top-512 read
 cover the live lengths, not the context (every row's top-512 reads only its own (position + 1) // ratio scores
-either way). The cross-rank sum's collective follows the narrower size (``Collectives.path``).
+either way). The cross-rank sum's collective follows the narrower size (``Collectives.path``). DSpark verify frames
+(``dspark_graph``) take ``VERIFY_INDEX_CLASSES`` below the context at every vector width (a verify frame is 6-16 rows).
 """
 
 from __future__ import annotations
@@ -41,16 +42,35 @@ from .target import Step
 BUCKETS = tuple(range(1, 17)) + (24, 32)
 INDEX_CLASSES = (8192, 32768)
 CLASS_MIN = 4
+# Verify frames take only the 32K class below the context. Measured 2026-12-04 on 8x V100 (ETP4, depths 5,3,3,3,2,
+# 8K-prompt matrix, whose rows all pass position 8192): the 8K and 32K classes at every width gave decode 1.012x
+# (1.009-1.015) and took 212 MiB more capture memory; the 8K class's ~100 MiB (~1,900 KV pages) bought no measured
+# gain, since only frames whose rows end below position 8192 replay it.
+VERIFY_INDEX_CLASSES = (32768,)
 
 
 def buckets(streams: int) -> tuple[int, ...]:
     return tuple(sorted({b for b in BUCKETS if b < streams} | {streams}))
 
 
+def index_classes(context: int, classes=INDEX_CLASSES) -> list[int]:
+    """The ascending index contexts of ``classes`` captured below the admitted ``context``, then ``context`` itself."""
+    return [*(c for c in classes if c < context), context]
+
+
+def smallest_class(classes, need: int) -> int:
+    """The smallest of the ascending ``classes`` whose indexer covers ``need`` positions (every row's position + 1);
+    refuses rows past every class."""
+    for c in classes:
+        if c >= need:
+            return c
+    raise ValueError(f"DeepSeek-V4.1 rows reach position {need - 1}, past every captured index class {classes}")
+
+
 def shape_keys(streams: int, context: int) -> list[tuple[int, int]]:
     """Every captured (bucket, index context) pair."""
-    classes = [c for c in INDEX_CLASSES if c < context]
-    return [(b, c) for b in buckets(streams) for c in ([*classes, context] if b >= CLASS_MIN else [context])]
+    classes = index_classes(context)
+    return [(b, c) for b in buckets(streams) for c in (classes if b >= CLASS_MIN else [context])]
 
 
 class SlotPages:
@@ -209,8 +229,7 @@ class DecodeGraphs:
 
     def index_class(self, bucket: int, entries) -> int:
         """The smallest captured index context of ``bucket`` holding every row's position + 1."""
-        need = max(entry[1] for entry in entries) + 1
-        return next(c for c in self.classes[bucket] if c >= need)
+        return smallest_class(self.classes[bucket], max(entry[1] for entry in entries) + 1)
 
     def run(self, entries, ids, compact=False, full=True, ahead=False, *, expert_sample=0, retain_routed=False,
             sample=None):

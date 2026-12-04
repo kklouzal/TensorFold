@@ -94,7 +94,9 @@ def owners(device):
             assert step.spec in (self, None)
 
         def commit(self, slots, counts):
-            events.append(("commit", slots.tolist(), counts.tolist()))
+            # A capture records the real commit kernels; reading device values there would synchronize the capture.
+            if slots.device.type != "cuda" or not torch.cuda.is_current_stream_capturing():
+                events.append(("commit", slots.tolist(), counts.tolist()))
 
     spec = Spec()
     spec.slots = scratch
@@ -213,7 +215,8 @@ def test_refuses_invalid_frames_before_target_or_commit():
                     [VerifyEntry(0, 65, 11, VerifyCommit(59, 4, 6))]):
         with pytest.raises(ValueError):
             shape.run(entries)
-    for args in ((3, 2, 8192), (4, -1, 8192), (4, 6, 8192), (4, 2, 8191), (4, 5, 8192)):
+    # a bucket past the streams, depths outside 0..5, a context that is no index class, rows past the budget
+    for args in ((5, 2, 8192), (4, -1, 8192), (4, 6, 8192), (4, 2, 8191), (3, 2, 4096), (4, 5, 8192)):
         with pytest.raises(ValueError):
             SpecShape(engine, head, spec, *args)
     assert events == []
@@ -551,8 +554,15 @@ def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowled
     drafts = first.drafts[:2].tolist()
     rooms, stops = (30, 0), (1, 1)
     want = [decide(choices[:4], 11, drafts[0], 30, (2,)), None]       # a room of zero commits nothing
-    ahead = leader.announce(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, ids=(30, 1, 0, 1, 2))
-    assert frames[1] == _HEAD.pack(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, 0) + array.array("i", (30, 1, 0, 1, 2)).tobytes()
+    # d: the furthest row end the lanes can reach (5 + 4 committed + 4 verified); rank 0 refuses any other before
+    # sending, so no rank replays a narrower index class.
+    assert owner.ahead_end() == 13
+    for end in (0, 12, 14):
+        with pytest.raises(ValueError, match="furthest rows"):
+            leader.announce(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, end, ids=(30, 1, 0, 1, 2))
+    assert len(frames) == 1
+    ahead = leader.announce(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, 13, ids=(30, 1, 0, 1, 2))
+    assert frames[1] == _HEAD.pack(OP_DRAFT_VERIFY_AHEAD, 1, 2, 1, 13) + array.array("i", (30, 1, 0, 1, 2)).tobytes()
     counts, _ = ahead.accepted
     assert counts.tolist() == [len(want[0]), 0]
     for _, rank_owner, events in ranks:
@@ -571,7 +581,7 @@ def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowled
         assert rank_owner.pending is None and rank_owner.device_settled[0] == 1
     assert owner.device_settled[1][1] == 0
     with pytest.raises(ValueError, match="device-decision frame"):
-        ranks[1][0]._run(OP_DRAFT_VERIFY_AHEAD, 2, 2, 1, 0, [30, 1, 0, 1, 2])
+        ranks[1][0]._run(OP_DRAFT_VERIFY_AHEAD, 2, 2, 1, 13, [30, 1, 0, 1, 2])
 
 
 def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
@@ -622,7 +632,7 @@ def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
 def test_exact_live_widths_share_one_pending_transaction():
     engine, head, spec, events = owners(torch.device("cpu"))
     shapes = tuple(SpecShape(engine, head, spec, width, 3, engine.context) for width in (1, 2, 3))
-    owner = FixedVerifyOwner(shapes[2], narrower=shapes[:2])
+    owner = FixedVerifyOwner(*shapes)
     entries = tuple(VerifyEntry(slot, 3, 11 + slot) for slot in (0, 2, 3))
     for sequence, count in enumerate((2, 1, 3, 1)):
         out = owner.verify_batch(sequence, entries[:count])
@@ -633,6 +643,100 @@ def test_exact_live_widths_share_one_pending_transaction():
         owner.commit_batch(sequence, tuple((entry.slot, 0) for entry in entries[:count]))
     assert owner.next_sequence == 4 and owner.pending is None
     owner.release_graphs()
+
+
+def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
+    from tensorfold.families.deepseek_v4.cuda.graphs import VERIFY_INDEX_CLASSES, index_classes, smallest_class
+
+    assert index_classes(16_384) == [8192, 16_384] and index_classes(8192) == [8192]
+    assert index_classes(1 << 20) == [8192, 32_768, 1 << 20]
+    assert index_classes(1 << 20, VERIFY_INDEX_CLASSES) == [32_768, 1 << 20]
+    assert index_classes(32_768, VERIFY_INDEX_CLASSES) == [32_768]
+    assert [smallest_class([8192, 32_768], need) for need in (1, 8192, 8193, 32_768)] == [8192, 8192, 32_768, 32_768]
+    with pytest.raises(ValueError, match="past every captured index class"):
+        smallest_class([8192, 32_768], 32_769)
+
+    engine, head, spec, events = owners(torch.device("cpu"))       # context 16,384: classes 8,192 and 16,384
+    engine.target.pool.owned[0] = list(range(256))                 # pages for every position of the context
+    shapes = [SpecShape(engine, head, spec, width, depth, context)
+              for width, depth in ((1, 3), (2, 2)) for context in index_classes(engine.context)]
+    owner = FixedVerifyOwner(*reversed(shapes))
+    assert owner.classes == [8192, 16_384] and owner.shapes == tuple(shapes) and owner.shape is shapes[-1]
+    assert [owner.depth_for(width) for width in (1, 2)] == [3, 2]
+    # A frame's rows end at position + depth + 1; its furthest lane picks the class, at any width.
+    cases = ((((0, 8188),), 8192), (((0, 8189),), 16_384), (((0, 8189), (2, 10)), 8192),
+             (((2, 10), (0, 8190)), 16_384))
+    for sequence, (lanes, wanted) in enumerate(cases):
+        events.clear()
+        output = owner.verify_batch(sequence, tuple(VerifyEntry(slot, at, 11) for slot, at in lanes))
+        shape = owner.pending_shape
+        assert (shape.bucket, shape.index_context) == (len(lanes), wanted) and output.compact is shape.compact
+        assert [event[1] for event in events if event[0] == "begin"] == [wanted]
+        assert engine.target.index_context == engine.context
+        owner.commit_batch(sequence, tuple((slot, 0) for slot, _ in lanes))
+    # Rows past every class are refused before any device work, and so is a class too narrow for a frame.
+    events.clear()
+    with pytest.raises(ValueError, match="past every captured index class"):
+        owner.verify_batch(4, (VerifyEntry(0, 16_381, 11),))
+    with pytest.raises(ValueError, match="invalid or duplicate"):
+        shapes[0].run([VerifyEntry(0, 8189, 11)])
+    assert events == [] and owner.pending is None and owner.next_sequence == 4
+
+
+def test_verify_catalogue_requires_every_width_at_every_index_class():
+    engine, head, spec, _ = owners(torch.device("cpu"))
+    narrow, wide = (SpecShape(engine, head, spec, 1, 3, context) for context in (8192, 16_384))
+    for shapes in ((narrow, wide, SpecShape(engine, head, spec, 2, 2, 16_384)),       # width 2 lacks 8,192
+                   (SpecShape(engine, head, spec, 1, 2, 8192), wide),                 # depths differ by class
+                   (narrow, narrow, wide)):                                           # a duplicate key
+        with pytest.raises(ValueError, match="every index class"):
+            FixedVerifyOwner(*shapes)
+
+
+def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
+    engine, head, spec, events = owners(torch.device("cpu"))
+    engine.target.pool.owned[0] = list(range(256))
+    narrow, wide = (SpecShape(engine, head, spec, 1, 3, context) for context in (8192, 16_384))
+    owner = FixedVerifyOwner(narrow, wide)
+    owner.verify_batch(0, (VerifyEntry(0, 8184, 11),))
+    # Each lane commits at most its four rows, then verifies four more: 8,184 + 8 rows fit the 8,192 class.
+    assert owner.pending_shape is narrow and owner.ahead_end() == 8192
+    events.clear()
+    for end in (8191, 8193, None):           # a rank holding the positions refuses any other end
+        with pytest.raises(ValueError, match="furthest rows"):
+            owner.verify_ahead(1, (30,), (0,), (99,), end)
+    assert events == [] and owner.next_sequence == 1
+    # The fake target's tokens never match a draft, so the device commits the anchor alone.
+    owner.verify_ahead(1, (30,), (0,), (99,), 8192)
+    assert owner.pending_shape is narrow and narrow.step.positions.tolist() == [8185, 8186, 8187, 8188]
+    assert events[0] == ("commit", [0], [1]) and [e[1] for e in events if e[0] == "begin"] == [8192]
+    # Its positions stay on the device: a follower trusts rank 0's end (still bounded by the context) ...
+    assert owner.ahead_end() is None and owner.ahead_shape(8192) is narrow
+    with pytest.raises(ValueError, match="past every captured index class"):
+        owner.ahead_shape(16_385)
+    # ... and rank 0, which located them, refuses a class the rows could pass.
+    owner.locate({0: 8185})
+    assert owner.ahead_end() == 8193
+    with pytest.raises(ValueError, match="furthest rows"):
+        owner.ahead_shape(8192)
+    events.clear()
+    output = owner.verify_ahead(2, (30,), (0,), (99,), 8193)
+    # The wider class replays the frame the narrower shape's ``accept`` staged.
+    assert owner.pending_shape is wide and output.compact is wide.compact
+    assert wide._staged.tolist() == narrow._staged.tolist() and wide._staged[:5, 0].tolist() == [2, 8186, 0, 1, 0]
+    assert wide.step.positions.tolist() == [8186, 8187, 8188, 8189]
+    assert events[0] == ("commit", [0], [1]) and [e[1] for e in events if e[0] == "begin"] == [16_384]
+
+
+def test_verify_capture_allowance_counts_every_width_at_every_verify_class():
+    from tensorfold.families.deepseek_v4.cuda.engine import draft_graph_bytes
+
+    table = ((1, 5), (2, 3), (3, 3), (4, 3), (5, 2))
+    assert draft_graph_bytes(table, 8192) == (5 * 32 + 16 * 9 + 264) << 20       # one class: 568 MiB
+    assert draft_graph_bytes(table, 32_768) == draft_graph_bytes(table, 8192)    # the 32K class is the context
+    assert draft_graph_bytes(table, 1 << 20) == (5 * 32 + 5 * 24 + 16 * 9 + 264) << 20   # 32K and 1M: 688 MiB
+    assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 1 << 20)
+    assert draft_graph_bytes(((1, 3),), 1 << 20) == (32 + 24 + 4 * 9 + 264) << 20        # one width, two classes
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
@@ -1185,7 +1289,7 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
                               run=lambda entries, b=b: ran.append((b, len(entries))) or "output",
                               commit_checked=lambda slots, counts: committed.append(counts[:2].tolist()))
               for b, d in DRAFT_SHAPES]
-    owner = FixedVerifyOwner(shapes[-1], narrower=tuple(shapes[:-1]))
+    owner = FixedVerifyOwner(*shapes)
     assert owner.bucket == 5 and owner.depth == max(DRAFT_DEPTHS) == 5
     assert [owner.depth_for(width) for width in range(1, 6)] == list(DRAFT_DEPTHS)
     entries = (VerifyEntry(0, 10, 1), VerifyEntry(1, 20, 2))
@@ -1195,7 +1299,7 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
     owner.commit_batch(0, ((0, 5), (1, 1)))
     assert committed == [[5, 1]] and owner.pending is None
     with pytest.raises(ValueError, match="consecutive widths"):
-        FixedVerifyOwner(shapes[-1], narrower=(shapes[0], shapes[2]))
+        FixedVerifyOwner(shapes[0], shapes[2])
 
 
 @pytest.mark.parametrize(("depth", "context", "at", "admitted"), [
@@ -1682,6 +1786,7 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
             owner.pending, owner.next_sequence = (seq, (0,)), seq + 1
             return block(ids[1])
         if op == OP_DRAFT_VERIFY_AHEAD:     # the device keeps the anchor and two drafts, within the room
+            assert d == device["at"] + 2 * 4     # the class covers a whole committed block, then a verified one
             kept = min(3, ids[0])
             owner.pending, owner.next_sequence = (seq, (0,)), seq + 1
             return block(device["at"] + kept, (torch.tensor([kept]), None))
@@ -1689,7 +1794,8 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
         owner.pending = None
 
     owner = SimpleNamespace(head=_RING_HEAD, next_sequence=0, depth=3, bucket=1, depth_for=lambda _count: 3,
-                            pending=None, settle_rooms=None, locate=lambda positions: located.append(positions))
+                            pending=None, settle_rooms=None, locate=lambda positions: located.append(positions),
+                            ahead_end=lambda: device["at"] + 2 * 4)
     located = []
     decoder.e = SimpleNamespace(_draft_verify=owner, context=64, part=None, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})), announce=announce)

@@ -8,11 +8,12 @@ Exactness (bitwise, ``torch.equal``):
   * band.add_halves == a.float() + b.float();
   * batch invariance of the patch-89 band: rms_norm / fp32_projection (gate, mHC) / hc_transition over M
     rows == the same rows computed one at a time (M 7..64);
-This probe samples RMS through M64, the gate row projection through M12 and the HC row transition through M16.
+This probe samples RMS and the gate projection (== the former row grid's bits per row) through M64 and the HC row
+transition through M16.
 Numerics: max relative error vs FP64 of the band kernels and of the former M > 6 paths (torch norm, F.linear FP32,
 windowed per-token HC transition).
-Timings: us per call inside a CUDA graph of 40 calls (distinct weights per call for the gate), M 1..32: former vs
-band paths.
+Timings: us per call inside a CUDA graph of 40 calls (distinct weights per call for the gate), M 1..64: former vs
+band paths (gate: the former <= 12-row grid and the former FP32 GEMM vs the weight-once gate projection).
 """
 
 import json
@@ -21,7 +22,7 @@ import sys
 import torch
 
 from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc_fused, norm, router
-from tensorfold.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
+from tensorfold.families.deepseek_v4.cuda.kernels.mhc import _row_projection, fp32_projection
 from tensorfold.families.deepseek_v4.cuda.kernels.mhc_fused import hc_transition
 
 dev = torch.device("cuda")
@@ -50,6 +51,15 @@ def graph_us(fn, reps=40, iters=20):
     b.record()
     torch.cuda.synchronize()
     return a.elapsed_time(b) * 1e3 / (iters * reps)
+
+
+def row_grid(x, w):
+    """The former gate path for M <= 12: one program per (row, expert)."""
+    out = torch.empty(x.shape[0], w.shape[0], dtype=torch.float32, device=x.device)
+    _row_projection[(x.shape[0], w.shape[0])](x, w.view(torch.int16), out, K=x.shape[1], N=w.shape[0],
+                                              NORMALIZE=False, EPS=1e-20, BLOCK=1024, BF16_BITS=True,
+                                              enable_fp_fusion=False)
+    return out
 
 
 def rel(x, ref):
@@ -95,10 +105,12 @@ for width in (128, 512, 1280, 5120):
 gate = (torch.randn(E, H, device=dev) * 0.02).bfloat16()
 fn = torch.randn(24, 4 * H, device=dev) * 0.01
 good_g = good_h = True
-for m in (7, 8, 12):
+for m in (7, 8, 12, 16, 24, 32, 64):
     x = torch.randn(m, H, device=dev).half()
     y = fp32_projection(x, gate)
+    good_g &= torch.equal(y, row_grid(x, gate))
     good_g &= all(torch.equal(y[i:i + 1], fp32_projection(x[i:i + 1], gate)) for i in range(m))
+for m in (7, 8, 12):
     r = torch.randn(m, 4 * H, device=dev)
     z = fp32_projection(r, fn, normalized=True)
     good_h &= m > 6 or all(torch.equal(z[i:i + 1], fp32_projection(r[i:i + 1], fn, normalized=True)) for i in range(m))
@@ -161,7 +173,9 @@ for m in (1, 2, 4, 6, 7, 8, 12, 16, 24, 32, 48, 64):
     x = torch.randn(m, H, device=dev).half()
     row = {}
     row["gate_former_sgemm"] = graph_us(lambda i: torch.nn.functional.linear(x.float(), gates[i].float()))
-    row["gate_row_projection"] = graph_us(lambda i: fp32_projection(x, gates[i]))
+    if m <= 24:
+        row["gate_former_row_grid"] = graph_us(lambda i: row_grid(x, gates[i]))
+    row["gate_projection"] = graph_us(lambda i: fp32_projection(x, gates[i]))
     logits = torch.randn(m, E, device=dev)
     row["route_former"] = graph_us(lambda i: old_route(logits, bias, 192, 192))
     row["route_local"] = graph_us(lambda i: band.route_local(logits, bias, 6, 1.5, 192, 192))

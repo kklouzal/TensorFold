@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
-from .graphs import shape_keys
+from .graphs import buckets, index_classes, smallest_class
 from .round_sampling import compact_packet
 from .target import BLOCK, DRAFT_TAP_LAYERS, Step
 
@@ -44,7 +44,8 @@ class VerifyOutput(NamedTuple):
 
 
 class SpecShape:
-    """One (bucket, depth, index context) for identical rank-ordered calls.
+    """One (bucket, depth, index context) for identical rank-ordered calls. The index context is one of the
+    decode indexer's classes (``graphs.index_classes``) and bounds every verified row's end (position + rows).
 
     The caller owns pending blocks across all shapes. Supply a pending commit
     exactly once for a still-owned previous block, only after rank 0 read every
@@ -69,7 +70,7 @@ class SpecShape:
                  use_prepared_embedding: bool = False):
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
-                or (bucket, index_context) not in shape_keys(engine.streams, engine.context)
+                or bucket not in buckets(engine.streams) or index_context not in index_classes(engine.context)
                 or not 0 <= depth <= DRAFT_BLOCK):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
         rows = depth + 1
@@ -312,23 +313,38 @@ class FixedVerifyOwner:
     device's counts, which rank 0 checks against its own decision), or settled
     by ``commit_device`` under rank 0's rooms. A failed CUDA submission poisons
     the cohort.
+
+    Every vector width is prepared at each of the same index classes (``graphs.VERIFY_INDEX_CLASSES`` below the
+    context, then the context), and a frame replays its width's smallest class covering every row it verifies (``graphs.smallest_class``). A
+    run-ahead frame's rows are staged on the device, so its class covers the furthest rows its lanes can reach
+    (``ahead_end``), which rank 0 computes from the located positions and the frame carries to every rank.
     """
 
-    def __init__(self, shape: SpecShape, *, narrower: tuple[SpecShape, ...] = ()):
-        self.shape = shape
-        self.shapes = (*narrower, shape)
-        if any(not s.depth for s in self.shapes):
+    def __init__(self, *shapes: SpecShape):
+        if not shapes:
+            raise ValueError("fixed DSpark verification needs a verify shape")
+        if any(not s.depth for s in shapes):
             raise ValueError("fixed DSpark verification needs a positive depth")
-        # Each vector width has its own depth (the stream-count schedule); widths are consecutive from one.
-        if narrower and (tuple(s.bucket for s in self.shapes) != tuple(range(1, shape.bucket + 1))
-                         or any(s.spec is not shape.spec or s.head is not shape.head
-                                or s.index_context != shape.index_context for s in narrower)):
-            raise ValueError("DSpark catalogue requires consecutive widths and shared device state")
-        self.bucket, self.head = shape.bucket, shape.head
-        self.depth = max(s.depth for s in self.shapes)        # the deepest vector: draft room and context checks
+        self._by_key = {(s.bucket, s.index_context): s for s in shapes}
+        self._widths = sorted({s.bucket for s in shapes})
+        self.classes = sorted({s.index_context for s in shapes})
+        widest = self._by_key.get((self._widths[-1], self.classes[-1]))
+        # Each vector width has its own depth (the stream-count schedule) at every index class; widths are
+        # consecutive from one, or one width serves every count up to it. Distinct keys, as many as widths x
+        # classes, are exactly every (width, class) pair.
+        if (len(self._by_key) != len(shapes) or len(shapes) != len(self._widths) * len(self.classes)
+                or len(self._widths) > 1 and self._widths != list(range(1, len(self._widths) + 1))
+                or any(s.spec is not widest.spec or s.head is not widest.head
+                       or s.depth != self._by_key[(s.bucket, self.classes[-1])].depth for s in shapes)):
+            raise ValueError("DSpark catalogue requires consecutive widths at every index class and shared device "
+                             "state")
+        self.shape = widest
+        self.shapes = tuple(sorted(shapes, key=lambda s: (s.bucket, s.index_context)))
+        self.bucket, self.head = widest.bucket, widest.head
+        self.depth = max(s.depth for s in shapes)             # the deepest vector: draft room and context checks
         self.next_sequence = 0
         self.pending: tuple[int, tuple[int, ...]] | None = None
-        self._pending_rows = 0
+        self.pending_shape: SpecShape | None = None           # the shape that verified ``pending`` (staged, outputs)
         self._pending_positions: dict[int, int] | None = {}   # None: staged on the device (a run-ahead vector)
         self._pending_output: VerifyOutput | None = None
         self.draws: tuple[int, tuple[int, ...]] = (0, ())     # the pending vector's keyed lanes (mask, words)
@@ -339,19 +355,24 @@ class FixedVerifyOwner:
         self.settle_rooms: tuple[int, tuple[int, ...], tuple[int, ...]] | None = None
         # rank 0: (sequence, counts) a ``commit_device`` committed
         self.device_settled: tuple[int, tuple[int, ...]] | None = None
-        self._host_slots = np.full(shape.bucket, shape.scratch, dtype=np.int32)
-        self._host_counts = np.full(shape.bucket, -1, dtype=np.int64)
-        self._slots = torch.from_numpy(self._host_slots).to(shape.target.device, copy=True)
-        self._counts = torch.from_numpy(self._host_counts).to(shape.target.device, copy=True)
+        self._host_slots = np.full(widest.bucket, widest.scratch, dtype=np.int32)
+        self._host_counts = np.full(widest.bucket, -1, dtype=np.int64)
+        self._slots = torch.from_numpy(self._host_slots).to(widest.target.device, copy=True)
+        self._counts = torch.from_numpy(self._host_counts).to(widest.target.device, copy=True)
         # Warm the separately aligned serving ABI with no live destination.
-        shape.spec.commit(self._slots, self._counts)
+        widest.spec.commit(self._slots, self._counts)
 
-    def _shape_for(self, count: int) -> SpecShape:
-        return self.shapes[count - 1] if len(self.shapes) > 1 else self.shape
+    def _width(self, count: int) -> int:
+        return count if len(self._widths) > 1 else self._widths[0]
+
+    def _shape(self, count: int, end: int) -> SpecShape:
+        """The shape of a ``count``-stream vector whose rows end at most at ``end`` (position + rows): its width's
+        smallest index class covering them; refuses rows past every class."""
+        return self._by_key[(self._width(count), smallest_class(self.classes, end))]
 
     def depth_for(self, count: int) -> int:
         """Drafts per stream in a vector of ``count`` streams."""
-        return self._shape_for(count).depth
+        return self._by_key[(self._width(count), self.classes[-1])].depth
 
     def release_graphs(self) -> None:
         """Release drained captures while retaining per-slot draft context."""
@@ -362,12 +383,14 @@ class FixedVerifyOwner:
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
-        self.capture_bytes = [0] * len(self.shapes)    # device memory each shape's capture took, in width order
+        self.capture_bytes = [0] * len(self.shapes)    # device memory each shape's capture took, in ``shapes`` order
         # One verify frame runs at a time on one stream, and every frame's state that outlives it (inputs, staged
         # commits, compact packet, drafts and logits) is in buffers allocated outside capture. Their captures share
-        # one pool, so the widths replay in any order over temporaries sized by the largest; widest first.
+        # one pool, so the shapes replay in any order over temporaries sized by the largest: the widest frame at
+        # the widest index class first.
         pool = torch.cuda.graph_pool_handle()
-        for i in sorted(range(len(self.shapes)), key=lambda i: self.shapes[i].rows * self.shapes[i].bucket, reverse=True):
+        for i in sorted(range(len(self.shapes)), reverse=True,
+                        key=lambda i: (self.shapes[i].rows * self.shapes[i].bucket, self.shapes[i].index_context)):
             shape = self.shapes[i]
             torch.cuda.synchronize()
             before = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
@@ -382,7 +405,7 @@ class FixedVerifyOwner:
         A run-ahead vector's positions were staged on the device: rank 0 checked they lead to these entries."""
         known = self._pending_positions
         return {slot: VerifyCommit(known[slot] if known is not None else positions[slot] - count,
-                                   self._pending_rows, count) for slot, count in decisions}
+                                   self.pending_shape.rows, count) for slot, count in decisions}
 
     def locate(self, positions: dict[int, int]) -> None:
         """Rank 0: the pending run-ahead vector's positions, by slot, once its predecessor's tokens are decided."""
@@ -403,10 +426,28 @@ class FixedVerifyOwner:
         keeps them: the same lanes draw again)."""
         self.draws, self._sampled = draws, sampled
 
+    def ahead_end(self) -> int | None:
+        """The furthest row end (position + rows) the pending vector's run-ahead successor can verify: each lane
+        commits at most its block's rows, then verifies a block as long. None on a rank that does not hold the
+        pending positions (a run-ahead vector's until ``locate``, which only rank 0 calls)."""
+        known = self._pending_positions
+        if self.pending is None or known is None:
+            return None
+        return max(known.values()) + 2 * self.pending_shape.rows
+
+    def ahead_shape(self, end) -> SpecShape:
+        """The run-ahead successor's shape for rank 0's ``ahead_end`` (``end``, carried by the frame). A rank that
+        holds the pending positions refuses any other value: rank 0 checks it before sending the frame, so no
+        rank replays a class the lanes' rows could pass."""
+        known = self.ahead_end()
+        if self.pending is None or type(end) is not int or end <= 0 or known is not None and end != known:
+            raise ValueError("a DSpark run-ahead verify must cover its lanes' furthest rows")
+        return self._shape(len(self.pending[1]), end)
+
     def _accept(self, rooms, stops, eos):
         count = len(self.pending[1])
-        shape = self._shape_for(count)
-        if shape.rows != self._pending_rows or len(rooms) != count or len(stops) != count:
+        shape = self.pending_shape
+        if len(rooms) != count or len(stops) != count:
             raise ValueError("a DSpark device decision must cover the pending vector's lanes")
         device = shape.target.device
         lanes = [i for i in range(count) if self.draws[0] >> i & 1]
@@ -418,13 +459,15 @@ class FixedVerifyOwner:
         return shape, shape.accept(self._pending_output, self._sampled if lanes else None, values[2 * n:2 * n + k],
                                    values[:n], values[n:2 * n].bool(), values[2 * n + k:], count)
 
-    def verify_ahead(self, sequence: int, rooms, stops, eos, *, snapshot: bool = False) -> VerifyOutput:
+    def verify_ahead(self, sequence: int, rooms, stops, eos, end: int, *, snapshot: bool = False) -> VerifyOutput:
         """Every rank: decide the pending vector on the device (``SpecShape.accept``), then verify the same lanes'
-        next blocks; that run's first kernels commit the decided counts. ``snapshot`` (rank 0): copy the counts to
-        pinned host memory before the run reuses the outputs, behind one event (``VerifyOutput.accepted``)."""
+        next blocks at the index class covering ``end`` (``ahead_shape``); that run's first kernels commit the
+        decided counts. ``snapshot`` (rank 0): copy the counts to pinned host memory before the run reuses the
+        outputs, behind one event (``VerifyOutput.accepted``)."""
         if self.pending is None or self.decided is not None or type(sequence) is not int \
                 or sequence != self.next_sequence:
             raise ValueError("a DSpark run-ahead verify needs the undecided pending vector and the next sequence")
+        successor = self.ahead_shape(end)
         shape, counts = self._accept(rooms, stops, eos)
         accepted = None
         if snapshot:
@@ -433,8 +476,13 @@ class FixedVerifyOwner:
             if event is not None:
                 event.record()
             accepted = host, event
-        output = shape.replay()
+        if successor is not shape:
+            # The same width at another class: it replays the frame ``accept`` staged (anchors, positions, slots,
+            # commits and keyed noise), stream-ordered after it.
+            successor._staged.copy_(shape._staged)
+        output = successor.replay()
         self.pending = sequence, self.pending[1]
+        self.pending_shape = successor
         self._pending_positions = None
         self._pending_output = output
         self.settle_rooms = self.device_settled = None
@@ -461,19 +509,19 @@ class FixedVerifyOwner:
         every pending slot exactly once; the other entries carry none."""
         count = len(entries)
         if (type(sequence) is not int or sequence != self.next_sequence or not 1 <= count <= self.bucket
-                or any(type(entry) is not VerifyEntry for entry in entries)):
+                or any(type(entry) is not VerifyEntry or type(entry.position) is not int for entry in entries)):
             raise ValueError("invalid fixed DSpark verify sequence or owner count")
         carried = [entry.slot for entry in entries if entry.pending is not None]
         known = self._pending_positions
         if sorted(carried) != sorted(self.pending[1] if self.pending is not None else ()) or any(
-                entry.pending.rows != self._pending_rows
+                entry.pending.rows != self.pending_shape.rows
                 or known is not None and entry.pending.position != known[entry.slot]
                 for entry in entries if entry.pending is not None):
             raise ValueError("a DSpark verify must carry exactly its pending vector's commits")
-        shape = self._shape_for(count)
+        shape = self._shape(count, max(entry.position for entry in entries) + self.depth_for(count) + 1)
         output = shape.run(entries)
         self.pending = sequence, tuple(entry.slot for entry in entries)
-        self._pending_rows = shape.rows
+        self.pending_shape = shape
         self._pending_positions = {entry.slot: entry.position for entry in entries}
         self._pending_output = output
         self.decided = self.settle_rooms = self.device_settled = None
@@ -483,7 +531,7 @@ class FixedVerifyOwner:
 
     def _check_decisions(self, sequence, decisions):
         if (self.pending is None or type(sequence) is not int or len(decisions) != len(self.pending[1])
-                or any(type(slot) is not int or type(count) is not int or not 0 <= count <= self._pending_rows
+                or any(type(slot) is not int or type(count) is not int or not 0 <= count <= self.pending_shape.rows
                        for slot, count in decisions)):
             raise ValueError("invalid fixed DSpark commit owners or consumed counts")
         if self.pending != (sequence, tuple(slot for slot, _ in decisions)):
