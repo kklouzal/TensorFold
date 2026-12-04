@@ -123,6 +123,7 @@ class SpecShape:
         spec.validate_step(target, self.step)  # even depth zero may settle a prior verify block
         self.graph = None
         self._graph_out = None
+        self._outs = None       # (drafts, logits) buffers outside the shared capture pool (``capture``)
 
     def _stage(self, entries):
         if len(entries) > self.bucket:
@@ -202,7 +203,12 @@ class SpecShape:
                                  padding=(self.scratch, self.row_indices))
         packet = torch.cat((compact_packet(logits, self.engine.rank), self._status_row()[None]))
         self.engine.comm.all_gather(packet, self.compact)
-        return VerifyOutput(self.compact, drafts, logits)
+        if self._outs is None:
+            return VerifyOutput(self.compact, drafts, logits)
+        # Captured shapes share one pool, so a frame's outputs, read after later frames run, live in its own buffers.
+        self._outs[0].copy_(drafts)
+        self._outs[1].copy_(logits)
+        return VerifyOutput(self.compact, *self._outs)
 
     def _status_row(self) -> torch.Tensor:
         """This rank's sticky target status after the commit and verify: [nonzero words, Engram, largest C2]."""
@@ -273,7 +279,9 @@ class SpecShape:
         with torch.cuda.stream(stream):
             # Warm with every slot masked to scratch (the commit skips them), so no
             # replayed kernel, the commit's restore included, compiles while live.
-            self._body()
+            warm = self._body()
+            if self._outs is None:
+                self._outs = (torch.empty_like(warm.drafts), torch.empty_like(warm.local_logits))
         torch.cuda.current_stream().wait_stream(stream)
         stream.synchronize()
         graph = torch.cuda.CUDAGraph()
@@ -354,16 +362,19 @@ class FixedVerifyOwner:
 
     def capture(self) -> None:
         stream = torch.cuda.Stream()
-        self.capture_bytes = []     # device memory each shape's capture took (diagnostic: graph memory per shape)
-        for shape in self.shapes:
-            # Serving can replay the widths in any order. Each graph owns
-            # its private temporary storage, while its inputs share owners.
+        self.capture_bytes = [0] * len(self.shapes)    # device memory each shape's capture took, in width order
+        # One verify frame runs at a time on one stream, and every frame's state that outlives it (inputs, staged
+        # commits, compact packet, drafts and logits) is in buffers allocated outside capture. Their captures share
+        # one pool, so the widths replay in any order over temporaries sized by the largest; widest first.
+        pool = torch.cuda.graph_pool_handle()
+        for i in sorted(range(len(self.shapes)), key=lambda i: self.shapes[i].rows * self.shapes[i].bucket, reverse=True):
+            shape = self.shapes[i]
             torch.cuda.synchronize()
             before = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-            shape.capture(torch.cuda.graph_pool_handle(), stream)
+            shape.capture(pool, stream)
             torch.cuda.synchronize()
             after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-            self.capture_bytes.append(before - after)
+            self.capture_bytes[i] = before - after
         torch.cuda.synchronize()
 
     def carried(self, decisions, positions) -> dict[int, VerifyCommit]:
