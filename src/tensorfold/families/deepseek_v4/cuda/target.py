@@ -359,7 +359,7 @@ class Target:
         tokens = x.shape[0]
         query = self._linear(qr, ly.idx_wq_b).view(tokens, -1, 128)
         query = rope_qdq(query, step.positions, table, fp4=True, group=32)
-        weights = self._linear(x, ly.idx_proj) * (1.0 / 64.0)
+        weights = index_shard.head_weights(x, ly.idx_proj)
         width = self.index_context // ly.ratio
         hierarchy = None
         block = self.g.candidate_block

@@ -82,3 +82,18 @@ def test_sharded_indexer(lengths, width, RATIO):
         assert torch.equal(got, ref)
     print("differing scores", int(differ.sum()), "of", int(live.sum()),
           "selection equal to reference:", bool(torch.equal(got, ref)))
+
+
+@pytest.mark.parametrize("rows", [1, 5, 16, 64])
+def test_head_weights(rows):
+    """Decode-sized indexer head weights: within FP16 rounding of the exact (x @ w.T) / 64, and every row's value
+    independent of the row count (one fixed FP32 reduction per row)."""
+    torch.manual_seed(rows)
+    x = (torch.randn(rows, 4100, device=DEVICE) * 0.5).half()
+    w = (torch.randn(4, 4100, device=DEVICE) * 0.05).half()
+    out = ish.head_weights(x, w)
+    exact = (x.double() @ w.double().t()) / 64
+    assert out.dtype == torch.float16 and out.shape == (rows, 4)
+    ulp = torch.finfo(torch.float16).eps * exact.abs().clamp_min(2 ** -14)
+    assert ((out.double() - exact).abs() <= ulp).all()
+    assert torch.equal(ish.head_weights(x[:1], w), out[:1])

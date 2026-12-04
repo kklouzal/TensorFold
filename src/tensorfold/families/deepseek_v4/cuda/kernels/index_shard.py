@@ -19,11 +19,42 @@ import torch
 
 from .attention_ops import _e2m1_bits
 from . import mu_topk
-from .triton_utils import fma_dot, jit, tl, triton
+from .triton_utils import fma_dot, jit, on_triton_device, tl, triton
 
 WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
+
+
+HEAD_WEIGHT_ROWS = 64     # decode/verify rows; prompt chunks keep cuBLAS
+
+
+@jit(do_not_specialize=["X_STRIDE"])
+def _head_weights(x, w, out, X_STRIDE, K: tl.constexpr, N: tl.constexpr, BLOCK: tl.constexpr):
+    """out[t, h] = FP16(sum_k x[t, k] w[h, k] / 64): one program per (row, head), FP32 products and sum."""
+    t, h = tl.program_id(0), tl.program_id(1)
+    index = tl.arange(0, BLOCK)
+    acc = tl.zeros((BLOCK,), tl.float32)
+    for first in range(triton.cdiv(K, BLOCK)):
+        k = first * BLOCK + index
+        a = tl.load(x + t.to(tl.int64) * X_STRIDE + k, k < K, 0).to(tl.float32)
+        acc += a * tl.load(w + h * K + k, k < K, 0).to(tl.float32)
+    tl.store(out + t * N + h, (tl.sum(acc, 0) * (1.0 / 64.0)).to(tl.float16))
+
+
+def head_weights(x, weight):
+    """The indexer's per-head weights ``(x @ weight.T) / 64`` as FP16 [rows, heads] (``weight``: this rank's FP16
+    [heads, hidden] ``idx_proj`` shard). cuBLAS runs the decode-sized product as one 32-thread block (~89 us per
+    call on V100, 8 indexer layers per step); one program per (row, head) takes a few us. Each row keeps one FP32
+    reduction order at every row count; prompt chunks keep cuBLAS (rounded to FP16, then scaled: the same up to
+    rounding order)."""
+    rows, k = x.shape
+    if not on_triton_device(x) or rows > HEAD_WEIGHT_ROWS or x.stride(1) != 1 or not weight.is_contiguous():
+        return torch.matmul(x, weight.t()) * (1.0 / 64.0)
+    out = torch.empty(rows, weight.shape[0], dtype=torch.float16, device=x.device)
+    if rows:
+        _head_weights[(rows, weight.shape[0])](x, weight, out, x.stride(0), K=k, N=weight.shape[0], BLOCK=1024)
+    return out
 
 
 @jit(do_not_specialize=["N_OUT", "TABLE_STRIDE"])
