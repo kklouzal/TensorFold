@@ -161,8 +161,9 @@ Each DSpark verify width used to capture its graph into a private memory pool. W
 pools reserved 576 MiB per GPU, and the allowance was sized at 840 MiB. Only one verify frame runs at a time, on
 one stream, so every width now captures into one shared pool, widest first. Each width copies its drafts and
 logits into buffers allocated outside capture, so a frame's outputs survive later frames. The captures now take
-256 MiB, and the allowance is sized at 568 MiB (see the depth-table setting above). The 264 MiB headroom of the
-old allowance is kept for long cold prefills.
+256 MiB, and the allowance is sized at 568 MiB
+([Experimental DSpark at native context](#experimental-dspark-at-native-context)). The 264 MiB headroom of the old
+allowance is kept for long cold prefills.
 
 Measured on eight V100s at 185 W, TP8/ETP4, RotorQuant Q4, Avifenesh drafter, bypass width 6, fill width 2, table
 `5,3,3,3,2`, against `2b77ac7e`:
