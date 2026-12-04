@@ -111,6 +111,50 @@ all 7,167 rows of the standard quality corpus (`quality_eval` with drafting enab
 perplexity 3.2078 and decode perplexity 2.2388 in both. The DSpark CUDA reference test passed on the candidate
 image (4 tests).
 
+## Agent-session regression and fix (2026-12-04)
+
+The configuration above (source `4498b251`) won every cell of the 12-cell matrix, but it slowed two concurrent
+tool-calling agent sessions at about 175K context. Per-request decode in production fell to 15-53 tok/s, from
+75-162 tok/s on `98d83106` for the same kind of reply. The matrix starts each cell's requests together from cold
+prompts, so it could not see the slowdown. Three defects combined:
+
+- **Undrafted turns.** A new turn drafted only if the slot's draft ring still held the 128 rows before its
+  uncached tail. Ordinary rounds write no ring rows, so ordinary rounds near the end of a reply left the next
+  turn's whole reply undrafted (`short_uncached_tail`, 14-23 tok/s). Such a turn now drafts from a window
+  restarted at its own tapped rows, as mid-reply resumes already did (`dspark_fallback=partial_window` in the
+  draft trace). A full-window resume that rewinds a slot whose window was restarted past its first row restarts
+  the window at that row, so the restart no longer masks valid rows.
+- **Fill width on every fill.** `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` applied while any prompt
+  filled, including the short tool-result tail that starts every agent turn. It now applies only to long fills: a
+  chunk paused across turns, or more than one chunk left.
+- **Prompt groups sized from the wrong round time.** A drafted round beside a filling prompt was timed with host
+  wall time, which included the prompt group queued ahead of its verify on the GPU. The next group was sized to
+  the decode gap less that inflated time, which cut C2 and C4 prefill by 13-20% whenever drafting ran during a
+  fill. That loss is why the fill width looked necessary. Drafted rounds now time themselves with CUDA events, as
+  ordinary rounds do.
+
+Measured on eight V100s at 185 W, TP8/ETP4, RotorQuant Q4, Avifenesh drafter, bypass width 6, depth table
+`5,3,3,3,2`, and fill width 2:
+
+| Workload | `4498b251` | Fixed | Previous `d7863471` |
+| --- | ---: | ---: | ---: |
+| 175K agent replay, per-reply tok/s, weighted / 10th percentile | 61.6 / 24.7 | 72.7 / 66.1 | 72.1 / 57.6 |
+| Undrafted replies (of 20) | 2 | 0 | 0 |
+
+The table uses the first replay harness (one visit each, sampled). With the maintained `tools/agent_replay.py`
+(three visits, sampled), the fixed build's 40K and 175K warm decode rates were 88.7 and 74.2 tok/s, against 66.7
+and 74.8 for `d7863471`. Its 10th-percentile turn rates were 68.2 and 55.9, against 52.5 and 50.5. With the
+timing fix, removing the fill width entirely cost 2.2% matrix prefill, and C2 and C4 prefill 4-8%. It also raised
+time to first token by 10% and gained no decode on replies whose output matched token for token. The fill width
+stays, limited to long fills. `/v1/stats` now reports draft admissions by outcome, the ordinary rounds of drafting
+lanes, and window restarts (below). The [agent-session replay](../benchmarking.md#agent-session-replay) is now
+required for drafting and scheduling changes.
+Final source `2b77ac7e`, against the previous production `d7863471` on the 12-cell matrix: aggregate decode
+**+7.6%** (+4.4% to +10.9%) and aggregate prefill **+1.5%** (+0.7% to +2.2%). Against `4498b251`, decode was
+unchanged (0.996) and prefill was 1.0% lower (worst cell -4.2%). The 40K and 175K replays reached 86.2 and 79.5 tok/s
+warm decode, with no undrafted replies. The 7,167 teacher-forced scores were identical (perplexity 3.2078 / 2.2388),
+and the KV pool kept 114,443 pages.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
