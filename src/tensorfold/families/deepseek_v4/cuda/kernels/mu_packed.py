@@ -27,7 +27,8 @@
 #   field, its last position) instead of positions[s1 - 1].item(): no host sync per indexer layer; same value.
 # - TensorFold additions: the RotorQuant mode (PackedLayout(rotorquant), _pk_insert ROTORQUANT, uint8 rings,
 #   _window_row_width, WINDOW_ONLY / LATENT_ROW, key/gather buffer reuse); select_positions' `hierarchy`
-#   (mu_reindex candidates, _candidate_rows) and `row_split` (attention_ops.select_rows_split). The overlay
+#   (mu_reindex candidates, _candidate_rows) and `row_split` (attention_ops.select_rows_split); attend's
+#   split-key path (attention_ops._attend_split) for calls of <= SPLIT_ATTENTION_MAX tokens. The overlay
 #   docstring below still describes its vLLM KV-manager / PP-stage layout.
 """LOCAL-PATCH 87 (ds41_mu_packed) paged FP4 latent rows.
 
@@ -75,8 +76,15 @@ Imports the vendored kv_pack and attention_ops (TensorFold package) at module lo
 
 import torch
 
-from .attention_ops import (ROW_SPLIT_MIN, _attend_fused, _e2m1_bits, _unpack_i_block, select_compressed_positions,
-                            select_rows_split)
+from .attention_ops import (
+    ROW_SPLIT_MIN,
+    _attend_fused,
+    _attend_split,
+    _e2m1_bits,
+    _unpack_i_block,
+    select_compressed_positions,
+    select_rows_split,
+)
 from .kv_pack import (
     C_DIM,
     C_GROUP,
@@ -91,7 +99,7 @@ from .kv_pack import (
     unpack_rotor_row,
 )
 from .mu_topk import topk as _topk
-from .triton_utils import fma_dot, jit, tl, triton
+from .triton_utils import fma_dot, jit, on_triton_device, tl, triton
 
 LOG = "LOCAL-PATCH 87"
 # Window ring rows per slot and layer: a token at p reads p-127..p, of which
@@ -100,6 +108,8 @@ RING = 128
 WINDOW = 128
 # VLLM_LOCAL_DS41_MU_PACKED_BLOCKS at its production value (unset: "4").
 DECODE_BLOCKS = 4
+# attend: calls of at most this many tokens (decode / verify rows) take the split-key kernels.
+SPLIT_ATTENTION_MAX = 64
 
 
 class PackedLayout:
@@ -734,8 +744,10 @@ def attend(
     """Patch 87's _attend without its vLLM glue: sparse attention output [T, heads, 512] FP16.
 
     Per pass of tokens_per_pass tokens: gather_attention (window keys from `window` / the slot ring,
-    compressed keys unpacked from the token's own pages), then attention_ops._attend_fused (scale 512**-0.5,
-    attn_sink; VLLM_V41_ATTN_FUSED=1, the production default)."""
+    compressed keys unpacked from the token's own pages), then the sink softmax attention (scale 512**-0.5,
+    attn_sink). Calls of <= SPLIT_ATTENTION_MAX tokens and <= 16 heads (TP4 / TP8) on a Triton device take
+    attention_ops._attend_split (flash-decoding over key splits; FP32 accumulation in another order than cuBLAS),
+    other calls and CPU tensors attention_ops._attend_fused (VLLM_V41_ATTN_FUSED=1, the production default)."""
     result = torch.empty_like(query)
     count = topk.shape[1] if cache is not None else 0
     width = WINDOW + count
@@ -743,6 +755,7 @@ def attend(
         raise ValueError(f"{LOG}: reusable gather buffers require one RotorQuant compressed pass")
     if reuse_compressed and key_buffers is None:
         raise ValueError(f"{LOG}: compressed reuse requires initialized gather buffers")
+    split = query.shape[0] <= SPLIT_ATTENTION_MAX and query.shape[1] <= 16 and on_triton_device(query)
     for first in range(0, query.shape[0], tokens_per_pass):
         last = min(first + tokens_per_pass, query.shape[0])
         n, heads = last - first, query.shape[1]
@@ -753,6 +766,9 @@ def attend(
             block_table=block_table, layout=layout, layer=source, topk=topk, rotor_centroids=rotor_centroids,
             window_only=reuse_compressed,
         )
-        scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
-        _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)
+        if split:
+            _attend_split(query[first:last], keys, unused, 512**-0.5, sink, result[first:last])
+        else:
+            scores = torch.empty(n, heads, width, dtype=torch.float32, device=query.device)
+            _attend_fused(query[first:last], keys, unused, 512**-0.5, sink, result[first:last], scores)
     return result

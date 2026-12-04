@@ -20,7 +20,8 @@
 #   inside functions); no behavior change. Upstream insert_packed_rows is not vendored.
 # - TensorFold additions: select_compressed_positions' `hierarchy` (mu_reindex candidate policy); the patch-180
 #   row-split prefill selector select_rows_split (ROW_SPLIT_MIN, _ROW_GROUP, _ROW_TILE_BYTES, _pf_term,
-#   _pf_combine); _attend_fused's 128-column quarters (see its docstring); lint-only range(0, n) -> range(n).
+#   _pf_combine); _attend_fused's 128-column quarters (see its docstring); lint-only range(0, n) -> range(n);
+#   the split-key decode attention _attend_split (_split_attention / _split_combine, used by mu_packed.attend).
 # - _validate_cache: cache.is_cuda -> on_triton_device(cache) (identical in compiled runs; admits CPU tensors only
 #   under TRITON_INTERPRET for CPU tests).
 """FP16 paged latent caches and bounded sparse attention for local TP4."""
@@ -1071,6 +1072,145 @@ def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
         num_warps=4,
     )
     torch.bmm(probs, keys, out=output)
+
+
+@jit
+def _split_attention(
+    q,
+    keys,
+    unused,
+    part,
+    stats,
+    scratch,
+    scale,
+    Q_TOKEN,
+    Q_HEAD,
+    WIDTH: tl.constexpr,
+    HEADS: tl.constexpr,
+    HB: tl.constexpr,
+    BK: tl.constexpr,
+    TRANSPOSED: tl.constexpr,
+):
+    """Flash-decoding partials of _attend_fused: program (token, split) takes keys [split * BK, split * BK + BK)
+    (K = V) for all heads (padded to HB >= 16 rows for tl.dot), 512 columns as four 128-column quarters, FP16
+    tensor-core dots with FP32 accumulation. Stores the split's score max m and sum l (FP32, scale applied, unused
+    keys -inf) and its unnormalized FP32 P.K rows from FP16 probabilities (the bmm boundary); _split_combine applies
+    the sink.
+
+    Triton 3.2 on SM70 (MMAv1) constraints, checked against FP32 products on a V100: a tl.trans'd B operand gives
+    wrong dot results, so K^T is loaded transposed (or, TRANSPOSED, S^T = K.Q^T takes K as the A operand and Q^T
+    loaded transposed); a dot result cannot be reduced or broadcast against (see triton_utils), so the scores pass
+    through this program's FP32 scratch tile (store, CTA barrier, reload in a blocked layout). The P.K dot results
+    are only stored."""
+    token = tl.program_id(0).to(tl.int64)
+    split = tl.program_id(1)
+    SPLITS: tl.constexpr = (WIDTH + BK - 1) // BK
+    h = tl.arange(0, HB)
+    real = h < HEADS
+    c = tl.arange(0, 128)
+    j = tl.arange(0, BK)
+    k = split * BK + j
+    live = k < WIDTH
+    dead = (tl.load(unused + token * WIDTH + k, live, 1) != 0) | ~live
+    rows = keys + (token * WIDTH + k)[:, None] * 512 + c[None, :]
+    kv0 = tl.load(rows, ~dead[:, None], 0.0)
+    kv1 = tl.load(rows + 128, ~dead[:, None], 0.0)
+    kv2 = tl.load(rows + 256, ~dead[:, None], 0.0)
+    kv3 = tl.load(rows + 384, ~dead[:, None], 0.0)
+    tile = scratch + (token * SPLITS + split) * HB * BK
+    if TRANSPOSED:
+        qt = q + token * Q_TOKEN + h[None, :] * Q_HEAD + c[:, None]
+        st = tl.dot(kv0, tl.load(qt, real[None, :], 0.0))
+        st = tl.dot(kv1, tl.load(qt + 128, real[None, :], 0.0), st)
+        st = tl.dot(kv2, tl.load(qt + 256, real[None, :], 0.0), st)
+        st = tl.dot(kv3, tl.load(qt + 384, real[None, :], 0.0), st)
+        tl.store(tile + h[None, :] * BK + j[:, None], st)
+    else:
+        # Q rows are loaded before the chain: issuing them inside it ran 5-9% slower at 8-64 tokens on V100.
+        qr = q + token * Q_TOKEN + h[:, None] * Q_HEAD + c[None, :]
+        q0 = tl.load(qr, real[:, None], 0.0)
+        q1 = tl.load(qr + 128, real[:, None], 0.0)
+        q2 = tl.load(qr + 256, real[:, None], 0.0)
+        q3 = tl.load(qr + 384, real[:, None], 0.0)
+        kt = keys + (token * WIDTH + k)[None, :] * 512 + c[:, None]
+        s = tl.dot(q0, tl.load(kt, ~dead[None, :], 0.0))
+        s = tl.dot(q1, tl.load(kt + 128, ~dead[None, :], 0.0), s)
+        s = tl.dot(q2, tl.load(kt + 256, ~dead[None, :], 0.0), s)
+        s = tl.dot(q3, tl.load(kt + 384, ~dead[None, :], 0.0), s)
+        tl.store(tile + h[:, None] * BK + j[None, :], s)
+    tl.debug_barrier()
+    s = tl.load(tile + h[:, None] * BK + j[None, :])
+    s = tl.where(dead[None, :], float("-inf"), s * scale)
+    m = tl.max(s, 1)
+    prob = tl.exp(s - tl.where(m == float("-inf"), 0.0, m)[:, None])
+    l = tl.sum(prob, 1)
+    p16 = prob.to(tl.float16)
+    at = (token * SPLITS + split) * HEADS
+    tl.store(stats + at * 2 + h, m, real)
+    tl.store(stats + at * 2 + HEADS + h, l, real)
+    dst = part + (at + h[:, None]) * 512 + c[None, :]
+    tl.store(dst, tl.dot(p16, kv0), real[:, None])
+    tl.store(dst + 128, tl.dot(p16, kv1), real[:, None])
+    tl.store(dst + 256, tl.dot(p16, kv2), real[:, None])
+    tl.store(dst + 384, tl.dot(p16, kv3), real[:, None])
+
+
+@jit
+def _split_combine(part, stats, sink, out, O_TOKEN, O_HEAD, HEADS: tl.constexpr, SPLITS: tl.constexpr,
+                   SB: tl.constexpr):
+    """Program (token, head): the sink softmax over the splits' (m, l, P.K) partials, one FP16 rounding."""
+    token = tl.program_id(0).to(tl.int64)
+    head = tl.program_id(1)
+    s = tl.arange(0, SB)
+    inside = s < SPLITS
+    at = (token * SPLITS + s) * HEADS
+    m = tl.load(stats + at * 2 + head, inside, float("-inf"))
+    l = tl.load(stats + at * 2 + HEADS + head, inside, 0.0)
+    z = tl.load(sink + head).to(tl.float32)
+    top = tl.maximum(tl.max(m, 0), z)
+    w = tl.exp(m - top)
+    total = tl.sum(l * w, 0) + tl.exp(z - top)
+    c = tl.arange(0, 512)
+    acc = tl.load(part + (at + head)[:, None] * 512 + c[None, :], inside[:, None], 0.0)
+    o = tl.sum(acc * w[:, None], 0) / total
+    tl.store(out + token * O_TOKEN + head * O_HEAD + c, o.to(tl.float16))
+
+
+# _split_attention launch shape: up to SPLIT_SMALL tokens per pass, 32-key splits in the transposed form (more
+# programs; 32-key S^T fits shared memory), else 64-key splits (the 64-key transposed form needs 135 KB of shared
+# memory). V100 paired A/B (6 alternating rounds, CUDA-graph timing as ds41_decode_attention_bench, 2026-12-04):
+# 32 vs 64 keys 12.6 vs 13.7 us at T = 4, 17.9 vs 14.8 at T = 6; transposed vs not, 32 keys, 0.4-0.5 us faster at
+# T = 1..4.
+SPLIT_SMALL = 4
+
+
+def _attend_split(q, keys, unused, scale, attn_sink, output):
+    """_attend_fused's result for decode / verify passes from two Triton launches (no scores buffer).
+
+    Workspace: FP32 partials [n, splits, heads, 512] + scores tile [n, splits, 16, BK] (5.2 + 1.3 MB at n = 32,
+    640 keys, 8 heads), allocated per call like _attend_fused's scores / probabilities."""
+    n, heads, dim = q.shape
+    width = keys.shape[1]
+    if (dim != 512 or not 1 <= heads <= 16 or keys.shape != (n, width, 512) or unused.shape != (n, width)
+            or not keys.is_contiguous() or not unused.is_contiguous() or output.shape != q.shape
+            or q.stride(2) != 1 or output.stride(2) != 1 or attn_sink.shape != (heads,)
+            or q.dtype != torch.float16 or keys.dtype != torch.float16 or output.dtype != torch.float16):
+        raise ValueError("V4.1 split attention shapes, strides or dtypes")
+    transposed = n <= SPLIT_SMALL
+    bk = 32 if transposed else 64
+    splits = triton.cdiv(width, bk)
+    part = torch.empty(n, splits, heads, 512, dtype=torch.float32, device=q.device)
+    stats = torch.empty(n, splits, 2, heads, dtype=torch.float32, device=q.device)
+    scratch = torch.empty(n, splits, 16, bk, dtype=torch.float32, device=q.device)
+    if n:
+        _split_attention[(n, splits)](
+            q, keys, unused, part, stats, scratch, scale, q.stride(0), q.stride(1), WIDTH=width, HEADS=heads,
+            HB=16, BK=bk, TRANSPOSED=transposed, num_warps=4,
+        )
+        _split_combine[(n, heads)](
+            part, stats, attn_sink, output, output.stride(0), output.stride(1), HEADS=heads, SPLITS=splits,
+            SB=triton.next_power_of_2(splits), num_warps=4,
+        )
 
 
 def attend_paged_latents(
