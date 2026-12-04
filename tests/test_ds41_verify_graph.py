@@ -95,7 +95,7 @@ def owners(device):
 
         def commit(self, slots, counts):
             # A capture records the real commit kernels; reading device values there would synchronize the capture.
-            if not torch.cuda.is_current_stream_capturing():
+            if slots.device.type != "cuda" or not torch.cuda.is_current_stream_capturing():
                 events.append(("commit", slots.tolist(), counts.tolist()))
 
     spec = Spec()
