@@ -49,7 +49,7 @@ from . import dspark_stage0 as stage0
 from . import dspark_weights as dw
 
 RING = dw.RING
-WINDOW = 128
+WINDOW = stage0.WINDOW
 EPS = 1e-20
 
 
@@ -114,20 +114,21 @@ class DSparkHead:
     # over every row of the batch at once: each program reduces one row with fixed boundaries, so a row's bits are
     # those of a one-request (5-row) launch, with one launch for all B requests.
     @staticmethod
-    def _norm1(x, weight):
+    def _norm1(x, weight, dtype=None):
+        """FP16 rows: the upstream row kernel; other inputs: the FP32 torch arithmetic (``stage0.rms_norm``), in
+        ``dtype`` (default x.dtype)."""
         from .kernels.norm import _short_rms
         from .kernels.triton_utils import triton
-        if (x.dtype == torch.float16 and x.ndim == 2 and x.shape[0] >= 1 and x.shape[1] in (128, 512, 1280, 5120)
-                and x.is_contiguous() and x.is_cuda):
+        if (x.dtype == torch.float16 and dtype in (None, torch.float16) and x.ndim == 2 and x.shape[0] >= 1
+                and x.shape[1] in (128, 512, 1280, 5120) and x.is_contiguous() and x.is_cuda):
             out = torch.empty_like(x)
             _short_rms[(x.shape[0],)](x, weight, out, H=x.shape[1], EPS=EPS, BLOCK=triton.next_power_of_2(x.shape[1]),
                                       num_warps=4, enable_fp_fusion=False)
             return out
-        values = x.float()
-        return (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + EPS) * weight).to(x.dtype)
+        return stage0.rms_norm(x, weight, dtype)
 
-    def _norm(self, x, weight):
-        return self._norm1(x.contiguous(), weight)
+    def _norm(self, x, weight, dtype=None):
+        return self._norm1(x.contiguous(), weight, dtype)
 
     @staticmethod
     def _projection(x, weight, normalized=False, eps=1e-20):
@@ -254,10 +255,8 @@ class DSparkHead:
     # ------------------------------------------------------------------ one stage
     def _requestwise_attention(self, s, inputs, positions, slots, anchor_pos):
         """inputs FP16 [B, 5, H] -> FP16 [B*5, H] (stage 0's FP32 arithmetic, batched over the requests)."""
-        at, live = self._window(slots, anchor_pos)
-        windows = self.ring[slots[:, None], s.index, at % RING]
-        partial = stage0.attention_partials(s, inputs, positions.view(-1, dw.BLOCK), windows,
-                                            live, self.stage0_frequencies)
+        partial = stage0.attention_partials(s, inputs, positions.view(-1, dw.BLOCK), self.ring[:, s.index], slots,
+                                            anchor_pos, self.window_start, self.stage0_frequencies)
         return self.comm.sum(partial.view(-1, partial.shape[-1]), torch.float16)
 
     def _attention(self, s, x, positions, slots, anchor_pos):
@@ -294,15 +293,13 @@ class DSparkHead:
     def _moe(self, s, x, used=None):
         """``used``: optional bool [rows]; routed experts skip the other rows (their routed output is zero)."""
         from tensorfold.cuda.sm70 import mxfp4_ds41 as mx
+
         from .kernels.activations import swiglu
         from .kernels.router import route_topk
+        from .kernels.triton_utils import on_triton_device
         logits = self._projection(x.contiguous(), s.gate)
         probs, ids = route_topk(logits, s.gate_bias, dw.TOP_K, 1.5)
-        local = ids - self.first
-        mine = (local >= 0) & (local < self.local)
-        if used is not None:
-            mine &= used[:, None]
-        local = torch.where(mine, local, torch.full_like(local, -1)).to(torch.int32).contiguous()
+        local = self._local_routes(ids, used)
         if s.index == 0 and self.w.layout.world == 8:
             partials = torch.empty((dw.TOP_K + 1, x.shape[0], s.exp_down.shape[1]), dtype=torch.float32,
                                    device=x.device)
@@ -314,7 +311,22 @@ class DSparkHead:
         routed = mx.experts(x.contiguous(), local, probs.contiguous(), s.exp_gate, s.exp_gate_scale, s.exp_up,
                             s.exp_up_scale, s.exp_down, s.exp_down_scale)
         shared = self._linear(swiglu(self._linear(x, s.sh_gate), self._linear(x, s.sh_up)), s.sh_down)
+        if on_triton_device(routed):
+            from .kernels.band import add_halves
+            return self.comm.sum(add_halves(routed, shared))
         return self.comm.sum(routed.float() + shared.float())
+
+    def _local_routes(self, ids, used):
+        """int64 global ids [rows, K] -> int32 ids local to this rank, -1 for other ranks' experts and unused rows."""
+        from .kernels.triton_utils import on_triton_device
+        if on_triton_device(ids):
+            from .dspark_stage0_kernels import local_routes
+            return local_routes(ids.contiguous(), self.first, self.local, used)
+        local = ids - self.first
+        mine = (local >= 0) & (local < self.local)
+        if used is not None:
+            mine &= used[:, None]
+        return torch.where(mine, local, torch.full_like(local, -1)).to(torch.int32).contiguous()
 
     def _first_stage(self, s, hidden, positions, previous_pre, slots, anchor_pos):
         hc = s.hc
@@ -385,7 +397,7 @@ class DSparkHead:
 
     def head_input(self, h):
         """fp16(norm(h)): the target head's input (upstream compute_logits)."""
-        return self._norm(h, self.w.norm).half()
+        return self._norm(h, self.w.norm, torch.float16)
 
     def _sharded(self):
         from .dspark_markov import ShardedMarkov

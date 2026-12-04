@@ -1,14 +1,17 @@
 """One-GPU timing of the K4 pieces at decode shapes (CUDA graph replays): per rank, the head-sharded scores
 (index_scores, 4 heads, FP32 out) + FP16 rounding + index_topk vs the position-sharded scores (_shard_scores rank 0)
-+ select_gathered (position-order copy + mu_topk). Collectives are not included (the FP32 [rows, width] all-reduce vs the FP16 [rows, width / 8]
++ select_gathered (mu_topk reading the rank-major shards in place). Collectives are not included (the FP32 [rows, width] all-reduce vs the FP16 [rows, width / 8]
 all-gather + the query gather): see the 8-GPU A/B."""
 import sys
+
 import torch
+
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from test_ds41_index_shard import build, BLOCK  # noqa: E402
-from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish, mu_packed as pk
+from test_ds41_index_shard import build  # noqa: E402
+
+from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
+from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
 from tensorfold.families.deepseek_v4.cuda.kernels.mu_topk import topk as index_topk
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import triton
 
 
 def graph_us(fn, reps=8, iters=10):
@@ -41,13 +44,9 @@ for rows, length, width, RATIO in ((1, 16384, 16384, 2), (32, 16384, 16384, 2), 
         index_topk(sel, part.half(), pos, valid, RATIO, 512)
 
     shards = torch.empty(8, rows, width // 8, dtype=torch.float16, device="cuda")
-    blocks = width // 8 // ish.BN
 
     def new():
-        ish._shard_scores[(rows, triton.cdiv(blocks, 4))](
-            q, w, cache, table, pos, valid, req, shards[0], width // 8, table.stride(0), 0, PAGE=layout.page_bytes,
-            BLOCK_SIZE=BLOCK, RATIO=RATIO, OFFSET=layout.regions[0][3], H=32, BN_=ish.BN, BLOCKS=4, WORLD_=8,
-            num_warps=8)
+        ish.shard_scores(q, w, cache, table, pos, valid, req, shards[0], layout=layout, source=0, rank=0)
         ish.select_gathered(shards, pos, valid, RATIO, out=sel)
     print(f"rows {rows} length {length} width {width}: head-sharded scores+topk {graph_us(old):.1f} us, "
           f"position-sharded {graph_us(new):.1f} us", flush=True)

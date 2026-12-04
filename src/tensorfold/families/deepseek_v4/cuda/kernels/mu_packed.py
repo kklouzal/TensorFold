@@ -704,7 +704,8 @@ def _candidate_rows(picked, q, w, positions, valid, token_req, cache, block_tabl
     """Decode rows of a candidate-pool consumer layer: the rank-local head scores of the pool's slots only
     (``mu_reindex.candidate_scores``, ``index_scores``' arithmetic and output type), the same TP sum, dead slots
     -inf, then ``select_ranked``'s compact ranker: the compact scores ``select_ranked`` forms from the full row."""
-    from .mu_reindex import candidate_lengths, candidate_scores, compact_to_positions
+    from .index_topk import candidate_topk
+    from .mu_reindex import candidate_scores
 
     tokens, blocks = candidates.shape
     capacity = blocks * block
@@ -717,9 +718,7 @@ def _candidate_rows(picked, q, w, positions, valid, token_req, cache, block_tabl
     blk = candidates.to(torch.int64).gather(1, (slot // block).expand(tokens, -1))
     live = (blk >= 0) & (blk * block + slot % block < lengths[:, None])
     compact = compact.masked_fill(~live, float("-inf"))
-    choice = torch.empty_like(picked)
-    _topk(choice, compact.contiguous(), candidate_lengths(candidates, lengths, block) - 1, valid, 1, picked.shape[1])
-    picked.copy_(compact_to_positions(choice, candidates, block))
+    candidate_topk(picked, compact.contiguous(), positions, valid, ratio, width, candidates, block)
 
 
 def gather_buffers(tokens, width, device):

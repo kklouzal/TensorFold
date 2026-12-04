@@ -411,7 +411,10 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
     first = lay.experts.start
     for i in range(STAGES):
         p = f"mtp.{i}."
-        keep_widened = keep_requestwise_fp32 and i < 2
+        # TP8 runs every stage's attention requestwise in FP32 (dspark_head._attention), so every stage keeps its
+        # attention banks widened (stage 2 was widened per call: ~0.17 ms of a drafted round for ~40 MiB). wkv
+        # stays FP16: the draft-context insert reads it as FP16 (a second FP32 copy would buy ~0.05 ms for ~31 MiB).
+        keep_widened = keep_requestwise_fp32
         hc = {f"{b}_{part}": put(fp32(p + f"hc_{b}_{part}")) for b in ("attn", "ffn") for part in ("fn", "scale", "base")}
         heads = lay.rows(HEADS)
         wq_b = dense(p + "attn.wq_b", rows=slice(heads.start * HEAD_DIM, heads.stop * HEAD_DIM),

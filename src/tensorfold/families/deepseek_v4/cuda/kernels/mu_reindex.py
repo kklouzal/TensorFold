@@ -20,7 +20,11 @@
 # - The overlay's private copy of attention_ops._e2m1_bits (identical body) is imported instead.
 # - Lint-only source edits: range(0, n) -> range(n) for the 0/1-trip loops (identical Triton loop).
 # - Triton 3.2: no rewrite was needed.
-# - TensorFold additions: select_ranked, _reachable_block_scores, _compact_live_scores.
+# - TensorFold additions: select_ranked, _reachable_block_scores, _compact_live_scores, query_heads.
+# - TensorFold (2026-12-04): _rx_scores reads each head's query / weight through strides (query_heads: the
+#   all-gathered per-rank head groups in place) and optionally stores -inf at uncovered slots (FILL); the pool
+#   consumers outside select() rank with index_topk.candidate_topk (candidate_lengths, the top-k and
+#   compact_to_positions in one launch); select() keeps the overlay's helpers.
 """LOCAL-PATCH 170 (ds41_mu_reindex) hierarchical sparse indexer (Full / Reindex / Reuse).
 
 Upstream reference: deepseek-ai/DeepSeek-V4.1-Flash-1017 inference/model.py
@@ -67,7 +71,7 @@ import torch
 from . import attention_ops as ops
 from . import mu_packed as pk
 from .attention_ops import _e2m1_bits
-from .index_topk import index_topk
+from .index_topk import _score_at, candidate_topk, index_topk, score_rows
 from .mu_topk import topk as _seg_topk
 from .triton_utils import fma_dot, jit, tl, triton
 
@@ -101,7 +105,7 @@ def role(layer, source):
 
 
 # ------------------------------------------------------------------ kernels
-@jit(do_not_specialize=["N_OUT", "TABLE_STRIDE", "CAND_STRIDE"])
+@jit(do_not_specialize=["N_OUT", "TABLE_STRIDE", "CAND_STRIDE", "Q_ROW", "Q_GROUP", "W_ROW", "W_GROUP"])
 def _rx_scores(
     q,
     w,
@@ -115,39 +119,48 @@ def _rx_scores(
     N_OUT,
     TABLE_STRIDE,
     CAND_STRIDE,
+    Q_ROW,
+    Q_GROUP,
+    W_ROW,
+    W_GROUP,
     PAGE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
     RATIO: tl.constexpr,
     OFFSET: tl.constexpr,
     H: tl.constexpr,
     HB: tl.constexpr,
+    HR: tl.constexpr,
     BN: tl.constexpr,
     BLOCKS: tl.constexpr,
     CB: tl.constexpr,
+    FILL: tl.constexpr,
 ):
     """Reindex scores of token t at its candidate slots j: position cand[t, j // CB]
     * CB + j % CB. Per key block: local_mu_packed._pk_index_scores' arithmetic
     verbatim (unscaled E2M1 FP16 keys, one dot per 32-group, FP32 power-of-two
-    scaling, FP16 round, ReLU, x weight, FP16 round, head sum, FP16 store)."""
+    scaling, FP16 round, ReLU, x weight, FP16 round, head sum, FP16 store).
+    TensorFold: head h's query row is q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128 (its weight likewise
+    in w), so the all-gathered per-rank head groups are read in place; FILL stores -inf at every slot the
+    scores do not cover (dead slots and dead rows) instead of leaving it unset."""
     t, part = tl.program_id(0), tl.program_id(1)
     r = tl.load(token_req + t).to(tl.int64)
     position = tl.load(positions + t).to(tl.int64)
     live = (tl.load(valid_tokens + t) != 0) & (r >= 0)
     end = tl.where(live, (position + 1) // RATIO, 0)
     first = part * BLOCKS * BN
+    stop = tl.minimum(first + BLOCKS * BN, N_OUT)
     ROWS: tl.constexpr = BLOCK_SIZE // RATIO
     # 0/1-trip loop instead of a branch around the dots (sm70 codegen).
     for _ in range(((end > 0) & (first < N_OUT)).to(tl.int32)):
         h = tl.arange(0, HB)
         d = tl.arange(0, 32)
         head = (h < H)[:, None]
-        row = (t * H + h)[:, None] * 128
+        row = (t.to(tl.int64) * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128)[:, None]
         qv0 = tl.load(q + row + d[None, :], head, 0.0)
         qv1 = tl.load(q + row + 32 + d[None, :], head, 0.0)
         qv2 = tl.load(q + row + 64 + d[None, :], head, 0.0)
         qv3 = tl.load(q + row + 96 + d[None, :], head, 0.0)
-        wv = tl.load(w + t * H + h, h < H, 0.0).to(tl.float32)
-        stop = tl.minimum(first + BLOCKS * BN, N_OUT)
+        wv = tl.load(w + t.to(tl.int64) * W_ROW + (h // HR) * W_GROUP + h % HR, h < H, 0.0).to(tl.float32)
         for j0 in range(first, stop, BN):
             j = j0 + tl.arange(0, BN)
             blk = tl.load(cand + t.to(tl.int64) * CAND_STRIDE + j // CB, j < N_OUT, -1).to(tl.int64)
@@ -178,23 +191,51 @@ def _rx_scores(
             score = (score * wv[:, None]).to(tl.float16).to(tl.float32)
             total = tl.sum(tl.where(head, score, 0.0), 0)
             # FP16 out: the overlay's FP16 store; FP32 out (TP8): the unrounded head sum (see mu_packed).
-            tl.store(out + t.to(tl.int64) * N_OUT + j, total.to(out.dtype.element_ty), inside)
+            if FILL:
+                tl.store(out + t.to(tl.int64) * N_OUT + j,
+                         tl.where(inside, total, float("-inf")).to(out.dtype.element_ty), j < N_OUT)
+            else:
+                tl.store(out + t.to(tl.int64) * N_OUT + j, total.to(out.dtype.element_ty), inside)
+    if FILL:
+        for _ in range(((end <= 0) & (first < N_OUT)).to(tl.int32)):
+            for j0 in range(first, stop, BN):
+                j = j0 + tl.arange(0, BN)
+                tl.store(out + t.to(tl.int64) * N_OUT + j,
+                         tl.full((BN,), float("-inf"), tl.float32).to(out.dtype.element_ty), j < N_OUT)
 
 
-def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, token_req, cand, *, layout, layer, block, out):
-    """Rank-local reindex scores [T, cand.shape[1] * block] FP16, or FP32 unrounded head sums (dead slots unset)."""
+def query_heads(q, weights):
+    """(q, weights, Q_ROW, Q_GROUP, W_ROW, W_GROUP, heads, heads per group) of the indexer queries [T, H, 128] and
+    head weights [T, H], or of their all-gathered per-rank head groups [T, G, HR, 128] / [T, G, HR] read in place
+    (head g * HR + i: group g's head i); unit last strides (other layouts are copied contiguous)."""
+    if q.ndim == 3:
+        q, weights = q[:, None], weights[:, None]
+    if q.ndim != 4 or weights.shape != q.shape[:3] or q.shape[3] != 128:
+        raise ValueError(f"{LOG}: indexer query heads [T, (G,) H, 128] with weights [T, (G,) H]")
+    if q.stride(3) != 1 or q.stride(2) != 128:
+        q = q.contiguous()
+    if weights.stride(2) != 1:
+        weights = weights.contiguous()
+    groups, per = q.shape[1], q.shape[2]
+    return q, weights, q.stride(0), q.stride(1), weights.stride(0), weights.stride(1), groups * per, per
+
+
+def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, token_req, cand, *, layout, layer, block, out,
+                     fill=False):
+    """Rank-local reindex scores [T, cand.shape[1] * block] FP16, or FP32 unrounded head sums (dead slots unset;
+    -inf with ``fill``). ``q`` / ``weights``: see ``query_heads``."""
     pk._check(cache, block_table, layout.page_bytes)
     ratio, _rows, _c, i_offset = layout.regions[layer]
-    tokens, heads = q.shape[0], q.shape[1]
+    tokens = q.shape[0]
+    q, weights, q_row, q_group, w_row, w_group, heads, per = query_heads(q, weights)
     width = cand.shape[1] * block
     if (
         q.dtype != torch.float16
-        or q.shape[2] != 128
-        or weights.shape != (tokens, heads)
         or out.shape[0] < tokens
         or out.shape[1] != width
         or out.dtype not in (torch.float16, torch.float32)
         or out.stride(1) != 1
+        or out.stride(0) != width        # _rx_scores' N_OUT is both the row stride and the slot count
         or cand.dtype != torch.int32
         or cand.stride(1) != 1
         or heads > 64
@@ -203,8 +244,8 @@ def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, to
     bn = 64
     if tokens:
         _rx_scores[(tokens, triton.cdiv(width, bn * pk.DECODE_BLOCKS))](
-            q.contiguous(),
-            weights.contiguous(),
+            q,
+            weights,
             cache,
             block_table,
             positions,
@@ -215,15 +256,21 @@ def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, to
             out.stride(0),
             block_table.stride(0),
             cand.stride(0),
+            q_row,
+            q_group,
+            w_row,
+            w_group,
             PAGE=layout.page_bytes,
             BLOCK_SIZE=layout.block_size,
             RATIO=ratio,
             OFFSET=i_offset,
             H=heads,
             HB=max(16, triton.next_power_of_2(heads)),
+            HR=per,
             BN=bn,
             BLOCKS=pk.DECODE_BLOCKS,
             CB=block,
+            FILL=fill,
             num_warps=8,  # as 87's indexer (sm_70: 128 registers)
         )
     return out
@@ -275,55 +322,58 @@ def compact_to_positions(picked, cand, block):
     return torch.where(j >= 0, position, torch.full_like(position, -1)).to(torch.int32)
 
 
-@jit(do_not_specialize=["width", "stride", "blocks"])
-def _reachable_block_scores(scores, lengths, out, width, stride, blocks, GROUP: tl.constexpr, TILE: tl.constexpr):
+@jit(do_not_specialize=["width", "stride", "rank_stride", "blocks"])
+def _reachable_block_scores(scores, lengths, out, width, stride, rank_stride, blocks, GROUP: tl.constexpr,
+                            TILE: tl.constexpr, RANKS: tl.constexpr, SHARD: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)
     block = tl.program_id(1) * TILE + tl.arange(0, TILE)
     offsets = block[:, None] * GROUP + tl.arange(0, GROUP)[None, :]
     length = tl.load(lengths + row)
-    values = tl.load(scores + row * stride + offsets, (offsets < width) & (offsets < length), float("-inf"))
+    values = tl.load(scores + row * stride + _score_at(offsets, rank_stride, RANKS, SHARD),
+                     (offsets < width) & (offsets < length), float("-inf"))
     value = tl.max(values, axis=1)
     value = tl.where((length > 0) & (block == (length - 1) // GROUP), float("inf"), value)
     tl.store(out + row * blocks + block, value, block < blocks)
 
 
-@jit(do_not_specialize=["width", "score_stride", "cand_stride"])
-def _compact_live_scores(scores, lengths, candidates, out, width, score_stride, cand_stride,
-                         CAPACITY: tl.constexpr, GROUP: tl.constexpr, TILE: tl.constexpr):
+@jit(do_not_specialize=["width", "score_stride", "rank_stride", "cand_stride"])
+def _compact_live_scores(scores, lengths, candidates, out, width, score_stride, rank_stride, cand_stride,
+                         CAPACITY: tl.constexpr, GROUP: tl.constexpr, TILE: tl.constexpr, RANKS: tl.constexpr,
+                         SHARD: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)
     index = tl.program_id(1) * TILE + tl.arange(0, TILE)
     block = tl.load(candidates + row * cand_stride + index // GROUP, index < CAPACITY, -1)
     position = block * GROUP + index % GROUP
     length = tl.load(lengths + row)
-    value = tl.load(scores + row * score_stride + position,
-                    (block >= 0) & (position < width) & (position < length), float("-inf"))
+    live = (block >= 0) & (position < width) & (position < length)
+    value = tl.load(scores + row * score_stride + _score_at(tl.where(live, position, 0), rank_stride, RANKS, SHARD),
+                    live, float("-inf"))
     tl.store(out + row * CAPACITY + index, value, index < CAPACITY)
 
 
-def select_ranked(out, scores, positions, valid, ratio, topk, *, candidates, block, publish):
+def select_ranked(out, scores, positions, valid, ratio, topk, *, candidates, block, publish, group=None):
     """Rank a score tile after its existing TP reduction, publishing or consuming the layer-20 pool.
 
     Candidate IDs are ordered by block position so the compact ranker retains
     the native low-position tie rule. Padding cannot read scores or become a
     candidate. Per-row query coordinates determine visibility even in a graph.
+    ``scores`` may be the rank-major shards of ``index_shard`` (``group``: index_topk.score_rows), read in place.
     """
-    rows, width = scores.shape
+    rows, width, stride, rank_stride, ranks, shard = score_rows(scores, group)
     lengths = torch.where(valid, ((positions + 1) // ratio).clamp(min=0, max=width), 0)
     if publish:
         block_count = triton.cdiv(width, block)
         block_scores = scores.new_empty((rows, block_count))
         _reachable_block_scores[(rows, triton.cdiv(block_count, 128))](
-            scores, lengths, block_scores, width, scores.stride(0), block_count, block, 128)
+            scores, lengths, block_scores, width, stride, rank_stride, block_count, block, 128, ranks, shard)
         topk(candidates, block_scores, (lengths + block - 1) // block - 1, valid, 1, candidates.shape[1])
-        return topk(out, scores, positions, valid, ratio, out.shape[1])
+        return topk(out, scores, positions, valid, ratio, out.shape[1], group=group)
     capacity = candidates.shape[1] * block
     compact = scores.new_empty((rows, capacity))
     _compact_live_scores[(rows, triton.cdiv(capacity, 256))](
-        scores, lengths, candidates, compact, width, scores.stride(0), candidates.stride(0), capacity, block, 256)
-    picked = torch.empty_like(out)
-    topk(picked, compact, candidate_lengths(candidates, lengths, block) - 1, valid, 1, out.shape[1])
-    out.copy_(compact_to_positions(picked, candidates, block))
-    return out
+        scores, lengths, candidates, compact, width, stride, rank_stride, candidates.stride(0), capacity, block, 256,
+        ranks, shard)
+    return candidate_topk(out, compact, positions, valid, ratio, width, candidates, block)
 
 
 # ------------------------------------------------------------ prefill selector

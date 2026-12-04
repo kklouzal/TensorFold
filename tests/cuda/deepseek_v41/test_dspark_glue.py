@@ -1,0 +1,293 @@
+"""DSpark glue kernels (``dspark_stage0_kernels``) are bit-identical to the torch expressions they replaced.
+
+The oracle below is the pre-glue code verbatim (``dspark_stage0`` and ``dspark_head`` at 91c1a685: requestwise
+attention with the head's window gather, mHC mixes/collapse/expand, the head's FP32 RMS, the MoE local-id glue and
+the FP32 sum of the routed and shared expert halves). Every output is compared bit for bit (NaN only by position)
+over random and adverse inputs: FP16 overflow and underflow, zeros, block maxima at 448 * 2^k, every FP16 value
+through the attention output's FP16 cut / inverse RoPE / QDQ, windows partly or fully masked, one and several
+requests, one and two output groups.
+
+On CUDA this is the gate (run it on the V100 serving stack: the pinned torch/Triton enables the fused mHC loop).
+Under TRITON_INTERPRET=1 the same comparisons run on CPU (necessary, not sufficient: CPU ATen reductions and the
+interpreter's NumPy arithmetic are not the GPU's); the pinned-stack mHC case is CUDA only.
+"""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from tensorfold.families.deepseek_v4.cuda import dspark_stage0 as stage0
+
+INTERPRET = os.environ.get("TRITON_INTERPRET", "0") == "1"
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+pytestmark = pytest.mark.skipif(DEVICE == "cpu" and not INTERPRET, reason="CUDA or TRITON_INTERPRET=1 required")
+
+EPS = 1e-20
+RING = 256
+WINDOW = 128
+
+
+# ------------------------------------------------------------------------------------------- oracle (91c1a685)
+def _rms(x, weight):
+    values = x.float()
+    return (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + EPS) * weight).to(x.dtype)
+
+
+def _shared(rows, matrix):
+    return (rows.reshape(-1, rows.shape[-1]) @ matrix).view(*rows.shape[:-1], matrix.shape[-1])
+
+
+def _linears(rows, weight, *, output_dtype=torch.float16):
+    return _shared(rows.float(), weight.float().t()).to(output_dtype)
+
+
+def _rope(x, cos, sin):
+    shape = x.shape[:2] + (1,) * (x.ndim - 3) + (32,)
+    cos, sin = cos.view(shape), sin.view(shape)
+    a, b = x[..., -64::2].float(), x[..., -63::2].float()
+    out = x.clone()
+    out[..., -64::2] = (a * cos - b * sin).half()
+    out[..., -63::2] = (a * sin + b * cos).half()
+    return out
+
+
+def _qdq(x):
+    values = x.float().view(*x.shape[:-1], -1, 128)
+    amax = values.abs().amax(-1, keepdim=True).clamp_min(1e-4)
+    mantissa, exponent = torch.frexp(amax / 448.0)
+    scale = torch.ldexp(torch.ones_like(mantissa), torch.where(mantissa == 0.5, exponent - 1, exponent))
+    codes = (values / scale).clamp(-448, 448).to(torch.float8_e4m3fn)
+    return (codes.float() * scale).view(x.shape).half()
+
+
+def _mixes(residual, fn, scale, base, *, iters=20, eps=1e-6):
+    flat = residual.flatten(2)
+    mixed = _shared(flat, fn.t()) * torch.rsqrt(flat.square().mean(-1, keepdim=True) + EPS)
+    pre = torch.sigmoid(mixed[..., :4] * scale[0] + base[:4]) + eps
+    post = 2 * torch.sigmoid(mixed[..., 4:8] * scale[1] + base[4:8])
+    comb = torch.softmax((mixed[..., 8:] * scale[2] + base[8:]).view(*mixed.shape[:-1], 4, 4), -1)
+    comb = comb + eps
+    comb = comb / (comb.sum(-2, keepdim=True) + eps)
+    for _ in range(iters - 1):
+        comb = comb / (comb.sum(-1, keepdim=True) + eps)
+        comb = comb / (comb.sum(-2, keepdim=True) + eps)
+    return pre, post, comb
+
+
+def _collapse(residual, pre, weight):
+    return _rms((residual * pre[..., None]).sum(-2), weight).half()
+
+
+def _expand(x, residual, post, comb):
+    return torch.einsum("btij,btih->btjh", comb, residual) + post[..., None] * x[:, :, None].float()
+
+
+def _attention_rows(q, kv, window, live, sink):
+    b, n, heads, dim = q.shape
+    keys = torch.cat((torch.where(live[..., None], window, torch.zeros_like(window)), kv), 1).float()
+    valid = torch.cat((live, torch.ones(b, n, dtype=torch.bool, device=kv.device)), 1)
+    scores = torch.bmm(q.float().view(b, n * heads, dim), keys.transpose(1, 2)) * 512 ** -0.5
+    scores = scores.view(b, n, heads, -1).masked_fill(~valid[:, None, None], float("-inf"))
+    sink = sink.view(1, 1, -1, 1)
+    maximum = torch.maximum(scores.amax(-1, keepdim=True), sink)
+    numerator = torch.exp(scores - maximum)
+    probability = (numerator / (numerator.sum(-1, keepdim=True) + torch.exp(sink - maximum))).half()
+    return torch.bmm(probability.float().view(b, n * heads, -1), keys).half().view(b, n, heads, dim)
+
+
+def _attention_partials(stage, inputs, positions, windows, live, freqs):
+    b, n = positions.shape
+    query = _linears(_rms(_linears(inputs, stage.wq_a), stage.q_norm), stage.wq_b)
+    kv = _linears(inputs, stage.wkv)
+    angles = positions.float()[..., None] * freqs
+    cos, sin = torch.cos(angles), torch.sin(angles)
+    q = _rope(query.view(b, n, stage.sink.numel(), 512), cos, sin)
+    k = _qdq(_rope(_rms(kv, stage.kv_norm), cos, sin))
+    out = _attention_rows(q, k, windows, live, stage.sink)
+    groups = stage.wo_a.shape[0]
+    values = _qdq(_rope(out, cos, -sin).reshape(b, n, groups, -1)).float()
+    wo_a = stage.wo_a.float()
+    projected = torch.stack([_shared(values[:, :, g], wo_a[g].t()) for g in range(groups)], 2).half()
+    return _linears(projected.reshape(b, n, -1), stage.wo_b, output_dtype=torch.float32)
+
+
+def _head_attention(stage, ring, window_start, inputs, positions, slots, anchor_pos):
+    """dspark_head._requestwise_attention's window gather (before the cross-rank sum)."""
+    at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=anchor_pos.device)
+    live = at >= window_start[slots][:, None]
+    windows = ring[slots[:, None], stage.index, at % RING]
+    return _attention_partials(stage, inputs, positions, windows, live, stage0.frequencies(inputs.device))
+
+
+def _local_routes(ids, first, count, used):
+    local = ids - first
+    mine = (local >= 0) & (local < count)
+    if used is not None:
+        mine &= used[:, None]
+    return torch.where(mine, local, torch.full_like(local, -1)).to(torch.int32).contiguous()
+
+
+# ------------------------------------------------------------------------------------------- helpers
+def _same(got, want):
+    """Bit identity; NaN payloads are compared by position only."""
+    assert got.dtype == want.dtype and got.shape == want.shape, (got.dtype, want.dtype, got.shape, want.shape)
+    if not got.is_floating_point():
+        assert torch.equal(got, want)
+        return
+    gn, wn = torch.isnan(got), torch.isnan(want)
+    assert torch.equal(gn, wn), f"NaN positions differ at {int((gn != wn).sum())} places"
+    bits = {torch.float32: torch.int32, torch.float16: torch.int16}[got.dtype]
+    g, w = got.view(bits)[~gn], want.view(bits)[~wn]
+    bad = (g != w).nonzero()
+    assert bad.numel() == 0, (f"{bad.numel()} of {g.numel()} values differ; first got {got[~gn][bad[0]].item()!r} "
+                              f"want {want[~wn][bad[0]].item()!r}")
+
+
+def _generator(seed):
+    return torch.Generator().manual_seed(seed)
+
+
+def _randn(*shape, scale=1.0, seed=0, dtype=torch.float32):
+    return (torch.randn(*shape, generator=_generator(seed)) * scale).to(dtype).to(DEVICE)
+
+
+def _stage(hidden, heads, groups, *, seed, wq_dtype=torch.float32, index=0):
+    k = 1 + seed * 16
+    return SimpleNamespace(
+        index=index,
+        wq_a=_randn(1280, hidden, scale=hidden ** -0.5, seed=k, dtype=wq_dtype),
+        q_norm=_randn(1280, scale=0.5, seed=k + 1).abs() + 0.5,
+        wq_b=_randn(heads * 512, 1280, scale=1280 ** -0.5, seed=k + 2, dtype=wq_dtype),
+        wkv=_randn(512, hidden, scale=hidden ** -0.5, seed=k + 3, dtype=torch.float16),
+        kv_norm=_randn(512, scale=0.5, seed=k + 4).abs() + 0.5,
+        wo_a=_randn(groups, 1024, heads * 512 // groups, scale=(heads * 512 // groups) ** -0.5, seed=k + 5,
+                    dtype=wq_dtype),
+        wo_b=_randn(hidden, groups * 1024, scale=(groups * 1024) ** -0.5, seed=k + 6, dtype=wq_dtype),
+        sink=_randn(heads, scale=2.0, seed=k + 7),
+    )
+
+
+def _adverse_inputs(b, hidden, kind, seed):
+    x = torch.randn(b, 5, hidden, generator=_generator(seed))
+    if kind == "large":            # GEMM outputs past FP16: inf/NaN rows
+        x = x * 3000.0
+    elif kind == "tiny":           # FP16 subnormals and RMS of near-zero rows
+        x = x * 1e-6
+    elif kind == "mixed":
+        x[:, 1] = 0.0
+        x[:, 2] *= 1e-5
+        x[:, 3] *= 60.0
+        x[0, 4, :7] = torch.tensor([448.0, -448.0, 65504.0, -65504.0, 6.0e-8, -0.0, 2.0 ** -14])
+    return x.half().to(DEVICE)
+
+
+CASES = [  # (requests, groups, input kind, weight dtype)
+    (1, 1, "normal", torch.float32),
+    (3, 1, "normal", torch.float32),
+    (2, 2, "normal", torch.float16),
+    (3, 1, "mixed", torch.float32),
+    (2, 1, "large", torch.float32),
+    (2, 1, "tiny", torch.float16),
+]
+
+
+@pytest.mark.parametrize("b,groups,kind,wdtype", CASES)
+def test_requestwise_attention_is_bit_identical(b, groups, kind, wdtype):
+    hidden, heads, slots = 512, 8, 4
+    for seed in range(2 if DEVICE == "cuda" else 1):
+        stage = _stage(hidden, heads, groups, seed=seed, wq_dtype=wdtype, index=1)
+        ring = _randn(slots, 3, RING, 512, scale=0.7, seed=100 + seed, dtype=torch.float16)
+        ring[1, 1, 5] = float("nan")                       # a NaN row: masked (zero) unless live
+        inputs = _adverse_inputs(b, hidden, kind, seed)
+        slot_ids = torch.tensor([3, 1, 0][:b], dtype=torch.int64, device=DEVICE)
+        # anchors below the window (negative ring positions), across the ring wrap, and far past it
+        anchor_pos = torch.tensor([40, 300, 70001][:b], dtype=torch.int64, device=DEVICE)
+        window_start = torch.tensor([0, 250, 7, 69950], dtype=torch.int64, device=DEVICE)
+        positions = (anchor_pos[:, None] + torch.arange(5, device=DEVICE)).reshape(-1)
+        want = _head_attention(stage, ring, window_start, inputs, positions.view(-1, 5), slot_ids, anchor_pos)
+        got = stage0.attention_partials(stage, inputs, positions.view(-1, 5), ring[:, stage.index], slot_ids,
+                                        anchor_pos, window_start, stage0.frequencies(inputs.device))
+        _same(got, want)
+
+
+def test_attention_output_cut_rope_and_qdq_cover_every_fp16_value():
+    """Every FP16 bit pattern (inf and NaN included) through f16 -> inverse RoPE -> QDQ -> FP32, with block maxima
+    placed exactly on 448 * 2^k (the frexp mantissa 0.5 boundary) and on the E4M3 rounding ties."""
+    from tensorfold.families.deepseek_v4.cuda import dspark_stage0_kernels as k
+
+    b, n, heads = 4, 5, 8
+    values = torch.arange(-32768, 32768, dtype=torch.int32).to(torch.int16).view(torch.float16)
+    count = b * n * heads * 512
+    values = values[torch.randperm(values.numel(), generator=_generator(7))]
+    values = torch.cat((values, values[:count - values.numel()])).float().view(b, n * heads, 512)
+    for i, e in enumerate(range(-14, 8)):                 # rows 0..21: one block max of 448 * 2^e each
+        row = values[0, i]
+        row[:] = torch.randn(512, generator=_generator(i)) * 2.0 ** e
+        row[3] = 448.0 * 2.0 ** e
+        row[130] = -448.0 * 2.0 ** e
+        row[300:304] = torch.tensor([0.0, -0.0, 2.0 ** -24, -(2.0 ** -24)])
+        row[460] = 9.0 * 2.0 ** (e - 3) * 2.0 ** -6      # odd multiples of half an E4M3 step: RNE ties
+    positions = torch.arange(b * n, dtype=torch.int64).view(b, n) * 977 + 3
+    values, positions = values.half().float().to(DEVICE), positions.to(DEVICE)
+    angles = positions.float()[..., None] * stage0.frequencies(DEVICE)
+    cos, sin = torch.cos(angles), torch.sin(angles)
+    want = _qdq(_rope(values.half().view(b, n, heads, 512), cos, -sin).reshape(b, n, 1, -1)).float()
+    got = k.attention_values(values, cos.view(-1, 32), sin.view(-1, 32), n)
+    _same(got.view(want.shape), want)
+
+
+@pytest.mark.parametrize("b", [1, 3])
+def test_stage0_mhc_and_rms_are_bit_identical(b):
+    hidden = 5120
+    residual = _randn(b, 5, 4, hidden, seed=11)
+    residual[0, 2, 1, :100] = 0.0
+    fn = _randn(24, 4 * hidden, scale=(4 * hidden) ** -0.5, seed=12)
+    scale, base = _randn(3, seed=13), _randn(24, seed=14)
+    norm = _randn(hidden, scale=0.3, seed=15).abs() + 0.7
+    fused = DEVICE == "cuda" and torch.version.git_version == stage0.SINKHORN_TORCH_GIT
+    pre, post, comb = _mixes(residual, fn, scale, base)
+    for got, want in zip(stage0.mixes(residual, fn, scale, base, fuse_normalization=fused), (pre, post, comb)):
+        _same(got, want)
+    _same(stage0.collapse(residual, pre, norm), _collapse(residual, pre, norm))
+    for x in (_randn(b, 5, hidden, seed=16, dtype=torch.float16), _randn(b, 5, hidden, scale=40.0, seed=17)):
+        _same(stage0.expand(x, residual, post, comb), _expand(x, residual, post, comb))
+    h = _randn(b * 5, hidden, scale=3.0, seed=18)
+    h[0] = 0.0
+    h[1, :10] = 1e30                                       # FP16 overflow after normalization
+    _same(stage0.rms_norm(h.contiguous(), norm, torch.float16), _rms(h.contiguous(), norm).half())
+
+
+@pytest.mark.skipif(DEVICE != "cuda", reason="the fused mHC loop restates the pinned CUDA ATen 4x4 sum order")
+def test_pinned_stack_runs_the_fused_mhc_path():
+    if torch.version.git_version != stage0.SINKHORN_TORCH_GIT:
+        pytest.skip("the fused mHC loop is enabled only on the pinned torch build")
+    from tensorfold.families.deepseek_v4.cuda import dspark_stage0_kernels as k
+    calls = []
+    original = k.mix_finish
+    k.mix_finish = lambda *a, **kw: calls.append(1) or original(*a, **kw)
+    try:
+        residual = _randn(2, 5, 4, 256, seed=21)
+        stage0.mixes(residual, _randn(24, 1024, seed=22), _randn(3, seed=23), _randn(24, seed=24),
+                     fuse_normalization=True)
+    finally:
+        k.mix_finish = original
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("used", [None, "prefix"])
+def test_moe_glue_is_bit_identical(used):
+    from tensorfold.families.deepseek_v4.cuda import dspark_stage0_kernels as k
+    from tensorfold.families.deepseek_v4.cuda.kernels.band import add_halves
+
+    rows = 15
+    ids = torch.randint(0, 128, (rows, 3), generator=_generator(31)).to(DEVICE)
+    mask = None if used is None else ((torch.arange(rows) % 5) < 3).to(DEVICE)
+    for first, count in ((0, 64), (64, 64), (16, 16)):
+        _same(k.local_routes(ids, first, count, mask), _local_routes(ids, first, count, mask))
+    a = _randn(rows, 640, scale=1000.0, seed=32, dtype=torch.float16)
+    c = _randn(rows, 640, scale=1000.0, seed=33, dtype=torch.float16)
+    _same(add_halves(a, c), a.float() + c.float())

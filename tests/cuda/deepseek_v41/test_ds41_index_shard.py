@@ -15,7 +15,7 @@ from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
 from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
 from tensorfold.families.deepseek_v4.cuda.kernels.mu_topk import topk as index_topk
 from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET, triton
+from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 
 DEVICE = "cpu" if INTERPRET else "cuda"
 pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(), reason="CUDA or TRITON_INTERPRET")
@@ -62,10 +62,7 @@ def test_sharded_indexer(lengths, width, RATIO):
     shards = torch.zeros(8, rows, part, dtype=torch.float16, device=DEVICE)
     blocks = part // ish.BN
     for r in range(8):
-        ish._shard_scores[(rows, triton.cdiv(blocks, 4))](
-            q, w, cache, table, pos, valid, req, shards[r], part, table.stride(0), r, PAGE=layout.page_bytes,
-            BLOCK_SIZE=BLOCK, RATIO=RATIO, OFFSET=layout.regions[0][3], H=32, BN_=ish.BN, BLOCKS=4, WORLD_=8,
-            num_warps=8)
+        ish.shard_scores(q, w, cache, table, pos, valid, req, shards[r], layout=layout, source=0, rank=r)
     got = ish.select_gathered(shards, pos, valid, RATIO)
     # the sharded scores in global order
     flat = shards.view(8, rows, blocks, ish.BN).permute(1, 2, 0, 3).reshape(rows, width)
@@ -82,3 +79,18 @@ def test_sharded_indexer(lengths, width, RATIO):
         assert torch.equal(got, ref)
     print("differing scores", int(differ.sum()), "of", int(live.sum()),
           "selection equal to reference:", bool(torch.equal(got, ref)))
+
+
+@pytest.mark.parametrize("rows", [1, 5, 16, 64])
+def test_head_weights(rows):
+    """Decode-sized indexer head weights: within FP16 rounding of the exact (x @ w.T) / 64, and every row's value
+    independent of the row count (one fixed FP32 reduction per row)."""
+    torch.manual_seed(rows)
+    x = (torch.randn(rows, 4100, device=DEVICE) * 0.5).half()
+    w = (torch.randn(4, 4100, device=DEVICE) * 0.05).half()
+    out = ish.head_weights(x, w)
+    exact = (x.double() @ w.double().t()) / 64
+    assert out.dtype == torch.float16 and out.shape == (rows, 4)
+    ulp = torch.finfo(torch.float16).eps * exact.abs().clamp_min(2 ** -14)
+    assert ((out.double() - exact).abs() <= ulp).all()
+    assert torch.equal(ish.head_weights(x[:1], w), out[:1])
