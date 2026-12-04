@@ -1017,12 +1017,16 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     decoder.filling = [lane()]
     monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
     monkeypatch.setattr(FixedDraftDecoder, "round", lambda self: ["draft"])
-    assert decoder.round() == ["ordinary"]                  # 3 admitted while a prompt fills
-    decoder.streams[2], decoder.filling = decoder.filling[0], []
-    assert decoder.round() == ["draft"]                     # the same 3 lanes once filled: steady width 6
+    assert decoder.round() == ["draft"]                     # a prompt whose chunk has not paused: steady width 6
     decoder.split = ("paused", None, 0)
-    assert decoder.round() == ["ordinary"]                  # a paused prompt chunk counts as filling
-    assert decoder.draft_bypass_rounds == 2
+    assert decoder.round() == ["ordinary"]                  # 3 admitted while a chunk is paused across turns
+    decoder.split = None
+    decoder.streams[2], decoder.filling = decoder.filling[0], []
+    assert decoder.round() == ["draft"]                     # the same 3 lanes once filled
+    decoder.split = ("paused", None, 0)
+    decoder.streams = {0: lane()}
+    assert decoder.round() == ["draft"]                     # 1 admitted lane: below the fill width
+    assert decoder.draft_bypass_rounds == 1
 
 
 @pytest.mark.parametrize(("value", "width"), [(None, None), ("1", 1), ("32", 32), ("33", -1), ("0", -1),
@@ -1266,8 +1270,10 @@ def test_resumed_streams_restart_their_draft_windows_on_every_rank_before_the_ve
     decoder.e = SimpleNamespace(announce=lambda op, count, *, ids: sent.append((op, count, list(ids))))
     current = SimpleNamespace(slot=0, draft_stale=False)
     resumed = SimpleNamespace(slot=2, draft_stale=True)
-    decoder._restart_windows([(current, (0, 40, 7)), (resumed, (2, 300, 9))])
-    assert sent == [(OP_DRAFT_WINDOW, 1, [2, 300])] and not resumed.draft_stale
+    tail = SimpleNamespace(slot=3, draft_stale=True, draft_window_from=1215)
+    decoder._restart_windows([(current, (0, 40, 7)), (resumed, (2, 300, 9)), (tail, (3, 1255, 4))])
+    assert sent == [(OP_DRAFT_WINDOW, 2, [2, 300, 3, 1215])] and not resumed.draft_stale
+    assert not tail.draft_stale and tail.draft_window_from is None
     decoder._restart_windows([(current, (0, 41, 7)), (resumed, (2, 304, 9))])
     assert len(sent) == 1                           # nothing stale: no extra control frame
 
@@ -1468,7 +1474,7 @@ def test_draft_trace_distinguishes_shadow_admission_and_active_fallback(monkeypa
     shadow = engine.Decoder.__new__(engine.Decoder)
     shadow._admitted(excluded)
     assert excluded.stats()["dspark_shadow"]
-    assert excluded.stats()["dspark_admission"] == ("sampling", "exact_cache_hit")
+    assert excluded.stats()["dspark_admission"] == ("sampling",)
 
     eligible = stream()
     decoder._admitted(eligible)
@@ -1766,40 +1772,72 @@ def test_draft_ring_coverage_tracks_contiguous_rows_resets_and_wrap():
     assert head.coverage[1][:2] == (1000, 1150)
     head.restart_window([1], [1300])
     assert head.coverage[1][:2] == (1300, 1300)
+    head.note_rows(1, 1300, 1340)
+    head.restart_window([1], [1310])                       # a restart inside written rows keeps them covered
+    assert head.coverage[1][:2] == (1310, 1340)
     head.reset_slot(1)
     assert 1 not in head.coverage
 
 
-def test_short_tail_drafts_when_the_slot_ring_holds_the_window():
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, draft_blockers
-
-    stream = SimpleNamespace(draft=True, owed=[], token_limit=None, forced=None, constraint=None, stop_eos=True,
-                             history=None, probabilities=None, sampling=None, head=None, pos=1215,
-                             prompt=list(range(1255)), vision=None, slot=1, background=False)
-    assert "short_uncached_tail" in draft_blockers(stream)
-    assert "short_uncached_tail" not in draft_blockers(stream, history=True)
-    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    covered = []
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=SimpleNamespace(
-        covers=lambda *args: covered.append(args) or True)))
-    decoder._admitted(stream)
-    assert stream.draft_seed and covered == [(1, 1255 - 128, 1215, 1255)]
+def _cached_resume(**fields):
+    base = dict(draft=True, owed=[], token_limit=None, forced=None, constraint=None, stop_eos=True, history=None,
+                probabilities=None, sampling=None, head=None, pos=1215, prompt=list(range(1255)), vision=None,
+                slot=1, background=False)
+    return SimpleNamespace(**(base | fields))
 
 
-def test_exact_repeat_drafts_when_the_slot_ring_holds_the_prompt_window():
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, draft_blockers
+def _admitting_decoder(covered):
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
-    stream = SimpleNamespace(draft=True, owed=[], token_limit=None, forced=None, constraint=None, stop_eos=True,
-                             history=None, probabilities=None, sampling=None, head=object(), pos=1255,
-                             prompt=list(range(1255)), vision=None, slot=2, background=False)
-    assert "exact_cache_hit" in draft_blockers(stream)
-    assert "exact_cache_hit" not in draft_blockers(stream, history=True)
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     asked = []
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=SimpleNamespace(
-        covers=lambda *args: asked.append(args) or True)))
+        covers=lambda *args: asked.append(args) or covered)))
+    return decoder, asked
+
+
+def test_short_tail_keeps_the_full_window_when_the_slot_ring_holds_it():
+    stream = _cached_resume()
+    decoder, asked = _admitting_decoder(True)
     decoder._admitted(stream)
-    assert stream.draft_seed and asked == [(2, 1255 - 128, 1255, 1255)]
-    decoder.e._draft_verify.head.covers = lambda *args: False      # a fork into another slot: its ring is empty
+    assert asked == [(1, 1255 - 128, 1215, 1255)]
+    assert stream.draft_seed and not stream.draft_stale and stream.draft_window_from is None
+
+
+def test_short_tail_without_ring_rows_drafts_from_its_own_tapped_rows(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import engine
+
+    monkeypatch.setattr(engine, "TRACE_DRAFT", True)
+    stream = _cached_resume()                 # a resume on another slot, or after ordinary rounds ended a reply
+    decoder, _ = _admitting_decoder(False)
     decoder._admitted(stream)
-    assert not stream.draft_seed
+    assert stream.draft_seed and stream.draft_stale and stream.draft_window_from == 1215
+    assert stream.dspark_admission == () and stream.dspark_fallback == "partial_window"
+
+
+def test_exact_repeat_without_ring_rows_drafts_from_an_empty_window():
+    stream = _cached_resume(head=object(), pos=1255, slot=2)
+    decoder, asked = _admitting_decoder(True)
+    decoder._admitted(stream)
+    assert asked == [(2, 1255 - 128, 1255, 1255)] and stream.draft_seed and not stream.draft_stale
+    decoder, _ = _admitting_decoder(False)                 # a fork into another slot: its ring is empty
+    decoder._admitted(stream)
+    assert stream.draft_seed and stream.draft_stale and stream.draft_window_from == 1255
+
+
+def test_long_uncached_prompt_needs_no_ring_rows():
+    stream = _cached_resume(pos=1000)                     # the prompt's own forward taps the whole window
+    decoder, asked = _admitting_decoder(False)
+    decoder._admitted(stream)
+    assert asked == [] and stream.draft_seed and not stream.draft_stale
+
+
+def test_ordinary_round_before_the_first_vector_restarts_at_the_anchor(monkeypatch):
+    from tensorfold.families.deepseek_v4.cuda import engine
+
+    monkeypatch.setattr(engine.Decoder, "_launch", lambda *_args: None)
+    stream = _cached_resume()
+    decoder, _ = _admitting_decoder(False)
+    decoder._admitted(stream)
+    decoder._launch([stream], {})                         # its tail rows end before the ordinary token
+    assert stream.draft_stale and stream.draft_window_from is None

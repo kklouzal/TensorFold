@@ -132,11 +132,9 @@ def _experiment_draft_bypass_width():
     return width, width if filling is None else filling
 
 
-def draft_blockers(s, history=False) -> tuple[str, ...]:
-    """Request-local reasons D3 cannot seed a draft ring from this prompt. ``history``: the slot's ring already
-    holds valid rows for the window before the uncached tail (a resume in place of the same chain), so a tail
-    shorter than WINDOW, or none at all (an exact repeat served from kept logits), still yields a full window."""
-    from .dspark_head import WINDOW
+def draft_blockers(s) -> tuple[str, ...]:
+    """Request-local reasons D3 cannot draft this request. A cached resume whose slot ring lacks the rows before
+    the uncached tail still drafts, from a restarted window (``FixedDraftDecoder._admitted``)."""
     from .dspark_serving import sampled_draftable
 
     return tuple(reason for blocked, reason in (
@@ -149,10 +147,6 @@ def draft_blockers(s, history=False) -> tuple[str, ...]:
         (s.history is not None, "penalties"),
         (s.probabilities is not None, "probabilities"),
         (s.sampling is not None and not sampled_draftable(s.sampling), "sampling"),
-        (s.head is not None and not history, "exact_cache_hit"),
-        # The window needs the target's tapped hidden rows of the last WINDOW positions, which neither the KV pages
-        # nor prefix snapshots hold: refilling them would take a forward over those rows from an exact earlier state.
-        (s.head is None and s.pos > max(0, len(s.prompt) - WINDOW) and not history, "short_uncached_tail"),
     ) if blocked)
 
 
@@ -2353,19 +2347,24 @@ class FixedDraftDecoder(Decoder):
         self._draft_round_ms = None
 
     def _admitted(self, s):
-        # A kept prefix has target state only. Every row of the last draft
-        # window must be recomputed for this slot before the first proposal.
+        # The draft window reads the target's tapped hidden rows of the WINDOW positions before each anchor, which
+        # neither KV pages nor prefix snapshots hold (refilling them would take a forward over those rows from an
+        # exact earlier state). This prompt's own forward taps from ``fresh`` on: the uncached tail, nothing for an
+        # exact repeat served from kept logits. A resume in place of the slot's own chain may still hold the rows
+        # before it. Otherwise the window restarts at ``fresh``, as a stream resuming after ordinary rounds restarts
+        # at its anchor, and refills as the reply drafts.
         from .dspark_head import WINDOW
 
         n = len(s.prompt)
-        # An exact repeat (kept logits, no prompt forward) needs ring rows up to the prompt end; a short tail needs
-        # them up to where its own taps start.
-        upto = n if s.head is not None else s.pos
-        history = ((s.head is not None or s.pos > max(0, n - WINDOW))
-                   and self.e._draft_verify.head.covers(s.slot, max(0, n - WINDOW), upto, n))
-        blockers = draft_blockers(s, history)
+        blockers = draft_blockers(s)
         s.draft_seed = not blockers
-        s.draft_stale = False
+        s.draft_stale, s.draft_window_from = False, None
+        fresh = n if s.head is not None else s.pos
+        if (s.draft_seed and fresh > max(0, n - WINDOW)
+                and not self.e._draft_verify.head.covers(s.slot, max(0, n - WINDOW), fresh, n)):
+            s.draft_stale, s.draft_window_from = True, fresh
+            if TRACE_DRAFT:
+                s.dspark_fallback = "partial_window"
         if TRACE_DRAFT:
             s.dspark_admission = blockers
 
@@ -2428,18 +2427,20 @@ class FixedDraftDecoder(Decoder):
         for s in live:
             if s.draft_seed:
                 # Ordinary continuation writes no draft ring rows: the stream's next proposal restarts its window.
-                if TRACE_DRAFT and getattr(s, "dspark_fallback", None) is None:
+                if TRACE_DRAFT and getattr(s, "dspark_fallback", None) in (None, "partial_window"):
                     s.dspark_fallback = "ordinary_decode"
-                s.draft_stale = True
+                s.draft_stale, s.draft_window_from = True, None
         super()._launch(live, pending)
 
     def _restart_windows(self, ready):
-        """Before a vector: streams resuming after ordinary rounds read only ring rows from their anchor on."""
-        stale = [(s.slot, entry[1]) for s, entry in ready if getattr(s, "draft_stale", False)]
+        """Before a vector: streams resuming after ordinary rounds read only ring rows from their anchor on; a
+        stream admitted without the rows before its uncached tail reads from the tail on (``_admitted``)."""
+        stale = [(s.slot, entry[1] if (start := getattr(s, "draft_window_from", None)) is None else start)
+                 for s, entry in ready if getattr(s, "draft_stale", False)]
         if stale:
             self.e.announce(OP_DRAFT_WINDOW, len(stale), ids=[value for pair in stale for value in pair])
             for s, _ in ready:
-                s.draft_stale = False
+                s.draft_stale, s.draft_window_from = False, None
 
     def round(self):
         self._check()
@@ -2723,8 +2724,9 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
     def round(self):
         # Filling includes the paused/finishing prompt, so a cold wave uses ordinary scheduling
         # from admission. The scheduler owns both collections, with no pending verify across turns.
-        limit = (self.draft_fill_bypass_width if self.filling or self.split is not None
-                 else self.draft_bypass_width)
+        # The fill width applies while a prompt chunk is paused across turns (a long fill, ``_stop``); a prompt
+        # whose chunk runs within one turn (a cached resume's short tail) leaves the decoding streams drafting.
+        limit = self.draft_fill_bypass_width if self.split is not None else self.draft_bypass_width
         if self.live() >= limit:
             width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
                         for s in chain(self.streams.values(), self.filling))
