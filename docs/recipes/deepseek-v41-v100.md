@@ -205,7 +205,8 @@ block for about 89 us, in all 8 indexer layers of every decode and verify step. 
   kernel, and the gathered rank-major shards are read in place. The query and weights are written straight into
   the all-gather buffer, and the compressed-KV RoPE shift happens in-kernel. Results are bit-identical.
 - **DSpark stage 2's attention weights stay widened to FP32**, as stages 0 and 1 already were. At TP8, all three
-  stages run requestwise FP32 attention. This costs about 26 MiB per GPU (501 KV pages).
+  stages run requestwise FP32 attention. Its FP32 banks take about 40 MiB more per GPU than FP16 ones; the whole
+  step's KV cache fell by 501 pages (about 26 MiB per GPU).
 
 Measured on eight V100s at 185 W, NVIDIA 580.196.07, TP8/ETP4, RotorQuant Q4, Avifenesh drafter, bypass width 6, fill
 width 2, table `5,3,3,3,2`. Each step was compared A B B A against the previous one:

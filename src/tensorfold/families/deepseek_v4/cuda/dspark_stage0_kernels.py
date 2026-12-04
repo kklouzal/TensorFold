@@ -407,7 +407,7 @@ def mix_finish(sigmoids, softmax, *, eps, iters):
 
 
 def expand(mixed, post, x):
-    """mixed FP32 [B, T, 4, H] + post [B, T, 4, 1] * f32(x [B, T, H]), all contiguous."""
+    """mixed FP32 [B, T, 4, H] + post [B, T, 4] (broadcast over H) * f32(x [B, T, H]), all contiguous."""
     h = mixed.shape[-1]
     out = torch.empty_like(mixed)
     _launch(_expand, (x.numel() // h, 4, triton.cdiv(h, 1024)), mixed, post, x, out, H=h, BLOCK=1024, num_warps=4)
