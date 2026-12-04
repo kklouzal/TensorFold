@@ -188,6 +188,37 @@ The same campaign settled three related choices:
   frames at 11 rows did not help: on two further session pairs, decode was 0.999 both times. Per-request decode
   rose about 1-2% at C12 and C16, but sampled C2 regressed. The setting was removed.
 
+## Fewer kernel launches per decode step (2026-12-04)
+
+A node-level Nsight profile of a 16-row verify frame (rank 0) found about 1,000 generic PyTorch kernels per frame.
+They averaged about 4 us each, with about 0.9 us of idle GPU between consecutive kernels. A single cuBLAS call
+also stood out: the indexer's head-weight product (`idx_proj`, [rows, hidden] x [4, hidden]) ran as one 32-thread
+block for about 89 us, in all 8 indexer layers of every decode and verify step. Changes:
+
+- **Indexer head weights:** one Triton program per (row, head) with an FP32 sum at up to 64 rows. Prompt chunks keep
+  cuBLAS.
+- **Draft-head glue:** RoPE, FP8 QDQ, softmax elementwise steps, mHC chains, the window gather, and the MoE routing
+  epilogue run as one Triton kernel per chain. That is about 440 fewer launches per drafted frame. The kernels are
+  bit-identical to the PyTorch expressions on V100, which a GPU test checks. cuBLAS GEMMs, transcendental functions,
+  and ATen sum/mean reductions stay in PyTorch.
+- **Indexer glue:** candidate lengths and positions are computed inside top-k, `-inf` fills happen inside the score
+  kernel, and the gathered rank-major shards are read in place. The query and weights are written straight into
+  the all-gather buffer, and the compressed-KV RoPE shift happens in-kernel. Results are bit-identical.
+- **DSpark stage 2's attention weights stay widened to FP32**, as stages 0 and 1 already were. At TP8, all three
+  stages run requestwise FP32 attention. This costs about 26 MiB per GPU (501 KV pages).
+
+Measured on eight V100s at 185 W, NVIDIA 580.196.07, TP8/ETP4, RotorQuant Q4, Avifenesh drafter, bypass width 6, fill
+width 2, table `5,3,3,3,2`. Each step was compared A B B A against the previous one:
+
+| Step | Aggregate decode | Aggregate prefill | KV pages |
+| --- | ---: | ---: | ---: |
+| Head weights, draft-head glue, stage-2 banks (`254f9060` vs `058cba75`) | **+4.7%** (+4.2% to +5.2%) | 1.002 | 119,685 to 119,184 |
+| Indexer glue (`773aae62` vs `254f9060`) | **+1.4%** (+0.7% to +2.0%) | 1.004 | 119,184 |
+
+No cell regressed in either step. The 7,167 teacher-forced scores were identical to the previous production's
+(perplexity 3.2078 / 2.2388). With `773aae62`, warm decode in the agent-session replay reached 94.4 tok/s at 40K
+context and 100.0 tok/s at 175K, with no undrafted replies.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell

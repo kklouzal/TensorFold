@@ -126,6 +126,9 @@ replies in the new [agent-session replay](docs/benchmarking.md#agent-session-rep
 DSpark verify graphs now share one capture pool, which returned 272 MiB per GPU to the KV cache: **119,685 pages,
 +4.6%**, at matrix and agent-replay parity with identical scores. One depth table, `5,3,3,3,2`, now serves ETP4,
 ETP2, and ETP1. [Shared verify pool](docs/recipes/deepseek-v41-v100.md#shared-verify-capture-pool-2026-12-04)
+Fusing the decode path's small PyTorch kernels and fixing a cuBLAS indexer product that ran on a single thread
+block raised aggregate decode a further **6.2%**: +4.7% and +1.4% in two A B B A steps, with identical scores.
+[Fewer kernel launches](docs/recipes/deepseek-v41-v100.md#fewer-kernel-launches-per-decode-step-2026-12-04)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
