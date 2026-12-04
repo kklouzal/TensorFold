@@ -21,8 +21,11 @@ us per call, tests/cuda/deepseek_v41/ds41_band_bench.py, gpuq/runs/dec-band2r):
     row grid (M8 21.7 vs 40.5 us for the FP32 GEMM with its BF16 widening; M16 44.1 vs 42.3, M32 96.3 vs 44.9:
     the GEMM above). A column-program variant reading each weight row once per row group was not faster (M16
     40.7-52.1, M32 85-101 us) and was removed. The normalized mHC projection keeps upstream's 6 rows (unmeasured);
-  * ``HC_ROWS`` (16): the V3 fused HC transition (bitwise the windowed per-token kernels at every M measured:
-    M12 25.9 vs 29.2 us, M16 28.7 vs 29.0, M24 40.1 vs 35.4, M32 50.2 vs 47.2).
+  * ``HC_ROWS`` (32): the V3 fused HC transition (bitwise the windowed per-token kernels at every M measured). Cut
+    at 16 while V3 re-read the mHC fn per token (M12 25.9 vs 29.2 us, M16 28.7 vs 29.0, M24 40.1 vs 35.4, M32 50.2
+    vs 47.2); with fn rows loaded once per program and the per-token Sinkhorn program (mhc_fused, 2026-12-04;
+    tests/cuda/deepseek_v41/ds41_hc_transition_bench.py final, 185 W, whole hc_transition calls) V3 beats the
+    windowed kernels through M32: M17 25.1 vs 33.0, M24 29.5 vs 37.8, M32 36.3 vs 48.5 us.
 """
 
 import torch
@@ -30,7 +33,7 @@ import torch
 from .triton_utils import jit, tl, triton
 
 GATE_ROWS = 12
-HC_ROWS = 16
+HC_ROWS = 32
 
 
 @jit
