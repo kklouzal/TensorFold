@@ -55,6 +55,18 @@ GATHER_MAX = 5120          # elements per rank (one hidden row)
 LL_MAX = 11 * 5120         # elements per rank
 
 
+def _experiment_ll_max(name="TENSORFOLD_DS41_EXPERIMENT_LL_MAX_ROWS"):
+    """EXPERIMENT (not for serving): the low-latency path's limit in 5120-element rows, outside DSpark verify frames
+    (TENSORFOLD_DS41_EXPERIMENT_LL_MAX_ROWS) or inside them (TENSORFOLD_DS41_EXPERIMENT_VERIFY_LL_MAX_ROWS), 1-22."""
+    import os
+    value = os.environ.get(name)
+    if value is None:
+        return LL_MAX
+    if value not in map(str, range(1, 23)):
+        raise ValueError(f"{name} must be an integer from 1 to 22")
+    return int(value) * 5120
+
+
 class Collectives:
     """FP32 sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP x EP experts)."""
 
@@ -63,6 +75,8 @@ class Collectives:
         from tensorfold.cuda import comm
         self.small = getattr(world, "small_gather", None) is not None
         self.reduce = self.small and comm._SMALL_ALLREDUCE          # TF_SMALL_ALLREDUCE=0: no LL row all-reduce
+        self.ll_max = _experiment_ll_max()       # every rank must select alike (DS41Engine checks they agree)
+        self.verify_ll_max = _experiment_ll_max("TENSORFOLD_DS41_EXPERIMENT_VERIFY_LL_MAX_ROWS")  # verify frames
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
             import ctypes
@@ -84,7 +98,7 @@ class Collectives:
         gather, ll or nccl (module docstring)."""
         if self.small and n <= GATHER_MAX and n * 4 <= self.world.small_gather_bytes:
             return "gather"
-        if self.reduce and n <= LL_MAX and self.world.small_gather.reduce_lines(n // dims, dims) > 0:
+        if self.reduce and n <= self.ll_max and self.world.small_gather.reduce_lines(n // dims, dims) > 0:
             return "ll"
         return "nccl"
 

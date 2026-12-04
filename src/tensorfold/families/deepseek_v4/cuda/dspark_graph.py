@@ -172,6 +172,16 @@ class SpecShape:
         return self.target._linear(value, self.target.w.head).float()
 
     def _body(self):
+        # Every sum of the frame, the drafter's and the target's, selects its path with the verify limit; the
+        # path is chosen here, at capture, so replays keep it (collectives.py).
+        coll = self.target.c
+        prior_ll, coll.ll_max = coll.ll_max, coll.verify_ll_max
+        try:
+            return self._frame()
+        finally:
+            coll.ll_max = prior_ll
+
+    def _frame(self):
         target, step = self.target, self.step
         # The staged pending blocks commit first (scratch slots and count -1 skip), before this frame's snapshot,
         # backups and writes; any failure stays in the sticky status this run's packet reports.
