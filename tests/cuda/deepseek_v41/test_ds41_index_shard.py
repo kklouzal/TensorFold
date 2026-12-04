@@ -15,7 +15,7 @@ from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
 from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
 from tensorfold.families.deepseek_v4.cuda.kernels.mu_topk import topk as index_topk
 from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET, triton
+from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 
 DEVICE = "cpu" if INTERPRET else "cuda"
 pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(), reason="CUDA or TRITON_INTERPRET")
@@ -62,10 +62,7 @@ def test_sharded_indexer(lengths, width, RATIO):
     shards = torch.zeros(8, rows, part, dtype=torch.float16, device=DEVICE)
     blocks = part // ish.BN
     for r in range(8):
-        ish._shard_scores[(rows, triton.cdiv(blocks, 4))](
-            q, w, cache, table, pos, valid, req, shards[r], part, table.stride(0), r, PAGE=layout.page_bytes,
-            BLOCK_SIZE=BLOCK, RATIO=RATIO, OFFSET=layout.regions[0][3], H=32, BN_=ish.BN, BLOCKS=4, WORLD_=8,
-            num_warps=8)
+        ish.shard_scores(q, w, cache, table, pos, valid, req, shards[r], layout=layout, source=0, rank=r)
     got = ish.select_gathered(shards, pos, valid, RATIO)
     # the sharded scores in global order
     flat = shards.view(8, rows, blocks, ish.BN).permute(1, 2, 0, 3).reshape(rows, width)
