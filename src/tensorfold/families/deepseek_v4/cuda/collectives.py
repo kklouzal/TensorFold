@@ -76,7 +76,7 @@ class Collectives:
         from tensorfold.cuda import comm
         self.small = getattr(world, "small_gather", None) is not None
         self.reduce = self.small and comm._SMALL_ALLREDUCE          # TF_SMALL_ALLREDUCE=0: no LL row all-reduce
-        self.ll_max = _experiment_ll_max()       # every rank reads the same environment (the launcher's)
+        self.ll_max = _experiment_ll_max()       # every rank must select alike (DS41Engine checks they agree)
         self.verify_ll_max = LL_MAX              # DSpark verify frames select with this limit (``SpecShape._body``)
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
