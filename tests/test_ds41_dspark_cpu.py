@@ -211,10 +211,10 @@ def test_greedy_draft_depth_keeps_full_projection_and_markov_prefix():
         calls.append(("forward", depth))
         return hidden
 
-    def norm(h, weight):
-        assert h is hidden and weight is norm_weight
+    def norm(h, weight, dtype=None):
+        assert h is hidden and weight is norm_weight and dtype == torch.float16
         calls.append("norm")
-        return normalized
+        return normalized.half()
 
     def head(h):
         assert h.dtype == torch.float16 and h.shape == (b * dw.BLOCK, dw.HIDDEN)
