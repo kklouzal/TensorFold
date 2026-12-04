@@ -26,9 +26,11 @@ import torch
 #   M6 (8,4) 12.0 / 15.0; M8 (8,4) 13.1 / 20.7; M12 (4,8) 18.4 / 32.5; M16 (8,4) 21.0 / 45.2; M24 (4,8) 28.3 / 46.1;
 #   M32 (4,8) 35.0 / 47.4; M48 (4,8) 49.4 / 64.1; M64 (4,8) 63.2 / 65.8.
 # Row counts between the measured ones take the tile of the next larger measured count. Every tile gives the same
-# bits at every M (1..64 checked); MIN_ROWS is a speed choice of fp32_projection's dispatch (admits).
+# bits at every M (1..64 checked); MIN_ROWS is a speed choice of fp32_projection's dispatch (admits): node profiles
+# of serving decode (2026-12-04, 8x V100 ETP4) measured this kernel slower than the row grid there at 6 rows (18.6 +
+# 3.0 vs 16.8 us per call) and 8 rows (18.5 + 3.1 vs 21.0), so the row grid keeps up to 8 rows.
 TILES = ((1, (4, 4)), (5, (8, 4)), (9, (4, 8)), (13, (8, 4)), (17, (4, 8)))
-MIN_ROWS, MAX_ROWS = 3, 64
+MIN_ROWS, MAX_ROWS = 9, 64
 CUDA_FLAGS = ("-O3", "--fmad=false")
 
 

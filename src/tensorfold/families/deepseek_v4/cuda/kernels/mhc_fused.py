@@ -346,12 +346,13 @@ def hc_transition(
 
 
 _V3_GROUPS = (4, 6, 8, 12, 24)  # fn-row groups _transition_parts3 supports (ROWS = 24 // groups <= 6)
-# tokens -> (fn-row groups, tokens per program, hoist) of _transition_parts3 with mixes: the fastest split per row
-# count on one V100 (tests/cuda/deepseek_v41/ds41_hc_transition_bench.py sweep, 2026-12-04), 4 groups of
-# ceil(tokens / 4) from 7 rows on; upstream's V3 split (8, 1, unhoisted) where no split measured faster (5-6).
-_V3_SPLIT = {1: (24, 1, True), 2: (12, 1, True), 3: (4, 1, True), 4: (4, 1, True), 5: (8, 1, False),
-             6: (8, 1, False)}
-_V3_SPLIT.update({t: (4, -(-t // 4), True) for t in range(7, HC_ROWS + 1)})
+# tokens -> (fn-row groups, tokens per program, hoist) of _transition_parts3 with mixes. Up to 8 tokens upstream's
+# V3 split (8, 1, unhoisted): node profiles of serving decode (2026-12-04, 8x V100 ETP4, 185 W) measured the hoisted
+# splits that won the isolated sweep slower there (8 rows: 11.0 -> 11.8 us per call). From 9 tokens 4 groups of
+# ceil(tokens / 4), hoisted (tests/cuda/deepseek_v41/ds41_hc_transition_bench.py sweep: M16 parts3 20.7 -> 15.6 us;
+# whole calls above 16 rows replace the windowed kernels, M24 37.8 -> 29.5, M32 48.5 -> 36.3).
+_V3_SPLIT = {t: (8, 1, False) for t in range(1, 9)}
+_V3_SPLIT.update({t: (4, -(-t // 4), True) for t in range(9, HC_ROWS + 1)})
 _FINISH_WARPS = 1  # finish3 has no 256-column reduction; its [4]-vector reductions use the same lanes at 1-4 warps
 
 

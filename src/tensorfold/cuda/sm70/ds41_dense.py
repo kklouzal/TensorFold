@@ -192,9 +192,11 @@ class Group:
         # summation order is unchanged (bit-identical rows), so tp may differ by pass. At 4 warps and >=
         # TARGET_CTAS tiles, tp 2 wins for 2- and 4-tile passes (16 rows: head 169 -> 135 us, engram_wkv 43 ->
         # 35, wq_b 12.9 -> 11.2; 32 rows ~ -30 %) and for 1-tile passes below 1.75 TARGET_CTAS tiles (wq_b,
-        # engram_wkv); it loses with fewer tiles, and is mixed or slower for 1-tile passes with more.
+        # engram_wkv); it loses with fewer tiles, and is mixed or slower for 1-tile passes with more. 1-tile passes
+        # (<= 8 rows) keep tp 1: node profiles of serving decode (2026-12-04, 8x V100 ETP4) measured tp 2 slower
+        # there (6 rows: wq_b 11.2 -> 15.9 us, engram_wkv 25.4 -> 30.0; 8 rows 13.7 -> 16.2, 28.7 -> 30.3).
         wide = self.warps == 4 and tiles >= TARGET_CTAS
-        self.tp = {1: 2 if wide and 4 * tiles < 7 * TARGET_CTAS else 1, 2: 2 if wide else 1, 4: 2 if wide else 1}
+        self.tp = {1: 1, 2: 2 if wide else 1, 4: 2 if wide else 1}
         self.tiles = tiles
         scratch.reserve(tiles * self.split * 256 * 4 if self.split > 1 else 0, tiles)   # split > 1: tp 1
         self._codes = [m.codes for m in members]
