@@ -53,6 +53,7 @@ def owners(device):
     class Target:
         units = 80
         index_context = context
+        c = SimpleNamespace(ll_max=16 * 5120, verify_ll_max=11 * 5120)
         g = SimpleNamespace(hidden=2, head_dim=512)
         hash_state = SimpleNamespace(max_tokens=16, err=torch.zeros(1, dtype=torch.int32, device=device))
         c2 = {}
@@ -61,7 +62,7 @@ def owners(device):
 
         def begin(self, step):
             events.append(("begin", self.index_context, step.qsl_cpu))
-            self.last = step
+            self.last, self.begin_ll_max = step, self.c.ll_max
             return step
 
         @staticmethod
@@ -150,6 +151,8 @@ def test_verify_frame_checked_prefix_commit_and_depth_zero():
     assert events == [("commit", [0, 5, 5, 5], [2, -1, -1, -1]), ("draft", 3),
                       ("begin", 8192, [0, 4, 8, 12, 16])]
     assert engine.target.index_context == engine.context
+    # The frame's sums select with the verify limit; the ordinary limit is back afterwards.
+    assert engine.target.begin_ll_max == 11 * 5120 and engine.target.c.ll_max == 16 * 5120
     assert shape.step.spec is spec and not shape.step.single_token_slots
     inspect(shape, output, head, [[11, 12, 13, 14], [31, 32, 33, 34]], [[65, 66, 67, 68], [14, 15, 16, 17]])
     assert shape.step.block_table[:2].tolist() == [[0, 1, 2], [9, 10, 11]]

@@ -56,7 +56,9 @@ LL_MAX = 11 * 5120         # elements per rank
 
 
 def _experiment_ll_max():
-    """TENSORFOLD_DS41_EXPERIMENT_LL_MAX_ROWS=N (1-22): the low-latency path's limit in 5120-element rows."""
+    """TENSORFOLD_DS41_EXPERIMENT_LL_MAX_ROWS=N (1-22): the low-latency path's limit in 5120-element rows outside
+    DSpark verify frames, which keep LL_MAX (2026-12-04: 16 rows everywhere gained C12 ordinary rounds ~1.2% but
+    mixed the drafted C4 cells)."""
     import os
     value = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_LL_MAX_ROWS")
     if value is None:
@@ -75,6 +77,7 @@ class Collectives:
         self.small = getattr(world, "small_gather", None) is not None
         self.reduce = self.small and comm._SMALL_ALLREDUCE          # TF_SMALL_ALLREDUCE=0: no LL row all-reduce
         self.ll_max = _experiment_ll_max()       # every rank reads the same environment (the launcher's)
+        self.verify_ll_max = LL_MAX              # DSpark verify frames select with this limit (``SpecShape._body``)
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
             import ctypes

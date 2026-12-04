@@ -189,14 +189,15 @@ class SpecShape:
         step.positions.copy_((positions[:, None] + self.offsets).reshape(-1))
         torch.index_select(self._page_table, 0, step.req_slot[:self.bucket], out=step.block_table)
 
-        prior = target.index_context
+        prior, prior_ll = target.index_context, target.c.ll_max
         target.index_context = self.index_context
+        target.c.ll_max = target.c.verify_ll_max      # the sums' path is chosen here, at capture (collectives.py)
         try:
             state = target.begin(step)
             target.layers_with_draft_taps(state, target.units, self.row_indices, self.taps)
             logits = target.end(state, self.row_indices)
         finally:
-            target.index_context = prior
+            target.index_context, target.c.ll_max = prior, prior_ll
         # Only live slots can expose draft context. Scratch rows use distinct
         # physical destinations and retain the staged rotary positions.
         self.head.insert_context(slots.repeat_interleave(self.rows), self.taps, step.positions,
