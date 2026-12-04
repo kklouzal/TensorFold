@@ -121,7 +121,8 @@ def _experiment_width(name):
 
 def _experiment_draft_bypass_width():
     """(steady, filling) admitted widths from which rounds run ordinarily, or None. The filling width (default: the
-    steady one) applies while a prompt fills: drafted rounds then shrink the prompt's share of each decode gap."""
+    steady one) applies during a long fill (``LoadAdaptiveDraftDecoder.round``): drafted rounds then shrink the
+    prompt's share of each decode gap."""
     width = _experiment_width("TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH")
     filling = _experiment_width("TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH")
     if width is None:
@@ -132,11 +133,9 @@ def _experiment_draft_bypass_width():
     return width, width if filling is None else filling
 
 
-def draft_blockers(s, history=False) -> tuple[str, ...]:
-    """Request-local reasons D3 cannot seed a draft ring from this prompt. ``history``: the slot's ring already
-    holds valid rows for the window before the uncached tail (a resume in place of the same chain), so a tail
-    shorter than WINDOW, or none at all (an exact repeat served from kept logits), still yields a full window."""
-    from .dspark_head import WINDOW
+def draft_blockers(s) -> tuple[str, ...]:
+    """Request-local reasons D3 cannot draft this request. A cached resume whose slot ring lacks the rows before
+    the uncached tail still drafts, from a restarted window (``FixedDraftDecoder._admitted``)."""
     from .dspark_serving import sampled_draftable
 
     return tuple(reason for blocked, reason in (
@@ -149,10 +148,6 @@ def draft_blockers(s, history=False) -> tuple[str, ...]:
         (s.history is not None, "penalties"),
         (s.probabilities is not None, "probabilities"),
         (s.sampling is not None and not sampled_draftable(s.sampling), "sampling"),
-        (s.head is not None and not history, "exact_cache_hit"),
-        # The window needs the target's tapped hidden rows of the last WINDOW positions, which neither the KV pages
-        # nor prefix snapshots hold: refilling them would take a forward over those rows from an exact earlier state.
-        (s.head is None and s.pos > max(0, len(s.prompt) - WINDOW) and not history, "short_uncached_tail"),
     ) if blocked)
 
 
@@ -2351,21 +2346,40 @@ class FixedDraftDecoder(Decoder):
         # [width][k]: streams in vectors of ``width`` streams whose first k drafts were accepted (k <= that depth)
         self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
         self._draft_round_ms = None
+        # Host counters for /stats: request admissions by outcome (full window, partial window, undrafted), lanes
+        # of drafting requests that decoded in ordinary rounds, and window restarts announced to the ranks.
+        self.draft_counts = {"admitted_full": 0, "admitted_partial_window": 0, "admitted_undrafted": 0,
+                             "ordinary_lane_rounds": 0, "window_restarts": 0}
+
+    def _count(self, key, n=1):
+        counts = getattr(self, "draft_counts", None)
+        if counts is not None:
+            counts[key] += n
 
     def _admitted(self, s):
-        # A kept prefix has target state only. Every row of the last draft
-        # window must be recomputed for this slot before the first proposal.
+        # The draft window reads the target's tapped hidden rows of the WINDOW positions before each anchor, which
+        # neither KV pages nor prefix snapshots hold (refilling them would take a forward over those rows from an
+        # exact earlier state). This prompt's own forward taps from ``fresh`` on: the uncached tail, nothing for an
+        # exact repeat served from kept logits. A resume in place of the slot's own chain may still hold the rows
+        # before it. Otherwise the window restarts at ``fresh``, as a stream resuming after ordinary rounds restarts
+        # at its anchor, and refills as the reply drafts. A full window restarts at its first row when the slot's
+        # window was restarted past it (the anchor of a continuation this resume rewinds), which would mask it.
         from .dspark_head import WINDOW
 
         n = len(s.prompt)
-        # An exact repeat (kept logits, no prompt forward) needs ring rows up to the prompt end; a short tail needs
-        # them up to where its own taps start.
-        upto = n if s.head is not None else s.pos
-        history = ((s.head is not None or s.pos > max(0, n - WINDOW))
-                   and self.e._draft_verify.head.covers(s.slot, max(0, n - WINDOW), upto, n))
-        blockers = draft_blockers(s, history)
+        blockers = draft_blockers(s)
         s.draft_seed = not blockers
-        s.draft_stale = False
+        s.draft_stale, s.draft_window_from = False, None
+        if s.draft_seed:
+            lo, fresh = max(0, n - WINDOW), n if s.head is not None else s.pos
+            if fresh > lo and not self.e._draft_verify.head.covers(s.slot, lo, fresh, n):
+                s.draft_stale, s.draft_window_from = True, fresh
+                if TRACE_DRAFT:
+                    s.dspark_fallback = "partial_window"
+            elif fresh and self.e._draft_verify.head.masks(s.slot, lo):    # a cold prompt's slot was just reset
+                s.draft_window_from = lo
+        self._count("admitted_undrafted" if blockers else
+                    "admitted_partial_window" if s.draft_stale else "admitted_full")
         if TRACE_DRAFT:
             s.dspark_admission = blockers
 
@@ -2428,18 +2442,25 @@ class FixedDraftDecoder(Decoder):
         for s in live:
             if s.draft_seed:
                 # Ordinary continuation writes no draft ring rows: the stream's next proposal restarts its window.
-                if TRACE_DRAFT and getattr(s, "dspark_fallback", None) is None:
+                if TRACE_DRAFT and getattr(s, "dspark_fallback", None) in (None, "partial_window"):
                     s.dspark_fallback = "ordinary_decode"
-                s.draft_stale = True
+                s.draft_stale, s.draft_window_from = True, None
+                self._count("ordinary_lane_rounds")
         super()._launch(live, pending)
 
     def _restart_windows(self, ready):
-        """Before a vector: streams resuming after ordinary rounds read only ring rows from their anchor on."""
-        stale = [(s.slot, entry[1]) for s, entry in ready if getattr(s, "draft_stale", False)]
+        """Before a vector: streams resuming after ordinary rounds read only ring rows from their anchor on; a
+        newly admitted stream reads from the start ``_admitted`` chose (its uncached tail, or its full window)."""
+        stale = []
+        for s, entry in ready:
+            start = getattr(s, "draft_window_from", None)
+            if start is not None or getattr(s, "draft_stale", False):
+                stale.append((s.slot, entry[1] if start is None else start))
         if stale:
+            self._count("window_restarts", len(stale))
             self.e.announce(OP_DRAFT_WINDOW, len(stale), ids=[value for pair in stale for value in pair])
             for s, _ in ready:
-                s.draft_stale = False
+                s.draft_stale, s.draft_window_from = False, None
 
     def round(self):
         self._check()
@@ -2479,10 +2500,17 @@ class FixedDraftDecoder(Decoder):
                 if ready:
                     self._restart_windows(ready)
                     live, entries = zip(*ready, strict=True)
-                    start = time.perf_counter() if filling else None
+                    timing = self._draft_events() if filling else None
+                    if timing is not None:
+                        timing[0].record()
                     done += self._fixed_round(live, entries)
-                    if start is not None:
-                        self._draft_round_ms = (time.perf_counter() - start) * 1000
+                    if timing is not None:
+                        # The round's own device time, as ordinary rounds measure theirs: its verify queues behind
+                        # the prompt group launched last turn, so host time around it would count that group too
+                        # and shrink the next one (``_stop``), cutting prefill throughput by about a fifth.
+                        timing[1].record()
+                        timing[1].synchronize()
+                        self._draft_round_ms = timing[0].elapsed_time(timing[1])
                         if ordinary:
                             self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
                 if ordinary:
@@ -2522,6 +2550,15 @@ class FixedDraftDecoder(Decoder):
         except BaseException as error:
             self.broken = error
             raise
+
+    def _draft_events(self):
+        events = getattr(self, "_draft_round_events", None)
+        if events is None:
+            import torch
+
+            events = self._draft_round_events = (torch.cuda.Event(enable_timing=True),
+                                                 torch.cuda.Event(enable_timing=True))
+        return events
 
     def _prefill_round_ms(self):
         if self._draft_round_ms is not None:
@@ -2721,10 +2758,13 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
         self.draft_bypass_rounds = 0
 
     def round(self):
-        # Filling includes the paused/finishing prompt, so a cold wave uses ordinary scheduling
-        # from admission. The scheduler owns both collections, with no pending verify across turns.
-        limit = (self.draft_fill_bypass_width if self.filling or self.split is not None
-                 else self.draft_bypass_width)
+        # The width counts filling prompts (the paused/finishing one included), so a cold wave counts from
+        # admission. The scheduler owns both collections, with no pending verify across turns.
+        # The fill width applies to a long fill: a prompt chunk paused across turns (``_stop``), or a prompt with
+        # more than a chunk cap of rows left (its chunk boundaries too). A prompt whose chunk runs within one turn
+        # (a cached resume's short tail) leaves the decoding streams drafting: ordinary rounds restart every window.
+        long_fill = self.split is not None or any(len(s.prompt) - s.pos > self.e.prompt_rows for s in self.filling)
+        limit = self.draft_fill_bypass_width if long_fill else self.draft_bypass_width
         if self.live() >= limit:
             width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
                         for s in chain(self.streams.values(), self.filling))

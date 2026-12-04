@@ -111,6 +111,50 @@ all 7,167 rows of the standard quality corpus (`quality_eval` with drafting enab
 perplexity 3.2078 and decode perplexity 2.2388 in both. The DSpark CUDA reference test passed on the candidate
 image (4 tests).
 
+## Agent-session regression and fix (2026-12-04)
+
+The configuration above (source `4498b251`) won every cell of the 12-cell matrix, but it slowed two concurrent
+tool-calling agent sessions at about 175K context. Per-request decode in production fell to 15-53 tok/s, from
+75-162 tok/s on `98d83106` for the same kind of reply. The matrix starts each cell's requests together from cold
+prompts, so it could not see the slowdown. Three defects combined:
+
+- **Undrafted turns.** A new turn drafted only if the slot's draft ring still held the 128 rows before its
+  uncached tail. Ordinary rounds write no ring rows, so ordinary rounds near the end of a reply left the next
+  turn's whole reply undrafted (`short_uncached_tail`, 14-23 tok/s). Such a turn now drafts from a window
+  restarted at its own tapped rows, as mid-reply resumes already did (`dspark_fallback=partial_window` in the
+  draft trace). A full-window resume that rewinds a slot whose window was restarted past its first row restarts
+  the window at that row, so the restart no longer masks valid rows.
+- **Fill width on every fill.** `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` applied while any prompt
+  filled, including the short tool-result tail that starts every agent turn. It now applies only to long fills: a
+  chunk paused across turns, or more than one chunk left.
+- **Prompt groups sized from the wrong round time.** A drafted round beside a filling prompt was timed with host
+  wall time, which included the prompt group queued ahead of its verify on the GPU. The next group was sized to
+  the decode gap less that inflated time, which cut C2 and C4 prefill by 13-20% whenever drafting ran during a
+  fill. That loss is why the fill width looked necessary. Drafted rounds now time themselves with CUDA events, as
+  ordinary rounds do.
+
+Measured on eight V100s at 185 W, TP8/ETP4, RotorQuant Q4, Avifenesh drafter, bypass width 6, depth table
+`5,3,3,3,2`, and fill width 2:
+
+| Workload | `4498b251` | Fixed | Previous `d7863471` |
+| --- | ---: | ---: | ---: |
+| 175K agent replay, per-reply tok/s, weighted / 10th percentile | 61.6 / 24.7 | 72.7 / 66.1 | 72.1 / 57.6 |
+| Undrafted replies (of 20) | 2 | 0 | 0 |
+
+The table uses the first replay harness (one visit each, sampled). With the maintained `tools/agent_replay.py`
+(three visits, sampled), the fixed build's 40K and 175K warm decode rates were 88.7 and 74.2 tok/s, against 66.7
+and 74.8 for `d7863471`. Its 10th-percentile turn rates were 68.2 and 55.9, against 52.5 and 50.5. With the
+timing fix, removing the fill width entirely cost 2.2% matrix prefill, and C2 and C4 prefill 4-8%. It also raised
+time to first token by 10% and gained no decode on replies whose output matched token for token. The fill width
+stays, limited to long fills. `/v1/stats` now reports draft admissions by outcome, the ordinary rounds of drafting
+lanes, and window restarts (below). The [agent-session replay](../benchmarking.md#agent-session-replay) is now
+required for drafting and scheduling changes.
+Final source `2b77ac7e`, against the previous production `d7863471` on the 12-cell matrix: aggregate decode
+**+7.6%** (+4.4% to +10.9%) and aggregate prefill **+1.5%** (+0.7% to +2.2%). Against `4498b251`, decode was
+unchanged (0.996) and prefill was 1.0% lower (worst cell -4.2%). The 40K and 175K replays reached 86.2 and 79.5 tok/s
+warm decode, with no undrafted replies. The 7,167 teacher-forced scores were identical (perplexity 3.2078 / 2.2388),
+and the KV pool kept 114,443 pages.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -414,7 +458,9 @@ depth policy. The drafter and its memory remain resident. Test runs can check
 an explicit setting. See the [verified W8 profile](#verified-16-lane-w8-profile)
 for the measured width-eight configuration.
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N` (1–32, requires the bypass setting; default: the same
-width) sets the threshold that applies while a prompt or paused prompt chunk fills; `/v1/stats` reports it as
+width) sets the threshold that applies during a long fill: while a prompt chunk is paused across scheduler turns,
+or while a prompt has more than one 8192-row chunk left. A prompt chunk that runs within one turn (such as a short
+tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` reports it as
 `dspark.fill_bypass_width`. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...` (1–16 entries, each 1–5; default
 `5,4,3,2,1`) sets the verify depth for each vector width; its length is the verify bucket. Each shape adds
 168 MiB to the verify-capture allowance, which the KV pool funds, and every rank must agree on the table.
@@ -424,6 +470,17 @@ rounds by the number of streams in the vector. `dspark.accepted_by_active`
 lists, for each vector width, how many streams kept exactly k of their drafts
 (k = 0 up to that width's depth). Greedy structured output and strict tool
 calls apply the reply grammar to the target's verification rows.
+Draft health counters accumulate over the server's lifetime:
+`dspark.admitted_full`, `dspark.admitted_partial_window`, and
+`dspark.admitted_undrafted` count requests by how they started drafting
+(undrafted: a request-level blocker such as penalties or unsupported sampling).
+`dspark.ordinary_lane_rounds` counts the decode lanes of drafting requests that
+ran ordinary rounds, from a bypass or a full verify vector.
+`dspark.window_restarts` counts the draft windows restarted after ordinary
+rounds or at admission. If ordinary lane rounds climb with only two to five
+requests admitted, the drafting cutoff or fill scheduling is turning drafting
+off. Compare against the agent-session replay in
+[benchmarking](../benchmarking.md#agent-session-replay).
 
 Ordinary decode writes no draft ring rows, so a stream that drafts again after
 ordinary rounds restarts its window at its anchor. Its first proposals see
@@ -541,7 +598,8 @@ Set `TENSORFOLD_DS41_DRAFT_TRACE=1` to include DSpark admission reasons in
 completed-request logs, including on a target-only deployment. The trace
 records eligibility labels without recording prompt or tool content.
 When a D3 stream falls back after admission the log also records ordinary
-decoding. A one-token prompt chunk can supply its draft tap through the eager
+decoding (`ordinary_decode`), a partial draft window after a cached resume
+(`partial_window`), or a lack of draft room (`insufficient_draft_room`). A one-token prompt chunk can supply its draft tap through the eager
 forward instead of losing the draft seed.
 
 On the eight-V100 native-context profile at source `9a23665e`, the
@@ -728,11 +786,13 @@ qualification remain pending.
 - DSpark after a cached resume: the 128-row draft window needs the target's layer 37-39 hidden rows for the last
   128 positions, which neither KV pages nor prefix snapshots hold. A resume in place of a slot's own chain keeps
   the slot's draft ring (its rows below the resume point stay valid; the server tracks which positions they
-  cover), so a short uncached tail, or an exact repeat served from kept logits, still drafts. A resume that lands
-  on another slot (a fork, a host restore) starts with an empty ring: with a tail shorter than 128 rows it does
-  not draft that request (`short_uncached_tail`, or `exact_cache_hit` for an exact repeat). In production, short
-  tails that decoded without drafts ran at 25-45 tok/s near 390K context; with the kept ring they drafted at
-  83-164 tok/s.
+  cover), so a short uncached tail, or an exact repeat served from kept logits, drafts with a full window. When
+  the ring lacks those rows (a resume on another slot such as a fork or host restore, or ordinary rounds near the
+  end of the previous reply), the request drafts from a window that starts at its own uncached tail (empty for an
+  exact repeat) and fills as the reply drafts; the draft trace records `dspark_fallback=partial_window`. Before
+  this change such requests did not draft. In production, short tails that decoded without drafts ran at 25-45
+  tok/s near 390K context; with the kept ring they drafted at 83-164 tok/s. The partial-window path is not yet
+  measured.
 
 ## Measurements
 

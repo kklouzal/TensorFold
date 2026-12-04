@@ -118,6 +118,11 @@ Cheaper drafted rounds (batched draft head, expert-major draft experts, verify r
 five concurrent requests: on the same 12-cell matrix, aggregate decode rose **8.0%** at ETP4, **7.2%** at ETP2 and
 **7.6%** at ETP1 over W4, with prefill up 2.3-2.8% and unchanged KV pages.
 [Drafted-round measurements](docs/recipes/deepseek-v41-v100.md#faster-drafted-rounds-and-w6-drafting-2026-12-03)
+That build slowed staggered tool-calling agent sessions at long context, which the matrix does not exercise. The
+fix drafts cached resumes from a restarted window and sizes prompt groups from drafted rounds' device time. Against
+the previous deployment, it measured +7.6% aggregate decode and +1.5% prefill on the matrix, with no undrafted
+replies in the new [agent-session replay](docs/benchmarking.md#agent-session-replay). Scores were unchanged.
+[Regression and fix](docs/recipes/deepseek-v41-v100.md#agent-session-regression-and-fix-2026-12-04)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched

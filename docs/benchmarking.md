@@ -7,7 +7,8 @@ in the [testing methodology](testing-methodology.md). This guide holds:
   its historical trial records;
 - the [serving matrix](#serving-matrix-prefill-and-decode-across-concurrency-and-prompt-length)
   (`tools/matrix_benchmark.py`) with its predeclared scoring rule, the
-  [DeepSeek V4.1 production matrix](#deepseek-v41-production-matrix) and the
+  [DeepSeek V4.1 production matrix](#deepseek-v41-production-matrix), the
+  [agent-session replay](#agent-session-replay) and the
   [Gemma 4 SM70 runs](#running-it-on-gemma-4-sm70).
 
 ## V100 one-session phase matrix
@@ -1672,6 +1673,51 @@ alongside cohort decode and prefill. Compare teacher-forced perplexity, peak
 non-KV VRAM, and usable KV capacity separately. Keep context-boundary tests
 and their admission contracts in scope. Historical results retain the workload
 on which they were measured.
+
+### Agent-session replay
+
+The matrix starts each cell's requests together from cold prompts, so it never
+sees what agent clients do: every turn resends a long, mostly cached
+conversation plus a short uncached tail (the last tool result), several
+sessions' turns interleave, and replies end in tool calls. Prefix resumes,
+short prompt fills between decode rounds, and per-turn draft admission are
+exercised only by that pattern. On 2026-12-04 a drafting-policy change that
+won every matrix cell slowed two concurrent agent sessions at about 175K
+context to 15-53 tok/s per reply, against 75-162 tok/s on the previous build.
+
+`tools/agent_replay.py run` replays staggered tool-calling sessions: each has a
+system context cut from the corpus, one `read_section` tool, and a fixed number
+of turns. A reply that calls the tool gets the next corpus section (600-2,000
+characters) as its result. Every turn is streamed and records time to first
+token, decode rate, cached prompt tokens, and the server's per-request draft
+trace (launch the server with `TENSORFOLD_DS41_DRAFT_TRACE=1`). Turn 0 of each
+session is a cold fill and is excluded from the warm metrics.
+
+Any change to drafting, draft admission, bypass widths, scheduling, prefix
+reuse, or prompt chunking must run both contexts below on the reference and
+candidate, in addition to the matrix:
+
+```bash
+# about 40K tokens per session
+python3 tools/agent_replay.py run --url "$URL" --model "$MODEL" --sessions 2 \
+  --turns 12 --context-chars 140000 --label "$LABEL" --out "$RESULT_40K"
+# about 175K tokens per session (long agent contexts)
+python3 tools/agent_replay.py run --url "$URL" --model "$MODEL" --sessions 2 \
+  --turns 10 --context-chars 580000 --label "$LABEL" --out "$RESULT_175K"
+python3 tools/agent_replay.py compare "$REFERENCE" "$CANDIDATE"
+```
+
+Judge `warm_decode_tps` (completion tokens over decode time across all warm
+turns), the 10th-percentile turn rate `turn_decode_p10`, and summed warm turn
+time together with the trace counts. `undrafted_admissions` counts replies that
+drafted not at all, and `ordinary_fallbacks` counts replies with ordinary rounds.
+One visit per arm is a screen, so decide on repeated visits. A regression in
+either context blocks adoption even when the matrix improves.
+
+After deploying, also read production's own `done` lines (`docker logs`): the
+per-request `tok/s`, `dspark_admission`, and `dspark_fallback` fields, grouped
+by prompt length, against the previous deployment's log, which stays with its
+stopped rollback container.
 
 ### Running it on Gemma 4 SM70
 

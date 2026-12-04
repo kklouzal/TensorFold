@@ -227,13 +227,24 @@ class DSparkHead:
         c = self.coverage.get(slot)
         return c is not None and c[0] <= lo and c[1] >= hi and c[2] <= lo + RING and hi <= end
 
+    def masks(self, slot, lo):
+        """May the slot's window start lie past position ``lo`` (an earlier restart at a later anchor, e.g. of a
+        continuation the slot's chain rewound past)? It never exceeds the coverage's lo: restarts set both, and
+        resets clear both (``FixedDraftDecoder._admitted`` restarts the window before a prompt writes below it)."""
+        c = self.coverage.get(slot)
+        return c is not None and c[0] > lo
+
     def restart_window(self, slots, starts):
-        """Proposals for each slot read only ring rows at or after its start position (a resumed stream's anchor)."""
+        """Proposals for each slot read only ring rows at or after its start position (a resumed stream's anchor, or
+        the first row a newly admitted prompt's window may read). Rows already written from ``start`` on stay covered."""
         self.window_start[torch.tensor(slots, dtype=torch.int64, device=self.device)] = torch.tensor(
             starts, dtype=torch.int64, device=self.device)
         for slot, start in zip(slots, starts):
             old = self.coverage.get(slot)
-            self.coverage[slot] = (start, start, start if old is None else old[2])
+            if old is not None and old[0] <= start <= old[1]:
+                self.coverage[slot] = (start, old[1], old[2])
+            else:
+                self.coverage[slot] = (start, start, start if old is None else old[2])
 
     def _window(self, slots, anchor_pos):
         """Ring positions anchor-128 .. anchor-1 per request and which of them hold readable rows."""
