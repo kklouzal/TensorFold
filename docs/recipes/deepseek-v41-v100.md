@@ -426,6 +426,17 @@ rounds by the number of streams in the vector. `dspark.accepted_by_active`
 lists, for each vector width, how many streams kept exactly k of their drafts
 (k = 0 up to that width's depth). Greedy structured output and strict tool
 calls apply the reply grammar to the target's verification rows.
+Draft health counters accumulate over the server's lifetime:
+`dspark.admitted_full`, `dspark.admitted_partial_window`, and
+`dspark.admitted_undrafted` count requests by how they started drafting
+(undrafted: a request-level blocker such as penalties or unsupported sampling).
+`dspark.ordinary_lane_rounds` counts the decode lanes of drafting requests that
+ran ordinary rounds, from a bypass or a full verify vector.
+`dspark.window_restarts` counts the draft windows restarted after ordinary
+rounds or at admission. If ordinary lane rounds climb with only two to five
+requests admitted, the drafting cutoff or fill scheduling is turning drafting
+off. Compare against the agent-session replay in
+[benchmarking](../benchmarking.md#agent-session-replay).
 
 Ordinary decode writes no draft ring rows, so a stream that drafts again after
 ordinary rounds restarts its window at its anchor. Its first proposals see

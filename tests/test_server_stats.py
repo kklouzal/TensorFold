@@ -345,6 +345,13 @@ def test_dspark_stats_include_committed_rounds_by_active_count(tmp_path):
     decoder.draft_bypass_width, decoder.draft_bypass_rounds = 8, 2
     bypass = stats.snapshot(app)["dspark"]
     assert bypass["bypass_width"] == 8 and bypass["bypass_rounds"] == 2
+    assert "admitted_full" not in bypass
+    decoder.draft_counts = {"admitted_full": 5, "admitted_partial_window": 2, "admitted_undrafted": 1,
+                            "ordinary_lane_rounds": 40, "window_restarts": 3}
+    reading = stats.snapshot(app)["dspark"]
+    decoder.draft_counts["window_restarts"] += 1                   # a snapshot keeps its own values
+    assert reading["admitted_partial_window"] == 2 and reading["ordinary_lane_rounds"] == 40
+    assert reading["window_restarts"] == 3
 
 
 def test_a_concurrent_engine_s_load_memory_and_prefix_cache(tmp_path):

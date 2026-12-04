@@ -2346,6 +2346,15 @@ class FixedDraftDecoder(Decoder):
         # [width][k]: streams in vectors of ``width`` streams whose first k drafts were accepted (k <= that depth)
         self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
         self._draft_round_ms = None
+        # Host counters for /stats: request admissions by outcome (full window, partial window, undrafted), lanes
+        # of drafting requests that decoded in ordinary rounds, and window restarts announced to the ranks.
+        self.draft_counts = {"admitted_full": 0, "admitted_partial_window": 0, "admitted_undrafted": 0,
+                             "ordinary_lane_rounds": 0, "window_restarts": 0}
+
+    def _count(self, key, n=1):
+        counts = getattr(self, "draft_counts", None)
+        if counts is not None:
+            counts[key] += n
 
     def _admitted(self, s):
         # The draft window reads the target's tapped hidden rows of the WINDOW positions before each anchor, which
@@ -2369,6 +2378,8 @@ class FixedDraftDecoder(Decoder):
                     s.dspark_fallback = "partial_window"
             elif fresh and self.e._draft_verify.head.masks(s.slot, lo):    # a cold prompt's slot was just reset
                 s.draft_window_from = lo
+        self._count("admitted_undrafted" if blockers else
+                    "admitted_partial_window" if s.draft_stale else "admitted_full")
         if TRACE_DRAFT:
             s.dspark_admission = blockers
 
@@ -2434,6 +2445,7 @@ class FixedDraftDecoder(Decoder):
                 if TRACE_DRAFT and getattr(s, "dspark_fallback", None) in (None, "partial_window"):
                     s.dspark_fallback = "ordinary_decode"
                 s.draft_stale, s.draft_window_from = True, None
+                self._count("ordinary_lane_rounds")
         super()._launch(live, pending)
 
     def _restart_windows(self, ready):
@@ -2445,6 +2457,7 @@ class FixedDraftDecoder(Decoder):
             if start is not None or getattr(s, "draft_stale", False):
                 stale.append((s.slot, entry[1] if start is None else start))
         if stale:
+            self._count("window_restarts", len(stale))
             self.e.announce(OP_DRAFT_WINDOW, len(stale), ids=[value for pair in stale for value in pair])
             for s, _ in ready:
                 s.draft_stale, s.draft_window_from = False, None

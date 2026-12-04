@@ -1833,9 +1833,13 @@ def test_short_tail_without_ring_rows_drafts_from_its_own_tapped_rows(monkeypatc
     monkeypatch.setattr(engine, "TRACE_DRAFT", True)
     stream = _cached_resume()                 # a resume on another slot, or after ordinary rounds ended a reply
     decoder, _ = _admitting_decoder(False)
+    decoder.draft_counts = {"admitted_full": 0, "admitted_partial_window": 0, "admitted_undrafted": 0}
     decoder._admitted(stream)
     assert stream.draft_seed and stream.draft_stale and stream.draft_window_from == 1215
     assert stream.dspark_admission == () and stream.dspark_fallback == "partial_window"
+    decoder._admitted(_cached_resume(sampling=SimpleNamespace(temperature=float("nan"))))
+    decoder._admitted(_cached_resume(pos=1000))
+    assert decoder.draft_counts == {"admitted_full": 1, "admitted_partial_window": 1, "admitted_undrafted": 1}
 
 
 def test_exact_repeat_without_ring_rows_drafts_from_an_empty_window():

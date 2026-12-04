@@ -126,6 +126,8 @@ def snapshot(app: Any, *, server: Any = None,
         if accepted is not None:
             draft_stats["accepted_by_active"] = {
                 str(active): list(counts) for active, counts in enumerate(accepted[1:], start=1)}
+        if (counts := getattr(decoder, "draft_counts", None)) is not None:
+            draft_stats.update(counts)
         if (bypass_width := getattr(decoder, "draft_bypass_width", None)) is not None:
             draft_stats.update(bypass_width=bypass_width, bypass_rounds=decoder.draft_bypass_rounds,
                                fill_bypass_width=getattr(decoder, "draft_fill_bypass_width", bypass_width))
