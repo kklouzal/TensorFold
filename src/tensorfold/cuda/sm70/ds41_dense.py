@@ -178,20 +178,23 @@ class Group:
         self.widths = [m.n for m in members]
         tiles = sum(m.tiles for m in members)
         groups = -(-(self.k // 32) // 4)
-        # Launch shape (V100 sweep of every DS41 rank-0 group on real weights, rows 1..32: higher splits, 2 warps
-        # and tiles-per-CTA at split > 1 or 8 warps were all slower). dense_tm.SmallM: split K so the launch
-        # covers about TARGET_CTAS CTAs, >= 4 K-groups per split. 8 warps (K slots) per tile when split or when
-        # the grid has fewer CTAs than SMs (qa_kv's 56 tiles: 1-2 % faster), else 4. ``split`` and ``warps`` fix
-        # every output's FP32 summation order, so both are per Group (rows are independent of the row count).
+        # Launch shape, measured on V100 (tests/cuda/deepseek_v41/ds41_dense_split_sweep.py: every DS41 rank-0
+        # group on real weights at rows 1..32, plus random-code shapes of 56..300 tiles). dense_tm.SmallM: split
+        # K so the launch covers about TARGET_CTAS CTAs, >= 4 K-groups per split (higher splits, and 2 warps,
+        # were never faster). 8 warps (K slots) per tile when split, or when one unsplit CTA per tile leaves a
+        # quarter of the SMs idle and K has >= 32 K-groups (qa_kv: 56 tiles, K 5120); nearer one CTA per SM or
+        # at smaller K, 8 warps lost at some row counts. ``split`` and ``warps`` fix every output's FP32
+        # summation order, so both are per Group: a row's value is independent of the row count.
         split = max(1, min(8, round(TARGET_CTAS / tiles), groups // 4))
         self.split = max(c for c in (1, 2, 3, 4, 6, 8) if c <= split)
-        self.warps = 8 if self.split > 1 or tiles < TARGET_CTAS else 4
-        # Tiles per CTA (tp) by 8-row tiles per pass (mt): two weight tiles share one CTA's activation loads.
-        # It changes no summation order (bit-identical rows), only speed: tp 2 at 4 warps for passes of 2 and 4
-        # 8-row tiles (wq_b, wo_b, sh_down, engram_wkv, head: up to 24 % faster at 16 rows) and for 1-tile
-        # passes when TARGET_CTAS <= tiles < 2 TARGET_CTAS (wq_b, engram_wkv); slower for fewer tiles or 8 warps.
-        self.tp = {1: 2 if self.warps == 4 and TARGET_CTAS <= tiles < 2 * TARGET_CTAS else 1,
-                   2: 2 if self.warps == 4 else 1, 4: 2 if self.warps == 4 else 1}
+        self.warps = 8 if self.split > 1 or (4 * tiles < 3 * TARGET_CTAS and groups >= 32) else 4
+        # Tiles per CTA (tp) by 8-row tiles per pass (mt): two weight tiles share one CTA's activation loads. The
+        # summation order is unchanged (bit-identical rows), so tp may differ by pass. At 4 warps and >=
+        # TARGET_CTAS tiles, tp 2 wins for 2- and 4-tile passes (16 rows: head 169 -> 135 us, engram_wkv 43 ->
+        # 35, wq_b 12.9 -> 11.2; 32 rows ~ -30 %) and for 1-tile passes below 1.75 TARGET_CTAS tiles (wq_b,
+        # engram_wkv); it loses with fewer tiles, and is mixed or slower for 1-tile passes with more.
+        wide = self.warps == 4 and tiles >= TARGET_CTAS
+        self.tp = {1: 2 if wide and 4 * tiles < 7 * TARGET_CTAS else 1, 2: 2 if wide else 1, 4: 2 if wide else 1}
         self.tiles = tiles
         scratch.reserve(tiles * self.split * 256 * 4 if self.split > 1 else 0, tiles)   # split > 1: tp 1
         self._codes = [m.codes for m in members]
