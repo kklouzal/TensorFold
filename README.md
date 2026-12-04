@@ -133,9 +133,13 @@ DSpark verify graphs are now also captured at the decode indexer's 32,768-positi
 within 32,768 positions no longer score the full 1M context. A screening run with both the 8,192- and
 32,768-position classes measured 1.012x decode (1.009-1.015) on the 8,192-token matrix. The 8,192 class was then
 dropped: those rows all pass position 8,192, so it added no measured gain for about 100 MiB of capture memory.
-The verify-capture allowance grows from 568 to 688 MiB per GPU at a 1M context. Results for the 32,768-only
-captures, the KV pages and the scores are pending.
-[Verify index classes](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04)
+The verify-capture allowance grows from 568 to 688 MiB per GPU at a 1M context (116,871 KV pages, -1.9%). With
+faster router-gate, dense-projection and mHC-transition kernels for frames of 9 or more rows, aggregate decode rose
+**2.0%** (1.012-1.029) over the previous deployment at ETP4. Prefill was unchanged and there were no cell
+regressions. Teacher-forced scores were equal or better (prefill nll -0.0009, decode -0.0023). Against verify classes
+alone, the kernels added 1.1%.
+[Verify index classes](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04),
+[decode kernels from 9 rows](docs/recipes/deepseek-v41-v100.md#router-gate-dense-rows-and-mhc-kernels-from-9-rows-2026-12-04)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched

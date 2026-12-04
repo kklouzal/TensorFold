@@ -244,8 +244,56 @@ the 15 shapes took 388 MiB, against 176 MiB for the 5 full-context shapes; each 
 position 8,192, so the 8,192 class (about 100 MiB, about 1,900 KV pages) bought no measured gain and was dropped.
 The verify-capture allowance charges 32 MiB per width plus 24 MiB per width for each class below the context, so
 the same table is sized at 688 MiB at a 1M context instead of 568 MiB. Agent sessions beyond 32,768 positions still
-use the full-context shapes. Pending measurements for the 32,768-only captures: capture memory, KV pages, the
-12-cell matrix, the agent-session replay, and the teacher-forced scores.
+use the full-context shapes. With the 32,768-only captures, the 10 shapes took 100 MiB more than the 5
+full-context shapes, and the pool fell from 119,184 to 116,871 pages per GPU (-1.9%). In an A V C C V A run on the
+12-cell matrix (ETP4, 8x V100 at 185 W), these captures alone measured 1.009x aggregate decode (1.002-1.016) over
+the previous deployment (773aae62), with no regressions. Server time per round fell 1.0-2.3% at C1, C2 and C4 and
+was unchanged at C8-C16. Agent-session replays beyond 32,768 positions run the same full-context shapes as before.
+
+## Router gate, dense rows and mHC kernels from 9 rows (2026-12-04)
+
+Three decode kernels were rewritten from a profile of the shared-pool build. Each gives the same bits as the
+kernel it replaces:
+
+* **Router gate.** `tensorfold.cuda.sm70.ds41_gate` is a CUDA kernel that reads each 1,024-column gate block once
+  per row tile, using `_row_projection`'s reduction order with `--fmad=false`. It is bit-identical at 1-64 rows.
+* **Dense rows.** `ds41_dense.Group` packs two 32-row weight tiles per CTA (`tp`), sharing one activation load,
+  and gives qa_kv 8 warps. Only the qa_kv change alters bits: 158 instead of 195 of its 28,672 outputs are not
+  correctly rounded against FP64.
+* **mHC transition.** `parts3` loads its fn rows once per program, and Sinkhorn runs in a per-token
+  `finish3` program. The fused V3 band now reaches 32 rows (`band.HC_ROWS`).
+
+Isolated microbenchmarks (CUDA graphs, distinct weights per call) favored all three from 4-6 rows. The integrated
+build measured 1.007x aggregate decode, below the verify classes alone. Server time per round was 0.4-1.2% slower at
+C1, C2 and C8 and 1.5-4.4% faster at C4, C12 and C16.
+
+Node-level Nsight profiles of serving decode (rank 0) found the loss at 6 and 8 rows:
+
+| Kernel at 6 rows (C1 frame) | Before | After |
+|---|---|---|
+| Router gate (two kernels) | 16.8 us | 18.6 + 3.0 us |
+| wq_b with `tp=2` | 11.2 us | 15.9 us |
+| engram_wkv with `tp=2` | 25.4 us | 30.0 us |
+
+At 8 rows the hoisted `parts3` split also ran slower (11.0 to 11.8 us).
+
+Each path now starts at 9 rows (`ds41_gate.MIN_ROWS`, `tp` 1 for one-tile passes, upstream's `parts3` split up to 8
+rows); `finish3` and qa_kv's 8 warps stay everywhere.
+
+In the same A V C C V A run, this build measured:
+
+* 1.011x (1.004-1.019) aggregate decode over the verify classes alone.
+* 1.020x (1.012-1.029) over the previous deployment, with prefill 0.998x (0.991-1.005) and no cell regressions.
+* Server time per round faster at C1 (2.3-3.0%), C2 (1.3-2.1%), C4 (3.9-4.9%), C12 (1.5%) and C16 (2.0-2.2%),
+  and unchanged at C8.
+
+Teacher-forced scores were prefill nll -0.00091 (equivalent) and decode -0.00225 (inconclusive, lower), with ppl
+3.2049 and 2.2337. CUDA tests: 433 passed.
+
+**Determinism under concurrent sessions.** Two-session greedy agent replays at about 129K tokens are not
+token-identical from one server start to the next, either here or on the previous deployment. One 773aae62 start
+produced 3,116 tokens where two others produced 3,373. Batch composition depends on timing. Compare replays by
+server time per round, not by tokens per second of one trajectory.
 
 ## FastRUA fixed-depth screening
 
