@@ -532,9 +532,9 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     4096-row chunks were planned from in a session without short prompts), it cut unit 0 and unit 1 alone and then,
     the chunk's progress scaled by their inflated predictions, ran every other unit in one group: 1.0-1.4 s decode
     gaps at C24 4K (fin-h2, i5-h2). The sample is timed on a second identical chunk."""
-    from tensorfold.cuda.sm70 import ds41_lattice_moe, ds41_sparse_attention, onecat_ds41
+    from tensorfold.cuda.sm70 import ds41_gate, ds41_lattice_moe, ds41_sparse_attention, onecat_ds41
     from tensorfold.families.deepseek_v4.cuda import engine as E
-    for module in (ds41_lattice_moe, ds41_sparse_attention, onecat_ds41):
+    for module in (ds41_gate, ds41_lattice_moe, ds41_sparse_attention, onecat_ds41):
         monkeypatch.setattr(module, "prepare", lambda: None)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     e = object.__new__(E.DS41Engine)

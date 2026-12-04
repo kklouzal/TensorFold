@@ -8,6 +8,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from tensorfold.cuda.sm70.ds41_gate import MAX_ROWS as GATE_ROWS
 from tensorfold.families.deepseek_v4.cuda.kernels.mhc import (
     _row_projection,
     collapse_hc,
@@ -56,6 +57,38 @@ def test_hc_k_parallelism_is_bitwise_original_order_after_graph_updates(tokens, 
         graph.replay()
         reference()
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
+                    reason="SM70 gate projection")
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_v41_gate_projection_is_the_row_projection_at_every_row_count(dtype):
+    """The router gate on SM70 (ds41_gate for 3..64 rows, the row grid below): each row is _row_projection's bits
+    for that row alone, so M 1..12 match the former row grid and every M in the band gives the same per-row values
+    (graph replay too)."""
+    generator = torch.Generator(device="cuda").manual_seed(4100)
+    # Mixed magnitudes so a changed reduction order shows up in the low bits.
+    x = (torch.randn(GATE_ROWS, 5120, generator=generator, device="cuda")
+         * torch.randn(GATE_ROWS, 5120, generator=generator, device="cuda").mul(2).exp()).clamp(-6e4, 6e4).half()
+    weight = (torch.randn(384, 5120, generator=generator, device="cuda") * 0.02).to(dtype)
+    bits = dtype == torch.bfloat16
+    expected = torch.empty(GATE_ROWS, 384, dtype=torch.float32, device="cuda")
+    _row_projection[(GATE_ROWS, 384)](x, weight.view(torch.int16) if bits else weight, expected, K=5120, N=384,
+                                      NORMALIZE=False, EPS=1e-20, BLOCK=1024, BF16_BITS=bits, enable_fp_fusion=False)
+    for m in range(1, 13):
+        alone = torch.empty(m, 384, dtype=torch.float32, device="cuda")
+        _row_projection[(m, 384)](x, weight.view(torch.int16) if bits else weight, alone, K=5120, N=384,
+                                  NORMALIZE=False, EPS=1e-20, BLOCK=1024, BF16_BITS=bits, enable_fp_fusion=False)
+        assert torch.equal(fp32_projection(x[:m], weight), alone), m
+    for m in range(1, GATE_ROWS + 1):
+        assert torch.equal(fp32_projection(x[:m], weight), expected[:m]), m
+    rows = x[:16].clone()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        actual = fp32_projection(rows, weight)
+    rows.copy_(x[-16:])
+    graph.replay()
+    assert torch.equal(actual, expected[-16:])
 
 
 @pytest.mark.parametrize("tokens", [1, 6, 64])
