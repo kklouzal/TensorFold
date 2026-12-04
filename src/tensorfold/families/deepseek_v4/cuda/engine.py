@@ -1174,7 +1174,8 @@ class DS41Engine:
     def _check_draft_vector(self, op, sequence, count, c, d, ids):
         """c: lanes whose full rows rank 0 gathers (grammar); d: lanes drawing keyed tokens on the device, whose
         ``device_sampling`` words follow the entries in lane order (verification only; disjoint from c). A verify
-        after a pending vector ends with that vector's (slot, count) commits in its frame order."""
+        after a pending vector ends with that vector's (slot, count) commits in its frame order. Device-decision
+        frames carry c end tokens and, for OP_DRAFT_VERIFY_AHEAD, d = the rows' furthest end (``ahead_shape``)."""
         from .device_sampling import WORDS
 
         verifier = getattr(self, "_draft_verify", None)

@@ -731,7 +731,10 @@ def test_verify_capture_allowance_counts_every_width_at_every_verify_class():
 
     table = ((1, 5), (2, 3), (3, 3), (4, 3), (5, 2))
     assert draft_graph_bytes(table, 8192) == (5 * 32 + 16 * 9 + 264) << 20       # one class: 568 MiB
+    assert draft_graph_bytes(table, 32_768) == draft_graph_bytes(table, 8192)    # the 32K class is the context
     assert draft_graph_bytes(table, 1 << 20) == (5 * 32 + 5 * 24 + 16 * 9 + 264) << 20   # 32K and 1M: 688 MiB
+    assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 1 << 20)
+    assert draft_graph_bytes(((1, 3),), 1 << 20) == (32 + 24 + 4 * 9 + 264) << 20        # one width, two classes
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():

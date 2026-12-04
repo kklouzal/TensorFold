@@ -129,9 +129,12 @@ ETP2, and ETP1. [Shared verify pool](docs/recipes/deepseek-v41-v100.md#shared-ve
 Fusing the decode path's small PyTorch kernels and fixing a cuBLAS indexer product that ran on a single thread
 block raised aggregate decode a further **6.2%**: +4.7% and +1.4% in two A B B A steps, with identical scores.
 [Fewer kernel launches](docs/recipes/deepseek-v41-v100.md#fewer-kernel-launches-per-decode-step-2026-12-04)
-DSpark verify graphs are now also captured at the decode indexer's 8,192- and 32,768-position classes, so
-verify frames at shorter contexts no longer score the full 1M context. The verify-capture allowance grows from
-568 to 888 MiB per GPU at a 1M context until the captures are measured; throughput, KV pages and scores are pending.
+DSpark verify graphs are now also captured at the decode indexer's 32,768-position class, so verify frames
+within 32,768 positions no longer score the full 1M context. A screening run with both the 8,192- and
+32,768-position classes measured 1.012x decode (1.009-1.015) on the 8,192-token matrix. The 8,192 class was then
+dropped: those rows all pass position 8,192, so it added no measured gain for about 100 MiB of capture memory.
+The verify-capture allowance grows from 568 to 688 MiB per GPU at a 1M context. Results for the 32,768-only
+captures, the KV pages and the scores are pending.
 [Verify index classes](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert

@@ -25,7 +25,7 @@ import torch
 #   M1 9.2 / 8.5 and M2 9.2 / 8.4 (row grid: one launch, the same bits) -> MIN_ROWS 3; M4 (4,4) 10.4 / 11.6;
 #   M6 (8,4) 12.0 / 15.0; M8 (8,4) 13.1 / 20.7; M12 (4,8) 18.4 / 32.5; M16 (8,4) 21.0 / 45.2; M24 (4,8) 28.3 / 46.1;
 #   M32 (4,8) 35.0 / 47.4; M48 (4,8) 49.4 / 64.1; M64 (4,8) 63.2 / 65.8.
-# Row counts between the measured ones take the tile of the next smaller measured count. Every tile gives the same
+# Row counts between the measured ones take the tile of the next larger measured count. Every tile gives the same
 # bits at every M (1..64 checked); MIN_ROWS is a speed choice of fp32_projection's dispatch (admits).
 TILES = ((1, (4, 4)), (5, (8, 4)), (9, (4, 8)), (13, (8, 4)), (17, (4, 8)))
 MIN_ROWS, MAX_ROWS = 3, 64
