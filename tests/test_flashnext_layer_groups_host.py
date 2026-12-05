@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.geometry import DECODE_GAP_MS, layer_groups
+from tensorfold.cuda.geometry import layer_groups
 from tensorfold.families.qwen4_exp.cuda import multi as M
 
 L = 8

@@ -603,6 +603,47 @@ def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
             assert shape._staged.tolist() == want_staged, (bucket, depth, trial)
 
 
+def test_startup_eager_warm_writes_only_scratch_copies_and_end_tokens_are_bounded():
+    """``SpecShape.warm_eager`` (the device kernels on CUDA or under the Triton interpreter; nothing on the CPU)
+    leaves the shape's staged frame, packet and output buffers as they were; the device acceptance refuses more
+    end tokens than its fixed block compares."""
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import MAX_END_TOKENS
+    from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import on_triton_device
+
+    device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
+    engine, head, spec, _ = owners(device)
+    shape = SpecShape(engine, head, spec, 3, 3, engine.context)
+    shape.warm_eager()                                  # not captured: no buffers to copy
+    shape._outs = (torch.zeros((shape.bucket, shape.depth), dtype=torch.int64, device=device),
+                   torch.zeros((shape.bucket * shape.rows, 4), device=device))
+    shape._staged.copy_(torch.arange(7 * shape.bucket).view(7, shape.bucket))
+    shape.compact.fill_(1.5)
+    live = (shape._staged, shape.compact, *shape._outs)
+    before = [t.clone() for t in live]
+    shape.warm_eager()
+    assert all(torch.equal(a, b) for a, b in zip(before, live, strict=True))
+    if on_triton_device(shape._staged):
+        n = shape.bucket
+        lanes = torch.zeros(n, dtype=torch.int64, device=device)
+        output = VerifyOutput(shape.compact, shape._outs[0], None)
+        with pytest.raises(ValueError, match=f"at most {MAX_END_TOKENS} end tokens"):
+            shape.accept(output, None, lanes - 1, lanes, lanes,
+                         torch.zeros(MAX_END_TOKENS + 1, dtype=torch.int64, device=device), n)
+
+
+def test_device_decision_needs_one_keyed_draw_per_row_of_each_keyed_lane():
+    engine, head, spec, _ = owners(torch.device("cpu"))
+    owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
+    owner.verify_batch(0, tuple(VerifyEntry(slot, 3, 11 + slot) for slot in (0, 2)))
+    rows = owner.pending_shape.rows
+    owner.note_draws((0b10, ()), torch.zeros(rows - 1, dtype=torch.int64))     # lane 1 keyed, one draw short
+    with pytest.raises(ValueError, match="one keyed draw per row"):
+        owner.commit_device(0, (30, 30), (0, 0), (2,))
+    owner.note_draws((0b10, ()), None)
+    with pytest.raises(ValueError, match="one keyed draw per row"):
+        owner.commit_device(0, (30, 30), (0, 0), (2,))
+
+
 def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowledged():
     import array
 
