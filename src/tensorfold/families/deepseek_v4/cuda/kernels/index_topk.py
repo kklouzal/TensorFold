@@ -550,12 +550,10 @@ def index_topk_rows(out, scores, positions, valid, ratio, k=512, *, group=None, 
 # and writes the selection exactly as the dense top-k does: ascending indices, -1 padded, all of a row's indices
 # when it has at most K.
 @jit
-def _merge_chunk(cand, row, first, n, rank_stride, row_stride, KC: tl.constexpr, LISTS: tl.constexpr,
-                 GROUP: tl.constexpr, WORLD: tl.constexpr, PACK: tl.constexpr):
-    """Ranks first .. first + LISTS - 1 of the gathered candidates [WORLD, rows, KC] of ``row`` (n ranked scores):
-    (live [LISTS, KC], orderable score, whole-row index). Rank r has min(_local_count(n, r), KC) candidates."""
-    lists = first + tl.arange(0, LISTS)[:, None]
-    j = tl.arange(0, KC)[None, :]
+def _merge_load(cand, row, lists, j, n, rank_stride, row_stride, KC: tl.constexpr, GROUP: tl.constexpr,
+                WORLD: tl.constexpr, PACK: tl.constexpr):
+    """Candidates j of ranks ``lists`` (gathered [WORLD, rows, KC]) of ``row`` (n ranked scores): (live, orderable
+    score, whole-row index). Rank r has min(_local_count(n, r), KC) candidates."""
     live = j < tl.minimum(_local_count(n, lists, GROUP, WORLD), KC)
     key = tl.load(cand + lists.to(tl.int64) * rank_stride + row.to(tl.int64) * row_stride + j, live, 0)
     if PACK == 16:
@@ -570,71 +568,46 @@ def _merge_chunk(cand, row, first, n, rank_stride, row_stride, KC: tl.constexpr,
     return live & (g >= 0) & (g < n), u, g
 
 
-@jit
-def _merge_take(live, u, g, threshold, cut, GMAX: tl.constexpr):
-    return live & ((u > threshold) | ((u == threshold) & (GMAX - g >= cut)))
-
-
 @jit(do_not_specialize=["width", "rank_stride", "row_stride", "out_stride", "cells_stride"])
 def _merge_candidates(cand, out, positions, valid, cells, width, rank_stride, row_stride, out_stride, cells_stride,
                       RATIO: tl.constexpr, K: tl.constexpr, KC: tl.constexpr, LISTS: tl.constexpr,
-                      GROUP: tl.constexpr, WORLD: tl.constexpr, PACK: tl.constexpr, GBITS: tl.constexpr,
-                      CT: tl.constexpr):
-    """One program per row. Rows of at most K scores: _store_short. Otherwise (1) the K-th largest orderable score
-    T and how many of its ties are taken (``want``), _index_topk's two byte passes over the candidates; (2) if not
-    all ties are taken, the want-th smallest index among them (byte passes over GMAX - index): the ties at or below
-    it are taken, so exactly the K first under (score desc, index asc); (3) the output slot of each taken candidate
-    is the number of taken candidates with a smaller index: with cells = the row's key blocks (block c on rank
-    c % WORLD, a run of that rank's ascending candidates), slot = #taken in earlier cells + #taken before it in its
-    rank's list - #taken in that rank's earlier cells. Per-cell counts (atomics), then their two exclusive prefixes,
-    in ``cells`` [rows, >= ceil(width / GROUP)] (zeroed by the program itself; only this program uses its row)."""
+                      GROUP: tl.constexpr, WORLD: tl.constexpr, PACK: tl.constexpr, CT: tl.constexpr):
+    """One program per row. Rows of at most K scores: _store_short. Otherwise _index_topk's rule over the
+    candidates: (1) two byte passes give the K-th largest orderable score T and how many of its ties are taken
+    (``want``, lowest indices first); (2) the output slot of a candidate is _rows_write's ge + min(ee, want) with
+    ge / ee its numbers of candidates above / at T with a smaller index. Those come from cells = the row's key
+    blocks (block c on rank c % WORLD holds a run of that rank's ascending candidates): per-cell counts (one atomic
+    per candidate at or above T, above in the high 16 bits, at in the low 16), the counts of all earlier cells
+    minus the same rank's earlier cells, plus the candidates before it in its rank's list. ``cells`` [rows,
+    >= ceil(width / GROUP)] is zeroed by the program itself (only this program uses its row)."""
     row = tl.program_id(0)
     n = _row_extent(positions, valid, width, None, 0, 0, 0, row, 0, RATIO, 1024, 0, 0, 1)
     dst = out + row * out_stride
     if n <= K:
         _store_short(dst, None, None, 0, row, n, K, 0, 0)
     else:
-        SIZE: tl.constexpr = LISTS * KC
-        GMAX: tl.constexpr = (1 << GBITS) - 1
+        lane = tl.arange(0, LISTS * KC)
         bins = tl.arange(0, 256)
         hist = tl.zeros((256,), dtype=tl.int32)
         for first in range(0, WORLD, LISTS):
-            live, u, g = _merge_chunk(cand, row, first, n, rank_stride, row_stride, KC, LISTS, GROUP, WORLD, PACK)
-            hist += _masked_histogram(tl.reshape(u >> 8, (SIZE,)), tl.reshape(live, (SIZE,)), 256)
+            live, u, g = _merge_load(cand, row, first + lane // KC, lane % KC, n, rank_stride, row_stride, KC, GROUP,
+                                     WORLD, PACK)
+            hist += _masked_histogram(u >> 8, live, 256)
         total = tl.sum(hist, 0)
         suffix = total - (tl.cumsum(hist, 0) - hist)
         hi = tl.max(tl.where(suffix >= K, bins, -1), 0)
         want = K - tl.sum(tl.where(bins > hi, hist, 0), 0)
         hist = tl.zeros((256,), dtype=tl.int32)
         for first in range(0, WORLD, LISTS):
-            live, u, g = _merge_chunk(cand, row, first, n, rank_stride, row_stride, KC, LISTS, GROUP, WORLD, PACK)
-            hist += _masked_histogram(tl.reshape(u & 255, (SIZE,)), tl.reshape(live & ((u >> 8) == hi), (SIZE,)), 256)
+            live, u, g = _merge_load(cand, row, first + lane // KC, lane % KC, n, rank_stride, row_stride, KC, GROUP,
+                                     WORLD, PACK)
+            hist += _masked_histogram(u & 255, live & ((u >> 8) == hi), 256)
         total = tl.sum(hist, 0)
         suffix = total - (tl.cumsum(hist, 0) - hist)
         lo = tl.max(tl.where(suffix >= want, bins, -1), 0)
         want = want - tl.sum(tl.where(bins > lo, hist, 0), 0)
-        ties = tl.sum(tl.where(bins == lo, hist, 0), 0)
         threshold = hi * 256 + lo
-        cut = 0
-        for _ in range((ties > want).to(tl.int32)):      # some ties left out: lowest indices first
-            prefix = 0
-            for p in tl.static_range(GBITS // 8):
-                shift = GBITS - 8 * (p + 1)          # (a compile-time int: p is static)
-                hist = tl.zeros((256,), dtype=tl.int32)
-                for first in range(0, WORLD, LISTS):
-                    live, u, g = _merge_chunk(cand, row, first, n, rank_stride, row_stride, KC, LISTS, GROUP, WORLD,
-                                              PACK)
-                    down = GMAX - g
-                    match = live & (u == threshold) & ((down >> (shift + 8)) == prefix)
-                    hist += _masked_histogram(tl.reshape((down >> shift) & 255, (SIZE,)), tl.reshape(match, (SIZE,)),
-                                              256)
-                total = tl.sum(hist, 0)
-                suffix = total - (tl.cumsum(hist, 0) - hist)
-                digit = tl.max(tl.where(suffix >= want, bins, -1), 0)
-                want = want - tl.sum(tl.where(bins > digit, hist, 0), 0)
-                prefix = prefix * 256 + digit
-            cut = prefix
-        # (3) output slots through the per-cell counts
+        # per-cell counts (packed: above << 16 | at; at most K above and WORLD * KC at, so no field overflows)
         crow = cells + row.to(tl.int64) * cells_stride
         groups = (n + GROUP - 1) // GROUP
         tile = tl.arange(0, CT)[:, None] * WORLD + tl.arange(0, WORLD)[None, :]
@@ -642,9 +615,10 @@ def _merge_candidates(cand, out, positions, valid, cells, width, rank_stride, ro
             tl.store(crow + c0 + tile, tl.zeros((CT, WORLD), dtype=tl.int32), c0 + tile < groups)
         tl.debug_barrier()
         for first in range(0, WORLD, LISTS):
-            live, u, g = _merge_chunk(cand, row, first, n, rank_stride, row_stride, KC, LISTS, GROUP, WORLD, PACK)
-            take = _merge_take(live, u, g, threshold, cut, GMAX)
-            tl.atomic_add(crow + g // GROUP, tl.full((LISTS, KC), 1, tl.int32), mask=take, sem="relaxed")
+            live, u, g = _merge_load(cand, row, first + lane // KC, lane % KC, n, rank_stride, row_stride, KC, GROUP,
+                                     WORLD, PACK)
+            tl.atomic_add(crow + g // GROUP, tl.where(u > threshold, 65536, 1), mask=live & (u >= threshold),
+                          sem="relaxed")
         tl.debug_barrier()
         mine = tl.zeros((WORLD,), dtype=tl.int32)
         every = 0
@@ -658,12 +632,17 @@ def _merge_candidates(cand, out, positions, valid, cells, width, rank_stride, ro
             mine += tl.sum(counts, 0)
             every += tl.sum(sums, 0)
         tl.debug_barrier()
+        lists = tl.arange(0, LISTS)[:, None]
+        j = tl.arange(0, KC)[None, :]
         for first in range(0, WORLD, LISTS):
-            live, u, g = _merge_chunk(cand, row, first, n, rank_stride, row_stride, KC, LISTS, GROUP, WORLD, PACK)
-            take = _merge_take(live, u, g, threshold, cut, GMAX).to(tl.int32)
-            base = tl.load(crow + g // GROUP, take != 0, 0, cache_modifier=".cg")
-            slot = base + tl.cumsum(take, 1) - take
-            tl.store(dst + slot, g, mask=(take != 0) & (slot >= 0) & (slot < K))    # bound: as above
+            live, u, g = _merge_load(cand, row, first + lists, j, n, rank_stride, row_stride, KC, GROUP, WORLD, PACK)
+            flag = tl.where(live & (u > threshold), 65536, tl.where(live & (u == threshold), 1, 0))
+            ahead = tl.load(crow + g // GROUP, flag != 0, 0, cache_modifier=".cg") + tl.cumsum(flag, 1) - flag
+            ge = ahead >> 16
+            ee = ahead & 0xFFFF
+            take = (flag == 65536) | ((flag == 1) & (ee < want))
+            slot = ge + tl.minimum(ee, want)
+            tl.store(dst + slot, g, mask=take & (slot >= 0) & (slot < K))     # bound: as above
 
 
 def candidate_columns(k, part):
@@ -686,7 +665,7 @@ def merge_topk(out, cand, positions, valid, ratio, width, *, group):
     part = width // world
     if (cand.dtype != candidate_dtype(part) or cand.stride(2) != 1 or kc != candidate_columns(k, part)
             or width % (world * group) or out.dtype != torch.int32 or out.stride(1) != 1 or out.shape[0] < rows
-            or k & (k - 1) or width >= 1 << 24):
+            or k & (k - 1) or world * kc >= 1 << 16):
         raise ValueError("rank-local candidates do not match the merged top-k")
     if not rows:
         return out
@@ -694,8 +673,7 @@ def merge_topk(out, cand, positions, valid, ratio, width, *, group):
     _merge_candidates[(rows,)](
         cand, out, positions, valid, cells, width, cand.stride(0), cand.stride(1), out.stride(0), cells.stride(0),
         RATIO=ratio, K=k, KC=kc, LISTS=min(world, max(1, 4096 // kc)), GROUP=group, WORLD=world,
-        PACK=16 if cand.dtype == torch.int32 else 32, GBITS=max(8, -(-(width - 1).bit_length() // 8) * 8),
-        CT=128, num_warps=8)
+        PACK=16 if cand.dtype == torch.int32 else 32, CT=128, num_warps=8)
     return out
 
 

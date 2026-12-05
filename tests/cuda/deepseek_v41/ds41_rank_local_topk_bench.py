@@ -44,6 +44,28 @@ def gather_us(payload):
     return 58.7 + (payload - (256 << 10)) / 1024 * 0.0615
 
 
+def merge_sweep(entry, name, out, cand, pos, valid, ratio, width, group, variants):
+    """merge_topk's launch at other (num_warps, LISTS): integer-only arithmetic, so equal output (checked) and only
+    the time changes."""
+    world, rows, kc = cand.shape
+    cells = torch.empty(rows, width // group, dtype=torch.int32, device=DEV)
+    want = out.clone()
+    for warps, lists in variants:
+        def launch(warps=warps, lists=lists):
+            itk._merge_candidates[(rows,)](
+                cand, out, pos, valid, cells, width, cand.stride(0), cand.stride(1), out.stride(0), cells.stride(0),
+                RATIO=ratio, K=out.shape[1], KC=kc, LISTS=lists, GROUP=group, WORLD=world,
+                PACK=16 if cand.dtype == torch.int32 else 32, CT=128, num_warps=warps)
+        try:
+            out.fill_(-5)
+            launch()
+            assert torch.equal(out, want), "merge variant output differs"
+            entry[f"{name}_merge_w{warps}_l{lists}"] = timed(launch)
+        except Exception as exc:  # noqa: BLE001 (a variant that does not compile is reported, not fatal)
+            print(f"!! sweep {name} w{warps} l{lists}: {exc!r}"[:300], flush=True)
+    out.copy_(want)
+
+
 def shards(rows, width, f):
     layout, cache, table, q, w, pos, valid, req = f
     out = torch.empty(WORLD, rows, width // WORLD, dtype=torch.float16, device=DEV)
@@ -78,6 +100,9 @@ def bench_config(rows, index_class, positions, results):
     entry["full2_local"] = timed(lambda: itk.index_topk_rows(cand[0], gathered[0], pos, valid, 2, columns,
                                                              local=(0, WORLD, BN, width)))
     entry["full2_merge"] = timed(lambda: itk.merge_topk(out, cand, pos, valid, 2, width, group=BN))
+    sweep = index_class > 32768 and positions in (8192, 175000) and rows in (1, 6, 32)
+    if sweep:
+        merge_sweep(entry, "full2", out, cand, pos, valid, 2, width, BN, ((4, 8), (16, 8), (8, 4), (16, 4)))
     shard = torch.empty(rows, part, dtype=torch.float16, device=DEV)
     entry["full2_scores"] = timed(lambda: ish.shard_scores(q, w, cache, table, pos, valid, req, shard, layout=layout,
                                                            source=0, rank=0))
@@ -128,6 +153,9 @@ def bench_config(rows, index_class, positions, results):
     src_old()
     assert torch.equal(got, out) and (not publish or torch.equal(got_pool, pool)), "src1 selection differs"
     entry["src1"] = ab(src_old, lambda: (local(0), merge()))
+    if sweep and publish:
+        merge_sweep(entry, "pool", pool, blk_view, reach, valid, 1, width // CB, BN // CB,
+                    ((4, 2), (16, 2), (16, 4), (32, 4), (32, 8)))
     entry["src1_local"] = timed(lambda: local(0))
     entry["src1_merge"] = timed(merge)
     shard = torch.empty(rows, part, dtype=torch.float16, device=DEV)
@@ -166,6 +194,9 @@ def bench_config(rows, index_class, positions, results):
               f"   gather bytes/rank {entry[p + '_bytes'][0]} -> {entry[p + '_bytes'][1]}  est "
               f"{entry['gather_est_us'][p][0]:.1f} -> {entry['gather_est_us'][p][1]:.1f} us   scores "
               f"{entry[p + '_scores'][0]:.1f}", flush=True)
+    for p, v in entry.items():
+        if "_merge_w" in p:
+            print(f"   sweep {p:24s} {v[0]:8.1f} [{v[1]:.1f}-{v[2]:.1f}]", flush=True)
     if publish:
         print(f"   consumer rx {entry['rx'][0]:.1f} ctk {entry['ctk'][0]:.1f}", flush=True)
 

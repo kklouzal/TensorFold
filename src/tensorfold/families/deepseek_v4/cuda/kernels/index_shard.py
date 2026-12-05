@@ -16,7 +16,9 @@ index_topk / index_topk_parallel) picks the top k, reading the rank-major shards
 (``index_topk.score_rows``). Each rank unpacks 1/8 of the keys and runs 4x fewer head dots than the padded
 head-sharded kernel. The rank's queries and head weights are written straight into the gather operand
 (``query_buffer``) and the kernels read the gathered per-rank head groups through strides
-(``mu_reindex.query_heads``): no packing or reordering copies.
+(``mu_reindex.query_heads``): no packing or reordering copies. From RANK_LOCAL_MIN positions per row (the long
+context classes) the shards are not gathered: each rank ranks its own shard and the ranks gather and merge only
+their candidates (``select_rank_local``), with the same selection.
 """
 
 import torch
@@ -192,8 +194,11 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
     return select_gathered(rows, positions, valid, ratio, out=out, k=k, hierarchy=hierarchy)
 
 
-# Rows of at least this many compressed positions select from rank-local candidates (select_rank_local) instead of
-# all-gathering the whole score rows: <placeholder, set from the 2026-12-05 bench>.
+# Index widths (compressed positions per row) from which select_decode selects from rank-local candidates
+# (select_rank_local) instead of all-gathering the whole score rows. Single-GPU bench 2026-12-05
+# (ds41_rank_local_topk_bench, gathers estimated): at the 32K class (widths 16,384 / 32,768) the gathered rows are
+# 4-8 KiB per row and rank, as small as the candidates, and the dense top-k is faster than the local top-k + merge;
+# at the 1M class (524,288 / 1,048,576) the gather shrinks 64-128x and the round is faster at 1-32 rows.
 RANK_LOCAL_MIN = 1 << 16
 
 
