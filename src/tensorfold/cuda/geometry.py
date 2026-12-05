@@ -84,7 +84,8 @@ def indexed_prefill_rows(capability: tuple[int, int] | None = None) -> int | Non
 # SM70). User decisions: the prompt throughput this costs while prompts and replies overlap is the intended trade
 # (2026-11-20, 175 ms); 120 ms (2026-12-05), after DeepSeek-V4.1 agent replies overlapping another session's fresh
 # 21-30K-token prompt decoded at 15-52 tok/s (one round per ~200 ms); then 160 ms (2026-12-05, after testing 120).
-DECODE_GAP_MS = 160.0
+import os as _os
+DECODE_GAP_MS = float(_os.environ.get('TENSORFOLD_EXPERIMENT_DECODE_GAP_MS', '160'))   # EXPERIMENT
 
 
 def group_target(gap_ms: float, round_ms: float) -> float:
