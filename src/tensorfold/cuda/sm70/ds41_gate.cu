@@ -271,6 +271,206 @@ __global__ void rows_finish(const float* __restrict__ parts, float* __restrict__
         out1[r * (ntot - n0) + c - n0] = dot;
 }
 
+// ---- route: the fused decode router (gate projection + routing epilogue), one launch.
+// Grid (N / (8 WARPS) column blocks, K / RT_KC chunks). Warp w of column block b owns 8 gate rows (experts)
+// 8 (WARPS b + w) .. + 7 over K chunk c; lane l owns that chunk's elements 8 l .. 8 l + 7. The warp reads its gate
+// slice once (16 bytes per lane and expert) and serves every row: per tile of four rows each lane forms the 32
+// (row, expert) sums of its 8 products as two FMA chains of four (the first product exact: FP16 x BF16 products
+// are exact in FP32) added together, then one transposed butterfly over the 32 lanes leaves lane l the chunk sum of
+// (row l / 8, expert l % 8) (a fixed tree: +16, +8, +4, +2, +1 lanes). The last CTA of a column block to finish
+// (counters[b]) adds the chunk partials in FP64 in K order and rounds once: FP32 logits, and scores sqrt(softplus)
+// of them (log1pf / expf / sqrtf: the FP64 reference's softplus form). The last column block (counters[COUNTERS -
+// 1]) routes every row, one warp per row: keys score + bias, top_k by (key descending, expert ascending), weights
+// score / (sum + 1e-20) * scale, optional usage counts, and the local expert map. Arrival counters return to zero
+// in the launch that used them (graph replay safe); launches sharing counters must be stream ordered.
+// Every output is a fixed function of its row (and the gate / bias): row tiles, WARPS and M change only which
+// threads compute it.
+constexpr int RT_KL = 8;                  // K elements per lane
+constexpr int RT_KC = 32 * RT_KL;         // K elements per chunk (CTA)
+constexpr int RT_ROWS = 4;                // rows per tile: 4 rows x 8 experts = one value per lane after the butterfly
+constexpr int RT_PER = 12;                // experts per lane in routing (N = 384)
+constexpr int RT_COUNTERS = 65;           // column-block counters + the all-blocks counter (last)
+constexpr int RT_TOP_MAX = 8;
+
+struct RouteArgs {
+    const float* bias;
+    float* parts;                // [K / RT_KC, M, N] chunk partials
+    float* logits;               // [M, N]
+    float* scores;               // [M, N]
+    int* counters;               // [RT_COUNTERS], zero between launches
+    int32_t* local;              // [M, top_k]
+    float* weights;              // [M, top_k]
+    const int32_t* expert_to_local;   // [N] or null: then local = expert - first if in [0, count)
+    unsigned long long* counts;  // [phases, N] usage counts (int64) or null
+    const int64_t* sample;       // scalar phase flag: 1 / 2 count into phase 0 / 1
+    const int32_t* req_slot;     // [M] or null: rows whose slot is outside [0, scratch_slot) are not counted
+    int64_t phase_stride;
+    float scale;
+    int m, n, k, top_k, first, count, scratch_slot;
+};
+
+__device__ __forceinline__ void widen_bf16x8(uint4 v, float* out) {
+    const uint32_t word[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        out[2 * i] = __uint_as_float(word[i] << 16);
+        out[2 * i + 1] = __uint_as_float(word[i] & 0xffff0000u);
+    }
+}
+
+// One level of the transposed butterfly over v[0 .. 2 O): keep the half selected by (lane & O), add the partner's.
+template <int O>
+__device__ __forceinline__ void fold_half(float* v, int lane) {
+    const bool upper = (lane & O) != 0;
+#pragma unroll
+    for (int i = 0; i < O; ++i) {
+        const float send = upper ? v[i] : v[i + O];
+        const float keep = upper ? v[i + O] : v[i];
+        v[i] = __fadd_rn(keep, __shfl_xor_sync(0xffffffffu, send, O));
+    }
+}
+
+// Routing of one row by one warp; expert e = lane + 32 j.
+__device__ __forceinline__ void route_row(const RouteArgs& a, int row, int lane) {
+    float key[RT_PER], score[RT_PER];
+#pragma unroll
+    for (int j = 0; j < RT_PER; ++j) {
+        const int e = lane + 32 * j;
+        score[j] = __ldcg(a.scores + int64_t(row) * a.n + e);
+        key[j] = __fadd_rn(score[j], __ldg(a.bias + e));
+    }
+    uint32_t taken = 0;
+    int mine_id = a.n;
+    float mine_value = 0.f, total = 0.f;
+#pragma unroll
+    for (int s = 0; s < RT_TOP_MAX; ++s) {
+        if (s >= a.top_k) break;
+        // (key descending, expert ascending); NaN keys never win; none left: the sentinel expert n, value 0.
+        float best = -INFINITY, value = 0.f;
+        int id = a.n;
+#pragma unroll
+        for (int j = 0; j < RT_PER; ++j) {
+            const int e = lane + 32 * j;
+            const bool better = key[j] > best || (key[j] == best && e < id);
+            if (!((taken >> j) & 1u) && better) best = key[j], id = e, value = score[j];
+        }
+#pragma unroll
+        for (int o = 16; o >= 1; o >>= 1) {
+            const float ob = __shfl_xor_sync(0xffffffffu, best, o);
+            const int oi = __shfl_xor_sync(0xffffffffu, id, o);
+            const float ov = __shfl_xor_sync(0xffffffffu, value, o);
+            if (ob > best || (ob == best && oi < id)) best = ob, id = oi, value = ov;
+        }
+        if (id < a.n && (id & 31) == lane) taken |= 1u << (id >> 5);
+        if (lane == s) mine_id = id, mine_value = value;
+        total = __fadd_rn(total, value);
+    }
+    if (lane >= a.top_k) return;
+    const bool valid = mine_id >= 0 && mine_id < a.n;
+    if (a.counts != nullptr) {
+        const int64_t phase = *a.sample;
+        bool live = valid && (phase == 1 || phase == 2);
+        if (a.req_slot != nullptr) {
+            const int slot = a.req_slot[row];
+            live = live && slot >= 0 && slot < a.scratch_slot;
+        }
+        if (live) atomicAdd(a.counts + (phase - 1) * a.phase_stride + mine_id, 1ull);
+    }
+    // The placement applies after global routing and tie-breaking.
+    int local;
+    bool here;
+    if (a.expert_to_local != nullptr) {
+        local = valid ? a.expert_to_local[mine_id] : -1;
+        here = local >= 0;
+    } else {
+        local = mine_id - a.first;
+        here = local >= 0 && local < a.count;
+    }
+    const float weight = __fmul_rn(__fdiv_rn(mine_value, __fadd_rn(total, 1e-20f)), a.scale);
+    a.local[int64_t(row) * a.top_k + lane] = here ? local : 0;
+    a.weights[int64_t(row) * a.top_k + lane] = here ? weight : 0.f;
+}
+
+template <int WARPS>
+__global__ void __launch_bounds__(32 * WARPS, 2) route_kernel(const __half* __restrict__ x,
+                                                              const uint16_t* __restrict__ gate, RouteArgs a) {
+    constexpr int WIDTH = 8 * WARPS;                  // experts per column block
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int block = blockIdx.x, chunk = blockIdx.y, chunks = gridDim.y;
+    const int col0 = block * WIDTH + 8 * warp;
+    const int64_t k0 = int64_t(chunk) * RT_KC + RT_KL * lane;
+    float w[8][RT_KL];
+#pragma unroll
+    for (int e = 0; e < 8; ++e)
+        widen_bf16x8(__ldg(reinterpret_cast<const uint4*>(gate + int64_t(col0 + e) * a.k + k0)), w[e]);
+    for (int row0 = 0; row0 < a.m; row0 += RT_ROWS) {
+        float v[32];
+#pragma unroll
+        for (int r = 0; r < RT_ROWS; ++r) {
+            const int row = row0 + r;
+            const uint4 raw = row < a.m ? __ldg(reinterpret_cast<const uint4*>(x + int64_t(row) * a.k + k0))
+                                        : make_uint4(0, 0, 0, 0);
+            const uint32_t word[4] = {raw.x, raw.y, raw.z, raw.w};
+            float xf[RT_KL];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&word[i]));
+                xf[2 * i] = f.x, xf[2 * i + 1] = f.y;
+            }
+#pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                float lo = __fmul_rn(xf[0], w[e][0]), hi = __fmul_rn(xf[4], w[e][4]);
+#pragma unroll
+                for (int i = 1; i < 4; ++i) {
+                    lo = __fmaf_rn(xf[i], w[e][i], lo);
+                    hi = __fmaf_rn(xf[4 + i], w[e][4 + i], hi);
+                }
+                v[r * 8 + e] = __fadd_rn(lo, hi);
+            }
+        }
+        // Transposed butterfly: at offset o a lane keeps the half of its values selected by (lane & o) and adds the
+        // partner's copy of it; afterwards lane l holds value l summed over the 32 lanes.
+        fold_half<16>(v, lane);
+        fold_half<8>(v, lane);
+        fold_half<4>(v, lane);
+        fold_half<2>(v, lane);
+        fold_half<1>(v, lane);
+        const int row = row0 + (lane >> 3);
+        if (row < a.m) a.parts[(int64_t(chunk) * a.m + row) * a.n + col0 + (lane & 7)] = v[0];
+    }
+    __shared__ int last;
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        last = atomicAdd(a.counters + block, 1) == chunks - 1;
+        if (last) atomicExch(a.counters + block, 0);   // every chunk of this block has arrived
+        __threadfence();
+    }
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    for (int i = threadIdx.x; i < a.m * WIDTH; i += 32 * WARPS) {
+        const int row = i / WIDTH, col = block * WIDTH + i % WIDTH;
+        double sum = 0.0;
+        for (int c = 0; c < chunks; ++c) sum += double(__ldcg(a.parts + (int64_t(c) * a.m + row) * a.n + col));
+        const float logit = float(sum);
+        const float soft = logit > 20.f ? logit : log1pf(expf(logit));
+        a.logits[int64_t(row) * a.n + col] = logit;
+        a.scores[int64_t(row) * a.n + col] = sqrtf(soft);
+    }
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        last = atomicAdd(a.counters + RT_COUNTERS - 1, 1) == gridDim.x - 1;
+        if (last) atomicExch(a.counters + RT_COUNTERS - 1, 0);
+        __threadfence();
+    }
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    for (int row = warp; row < a.m; row += WARPS) route_row(a, row, lane);
+}
+
 }  // namespace
 
 void ds41_gate_projection(const at::Tensor& x, const at::Tensor& weight, at::Tensor parts, at::Tensor out,
@@ -353,5 +553,86 @@ void ds41_rows_projection(const at::Tensor& x, const std::vector<at::Tensor>& we
     rows_finish<<<unsigned((size + 255) / 256), 256, 0, stream>>>(
         pp, outs[0].data_ptr<float>(), outs.size() == 2 ? outs[1].data_ptr<float>() : nullptr, int(m), int(n[0]),
         int(ntot), int(splits));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+void ds41_route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, at::Tensor counters,
+                at::Tensor scratch, at::Tensor local, at::Tensor weights,
+                const c10::optional<at::Tensor>& expert_to_local, const c10::optional<at::Tensor>& expert_counts,
+                const c10::optional<at::Tensor>& expert_sample, const c10::optional<at::Tensor>& req_slot,
+                int64_t first, int64_t count, int64_t scratch_slot, double scale, int64_t warps) {
+    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.is_contiguous() &&
+                    reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
+                "ds41_route: x must be 16-byte aligned contiguous CUDA FP16 [M, K]");
+    const int64_t m = x.size(0), k = x.size(1), n = 32 * RT_PER;
+    TORCH_CHECK(m >= 1 && m <= 64 && k >= RT_KC && k % RT_KC == 0 && k <= (int64_t(1) << 24),
+                "ds41_route: shape outside 1 <= M <= 64, K % 256 == 0");
+    TORCH_CHECK(gate.device() == x.device() && gate.scalar_type() == at::kBFloat16 && gate.dim() == 2 &&
+                    gate.is_contiguous() && gate.size(0) == n && gate.size(1) == k &&
+                    reinterpret_cast<uintptr_t>(gate.data_ptr()) % 16 == 0,
+                "ds41_route: gate must be 16-byte aligned contiguous BF16 [384, K]");
+    TORCH_CHECK(bias.device() == x.device() && bias.scalar_type() == at::kFloat && bias.is_contiguous() &&
+                    bias.numel() == n, "ds41_route: bias must be contiguous FP32 [384]");
+    TORCH_CHECK(warps == 4 || warps == 6 || warps == 8, "ds41_route: warps 4, 6 or 8");
+    const int64_t blocks = n / (8 * warps), chunks = k / RT_KC;
+    TORCH_CHECK(blocks < RT_COUNTERS && counters.device() == x.device() && counters.scalar_type() == at::kInt &&
+                    counters.is_contiguous() && counters.numel() == RT_COUNTERS,
+                "ds41_route: counters must be contiguous int32 [", RT_COUNTERS, "]");
+    TORCH_CHECK(scratch.device() == x.device() && scratch.scalar_type() == at::kFloat && scratch.is_contiguous() &&
+                    scratch.numel() == (chunks + 2) * m * n,
+                "ds41_route: scratch must be contiguous FP32 [(K / 256 + 2) * M * 384]");
+    const int64_t top_k = local.dim() == 2 ? local.size(1) : 0;
+    TORCH_CHECK(top_k >= 1 && top_k <= RT_TOP_MAX && local.device() == x.device() &&
+                    local.scalar_type() == at::kInt && local.is_contiguous() && local.size(0) == m &&
+                    weights.device() == x.device() && weights.scalar_type() == at::kFloat &&
+                    weights.is_contiguous() && weights.sizes() == local.sizes(),
+                "ds41_route: local int32 / weights FP32 [M, top_k <= 8]");
+    RouteArgs a{};
+    if (expert_to_local.has_value()) {
+        const at::Tensor& t = *expert_to_local;
+        TORCH_CHECK(t.device() == x.device() && t.scalar_type() == at::kInt && t.is_contiguous() && t.numel() == n,
+                    "ds41_route: expert_to_local must be contiguous int32 [384]");
+        a.expert_to_local = t.data_ptr<int32_t>();
+    }
+    if (expert_counts.has_value()) {
+        const at::Tensor& t = *expert_counts;
+        TORCH_CHECK(expert_sample.has_value() && t.device() == x.device() && t.scalar_type() == at::kLong &&
+                        t.dim() == 2 && t.size(0) == 2 && t.size(1) == n && t.stride(1) == 1,
+                    "ds41_route: expert_counts must be int64 [2, 384] (unit expert stride) with expert_sample");
+        const at::Tensor& f = *expert_sample;
+        TORCH_CHECK(f.device() == x.device() && f.scalar_type() == at::kLong && f.numel() == 1,
+                    "ds41_route: expert_sample must be one int64 on x's device");
+        a.counts = reinterpret_cast<unsigned long long*>(t.data_ptr<int64_t>());
+        a.phase_stride = t.stride(0);
+        a.sample = f.data_ptr<int64_t>();
+        if (req_slot.has_value()) {
+            const at::Tensor& s = *req_slot;
+            TORCH_CHECK(s.device() == x.device() && s.scalar_type() == at::kInt && s.is_contiguous() &&
+                            s.numel() >= m, "ds41_route: req_slot must be contiguous int32 [>= M]");
+            a.req_slot = s.data_ptr<int32_t>();
+        }
+    }
+    float* base = scratch.data_ptr<float>();
+    a.bias = bias.data_ptr<float>();
+    a.parts = base;
+    a.logits = base + chunks * m * n;
+    a.scores = a.logits + m * n;
+    a.counters = counters.data_ptr<int>();
+    a.local = local.data_ptr<int32_t>();
+    a.weights = weights.data_ptr<float>();
+    a.scale = float(scale);
+    a.m = int(m), a.n = int(n), a.k = int(k), a.top_k = int(top_k), a.first = int(first), a.count = int(count);
+    a.scratch_slot = int(scratch_slot);
+    const c10::cuda::CUDAGuard guard(x.device());
+    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const __half* xp = reinterpret_cast<const __half*>(x.data_ptr<at::Half>());
+    const uint16_t* gp = reinterpret_cast<const uint16_t*>(gate.data_ptr());
+    const dim3 grid{unsigned(blocks), unsigned(chunks)};
+    if (warps == 4)
+        route_kernel<4><<<grid, 128, 0, stream>>>(xp, gp, a);
+    else if (warps == 6)
+        route_kernel<6><<<grid, 192, 0, stream>>>(xp, gp, a);
+    else
+        route_kernel<8><<<grid, 256, 0, stream>>>(xp, gp, a);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }

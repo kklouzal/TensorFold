@@ -204,6 +204,9 @@ class Target:
                            else ds41_decode_moe.Workspace(device, intermediate=g.moe_inter // w.expert_tensor_parallel_size))
         # The decode MoE's shared-expert branch (``moe``); created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
+        # The fused decode router's arrival counters (``moe``; used on the forward stream only).
+        from tensorfold.cuda.sm70.ds41_gate import Router
+        self.router = Router(device)
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
         # canonical-bank workspace is the caller's (allocated before the KV pool is sized).
         self.lattice = lattice
@@ -499,52 +502,63 @@ class Target:
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        logits = fp32_projection(x if shard is None else x_rows, ly.gate)
-        mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
-        if mask is None and shard is None:
-            # The router epilogue maps global IDs to this group's local experts.
-            if step is not None and step.expert_sample is not None:
-                local, weights = route_local(
-                    logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
-                    expert_to_local=expert_to_local, expert_counts=self.expert_usage.counts[:, ly.index],
-                    expert_sample=step.expert_sample, req_slot=step.req_slot if step.single_token_slots else None,
-                    scratch_slot=self.slots - 1,
-                )
-            elif expert_to_local is None:
-                local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                             len(self.local))
-            else:
-                local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
-                                             len(self.local), expert_to_local=expert_to_local)
+        counted = step is not None and step.expert_sample is not None
+        if image is None and shard is None and self.router.admits(x, ly.gate):
+            # Decode rows (1..64): gate projection and routing in one launch (Router: route_local's contract).
+            local, weights, _ = self.router(
+                x, ly.gate, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
+                expert_to_local=expert_to_local,
+                expert_counts=self.expert_usage.counts[:, ly.index] if counted else None,
+                expert_sample=step.expert_sample if counted else None,
+                req_slot=step.req_slot if counted and step.single_token_slots else None,
+                scratch_slot=self.slots - 1 if counted else 0)
         else:
-            if mask is None:
-                from .kernels.router import route_topk
-
-                probabilities, ids = route_topk(logits, ly.gate_bias, g.top_k, g.routed_scale)
-            else:       # image rows route with the vision bias (upstream Gate.bias_vl; weights stay unbiased)
-                from .vision import route_with_vision
-
-                probabilities, ids = route_with_vision(logits, ly.gate_bias, self.bias_vl[ly.index], mask,
-                                                       g.top_k, g.routed_scale)
-            ids = ids.to(torch.int32)
-            if shard is not None:
-                # Share global routes before applying the receiving rank's own expert mapping.
-                ids = self.c.gather_rows(ids, shard)
-                probabilities = self.c.gather_rows(probabilities, shard)
-            if step is not None and step.expert_prefill_phase is not None:
-                self.expert_usage.count_routes(ids, layer=ly.index, phase=step.expert_prefill_phase)
-            if expert_to_local is None:
-                first = self.local.start
-                local = ids - first
-                mine = (local >= 0) & (local < len(self.local))
-                local = torch.where(mine, local, torch.zeros_like(local)).contiguous()
-                weights = torch.where(mine, probabilities.float(),
-                                      torch.zeros_like(probabilities, dtype=torch.float32)).contiguous()
+            logits = fp32_projection(x if shard is None else x_rows, ly.gate)
+            mask = image if image is None or shard is None else shard.take(image)
+            if mask is None and shard is None:
+                # The router epilogue maps global IDs to this group's local experts.
+                if counted:
+                    local, weights = route_local(
+                        logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
+                        expert_to_local=expert_to_local, expert_counts=self.expert_usage.counts[:, ly.index],
+                        expert_sample=step.expert_sample, req_slot=step.req_slot if step.single_token_slots else None,
+                        scratch_slot=self.slots - 1,
+                    )
+                elif expert_to_local is None:
+                    local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
+                                                 len(self.local))
+                else:
+                    local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, self.local.start,
+                                                 len(self.local), expert_to_local=expert_to_local)
             else:
-                from .kernels.band import place_routes
+                if mask is None:
+                    from .kernels.router import route_topk
 
-                local, weights = place_routes(ids, probabilities, expert_to_local)
+                    probabilities, ids = route_topk(logits, ly.gate_bias, g.top_k, g.routed_scale)
+                else:       # image rows route with the vision bias (upstream Gate.bias_vl; weights stay unbiased)
+                    from .vision import route_with_vision
+
+                    probabilities, ids = route_with_vision(logits, ly.gate_bias, self.bias_vl[ly.index], mask,
+                                                           g.top_k, g.routed_scale)
+                ids = ids.to(torch.int32)
+                if shard is not None:
+                    # Share global routes before applying the receiving rank's own expert mapping.
+                    ids = self.c.gather_rows(ids, shard)
+                    probabilities = self.c.gather_rows(probabilities, shard)
+                if step is not None and step.expert_prefill_phase is not None:
+                    self.expert_usage.count_routes(ids, layer=ly.index, phase=step.expert_prefill_phase)
+                if expert_to_local is None:
+                    first = self.local.start
+                    local = ids - first
+                    mine = (local >= 0) & (local < len(self.local))
+                    local = torch.where(mine, local, torch.zeros_like(local)).contiguous()
+                    weights = torch.where(mine, probabilities.float(),
+                                          torch.zeros_like(probabilities, dtype=torch.float32)).contiguous()
+                else:
+                    from .kernels.band import place_routes
+
+                    local, weights = place_routes(ids, probabilities, expert_to_local)
         if fused_shared:
             if (shard is not None or image is not None or not step.single_token_slots or not step.pack_window_ring
                     or x.shape[0] >= lattice_moe.MIN_TOKENS):
