@@ -385,6 +385,36 @@ In serving at ETP4, in A B B A order against `732f42de`:
 * Aggregate decode 1.011 (1.006-1.017), with no cell regressions and prefill 1.002.
 * Server time per round: C1/C2/C4 1.3-2.0% faster, C12/C16 0.6-1.1% faster, C8 within noise.
 
+## Prefill experts without a per-call transcode (2026-12-05)
+
+Every prompt forward of the lattice prefill experts (`ds41_lattice_moe`) transcoded the original IQ2_XXS / IQ2_XS /
+IQ1_M bytes of every routed local expert into canonical lattice banks, for both projections, and then ran the
+grouped GEMMs over those banks. From 512 rows every local expert is routed, so this cost was fixed per forward. On
+one V100 with real rank-0 banks (EP2 x ETP4), it took 1.0-2.0 ms for gate|up and 0.55 ms for down per layer at any
+row count: 42-57% of the routed experts' GPU time at 512 rows.
+
+Now the GEMMs' weight operands (`ds41_lattice/gguf_rows.cuh`) can read the GGUF bytes directly: whole rows for
+gate|up and the compact ETP4 fragments for down. They write exactly the shared-memory packet and stats tiles that
+the canonical bank would have supplied, so outputs are bit-identical. The in-GEMM decode repeats for every 16/32-row
+M tile, so the per-tile transcode stays faster above about 2,048 rows. `DIRECT_ROUTES` uses the direct GEMM up to
+12,672 routes (2,112 rows) for each projection and type, and always for IQ1_M gate|up, which is faster at every
+measured size. ETP2/ETP1 keep the transcoded path (not measured). One canonical bank now serves both projections,
+so the ETP4 workspace drops from 540 to 360 MiB per GPU. The banks the GEMMs decode directly are checked once at
+load for FP16 overflow, the transcode's per-call check.
+
+Layer microbenchmark (one V100, 185 W, real rank-0 banks of layers 20/22/23/24/27, uniform routing, A B B A medians,
+summed over the 40 layers by format pair):
+
+| Prompt rows | 128 | 512 | 1,024 | 2,048 | 2,560 | 3,072 | 4,096 | 8,192 |
+|---|---|---|---|---|---|---|---|---|
+| Before, ms | 156.1 | 183.9 | 212.1 | 276.9 | 330.8 | 347.5 | 414.6 | 691.5 |
+| After, ms | 99.2 | 124.7 | 162.6 | 234.5 | 306.4 | 323.8 | 394.5 | 678.8 |
+| Ratio | 0.636 | 0.678 | 0.767 | 0.847 | 0.926 | 0.932 | 0.952 | 0.982 |
+
+Every layer and size, including the FP32 sequence-parallel combine, matched the previous path bitwise. The
+transcoded path remains as the test oracle (`transcoded=True`, `tests/cuda/test_sm70_ds41_lattice_rows.py` on
+synthetic banks of the real formats). The serving matrix A/B is pending.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
