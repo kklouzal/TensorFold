@@ -37,12 +37,12 @@ Kernel* make_row_variant(int v);
 template <> Kernel* make_row_variant<16, 32>(int v);
 template <> Kernel* make_row_variant<17, 16>(int v);
 template <> Kernel* make_row_variant<29, 16>(int v);
-constexpr int kFragmentVariants = 3;
+constexpr int kDownVariants = 6;
 template <int Type, int Group>
-Kernel* make_fragment_variant(int v);
-template <> Kernel* make_fragment_variant<16, 32>(int v);
-template <> Kernel* make_fragment_variant<17, 16>(int v);
-template <> Kernel* make_fragment_variant<29, 16>(int v);
+Kernel* make_down_variant(int v);
+template <> Kernel* make_down_variant<16, 32>(int v);
+template <> Kernel* make_down_variant<17, 16>(int v);
+template <> Kernel* make_down_variant<29, 16>(int v);
 }  // namespace ds41kern
 
 namespace {
@@ -110,21 +110,21 @@ Kernel* get_row_kernel(int device, int64_t decoder, int64_t variant) {
   return slot.get();
 }
 
-std::array<std::array<std::array<std::unique_ptr<Kernel>, ds41kern::kFragmentVariants>, kTypes>, kMaxDevices>
-    g_fragment_kernels;
+std::array<std::array<std::array<std::unique_ptr<Kernel>, ds41kern::kDownVariants>, kTypes>, kMaxDevices>
+    g_down_kernels;
 
-Kernel* get_fragment_kernel(int device, int64_t decoder, int64_t variant) {
+Kernel* get_down_kernel(int device, int64_t decoder, int64_t variant) {
   TORCH_CHECK(device >= 0 && device < kMaxDevices, "ds41kern: device index");
-  TORCH_CHECK(variant >= 0 && variant < ds41kern::kFragmentVariants, "ds41kern: fragment variant ", variant,
-              " out of range [0, ", ds41kern::kFragmentVariants, ")");
+  TORCH_CHECK(variant >= 0 && variant < ds41kern::kDownVariants, "ds41kern: down variant ", variant,
+              " out of range [0, ", ds41kern::kDownVariants, ")");
   const int t = type_slot(decoder);
   std::lock_guard<std::mutex> lock(g_mutex);
-  auto& slot = g_fragment_kernels[device][t][variant];
+  auto& slot = g_down_kernels[device][t][variant];
   if (!slot) {
-    Kernel* k = t == 0 ? ds41kern::make_fragment_variant<16, 32>(variant)
-              : t == 1 ? ds41kern::make_fragment_variant<17, 16>(variant)
-                       : ds41kern::make_fragment_variant<29, 16>(variant);
-    TORCH_CHECK(k != nullptr, "ds41kern: fragment variant ", variant, " not built");
+    Kernel* k = t == 0 ? ds41kern::make_down_variant<16, 32>(variant)
+              : t == 1 ? ds41kern::make_down_variant<17, 16>(variant)
+                       : ds41kern::make_down_variant<29, 16>(variant);
+    TORCH_CHECK(k != nullptr, "ds41kern: down variant ", variant, " not built");
     slot.reset(k);
   }
   return slot.get();
@@ -266,38 +266,40 @@ void lattice_gemm_rows(torch::Tensor out, torch::Tensor input, torch::Tensor off
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-// TensorFold: down GEMM over the compact ETP4 fragments (gguf_rows.cuh FragmentIterator): out[m, 5120] FP16 of the
-// sorted hidden rows input [m, 576]. table: per-expert (fragment rows pointer, row bytes | left / 32 << 16) [E * 16];
-// the caller (ds41_lattice_moe.Workspace.fragments) guarantees 8-byte aligned [5120, compact row bytes] banks whose
-// total size is a multiple of 8 bytes, outliving the call.
-void lattice_gemm_fragments(torch::Tensor out, torch::Tensor input, torch::Tensor offsets, torch::Tensor table,
-                            int64_t decoder, int64_t num_experts, int64_t group_size, int64_t variant,
-                            int64_t swizzle) {
+// TensorFold: down GEMM straight from the GGUF bytes: out[m, 5120] FP16 of the sorted hidden rows input [m, k].
+// table: per-expert (rows pointer, row bytes | left / 32 << 16) [E * 16]. Variants 0-2: compact ETP4 fragments
+// (gguf_rows.cuh FragmentIterator, k = 576); 3-5: whole-block GGUF rows covering columns [left, left + k) (k = 576 /
+// 1152 / 2304 at ETP4 / ETP2 / ETP1, left a multiple of 64). The caller (ds41_lattice_moe.Workspace.fragments /
+// down_rows) guarantees 8-byte aligned [5120, row bytes] banks whose total size is a multiple of 8 bytes and that
+// cover the window, outliving the call.
+void lattice_gemm_down(torch::Tensor out, torch::Tensor input, torch::Tensor offsets, torch::Tensor table,
+                       int64_t decoder, int64_t num_experts, int64_t group_size, int64_t variant, int64_t swizzle) {
   for (const torch::Tensor* t : {&out, &offsets, &table})
-    TORCH_CHECK(t->is_cuda() && t->device() == input.device(), "ds41kern fragments: tensors must share a device");
+    TORCH_CHECK(t->is_cuda() && t->device() == input.device(), "ds41kern down: tensors must share a device");
   TORCH_CHECK(input.scalar_type() == torch::kFloat16 && out.scalar_type() == torch::kFloat16 &&
                   offsets.scalar_type() == torch::kInt32 && table.scalar_type() == torch::kUInt8 &&
                   input.dim() == 2 && out.dim() == 2 && input.is_contiguous() && out.is_contiguous() &&
                   offsets.is_contiguous() && table.is_contiguous(),
-              "ds41kern fragments: FP16 rows, int32 offsets, uint8 table");
-  TORCH_CHECK(group_size == group_of(decoder), "ds41kern fragments: group ", group_size, " wrong for ", decoder);
-  const int64_t m = input.size(0);
-  TORCH_CHECK(num_experts > 0 && num_experts <= INT_MAX && m <= INT_MAX && input.size(1) == 576 &&
-                  out.size(0) == m && out.size(1) == 5120 && offsets.numel() == num_experts + 1 &&
-                  table.numel() == num_experts * 16,
-              "ds41kern fragments: [m, 576] -> [m, 5120] with per-expert tables");
-  TORCH_CHECK(swizzle >= 0 && swizzle <= 7, "ds41kern fragments: swizzle");
+              "ds41kern down: FP16 rows, int32 offsets, uint8 table");
+  TORCH_CHECK(group_size == group_of(decoder), "ds41kern down: group ", group_size, " wrong for ", decoder);
+  const int64_t m = input.size(0), k = input.size(1);
+  const bool fragments = variant < 3;
+  TORCH_CHECK(num_experts > 0 && num_experts <= INT_MAX && m <= INT_MAX &&
+                  (k == 576 || (!fragments && (k == 1152 || k == 2304))) && out.size(0) == m && out.size(1) == 5120 &&
+                  offsets.numel() == num_experts + 1 && table.numel() == num_experts * 16,
+              "ds41kern down: [m, 576] or (rows) [m, 1152 / 2304] -> [m, 5120] with per-expert tables");
+  TORCH_CHECK(swizzle >= 0 && swizzle <= 7, "ds41kern down: swizzle");
   if (m == 0) return;
   const at::cuda::OptionalCUDAGuard device_guard(device_of(input));
   const auto stream = at::cuda::getCurrentCUDAStream();
-  Kernel* kernel = get_fragment_kernel(input.get_device(), decoder, variant);
-  const int n = 5120, k = 576;
-  auto layouts = lattice_layouts(n, k, decoder, (int)group_size);
+  Kernel* kernel = get_down_kernel(input.get_device(), decoder, variant);
+  const int n = 5120;
+  auto layouts = lattice_layouts(n, (int)k, decoder, (int)group_size);
   for (auto& layout : layouts) {
     layout.ld = 0;
     layout.num = (int)num_experts;
   }
-  MatrixLayout a{kHalf, kRowMajor, (int)m, k, k};
+  MatrixLayout a{kHalf, kRowMajor, (int)m, (int)k, (int)k};
   MatrixLayout d{kHalf, kRowMajor, (int)m, n, n};
   a.num = d.num = (int)num_experts;
   a.offsets = d.offsets = offsets.data_ptr<int>();
@@ -307,16 +309,16 @@ void lattice_gemm_fragments(torch::Tensor out, torch::Tensor input, torch::Tenso
   operation.quant_a = {QuantType::kNone, 0};
   operation.batch_dim = 0;
   Workspace workspace{};
-  const int max_swizzle = kernel->GetMaxSwizzle({(int)m, n, k, (int)num_experts});
+  const int max_swizzle = kernel->GetMaxSwizzle({(int)m, n, (int)k, (int)num_experts});
   const int result = kernel->Launch(operation, 1.f, input.data_ptr(), a, nullptr, {}, table.data_ptr(), layouts[0],
                                     nullptr, layouts[1], 0.f, out.data_ptr(), d, out.data_ptr(), d,
                                     std::min<int>((int)swizzle, max_swizzle), 1, workspace, stream);
-  TORCH_CHECK(result == 0, "ds41kern fragments: TurboMind launch failed");
+  TORCH_CHECK(result == 0, "ds41kern down: TurboMind launch failed");
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-std::string fragment_variant_name(int64_t decoder, int64_t variant) {
-  Kernel* kernel = get_fragment_kernel(c10::cuda::current_device(), decoder, variant);
+std::string down_variant_name(int64_t decoder, int64_t variant) {
+  Kernel* kernel = get_down_kernel(c10::cuda::current_device(), decoder, variant);
   return std::to_string(kernel->smem_size()) + " smem, ctas/sm " + std::to_string(kernel->info().max_active_ctas) +
          " regs " + std::to_string(kernel->info().attr.numRegs) + " | " + kernel->name();
 }
@@ -367,12 +369,9 @@ void lattice_gemm_rows_op(torch::Tensor out, torch::Tensor input, torch::Tensor 
                     swizzle);
 }
 std::string row_variant_name_op(int64_t decoder, int64_t variant) { return row_variant_name(decoder, variant); }
-void lattice_gemm_fragments_op(torch::Tensor out, torch::Tensor input, torch::Tensor offsets, torch::Tensor table,
-                               int64_t decoder, int64_t num_experts, int64_t group_size, int64_t variant,
-                               int64_t swizzle) {
-  lattice_gemm_fragments(out, input, offsets, table, decoder, num_experts, group_size, variant, swizzle);
+void lattice_gemm_down_op(torch::Tensor out, torch::Tensor input, torch::Tensor offsets, torch::Tensor table,
+                          int64_t decoder, int64_t num_experts, int64_t group_size, int64_t variant, int64_t swizzle) {
+  lattice_gemm_down(out, input, offsets, table, decoder, num_experts, group_size, variant, swizzle);
 }
-std::string fragment_variant_name_op(int64_t decoder, int64_t variant) {
-  return fragment_variant_name(decoder, variant);
-}
+std::string down_variant_name_op(int64_t decoder, int64_t variant) { return down_variant_name(decoder, variant); }
 }  // namespace ds41kern

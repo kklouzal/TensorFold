@@ -8,16 +8,18 @@
 // and the K order are the canonical path's and the products are bitwise equal.
 //
 // Each thread owns one output column (CTA_N == threads). It loads the bytes of the next stages of its row as
-// 8-byte aligned words (gate|up: one 256-value block per 256 / CTA_K stages; down fragments: the block scales once
+// 8-byte aligned words (whole rows: one 256-value block per 256 / CTA_K stages; down fragments: the block scales once
 // and the fields of six 32-value chunks per refill), realigns them to 32-bit words at the stage that consumes them,
 // and decodes each stage's CTA_K / 32 chunks with compile-time byte offsets. Gate|up: column 2r is row r of the
 // first source (the per-expert table pointer), 2r + 1 row r of the second (the per-expert index table, resolved by
-// the kIndexed mode), the interleave of TurboMind's canonical gate|up banks. The stats operand has no loads of
+// the kIndexed mode), the interleave of TurboMind's canonical gate|up banks; ETP2/ETP1 down reads whole-block rows
+// from the input window's first column (left, a multiple of CTA_K). The stats operand has no loads of
 // its own: the weight iterator stores the stats tile through the mainloop's paired Store (mainloop_sm70.h).
 //
 // Preconditions (checked by the host op and ds41_lattice_moe.Workspace): bank bases 8-byte aligned and bank sizes
-// multiples of 8 bytes (an aligned word holding a byte of the bank lies inside it), gate|up row bytes multiples of
-// 8, K a multiple of 256 (gate|up) or the 576-value ETP4 window (fragments), whole tiles.
+// multiples of 8 bytes (an aligned word holding a byte of the bank lies inside it), row bytes < 65536, K a multiple
+// of 256 (gate|up), the ETP2/ETP1 window inside the down rows' whole blocks with left a multiple of 64, or the
+// 576-value ETP4 window (fragments), whole tiles.
 #pragma once
 
 #include <cstdint>
@@ -210,7 +212,11 @@ __device__ __forceinline__ void store_tiles(char* weights, Stat* stats_tile, con
   }
 }
 
-template <int Type, int CTA_N, int CTA_K, int THREADS>
+// Pair (gate|up): column 2r is row r of the per-expert table's rows, 2r + 1 row r of the per-expert index table
+// (kIndexed). Otherwise (down at ETP2/ETP1, whole GGUF blocks covering the rank's input window): column n is row n of
+// the per-expert table's rows, and the window starts left = (stride >> 16) * 32 values into them (a multiple of
+// CTA_K), so the first stage may start inside a block. The table's stride low 16 bits are the row bytes.
+template <int Type, int CTA_N, int CTA_K, int THREADS, bool Pair>
 struct RowsIterator {
   using Format = RowFormat<Type>;
   using Stat = typename Format::Stat;
@@ -220,7 +226,7 @@ struct RowsIterator {
   static_assert(CTA_N == THREADS && (CTA_K == 32 || CTA_K == 64));
 
   // kIndexed: resolve() supplies the second per-expert base (gate|up) through MatrixParam::idxs.
-  static constexpr Striding kMode = Striding::kIndexed;
+  static constexpr Striding kMode = Pair ? Striding::kIndexed : Striding::kBlocked;
   struct ThreadMap {
     static constexpr int kAccessC = 1;
   };
@@ -234,6 +240,7 @@ struct RowsIterator {
   bool g_mask{true};
 
   const uint8_t* row_;
+  int first_stage_;  // the window's first stage counted from the start of the row
   int fetch_stage_;
   int store_stage_;
   bool active_;
@@ -242,22 +249,29 @@ struct RowsIterator {
   {
     const int n = offset.x + int(threadIdx.x);
     const auto* first = static_cast<const uint8_t*>(mat.ptr.ptr);
-    const auto* second = reinterpret_cast<const uint8_t*>(mat.idxs);
-    row_ = ((n & 1) ? second : first) + int64_t(n >> 1) * mat.ptr.stride;
+    const int64_t row_bytes = mat.ptr.stride & 0xffff;
+    if constexpr (Pair) {
+      const auto* second = reinterpret_cast<const uint8_t*>(mat.idxs);
+      row_ = ((n & 1) ? second : first) + int64_t(n >> 1) * row_bytes;
+    }
+    else {
+      row_ = first + int64_t(n) * row_bytes;
+    }
     active_ = int(threadIdx.x) < extent.x;
-    fetch_stage_ = store_stage_ = offset.y / CTA_K;
+    first_stage_ = (mat.ptr.stride >> 16) * 32 / CTA_K;
+    fetch_stage_ = store_stage_ = first_stage_ + offset.y / CTA_K;
   }
 
   __device__ void ClearSmem() {}
 
   __device__ void Advance() {}
 
-  // A block's words at its first stage only (the mainloop fetches stage s before storing it and stores stage
-  // s - 1 before fetching s, so the previous block is consumed).
+  // A block's words at its first stage in the window only (the mainloop fetches stage s before storing it and
+  // stores stage s - 1 before fetching s, so the previous block is consumed).
   __device__ void Fetch(Fragments& f, bool mask)
   {
     const int stage = fetch_stage_++;
-    if (stage % kStagesPerBlock || !(mask && active_)) return;
+    if ((stage % kStagesPerBlock && stage != first_stage_) || !(mask && active_)) return;
     f.block.load(row_ + stage / kStagesPerBlock * Format::kBytes);
   }
 
@@ -271,8 +285,9 @@ struct RowsIterator {
   // Paired Store: the stage's packets into the weight tile and its stats into the stats tile.
   __device__ void Store(Fragments& f, Stat* stats_tile)
   {
-    const int local = store_stage_++ % kStagesPerBlock;
-    if (local == 0) {
+    const int stage = store_stage_++;
+    const int local = stage % kStagesPerBlock;
+    if (local == 0 || stage == first_stage_) {
       f.block.realign();
       f.scale = Format::scale(f.block);
     }
@@ -488,14 +503,14 @@ struct StatsIterator {
 };
 
 // The packed shape (CTA_N / 32, CTA_K * 32) of HMMA_884 operand B gives the iterator's CTA_N and CTA_K.
-template <int Type>
+template <int Type, bool Pair>
 struct Operand_B_Rows: sm70_s884::Operand_B_Pack<uint2_t> {
   struct GetGmemIter {
     template <class Operand, class Iterator, class SmemLayout, int M, int K, int WARPS>
     static constexpr auto apply(basic_type<Operand>, basic_type<Iterator>, basic_type<SmemLayout>, pair<M, K>,
                                 constant<WARPS>)
     {
-      return type_c<RowsIterator<Type, M * 32, K / 32, WARPS * WARP_SIZE>>;
+      return type_c<RowsIterator<Type, M * 32, K / 32, WARPS * WARP_SIZE, Pair>>;
     }
   };
 };
@@ -531,7 +546,10 @@ using ConfigFor = sm70_s884::Sm70_s884<sm70_s884::Operand_A_BatchPadded<half>, T
                                        Operand_V_Rows<typename RowFormat<Type>::Stat>, kRowMajor, Tc, kColMajor, 0>;
 
 template <int Type, int Group, class Tc>
-using Config = ConfigFor<Type, Group, Operand_B_Rows<Type>, Tc>;
+using Config = ConfigFor<Type, Group, Operand_B_Rows<Type, true>, Tc>;
+
+template <int Type, int Group>
+using DownRowConfig = ConfigFor<Type, Group, Operand_B_Rows<Type, false>, half>;
 
 template <int Type, int Group>
 using FragmentConfig = ConfigFor<Type, Group, Operand_B_Fragments<Type>, half>;

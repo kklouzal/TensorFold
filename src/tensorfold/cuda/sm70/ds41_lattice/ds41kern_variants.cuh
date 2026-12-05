@@ -48,12 +48,13 @@ constexpr int kRowVariants = 2;
 template <int Type, int Group>
 Kernel* make_row_variant(int v);
 
-// TensorFold: down straight from the compact ETP4 fragments (gguf_rows.cuh FragmentIterator), FP16 output: 0 =
-// 16x128x32 (canonical variant 3), 1 = 32x128x64 (variant 4), 2 = 32x128x32 (variant 2's M/K at N 128).
-constexpr int kFragmentVariants = 3;
+// TensorFold: down straight from the GGUF bytes, FP16 output, at the tilings 16x128x32 (canonical variant 3),
+// 32x128x64 (variant 4) and 32x128x32 (variant 2's M/K at N 128): 0-2 from the compact ETP4 fragments (gguf_rows.cuh
+// FragmentIterator), 3-5 from whole-block rows with an input offset (RowsIterator, ETP2/ETP1).
+constexpr int kDownVariants = 6;
 
 template <int Type, int Group>
-Kernel* make_fragment_variant(int v);
+Kernel* make_down_variant(int v);
 
 #define DS41KERN_DEFINE_VARIANTS(TYPE, GROUP)                                            \
   template <>                                                                            \
@@ -99,22 +100,25 @@ Kernel* make_fragment_variant(int v);
     return nullptr;                                                                      \
   }
 
-#define DS41KERN_DEFINE_FRAGMENT_VARIANTS(TYPE, GROUP)                                   \
+#define DS41KERN_DOWN_TILE(V, CONFIG, M, K, GROUP)                                       \
+  case V:                                                                                \
+    return new KernelImpl<typename CONFIG::template Type<M, 128, K, 1, 4, 1, D, S, 2,   \
+                                                         true, 1, GROUP>::Kernel>();
+
+#define DS41KERN_DEFINE_DOWN_VARIANTS(TYPE, GROUP)                                       \
   template <>                                                                            \
-  Kernel* make_fragment_variant<TYPE, GROUP>(int v) {                                    \
+  Kernel* make_down_variant<TYPE, GROUP>(int v) {                                        \
     using D = cache_policy::Default;                                                     \
     using S = cache_policy::Stream;                                                      \
     using F = rows::FragmentConfig<TYPE, GROUP>;                                         \
+    using R = rows::DownRowConfig<TYPE, GROUP>;                                          \
     switch (v) {                                                                         \
-      case 0:                                                                            \
-        return new KernelImpl<typename F::template Type<16, 128, 32, 1, 4, 1, D, S, 2,  \
-                                                        true, 1, GROUP>::Kernel>();     \
-      case 1:                                                                            \
-        return new KernelImpl<typename F::template Type<32, 128, 64, 1, 4, 1, D, S, 2,  \
-                                                        true, 1, GROUP>::Kernel>();     \
-      case 2:                                                                            \
-        return new KernelImpl<typename F::template Type<32, 128, 32, 1, 4, 1, D, S, 2,  \
-                                                        true, 1, GROUP>::Kernel>();     \
+      DS41KERN_DOWN_TILE(0, F, 16, 32, GROUP)                                           \
+      DS41KERN_DOWN_TILE(1, F, 32, 64, GROUP)                                           \
+      DS41KERN_DOWN_TILE(2, F, 32, 32, GROUP)                                           \
+      DS41KERN_DOWN_TILE(3, R, 16, 32, GROUP)                                           \
+      DS41KERN_DOWN_TILE(4, R, 32, 64, GROUP)                                           \
+      DS41KERN_DOWN_TILE(5, R, 32, 32, GROUP)                                           \
     }                                                                                    \
     return nullptr;                                                                      \
   }

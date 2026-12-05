@@ -563,14 +563,15 @@ class DS41Engine:
         with clock.phase("lattice-ws"):
             if etp == W.ETP:
                 lattice = ds41_lattice_moe.Workspace(device)
-                # ETP4 prefill GEMMs decode the loaded GGUF bytes directly; validate them once.
-                ds41_lattice_moe.check_banks(
-                    gate_up=[(ly.exp_gate, ly.exp_up, ly.gate_up_type) for ly in self.w.layers],
-                    fragments=[(ly.exp_down, ly.down_type, ly.down_left) for ly in self.w.layers]
-                    if self.w.compact_expert_down else ())
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
                                                       intermediate=g.moe_inter // etp)
+            # The prefill GEMMs decode the loaded GGUF bytes directly; validate them once.
+            down = [(ly.exp_down, ly.down_type, ly.down_left) for ly in self.w.layers]
+            ds41_lattice_moe.check_banks(
+                gate_up=[(ly.exp_gate, ly.exp_up, ly.gate_up_type) for ly in self.w.layers],
+                fragments=down if self.w.compact_expert_down else (),
+                down_rows=() if self.w.compact_expert_down else [(*d, lattice.intermediate) for d in down])
             torch.cuda.synchronize()
         draft_weights = None
         if draft_root is not None:

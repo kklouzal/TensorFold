@@ -11,9 +11,9 @@ std::string variant_name_op(int64_t, int64_t);
 void lattice_gemm_rows_op(torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, int64_t, int64_t,
                           int64_t, int64_t, torch::Tensor, int64_t, int64_t);
 std::string row_variant_name_op(int64_t, int64_t);
-void lattice_gemm_fragments_op(torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, int64_t, int64_t, int64_t,
-                               int64_t, int64_t);
-std::string fragment_variant_name_op(int64_t, int64_t);
+void lattice_gemm_down_op(torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, int64_t, int64_t, int64_t,
+                          int64_t, int64_t);
+std::string down_variant_name_op(int64_t, int64_t);
 }  // namespace ds41kern
 void gguf_prefill_transcode_sm70(torch::Tensor, torch::Tensor, int64_t, int64_t, torch::Tensor,
                                  std::optional<torch::Tensor>, torch::Tensor, torch::Tensor, int64_t, int64_t,
@@ -21,7 +21,7 @@ void gguf_prefill_transcode_sm70(torch::Tensor, torch::Tensor, int64_t, int64_t,
 void gguf_prefill_transcode_down_fragments_sm70(torch::Tensor, torch::Tensor, int64_t, int64_t, torch::Tensor,
                                                 std::optional<torch::Tensor>, torch::Tensor, torch::Tensor, int64_t,
                                                 int64_t, int64_t, int64_t, int64_t, torch::Tensor);
-void gguf_check_rows_sm70(torch::Tensor, int64_t, torch::Tensor);
+void gguf_check_rows_sm70(torch::Tensor, int64_t, int64_t, int64_t, torch::Tensor);
 void gguf_check_fragments_sm70(torch::Tensor, int64_t, int64_t, torch::Tensor);
 void ds41_lattice_rows(const torch::Tensor&, torch::Tensor, torch::Tensor, int64_t);
 void ds41_lattice_tile_lists(const torch::Tensor&, torch::Tensor, torch::Tensor, int64_t, int64_t);
@@ -36,8 +36,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("variant_name", &ds41kern::variant_name_op);
   m.def("lattice_gemm_rows", &ds41kern::lattice_gemm_rows_op);
   m.def("row_variant_name", &ds41kern::row_variant_name_op);
-  m.def("lattice_gemm_fragments", &ds41kern::lattice_gemm_fragments_op);
-  m.def("fragment_variant_name", &ds41kern::fragment_variant_name_op);
+  m.def("lattice_gemm_down", &ds41kern::lattice_gemm_down_op);
+  m.def("down_variant_name", &ds41kern::down_variant_name_op);
   m.def("transcode", &gguf_prefill_transcode_sm70);
   m.def("transcode_down_fragments", &gguf_prefill_transcode_down_fragments_sm70);
   m.def("check_rows", &gguf_check_rows_sm70);
