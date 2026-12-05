@@ -12,7 +12,12 @@
 //   * pack_planes: the plane layout of gguf_dmv13_dense.pack() built on the GPU
 //     straight from the original Q8_0 / Q5_K row bytes, for any 32-column-
 //     aligned column window (TP8 RowParallel slices such as the shared-expert
-//     down's 288 columns start inside a Q5_K super-block).
+//     down's 288 columns start inside a Q5_K super-block). The Q8_0 scale
+//     plane keeps each step's FP16 scale once (dmv13 duplicates it into both
+//     halves of a 32-bit word): 4 halves (8 bytes) per lane and K-group
+//     instead of 16. load_planes / decode_planes read it; decode_planes<Q8> is
+//     decode<Q8> with the step's scale taken from its half of the pair word, so
+//     every weight, and every product, is unchanged.
 //   * dense_rows: patch 112's kernel with MT in {1, 2, 4} (MT 1 is dmv13's
 //     dense_mv order) and a K bound on the activation loads, so K % 128 != 0
 //     (K = 288) reads zero activations against zero padded planes instead of
@@ -72,7 +77,7 @@ __device__ __forceinline__ void k_scale_min(const uint8_t* q, int j, int& sc, in
 __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes, int rows,
                             int gtype, int first_step, int S, int G, int tiles,
                             uint32_t* __restrict__ codes, uint32_t* __restrict__ high,
-                            uint32_t* __restrict__ scale) {
+                            uint32_t* __restrict__ scale, uint16_t* __restrict__ scale16) {
   const int Sp = 4 * G;
   const long long total = static_cast<long long>(tiles) * Sp * 32;
   for (long long id = blockIdx.x * static_cast<long long>(blockDim.x) + threadIdx.x; id < total;
@@ -120,7 +125,7 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
                            (static_cast<uint32_t>(q[4 * c + 3]) << 24);
         codes[(((static_cast<long long>(t) * Sp + sidx) * 2 + c / 4) * 32 + lane) * 4 + c % 4] = w;
       }
-      scale[sw] = static_cast<uint32_t>(s16) | (static_cast<uint32_t>(s16) << 16);
+      scale16[sw] = s16;  // compact Q8_0 plane: one FP16 scale per step
     } else {
       uint32_t h = 0;
 #pragma unroll
@@ -139,6 +144,49 @@ __global__ void pack_kernel(const uint8_t* __restrict__ raw, long long row_bytes
       high[sw] = h;
       scale[sw] = static_cast<uint32_t>(s16) | (static_cast<uint32_t>(m16) << 16);
     }
+  }
+}
+
+// dmv13's load<FMT> with the compact Q8_0 scale plane: the 4 step scales of (tile, group, lane) are one
+// 8-byte word pair, kept as loaded in L.sc.x (steps 0, 1) and L.sc.y (steps 2, 3) for decode_planes (no
+// arithmetic on the loaded words here: the next group's loads stay in flight across the current group's MMAs).
+// Codes load as in load<Q8> (DMV_FULLK: the padded steps of the last group are zero planes).
+template <int FMT>
+__device__ __forceinline__ void load_planes(Ld<FMT>& L, const Seg& s, int t, int g, int S, int G,
+                                            int lane) {
+  if constexpr (FMT == Q8) {
+    const size_t tg = static_cast<size_t>(t) * G + g;
+    const uint2 sc = __ldcs(reinterpret_cast<const uint2*>(s.scale) + tg * 32 + lane);
+    L.sc = make_uint4(sc.x, sc.y, 0u, 0u);
+#pragma unroll
+    for (int st = 0; st < 4; ++st)
+#pragma unroll
+      for (int j = 0; j < 2; ++j) L.c[st][j] = __ldcs(s.codes + ((tg * 4 + st) * 2 + j) * 32 + lane);
+  } else {
+    load<FMT>(L, s, t, g, S, G, lane);
+  }
+}
+
+// decode<FMT> for load_planes' registers: Q8_0 is decode<Q8>'s arithmetic with step st's FP16 scale from the
+// low (even st) or high (odd st) half of its pair word, broadcast to both halves as lo2 / hi2 do.
+template <int FMT>
+__device__ __forceinline__ void decode_planes(const Ld<FMT>& L, int st, uint32_t (&hw)[16],
+                                              const half2* lut) {
+  if constexpr (FMT == Q8) {
+    const uint32_t pair = st < 2 ? L.sc.x : L.sc.y;
+    const half2 s2 = (st & 1) ? hi2(pair) : lo2(pair);
+    const half2 bias = h2(0x64806480u);  // 1152
+#pragma unroll
+    for (int c = 0; c < 8; ++c) {
+      const uint32_t v = word(L.c[st][c >> 2], c & 3) ^ 0x80808080u;
+      uint32_t a, b;
+      asm("prmt.b32 %0, %1, %2, 0x4140;" : "=r"(a) : "r"(v), "r"(0x64646464u));
+      asm("prmt.b32 %0, %1, %2, 0x4342;" : "=r"(b) : "r"(v), "r"(0x64646464u));
+      hw[2 * c] = u32(__hmul2(__hsub2(h2(a), bias), s2));
+      hw[2 * c + 1] = u32(__hmul2(__hsub2(h2(b), bias), s2));
+    }
+  } else {
+    decode<FMT>(L, st, hw, lut);
   }
 }
 
@@ -180,7 +228,7 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
     const int g = static_cast<int>(it % G);
     const int t = tile0 + static_cast<int>(it / G);
     Ld<FMT> A;
-    load<FMT>(A, sg, t, g, S, G, lane);
+    load_planes<FMT>(A, sg, t, g, S, G, lane);
     const int r = rowmap(lane);
 #pragma unroll
     for (int st = 0; st < 4; ++st) {
@@ -199,7 +247,7 @@ __global__ void __launch_bounds__(32 * RESTORE_WARPS)
         }
         decode_q5k_exact(A, st, s, m, hw);
       } else {
-        decode<FMT>(A, st, hw, nullptr);
+        decode_planes<FMT>(A, st, hw, nullptr);
       }
 #pragma unroll
       for (int i = 0; i < 4; ++i)
@@ -256,7 +304,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
       __syncwarp();
   };
   if (g < g1) {
-    if (on) load<FMT>(A, sg, t, g, S, G, lane);
+    if (on) load_planes<FMT>(A, sg, t, g, S, G, lane);
     xload(g);
   }
   __syncthreads();
@@ -269,7 +317,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
     const int gn = g + KW;
     const bool more = gn < g1;
     if (more) {
-      if (on) load<FMT>(B, sg, t, gn, S, G, lane);
+      if (on) load_planes<FMT>(B, sg, t, gn, S, G, lane);
       xload(gn);
     }
     if (on) {
@@ -283,7 +331,7 @@ __device__ __forceinline__ void body_rows(const Seg& sg, int t, bool on, int ksl
           for (int j = 0; j < 4; ++j) xa[mt][j] = xp[j * 8];
         }
         uint32_t hw[16];
-        decode<FMT>(A, st, hw, lut);
+        decode_planes<FMT>(A, st, hw, lut);
 #pragma unroll
         for (int j = 0; j < 4; ++j)
 #pragma unroll
@@ -404,10 +452,10 @@ void check_plane(const torch::Tensor& t, const char* what) {
 }
 
 int64_t plane_bytes(int64_t fmt, int64_t tiles, int64_t G, int which) {
-  // which: 0 codes, 1 high, 2 scale (gguf_dmv13_dense.pack layout)
+  // which: 0 codes, 1 high, 2 scale (gguf_dmv13_dense.pack layout; Q8_0: compact scale plane)
   if (which == 0) return tiles * G * 4 * 32 * 16 * (fmt == Q8 ? 2 : 1);
   if (which == 1) return fmt == Q5K ? tiles * G * 32 * 16 : 0;
-  return tiles * G * 32 * 16;
+  return tiles * G * 32 * (fmt == Q8 ? 8 : 16);
 }
 
 }  // namespace ds41_dense
@@ -444,7 +492,8 @@ void ds41_pack_planes(torch::Tensor raw, int64_t gtype, int64_t first_step, int6
       static_cast<int>(first_step), static_cast<int>(S), static_cast<int>(G),
       static_cast<int>(tiles), reinterpret_cast<uint32_t*>(codes.data_ptr()),
       fmt == Q5K ? reinterpret_cast<uint32_t*>(high.data_ptr()) : nullptr,
-      reinterpret_cast<uint32_t*>(scale.data_ptr()));
+      fmt == Q5K ? reinterpret_cast<uint32_t*>(scale.data_ptr()) : nullptr,
+      fmt == Q8 ? reinterpret_cast<uint16_t*>(scale.data_ptr()) : nullptr);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
