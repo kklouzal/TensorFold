@@ -57,7 +57,7 @@ def _fixture(monkeypatch, rank=0):
                             gate_up_type=16, down_type=29, down_left=(rank % 2) * 2)
     weights=SimpleNamespace(rank=rank, expert_tensor_parallel_size=2, layers=[layer],
                             geometry=SimpleNamespace(layers=1, experts=8, hidden=4, moe_inter=4))
-    workspace=SimpleNamespace(banks={"gu": _Bytes(torch.zeros((24,), dtype=torch.uint8))})
+    workspace=SimpleNamespace(scratch=_Bytes(torch.zeros((24,), dtype=torch.uint8)))
     comm=SimpleNamespace(rank=rank, world=8, device=_Bytes.device)
     return move, weights, workspace, comm
 
@@ -94,7 +94,7 @@ def test_remote_movement_pairs_identical_lanes_and_disjoint_receives(monkeypatch
         assert peer == 4 + lane
         assert [row.value.flatten()[0].item() for row in sends] == [10, 20, 30]
         assert [row.numel() for row in recvs] == [6, 6, 12]
-        base = workspace.banks["gu"].data_ptr()
+        base = workspace.scratch.data_ptr()
         assert [row.data_ptr() for row in recvs] == [base, base + 6, base + 12]
         for row, value in zip(recvs, (60, 70, 80), strict=True):
             row.value.fill_(value)
@@ -117,10 +117,10 @@ def test_preflight_rejects_stale_incoherent_and_borrowed_storage(monkeypatch):
         move.prepare_movement(weights, workspace, comm, plan, current=plan.proposed)
     with pytest.raises(ValueError, match="schedule"):
         move.prepare_movement(weights, workspace, comm, replace(plan, rounds=()), current=current)
-    workspace.banks["gu"] = workspace.banks["gu"][:23]
+    workspace.scratch = workspace.scratch[:23]
     with pytest.raises(ValueError, match="cannot fit"):
         move.prepare_movement(weights, workspace, comm, plan, current=current)
-    workspace.banks["gu"] = _Bytes(weights.layers[0].exp_down.value.flatten())
+    workspace.scratch = _Bytes(weights.layers[0].exp_down.value.flatten())
     with pytest.raises(ValueError, match="must be disjoint"):
         move.prepare_movement(weights, workspace, comm, plan, current=current)
     assert (weights.layers[0].exp_down.value[0] == 30).all()

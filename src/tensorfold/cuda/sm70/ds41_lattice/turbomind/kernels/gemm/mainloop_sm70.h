@@ -204,7 +204,12 @@ struct MainloopSm70 {
     __device__ void Store(Binding& g, Fragments& f)
     {
         g.a.Store(f.a);
-        g.b.Store(f.b);
+        // TensorFold: a weight iterator that decodes its stats with its packets (ds41_lattice/gguf_rows.cuh)
+        // stores both tiles; the stats iterator's own Store is then empty.
+        if constexpr (requires { g.b.Store(f.b, g.v.smem_data_); })
+            g.b.Store(f.b, g.v.smem_data_);
+        else
+            g.b.Store(f.b);
         g.u.Store(f.u);
         g.v.Store(f.v);
     }
