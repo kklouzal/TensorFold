@@ -101,7 +101,7 @@ def _hc_projection_finish(
 def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
     """FP32 gate/mHC projection; fixed per-row reductions for M1..6 (mHC) / M1..GATE_ROWS (gate).
 
-    Unnormalized 16-byte-aligned FP16 rows on SM70 take ds41_gate for M ds41_gate.MIN_ROWS..MAX_ROWS (3..64) and
+    Unnormalized 16-byte-aligned FP16 rows on SM70 take ds41_gate for M ds41_gate.MIN_ROWS..MAX_ROWS (9..64) and
     the row grid below: both give _row_projection's bits for each row alone, so speculative verification cannot change
     a route by changing M within 1..64.
     """
