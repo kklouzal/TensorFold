@@ -173,6 +173,65 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
     assert send.dtype == torch.float32 and torch.equal(actual, row + row)
 
 
+
+@pytest.mark.parametrize("rows", (1, 2, 3, 96, 127))
+def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
+    """From SHARED_FORK_MIN rows below the lattice threshold the shared expert runs on the target's side stream:
+    forked before the router, joined before add_halves, which still takes (routed, shared) in that order."""
+    from tensorfold.cuda.sm70 import onecat_ds41
+    from tensorfold.families.deepseek_v4.cuda import target
+    from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
+
+    events, where = [], ["main"]
+
+    class Stream:
+        def __init__(self, name):
+            self.name = name
+
+        def wait_stream(self, other):
+            events.append(f"{self.name} waits {other.name}")
+
+    main, side = Stream("main"), Stream("side")
+
+    class On:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            where.append(self.stream.name)
+
+        def __exit__(self, *exc):
+            where.pop()
+
+    def on(name, value):
+        events.append(f"{name}@{where[-1]}")
+        return value
+
+    x = torch.arange(rows * 4, dtype=torch.float16).view(rows, 4)
+    shared = torch.full_like(x, 0.5)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: main)
+    monkeypatch.setattr(torch.cuda, "stream", On)
+    monkeypatch.setattr(mhc, "fp32_projection", lambda *_: on("router", None))
+    monkeypatch.setattr(band, "route_local", lambda *_: (None, None))
+    monkeypatch.setattr(band, "add_halves", lambda a, b: on("add", a.float() * 2 + b.float()))
+    monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: on("swiglu", gate))
+    layer = SimpleNamespace(gate=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None, gate_up_type=16,
+                            down_type=16, down_left=0, sh_gu=lambda y: on("sh_gu", (y, y)), sh_down=None,
+                            expert_groups_changed=False)
+    owner = SimpleNamespace(c=SimpleNamespace(sum=lambda y, dtype: on("sum", y.to(dtype))),
+                            g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(192),
+                            w=SimpleNamespace(compact_expert_down=True), shared_stream=side,
+                            decode_moe=SimpleNamespace(experts=lambda y, *_, **__: on("experts", y)),
+                            _linear=lambda y, _: on("sh_down", shared))
+    actual = target.Target.moe(owner, layer, x)
+    assert torch.equal(actual, (x.float() * 2 + 0.5).half())
+    branch = ["sh_gu", "swiglu", "sh_down"]
+    if rows < target.SHARED_FORK_MIN:
+        assert events == ["router@main", "experts@main", *(f"{n}@main" for n in branch), "add@main", "sum@main"]
+    else:
+        assert events == ["side waits main", *(f"{n}@side" for n in branch), "router@main", "experts@main",
+                          "main waits side", "add@main", "sum@main"]
+
 def run_native(rank, world, master, port):
     import os
 

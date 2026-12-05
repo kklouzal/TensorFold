@@ -46,6 +46,13 @@ FUSED_MIN_WINDOW = 2
 # Fewest step tokens for sequence-parallel HC (Shard): prompt chunks from here keep the FP32 HC residual, its
 # transitions, the Engram gate and routing on 1/8 of the rows per rank; decode rows and graphs never take it.
 SP_MIN = 1024
+# Fewest rows whose decode MoE (EM3, no sequence shard) runs the shared expert on a forked stream: captured, a fork
+# and join become parallel graph branches (the shared expert beside the router and routed experts). Target.moe on one
+# V100 in 12-layer graphs (real rank-0 shared rows, synthetic IQ2_XXS ETP4 banks, identity cross-rank sum;
+# ds41_shared_overlap_bench.py layer, 2026-12-05), us per layer inline -> forked: M1 81.5 -> 82.0, M2 91.2 -> 92.5,
+# M3 115.9 -> 112.5, M4 135.2 -> 131.7, M8 217.0 -> 210.4, M16 357.0 -> 342.8, M24 501.7 -> 468.7,
+# M32 598.2 -> 573.6, M64 992.8 -> 955.9, M96 1519.9 -> 1487.2.
+SHARED_FORK_MIN = 3
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -188,6 +195,8 @@ class Target:
         # Routed experts below the grouped-prefill threshold.
         self.decode_moe = (ds41_decode_moe.Workspace(device) if w.expert_tensor_parallel_size == ETP
                            else ds41_decode_moe.Workspace(device, intermediate=g.moe_inter // w.expert_tensor_parallel_size))
+        # The decode MoE's shared-expert branch (``moe``); created here, outside any graph capture.
+        self.shared_stream = torch.cuda.Stream(device)
         # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
         # canonical-bank workspace is the caller's (allocated before the KV pool is sized).
         self.lattice = lattice
@@ -442,6 +451,21 @@ class Target:
         from .kernels.mhc import fp32_projection
         g = self.g
         round_routed = step.round_w576_routed if step is not None else None
+        fused_shared = round_routed is not None and ly.expert_groups_changed
+        # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
+        # here and joined before add_halves, so the kernels and the FP32 sum are the inline path's. Ownership (one
+        # forward stream at a time, as the dense Scratch already requires): x was written on the current stream
+        # before the fork and is released by the caller after the join; the branch's tensors are allocated on
+        # shared_stream and, once freed, reused only by shared_stream work that a later fork orders after this
+        # layer's add_halves. Between fork and join the main stream launches no ds41_dense Group (router and
+        # experts only), so the Groups' shared Scratch still has one user at a time.
+        fork = (shard is None and not fused_shared
+                and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
+        if fork:
+            main, side = torch.cuda.current_stream(), self.shared_stream
+            side.wait_stream(main)
+            with torch.cuda.stream(side):
+                shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
         logits = fp32_projection(x if shard is None else x_rows, ly.gate)
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
@@ -488,7 +512,7 @@ class Target:
                 from .kernels.band import place_routes
 
                 local, weights = place_routes(ids, probabilities, expert_to_local)
-        if round_routed is not None and ly.expert_groups_changed:
+        if fused_shared:
             if (shard is not None or image is not None or not step.single_token_slots or not step.pack_window_ring
                     or x.shape[0] >= lattice_moe.MIN_TOKENS):
                 raise RuntimeError("experimental W576 combine requires a captured ordinary H64 text row batch")
@@ -513,6 +537,9 @@ class Target:
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left,
                                           fragment_down=self.w.compact_expert_down)
+        if fork:
+            main.wait_stream(side)
+            return self.c.sum(add_halves(out, shared_out), torch.float16)
         hidden = native.shared_swiglu(*ly.sh_gu(x))
         if shard is not None:
             total = out if padded_rows is not None else shard.padded(out)
