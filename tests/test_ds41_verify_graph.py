@@ -561,7 +561,7 @@ def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
     the plain host rule: rank ties, NaN/+inf maxima and flags, end tokens of stopping lanes, rooms, keyed lanes."""
     import random
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
     engine, head, spec, _ = owners(device)
     rng = random.Random(7)
     special = (float("nan"), float("inf"), float("-inf"))
