@@ -1507,7 +1507,10 @@ class DS41Engine:
             local = torch.zeros((1, self.sampler.shard), dtype=torch.float32, device=dev)
             top = torch.zeros(1, dtype=torch.float32, device=dev)
             positions = torch.zeros(1, dtype=torch.int64, device=dev)
-            self.sampler.sample(local, top, positions, Policy(torch.zeros((1, 5), dtype=torch.int64, device=dev), False))
+            # the policy rows follow the keyed lanes in one upload (``_sample_draft_rows``): 16-byte aligned or not
+            rows = torch.zeros(6, dtype=torch.int64, device=dev)
+            for policy in (rows[:5], rows[1:]):
+                self.sampler.sample(local, top, positions, Policy(policy.view(1, 5), False))
         torch.cuda.synchronize()
 
     def step(self, entries, ids, logits_rows, stop=0, *, tap_from=None, sample=None):

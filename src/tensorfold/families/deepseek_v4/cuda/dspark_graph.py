@@ -362,9 +362,13 @@ class SpecShape:
         compact, drafts, staged = torch.zeros_like(self.compact), torch.zeros_like(self._outs[0]), torch.zeros_like(
             self._staged)
         lanes = torch.zeros(n, dtype=torch.int64, device=dev)
-        eos = torch.zeros(1, dtype=torch.int64, device=dev)
-        for sampled in (None, torch.zeros(n * self.rows, dtype=torch.int64, device=dev)):
-            self._accept_device(compact, drafts, staged, sampled, lanes - 1, lanes, lanes, eos, n)
+        # ``_accept`` slices rooms, stops, picks and end tokens from one upload, so with an odd lane count stops and
+        # end tokens start 8 bytes off a 16-byte boundary: Triton specializes pointers on that alignment, so the warm
+        # launches both layouts.
+        odd = torch.zeros(2 * n + 2, dtype=torch.int64, device=dev)
+        for stops, eos in ((lanes, odd[:1]), (odd[1:n + 1], odd[n + 1:n + 2])):
+            for sampled in (None, torch.zeros(n * self.rows, dtype=torch.int64, device=dev)):
+                self._accept_device(compact, drafts, staged, sampled, lanes - 1, lanes, stops, eos, n)
         for k in range(1, n + 1):
             lane_rows(staged[1], lanes[:k], compact, self.rows)
 
