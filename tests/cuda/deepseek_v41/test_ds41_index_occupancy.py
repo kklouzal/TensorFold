@@ -287,7 +287,8 @@ def run_select_decode(q, w, pos, valid, req, cache, table, *, layout, ratio, wid
 
 @pytest.mark.parametrize("index_class", CLASSES)
 @pytest.mark.parametrize("ratio", [2, 1])
-def test_select_decode_equals_the_former_pipeline(index_class, ratio):
+def test_select_decode_equals_the_former_pipeline(monkeypatch, index_class, ratio):
+    monkeypatch.setattr(ish, "RANK_LOCAL_MIN", 1 << 62)     # the gathered-rows path (rank-local: its own test)
     width = index_class // ratio
     hierarchical = width > POOL * CB
     frames = FRAMES if index_class <= 32768 else (1, 6, 8, 16, 24, 32)
