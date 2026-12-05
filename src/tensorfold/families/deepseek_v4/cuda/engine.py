@@ -64,6 +64,7 @@ if len(set(_OPS)) != len(_OPS):
 _EXPERT_EPOCH = struct.Struct("<q")
 T_BEGIN, T_RUN, T_SPAN, T_STAGE, T_FREE = range(5)
 SCORE_TOP = 20
+FREE_MIN_KEY = "tensorfold/ds41/device-free-min/{}"   # a follower rank's low watermark (DS41Engine._note_free)
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
 MAX_STREAMS = 32
 RESERVE = 3 << 30          # bytes left free per rank for prompt transients, after the KV pool
@@ -71,22 +72,32 @@ H64_TEXT_RESERVE = 5 << 29
 GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
 GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
                             # 490 MiB of device memory in all (kv.memory.graph_measured_bytes), so 800 MiB holds ~60%.
+# Not trimmed to the 270-286 MiB that 732f42de logged for the 42 keys: that figure was free device memory before less
+# after, and the capture's empty_cache returned the warm-up and vision-warm cache (~235 MiB) inside it. Together the
+# two capture allowances also fund the startup allocations after the KV pool is sized that no term names (sampler and
+# Engram row buffers, kernel modules, collective buffers): on 732f42de (ETP4, 16 lanes, W8 verify table) rank 0 kept
+# 4075 MiB after the decode capture, then the verify capture took 552 MiB and its state 51 MiB, leaving ~3.47 GiB, i.e.
+# ~400 MiB above RESERVE (less the decode pool's free blocks), not the ~1 GiB startup_spare_bytes suggested.
+# kv.memory.ranks reports each rank's measured terms (prompt_room_bytes) for re-sizing from evidence.
 # DSpark verify captures (sizing bound): every captured shape (a width at one index class) shares one capture pool,
 # so the graphs take a per-shape part (its own static inputs and output buffers, its graph's nodes and warm-up
 # growth) plus the pool, which the widest frame's verify rows at the widest class size (captured first; a narrower
 # class's indexer temporaries are smaller and reuse it).
-# Measured 2026-12-04 on 8x V100 (kv.memory.draft_graph_measured_bytes), one class per width: widths 1-5 at depths
-# 5,3,3,3,2 (widest frame 16 rows) took 256 MiB, widths 1-8 at 5,3,3,3,2,3,3,3 (32 rows) 504 MiB. The bound adds the
-# 264 MiB of headroom the per-width private pools left (840 MiB sized, 576 MiB used): a 680K-token cold prefill needed
-# the margin (a trim to 136 MiB per width was reverted), and the reserve check after the capture counts torch's cached
-# memory as the decode-graph check does.
-# Each width is also captured at the verify index classes below the context (graphs.VERIFY_INDEX_CLASSES); those
-# shapes reuse the pool and took 14-26 MiB each (measured 2026-12-04, kv.memory.draft_graph_measured_bytes: 15
-# shapes at the 8K, 32K and 1M classes took 388 MiB, the 5 at 1M alone 176 MiB), so each is charged 24 MiB.
-DRAFT_GRAPH_WIDTH_BYTES = 32 << 20
-DRAFT_GRAPH_CLASS_BYTES = 24 << 20
-DRAFT_GRAPH_ROW_BYTES = 9 << 20
-DRAFT_GRAPH_HEADROOM_BYTES = 264 << 20
+# Measured 2026-12-05 on 732f42de, 8x V100 ETP4 (startup log), widths 1-8 at depths 5,3,3,3,2,3,3,3 (widest frame 32
+# rows), each at the 32K class and the context (1M): the 16 shapes took 14-28 MiB each (371 MiB; 28 at the context
+# class, 27 at 32K), 552 MiB in all, so the pool and eager warm-up took 181 MiB (5.7 MiB per widest-frame row; 4.5-6 in
+# the 2026-12-04 runs). Charged: 28 MiB per shape at either class, 6 MiB per row, 640 MiB for this table (+88 MiB).
+# The headroom on top funds the unnamed startup allocations above. The reserve check after the capture now counts
+# only memory a prompt forward can take (prompt_room_bytes); it counted the graph pools' free blocks too when 264 MiB
+# was set (a 136 MiB/width trim passed it, then a 680K-token cold prefill left only 531 MB free: f88098f1). 192 MiB
+# trims this table's allowance by 168 MiB and keeps an estimated ~140 MiB above RESERVE after startup (~400 MiB less
+# the decode pool's free blocks, unmeasured, ~90 MiB if they scale as the verify pool's) for allocations made while
+# serving (rank 0's kept-point logits, up to ~48 MiB; lazily loaded kernels) before a live expert placement's
+# recapture repeats the check.
+DRAFT_GRAPH_WIDTH_BYTES = 28 << 20
+DRAFT_GRAPH_CLASS_BYTES = 28 << 20
+DRAFT_GRAPH_ROW_BYTES = 6 << 20
+DRAFT_GRAPH_HEADROOM_BYTES = 192 << 20
 
 
 def draft_graph_bytes(shapes, context):
@@ -98,6 +109,20 @@ def draft_graph_bytes(shapes, context):
     narrower = len(shapes) * (len(index_classes(context, VERIFY_INDEX_CLASSES)) - 1)
     return (len(shapes) * DRAFT_GRAPH_WIDTH_BYTES + narrower * DRAFT_GRAPH_CLASS_BYTES + rows * DRAFT_GRAPH_ROW_BYTES
             + DRAFT_GRAPH_HEADROOM_BYTES)
+
+
+def prompt_room_bytes() -> int:
+    """Device memory a prompt forward can still take: the device's free memory plus the inactive blocks of torch's
+    default pool on the current stream (prompt transients reuse those first). A CUDA graph pool's free blocks are
+    left out (the graph keeps them for its replays; no eager allocation takes them), as are another stream's cached
+    blocks. Startup and graph-recapture checks only: it walks the allocator's segments (each rank's process allocates
+    on its one visible device)."""
+    import torch
+    torch.cuda.synchronize()                # settled: no block still awaits a stream's free
+    stream = torch.cuda.current_stream().cuda_stream
+    cached = sum(s["total_size"] - s["active_size"] for s in torch.cuda.memory_snapshot(include_traces=False)
+                 if tuple(s["segment_pool_id"]) == (0, 0) and s["stream"] == stream)
+    return int(torch.cuda.mem_get_info()[0]) + cached
 
 
 # RESERVE stays 3 GiB: a 1.04M-token cold prefill on 8x V100 (2026-11-29) left 1.27 GiB of the 3.74 GiB free after
@@ -182,6 +207,7 @@ class DS41Engine:
     supports_canonical_prefix_archive = False
     supports_teacher_forcing = True      # /v1/tensorfold/score (tools/quality_eval: the lane's perplexity gate)
     penalties_supported = True
+    _watch_free = False                  # set once startup is done: prompt forwards then sample free memory (_end)
 
     def __init__(self, model_dir: Path, *, rank: int, tp: int, master: str = "", master_port: int = 29551,
                  context: int | None = None, slots: int = 4, parallel: int | None = None,
@@ -663,13 +689,14 @@ class DS41Engine:
         self.part = None                    # a paused prompt forward (state, logits rows, slots), same on all ranks
         self.layer_marks = None             # rank 0: per-unit CUDA events of the prompt forward being timed
         from .device_sampling import DeviceSampler
-        from .graphs import DecodeGraphs, SlotPages
+        from .graphs import SlotPages
         self.sampler = DeviceSampler(self.comm, rank=rank, world=tp, shard=self.vocab // tp, device=device)
         # rank 0: keyed draws of full gathered rows (grammar-masked verification rows)
         self.full_sampler = DeviceSampler(None, rank=0, world=1, shard=self.vocab, device=device) if rank == 0 else None
         self.slot_pages = SlotPages(self.slots, -(-self.target.hash_state.max_context // BLOCK), device)
         self.graphs = None
         self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
+        self.device_free_min = None         # this rank's lowest free device bytes after a prompt forward (serving)
         self._warm()
         self.host_per_rank, self.host_slab = slab.finish()
         self.prefix.slab = self.host_slab
@@ -697,19 +724,10 @@ class DS41Engine:
         # The Engram lookup trace (rank 0) reads ids on the host every forward, so tracing keeps the eager decode;
         # every rank decides from the same environment (all ranks capture, or none).
         if capture:
-            free_before = torch.cuda.mem_get_info()[0]
             with clock.phase("graphs") as note:
-                self.graphs = DecodeGraphs(self, slots)
+                self.graph_measured_bytes, self.startup_spare_bytes = self._capture_decode_graphs(
+                    slots, graph_bytes, prompt_reserve)
                 note[0] = f"{len(self.graphs.keys)}, warm-up runs {self.graphs.warm_seconds:.1f}"
-            # Measured, for sizing the allowances from evidence (/stats kv.memory): the device memory the capture
-            # took (torch pool and graph/NCCL resources outside it) and what stayed free for prompt transients.
-            self.graph_measured_bytes = free_before - torch.cuda.mem_get_info()[0]
-            spare = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-            self.startup_spare_bytes = spare
-            if self.graphs.bytes > graph_bytes or spare < prompt_reserve:
-                raise RuntimeError(f"DeepSeek-V4.1 SM70 rank {rank}: decode graphs took {self.graphs.bytes >> 20} MiB "
-                                   f"(sized {graph_bytes >> 20} MiB); {spare >> 20} MiB left for prompt transients, "
-                                   f"{prompt_reserve >> 20} MiB required")
             if funding is not None:
                 if self.graphs.keys != graph_keys:
                     raise RuntimeError("DeepSeek-V4.1 actual graph catalogue differs from the full-window plan")
@@ -724,14 +742,22 @@ class DS41Engine:
             with clock.phase("dspark-capture"):
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
-                before = torch.cuda.mem_get_info()[0]
+                before = prompt_room_bytes()
                 self._draft_verify = prepare_verifier(self, draft_weights, draft_shapes)
                 spec = self._draft_verify.shape.spec
                 state = self._draft_verify.head.ring.nbytes + spec.nbytes
                 if state != funding["draft_state_bytes"]:
                     raise RuntimeError("DeepSeek DSpark state differs from the full-window plan")
-                self._capture_draft_graphs(prompt_reserve, before=before, state=state)
+                self.draft_graph_measured_bytes, self.startup_spare_bytes = self._capture_draft_graphs(
+                    prompt_reserve, before=before, state=state)
             self.depth = self._draft_verify.depth
+        # Every rank's startup memory terms, one collective (kv.memory.ranks; -1: not captured): the free device
+        # memory the KV pool was sized from, what each capture took and the prompt room left after startup.
+        terms = (free, self.graph_measured_bytes, self.draft_graph_measured_bytes, self.startup_spare_bytes)
+        rows = self._gather_ints(-1 if v is None else v for v in terms)
+        self.memory_startup = {name: [None if row[i] < 0 else row[i] for row in rows] for i, name in enumerate(
+            ("sizing_free_bytes", "graph_measured_bytes", "draft_graph_measured_bytes", "startup_spare_bytes"))}
+        self._watch_free = True
         if expert_balance_live:
             from .expert_live import LiveExpertPlacement
 
@@ -755,13 +781,17 @@ class DS41Engine:
             if self.graphs is not None:
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: decode graphs for batches {list(self.graphs.sizes)} "
                       f"(index classes {self.graphs.classes[self.graphs.sizes[-1]]}; {len(self.graphs.keys)} graphs) "
-                      f"captured in {self.graphs.seconds:.1f} s, {self.graphs.bytes / 2**20:.0f} MiB", flush=True)
+                      f"captured in {self.graphs.seconds:.1f} s, {self.graph_measured_bytes / 2**20:.0f} MiB", flush=True)
             engram = ("not mapped (development smoke)" if self.engram is None else
                       f"{self.engram.size / 2**30:.1f} GiB in {self.engram.seconds:.0f} s, host RAM only: VRAM residency "
                       f"{self.engram.device_bytes} B")
             print(f"[tensorfold] DeepSeek-V4.1 SM70: loaded in {self.load_seconds:.0f} s (Engram table {engram} + per-step working buffer "
                   f"{self.target.engram_rows.numel() * 2 >> 20} MiB); KV pool {pages} pages of "
                   f"{page_bytes} B ({pages * 64} tokens), {slots} streams", flush=True)
+            mib = lambda values: [None if v is None else v >> 20 for v in values]
+            print("[tensorfold] DeepSeek-V4.1 SM70: startup memory per rank, MiB: " + "; ".join(
+                f"{name} {mib(values)}" for name, values in self.memory_startup.items())
+                + f"; prompt reserve {prompt_reserve >> 20}", flush=True)
         if rank == 0 and serve:
             from tensorfold.cuda.scheduler import Scheduler
             # The V4.1 encoder's message boundaries of a prompt's ids (kept-point and chunk-split candidates).
@@ -933,10 +963,25 @@ class DS41Engine:
         self.target.pool.detach(slot)
         self.slot_pages.set(slot, ())
 
-    def free_device_bytes(self) -> int:
-        """Free device memory now (cudaMemGetInfo: a host query, no device synchronization)."""
+    def _note_free(self):
+        """Every rank, at the end of each prompt forward's launches (``_end``; its transients are allocated by then
+        and torch keeps its peak reservation, so a later reading cannot miss them): this rank's low watermark of
+        free device memory, the prompt reserve the transients never touched. One host query (cudaMemGetInfo, no
+        device synchronization); a follower publishes a new low to the Store for rank 0's /stats (memory_ranks)."""
         import torch
-        return torch.cuda.mem_get_info()[0]
+        free = int(torch.cuda.mem_get_info()[0])
+        if self.device_free_min is None or free < self.device_free_min:
+            self.device_free_min = free
+            if self.rank != 0:
+                self.comm.store.set(FREE_MIN_KEY.format(self.rank), str(free))
+
+    def memory_ranks(self) -> dict:
+        """Rank 0, /stats: every rank's startup memory terms and its low watermark of free device memory since
+        serving began (None before its first prompt forward), read from the followers' Store keys."""
+        store = self.comm.store             # None once the cohort retired (shutdown): no reading then
+        keys = [FREE_MIN_KEY.format(rank) for rank in range(1, self.world)]
+        lows = [int(store.get(key)) if store is not None and store.check([key]) else None for key in keys]
+        return {**self.memory_startup, "device_free_min_bytes": [self.device_free_min, *lows]}
 
     def slot_bytes(self, capacity: int) -> int:
         """Ledger bytes of a slot holding ``capacity`` positions: its pages."""
@@ -1075,6 +1120,8 @@ class DS41Engine:
 
     def _end(self, state, rows):
         import torch
+        if self._watch_free:
+            self._note_free()
         if isinstance(rows, tuple):                 # F_SCORE: (targets, last)
             targets, last = rows
             local = self.target.end(state, torch.arange(len(targets), device=self.target.device))
@@ -1454,43 +1501,57 @@ class DS41Engine:
             raise RuntimeError("expert placement still owns the previous graph catalogue")
         if self._expert_graph_keys is None:
             return
-        import torch
-        from .graphs import DecodeGraphs
-
-        self.graphs = DecodeGraphs(self, self.streams)
-        spare = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-        if (tuple(self.graphs.keys) != self._expert_graph_keys or self.graphs.bytes > self._expert_graph_bytes
-                or spare < self._expert_prompt_reserve):
-            raise RuntimeError("rebuilt expert graphs do not meet the original catalogue and memory budget")
+        self._capture_decode_graphs(self.streams, self._expert_graph_bytes, self._expert_prompt_reserve)
+        if tuple(self.graphs.keys) != self._expert_graph_keys:
+            raise RuntimeError("rebuilt expert graphs do not match the original catalogue")
         if self._draft_verify is not None:
             self._capture_draft_graphs(self._expert_prompt_reserve)
 
+    def _capture_decode_graphs(self, streams, allowance, prompt_reserve):
+        """Capture the decode catalogue (startup, or again after an expert placement) -> (the prompt room it took:
+        static inputs, its pool and graph resources; the prompt room left). Fails if it took more than
+        ``allowance`` or left less than ``prompt_reserve``."""
+        import torch
+        from .graphs import DecodeGraphs
+
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()            # a released graph catalogue's pool returns before the measurement
+        before = prompt_room_bytes()
+        self.graphs = DecodeGraphs(self, streams)
+        room = prompt_room_bytes()
+        took = before - room
+        if took > allowance or room < prompt_reserve:
+            raise RuntimeError(f"DeepSeek-V4.1 SM70 rank {self.rank}: decode graphs took {took >> 20} MiB "
+                               f"(sized {allowance >> 20} MiB); {room >> 20} MiB left for prompt transients, "
+                               f"{prompt_reserve >> 20} MiB required")
+        return took, room
+
     def _capture_draft_graphs(self, prompt_reserve, *, before=None, state=0):
+        """Capture the DSpark verify shapes -> (the prompt room they took beyond ``state``, the prompt room left);
+        ``before``: the prompt room before the verifier's state was allocated. Fails if they took more than their
+        allowance or left less than ``prompt_reserve``."""
         import torch
 
         if before is None:
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
-            before = torch.cuda.mem_get_info()[0]
+            before = prompt_room_bytes()
         self._draft_verify.capture()
         self._warm_draft_eager()
         torch.cuda.empty_cache()
-        free = torch.cuda.mem_get_info()[0]
-        used = before - free - state
-        self.draft_graph_measured_bytes = used
+        room = prompt_room_bytes()
+        used = before - room - state
         if self.rank == 0:
             shapes = self._draft_verify.shapes
             print("[tensorfold] DeepSeek DSpark verify captures: " + ", ".join(
                 f"width {shape.bucket} depth {shape.depth} index {shape.index_context} {taken >> 20} MiB"
                 for shape, taken in zip(shapes, self._draft_verify.capture_bytes, strict=True))
                 + f"; {used >> 20} MiB in all", flush=True)
-        # Prompt transients allocate from torch's cached blocks before the device's free memory, so the reserve check
-        # counts both, as the decode-graph check does.
-        spare = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-        if used > self._draft_graph_budget or spare < prompt_reserve:
+        if used > self._draft_graph_budget or room < prompt_reserve:
             raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
-                               f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "
+                               f"(sized {self._draft_graph_budget >> 20} MiB); {room >> 20} MiB left, "
                                f"{prompt_reserve >> 20} MiB required for prompt transients")
+        return used, room
 
     def _warm_draft_eager(self):
         """Every rank, at startup: compile the eager Triton work between verify replays (each shape's device
@@ -1729,7 +1790,6 @@ class Decoder(PrefixOwner):
         self.filling: list = []
         self.next_id = 0
         self.memory_waits = 0                        # admissions refused for KV pages (usage())
-        self.device_free_min = None                  # rank 0's lowest free device bytes after a prompt chunk
         self._broken = None
         self.eos = tuple(engine.eos)
         self.inflight = None                         # the launched decode batch (``_launch``), oldest first
@@ -1806,8 +1866,12 @@ class Decoder(PrefixOwner):
 
         Called from HTTP threads while the scheduler thread mutates the decoder: each shared field is read once
         (C-level copies of ``streams``/``filling``/``kept``, one read of each ``st``/``capacity``), and the
-        derived figures are clamped, so a reading taken mid-update is momentarily inexact but never fails."""
-        return {"kv": self.kv_usage(), "prefix_cache": self.prefix_usage(),
+        derived figures are clamped, so a reading taken mid-update is momentarily inexact but never fails.
+        ``kv.memory.ranks`` adds every rank's measured memory (``DS41Engine.memory_ranks``: Store reads, so /stats
+        only, not the per-reply ``kv_usage``)."""
+        kv = self.kv_usage()
+        kv["memory"]["ranks"] = self.e.memory_ranks()
+        return {"kv": kv, "prefix_cache": self.prefix_usage(),
                 # Admission attempts refused for KV pages; a live stream never stops for memory (it owns its
                 # reservation), so stops stay 0.
                 "memory_waits": self.memory_waits, "memory_stops": 0}
@@ -1838,12 +1902,13 @@ class Decoder(PrefixOwner):
                        "max_request_tokens": min(e.context, available // per_token),
                        "usage_ratio": round(active / budget, 6) if budget else None,
                        "free_tokens_estimate": available // per_token,
-                       # measured device memory, rank 0: what graph capture took, what stayed free after
-                       # startup, and the lowest free memory after any prompt chunk since
+                       # measured device memory, rank 0: what the graph captures took, the prompt room left after
+                       # startup, and the lowest free memory after any prompt forward since (usage() adds every
+                       # rank's, ``memory_ranks``)
                        "memory": {"graph_measured_bytes": e.graph_measured_bytes,
                                   "draft_graph_measured_bytes": e.draft_graph_measured_bytes,
                                   "startup_spare_bytes": e.startup_spare_bytes,
-                                  "device_free_min_bytes": self.device_free_min}}
+                                  "device_free_min_bytes": e.device_free_min}}
 
     def _check(self):
         if self._broken is not None:
@@ -2063,11 +2128,6 @@ class Decoder(PrefixOwner):
         """Prompt chunk ``chunk`` (start, stop, last, scoring sink, computed: False for an exact repeat's kept
         logits) of ``s`` is done (``out``: its result)."""
         start, stop, last, sink, computed = chunk
-        # Rank 0's low watermark of free device memory after prompt chunks: torch keeps its peak reservation, so
-        # this is the prompt reserve the transients never touched (one host query per chunk; usage()).
-        free = self.e.free_device_bytes()
-        if self.device_free_min is None or free < self.device_free_min:
-            self.device_free_min = free
         n = len(s.prompt)
         logits = out
         if sink is not None:                   # scored chunk: scores, or (scores, last row) for a last chunk

@@ -205,7 +205,8 @@ class _Engine:
         self.prefix_pin = (30.0, None, 0.25)          # the serving defaults (prefix_pins)
         self.host_per_rank, self.host_slab, self.page_bytes = 0, None, 100
         self.graph_measured_bytes = self.startup_spare_bytes = self.draft_graph_measured_bytes = None
-        self.free_device_bytes = lambda: 1 << 30
+        self.device_free_min = None
+        self.memory_ranks = dict
         self.snap_bytes = 3 * self.page_bytes
         self.budget = pages * self.page_bytes
         self.ops, self.snaps = [], {}
@@ -351,7 +352,6 @@ def test_decoder_finish_releases_uncached_slot(outcome):
     engine.announce = announce
     decoder = object.__new__(Decoder)
     decoder.e, decoder.streams, decoder.filling, decoder._broken, decoder.memory_waits = engine, {}, [], None, 0
-    decoder.device_free_min = None
     decoder.split = decoder.finishing = None
     decoder._init_prefix(engine, None)
     vision = outcome.startswith("vision")
@@ -641,9 +641,10 @@ def test_decoder_usage_splits_reserved_cached_and_free_pool():
     engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576,
                              slot_bytes=lambda capacity: -(-capacity // 64) * page,
                              graph_measured_bytes=500 << 20, startup_spare_bytes=4 << 30,
-                             draft_graph_measured_bytes=700 << 20)
+                             draft_graph_measured_bytes=700 << 20, device_free_min=2 << 30,
+                             memory_ranks=lambda: {"device_free_min_bytes": [2 << 30, None]})
     decoder = object.__new__(Decoder)
-    decoder.e, decoder.memory_waits, decoder.device_free_min = engine, 3, 2 << 30
+    decoder.e, decoder.memory_waits = engine, 3
     live = SimpleNamespace(st=SimpleNamespace(capacity=640), pos=500)     # 10 pages reserved, 500 rows written
     filling = SimpleNamespace(st=SimpleNamespace(capacity=1280), pos=64)  # 20 pages
     decoder.streams, decoder.filling = {1: live}, [filling, SimpleNamespace(st=None, pos=0)]
@@ -657,8 +658,9 @@ def test_decoder_usage_splits_reserved_cached_and_free_pool():
     usage = decoder.usage()
     assert (usage["memory_waits"], usage["memory_stops"]) == (3, 0)
     assert kv["memory"] == {"graph_measured_bytes": 500 << 20, "draft_graph_measured_bytes": 700 << 20,
-                            "startup_spare_bytes": 4 << 30,
-                            "device_free_min_bytes": 2 << 30}
+                            "startup_spare_bytes": 4 << 30, "device_free_min_bytes": 2 << 30,
+                            "ranks": {"device_free_min_bytes": [2 << 30, None]}}
+    assert "ranks" not in decoder.kv_usage()["memory"]           # per-reply usage.kv reads no Store
 
 
 def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
@@ -670,9 +672,9 @@ def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
     engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576,
                              slot_bytes=lambda capacity: -(-capacity // 64) * page,
                              graph_measured_bytes=500 << 20, startup_spare_bytes=4 << 30,
-                             draft_graph_measured_bytes=700 << 20)
+                             draft_graph_measured_bytes=700 << 20, device_free_min=None, memory_ranks=dict)
     decoder = object.__new__(Decoder)
-    decoder.e, decoder.memory_waits, decoder.snap_bytes, decoder.device_free_min = engine, 0, 2 * page, None
+    decoder.e, decoder.memory_waits, decoder.snap_bytes = engine, 0, 2 * page
     busy, idle = SimpleNamespace(capacity=640), SimpleNamespace(capacity=640)
     decoder.streams, decoder.filling = {1: SimpleNamespace(st=busy, pos=100)}, []
     end = {"state": {"sid": 2}}

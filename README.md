@@ -149,6 +149,11 @@ scales and BF16 compressor coefficients; this trade was approved by the user. Pr
 equivalent and decode was inconclusive (+0.0024 nll). A reply decoding while another request's prompt runs now
 waits at most about 160 ms per prompt-layer group (was 175 ms).
 [Drafting through C8](docs/recipes/deepseek-v41-v100.md#drafting-through-c8-and-decode-overlap-2026-12-05)
+Pending GPU validation: the startup checks after graph capture no longer count graph pools' free blocks as room
+for prompts. The DSpark verify-capture allowance now follows measured capture sizes (832 MiB instead of 1,000 MiB at
+1M context). That is expected to add about 3,200 KV pages per GPU, with the 3 GiB prompt reserve unchanged.
+`/stats` reports each rank's capture memory and lowest free memory.
+[Graph-capture memory](docs/recipes/deepseek-v41-v100.md#graph-capture-memory-2026-12-05-pending-gpu-validation)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched

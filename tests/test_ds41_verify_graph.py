@@ -855,11 +855,16 @@ def test_verify_capture_allowance_counts_every_width_at_every_verify_class():
     from tensorfold.families.deepseek_v4.cuda.engine import draft_graph_bytes
 
     table = ((1, 5), (2, 3), (3, 3), (4, 3), (5, 2))
-    assert draft_graph_bytes(table, 8192) == (5 * 32 + 16 * 9 + 264) << 20       # one class: 568 MiB
+    assert draft_graph_bytes(table, 8192) == (5 * 28 + 16 * 6 + 192) << 20       # one class: 428 MiB
     assert draft_graph_bytes(table, 32_768) == draft_graph_bytes(table, 8192)    # the 32K class is the context
-    assert draft_graph_bytes(table, 1 << 20) == (5 * 32 + 5 * 24 + 16 * 9 + 264) << 20   # 32K and 1M: 688 MiB
+    assert draft_graph_bytes(table, 1 << 20) == (5 * 28 + 5 * 28 + 16 * 6 + 192) << 20   # 32K and 1M: 568 MiB
     assert draft_graph_bytes(table, 32_769) == draft_graph_bytes(table, 1 << 20)
-    assert draft_graph_bytes(((1, 3),), 1 << 20) == (32 + 24 + 4 * 9 + 264) << 20        # one width, two classes
+    assert draft_graph_bytes(((1, 3),), 1 << 20) == (28 + 28 + 4 * 6 + 192) << 20        # one width, two classes
+    # The production table (W8, 32-row widest frame) at 1M: 832 MiB, 168 below the 1000 MiB it replaced, and above
+    # the 552 MiB its 16 shapes took on 732f42de (8x V100, ETP4) by the 192 MiB headroom plus the model's 88 MiB.
+    w8 = (*table, (6, 3), (7, 3), (8, 3))
+    assert draft_graph_bytes(w8, 1 << 20) == 832 << 20
+    assert draft_graph_bytes(w8, 1 << 20) - (192 << 20) - (552 << 20) == 88 << 20
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():

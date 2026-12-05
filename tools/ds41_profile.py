@@ -222,7 +222,7 @@ def rank_main(rank, model, out, port, spec, kv_dtype, yarn_factor):
     phases = {"kv_dtype": e.model_kv_dtype, "yarn_factor": e.yarn_factor,
               "engine_init_s": time.perf_counter() - t_start, "load_seconds": e.load_seconds,
               "graph_capture_s": e.graphs.seconds if e.graphs else None,
-              "graph_bytes": e.graphs.bytes if e.graphs else None}
+              "graph_bytes": e.graph_measured_bytes}
     print(f"[prof] engine up in {phases['engine_init_s']:.1f} s", flush=True)
     try:
         drive(e, out, spec, phases)

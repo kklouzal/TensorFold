@@ -238,9 +238,7 @@ def _decoder(units=8, streams=1):
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder
     from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts, UnitCosts
     d = object.__new__(Decoder)
-    d.e = SimpleNamespace(units=units, graphs=SimpleNamespace(sizes=(1, 2, 4, 8, 16, 24, 32)),
-                          free_device_bytes=lambda: 1 << 30)
-    d.device_free_min = None
+    d.e = SimpleNamespace(units=units, graphs=SimpleNamespace(sizes=(1, 2, 4, 8, 16, 24, 32)))
     d.decode_math = 0                           # Stock Decoder.__init__ mode.
     d.GAP_MS = 175.0
     d.streams = {i: object() for i in range(streams)}
@@ -377,9 +375,6 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
             self.units, self.graphs, self.layer_marks, self.image_features = units, SimpleNamespace(sizes=(1, 2, 4)), None, None
             self.rows = self.at = None
 
-        def free_device_bytes(self):
-            return 1 << 30
-
         def _units(self, stop):
             events = None
             if self.layer_marks is not None:
@@ -410,7 +405,6 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
     monkeypatch.setattr(torch.cuda, "Event", Event)
     monkeypatch.setattr(RS, "greedy_tokens", lambda packet, n: [(7, None)] * n)
     d = object.__new__(E.Decoder)
-    d.device_free_min = None
     d.e = Engine()
     d.decode_math = 0                           # Stock Decoder.__init__ mode.
     d.GAP_MS, d.streams, d.filling, d._broken, d.eos = 175.0, {}, [], None, ()

@@ -206,7 +206,6 @@ class DecodeGraphs:
         self.last = None                        # (Shape, rows) of the last replay (run-ahead token source)
         self.shapes = {key: Shape(engine, *key) for key in self.keys}
         torch.cuda.synchronize()
-        before = torch.cuda.mem_get_info()[0]
         t0 = time.perf_counter()
         pool = torch.cuda.graph_pool_handle()
         stream = torch.cuda.Stream()            # one capture stream (one cuBLAS workspace) for every bucket
@@ -221,8 +220,7 @@ class DecodeGraphs:
         torch.cuda.synchronize()
         self.seconds = time.perf_counter() - t0
         self.warm_seconds = sum(shape.warm_seconds for shape in self.shapes.values())
-        torch.cuda.empty_cache()
-        self.bytes = before - torch.cuda.mem_get_info()[0]
+        torch.cuda.empty_cache()                # the warm-up runs' cache on the capture stream (no prompt reuses it)
 
     def bucket(self, n: int) -> int | None:
         return next((b for b in self.sizes if b >= n), None)

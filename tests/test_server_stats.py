@@ -986,7 +986,10 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     reading["kv"].update(pool_tokens=100, reserved_tokens=40, context_tokens=30, prefix_cache_tokens=20,
                          free_tokens=40, available_tokens=60, max_request_tokens=60,
                          memory={"graph_measured_bytes": 1, "draft_graph_measured_bytes": 2, "startup_spare_bytes": 3,
-                                 "device_free_min_bytes": 4})
+                                 "device_free_min_bytes": 4,
+                                 "ranks": {"sizing_free_bytes": [5], "graph_measured_bytes": [1],
+                                           "draft_graph_measured_bytes": [2], "startup_spare_bytes": [3],
+                                           "device_free_min_bytes": [4]}})
     deepseek.engine.scheduler.decoder.usage = lambda: reading
     deepseek_stats = stats.snapshot(deepseek)
     assert (deepseek_stats["model"]["kv_dtype"], deepseek_stats["model"]["yarn_factor"]) == ("rotorquant-iso64-norm4-h64", 2.0)

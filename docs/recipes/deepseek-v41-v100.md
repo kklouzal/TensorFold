@@ -163,7 +163,8 @@ one stream, so every width now captures into one shared pool, widest first. Each
 logits into buffers allocated outside capture, so a frame's outputs survive later frames. The captures now take
 256 MiB, and the allowance is sized at 568 MiB
 ([Experimental DSpark at native context](#experimental-dspark-at-native-context)). The 264 MiB headroom of the old
-allowance is kept for long cold prefills.
+allowance is kept for long cold prefills (re-sized on 2026-12-05:
+[Graph-capture memory](#graph-capture-memory-2026-12-05-pending-gpu-validation)).
 
 Measured on eight V100s at 185 W, TP8/ETP4, RotorQuant Q4, Avifenesh drafter, bypass width 6, fill width 2, table
 `5,3,3,3,2`, against `2b77ac7e`:
@@ -358,6 +359,49 @@ This build was integrated on `claude/integ-f-20261205`. Every result below is 8x
 overlapping a fresh 21-30K-token prompt. A reply waits one prompt-unit group plus its round
 (`tensorfold.cuda.geometry.DECODE_GAP_MS`). The user set that to 160 ms after trying 120 ms, so it was not
 benchmarked. Mixed prefill+decode batches would remove the wait; that remains open.
+
+## Graph-capture memory (2026-12-05, pending GPU validation)
+
+Source branch `claude/graph-allowance-20261205` (from `af01a846`, deployed as `732f42de`). Not yet run on GPUs.
+
+**What the production numbers mean.** On `732f42de` (ETP4, 16 lanes, table `5,3,3,3,2,3,3,3`, 1M context, `--vision`),
+rank 0 logged 270 MiB for the 42 decode graphs and `/stats` showed `startup_spare_bytes` 4.07 GiB. Both understate
+what the captures take:
+
+* The 270 MiB was free device memory before the capture less after it. The capture's `empty_cache` released the
+  warm-up and vision-warm cache (the tower's transient peak alone is 235 MiB) inside that difference.
+* `startup_spare_bytes` was read after the decode capture but before the DSpark verify capture, which then took
+  552 MiB plus 51 MiB of state. About 3.47 GiB stayed for prompts, about 400 MiB above the 3 GiB prompt reserve, not
+  about 1 GiB.
+* The reserve checks after each capture counted torch's whole cache, including the graph pools' free blocks. A
+  graph keeps those blocks for its replays, and no prompt forward can use them. A 136 MiB-per-width verify trim
+  passed that check on 2026-11-29, and a 680K-token cold prefill then left only 531 MB free (`f88098f1`).
+
+**Changes.**
+
+* The checks now count only memory a prompt forward can take: free device memory plus the reusable blocks of
+  torch's default pool on the forward's stream (`prompt_room_bytes`). Each capture is charged the prompt room it
+  took, measured after releasing the cache. The decode check therefore covers the graphs' static inputs and pool,
+  and a live expert placement's recapture uses the same checks.
+* The verify allowance follows the 16 shapes measured on `732f42de`. They took 14-28 MiB each (371 MiB) and
+  552 MiB in all. That gives 181 MiB, or 5.7 MiB per widest-frame row, for the pool and eager warm-up. The
+  allowance charges 28 MiB per shape at either class and 6 MiB per row (640 MiB for this table), plus 192 MiB of
+  headroom. That headroom still funds startup allocations that no term names: sampler and Engram row buffers,
+  kernel modules and collective buffers. The production table's allowance falls from 1,000 to 832 MiB (-168 MiB).
+  The decode allowance (128 MiB + 16 MiB per key, 800 MiB) and the 3 GiB prompt reserve are unchanged.
+* `/stats` `kv.memory.ranks` lists each rank's values: free memory at KV sizing, the decode and verify capture
+  charges, the prompt room after startup, and the lowest free memory after any prompt forward. Rank 0 also logs
+  the startup values once ("startup memory per rank").
+
+**Expected KV pool (from the arithmetic; the startup log is the measurement):** +3,238 pages per GPU at every
+ETP. ETP4 111,860 to about 115,098. With the `5,3,3,3,2,3,3,3` table, ETP2 and ETP1 would be about 130,365 and
+141,660 (from 133,140 and 144,435 with the five-width table, which charged 688 MiB).
+
+**Risk.** After startup, the margin above the reserve is estimated at about 140 MiB on rank 0. The decode pool's
+free blocks have not been measured. Startup fails loudly if a rank's prompt room falls below the reserve, and so
+does a live expert placement's recapture. The experimental compact H64 profile
+([decode graph memory allowance](#experimental-decode-graph-memory-allowance)) goes through the same stricter
+checks and needs requalification.
 
 ## FastRUA fixed-depth screening
 
@@ -668,10 +712,11 @@ tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` repo
 `dspark.fill_bypass_width`. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...` (1–16 entries, each 1–5; default
 `5,4,3,2,1`) sets the verify depth for each vector width; its length is the verify bucket. Every width's verify
 graph captures into one shared memory pool, at the context and at the 32,768-position index class when the
-context is larger. The verify-capture allowance, which the KV pool funds, is 32 MiB per width, 24 MiB per width for
-the 32,768 class, 9 MiB per row of the widest frame (width x (depth + 1)), and 264 MiB of headroom for cold
-prefills. For `5,3,3,3,2`, that is 688 MiB at a context above 32,768 and 568 MiB at 32,768 or less. Every rank
-must agree on the table.
+context is larger. The verify-capture allowance, which the KV pool funds, is 28 MiB per width, 28 MiB per width for
+the 32,768 class, 6 MiB per row of the widest frame (width x (depth + 1)), and 192 MiB of headroom
+([Graph-capture memory](#graph-capture-memory-2026-12-05-pending-gpu-validation)). For `5,3,3,3,2`, that is 568 MiB
+at a context above 32,768 and 428 MiB at 32,768 or less; for `5,3,3,3,2,3,3,3` at 1M, 832 MiB. Every rank must agree
+on the table.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`
