@@ -323,9 +323,14 @@ This build was integrated on `claude/integ-f-20261205`. Every result below is 8x
 * **Fused acceptance and sampling.** `SpecShape.accept` is one Triton launch (`_accept_lanes`) instead of a
   37-kernel torch chain. Without a top-p cut, the keyed draw skips the radix select and its all-gathers; the draws
   are the same. A microbenchmark measured acceptance at 136 -> 24 us and the draft draw at 106 -> 28 us.
-* **Low-latency all-reduce limits.** The limit is 16 rows outside verify frames and 11 inside. On `1fc5e247`,
-  C12 rounds were 1.7% faster, C16 0.4%, and C4 frames unchanged. 16 rows inside frames made C4 0.6-1.4% slower,
-  and a 12-row limit made C16 0.8-1.0% slower.
+* **Low-latency all-reduce limits.** The limit is 16 rows outside verify frames at ETP4 and ETP2, 11 rows at
+  ETP1, and 11 inside frames.
+  * On `1fc5e247` (ETP4), C12 rounds were 1.7% faster, C16 0.4%, and C4 frames unchanged.
+  * 16 rows inside frames made C4 0.6-1.4% slower, and a 12-row limit made C16 0.8-1.0% slower.
+  * At ETP1, 16 rows made ordinary C12 rounds 4.7-5.1% and C16 rounds 9.4-9.6% slower.
+  * At ETP2, 11 rows made C12 1.4-1.7% slower.
+* **Shared-expert fork band.** Capping the fork at 12 rows gave decode 0.997 (0.992-1.003) at ETP4, so it runs
+  from 3 to 127 rows.
 * **Memory.**
   * Dense Q8_0 projections keep one FP16 scale word per step. Outputs are bit-identical, the kernels are 2.3-3.4%
     faster, and the change saves 21.9 MiB per GPU.
@@ -962,7 +967,7 @@ qualification remain pending.
 - Decode: CUDA graphs for batches 1-16, 24 and 32, captured at startup and recaptured at a live placement
   boundary. Each batch has
   index-score classes 8192 / 32768 / `--context`, sized by the batch's live maximum length. Decode also uses small
-  all-gathers and an LL row all-reduce for small sums (up to 12 rows; 11 inside DSpark verify frames), a compact
+  all-gathers and an LL row all-reduce for small sums (up to 16 rows, 11 at ETP1 and inside DSpark verify frames), a compact
   device greedy argmax and keyed device sampling for top-k-off sampled streams (both feed run-ahead rounds; no
   radix select without a top-p cut), batched host sampling for other policies (one host wait per round), and
   expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row op) below 128 rows. From 3
