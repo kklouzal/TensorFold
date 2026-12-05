@@ -196,7 +196,7 @@ def gate_check(loader, device):
     for layer in (0, 20, 39):
         name = f"blk.{layer}.ffn_gate_inp.weight"
         w32 = loader.floating(name, torch.float32)
-        w16 = loader.router_gate(name)
+        w16 = loader.fp32_coefficients(name)
         same = {"dtype": str(w16.dtype), "exact_values": bool(torch.equal(w16.float(), w32))}
         for m in (1, 2, 4, 6, 8, 64):
             x = torch.randn(m, 5120, dtype=torch.float16, device=device)

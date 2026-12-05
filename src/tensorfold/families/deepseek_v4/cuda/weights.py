@@ -414,9 +414,10 @@ class Loader:
         n = t.shape[-1] // parts
         return self.planes(name, cols=(self.t * n, n))
 
-    def router_gate(self, name):
-        """The router gate in BF16 when that is exact (the GGUF stores it as BF16, so FP32 values widen from
-        it); otherwise FP32. fp32_projection widens BF16 to the same FP32 operands."""
+    def fp32_coefficients(self, name):
+        """FP32 projection coefficients (router gate, ratio-2 compressor) in BF16 when that is exact (the GGUF
+        stores them as BF16, so FP32 values widen from it); otherwise FP32. fp32_projection widens BF16 to the
+        same FP32 operands."""
         torch = self.torch
         value = self.floating(name, torch.float32)
         narrow = value.to(torch.bfloat16)
@@ -516,14 +517,14 @@ class Layer:
     wo_a: object = None            # dmv13 group of this rank's [1024, 4096] output group
     wo_b: object = None            # [5120, 1024]
     sink: object = None            # [8] fp32
-    comp_wkv: object = None        # ratio 2: fp32 [512, 5120]; ratio 1: fp16
+    comp_wkv: object = None        # ratio 2: [512, 5120] BF16 when exact, else FP32 (fp32_coefficients); ratio 1: fp16
     comp_wgate: object = None
     comp_norm: object = None
     idx_wq_b: object = None        # [512, 1280]
     idx_proj: object = None        # [4, 5120]
     idx_wk: object = None          # [128, 512]
     idx_k_norm: object = None
-    gate: object = None            # [384, 5120] BF16 when exact, else FP32 (Loader.router_gate)
+    gate: object = None            # [384, 5120] BF16 when exact, else FP32 (Loader.fp32_coefficients)
     gate_bias: object = None
     gate_up_type: int = 0
     down_type: int = 0
@@ -629,17 +630,18 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
         ly.has_indexer = i in g.index_sources
         ly.source = g.source_of(i)
         if ly.owns_kv:
-            wdt = f32 if ly.ratio == 2 else torch.float16
-            ly.comp_wkv = L.dense(p + "attn_compressor_kv.weight", dtype=wdt)
             if ly.ratio == 2:
-                ly.comp_wgate = L.dense(p + "attn_compressor_gate.weight", dtype=wdt)
+                ly.comp_wkv = L.fp32_coefficients(p + "attn_compressor_kv.weight")
+                ly.comp_wgate = L.fp32_coefficients(p + "attn_compressor_gate.weight")
+            else:
+                ly.comp_wkv = L.dense(p + "attn_compressor_kv.weight")
             ly.comp_norm = L.floating(p + "attn_compressor_norm.weight", f32)
             ly.idx_wk = L.dense(p + "indexer.attn_k.weight")
             ly.idx_k_norm = L.floating(p + "indexer.k_norm.weight", f32)
         if ly.has_indexer:
             ly.idx_wq_b = L.column(p + "indexer.attn_q_b.weight")
             ly.idx_proj = L.column(p + "indexer.proj.weight")
-        ly.gate = L.router_gate(p + "ffn_gate_inp.weight")
+        ly.gate = L.fp32_coefficients(p + "ffn_gate_inp.weight")
         ly.gate_bias = L.floating(p + "exp_probs_b.bias", f32)
         placement = {}
         if expert_placement is not None:
