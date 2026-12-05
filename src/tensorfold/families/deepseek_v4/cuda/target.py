@@ -43,6 +43,13 @@ KV_FORMAT = 1
 # (eager 8192-row chunks 36 ms -> 8 ms; 48 graph rows 224 -> 199 us); window-only layers take it from 2 rows.
 FUSED_MIN_COMPRESSED = 33
 FUSED_MIN_WINDOW = 2
+# Ratio-2 compressor (kv + gate, BF16 [512, 5120] each) row bands of Target._fp32_linear: the row grid up to
+# FP32_GRID_ROWS, ds41_gate's projection up to FP32_TREE_ROWS, ds41_gate.rows up to its ROWS_MAX, cuBLAS above.
+# One V100, 185 W, CUDA graphs of the three layers' calls, median us per layer call (both projections), 4 mirrored
+# rounds (tests/cuda/deepseek_v41/ds41_minor_vram_bench.py, 2026-12-05), row grid / projection / rows: M1 19.8 /
+# 26.2 / 57.3; M2 22.4 / 25.8 / 53.1; M4 32.3 / 28.3 / 52.8; M8 60.8 / 35.5 / 52.8; M12 - / 46.1 / 49.9; M16 - /
+# 51.0 / 50.2 (a tie within the rounds' +-3 us; the tree is the more accurate); M24 - / 70.5 / 53.4.
+FP32_GRID_ROWS, FP32_TREE_ROWS = 2, 16
 # Fewest step tokens for sequence-parallel HC (Shard): prompt chunks from here keep the FP32 HC residual, its
 # transitions, the Engram gate and routing on 1/8 of the rows per rank; decode rows and graphs never take it.
 SP_MIN = 1024
@@ -228,6 +235,25 @@ class Target:
             return weight(x)[0]
         return torch.matmul(x, weight.t())
 
+    @staticmethod
+    def _fp32_linear(x, *weights):
+        """FP32 [rows, n_i] = x @ w_i.T for FP16 rows and FP32 coefficients (``Loader.fp32_coefficients``: BF16
+        when exact). BF16 coefficients and up to ``ds41_gate.ROWS_MAX`` rows: the row grid (<= FP32_GRID_ROWS),
+        ds41_gate's projection (the row grid's bits, <= FP32_TREE_ROWS) or one ``ds41_gate.rows`` launch for both
+        weights; each a row's value independent of the row count within its band. Otherwise cuBLAS over the widened
+        operands (the former FP32-coefficient path's bits)."""
+        from tensorfold.cuda.sm70 import ds41_gate
+        if ds41_gate.rows_admit(x, weights):
+            m = x.shape[0]
+            if m <= FP32_GRID_ROWS:
+                from .kernels.mhc import fp32_projection
+                return [fp32_projection(x, w) for w in weights]
+            if m <= FP32_TREE_ROWS and x.shape[1] % 1024 == 0:
+                return [ds41_gate.projection(x, w) for w in weights]
+            return ds41_gate.rows(x, weights)
+        xf = x.float()
+        return [torch.matmul(xf, w.float().t()) for w in weights]
+
     def embed(self, ids):
         """Vocabulary-shard lookup: this rank decodes the rows of the ids it owns (others +0), one exact FP16 sum
         over the 8 ranks (exactly one rank contributes each row)."""
@@ -354,8 +380,7 @@ class Target:
     def _compress(self, ly, x, step):
         if ly.ratio == 1:
             return self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm)
-        xf = x.float()
-        values, scores = self._linear(xf, ly.comp_wkv), self._linear(xf, ly.comp_wgate)
+        values, scores = self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate)
         state = self.c2[ly.index]
         latent, _ = state(values, scores, step.positions, step.token_req, step.qsl, step.req_slot,
                           commit_single=step.single_token_slots and step.spec is None)
