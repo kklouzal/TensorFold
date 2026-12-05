@@ -140,6 +140,15 @@ regressions. Teacher-forced scores were equal or better (prefill nll -0.0009, de
 alone, the kernels added 1.1%.
 [Verify index classes](docs/recipes/deepseek-v41-v100.md#verify-graphs-per-index-class-2026-12-04),
 [decode kernels from 9 rows](docs/recipes/deepseek-v41-v100.md#router-gate-dense-rows-and-mhc-kernels-from-9-rows-2026-12-04)
+Drafting now runs through eight concurrent requests (depths `5,3,3,3,2,3,3,3`). The shared expert runs on a forked
+stream beside the routed experts, acceptance and sampling between verify replays are fused, and ordinary decode
+sums take the low-latency all-reduce up to 16 rows. Over the previous deployment, aggregate decode rose **2.1%**
+(1.018-1.024) at ETP4 and **1.2%** at ETP2, with no cell regressions and prefill unchanged. C6 and C7 rose 5-8%.
+The wider drafting costs 4.3% of the KV pages (111,860 per GPU), including 52 MiB per GPU returned by compact Q8_0
+scales and BF16 compressor coefficients; this trade was approved by the user. Prefill teacher-forced scores were
+equivalent and decode was inconclusive (+0.0024 nll). A reply decoding while another request's prompt runs now
+waits at most about 160 ms per prompt-layer group (was 175 ms).
+[Drafting through C8](docs/recipes/deepseek-v41-v100.md#drafting-through-c8-and-decode-overlap-2026-12-05)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched

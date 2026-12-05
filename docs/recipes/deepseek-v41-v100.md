@@ -180,10 +180,12 @@ The same campaign settled three related choices:
 
 - **One depth table for every ETP.** At ETP2 and ETP1, table `5,3,3,3,2` beat `5,4,3,2,2` in two sessions each:
   aggregate decode +1.4% (ETP2) and +1.2% (ETP1); ETP2 prefill +0.5%.
-- **Width 6-8 verify (table `5,3,3,3,2,3,3,3`, bypass width 9) not adopted.** With the shared pool it costs
+- **Width 6-8 verify (table `5,3,3,3,2,3,3,3`, bypass width 9) not adopted** (adopted on 2026-12-05 after faster
+  16+ row kernels; see [Drafting through C8](#drafting-through-c8-and-decode-overlap-2026-12-05)). With the shared pool it costs
   240 MiB more allowance (about 3.9% of the KV pages), not 3 x 168 MiB. A C5-C7 screen gained 4.5% and 2.1% greedy
   decode at C6 and C7, but sampled decode moved +1.6% at C6, +0.3% at C7, and -1% at C5, within noise.
-- **Low-latency all-reduce up to 16 rows everywhere not adopted.** Two sessions gave whole-matrix decode 0.999 and
+- **Low-latency all-reduce up to 16 rows everywhere not adopted** (12 rows outside verify frames adopted on
+  2026-12-05; see [Drafting through C8](#drafting-through-c8-and-decode-overlap-2026-12-05)). Two sessions gave whole-matrix decode 0.999 and
   prefill 1.000: C12 gained 1.2-1.5%, but C4 greedy lost 2.5%, which falls in verify frames. Keeping verify
   frames at 11 rows did not help: on two further session pairs, decode was 0.999 both times. Per-request decode
   rose about 1-2% at C12 and C16, but sampled C2 regressed. The setting was removed.
@@ -294,6 +296,63 @@ Teacher-forced scores were prefill nll -0.00091 (equivalent) and decode -0.00225
 token-identical from one server start to the next, either here or on the previous deployment. One 773aae62 start
 produced 3,116 tokens where two others produced 3,373. Batch composition depends on timing. Compare replays by
 server time per round, not by tokens per second of one trajectory.
+
+## Drafting through C8 and decode overlap (2026-12-05)
+
+This build was integrated on `claude/integ-f-20261205`. Every result below is 8x V100 at 185 W, on the 12-cell
+8,192-token matrix in A F F A order, against `1fc5e247` unless noted.
+
+**What changed:**
+
+* **Drafting through C8.** Widths 6-8 draft at depth 3 (bypass width 9, depths `5,3,3,3,2,3,3,3`). Window U
+  screened them on `1fc5e247`:
+
+  | Cell | Greedy | Sampled |
+  |---|---|---|
+  | C6 | +6.4% | +4.3% |
+  | C7 | +4.4% | +3.8% |
+  | C8 | +3.6% | +2.2% |
+
+  Capture memory rose from 282 to 534 MiB. The user approved that KV cost. Widths 6-8 at depth 2 were 0.1-1.2%
+  slower for 28 MiB, and depth 4 exceeds the 32-row verify limit.
+* **Depth re-sweep.** Width 4 at depth 4 lost 4.5% at C4. Width 5 at depth 3 lost 1.3-2.4% at C5. Width 2 at
+  depth 4 lost 0.4-0.9% at C2. Width 1 is at the drafter's 5-draft maximum.
+* **Shared-expert fork.** From 3 rows, `Target.moe` runs the shared expert on a side stream beside the router
+  and routed experts, joining before `add_halves` and the one 8-rank sum. The bits are unchanged. One GPU saved
+  3.4-48 us per layer.
+* **Fused acceptance and sampling.** `SpecShape.accept` is one Triton launch (`_accept_lanes`) instead of a
+  37-kernel torch chain. Without a top-p cut, the keyed draw skips the radix select and its all-gathers; the draws
+  are the same. A microbenchmark measured acceptance at 136 -> 24 us and the draft draw at 106 -> 28 us.
+* **Low-latency all-reduce limits.** The limit is 16 rows outside verify frames and 11 inside. On `1fc5e247`,
+  C12 rounds were 1.7% faster, C16 0.4%, and C4 frames unchanged. 16 rows inside frames made C4 0.6-1.4% slower,
+  and a 12-row limit made C16 0.8-1.0% slower.
+* **Memory.**
+  * Dense Q8_0 projections keep one FP16 scale word per step. Outputs are bit-identical, the kernels are 2.3-3.4%
+    faster, and the change saves 21.9 MiB per GPU.
+  * The ratio-2 compressor keeps BF16 coefficients, saving 30.0 MiB per GPU. Rows 1-2 use the row grid, rows 3-16
+    use `ds41_gate`, rows 17-256 use `ds41_gate.rows`, and larger chunks use the former cuBLAS bits. Accuracy
+    against FP64 was equal or better.
+* **Startup warm.** The new eager kernels compile at startup on every rank, in both pointer alignments that
+  serving passes. Accepting end tokens uses a fixed 16-slot block.
+
+**Results:**
+
+* **ETP4:** aggregate decode 1.021 (1.018-1.024), median 1.032, no cell regressions, prefill 0.998.
+  * Server time per round: C1 3.7-4.1% faster, C2 3.1-4.1% faster.
+  * C6 +5.2-7.6%, C7 +4.9-6.0%.
+  * C5 is -1.3/-2.6% on lower acceptance; its round time is unchanged.
+  * KV: 111,860 pages (-4.3%).
+* **ETP2:** aggregate decode 1.012 (1.007-1.018), no regressions.
+* **Teacher-forced scores (ETP4):** prefill nll -0.00011 (equivalent); decode +0.00241 (inconclusive; CI
+  -0.0011 to +0.0066). Against the older reference, prefill was better (-0.00102) and decode equivalent.
+* **Agent replays:** 40K 103.9-105.2 and 175K 87.6-90.5 warm tok/s, with no errors.
+* **Known measurement quirk:** ordinary C12/C16 rounds measure 1-3% slower in the matrix, but node profiles of
+  steady C16 decode show the build 3.3% faster per step (C1 5%). The matrix figure includes the fill phase.
+
+**Decode during another request's prompt.** Live two-session traffic showed every slow reply (15-52 tok/s)
+overlapping a fresh 21-30K-token prompt. A reply waits one prompt-unit group plus its round
+(`tensorfold.cuda.geometry.DECODE_GAP_MS`). The user set that to 160 ms after trying 120 ms, so it was not
+benchmarked. Mixed prefill+decode batches would remove the wait; that remains open.
 
 ## FastRUA fixed-depth screening
 
@@ -903,10 +962,17 @@ qualification remain pending.
 - Decode: CUDA graphs for batches 1-16, 24 and 32, captured at startup and recaptured at a live placement
   boundary. Each batch has
   index-score classes 8192 / 32768 / `--context`, sized by the batch's live maximum length. Decode also uses small
-  all-gathers and an LL row all-reduce for small sums, a compact device greedy argmax and keyed device sampling
-  for top-k-off sampled streams (both feed run-ahead rounds), batched host sampling for other policies (one host
-  wait per round), and expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row
-  op) below 128 rows.
+  all-gathers and an LL row all-reduce for small sums (up to 12 rows; 11 inside DSpark verify frames), a compact
+  device greedy argmax and keyed device sampling for top-k-off sampled streams (both feed run-ahead rounds; no
+  radix select without a top-p cut), batched host sampling for other policies (one host wait per round), and
+  expert-major routed experts (the friend's EM3 kernels, bit-exact with the per-6-row op) below 128 rows. From 3
+  rows the shared expert runs on a forked stream beside the router and routed experts (same bits).
+- DSpark: verify graphs per width at the 32,768-position class and `--context`; widths 1-8 at depths
+  `5,3,3,3,2,3,3,3` (bypass width 9). Between replays, one fused kernel decides every lane's acceptance on the
+  device. Its Triton kernels, the draft-row gather and the draw are compiled at startup after the verify captures.
+- Weights: dense Q8_0 projections keep one FP16 scale word per step (21.9 MiB per GPU less), and the ratio-2
+  compressor's coefficients stay BF16 (30.0 MiB less): rows 1-2 on the row grid, 3-16 on `ds41_gate`, 17-256 on
+  `ds41_gate.rows`, larger chunks on cuBLAS over per-call FP32 widening (the former bits).
 - Prefill: the friend's TurboMind lattice grouped GEMMs for routed experts at 128 or more rows. EM3 is faster up to
   about 320 rows, but its Q8_1 activations are less accurate, so the lattice keeps those chunks. They use TensorFold's
   exact weight decode with FP32 gate/up, which is bitwise equal to the earlier grouped op. The friend's FP16 lattice

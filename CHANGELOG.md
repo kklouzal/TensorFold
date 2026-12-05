@@ -5,6 +5,12 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **Replies wait about 160 ms (was 175 ms) while another request's prompt fills** on every lane that splits prompt
+  passes into layer groups (DeepSeek V4.1, Gemma 4 `--tp 8`, Flash Next tensor-parallel). There is still no setting.
+- **DeepSeek V4.1 on eight V100s drafts through eight concurrent requests** and fuses its draft acceptance and
+  sampling. Decode is 2.1% faster at ETP4, at 4.3% fewer KV pages. See the
+  [recipe](docs/recipes/deepseek-v41-v100.md#drafting-through-c8-and-decode-overlap-2026-12-05).
+
 - **DeepSeek V4.1 W8 on eight V100s.** The verified 16-lane profile uses ordinary
   decode run-ahead at an admitted width of eight or more and adaptive DSpark at narrower
   loads. See the [recipe](docs/recipes/deepseek-v41-v100.md#verified-16-lane-w8-profile)
@@ -26,8 +32,8 @@ GitHub has the full notes and the measurements behind them.
   `TENSORFOLD_PREFILL_ROWS`; default 1,024 on V100) and the prompt-chunk rows of Gemma 4 `--tp 8` (a multiple of 256
   up to 4,096, default 1,024).
 - **Replies keep decoding while prompts fill** on Flash Next tensor-parallel targets and Gemma 4 `--tp 8`: a prompt
-  pass runs in automatic layer groups with a decode round after each, so a reply waits about 175 ms instead of the
-  whole pass. Prompt arithmetic and replies are unchanged; there is no setting.
+  pass runs in automatic layer groups with a decode round after each, so a reply waits about 175 ms (160 ms from
+  2026-12-05) instead of the whole pass. Prompt arithmetic and replies are unchanged; there is no setting.
 - **Removed never-adopted experiments.** `TF_GEMMA_WIDE_ROWS` (Gemma 4 `--tp 8` tensor-core decode for wide
   batches, off by default) and the private Flash Next V100 switches `TENSORFOLD_PRIVATE_SM70_MOE_PARTIAL` and
   `TENSORFOLD_PRIVATE_SM70_EMPTY_PREFIX` are gone. Flash Next's `/v1/runtime` drops the history-degree migration
