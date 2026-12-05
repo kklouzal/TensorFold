@@ -385,6 +385,57 @@ In serving at ETP4, in A B B A order against `732f42de`:
 * Aggregate decode 1.011 (1.006-1.017), with no cell regressions and prefill 1.002.
 * Server time per round: C1/C2/C4 1.3-2.0% faster, C12/C16 0.6-1.1% faster, C8 within noise.
 
+## Rank-local index top-k (2026-12-05, serving A/B pending)
+
+Each rank scores every row's key blocks b with b % 8 equal to its rank. Before this change the ranks all-gathered
+the whole FP16 score rows and each picked the top 512 itself. At the 1M class that gather is 128 KiB (ratio-2 layers)
+or 256 KiB (the ratio-1 pool source) per row and rank. Four such NCCL gathers took about 102 us each in a C1 frame.
+
+The selection is the top 512 under (score descending, position ascending). That is a strict total order, so the
+result lies in the union of every rank's own top 512. From `index_shard.RANK_LOCAL_MIN` (65,536 positions per row,
+so only the context class) each rank now:
+
+* ranks its own shard (`index_topk_rows(..., local=)`);
+* for the pool source, also takes its own block maxima and top 2,048 blocks (`mu_reindex.local_block_scores`).
+
+One int32 all-gather then moves at most 512 candidates per row and rank, plus 2,048 for the pool source: 2 KiB
+instead of 128 KiB, and 12 KiB instead of 256 KiB. Each candidate packs its orderable score and shard index.
+Every rank merges the candidates (`index_topk.merge_topk`):
+
+* two byte passes find the threshold score;
+* per-key-block counts of candidates above and at the threshold give each one its output slot, with the dense
+  kernel's tie rule (`ge + min(ee, want)`).
+
+Pool consumers already gathered a fixed 16,384 slots and are unchanged. The 8K and 32K classes keep the gathered
+rows: their gather is only 4-8 KiB per row and rank, and the dense top-k is faster there.
+
+Selections, their order and the published pool are bit-identical to the gathered path, which is kept as the test
+oracle (`test_ds41_rank_local_topk.py`). The GPU tests cover:
+
+* ties across rank boundaries, all-equal rows, +-0, +-inf, NaN of both signs and subnormals;
+* rows of 0..K+1 and width-edge lengths, invalid rows and padding rows;
+* 8K, 32K and 1M classes at ratios 1, 2 and 4, with 1-32 rows;
+* all 8 ranks with recorded collectives: the same calls, order, shapes and dtypes on every rank;
+* CUDA-graph replays.
+
+Single-V100 bench, per rank (`ds41_rank_local_topk_bench.py`, `gpu3`). Selection kernels for 3 full layers plus the
+source, in us; all-gathers estimated from bytes, since one GPU cannot run them:
+
+| 1M class | 1 row | 6 rows | 16 rows | 32 rows |
+|---|---|---|---|---|
+| 8K positions, kernels | 107 -> 145 | 142 -> 161 | 173 -> 147 | 275 -> 159 |
+| 175K positions, kernels | 257 -> 311 | 328 -> 318 | 582 -> 354 | 968 -> 468 |
+| 640K positions, kernels | 386 -> 403 | 699 -> 426 | 1,597 -> 529 | 2,991 -> 723 |
+| estimated gathers (any position) | 165 -> 20 | 408 -> 42 | 802 -> 82 | 1,431 -> 125 |
+
+The pool merge then moved from 8 to 16 warps, taking about 30 us more off the source layer above 16K pool blocks
+(measured in the same bench's launch sweep, with identical output).
+
+Against the 32K class's gathered path at the same positions, the 1M class still costs about 0.04-0.12 ms more per
+8-layer round at 1-16 rows (it was 0.4 ms at 6 rows). Dropping the 32K verify captures (about 190 MiB) would
+therefore cost frames below 32K positions about that much. That trade needs a serving measurement and is not made
+here. The serving A/B (8 ranks, long-context frames) is pending.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell

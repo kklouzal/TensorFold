@@ -198,7 +198,8 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
 # (select_rank_local) instead of all-gathering the whole score rows. Single-GPU bench 2026-12-05
 # (ds41_rank_local_topk_bench, gathers estimated): at the 32K class (widths 16,384 / 32,768) the gathered rows are
 # 4-8 KiB per row and rank, as small as the candidates, and the dense top-k is faster than the local top-k + merge;
-# at the 1M class (524,288 / 1,048,576) the gather shrinks 64-128x and the round is faster at 1-32 rows.
+# at the 1M class (524,288 / 1,048,576) the gather shrinks 21-64x and the round (kernels + estimated gathers) is
+# 0.1-3.6 ms faster at 1-32 rows, except 1 row at 30-40K positions (equal within 20 us).
 RANK_LOCAL_MIN = 1 << 16
 
 

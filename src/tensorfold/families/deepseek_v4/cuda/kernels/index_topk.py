@@ -670,10 +670,14 @@ def merge_topk(out, cand, positions, valid, ratio, width, *, group):
     if not rows:
         return out
     cells = torch.empty(rows, width // group, dtype=torch.int32, device=cand.device)
+    # One program per row walks 4,096 candidates per step. Measured 2026-12-05 (8x V100 bench, 1M class at 175K
+    # positions, 1 / 6 / 32 rows): the pool's 16,384 block candidates took 73-80 us at 16 warps against about
+    # 105-110 us at 8 (4 warps: 152-156 us; 32: 88-124 us); the 4,096 position candidates 20-22 us at 8 and 16 warps
+    # alike (4: 50 us). The output does not depend on the warps (integer arithmetic; checked in that bench).
     _merge_candidates[(rows,)](
         cand, out, positions, valid, cells, width, cand.stride(0), cand.stride(1), out.stride(0), cells.stride(0),
         RATIO=ratio, K=k, KC=kc, LISTS=min(world, max(1, 4096 // kc)), GROUP=group, WORLD=world,
-        PACK=16 if cand.dtype == torch.int32 else 32, CT=128, num_warps=8)
+        PACK=16 if cand.dtype == torch.int32 else 32, CT=128, num_warps=16 if world * kc > 4096 else 8)
     return out
 
 
