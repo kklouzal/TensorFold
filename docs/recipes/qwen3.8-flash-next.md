@@ -429,7 +429,7 @@ of 32-41 tok/s on one Spark) instead of stopping. `--decode-share S` sizes the p
 that share of the pass's time: 0.25 about doubles decode during a prefill and roughly halves prompt speed. The
 default, 0, keeps whole passes. On tensor-parallel targets, where a round's window rides the prompt pass's rows,
 the share is forced to 0; while replies decode, passes run in automatic layer groups with a decode round after each
-(about 175 ms per group and round, since 2026-11-20).
+(about 160 ms per group and round since 2026-12-05; 175 ms from 2026-11-20).
 
 Prompt piece sizing retains the fork's admitted workspace plan. The default
 chunk geometry is 2,048 rows (1,024 on V100/SM70); the runtime can select a smaller fitting plan.

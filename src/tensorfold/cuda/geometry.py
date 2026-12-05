@@ -80,9 +80,11 @@ def indexed_prefill_rows(capability: tuple[int, int] | None = None) -> int | Non
 
 
 # While replies decode, a prompt pass runs in layer groups with a decode round after each, so a reply waits about one
-# group plus one round (ms) instead of the whole pass (Flash Next TP merged targets and Gemma 4 SM70). User decision
-# (2026-11-20): the prompt throughput this costs while prompts and replies overlap is the intended trade.
-DECODE_GAP_MS = 175.0
+# group plus one round (ms) instead of the whole pass (Flash Next TP merged targets, Gemma 4 SM70 and DeepSeek-V4.1
+# SM70). User decisions: the prompt throughput this costs while prompts and replies overlap is the intended trade
+# (2026-11-20, 175 ms); 120 ms (2026-12-05), after DeepSeek-V4.1 agent replies overlapping another session's fresh
+# 21-30K-token prompt decoded at 15-52 tok/s (one round per ~200 ms); then 160 ms (2026-12-05, after testing 120).
+DECODE_GAP_MS = 160.0
 
 
 def group_target(gap_ms: float, round_ms: float) -> float:

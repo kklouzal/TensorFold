@@ -9,9 +9,13 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
 
 - ``n <= GATHER_MAX``: the small all-gather of the FP32 partials, then ``rank_sum`` (one Triton kernel)
   (1 x 5120: 11.2 vs LL 13.5 vs NCCL 28.8);
-- ``n <= LL_MAX``: the low-latency small row all-reduce (``NCCL.all_reduce_rows_ll``) (2 / 4 / 8 / 11 x 5120:
-  13.9 / 14.6 / 22.1 / 27.7 vs NCCL 34.4 / 32.5 / 24.1 / 30.4; 1 x 32768: 18.5 vs 24.4; 12 x 5120 29.6 vs 30.2 and
-  from 13 x 5120 or 1 x 65536 NCCL is as fast or faster);
+- ``n <= Collectives.ll_max``: the low-latency small row all-reduce (``NCCL.all_reduce_rows_ll``) (2 / 4 / 8 / 11 x
+  5120: 13.9 / 14.6 / 22.1 / 27.7 vs NCCL 34.4 / 32.5 / 24.1 / 30.4; 1 x 32768: 18.5 vs 24.4; 12 x 5120 29.6 vs 30.2
+  and from 13 x 5120 or 1 x 65536 NCCL is as fast or faster in isolation). ``LL_MAX`` (16 rows) outside DSpark verify
+  frames: serving decode measured ordinary C12 rounds 1.5-1.7% faster than at 11 rows and C16 0.1-0.4% (2026-12-05,
+  8x V100 ETP4, server ms/round A B B A; a 12-row limit made C16 rounds 0.8-1.0% slower than 16); inside verify frames (``VERIFY_LL_MAX``, 11 rows; ``SpecShape._body``) 16
+  rows made the 16-row C4 frames 0.6-1.4% slower. ETP1 (``ETP1_LL_MAX``, 11 rows): 16 rows made its ordinary C12
+  rounds 4.7-5.1% and C16 rounds 9.4-9.6% slower (window AA, 2026-12-05); at ETP2 11 rows made C12 1.4-1.7% slower;
 - larger (prompt rows, wide decode indexer scores): the NCCL FP32 all-reduce in place, rounded once.
 
 The gather and LL paths give bitwise the same FP16 values: every partial in rank order (rank 0 first, FP32 adds)
@@ -52,17 +56,22 @@ def rank_sum(parts: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
 
 
 GATHER_MAX = 5120          # elements per rank (one hidden row)
-LL_MAX = 11 * 5120         # elements per rank
+LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
+VERIFY_LL_MAX = 11 * 5120  # inside them
+ETP1_LL_MAX = 11 * 5120    # outside them at ETP1
 
 
 class Collectives:
     """FP32 sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP x EP experts)."""
 
-    def __init__(self, world):
+    def __init__(self, world, *, etp: int = 4):
         self.world = world
         from tensorfold.cuda import comm
         self.small = getattr(world, "small_gather", None) is not None
         self.reduce = self.small and comm._SMALL_ALLREDUCE          # TF_SMALL_ALLREDUCE=0: no LL row all-reduce
+        # The LL path's element limit; DSpark verify frames select with VERIFY_LL_MAX (``SpecShape._body``, at
+        # capture, so replays keep it). The same code on every rank: every rank selects alike.
+        self.ll_max = ETP1_LL_MAX if etp == 1 else LL_MAX
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
             import ctypes
@@ -84,7 +93,7 @@ class Collectives:
         gather, ll or nccl (module docstring)."""
         if self.small and n <= GATHER_MAX and n * 4 <= self.world.small_gather_bytes:
             return "gather"
-        if self.reduce and n <= LL_MAX and self.world.small_gather.reduce_lines(n // dims, dims) > 0:
+        if self.reduce and n <= self.ll_max and self.world.small_gather.reduce_lines(n // dims, dims) > 0:
             return "ll"
         return "nccl"
 

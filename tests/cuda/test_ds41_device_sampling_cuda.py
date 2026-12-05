@@ -150,3 +150,67 @@ def test_one_rank_full_rows_match_serial_draws_and_keep_row_errors():
     rows[0, 5] = float("nan")
     got = _device_rows(sampler, rows, 500, POLICIES[0])
     assert "NaN" in str(got[0][1]) and "finite" in str(got[3][1]) and got[1][1] is None
+
+
+def test_draw_without_a_cut_equals_the_radix_select_draw():
+    """top_p 1.0 everywhere: the draw alone (no radix collectives) takes the tokens the full select takes."""
+    g = torch.Generator(device="cuda").manual_seed(21)
+    rows, shard = 12, 2020
+    logits = (torch.randn((rows, 8 * shard), generator=g, device="cuda") * 3).half().float()
+    logits[2, 50:] = logits[2].max()                                # a wide top tie
+    top, positions = logits.max(-1).values, torch.arange(300, 300 + rows, device="cuda")
+    policies = [POLICIES[1], Sampling(9, temperature=0.7, top_k=0, top_p=1.0, min_p=0.05), None]
+    words = [w for r in range(rows) for w in ds.row_words(policies[r % 3])]
+    sampler = ds.DeviceSampler(None, rank=0, world=1, shard=8 * shard, device="cuda")
+    policy = sampler.words(words, rows)
+    assert not policy.nucleus
+    alone = sampler.sample(logits, top, positions, policy)
+    full = sampler.sample(logits, top, positions, policy._replace(nucleus=True))
+    live = [r for r in range(rows) if policies[r % 3] is not None]
+    assert alone[live].tolist() == full[live].tolist()
+
+
+def test_lane_rows_are_the_lanes_verify_rows_positions_and_packet_maxima():
+    from tensorfold.families.deepseek_v4.cuda.device_sampling import lane_rows
+
+    g = torch.Generator(device="cuda").manual_seed(3)
+    bucket, width, world = 4, 5, 8
+    compact = torch.randn((world, bucket * width + 1, 3), generator=g, device="cuda")
+    compact[3, 7, 0] = float("nan")
+    compact[:, 8, 0] = float("-inf")
+    staged = torch.tensor([40, 7, 1000, 3], device="cuda")
+    for chosen in ([0], [1, 3], [0, 1, 2, 3], [2]):
+        positions, top, index = lane_rows(staged, torch.tensor(chosen, device="cuda"), compact, width)
+        want = torch.tensor([i * width + j for i in chosen for j in range(width)], device="cuda")
+        assert index.tolist() == want.tolist()
+        assert positions.tolist() == [int(staged[i]) + 1 + j for i in chosen for j in range(width)]
+        torch.testing.assert_close(top, compact[:, want, 0].max(0).values, rtol=0, atol=0, equal_nan=True)
+
+
+def test_draft_rows_draw_each_keyed_lane_at_its_positions():
+    """``DS41Engine._sample_draft_rows``: row j of keyed lane i draws position staged[i] + 1 + j from verify row
+    i * rows + j, under the lane's own policy (one rank: the host nucleus is the oracle)."""
+    from types import SimpleNamespace
+
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from tensorfold.families.deepseek_v4.cuda.round_sampling import compact_packet
+
+    g = torch.Generator(device="cuda").manual_seed(13)
+    bucket, width, vocab = 3, 4, 8 * 2020
+    local = (torch.randn((bucket * width, vocab), generator=g, device="cuda") * 3).half().float()
+    compact = torch.cat((compact_packet(local, 0), torch.zeros((1, 3), device="cuda")))[None]
+    staged = torch.zeros((7, bucket), dtype=torch.int64, device="cuda")
+    staged[1] = torch.tensor([90, 7, 512])
+    engine = DS41Engine.__new__(DS41Engine)
+    engine.sampler = ds.DeviceSampler(None, rank=0, world=1, shard=vocab, device="cuda")
+    verifier = SimpleNamespace(pending_shape=SimpleNamespace(rows=width, _staged=staged))
+    output = VerifyOutput(compact, torch.zeros((bucket, width - 1), dtype=torch.int64, device="cuda"), local)
+    lanes_policies = {0: POLICIES[1], 1: POLICIES[0], 2: POLICIES[4]}
+    for mask in (0b001, 0b011, 0b101, 0b110, 0b111):
+        chosen = [i for i in range(bucket) if mask >> i & 1]
+        words = [w for i in chosen for w in ds.row_words(lanes_policies[i])]
+        got = engine._sample_draft_rows(output, verifier, bucket, mask, words).sampled.tolist()
+        want = [host_tokens(local[i * width + j:i * width + j + 1], [int(staged[1, i]) + 1 + j],
+                            lanes_policies[i])[0] for i in chosen for j in range(width)]
+        assert got == want, mask

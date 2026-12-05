@@ -8,7 +8,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
-    FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry, refuse_poisoned,
+    FixedVerifyOwner, SpecShape, VerifyCommit, VerifyEntry, VerifyOutput, refuse_poisoned,
 )
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
@@ -53,6 +53,7 @@ def owners(device):
     class Target:
         units = 80
         index_context = context
+        c = SimpleNamespace(ll_max=16 * 5120)
         g = SimpleNamespace(hidden=2, head_dim=512)
         hash_state = SimpleNamespace(max_tokens=16, err=torch.zeros(1, dtype=torch.int32, device=device))
         c2 = {}
@@ -61,7 +62,7 @@ def owners(device):
 
         def begin(self, step):
             events.append(("begin", self.index_context, step.qsl_cpu))
-            self.last = step
+            self.last, self.begin_ll_max = step, self.c.ll_max
             return step
 
         @staticmethod
@@ -109,6 +110,7 @@ def owners(device):
         @staticmethod
         def draft(anchors, positions, owner, embed, project, *, depth, noise=None):
             events.append(("draft", depth))
+            target.draft_ll_max = target.c.ll_max
             return project(embed(anchors)).long() + torch.arange(1, depth + 1, device=device)
 
         def insert_context(self, owners, out, pos, *, padding):
@@ -152,6 +154,10 @@ def test_verify_frame_checked_prefix_commit_and_depth_zero():
     assert events == [("commit", [0, 5, 5, 5], [2, -1, -1, -1]), ("draft", 3),
                       ("begin", 8192, [0, 4, 8, 12, 16])]
     assert engine.target.index_context == engine.context
+    # The frame's sums (drafter and target) select with the verify limit; the ordinary limit is back afterwards.
+    from tensorfold.families.deepseek_v4.cuda.collectives import LL_MAX, VERIFY_LL_MAX
+    assert engine.target.draft_ll_max == engine.target.begin_ll_max == VERIFY_LL_MAX == 11 * 5120
+    assert engine.target.c.ll_max == LL_MAX == 16 * 5120
     assert shape.step.spec is spec and not shape.step.single_token_slots
     inspect(shape, output, head, [[11, 12, 13, 14], [31, 32, 33, 34]], [[65, 66, 67, 68], [14, 15, 16, 17]])
     assert shape.step.block_table[:2].tolist() == [[0, 1, 2], [9, 10, 11]]
@@ -519,6 +525,123 @@ def test_continuing_vector_commits_inside_the_next_verify_and_an_ending_one_sett
     # The frame must carry exactly the pending vector's commits, in its order.
     with pytest.raises(ValueError, match="pending slots"):
         ranks[1][0]._run(OP_DRAFT_VERIFY_BATCH, 3, 1, 0, 0, [0, 9, 13, 2, 1])
+
+
+def _host_acceptance(compact, drafts, sampled, rooms, stops, eos, staged, rows):
+    """Independent oracle of ``SpecShape.accept``: per lane, the first maximal rank's token (a NaN ranks above
+    any number), row errors, keyed draws, then the leading continued rows, in plain Python."""
+    import math
+
+    world = len(compact)
+    counts, staged = [], [list(row) for row in staged]
+    for i, room in enumerate(rooms):
+        tokens, errors = [], []
+        for j in range(rows):
+            row = i * rows + j
+            best = 0
+            for r in range(1, world):
+                v, b = compact[r][row][0], compact[best][row][0]
+                if v > b or (math.isnan(v) and not math.isnan(b)):
+                    best = r
+            tokens.append(int(compact[best][row][1]))
+            errors.append(any(compact[r][row][2] != 0 for r in range(world))
+                          or not math.isfinite(compact[best][row][0]))
+        if i in sampled:
+            tokens = sampled[i]
+        count = 1
+        while (count < rows and tokens[count - 1] == drafts[i][count - 1]
+               and not (stops[i] and tokens[count - 1] in eos) and count < room):
+            count += 1
+        failed = any(errors[:count]) or room <= 0
+        counts.append(0 if failed else count)
+        if not failed:
+            staged[0][i] = tokens[count - 1]
+        staged[1][i] += counts[-1]
+        staged[3][i] = counts[-1]
+        staged[4][i] = staged[2][i]
+    return counts, staged
+
+
+def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
+    """``SpecShape.accept`` (the fused kernel on CUDA or under the Triton interpreter, torch ops on the CPU) against
+    the plain host rule: rank ties, NaN/+inf maxima and flags, end tokens of stopping lanes, rooms, keyed lanes."""
+    import random
+
+    device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
+    engine, head, spec, _ = owners(device)
+    rng = random.Random(7)
+    special = (float("nan"), float("inf"), float("-inf"))
+    for bucket, depth in ((3, 3), (1, 5), (3, 1)):
+        shape = SpecShape(engine, head, spec, bucket, depth, engine.context)
+        rows = shape.rows
+        for trial in range(150):
+            n = rng.randint(1, bucket)
+            compact = [[[float(rng.choice((0, 1, 2, 3))), float(rng.randrange(12)),
+                         float(rng.random() < 0.03)] for _ in range(bucket * rows + 1)] for _ in range(8)]
+            for _ in range(rng.choice((0, 0, 1, 2))):
+                compact[rng.randrange(8)][rng.randrange(n * rows)][0] = rng.choice(special)
+            eos = rng.sample(range(12), rng.choice((0, 1, 2)))
+            stops = [rng.choice((0, 1, 3)) for _ in range(n)]
+            rooms = [rng.choice((0, 1, 2, 3, 5, 9)) for _ in range(n)]
+            keyed = sorted(rng.sample(range(n), rng.randint(0, n)))
+            sampled = {i: [rng.randrange(12) for _ in range(rows)] for i in keyed}
+            # drafts mostly follow the row tokens, so lanes continue
+            argmax = torch.tensor(compact)[:, :, 0].nan_to_num(nan=float("inf")).argmax(0)
+            follow = [[int(compact[int(argmax[i * rows + j])][i * rows + j][1]) for j in range(rows)]
+                      for i in range(bucket)]
+            drafts = [[(sampled.get(i) or follow[i])[j] if rng.random() < 0.8 else rng.randrange(12)
+                       for j in range(depth)] for i in range(bucket)]
+            staged = [[rng.randrange(100) for _ in range(bucket)] for _ in range(7)]
+            shape._staged.copy_(torch.tensor(staged))
+            picks = [keyed.index(i) if i in keyed else -1 for i in range(n)]
+            vector = lambda v: torch.tensor(v, dtype=torch.int64, device=device)
+            output = VerifyOutput(torch.tensor(compact, device=device), vector(drafts), None)
+            counts = shape.accept(output, vector([t for i in keyed for t in sampled[i]]) if keyed else None,
+                                  vector(picks), vector(rooms), vector(stops), vector(eos), n)
+            want, want_staged = _host_acceptance(compact, drafts, sampled, rooms, stops, eos, staged, rows)
+            assert counts.tolist() == want, (bucket, depth, trial)
+            assert shape._staged.tolist() == want_staged, (bucket, depth, trial)
+
+
+def test_startup_eager_warm_writes_only_scratch_copies_and_end_tokens_are_bounded():
+    """``SpecShape.warm_eager`` (the device kernels on CUDA or under the Triton interpreter; nothing on the CPU)
+    leaves the shape's staged frame, packet and output buffers as they were; the device acceptance refuses more
+    end tokens than its fixed block compares."""
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import MAX_END_TOKENS
+    from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import on_triton_device
+
+    device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
+    engine, head, spec, _ = owners(device)
+    shape = SpecShape(engine, head, spec, 3, 3, engine.context)
+    shape.warm_eager()                                  # not captured: no buffers to copy
+    shape._outs = (torch.zeros((shape.bucket, shape.depth), dtype=torch.int64, device=device),
+                   torch.zeros((shape.bucket * shape.rows, 4), device=device))
+    shape._staged.copy_(torch.arange(7 * shape.bucket).view(7, shape.bucket))
+    shape.compact.fill_(1.5)
+    live = (shape._staged, shape.compact, *shape._outs)
+    before = [t.clone() for t in live]
+    shape.warm_eager()
+    assert all(torch.equal(a, b) for a, b in zip(before, live, strict=True))
+    if on_triton_device(shape._staged):
+        n = shape.bucket
+        lanes = torch.zeros(n, dtype=torch.int64, device=device)
+        output = VerifyOutput(shape.compact, shape._outs[0], None)
+        with pytest.raises(ValueError, match=f"at most {MAX_END_TOKENS} end tokens"):
+            shape.accept(output, None, lanes - 1, lanes, lanes,
+                         torch.zeros(MAX_END_TOKENS + 1, dtype=torch.int64, device=device), n)
+
+
+def test_device_decision_needs_one_keyed_draw_per_row_of_each_keyed_lane():
+    engine, head, spec, _ = owners(torch.device("cpu"))
+    owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
+    owner.verify_batch(0, tuple(VerifyEntry(slot, 3, 11 + slot) for slot in (0, 2)))
+    rows = owner.pending_shape.rows
+    owner.note_draws((0b10, ()), torch.zeros(rows - 1, dtype=torch.int64))     # lane 1 keyed, one draw short
+    with pytest.raises(ValueError, match="one keyed draw per row"):
+        owner.commit_device(0, (30, 30), (0, 0), (2,))
+    owner.note_draws((0b10, ()), None)
+    with pytest.raises(ValueError, match="one keyed draw per row"):
+        owner.commit_device(0, (30, 30), (0, 0), (2,))
 
 
 def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowledged():

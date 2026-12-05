@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.geometry import DECODE_GAP_MS, layer_groups
+from tensorfold.cuda.geometry import layer_groups
 from tensorfold.families.qwen4_exp.cuda import multi as M
 
 L = 8
@@ -71,7 +71,7 @@ def decoder(monkeypatch, gap=100.0):
 
 
 def test_stops_need_measured_costs_and_follow_the_leaders_estimates(monkeypatch):
-    d, _, _ = decoder(monkeypatch, gap=DECODE_GAP_MS)
+    d, _, _ = decoder(monkeypatch, gap=175.0)          # the stops below are this gap's
     assert d._layer_stops(1024) is None                 # nothing measured yet: a merged whole pass
     d.row_s, d.round_s = 0.32e-3, 0.065                 # 1,024 rows: 328 ms a pass; 65 ms a round
     stops = d._layer_stops(1024)

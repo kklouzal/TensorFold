@@ -111,6 +111,39 @@ def test_pack_restore_exact(gtype, n, k, first):
     assert planes.nbytes == sum(dense.plane_bytes(planes.fmt, n, k)) + n * 16 * blocks
 
 
+def test_q8_compact_scale_plane():
+    """The Q8_0 scale plane holds each step's original FP16 scale word once (lane order of dmv13's rows), for
+    chunked packs and an odd column window; restore and dense_rows read it (signed zeros, subnormals kept)."""
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+    n, k, first, total = 69, 160, 3, 256
+    raw = _q8_rows(np.random.default_rng(4917), n, total)
+    words = raw.reshape(n, total // 32, 34)[..., :2]
+    words[0, first:first + 4] = np.array([0, 0x8000, 1, 0x8001], np.uint16).view(np.uint8).reshape(4, 2)
+    planes = dense.Planes(dense.Q8, n, k, "cuda")
+    source = torch.from_numpy(raw).cuda()
+    for start in range(0, n, 32):
+        planes.pack(source[start:start + 32], 8, first, start // 32)
+    steps = np.zeros((n, 8), np.uint16)             # 5 steps of the window, padded to 2 K-groups of 4
+    steps[:, :5] = words[:, first:first + 5].copy().view(np.uint16).reshape(n, 5)
+    expect = np.zeros((3, 2, 32, 4), np.uint16)     # [tile, K-group, lane, step]
+    for tile in range(3):
+        for lane in range(32):
+            row = tile * 32 + ((lane >> 2) & 3) * 8 + (lane & 3) + 4 * (lane // 16)
+            if row < n:
+                expect[tile, :, lane, :] = steps[row].reshape(2, 4)
+    assert planes.scale.numel() == expect.nbytes == dense.plane_bytes(dense.Q8, n, k)[2]
+    assert np.array_equal(planes.scale.cpu().numpy().view(np.uint16).reshape(expect.shape), expect)
+    want = ggml_fp32(raw, 8, total).astype(np.float16)[:, first * 32:first * 32 + k]
+    got = planes.restore(torch.empty(n, k, dtype=torch.float16, device="cuda")).cpu().numpy()
+    assert np.array_equal(got.view(np.uint16), want.view(np.uint16))
+    group = dense.Group([planes], dense.Scratch("cuda", restore_bytes=1 << 20))
+    x = torch.randn(8, k, dtype=torch.float16, device="cuda")
+    ref = x.double() @ torch.from_numpy(want).cuda().double().t()
+    out = group(x)[0].double()
+    bound = ref.abs() * 2 ** -10 + k * 2 ** -22 * (x.double().abs() @ torch.from_numpy(want).cuda().double().abs().t())
+    assert bool(((out - ref).abs() <= bound + 1e-6).all())
+
+
 def _group(specs, seed):
     from tensorfold.cuda.sm70 import ds41_dense as dense
     rng = np.random.default_rng(seed)

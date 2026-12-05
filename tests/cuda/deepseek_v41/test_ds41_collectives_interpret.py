@@ -61,3 +61,6 @@ def test_path_selection_by_elements_and_admission():
     assert [c.path(r * 5120, 5120) for r in (1, 2)] == ["gather", "nccl"]
     c = C.Collectives(object())                          # no small collectives: NCCL everywhere
     assert c.path(5120, 5120) == "nccl"
+    # the LL row limit outside verify frames: 16 rows at ETP4 and ETP2, 11 at ETP1 (measured per ETP)
+    assert [C.Collectives(object(), etp=e).ll_max for e in (4, 2, 1)] == [C.LL_MAX, C.LL_MAX, C.ETP1_LL_MAX]
+    assert (C.LL_MAX, C.ETP1_LL_MAX, C.VERIFY_LL_MAX) == (16 * 5120, 11 * 5120, 11 * 5120)

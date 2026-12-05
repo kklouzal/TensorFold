@@ -10,6 +10,7 @@ import torch
 
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
 from .graphs import buckets, index_classes, smallest_class
+from .kernels.triton_utils import jit, on_triton_device, tl, triton
 from .round_sampling import compact_packet
 from .target import BLOCK, DRAFT_TAP_LAYERS, Step
 
@@ -41,6 +42,54 @@ class VerifyOutput(NamedTuple):
     # rank 0 after a run-ahead launch: the preceding vector's device-committed counts (pinned host) and the event
     # after which they and that vector's outputs have landed
     accepted: tuple[torch.Tensor, object] | None = None
+
+
+# End tokens a device decision compares against (the AHEAD / COMMIT_DEVICE frames carry at most 16): a fixed block,
+# with the count unspecialized, so one startup compile per shape serves every end-token list.
+MAX_END_TOKENS = 16
+
+
+@jit(do_not_specialize=["n_eos"])
+def _accept_lanes(compact, drafts, rooms, stops, picks, eos, sampled, staged, counts, n_eos, RANK_STRIDE,
+                  DRAFT_STRIDE, STAGED_STRIDE, ROWS: tl.constexpr, RP: tl.constexpr, WORLD: tl.constexpr,
+                  EP: tl.constexpr, SAMPLED: tl.constexpr):
+    """``SpecShape.accept`` for lane program_id(0): one launch for every lane (its torch ops, value for value)."""
+    i = tl.program_id(0)
+    j = tl.arange(0, RP)
+    live = j < ROWS
+    at = compact + (i * ROWS + j) * 3
+    best = tl.load(at, live, 0.0)
+    token = tl.load(at + 1, live, 0.0)
+    bad = tl.load(at + 2, live, 0.0) != 0
+    # argmax over the ranks: the first maximum, a NaN above any number (x != x: the NaN test without libdevice,
+    # absent under the interpreter)
+    for r in tl.static_range(1, WORLD):
+        value = tl.load(at + r * RANK_STRIDE, live, 0.0)
+        take = (value > best) | ((value != value) & (best == best))  # noqa: PLR0124
+        best = tl.where(take, value, best)
+        token = tl.where(take, tl.load(at + r * RANK_STRIDE + 1, live, 0.0), token)
+        bad = bad | (tl.load(at + r * RANK_STRIDE + 2, live, 0.0) != 0)
+    error = live & (bad | (best != best) | (tl.abs(best) == float("inf")))  # noqa: PLR0124
+    tokens = token.to(tl.int64)
+    if SAMPLED:
+        pick = tl.load(picks + i)
+        tokens = tl.where(pick >= 0, tl.load(sampled + pick * ROWS + j, live & (pick >= 0), 0), tokens)
+    room = tl.load(rooms + i)
+    head = j < ROWS - 1
+    e = tl.arange(0, EP)
+    ends = tl.max(((tokens[:, None] == tl.load(eos + e, e < n_eos, 0)[None, :]) & (e < n_eos)[None, :]).to(tl.int32),
+                  1) != 0
+    go = head & (tokens == tl.load(drafts + i * DRAFT_STRIDE + j, head, 0)) & (j + 1 < room)
+    go = tl.where(ends & (tl.load(stops + i) != 0), j < 0, go)     # a stopping lane ends at an end token
+    chosen = 1 + tl.min(tl.where(go | (j >= ROWS - 1), ROWS - 1, j), 0)     # 1 + the leading continued rows
+    failed = (tl.max((error & (j < chosen)).to(tl.int32), 0) != 0) | (room <= 0)
+    count = tl.where(failed, 0, chosen).to(tl.int64)
+    tl.store(counts + i, count)
+    anchor = tl.sum(tl.where(j == chosen - 1, tokens, 0), 0)
+    tl.store(staged + i, tl.where(failed, tl.load(staged + i), anchor))
+    tl.store(staged + STAGED_STRIDE + i, tl.load(staged + STAGED_STRIDE + i) + count)
+    tl.store(staged + 3 * STAGED_STRIDE + i, count)
+    tl.store(staged + 4 * STAGED_STRIDE + i, tl.load(staged + 2 * STAGED_STRIDE + i))
 
 
 class SpecShape:
@@ -172,6 +221,18 @@ class SpecShape:
         return self.target._linear(value, self.target.w.head).float()
 
     def _body(self):
+        # Every sum of the frame, the drafter's and the target's, selects its path with the verify limit; the path is
+        # chosen here, at capture, so replays keep it (collectives.py).
+        from .collectives import VERIFY_LL_MAX
+
+        coll = self.target.c
+        prior, coll.ll_max = coll.ll_max, VERIFY_LL_MAX
+        try:
+            return self._frame()
+        finally:
+            coll.ll_max = prior
+
+    def _frame(self):
         target, step = self.target, self.step
         # The staged pending blocks commit first (scratch slots and count -1 skip), before this frame's snapshot,
         # backups and writes; any failure stays in the sticky status this run's packet reports.
@@ -239,27 +300,31 @@ class SpecShape:
         self.graph.replay()
         return self._graph_out
 
-    def accept(self, output: VerifyOutput, sampled, sampled_lanes, rooms, stops, eos, count: int) -> torch.Tensor:
+    def accept(self, output: VerifyOutput, sampled, picks, rooms, stops, eos, count: int) -> torch.Tensor:
         """Every rank, on the device, after this shape's last run ``output`` over ``count`` live lanes: each lane's
         committed input count exactly as rank 0's ``dspark_serving.decide`` chooses it from the same gathered packet
         and device draws. A row's token is the first maximal rank's ID, or the lane's keyed draw (``sampled``,
-        lane-major rows of the lanes ``sampled_lanes``); a NaN/+inf flag or a non-finite maximum errors a reached
-        row; a row continues to the next while its token is the next draft, is not an end token (``eos``) of a
-        stopping lane (``stops``) and the count stays below the lane's ``rooms``. An erroring lane, or a room of
-        zero (a lane that ended or was cancelled), commits nothing and keeps its anchor.
+        lane-major rows of the keyed lanes; ``picks`` [count]: a lane's index among them, -1 for none); a NaN/+inf
+        flag or a non-finite maximum errors a reached row; a row continues to the next while its token is the next
+        draft, is not an end token (``eos``) of a stopping lane (``stops``, nonzero) and the count stays below the
+        lane's ``rooms``. An erroring lane, or a room of zero (a lane that ended or was cancelled), commits nothing
+        and keeps its anchor. ``picks``, ``rooms``, ``stops`` and ``eos`` are int64 device vectors.
 
         Stages the counts as this shape's pending commit and the next anchors and positions as its entries (slots
         and keyed noise unchanged), so ``replay`` verifies the lanes' next blocks; returns the counts [count]."""
-        n, staged = count, self._staged
-        packet = output.compact[:, :n * self.rows]
+        n, staged, compact, drafts = count, self._staged, output.compact, output.drafts
+        if on_triton_device(staged):
+            return self._accept_device(compact, drafts, staged, sampled, picks, rooms, stops, eos, n)
+        # The host path (CPU tensors), the same rule in torch operations.
+        packet = compact[:, :n * self.rows]
         rank = packet[:, :, 0].argmax(0)                      # the first maximal rank, as greedy_tokens chooses
         best = packet.gather(0, rank.view(1, -1, 1).expand(1, -1, 3))[0]
         tokens = best[:, 1].long().view(n, self.rows)
         error = (packet[:, :, 2].ne(0).any(0) | ~torch.isfinite(best[:, 0])).view(n, self.rows)
         if sampled is not None:
-            tokens[sampled_lanes] = sampled.view(-1, self.rows)
+            tokens[picks >= 0] = sampled.view(-1, self.rows)
         head = tokens[:, :-1]
-        go = ((head == output.drafts[:n]) & ~(torch.isin(head, eos) & stops[:, None])
+        go = ((head == drafts[:n]) & ~(torch.isin(head, eos) & stops.bool()[:, None])
               & (self.offsets[1:] < rooms[:, None]))
         chosen = 1 + go.long().cumprod(1).sum(1)
         failed = (error & (self.offsets < chosen[:, None])).any(1) | (rooms <= 0)
@@ -269,6 +334,43 @@ class SpecShape:
         staged[3, :n] = counts
         staged[4, :n] = staged[2, :n]
         return counts
+
+    def _accept_device(self, compact, drafts, staged, sampled, picks, rooms, stops, eos, n):
+        """``accept``'s one launch (``_accept_lanes``) over ``staged``, this shape's frame or a scratch copy."""
+        if not compact.is_contiguous() or drafts.stride(1) != 1 or not staged.is_contiguous():
+            raise ValueError("DSpark acceptance needs the shape's contiguous packet, drafts and staged frame")
+        if eos.numel() > MAX_END_TOKENS:
+            raise ValueError(f"DSpark acceptance compares at most {MAX_END_TOKENS} end tokens")
+        counts = torch.empty(n, dtype=torch.int64, device=staged.device)
+        _accept_lanes[(n,)](compact, drafts, rooms, stops, picks, eos, counts if sampled is None else sampled,
+                            staged, counts, eos.numel(), compact.stride(0), drafts.stride(0), staged.stride(0),
+                            ROWS=self.rows, RP=triton.next_power_of_2(self.rows), WORLD=compact.shape[0],
+                            EP=MAX_END_TOKENS, SAMPLED=sampled is not None,
+                            num_warps=1)
+        return counts
+
+    @torch.inference_mode()
+    def warm_eager(self) -> None:
+        """Startup, after ``capture``: compile the eager Triton work between this shape's replays (``accept``
+        with and without keyed lanes, any end-token count; ``device_sampling.lane_rows`` at every keyed lane count)
+        on scratch copies of its buffers, so no serving round compiles."""
+        from .device_sampling import lane_rows
+
+        if self._outs is None or not on_triton_device(self._staged):
+            return
+        n, dev = self.bucket, self._staged.device
+        compact, drafts, staged = torch.zeros_like(self.compact), torch.zeros_like(self._outs[0]), torch.zeros_like(
+            self._staged)
+        lanes = torch.zeros(n, dtype=torch.int64, device=dev)
+        # ``_accept`` slices rooms, stops, picks and end tokens from one upload, so with an odd lane count stops and
+        # end tokens start 8 bytes off a 16-byte boundary: Triton specializes pointers on that alignment, so the warm
+        # launches both layouts.
+        odd = torch.zeros(2 * n + 2, dtype=torch.int64, device=dev)
+        for stops, eos in ((lanes, odd[:1]), (odd[1:n + 1], odd[n + 1:n + 2])):
+            for sampled in (None, torch.zeros(n * self.rows, dtype=torch.int64, device=dev)):
+                self._accept_device(compact, drafts, staged, sampled, lanes - 1, lanes, stops, eos, n)
+        for k in range(1, n + 1):
+            lane_rows(staged[1], lanes[:k], compact, self.rows)
 
     @torch.inference_mode()
     def capture(self, pool, stream) -> None:
@@ -450,14 +552,19 @@ class FixedVerifyOwner:
         if len(rooms) != count or len(stops) != count:
             raise ValueError("a DSpark device decision must cover the pending vector's lanes")
         device = shape.target.device
-        lanes = [i for i in range(count) if self.draws[0] >> i & 1]
-        # one staged upload: rooms, stops, keyed lanes, end tokens
-        values = torch.tensor([*rooms, *stops, *lanes, *eos], dtype=torch.int64)
+        picks = [-1] * count                    # each keyed lane's index among the keyed lanes
+        keyed = [i for i in range(count) if self.draws[0] >> i & 1]
+        for k, i in enumerate(keyed):
+            picks[i] = k
+        # one staged upload: rooms, stops, picks, end tokens
+        values = torch.tensor([*rooms, *stops, *picks, *eos], dtype=torch.int64)
         values = values.pin_memory() if device.type == "cuda" else values
         values = values.to(device, non_blocking=True)
-        n, k = count, len(lanes)
-        return shape, shape.accept(self._pending_output, self._sampled if lanes else None, values[2 * n:2 * n + k],
-                                   values[:n], values[n:2 * n].bool(), values[2 * n + k:], count)
+        n = count
+        if keyed and (self._sampled is None or self._sampled.numel() != len(keyed) * shape.rows):
+            raise ValueError("a DSpark device decision needs one keyed draw per row of each keyed lane")
+        return shape, shape.accept(self._pending_output, self._sampled if keyed else None, values[2 * n:3 * n],
+                                   values[:n], values[n:2 * n], values[3 * n:], count)
 
     def verify_ahead(self, sequence: int, rooms, stops, eos, end: int, *, snapshot: bool = False) -> VerifyOutput:
         """Every rank: decide the pending vector on the device (``SpecShape.accept``), then verify the same lanes'

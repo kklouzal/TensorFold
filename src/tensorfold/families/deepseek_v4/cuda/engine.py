@@ -12,7 +12,7 @@ Serving (``serve=True``, the family's ``cuda_engine``): rank 0 owns the shared C
 ``Decoder`` (the Gemma 4 SM70 Decoder's round structure): one batched decode forward over every decoding stream a
 round, and between rounds the next prompt chunk of a filling stream; while streams decode, a chunk runs in groups
 of units (each layer's attention, then its experts) cut every round from measured costs so a decoding stream waits
-about ``DECODE_GAP_MS`` (175 ms), not a chunk.
+about ``DECODE_GAP_MS`` (160 ms), not a chunk.
 """
 
 from __future__ import annotations
@@ -337,7 +337,7 @@ class DS41Engine:
         prebuild.wait(small_gather.__name__)
         with clock.phase("comm"):
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port)
-            self.coll = Collectives(self.comm)
+            self.coll = Collectives(self.comm, etp=etp)
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)
                     | (int(vision) << 6))
@@ -1262,18 +1262,19 @@ class DS41Engine:
         """Every rank: the keyed draw of each row of the ``lanes`` bitmask's lanes (row j of a lane at position
         p samples p + 1 + j, the serial decoder's key; p as staged on the device, a run-ahead lane's included), from
         the vector's local logits and gathered packet."""
-        from .device_sampling import WORDS
+        from .device_sampling import WORDS, Policy, lane_rows, nucleus_cut, policy_values
 
         shape = verifier.pending_shape
         width = shape.rows
         chosen = [i for i in range(count) if lanes >> i & 1]
-        index = self.sampler.upload([i * width + j for i in chosen for j in range(width)])
-        positions = (shape._staged[1].index_select(0, index[::width] // width)[:, None]
-                     + shape.offsets + 1).reshape(-1)
-        per_row = [w for k in range(len(chosen)) for _ in range(width) for w in words[k * WORDS:(k + 1) * WORDS]]
-        tokens = self.sampler.sample(output.local_logits.index_select(0, index).contiguous(),
-                                     output.compact[:, index, 0].max(0).values, positions,
-                                     self.sampler.words(per_row, len(index)))
+        k, rows = len(chosen), len(chosen) * width
+        per_row = [w for i in range(k) for _ in range(width) for w in words[i * WORDS:(i + 1) * WORDS]]
+        staged = self.sampler.upload([*chosen, *policy_values(per_row, rows)])     # one copy: lanes, policy
+        positions, top, index = lane_rows(shape._staged[1], staged[:k], output.compact, width)
+        # the lanes' rows, lane-major: already contiguous when the lanes are the vector's first k
+        local = (output.local_logits[:rows] if chosen[-1] == k - 1
+                 else output.local_logits.index_select(0, index))
+        tokens = self.sampler.sample(local, top, positions, Policy(staged[k:].view(rows, 5), nucleus_cut(per_row)))
         return output._replace(sampled=tokens)
 
     def settle_draft(self) -> None:
@@ -1472,6 +1473,7 @@ class DS41Engine:
             torch.cuda.empty_cache()
             before = torch.cuda.mem_get_info()[0]
         self._draft_verify.capture()
+        self._warm_draft_eager()
         torch.cuda.empty_cache()
         free = torch.cuda.mem_get_info()[0]
         used = before - free - state
@@ -1489,6 +1491,27 @@ class DS41Engine:
             raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
                                f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "
                                f"{prompt_reserve >> 20} MiB required for prompt transients")
+
+    def _warm_draft_eager(self):
+        """Every rank, at startup: compile the eager Triton work between verify replays (each shape's device
+        acceptance and draft-row gather, ``SpecShape.warm_eager``; the vocabulary-shard draw without a nucleus cut,
+        whose collectives every rank runs alike), so the first drafted rounds compile nothing. A request's top-p
+        below 1 still compiles the radix select on first use."""
+        import torch
+        from .device_sampling import Policy
+
+        for shape in self._draft_verify.shapes:
+            shape.warm_eager()
+        dev = self.target.device
+        with torch.inference_mode():
+            local = torch.zeros((1, self.sampler.shard), dtype=torch.float32, device=dev)
+            top = torch.zeros(1, dtype=torch.float32, device=dev)
+            positions = torch.zeros(1, dtype=torch.int64, device=dev)
+            # the policy rows follow the keyed lanes in one upload (``_sample_draft_rows``): 16-byte aligned or not
+            rows = torch.zeros(6, dtype=torch.int64, device=dev)
+            for policy in (rows[:5], rows[1:]):
+                self.sampler.sample(local, top, positions, Policy(policy.view(1, 5), False))
+        torch.cuda.synchronize()
 
     def step(self, entries, ids, logits_rows, stop=0, *, tap_from=None, sample=None):
         payload = [v for e in entries for v in e] + list(ids) + list(logits_rows)

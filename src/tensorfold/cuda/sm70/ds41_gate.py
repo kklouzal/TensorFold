@@ -1,4 +1,5 @@
-"""DeepSeek-V4.1 router gate projection for decode rows on SM70 (``ds41_gate.cu``).
+"""DeepSeek-V4.1 FP32-coefficient projections on SM70 (``ds41_gate.cu``): the router gate for decode rows and the
+ratio-2 compressor rows.
 
 ``projection(x, weight)``: FP32 ``x @ weight.T`` for FP16 x [M, K] (M <= MAX_ROWS, K % 1024 == 0) and BF16 / FP32
 coefficients [N, K], both 16-byte aligned, every value bit-identical to ``mhc._row_projection`` (Triton, the former
@@ -31,6 +32,10 @@ import torch
 # 3.0 vs 16.8 us per call) and 8 rows (18.5 + 3.1 vs 21.0), so the row grid keeps up to 8 rows.
 TILES = ((1, (4, 4)), (5, (8, 4)), (9, (4, 8)), (13, (8, 4)), (17, (4, 8)))
 MIN_ROWS, MAX_ROWS = 9, 64
+# rows() row bound of rows_admit: above it cuBLAS over coefficients widened per call (ratio-2 compressor, us per
+# layer call, rows / widened: M65 150 / 198, M128 158 / 238, M256 317 / 354, M512 625 / 620, M2048 2467 / 2017;
+# tests/cuda/deepseek_v41/ds41_minor_vram_bench.py). Its FP32 partials take 20 KiB per row (5 MiB at 256 rows).
+ROWS_MAX = 256
 CUDA_FLAGS = ("-O3", "--fmad=false")
 
 
@@ -75,3 +80,27 @@ def projection(x, weight):
     parts = torch.empty(k // 1024, m, n, dtype=torch.float32, device=x.device)
     extension().projection(x, weight, parts, out, rt, eb)
     return out
+
+
+def rows_admit(x, weights):
+    """Whether ``rows`` takes these operands: 1..ROWS_MAX contiguous 16-byte-aligned FP16 rows [M, K % 512 == 0] and
+    one or two contiguous 16-byte-aligned BF16 [N % 64 == 0, K] on the same SM70 device."""
+    return (x.is_cuda and 1 <= x.shape[0] <= ROWS_MAX and x.dtype == torch.float16 and x.ndim == 2
+            and x.is_contiguous() and x.shape[1] % 512 == 0 and x.data_ptr() % 16 == 0 and 1 <= len(weights) <= 2
+            and all(w.dtype == torch.bfloat16 and w.ndim == 2 and w.is_contiguous() and w.shape[1] == x.shape[1]
+                    and w.shape[0] % 64 == 0 and w.shape[0] > 0 and w.data_ptr() % 16 == 0 and w.device == x.device
+                    for w in weights) and _sm70(x.device))
+
+
+def rows(x, weights):
+    """FP32 [M, N_i] = x @ w_i.T, x FP16 [M, K], w_i BF16 [N_i, K] (``rows_admit``), one launch plus the split sum.
+
+    Not the row grid's summation (``projection``): per output, 32-element FMA chains summed per 512-element K split,
+    the splits summed in K order; every output is a function of its row and column operands only (independent of M).
+    Allocates the outputs and an FP32 [K / 512, M, sum N_i] partial buffer from the current stream's caching
+    allocator; graph-capturable once the extension is built; the caller retains operands until stream completion."""
+    m, k = x.shape
+    outs = [torch.empty(m, w.shape[0], dtype=torch.float32, device=x.device) for w in weights]
+    parts = torch.empty(k // 512, m, sum(w.shape[0] for w in weights), dtype=torch.float32, device=x.device)
+    extension().rows(x, list(weights), parts, outs)
+    return outs

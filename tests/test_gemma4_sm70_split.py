@@ -47,12 +47,13 @@ def test_plan_groups_keep_each_group_under_the_gap_target():
     for i in (5, 11, 17, 23, 29):                    # full-attention layers cost more at long positions
         cost[i] = 0.03
     d = decoder(cost)
+    d.GAP_MS = 175.0                                 # the group count below is this gap's
     d.streams = {0: object()}
     stops = d._plan(1024)
     assert stops[-1] == L and stops == sorted(set(stops))
     edges = [0] + stops
     groups = [sum(cost[a:b]) * 1024 for a, b in zip(edges, edges[1:])]
-    assert len(groups) == 3 and max(groups) <= (E.Decoder.GAP_MS - d.round_ms) * 1.25
+    assert len(groups) == 3 and max(groups) <= (d.GAP_MS - d.round_ms) * 1.25
 
 
 def test_split_chunk_continues_before_any_other_prompt_and_ends_with_the_whole_chunk():
