@@ -199,9 +199,8 @@ class TensorAudit:
                 f"@{self.worst_value:.4g}")
 
 
-def audit_fp16(name: str, source: str, exact: torch.Tensor, *,
-               keep_widened: bool = False) -> tuple[torch.Tensor, TensorAudit]:
-    """Audit FP16 rounding and optionally retain the exact widening used by the audit."""
+def audit_fp16(name: str, source: str, exact: torch.Tensor) -> tuple[torch.Tensor, TensorAudit]:
+    """The FP16 rounding of ``exact`` and its audit."""
     half = exact.half()
     a = TensorAudit(name, source, "F16", exact.numel())
     magnitude = exact.abs()
@@ -220,7 +219,7 @@ def audit_fp16(name: str, source: str, exact: torch.Tensor, *,
         rel = torch.where(torch.isinf(back), torch.full_like(rel, float("inf")), rel)
         at = int(rel.flatten().argmax())
         a.worst_rel, a.worst_value = float(rel.flatten()[at]), float(exact.flatten()[at])
-    return (back if keep_widened else half), a
+    return half, a
 
 
 @dataclass
@@ -279,15 +278,14 @@ class Layout:
 
 @dataclass
 class Stage:
-    # TP8 serving may retain widened FP16 values for the four requestwise attention banks.
     index: int
-    wq_a: torch.Tensor          # [1280, 5120]
+    wq_a: torch.Tensor          # FP16 [1280, 5120]
     q_norm: torch.Tensor        # FP32 [1280]
-    wq_b: torch.Tensor          # [heads*512, 1280]
+    wq_b: torch.Tensor          # FP16 [heads*512, 1280]
     wkv: torch.Tensor           # FP16 [512, 5120]
     kv_norm: torch.Tensor       # FP32 [512]
-    wo_a: torch.Tensor          # [groups, 1024, 4096]
-    wo_b: torch.Tensor          # [5120, groups*1024]
+    wo_a: torch.Tensor          # FP16 [groups, 1024, 4096]
+    wo_b: torch.Tensor          # FP16 [5120, groups*1024]
     sink: torch.Tensor          # FP32 [heads]
     attn_norm: torch.Tensor     # FP32 [5120]
     ffn_norm: torch.Tensor      # FP32 [5120]
@@ -360,15 +358,12 @@ def load_ft(root: str | Path, target: Geometry, *, rank: int, world: int, vocab_
     config = (root / "official").resolve(strict=True)
     if any(not path.is_dir() or not path.is_relative_to(root) for path in (weights, config)):
         raise ValueError("DSpark FT weights and configuration must be within the supplied bundle")
-    return cast(DSparkWeights, load(weights, layout=layout, device=device, config_dir=config,
-                                   keep_requestwise_fp32=True))
+    return cast(DSparkWeights, load(weights, layout=layout, device=device, config_dir=config))
 
 
 def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", config_dir: str | Path | None = None,
-         audit_only: bool = False, keep_requestwise_fp32: bool = False) -> DSparkWeights | Audit:
+         audit_only: bool = False) -> DSparkWeights | Audit:
     """Load one rank's DSpark head, or audit the full dense banks on CPU with ``audit_only``."""
-    if keep_requestwise_fp32 and (audit_only or layout.world != 8):
-        raise ValueError("widened requestwise banks require a TP8 DSpark serving load")
     check_config(config_dir or directory)
     ck = Checkpoint(directory)
     audit = Audit()
@@ -394,11 +389,10 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
                               max_abs=float(value.abs().max())))
         return value
 
-    def dense(name, rows=None, cols=None, *, keep_widened=False):
+    def dense(name, rows=None, cols=None):
         shape = _DENSE_SHAPES[name.split(".", 2)[2]]
         codes, scales = _dense_fp8_arrays(ck, name, shape, None if audit_only else rows, None if audit_only else cols)
-        bank, a = audit_fp16(name, "F8_E4M3", fp8_block_decode(codes, scales, "cpu" if audit_only else device),
-                             keep_widened=keep_widened)
+        bank, a = audit_fp16(name, "F8_E4M3", fp8_block_decode(codes, scales, "cpu" if audit_only else device))
         audit.add(a)
         if not math.isfinite(a.max_abs):
             raise ValueError(f"{name}: nonfinite values after FP8 decode; FP16 bank refused")
@@ -411,21 +405,16 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
     first = lay.experts.start
     for i in range(STAGES):
         p = f"mtp.{i}."
-        # TP8 runs every stage's attention requestwise in FP32 (dspark_head._attention), so every stage keeps its
-        # attention banks widened (stage 2 was widened per call: ~0.17 ms of a drafted round for ~40 MiB). wkv
-        # stays FP16: the draft-context insert reads it as FP16 (a second FP32 copy would buy ~0.05 ms for ~31 MiB).
-        keep_widened = keep_requestwise_fp32
+        # TP8 runs every stage's attention requestwise in FP32 arithmetic (dspark_stage0._bank) over these FP16
+        # banks: products of FP16 values are exact in FP32, so no widened copy is kept.
         hc = {f"{b}_{part}": put(fp32(p + f"hc_{b}_{part}")) for b in ("attn", "ffn") for part in ("fn", "scale", "base")}
         heads = lay.rows(HEADS)
-        wq_b = dense(p + "attn.wq_b", rows=slice(heads.start * HEAD_DIM, heads.stop * HEAD_DIM),
-                     keep_widened=keep_widened)
+        wq_b = dense(p + "attn.wq_b", rows=slice(heads.start * HEAD_DIM, heads.stop * HEAD_DIM))
         groups = lay.rows(O_GROUPS)
-        wo_a = put(dense(p + "attn.wo_a", rows=slice(groups.start * O_LORA, groups.stop * O_LORA),
-                         keep_widened=keep_widened))
+        wo_a = put(dense(p + "attn.wo_a", rows=slice(groups.start * O_LORA, groups.stop * O_LORA)))
         if wo_a is not None:
             wo_a = wo_a.view(groups.stop - groups.start, O_LORA, -1)
-        wo_b = dense(p + "attn.wo_b", cols=slice(groups.start * O_LORA, groups.stop * O_LORA),
-                     keep_widened=keep_widened)
+        wo_b = dense(p + "attn.wo_b", cols=slice(groups.start * O_LORA, groups.stop * O_LORA))
         shared = lay.rows(INTER)
         sink = fp32(p + "attn.attn_sink")[heads]
         expert = {}
@@ -459,7 +448,7 @@ def load(directory: str | Path, *, layout: Layout = Layout(), device="cuda", con
             audit.expert_scale_max = max(audit.expert_scale_hist)
         stage = Stage(
             index=i,
-            wq_a=put(dense(p + "attn.wq_a", keep_widened=keep_widened)), q_norm=put(fp32(p + "attn.q_norm.weight")),
+            wq_a=put(dense(p + "attn.wq_a")), q_norm=put(fp32(p + "attn.q_norm.weight")),
             wq_b=put(wq_b), wkv=put(dense(p + "attn.wkv")), kv_norm=put(fp32(p + "attn.kv_norm.weight")),
             wo_a=wo_a, wo_b=put(wo_b), sink=put(sink),
             attn_norm=put(fp32(p + "attn_norm.weight")), ffn_norm=put(fp32(p + "ffn_norm.weight")), hc=hc,
