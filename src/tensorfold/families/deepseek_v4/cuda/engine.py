@@ -1473,6 +1473,7 @@ class DS41Engine:
             torch.cuda.empty_cache()
             before = torch.cuda.mem_get_info()[0]
         self._draft_verify.capture()
+        self._warm_draft_eager()
         torch.cuda.empty_cache()
         free = torch.cuda.mem_get_info()[0]
         used = before - free - state
@@ -1490,6 +1491,24 @@ class DS41Engine:
             raise RuntimeError(f"DeepSeek DSpark rank {self.rank}: verify captures took {used >> 20} MiB "
                                f"(sized {self._draft_graph_budget >> 20} MiB); {spare >> 20} MiB left, "
                                f"{prompt_reserve >> 20} MiB required for prompt transients")
+
+    def _warm_draft_eager(self):
+        """Every rank, at startup: compile the eager Triton work between verify replays (each shape's device
+        acceptance and draft-row gather, ``SpecShape.warm_eager``; the vocabulary-shard draw without a nucleus cut,
+        whose collectives every rank runs alike), so the first drafted rounds compile nothing. A request's top-p
+        below 1 still compiles the radix select on first use."""
+        import torch
+        from .device_sampling import Policy
+
+        for shape in self._draft_verify.shapes:
+            shape.warm_eager(len(self.eos))
+        dev = self.target.device
+        with torch.inference_mode():
+            local = torch.zeros((1, self.sampler.shard), dtype=torch.float32, device=dev)
+            top = torch.zeros(1, dtype=torch.float32, device=dev)
+            positions = torch.zeros(1, dtype=torch.int64, device=dev)
+            self.sampler.sample(local, top, positions, Policy(torch.zeros((1, 5), dtype=torch.int64, device=dev), False))
+        torch.cuda.synchronize()
 
     def step(self, entries, ids, logits_rows, stop=0, *, tap_from=None, sample=None):
         payload = [v for e in entries for v in e] + list(ids) + list(logits_rows)

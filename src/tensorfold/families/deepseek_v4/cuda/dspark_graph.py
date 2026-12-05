@@ -297,15 +297,7 @@ class SpecShape:
         and keyed noise unchanged), so ``replay`` verifies the lanes' next blocks; returns the counts [count]."""
         n, staged, compact, drafts = count, self._staged, output.compact, output.drafts
         if on_triton_device(staged):
-            if not compact.is_contiguous() or drafts.stride(1) != 1 or not staged.is_contiguous():
-                raise ValueError("DSpark acceptance needs the shape's contiguous packet, drafts and staged frame")
-            counts = torch.empty(n, dtype=torch.int64, device=staged.device)
-            _accept_lanes[(n,)](compact, drafts, rooms, stops, picks, eos, counts if sampled is None else sampled,
-                                staged, counts, eos.numel(), compact.stride(0), drafts.stride(0), staged.stride(0),
-                                ROWS=self.rows, RP=triton.next_power_of_2(self.rows), WORLD=compact.shape[0],
-                                EP=triton.next_power_of_2(max(eos.numel(), 1)), SAMPLED=sampled is not None,
-                                num_warps=1)
-            return counts
+            return self._accept_device(compact, drafts, staged, sampled, picks, rooms, stops, eos, n)
         # The host path (CPU tensors), the same rule in torch operations.
         packet = compact[:, :n * self.rows]
         rank = packet[:, :, 0].argmax(0)                      # the first maximal rank, as greedy_tokens chooses
@@ -325,6 +317,37 @@ class SpecShape:
         staged[3, :n] = counts
         staged[4, :n] = staged[2, :n]
         return counts
+
+    def _accept_device(self, compact, drafts, staged, sampled, picks, rooms, stops, eos, n):
+        """``accept``'s one launch (``_accept_lanes``) over ``staged``, this shape's frame or a scratch copy."""
+        if not compact.is_contiguous() or drafts.stride(1) != 1 or not staged.is_contiguous():
+            raise ValueError("DSpark acceptance needs the shape's contiguous packet, drafts and staged frame")
+        counts = torch.empty(n, dtype=torch.int64, device=staged.device)
+        _accept_lanes[(n,)](compact, drafts, rooms, stops, picks, eos, counts if sampled is None else sampled,
+                            staged, counts, eos.numel(), compact.stride(0), drafts.stride(0), staged.stride(0),
+                            ROWS=self.rows, RP=triton.next_power_of_2(self.rows), WORLD=compact.shape[0],
+                            EP=triton.next_power_of_2(max(eos.numel(), 1)), SAMPLED=sampled is not None,
+                            num_warps=1)
+        return counts
+
+    @torch.inference_mode()
+    def warm_eager(self, end_tokens: int) -> None:
+        """Startup, after ``capture``: compile the eager Triton work between this shape's replays (``accept``
+        with and without keyed lanes, at ``end_tokens`` end tokens; ``device_sampling.lane_rows`` at every keyed
+        lane count) on scratch copies of its buffers, so no serving round compiles."""
+        from .device_sampling import lane_rows
+
+        if self._outs is None or not on_triton_device(self._staged):
+            return
+        n, dev = self.bucket, self._staged.device
+        compact, drafts, staged = torch.zeros_like(self.compact), torch.zeros_like(self._outs[0]), torch.zeros_like(
+            self._staged)
+        lanes = torch.zeros(n, dtype=torch.int64, device=dev)
+        eos = torch.zeros(end_tokens, dtype=torch.int64, device=dev)
+        for sampled in (None, torch.zeros(n * self.rows, dtype=torch.int64, device=dev)):
+            self._accept_device(compact, drafts, staged, sampled, lanes - 1, lanes, lanes, eos, n)
+        for k in range(1, n + 1):
+            lane_rows(staged[1], lanes[:k], compact, self.rows)
 
     @torch.inference_mode()
     def capture(self, pool, stream) -> None:
@@ -515,6 +538,8 @@ class FixedVerifyOwner:
         values = values.pin_memory() if device.type == "cuda" else values
         values = values.to(device, non_blocking=True)
         n = count
+        if keyed and (self._sampled is None or self._sampled.numel() != len(keyed) * shape.rows):
+            raise ValueError("a DSpark device decision needs one keyed draw per row of each keyed lane")
         return shape, shape.accept(self._pending_output, self._sampled if keyed else None, values[2 * n:3 * n],
                                    values[:n], values[n:2 * n], values[3 * n:], count)
 
