@@ -337,6 +337,47 @@ def _reachable_block_scores(scores, lengths, out, width, stride, rank_stride, bl
     tl.store(out + row * blocks + block, value, block < blocks)
 
 
+@jit(do_not_specialize=["width", "stride", "blocks", "rank"])
+def _local_block_scores(scores, positions, valid, out, reach, width, stride, blocks, rank, RATIO: tl.constexpr,
+                        GROUP: tl.constexpr, TILE: tl.constexpr, BN: tl.constexpr, WORLD: tl.constexpr):
+    """_reachable_block_scores of the blocks one rank holds (rank-local candidate pool, index_shard): ``scores``
+    [rows, width / WORLD] is the rank's shard (key block b of BN positions is block b // WORLD of shard b % WORLD),
+    local block i of GROUP positions is global block owner(i); the row's length is computed as select_ranked does
+    (where(valid, clamp((position + 1) // RATIO, 0, width), 0)) and the same [TILE, GROUP] maximum is taken over
+    the same values. Also stores the row's reachable global blocks - 1 into ``reach`` (the block top-k's
+    positions)."""
+    row = tl.program_id(0).to(tl.int64)
+    block = tl.program_id(1) * TILE + tl.arange(0, TILE)
+    PER: tl.constexpr = BN // GROUP
+    owner = ((block // PER) * WORLD + rank) * PER + block % PER
+    offsets = owner[:, None] * GROUP + tl.arange(0, GROUP)[None, :]
+    pos = tl.load(positions + row).to(tl.int64)
+    length = tl.where(tl.load(valid + row) != 0, tl.minimum(tl.maximum((pos + 1) // RATIO, 0), width), 0)
+    values = tl.load(scores + row * stride + block[:, None] * GROUP + tl.arange(0, GROUP)[None, :],
+                     (offsets < width) & (offsets < length), float("-inf"))
+    value = tl.max(values, axis=1)
+    value = tl.where((length > 0) & (owner == (length - 1) // GROUP), float("inf"), value)
+    tl.store(out + row * blocks + block, value, block < blocks)
+    if tl.program_id(1) == 0:
+        tl.store(reach + row, ((length + GROUP - 1) // GROUP - 1).to(tl.int32))
+
+
+def local_block_scores(shard, positions, valid, ratio, width, rank, block, *, world, group):
+    """(block scores [rows, width / world / block] FP16 of the rank's shard, reachable global blocks - 1 [rows]
+    int32): ``_local_block_scores``."""
+    rows, part = shard.shape
+    if shard.dtype != torch.float16 or shard.stride(1) != 1 or part * world != width or group % block:
+        raise ValueError(f"{LOG}: rank-local block scores need an FP16 shard of whole key blocks")
+    blocks = part // block
+    out = shard.new_empty((rows, blocks))
+    reach = torch.empty(rows, dtype=torch.int32, device=shard.device)
+    if rows:
+        _local_block_scores[(rows, triton.cdiv(blocks, 128))](
+            shard, positions, valid, out, reach, width, shard.stride(0), blocks, rank, RATIO=ratio, GROUP=block,
+            TILE=128, BN=group, WORLD=world)
+    return out, reach
+
+
 @jit(do_not_specialize=["width", "score_stride", "rank_stride", "cand_stride"])
 def _compact_live_scores(scores, lengths, candidates, out, width, score_stride, rank_stride, cand_stride,
                          CAPACITY: tl.constexpr, GROUP: tl.constexpr, TILE: tl.constexpr, RANKS: tl.constexpr,

@@ -58,9 +58,30 @@ def _slot_position(cand, idx, live, CB: tl.constexpr):
 
 
 @jit
-def _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, RATIO: tl.constexpr,
-                BLOCK: tl.constexpr, CB: tl.constexpr):
-    """The number of leading scores of the row that are ranked. Plain rows: min((position + 1) // RATIO, width) in int32 (0 for invalid rows). Compact candidate slots
+def _local_count(n, rank, GROUP: tl.constexpr, WORLD: tl.constexpr):
+    """How many of a row's first n scores (rank-major key blocks of GROUP: block b on rank b % WORLD, as block
+    b // WORLD of its shard) ``rank`` holds: its blocks before n // GROUP and, if it holds that block, the n % GROUP
+    scores of the partial one. They are the leading n_local scores of the rank's shard row."""
+    n = tl.maximum(n, 0)
+    full = n // GROUP
+    return (full + WORLD - 1 - rank) // WORLD * GROUP + tl.where(full % WORLD == rank, n % GROUP, 0)
+
+
+@jit
+def _pack(u, idx, PACK: tl.constexpr):
+    """A rank-local candidate: orderable score u (16 bits) above the shard index idx; int32 (PACK 16, idx < 2^16)
+    or int64 (PACK 32)."""
+    if PACK == 16:
+        return (u << 16) | idx
+    else:
+        return (u.to(tl.int64) << 32) | idx.to(tl.int64)
+
+
+@jit
+def _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, rank, RATIO: tl.constexpr,
+                BLOCK: tl.constexpr, CB: tl.constexpr, LOCAL: tl.constexpr, WORLD: tl.constexpr):
+    """The number of leading scores of the row that are ranked. Plain rows: min((position + 1) // RATIO, width) in int32 (0 for invalid rows); with LOCAL (a key-block size), ``rank``'s
+    share of them in its shard row (``_local_count``; ``width`` is then the whole row's). Compact candidate slots
     (candidate_topk): the live prefix of the row's slots is (count - 1) * CB + tail for count = #(cand >= 0), the
     visible length clamped to [0, limit] and tail the rows of its newest block (1..CB; CB when the length is 0), as
     candidate_lengths computes it; the slots are ranked over min(prefix, width) for valid rows."""
@@ -80,16 +101,22 @@ def _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, 
         pos = tl.load(positions + row).to(tl.int32)
         n = tl.minimum((pos + 1) // RATIO, width)
         n = tl.where(tl.load(valid + row) != 0, n, 0)
+        if LOCAL:
+            n = _local_count(n, rank, LOCAL, WORLD)
     return n
 
 
 @jit
-def _store_short(dst, cand, cand_stride, row, n, K: tl.constexpr, CB: tl.constexpr):
-    """A row of at most K ranked scores: all of them, ascending, then -1."""
+def _store_short(dst, src, cand, cand_stride, row, n, K: tl.constexpr, CB: tl.constexpr, PACK: tl.constexpr):
+    """A row of at most K ranked scores: all of them, ascending, then -1 (PACK: packed with their scores, read
+    from the row ``src``)."""
     lanes = tl.arange(0, K)
     if CB:
         crow = cand + row.to(tl.int64) * cand_stride
         tl.store(dst + lanes, tl.where(lanes < n, _slot_position(crow, lanes, lanes < n, CB), -1))
+    elif PACK:
+        u = _orderable(tl.load(src + lanes, lanes < n, 0.0))
+        tl.store(dst + lanes, tl.where(lanes < n, _pack(u, lanes, PACK), -1))
     else:
         tl.store(dst + lanes, tl.where(lanes < n, lanes, -1))
 
@@ -116,10 +143,10 @@ def _index_topk(
     CB: tl.constexpr,
 ):
     row = tl.program_id(0)
-    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, RATIO, BLOCK, CB)
+    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, 0, RATIO, BLOCK, CB, 0, 1)
     dst = out + row * out_stride
     if n <= K:
-        _store_short(dst, cand, cand_stride, row, n, K, CB)
+        _store_short(dst, scores, cand, cand_stride, row, n, K, CB, 0)
     else:
         src = scores + row.to(tl.int64) * stride
         bins = tl.arange(0, 256)
@@ -274,7 +301,7 @@ def _segment(n, BLOCK: tl.constexpr):
     return (per + BLOCK - 1) // BLOCK * BLOCK
 
 
-@jit(do_not_specialize=["width", "rank_stride", "limit", "n_cand", "segments"])
+@jit(do_not_specialize=["width", "rank_stride", "limit", "n_cand", "segments", "rank"])
 def _rows_hist(
     scores,
     out,
@@ -294,6 +321,7 @@ def _rows_hist(
     meta,
     arrive,
     segments,
+    rank,
     PASS: tl.constexpr,
     RATIO: tl.constexpr,
     K: tl.constexpr,
@@ -302,15 +330,20 @@ def _rows_hist(
     GROUP: tl.constexpr,
     CB: tl.constexpr,
     CHUNK: tl.constexpr,
+    LOCAL: tl.constexpr,
+    WORLD: tl.constexpr,
+    PACK: tl.constexpr,
 ):
     row, seg = tl.program_id(0), tl.program_id(1)
-    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, RATIO, BLOCK, CB)
+    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, rank, RATIO, BLOCK, CB, LOCAL,
+                    WORLD)
     segment = _segment(n, BLOCK)
     first = seg * segment
     if n <= K:
         if PASS == 1:  # noqa: SIM102 (a compile-time pass, then a runtime segment test)
             if seg == 0:
-                _store_short(out + row * out_stride, cand, cand_stride, row, n, K, CB)
+                _store_short(out + row * out_stride, scores + row.to(tl.int64) * stride, cand, cand_stride, row, n,
+                             K, CB, PACK)
     elif first < n:
         bins = tl.arange(0, 256)
         stop = tl.minimum(first + segment, n)
@@ -383,7 +416,7 @@ def _rows_hist(
             tl.store(arrive + row * 2 + (PASS - 1), 0)
 
 
-@jit(do_not_specialize=["width", "rank_stride", "limit", "n_cand", "segments"])
+@jit(do_not_specialize=["width", "rank_stride", "limit", "n_cand", "segments", "rank"])
 def _rows_write(
     scores,
     out,
@@ -400,15 +433,20 @@ def _rows_write(
     prefix,
     meta,
     segments,
+    rank,
     RATIO: tl.constexpr,
     K: tl.constexpr,
     BLOCK: tl.constexpr,
     RANKS: tl.constexpr,
     GROUP: tl.constexpr,
     CB: tl.constexpr,
+    LOCAL: tl.constexpr,
+    WORLD: tl.constexpr,
+    PACK: tl.constexpr,
 ):
     row, seg = tl.program_id(0), tl.program_id(1)
-    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, RATIO, BLOCK, CB)
+    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, rank, RATIO, BLOCK, CB, LOCAL,
+                    WORLD)
     segment = _segment(n, BLOCK)
     first = seg * segment
     if (n > K) & (first < n):
@@ -432,6 +470,8 @@ def _rows_write(
             if CB:
                 tl.store(dst + ge + tl.minimum(ee, want),
                          _slot_position(cand + row.to(tl.int64) * cand_stride, idx, take, CB), mask=take)
+            elif PACK:
+                tl.store(dst + ge + tl.minimum(ee, want), _pack(u, idx, PACK), mask=take)
             else:
                 tl.store(dst + ge + tl.minimum(ee, want), idx, mask=take)
             greater += tl.sum(g, 0)
@@ -467,12 +507,23 @@ def rows_programs(rows, width, device):
     return max(1, min(triton.cdiv(width, SEGMENT_MIN), SEGMENTS_MAX, max(16, wave)))
 
 
-def index_topk_rows(out, scores, positions, valid, ratio, k=512, *, group=None, candidates=None, block=0, limit=0):
+def index_topk_rows(out, scores, positions, valid, ratio, k=512, *, group=None, candidates=None, block=0, limit=0,
+                    local=None):
     """index_topk (or, with ``candidates``, candidate_topk's compact-slot ranking) with every row split over
-    segment programs: the same output (see the section comment). ``scores``: see ``score_rows``."""
+    segment programs: the same output (see the section comment). ``scores``: see ``score_rows``.
+
+    ``local = (rank, world, group, width)``: ``scores`` [rows, width / world] is one rank's shard of rows of
+    ``width`` scores (key block b of ``group`` scores is block b // world of shard b % world) and each row ranks the
+    shard's share of the row's leading (position + 1) // ratio scores (``_local_count``); ``out`` (int32 for shards
+    up to 2^16 scores, else int64) receives the top k as ``_pack``ed (orderable score, shard index) candidates in
+    ascending shard order, -1 padded (``merge_topk``'s input)."""
     rows, width, stride, rank_stride, ranks, group = score_rows(scores, group)
-    if out.shape[0] < rows or out.shape[1] != k or out.dtype != torch.int32 or out.stride(1) != 1:
-        raise ValueError("index top-k writes int32 [rows, k] with unit column stride")
+    pack = 0 if local is None else (16 if width <= 1 << 16 else 32)
+    dtype = {0: torch.int32, 16: torch.int32, 32: torch.int64}[pack]
+    if out.shape[0] < rows or out.shape[1] != k or out.dtype != dtype or out.stride(1) != 1:
+        raise ValueError(f"index top-k writes {dtype} [rows, k] with unit column stride")
+    if local is not None and (candidates is not None or ranks != 1):
+        raise ValueError("a rank-local top-k ranks one plain shard row per row")
     if not rows:
         return out
     segments = rows_programs(rows, width, scores.device)
@@ -480,13 +531,153 @@ def index_topk_rows(out, scores, positions, valid, ratio, k=512, *, group=None, 
     row_hist, seg_hist, prefix, meta, arrive = work.get(scores.device, rows, segments)
     cb = 0 if candidates is None else block
     cand = (candidates, candidates.stride(0), candidates.shape[1]) if cb else (None, 0, 0)
-    common = {"RATIO": ratio, "K": k, "BLOCK": 1024, "RANKS": ranks, "GROUP": group, "CB": cb,
-              "num_warps": 8}
+    rank, world, local_group, width = (0, 1, 0, width) if local is None else local
+    common = {"RATIO": ratio, "K": k, "BLOCK": 1024, "RANKS": ranks, "GROUP": group, "CB": cb, "LOCAL": local_group,
+              "WORLD": world, "PACK": pack, "num_warps": 8}
     head = (scores, out, positions, valid, width, stride, out.stride(0), rank_stride, *cand, limit)
     for step in (1, 2):
-        _rows_hist[(rows, segments)](*head, row_hist, seg_hist, prefix, meta, arrive, segments, PASS=step,
+        _rows_hist[(rows, segments)](*head, row_hist, seg_hist, prefix, meta, arrive, segments, rank, PASS=step,
                                      CHUNK=_CHUNK, **common)
-    _rows_write[(rows, segments)](*head, prefix, meta, segments, **common)
+    _rows_write[(rows, segments)](*head, prefix, meta, segments, rank, **common)
+    return out
+
+
+# ---------------------------------------------------------------------------- rank-local candidates (2026-12-05)
+# The position-sharded decode indexer (index_shard) holds every row's scores split by key blocks over the ranks. The
+# selection is the top K of the row under (orderable score descending, index ascending), a strict total order, so it
+# lies in the union of every rank's top K of its own share (index_topk_rows with ``local``: the same order, since a
+# shard keeps its scores in ascending index order). merge_topk ranks the gathered candidates (at most K per rank)
+# and writes the selection exactly as the dense top-k does: ascending indices, -1 padded, all of a row's indices
+# when it has at most K.
+@jit
+def _merge_load(cand, row, lists, j, n, rank_stride, row_stride, KC: tl.constexpr, GROUP: tl.constexpr,
+                WORLD: tl.constexpr, PACK: tl.constexpr):
+    """Candidates j of ranks ``lists`` (gathered [WORLD, rows, KC]) of ``row`` (n ranked scores): (live, orderable
+    score, whole-row index). Rank r has min(_local_count(n, r), KC) candidates."""
+    live = j < tl.minimum(_local_count(n, lists, GROUP, WORLD), KC)
+    key = tl.load(cand + lists.to(tl.int64) * rank_stride + row.to(tl.int64) * row_stride + j, live, 0)
+    if PACK == 16:
+        u = (key >> 16) & 0xFFFF
+        local = key & 0xFFFF
+    else:
+        u = (key >> 32).to(tl.int32) & 0xFFFF
+        local = key.to(tl.int32)
+    g = ((local // GROUP) * WORLD + lists) * GROUP + local % GROUP
+    # candidates come from another process: an index outside the row never addresses the cells (memory bound
+    # only; well-formed candidates are all inside)
+    return live & (g >= 0) & (g < n), u, g
+
+
+@jit(do_not_specialize=["width", "rank_stride", "row_stride", "out_stride", "cells_stride"])
+def _merge_candidates(cand, out, positions, valid, cells, width, rank_stride, row_stride, out_stride, cells_stride,
+                      RATIO: tl.constexpr, K: tl.constexpr, KC: tl.constexpr, LISTS: tl.constexpr,
+                      GROUP: tl.constexpr, WORLD: tl.constexpr, PACK: tl.constexpr, CT: tl.constexpr):
+    """One program per row. Rows of at most K scores: _store_short. Otherwise _index_topk's rule over the
+    candidates: (1) two byte passes give the K-th largest orderable score T and how many of its ties are taken
+    (``want``, lowest indices first); (2) the output slot of a candidate is _rows_write's ge + min(ee, want) with
+    ge / ee its numbers of candidates above / at T with a smaller index. Those come from cells = the row's key
+    blocks (block c on rank c % WORLD holds a run of that rank's ascending candidates): per-cell counts (one atomic
+    per candidate at or above T, above in the high 16 bits, at in the low 16), the counts of all earlier cells
+    minus the same rank's earlier cells, plus the candidates before it in its rank's list. ``cells`` [rows,
+    >= ceil(width / GROUP)] is zeroed by the program itself (only this program uses its row)."""
+    row = tl.program_id(0)
+    n = _row_extent(positions, valid, width, None, 0, 0, 0, row, 0, RATIO, 1024, 0, 0, 1)
+    dst = out + row * out_stride
+    if n <= K:
+        _store_short(dst, None, None, 0, row, n, K, 0, 0)
+    else:
+        lane = tl.arange(0, LISTS * KC)
+        bins = tl.arange(0, 256)
+        hist = tl.zeros((256,), dtype=tl.int32)
+        for first in range(0, WORLD, LISTS):
+            live, u, g = _merge_load(cand, row, first + lane // KC, lane % KC, n, rank_stride, row_stride, KC, GROUP,
+                                     WORLD, PACK)
+            hist += _masked_histogram(u >> 8, live, 256)
+        total = tl.sum(hist, 0)
+        suffix = total - (tl.cumsum(hist, 0) - hist)
+        hi = tl.max(tl.where(suffix >= K, bins, -1), 0)
+        want = K - tl.sum(tl.where(bins > hi, hist, 0), 0)
+        hist = tl.zeros((256,), dtype=tl.int32)
+        for first in range(0, WORLD, LISTS):
+            live, u, g = _merge_load(cand, row, first + lane // KC, lane % KC, n, rank_stride, row_stride, KC, GROUP,
+                                     WORLD, PACK)
+            hist += _masked_histogram(u & 255, live & ((u >> 8) == hi), 256)
+        total = tl.sum(hist, 0)
+        suffix = total - (tl.cumsum(hist, 0) - hist)
+        lo = tl.max(tl.where(suffix >= want, bins, -1), 0)
+        want = want - tl.sum(tl.where(bins > lo, hist, 0), 0)
+        threshold = hi * 256 + lo
+        # per-cell counts (packed: above << 16 | at; at most K above and WORLD * KC at, so no field overflows)
+        crow = cells + row.to(tl.int64) * cells_stride
+        groups = (n + GROUP - 1) // GROUP
+        tile = tl.arange(0, CT)[:, None] * WORLD + tl.arange(0, WORLD)[None, :]
+        for c0 in range(0, groups, CT * WORLD):
+            tl.store(crow + c0 + tile, tl.zeros((CT, WORLD), dtype=tl.int32), c0 + tile < groups)
+        tl.debug_barrier()
+        for first in range(0, WORLD, LISTS):
+            live, u, g = _merge_load(cand, row, first + lane // KC, lane % KC, n, rank_stride, row_stride, KC, GROUP,
+                                     WORLD, PACK)
+            tl.atomic_add(crow + g // GROUP, tl.where(u > threshold, 65536, 1), mask=live & (u >= threshold),
+                          sem="relaxed")
+        tl.debug_barrier()
+        mine = tl.zeros((WORLD,), dtype=tl.int32)
+        every = 0
+        for c0 in range(0, groups, CT * WORLD):
+            counts = tl.load(crow + c0 + tile, c0 + tile < groups, 0, cache_modifier=".cg")
+            sums = tl.sum(counts, 1)
+            before = every + tl.cumsum(sums, 0) - sums
+            earlier = before[:, None] + tl.cumsum(counts, 1) - counts
+            own = mine[None, :] + tl.cumsum(counts, 0) - counts
+            tl.store(crow + c0 + tile, earlier - own, c0 + tile < groups)
+            mine += tl.sum(counts, 0)
+            every += tl.sum(sums, 0)
+        tl.debug_barrier()
+        lists = tl.arange(0, LISTS)[:, None]
+        j = tl.arange(0, KC)[None, :]
+        for first in range(0, WORLD, LISTS):
+            live, u, g = _merge_load(cand, row, first + lists, j, n, rank_stride, row_stride, KC, GROUP, WORLD, PACK)
+            flag = tl.where(live & (u > threshold), 65536, tl.where(live & (u == threshold), 1, 0))
+            ahead = tl.load(crow + g // GROUP, flag != 0, 0, cache_modifier=".cg") + tl.cumsum(flag, 1) - flag
+            ge = ahead >> 16
+            ee = ahead & 0xFFFF
+            take = (flag == 65536) | ((flag == 1) & (ee < want))
+            slot = ge + tl.minimum(ee, want)
+            tl.store(dst + slot, g, mask=take & (slot >= 0) & (slot < K))     # bound: as above
+
+
+def candidate_columns(k, part):
+    """Candidates per rank of a rank-local top k over shards of ``part`` scores: k, or a shard's whole (padded)
+    width when that is smaller."""
+    return min(k, triton.next_power_of_2(part))
+
+
+def candidate_dtype(part):
+    return torch.int32 if part <= 1 << 16 else torch.int64
+
+
+def merge_topk(out, cand, positions, valid, ratio, width, *, group):
+    """out[r] = the top-k (k = out.shape[1]) ascending indices, -1 padded, of rows of ``width`` scores of which
+    (positions + 1) // ratio are ranked (0 for invalid rows), from ``cand`` [WORLD, rows, KC]: every rank's
+    ``index_topk_rows(..., local=(rank, WORLD, group, width))`` candidates (KC = ``candidate_columns``), gathered.
+    Equal to index_topk / mu_topk.topk over the whole rows."""
+    world, rows, kc = cand.shape
+    k = out.shape[1]
+    part = width // world
+    if (cand.dtype != candidate_dtype(part) or cand.stride(2) != 1 or kc != candidate_columns(k, part)
+            or width % (world * group) or out.dtype != torch.int32 or out.stride(1) != 1 or out.shape[0] < rows
+            or k & (k - 1) or world * kc >= 1 << 16):
+        raise ValueError("rank-local candidates do not match the merged top-k")
+    if not rows:
+        return out
+    cells = torch.empty(rows, width // group, dtype=torch.int32, device=cand.device)
+    # One program per row walks 4,096 candidates per step. Measured 2026-12-05 (8x V100 bench, 1M class at 175K
+    # positions, 1 / 6 / 32 rows): the pool's 16,384 block candidates took 73-80 us at 16 warps against about
+    # 105-110 us at 8 (4 warps: 152-156 us; 32: 88-124 us); the 4,096 position candidates 20-22 us at 8 and 16 warps
+    # alike (4: 50 us). The output does not depend on the warps (integer arithmetic; checked in that bench).
+    _merge_candidates[(rows,)](
+        cand, out, positions, valid, cells, width, cand.stride(0), cand.stride(1), out.stride(0), cells.stride(0),
+        RATIO=ratio, K=k, KC=kc, LISTS=min(world, max(1, 4096 // kc)), GROUP=group, WORLD=world,
+        PACK=16 if cand.dtype == torch.int32 else 32, CT=128, num_warps=16 if world * kc > 4096 else 8)
     return out
 
 
