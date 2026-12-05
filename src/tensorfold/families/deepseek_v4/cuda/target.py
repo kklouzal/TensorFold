@@ -59,7 +59,9 @@ SP_MIN = 1024
 # ds41_shared_overlap_bench.py layer, 2026-12-05), us per layer inline -> forked: M1 81.5 -> 82.0, M2 91.2 -> 92.5,
 # M3 115.9 -> 112.5, M4 135.2 -> 131.7, M8 217.0 -> 210.4, M16 357.0 -> 342.8, M24 501.7 -> 468.7,
 # M32 598.2 -> 573.6, M64 992.8 -> 955.9, M96 1519.9 -> 1487.2.
-SHARED_FORK_MIN = 3
+import os as _os
+SHARED_FORK_MIN = int(_os.environ.get('TENSORFOLD_DS41_EXPERIMENT_SHARED_FORK_MIN', '3'))   # EXPERIMENT
+SHARED_FORK_MAX = int(_os.environ.get('TENSORFOLD_DS41_EXPERIMENT_SHARED_FORK_MAX', '1000000'))   # EXPERIMENT
 DRAFT_TAP_LAYERS = (37, 38, 39)
 
 
@@ -485,7 +487,7 @@ class Target:
         # layer's add_halves. Between fork and join the main stream launches no ds41_dense Group (router and
         # experts only), so the Groups' shared Scratch still has one user at a time.
         fork = (shard is None and not fused_shared
-                and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
+                and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS and x.shape[0] <= SHARED_FORK_MAX)
         if fork:
             main, side = torch.cuda.current_stream(), self.shared_stream
             side.wait_stream(main)

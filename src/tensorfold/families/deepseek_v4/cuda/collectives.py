@@ -69,7 +69,8 @@ class Collectives:
         self.reduce = self.small and comm._SMALL_ALLREDUCE          # TF_SMALL_ALLREDUCE=0: no LL row all-reduce
         # The LL path's element limit; DSpark verify frames select with VERIFY_LL_MAX (``SpecShape._body``, at
         # capture, so replays keep it). The same code on every rank: every rank selects alike.
-        self.ll_max = LL_MAX
+        import os
+        self.ll_max = int(os.environ.get('TENSORFOLD_DS41_EXPERIMENT_LL_ROWS', LL_MAX // 5120)) * 5120   # EXPERIMENT
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
             import ctypes
