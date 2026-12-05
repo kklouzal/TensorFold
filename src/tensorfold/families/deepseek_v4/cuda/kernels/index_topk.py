@@ -619,14 +619,14 @@ def _merge_candidates(cand, out, positions, valid, cells, width, rank_stride, ro
         for _ in range((ties > want).to(tl.int32)):      # some ties left out: lowest indices first
             prefix = 0
             for p in tl.static_range(GBITS // 8):
-                SHIFT: tl.constexpr = GBITS - 8 * (p + 1)
+                shift = GBITS - 8 * (p + 1)          # (a compile-time int: p is static)
                 hist = tl.zeros((256,), dtype=tl.int32)
                 for first in range(0, WORLD, LISTS):
                     live, u, g = _merge_chunk(cand, row, first, n, rank_stride, row_stride, KC, LISTS, GROUP, WORLD,
                                               PACK)
                     down = GMAX - g
-                    match = live & (u == threshold) & ((down >> (SHIFT + 8)) == prefix)
-                    hist += _masked_histogram(tl.reshape((down >> SHIFT) & 255, (SIZE,)), tl.reshape(match, (SIZE,)),
+                    match = live & (u == threshold) & ((down >> (shift + 8)) == prefix)
+                    hist += _masked_histogram(tl.reshape((down >> shift) & 255, (SIZE,)), tl.reshape(match, (SIZE,)),
                                               256)
                 total = tl.sum(hist, 0)
                 suffix = total - (tl.cumsum(hist, 0) - hist)
