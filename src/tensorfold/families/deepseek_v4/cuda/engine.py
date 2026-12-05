@@ -1262,18 +1262,19 @@ class DS41Engine:
         """Every rank: the keyed draw of each row of the ``lanes`` bitmask's lanes (row j of a lane at position
         p samples p + 1 + j, the serial decoder's key; p as staged on the device, a run-ahead lane's included), from
         the vector's local logits and gathered packet."""
-        from .device_sampling import WORDS
+        from .device_sampling import WORDS, Policy, lane_rows, nucleus_cut, policy_values
 
         shape = verifier.pending_shape
         width = shape.rows
         chosen = [i for i in range(count) if lanes >> i & 1]
-        index = self.sampler.upload([i * width + j for i in chosen for j in range(width)])
-        positions = (shape._staged[1].index_select(0, index[::width] // width)[:, None]
-                     + shape.offsets + 1).reshape(-1)
-        per_row = [w for k in range(len(chosen)) for _ in range(width) for w in words[k * WORDS:(k + 1) * WORDS]]
-        tokens = self.sampler.sample(output.local_logits.index_select(0, index).contiguous(),
-                                     output.compact[:, index, 0].max(0).values, positions,
-                                     self.sampler.words(per_row, len(index)))
+        k, rows = len(chosen), len(chosen) * width
+        per_row = [w for i in range(k) for _ in range(width) for w in words[i * WORDS:(i + 1) * WORDS]]
+        staged = self.sampler.upload([*chosen, *policy_values(per_row, rows)])     # one copy: lanes, policy
+        positions, top, index = lane_rows(shape._staged[1], staged[:k], output.compact, width)
+        # the lanes' rows, lane-major: already contiguous when the lanes are the vector's first k
+        local = (output.local_logits[:rows] if chosen[-1] == k - 1
+                 else output.local_logits.index_select(0, index))
+        tokens = self.sampler.sample(local, top, positions, Policy(staged[k:].view(rows, 5), nucleus_cut(per_row)))
         return output._replace(sampled=tokens)
 
     def settle_draft(self) -> None:

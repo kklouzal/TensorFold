@@ -17,13 +17,15 @@ bit-identical to the host's; the Gumbel log runs on the device's FP64 log instea
 difference that can only reorder two noisy scores equal to within one ulp.
 
 No host synchronization: the result stays on the device (a run-ahead decode round reads it). Rows whose inverse
-temperature word is zero are not sampled (their token comes from the greedy packet).
+temperature word is zero are not sampled (their token comes from the greedy packet). When no row has a nucleus cut
+(top_p 1.0: every support term ``num == 0`` holds) the radix select decides nothing, so the draw runs alone.
 """
 
 from __future__ import annotations
 
 import math
 import struct
+from typing import NamedTuple
 
 import torch
 
@@ -82,6 +84,26 @@ def row_words(sampling) -> list[int]:
             *_split(_bits(sampling.min_log))]
 
 
+def policy_values(words, rows: int) -> list[int]:
+    """Host words [rows * WORDS] -> the device policy's rows * 5 int64 values, row-major: seed, inverse temperature
+    FP64 bits, top_p numerator, its denominator's log2, min_log FP64 bits."""
+    if len(words) != rows * WORDS:
+        raise ValueError("device sampling needs WORDS control words per row")
+    pair = lambda i: (words[i] & 0xFFFFFFFF) | (words[i + 1] << 32)
+    return [v for r in range(0, rows * WORDS, WORDS)
+            for v in (pair(r), pair(r + 2), pair(r + 4), words[r + 6], pair(r + 7))]
+
+
+def nucleus_cut(words) -> bool:
+    """Whether any row's words carry a top_p numerator (a nucleus cut the radix select must find)."""
+    return any(words[r + 4] or words[r + 5] for r in range(0, len(words), WORDS))
+
+
+class Policy(NamedTuple):
+    rows: torch.Tensor          # device int64 [rows, 5] (``policy_values``)
+    nucleus: bool               # ``nucleus_cut`` of its words
+
+
 def lane_noise(words) -> tuple[int, int]:
     """A row's (keyed seed, inverse temperature FP64 bits) as signed64, from its words (draft proposals)."""
     pair = lambda i: _signed((words[i] & 0xFFFFFFFF) | (words[i + 1] << 32))
@@ -101,10 +123,10 @@ def _mix64(x):
 
 
 @jit
-def _element(local, top, inverse, b, v, valid, V: tl.constexpr):
+def _element(local, top, policy, b, v, valid, V: tl.constexpr):
     """The row's FP32 score -> (FP64 scaled score, fixed-point mass, monotone uint32 key as int64)."""
     raw = tl.load(local + b * V + v, valid, float("-inf"))
-    inv = tl.load(inverse + b)
+    inv = tl.load(policy + b * 5 + 1).to(tl.float64, bitcast=True)
     inv = tl.where(inv > 0, inv, 1.0)          # greedy rows: temperature one (finite; their result is unused)
     scaled = (raw.to(tl.float64) - tl.load(top + b).to(tl.float64)) * inv
     mass = tl.where(valid, tldevice.floor(tldevice.exp(scaled) * 1099511627776.0).to(tl.int64), 0)
@@ -114,11 +136,11 @@ def _element(local, top, inverse, b, v, valid, V: tl.constexpr):
 
 
 @jit
-def _histogram(local, top, inverse, state, hist, SHIFT: tl.constexpr, V: tl.constexpr, BLOCK: tl.constexpr):
+def _histogram(local, top, policy, state, hist, SHIFT: tl.constexpr, V: tl.constexpr, BLOCK: tl.constexpr):
     pid, b = tl.program_id(0), tl.program_id(1)
     v = pid * BLOCK + tl.arange(0, BLOCK)
     valid = v < V
-    _, mass, key = _element(local, top, inverse, b, v, valid, V)
+    _, mass, key = _element(local, top, policy, b, v, valid, V)
     if SHIFT < 24:
         valid = valid & ((key >> (SHIFT + 8)) == tl.load(state + b * 4 + 2))
     tl.atomic_add(hist + b * 256 + ((key >> SHIFT) & 255), mass, mask=valid & (mass > 0), sem="relaxed")
@@ -187,37 +209,39 @@ def _ties(local, state, counts, V: tl.constexpr, BLOCK: tl.constexpr, BLOCKS: tl
 
 
 @jit
-def _draw(local, top, inverse, policy, positions, state, every_counts, best, RANK: tl.constexpr, WORLD: tl.constexpr,
+def _draw(local, top, policy, positions, state, every_counts, best, RANK: tl.constexpr, WORLD: tl.constexpr,
           FIRST_ID: tl.constexpr, V: tl.constexpr, BLOCK: tl.constexpr, BLOCKS: tl.constexpr,
-          PB: tl.constexpr):
-    """Each block's lexicographic best (keyed score, key, lowest id) over the row's support."""
+          PB: tl.constexpr, NUCLEUS: tl.constexpr):
+    """Each block's lexicographic best (keyed score, key, lowest id) over the row's support. NUCLEUS: some row has
+    a cut (``state`` and ``every_counts`` hold the radix select); otherwise neither is read."""
     pid, b = tl.program_id(0), tl.program_id(1)
-    rows = tl.num_programs(1)
     v = pid * BLOCK + tl.arange(0, BLOCK)
     valid = v < V
-    scaled, _, key = _element(local, top, inverse, b, v, valid, V)
-    boundary = tl.load(state + b * 4 + 2)
-    need = tl.load(state + b * 4)
-    above = tl.load(state + b * 4 + 1)
-    tie_mass = tl.load(state + b * 4 + 3)
-    i = tl.arange(0, PB)
-    tie_count = 0
-    before = 0
-    for r in tl.static_range(WORLD):
-        c = tl.sum(tl.load(every_counts + (r * rows + b) * BLOCKS + i, i < BLOCKS, 0), 0)
-        tie_count += c
-        if r < RANK:
-            before += c
-    before += tl.sum(tl.load(every_counts + (RANK * rows + b) * BLOCKS + i, i < pid, 0), 0)
-    tie_count = tl.maximum(tie_count, 1)
-    each = tie_mass // tie_count                                     # equal scores: equal masses
-    quota = tl.where(each > 0, (need - above + tl.maximum(each, 1) - 1) // tl.maximum(each, 1), tie_count)
-    tie = valid & (key == boundary)
-    rank = before + tl.cumsum(tie.to(tl.int64), 0)
-    nucleus = (key > boundary) | (tie & (rank <= quota))
-    num = tl.load(policy + b * 5 + 2)
+    scaled, _, key = _element(local, top, policy, b, v, valid, V)
     min_log = tl.load(policy + b * 5 + 4).to(tl.float64, bitcast=True)
-    support = valid & ((num == 0) | nucleus) & (scaled >= min_log)
+    support = valid & (scaled >= min_log)
+    if NUCLEUS:
+        rows = tl.num_programs(1)
+        boundary = tl.load(state + b * 4 + 2)
+        need = tl.load(state + b * 4)
+        above = tl.load(state + b * 4 + 1)
+        tie_mass = tl.load(state + b * 4 + 3)
+        i = tl.arange(0, PB)
+        tie_count = 0
+        before = 0
+        for r in tl.static_range(WORLD):
+            c = tl.sum(tl.load(every_counts + (r * rows + b) * BLOCKS + i, i < BLOCKS, 0), 0)
+            tie_count += c
+            if r < RANK:
+                before += c
+        before += tl.sum(tl.load(every_counts + (RANK * rows + b) * BLOCKS + i, i < pid, 0), 0)
+        tie_count = tl.maximum(tie_count, 1)
+        each = tie_mass // tie_count                                 # equal scores: equal masses
+        quota = tl.where(each > 0, (need - above + tl.maximum(each, 1) - 1) // tl.maximum(each, 1), tie_count)
+        tie = valid & (key == boundary)
+        rank = before + tl.cumsum(tie.to(tl.int64), 0)
+        nucleus = (key > boundary) | (tie & (rank <= quota))
+        support = support & ((tl.load(policy + b * 5 + 2) == 0) | nucleus)
     seed = tl.load(policy + b * 5).to(tl.uint64, bitcast=True)
     pos = tl.load(positions + b).to(tl.uint64, bitcast=True)
     x = _mix64(seed + 0x9E3779B97F4A7C15)
@@ -270,6 +294,39 @@ def _merge(every, tokens, WORLD: tl.constexpr, PW: tl.constexpr):
     tl.store(tokens + b, tl.min(tl.where(hit & (key == k), ids, 9223372036854775807), 0))
 
 
+@jit
+def _lane_rows(staged, lanes, compact, positions, top, index, ROWS, RANK_STRIDE, WIDTH: tl.constexpr,
+               WORLD: tl.constexpr, BLOCK: tl.constexpr):
+    b = tl.arange(0, BLOCK)
+    valid = b < ROWS
+    lane = tl.load(lanes + b // WIDTH, valid, 0)
+    j = b % WIDTH
+    row = lane * WIDTH + j
+    m = tl.load(compact + row * 3, valid, 0.0)
+    for r in tl.static_range(1, WORLD):              # torch.max over the ranks: NaN propagates
+        v = tl.load(compact + r * RANK_STRIDE + row * 3, valid, 0.0)
+        m = tl.where((v > m) | (v != v), v, m)      # noqa: PLR0124 -- the NaN test without libdevice
+    tl.store(positions + b, tl.load(staged + lane, valid, 0) + j + 1, valid)
+    tl.store(top + b, m, valid)
+    tl.store(index + b, row, valid)
+
+
+def lane_rows(staged, lanes, compact, width: int):
+    """The verify rows of ``lanes`` (device int64 [k], ascending lane indices), lane-major: row j of lane i is
+    verify row i * width + j at anchor position staged[i] (int64 [bucket]), drawn at staged[i] + 1 + j. ->
+    (positions int64, top FP32: the row's maximum over the gathered packet ``compact`` [world, rows, 3],
+    index int64: its verify row), each [k * width], in one launch."""
+    if compact.dtype != torch.float32 or compact.dim() != 3 or not compact.is_contiguous():
+        raise ValueError("draft row sampling needs the contiguous gathered FP32 packet")
+    rows = lanes.numel() * width
+    positions = torch.empty(rows, dtype=torch.int64, device=lanes.device)
+    index = torch.empty(rows, dtype=torch.int64, device=lanes.device)
+    top = torch.empty(rows, dtype=torch.float32, device=lanes.device)
+    _lane_rows[(1,)](staged, lanes, compact, positions, top, index, rows, compact.stride(0), WIDTH=width,
+                     WORLD=compact.shape[0], BLOCK=triton.next_power_of_2(max(rows, 1)), num_warps=1)
+    return positions, top, index
+
+
 class DeviceSampler:
     """One rank's part of the keyed draw over its contiguous vocabulary shard (every rank, the same calls)."""
 
@@ -290,40 +347,42 @@ class DeviceSampler:
         allocator keeps the block until the copy completes), queued behind the stream's work."""
         return torch.tensor(values, dtype=torch.int64).pin_memory().to(self.device, non_blocking=True)
 
-    def words(self, words, rows: int):
-        """Host words [rows * WORDS] -> the device policy int64 [rows, 5]: seed, inverse temperature FP64 bits,
-        top_p numerator, its denominator's log2, min_log FP64 bits."""
-        w = torch.tensor(words, dtype=torch.int64).view(rows, WORDS)
-        pair = lambda i: (w[:, i] & 0xFFFFFFFF) | (w[:, i + 1] << 32)
-        packed = torch.stack([pair(0), pair(2), pair(4), w[:, 6], pair(7)], 1).contiguous()
-        return packed.pin_memory().to(self.device, non_blocking=True)
+    def words(self, words, rows: int) -> Policy:
+        """Host words [rows * WORDS] -> their ``Policy`` (the device rows behind one pinned staging copy)."""
+        return Policy(self.upload(policy_values(words, rows)).view(rows, 5), nucleus_cut(words))
 
-    def sample(self, local, top, positions, policy):
+    def sample(self, local, top, positions, policy: Policy):
         """local FP32 [rows, shard] (contiguous); top FP32 [rows] (global row maxima); positions int64 [rows] (the
-        drawn token's position); policy int64 [rows, 5] (``words``). -> int64 [rows] tokens, identical on every
-        rank (rows with zero inverse temperature: arbitrary)."""
+        drawn token's position); ``policy`` (``words``). -> int64 [rows] tokens, identical on every rank (rows with
+        zero inverse temperature: arbitrary). Every rank's policy carries the same words, so all take the same
+        collectives (the radix select's only with a nucleus cut)."""
         rows, width = local.shape
         if width != self.shard or not local.is_contiguous() or local.dtype != torch.float32:
             raise ValueError("device sampling needs this rank's contiguous FP32 vocabulary shard rows")
+        words = policy.rows
+        if words.shape != (rows, 5) or not words.is_contiguous() or words.dtype != torch.int64:
+            raise ValueError("device sampling needs one contiguous int64 policy row per sampled row")
         dev = local.device
         top = top.contiguous()
         positions = positions.contiguous()
-        inverse = policy[:, 1].contiguous().view(torch.float64)
-        state = torch.empty((rows, 4), dtype=torch.int64, device=dev)
         grid = (self.blocks, rows)
-        for n, shift in enumerate((24, 16, 8, 0)):
-            hist = torch.zeros((rows, 256), dtype=torch.int64, device=dev)
-            _histogram[grid](local, top, inverse, state, hist, SHIFT=shift, V=width, BLOCK=BLOCK,
-                             num_warps=8)
-            _select[(rows,)](self._gather(hist), policy, state, WORLD=self.world, FIRST=n == 0, LAST=n == 3,
-                             num_warps=4)
-        counts = torch.empty((rows, self.blocks), dtype=torch.int64, device=dev)
-        _ties[grid](local, state, counts, V=width, BLOCK=BLOCK, BLOCKS=self.blocks, num_warps=8)
         best = torch.empty((rows, self.blocks, 3), dtype=torch.int64, device=dev)
+        state = every_counts = best             # not read without a cut
+        if policy.nucleus:
+            state = torch.empty((rows, 4), dtype=torch.int64, device=dev)
+            hists = torch.zeros((4, rows, 256), dtype=torch.int64, device=dev)
+            for n, shift in enumerate((24, 16, 8, 0)):
+                _histogram[grid](local, top, words, state, hists[n], SHIFT=shift, V=width, BLOCK=BLOCK,
+                                 num_warps=8)
+                _select[(rows,)](self._gather(hists[n]), words, state, WORLD=self.world, FIRST=n == 0,
+                                 LAST=n == 3, num_warps=4)
+            counts = torch.empty((rows, self.blocks), dtype=torch.int64, device=dev)
+            _ties[grid](local, state, counts, V=width, BLOCK=BLOCK, BLOCKS=self.blocks, num_warps=8)
+            every_counts = self._gather(counts)
         pb = triton.next_power_of_2(self.blocks)
-        _draw[grid](local, top, inverse, policy, positions, state, self._gather(counts), best, RANK=self.rank,
-                    WORLD=self.world, FIRST_ID=self.rank * width, V=width, BLOCK=BLOCK, BLOCKS=self.blocks, PB=pb,
-                    num_warps=8)
+        _draw[grid](local, top, words, positions, state, every_counts, best, RANK=self.rank, WORLD=self.world,
+                    FIRST_ID=self.rank * width, V=width, BLOCK=BLOCK, BLOCKS=self.blocks, PB=pb,
+                    NUCLEUS=policy.nucleus, num_warps=8)
         packet = torch.empty((rows, 3), dtype=torch.int64, device=dev)
         _row_best[(rows,)](best, packet, BLOCKS=self.blocks, PB=pb, num_warps=1)
         tokens = torch.empty(rows, dtype=torch.int64, device=dev)
