@@ -13,7 +13,7 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
   5120: 13.9 / 14.6 / 22.1 / 27.7 vs NCCL 34.4 / 32.5 / 24.1 / 30.4; 1 x 32768: 18.5 vs 24.4; 12 x 5120 29.6 vs 30.2
   and from 13 x 5120 or 1 x 65536 NCCL is as fast or faster in isolation). ``LL_MAX`` (16 rows) outside DSpark verify
   frames: serving decode measured ordinary C12 rounds 1.5-1.7% faster than at 11 rows and C16 0.1-0.4% (2026-12-05,
-  8x V100 ETP4, server ms/round A B B A); inside verify frames (``VERIFY_LL_MAX``, 11 rows; ``SpecShape._body``) 16
+  8x V100 ETP4, server ms/round A B B A; a 12-row limit made C16 rounds 0.8-1.0% slower than 16); inside verify frames (``VERIFY_LL_MAX``, 11 rows; ``SpecShape._body``) 16
   rows made the 16-row C4 frames 0.6-1.4% slower;
 - larger (prompt rows, wide decode indexer scores): the NCCL FP32 all-reduce in place, rounded once.
 
