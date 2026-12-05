@@ -15,6 +15,7 @@
 #include "turbomind/kernels/gemm/arch/config_sm70_s884.h"
 #include "turbomind/kernels/gemm/kernel_impl.h"
 #include "turbomind/kernels/gemm/types.h"
+#include "gguf_rows.cuh"
 
 namespace ds41kern {
 
@@ -40,6 +41,20 @@ constexpr int kVariants = 5;
 template <int Type, int Group>
 Kernel* make_variant(int v);
 
+// TensorFold: gate|up straight from the original GGUF rows (gguf_rows.cuh), FP32 output, the tilings of the
+// canonical variants 0 (16x128x32) and 1 (32x128x64) at the same indices.
+constexpr int kRowVariants = 2;
+
+template <int Type, int Group>
+Kernel* make_row_variant(int v);
+
+// TensorFold: down straight from the compact ETP4 fragments (gguf_rows.cuh FragmentIterator), FP16 output: 0 =
+// 16x128x32 (canonical variant 3), 1 = 32x128x64 (variant 4), 2 = 32x128x32 (variant 2's M/K at N 128).
+constexpr int kFragmentVariants = 3;
+
+template <int Type, int Group>
+Kernel* make_fragment_variant(int v);
+
 #define DS41KERN_DEFINE_VARIANTS(TYPE, GROUP)                                            \
   template <>                                                                            \
   Kernel* make_variant<TYPE, GROUP>(int v) {                                             \
@@ -63,6 +78,43 @@ Kernel* make_variant(int v);
       case 4: /* padded A, CTA_K 64 */                                                   \
         return new KernelImpl<typename EH::template Type<32, 128, 64, 1, 4, 1, D, S, 2, \
                                                          true, 1, GROUP>::Kernel>();    \
+    }                                                                                    \
+    return nullptr;                                                                      \
+  }
+
+#define DS41KERN_DEFINE_ROW_VARIANTS(TYPE, GROUP)                                        \
+  template <>                                                                            \
+  Kernel* make_row_variant<TYPE, GROUP>(int v) {                                         \
+    using D = cache_policy::Default;                                                     \
+    using S = cache_policy::Stream;                                                      \
+    using R = rows::Config<TYPE, GROUP, float>;                                    \
+    switch (v) {                                                                         \
+      case 0:                                                                            \
+        return new KernelImpl<typename R::template Type<16, 128, 32, 1, 4, 1, D, S, 2,  \
+                                                        true, 1, GROUP>::Kernel>();     \
+      case 1:                                                                            \
+        return new KernelImpl<typename R::template Type<32, 128, 64, 1, 4, 1, D, S, 2,  \
+                                                        true, 1, GROUP>::Kernel>();     \
+    }                                                                                    \
+    return nullptr;                                                                      \
+  }
+
+#define DS41KERN_DEFINE_FRAGMENT_VARIANTS(TYPE, GROUP)                                   \
+  template <>                                                                            \
+  Kernel* make_fragment_variant<TYPE, GROUP>(int v) {                                    \
+    using D = cache_policy::Default;                                                     \
+    using S = cache_policy::Stream;                                                      \
+    using F = rows::FragmentConfig<TYPE, GROUP>;                                         \
+    switch (v) {                                                                         \
+      case 0:                                                                            \
+        return new KernelImpl<typename F::template Type<16, 128, 32, 1, 4, 1, D, S, 2,  \
+                                                        true, 1, GROUP>::Kernel>();     \
+      case 1:                                                                            \
+        return new KernelImpl<typename F::template Type<32, 128, 64, 1, 4, 1, D, S, 2,  \
+                                                        true, 1, GROUP>::Kernel>();     \
+      case 2:                                                                            \
+        return new KernelImpl<typename F::template Type<32, 128, 32, 1, 4, 1, D, S, 2,  \
+                                                        true, 1, GROUP>::Kernel>();     \
     }                                                                                    \
     return nullptr;                                                                      \
   }

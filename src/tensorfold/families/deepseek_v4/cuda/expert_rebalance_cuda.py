@@ -82,7 +82,7 @@ def prepare_movement(weights, workspace, comm, plan: ExpertTransferPlan, *, curr
     if (len(plan.current) != geometry.layers or len(weights.layers) != geometry.layers
             or plan.group_slots * (world // etp) != geometry.experts):
         raise ValueError("expert movement cannot change layer or expert geometry")
-    scratch = workspace.banks["gu"]
+    scratch = workspace.scratch
     spans = [_byte_span(scratch, comm.device)]
     if scratch.ndim != 1:
         raise ValueError("expert movement requires a flat reusable lattice bank")
