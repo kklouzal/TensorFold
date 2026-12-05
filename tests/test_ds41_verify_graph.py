@@ -1174,7 +1174,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
 
     decoder.e = SimpleNamespace(graphs=SimpleNamespace(sizes=(1, 2)), _draft_verify=owner, announce=announce,
                                 step=step, context=64, target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})),
-                                prompt_rows=8192,
+                                piece_rows=8192,
                                 settle_draft=deferred(owner, announce))
     decoder._fill = fill
     decoder._can_run_ahead_vector = lambda vector: False     # the settle paths, not run-ahead verification
@@ -1226,7 +1226,7 @@ def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
     decoder.draft_bypass_width = decoder.draft_fill_bypass_width = 2
     decoder.draft_bypass_rounds, decoder.split = 0, None
-    decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
+    decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, piece_rows=8192)
     decoder.streams = {0: SimpleNamespace(done=False, cancel=None)}
     decoder.filling = [SimpleNamespace(done=False, cancel=cancelled, prompt=[0] * 100, pos=0)]
     monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
@@ -1242,7 +1242,7 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
     decoder.draft_bypass_width, decoder.draft_fill_bypass_width = 6, 3
     decoder.draft_bypass_rounds, decoder.split = 0, None
-    decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
+    decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, piece_rows=8192)
     lane = lambda: SimpleNamespace(done=False, cancel=None, prompt=[0] * 8300, pos=8200)   # noqa: E731
     decoder.streams = {i: lane() for i in range(2)}
     decoder.filling = [lane()]
@@ -1253,7 +1253,7 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     assert decoder.round() == ["ordinary"]                  # 3 admitted while a chunk is paused across turns
     decoder.split = None
     decoder.filling[0].pos = 100
-    assert decoder.round() == ["ordinary"]                  # more than a chunk cap left: its chunk boundaries too
+    assert decoder.round() == ["ordinary"]                  # more than a forward's rows left: its pieces too
     decoder.filling[0].pos = 8200
     decoder.streams[2], decoder.filling = decoder.filling[0], []
     assert decoder.round() == ["draft"]                     # the same 3 lanes once filled
@@ -1261,6 +1261,32 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     decoder.streams = {0: lane()}
     assert decoder.round() == ["draft"]                     # 1 admitted lane: below the fill width
     assert decoder.draft_bypass_rounds == 2
+    # Experimental smaller forwards: a 1000-row tail is several forwards, so a long fill.
+    decoder.split, decoder.e.piece_rows = None, 512
+    decoder.streams = {i: lane() for i in range(2)}
+    decoder.filling = [SimpleNamespace(done=False, cancel=None, prompt=[0] * 9200, pos=8200)]
+    assert decoder.round() == ["ordinary"]
+    decoder.filling[0].pos = 8700
+    assert decoder.round() == ["draft"]                     # 500 rows left: one forward
+    assert decoder.draft_bypass_rounds == 3
+
+
+@pytest.mark.parametrize(("value", "rows"), [(None, 8192), ("512", 512), ("1024", 1024), ("2048", 2048),
+                                             ("4096", 4096), ("8192", 8192), ("256", -1), ("16384", -1),
+                                             ("1000", -1), ("", -1), ("1024.0", -1)])
+def test_experimental_piece_rows_environment(monkeypatch, value, rows):
+    from tensorfold.families.deepseek_v4.cuda.engine import MAX_TOKENS, _experiment_piece_rows
+
+    key = "TENSORFOLD_DS41_EXPERIMENT_PIECE_ROWS"
+    if value is None:
+        monkeypatch.delenv(key, raising=False)
+    else:
+        monkeypatch.setenv(key, value)
+    if rows < 0:
+        with pytest.raises(ValueError, match=key):
+            _experiment_piece_rows()
+    else:
+        assert _experiment_piece_rows() == rows <= MAX_TOKENS
 
 
 @pytest.mark.parametrize(("value", "width"), [(None, None), ("1", 1), ("32", 32), ("33", -1), ("0", -1),

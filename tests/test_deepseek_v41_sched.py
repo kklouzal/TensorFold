@@ -342,7 +342,7 @@ class _Timeline:
         return self.gpu
 
 
-def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=256):
+def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=256, piece_rows=8192):
     """The real Decoder over a fake engine: decode rounds of ``round_ms``, prompt units of ``unit_ms(rows)``."""
     from tensorfold.families.deepseek_v4.cuda import engine as E
     from tensorfold.families.deepseek_v4.cuda import round_sampling as RS
@@ -375,6 +375,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
     class Engine:
         def __init__(self):
             self.units, self.graphs, self.layer_marks, self.image_features = units, SimpleNamespace(sizes=(1, 2, 4)), None, None
+            self.piece_rows = piece_rows
             self.rows = self.at = None
 
         def free_device_bytes(self):
@@ -560,3 +561,37 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     e._warm()
     assert prompts[0] is False and prompts.count(True) == 1
     assert e.warm_unit_ms[1] == [2, 2]
+
+
+@pytest.mark.parametrize("piece_rows", [1024, 8192])
+def test_experimental_pieces_run_each_chunk_from_its_start(monkeypatch, piece_rows):
+    """Each chunk (its kept splits unchanged) runs as forwards of at most piece_rows rows counted from its start, so
+    the forwards depend on the prompt alone: a resume at a kept split computes the cold prompt's forwards from there;
+    the kept points stay at the splits (``keep_before`` sees every forward's start, keeps only the splits)."""
+    d, clock = _timeline_decoder(monkeypatch, lambda rows: 1.0, piece_rows=piece_rows)
+    forwards, starts = [], []
+    step = d.e.step
+
+    def record(entries, ids, logits_rows, flags=0, *, sample=None):
+        if not flags & 1 << 22:                     # F_COMPACT: a decode round
+            forwards.append(tuple(entries[0][1:]))
+        return step(entries, ids, logits_rows, flags, sample=sample)
+
+    d.e.step = record
+    d.keep_before = lambda s, start: starts.append(start)
+
+    def run(start):
+        forwards.clear()
+        s = _Stream(0, 5000, 1, clock)
+        s.bounds, s.pos = [b for b in (3000,) if b > start], start
+        _serve(d, [s])
+        assert s.done and s.pos == 5000
+        return list(forwards)
+
+    cold = run(0)
+    if piece_rows == 1024:
+        assert cold == [(0, 1024), (1024, 1024), (2048, 952), (3000, 1024), (4024, 976)]
+    else:
+        assert cold == [(0, 3000), (3000, 2000)]
+    assert run(3000) == [f for f in cold if f[0] >= 3000]
+    assert {0, 3000} <= set(starts) and all(start in {f[0] for f in cold} for start in starts)

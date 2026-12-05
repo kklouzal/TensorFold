@@ -121,6 +121,29 @@ def _experiment_draft_depths():
 
 
 DRAFT_DEPTHS = _experiment_draft_depths()
+PIECE_ROWS_CHOICES = (512, 1024, 2048, 4096, MAX_TOKENS)
+
+
+def _experiment_piece_rows():
+    """TENSORFOLD_DS41_EXPERIMENT_PIECE_ROWS=N (one of PIECE_ROWS_CHOICES; default MAX_TOKENS): the most rows of one
+    prompt forward. Each chunk (``prompt_rows`` caps and message points: the kept prefix points, unchanged) runs as
+    consecutive pieces of N rows from its start, so the pieces are a function of the prompt alone and a resume from
+    a kept point computes the pieces a cold prefill computes from there. The forward's row buffers (Target
+    ``max_tokens``: the Engram working rows, the hash state's bound) follow N; RESERVE and the KV pool do not, so
+    ``device_free_min_bytes`` shows what the smaller transients leave. Pieces below SP_MIN (1024) rows run without
+    sequence parallelism; a cold prompt's first piece below 1024 rows takes the legacy cold-attention path
+    (``Target.begin``), as a short prompt does. Persisted KV images stay compatible: other pieces change the prompt
+    rows' rounding only, as an expert placement does (``_kv_identity``)."""
+    value = os.environ.get("TENSORFOLD_DS41_EXPERIMENT_PIECE_ROWS")
+    if value is None:
+        return MAX_TOKENS
+    if value not in map(str, PIECE_ROWS_CHOICES):
+        raise ValueError("TENSORFOLD_DS41_EXPERIMENT_PIECE_ROWS must be one of "
+                         + ", ".join(map(str, PIECE_ROWS_CHOICES)))
+    return int(value)
+
+
+PIECE_ROWS = _experiment_piece_rows()
 DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
 MAX_DRAFT_VERIFY_ROWS = max(width * (depth + 1) for width, depth in DRAFT_SHAPES)
 # Experimental compact ETP4 allowance for these exact, ordered 128K H64 keys.
@@ -635,7 +658,7 @@ class DS41Engine:
             pages = max(1, (int(every.min()) - prompt_reserve - graph_bytes - ring_bytes) // page_bytes)
         self.slots = slots + keep_slots + 1          # streams, kept chains, the scratch slot
         target_started = time.perf_counter()
-        self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=MAX_TOKENS,
+        self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=PIECE_ROWS,
                              context=self.context, engram=self.engram, device=device, lattice=lattice,
                              bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32)
         if self.expert_observer is not None:
@@ -658,8 +681,10 @@ class DS41Engine:
         self.snap_bytes = self.prefix.snap_bytes
         self.budget = pages * page_bytes            # the prefix owner's ledger: slot pages and snapshot pages
         # Prompt chunks split at most prompt_rows apart and at the prompt's wanted message points
-        # (prefix.chunk_splits); every split keeps a prefix point (PrefixOwner._stops), independent of load.
+        # (prefix.chunk_splits); every split keeps a prefix point (PrefixOwner._stops), independent of load. A chunk
+        # runs as forwards of at most piece_rows rows from its start (the experiment; default: the chunk itself).
         self.prompt_rows = MAX_TOKENS
+        self.piece_rows = PIECE_ROWS
         self.part = None                    # a paused prompt forward (state, logits rows, slots), same on all ranks
         self.layer_marks = None             # rank 0: per-unit CUDA events of the prompt forward being timed
         from .device_sampling import DeviceSampler
@@ -752,6 +777,9 @@ class DS41Engine:
         self._closed = False
         if rank == 0:
             print(f"[tensorfold] DeepSeek-V4.1 SM70: routed experts ETP{etp} x EP{tp // etp}", flush=True)
+            if self.piece_rows != self.prompt_rows:
+                print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental prompt pieces of {self.piece_rows} rows "
+                      f"(chunk caps and kept points every {self.prompt_rows})", flush=True)
             if self.graphs is not None:
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: decode graphs for batches {list(self.graphs.sizes)} "
                       f"(index classes {self.graphs.classes[self.graphs.sizes[-1]]}; {len(self.graphs.keys)} graphs) "
@@ -1708,11 +1736,12 @@ class Decoder(PrefixOwner):
 
     A round decides the batch in flight, launches the next batch over every decoding stream (one row each), then
     delivers the decided tokens and runs the next prompt chunk of the next filling request (round-robin; chunks
-    split at most ``prompt_rows`` apart and at the prompt's kept message boundaries: a prompt's arithmetic never
-    depends on load). While streams decode, the chunk runs in groups of units (one per round; a unit is a layer's
-    attention or its experts, half a layer, so the groups fit the gap where whole layers of an 8192-row chunk do
-    not), each group cut when it starts from the measured costs (``schedule``), so a decoding stream waits one group
-    plus its round (about ``GAP_MS``), not the whole chunk (the Gemma 4 SM70 Decoder's schedule).
+    split at most ``prompt_rows`` apart and at the prompt's kept message boundaries, each run as forwards of at most
+    ``piece_rows`` rows from its start: a prompt's arithmetic never depends on load). While streams decode, the
+    chunk runs in groups of units (one per round; a unit is a layer's attention or its experts, half a layer, so the
+    groups fit the gap where whole layers of an 8192-row chunk do not), each group cut when it starts from the
+    measured costs (``schedule``), so a decoding stream waits one group plus its round (about ``GAP_MS``), not the
+    whole chunk (the Gemma 4 SM70 Decoder's schedule).
 
     Slots and their pages come from the prompt-prefix owner (``prefix.PrefixOwner``, the Gemma 4 SM70 / Flash Next
     policy): admission places a request in a kept chain (resume in place, fork, host tier) or cold; prompt chunks
@@ -2021,7 +2050,9 @@ class Decoder(PrefixOwner):
         if s.head is not None:                     # an exact repeat: the kept prompt end's own last-row logits
             logits, s.head = s.head, None
             return self._filled(s, (start, n, True, None, False), logits)
-        stop = chunk_end(s.bounds, start, n)       # the splits placement chose (prefix.chunk_splits)
+        # The splits placement chose (prefix.chunk_splits), each chunk run as pieces of at most piece_rows rows from
+        # its start: every piece but a chunk's last is piece_rows long, so the pieces depend on the prompt alone.
+        stop = min(chunk_end(s.bounds, start, n), start + e.piece_rows)
         last = stop == n
         image = 0
         if s.vision is not None:
@@ -2175,7 +2206,7 @@ class Decoder(PrefixOwner):
         """The chunk in flight was launched to its end: its marks wait for ``_absorb`` (never waits on the GPU)
         behind any earlier chunk's still unread ones. The queue holds at most the chunks launched since the host
         last waited on the GPU: a round's decode wait or a last chunk's result read completes every earlier one, so
-        only a prompt's own chunks filling with no stream decoding (at most context / MAX_TOKENS) stay unread."""
+        only a prompt's own pieces filling with no stream decoding (at most context / piece_rows) stay unread."""
         self.timed.append(self.timing)
         self.timing = self.e.layer_marks = None
 
@@ -2818,9 +2849,10 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
         # The width counts filling prompts (the paused/finishing one included), so a cold wave counts from
         # admission. The scheduler owns both collections, with no pending verify across turns.
         # The fill width applies to a long fill: a prompt chunk paused across turns (``_stop``), or a prompt with
-        # more than a chunk cap of rows left (its chunk boundaries too). A prompt whose chunk runs within one turn
-        # (a cached resume's short tail) leaves the decoding streams drafting: ordinary rounds restart every window.
-        long_fill = self.split is not None or any(len(s.prompt) - s.pos > self.e.prompt_rows for s in self.filling)
+        # more than one forward's rows left (``piece_rows``, by default the chunk cap: its chunk boundaries too). A
+        # prompt whose chunk runs within one turn (a cached resume's short tail) leaves the decoding streams drafting:
+        # ordinary rounds restart every window.
+        long_fill = self.split is not None or any(len(s.prompt) - s.pos > self.e.piece_rows for s in self.filling)
         limit = self.draft_fill_bypass_width if long_fill else self.draft_bypass_width
         if self.live() >= limit:
             width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())

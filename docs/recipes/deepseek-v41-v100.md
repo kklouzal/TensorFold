@@ -689,7 +689,8 @@ an explicit setting. See the [verified W8 profile](#verified-16-lane-w8-profile)
 for the measured width-eight configuration.
 `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N` (1–32, requires the bypass setting; default: the same
 width) sets the threshold that applies during a long fill: while a prompt chunk is paused across scheduler turns,
-or while a prompt has more than one 8192-row chunk left. A prompt chunk that runs within one turn (such as a short
+or while a prompt has more than one prompt forward's rows left (8192 unless
+`TENSORFOLD_DS41_EXPERIMENT_PIECE_ROWS` is set). A prompt chunk that runs within one turn (such as a short
 tool-result tail on a cached prefix) uses the steady threshold. `/v1/stats` reports it as
 `dspark.fill_bypass_width`. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=d1,d2,...` (1–16 entries, each 1–5; default
 `5,4,3,2,1`) sets the verify depth for each vector width; its length is the verify bucket. Every width's verify
@@ -698,6 +699,16 @@ context is larger. The verify-capture allowance, which the KV pool funds, is 32 
 the 32,768 class, 9 MiB per row of the widest frame (width x (depth + 1)), and 264 MiB of headroom for cold
 prefills. For `5,3,3,3,2`, that is 688 MiB at a context above 32,768 and 568 MiB at 32,768 or less. Every rank
 must agree on the table.
+
+The private `TENSORFOLD_DS41_EXPERIMENT_PIECE_ROWS=N` setting (512, 1024, 2048, 4096 or 8192; default 8192) measures
+how prefill efficiency depends on the forward size, the first step toward mixed prefill and decode forwards. Each
+prompt chunk keeps its 8192-token cap and message-point splits, so kept prefix points do not move. The chunk runs as
+consecutive forwards of at most `N` rows from its start. The forward's row buffers, the Engram working rows (12 KiB
+per row: 96 MiB at 8192) and the hash-state bound, follow `N`. The 3 GiB prompt reserve and the KV pool do not
+change, so `kv.memory.device_free_min_bytes` shows what smaller prompt transients leave. Forwards below 1024 rows
+run without sequence parallelism. A cold prompt's first forward below 1024 rows takes the cold-attention path of
+short prompts. Other values change the prompt rows' rounding only, so persisted KV images stay compatible. Rank 0
+logs `experimental prompt pieces of N rows` at startup. Every rank must use the same value.
 
 The `dspark.verify_rounds_by_active` counters count committed verification
 rounds by the number of streams in the vector. `dspark.accepted_by_active`
