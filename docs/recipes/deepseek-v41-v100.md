@@ -655,7 +655,8 @@ probability output or forced reply draw on the GPU in decode graph rounds and
 DSpark verification rows. Each rank keeps its vocabulary shard. Fused Triton
 kernels apply the host sampler's rule exactly: fixed-point masses, an exact
 top-p boundary from a four-pass radix select with tied scores taken in token
-order, min-p, then the keyed Gumbel draw. GPU tests compare every draw with
+order (skipped when no row has a top-p cut, as with top-p 1.0), min-p, then
+the keyed Gumbel draw. GPU tests compare every draw with
 the host sampler, including ties, masked rows and eight simulated ranks. Those
 streams keep run-ahead decoding. Other policies keep the host sampler.
 
