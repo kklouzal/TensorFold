@@ -1,0 +1,101 @@
+"""Target.moe's forked shared expert (decode rows from SHARED_FORK_MIN below the lattice threshold) on one V100.
+
+Contract: the forked branch returns the inline path's bits (same kernels, add_halves(routed, shared)), eagerly and
+from a captured CUDA graph replayed with new inputs and routes. Synthetic weights at the lane's ETP4 x EP2 rank
+shapes: random Q5_K shared rows (288 gate/up rows, a 288-column down slice), IQ2_XXS routed banks with compact
+down fragments, a BF16 router with a 384 -> 192 local placement. The cross-rank sum is the identity (one GPU).
+"""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+from test_ds41_dense import _q5k_rows
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
+                                reason="SM70 CUDA required")
+
+HIDDEN, EXPERTS, LOCAL, INTER, SHARED = 5120, 384, 192, 576, 288
+
+
+def iq2_xxs(shape, generator):
+    raw = torch.randint(256, (*shape, 66), dtype=torch.uint8, generator=generator)
+    raw[..., 0] = 0
+    raw[..., 1] = 0x14          # FP16 block scale 2**-10
+    return raw.flatten(-2)
+
+
+@pytest.fixture(scope="module")
+def layer_and_owner():
+    from tensorfold.cuda.sm70 import ds41_decode_moe as em
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from tensorfold.cuda.sm70 import onecat_ds41
+    from tensorfold.families.deepseek_v4.cuda.target import Target
+
+    dense.prepare()
+    onecat_ds41.prepare()
+    rng = np.random.default_rng(5)
+    generator = torch.Generator().manual_seed(5)
+    scratch = dense.Scratch("cuda")
+
+    def planes(n, k, raw):
+        p = dense.Planes(dense.Q5K, n, k, "cuda")
+        p.pack(torch.from_numpy(raw).cuda(), 13, 0)
+        return p
+
+    sh_gu = dense.Group([planes(SHARED, HIDDEN, _q5k_rows(rng, SHARED, HIDDEN)) for _ in range(2)], scratch)
+    sh_down = dense.Group([planes(HIDDEN, SHARED, _q5k_rows(rng, HIDDEN, 512))], scratch)
+    ext = em.extension()
+    down = torch.empty((LOCAL, HIDDEN, ext.compact_down_row_bytes(16)), dtype=torch.uint8)
+    for e in range(0, LOCAL, 16):
+        source = iq2_xxs((16, HIDDEN, 9), generator).contiguous()
+        ext.pack_down_fragments(source.view(-1), down[e:e + 16].view(-1), 16, 0)
+    placement = torch.full((EXPERTS,), -1, dtype=torch.int32)
+    placement[torch.randperm(EXPERTS, generator=generator)[:LOCAL]] = torch.arange(LOCAL, dtype=torch.int32)
+    layer = SimpleNamespace(
+        index=0, gate=(torch.randn(EXPERTS, HIDDEN, generator=generator) * 0.02).bfloat16().cuda(),
+        gate_bias=(torch.randn(EXPERTS, generator=generator) * 0.01).cuda(), expert_to_local=placement.cuda(),
+        exp_gate=iq2_xxs((LOCAL, INTER, 20), generator).cuda(), exp_up=iq2_xxs((LOCAL, INTER, 20), generator).cuda(),
+        exp_down=down.cuda(), gate_up_type=16, down_type=16, down_left=0, sh_gu=sh_gu, sh_down=sh_down,
+        expert_groups_changed=False)
+    owner = SimpleNamespace(
+        g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(LOCAL), decode_moe=em.Workspace("cuda"),
+        w=SimpleNamespace(compact_expert_down=True), c=SimpleNamespace(sum=lambda y, dtype: y.to(dtype)),
+        _linear=Target._linear, shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
+    return layer, owner
+
+
+def moe(owner, layer, x, *, inline):
+    from tensorfold.families.deepseek_v4.cuda import target
+    with pytest.MonkeyPatch.context() as patch:
+        if inline:
+            patch.setattr(target, "SHARED_FORK_MIN", 1 << 30)
+        return target.Target.moe(owner, layer, x)
+
+
+@pytest.mark.parametrize("rows", (3, 4, 6, 16, 33, 64, 96, 127))
+def test_forked_shared_expert_matches_inline_bits(layer_and_owner, rows):
+    layer, owner = layer_and_owner
+    generator = torch.Generator().manual_seed(rows)
+    x = (torch.randn(rows, HIDDEN, generator=generator) * 0.5).half().cuda()
+    expected = moe(owner, layer, x, inline=True)
+    actual = moe(owner, layer, x, inline=False)
+    torch.cuda.synchronize()
+    assert torch.isfinite(expected).all() and expected.abs().max() > 0
+    assert torch.equal(actual, expected)
+
+    # Captured fork/join (parallel graph branches), replayed with new rows (new routes).
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        moe(owner, layer, x, inline=False)
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        captured = moe(owner, layer, x, inline=False)
+    for _ in range(3):
+        x.copy_((torch.randn(rows, HIDDEN, generator=generator) * 0.5).half())
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.equal(captured, moe(owner, layer, x, inline=True))
