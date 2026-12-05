@@ -254,14 +254,14 @@ def old_select_decode(q, w, pos, valid, req, cache, table, *, layout, ratio, wid
         candidates, block, _ = hierarchy
         per = candidates.shape[1] // WORLD
         shards = []
-        for rank in range(WORLD):
+        for rank in range(WORLD):      # rank r scores candidate blocks r, r + 8, ... (2026-12-05)
             shard = torch.full((tokens, per * block), float("-inf"), dtype=torch.float16, device=DEVICE)
             mu_reindex.candidate_scores(q_all, w_all, cache, table, pos, valid, req,
-                                        candidates[:, rank * per:(rank + 1) * per], layout=layout, layer=0,
+                                        candidates[:, rank::WORLD].contiguous(), layout=layout, layer=0,
                                         block=block, out=shard)
             shards.append(shard)
         rows = torch.stack(shards)
-        compact = rows.permute(1, 0, 2).reshape(tokens, -1)
+        compact = rows.view(WORLD, tokens, per, block).permute(1, 2, 0, 3).reshape(tokens, -1)
         return old_candidate_rank(compact, pos, valid, ratio, width, candidates, block, k), (gathered, rows)
     shards = []
     for rank in range(WORLD):

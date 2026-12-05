@@ -5,6 +5,8 @@
 #   production enables the flag (VLLM_LOCAL_DS41_MU_TOPK_SEG=1), so callers use this topk unconditionally.
 # - Triton 3.2: no Triton code in this module.
 # - TensorFold: `group` passes rank-major shard scores through (index_topk.score_rows).
+# - TensorFold (2026-12-05): up to index_topk.ROWS_MAX rows take index_topk.index_topk_rows (rows split over
+#   segment programs at every width; identical output).
 """LOCAL-PATCH 171 (ds41_mu_topk_seg) segmented decode top-k for long score rows.
 
 Patch 87's decode selector runs index_topk (index_topk.py): ONE program per
@@ -21,13 +23,18 @@ and candidate-block top-k) do the same: bit-identical indices, graph-safe
 Flag: VLLM_LOCAL_DS41_MU_TOPK_SEG=1. Rows <= 16384 wide keep index_topk.
 """
 
-from .index_topk import index_topk, index_topk_parallel, score_rows
+from .index_topk import ROWS_MAX, index_topk, index_topk_parallel, index_topk_rows, score_rows
 
 SEG_MIN = 16384
 
 
 def topk(out, scores, positions, valid, ratio, k=512, *, group=None):
-    """``scores``: [rows, width] or rank-major shards (``index_topk.score_rows``); the row width picks the kernel."""
-    if score_rows(scores, group)[1] > SEG_MIN:
+    """``scores``: [rows, width] or rank-major shards (``index_topk.score_rows``). Up to ROWS_MAX rows (decode and
+    verify frames) every row is split over programs (``index_topk_rows``); more rows: the row width picks the
+    kernel. The same output either way."""
+    rows, width = score_rows(scores, group)[:2]
+    if rows <= ROWS_MAX:
+        return index_topk_rows(out, scores, positions, valid, ratio, k, group=group)
+    if width > SEG_MIN:
         return index_topk_parallel(out, scores, positions, valid, ratio, k, group=group)
     return index_topk(out, scores, positions, valid, ratio, k, group=group)

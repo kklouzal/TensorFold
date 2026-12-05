@@ -359,6 +359,32 @@ overlapping a fresh 21-30K-token prompt. A reply waits one prompt-unit group plu
 (`tensorfold.cuda.geometry.DECODE_GAP_MS`). The user set that to 160 ms after trying 120 ms, so it was not
 benchmarked. Mixed prefill+decode batches would remove the wait; that remains open.
 
+## Index pipeline occupancy (2026-12-05)
+
+Three decode index kernels left most SMs idle at 6-16 rows:
+
+* `_shard_scores` gave each program 4 fixed key blocks.
+* `_rx_scores` gave each rank a contiguous eighth of the candidate pool, so below about 16K positions ranks 0-3 did
+  all the live work.
+* `_index_topk` ran one CTA per row.
+
+Now:
+
+* `_shard_scores` programs stride over each row's live blocks.
+* Rank r scores candidate blocks r, r+8, ..., and empty tiles are skipped.
+* Frames of up to 64 rows use a device-split segmented top-k: histogram passes with a last-program reduction and
+  no inter-program waits.
+
+Selections are bit-identical to the former kernels, which are kept as a test oracle. Collectives are unchanged.
+
+Single-GPU index rounds, 32K class at 8K positions: 1 row 894 -> 338 us, 16 rows 1,067 -> 601 us. At 1M / 640K and
+24 rows the round is 1.1% slower, beyond KV capacity.
+
+In serving at ETP4, in A B B A order against `732f42de`:
+
+* Aggregate decode 1.011 (1.006-1.017), with no cell regressions and prefill 1.002.
+* Server time per round: C1/C2/C4 1.3-2.0% faster, C12/C16 0.6-1.1% faster, C8 within noise.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell

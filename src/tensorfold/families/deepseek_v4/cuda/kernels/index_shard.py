@@ -21,9 +21,9 @@ head-sharded kernel. The rank's queries and head weights are written straight in
 
 import torch
 
-from .attention_ops import _e2m1_bits
 from . import mu_topk
-from .triton_utils import fma_dot, jit, on_triton_device, tl, triton
+from .attention_ops import _e2m1_bits
+from .triton_utils import fma_dot, jit, multiprocessors, on_triton_device, tl, triton
 
 WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
@@ -66,22 +66,26 @@ def head_weights(x, weight, out=None):
     return out
 
 
-@jit(do_not_specialize=["N_OUT", "TABLE_STRIDE", "Q_ROW", "Q_GROUP", "W_ROW", "W_GROUP"])
-def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, out, N_OUT, TABLE_STRIDE, RANK,
-                  Q_ROW, Q_GROUP, W_ROW, W_GROUP,
+@jit(do_not_specialize=["N_OUT", "SHARD_BLOCKS", "TABLE_STRIDE", "Q_ROW", "Q_GROUP", "W_ROW", "W_GROUP"])
+def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, out, N_OUT, SHARD_BLOCKS,
+                  TABLE_STRIDE, RANK, Q_ROW, Q_GROUP, W_ROW, W_GROUP,
                   PAGE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RATIO: tl.constexpr, OFFSET: tl.constexpr,
-                  H: tl.constexpr, HR: tl.constexpr, BN_: tl.constexpr, BLOCKS: tl.constexpr, WORLD_: tl.constexpr):
+                  H: tl.constexpr, HR: tl.constexpr, BN_: tl.constexpr, WORLD_: tl.constexpr):
     """Scores of token t over its request's key blocks RANK, RANK + WORLD, ... into out[t, j * BN + i] (block j of
     this rank); _pk_index_scores' per-block arithmetic over H heads. Head h's query row is
-    q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128, its weight likewise in w (``mu_reindex.query_heads``)."""
+    q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128, its weight likewise in w (``mu_reindex.query_heads``).
+    The row's P = num_programs(1) programs stride over its live blocks (j = part, part + P, ...: the blocks whose
+    first position is before the row's end, at most SHARD_BLOCKS), so live work spreads over every program whatever
+    the row's length; programs past the live blocks only read the row's coordinates."""
     t, part = tl.program_id(0), tl.program_id(1)
     r = tl.load(token_req + t).to(tl.int64)
     position = tl.load(positions + t).to(tl.int64)
     live = (tl.load(valid_tokens + t) != 0) & (r >= 0)
     end = tl.where(live, (position + 1) // RATIO, 0)
     ROWS: tl.constexpr = BLOCK_SIZE // RATIO
-    first_j = part * BLOCKS
-    for _ in range(((first_j * WORLD_ + RANK) * BN_ < end).to(tl.int32)):
+    # live blocks j: (j * WORLD + RANK) * BN < end, j < SHARD_BLOCKS
+    blocks = tl.minimum(tl.maximum(end - RANK * BN_ + WORLD_ * BN_ - 1, 0) // (WORLD_ * BN_), SHARD_BLOCKS)
+    for _ in range((part < blocks).to(tl.int32)):      # 0/1-trip loop around the dots (sm70 codegen, as upstream)
         h = tl.arange(0, H)
         d = tl.arange(0, 32)
         row = (t.to(tl.int64) * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128)[:, None]
@@ -90,30 +94,28 @@ def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, 
         qv2 = tl.load(q + row + 64 + d[None, :])
         qv3 = tl.load(q + row + 96 + d[None, :])
         wv = tl.load(w + t.to(tl.int64) * W_ROW + (h // HR) * W_GROUP + h % HR).to(tl.float32)
-        for j in range(first_j, first_j + BLOCKS):
-            n0 = (j * WORLD_ + RANK) * BN_
-            for _live in range((n0 < end).to(tl.int32)):      # 0/1-trip loop around the dots (sm70 codegen, as upstream)
-                n = n0 + tl.arange(0, BN_)
-                inside = n < end
-                page = tl.load(block_table + r * TABLE_STRIDE + n // ROWS, inside, -1).to(tl.int64)
-                inside &= page >= 0
-                base = cache + page * PAGE + OFFSET + (n % ROWS).to(tl.int64) * 68
-                b16 = tl.arange(0, 16)
-                acc = tl.zeros((H, BN_), tl.float32)
-                for g in tl.static_range(4):
-                    qv = qv0 if g == 0 else (qv1 if g == 1 else (qv2 if g == 2 else qv3))
-                    byte = tl.load(base[:, None] + g * 16 + b16[None, :], inside[:, None], 0).to(tl.int32)
-                    lo = _e2m1_bits(byte & 7) | (((byte >> 3) & 1).to(tl.uint32) << 31)
-                    hi = _e2m1_bits((byte >> 4) & 7) | (((byte >> 7) & 1).to(tl.uint32) << 31)
-                    pair = tl.join(lo.to(tl.float32, bitcast=True), hi.to(tl.float32, bitcast=True))
-                    kv = tl.reshape(pair, (BN_, 32)).to(tl.float16)  # unscaled E2M1, exact
-                    piece = fma_dot(qv, tl.trans(kv))
-                    exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
-                    acc += piece * (exponent << 23).to(tl.float32, bitcast=True)[None, :]
-                score = tl.maximum(acc.to(tl.float16).to(tl.float32), 0.0)
-                score = (score * wv[:, None]).to(tl.float16).to(tl.float32)
-                total = tl.sum(score, 0)
-                tl.store(out + t.to(tl.int64) * N_OUT + j * BN_ + tl.arange(0, BN_), total.to(tl.float16), n < end)
+        for j in range(part, blocks, tl.num_programs(1)):
+            n = (j * WORLD_ + RANK) * BN_ + tl.arange(0, BN_)
+            inside = n < end
+            page = tl.load(block_table + r * TABLE_STRIDE + n // ROWS, inside, -1).to(tl.int64)
+            inside &= page >= 0
+            base = cache + page * PAGE + OFFSET + (n % ROWS).to(tl.int64) * 68
+            b16 = tl.arange(0, 16)
+            acc = tl.zeros((H, BN_), tl.float32)
+            for g in tl.static_range(4):
+                qv = qv0 if g == 0 else (qv1 if g == 1 else (qv2 if g == 2 else qv3))
+                byte = tl.load(base[:, None] + g * 16 + b16[None, :], inside[:, None], 0).to(tl.int32)
+                lo = _e2m1_bits(byte & 7) | (((byte >> 3) & 1).to(tl.uint32) << 31)
+                hi = _e2m1_bits((byte >> 4) & 7) | (((byte >> 7) & 1).to(tl.uint32) << 31)
+                pair = tl.join(lo.to(tl.float32, bitcast=True), hi.to(tl.float32, bitcast=True))
+                kv = tl.reshape(pair, (BN_, 32)).to(tl.float16)  # unscaled E2M1, exact
+                piece = fma_dot(qv, tl.trans(kv))
+                exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
+                acc += piece * (exponent << 23).to(tl.float32, bitcast=True)[None, :]
+            score = tl.maximum(acc.to(tl.float16).to(tl.float32), 0.0)
+            score = (score * wv[:, None]).to(tl.float16).to(tl.float32)
+            total = tl.sum(score, 0)
+            tl.store(out + t.to(tl.int64) * N_OUT + j * BN_ + tl.arange(0, BN_), total.to(tl.float16), n < end)
 
 
 def eligible(heads: int, world: int, width: int) -> bool:
@@ -130,14 +132,26 @@ def shard_scores(q, w, cache, block_table, positions, valid, token_req, out, *, 
     if q.dtype != torch.float16 or heads != HEADS or out.dtype != torch.float16 or out.stride(1) != 1 or part % BN:
         raise ValueError("position-sharded indexer scores need FP16 queries of all heads and FP16 key-block rows")
     ratio, _rows, _c, i_offset = layout.regions[source]
-    blocks = part // BN
-    per_program = 4
     if tokens:
-        _shard_scores[(tokens, triton.cdiv(blocks, per_program))](
-            q, w, cache, block_table, positions, valid, token_req, out, out.stride(0), block_table.stride(0), rank,
+        _shard_scores[(tokens, shard_programs(tokens, part // BN, out.device))](
+            q, w, cache, block_table, positions, valid, token_req, out, out.stride(0), part // BN,
+            block_table.stride(0), rank,
             q_row, q_group, w_row, w_group, PAGE=layout.page_bytes, BLOCK_SIZE=layout.block_size, RATIO=ratio,
-            OFFSET=i_offset, H=HEADS, HR=per, BN_=BN, BLOCKS=per_program, WORLD_=WORLD, num_warps=8)
+            OFFSET=i_offset, H=HEADS, HR=per, BN_=BN, WORLD_=WORLD, num_warps=8)
     return out
+
+
+SHARD_WAVE = 16     # programs per SM a launch aims for (rows x programs per row)
+
+
+def shard_programs(tokens, blocks, device):
+    """Programs per row of ``_shard_scores``: one per key block of the shard while rows x blocks fit SHARD_WAVE
+    programs per SM, else that many programs in all, each striding over the row's live blocks. The kernel holds one
+    8-warp program per V100 SM (255 registers) and a block takes ~15 us, so long rows want many programs to even
+    out the last wave, while programs past every row's live blocks still cost a launch slot each (measured
+    2026-12-05, 8x V100 bench: 16 per SM beat 4 and 8 at 175K-640K positions and equalled them at 8K; one program per
+    block of the 1M class was 2-3x slower at 8K)."""
+    return max(1, min(blocks, triton.cdiv(SHARD_WAVE * multiprocessors(device), tokens)))
 
 
 def query_buffer(tokens, heads, device):
@@ -191,13 +205,15 @@ def select_gathered(rows, positions, valid, ratio, *, out=None, k=512, hierarchy
 
 def _select_candidates(q_all, w_all, positions, valid, token_req, cache, block_table, *, layout, source, ratio, width,
                        rank, comm, out, k, hierarchy):
-    """A consumer layer of the decoder candidate pool: score only the pool's slots. Rank r scores candidate blocks
-    [r * C / 8, (r + 1) * C / 8) for all 32 heads (``mu_reindex._rx_scores``: ``_shard_scores``' per-key arithmetic,
-    FP32 head sum, one FP16 round; -inf at dead slots and rows), one FP16 all-gather assembles the compact slots in
-    candidate order (rank-major chunks), and ``index_topk.candidate_topk`` (``mu_reindex.select_ranked``'s compact
-    ranker) picks the top k from them in place. The compact scores equal those ``select_ranked`` compacts from the
-    full row (dead slots -inf), so the selection is the same; each rank scores 1/8 of the pool instead of 1/8 of
-    every visible key."""
+    """A consumer layer of the decoder candidate pool: score only the pool's slots. Rank r scores the candidate
+    blocks c with c % 8 == r for all 32 heads (``mu_reindex._rx_scores`` over the strided view
+    ``candidates[:, r::8]``: ``_shard_scores``' per-key arithmetic, FP32 head sum, one FP16 round; -inf at dead
+    slots and rows), one FP16 all-gather assembles the compact slots rank-major (candidate block c is block c // 8
+    of shard c % 8), and ``index_topk.candidate_topk`` (``mu_reindex.select_ranked``'s compact ranker) picks the top
+    k from them in place. The compact scores equal those ``select_ranked`` compacts from the full row (dead slots
+    -inf), so the selection is the same; each rank scores 1/8 of the pool instead of 1/8 of every visible key.
+    The pool's live blocks are a prefix (ascending ids, -1 padded), so interleaving gives every rank an eighth of
+    them whatever the context, and ``_rx_scores`` skips the dots of the dead tiles."""
     from .index_topk import candidate_topk
     from .mu_reindex import candidate_scores
 
@@ -207,10 +223,9 @@ def _select_candidates(q_all, w_all, positions, valid, token_req, cache, block_t
         raise ValueError("the decoder candidate pool must split evenly over the ranks")
     per = blocks // WORLD
     shard = torch.empty((tokens, per * block), dtype=torch.float16, device=q_all.device)
-    candidate_scores(q_all, w_all, cache, block_table, positions, valid, token_req,
-                     candidates[:, rank * per:(rank + 1) * per], layout=layout, layer=source, block=block, out=shard,
-                     fill=True)
+    candidate_scores(q_all, w_all, cache, block_table, positions, valid, token_req, candidates[:, rank::WORLD],
+                     layout=layout, layer=source, block=block, out=shard, fill=True)
     rows = torch.empty((WORLD, tokens, per * block), dtype=torch.float16, device=q_all.device)
     comm.all_gather(shard, rows)
     result = out if out is not None else torch.empty((tokens, k), dtype=torch.int32, device=q_all.device)
-    return candidate_topk(result, rows, positions, valid, ratio, width, candidates, block, group=per * block)
+    return candidate_topk(result, rows, positions, valid, ratio, width, candidates, block, group=block)

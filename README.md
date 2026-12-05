@@ -149,6 +149,7 @@ scales and BF16 compressor coefficients; this trade was approved by the user. Pr
 equivalent and decode was inconclusive (+0.0024 nll). A reply decoding while another request's prompt runs now
 waits at most about 160 ms per prompt-layer group (was 175 ms).
 [Drafting through C8](docs/recipes/deepseek-v41-v100.md#drafting-through-c8-and-decode-overlap-2026-12-05)
+Decode index kernels now keep more SMs busy, with bit-identical selections: aggregate decode rose a further **1.1%** at ETP4, with no cell regressions. [Index pipeline](docs/recipes/deepseek-v41-v100.md#index-pipeline-occupancy-2026-12-05)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
