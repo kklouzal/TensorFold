@@ -15,11 +15,14 @@
 #   no position-order copy of the row is made; _index_topk's CB mode (candidate_topk) ranks the compact slots of the
 #   decoder candidate pool, computing the live slot prefix in its prologue and storing positions instead of slots
 #   (mu_reindex's candidate_lengths / compact_to_positions arithmetic).
+# - TensorFold additions (2026-12-05): index_topk_rows (_rows_hist / _rows_write), the same selection with every
+#   row split over programs, for decode-sized frames; _index_topk's prologue and short-row store moved into the
+#   shared helpers _row_extent / _store_short (same expressions).
 """Dynamic-length top-k for the V4.1 indexer (fp16 scores, ascending output)."""
 
 import torch
 
-from .triton_utils import jit, tl, triton
+from .triton_utils import jit, multiprocessors, tl, triton
 
 
 @jit
@@ -54,6 +57,43 @@ def _slot_position(cand, idx, live, CB: tl.constexpr):
     return (blk * CB + idx % CB).to(tl.int32)
 
 
+@jit
+def _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, RATIO: tl.constexpr,
+                BLOCK: tl.constexpr, CB: tl.constexpr):
+    """The number of leading scores of the row that are ranked. Plain rows: min((position + 1) // RATIO, width) in int32 (0 for invalid rows). Compact candidate slots
+    (candidate_topk): the live prefix of the row's slots is (count - 1) * CB + tail for count = #(cand >= 0), the
+    visible length clamped to [0, limit] and tail the rows of its newest block (1..CB; CB when the length is 0), as
+    candidate_lengths computes it; the slots are ranked over min(prefix, width) for valid rows."""
+    if CB:
+        crow = cand + row.to(tl.int64) * cand_stride
+        pos = tl.load(positions + row).to(tl.int64)
+        live = tl.load(valid + row) != 0
+        length = tl.where(live, tl.minimum(tl.maximum((pos + 1) // RATIO, 0), limit), 0)
+        tail = tl.where(length > 0, (length - 1) % CB + 1, CB)
+        count = 0
+        for start in range(0, n_cand, BLOCK):
+            idx = start + tl.arange(0, BLOCK)
+            count += tl.sum((tl.load(crow + idx, idx < n_cand, -1) >= 0).to(tl.int32), 0)
+        prefix = tl.where(count > 0, (count - 1).to(tl.int64) * CB + tail, 0)
+        n = tl.where(live, tl.minimum(prefix, width), 0).to(tl.int32)
+    else:
+        pos = tl.load(positions + row).to(tl.int32)
+        n = tl.minimum((pos + 1) // RATIO, width)
+        n = tl.where(tl.load(valid + row) != 0, n, 0)
+    return n
+
+
+@jit
+def _store_short(dst, cand, cand_stride, row, n, K: tl.constexpr, CB: tl.constexpr):
+    """A row of at most K ranked scores: all of them, ascending, then -1."""
+    lanes = tl.arange(0, K)
+    if CB:
+        crow = cand + row.to(tl.int64) * cand_stride
+        tl.store(dst + lanes, tl.where(lanes < n, _slot_position(crow, lanes, lanes < n, CB), -1))
+    else:
+        tl.store(dst + lanes, tl.where(lanes < n, lanes, -1))
+
+
 @jit(do_not_specialize=["width", "rank_stride", "limit", "n_cand"])
 def _index_topk(
     scores,
@@ -76,33 +116,10 @@ def _index_topk(
     CB: tl.constexpr,
 ):
     row = tl.program_id(0)
-    if CB:
-        # Compact candidate slots (candidate_topk): the live prefix of the row's slots is
-        # (count - 1) * CB + tail for count = #(cand >= 0), the visible length clamped to [0, limit] and tail the
-        # rows of its newest block (1..CB; CB when the length is 0), as candidate_lengths computes it; the slots
-        # are ranked over min(prefix, width) for valid rows.
-        crow = cand + row.to(tl.int64) * cand_stride
-        pos = tl.load(positions + row).to(tl.int64)
-        live = tl.load(valid + row) != 0
-        length = tl.where(live, tl.minimum(tl.maximum((pos + 1) // RATIO, 0), limit), 0)
-        tail = tl.where(length > 0, (length - 1) % CB + 1, CB)
-        count = 0
-        for start in range(0, n_cand, BLOCK):
-            idx = start + tl.arange(0, BLOCK)
-            count += tl.sum((tl.load(crow + idx, idx < n_cand, -1) >= 0).to(tl.int32), 0)
-        prefix = tl.where(count > 0, (count - 1).to(tl.int64) * CB + tail, 0)
-        n = tl.where(live, tl.minimum(prefix, width), 0).to(tl.int32)
-    else:
-        pos = tl.load(positions + row).to(tl.int32)
-        n = tl.minimum((pos + 1) // RATIO, width)
-        n = tl.where(tl.load(valid + row) != 0, n, 0)
-    lanes = tl.arange(0, K)
+    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, RATIO, BLOCK, CB)
     dst = out + row * out_stride
     if n <= K:
-        if CB:
-            tl.store(dst + lanes, tl.where(lanes < n, _slot_position(crow, lanes, lanes < n, CB), -1))
-        else:
-            tl.store(dst + lanes, tl.where(lanes < n, lanes, -1))
+        _store_short(dst, cand, cand_stride, row, n, K, CB)
     else:
         src = scores + row.to(tl.int64) * stride
         bins = tl.arange(0, 256)
@@ -141,7 +158,8 @@ def _index_topk(
             take = gt | (eq & (rank < want).to(tl.int32))
             at = written + tl.cumsum(take, 0) - take
             if CB:
-                tl.store(dst + at, _slot_position(crow, idx, take != 0, CB), mask=take != 0)
+                tl.store(dst + at, _slot_position(cand + row.to(tl.int64) * cand_stride, idx, take != 0, CB),
+                         mask=take != 0)
             else:
                 tl.store(dst + at, idx, mask=take != 0)
             written += tl.sum(take, 0)
@@ -195,14 +213,17 @@ def index_topk(out, scores, positions, valid, ratio, k=512, *, group=None):
 def candidate_topk(out, scores, positions, valid, ratio, limit, candidates, block, *, group=None):
     """Top-k positions (ascending, -1 padded) of the decoder candidate pool's compact slots: slot j of row r is
     position candidates[r, j // block] * block + j % block (``scores``: [rows, C * block] compact slot scores, or
-    their rank-major shards, see ``score_rows``). One _index_topk launch computes mu_reindex's former glue
-    exactly: lengths = where(valid, clamp((positions + 1) // ratio, 0, limit), 0); the ranked prefix
+    their rank-major shards, see ``score_rows``). Up to ROWS_MAX rows ``index_topk_rows``, else one _index_topk
+    launch, computes mu_reindex's former glue exactly: lengths = where(valid, clamp((positions + 1) // ratio, 0, limit), 0); the ranked prefix
     candidate_lengths(candidates, lengths, block) (valid rows; capped at the compact width); slots mapped to
     positions as compact_to_positions does."""
     rows, width, stride, rank_stride, ranks, group = score_rows(scores, group)
     if (candidates.dtype != torch.int32 or candidates.stride(1) != 1 or candidates.shape[0] < rows
             or width != candidates.shape[1] * block or out.dtype != torch.int32 or out.stride(1) != 1):
         raise ValueError("candidate top-k needs int32 candidates covering the compact slots and int32 output")
+    if rows <= ROWS_MAX:
+        return index_topk_rows(out, scores, positions, valid, ratio, out.shape[1], group=group,
+                               candidates=candidates, block=block, limit=limit)
     _index_topk[(rows,)](
         scores,
         out,
@@ -224,6 +245,248 @@ def candidate_topk(out, scores, positions, valid, ratio, limit, candidates, bloc
         CB=block,
         num_warps=8,
     )
+    return out
+
+
+# ------------------------------------------------------------------------------------- decode rows (2026-12-05)
+# Decode and verify frames have few rows, so _index_topk's one program per row leaves most SMs idle while it walks
+# the row three times. index_topk_rows gives every row P programs (``rows_programs``); each takes a contiguous
+# segment of the row's live scores (ceil(n / P) rounded up to BLOCK, from the row's length n on the device, so a
+# short row in a wide class still spreads over its programs), in three launches: (1) high-byte histograms summed into the row's histogram; (2) low-byte histograms of the
+# high-byte matches, stored per segment with the segment's count above the high byte; (3) the writes. The last
+# program of a row to finish launch 1 or 2 (its ticket on the row's arrival counter) turns the sums into the next
+# launch's inputs: launch 1's high byte and remainder, launch 2's threshold, remainder and every segment's
+# (greater, equal) prefix. That is _index_topk's selection rule with its integer counts gathered across programs,
+# so the output is identical. Each counter and row histogram is zero between calls (allocated zeroed, reset by the
+# last program after use); no program waits for another.
+ROWS_MAX = 64           # rows per call that take index_topk_rows (decode / verify frames)
+SEGMENT_MIN = 1024      # programs per row: at most one per SEGMENT_MIN scores of the width, ...
+SEGMENTS_MAX = 128      # ... at most this many, ...
+ROWS_WAVE = 4           # ... and about this many per SM over all rows, but at least 16 per row
+_HIST = 257             # a launch-2 segment record: 256 low-byte bins, then the count above the high byte
+_CHUNK = 16             # segment records the last program reads per step
+
+
+@jit
+def _segment(n, BLOCK: tl.constexpr):
+    """Scores per program of a row of n ranked scores: ceil(n / P) rounded up to BLOCK (P = programs per row)."""
+    per = (n + tl.num_programs(1) - 1) // tl.num_programs(1)
+    return (per + BLOCK - 1) // BLOCK * BLOCK
+
+
+@jit(do_not_specialize=["width", "rank_stride", "limit", "n_cand", "segments"])
+def _rows_hist(
+    scores,
+    out,
+    positions,
+    valid,
+    width,
+    stride,
+    out_stride,
+    rank_stride,
+    cand,
+    cand_stride,
+    n_cand,
+    limit,
+    row_hist,
+    seg_hist,
+    prefix,
+    meta,
+    arrive,
+    segments,
+    PASS: tl.constexpr,
+    RATIO: tl.constexpr,
+    K: tl.constexpr,
+    BLOCK: tl.constexpr,
+    RANKS: tl.constexpr,
+    GROUP: tl.constexpr,
+    CB: tl.constexpr,
+    CHUNK: tl.constexpr,
+):
+    row, seg = tl.program_id(0), tl.program_id(1)
+    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, RATIO, BLOCK, CB)
+    segment = _segment(n, BLOCK)
+    first = seg * segment
+    if n <= K:
+        if PASS == 1:  # noqa: SIM102 (a compile-time pass, then a runtime segment test)
+            if seg == 0:
+                _store_short(out + row * out_stride, cand, cand_stride, row, n, K, CB)
+    elif first < n:
+        bins = tl.arange(0, 256)
+        stop = tl.minimum(first + segment, n)
+        src = scores + row.to(tl.int64) * stride
+        if PASS == 2:
+            hi = tl.load(meta + row * 4)        # launch 1's high byte
+        else:
+            hi = 0                              # (launch 1's last program writes it: not read there)
+        acc = tl.zeros((256,), dtype=tl.int32)
+        above = 0
+        for start in range(first, stop, BLOCK):
+            idx = start + tl.arange(0, BLOCK)
+            m = idx < stop
+            u = _orderable(tl.load(src + _score_at(idx, rank_stride, RANKS, GROUP), mask=m, other=0.0))
+            if PASS == 1:
+                acc += _masked_histogram(u >> 8, m, 256)
+            else:
+                acc += _masked_histogram(u & 255, m & ((u >> 8) == hi), 256)
+                above += tl.sum((m & ((u >> 8) > hi)).to(tl.int32), 0)
+        record = seg_hist + (row * segments + seg).to(tl.int64) * 257
+        if PASS == 1:
+            tl.atomic_add(row_hist + row * 256 + bins, acc, sem="relaxed")
+        else:
+            tl.store(record + bins, acc)
+            tl.store(record + 256, above)
+        # every thread's histogram writes precede the ticket (barrier, then the ticket's gpu-scope release); the
+        # last program's reads follow its acquire (L2 reads: .cg)
+        tl.debug_barrier()
+        ticket = tl.atomic_add(arrive + row * 2 + (PASS - 1), 1, sem="acq_rel", scope="gpu")
+        live_segments = (n + segment - 1) // segment
+        if ticket == live_segments - 1:
+            if PASS == 1:
+                hist = tl.load(row_hist + row * 256 + bins, cache_modifier=".cg")
+                tl.store(row_hist + row * 256 + bins, tl.zeros((256,), dtype=tl.int32))
+                total = tl.sum(hist, 0)
+                suffix = total - (tl.cumsum(hist, 0) - hist)
+                pick = tl.max(tl.where(suffix >= K, bins, -1), 0)
+                tl.store(meta + row * 4, pick)
+                tl.store(meta + row * 4 + 1, K - tl.sum(tl.where(bins > pick, hist, 0), 0))
+            else:
+                want = tl.load(meta + row * 4 + 1)
+                chunk = tl.arange(0, CHUNK)
+                base = seg_hist + (row * segments).to(tl.int64) * 257
+                hist = tl.zeros((256,), dtype=tl.int32)
+                for c0 in range(0, live_segments, CHUNK):
+                    s = c0 + chunk
+                    tile = tl.load(base + (s * 257)[:, None] + bins[None, :], (s < live_segments)[:, None], 0,
+                                   cache_modifier=".cg")
+                    hist += tl.sum(tile, 0)
+                total = tl.sum(hist, 0)
+                suffix = total - (tl.cumsum(hist, 0) - hist)
+                lo = tl.max(tl.where(suffix >= want, bins, -1), 0)
+                tl.store(meta + row * 4 + 2, hi * 256 + lo)
+                tl.store(meta + row * 4 + 3, want - tl.sum(tl.where(bins > lo, hist, 0), 0))
+                # every segment's count of scores above / at the threshold, then their exclusive prefix
+                greater_carry = 0
+                equal_carry = 0
+                for c0 in range(0, live_segments, CHUNK):
+                    s = c0 + chunk
+                    live = s < live_segments
+                    tile = tl.load(base + (s * 257)[:, None] + bins[None, :], live[:, None], 0, cache_modifier=".cg")
+                    greater = tl.load(base + s * 257 + 256, live, 0, cache_modifier=".cg") + tl.sum(
+                        tl.where(bins[None, :] > lo, tile, 0), 1)
+                    equal = tl.sum(tl.where(bins[None, :] == lo, tile, 0), 1)
+                    at = prefix + (row * segments + s).to(tl.int64) * 2
+                    tl.store(at, greater_carry + tl.cumsum(greater, 0) - greater, live)
+                    tl.store(at + 1, equal_carry + tl.cumsum(equal, 0) - equal, live)
+                    greater_carry += tl.sum(greater, 0)
+                    equal_carry += tl.sum(equal, 0)
+            tl.store(arrive + row * 2 + (PASS - 1), 0)
+
+
+@jit(do_not_specialize=["width", "rank_stride", "limit", "n_cand", "segments"])
+def _rows_write(
+    scores,
+    out,
+    positions,
+    valid,
+    width,
+    stride,
+    out_stride,
+    rank_stride,
+    cand,
+    cand_stride,
+    n_cand,
+    limit,
+    prefix,
+    meta,
+    segments,
+    RATIO: tl.constexpr,
+    K: tl.constexpr,
+    BLOCK: tl.constexpr,
+    RANKS: tl.constexpr,
+    GROUP: tl.constexpr,
+    CB: tl.constexpr,
+):
+    row, seg = tl.program_id(0), tl.program_id(1)
+    n = _row_extent(positions, valid, width, cand, cand_stride, n_cand, limit, row, RATIO, BLOCK, CB)
+    segment = _segment(n, BLOCK)
+    first = seg * segment
+    if (n > K) & (first < n):
+        threshold = tl.load(meta + row * 4 + 2)
+        want = tl.load(meta + row * 4 + 3)
+        at = prefix + (row * segments + seg).to(tl.int64) * 2
+        greater = tl.load(at)
+        equal = tl.load(at + 1)
+        src = scores + row.to(tl.int64) * stride
+        dst = out + row * out_stride
+        stop = tl.minimum(first + segment, n)
+        for start in range(first, stop, BLOCK):
+            idx = start + tl.arange(0, BLOCK)
+            m = idx < stop
+            u = _orderable(tl.load(src + _score_at(idx, rank_stride, RANKS, GROUP), mask=m, other=0.0))
+            g = (m & (u > threshold)).to(tl.int32)
+            e = (m & (u == threshold)).to(tl.int32)
+            ge = greater + tl.cumsum(g, 0) - g
+            ee = equal + tl.cumsum(e, 0) - e
+            take = (g != 0) | ((e != 0) & (ee < want))
+            if CB:
+                tl.store(dst + ge + tl.minimum(ee, want),
+                         _slot_position(cand + row.to(tl.int64) * cand_stride, idx, take, CB), mask=take)
+            else:
+                tl.store(dst + ge + tl.minimum(ee, want), idx, mask=take)
+            greater += tl.sum(g, 0)
+            equal += tl.sum(e, 0)
+
+
+class _RowsWork:
+    """index_topk_rows' scratch on one device, zeroed at allocation (row histograms and counters stay zero
+    between calls). Grows outside graph capture only; a replaced set is kept, since captured graphs hold its
+    addresses. One stream at a time (as every caller: the forward's stream)."""
+
+    def __init__(self):
+        self.sets = []
+
+    def get(self, device, rows, segments):
+        need = (rows * 256, rows * segments * _HIST, rows * segments * 2, rows * 4, rows * 2)
+        if not self.sets or any(have.numel() < n for have, n in zip(self.sets[-1], need)):
+            if torch.cuda.is_available() and torch.cuda.is_current_stream_capturing():
+                raise RuntimeError("index_topk_rows scratch must be allocated by an eager run before graph capture")
+            sizes = need if not self.sets else [max(have.numel(), n) for have, n in zip(self.sets[-1], need)]
+            self.sets.append(tuple(torch.zeros(n, dtype=torch.int32, device=device) for n in sizes))
+        return self.sets[-1]
+
+
+_ROWS_WORK = {}
+
+
+def rows_programs(rows, width, device):
+    """Programs per row of index_topk_rows (rows of ``width`` scores). Beyond filling the SMs more programs only
+    add histogram atomics and longer last-program reductions (measured 2026-12-05: 6 rows of 320K scores took
+    137 us at 128 programs per row against 110 us for the former 40 segments)."""
+    wave = triton.cdiv(ROWS_WAVE * multiprocessors(device), rows)
+    return max(1, min(triton.cdiv(width, SEGMENT_MIN), SEGMENTS_MAX, max(16, wave)))
+
+
+def index_topk_rows(out, scores, positions, valid, ratio, k=512, *, group=None, candidates=None, block=0, limit=0):
+    """index_topk (or, with ``candidates``, candidate_topk's compact-slot ranking) with every row split over
+    segment programs: the same output (see the section comment). ``scores``: see ``score_rows``."""
+    rows, width, stride, rank_stride, ranks, group = score_rows(scores, group)
+    if out.shape[0] < rows or out.shape[1] != k or out.dtype != torch.int32 or out.stride(1) != 1:
+        raise ValueError("index top-k writes int32 [rows, k] with unit column stride")
+    if not rows:
+        return out
+    segments = rows_programs(rows, width, scores.device)
+    work = _ROWS_WORK.setdefault(scores.device, _RowsWork())
+    row_hist, seg_hist, prefix, meta, arrive = work.get(scores.device, rows, segments)
+    cb = 0 if candidates is None else block
+    cand = (candidates, candidates.stride(0), candidates.shape[1]) if cb else (None, 0, 0)
+    common = {"RATIO": ratio, "K": k, "BLOCK": 1024, "RANKS": ranks, "GROUP": group, "CB": cb,
+              "num_warps": 8}
+    head = (scores, out, positions, valid, width, stride, out.stride(0), rank_stride, *cand, limit)
+    for step in (1, 2):
+        _rows_hist[(rows, segments)](*head, row_hist, seg_hist, prefix, meta, arrive, segments, PASS=step,
+                                     CHUNK=_CHUNK, **common)
+    _rows_write[(rows, segments)](*head, prefix, meta, segments, **common)
     return out
 
 

@@ -25,6 +25,9 @@
 #   all-gathered per-rank head groups in place) and optionally stores -inf at uncovered slots (FILL); the pool
 #   consumers outside select() rank with index_topk.candidate_topk (candidate_lengths, the top-k and
 #   compact_to_positions in one launch); select() keeps the overlay's helpers.
+# - TensorFold (2026-12-05): _rx_scores runs one 64-slot tile per program (was DECODE_BLOCKS tiles), skips the
+#   dots of tiles without a covered slot and reads candidate columns through a stride (CAND_STEP: a rank's
+#   interleaved share of the pool); the covered slots' arithmetic is unchanged.
 """LOCAL-PATCH 170 (ds41_mu_reindex) hierarchical sparse indexer (Full / Reindex / Reuse).
 
 Upstream reference: deepseek-ai/DeepSeek-V4.1-Flash-1017 inference/model.py
@@ -105,7 +108,7 @@ def role(layer, source):
 
 
 # ------------------------------------------------------------------ kernels
-@jit(do_not_specialize=["N_OUT", "TABLE_STRIDE", "CAND_STRIDE", "Q_ROW", "Q_GROUP", "W_ROW", "W_GROUP"])
+@jit(do_not_specialize=["N_OUT", "TABLE_STRIDE", "CAND_STRIDE", "CAND_STEP", "Q_ROW", "Q_GROUP", "W_ROW", "W_GROUP"])
 def _rx_scores(
     q,
     w,
@@ -119,6 +122,7 @@ def _rx_scores(
     N_OUT,
     TABLE_STRIDE,
     CAND_STRIDE,
+    CAND_STEP,
     Q_ROW,
     Q_GROUP,
     W_ROW,
@@ -131,27 +135,34 @@ def _rx_scores(
     HB: tl.constexpr,
     HR: tl.constexpr,
     BN: tl.constexpr,
-    BLOCKS: tl.constexpr,
     CB: tl.constexpr,
     FILL: tl.constexpr,
 ):
-    """Reindex scores of token t at its candidate slots j: position cand[t, j // CB]
+    """Reindex scores of token t at its candidate slots j: position cand[t, (j // CB) * CAND_STEP]
     * CB + j % CB. Per key block: local_mu_packed._pk_index_scores' arithmetic
     verbatim (unscaled E2M1 FP16 keys, one dot per 32-group, FP32 power-of-two
     scaling, FP16 round, ReLU, x weight, FP16 round, head sum, FP16 store).
     TensorFold: head h's query row is q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128 (its weight likewise
     in w), so the all-gathered per-rank head groups are read in place; FILL stores -inf at every slot the
-    scores do not cover (dead slots and dead rows) instead of leaving it unset."""
+    scores do not cover (dead slots and dead rows) instead of leaving it unset. One program per BN slots; a
+    tile without a covered slot skips the dots (2026-12-05; the covered slots' arithmetic is unchanged)."""
     t, part = tl.program_id(0), tl.program_id(1)
     r = tl.load(token_req + t).to(tl.int64)
     position = tl.load(positions + t).to(tl.int64)
     live = (tl.load(valid_tokens + t) != 0) & (r >= 0)
     end = tl.where(live, (position + 1) // RATIO, 0)
-    first = part * BLOCKS * BN
-    stop = tl.minimum(first + BLOCKS * BN, N_OUT)
     ROWS: tl.constexpr = BLOCK_SIZE // RATIO
+    j = part * BN + tl.arange(0, BN)
+    blk = tl.load(cand + t.to(tl.int64) * CAND_STRIDE + (j // CB).to(tl.int64) * CAND_STEP, j < N_OUT, -1).to(tl.int64)
+    n = blk * CB + j % CB
+    inside = (blk >= 0) & (n < end)
+    page = tl.load(
+        block_table + r * TABLE_STRIDE + n // ROWS, inside, -1
+    ).to(tl.int64)
+    inside &= page >= 0
+    covered = tl.max(inside.to(tl.int32), 0)
     # 0/1-trip loop instead of a branch around the dots (sm70 codegen).
-    for _ in range(((end > 0) & (first < N_OUT)).to(tl.int32)):
+    for _ in range(covered):
         h = tl.arange(0, HB)
         d = tl.arange(0, 32)
         head = (h < H)[:, None]
@@ -161,47 +172,36 @@ def _rx_scores(
         qv2 = tl.load(q + row + 64 + d[None, :], head, 0.0)
         qv3 = tl.load(q + row + 96 + d[None, :], head, 0.0)
         wv = tl.load(w + t.to(tl.int64) * W_ROW + (h // HR) * W_GROUP + h % HR, h < H, 0.0).to(tl.float32)
-        for j0 in range(first, stop, BN):
-            j = j0 + tl.arange(0, BN)
-            blk = tl.load(cand + t.to(tl.int64) * CAND_STRIDE + j // CB, j < N_OUT, -1).to(tl.int64)
-            n = blk * CB + j % CB
-            inside = (blk >= 0) & (n < end)
-            page = tl.load(
-                block_table + r * TABLE_STRIDE + n // ROWS, inside, -1
-            ).to(tl.int64)
-            inside &= page >= 0
-            base = cache + page * PAGE + OFFSET + (n % ROWS).to(tl.int64) * 68
-            b16 = tl.arange(0, 16)
-            acc = tl.zeros((HB, BN), tl.float32)
-            for g in tl.static_range(4):
-                qv = qv0 if g == 0 else (qv1 if g == 1 else (qv2 if g == 2 else qv3))
-                byte = tl.load(
-                    base[:, None] + g * 16 + b16[None, :], inside[:, None], 0
-                ).to(tl.int32)
-                lo = _e2m1_bits(byte & 7) | (((byte >> 3) & 1).to(tl.uint32) << 31)
-                hi = _e2m1_bits((byte >> 4) & 7) | (((byte >> 7) & 1).to(tl.uint32) << 31)
-                pair = tl.join(
-                    lo.to(tl.float32, bitcast=True), hi.to(tl.float32, bitcast=True)
-                )
-                kv = tl.reshape(pair, (BN, 32)).to(tl.float16)  # unscaled E2M1, exact
-                piece = fma_dot(qv, tl.trans(kv))
-                exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
-                acc += piece * (exponent << 23).to(tl.float32, bitcast=True)[None, :]
-            score = tl.maximum(acc.to(tl.float16).to(tl.float32), 0.0)
-            score = (score * wv[:, None]).to(tl.float16).to(tl.float32)
-            total = tl.sum(tl.where(head, score, 0.0), 0)
-            # FP16 out: the overlay's FP16 store; FP32 out (TP8): the unrounded head sum (see mu_packed).
-            if FILL:
-                tl.store(out + t.to(tl.int64) * N_OUT + j,
-                         tl.where(inside, total, float("-inf")).to(out.dtype.element_ty), j < N_OUT)
-            else:
-                tl.store(out + t.to(tl.int64) * N_OUT + j, total.to(out.dtype.element_ty), inside)
+        base = cache + page * PAGE + OFFSET + (n % ROWS).to(tl.int64) * 68
+        b16 = tl.arange(0, 16)
+        acc = tl.zeros((HB, BN), tl.float32)
+        for g in tl.static_range(4):
+            qv = qv0 if g == 0 else (qv1 if g == 1 else (qv2 if g == 2 else qv3))
+            byte = tl.load(
+                base[:, None] + g * 16 + b16[None, :], inside[:, None], 0
+            ).to(tl.int32)
+            lo = _e2m1_bits(byte & 7) | (((byte >> 3) & 1).to(tl.uint32) << 31)
+            hi = _e2m1_bits((byte >> 4) & 7) | (((byte >> 7) & 1).to(tl.uint32) << 31)
+            pair = tl.join(
+                lo.to(tl.float32, bitcast=True), hi.to(tl.float32, bitcast=True)
+            )
+            kv = tl.reshape(pair, (BN, 32)).to(tl.float16)  # unscaled E2M1, exact
+            piece = fma_dot(qv, tl.trans(kv))
+            exponent = tl.load(base + 64 + g, inside, 127).to(tl.int32)
+            acc += piece * (exponent << 23).to(tl.float32, bitcast=True)[None, :]
+        score = tl.maximum(acc.to(tl.float16).to(tl.float32), 0.0)
+        score = (score * wv[:, None]).to(tl.float16).to(tl.float32)
+        total = tl.sum(tl.where(head, score, 0.0), 0)
+        # FP16 out: the overlay's FP16 store; FP32 out (TP8): the unrounded head sum (see mu_packed).
+        if FILL:
+            tl.store(out + t.to(tl.int64) * N_OUT + j,
+                     tl.where(inside, total, float("-inf")).to(out.dtype.element_ty), j < N_OUT)
+        else:
+            tl.store(out + t.to(tl.int64) * N_OUT + j, total.to(out.dtype.element_ty), inside)
     if FILL:
-        for _ in range(((end <= 0) & (first < N_OUT)).to(tl.int32)):
-            for j0 in range(first, stop, BN):
-                j = j0 + tl.arange(0, BN)
-                tl.store(out + t.to(tl.int64) * N_OUT + j,
-                         tl.full((BN,), float("-inf"), tl.float32).to(out.dtype.element_ty), j < N_OUT)
+        for _ in range(1 - covered):
+            tl.store(out + t.to(tl.int64) * N_OUT + j,
+                     tl.full((BN,), float("-inf"), tl.float32).to(out.dtype.element_ty), j < N_OUT)
 
 
 def query_heads(q, weights):
@@ -223,7 +223,8 @@ def query_heads(q, weights):
 def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, token_req, cand, *, layout, layer, block, out,
                      fill=False):
     """Rank-local reindex scores [T, cand.shape[1] * block] FP16, or FP32 unrounded head sums (dead slots unset;
-    -inf with ``fill``). ``q`` / ``weights``: see ``query_heads``."""
+    -inf with ``fill``). ``q`` / ``weights``: see ``query_heads``. ``cand`` may be a column-strided view (e.g. a
+    rank's interleaved share ``candidates[:, rank::world]``)."""
     pk._check(cache, block_table, layout.page_bytes)
     ratio, _rows, _c, i_offset = layout.regions[layer]
     tokens = q.shape[0]
@@ -237,13 +238,13 @@ def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, to
         or out.stride(1) != 1
         or out.stride(0) != width        # _rx_scores' N_OUT is both the row stride and the slot count
         or cand.dtype != torch.int32
-        or cand.stride(1) != 1
+        or cand.stride(1) < 1
         or heads > 64
     ):
         raise ValueError(f"{LOG}: reindex score shapes")
     bn = 64
     if tokens:
-        _rx_scores[(tokens, triton.cdiv(width, bn * pk.DECODE_BLOCKS))](
+        _rx_scores[(tokens, triton.cdiv(width, bn))](
             q,
             weights,
             cache,
@@ -256,6 +257,7 @@ def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, to
             out.stride(0),
             block_table.stride(0),
             cand.stride(0),
+            cand.stride(1),
             q_row,
             q_group,
             w_row,
@@ -268,7 +270,6 @@ def candidate_scores(q, weights, cache, block_table, positions, valid_tokens, to
             HB=max(16, triton.next_power_of_2(heads)),
             HR=per,
             BN=bn,
-            BLOCKS=pk.DECODE_BLOCKS,
             CB=block,
             FILL=fill,
             num_warps=8,  # as 87's indexer (sm_70: 128 registers)

@@ -21,6 +21,7 @@ for slice layout" / ReduceOpConversion "Unexpected srcLayout", m1i/m1j and the C
 are exact in FP32, so the FP32 IEEE (FMA) dot is the same arithmetic.
 """
 
+import functools
 import os
 
 import triton
@@ -116,4 +117,21 @@ def on_triton_device(tensor):
     return tensor.is_cuda or INTERPRET
 
 
-__all__ = ["INTERPRET", "fma_dot", "fma_dot_acc", "jit", "on_triton_device", "tl", "tldevice", "triton"]
+@functools.cache
+def _multiprocessors(index):
+    import torch
+
+    return torch.cuda.get_device_properties(index).multi_processor_count
+
+
+def multiprocessors(device) -> int:
+    """SM count of a CUDA device, for launch sizing (80, V100's count, for the CPU interpreter's tensors)."""
+    if device.type != "cuda":
+        return 80
+    import torch
+
+    return _multiprocessors(device.index if device.index is not None else torch.cuda.current_device())
+
+
+__all__ = ["INTERPRET", "fma_dot", "fma_dot_acc", "jit", "multiprocessors", "on_triton_device", "tl", "tldevice",
+           "triton"]
