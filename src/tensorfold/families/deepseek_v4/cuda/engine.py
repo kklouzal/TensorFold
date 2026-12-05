@@ -1501,7 +1501,7 @@ class DS41Engine:
         from .device_sampling import Policy
 
         for shape in self._draft_verify.shapes:
-            shape.warm_eager(len(self.eos))
+            shape.warm_eager()
         dev = self.target.device
         with torch.inference_mode():
             local = torch.zeros((1, self.sampler.shard), dtype=torch.float32, device=dev)

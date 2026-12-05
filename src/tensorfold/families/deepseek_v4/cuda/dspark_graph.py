@@ -44,7 +44,12 @@ class VerifyOutput(NamedTuple):
     accepted: tuple[torch.Tensor, object] | None = None
 
 
-@jit
+# End tokens a device decision compares against (the AHEAD / COMMIT_DEVICE frames carry at most 16): a fixed block,
+# with the count unspecialized, so one startup compile per shape serves every end-token list.
+MAX_END_TOKENS = 16
+
+
+@jit(do_not_specialize=["n_eos"])
 def _accept_lanes(compact, drafts, rooms, stops, picks, eos, sampled, staged, counts, n_eos, RANK_STRIDE,
                   DRAFT_STRIDE, STAGED_STRIDE, ROWS: tl.constexpr, RP: tl.constexpr, WORLD: tl.constexpr,
                   EP: tl.constexpr, SAMPLED: tl.constexpr):
@@ -334,19 +339,21 @@ class SpecShape:
         """``accept``'s one launch (``_accept_lanes``) over ``staged``, this shape's frame or a scratch copy."""
         if not compact.is_contiguous() or drafts.stride(1) != 1 or not staged.is_contiguous():
             raise ValueError("DSpark acceptance needs the shape's contiguous packet, drafts and staged frame")
+        if eos.numel() > MAX_END_TOKENS:
+            raise ValueError(f"DSpark acceptance compares at most {MAX_END_TOKENS} end tokens")
         counts = torch.empty(n, dtype=torch.int64, device=staged.device)
         _accept_lanes[(n,)](compact, drafts, rooms, stops, picks, eos, counts if sampled is None else sampled,
                             staged, counts, eos.numel(), compact.stride(0), drafts.stride(0), staged.stride(0),
                             ROWS=self.rows, RP=triton.next_power_of_2(self.rows), WORLD=compact.shape[0],
-                            EP=triton.next_power_of_2(max(eos.numel(), 1)), SAMPLED=sampled is not None,
+                            EP=MAX_END_TOKENS, SAMPLED=sampled is not None,
                             num_warps=1)
         return counts
 
     @torch.inference_mode()
-    def warm_eager(self, end_tokens: int) -> None:
+    def warm_eager(self) -> None:
         """Startup, after ``capture``: compile the eager Triton work between this shape's replays (``accept``
-        with and without keyed lanes, at ``end_tokens`` end tokens; ``device_sampling.lane_rows`` at every keyed
-        lane count) on scratch copies of its buffers, so no serving round compiles."""
+        with and without keyed lanes, any end-token count; ``device_sampling.lane_rows`` at every keyed lane count)
+        on scratch copies of its buffers, so no serving round compiles."""
         from .device_sampling import lane_rows
 
         if self._outs is None or not on_triton_device(self._staged):
@@ -355,7 +362,7 @@ class SpecShape:
         compact, drafts, staged = torch.zeros_like(self.compact), torch.zeros_like(self._outs[0]), torch.zeros_like(
             self._staged)
         lanes = torch.zeros(n, dtype=torch.int64, device=dev)
-        eos = torch.zeros(end_tokens, dtype=torch.int64, device=dev)
+        eos = torch.zeros(1, dtype=torch.int64, device=dev)
         for sampled in (None, torch.zeros(n * self.rows, dtype=torch.int64, device=dev)):
             self._accept_device(compact, drafts, staged, sampled, lanes - 1, lanes, lanes, eos, n)
         for k in range(1, n + 1):
