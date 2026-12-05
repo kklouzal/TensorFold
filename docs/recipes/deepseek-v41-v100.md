@@ -385,7 +385,7 @@ In serving at ETP4, in A B B A order against `732f42de`:
 * Aggregate decode 1.011 (1.006-1.017), with no cell regressions and prefill 1.002.
 * Server time per round: C1/C2/C4 1.3-2.0% faster, C12/C16 0.6-1.1% faster, C8 within noise.
 
-## Fewer launches per attention layer (2026-12-05, serving A/B pending)
+## Fewer launches per attention layer (2026-12-05)
 
 A node-level profile of a drafted 6-row round (rank 0) showed four small launches per attention layer around the
 RotorQuant H64 basis and the verify window ring. Each chain now runs as one launch:
@@ -416,7 +416,7 @@ Single V100, us per layer in a CUDA graph of 40 layers (`tests/cuda/deepseek_v41
 Over 40 layers at 6-32 rows, that is 0.17-0.25 ms less per drafted round and 0.04-0.13 ms per ordinary round, before
 any serving effect is measured. At prompt-sized rows (256 and 2,048) the query chain is 3-6% faster and the output
 chain within 1.5% either way (run-to-run spread).
-## Rank-local index top-k (2026-12-05, serving A/B pending)
+## Rank-local index top-k (2026-12-05)
 
 Each rank scores every row's key blocks b with b % 8 equal to its rank. Before this change the ranks all-gathered
 the whole FP16 score rows and each picked the top 512 itself. At the 1M class that gather is 128 KiB (ratio-2 layers)
@@ -466,6 +466,22 @@ Against the 32K class's gathered path at the same positions, the 1M class still 
 8-layer round at 1-16 rows (it was 0.4 ms at 6 rows). Dropping the 32K verify captures (about 190 MiB) would
 therefore cost frames below 32K positions about that much. That trade needs a serving measurement and is not made
 here. The serving A/B (8 ranks, long-context frames) is pending.
+
+## Serving results: attention-layer fusion and rank-local top-k (2026-12-05)
+
+Both changes are bit-exact. They were measured together against `f7d41e81` (8x V100, ETP4).
+
+**12-cell 8K matrix, A B B A.** Rank-local selection is inactive here, since these rows stay in the 32K class.
+
+* Aggregate decode 1.005 (0.998-1.013), with no regressions; sampled C2 gained.
+* Prefill 0.998.
+* Server time per round: C1 1.8-2.1% faster, C2 0.7-1.1%, C8 1.0-1.1%. Other cells were within 0.2%.
+
+**Long-context greedy single-session agent replays, A B B A,** run on the rank-local build alone. Every arm produced
+identical tokens.
+
+* 175K: 24.21 -> 23.91 ms per round (+1.2%).
+* 40K: 24.22 -> 23.98 ms per round (+1.0%).
 
 ## FastRUA fixed-depth screening
 
