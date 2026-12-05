@@ -35,6 +35,15 @@ class RotorCache:
             return native.pack_h64_ring(values, valid, packed, ring, positions, slots, status=self.status, layer=layer)
         return native.pack_h64(values, valid, packed, status=self.status, layer=layer)
 
-    def rotate(self, values, valid, layer, *, inverse=False):
-        output = torch.empty_like(values, memory_format=torch.contiguous_format)
-        return native.rotate_h64(values, valid, output, inverse=inverse, status=self.status, layer=layer)
+    # One-launch chains (kernels/rotor_rope.py): the bits of the separate RoPE / QDQ and native rotate_h64 calls.
+    def rope_rotate(self, query, positions, table, valid, layer):
+        """``native.rotate_h64(apply_rope(query, positions, table), valid)`` with this cache's status."""
+        from .kernels.rotor_rope import rope_rotate
+
+        return rope_rotate(query, positions, table, valid, status=self.status, layer=layer)
+
+    def unrotate_rope_qdq(self, output, positions, table, valid, layer):
+        """``rope_qdq(native.rotate_h64(output, valid, inverse=True), positions, table, inverse=True, group=32)``."""
+        from .kernels.rotor_rope import rotate_rope_qdq
+
+        return rotate_rope_qdq(output, positions, table, valid, status=self.status, layer=layer)

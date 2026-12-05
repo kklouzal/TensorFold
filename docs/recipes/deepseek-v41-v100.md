@@ -385,6 +385,38 @@ In serving at ETP4, in A B B A order against `732f42de`:
 * Aggregate decode 1.011 (1.006-1.017), with no cell regressions and prefill 1.002.
 * Server time per round: C1/C2/C4 1.3-2.0% faster, C12/C16 0.6-1.1% faster, C8 within noise.
 
+## Fewer launches per attention layer (2026-12-05, serving A/B pending)
+
+A node-level profile of a drafted 6-row round (rank 0) showed four small launches per attention layer around the
+RotorQuant H64 basis and the verify window ring. Each chain now runs as one launch:
+
+* The query's RoPE and its rotation into the H64 basis.
+* The attention output's inverse rotation, inverse RoPE and FP8 QDQ.
+* In verify frames, the window's RMS and RoPE, as ordinary decode already did for up to 64 rows.
+* In verify frames, the ring-row backup and the window insert.
+
+That is 160 fewer graph nodes per drafted round (1,877 in the profile) and 80 fewer per ordinary round (1,508).
+Results are bit-identical to the former kernels, which a GPU test checks on adverse inputs (FP16 extremes, signed
+zeros, masked NaN rows, positions past the RoPE table up to 1M, strided inputs). Error reporting is unchanged: a
+nonfinite or out-of-range value latches the cache status and traps. Collectives are unchanged.
+
+A Triton version of the H64 window encoder was slower than the native one (6.7-7.5 vs 5.4-6.7 us per layer) and
+was not kept.
+
+Single V100, us per layer in a CUDA graph of 40 layers (`tests/cuda/deepseek_v41/ds41_rotor_fusion_bench.py`):
+
+| Rows | Drafted layer (query, window, ring, output) | Ordinary layer (query, window, output) |
+| ---: | ---: | ---: |
+| 1 | 23.0 -> 14.2 | 15.6 -> 12.2 |
+| 6 | 20.9 -> 14.6 | 15.8 -> 12.6 |
+| 8 | 21.1 -> 14.9 | 16.1 -> 12.9 |
+| 16 | 22.5 -> 17.2 | 17.4 -> 15.1 |
+| 32 | 25.5 -> 21.4 | 20.4 -> 19.3 |
+
+Over 40 layers at 6-32 rows, that is 0.17-0.25 ms less per drafted round and 0.04-0.13 ms per ordinary round, before
+any serving effect is measured. At prompt-sized rows (256 and 2,048) the query chain is 3-6% faster and the output
+chain within 1.5% either way (run-to-run spread).
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
