@@ -155,7 +155,8 @@ Prefill routed experts no longer transcode every routed expert's GGUF rows per f
 (and never for IQ1_M gate|up): the lattice GEMMs decode the GGUF bytes in their load stage, bit-identically. In a
 single-V100 layer microbenchmark summed over the 40 layers, rank-0 routed-expert time fell 32% at 512 rows, 23% at
 1,024 and 15% at 2,048, and 1.8% at 8,192; the expert workspace shrinks from 540 to 360 MiB per GPU at ETP4. Serving
-A/B pending. [Prefill experts without transcode](docs/recipes/deepseek-v41-v100.md#prefill-experts-without-a-per-call-transcode-2026-12-05)
+(ETP4, A B B A): KV pool **+3.1%** (111,860 -> 115,329 pages), agent-turn time to first token 8-10% lower, 8K matrix
+neutral, outputs identical. [Prefill experts without transcode](docs/recipes/deepseek-v41-v100.md#prefill-experts-without-a-per-call-transcode-2026-12-05)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched

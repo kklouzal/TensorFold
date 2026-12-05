@@ -465,7 +465,7 @@ The pool merge then moved from 8 to 16 warps, taking about 30 us more off the so
 Against the 32K class's gathered path at the same positions, the 1M class still costs about 0.04-0.12 ms more per
 8-layer round at 1-16 rows (it was 0.4 ms at 6 rows). Dropping the 32K verify captures (about 190 MiB) would
 therefore cost frames below 32K positions about that much. That trade needs a serving measurement and is not made
-here. The serving A/B (8 ranks, long-context frames) is pending.
+here. Serving results are in the next section.
 
 ## Serving results: attention-layer fusion and rank-local top-k (2026-12-05)
 
@@ -510,7 +510,17 @@ summed over the 40 layers by format pair):
 
 Every layer and size, including the FP32 sequence-parallel combine, matched the previous path bitwise. The
 transcoded path remains as the test oracle (`transcoded=True`, `tests/cuda/test_sm70_ds41_lattice_rows.py` on
-synthetic banks of the real formats). The serving matrix A/B is pending.
+synthetic banks of the real formats).
+
+Serving, 8x V100 ETP4, `2e94d16c` against `d20f2248`, A B B A:
+
+* KV pool 111,860 -> 115,329 pages (+3.1%), from the smaller expert workspace.
+* Long-context greedy single-session agent replays produced identical tokens in every arm. Mean time to first token
+  on incremental turns (about 410-430 new tokens each) fell 0.394 -> 0.361 s at 175K and 0.320 -> 0.289 s at 40K
+  (8-10%). A cold 129K-token prefill went 33.29 -> 33.08 s (0.6%).
+* 12-cell 8K matrix: neutral, because its 8,192-row chunks stay on the old path. Aggregate decode was 1.002
+  (0.999-1.005) and prefill 1.003 (0.999-1.006), with no regressions.
+* ETP2 and ETP1 still use the transcode path.
 
 ## FastRUA fixed-depth screening
 
