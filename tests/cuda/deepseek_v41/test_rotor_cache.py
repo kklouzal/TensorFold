@@ -27,6 +27,11 @@ def _split_rotate(value, valid, *, inverse=False):
     return native.rotate(source, torch.empty_like(source), codec=11, inverse=inverse, trap_on_error=True)
 
 
+def _h64_rotate(owner, values, valid, layer, *, inverse=False):
+    output = torch.empty_like(values, memory_format=torch.contiguous_format)
+    return native.rotate_h64(values, valid, output, inverse=inverse, status=owner.status, layer=layer)
+
+
 def _split_short_window_rope(value, positions, table, weight, eps):
     from tensorfold.families.deepseek_v4.cuda.kernels.norm import _short_rms
     from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope
@@ -135,8 +140,8 @@ def test_rotorquant_row_adapter_keeps_masked_codec_and_basis_replay(dtype):
     def forward():
         live = live_rows(step, scratch)
         packed = cache.pack(value, live, 7)
-        turned = cache.rotate(queries, live, 7)
-        return packed, turned, cache.rotate(turned, live, 7, inverse=True)
+        turned = _h64_rotate(cache, queries, live, 7)
+        return packed, turned, _h64_rotate(cache, turned, live, 7, inverse=True)
 
     forward()
     graph = torch.cuda.CUDAGraph()
@@ -169,14 +174,14 @@ def test_h64_masked_rotation_strided_validity_and_disjoint_output():
     values[2, 0, 3] = 1.0
     valid = torch.tensor([True, False, False, True, True, False], device="cuda")[::2]
     for inverse in (False, True):
-        actual = owner.rotate(values, valid, 0, inverse=inverse)
+        actual = _h64_rotate(owner, values, valid, 0, inverse=inverse)
         expected = _split_rotate(values, valid, inverse=inverse)
         assert torch.equal(actual.view(torch.int16), expected.view(torch.int16))
     assert owner.status.tolist() == [0, -2]
     with pytest.raises(RuntimeError, match="disjoint"):
         native.rotate_h64(values, valid, values, status=owner.status, layer=0)
     with pytest.raises(RuntimeError, match="validity must match"):
-        owner.rotate(values, valid[:1], 0)
+        _h64_rotate(owner, values, valid[:1], 0)
 
 
 def _masked_rotation_fault(fault):
@@ -197,11 +202,11 @@ def _masked_rotation_fault(fault):
     else:
         values[1, 0, 7] = float("nan")
 
-    owner.rotate(values, valid, 6, inverse=inverse)
+    _h64_rotate(owner, values, valid, 6, inverse=inverse)
     torch.cuda.synchronize()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        rotated = owner.rotate(values, valid, 6, inverse=inverse)
+        rotated = _h64_rotate(owner, values, valid, 6, inverse=inverse)
     graph.replay()
     expected = _split_rotate(values, valid, inverse=inverse)
     assert torch.equal(rotated.view(torch.int16), expected.view(torch.int16))

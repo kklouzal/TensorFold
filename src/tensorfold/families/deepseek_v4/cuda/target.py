@@ -271,11 +271,16 @@ class Target:
         positions = step.positions
         q_low, kv_low = ly.qa_kv(x)
         qr = self._norm(q_low, ly.q_norm)
-        query = qr_ops.apply_rope(self._linear(qr, ly.wq_b).view(tokens, -1, 512), positions, table)
+        query = self._linear(qr, ly.wq_b).view(tokens, -1, 512)
         pool = self.pool
         ring = pool.rings[ly.index]
         rotor = self.rotor_cache
         cold = shared.get("rotor_cold_legacy")
+        # H64 (not cold): the query's RoPE + basis and the output's basis + RoPE + QDQ run as one launch each
+        # (RotorCache.rope_rotate / unrotate_rope_qdq: the separate kernels' bits).
+        fused_rotor = rotor is not None and cold is None
+        if not fused_rotor:
+            query = qr_ops.apply_rope(query, positions, table)
         valid = step.valid
         # A one-row request reads the current value from window; the prior
         # RING-1 positions never alias the ring row being written here.
@@ -284,11 +289,12 @@ class Target:
         h64_ring = None
         if rotor is not None:
             valid = shared["rotor_valid"]
-            if cold is None:
-                query = rotor.rotate(query, valid, ly.index)
+            if fused_rotor:
+                query = rotor.rope_rotate(query, positions, table, valid, ly.index)
                 if ordinary_decode and step.pack_window_ring:
                     h64_ring = (ring, positions, step.req_slot)
-            if cold is None and ordinary_decode and 1 <= tokens <= 64:
+            # Up to 64 rows (decode and verify frames), RMS + RoPE is one launch with _short_rms's bits.
+            if fused_rotor and 1 <= tokens <= 64:
                 physical_window = decode_window_rope(kv_low, positions, table, ly.kv_norm, self.g.eps)
             else:
                 normalized_window = self._norm(kv_low, ly.kv_norm)
@@ -365,12 +371,14 @@ class Target:
             torch._assert_async(torch.isfinite(output).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention output")
         if decode_ring is None and h64_ring is None:
             if step.spec is not None:
-                step.spec.backup_ring(ly.index, step)
-            pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
-        if rotor is not None and cold is None:
-            output = rotor.rotate(output, valid, ly.index, inverse=True)
+                step.spec.backup_insert_ring(ly.index, step, window, valid)
+            else:
+                pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
-        output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
+        if fused_rotor:
+            output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index)
+        else:
+            output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
         partial = self._linear(projected, ly.wo_b)
         if shard is not None:

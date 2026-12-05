@@ -55,9 +55,11 @@ def _target(slots, layers, rotorquant):
     return SimpleNamespace(hash_state=hs, c2=c2, pool=pool, rotor=rotor)
 
 
-def _forward(target, step, values, scores, spec=None):
-    """Use the production Engram, C2, H64 encoder and window insertion kernels."""
+def _forward(target, step, values, scores, spec=None, window_norm=None):
+    """Use the production Engram, C2, H64 encoder and window insertion kernels (``window_norm``: the window rows'
+    RMS weight, as short attention frames normalize them)."""
     from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
+    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
 
     hs = target.hash_state
     hs(step.ids, step.positions, step.valid, step.token_req, step.qsl, step.req_slot)
@@ -75,10 +77,13 @@ def _forward(target, step, values, scores, spec=None):
     amplitude = 0.25 + step.positions.float()[:, None] / 64
     for layer, ring in enumerate(target.pool.rings):
         raw = ((amplitude + layer / 8) * column[None, :]).half()
+        if window_norm is not None:
+            raw = rms_norm(raw, window_norm, 1e-6)
         window = target.rotor.pack(raw, step.valid, layer) if target.rotor is not None else raw
         if spec is not None:
-            spec.backup_ring(layer, step)
-        mu_packed.insert_ring(ring, window, step.positions, step.valid, step.token_req, step.qsl, step.req_slot)
+            spec.backup_insert_ring(layer, step, window, step.valid)
+        else:
+            mu_packed.insert_ring(ring, window, step.positions, step.valid, step.token_req, step.qsl, step.req_slot)
 
 
 def _committed(target):
@@ -207,6 +212,8 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     values = torch.randn(len(step.ids), 512, generator=generator).to(DEVICE)
     rope = torch.zeros(135, 64, device=DEVICE, dtype=torch.float32)
     rope[:, :32] = 1  # Identity RoPE keeps the independent short-forward window operands.
+    # Frames of up to 64 rows normalize the window in the RoPE launch (decode_window_rope, _short_rms's bits).
+    window_norm = torch.ones(512, device=DEVICE)
     column = torch.arange(512, device=DEVICE) / 512 - 0.5
     amplitude = 0.25 + step.positions.float()[:, None] / 64
     comp = SimpleNamespace(index=3, ratio=2, comp_wkv=None, comp_wgate=lambda x: x * 0.5)
@@ -219,7 +226,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
         for index in range(layers):
             raw = ((amplitude + index / 8) * column[None, :]).half()
             raw[-4:] = float("nan")  # A masked scratch row cannot trip the H64 codec.
-            layer = SimpleNamespace(index=index, ratio=0, qa_kv=lambda x: (x, x), q_norm=None, kv_norm=None,
+            layer = SimpleNamespace(index=index, ratio=0, qa_kv=lambda x: (x, x), q_norm=None, kv_norm=window_norm,
                                     wq_b=None, wo_a=None, wo_b=None, sink=None)
             target.attention(layer, raw, batch, rope, state["shared"])
 
@@ -245,7 +252,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     counts = torch.tensor([2, 0, -1], dtype=torch.int64, device=DEVICE)
     step.spec.commit(step.req_slot[:3], counts)
     short = _step([(0, 127, 2)], slots)
-    _forward(reference, short, values[:2], values[:2] * 0.5)
+    _forward(reference, short, values[:2], values[:2] * 0.5, window_norm=window_norm)
     _assert_exact(_committed(target), _committed(reference))
     assert int(target.hash_state.err) == int(target.c2[3].err) == 0
     assert target.rotor_cache.status.tolist() == [0, -2]

@@ -385,6 +385,104 @@ In serving at ETP4, in A B B A order against `732f42de`:
 * Aggregate decode 1.011 (1.006-1.017), with no cell regressions and prefill 1.002.
 * Server time per round: C1/C2/C4 1.3-2.0% faster, C12/C16 0.6-1.1% faster, C8 within noise.
 
+## Fewer launches per attention layer (2026-12-05)
+
+A node-level profile of a drafted 6-row round (rank 0) showed four small launches per attention layer around the
+RotorQuant H64 basis and the verify window ring. Each chain now runs as one launch:
+
+* The query's RoPE and its rotation into the H64 basis.
+* The attention output's inverse rotation, inverse RoPE and FP8 QDQ.
+* In verify frames, the window's RMS and RoPE, as ordinary decode already did for up to 64 rows.
+* In verify frames, the ring-row backup and the window insert.
+
+That is 160 fewer graph nodes per drafted round (1,877 in the profile) and 80 fewer per ordinary round (1,508).
+Results are bit-identical to the former kernels, which a GPU test checks on adverse inputs (FP16 extremes, signed
+zeros, masked NaN rows, positions past the RoPE table up to 1M, strided inputs). Error reporting is unchanged: a
+nonfinite or out-of-range value latches the cache status and traps. Collectives are unchanged.
+
+A Triton version of the H64 window encoder was slower than the native one (6.7-7.5 vs 5.4-6.7 us per layer) and
+was not kept.
+
+Single V100, us per layer in a CUDA graph of 40 layers (`tests/cuda/deepseek_v41/ds41_rotor_fusion_bench.py`):
+
+| Rows | Drafted layer (query, window, ring, output) | Ordinary layer (query, window, output) |
+| ---: | ---: | ---: |
+| 1 | 23.0 -> 14.2 | 15.6 -> 12.2 |
+| 6 | 20.9 -> 14.6 | 15.8 -> 12.6 |
+| 8 | 21.1 -> 14.9 | 16.1 -> 12.9 |
+| 16 | 22.5 -> 17.2 | 17.4 -> 15.1 |
+| 32 | 25.5 -> 21.4 | 20.4 -> 19.3 |
+
+Over 40 layers at 6-32 rows, that is 0.17-0.25 ms less per drafted round and 0.04-0.13 ms per ordinary round, before
+any serving effect is measured. At prompt-sized rows (256 and 2,048) the query chain is 3-6% faster and the output
+chain within 1.5% either way (run-to-run spread).
+## Rank-local index top-k (2026-12-05)
+
+Each rank scores every row's key blocks b with b % 8 equal to its rank. Before this change the ranks all-gathered
+the whole FP16 score rows and each picked the top 512 itself. At the 1M class that gather is 128 KiB (ratio-2 layers)
+or 256 KiB (the ratio-1 pool source) per row and rank. Four such NCCL gathers took about 102 us each in a C1 frame.
+
+The selection is the top 512 under (score descending, position ascending). That is a strict total order, so the
+result lies in the union of every rank's own top 512. From `index_shard.RANK_LOCAL_MIN` (65,536 positions per row,
+so only the context class) each rank now:
+
+* ranks its own shard (`index_topk_rows(..., local=)`);
+* for the pool source, also takes its own block maxima and top 2,048 blocks (`mu_reindex.local_block_scores`).
+
+One int32 all-gather then moves at most 512 candidates per row and rank, plus 2,048 for the pool source: 2 KiB
+instead of 128 KiB, and 12 KiB instead of 256 KiB. Each candidate packs its orderable score and shard index.
+Every rank merges the candidates (`index_topk.merge_topk`):
+
+* two byte passes find the threshold score;
+* per-key-block counts of candidates above and at the threshold give each one its output slot, with the dense
+  kernel's tie rule (`ge + min(ee, want)`).
+
+Pool consumers already gathered a fixed 16,384 slots and are unchanged. The 8K and 32K classes keep the gathered
+rows: their gather is only 4-8 KiB per row and rank, and the dense top-k is faster there.
+
+Selections, their order and the published pool are bit-identical to the gathered path, which is kept as the test
+oracle (`test_ds41_rank_local_topk.py`). The GPU tests cover:
+
+* ties across rank boundaries, all-equal rows, +-0, +-inf, NaN of both signs and subnormals;
+* rows of 0..K+1 and width-edge lengths, invalid rows and padding rows;
+* 8K, 32K and 1M classes at ratios 1, 2 and 4, with 1-32 rows;
+* all 8 ranks with recorded collectives: the same calls, order, shapes and dtypes on every rank;
+* CUDA-graph replays.
+
+Single-V100 bench, per rank (`ds41_rank_local_topk_bench.py`, `gpu3`). Selection kernels for 3 full layers plus the
+source, in us; all-gathers estimated from bytes, since one GPU cannot run them:
+
+| 1M class | 1 row | 6 rows | 16 rows | 32 rows |
+|---|---|---|---|---|
+| 8K positions, kernels | 107 -> 145 | 142 -> 161 | 173 -> 147 | 275 -> 159 |
+| 175K positions, kernels | 257 -> 311 | 328 -> 318 | 582 -> 354 | 968 -> 468 |
+| 640K positions, kernels | 386 -> 403 | 699 -> 426 | 1,597 -> 529 | 2,991 -> 723 |
+| estimated gathers (any position) | 165 -> 20 | 408 -> 42 | 802 -> 82 | 1,431 -> 125 |
+
+The pool merge then moved from 8 to 16 warps, taking about 30 us more off the source layer above 16K pool blocks
+(measured in the same bench's launch sweep, with identical output).
+
+Against the 32K class's gathered path at the same positions, the 1M class still costs about 0.04-0.12 ms more per
+8-layer round at 1-16 rows (it was 0.4 ms at 6 rows). Dropping the 32K verify captures (about 190 MiB) would
+therefore cost frames below 32K positions about that much. That trade needs a serving measurement and is not made
+here. The serving A/B (8 ranks, long-context frames) is pending.
+
+## Serving results: attention-layer fusion and rank-local top-k (2026-12-05)
+
+Both changes are bit-exact. They were measured together against `f7d41e81` (8x V100, ETP4).
+
+**12-cell 8K matrix, A B B A.** Rank-local selection is inactive here, since these rows stay in the 32K class.
+
+* Aggregate decode 1.005 (0.998-1.013), with no regressions; sampled C2 gained.
+* Prefill 0.998.
+* Server time per round: C1 1.8-2.1% faster, C2 0.7-1.1%, C8 1.0-1.1%. Other cells were within 0.2%.
+
+**Long-context greedy single-session agent replays, A B B A,** run on the rank-local build alone. Every arm produced
+identical tokens.
+
+* 175K: 24.21 -> 23.91 ms per round (+1.2%).
+* 40K: 24.22 -> 23.98 ms per round (+1.0%).
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
