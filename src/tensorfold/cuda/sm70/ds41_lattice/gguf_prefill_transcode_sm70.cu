@@ -157,3 +157,86 @@ void gguf_prefill_transcode_down_fragments_sm70(torch::Tensor dst_w, torch::Tens
   transcode<true>(dst_w, dst_s, w_stride, s_stride, src0, src1, experts, count, ctas,
                   source_type, n_out, k, k_offset, error);
 }
+
+// TensorFold: the exact transcode's FP16 overflow check (GroupExact's error flag) over every group of whole GGUF
+// expert rows [E, rows, k / 256 * block], without writing banks: the GGUF-row GEMMs (gguf_rows.cuh) decode the same
+// fields in their main loop, so their weights are validated once (at load) instead of per call.
+namespace {
+template <int Type>
+__global__ void __launch_bounds__(kThreads)
+    check_rows_kernel(const uint8_t* __restrict__ src, int64_t rows, int64_t row_bytes, int groups, int* error) {
+  using F = Format<Type>;
+  const int64_t items = rows * groups;
+  for (int64_t item = int64_t(blockIdx.x) * kThreads + threadIdx.x; item < items;
+       item += int64_t(gridDim.x) * kThreads) {
+    const int64_t row = item / groups;
+    const int g = int(item % groups);
+    PacketOf<Type> packets[F::kGroup / 8];
+    GroupExact<Type>::decode(src + row * row_bytes, g * F::kGroup, packets, error);
+  }
+}
+
+// The same over compact ETP4 down fragments [E, 5120, row bytes] of a `left` input cut (GroupExact decode_fragment).
+template <int Type>
+__global__ void __launch_bounds__(kThreads)
+    check_fragments_kernel(const uint8_t* __restrict__ src, int64_t rows, int64_t row_bytes, int left, int* error) {
+  using F = Format<Type>;
+  constexpr int groups = 576 / F::kGroup;
+  const int64_t items = rows * groups;
+  for (int64_t item = int64_t(blockIdx.x) * kThreads + threadIdx.x; item < items;
+       item += int64_t(gridDim.x) * kThreads) {
+    const int64_t row = item / groups;
+    const int g = int(item % groups);
+    PacketOf<Type> packets[F::kGroup / 8];
+    GroupExact<Type>::decode_fragment(src + row * row_bytes, g * F::kGroup, left, packets, error);
+  }
+}
+}  // namespace
+
+void gguf_check_fragments_sm70(torch::Tensor src, int64_t source_type, int64_t left, torch::Tensor error) {
+  TORCH_CHECK(src.is_cuda() && error.is_cuda() && src.device() == error.device() && src.is_contiguous() &&
+                  src.scalar_type() == at::kByte && src.dim() == 3 && src.size(1) == 5120 &&
+                  error.scalar_type() == at::kInt && error.numel() == 1 && left >= 0 && left < 256 && left % 64 == 0,
+              "check fragments: contiguous uint8 [E, 5120, bytes], an ETP4 cut and an int32 error word");
+  const int64_t rows = src.size(0) * src.size(1), row_bytes = src.size(2);
+  const at::cuda::CUDAGuard guard(src.device());
+  auto run = [&](auto kernel, int group, bool accepts) {
+    TORCH_CHECK(accepts, "check fragments: invalid row width ", row_bytes, " for type ", source_type);
+    if (!rows) return;
+    const int64_t grid = std::min<int64_t>((rows * (576 / group) + kThreads - 1) / kThreads, 4096);
+    kernel<<<int(grid), kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(src.data_ptr<uint8_t>(), rows, row_bytes,
+                                                                       int(left), error.data_ptr<int32_t>());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+  };
+  using tensorfold::ds41_down_fragments::Layout;
+  switch (source_type) {
+    case 16: return run(check_fragments_kernel<16>, 32, Layout<16>::accepts_stride(int(row_bytes)));
+    case 17: return run(check_fragments_kernel<17>, 16, Layout<17>::accepts_stride(int(row_bytes)));
+    case 29: return run(check_fragments_kernel<29>, 16, Layout<29>::accepts_stride(int(row_bytes)));
+  }
+  TORCH_CHECK(false, "check fragments: no exact encoding for GGUF type ", source_type);
+}
+
+void gguf_check_rows_sm70(torch::Tensor src, int64_t source_type, torch::Tensor error) {
+  TORCH_CHECK(src.is_cuda() && error.is_cuda() && src.device() == error.device() && src.is_contiguous() &&
+                  src.scalar_type() == at::kByte && src.dim() == 3 && error.scalar_type() == at::kInt &&
+                  error.numel() == 1,
+              "check rows: contiguous uint8 [E, rows, bytes] and an int32 error word on one CUDA device");
+  const int64_t rows = src.size(0) * src.size(1), row_bytes = src.size(2);
+  const at::cuda::CUDAGuard guard(src.device());
+  auto run = [&](auto kernel, int block, int group) {
+    TORCH_CHECK(row_bytes % block == 0, "check rows: row bytes ", row_bytes, " are not whole blocks");
+    const int64_t groups = row_bytes / block * (256 / group);
+    if (!rows) return;
+    const int64_t grid = std::min<int64_t>((rows * groups + kThreads - 1) / kThreads, 4096);
+    kernel<<<int(grid), kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(src.data_ptr<uint8_t>(), rows, row_bytes,
+                                                                       int(groups), error.data_ptr<int32_t>());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+  };
+  switch (source_type) {
+    case 16: return run(check_rows_kernel<16>, 66, 32);
+    case 17: return run(check_rows_kernel<17>, 74, 16);
+    case 29: return run(check_rows_kernel<29>, 56, 16);
+  }
+  TORCH_CHECK(false, "check rows: no exact encoding for GGUF type ", source_type);
+}

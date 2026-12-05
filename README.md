@@ -151,6 +151,12 @@ waits at most about 160 ms per prompt-layer group (was 175 ms).
 [Drafting through C8](docs/recipes/deepseek-v41-v100.md#drafting-through-c8-and-decode-overlap-2026-12-05)
 Decode index kernels now keep more SMs busy, with bit-identical selections: aggregate decode rose a further **1.1%** at ETP4, with no cell regressions. [Index pipeline](docs/recipes/deepseek-v41-v100.md#index-pipeline-occupancy-2026-12-05)
 Fewer launches per attention layer and a rank-local index top-k (both bit-exact) made decode rounds 1-2% faster at C1, C2 and C8, and 1.0-1.2% faster on long-context agent sessions (40K-175K). [Results](docs/recipes/deepseek-v41-v100.md#serving-results-attention-layer-fusion-and-rank-local-top-k-2026-12-05)
+Prefill routed experts no longer transcode every routed expert's GGUF rows per forward for chunks up to 2,112 rows
+(and never for IQ1_M gate|up): the lattice GEMMs decode the GGUF bytes in their load stage, bit-identically. In a
+single-V100 layer microbenchmark summed over the 40 layers, rank-0 routed-expert time fell 32% at 512 rows, 23% at
+1,024 and 15% at 2,048, and 1.8% at 8,192; the expert workspace shrinks from 540 to 360 MiB per GPU at ETP4. Serving
+(ETP4, A B B A): KV pool **+3.1%** (111,860 -> 115,329 pages), agent-turn time to first token 8-10% lower, 8K matrix
+neutral, outputs identical. [Prefill experts without transcode](docs/recipes/deepseek-v41-v100.md#prefill-experts-without-a-per-call-transcode-2026-12-05)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
