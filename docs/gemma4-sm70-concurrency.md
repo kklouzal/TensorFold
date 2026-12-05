@@ -23,7 +23,7 @@ Each scheduler round is pipelined:
    ride inside the prompt pass: a decoding stream waits for one group plus its round instead of the whole chunk
    (decode stall during prefill). Groups are cut at layer boundaries by the per-layer cost the previous chunk
    measured (CUDA events, read only once complete) so that a group plus the recent decode round (its own GPU
-   time) is at most about 120 ms (`Decoder.GAP_MS`, 175 ms until 2026-12-05; groups are added until none exceeds it, since a long-context
+   time) is at most about 160 ms (`Decoder.GAP_MS`, 175 ms until 2026-12-05; groups are added until none exceeds it, since a long-context
    full-attention layer is large). Measured with 7 decoding streams: gap p99 180 ms for 30K and 64K prompts
    (budget 200; before: 371 ms at 30K). The chunk's kernels, rows and boundaries do not change, so its arithmetic is bitwise the
    same for any grouping (the prompt's residual stream and drafter taps live in prompt-only scratch between
