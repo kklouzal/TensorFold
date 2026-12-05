@@ -133,7 +133,7 @@ of up to 200,000 reply tokens fit the KV budget at the full 262,144-token contex
 fixed 1,024-row chunks (`--prefill-rows N`, a multiple of 256 up to 4,096, changes the chunk), round-robin
 across waiting prompts, with one batched decode round (all decoding streams, padded to a graph bucket) between
 chunks. While any stream decodes, a chunk runs in layer groups with a decode round between groups, so a
-decoding stream waits for one group (target 175 ms with its round) instead of the whole chunk; the prompt's
+decoding stream waits for one group (target 120 ms with its round; 175 ms until 2026-12-05) instead of the whole chunk; the prompt's
 arithmetic is unchanged (2026-11-20, a 30K prompt arriving with 7 decoding streams: decode gap p99 371 -> 180 ms,
 the decoding streams progressed 2x faster, and that prompt's time to first token grew 14%; p99 at most 180 ms up
 to 64K prompts, greedy and sampled). Startup captures a serial, a serial-with-drafter-taps and a

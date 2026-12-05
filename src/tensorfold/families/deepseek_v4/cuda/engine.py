@@ -12,7 +12,7 @@ Serving (``serve=True``, the family's ``cuda_engine``): rank 0 owns the shared C
 ``Decoder`` (the Gemma 4 SM70 Decoder's round structure): one batched decode forward over every decoding stream a
 round, and between rounds the next prompt chunk of a filling stream; while streams decode, a chunk runs in groups
 of units (each layer's attention, then its experts) cut every round from measured costs so a decoding stream waits
-about ``DECODE_GAP_MS`` (175 ms), not a chunk.
+about ``DECODE_GAP_MS`` (120 ms), not a chunk.
 """
 
 from __future__ import annotations

@@ -912,7 +912,7 @@ qualification remain pending.
   exact weight decode with FP32 gate/up, which is bitwise equal to the earlier grouped op. The friend's FP16 lattice
   arithmetic was removed because it had 2.6x the operator error. Prefill also uses fused sparse attention (the
   friend's patch 181 at 8 heads per rank) and dmv13 dense GEMMs with exact FP32 Q5_K restore coefficients.
-- Scheduling: decode runs during prefill in automatic layer groups under the 175 ms policy, with half-layer prompt
+- Scheduling: decode runs during prefill in automatic layer groups under the 120 ms policy (175 ms until 2026-12-05), with half-layer prompt
   units.
 - Sequence-parallel prefill: at 1,024 forward rows and above, ranks exchange global expert IDs and their
   probabilities before translating the routes to their own expert banks. The routing correction in `1d763a3d`
@@ -1062,7 +1062,7 @@ messages and tool results. The model directory's `config.json` names the mmproj 
   assemble FP16 features in input order, each GEMM accumulates its full input dimension in FP32, and the residual,
   norms and RoPE stay FP32. The deployment keeps the mmproj and vision bias files stable during loading. The tower
   is loaded before the KV pool is sized and warmed at startup on the plan's 9,189-patch bound. Each rank computes
-  the image span. While other streams decode, the leader schedules groups of tower blocks under the 175 ms policy.
+  the image span. While other streams decode, the leader schedules groups of tower blocks under the 120 ms policy.
 - Backbone: image rows replace the image token's embedding. They route their experts with the vision bias
   (`exp_probs_b_vl`), and they are dead Engram n-gram members (`valid & ~image`), as upstream does. Text-only
   steps run exactly the text model's kernels.
