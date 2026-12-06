@@ -495,7 +495,7 @@ gate|up and the compact ETP4 fragments for down. They write exactly the shared-m
 the canonical bank would have supplied, so outputs are bit-identical. The in-GEMM decode repeats for every 16/32-row
 M tile, so the per-tile transcode stays faster above about 2,048 rows. `DIRECT_ROUTES` uses the direct GEMM up to
 12,672 routes (2,112 rows) for each projection and type, and always for IQ1_M gate|up, which is faster at every
-measured size. ETP2/ETP1 keep the transcoded path (not measured). One canonical bank now serves both projections,
+measured size. One canonical bank now serves both projections,
 so the ETP4 workspace drops from 540 to 360 MiB per GPU. The banks the GEMMs decode directly are checked once at
 load for FP16 overflow, the transcode's per-call check.
 
@@ -511,6 +511,27 @@ summed over the 40 layers by format pair):
 Every layer and size, including the FP32 sequence-parallel combine, matched the previous path bitwise. The
 transcoded path remains as the test oracle (`transcoded=True`, `tests/cuda/test_sm70_ds41_lattice_rows.py` on
 synthetic banks of the real formats). The serving matrix A/B is pending.
+
+ETP2 and ETP1 ranks (and ETP4 without compact fragments) keep the whole GGUF blocks that cover their down input
+columns, starting 0, 64, 128 or 192 values into a block. Their down GEMM now reads those rows directly as well,
+starting mid-block where the cut does, and writes the same canonical tiles, so it is also bit-identical. Gate|up
+behaves as at ETP4: IQ1_M is faster at every size and IQ2 up to about 2,048 rows. The direct down rows win longer
+than the fragments: up to 4,096 rows for IQ2_XXS and IQ1_M and 3,072 for IQ2_XS. At 6,144 rows IQ1_M is about 1%
+slower. The limits are the same for every cut. Bitwise equality was checked at every cut, all three down formats and
+128 to 8,192 rows on real rank banks. Layer microbenchmark (one V100, 185 W, real rank banks of layers 20/22/23/24,
+uniform routing, full layer, means of six rotated mirrored rounds, weighted by the 40 layers' format pairs; pairs
+without a measured layer take the closest one):
+
+| Prompt rows | 128 | 512 | 1,024 | 2,048 | 3,072 | 4,096 | 8,192 |
+|---|---|---|---|---|---|---|---|
+| ETP2, before, ms | 148.4 | 181.6 | 209.2 | 270.0 | 343.5 | 404.6 | 675.5 |
+| ETP2, after, ms | 94.9 | 119.9 | 154.2 | 223.1 | 310.5 | 378.3 | 664.1 |
+| ETP1, before, ms | 151.7 | 181.0 | 207.7 | 272.0 | 343.9 | 410.4 | 682.7 |
+| ETP1, after, ms | 97.5 | 119.5 | 150.9 | 226.9 | 311.4 | 384.0 | 670.2 |
+
+At 8,192 rows the remaining gain is IQ1_M gate|up; the IQ2 layers run the same kernels as before there.
+
+The serving A/B at ETP2/ETP1 is pending.
 
 ## FastRUA fixed-depth screening
 
