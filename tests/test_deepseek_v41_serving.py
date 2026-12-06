@@ -105,6 +105,18 @@ def test_the_server_renders_v41_prompts_with_deepseeks_encoder(model_dir):
     assert prompt_text(app_for(model_dir), {"messages": chat}) == head + tail + "</think>"   # --no-thinking
 
 
+def test_construction_warms_the_literal_codec_and_capabilities_before_any_request(model_dir, monkeypatch):
+    from tensorfold.server import prompt_literals
+
+    app = app_for(model_dir)
+    assert "_tokenizer_capabilities" in app.__dict__
+    (owner, encoder), = app.template.literals._encoders
+    assert owner is prompt_literals.native_tokenizer(app.tok)
+    monkeypatch.setattr(prompt_literals, "LiteralEncoder", None)   # a first-request build would now fail
+    prompt_text(app, {"messages": [{"role": "user", "content": "Hi"}]})
+    assert app.template.literals._encoders == [(owner, encoder)]
+
+
 def test_native_segment_cache_preserves_tokens_and_request_origin(model_dir):
     from copy import deepcopy
     from importlib.metadata import version

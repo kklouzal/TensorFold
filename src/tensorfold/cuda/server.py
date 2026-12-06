@@ -651,6 +651,17 @@ class App:
             from tensorfold.cuda.profile_app import AppProfiles
 
             self._profiles = AppProfiles(self, profiles)
+        self._warm()
+
+    def _warm(self):
+        """Startup work the first request would otherwise pay: the reserved-token codec (~1.75 s for DeepSeek-V4.1,
+        mostly GIL-held) and the capabilities probe ``/tokenize`` reports."""
+        from tensorfold.server.prompt_literals import PromptLiterals
+
+        literals = getattr(self.template, "literals", None)
+        if isinstance(literals, PromptLiterals):
+            literals.warm(self.tok)
+        self._tokenizer_capabilities  # noqa: B018 (cached_property)
 
     def _fatal_http_payload(self, primary):
         """Irrecoverable native encoder allocation failure retires the cohort."""
