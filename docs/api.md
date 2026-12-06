@@ -760,7 +760,7 @@ On CUDA, `kv`, `lanes.memory_wait`, `memory_waits` and `memory_stops` come from 
 concurrent engine (`--parallel N`) and DeepSeek-V4.1, whose `lanes.memory_wait` counts queued requests blocked on KV
 memory. DeepSeek-V4.1 replies also carry `usage.kv` (`context_tokens` of this conversation, `pool_tokens`,
 `reserved_tokens`, `available_tokens`, `max_request_tokens`) so a client can compact each lane against the shared pool. Gemma publishes its byte-budget prefix archive accounting; other serial
-engines may leave `prefix_cache` null. Where a host prefix tier is on (Flash Next, Gemma 4 and DeepSeek-V4.1 TP8), `prefix_cache.host` reports `capacity_bytes_per_rank` (DeepSeek: lowered to what is pinned after a refused pin), `used_bytes_per_rank`, its entry counts and counters; DeepSeek-V4.1 pins on demand and adds `pinned_bytes_per_rank` (0 up to the capacity; Prometheus `prefix_host_pinned_bytes`), `grows` and `grow_refused` (`prefix_host_grows_total`, `prefix_host_grow_refused_total`). Requests are counted when they finish, those whose client left (abort) or that failed
+engines may leave `prefix_cache` null. Where a host prefix tier is on (Flash Next, Gemma 4 and DeepSeek-V4.1 TP8), `prefix_cache.host` reports `capacity_bytes_per_rank` (DeepSeek: lowered to what is pinned after a refused pin), `used_bytes_per_rank`, its entry counts and counters; DeepSeek-V4.1 pins its whole capacity at startup in power-of-two chunks and adds `pinned_bytes_per_rank` (equal to the capacity; Prometheus `prefix_host_pinned_bytes`). Requests are counted when they finish, those whose client left (abort) or that failed
 included.
 
 Detailed archive fields such as pins, pending batches, eviction history and host

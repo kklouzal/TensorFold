@@ -557,8 +557,8 @@ class DS41Engine:
                       f"sha256 {'matches' if digest == V.BIAS_VL_SHA256 else 'DIFFERS from'} upstream's", flush=True)
         with clock.phase("barrier"):
             self._barrier()
-        # The host tier's capacity (Gemma 4 SM70 sizing, on by default); its arena pins chunks on demand at runtime
-        # (prefix.HostArena), so startup pins nothing unless a persisted KV image is restored.
+        # The host tier's capacity (Gemma 4 SM70 sizing, on by default); a serving engine pins all of it at startup,
+        # after the KV pool and any persisted image's restore (the host-pin phase below).
         slab = HostSlab(self.comm, tp, prefix_host_bytes,
                         required_per_rank=2 << 30 if experiment else None)
         # The lattice prefill experts' persistent canonical-bank workspace exists before the KV pool is
@@ -695,13 +695,28 @@ class DS41Engine:
             self._kv_persist = self.prefix.persist = Persist(kv_persist_dir, self._kv_identity(), rank, tp, limit)
             with clock.phase("kv-restore"):
                 self.kv_restored = restore(self._kv_persist, self.prefix, self._gather_ints)
+        refused = False
+        if serve and self.host_slab is not None:
+            # The rest of the arena, every rank alike, before any graph capture: pinning lazily while serving (inline
+            # on the scheduler thread, every rank at once) froze all serving for 2.5-44 s on one 1 GiB/rank chunk
+            # on 8x V100. A refused pin lowers every rank's capacity to what is pinned (prefix.SlotState.hpin);
+            # the rank-0 tier is built later from host_per_rank.
+            with clock.phase("host-pin") as note:
+                refused = not self.prefix.hpin()
+                self.host_per_rank = self.host_slab.cap
+                note[0] = f"{len(self.host_slab.chunks)} chunks, {self.host_per_rank >> 20} MiB"
         if rank == 0:
-            print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier up to {self.host_per_rank >> 20} MiB/rank, "
-                  f"pinned on demand ({self.host_slab.pinned >> 20 if self.host_slab is not None else 0} MiB now)",
+            pinned = ("off" if self.host_slab is None else "not pinned: not serving" if not serve else
+                      f"{len(self.host_slab.chunks)} chunks pinned at startup")
+            print(f"[tensorfold] DeepSeek-V4.1 SM70: host prefix tier {self.host_per_rank >> 20} MiB/rank ({pinned})",
                   flush=True)
+            if refused:
+                print(f"[tensorfold] DeepSeek-V4.1 SM70: WARNING: pinning a host prefix chunk failed on a rank; the "
+                      f"host prefix tier is {self.host_per_rank >> 20} MiB/rank of the "
+                      f"{slab.per_rank >> 20} MiB/rank requested", flush=True)
             if slab.shortfall():
-                print(f"[tensorfold] DeepSeek-V4.1 SM70: WARNING: the host prefix tier is {self.host_per_rank >> 20} "
-                      f"MiB/rank, {slab.shortfall() >> 20} MiB/rank below the requested "
+                print(f"[tensorfold] DeepSeek-V4.1 SM70: WARNING: the host prefix tier's agreed size is "
+                      f"{slab.per_rank >> 20} MiB/rank, {slab.shortfall() >> 20} MiB/rank below the requested "
                       f"{slab.requested_per_rank >> 20} MiB/rank (the smallest rank's share)", flush=True)
         # Decode forwards replay startup CUDA graphs (every rank, same order, no control frames; never lazily).
         # The Engram lookup trace (rank 0) reads ids on the host every forward, so tracing keeps the eager decode;

@@ -1,10 +1,11 @@
 """Trace-replay simulation of the kept-point prefix cache's retention, on CPU (evidence for the value recency factor).
 
 It drives the real DeepSeek-V4.1 rank-0 owner (``families/deepseek_v4/cuda/prefix.PrefixOwner``: qwen4_exp
-``prefixes`` placement/eviction, ``prefix_index`` values, ``prefix_pins`` and the DS41 ``HostTier`` over a lazily
-grown ``HostArena``) through the Decoder's call sequence (``place``, ``keep_before`` per chunk, ``keep_end``,
-``keep_reply``, ``retire_slot``) with a recording engine stand-in: announcements are recorded only (no GPU or slab
-copies), the KV ledger, snapshot sizes and host extent bytes use production's per-rank sizes. Time is simulated
+``prefixes`` placement/eviction, ``prefix_index`` values, ``prefix_pins`` and the DS41 ``HostTier`` over a
+``HostArena`` pinned whole at startup in the serving chunk layout) through the Decoder's call sequence (``place``,
+``keep_before`` per chunk, ``keep_end``, ``keep_reply``, ``retire_slot``) with a recording engine stand-in:
+announcements are recorded only (no GPU or slab copies), the KV ledger, snapshot sizes and host extent bytes use
+production's per-rank sizes. Time is simulated
 (one injected clock for the index and the pins); a request holds its slot for its prefill (computed tokens /
 ``PREFILL_TPS``) and decode (reply tokens / ``DECODE_TPS``) time. Everything is a function of the seed.
 
@@ -103,7 +104,8 @@ HEAD = _Head()
 
 
 class Engine:
-    """The surface PrefixOwner reads; announcements are counted, OP_HGROW grows the arena (every rank agrees)."""
+    """The surface PrefixOwner reads; announcements are counted. The arena is pinned whole first, in the engine's
+    startup chunk layout (``HostArena.next_size``; every rank agrees)."""
 
     def __init__(self, halflife, pin_ttl, host_bytes):
         from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import I_ROW
@@ -115,6 +117,8 @@ class Engine:
         self.layout = SimpleNamespace(regions={0: (1, None, None, None)}, compressed_row_bytes=TOKEN_BYTES - I_ROW)
         self.host_per_rank = host_bytes
         self.host_slab = HostArena(host_bytes, allocate=_Buf) if host_bytes else None
+        while self.host_slab is not None and (size := self.host_slab.next_size()):
+            self.host_slab.grow(size)
         self.kv_restored = None
         self.ops = 0
 
@@ -122,13 +126,7 @@ class Engine:
         return -(-capacity // 64) * self.page_bytes
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
-        from tensorfold.families.deepseek_v4.cuda.prefix import OP_HGROW
-        from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
         self.ops += 1
-        if op == OP_HGROW:
-            self.host_slab.grow(a * BLOCK_BYTES)
-            return True
-        return None
 
 
 def owner(policy, host_bytes, clock):
