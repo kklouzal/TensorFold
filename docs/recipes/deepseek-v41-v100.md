@@ -627,7 +627,7 @@ without a measured layer take the closest one):
 
 At 8,192 rows the remaining gain is IQ1_M gate|up; the IQ2 layers run the same kernels as before there.
 
-The serving A/B at ETP2/ETP1 is pending.
+Serving results: [below](#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06).
 
 ## Prefill router gate and compressor on tensor cores (2026-12-06)
 
@@ -656,7 +656,7 @@ largest absolute error was at most 0.76x the sgemm's. None of the 44,960 rows ch
 | Compressor (both), after | 210 | 517 | 1,562 | 3,059 |
 
 An 8,192-row chunk routes 1,024 shard rows per rank in 40 layers and compresses 8,192 rows in three, so about 24
-ms less per chunk is expected on rank 0. The teacher-forced quality gate and the serving A/B are pending.
+ms less per chunk is expected on rank 0. Quality and serving results: [below](#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06).
 
 ## Prefill glue: grouped RoPE programs and a one-pass expert send (2026-12-06)
 
@@ -675,7 +675,7 @@ expert's rows.
   64 rows, and decode keeps its tuned launches.
 
 About 18 ms (send) and 9 ms (RoPE) less per 8,192-row chunk are expected on rank 0. Profiled at one V100, 185 W.
-The serving A/B is pending.
+Serving results: [below](#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06).
 
 ## Prefill RoPE chains as native kernels, and measured prefill limits (2026-12-06)
 
@@ -725,6 +725,44 @@ The same runs closed three limits that prefill2 had left unmeasured:
   was 0.7-1.4% faster at 4,608 rows, mixed at 5,120 and slower at 5,632. IQ2_XXS stays at 4,096 (mixed at 4,608).
 
 Every output here is bitwise unchanged.
+
+## Serving results: prefill2, native prompt RoPE and growable allocator segments (2026-12-06)
+
+The three sections above ship together (`ab4f79ff`), with one engine change: the caching allocator uses growable
+(expandable) segments from the first device allocation. With fixed segments the loader's small persistent tensors
+pinned split 20 MiB segments, which stranded 51 MB per GPU at the KV sizing sample at ETP4 (94 MB with the prefill2
+load order). Growable segments strand nothing. The DS41 IPC mailboxes use raw `cudaMalloc`, so they are unaffected.
+
+What changes the output: the router gate and the compressor on tensor cores (384 and 257 prompt rows and up). Every
+other change in these sections is bitwise unchanged; a build with only the tensor-core paths turned off produced
+tokens identical to production.
+
+Against production `588d46d2`, 8x V100, 185 W, W8 drafting:
+
+* Teacher-forced quality (16 documents): prefill NLL 1.16456 -> 1.16339 (-0.00117, 95% CI -0.00344 to +0.00086),
+  decode 0.80609 -> 0.80535 (-0.00073, CI -0.00348 to +0.00169), equivalent.
+* Draft acceptance, 96 greedy + 96 seeded sampled distinct 8K C1 prompts, paired: greedy 2.880 -> 2.874 tokens per
+  round (-0.21%, t -0.14), sampled 2.694 -> 2.690 (-0.14%, t -0.17). No effect within about +-1.3%.
+* KV pool: ETP4 118,182 -> 119,339 pages (+1.0%), ETP2 135,183 -> 137,072 (+1.4%), ETP1 146,555 -> 148,637 (+1.4%).
+* 12-cell 8K matrix, B C C B at each ETP (geomean over cells, 95% interval):
+
+| ETP | Aggregate decode | Prefill | Decode ms per round, C1 / C4 / C16 | C1 prefill time |
+|---|---|---|---|---|
+| 4 | 1.009 (1.002-1.015) | 1.058 (1.055-1.061) | -0.9% / -2.1% / -3.1% | -9.0% |
+| 2 | 1.023 (1.017-1.029) | 1.062 (1.057-1.066) | -1.2% / -1.5% / -2.8% | -7.8% |
+| 1 | 1.025 (1.018-1.031) | 1.059 (1.057-1.061) | -0.3% / -1.6% / -2.7% | -7.1% |
+
+  Aggregate decode at C8-C16 rose 2.8-4.2% at ETP4, 3.5-5.3% at ETP2 and 3.0-3.8% at ETP1. Prefill gained at every cell
+  that resolved: 11 of 12 at ETP4 and ETP2, and all 12 at ETP1. The comparison flags C1 decode at ETP4 (greedy
+  0.896, sampled 0.942) and ETP2 (greedy 0.903). That is one prompt per cell, whose tokens differ from the
+  production run's after the first changed logit: its rounds were 0.9-1.9% faster, but it accepted fewer drafts
+  (greedy 2.89 -> 2.59 tokens per round at ETP4, 3.07 -> 2.75 at ETP2). On the same cell at ETP1 the candidate accepted more drafts
+  (2.65 -> 2.67). The paired 192-prompt test above measures acceptance; it found no change.
+* ETP4 C5-C7: aggregate decode 1.031 (1.028-1.033), no regressions.
+* Greedy single-session agent replays: warm decode 146.0 tok/s at 175K and 165.9 at 40K. The tokens differ from
+  production's, so these are not paired.
+
+Adopted. The router gate's lower row bands (above) are not part of it.
 
 ## FastRUA fixed-depth screening
 
