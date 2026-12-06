@@ -629,6 +629,55 @@ At 8,192 rows the remaining gain is IQ1_M gate|up; the IQ2 layers run the same k
 
 The serving A/B at ETP2/ETP1 is pending.
 
+## Prefill router gate and compressor on tensor cores (2026-12-06)
+
+Prompt rows used cuBLAS FP32 GEMMs for the router gate (BF16 [384, 5120], from 65 rows) and the ratio-2
+compressor (two BF16 [512, 5120], from 257 rows), over coefficients widened per call. Every one of these BF16
+matrices is exactly FP16 after one power-of-two scale per matrix: the widest spans 37 binades, and FP16 holds 39 for
+8-bit significands, some values as subnormals. `ds41_gate.fp16_shift` finds and checks that scale once at load.
+With it the tensor cores' FP16 x FP16 products are the exact FP32 products. Their FP32 accumulation is not
+round-to-nearest: V100 aligns the terms of each k4 step to the largest and truncates. One 5,120-long HMMA chain was
+1.6x less accurate than the sgemm against FP64, and 64-value chunks summed in FP32 were still 1.3x worse on real
+hidden rows, whose outlier channels set the alignment. `ds41_gate.tensor_rows` therefore runs 32-value HMMA chunks
+into fresh accumulators and adds each chunk into an FP64 total, rounded once to FP32. The weight conversion is fused
+into the load, so no FP16 copy is kept. The gate takes it from 384 rows (`GATE_TENSOR_ROWS`), the compressor
+above 256.
+
+Real prefill rows (two prompts, README prose and `target.py` code, rank 0 of production): all 40 gates at 370
+and 754 shard rows, and the three compressors at 2,953 and 6,025 rows. Against FP64, the relative L2 error was
+0.33x the sgemm's at the median (at most 0.51x) for the gates and 0.20x (at most 0.51x) for the compressors. The
+largest absolute error was at most 0.76x the sgemm's. None of the 44,960 rows changed its top-6 experts. One V100,
+185 W, us per call:
+
+| Rows | 384 | 1,024 | 4,096 | 8,192 |
+|---|---|---|---|---|
+| Router, before | 249 | 404 | 1,569 | 3,275 |
+| Router, after | 178 | 214 | 623 | 1,283 |
+| Compressor (both), before | 450 | 1,045 | 4,152 | 8,509 |
+| Compressor (both), after | 210 | 517 | 1,562 | 3,059 |
+
+An 8,192-row chunk routes 1,024 shard rows per rank in 40 layers and compresses 8,192 rows in three, so about 24
+ms less per chunk is expected on rank 0. The teacher-forced quality gate and the serving A/B are pending.
+
+## Prefill glue: grouped RoPE programs and a one-pass expert send (2026-12-06)
+
+A fresh ETP4 prefill profile put two kernels near the top of the elementwise glue: the H64 query and output RoPE
+chains (`kernels/rotor_rope.py`, about 88 ms per 8,192-row chunk) and `Target.moe`'s sequence-parallel send
+(about 35 ms). The send was a padded FP32 copy of the routed rows followed by a mixed-type add of the shared
+expert's rows.
+
+* The send is now one `add_halves` pass into the padded FP32 buffer (`Shard.padded_sum`). Both operands are
+  exactly widened and added once, as before, so the bits are unchanged. It took 0.414 ms per layer at 8,192 rows,
+  against 0.881 ms before.
+* From 256 rows, the RoPE chains run programs of several 128-value groups of one row: 8 for the query and 16 for
+  the output, with 8 warps each. Every expression stays per group, so the bits are unchanged, including holes,
+  positions past the table and strided outputs. At 8,192 rows the query took 832 us against 862 us before, and
+  the output 926 us against 1,134 us. Below 256 rows the one-group kernels stay: the grouped form was slower at
+  64 rows, and decode keeps its tuned launches.
+
+About 18 ms (send) and 9 ms (RoPE) less per 8,192-row chunk are expected on rank 0. Profiled at one V100, 185 W.
+The serving A/B is pending.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
