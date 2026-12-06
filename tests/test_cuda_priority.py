@@ -1,4 +1,4 @@
-"""priority "background" on CUDA, as on the Mac: a background request comes after the others, one decoding gives its
+"""priority "background" on CUDA: a background request comes after the others, one decoding gives its
 lane (or the one-at-a-time engine) to a foreground request that waits and decodes on later from its reply with the
 same tokens, and a foreground prompt prefills before a background one."""
 

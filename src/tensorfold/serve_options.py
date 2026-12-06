@@ -1,4 +1,4 @@
-"""Serve options a backend or family has no path for, refused before any weight is downloaded."""
+"""Validate serving options before downloading weights or allocating model resources."""
 
 from __future__ import annotations
 
@@ -26,8 +26,7 @@ def check_numbers(args: argparse.Namespace) -> None:
     """Validate CLI floats before downloads or accelerator/resource acquisition.
 
     A finite temperature at or below 0 stays greedy; top-p, like min-p, must lie in [0, 1], the range every request
-    and both servers' samplers require (a default outside it would fail each request that inherits it);
-    memory budgets and decode-share have nonnegative units, SSD pools positive.
+    and sampler require. Decode share is nonnegative.
     Integer clamping/default policies remain with their existing owners.
     """
 
@@ -38,7 +37,7 @@ def check_numbers(args: argparse.Namespace) -> None:
     if eos is not None and (not eos or any(type(token) is not int or token < 0 for token in eos)):
         raise ValueError("--eos-token-id must be a nonnegative integer (repeat for multiple IDs)")
 
-    for name in ("max_http_connections", "max_pending_requests", "max_pending_requests_per_principal", "max_engine_calls",
+    for name in ("max_http_connections", "max_pending_requests", "max_pending_requests_per_principal",
                  "max_waiting_input_bytes", "max_waiting_input_bytes_per_principal", "output_queue_tokens"):
         optional_limit(getattr(args, name, None), "--" + name.replace("_", "-"))
     if (getattr(args, "max_pending_requests_per_principal", None) is not None
@@ -49,13 +48,12 @@ def check_numbers(args: argparse.Namespace) -> None:
         try:
             int(parallel)
         except ValueError:
-            # refused before any download; the serve paths parse the same value
+            # refused before any download; the serve command parses the same value
             raise ValueError(f"--parallel takes a number or auto, not {parallel!r}") from None
     timeout = getattr(args, "queue_timeout_s", None)
     if timeout is not None and (type(timeout) not in (int, float) or not 0 < timeout <= threading.TIMEOUT_MAX):
         raise ValueError("--queue-timeout-s must be positive, finite and within the runtime wait range")
-    budgets = ("prompt_cache_gib", "spill_gib", "pass_cache_gib", "mlx_cache_gib", "ssd_experts")
-    for name in (*budgets, "temperature", "top_p", "min_p", *PENALTY_FIELDS, "decode_share", "mtp_confidence",
+    for name in ("temperature", "top_p", "min_p", *PENALTY_FIELDS, "decode_share", "mtp_confidence",
                  "yarn_factor"):
         value = getattr(args, name, None)
         if value is None:
@@ -63,9 +61,8 @@ def check_numbers(args: argparse.Namespace) -> None:
         flag = "--" + name.replace("_", "-")
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError(f"{flag} must be a finite number")
-        if name in budgets or name == "decode_share":
-            if value < 0 or (name == "ssd_experts" and value == 0):
-                raise ValueError(f"{flag} must be {'positive' if name == 'ssd_experts' else 'nonnegative'}")
+        if name == "decode_share" and value < 0:
+            raise ValueError(f"{flag} must be nonnegative")
         if name in ("top_p", "min_p", "mtp_confidence") and not 0 <= value <= 1:
             raise ValueError(f"{flag} must be between 0 and 1")
         if name in ("presence_penalty", "frequency_penalty") and not -2 <= value <= 2:
@@ -117,7 +114,7 @@ def drafter_metadata_source(value: str) -> Path:
 def served_name(args: argparse.Namespace) -> str:
     """The served model id: ``--name``, else a repo id's last segment or the resolved model path's name.
 
-    Both serve paths and the ``--name-priority`` check use it, so a priority for the default id always matches.
+    The server and the ``--name-priority`` check resolve the same default id.
     Only the path is resolved: a GGUF source is named by its file or directory, not its prepared cache directory.
     """
 
@@ -141,8 +138,8 @@ def name_priority(args: argparse.Namespace) -> dict[str, str]:
     return parsed
 
 
-def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any = None) -> None:
-    """Refuse KV cache, draft rule, image, tokenizer, share, slot and precision options the backend or family can't
+def check(args: argparse.Namespace, family: Any, config_dir: Any = None) -> None:
+    """Refuse KV cache, draft rule, image, tokenizer, share, slot and precision options the selected family can't
     serve."""
 
     placement = getattr(args, "expert_placement", None)
@@ -152,7 +149,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         "expert_balance_sample_every", "expert_balance_half_life"))
     etp = getattr(args, "expert_tensor_parallel_size", None)
     if (placement is not None or balance_state is not None or balance_disabled or balance_sampling) and (
-            backend != "cuda" or getattr(family, "model_type", "") != "deepseek_v41" or getattr(args, "tp", None) != 8):
+            getattr(family, "model_type", "") != "deepseek_v41" or getattr(args, "tp", None) != 8):
         raise ValueError("expert placement and balance history require DeepSeek-V4.1 GGUF on CUDA with --tp 8")
     if balance_disabled and (placement is not None or balance_state is not None or balance_sampling):
         raise ValueError("--no-expert-balance cannot be combined with expert placement or history settings")
@@ -164,7 +161,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
             checked_etp(etp)
         elif type(etp) is not int or etp not in (2, 4, 8):
             raise ValueError("--expert-tensor-parallel-size must be 2, 4 or 8")
-        if (backend != "cuda" or model_type not in ("qwen4_exp", "qwen3_8_flash_next", "deepseek_v41")
+        if (model_type not in ("qwen4_exp", "qwen3_8_flash_next", "deepseek_v41")
                 or type(getattr(args, "tp", None)) is not int or args.tp != 8):
             raise ValueError("--expert-tensor-parallel-size requires Flash Next or DeepSeek-V4.1 GGUF on CUDA with --tp 8")
         if (getattr(args, "expert_ranks", 1) != 1 or getattr(args, "expert_shards", None) is not None
@@ -179,8 +176,6 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
     if getattr(args, 'delta4_head', False) and getattr(args, 'lossless_head', False):
         raise ValueError('--delta4-head and --lossless-head are mutually exclusive')
 
-    if getattr(args, "max_pending_requests_per_principal", None) is not None and backend != "cuda":
-        raise ValueError("--max-pending-requests-per-principal currently requires the CUDA server")
     family_manifest = getattr(args, "family_manifest", None)
     if family_manifest is not None:
         from tensorfold.tensor_file import read_metadata_json
@@ -188,7 +183,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
 
         declared = read_metadata_json(family_manifest)
         numerical = declared.get("numerical")
-        if (backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
+        if (getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
                 or getattr(args, "precision", None) != "full"
                 or not isinstance(numerical, dict) or numerical.get("profile") != PROFILE
                 or declared.get("transforms") != []):
@@ -205,7 +200,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
     method = getattr(args, "draft_method", "auto")
     if method not in ("auto", "none", "mtp", "dspark", "dflash2"):
         raise ValueError("--draft-method must be auto, none, mtp, dspark or dflash2")
-    if method != "auto" and (backend != "cuda" or method not in getattr(family.package, "CUDA_DRAFT_METHODS", ())):
+    if method != "auto" and method not in getattr(family.package, "CUDA_DRAFT_METHODS", ()):
         raise ValueError("--draft-method requires a CUDA model with the selected proposal method")
     fixed_depth = getattr(args, "dspark_fixed_depth", None)
     ds41_dspark = method == "dspark" and getattr(family, "model_type", "") == "deepseek_v41"
@@ -227,7 +222,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
                              "native YaRN, CUDA graphs and --kv-full-windows (auto or N)")
     draft_rows = getattr(args, "draft_rows", None)
     if draft_rows is not None:
-        if (backend != "cuda" or not getattr(family.package, "CUDA_DRAFT_ROWS", False)
+        if (not getattr(family.package, "CUDA_DRAFT_ROWS", False)
                 or type(draft_rows) is not int or not 2 <= draft_rows <= 128):
             raise ValueError("--draft-rows requires supported CUDA DFlash and an integer from 2 through 128")
         if _cuda_streams(getattr(args, "parallel", "auto")) > 1 and draft_rows > 16:
@@ -235,7 +230,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
     ranks = getattr(args, "expert_ranks", 1)
     shards = getattr(args, "expert_shards", None)
     if ranks != 1 or shards is not None:
-        if backend != "cuda" or getattr(family, "model_type", "") != "qwen4_exp":
+        if getattr(family, "model_type", "") != "qwen4_exp":
             raise ValueError("expert parallelism is supported by Flash Next CUDA only")
         if getattr(args, "tp", 1) != 1 or getattr(args, "vram_experts", None) is None:
             raise ValueError("expert parallelism requires --tp 1 and --vram-experts GIB|auto")
@@ -246,7 +241,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
     if history not in ("gpu", "ram"):
         raise ValueError("--indexer-history must be gpu or ram")
     if history == "ram":
-        if backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next"):
+        if getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next"):
             raise ValueError("--indexer-history ram requires Flash Next GGUF on CUDA/SM70")
         from tensorfold.gguf_file import resolve_gguf
 
@@ -263,15 +258,15 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         profile_root(serving_root)
     manifest = getattr(args, "execution_profile_manifest", None)
     media_manifest = getattr(args, "media_profile_manifest", None)
-    if getattr(args, "no_graphs", False) and (backend != "cuda" or (
+    if getattr(args, "no_graphs", False) and (
             getattr(family, "model_type", "") != "qwen4_exp"
-            and not (getattr(getattr(family, "package", None), "CUDA_TP8", False) and getattr(args, "tp", 1) == 8))):
+            and not (getattr(getattr(family, "package", None), "CUDA_TP8", False) and getattr(args, "tp", 1) == 8)):
         raise ValueError("--no-graphs is supported by Flash Next and the CUDA_TP8 families (Gemma 4, DeepSeek-V4.1) at --tp 8 on CUDA")
     if media_manifest is not None:
         from tensorfold.gguf_file import resolve_gguf
 
         source = config_dir if config_dir is not None else getattr(args, "model", None)
-        if (backend != "cuda" or getattr(family, "model_type", "") != "qwen4_exp"
+        if (getattr(family, "model_type", "") != "qwen4_exp"
                 or source is None or resolve_gguf(source) is None
                 or getattr(args, "tp", 1) != 8 or getattr(args, "indexer_history", "gpu") != "gpu"
                 or not getattr(args, "vision", False) or not getattr(args, "no_graphs", False)
@@ -284,7 +279,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         from tensorfold.gguf_file import resolve_gguf
 
         source = config_dir if config_dir is not None else getattr(args, "model", None)
-        if (backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
+        if (getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
                 or source is None or resolve_gguf(source) is None and family_manifest is None):
             raise ValueError("--position-profile-manifest requires an explicit Flash Next CUDA/SM70 provider")
         if getattr(args, "draft_method", "auto") == "dspark":
@@ -308,17 +303,17 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         from tensorfold.gguf_file import resolve_gguf
 
         source = config_dir if config_dir is not None else getattr(args, "model", None)
-        if (backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
+        if (getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
                 or history != "gpu" or getattr(args, "vram_experts", None) is not None
                 or source is None or resolve_gguf(source) is None):
             raise ValueError("--execution-profile-manifest/--serving-profile-root selection requires resident Flash Next GGUF GPU histories on SM70")
     host_bytes = getattr(args, "prefix_host_bytes", None)
     if host_bytes is not None and (type(host_bytes) is not int or not 0 <= host_bytes <= sys.maxsize):
         raise ValueError("--prefix-host-bytes must be a nonnegative byte count")
-    gemma_tp8 = backend == "cuda" and getattr(family, "model_type", "") in ("gemma4", "gemma4_text", "deepseek_v41") \
+    gemma_tp8 = getattr(family, "model_type", "") in ("gemma4", "gemma4_text", "deepseek_v41") \
         and getattr(args, "tp", 1) == 8
     if host_bytes and not gemma_tp8 and (
-            backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
+            getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
             or history != "gpu" or getattr(args, "vram_experts", None) is not None):
         raise ValueError("--prefix-host-bytes requires Flash Next CUDA GGUF GPU histories, or Gemma 4 or DeepSeek-V4.1 "
                          "on eight V100s (--tp 8)")
@@ -339,26 +334,26 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
     if persist_bytes is not None and (persist_dir is None or type(persist_bytes) is not int
                                       or not 0 < persist_bytes <= sys.maxsize):
         raise ValueError("--kv-persist-max-bytes requires --kv-persist-dir and a positive byte count")
-    if persist_dir is not None and (backend != "cuda" or getattr(family, "model_type", "") != "deepseek_v41"
+    if persist_dir is not None and (getattr(family, "model_type", "") != "deepseek_v41"
                                     or getattr(args, "tp", 1) != 8 or host_bytes == 0):
         raise ValueError("--kv-persist-dir requires DeepSeek-V4.1 CUDA serving on eight V100s (--tp 8) with the host "
                          "prefix tier")
     windows = getattr(args, "kv_full_windows", None)
     if getattr(args, "kv_short_window", None) is not None and (
-            backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
+            getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
             or history != "gpu" or getattr(args, "vram_experts", None) is not None or type(windows) is not int
             or str(getattr(args, "parallel", "auto")).strip().lower() == "auto"
             or _cuda_streams(getattr(args, "parallel", "auto")) <= windows):
         raise ValueError("--kv-short-window requires Flash Next CUDA GGUF GPU histories with --parallel P above "
                          "--kv-full-windows N")
-    if windows is not None and backend == "cuda" and getattr(family, "model_type", "") == "deepseek_v41":
+    if windows is not None and getattr(family, "model_type", "") == "deepseek_v41":
         if getattr(args, "tp", 1) != 8 or windows != "auto" and (type(windows) is not int or windows < 1):
             raise ValueError("DeepSeek-V4.1 supports --kv-full-windows auto or N >= 1 on CUDA --tp 8")
         if (type(windows) is int and str(getattr(args, "parallel", "auto")).strip().lower() != "auto"
                 and windows > _cuda_streams(getattr(args, "parallel", "auto"))):
             raise ValueError("DeepSeek-V4.1 --kv-full-windows N cannot exceed --parallel")
     elif windows is not None:
-        if backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next"):
+        if getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next"):
             raise ValueError("--kv-full-windows requires Flash Next CUDA or DeepSeek-V4.1 CUDA with auto")
         from tensorfold.families.qwen4_exp.ram_experts import check_kv_full_windows
         from tensorfold.gguf_file import resolve_gguf
@@ -373,46 +368,28 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
             check_kv_full_windows(windows, streams=_cuda_streams(getattr(args, "parallel", "auto")),
                                   vram_experts=getattr(args, "vram_experts", None), tp=getattr(args, "tp", 1),
                                   resident_gguf=resident_gguf)
-    if backend == "cuda":
-        _cuda_topology(args, family)
-    if backend == "mlx" and getattr(family, "model_type", "") == "qwen3_5_moe" and not getattr(args, "no_drafts", False):
-        cap = getattr(args, "mtp_drafts", None)
-        if cap is not None:
-            if type(cap) is not int or cap < 0:
-                raise ValueError("Qwen3.6 MoE --mtp-drafts must be a nonnegative integer")
-            if getattr(args, "drafter", "auto") not in ("auto", "none", ""):
-                raise ValueError("Qwen3.6 MoE --mtp-drafts selects its included MTP layer; it cannot be combined with "
-                                 "an explicit separate --drafter")
-    if getattr(args, "max_engine_calls", None) is not None and backend != "mlx":
-        raise ValueError("--max-engine-calls bounds the MLX engine RPC queue and is supported on MLX only")
-    if getattr(args, "trust_model_code", False):
-        if backend != "mlx" or not getattr(family.package, "MLX_MODEL_FILE", False):
-            raise ValueError("--trust-model-code requires an MLX family recipe that uses the provider's model_file")
+    _cuda_topology(args, family)
     ram = getattr(args, "vram_experts", None)
     pin = getattr(args, "vram_experts_pin", "off")
-    if pin not in ("off", "auto", "on") or pin != "off" and (ram is None or backend != "cuda"):
+    if pin not in ("off", "auto", "on") or pin != "off" and ram is None:
         raise ValueError("--vram-experts-pin requires supported CUDA --vram-experts and off, auto or on")
-    if getattr(args, "ssd_experts", None) is not None and backend == "cuda":
-        raise ValueError("--ssd-experts is supported on MLX only; on CUDA, RAM-backed experts use --vram-experts GIB")
     if ram is not None:
         if ram != "auto" and (isinstance(ram, bool) or not isinstance(ram, (int, float))
                               or not math.isfinite(ram) or ram <= 0):
             raise ValueError("--vram-experts must be auto or a finite positive GiB count")
-        if getattr(args, "ssd_experts", None) is not None:
-            raise ValueError("--vram-experts and --ssd-experts cannot be combined")
         check_ram = getattr(family.package, "check_vram_experts", None)
-        if backend != "cuda" or check_ram is None:
+        if check_ram is None:
             raise ValueError("--vram-experts is supported by Flash Next affine 4-bit on CUDA only")
         check_ram(config_dir, ram, tp=getattr(args, "tp", 1))
     if getattr(args, "yarn_factor", None) is not None:
-        if backend != "cuda" or not hasattr(family.package, "rope_parameters"):
+        if not hasattr(family.package, "rope_parameters"):
             raise ValueError("--yarn-factor is supported by Flash Next, Qwen3.8 dense, Qwen3.6 and DeepSeek-V4.1 on CUDA only")
         family.package.rope_parameters(config_dir, args.yarn_factor)
     if getattr(args, "vision_urls", False) and not getattr(args, "vision", False):
         raise ValueError("--vision-urls needs --vision")
     images = getattr(args, "vision_max_images", None)
     tokens = getattr(args, "vision_image_tokens", None)
-    if (images is not None or tokens is not None) and backend == "cuda" and getattr(family, "model_type", "") == "deepseek_v41":
+    if (images is not None or tokens is not None) and getattr(family, "model_type", "") == "deepseek_v41":
         raise ValueError("remove --vision-max-images and --vision-image-tokens for DeepSeek-V4.1 CUDA; "
                          "images share the prompt-plus-reply context")
     if images is not None:
@@ -425,17 +402,10 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
             raise ValueError("--vision-image-tokens must be from 1 to 65,536")
         if not getattr(args, "vision", False):
             raise ValueError("--vision-image-tokens needs --vision")
-        if backend != "cuda":
-            raise ValueError("--vision-image-tokens sets the CUDA Qwen image budget; the MLX towers size their "
-                             "workspace for 4,096 visual tokens")
     if getattr(args, "vision_offload", False):
         if not getattr(args, "vision", False):
             raise ValueError("--vision-offload needs --vision")
-        if backend != "cuda":
-            raise ValueError("--vision-offload is for the CUDA backend; the Mac's image tower already shares host memory")
     if getattr(args, "tokenizer_file", None) is not None:
-        if backend != "cuda":
-            raise ValueError("--tokenizer is read by the CUDA server; MLX serves the checkpoint's tokenizer")
         if getattr(args, "vision", False):         # the vision processors encode image prompts with their own tokenizer
             raise ValueError("--tokenizer encodes text prompts only: image prompts would keep the checkpoint's "
                              "tokenizer, so it cannot be combined with --vision")
@@ -443,30 +413,25 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
             raise ValueError("--tokenizer is admitted in one process: several ranks would each compile grammars from "
                              "their own tokenizer, unchecked against rank 0's, so it serves one rank only")
     if getattr(args, "vision", False) and media_manifest is None:  # Legacy checkpoints keep their own tower admission.
-        if family.model_type == "glm5_next" and backend != "mlx":
-            raise ValueError("GLM-5.3-Flash image input is currently MLX-only")
+        if family.model_type == "glm5_next":
+            raise ValueError("GLM-5.3-Flash serves text input only")
         from tensorfold.families import read_config
         from tensorfold.vision.config import validate_vision_config
 
         validate_vision_config(read_config(config_dir) if config_dir else {}, family.model_type)
-        if family.model_type == "qwen4_exp" and backend != "cuda":
-            raise ValueError("--vision for Flash Next runs on the CUDA engine; the MLX path has no image tower yet")
     share = getattr(args, "decode_share", None)
-    if share is not None and backend == "cuda" and not getattr(family.package, "CUDA_DECODE_SHARE", False):
-        raise ValueError("--decode-share sets the Mac server's share, and Flash Next's on CUDA; this CUDA engine "
-                         "schedules its prompt chunks itself and does not take it")
+    if share is not None and not getattr(family.package, "CUDA_DECODE_SHARE", False):
+        raise ValueError("--decode-share is supported by Flash Next; this engine schedules its own prompt chunks")
     if share is not None and share < 0:
         raise ValueError(f"--decode-share is 0 (whole prompts first) or more, not {share}")
     kv = getattr(args, "kv_dtype", "bf16")
-    if kv != "bf16" and backend != "cuda":
-        raise ValueError(f"--kv-dtype {kv} is a CUDA engine option: the MLX path caches keys and values as bf16")
     supported = getattr(family.package, "CUDA_KV_DTYPES", ("bf16",))
     if kv not in supported:
         raise ValueError(f"{family.title} on CUDA serves a {' or '.join(supported)} KV cache, not --kv-dtype {kv}")
     if "fp16" in (kv, getattr(args, "kv_key_dtype", None), getattr(args, "kv_value_dtype", None)):
         from tensorfold.gguf_file import resolve_gguf
 
-        if (backend != "cuda" or getattr(family, "model_type", "") != "qwen4_exp"
+        if (getattr(family, "model_type", "") != "qwen4_exp"
                 or resolve_gguf(config_dir or args.model) is None and family_manifest is None):
             raise ValueError("--kv-dtype fp16 requires the Flash Next GGUF FP16 execution provider")
     for name in ("kv_key_dtype", "kv_value_dtype"):
@@ -474,18 +439,18 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         if value is None:
             continue
         flag = "--" + name.replace("_", "-")
-        if backend != "cuda" or not getattr(family.package, "CUDA_KV_PAIRS", False):
+        if not getattr(family.package, "CUDA_KV_PAIRS", False):
             raise ValueError(f"{flag} is supported by Flash Next on CUDA only")
         if value not in supported:
             raise ValueError(f"{flag} {value!r}: choose {' or '.join(supported)}")
     slots = getattr(args, "checkpoint_slots", None)
-    if slots is not None and backend == "cuda" and getattr(family.package, "CUDA_CHECKPOINT_SLOTS", False):
+    if slots is not None and getattr(family.package, "CUDA_CHECKPOINT_SLOTS", False):
         if slots < 1:
             raise ValueError(f"--checkpoint-slots is 1 or more, not {slots}")
         if _cuda_streams(getattr(args, "parallel", "auto")) < 2:
             raise ValueError(f"--checkpoint-slots sets the prompt states {family.title}'s concurrent decoder keeps on "
                              "CUDA (--parallel 2 or more); one stream keeps 4, which share its attention buffer")
-    if getattr(args, "drafter_bits", None) is not None and backend == "cuda" \
+    if getattr(args, "drafter_bits", None) is not None \
             and not getattr(family.package, "CUDA_DRAFTER_BITS", False):
         raise ValueError(f"--drafter-bits: {family.title} on CUDA runs its draft model at one fixed precision; drop "
                          "the flag")
@@ -493,7 +458,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
     if cache_bytes is not None:
         if type(cache_bytes) is not int or not 0 <= cache_bytes <= sys.maxsize:
             raise ValueError("--prefix-cache-bytes must be a nonnegative native byte count")
-        if backend != "cuda" or not getattr(family.package, "CUDA_PREFIX_CACHE_BYTES", False):
+        if not getattr(family.package, "CUDA_PREFIX_CACHE_BYTES", False):
             raise ValueError("--prefix-cache-bytes requires Gemma 4 MoE on CUDA")
         from tensorfold.families import read_config
         cache_config = read_config(config_dir if config_dir is not None else args.model)
@@ -507,7 +472,7 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
         if value:
             model_format = ('' if option == 'clip_sampled_verification' else 'CT NVFP4' if option == 'delta4_head' else
                             'CT NVFP4 or ModelOpt' if option in ('prepare_global_prompt','dflash_head_w4a16') else 'ModelOpt')
-            if backend != "cuda" or not getattr(family.package, capability, False):
+            if not getattr(family.package, capability, False):
                 raise ValueError(f"{flag} requires Gemma 4 {model_format} MoE on CUDA")
             if option == 'clip_sampled_verification' and (getattr(args, 'no_drafts', False)
                     or getattr(args, 'draft_method', 'auto') == 'none'):
@@ -528,13 +493,11 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
                 family.package.check_cuda_prepared_global_prompt_metadata(head_config, flag=flag)
             else:
                 family.package.check_cuda_modelopt_moe_metadata(head_config, flag=flag)
-    fp8 = getattr(family.package, "CUDA_PREFILL_FP8", False) and backend == "cuda"
+    fp8 = getattr(family.package, "CUDA_PREFILL_FP8", False)
     if getattr(args, "prefill_fp8", None) and not fp8:              # asked for by name, not a default
         raise ValueError(f"--prefill-fp8 picks FP8 prompt kernels on CUDA; {family.title} on "
-                         f"{'CUDA' if backend == 'cuda' else 'MLX'} has none (its prompts run bf16 activations)")
+                         "CUDA has none (its prompts run bf16 activations)")
     priorities = name_priority(args)
-    if priorities and backend != "cuda":
-        raise ValueError("--name-priority is a CUDA server option: the MLX server has its own background rule")
     if priorities:
         served = served_name(args)
         ids = {served, *(str(a).strip() for a in getattr(args, "alias", None) or () if str(a).strip())}
@@ -544,29 +507,29 @@ def check(args: argparse.Namespace, family: Any, backend: str, config_dir: Any =
                              f"({', '.join(sorted(ids))})")
     confidence = getattr(args, "mtp_confidence", None)
     if confidence is not None:
-        engine = getattr(family.package, "cuda_engine", None) if backend == "cuda" else None
+        engine = getattr(family.package, "cuda_engine", None)
         if engine is None or "mtp_confidence" not in inspect.signature(engine).parameters:
             raise ValueError(f"--mtp-confidence sets where a CUDA engine's MTP chains stop; {family.title} on "
-                             f"{'CUDA' if backend == 'cuda' else 'MLX'} has no such rule")
+                             "CUDA has no such rule")
         if not 0.0 <= confidence <= 1.0:
             raise ValueError(f"--mtp-confidence is a probability from 0 to 1, not {confidence}")
-    _adaptive_service_limits(args, family, backend, config_dir)
-    _fifo_options(args, family, backend, config_dir)
+    _adaptive_service_limits(args, family, config_dir)
+    _fifo_options(args, family, config_dir)
 
 
-def _fifo_options(args, family, backend, config_dir):
+def _fifo_options(args, family, config_dir):
     """Resolve the actual unique-history admission capability before downloads."""
     bounds = (getattr(args, "max_waiting_input_bytes", None),
               getattr(args, "max_waiting_input_bytes_per_principal", None), getattr(args, "queue_timeout_s", None),
               getattr(args, "output_queue_tokens", None))
     policy = getattr(args, "retention_policy", None)
-    if (backend == "cuda" and getattr(family, "model_type", "") in ("gemma4", "gemma4_text")
+    if (getattr(family, "model_type", "") in ("gemma4", "gemma4_text")
             and getattr(args, "tp", 1) == 8):
         # Gemma 4 on eight V100s: a bounded wait for a free --parallel lane only (legacy admission).
         if any(value is not None for i, value in enumerate(bounds) if i != 2) or policy is not None:
             raise ValueError("Gemma 4 on eight V100s takes --queue-timeout-s only, not FIFO input/output or retention limits")
         return
-    if backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next"):
+    if getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next"):
         if any(value is not None for value in bounds) or policy is not None:
             raise ValueError("FIFO input/deadline and retention options require actual adaptive Flash Next unique TP8 GPU histories")
         return
@@ -591,7 +554,7 @@ def _fifo_options(args, family, backend, config_dir):
         "indexer_history": getattr(args, "indexer_history", "gpu")})
 
 
-def _adaptive_service_limits(args, family, backend, config_dir):
+def _adaptive_service_limits(args, family, config_dir):
     """Require explicit finite endpoint policy before the SM70 model is loaded.
 
     Counts remain administrator choices. Allocated GPU sessions do not imply a
@@ -599,7 +562,7 @@ def _adaptive_service_limits(args, family, backend, config_dir):
     Other providers and the explicitly selected legacy RAM path keep their
     existing optional-cap contract.
     """
-    if (backend != "cuda" or getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
+    if (getattr(family, "model_type", "") not in ("qwen4_exp", "qwen3_8_flash_next")
             or getattr(args, "indexer_history", "gpu") != "gpu"):
         return
     from tensorfold.gguf_file import resolve_gguf

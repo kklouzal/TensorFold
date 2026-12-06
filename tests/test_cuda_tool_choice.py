@@ -1,4 +1,4 @@
-"""The CUDA server enforces tool_choice "required" (#52) the way the Mac engine does: the answer's first word becomes
+"""The CUDA server enforces tool_choice "required" (#52): the answer's first word becomes
 the tool-call opener, here by stopping the engine at the cut and decoding on from the reply and the opener."""
 
 import json

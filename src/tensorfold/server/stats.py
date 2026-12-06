@@ -1,6 +1,6 @@
 """GET /stats and /v1/stats: one JSON snapshot of the server, model, limits, load, KV memory, prefix cache and totals.
 
-Schema ``tensorfold.stats`` version 1 (docs/api.md lists every field). Both servers answer it; a field the server
+Schema ``tensorfold.stats`` version 1 (docs/api.md lists every field). A field the server
 cannot read is null, never a fabricated zero. A scrape reads Python scalars and ``len()``s of the tables the engine's
 worker already keeps (a few dozen loads, O(lanes) and O(kept prefix points)); it makes no GPU call, takes no engine
 lock and adds no work to a round. Each reading is taken on its own, as /metrics' are: the snapshot is not atomic
@@ -62,7 +62,6 @@ def snapshot(app: Any, *, server: Any = None,
     sched = getattr(engine, "scheduler", None) if engine is not None else None     # a CUDA concurrent engine's
     decoder = getattr(sched, "decoder", None) if sched is not None else None
     usage = decoder.usage() if callable(getattr(decoder, "usage", None)) else None
-    mac = metrics.mac_scheduler(app)
     running, waiting = metrics.requests_now(app)
     if decoder is not None:
         streams = list(getattr(decoder, "streams", {}).values())
@@ -72,12 +71,10 @@ def snapshot(app: Any, *, server: Any = None,
         queued = sched.memory_waiting() if callable(getattr(sched, "memory_waiting", None)) else 0
         lanes = {"decode": len(streams) - held, "prefill": len(getattr(decoder, "filling", ()) or ()),
                  "memory_wait": held + queued}
-    elif mac is not None:
-        lanes = {"decode": int(mac.active), "prefill": len(getattr(mac, "filling", None) or ()), "memory_wait": None}
     else:
         lanes = None
     transport = server.connection_snapshot() if server is not None and hasattr(server, "connection_snapshot") else None
-    cuda = engine is not None and mac is None
+    cuda = engine is not None
     limits = dict(fixed["limits"])
     limits["http_connections"] = transport["limit"] if transport is not None else None
     memory = usage or {}
@@ -147,12 +144,10 @@ def snapshot(app: Any, *, server: Any = None,
     return result
 
 
-def send(handler: Any, app: Any, extra: dict[str, Any] | None = None) -> None:
-    """Write ``snapshot`` as JSON (``extra``: a backend's own sections, the Mac's ``mlx``)."""
+def send(handler: Any, app: Any) -> None:
+    """Write the statistics snapshot as JSON."""
 
     body = snapshot(app, server=getattr(handler, "server", None))
-    if extra:
-        body.update(extra)
     data = json_output.dumps(handler, body, as_bytes=True)
     try:
         handler.send_response(200)
@@ -176,20 +171,14 @@ def _fixed(app: Any) -> dict[str, Any]:
 
 def _describe(app: Any) -> dict[str, Any]:
     engine = getattr(app, "engine", None)
-    mac = metrics.mac_scheduler(app)
-    cuda = engine is not None and mac is None
+    cuda = engine is not None
     sched = getattr(engine, "scheduler", None) if cuda else None
     decoder = getattr(sched, "decoder", None) if sched is not None else None
     name = str(getattr(app, "served_name", "") or getattr(app, "served", "") or "")
     ids = list(getattr(app, "model_ids", None) or ([name] if name else []))
-    if cuda:
-        context = getattr(app, "max_model_len", None)
-        lanes = getattr(sched, "max_streams", None) if sched is not None else 1     # one request at a time
-        default_max, thinking = getattr(app, "max_tokens", None), getattr(app, "default_thinking", None)
-    else:
-        context = int(getattr(app, "context_window", 0) or 0) or None
-        lanes = getattr(app, "max_batch_size", None)
-        default_max, thinking = getattr(app, "default_max_tokens", None), getattr(app, "enable_thinking", None)
+    context = getattr(app, "max_model_len", None) if cuda else int(getattr(app, "context_window", 0) or 0) or None
+    lanes = getattr(sched, "max_streams", None) if sched is not None else (1 if cuda else None)
+    default_max, thinking = getattr(app, "max_tokens", None), getattr(app, "default_thinking", None)
     pair = getattr(engine, "kv_pair", None)
     kv_dtype = getattr(engine, "model_kv_dtype", None)
     if pair is not None and getattr(pair, "key_dtype", None):
@@ -200,9 +189,8 @@ def _describe(app: Any) -> dict[str, Any]:
     model_type = _model_type(getattr(app, "model_dir", None))
     etp = getattr(engine, "expert_tensor_parallel_size", None)
     partition = {"expert_tensor_parallel_size": etp} if model_type == "deepseek_v41" and etp is not None else {}
-    limit = getattr(mac, "max_engine_calls", None)
     return {
-        "server": {"version": __version__, "backend": "cuda" if cuda else ("mlx" if mac is not None else None),
+        "server": {"version": __version__, "backend": "cuda" if cuda else None,
                    "instance_id": INSTANCE_ID, "started_unix_s": round(STARTED_UNIX_S, 3),
                    "source_revision": os.environ.get(SOURCE_REVISION_ENV) or None},
         "model": {"id": name or None, "aliases": ids[1:], "model_type": model_type,
@@ -211,7 +199,8 @@ def _describe(app: Any) -> dict[str, Any]:
                   "vision": getattr(app, "vision", None) is not None,
                   "thinking_default": thinking if isinstance(thinking, bool) else None, **positions, **partition},
         "limits": {"lanes": lanes, "pending_requests": getattr(app, "max_pending_requests", None),
-                   "engine_calls": limit, "http_connections": None,
+                   # Keep the retired engine-call field nullable in the existing stats schema.
+                   "engine_calls": None, "http_connections": None,
                    "prefix_cache_entries": getattr(decoder, "keep", None) if decoder is not None else None},
     }
 
@@ -234,7 +223,7 @@ __all__ = ["INSTANCE_ID", "ROUTES", "SCHEMA_VERSION", "SOURCE_REVISION_ENV", "ST
 
 
 def token_sha(tokens: list[int]) -> str:
-    """A short fingerprint of a reply's token ids, shared by the Mac and CUDA servers: two runs (drafted and
+    """A short fingerprint of a reply's token ids: two runs (drafted and
     ``"draft": false`` replies included) match byte for byte iff these match."""
 
     return hashlib.sha256(",".join(str(int(t)) for t in tokens).encode()).hexdigest()[:12]

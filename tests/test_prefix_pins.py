@@ -237,10 +237,10 @@ def test_serve_options_validate_the_pin_flags(tmp_path, model_type, tp, pin, err
                              package=SimpleNamespace(cuda_engine=lambda *a, **k: None, CUDA_TP8=True))
     args = SimpleNamespace(model=str(tmp_path), tp=tp, master="127.0.0.1", **pin)
     if error is None:
-        check(args, family, "cuda")
+        check(args, family)
     else:
         with pytest.raises(ValueError, match=error):
-            check(args, family, "cuda")
+            check(args, family)
 
 
 def test_a_pinned_point_is_its_slots_own_not_an_equal_point_elsewhere():

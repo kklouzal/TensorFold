@@ -1,4 +1,4 @@
-"""OpenAI's Responses API on both servers: each request runs as its chat completion on the server's own handler."""
+"""Translate OpenAI Responses API requests into chat completions on the same HTTP handler."""
 
 from __future__ import annotations
 

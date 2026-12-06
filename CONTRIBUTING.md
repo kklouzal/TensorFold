@@ -60,8 +60,8 @@ tested and what counts as superior, a regression or uncertain.
 For DeepSeek V4.1 RotorQuant Q4 on eight V100s, use the
 [8K production matrix through C16](docs/benchmarking.md#deepseek-v41-production-matrix).
 
-Use the backend's actual supported environment: Apple Silicon for MLX, or the
-pinned native Linux ARM64/AMD64 container for CUDA. The project requires CPython
+Use the pinned native Linux ARM64 or AMD64 container for the affected CUDA
+configuration. The project requires CPython
 3.15 (3.15.2 is the supported runtime); each deployment guide names its container's
 pinned interpreter. A local editable
 installation is `python -m pip install -e '.[test]'`. This does not provision a

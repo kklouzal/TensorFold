@@ -29,7 +29,8 @@ the FP32 sum of its routes (the rounding points of the fused-WMMA path this repl
 outputs it matched bitwise in lat2-x1). K order is the kernel's (no split-K, the same for every tiling); the
 GGUF-byte GEMMs are bitwise equal to the transcoded path (``transcoded=True`` forces it: the test oracle). FP16
 overflow of a group's (largest) weight: a transcode flags it in ``Workspace.error`` per call (``check`` raises); the
-banks the GEMMs decode directly are validated once at load by ``check_banks`` (the loader's banks are immutable).
+banks the GEMMs decode directly are validated once at load by ``check_banks`` (afterwards only expert movement
+writes them, swapping experts already validated on a rank of the same ETP lane and input cut).
 """
 
 from functools import lru_cache

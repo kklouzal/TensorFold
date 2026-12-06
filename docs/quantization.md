@@ -90,18 +90,12 @@ Choose an 8-bit checkpoint made from the original model when you want its 8-bit 
 
 | Path | Formats |
 | --- | --- |
-| Qwen dense, M5 native lane kernels | Affine 2/3/4/5/6/8-bit, group 64; affine 4-bit also group 32 |
-| Qwen dense, packed row kernels on Apple Silicon | Affine 2/3/4/5/6/8-bit, groups 32/64/128 |
 | Qwen dense, CUDA | Affine 2/3/4/5/6/8-bit, groups 32/64/128 |
 | Nemotron | Existing affine 4-bit recipe; broader expert formats are not enabled here |
-| Flash Next | Affine 4-bit/group-32 recipe; on Macs also 2-8-bit and mixed MLX/oQ checkpoints (0.4.0) |
+| Flash Next | Affine 4-bit/group-32 recipe |
 | GLM and EXL3 | Existing family recipes and separate EXL3 integration |
 
-With `--lane-kernels auto`, M5 uses its native kernels when they support the checkpoint's formats and otherwise uses the packed row decoder.
-M1 through M4 use the packed row decoder.
-`--lane-kernels on` requires an M5-generation GPU and formats supported by its native kernels; an incompatible format is refused with guidance.
-The language path retains BF16 activation requirements.
-The new Metal affine projection reader accepts BF16, FP16 or FP32 affine scales and biases with matching metadata dtypes.
+
 
 All paths still verify draft rows through the lane engine.
 The existing specialized 4-bit routes remain available; the general readers make different formats executable without expanding the entire model into dense weights.
@@ -109,7 +103,7 @@ Their performance can differ substantially from the specialized routes.
 
 ## Mixed precision
 
-The loader reads `quantization` before the legacy `quantization_config`, matching the current MLX loader.
+The loader reads `quantization` before the legacy `quantization_config`, matching the checkpoint format's metadata precedence.
 A nonempty per-module mapping uses that mapping's own defaults, so `{"bits": 8}` means affine 8-bit with group 64 even when the global group is 128.
 Boolean `true` inherits global settings; `false` and an empty mapping disable quantization for that module where the family supports its resulting unquantized projection.
 Conflicting aliases and packed shapes that disagree with the declared bit width or group size are refused.
@@ -125,6 +119,7 @@ These affine additions cover MLX affine safetensors checkpoints for the dense Qw
 Other formats (GGUF, AWQ, GPTQ, NVFP4, MXFP, arbitrary 8-bit MoE experts) need their own readers and kernels; the families that have them are listed in the [supported models](fork-reference.md#supported-models-and-formats).
 Unsupported formats remain explicit errors.
 
-Each backend must pass packed-value checks, one-row versus batched output equality, full-model drafted versus serial equality, prefix resume, concurrent-stream equality and memory admission before a release claim.
-The Metal kernel has a dedicated hardware test in `tests/test_affine_rows_metal.py`; model and GPU tests must run under the machine's existing resource controls.
+CUDA qualification covers packed values, one-row versus batched output, full-model drafted versus serial output,
+prefix resume, concurrent streams, and memory admission. Run the [CUDA affine tests](../tests/test_cuda_affine.py)
+and full-model checks under the machine's existing resource controls.
 No speed or quality improvement is implied by a higher bit width.

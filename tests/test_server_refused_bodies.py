@@ -1,4 +1,4 @@
-"""A refused request's body never reaches the next request on its connection, on either server."""
+"""A refused request's body never reaches the next request on its connection, on the serving endpoint."""
 
 import http.client
 import json
@@ -10,19 +10,12 @@ pytest.importorskip("jinja2")
 
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import HI, app_for
-from tests.test_server_openai_compat import FakeApp, serve_fake
 
 
-@pytest.fixture(params=["cuda", "mac"])
-def port(request, tmp_path):
-    if request.param == "cuda":
-        with http_server(app_for(tmp_path)) as cuda_port:
-            yield cuda_port
-    else:
-        server = serve_fake(FakeApp())
-        yield server.server_port
-        server.shutdown()
-        server.server_close()
+@pytest.fixture
+def port(tmp_path):
+    with http_server(app_for(tmp_path)) as cuda_port:
+        yield cuda_port
 
 
 def test_a_post_to_an_unknown_route_leaves_the_connection_usable(port):

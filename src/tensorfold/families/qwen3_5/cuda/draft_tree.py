@@ -9,7 +9,7 @@ import numpy as np
 
 from tensorfold.engine.exact_sampling import Sampling, uniform_rows
 
-# the Metal engine's values; the target's keyed Gumbel noise is known ahead, so ``noise`` weighs it into draft scores
+# The target's keyed Gumbel noise is known ahead, so ``noise`` weighs it into draft scores.
 POLICY = {"edge": 0.6, "noise": 0.7, "scale": 1.5, "branch": 4}
 HOT_SPANS = ((0, 98304), (248032, 248320))
 COPY_MIN_MATCH = 8  # CopyIndex requires this many matched AND continued tokens before proposing.
@@ -72,7 +72,7 @@ def best_first(cands: np.ndarray, unary: np.ndarray, projected: np.ndarray,
                pred: np.ndarray, succ: np.ndarray, anchor: int, max_nodes: int,
                sampling: Sampling | None, first_position: int,
                history=None) -> tuple[list[int], list[int], list[float]]:
-    """Metal's best-first lattice policy on the host: nodes, parents and path scores in pop order, parents first.
+    """Best-first lattice policy on the host: nodes, parents and path scores in pop order, parents first.
 
     With a penalty ``history`` (tensorfold.engine.penalties.History) a node's candidate scores are penalized as the
     target's verify row will be: by the reply and the tokens on the node's path."""

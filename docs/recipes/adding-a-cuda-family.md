@@ -1,7 +1,8 @@
 # Adding a CUDA family
 
 A family serves CUDA when it exports `cuda_engine`. Keep implementation files under the family's `cuda/`
-package and import PyTorch inside backend code, so family discovery also works on an MLX installation.
+package and import PyTorch inside backend code. `tensorfold models` and `tensorfold info` can then inspect
+family metadata without loading the inference runtime.
 
 ## Package and engine
 

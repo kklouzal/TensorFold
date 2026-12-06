@@ -54,8 +54,7 @@ validated format-specific rows and bounded positional reads. Their decoded
 BF16 bits and scale handling match the mapped path. The reader drains accepted
 lookups before retiring file descriptors. Linux read-ahead advice does not
 promise zero page-cache residency. EXL3 retains its native mapped n-gram table
-and refuses this flag. `--ssd-experts` remains an MLX checkpoint-streaming
-option; CUDA expert caching uses `--vram-experts`.
+and refuses this flag. CUDA expert caching uses `--vram-experts`.
 
 ### Packed affine persistence
 
@@ -250,8 +249,8 @@ Flash Next EXL3 checkpoint. Small complete affine/ModelOpt fixtures and native
 oracles can exercise their component contracts there. Real two-GPU NCCL
 expert execution, SM89 execution, the reported full affine checkpoint and a
 full pretrained ModelOpt/vision workload require their actual inputs and
-hardware; those regions remain unqualified by single-GPU fixtures. Apple and
-new ARM64 execution are separate as well. No reported desktop speed target,
+hardware. Those regions and new ARM64 execution need separate qualification.
+No reported desktop speed target,
 blanket latency gain or unchanged-capacity claim follows from these features.
 
 

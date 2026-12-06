@@ -1,6 +1,6 @@
 /* Project-owned POSIX descriptor ownership, CPython Stable ABI >= 3.15.
  * A borrowed fileno must never be closed/reassigned externally, and users must
- * finish all I/O before close. Linux/XNU release an ordinary owned descriptor
+ * finish all I/O before close. Linux releases an ordinary owned descriptor
  * before reporting close errors; a consumed numeric FD is never retried.
  */
 #ifndef Py_LIMITED_API
@@ -9,8 +9,8 @@
 #if Py_LIMITED_API != 0x030F0000
 #error "tensorfold._fd_owner must use the CPython 3.15 Limited API"
 #endif
-#if !defined(__linux__) && !defined(__APPLE__)
-#error "tensorfold._fd_owner targets the declared Linux and macOS POSIX runtimes"
+#ifndef __linux__
+#error "tensorfold._fd_owner requires Linux"
 #endif
 #include <Python.h>
 #include <errno.h>
@@ -18,9 +18,7 @@
 #include <limits.h>
 #include <string.h>
 #include <unistd.h>
-#ifdef __linux__
 #include <sys/mman.h>
-#endif
 #ifndef O_CLOEXEC
 #error "tensorfold._fd_owner requires atomic non-inheritable open"
 #endif
@@ -192,7 +190,6 @@ owned_memfd(PyObject *object, PyObject *unused)
 {
     OwnedFD *self = (OwnedFD *)object;
     (void)unused;
-#ifdef __linux__
     int descriptor, saved_errno;
     if (self->state != OWNER_FRESH) {
         PyErr_SetString(PyExc_RuntimeError, "memfd requires a fresh closed descriptor owner");
@@ -211,11 +208,6 @@ owned_memfd(PyObject *object, PyObject *unused)
     self->fd = descriptor;
     self->state = OWNER_USED;
     Py_RETURN_NONE;
-#else
-    (void)self;
-    PyErr_SetString(PyExc_NotImplementedError, "owned memfd requires Linux");
-    return NULL;
-#endif
 }
 
 static PyObject *
@@ -311,7 +303,7 @@ static PyModuleDef_Slot module_slots[] = {
 };
 static struct PyModuleDef module_definition = {
     PyModuleDef_HEAD_INIT, "_fd_owner",
-    "Native consumed-state descriptor ownership for declared Linux/macOS CPython runtimes.",
+    "Native consumed-state descriptor ownership for CPython on Linux.",
     0, NULL, module_slots, NULL, NULL, NULL
 };
 PyMODINIT_FUNC

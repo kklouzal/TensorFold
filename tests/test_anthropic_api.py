@@ -8,29 +8,17 @@ from tensorfold.server.anthropic_translate import Reply, translate, usage
 from tensorfold.server.errors import RequestError
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_tool_choice import Engine, app_for
-from tests.test_lane_server import make_app
 from tests.test_responses_api import call, stream_events
-from tests.test_server_openai_compat import FakeApp, serve_fake
 
 BASE = {"model": "local-model", "max_tokens": 128, "messages": [{"role": "user", "content": "Hi"}]}
 
 
 @contextmanager
-def serving(backend, tmp_path, *, fail=False):
-    if backend == "cuda":
-        app = app_for(tmp_path, Engine())
-        app.aliases = (BASE["model"],)           # the id Claude Code is pointed at (--alias)
-        with http_server(app) as port:
-            yield app, port
-    else:
-        app = FakeApp(reasoning="hmm", fail_stream=fail)
-        app.model_ids = [*app.model_ids, BASE["model"]]
-        server = serve_fake(app)
-        try:
-            yield app, server.server_port
-        finally:
-            server.shutdown()
-            server.server_close()
+def serving(tmp_path):
+    app = app_for(tmp_path, Engine())
+    app.aliases = (BASE["model"],)
+    with http_server(app) as port:
+        yield app, port
 
 
 def reconstruct(events):
@@ -66,10 +54,9 @@ def reconstruct(events):
     return blocks
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
 @pytest.mark.parametrize("stream", [False, True])
-def test_text_and_thinking_over_http(backend, stream, tmp_path):
-    with serving(backend, tmp_path) as (_, port):
+def test_text_and_thinking_over_http(stream, tmp_path):
+    with serving(tmp_path) as (_, port):
         status, body = call(port, "POST", "/v1/messages?beta=true", {**BASE, "stream": stream,
                             "thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}})
     assert status == 200
@@ -108,7 +95,7 @@ def test_parallel_tool_history_and_error_result_are_preserved():
 @pytest.mark.parametrize("stream", [False, True])
 def test_cuda_required_tool_and_result_round_trip(stream, tmp_path):
     tools = [{"name": "get_weather", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}}}]
-    with serving("cuda", tmp_path) as (_, port):
+    with serving(tmp_path) as (_, port):
         status, raw = call(port, "POST", "/messages/", {**BASE, "tools": tools, "stream": stream,
                                                        "tool_choice": {"type": "tool", "name": "get_weather"}})
         assert status == 200
@@ -152,7 +139,6 @@ def test_cache_usage_is_not_double_counted():
                       "cache_creation_input_tokens": 0}
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
 @pytest.mark.parametrize("patch", [
     {"max_tokens": 0}, {"max_tokens": True}, {"stream": "yes"}, {"messages": []},
     {"messages": [{"role": "user", "content": [{"type": "document"}]}]},
@@ -161,15 +147,20 @@ def test_cache_usage_is_not_double_counted():
     {"tool_choice": {"type": "bogus"}}, {"output_config": {"effort": "bogus"}},
     {"stop_sequences": "END"},
 ])
-def test_request_errors_have_anthropic_shape_before_streaming(backend, patch, tmp_path):
-    with serving(backend, tmp_path) as (_, port):
+def test_request_errors_have_anthropic_shape_before_streaming(patch, tmp_path):
+    with serving(tmp_path) as (_, port):
         status, raw = call(port, "POST", "/v1/messages", {**BASE, "stream": True, **patch})
     problem = json.loads(raw)
     assert status == 400 and problem["type"] == "error" and problem["error"]["type"] == "invalid_request_error"
 
 
 def test_stream_failure_is_an_error_not_success(tmp_path):
-    with serving("mlx", tmp_path, fail=True) as (_, port):
+    def failed(prompt, max_tokens, sampling, on_tokens, draft=True):
+        on_tokens([ord(c) for c in "partial answer"])
+        raise RuntimeError("generation failed")
+
+    with serving(tmp_path) as (app, port):
+        app.engine.generate = failed
         status, raw = call(port, "POST", "/v1/messages", {**BASE, "stream": True})
     events = stream_events(raw)
     assert status == 200 and events[-1]["type"] == "error"
@@ -178,7 +169,7 @@ def test_stream_failure_is_an_error_not_success(tmp_path):
 
 
 def test_token_count_uses_cuda_prompt_without_generation(tmp_path):
-    with serving("cuda", tmp_path) as (app, port):
+    with serving(tmp_path) as (app, port):
         body = {k: v for k, v in BASE.items() if k != "max_tokens"}
         status, raw = call(port, "POST", "/v1/messages/count_tokens", body)
         assert status == 200
@@ -227,10 +218,9 @@ def test_parallel_tool_images_keep_their_tool_id_and_content_order():
     assert body == original
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_tool_image_reaches_the_vision_renderer_as_its_tool_result(backend, tmp_path, monkeypatch):
+def test_tool_image_reaches_the_vision_renderer_as_its_tool_result(tmp_path, monkeypatch):
     from tensorfold.server.messages import normalize_messages
-    from tests.test_vision_server import Frontend, Tokenizer, image_messages
+    from tests.test_vision_server import Frontend, image_messages
 
     url = image_messages()[0]["content"][1]["image_url"]["url"]
     body = {**BASE, "messages": [{"role": "user", "content": [{
@@ -240,22 +230,16 @@ def test_tool_image_reaches_the_vision_renderer_as_its_tool_result(backend, tmp_
         ],
     }]}]}
     rendered = []
-    with serving(backend, tmp_path) as (app, port):
+    with serving(tmp_path) as (app, port):
         app.vision = Frontend()
-        if backend == "cuda":
-            def render(messages, **kwargs):
-                rendered.append(normalize_messages(messages, allow_images=kwargs.get("allow_images", False)))
-                return "rendered image prompt"
-            monkeypatch.setattr(app.template, "render", render)
-        else:
-            app.tokenizer = Tokenizer()
-            app.effort_levels, app.enable_thinking, app.reasoning_effort = frozenset(), False, None
-            app.effort_for = lambda explicit: explicit           # ChatApp's: an image prompt renders as generation's
-            app.late_system, app.context_window = "system", 32
+        def render(messages, **kwargs):
+            rendered.append(normalize_messages(messages, allow_images=kwargs.get("allow_images", False)))
+            return "rendered image prompt"
+
+        monkeypatch.setattr(app.template, "render", render)
         status, raw = call(port, "POST", "/v1/messages/count_tokens", body)
         assert status == 200 and json.loads(raw)["input_tokens"] == 4
-        template = rendered[0] if backend == "cuda" else app.tokenizer.calls[0][0]
-        assert template == [{"role": "tool", "tool_call_id": "shot", "content": [
+        assert rendered[0] == [{"role": "tool", "tool_call_id": "shot", "content": [
             {"type": "text", "text": "PAGE"}, {"type": "image", "detail": "auto"},
         ]}]
         assert len(app.vision.calls[0][1]) == 1
@@ -277,7 +261,7 @@ def test_non_object_request_is_refused():
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_stop_sequence_returns_the_match_and_strips_it(stream, tmp_path):
-    with serving("cuda", tmp_path) as (_, port):
+    with serving(tmp_path) as (_, port):
         status, raw = call(port, "POST", "/v1/messages", {**BASE, "stream": stream, "stop_sequences": [" How"]})
     assert status == 200
     if stream:
@@ -312,24 +296,14 @@ def test_tool_arguments_stream_before_completion():
 
 
 @pytest.mark.parametrize("thinking", [{"type": "disabled"}, {"type": "adaptive"}])
-def test_mlx_token_count_renders_without_generation(thinking):
-    app = make_app(enable_thinking=False, reasoning_effort="medium")
-    app.model_ids = [*app.model_ids, BASE["model"]]
-    def refuse_generation(*args, **kwargs):
-        raise AssertionError("token counting must not generate")
-    app.chat = refuse_generation
-    server = serve_fake(app)
-    try:
+def test_token_count_applies_thinking_controls_without_generating(tmp_path, thinking):
+    with serving(tmp_path) as (app, port):
         body = {**BASE, "max_tokens": 2, "thinking": thinking, "output_config": {"effort": "low"}}
-        status, raw = call(server.server_port, "POST", "/v1/messages/count_tokens", body)
+        status, raw = call(port, "POST", "/v1/messages/count_tokens", body)
         assert status == 200
-        count = json.loads(raw)["input_tokens"]
-        # The model's char tokenizer renders Hi, one message delimiter and the two-token generation marker.
-        assert count == 5
-    finally:
-        server.shutdown()
-        server.server_close()
-        app.close()
+        expected = len("user:Hi;assistant:") + (thinking["type"] == "adaptive")
+        assert json.loads(raw)["input_tokens"] == expected
+        assert not app.engine.calls
 
 
 def test_thinking_token_usage_is_preserved():
@@ -346,8 +320,7 @@ def test_thinking_is_opt_in(thinking):
 
 
 @pytest.mark.parametrize("tool_result", [False, True])
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_mid_conversation_system_after_user_or_tool_result(backend, tool_result, tmp_path):
+def test_mid_conversation_system_after_user_or_tool_result(tool_result, tmp_path):
     history = [{"role": "user", "content": "Read the file"}]
     if tool_result:
         history.extend([{"role": "assistant", "content": [{"type": "tool_use", "id": "a", "name": "read", "input": {}}]},
@@ -358,7 +331,7 @@ def test_mid_conversation_system_after_user_or_tool_result(backend, tool_result,
     translated = translate({**BASE, "system": "Top-level rules", "messages": history})["messages"]
     assert translated[:len(before)] == before
     assert [m["role"] for m in translated[-2:]] == ["system", "system"]
-    with serving(backend, tmp_path) as (_, port):
+    with serving(tmp_path) as (_, port):
         status, raw = call(port, "POST", "/v1/messages", {**BASE, "messages": history})
         assert status == 200 and json.loads(raw)["stop_reason"] == "end_turn"
 
@@ -377,7 +350,7 @@ def test_invalid_mid_conversation_system_is_rejected(history):
 
 @pytest.mark.parametrize("path", ["/v1/messages", "/v1/messages/count_tokens"])
 def test_mid_conversation_system_does_not_fall_back_to_user(path, tmp_path):
-    with serving("mlx", tmp_path) as (app, port):
+    with serving(tmp_path) as (app, port):
         app.late_system = "user"
         status, raw = call(port, "POST", path, {**BASE, "messages": [*BASE["messages"],
                             {"role": "system", "content": "rules"}]})

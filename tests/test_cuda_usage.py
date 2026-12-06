@@ -1,4 +1,4 @@
-"""Every CUDA reply reports usage as the Mac server does: on the finish chunk of a stream that names no
+"""Every CUDA reply reports usage in the supported response shapes: on the finish chunk of a stream that names no
 stream_options, in the OpenAI spec's own usage chunk before [DONE] when it asks for one, with the prompt tokens its
 first run found cached and the reply's thinking tokens."""
 

@@ -15,7 +15,7 @@ pytest.importorskip("jinja2")
 
 from tensorfold.cuda.reply_text import hide_tool_calls, parse_tool_calls
 from tensorfold.engine.tool_draft import ToolCallStreamer
-from tensorfold.server import text as mac_text
+from tensorfold.server.text import hide_tool_calls as hide_lexical_tool_calls
 from tensorfold.server.tools import normalize_qwen_tool_markup, parse_tool_calls_from_content
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import EOS, HI, app_for, events, request
@@ -118,7 +118,7 @@ def test_streamed_deltas_equal_the_end_parsers_calls(name):
     assert assembled(delta["tool_calls"][0] for delta in deltas) == expected
 
 
-@pytest.mark.parametrize("hide", [hide_tool_calls, mac_text.hide_tool_calls], ids=["cuda", "mac"])
+@pytest.mark.parametrize("hide", [hide_tool_calls, hide_lexical_tool_calls], ids=["qwen", "all_envelopes"])
 def test_a_doubled_closer_after_a_call_is_never_streamed_as_content(hide):
     text = CASES["repeated_closer"][0] + "\nDone."
     shown = [hide(text[:n], finished=False) for n in range(1, len(text) + 1)]

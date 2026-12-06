@@ -9,8 +9,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from tensorfold.cuda.http import make_handler as cuda_handler
-from tensorfold.server.http import make_handler as mac_handler
-from tests.test_token_routes import MacApp, cuda_app
+from tests.test_token_routes import cuda_app
 
 CHAT = {"model": "local-model", "max_tokens": 8,
         "messages": [{"role": "user", "content": "Hello \u00e9"}]}
@@ -22,15 +21,11 @@ ROUTES = [
 ]
 
 
-@pytest.fixture(params=["cuda", "mac"])
-def auxiliary_port(request, tmp_path):
-    app = cuda_app(tmp_path) if request.param == "cuda" else MacApp()
-    if request.param == "cuda":                     # the id the Messages body names, as --alias would add it
-        app.aliases = (CHAT["model"],)
-    else:
-        app.model_ids = [*app.model_ids, CHAT["model"]]
-    app.reasoning_effort = None
-    handler = (cuda_handler if request.param == "cuda" else mac_handler)(app)
+@pytest.fixture
+def auxiliary_port(tmp_path):
+    app = cuda_app(tmp_path)
+    app.aliases = (CHAT["model"],)
+    handler = cuda_handler(app)
     handler.log_message = lambda *args: None
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)

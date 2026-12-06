@@ -422,15 +422,14 @@ def test_normal_launcher_default_command_is_byte_equivalent(monkeypatch):
                     for rank in (1, 0)]
 
 
-@pytest.mark.parametrize("backend,name", [("cuda", "other.family"), ("mlx", "tensorfold.families.qwen4_exp")])
-def test_private_capability_refuses_wrong_backend_family_before_weight_resolution(monkeypatch, tmp_path, backend, name):
+def test_private_capability_refuses_wrong_family_before_weight_resolution(monkeypatch, tmp_path):
     from tensorfold import families, hub
-    family = NS(package=NS(__name__=name, cuda_engine=lambda *_a, **_k: None, load=lambda *_a, **_k: None),
+    family = NS(package=NS(__name__="other.family", cuda_engine=lambda *_a, **_k: None),
                 title="fixture", model_type="fixture")
     monkeypatch.setattr(families, "detect", lambda _: family)
     monkeypatch.setattr(cli, "_config_dir", lambda _: tmp_path)
     monkeypatch.setattr(hub, "resolve", lambda *_a, **_k: pytest.fail("invalid private mode resolved payload"))
-    args = cli.build_parser().parse_args(["serve", str(tmp_path), "--backend", backend, "--no-update-check"])
+    args = cli.build_parser().parse_args(["serve", str(tmp_path), "--backend", "cuda", "--no-update-check"])
     args._owned_expert_qualification = cli._OwnedExpertQualification(lambda _: None)
     with pytest.raises(ValueError, match="Flash Next CUDA"):
         cli.cmd_serve(args)

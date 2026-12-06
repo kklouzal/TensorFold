@@ -1,13 +1,13 @@
-"""Pure terminal rendering: no I/O, no mutable widget globals, no markup from telemetry or logs."""
+"""Render terminal telemetry as literal text."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from functools import lru_cache
-from importlib.resources import files
 import io
 import json
 import math
 import os
+from dataclasses import dataclass, field
+from functools import lru_cache
+from importlib.resources import files
 from typing import Any
 
 from rich import box
@@ -31,7 +31,6 @@ PINK = "#f27dce"
 VIOLET = "#ac9aff"
 GREEN = "#78e6b0"
 AMBER = "#f1c784"
-RED = "#ff8495"
 # A narrower header turns the ribbon into blocks, so the wordmark replaces it.
 MIN_LOGO_COLUMNS = 24
 WORDMARK = "TensorFold"
@@ -40,36 +39,19 @@ WORDMARK = "TensorFold"
 @dataclass
 class Node:
     name: str
-    model: str
     endpoint: str
-    managed: bool = False
-    state: str = "unknown"
-    pid: int | None = None
-    last_exit: int | None = None
     sample: Sample | None = None
     rates: dict[str, float | None] = field(default_factory=dict)
     series: list[float | None] = field(default_factory=list)
-    logs: list[str] = field(default_factory=list)
-    status_error: str = ""
 
 
 @dataclass
 class View:
     nodes: list[Node] = field(default_factory=list)
     selected: int = 0
-    tab: str = "overview"
     paused: bool = False
     demo: bool = False
-    busy: bool = False
-    notice: str = "Ready. The dashboard never changes inference settings."
-    confirm: str | None = None
-    confirm_target: str = ""
-    palette: bool = False
-    palette_index: int = 0
-    editor: dict[str, str] | None = None
-    editor_index: int = 0
-    log_filter: str = ""
-    log_offset: int = 0
+    notice: str = "Ready."
     help: bool = False
 
     @property
@@ -163,9 +145,7 @@ def chart(node: Node | None, width: int):
                 text.append(ch, CYAN if level < 2 else VIOLET)
         rows.append(text)
     rows.append(Text(f"0  {'─' * max(1, columns - 19)}  peak {number(top if values else None)}", style=MUTED))
-    return panel(
-        Group(*rows), "OUTPUT HISTORY",
-        subtitle="decode tokens/s · the server live rate when reported · gaps = unknown")
+    return panel(Group(*rows), "OUTPUT HISTORY", subtitle="decode tokens/s · gaps = unknown")
 
 
 def sidebar(view: View, width: int, *, truecolor: bool):
@@ -177,27 +157,18 @@ def sidebar(view: View, width: int, *, truecolor: bool):
     elements: list[Any] = [Align.center(mark)]
     if "▀" in mark.plain:
         elements.append(brand)
-    elements += [label, Text(""), Text(" MODEL SERVICES", style=MUTED)]
+    elements += [label, Text(""), Text(" ENDPOINTS", style=MUTED)]
     if not view.nodes:
-        elements += [Text(" No profiles yet", style=MUTED), Text(" n  create a local service", style=CYAN)]
+        elements += [Text(" No endpoints", style=MUTED), Text(" Add one with --url", style=CYAN)]
     else:
         start = max(0, view.selected - 4)
         for index, node in list(enumerate(view.nodes))[start:start + 7]:
             online = node.sample is not None and node.sample.online
-            color = (
-                AMBER if online and node.sample.phase == "warming"
-                else GREEN if online
-                else AMBER if node.pid else MUTED)
+            color = GREEN if online else MUTED
             line = Text(" ▸ " if index == view.selected else "   ", style=PINK)
             line.append("● ", color)
             line.append(clean(node.name, 28), f"bold {FG}" if index == view.selected else MUTED)
             elements.append(line)
-            if index == view.selected:
-                elements.append(Text(
-                    "     " + ("launchd / local" if node.managed else "HTTP / monitor only"),
-                    style=MUTED))
-    elements += [Text(""), Text(" NO ENGINE PATCHES", style=f"bold {MUTED}"),
-                 Text(" Observe. Control. Keep exact.", style=MUTED)]
     return Panel(Group(*elements), box=box.ROUNDED, border_style=EDGE, style=f"{FG} on {BG}", padding=(0, 1))
 
 
@@ -208,13 +179,10 @@ def session(node: Node | None, *, compact: bool = False):
     if node:
         sample = node.sample
         rows = [
-            ("profile", node.name),
+            ("name", node.name),
             ("HTTP", sample.phase if sample else "not sampled"),
-            ("model", sample.model if sample and sample.model else node.model),
+            ("model", sample.model if sample and sample.model else "—"),
             ("endpoint", node.endpoint),
-            ("launchd", node.state if node.managed else "monitor only"),
-            ("process", str(node.pid) if node.pid else "—"),
-            ("last exit", str(node.last_exit) if node.last_exit is not None else "—"),
             ("context", number(sample.context, " tokens", 0) if sample and sample.online else "—"),
             ("KV peak pool", number(sample.kv_ratio * 100, "%")
              if sample and sample.online and sample.kv_ratio is not None else "—"),
@@ -222,79 +190,21 @@ def session(node: Node | None, *, compact: bool = False):
              if sample and sample.online and sample.acceptance is not None else "—"),
             ("TTFT mean", number(sample.ttft_mean, "s", 2) if sample and sample.online else "—")]
         if compact:
-            rows = [item for item in rows if item[0] in {"profile", "HTTP", "endpoint", "launchd", "process"}]
+            rows = [item for item in rows if item[0] in {"name", "HTTP", "model", "endpoint"}]
         for label, value in rows:
             table.add_row(Text(label), Text(redact(value, 240)))
     else:
-        table.add_row("setup", "Press n to install a cached model as a LaunchAgent.")
+        table.add_row("setup", "Run with --url to monitor an endpoint.")
     return panel(table, "SESSION", subtitle="acceptance / TTFT: cumulative completed requests")
 
 
-def logs(view: View, height: int):
-    node = view.node
-    lines = node.logs if node else []
-    if view.log_filter:
-        lines = [line for line in lines if view.log_filter.casefold() in line.casefold()]
-    end = max(0, len(lines) - view.log_offset)
-    rows = lines[max(0, end - max(1, height - 3)):end]
-    if not rows:
-        rows = [
-            "No local logs yet." if not node or node.managed
-            else "Remote log streaming is not exposed by this endpoint."]
-    content = []
-    for line in rows:
-        color = RED if any(x in line.lower() for x in ("error", "failed", "traceback")) else MUTED
-        content.append(Text(redact(line, 4096), style=color, overflow="ellipsis", no_wrap=True))
-    title = "LIVE LOG" if view.log_offset == 0 else "LOG / SCROLLED"
-    subtitle = "redacted view · f search · PgUp/PgDn scroll · End follow"
-    if view.log_filter:
-        subtitle = "filter: " + clean(view.log_filter, 60)
-    return panel(Group(*content), title, subtitle=subtitle)
-
-
-ACTIONS = [("start", "Start selected service"), ("stop", "Stop and disable selected service"),
-           ("restart", "Gracefully restart selected service"), ("new", "Install a cached model"),
-           ("logs", "Open local logs"), ("overview", "Show overview"), ("help", "Keyboard help")]
-
-
-def overlay(view: View):
-    if view.confirm:
-        return panel(Group(Text("CONFIRM SERVICE CHANGE", style=f"bold {AMBER}"), Text(""),
-                           Text(f"{view.confirm.upper()}  {clean(view.confirm_target)}", style=f"bold {FG}"),
-                           Text(""),
-                           Text("Active requests may be interrupted. "
-                                "Model files are never removed.", style=MUTED),
-                           Text("Enter / y  confirm     Esc / n  cancel", style=CYAN)), "SERVICE CONTROL", border=AMBER)
-    if view.editor is not None:
-        content = [Text("Cached models only. No weights are downloaded by this form.", style=MUTED), Text("")]
-        for i, (key, value) in enumerate(view.editor.items()):
-            active = i == view.editor_index
-            content.append(Text(
-                ("▸ " if active else "  ") + key.ljust(10)
-                + clean(value, 180) + ("▏" if active else ""),
-                style=f"bold {CYAN}" if active else FG))
-        content += [Text(""), Text("Tab next field · Enter install / apply · Esc cancel", style=MUTED)]
-        return panel(Group(*content), "NEW SERVICE" if "model" in view.editor else "LOG SEARCH", border=CYAN)
-    if view.palette:
-        content = [Text("SELECT A COMMAND", style=MUTED), Text("")]
-        for index, (_, title) in enumerate(ACTIONS):
-            content.append(Text(("▸ " if index == view.palette_index else "  ") + title,
-                                style=f"bold {CYAN}" if index == view.palette_index else FG))
-        content += [Text(""), Text("↑ ↓ select · Enter run · Esc close", style=MUTED)]
-        return panel(Group(*content), "COMMAND PALETTE", border=VIOLET)
+def help_panel() -> Panel:
     return panel(Group(Text("KEYBOARD", style=f"bold {PINK}"), Text(""),
-                       Text("j / k / ↑ / ↓     select model service"),
-                       Text("s                 start selected service"),
-                       Text("x / r             stop / restart (confirmation)"),
-                       Text("n                 install a cached model profile"),
-                       Text("Tab / l / d       switch view / logs / dashboard"),
-                       Text("/                 command palette"),
-                       Text("f                 filter local logs"),
-                       Text("PgUp / PgDn / End scroll / follow logs"),
-                       Text("Space             pause monitoring, not inference"),
-                       Text("q / Ctrl+C        leave TUI; service keeps running"), Text(""),
-                       Text("Esc closes this panel. Unknown metrics are shown as —.",
-                            style=MUTED)), "CONTROL ROOM", border=PINK)
+                       Text("j / k / ↑ / ↓     select endpoint"),
+                       Text("Space             pause or resume polling"),
+                       Text("? / Esc           close help"),
+                       Text("q / Ctrl+C        leave the dashboard"), Text(""),
+                       Text("Unknown metrics are shown as —.", style=MUTED)), "CONTROL ROOM", border=PINK)
 
 
 def render(view: View, width: int, height: int, *, truecolor: bool = False) -> Layout | Panel:
@@ -315,55 +225,33 @@ def render(view: View, width: int, height: int, *, truecolor: bool = False) -> L
     root["header"].update(Panel(header, box=box.HORIZONTALS, border_style=EDGE, style=f"on {BG}"))
     side = 34 if width >= 112 else 28
     root["body"].split_row(Layout(sidebar(view, side, truecolor=truecolor), size=side), Layout(name="main"))
-    if view.confirm or view.editor is not None or view.palette or view.help:
-        root["main"].update(Align.center(overlay(view), vertical="middle"))
+    if view.help:
+        root["main"].update(Align.center(help_panel(), vertical="middle"))
     else:
         node = view.node
         sample = node.sample if node else None
         usable = sample is not None and sample.online
         rates = node.rates if node else {}
         cards = Layout(size=5)
-        live = sample.live if usable else {}
-        decode, prefill = live.get("decode_tokens_per_second"), live.get("prefill_tokens_per_second")
-        generation = decode if decode is not None else (rates.get("generation") if usable else None)
-        prompt = prefill if prefill is not None else (rates.get("prompt") if usable else None)
-        rate_source = ("server, live" if decode is not None else sample.sources.get("generation", "no counter")) \
-            if usable else "waiting for telemetry"
-        if "connections" in live:
-            queue = f"{number(live['connections'], places=0)} / {number(live.get('waiting'), places=0)}"
-        else:
-            queue = f"{number(sample.running, places=0)} / {number(sample.waiting, places=0)}" if usable else "— / —"
+        generation = rates.get("generation") if usable else None
+        prompt = rates.get("prompt") if usable else None
+        rate_source = sample.sources.get("generation", "no counter") if usable else "waiting for telemetry"
+        queue = f"{number(sample.running, places=0)} / {number(sample.waiting, places=0)}" if usable else "— / —"
         cards.split_row(Layout(card("DECODE TOK/S", number(generation), rate_source, CYAN)),
-                        Layout(card("PREFILL TOK/S", number(prompt),
-                                    "server, live" if prefill is not None else "completed prompt tokens", VIOLET)),
-                        Layout(card("CONNECTIONS / WAIT", queue, "open requests", PINK)))
-        if width >= 126:
-            memory = sample.memory / 1024**3 if usable and sample.memory is not None else None
-            cards.add_split(Layout(card("MLX ACTIVE", number(memory, " GiB"), "GPU buffers only", GREEN)))
-        if view.tab == "logs":
-            root["main"].split_column(cards, Layout(logs(view, height - 10)))
-        else:
-            history = (
-                panel(sparkline(node.series if node else [], width - side - 6),
-                      "OUTPUT HISTORY") if height < 32
-                else chart(node, width - side))
-            root["main"].split_column(cards, Layout(history, size=4 if height < 32 else 8), Layout(name="lower"))
-            if width >= 126:
-                root["lower"].split_row(
-                    Layout(session(node, compact=height < 32)),
-                    Layout(logs(view, height - (14 if height < 32 else 18))))
-            else:
-                root["lower"].update(session(node, compact=height < 32))
-    node = view.node
-    failure = node.sample.error if node and node.sample and node.sample.error else ""
-    warning = node.sample.warning if node and node.sample else ""
-    interacting = view.editor is not None or view.confirm or view.busy or view.notice.startswith("Operation failed:")
-    line = view.notice if interacting else failure or (node.status_error if node else "") or warning or view.notice
+                        Layout(card("PREFILL TOK/S", number(prompt), "completed prompt tokens", VIOLET)),
+                        Layout(card("RUNNING / WAITING", queue, "requests", PINK)))
+        history = (
+            panel(sparkline(node.series if node else [], width - side - 6), "OUTPUT HISTORY") if height < 32
+            else chart(node, width - side))
+        root["main"].split_column(cards, Layout(history, size=4 if height < 32 else 8),
+                                  Layout(session(node, compact=height < 32)))
+    sample = view.node.sample if view.node else None
+    failure = sample.error if sample else ""
+    warning = sample.warning if sample else ""
+    line = view.notice if view.paused else failure or warning or view.notice
     root["notice"].update(Text(" " + redact(line, width - 2), style=AMBER if failure or warning else MUTED,
                               no_wrap=True, overflow="ellipsis"))
-    keys = " j/k select   s start   x stop   r restart   n new   / commands   Tab view   ? help   q quit"
-    if view.busy:
-        keys = " Service operation in progress · UI stays responsive · wait before exiting"
+    keys = " j/k select   Space pause/resume   ? help   q quit"
     root["keys"].update(Text(keys, style=f"{CYAN} on {BG}", no_wrap=True, overflow="ellipsis"))
     return root
 

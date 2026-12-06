@@ -30,10 +30,6 @@ The bundled [license](src/tensorfold/cuda/sm70/onecat_LICENSE.txt) and
 [provenance notice](src/tensorfold/cuda/sm70/onecat_NOTICE.txt) accompany the
 component in package data. Inclusion does not qualify or select a serving path.
 
-TensorFold uses [MLX](https://github.com/ml-explore/mlx) and
-[mlx-lm](https://github.com/ml-explore/mlx-lm), MIT License, Copyright © 2023 Apple Inc.
-They are installed as dependencies.
-
 ## 1Cat DeepSeek-V4.1 Triton kernels
 
 `src/tensorfold/families/deepseek_v4/cuda/kernels/` vendors the DeepSeek-V4.1 Triton kernels of
@@ -74,24 +70,28 @@ installed Transformers dependency. The separately downloaded draft weights
 are not distributed with this source; this code notice does not assign a
 license to those weights.
 
-## MLX and mlx-lm adaptations
+## Historical MLX and mlx-lm adaptations
 
-The DeltaNet implementation in `src/tensorfold/kernels/qwen/dense/v1/lane_tree.py` adapts
+The [former Apple Silicon runtime](https://github.com/kklouzal/TensorFold/tree/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd)
+used [MLX](https://github.com/ml-explore/mlx) and
+[mlx-lm](https://github.com/ml-explore/mlx-lm), MIT License, Copyright © 2023 Apple Inc.
+Its DeltaNet implementation in `src/tensorfold/kernels/qwen/dense/v1/lane_tree.py` adapted
 mlx-lm's `qwen3_5` and `gated_delta` model math and kernels under its MIT License.
 
 ## Qwen Flash Next
 
-The n-gram ID helpers in `src/tensorfold/families/qwen4_exp/model.py` and `cuda/ngram.py` translate
-Hugging Face transformers' `models/qwen4_exp/modeling_qwen4_exp.py` into MLX and NumPy with renamed
-identifiers. Copyright 2026 The Qwen Team and The HuggingFace Inc. team, Apache License 2.0.
+The n-gram ID helpers in `src/tensorfold/families/qwen4_exp/cuda/ngram.py` translate
+Hugging Face transformers' `models/qwen4_exp/modeling_qwen4_exp.py` into NumPy with renamed identifiers.
+The historical Apple Silicon runtime translated the same helpers into MLX.
+Copyright 2026 The Qwen Team and The HuggingFace Inc. team, Apache License 2.0.
 See [the license text](LICENSES/Apache-2.0.txt). The same helpers appear in mlx-vlm's
 `models/qwen4_exp/language.py`, MIT License, Copyright © 2025 Prince Canuma.
 
-## GLM-5.3-Flash on Apple Silicon
+## Historical GLM-5.3-Flash engine for Apple Silicon
 
-The MLX engine of `glm5_next` (`src/tensorfold/families/glm5_next/`: the forward pass in `model.py`, `kda.py`,
-`mla.py` and `mlp.py`, the draft head in `mtp.py`, `runtime.py`) and its Metal kernels
-(`src/tensorfold/kernels/glm/flash/v1/`) are written for TensorFold. What they follow or port:
+The former MLX engine of `glm5_next` (`src/tensorfold/families/glm5_next/`: the forward pass in `model.py`,
+`kda.py`, `mla.py` and `mlp.py`, the draft head in `mtp.py`, `runtime.py`) and its Metal kernels
+(`src/tensorfold/kernels/glm/flash/v1/`) were written for TensorFold with the following sources.
 
 - The forward pass follows, op for op on its prefill path, the GLM-5.3-Flash (`glm5_next`)
   implementation added to [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) by PR #2030 (by Lazarus-931; MIT License,
@@ -133,7 +133,8 @@ the MIT License, Copyright (c) 2023-2026 The ggml authors; the full notice is in
 
 CUDA backends use [PyTorch](https://github.com/pytorch/pytorch), BSD-3-Clause, and
 [Triton](https://github.com/triton-lang/triton), MIT, supplied by NVIDIA's container rather than bundled.
-Dense Qwen implements mlx-lm's model math. CUDA DFlash2 implementations port z-lab's architecture under
+Dense Qwen implements [mlx-lm](https://github.com/ml-explore/mlx-lm)'s model math,
+MIT License, Copyright © 2023 Apple Inc. CUDA DFlash2 implementations port z-lab's architecture under
 the MIT License, Copyright © 2026 Z Lab.
 
 Flash Next implements transformers' model math under the attribution above. Its new DeltaNet kernel
@@ -181,8 +182,9 @@ the original FP32-metadata formats above.
 
 ## Vendored code and weights
 
-`src/tensorfold/drafters/vendor/z_lab_dflash/model_mlx.py` is the unmodified `dflash/model_mlx.py` from
-[z-lab/dflash](https://github.com/z-lab/dflash), MIT License, Copyright © 2026 Z Lab.
+The former Apple Silicon runtime bundled `src/tensorfold/drafters/vendor/z_lab_dflash/model_mlx.py`,
+the unmodified `dflash/model_mlx.py` from [z-lab/dflash](https://github.com/z-lab/dflash), MIT License,
+Copyright © 2026 Z Lab.
 
 `src/tensorfold/families/deepseek_v4/vendor/encoding_dsv4.py` is the unmodified `encoding/encoding_dsv4.py` of
 [deepseek-ai/DeepSeek-V4-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash) (revision 60d8d70), and
@@ -191,7 +193,7 @@ the original FP32-metadata formats above.
 `render_message` and `encode_messages`. It resolves the last-user index once for long, inert assistant/reminder
 suffixes; other helpers/templates and the original fallback remain unchanged. Its MIT license and DeepSeek's
 copyright notice are retained in `LICENSES/DeepSeek-MIT.txt`.
-The MTP layer TensorFold drafts with comes from that checkpoint's last shard (MIT), converted by
+The former MLX engine drafted with the MTP layer from that checkpoint's last shard (MIT), converted by
 `families/deepseek_v4/convert.py`.
 
 `src/tensorfold/families/deepseek_v4/vendor/encoding_dsv41.py` is the unmodified `encoding/encoding.py` of

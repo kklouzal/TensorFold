@@ -186,11 +186,11 @@ def test_family_and_vision_metadata_use_same_dense_storage_gate():
     from tensorfold.families.gemma4 import check_metadata
     from tensorfold.vision.config import validate_vision_config
     raw, _ = packed_fixture()
-    check_metadata(raw, 'cuda')
+    check_metadata(raw)
     assert validate_vision_config(raw, 'gemma4') is raw['vision_config']
     raw['quantization_config']['quant_algo'] = 'FP8'
     with pytest.raises(ValueError):
-        check_metadata(raw, 'cuda')
+        check_metadata(raw)
     with pytest.raises(ValueError):
         validate_vision_config(raw, 'gemma4')
 
@@ -232,8 +232,8 @@ def test_cli_family_modelopt_gate_and_full_precision_refusal(monkeypatch, tmp_pa
     from tensorfold.families.gemma4.cuda.e2b_engine import E2BEngine
     import tensorfold.checkpoint_metadata as metadata
     raw, _ = packed_fixture()
-    family = families.Family('gemma4', 'Gemma 4', 'tensorfold.families.gemma4', True)
-    families.require_readable(family, raw, 'cuda')
+    family = families.Family('gemma4', 'Gemma 4', 'tensorfold.families.gemma4')
+    families.require_readable(family, raw)
     monkeypatch.setattr(metadata, 'read_config', lambda _: raw)
     with precision.using(precision.FULL), pytest.raises(ValueError, match='precision checkpoint'):
         E2BEngine(tmp_path)

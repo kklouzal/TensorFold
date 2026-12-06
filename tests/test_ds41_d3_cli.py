@@ -39,7 +39,7 @@ def test_full_window_dspark_uses_the_local_draft_bundle(config, monkeypatch, vis
     depth_flags = (["--mtp-drafts", "5"] if fixed_depth is None
                    else ["--dspark-fixed-depth", str(fixed_depth)])
     args = cli.build_parser().parse_args([*command(model, draft), *depth_flags, *vision_flags])
-    cli._check_serve_options(args, families.detect(model), "cuda", model)
+    cli._check_serve_options(args, families.detect(model), model)
     monkeypatch.setattr(engine, "DS41Engine", lambda path, **options: (path, options))
     path, options = deepseek_v4.cuda_engine(model, drafter=args.drafter, draft_method=args.draft_method,
                                             mtp_drafts=args.mtp_drafts, dspark_fixed_depth=args.dspark_fixed_depth,
@@ -68,7 +68,7 @@ def test_d3_refuses_unsupported_profiles(config, opts, message):
     model, draft = config
     args = cli.build_parser().parse_args([*command(model, draft), *opts])
     with pytest.raises(ValueError, match=message):
-        cli._check_serve_options(args, families.detect(model), "cuda", model)
+        cli._check_serve_options(args, families.detect(model), model)
 
 
 def test_ordinary_deepseek_does_not_construct_a_draft_owner(config, monkeypatch):
@@ -84,4 +84,4 @@ def test_ordinary_deepseek_does_not_construct_a_draft_owner(config, monkeypatch)
 def test_dspark_admits_lower_target_etp(config, etp):
     model, draft = config
     args = cli.build_parser().parse_args([*command(model, draft), "--expert-tensor-parallel-size", str(etp)])
-    cli._check_serve_options(args, families.detect(model), "cuda", model)
+    cli._check_serve_options(args, families.detect(model), model)

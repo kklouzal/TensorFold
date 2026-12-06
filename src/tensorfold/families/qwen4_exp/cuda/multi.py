@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from tensorfold.cleanup import raise_failures, rollback
+from tensorfold.cleanup import clear_failure_frames, raise_failures, rollback
 from tensorfold.cuda import pdl
 from tensorfold.cuda.capacity import LIMIT_ENV, available_bytes, cuda_limit_bytes, gather_ints
 from tensorfold.cuda.geometry import DECODE_GAP_MS, group_target, layer_groups
@@ -713,9 +713,7 @@ class MultiDecoder:
         if outcome is not None:
             # Reuse the existing native-descriptor transport after the actual
             # catalog destination/readers retired. Never clear unknown owners.
-            from tensorfold.server.scheduler import Scheduler as HostScheduler
-
-            HostScheduler._clear_failure_frames(outcome)
+            clear_failure_frames(outcome)
             mark_error_state_retired(outcome)
         return True
 

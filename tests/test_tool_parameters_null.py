@@ -1,6 +1,5 @@
 """A function tool whose "parameters" is null (a zero-argument tool) must not fail the request."""
 
-import http.client
 import json
 
 import pytest
@@ -8,8 +7,6 @@ import pytest
 from tensorfold.engine.tool_draft import ToolCallStreamer
 
 from tensorfold.server.tools import parse_tool_calls_from_content
-from tests.test_lane_server import make_app
-from tests.test_server_openai_compat import post_json, serve_fake
 
 TOOLS = [{"type": "function", "function": {"name": "get_time", "description": "now", "parameters": None}}]
 
@@ -17,41 +14,6 @@ TOOLS = [{"type": "function", "function": {"name": "get_time", "description": "n
 def test_parse_accepts_null_parameters():
     content, calls = parse_tool_calls_from_content("no call here", TOOLS)
     assert content == "no call here" and calls is None
-
-
-def test_http_chat_with_null_parameters_tool():
-    pytest.importorskip("mlx.core")          # the Mac server's app
-    app = make_app()
-    server = serve_fake(app)
-    try:
-        status, body = post_json(server, "/v1/chat/completions",
-                                 {"messages": [{"role": "user", "content": "hi"}], "tools": TOOLS,
-                                  "max_tokens": 4})
-        assert status == 200, body
-    finally:
-        server.shutdown()
-        server.server_close()
-        app.close()
-
-
-def test_http_stream_with_null_parameters_tool():
-    pytest.importorskip("mlx.core")          # the Mac server's app
-    app = make_app()
-    server = serve_fake(app)
-    try:
-        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
-        conn.request("POST", "/v1/chat/completions",
-                     body=json.dumps({"messages": [{"role": "user", "content": "hi"}], "tools": TOOLS,
-                                      "max_tokens": 4, "stream": True}).encode(),
-                     headers={"Content-Type": "application/json"})
-        text = conn.getresponse().read().decode()
-        conn.close()
-        assert "tensorfold_error" not in text and '"error"' not in text, text
-        assert "data: [DONE]" in text
-    finally:
-        server.shutdown()
-        server.server_close()
-        app.close()
 
 
 @pytest.mark.parametrize("schema", [None, {}, {"properties": None}, {"properties": {"value": True}}])

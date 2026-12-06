@@ -41,10 +41,6 @@ def _shared(rows, matrix):
     return (rows.reshape(-1, rows.shape[-1]) @ matrix).view(*rows.shape[:-1], matrix.shape[-1])
 
 
-def _linears(rows, weight, *, output_dtype=torch.float16):
-    return _shared(rows.float(), weight.float().t()).to(output_dtype)
-
-
 def _rope(x, cos, sin):
     shape = x.shape[:2] + (1,) * (x.ndim - 3) + (32,)
     cos, sin = cos.view(shape), sin.view(shape)
@@ -99,10 +95,15 @@ def _attention_rows(q, kv, window, live, sink):
     return torch.bmm(probability.float().view(b, n * heads, -1), keys).half().view(b, n, heads, dim)
 
 
-def _attention_partials(stage, inputs, positions, windows, live, freqs):
+def _matmul(rows, weight):
+    return _shared(rows.float(), weight.float().t())
+
+
+def _attention_partials(stage, inputs, positions, windows, live, freqs, gemm=_matmul):
+    """``gemm(rows, bank) -> FP32``: the projection GEMM (default the 91c1a685 FP32 matmul)."""
     b, n = positions.shape
-    query = _linears(_rms(_linears(inputs, stage.wq_a), stage.q_norm), stage.wq_b)
-    kv = _linears(inputs, stage.wkv)
+    query = gemm(_rms(gemm(inputs, stage.wq_a).half(), stage.q_norm), stage.wq_b).half()
+    kv = gemm(inputs, stage.wkv).half()
     angles = positions.float()[..., None] * freqs
     cos, sin = torch.cos(angles), torch.sin(angles)
     q = _rope(query.view(b, n, stage.sink.numel(), 512), cos, sin)
@@ -110,17 +111,16 @@ def _attention_partials(stage, inputs, positions, windows, live, freqs):
     out = _attention_rows(q, k, windows, live, stage.sink)
     groups = stage.wo_a.shape[0]
     values = _qdq(_rope(out, cos, -sin).reshape(b, n, groups, -1)).float()
-    wo_a = stage.wo_a.float()
-    projected = torch.stack([_shared(values[:, :, g], wo_a[g].t()) for g in range(groups)], 2).half()
-    return _linears(projected.reshape(b, n, -1), stage.wo_b, output_dtype=torch.float32)
+    projected = torch.stack([gemm(values[:, :, g], stage.wo_a[g]) for g in range(groups)], 2).half()
+    return gemm(projected.reshape(b, n, -1), stage.wo_b)
 
 
-def _head_attention(stage, ring, window_start, inputs, positions, slots, anchor_pos):
+def _head_attention(stage, ring, window_start, inputs, positions, slots, anchor_pos, gemm=_matmul):
     """dspark_head._requestwise_attention's window gather (before the cross-rank sum)."""
     at = anchor_pos[:, None] - WINDOW + torch.arange(WINDOW, device=anchor_pos.device)
     live = at >= window_start[slots][:, None]
     windows = ring[slots[:, None], stage.index, at % RING]
-    return _attention_partials(stage, inputs, positions, windows, live, stage0.frequencies(inputs.device))
+    return _attention_partials(stage, inputs, positions, windows, live, stage0.frequencies(inputs.device), gemm)
 
 
 def _local_routes(ids, first, count, used):
@@ -195,9 +195,24 @@ CASES = [  # (requests, groups, input kind, weight dtype)
 ]
 
 
+SM70 = DEVICE == "cuda" and torch.cuda.get_device_capability() == (7, 0)
+
+
+@pytest.mark.parametrize("k16", [False, pytest.param(True, marks=pytest.mark.skipif(not SM70, reason="SM70 only"))])
 @pytest.mark.parametrize("b,groups,kind,wdtype", CASES)
-def test_requestwise_attention_is_bit_identical(b, groups, kind, wdtype):
+def test_requestwise_attention_is_bit_identical(b, groups, kind, wdtype, k16):
+    """Glue identity for both projection paths: the device-generic FP32 matmul (oracle: the 91c1a685 GEMMs) and the
+    SM70 FP16-bank k16 GEMM (oracle: the same GEMM on the oracle's operands; its numerics are
+    tests/cuda/test_sm70_dense_small.py's)."""
     hidden, heads, slots = 512, 8, 4
+    workspace, gemm = None, _matmul
+    if k16:
+        from tensorfold.cuda.sm70 import dense_small
+        workspace = dense_small.Workspace(DEVICE)
+        wdtype = torch.float16
+
+        def gemm(rows, weight):
+            return stage0._bank(rows.half().contiguous(), weight, workspace)
     for seed in range(2 if DEVICE == "cuda" else 1):
         stage = _stage(hidden, heads, groups, seed=seed, wq_dtype=wdtype, index=1)
         ring = _randn(slots, 3, RING, 512, scale=0.7, seed=100 + seed, dtype=torch.float16)
@@ -208,9 +223,9 @@ def test_requestwise_attention_is_bit_identical(b, groups, kind, wdtype):
         anchor_pos = torch.tensor([40, 300, 70001][:b], dtype=torch.int64, device=DEVICE)
         window_start = torch.tensor([0, 250, 7, 69950], dtype=torch.int64, device=DEVICE)
         positions = (anchor_pos[:, None] + torch.arange(5, device=DEVICE)).reshape(-1)
-        want = _head_attention(stage, ring, window_start, inputs, positions.view(-1, 5), slot_ids, anchor_pos)
+        want = _head_attention(stage, ring, window_start, inputs, positions.view(-1, 5), slot_ids, anchor_pos, gemm)
         got = stage0.attention_partials(stage, inputs, positions.view(-1, 5), ring[:, stage.index], slot_ids,
-                                        anchor_pos, window_start, stage0.frequencies(inputs.device))
+                                        anchor_pos, window_start, stage0.frequencies(inputs.device), workspace)
         _same(got, want)
 
 
@@ -235,7 +250,7 @@ def test_attention_output_cut_rope_and_qdq_cover_every_fp16_value():
     values, positions = values.half().float().to(DEVICE), positions.to(DEVICE)
     angles = positions.float()[..., None] * stage0.frequencies(DEVICE)
     cos, sin = torch.cos(angles), torch.sin(angles)
-    want = _qdq(_rope(values.half().view(b, n, heads, 512), cos, -sin).reshape(b, n, 1, -1)).float()
+    want = _qdq(_rope(values.half().view(b, n, heads, 512), cos, -sin).reshape(b, n, 1, -1))
     got = k.attention_values(values, cos.view(-1, 32), sin.view(-1, 32), n)
     _same(got.view(want.shape), want)
 

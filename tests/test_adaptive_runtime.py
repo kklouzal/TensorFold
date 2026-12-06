@@ -124,7 +124,7 @@ def test_open_metrics_does_not_open_runtime_control(method, body):
     from tensorfold.server.authentication import KeyStore
     from tests.test_api_keys_http import request as http_request, serving
 
-    with serving("cuda", KeyStore(["fixture-key"], metrics_open=True)) as (app, port):
+    with serving(KeyStore(["fixture-key"], metrics_open=True)) as (app, port):
         app.engine = app_for().engine
         before = runtime.snapshot(app)
         assert http_request(port, runtime.ROUTE, method=method, body=body)[0] == 401

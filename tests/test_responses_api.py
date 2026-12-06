@@ -11,7 +11,6 @@ from tensorfold.server import responses
 from tensorfold.server.errors import RequestError
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_tool_choice import END, TOOLS, Engine, Tokens, app_for
-from tests.test_server_openai_compat import FakeApp, serve_fake
 
 FN_TOOLS = [{"type": "function", "name": t["function"]["name"], "parameters": t["function"]["parameters"]}
             for t in TOOLS]
@@ -377,38 +376,6 @@ def test_cuda_the_chat_path_refuses_as_it_would_a_chat_completion(tmp_path):
         assert status == status2 == 400 and got == json.loads(chat)
         status, got = post_response(port, input="x", tools=[{"type": "web_search"}], stream=True)
         assert status == 400 and "web_search" in got["error"]["message"] and not engine.calls
-
-
-# -- the Mac server ----------------------------------------------------------------------------------
-
-
-@pytest.fixture
-def mac():
-    app = FakeApp(reasoning="because")
-    server = serve_fake(app)
-    try:
-        yield app, server.server_port
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def test_mac_a_response_is_its_chat_completion(mac):
-    app, port = mac
-    status, got = post_response(port, input="Hi", instructions="Be kind.")
-    assert status == 200 and text_of(got) == "Hello" and got["model"] == "fake-model"
-    assert app.messages == [{"role": "system", "content": "Be kind."}, {"role": "user", "content": "Hi"}]
-    status, events = post_response(port, input="Hi", stream=True)
-    streamed = valid(events)
-    assert [item["type"] for item in streamed["output"]] == ["reasoning", "message"]
-    assert streamed["output"][0]["content"][0]["text"] == "because" and text_of(streamed) == "Hello"
-    status, found = call(port, "GET", f"/v1/responses/{streamed['id']}")
-    assert status == 200 and json.loads(found) == streamed
-    status, again = post_response(port, input="And?", previous_response_id=streamed["id"])
-    assert app.messages == [{"role": "user", "content": "Hi"},
-                            {"role": "assistant", "content": "Hello", "reasoning_content": "because"},
-                            {"role": "user", "content": "And?"}]
-    assert call(port, "DELETE", f"/v1/responses/{streamed['id']}")[0] == 200
 
 
 def test_the_store_keeps_the_newest_and_a_chain_needs_every_link():

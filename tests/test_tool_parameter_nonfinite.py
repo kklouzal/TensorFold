@@ -3,7 +3,7 @@ import json
 import pytest
 
 from tensorfold.engine.tool_draft import ToolCallStreamer
-from tensorfold.server.http import parse_tool_calls_from_content
+from tensorfold.server.tools import parse_tool_calls_from_content
 
 
 @pytest.mark.parametrize("kind,value", [

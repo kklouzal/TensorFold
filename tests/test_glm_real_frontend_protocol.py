@@ -108,7 +108,7 @@ def _native(frontend, messages, *, thinking, clear=False, generation=True, tools
 
 
 def _hf(frontend, messages, *, thinking, clear=False, generation=True, tools=None):
-    from tensorfold.families.glm5_next.prompts import GlmTokenizer
+    from tests.glm_prompt_reference import GlmTokenizer
     from tensorfold.server.prompt_literals import HFPromptRenderer, render_hf_prompt
 
     wrapped = GlmTokenizer(frontend.hf, clear=clear)
@@ -204,7 +204,8 @@ def test_real_no_generation_user_tail_cannot_close_quoted_thinking_marker(fronte
 
 def test_real_clear_policy_request_override_and_environment_capture(frontend, monkeypatch):
     from tensorfold.families.glm5_next.cuda.app import ThinkingOffTemplate
-    from tensorfold.families.glm5_next.prompts import CLEAR_THINKING, GlmTokenizer
+    from tensorfold.families.glm5_next.prompts import CLEAR_THINKING
+    from tests.glm_prompt_reference import GlmTokenizer
     from tensorfold.server.prompt_literals import HFPromptRenderer, render_hf_prompt
 
     monkeypatch.setenv(CLEAR_THINKING, "1")

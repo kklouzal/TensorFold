@@ -56,7 +56,7 @@ class NemotronEngine:
                     draft_ids: str | list[int] | None, context: int | None,
                     context_explicit: bool | None, tp: int, rank: int, master: str,
                     port: int, eos_token_ids=None, chat_template_file=None, chat_template_name=None) -> None:
-        """``draft_ids``: "default" (the family's ``draft_ids.txt``, the Mac engine's list), a list, or None (all)."""
+        """``draft_ids``: "default" (the family's ``draft_ids.txt`` vocabulary profile), a list, or None (all)."""
         from tensorfold.cuda.chat_template import prepare_chat_template
 
         if type(tp) is not int or tp not in (1, 2) or type(rank) is not int or rank not in range(tp):

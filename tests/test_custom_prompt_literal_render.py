@@ -6,7 +6,8 @@ import pytest
 from tests import test_prompt_literals as _literal_fixtures
 from tensorfold.families.deepseek_v4.prompts import DeepSeekTokenizer
 from tensorfold.families.deepseek_v4.vendor import encoding_dsv4 as native
-from tensorfold.families.glm5_next.prompts import EFFORT_LINE, GlmTokenizer
+from tensorfold.families.glm5_next.prompts import EFFORT_LINE
+from tests.glm_prompt_reference import GlmTokenizer
 from tensorfold.server.prompt_literals import encode_hf_prompt, render_hf_prompt
 
 

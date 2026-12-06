@@ -1,34 +1,20 @@
-"""Where a prompt's prefill chunks start, from its tokens alone: prompts that agree up to a start cut alike up to it."""
+"""Find template message boundaries used as prefix resume points."""
 
 from __future__ import annotations
 
-import bisect
 from typing import Any, Sequence
 
 import numpy as np
 
 
 class PrefillPlan:
-    """Chunk starts: 0, then the first resume point ``min_chunk`` or more tokens on, else ``step`` tokens on."""
+    """The token patterns for system-block and assistant prefix resume points."""
 
-    def __init__(self, step: int = 2048, openers: Sequence[int] = (), min_chunk: int = 256,
-                 assistant: Sequence[int] = ()) -> None:
-        self.step = int(step)
+    def __init__(self, openers: Sequence[int] = (), assistant: Sequence[int] = ()) -> None:
         self.openers = tuple(sorted({int(t) for t in openers}))          # any message's first token
         self.assistant = tuple(int(t) for t in assistant)                # the tokens that open an assistant message
-        self.min_chunk = int(min_chunk)
-        if self.step < 1 or self.min_chunk < max(1, len(self.assistant)) or (
-                (self.openers or self.assistant) and self.min_chunk > self.step):
-            raise ValueError("step >= 1 and len(assistant) <= min_chunk <= step required")
-
-    @property
-    def name(self) -> str:
-        """The scheme, for snapshot keys: states computed under another scheme are not this one's."""
-
-        if not (self.openers or self.assistant):
-            return f"grid{self.step}"
-        marks = f"{'.'.join(map(str, self.openers))}:{'.'.join(map(str, self.assistant))}"
-        return f"grid{self.step}+msg{self.min_chunk}:{marks}"
+        if len(self.assistant) > 2048:
+            raise ValueError("assistant resume marker must contain at most 2048 tokens")
 
     def points(self, ids: Any) -> list[int]:
         """Resume points: assistant message starts, and the second message's (where sessions share a system block)."""
@@ -45,58 +31,6 @@ class PrefillPlan:
                 hit &= ids[j:n - k + 1 + j] == token
             found.update(np.flatnonzero(hit).tolist())
         return sorted(q for q in found if q > 0)
-
-    def chunks(self, tokens: Sequence[int]) -> "PromptChunks":
-        n = len(tokens)
-        found: list[int] = []
-        if (self.openers or self.assistant) and n > 1:
-            found = self.points(np.fromiter((int(t) for t in tokens), dtype=np.int64, count=n))
-        starts, last, i = [0], 0, 0
-        while True:
-            while i < len(found) and found[i] < last + self.min_chunk:
-                i += 1                          # too close to the last start: merged into its chunk
-            nxt = last + self.step
-            if i < len(found) and found[i] < nxt:
-                nxt = found[i]
-            if nxt >= n:
-                return PromptChunks(starts, n)
-            starts.append(nxt)
-            last = nxt
-
-
-class PromptChunks:
-    """One prompt's chunk starts (``None``: any position, chunks of ``step`` from wherever a prefill begins)."""
-
-    def __init__(self, starts: list[int] | None, length: int, step: int = 2048) -> None:
-        self.starts = starts
-        self.length = int(length)
-        self.step = int(step)
-        self._set = frozenset(starts) if starts is not None else None
-
-    def __contains__(self, position: Any) -> bool:
-        """Whether a stored state after ``position`` tokens resumes this prompt exactly."""
-
-        position = int(position)
-        if not 0 < position < self.length:
-            return False
-        return self._set is None or position in self._set
-
-    def floor(self, position: int) -> int:
-        """The chunk start at or before ``position``."""
-
-        position = max(0, min(int(position), self.length))
-        if self.starts is None:
-            return position
-        return self.starts[bisect.bisect_right(self.starts, position) - 1]
-
-    def between(self, begin: int, end: int) -> list[tuple[int, int]]:
-        """The chunks covering [begin, end), ``begin`` a start (or 0) and ``end`` a start or the prompt's end."""
-
-        if self.starts is None:
-            return [(b, min(b + self.step, end)) for b in range(begin, end, self.step)]
-        inner = [s for s in self.starts if begin < s < end]
-        edges = [begin, *inner, end]
-        return [(a, b) for a, b in zip(edges, edges[1:]) if a < b]
 
 
 def message_markers(tokenizer: Any) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -162,13 +96,4 @@ def _common(pieces: list[list[int]]) -> list[int]:
     return next((first[:i] for i in range(n) if any(p[i] != first[i] for p in pieces)), first[:n])
 
 
-def block_jobs(plan: PrefillPlan | None, block: Sequence[int], pad: int) -> list[tuple[list[int], int]]:
-    """The prompts that compute a stored block a chunk at a time, each with the chunk start it checkpoints."""
-
-    if plan is None:
-        return [([*block, pad], len(block))]
-    probe = [*block, plan.openers[0] if plan.openers else pad]      # an opener after it keeps the block's end a start
-    return [(probe[:at + 1], at) for at in plan.chunks(probe).starts[1:]]
-
-
-__all__ = ["PrefillPlan", "PromptChunks", "block_jobs", "message_markers"]
+__all__ = ["PrefillPlan", "message_markers"]

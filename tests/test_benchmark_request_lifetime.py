@@ -7,7 +7,6 @@ from pathlib import Path
 import signal
 import threading
 import sys
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -27,20 +26,14 @@ def source(name):
 
 
 concurrent = source('bench_concurrent')
-calibration = source('fit_draft_calibration')
 
 
 class Lifetime(unittest.TestCase):
     def specs(self, count=4):
         return [(concurrent.PROMPTS[0], i) for i in range(count)]
 
-    def args(self):
-        return SimpleNamespace(base='unused', model='unused', tokens=32, streams=3, seed=7)
-
     def invoke(self, api, count=3):
-        if api is concurrent:
-            return api.together('unused', 'unused', self.specs(count), 32, 0.)
-        return api.collect(self.args())
+        return api.together('unused', 'unused', self.specs(count), 32, 0.)
 
     def members(self, root):
         pending, result = [root], []
@@ -129,124 +122,86 @@ class Lifetime(unittest.TestCase):
                     concurrent.together('unused', 'unused', self.specs(), 32, 0., value)
             self.assertEqual(concurrent.together('unused', 'unused', [], 32, 0.), [])
 
-    def test_calibration_failure_fatal_without_completed_batch_report(self):
-        primary = RuntimeError('calibration HTTP request failed')
-        completed, lock = [], threading.Lock()
-        def request(*args):
-            with lock:
-                completed.append(args)
-            if args[-1] == 7:
-                raise primary
-        with patch.object(calibration, '_send', request), contextlib.redirect_stdout(io.StringIO()) as output:
+    def test_every_callback_error_observed_in_request_order(self):
+        count = 4
+        errors = [RuntimeError('request ' + str(i)) for i in range(count)]
+        Task, owners = self.tracked(concurrent)
+        def request(*args, **kwargs):
+            at = args[5]
+            raise errors[at]
+        with patch.object(concurrent, 'Task', Task), patch.object(concurrent, 'stream', request), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaises(RuntimeError) as caught:
-                calibration.collect(self.args())
-        self.assertIs(caught.exception, primary)
-        self.assertEqual(len(completed), 3)
+                self.invoke(concurrent, count)
+        self.assertIs(caught.exception, errors[0])
+        self.assertEqual([owner.error for owner in owners], errors)
+        self.assertTrue(all(owner.done.is_set() for owner in owners))
+        self.assertEqual(len(primary_notes := caught.exception.__notes__), count - 1)
+        self.assertTrue(primary_notes)
         self.assertEqual(output.getvalue(), '')
 
-    def test_calibration_success_every_original_prompt_temperature_seed(self):
-        completed, lock = [], threading.Lock()
-        def request(*args):
-            with lock:
-                completed.append(args)
-        with patch.object(calibration, '_send', request), contextlib.redirect_stdout(io.StringIO()) as output:
-            calibration.collect(self.args())
-        expected = [('unused', 'unused', kind, text, 32, temperature, 7 + i)
-                    for temperature in (1., 0.) for i, (kind, text) in enumerate(calibration.CORPUS)]
-        self.assertCountEqual(completed, expected)
-        self.assertIn('sent 32 of 32', output.getvalue())
-
-    def test_invalid_calibration_counts_reject_before_owner_creation(self):
-        with patch.object(calibration, 'Task', side_effect=AssertionError('no workers')):
-            for streams, tokens in [(0, 32), (-1, 32), (True, 32), (3, 0), (3, True)]:
-                with self.assertRaises(ValueError):
-                    calibration.collect(SimpleNamespace(streams=streams, tokens=tokens))
-
-    def test_every_callback_error_observed_in_request_order(self):
-        for api, count in ((concurrent, 4), (calibration, 3)):
-            with self.subTest(api=api.__name__):
-                errors = [RuntimeError('request ' + str(i)) for i in range(count)]
-                Task, owners = self.tracked(api)
-                def request(*args, **kwargs):
-                    at = args[5] if api is concurrent else args[-1] - 7
-                    raise errors[at]
-                with patch.object(api, 'Task', Task), patch.object(api, 'stream' if api is concurrent else '_send', request), \
-                        contextlib.redirect_stdout(io.StringIO()) as output:
-                    with self.assertRaises(RuntimeError) as caught:
-                        self.invoke(api, count)
-                self.assertIs(caught.exception, errors[0])
-                self.assertEqual([owner.error for owner in owners], errors)
-                self.assertTrue(all(owner.done.is_set() for owner in owners))
-                self.assertEqual(len(primary_notes := caught.exception.__notes__), count - 1)
-                self.assertTrue(primary_notes)
-                self.assertEqual(output.getvalue(), '')
-
     def test_opaque_badnotes_and_metaclass_after_all_callback_completion(self):
-        for api in (concurrent, calibration):
-            with self.subTest(api=api.__name__):
-                Task, owners = self.tracked(api)
-                cause, context = OSError(), LookupError()
-                class Meta(type):
-                    def __getattribute__(cls, name):
-                        if name == '__name__':
-                            raise AssertionError('foreign exception metaclass queried')
-                        return super().__getattribute__(name)
-                class Opaque(KeyboardInterrupt, metaclass=Meta):
-                    def __str__(self):
-                        raise AssertionError('opaque primary formatted')
-                    def __getattribute__(self, name):
-                        if name == '__notes__':
-                            assert all(owner.done.is_set() for owner in owners)
-                            BaseException.__cause__.__set__(self, None)
-                            BaseException.__context__.__set__(self, None)
-                            return 123
-                        return super().__getattribute__(name)
-                primary = Opaque()
-                failures = [primary, OSError(), EOFError()]
-                def request(*args, **kwargs):
-                    at = args[5] if api is concurrent else args[-1] - 7
-                    if not at:
-                        BaseException.__cause__.__set__(primary, cause)
-                        BaseException.__context__.__set__(primary, context)
-                    raise failures[at]
-                with patch.object(api, 'Task', Task), patch.object(api, 'stream' if api is concurrent else '_send', request), \
-                        contextlib.redirect_stdout(io.StringIO()):
-                    with self.assertRaises(KeyboardInterrupt) as caught:
-                        self.invoke(api)
-                self.assertIs(caught.exception, primary)
-                members = self.members(BaseException.__cause__.__get__(primary))
-                for error in (cause, context, *failures[1:]):
-                    self.assertIn(error, members)
-                self.assertTrue(any(type(error) is TypeError for error in members))
+        Task, owners = self.tracked(concurrent)
+        cause, context = OSError(), LookupError()
+        class Meta(type):
+            def __getattribute__(cls, name):
+                if name == '__name__':
+                    raise AssertionError('foreign exception metaclass queried')
+                return super().__getattribute__(name)
+        class Opaque(KeyboardInterrupt, metaclass=Meta):
+            def __str__(self):
+                raise AssertionError('opaque primary formatted')
+            def __getattribute__(self, name):
+                if name == '__notes__':
+                    assert all(owner.done.is_set() for owner in owners)
+                    BaseException.__cause__.__set__(self, None)
+                    BaseException.__context__.__set__(self, None)
+                    return 123
+                return super().__getattribute__(name)
+        primary = Opaque()
+        failures = [primary, OSError(), EOFError()]
+        def request(*args, **kwargs):
+            at = args[5]
+            if not at:
+                BaseException.__cause__.__set__(primary, cause)
+                BaseException.__context__.__set__(primary, context)
+            raise failures[at]
+        with patch.object(concurrent, 'Task', Task), patch.object(concurrent, 'stream', request), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt) as caught:
+                self.invoke(concurrent)
+        self.assertIs(caught.exception, primary)
+        members = self.members(BaseException.__cause__.__get__(primary))
+        for error in (cause, context, *failures[1:]):
+            self.assertIn(error, members)
+        self.assertTrue(any(type(error) is TypeError for error in members))
 
     def test_start_return_interrupted_owner_already_published_and_callback_drained(self):
-        for api in (concurrent, calibration):
-            with self.subTest(api=api.__name__):
-                primary, child = KeyboardInterrupt(), OSError()
-                release, completed = threading.Event(), threading.Event()
-                owners = []
-                original = api.Task
-                class Task(original):
-                    def __init__(self, *args, **kwargs):
-                        super().__init__(*args, **kwargs)
-                        owners.append(self)
-                    def start(self):
-                        super().start()
-                        threading.Timer(.02, release.set).start()
-                        raise primary
-                def request(*args, **kwargs):
-                    release.wait(timeout=2)
-                    completed.set()
-                    raise child
-                with patch.object(api, 'Task', Task), patch.object(api, 'stream' if api is concurrent else '_send', request), \
-                        contextlib.redirect_stdout(io.StringIO()):
-                    with self.assertRaises(KeyboardInterrupt) as caught:
-                        self.invoke(api, 1)
-                self.assertIs(caught.exception, primary)
-                self.assertTrue(completed.is_set())
-                self.assertEqual(len(owners), 1)
-                self.assertTrue(owners[0].done.is_set())
-                self.assertIs(BaseException.__cause__.__get__(primary), child)
+        primary, child = KeyboardInterrupt(), OSError()
+        release, completed = threading.Event(), threading.Event()
+        owners = []
+        original = concurrent.Task
+        class Task(original):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                owners.append(self)
+            def start(self):
+                super().start()
+                threading.Timer(.02, release.set).start()
+                raise primary
+        def request(*args, **kwargs):
+            release.wait(timeout=2)
+            completed.set()
+            raise child
+        with patch.object(concurrent, 'Task', Task), patch.object(concurrent, 'stream', request), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt) as caught:
+                self.invoke(concurrent, 1)
+        self.assertIs(caught.exception, primary)
+        self.assertTrue(completed.is_set())
+        self.assertEqual(len(owners), 1)
+        self.assertTrue(owners[0].done.is_set())
+        self.assertIs(BaseException.__cause__.__get__(primary), child)
 
     def test_completion_wait_interruption_retains_late_child_error(self):
         primary, child = KeyboardInterrupt(), OSError()

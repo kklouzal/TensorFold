@@ -9,7 +9,8 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.families.glm5_next import prompts as glm_prompts
 from tensorfold.families.glm5_next.cuda import app as glm
-from tensorfold.families.glm5_next.prompts import EFFORT_LINE, OPENED, GlmTokenizer
+from tensorfold.families.glm5_next.prompts import EFFORT_LINE, OPENED
+from tests.glm_prompt_reference import GlmTokenizer
 from tensorfold.server.prompt_literals import HFPromptRenderer, RenderedPrompt, encode_hf_prompt, render_hf_prompt
 from tensorfold.server.segments import SegmentEncoder
 

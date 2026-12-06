@@ -16,7 +16,7 @@ NVFP4 = {"model_type": "qwen3_5", "quantization_config": {"quant_method": "model
 
 def _family(**members):
     package = SimpleNamespace(**{"MODELS": ("owner/tested",), **members})
-    return SimpleNamespace(model_type="fake", title="Fake Model", lanes=False, package=package)
+    return SimpleNamespace(model_type="fake", title="Fake Model", package=package)
 
 
 def test_quant_method_reads_every_format():
@@ -28,7 +28,7 @@ def test_quant_method_reads_every_format():
     assert families.quant_method({"quantization": {"bits": 4, "group_size": 32, "mode": "mxfp4"}}) == "mlx-mxfp4"
 
 
-def test_quantization_reports_mlx_only():
+def test_quantization_reports_affine_checkpoint_dimensions():
     assert families.quantization(MLX4) == (4, 64)
     assert families.quantization(EXL3) == (None, None)          # not "4-bit, groups of 64"
     assert families.describe_quantization(EXL3) == "exl3 (4-bit)"
@@ -36,39 +36,36 @@ def test_quantization_reports_mlx_only():
 
 
 def test_unreadable_formats_are_refused_with_the_way_forward():
-    family = _family(load=lambda *a, **k: None, cuda_engine=lambda *a, **k: None, CUDA_QUANTIZATION=(4, 64))
-    families.require_readable(family, MLX4, "cuda")
-    families.require_readable(family, MLX4, "mlx")
-    for config, backend in ((EXL3, "cuda"), (EXL3, "mlx"), (NVFP4, "cuda")):
+    family = _family(cuda_engine=lambda *a, **k: None, CUDA_QUANTIZATION=(4, 64))
+    families.require_readable(family, MLX4)
+    for config in (EXL3, NVFP4):
         with pytest.raises(ValueError) as refused:
-            families.require_readable(family, config, backend)
+            families.require_readable(family, config)
         message = str(refused.value)
         assert "recipe book" in message and "RUNBOOK.md" in message and "owner/tested" in message
     with pytest.raises(ValueError, match="groups of 64"):
-        families.require_readable(family, {"quantization": {"bits": 4, "group_size": 32}}, "cuda")
+        families.require_readable(family, {"quantization": {"bits": 4, "group_size": 32}})
 
 
 def test_a_family_can_declare_more_formats():
-    family = _family(cuda_engine=lambda *a, **k: None, QUANT_METHODS={"cuda": ("mlx", "exl3")})
-    families.require_readable(family, EXL3, "cuda")
+    family = _family(cuda_engine=lambda *a, **k: None, QUANT_METHODS=("mlx", "exl3"))
+    families.require_readable(family, EXL3)
 
 
 def test_a_family_can_read_every_exl3_codebook_and_width():
-    family = _family(cuda_engine=lambda *a, **k: None, QUANT_METHODS={"cuda": ("mlx", "exl3")}, EXL3_VARIANT="any")
-    families.require_readable(family, EXL3, "cuda")
+    family = _family(cuda_engine=lambda *a, **k: None, QUANT_METHODS=("mlx", "exl3"), EXL3_VARIANT="any")
+    families.require_readable(family, EXL3)
     for config in ({"model_type": "mimo", "quantization_config": {"quant_method": "exl3", "codebook": "mul1",
                                                                  "bits": 2.5078, "head_bits": 6}},
                    {"model_type": "mimo", "quantization_config": {"quant_method": "exl3", "codebook": "3inst",
                                                                  "bits": 2.5}},
                    {"model_type": "mimo", "quantization_config": {"quant_method": "exl3", "bits": 4.15}}):
-        families.require_readable(family, config, "cuda")
+        families.require_readable(family, config)
     for config in ({"model_type": "mimo", "quantization_config": {"quant_method": "exl3", "codebook": "mcg2"}},
                    {"model_type": "mimo", "quantization_config": {"quant_method": "exl3", "head_bits": 9}}):
         with pytest.raises(ValueError) as refused:
-            families.require_readable(family, config, "cuda")
+            families.require_readable(family, config)
         assert "does not read" in str(refused.value) and "owner/tested" in str(refused.value)
-    with pytest.raises(ValueError):                            # EXL3 is not something the Mac engine reads
-        families.require_readable(family, EXL3, "mlx")
 
 
 def test_glm_reads_mias_exl3_checkpoint_as_an_experiment(tmp_path, capsys):
@@ -103,18 +100,15 @@ def test_serve_refuses_an_unreadable_checkpoint_before_downloading(tmp_path, cap
     # a GPTQ Qwen3.8 dense checkpoint: no engine of that family reads it (NVFP4 ModelOpt ones it does, on CUDA)
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3_5",
                                                       "quantization_config": {"quant_method": "gptq", "bits": 4}}))
-    monkeypatch.setattr(cli.sys, "platform", "linux")
     monkeypatch.setenv("TENSORFOLD_NO_UPDATE_CHECK", "1")
     assert cli.main(["serve", str(tmp_path)]) == 1
     err = capsys.readouterr().err
     assert "gptq" in err and "recipe book" in err
 
 
-def test_qwen_dense_reads_nvfp4_on_cuda_only():
+def test_qwen_dense_reads_nvfp4_on_cuda():
     family = families.families()["qwen3_5"]
-    families.require_readable(family, NVFP4, "cuda")
-    with pytest.raises(ValueError, match="modelopt"):
-        families.require_readable(family, NVFP4, "mlx")
+    families.require_readable(family, NVFP4)
 
 
 @pytest.mark.parametrize("config,named", [
@@ -123,12 +117,11 @@ def test_qwen_dense_reads_nvfp4_on_cuda_only():
      "tied embedding"),
     ({"model_type": "nemotron_h", "quantization": {"bits": 8, "group_size": 64}}, "MLX 8-bit, groups of 64"),
 ])
-def test_serve_refuses_what_the_mac_decoders_cannot_read_before_downloading(tmp_path, capsys, monkeypatch, config,
+def test_serve_refuses_unsupported_cuda_formats_before_downloading(tmp_path, capsys, monkeypatch, config,
                                                                             named):
     from tensorfold import hub
 
     (tmp_path / "config.json").write_text(json.dumps(config))
-    monkeypatch.setattr(cli.sys, "platform", "darwin")
     monkeypatch.setenv("TENSORFOLD_NO_UPDATE_CHECK", "1")
     monkeypatch.setattr(hub, "resolve", lambda *a, **kw: pytest.fail("downloaded before refusing"))
     assert cli.main(["serve", str(tmp_path)]) == 1

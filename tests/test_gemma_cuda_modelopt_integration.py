@@ -23,7 +23,7 @@ def raw_modelopt():
 def test_family_native_modelopt_gate_and_no_automatic_drafter(monkeypatch):
     import tensorfold.families as families
     raw = raw_modelopt()
-    gemma4.check_metadata(raw, 'cuda')
+    gemma4.check_metadata(raw)
     monkeypatch.setattr(families, 'read_config', lambda _: raw)
     assert gemma4.cuda_drafter('.') == ''
 
@@ -35,7 +35,7 @@ def test_family_rejects_different_math(field, value):
     raw = raw_modelopt()
     raw['quantization_config'][field] = value
     with pytest.raises(ValueError, match='ModelOpt'):
-        gemma4.check_metadata(raw, 'cuda')
+        gemma4.check_metadata(raw)
 
 
 def _capacity_boundary(monkeypatch, *, uma):

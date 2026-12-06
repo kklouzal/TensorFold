@@ -64,13 +64,3 @@ def test_unsupported_engine_and_tp_refuse_active_bias(tmp_path, supported):
     with pytest.raises(RequestError, match="does not apply logit_bias"):
         app.penalties_for({"logit_bias": {"72": -100}})
     assert app.penalties_for({"logit_bias": {"72": 0}}) is None
-
-
-def test_metal_refuses_active_bias_instead_of_silently_ignoring_it():
-    from tests.test_openai_compliance import HI, FakeApp, exchange, mac_server
-
-    with mac_server(FakeApp()) as port:
-        status, _, text = exchange(port, "POST", "/v1/chat/completions",
-                                   {"messages": HI, "logit_bias": {"1": -100}})
-        assert status == 400 and "CUDA engines only" in text
-        assert exchange(port, "POST", "/v1/chat/completions", {"messages": HI, "logit_bias": {}})[0] == 200

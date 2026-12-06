@@ -124,7 +124,7 @@ an eight-V100 deployment. See
 
 Flash Next CUDA and this Compose candidate now default to four MTP drafts
 (`TF_DRAFTS=4`); explicit `--mtp-drafts`/`TF_DRAFTS` values remain overrides.
-MLX and other families retain their own defaults. The first controlled HTTP
+Other model families use their own defaults. The first controlled HTTP
 success used explicit depth 6 on source `d48e96a1`, before this default change;
 it does not qualify the new depth 4 profile. See [the installed diagnostic](../../docs/v100-adaptive-validation.md#first-controlled-sc117-http-success).
 

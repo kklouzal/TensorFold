@@ -1,4 +1,4 @@
-"""Bounded, checkpoint-confined metadata reads shared by both backends.
+"""Bounded, checkpoint-confined metadata reads.
 
 Resolve during preparation, while checkpoint files are immutable. Optional means
 absent, never malformed, unreadable, or a broken link. No accelerator is imported.

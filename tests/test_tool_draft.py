@@ -1,8 +1,6 @@
-"""Tool-call drafts follow the schema; system-block snapshots survive a restart."""
+"""Tool-call drafts follow the schema."""
 
 from __future__ import annotations
-
-import pytest
 
 from tensorfold.engine.tool_draft import ToolCallProposer, tool_schema
 
@@ -60,32 +58,6 @@ def test_structure_follows_the_call():
     assert _next("Some prose first") is None
     # a multi-line value is never closed early
     assert _next(call + "edit>\n<parameter=path>\na.py\n</parameter>\n<parameter=old_text>\ndef f():\n") is None
-
-
-def test_snapshot_round_trip(tmp_path):
-    mx = pytest.importorskip("mlx.core")
-    from mlx_lm.models.cache import ArraysCache, KVCache
-
-    from tensorfold.engine.prefix_snapshots import load_snapshots, save_snapshot
-
-    kv = KVCache()
-    kv.update_and_fetch(mx.ones((1, 2, 5, 4)), mx.full((1, 2, 5, 4), 2.0))
-    gdn = ArraysCache(2)
-    gdn.cache = [mx.arange(6).reshape(1, 2, 3), mx.full((1, 2, 2), 0.5)]
-    tokens = list(range(40))
-    from tests.snapshot_fixtures import fixture_registry
-
-    snapshot_registry = fixture_registry([kv, gdn])
-    assert save_snapshot(tmp_path, "model-a", tokens, [kv, gdn], registry=snapshot_registry) is not None
-    assert save_snapshot(tmp_path, "model-a", tokens, [kv, gdn], registry=snapshot_registry) is None  # already there
-    assert list(load_snapshots(tmp_path, "model-b", registry=snapshot_registry)) == []
-    ((got_tokens, (kv2, gdn2)),) = load_snapshots(tmp_path, "model-a", registry=snapshot_registry)
-    assert got_tokens == tokens
-    assert type(kv2) is KVCache and kv2.offset == 5
-    assert mx.array_equal(kv2.keys[..., :5, :], kv.keys[..., :5, :]).item()
-    assert type(gdn2) is ArraysCache and mx.array_equal(gdn2.cache[0], gdn.cache[0]).item()
-    k, v = kv2.update_and_fetch(mx.zeros((1, 2, 1, 4)), mx.zeros((1, 2, 1, 4)))
-    assert k.shape[2] == 6
 
 
 def test_streamed_tool_call_arguments_equal_the_parsed_call():
@@ -163,58 +135,6 @@ def test_parameter_values_keep_their_own_whitespace():
         deltas += streamer.feed(full)
         arguments = "".join(d["tool_calls"][0]["function"].get("arguments", "") for d in deltas)
         assert json.loads(arguments) == values, step
-
-
-def test_disk_blocks_read_the_longest_stored_prefix(tmp_path):
-    mx = pytest.importorskip("mlx.core")
-    import os
-
-    from mlx_lm.models.cache import KVCache
-
-    from tensorfold.engine.prefix_snapshots import DiskBlocks, load_snapshot, save_snapshot
-
-    def cache(n):
-        kv = KVCache()
-        kv.update_and_fetch(mx.ones((1, 2, n, 4)), mx.ones((1, 2, n, 4)))
-        return [kv]
-
-    short, long = list(range(30)), list(range(60))
-    from tests.snapshot_fixtures import fixture_registry
-
-    snapshot_registry = fixture_registry(cache(60))
-    save_snapshot(tmp_path, "model-a", long, cache(60), registry=snapshot_registry)
-    save_snapshot(tmp_path, "model-a", short, cache(30), registry=snapshot_registry)
-    save_snapshot(
-        tmp_path, "model-b", list(range(90)), cache(90), registry=snapshot_registry
-    )  # other kernels: never offered
-    blocks = DiskBlocks(tmp_path, "model-a", registry=snapshot_registry)
-    prompt = list(range(100))
-    path, tokens = blocks.best(prompt, 0)
-    assert tokens == long
-    assert blocks.best(prompt, 60) is None  # the store already has as much
-    assert blocks.best(list(range(59)), 0)[1] == short  # a strict prefix only
-    assert blocks.best([7] + prompt, 0) is None
-    got_tokens, (kv,) = load_snapshot(path, "model-a", registry=snapshot_registry)
-    assert got_tokens == long and kv.offset == 60
-    os.utime(path, (1, 1))
-    blocks.blocks()
-    blocks.touch(long)
-    assert path.stat().st_mtime > 1
-
-
-def test_sample_rows_hands_back_the_candidates_it_drew_among():
-    """Each sampled row is ``choose`` over the candidates and values ``sample_rows`` keeps."""
-    mx = pytest.importorskip("mlx.core")
-    import numpy as np
-
-    from tensorfold.engine.exact_sampling import Sampling, choose, sample_rows
-
-    logits = mx.array(np.random.default_rng(0).normal(size=(3, 300)).astype(np.float32)).astype(mx.bfloat16)
-    s = Sampling(seed=7)
-    keep = {}
-    toks = sample_rows(logits, [10, 11, 12], s, keep=keep)
-    assert keep["cand"].shape[0] == 3 and keep["cand"].shape == keep["vals"].shape
-    assert [choose(keep["vals"][r], keep["cand"][r].astype(np.int64), 10 + r, s) for r in range(3)] == toks
 
 
 

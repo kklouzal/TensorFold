@@ -9,8 +9,8 @@ their first / (last token of any stream - first token of any stream). Medians ov
 every stream is live (tokens split by the characters each stream delivered inside that window).
 ``--alone``: runs every request alone first and checks each concurrent reply's token-id hash (``token_sha``)
 against it; ``--serial`` checks the alone runs against ``"draft": false``. ``--no-seed``: sampled requests carry
-no seed (mlx_lm's server batches only those), for measuring a standard; no hash checks then. Run a standard with its
-prompt cache off (mlx_lm: ``--prompt-cache-size 0``): a cached reply can arrive as one text piece. Tokens come from
+no seed, for measuring servers that batch unseeded requests, with no hash checks in this mode. Disable the reference
+server's prompt cache for the comparison because a cached reply can arrive as one text piece. Tokens come from
 the reply's usage. A request that fails to connect or errors counts in ``failed``; one whose text came in fewer than
 ``MIN_PIECES`` pieces counts in ``unmeasured``; neither enters the rates. ``--stagger-ms`` spaces the starts (a
 server with a small listen backlog resets simultaneous connections; those resets are reported, not hidden).

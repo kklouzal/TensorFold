@@ -334,7 +334,7 @@ def test_unrelated_engine_error_is_not_request_error(model_dir, error_type):
 
 
 def test_unset_sampling_falls_back_as_documented(model_dir):
-    """What generation_config.json and the flags leave unset falls back as on the Mac and in the README: greedy, and
+    """What generation_config.json and the flags leave unset falls back to documented greedy defaults and
     top-k and top-p off; the CUDA server once sampled top-20 / top-p 0.95 for checkpoints that name neither."""
     from tensorfold.engine.exact_sampling import Sampling
 

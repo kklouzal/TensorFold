@@ -212,8 +212,8 @@ void lattice_gemm(torch::Tensor out, torch::Tensor input, torch::Tensor offsets,
 
 // TensorFold: gate|up GEMM over the original GGUF expert rows (gguf_rows.cuh): out[m, n] FP32, n = 2 * rows
 // interleaved (2r gate row r, 2r + 1 up row r). rows: per-expert (pointer, row bytes) table [E * 16] of the gate rows
-// [rows, row_bytes]; second: int64 [E] up row bases. The caller (ds41_lattice_moe.RowTables) guarantees the bases are
-// 8-byte aligned contiguous [rows, k / 256 * block] rows of `decoder`'s format that outlive the call.
+// [rows, row_bytes]; second: int64 [E] up row bases. The caller (ds41_lattice_moe.Workspace.rows) guarantees the
+// bases are 8-byte aligned contiguous [rows, k / 256 * block] rows of `decoder`'s format that outlive the call.
 void lattice_gemm_rows(torch::Tensor out, torch::Tensor input, torch::Tensor offsets, torch::Tensor rows,
                        torch::Tensor second, int64_t decoder, int64_t n, int64_t num_experts, int64_t group_size,
                        torch::Tensor a_indices, int64_t variant, int64_t swizzle) {

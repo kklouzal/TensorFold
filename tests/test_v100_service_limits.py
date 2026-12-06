@@ -28,12 +28,12 @@ def _family(model_type="qwen4_exp"):
 def test_adaptive_gguf_endpoint_requires_both_explicit_caps(tmp_path, flags, missing):
     options = _options(tmp_path, *flags)
     with pytest.raises(ValueError, match=missing):
-        check(options, _family(), "cuda", tmp_path)
+        check(options, _family(), tmp_path)
 
 
 def test_finite_explicit_policy_preserves_values_without_inferred_defaults(tmp_path):
     options = _options(tmp_path, "--max-pending-requests", "3", "--max-http-connections", "4")
-    check(options, _family(), "cuda", tmp_path)
+    check(options, _family(), tmp_path)
     assert options.max_pending_requests == 3 and options.max_http_connections == 4
 
 
@@ -52,9 +52,9 @@ def test_cli_refuses_missing_policy_before_payload_resolution_or_model_loading(t
 
 def test_other_provider_and_legacy_ram_mode_keep_optional_policy(tmp_path):
     options = _options(tmp_path)
-    check(options, _family("other"), "cuda", tmp_path)
+    check(options, _family("other"), tmp_path)
     options.indexer_history = "ram"
-    check(options, _family(), "cuda", tmp_path)
+    check(options, _family(), tmp_path)
 
 
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, "3"])

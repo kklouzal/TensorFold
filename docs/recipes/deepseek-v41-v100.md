@@ -416,6 +416,7 @@ Single V100, us per layer in a CUDA graph of 40 layers (`tests/cuda/deepseek_v41
 Over 40 layers at 6-32 rows, that is 0.17-0.25 ms less per drafted round and 0.04-0.13 ms per ordinary round, before
 any serving effect is measured. At prompt-sized rows (256 and 2,048) the query chain is 3-6% faster and the output
 chain within 1.5% either way (run-to-run spread).
+
 ## Rank-local index top-k (2026-12-05)
 
 Each rank scores every row's key blocks b with b % 8 equal to its rank. Before this change the ranks all-gathered
@@ -465,7 +466,7 @@ The pool merge then moved from 8 to 16 warps, taking about 30 us more off the so
 Against the 32K class's gathered path at the same positions, the 1M class still costs about 0.04-0.12 ms more per
 8-layer round at 1-16 rows (it was 0.4 ms at 6 rows). Dropping the 32K verify captures (about 190 MiB) would
 therefore cost frames below 32K positions about that much. That trade needs a serving measurement and is not made
-here. The serving A/B (8 ranks, long-context frames) is pending.
+here. Serving results are in the next section.
 
 ## Serving results: attention-layer fusion and rank-local top-k (2026-12-05)
 
@@ -482,6 +483,7 @@ identical tokens.
 
 * 175K: 24.21 -> 23.91 ms per round (+1.2%).
 * 40K: 24.22 -> 23.98 ms per round (+1.0%).
+
 ## Prefill experts without a per-call transcode (2026-12-05)
 
 Every prompt forward of the lattice prefill experts (`ds41_lattice_moe`) transcoded the original IQ2_XXS / IQ2_XS /
@@ -496,7 +498,8 @@ the canonical bank would have supplied, so outputs are bit-identical. The in-GEM
 M tile, so the per-tile transcode stays faster above about 2,048 rows. `DIRECT_ROUTES` uses the direct GEMM up to
 12,672 routes (2,112 rows) for each projection and type, and always for IQ1_M gate|up, which is faster at every
 measured size. One canonical bank now serves both projections,
-so the ETP4 workspace drops from 540 to 360 MiB per GPU. The banks the GEMMs decode directly are checked once at
+so the ETP4 workspace drops from 540 to 360 MiB per GPU (ETP2/ETP1 workspaces likewise hold one bank instead of
+two). The banks the GEMMs decode directly are checked once at
 load for FP16 overflow, the transcode's per-call check.
 
 Layer microbenchmark (one V100, 185 W, real rank-0 banks of layers 20/22/23/24/27, uniform routing, A B B A medians,
@@ -510,7 +513,100 @@ summed over the 40 layers by format pair):
 
 Every layer and size, including the FP32 sequence-parallel combine, matched the previous path bitwise. The
 transcoded path remains as the test oracle (`transcoded=True`, `tests/cuda/test_sm70_ds41_lattice_rows.py` on
-synthetic banks of the real formats). The serving matrix A/B is pending.
+synthetic banks of the real formats).
+
+Serving, 8x V100 ETP4, `2e94d16c` against `d20f2248`, A B B A:
+
+* KV pool 111,860 -> 115,329 pages (+3.1%), from the smaller expert workspace.
+* Long-context greedy single-session agent replays produced identical tokens in every arm. Mean time to first token
+  on incremental turns (about 410-430 new tokens each) fell 0.394 -> 0.361 s at 175K and 0.320 -> 0.289 s at 40K
+  (8-10%). A cold 129K-token prefill went 33.29 -> 33.08 s (0.6%).
+* 12-cell 8K matrix: neutral, because its 8,192-row chunks stay on the old path. Aggregate decode was 1.002
+  (0.999-1.005) and prefill 1.003 (0.999-1.006), with no regressions.
+* ETP2 and ETP1 still use the transcode path.
+
+## DSpark attention banks kept FP16 (2026-12-05)
+
+At TP8 each draft stage's requestwise attention ran FP32 cuBLAS SGEMMs over FP32 copies of `wq_a`, `wq_b`, `wo_a`
+and `wo_b` (widened from the exact FP16 banks at load), and widened `wkv` on every call. Every row operand of these
+five projections is already FP16 (the stage inputs, the FP16-cut query, the QDQ attention output and the FP16-cut
+`wo_a` output), and every bank value is an FP16 rounding of its FP8 decode. Products of two FP16 values are exact in
+FP32, so only the summation can differ.
+
+The banks now stay FP16 and `dspark_stage0._bank` runs `dense_small.matmul_k16` on SM70. It is the weight-streaming
+WMMA kernel with a new accumulation (rows up to 64):
+
+* each 16-K step multiplies into a fresh zero accumulator: 16 exact products, one tensor-core sum;
+* a 64- or 128-K chunk's partials are added round-to-nearest in FP32;
+* each chunk sum is added to the running sum, and the K splits are summed in a fixed order.
+
+The V100 tensor core aligns and truncates when it accumulates (Fasi et al. 2021). The kernel therefore never lets
+it carry the running sum.
+
+The widened copies are gone: 63,700,992 elements per GPU over the three stages, 2 bytes each, so **121.5 MiB per
+GPU**. The split-K workspace takes 2.5 MiB, so the net gain is 119 MiB. The KV pool absorbs the freed memory at
+startup. The FP32 `wkv` temporaries in the draft captures are also gone.
+
+**Accuracy against FP64.** The bench (`tests/cuda/deepseek_v41/ds41_draft_bank_bench.py`, `gpu0`, image
+`tensorfold-v100:deepseek-w4-d20f2248`) used the served drafter's TP8 rank-0 banks. It recorded the operands of the
+former path's draft forwards: 8 slots with windows built like serving context rows from target-embedding taps, two
+contexts, and 1/4/8 requests (5/20/40 rows). Totals over all five banks, three stages and all three row counts:
+
+| | mean abs | max abs | mean rel | max rel | norm rel | FP16 cut mismatches |
+|---|---:|---:|---:|---:|---:|---:|
+| FP32 SGEMM, widened banks (former) | 8.87e-8 | 4.88e-6 | 3.03e-7 | 3.65e-4 | 7.83e-8 | 5.94e-4 |
+| `matmul_k16` (selected) | **7.85e-8** | **3.19e-6** | **2.56e-7** | **2.93e-4** | **6.66e-8** | **4.92e-4** |
+| 16-K partials added one by one (rejected) | 1.12e-7 | 6.14e-6 | 3.40e-7 | 4.68e-4 | 1.02e-7 | 6.79e-4 |
+| chained WMMA accumulator (`dense_small.matmul`) | 2.26e-7 | 1.60e-5 | 6.40e-7 | 1.18e-3 | 2.23e-7 | 1.22e-3 |
+| cuBLAS FP16 GEMM, FP32 compute (tensor cores) | 2.94e-7 | 3.31e-5 | 7.03e-7 | 9.28e-4 | 3.94e-7 | 1.34e-3 |
+| cuBLAS FP16, `COMPUTE_32F_PEDANTIC` | 1.07e-7 | 5.39e-6 | 3.36e-7 | 4.74e-4 | 9.45e-8 | 7.01e-4 |
+| Triton FMA (FP32 IEEE dot), split-K | 1.33e-7 | 1.41e-5 | 4.06e-7 | 4.74e-4 | 1.45e-7 | 8.10e-4 |
+| Triton FP16 `tl.dot` (MMAv1), split-K | 1.93e-7 | 1.60e-5 | 5.45e-7 | 9.44e-4 | 2.03e-7 | 1.07e-3 |
+
+"FP16 cut mismatches" counts outputs whose FP16 rounding differs from the correctly rounded exact value. Four of the
+five outputs are cut to FP16 by their consumers.
+
+Per bank and row count the result is mixed. The selected kernel's mean abs error is 0.75x to 1.08x of the SGEMM's,
+and it is worse in 6 of 15 cells, by at most 8% (`wo_b` and `wq_b` at 20 rows). Its max relative error is 0.62x to
+1.54x (`wq_b`, 5 rows). FP16 cut mismatches are 0.61x to 2.2x, the 2.2x being 11 vs 5 of 15,360 `wkv` outputs at
+5 rows.
+
+The tensor core's own truncation sets a floor near the SGEMM's level. A CPU model of the V100 HMMA (exact products,
+truncating alignment and normalization) puts a fresh 4-K design only about 13% below the selected one, so the
+remaining per-cell differences are rounding noise of the same size.
+
+**Speed.** CUDA graphs on one V100 (185 W), medians of alternating rounds, in us:
+
+| | 5 rows | 20 rows | 40 rows |
+|---|---:|---:|---:|
+| 15 bank GEMMs of a draft forward, former | 636 | 748 | 1,114 |
+| the same, `matmul_k16` | 277 | 395 | 557 |
+| head forward (`DSparkHead.forward`, depth 5), former | 1,875 | 2,964 | 4,310 |
+| the same, `matmul_k16` | 1,528 | 2,590 | 3,712 |
+
+Over 1-8 requests the head forward is 0.34-0.65 ms (12-18%) faster; a second run of the bench on the final
+commit reproduced every row within 2%.
+
+cuBLAS's tensor-core FP16 GEMM was up to 30% faster on `wkv` and `wo_a` at 20-40 rows (11% over all 15 GEMMs at 40
+rows, no faster in the head forward) but 3.7x less accurate. Pedantic cuBLAS and both Triton forms were slower.
+
+**Tests.** The glue test runs the requestwise attention with the k16 GEMM bit-identically against its torch
+oracle. `test_sm70_dense_small.py` checks the accumulation bound, determinism and padding rows for 1-64 rows. It
+also requires the summed error of the draft row counts to stay within 1.1x of the SGEMM's. That bound was set from
+the real-operand ratios above, where it rejects both rejected accumulations; on the test's Gaussian operands k16
+measured 0.52x, and the rejected accumulations were not run on them. The DSpark reference oracle now accumulates
+its projections in FP64 (see that test's docstring); against it the k16 head's largest same-input stage update is
+6.8e-3 (bound 1e-2). The affected CUDA tests passed on the V100 (39 passed: dense_small, glue, reference,
+speculation). Draft proposals change bits; target output does not.
+
+Serving, 8x V100 ETP4, `c29e9d06` against `2e94d16c`, A B B A:
+
+* KV pool 115,329 -> 118,182 pages (+2.5%).
+* Greedy single-session agent replays produced identical tokens, and acceptance was unchanged: 1,192/2,540 vs
+  1,191/2,545 drafted at 175K, and 1,149/2,180 vs 1,148/2,185 at 40K (one more round in about 500). Rounds were
+  1.5% faster (23.78 -> 23.40 ms at 175K, 23.64 -> 23.29 ms at 40K).
+* 12-cell 8K matrix: aggregate decode 1.006 (1.003-1.008), an established gain with no cell regressions; prefill
+  1.000.
 
 ETP2 and ETP1 ranks (and ETP4 without compact fragments) keep the whole GGUF blocks that cover their down input
 columns, starting 0, 64, 128 or 192 values into a block. Their down GEMM now reads those rows directly as well,

@@ -14,7 +14,7 @@ from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.families.glm5_next.cuda.app import GlmApp, ThinkingOffTemplate
 from tests.test_cuda_admission import http_server, post
 from cuda_http_fixtures import events
-from tests.test_request_policy import CALL, TOOLS
+from tests.cuda_http_fixtures import CALL, TOOLS
 
 WIDTHS = (1, 3, 5, 2, 7, 4)            # a drafted reply's rounds; "draft": false delivers one token a round
 END = "<|end|>"

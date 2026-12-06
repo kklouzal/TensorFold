@@ -1,4 +1,4 @@
-"""Gemma 4 (model_type ``gemma4`` or text-only ``gemma4_text``): the MoE checkpoints, on the lane engine."""
+"""Gemma 4 (model_type ``gemma4`` or text-only ``gemma4_text``): MoE and dense CUDA checkpoints."""
 
 from __future__ import annotations
 
@@ -6,13 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from tensorfold.families import exact_width_settings
-
-MLX_MODEL_FILE = True
-
 MODEL_TYPES = ("gemma4", "gemma4_text")
 TITLE = "Gemma 4"
-LANES = True
 MODELS = ("mlx-community/gemma-4-26b-a4b-it-4bit",)
 CUDA_DRAFTER = "z-lab/gemma-4-26B-A4B-it-DFlash"
 CUDA_DRAFTER_BITS = True
@@ -25,11 +20,7 @@ CUDA_CLIP_SAMPLED_VERIFICATION = True
 CUDA_SPARK_GLOBAL_GQA = True
 CUDA_SPARK_SAMPLED_Q = True
 CUDA_DRAFT_ROWS = True
-QUANT_METHODS = {"cuda": ("mlx", "compressed-tensors", "modelopt", None), "mlx": ("mlx",)}
-KERNEL_PACKAGE = "tensorfold.kernels.gemma.v1"
-KERNEL_VERSION = "v1"
-# the decode projections run another family's matmul kernels
-KERNEL_DEPENDENCIES = ("tensorfold.kernels.qdot", "tensorfold.kernels.qwen.dense.v1.lane_qmm", "tensorfold.kernels.nemotron.lightning.v1.rows")
+QUANT_METHODS = ("mlx", "compressed-tensors", "modelopt", None)
 
 
 def check(model_dir: str | Path) -> None:
@@ -43,7 +34,7 @@ def check(model_dir: str | Path) -> None:
         E2BConfig.from_checkpoint(config)
         return
     if quant_method(config) in ("compressed-tensors", "modelopt"):
-        check_metadata(config, "cuda")
+        check_metadata(config)
         return
     text = config.get("text_config") or config
     experts, top_k = int(text.get("num_experts") or 0), int(text.get("top_k_experts") or 0)
@@ -62,21 +53,19 @@ def check(model_dir: str | Path) -> None:
     if bits != 4 or group not in (32, 64):
         raise ValueError(f"Gemma 4's kernels read MLX 4-bit weights in groups of 32 or 64 ({MODELS[0]}); this "
                          f"checkpoint has {describe_quantization(config)}. {OWN_MODEL_HELP}")
-    # CUDA also reads original mixed4/6 checkpoints. Backend discovery invokes
-    # check_quantization before this shared, backend-independent check.
+    # CUDA also reads original mixed4/6 checkpoints. Format discovery checks their
+    # quantization before this model check.
 
 
-def check_metadata(config: dict, backend: str) -> None:
+def check_metadata(config: dict) -> None:
     """Native CT activation math and architecture are declared before downloads."""
     from tensorfold.families import quant_method
 
     from .cuda.e2b_metadata import E2BConfig, is_dense_gemma
     if is_dense_gemma(config):
-        if backend != "cuda":
-            raise ValueError("Gemma dense E2B/E4B/31B is implemented by the CUDA backend")
         E2BConfig.from_checkpoint(config)
         return
-    if backend == "cuda" and quant_method(config) == "modelopt":
+    if quant_method(config) == "modelopt":
         from tensorfold.cuda.nvfp4.format import config_block
 
         from .cuda.weights import Config
@@ -88,9 +77,9 @@ def check_metadata(config: dict, backend: str) -> None:
                 or block.get('lora_rank')):
             raise ValueError('Gemma4 MoE ModelOpt requires untransformed NVFP4 with BF16 KV and native BF16 exceptions')
         return
-    if backend == "cuda" and quant_method(config) is None:
+    if quant_method(config) is None:
         raise ValueError("Unquantized Gemma4 CUDA support requires the complete dense E2B/E4B architecture")
-    if backend == "cuda" and quant_method(config) == "compressed-tensors":
+    if quant_method(config) == "compressed-tensors":
         from .cuda.weights import Config
         Config.from_dict(config)
         block = config.get("quantization_config") or {}
@@ -99,21 +88,12 @@ def check_metadata(config: dict, backend: str) -> None:
             raise ValueError("Gemma4 CUDA reads original untransformed CT NVFP4 with BF16 KV")
 
 
-def check_quantization(config: dict, backend: str) -> None:
-    from tensorfold.families import OWN_MODEL_HELP
+def check_quantization(config: dict) -> None:
+    from .cuda.weights import Config, quant_spec, tensor_contract
 
-    found = config.get("quantization") or config.get("quantization_config") or {}
-    if backend == "cuda":
-        from .cuda.weights import Config, quant_spec, tensor_contract
-
-        cfg = Config.from_dict(config)
-        for name in tensor_contract(cfg)[0]:
-            quant_spec(config, name)
-        return
-    for name, spec in found.items():
-        if isinstance(spec, dict) and not (name.endswith("router.proj") and int(spec.get("bits", 0)) == 8):
-            raise ValueError(f"Gemma 4's kernels read 4-bit projections with an 8-bit router; {name} has "
-                             f"{spec.get('bits')}-bit weights. {OWN_MODEL_HELP}")
+    cfg = Config.from_dict(config)
+    for name in tensor_contract(cfg)[0]:
+        quant_spec(config, name)
 
 
 def check_cuda_modelopt_moe_metadata(config: dict, *, flag: str) -> None:
@@ -137,7 +117,6 @@ def check_cuda_delta4_moe_metadata(config: dict, *, flag: str) -> None:
             or not isinstance(block, dict)
             or block.get('format') != 'nvfp4-pack-quantized'):
         raise ValueError(f'{flag} requires Gemma 4 CT NVFP4 MoE on CUDA; dense Gemma and other formats are unsupported')
-
 
 
 def check_cuda_prepared_global_prompt_metadata(config: dict, *, flag: str) -> None:
@@ -306,24 +285,6 @@ def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: 
                               "eos_token_ids", "chat_template_file", "chat_template_name") if name in options})
 
 
-def load(model_dir: Path, *, lane_kernels: str = "auto", drafter: str = "", drafter_bits: int = 8,
-         trust_model_code: bool = False, prefix_cache_bytes: int | None = None, **_: Any) -> tuple[Any, Any]:
-    """MLX's qmv loop a row by default; ``lane_kernels`` "on": the lane matmul; ``drafter``: a DFlash model's chains."""
-
-    if prefix_cache_bytes is not None:
-        raise ValueError("prefix_cache_bytes requires Gemma 4 MoE on CUDA")
-    from tensorfold.families import read_config
-
-    from .cuda.e2b_metadata import is_dense_gemma
-    if is_dense_gemma(read_config(model_dir)):
-        raise ValueError("Gemma E2B/E4B requires the CUDA backend")
-    from tensorfold.families.gemma4.model import load as load_model
-
-    backend = "lane" if str(lane_kernels) == "on" else "rows"
-    return load_model(Path(model_dir), backend=backend, drafter=drafter, drafter_bits=drafter_bits,
-                      trust_model_code=trust_model_code)
-
-
 def cuda_drafter(model_dir):
     from tensorfold.families import read_config
 
@@ -333,6 +294,3 @@ def cuda_drafter(model_dir):
         return "rasyosef/gemma-4-E2B-it-dflash2" if E2BConfig.from_checkpoint(raw).profile == "E2B" else ""
     from tensorfold.families import quant_method
     return "" if quant_method(raw) == "modelopt" else CUDA_DRAFTER
-
-
-engine_settings = exact_width_settings
