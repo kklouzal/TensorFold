@@ -296,6 +296,8 @@ constexpr int TC_BN = 64, TC_KALIGN = 64;
 // (0.66) / 0.28 (0.58) but max abs error above sgemm's on 3 gates; 32 is faster than 16 (e.g. router 8192 rows 1283
 // vs 1447 us). BK 64 (220-254 registers, 2 CTAs / SM) beat BK 32 (168, 3 CTAs / SM) only in some single-wave sizes.
 constexpr int TC_BM = 64, TC_BK = 32, TC_WARPS_M = 2, TC_CHUNK = 32, TC_THREADS = 64 * TC_WARPS_M;
+// Every admitted K (a multiple of TC_KALIGN) is whole stages and whole chunks: the last chunk is added to the total.
+static_assert(TC_KALIGN % TC_BK == 0 && TC_KALIGN % TC_CHUNK == 0);
 
 template <int BM, int BK, int WARPS_M, int CHUNK>
 __global__ void __launch_bounds__(64 * WARPS_M) tensor_rows(const __half* __restrict__ x, int m, int k,
@@ -499,7 +501,7 @@ void ds41_tensor_rows(const at::Tensor& x, const std::vector<at::Tensor>& weight
                 "ds41_tensor_rows: x must be 16-byte aligned contiguous CUDA FP16 [M, K]");
     const int64_t m = x.size(0), k = x.size(1);
     TORCH_CHECK(m >= 1 && m <= (int64_t(1) << 26) && k >= TC_KALIGN && k % TC_KALIGN == 0 && k <= (int64_t(1) << 20),
-                "ds41_tensor_rows: shape outside M >= 1, K % 64 == 0");
+                "ds41_tensor_rows: shape outside 1 <= M <= 2^26, 64 <= K <= 2^20, K % 64 == 0");
     TORCH_CHECK((weights.size() == 1 || weights.size() == 2) && outs.size() == weights.size() &&
                     shifts.size() == weights.size(),
                 "ds41_tensor_rows: one or two weights, shifts and outputs");

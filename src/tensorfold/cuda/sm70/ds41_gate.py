@@ -111,10 +111,9 @@ def fp16_shift(weight):
     to FP16's top binade), or None when its values span too many binades for that (synchronizes; once at load)."""
     if weight.dtype != torch.bfloat16 or weight.ndim != 2 or weight.numel() == 0:
         return None
-    exponents = (weight.view(torch.int16).int() >> 7) & 255
-    top = int(exponents.max()) - 127
-    shift = 15 - top
-    if exponents.max() == 255 or not -100 <= shift <= 100:
+    top = int(((weight.view(torch.int16).int() >> 7) & 255).max())
+    shift = 15 - (top - 127)
+    if top == 255 or not -100 <= shift <= 100:
         return None
     widened = weight.float()
     exact = (widened * 2.0 ** shift).half()

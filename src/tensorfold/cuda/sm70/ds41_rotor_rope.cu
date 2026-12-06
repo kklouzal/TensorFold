@@ -182,7 +182,8 @@ void ds41_rotor_rows(const at::Tensor& x, const at::Tensor& cs, const at::Tensor
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 3 && x.size(2) == 512 && x.size(1) >= 1,
                 "ds41_rotor_rows: x must be CUDA FP16 [T, H, 512]");
     const int64_t rows = x.size(0), blocks = rows * x.size(1) * 8;
-    TORCH_CHECK(blocks <= INT_MAX, "ds41_rotor_rows: too many rows");
+    // The grid's last thread index (blocks rounded up to whole CTAs) and the launch's rounding must fit in int.
+    TORCH_CHECK(blocks <= INT_MAX - WARPS * 32, "ds41_rotor_rows: too many rows");
     TORCH_CHECK(cs.device() == x.device() && cs.scalar_type() == at::kFloat && cs.dim() == 2 && cs.size(0) == rows &&
                 cs.size(1) == 64 && cs.is_contiguous() && reinterpret_cast<uintptr_t>(cs.data_ptr()) % 16 == 0,
                 "ds41_rotor_rows: cs must be contiguous FP32 [T, 64]");
