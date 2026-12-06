@@ -40,7 +40,7 @@ def test_ft_load_uses_actual_fault_checked_typed_loader(monkeypatch, tmp_path):
     device = torch.device("cpu")
     assert draft.load_ft(tmp_path, Geometry(), rank=3, world=8, vocab_first=48480, device=device) is expected
     assert observed == [(tmp_path / "ft", {"layout": draft.Layout(3, 8, 4), "device": device,
-                                         "config_dir": tmp_path / "official", "keep_requestwise_fp32": True})]
+                                         "config_dir": tmp_path / "official"})]
 
 
 @pytest.mark.parametrize("shape", ([2], ["2"], [False], [-2]))

@@ -91,6 +91,12 @@ class DSparkHead:
                                         or not window_rope.is_contiguous()):
             raise ValueError("DSpark requires the installed target's contiguous FP32 window RoPE table")
         self.rope = quant_rope.rope_table(device=self.device) if window_rope is None else window_rope
+        # Split-K scratch of the requestwise projections (dspark_stage0._bank). Every draft forward of this head runs
+        # in one stream order (its captures replay one at a time), which the workspace contract requires.
+        self._bank_workspace = None
+        if self.device.type == "cuda" and torch.cuda.get_device_capability(self.device) == (7, 0):
+            from tensorfold.cuda.sm70 import dense_small
+            self._bank_workspace = dense_small.Workspace(self.device)
         self.stage0_frequencies = stage0.frequencies(self.device)
         self.ring = torch.zeros(slots, dw.STAGES, RING, 512, dtype=torch.float16, device=self.device)
         # First position whose ring row a slot's proposals may read. Ordinary decode writes no ring rows, so a
@@ -256,7 +262,8 @@ class DSparkHead:
     def _requestwise_attention(self, s, inputs, positions, slots, anchor_pos):
         """inputs FP16 [B, 5, H] -> FP16 [B*5, H] (stage 0's FP32 arithmetic, batched over the requests)."""
         partial = stage0.attention_partials(s, inputs, positions.view(-1, dw.BLOCK), self.ring[:, s.index], slots,
-                                            anchor_pos, self.window_start, self.stage0_frequencies)
+                                            anchor_pos, self.window_start, self.stage0_frequencies,
+                                            self._bank_workspace)
         return self.comm.sum(partial.view(-1, partial.shape[-1]), torch.float16)
 
     def _attention(self, s, x, positions, slots, anchor_pos):
