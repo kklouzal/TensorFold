@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from tensorfold.server.prompt_origin import OriginText, trusted
+from tensorfold.server.prompt_origin import MAX_ORIGIN_CHARS, OriginText, PromptEncodingError, origin_concat, trusted
 from .literal_prompts import _NativeOrigin, _Template
 from .vendor import encoding_dsv41 as native
 
@@ -176,15 +176,22 @@ def encode(messages, *, thinking_mode, reasoning_effort, drop_thinking=True):
     messages, _ = native.process_image_messages(messages)
     for msg in messages:
         _trust_placeholders(msg.get('content_blocks'))
-    prompt = o.bos_token
+    parts = [o.bos_token]
     effective_drop_thinking = drop_thinking and not any(m.get('tools') for m in messages)
     if thinking_mode == 'thinking' and effective_drop_thinking:
         messages = native._drop_thinking_messages(messages)
     last_user_idx = native.find_last_user_index(messages)
+    # Upstream's ``prompt +=`` copies the whole origin-tracked prompt per message (quadratic in the conversation);
+    # concatenate once instead, refusing at the same message as the incremental character budget did.
+    size = len(parts[0])
     for idx in range(len(messages)):
-        prompt += _render_message(o, idx, messages, thinking_mode, effective_drop_thinking, reasoning_effort,
-                                  last_user_idx)
-    return prompt
+        part = _render_message(o, idx, messages, thinking_mode, effective_drop_thinking, reasoning_effort,
+                               last_user_idx)
+        size += len(part)
+        if size > MAX_ORIGIN_CHARS:
+            raise PromptEncodingError("chat string exceeds the render-work character budget")
+        parts.append(part)
+    return origin_concat(parts)
 
 
 def reserved_tokens(backend):
