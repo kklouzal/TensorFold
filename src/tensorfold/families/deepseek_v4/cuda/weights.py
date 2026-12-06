@@ -636,7 +636,6 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
             if ly.ratio == 2:
                 ly.comp_wkv = L.fp32_coefficients(p + "attn_compressor_kv.weight")
                 ly.comp_wgate = L.fp32_coefficients(p + "attn_compressor_gate.weight")
-                ly.comp_shifts = (fp16_shift(ly.comp_wkv), fp16_shift(ly.comp_wgate))
             else:
                 ly.comp_wkv = L.dense(p + "attn_compressor_kv.weight")
             ly.comp_norm = L.floating(p + "attn_compressor_norm.weight", f32)
@@ -646,7 +645,6 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
             ly.idx_wq_b = L.column(p + "indexer.attn_q_b.weight")
             ly.idx_proj = L.column(p + "indexer.proj.weight")
         ly.gate = L.fp32_coefficients(p + "ffn_gate_inp.weight")
-        ly.gate_shift = fp16_shift(ly.gate)
         ly.gate_bias = L.floating(p + "exp_probs_b.bias", f32)
         placement = {}
         if expert_placement is not None:
@@ -676,14 +674,22 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
     vocab = g.vocab // TP
     embed = _embedding_shard(shards, L.t * vocab, vocab, device)
     head = group(L.planes("output.weight", rows=(L.t * vocab, vocab)))
-    return Weights(geometry=g, rank=rank, layers=out, embed=embed,
-                   expert_tensor_parallel_size=L.etp, compact_expert_down=L.compact_expert_down,
-                   embed_first=L.t * vocab, head=head,
-                   norm=L.floating("output_norm.weight", f32),
-                   engram_token_map=L.integers("engram_token_map.weight", torch.int32),
-                   engram_primes=L.integers("engram_primes.weight", torch.int64),
-                   engram_offsets=L.integers("engram_offsets.weight", torch.int64),
-                   engram_multipliers=L.integers("engram_multipliers.weight", torch.int64))
+    weights = Weights(geometry=g, rank=rank, layers=out, embed=embed,
+                      expert_tensor_parallel_size=L.etp, compact_expert_down=L.compact_expert_down,
+                      embed_first=L.t * vocab, head=head,
+                      norm=L.floating("output_norm.weight", f32),
+                      engram_token_map=L.integers("engram_token_map.weight", torch.int32),
+                      engram_primes=L.integers("engram_primes.weight", torch.int64),
+                      engram_offsets=L.integers("engram_offsets.weight", torch.int64),
+                      engram_multipliers=L.integers("engram_multipliers.weight", torch.int64))
+    # After every weight allocation: fp16_shift's device temporaries between them would stay cached in the
+    # allocator's shared segments (empty_cache frees only whole segments) and come out of the KV pool.
+    for ly in out:
+        if ly.comp_wgate is not None:
+            ly.comp_shifts = (fp16_shift(ly.comp_wkv), fp16_shift(ly.comp_wgate))
+        ly.gate_shift = fp16_shift(ly.gate)
+    torch.cuda.empty_cache()
+    return weights
 
 
 def _embedding_shard(shards: Shards, first: int, count: int, device):
