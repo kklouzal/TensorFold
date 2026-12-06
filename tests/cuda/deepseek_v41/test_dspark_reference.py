@@ -1,14 +1,15 @@
 """DSpark head kernels against the independent pure-torch oracle (``dspark_reference``).
 
-Runs one production-layout rank (TP8 rank 0, ETP4 x EP2, FP16 banks: the serving load) of the
-served 1017 FT drafter on one GPU. With ``LocalComm`` every cross-rank sum is this rank's partial, and the oracle
-reads the same rank-local heads and experts, so both compute the identical function: the rank-0 partial of each
-stage. That exercises the serving code paths rather than a world-1 variant. At TP8 every stage's attention is the
-requestwise arithmetic (``dspark_stage0.attention_partials``; its elementwise chains run as glue kernels that
-test_dspark_glue.py holds bit-identical to the torch expressions, its projections as the FP16-bank k16 GEMM, which
-differs from the oracle's FP32 matmul only in summation order); the kernels under test are the mHC mixes/collapse/expand (Triton, including stage 0's fused Sinkhorn loop on the pinned
-toolchain), the router, the RMS norms, and the MXFP4 expert op (stage 0's partial planes and ``finish_partials``,
-stages 1-2's ``experts``). The fused attention kernel (``_attend_fused``) runs only at world 1 and is not covered.
+Runs one production-layout rank (TP8 rank 0, ETP4 x EP2, FP16 banks: the serving load) of the served 1017 FT
+drafter on one GPU. With ``LocalComm`` every cross-rank sum is this rank's partial, and the oracle reads the same
+rank-local heads and experts, so both compute the identical function: the rank-0 partial of each stage. That
+exercises the serving code paths rather than a world-1 variant. At TP8 every stage's attention is the requestwise
+arithmetic (``dspark_stage0.attention_partials``; its elementwise chains run as glue kernels that test_dspark_glue.py
+holds bit-identical to the torch expressions, its projections as the FP16-bank k16 GEMM, whose exact FP16 products
+differ from the oracle's FP64-accumulated, once-rounded projections only in their FP32 summation); the kernels under
+test are the mHC mixes/collapse/expand (Triton, including stage 0's fused Sinkhorn loop on the pinned toolchain), the
+router, the RMS norms, and the MXFP4 expert op (stage 0's partial planes and ``finish_partials``, stages 1-2's
+``experts``). The fused attention kernel (``_attend_fused``) runs only at world 1 and is not covered.
 
 The oracle is a mathematical reference, not a bit-parity claim (reduction order differs), so the gate is
 quantitative. The three-stage function is discontinuous: FP8 window/attention-output codes and FP16 cuts turn

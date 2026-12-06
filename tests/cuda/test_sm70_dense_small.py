@@ -69,7 +69,9 @@ DRAFT_ROWS = [5, 20, 40]
 # Predeclared from the served drafter's weights and recorded draft operands (ds41_draft_bank_bench.py, 2026-12-05):
 # k16's summed absolute error against FP64 was 0.89x cuBLAS FP32 SGEMM's over all banks and 5/20/40 rows (per bank
 # and row count 0.75x..1.08x); the accumulations it replaced or rejected measured 1.27x (16-K partials added one
-# by one) and 2.5x (chained tensor-core accumulator). The gate admits the measured per-cell spread and rejects both.
+# by one) and 2.5x (chained tensor-core accumulator). On those operands the gate admits the measured per-cell
+# spread and rejects both. This test's Gaussian operands put k16 at 0.52x (V100, 2026-12-06); the rejected
+# accumulations were not run on them, so its power to reject them here is unmeasured.
 K16_SGEMM_RATIO = 1.1
 
 

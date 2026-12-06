@@ -589,8 +589,9 @@ rows, no faster in the head forward) but 3.7x less accurate. Pedantic cuBLAS and
 
 **Tests.** The glue test runs the requestwise attention with the k16 GEMM bit-identically against its torch
 oracle. `test_sm70_dense_small.py` checks the accumulation bound, determinism and padding rows for 1-64 rows. It
-also requires the summed error of the draft row counts to stay within 1.1x of the SGEMM's, which rejects the two
-rejected accumulations above (measured 0.52x on its Gaussian operands). The DSpark reference oracle now accumulates
+also requires the summed error of the draft row counts to stay within 1.1x of the SGEMM's. That bound was set from
+the real-operand ratios above, where it rejects both rejected accumulations; on the test's Gaussian operands k16
+measured 0.52x, and the rejected accumulations were not run on them. The DSpark reference oracle now accumulates
 its projections in FP64 (see that test's docstring); against it the k16 head's largest same-input stage update is
 6.8e-3 (bound 1e-2). The affected CUDA tests passed on the V100 (39 passed: dense_small, glue, reference,
 speculation). Draft proposals change bits; target output does not. The serving acceptance-rate A/B is pending.
