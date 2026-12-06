@@ -416,6 +416,7 @@ Single V100, us per layer in a CUDA graph of 40 layers (`tests/cuda/deepseek_v41
 Over 40 layers at 6-32 rows, that is 0.17-0.25 ms less per drafted round and 0.04-0.13 ms per ordinary round, before
 any serving effect is measured. At prompt-sized rows (256 and 2,048) the query chain is 3-6% faster and the output
 chain within 1.5% either way (run-to-run spread).
+
 ## Rank-local index top-k (2026-12-05)
 
 Each rank scores every row's key blocks b with b % 8 equal to its rank. Before this change the ranks all-gathered
@@ -482,6 +483,7 @@ identical tokens.
 
 * 175K: 24.21 -> 23.91 ms per round (+1.2%).
 * 40K: 24.22 -> 23.98 ms per round (+1.0%).
+
 ## Prefill experts without a per-call transcode (2026-12-05)
 
 Every prompt forward of the lattice prefill experts (`ds41_lattice_moe`) transcoded the original IQ2_XXS / IQ2_XS /
@@ -496,7 +498,7 @@ the canonical bank would have supplied, so outputs are bit-identical. The in-GEM
 M tile, so the per-tile transcode stays faster above about 2,048 rows. `DIRECT_ROUTES` uses the direct GEMM up to
 12,672 routes (2,112 rows) for each projection and type, and always for IQ1_M gate|up, which is faster at every
 measured size. ETP2/ETP1 keep the transcoded path (not measured). One canonical bank now serves both projections,
-so the ETP4 workspace drops from 540 to 360 MiB per GPU. The banks the GEMMs decode directly are checked once at
+so the ETP4 workspace drops from 540 to 360 MiB per GPU. ETP2/ETP1 workspaces likewise hold one bank instead of two (not measured). The banks the GEMMs decode directly are checked once at
 load for FP16 overflow, the transcode's per-call check.
 
 Layer microbenchmark (one V100, 185 W, real rank-0 banks of layers 20/22/23/24/27, uniform routing, A B B A medians,

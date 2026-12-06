@@ -293,7 +293,7 @@ class Target:
                 query = rotor.rope_rotate(query, positions, table, valid, ly.index)
                 if ordinary_decode and step.pack_window_ring:
                     h64_ring = (ring, positions, step.req_slot)
-            # Up to 64 rows (decode and verify frames), RMS + RoPE is one launch with _short_rms's bits.
+            # Up to 64 rows (any frame), RMS + RoPE is one launch with _short_rms's bits.
             if fused_rotor and 1 <= tokens <= 64:
                 physical_window = decode_window_rope(kv_low, positions, table, ly.kv_norm, self.g.eps)
             else:
