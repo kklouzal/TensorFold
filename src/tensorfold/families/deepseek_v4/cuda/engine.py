@@ -1519,23 +1519,33 @@ class DS41Engine:
 
     def _warm_draft_eager(self):
         """Every rank, at startup: compile the eager Triton work between verify replays (each shape's device
-        acceptance and draft-row gather, ``SpecShape.warm_eager``; the vocabulary-shard draw without a nucleus cut,
-        whose collectives every rank runs alike), so the first drafted rounds compile nothing. A request's top-p
-        below 1 still compiles the radix select on first use."""
+        acceptance and draft-row gather, ``SpecShape.warm_eager``; the vocabulary-shard draw with and without a
+        nucleus cut, whose collectives every rank runs alike), so the first drafted or top_p < 1 rounds compile
+        nothing. Rank 0 also warms its full-row sampler (grammar-masked verification rows; one rank, no
+        collectives)."""
         import torch
-        from .device_sampling import Policy
+        from tensorfold.engine.exact_sampling import Sampling
+        from .device_sampling import Policy, policy_values, row_words
 
         for shape in self._draft_verify.shapes:
             shape.warm_eager()
         dev = self.target.device
+        # the policy rows follow the keyed lanes in one upload (``_sample_draft_rows``): 16-byte aligned or not.
+        # Without a cut: an unsampled (zero) row; with one: a sampled row at top_p 0.5.
+        cut = policy_values(row_words(Sampling(0, 1.0, 0, 0.5)), 1)
         with torch.inference_mode():
-            local = torch.zeros((1, self.sampler.shard), dtype=torch.float32, device=dev)
-            top = torch.zeros(1, dtype=torch.float32, device=dev)
-            positions = torch.zeros(1, dtype=torch.int64, device=dev)
-            # the policy rows follow the keyed lanes in one upload (``_sample_draft_rows``): 16-byte aligned or not
-            rows = torch.zeros(6, dtype=torch.int64, device=dev)
-            for policy in (rows[:5], rows[1:]):
-                self.sampler.sample(local, top, positions, Policy(policy.view(1, 5), False))
+            plain = torch.zeros(6, dtype=torch.int64, device=dev)
+            nucleus = torch.tensor([*cut, *cut], dtype=torch.int64, device=dev)
+            policies = [Policy(rows.view(1, 5), False) for rows in (plain[:5], plain[1:])]
+            policies += [Policy(rows.view(1, 5), True) for rows in (nucleus[:5], nucleus[5:])]
+            for sampler in (self.sampler, self.full_sampler):
+                if sampler is None:
+                    continue
+                local = torch.zeros((1, sampler.shard), dtype=torch.float32, device=dev)
+                top = torch.zeros(1, dtype=torch.float32, device=dev)
+                positions = torch.zeros(1, dtype=torch.int64, device=dev)
+                for policy in policies:
+                    sampler.sample(local, top, positions, policy)
         torch.cuda.synchronize()
 
     def step(self, entries, ids, logits_rows, stop=0, *, tap_from=None, sample=None):
