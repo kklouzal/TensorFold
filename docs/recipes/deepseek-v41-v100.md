@@ -542,7 +542,8 @@ remaining per-cell differences are rounding noise of the same size.
 | head forward (`DSparkHead.forward`, depth 5), former | 1,875 | 2,964 | 4,310 |
 | the same, `matmul_k16` | 1,528 | 2,590 | 3,712 |
 
-Over 1-8 requests the head forward is 0.35-0.62 ms (12-19%) faster.
+Over 1-8 requests the head forward is 0.34-0.65 ms (12-18%) faster; a second run of the bench on the final
+commit reproduced every row within 2%.
 
 cuBLAS's tensor-core FP16 GEMM was up to 30% faster on `wkv` and `wo_a` at 20-40 rows (11% over all 15 GEMMs at 40
 rows, no faster in the head forward) but 3.7x less accurate. Pedantic cuBLAS and both Triton forms were slower.
@@ -550,8 +551,10 @@ rows, no faster in the head forward) but 3.7x less accurate. Pedantic cuBLAS and
 **Tests.** The glue test runs the requestwise attention with the k16 GEMM bit-identically against its torch
 oracle. `test_sm70_dense_small.py` checks the accumulation bound, determinism and padding rows for 1-64 rows. It
 also requires the summed error of the draft row counts to stay within 1.1x of the SGEMM's, which rejects the two
-rejected accumulations above. The DSpark reference oracle now accumulates its projections in FP64 (see that test's
-docstring). Draft proposals change bits; target output does not. The serving acceptance-rate A/B is pending.
+rejected accumulations above (measured 0.52x on its Gaussian operands). The DSpark reference oracle now accumulates
+its projections in FP64 (see that test's docstring); against it the k16 head's largest same-input stage update is
+6.8e-3 (bound 1e-2). The affected CUDA tests passed on the V100 (39 passed: dense_small, glue, reference,
+speculation). Draft proposals change bits; target output does not. The serving acceptance-rate A/B is pending.
 
 ## FastRUA fixed-depth screening
 

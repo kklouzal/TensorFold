@@ -338,33 +338,35 @@ def summary(samples):
     return {"median_us": statistics.median(samples), "min_us": min(samples), "max_us": max(samples), "rounds": samples}
 
 
-class _Torch64:
-    """``torch`` for dspark_reference with FP64 einsum (the wo_a product) rounded back to FP32."""
+class _Torch32:
+    """``torch`` for dspark_reference with the wo_a einsum accumulated in FP32 (the oracle before 2026-12-05)."""
 
     def __getattr__(self, name):
         return getattr(torch, name)
 
     @staticmethod
     def einsum(equation, *operands):
-        return torch.einsum(equation, *(o.double() for o in operands)).float()
+        return torch.einsum(equation, *(o.float() for o in operands))
 
 
 def reference_spread(bench, options):
     """tests/cuda/deepseek_v41/test_dspark_reference.py's teacher-forced stages (same cases and inputs): the per-row
-    stage update rel L2 of each head option against the oracle (FP32 GEMMs) and against the oracle with FP64 GEMM
-    accumulation, and of the two oracles against each other (the spread a pure GEMM-order change produces)."""
+    stage update rel L2 of each head option against the oracle with FP32 GEMM accumulation (its form before
+    2026-12-05, which shared the former SGEMM's order) and against the FP64-accumulating oracle (the current
+    ``dspark_reference``), and of the two oracles against each other (the spread a pure GEMM-order change produces).
+    Teacher forcing advances on the FP32 oracle's states."""
     from tensorfold.families.deepseek_v4.cuda import dspark_reference as ref
     head, dw = bench.head, bench.dw
-    linear32, torch32 = ref.linear, ref.torch
+    linear64, torch64 = ref.linear, ref.torch
 
     def oracle(fp64, *args):
-        if fp64:
-            ref.linear = lambda x, w: (x.double() @ w.double().t()).half()
-            ref.torch = _Torch64()
+        if not fp64:
+            ref.linear = lambda x, w: (x.float() @ w.float().t()).half()
+            ref.torch = _Torch32()
         try:
             return ref.stage(*args)
         finally:
-            ref.linear, ref.torch = linear32, torch32
+            ref.linear, ref.torch = linear64, torch64
 
     def update(got, out, hidden):
         return ((got - out).flatten(1).norm(dim=-1) / (out - hidden).flatten(1).norm(dim=-1)).tolist()
