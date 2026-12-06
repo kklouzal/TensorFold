@@ -1,37 +1,10 @@
 # Installation runbook
 
-Use the backend that matches the host. TensorFold needs CPython 3.15 (3.15.2 is the supported runtime), Apple Silicon for MLX,
-or a supported NVIDIA CUDA environment. Choose one checkpoint from the [supported models](README.md#supported-models-and-formats)
-and check disk space and available memory before downloading it.
-
-## Apple Silicon
-
-Create an environment and install the package:
-
-```bash
-python3.15 -m venv .venv
-source .venv/bin/activate
-python -m pip install git+https://github.com/kklouzal/TensorFold.git@python-0.6
-tensorfold --version
-tensorfold models
-```
-
-Choose a model explicitly. This example uses Nemotron with its included MTP head:
-
-```bash
-tensorfold info TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit
-tensorfold pull TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit
-tensorfold serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --name local-model --context 8192
-```
-
-`info` reads configuration only. `pull` downloads weights; `serve` completes a missing download.
-The server prints whether Nemotron's MTP head is active. A failed row check disables drafting without
-changing the serial reference; keep MLX within the package requirements.
-
-For Qwen3.8-27B, optionally pull `z-lab/Qwen3.8-27B-DFlash2` too. M1 through M4 use the 4-bit row-exact
-simdgroup decoder; the M5 tensor-unit path also reads the documented lower and higher affine widths.
-Model-specific requirements are in the [recipes](docs/recipes/README.md). To keep a server running as a
-per-user launchd service with a terminal dashboard, see the [control room](docs/control.md).
+TensorFold needs Linux, CPython 3.15.2 and a supported NVIDIA CUDA environment.
+Choose the [deployment guide](README.md#build-and-run-the-nvidia-container) for
+your host and GPU, then use the [model recipe](docs/recipes/README.md) to select a
+checkpoint and launch options. Check disk space and available memory before
+downloading the checkpoint.
 
 ## Check the endpoint
 
@@ -129,37 +102,18 @@ Their dependency stack and native execution need their own qualification; they
 do not inherit a managed image's provider or model evidence. On a card other jobs
 share, reserve the actual required memory and select context through admission.
 
-<a id="win-nvidia"></a>
-
-## Windows with an NVIDIA card
-
-This fork targets Linux and macOS. Its required POSIX descriptor extension explicitly refuses a native
-Windows build. The CUDA container is qualified on Linux hosts; native Windows and WSL2 have not been
-qualified by this fork's current validation.
-
 ## Memory and context
 
-Omit `--context` on MLX to fit the default window to the model and memory budget, then inspect the
-reported capacity. CUDA targets the affordable native capacity for Qwen, 2,051 tokens for GLM,
-and 16,384 for Nemotron; the capacity estimate can lower these defaults. On CUDA, `--context 0` targets the affordable native capacity; on MLX it
-removes the metadata cap while memory admission still applies. A positive context that cannot fit
-is refused at startup.
-
-On MLX, `TENSORFOLD_MEMORY_LIMIT_GB` sets the process budget in GiB in place of the default 70% of RAM.
-It can raise or lower the budget, within physical RAM and the GPU's recommended working set:
-
-```bash
-TENSORFOLD_MEMORY_LIMIT_GB=110 tensorfold serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP
-```
-
-On a 128 GiB M4 Max this gives 110 GiB to the process and 107 GiB to MLX after the 3 GiB reserve.
-The same budget reaches concurrent admission; context and request memory checks still apply.
+Omit `--context`, or pass `--context 0`, to target the affordable native
+capacity. GLM targets 2,051 tokens and Nemotron targets 16,384 by default,
+subject to the admission estimate. A positive context that cannot fit is
+refused at startup.
 
 On CUDA, a discrete card's admission budget is its own free memory less a floor of a tenth of its memory, at
 least 4 GiB (`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` overrides that device floor, down to zero; explicit full-window
 headroom profiles use the free memory as-is); on a unified GPU it is the host's available memory less a floor of a
 tenth of RAM, at least 4 GiB. `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` caps that
-grant from above in GiB, an absolute budget like the MLX one; free memory still caps it:
+grant from above in GiB, subject to the free-memory limit:
 
 ```bash
 TENSORFOLD_CUDA_MEMORY_LIMIT_GB=31 tensorfold serve nvidia/Qwen3.8-27B-NVFP4
@@ -169,8 +123,8 @@ A budget close to a shared pool can end requests with CUDA errors mid-reply, whi
 `TENSORFOLD_MEMORY_RESERVE_GIB` (2 GiB or more) moves the unified floor, and the discrete one unless the device
 override is set. A discrete card's host need is its loading
 buffers, which startup checks on its own.
-Requested replies need cache space too. Reduce context, reply length, retained prefixes on MLX, or
-checkpoint size after a memory refusal. The MLX process budget reserves 3 GiB outside the allocator.
+Requested replies need cache space too. Reduce context, reply length, or checkpoint size after a memory
+refusal.
 Measured memory and speed for the RTX PRO 2000 desktop integration (Source06) are recorded in the
 [default-prefetch reference](docs/fork-reference.md#current-default-prefetch-reference), the
 [RotorQuant7 decoder comparison](docs/fork-reference.md#controlled-rotorquant7-decoder-comparison) and the
@@ -205,6 +159,5 @@ package installation do not change a running container's code.
 | Two-rank startup waits | Link reachability, rendezvous port, NCCL devices and matching settings |
 | CUDA start stops after `loading …`, GPU idle | `kill -USR1 <pid>` prints every thread's Python stack. Inspect the named extension-build path and live builder. Pinned Torch uses an OS advisory lock released when its owner exits; its persistent marker must remain. Stop the owning start before retrying; do not delete a live or persistent advisory-lock marker. |
 
-Unsupported architectures or formats need a family implementation. See [adding a family](docs/recipes/adding-a-family.md)
-or [adding a CUDA family](docs/recipes/adding-a-cuda-family.md); forcing an unsupported checkpoint to load
+Unsupported architectures or formats need a family implementation. See [adding a CUDA family](docs/recipes/adding-a-cuda-family.md); forcing an unsupported checkpoint to load
 is not an installation fix.

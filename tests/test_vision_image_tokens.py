@@ -9,7 +9,7 @@ from tensorfold.server.prompts import prepare_images
 from tensorfold.vision.images import DEFAULT_LIMITS, ImageLimits
 from tensorfold.vision.qwen_cuda import MAX_PATCHES, TOKENS_PER_IMAGE, image_runs
 from tensorfold.vision.qwen_processing import QwenImageProcessor
-from tests.test_vision_qwen_mlx import CONFIG, ImageProcessor, Tokenizer, image
+from tests.test_qwen_vision_processor import CONFIG, ImageProcessor, Tokenizer, image
 from tests.test_vision_server import Frontend, image_messages
 
 
@@ -59,15 +59,13 @@ def _args(**kwargs):
 @pytest.mark.parametrize("tokens", [0, 65537, True])
 def test_out_of_range_budgets_refuse(tokens):
     with pytest.raises(ValueError, match="1 to 65,536"):
-        serve_options.check(_args(vision_image_tokens=tokens), NS(model_type="qwen3_5", package=NS()), "cuda")
+        serve_options.check(_args(vision_image_tokens=tokens), NS(model_type="qwen3_5", package=NS()))
 
 
-def test_the_budget_needs_vision_and_cuda():
+def test_the_budget_needs_vision():
     family = NS(model_type="qwen3_5", package=NS())
     with pytest.raises(ValueError, match="needs --vision"):
-        serve_options.check(NS(**{**vars(_args(vision_image_tokens=8192)), "vision": False}), family, "cuda")
-    with pytest.raises(ValueError, match="CUDA Qwen image budget"):
-        serve_options.check(_args(vision_image_tokens=8192), family, "mlx")
+        serve_options.check(NS(**{**vars(_args(vision_image_tokens=8192)), "vision": False}), family)
 
 
 def test_a_cuda_request_carries_the_servers_budget_to_the_frontend(tmp_path):

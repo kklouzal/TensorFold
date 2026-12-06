@@ -45,7 +45,7 @@ def test_endpoint_normalization():
     assert base_url("https://example.invalid/api/v1") == "https://example.invalid/api"
 
 
-def test_real_http_mac_contract_and_alias_deduplication():
+def test_http_metrics_aliases_do_not_double_count():
     metrics = b'''# TYPE tensorfold:requests_running gauge
     tensorfold:requests_running 3
     tensorfold:num_requests_running 3
@@ -65,8 +65,7 @@ def test_real_http_mac_contract_and_alias_deduplication():
     def route(path, headers):
         requests.append(path)
         if path == "/health":
-            return 200, json.dumps({"status": "ok", "warming": False, "model": "Fixture", "memory":
-                                    {"active": 2000, "cache": 100, "peak": 2200}}).encode(), {}
+            return 200, json.dumps({"ok": True, "context_length": 32768}).encode(), {}
         return 200, metrics, {}
     with endpoint(route) as url:
         sample = Client(url).sample()
@@ -74,7 +73,7 @@ def test_real_http_mac_contract_and_alias_deduplication():
     assert sample.online and sample.running == 3 and sample.waiting == 1
     assert sample.counters["generation"] == 1000
     assert sample.acceptance == 0.81 and sample.ttft_mean == 1.5
-    assert sample.kv_ratio == 0.7 and sample.memory == 2000
+    assert sample.kv_ratio == 0.7 and sample.context == 32768
     assert sample.sources["generation"] == "completed requests"
 
 
@@ -85,24 +84,31 @@ def test_cuda_live_counter_wins_over_finished_metrics():
     assert sample.sources["generation"] == "live counter"
 
 
+@pytest.mark.parametrize("authenticated", [False, True])
+def test_monitor_reads_the_cuda_http_handler(authenticated):
+    from tensorfold.cuda import health
+    from tensorfold.server.authentication import KeyStore
+    from tests.test_api_keys_http import serving
+
+    token = "monitor-fixture" if authenticated else None
+    with serving(KeyStore([token]) if authenticated else None) as (app, port):
+        endpoint_url = f"http://127.0.0.1:{port}"
+        if authenticated:
+            assert Client(endpoint_url).sample().phase == "unauthorized"
+        with health.of(app).running(8, [1, 2]):
+            pass
+        with health.of(app).running(3, [7]):
+            sample = Client(endpoint_url, token).sample()
+    assert sample.online and sample.phase == "ready"
+    assert sample.counters["prompt"] == 8
+    assert sample.counters["generation"] == (2 if authenticated else 3)
+    assert sample.sources["generation"] == ("completed requests" if authenticated else "live counter")
+
+
 def test_missing_stats_not_zero():
     sample = normalize(1, {"status": "ok"}, {})
     assert sample.counters == {}
-    assert sample.live == {}
-    assert all(v is None for v in [sample.running, sample.waiting, sample.memory, sample.acceptance])
-
-
-def test_health_live_block_keeps_finite_rates_and_drops_the_rest():
-    sample = normalize(1, {"status": "ok", "live": {
-        "connections": 3, "waiting": 0, "decode_tokens_per_second": 0,
-        "prefill_tokens_per_second": 80.5, "nope": -1, "text": "x", "flag": True,
-    }}, {})
-    assert sample.live == {
-        "connections": 3.0, "waiting": 0.0, "decode_tokens_per_second": 0.0,
-        "prefill_tokens_per_second": 80.5,
-    }
-    assert normalize(1, {"live": "no"}, {}).live == {}
-    assert normalize(1, {}, {}).live == {}
+    assert all(v is None for v in [sample.running, sample.waiting, sample.context, sample.acceptance])
 
 
 def test_bad_metrics_and_escaped_labels():
@@ -144,12 +150,10 @@ def test_body_limit_and_missing_metrics():
     assert sample.online and sample.counters == {} and "404" in sample.warning
 
 
-def test_warming_is_distinct_from_ready():
-    def route(path, _):
-        return (200, b'{"status":"ok","warming":true}', {}) if path == "/health" else (404, b"{}", {})
-    with endpoint(route) as url:
+def test_nonready_endpoint_does_not_supply_telemetry():
+    with endpoint(lambda *_: (503, b'{"ok":false}', {})) as url:
         sample = Client(url).sample()
-    assert sample.online and sample.phase == "warming"
+    assert not sample.online and sample.phase == "unhealthy"
 
 
 def counter(at, value, source="live counter"):

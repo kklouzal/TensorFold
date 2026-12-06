@@ -1,5 +1,4 @@
-"""Request refusals and OpenAI's error object (``ErrorResponse``: message, type, param and code, the last two null
-where nothing names them), shared by both servers' routes."""
+"""Request refusals and OpenAI-compatible error responses for the HTTP routes."""
 
 RETRY_AFTER_S = 1           # a capacity refusal's Retry-After (whole seconds, at least 1, as OpenAI's 503 gives it)
 
@@ -19,14 +18,6 @@ class ModelNotFound(RequestError):
 
     code = "model_not_found"
     param = "model"
-
-
-class RoundError(RuntimeError):
-    """A failed round's type and message, without its engine frames or exception payloads."""
-
-    def __init__(self, error_type: str, message: str) -> None:
-        super().__init__(message)
-        self.error_type = error_type
 
 
 class ContextLengthError(RequestError):

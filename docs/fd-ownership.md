@@ -1,7 +1,7 @@
 # Native descriptor ownership
 
 `tensorfold._fd_owner.OwnedFD()` constructs a valid closed descriptor slot on the
-declared Linux and macOS CPython targets. Construction acquires no descriptor.
+declared Linux CPython targets. Construction acquires no descriptor.
 The caller must publish that slot into its operation journal **before** calling
 `owner.open(path, flags, mode=0o600, *, dir_fd=None)`. Open returns `None`; acquired
 ownership is already stored inside the journaled native slot when it returns.
@@ -13,7 +13,7 @@ An acquiring factory which returns a newly opened owner violates this protocol.
 The extension uses the CPython 3.15 Stable ABI and C11. Source builds require a C
 compiler and Python development headers; matching `cp315-abi3` platform wheels
 supply the compiled extension. The CUDA development container supplies the
-toolchain. Native Apple execution remains a separate qualification.
+toolchain.
 
 `open` converts path and integer arguments before acquisition, normalizes an
 exact bytes path, rejects embedded NULs and permission modes outside

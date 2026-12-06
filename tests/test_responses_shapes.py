@@ -8,16 +8,19 @@ from tests.http_fakes import post
 class App:
     served_name = "shape-fixture"
     model_ids = [served_name]
-    max_batch_size = 1
     exact_mode = {"mode": "exact"}
 
     def __init__(self):
         self.calls = []
 
-    def chat(self, messages, *, max_tokens=None, temperature=0, on_delta=None, tools=None, **kwargs):
-        self.calls.append((messages, tools))
-        return {"content": "preserved", "finish_reason": "stop", "prompt_tokens": 3,
-                "completion_tokens": 1, "cached_tokens": 0}
+    def prepare(self, body, chat, *, _canonical_projection=None):
+        assert chat
+        return body
+
+    def run(self, body, chat, emit, *, prepared, **kwargs):
+        self.calls.append((prepared["messages"], prepared.get("tools")))
+        return {"content": "preserved", "reasoning": "", "calls": [], "finish": "stop", "stats": {},
+                "prompt_tokens": 3, "completion_tokens": 1, "cached_tokens": 0}
 
 
 class ResponseShapeTests(unittest.TestCase):

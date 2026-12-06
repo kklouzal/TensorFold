@@ -35,7 +35,7 @@ DRAIN_MESSAGE = "the server is shutting down; retry shortly"
 
 
 def usage_of(result: dict[str, Any]) -> dict[str, Any]:
-    """A reply's usage as the Mac server reports it, the prompt tokens found cached included."""
+    """A reply's token usage, including the prompt tokens restored from cache."""
 
     return {"prompt_tokens": result["prompt_tokens"], "completion_tokens": result["completion_tokens"],
             "total_tokens": result["prompt_tokens"] + result["completion_tokens"],
@@ -59,7 +59,7 @@ def make_handler(app: App):
     class Handler(RequestIds, Rearming):              # USR1's stack dump armed again after each request
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, fmt, *args):    # one line a request (none for a successful poll), as on the Mac
+        def log_message(self, fmt, *args):
             print(f"[tensorfold] {self.address_string()} {fmt % args}", flush=True)
 
         def _json(self, code: int, payload: dict[str, Any], *, encoded: bytes | None = None,
@@ -100,7 +100,7 @@ def make_handler(app: App):
             self._json(status_of(exc), {"error": error_body(exc, field)})
 
         def _stream_error(self, error: dict[str, Any]) -> None:
-            """End an open stream with an error event and ``[DONE]``, as the MLX server does."""
+            """End an open stream with an error event and ``[DONE]``."""
 
             try:
                 self.wfile.write(json_output.dumps(self, {"error": error}, prefix="data: ", suffix="\n\ndata: [DONE]\n\n", as_bytes=True))
@@ -250,7 +250,7 @@ def make_handler(app: App):
                         **({"_canonical_projection": projection} if projection is not None else {}))
             except RequestError as exc:
                 return self._refuse(exc, field)
-            except Exception as exc:        # any other failure to read the request is refused too, as on MLX
+            except Exception as exc:
                 json_output.allocation_failed(self, exc)
                 _log_error(exc)
                 return self._json(400, {"error": invalid_request(_error_message(exc))})
@@ -259,7 +259,7 @@ def make_handler(app: App):
             stream = bool(body.get("stream"))
             separate_usage = wants_usage_chunk(body)          # usage then rides its own chunk before [DONE]
             kind = "chat.completion.chunk" if chat else "text_completion"
-            gone = socket_cancellation(self.connection, stopping=getattr(self.server, "stopping", None))          # the Mac server's check: the client has closed
+            gone = socket_cancellation(self.connection, stopping=getattr(self.server, "stopping", None))
             abort = getattr(self.server, "drain_abort", None) or threading.Event()   # the drain deadline passed
             cancelled = lambda: gone.cancelled or abort.is_set()
 
@@ -375,7 +375,7 @@ def make_handler(app: App):
                     frames.append({"id": rid, "object": kind, "created": created, "model": model,
                                    "choices": [], "usage": usage_of(result), "tensorfold": result["stats"]})
                 else:
-                    end["usage"] = usage_of(result)      # every stream, as the Mac server's: clients count from it
+                    end["usage"] = usage_of(result)
                 try:
                     self.wfile.write("".join(json_output.dumps(self, frame, prefix="data: ", suffix="\n\n") for frame in frames).encode()
                                      + b"data: [DONE]\n\n")

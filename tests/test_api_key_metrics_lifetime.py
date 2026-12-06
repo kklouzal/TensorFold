@@ -29,7 +29,7 @@ def configured(tmp_path, monkeypatch):
 
 def test_rotating_labels_retire_series_but_preserve_lifetime_totals(configured):
     app, rotate = configured
-    metrics.note(app, prompt=7, generation=3)
+    metrics.of(app).add(prompt=7, generation=3)
     metrics.http_request(app, "cli-1", 200)
     metrics.http_request(app, "unauthenticated", 401)
     metrics.http_request(app, "first", 200)

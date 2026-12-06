@@ -7,14 +7,12 @@ import threading
 from typing import Any
 
 from tensorfold.server.errors import CapacityError, RequestError, refusal
-from tensorfold.server.messages import _normalize_tool_call_arguments, audio_capable, normalize_messages
 from tensorfold.vision.images import DEFAULT_LIMITS, ImageLimits
 
 
 @dataclass
 class RenderedPrompt:
     tokens: list[int]
-    history_len: int = 0
     vision: Any = None
 
 
@@ -139,34 +137,3 @@ def prepare_images(frontend, messages, render, *, context_limit=None, limits: Im
             MANY_IMAGES.release()
         slot.release()
     return RenderedPrompt(list(prepared.token_ids), vision=prepared)
-
-
-def prepare_prompt(app, messages, tools, thinking, prompt, fields):
-    if prompt is not None:
-        if isinstance(prompt, str):
-            with app.tokenizer_lock:
-                tokens = [int(t) for t in app.tokenizer.encode(prompt)]
-        else:
-            tokens = [int(t) for t in prompt]
-        return RenderedPrompt(tokens)
-    if not has_images(messages):
-        tokens, history = app.render(messages, tools, thinking=thinking)
-        return RenderedPrompt(tokens, history)
-    messages = _normalize_tool_call_arguments(normalize_messages(messages, late_system=app.late_system,
-                                                                 allow_images=True,
-                                                                 allow_audio=audio_capable(app)))
-    effort = app.effort_for(fields.get('reasoning_effort'))
-
-    def render(template):
-        from tensorfold.server.prompt_literals import render_hf_prompt
-
-        kwargs = dict(add_generation_prompt=True, tokenize=False, enable_thinking=thinking)
-        if tools:
-            kwargs['tools'] = tools
-        if thinking and effort:
-            kwargs['reasoning_effort'] = effort
-        with app.tokenizer_lock:
-            return render_hf_prompt(app.tokenizer, template, renderer=getattr(app, "_prompt_renderer", None), **kwargs)
-
-    return prepare_images(getattr(app, 'vision', None), messages, render, context_limit=app.context_window or None,
-                          limits=getattr(app, 'image_limits', DEFAULT_LIMITS))

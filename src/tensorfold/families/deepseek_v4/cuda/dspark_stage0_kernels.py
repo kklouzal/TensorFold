@@ -227,19 +227,13 @@ def _probabilities(buffer, sums, ROWS, COLS: tl.constexpr, BLOCK: tl.constexpr):
 
 @jit
 def _attention_values(o, cos, sin, out, HEADS: tl.constexpr):
-    """Row r of the FP32 attention output: f16, inverse RoPE, QDQ, FP32 (the wo_a GEMM operand)."""
+    """Row r of the FP32 attention output: f16, inverse RoPE, QDQ, FP16 (the wo_a GEMM operand)."""
     r = tl.program_id(0)
     d, partner, pair, rotated = _row()
     x = tl.load(o + r * DIM + d).to(tl.float16)
     xp = tl.load(o + r * DIM + partner).to(tl.float16)
     v = _qdq(_rotate(x, xp, pair, rotated, d, cos, sin, r // HEADS, True))
-    tl.store(out + r * DIM + d, v.to(tl.float32))
-
-
-@jit
-def _round_half(x, out, n, BLOCK: tl.constexpr):
-    at = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    tl.store(out + at, tl.load(x + at, at < n, 0.0).to(tl.float16).to(tl.float32), at < n)
+    tl.store(out + r * DIM + d, v)
 
 
 # ---------------------------------------------------------------------------------------------- mHC, MoE
@@ -371,17 +365,10 @@ def softmax_probabilities(raw, sink, slots, anchor_pos, window_start, *, n, wind
 
 
 def attention_values(o, cos, sin, n):
-    """o FP32 [B, N * heads, 512] -> FP32 [B, N, heads * 512] (f32(qdq(rope^-1(f16(o)))))."""
+    """o FP32 [B, N * heads, 512] -> FP16 [B, N, heads * 512] (qdq(rope^-1(f16(o))))."""
     b, rows_per, _ = o.shape
-    out = torch.empty(b, n, rows_per // n * DIM, dtype=torch.float32, device=o.device)
+    out = torch.empty(b, n, rows_per // n * DIM, dtype=torch.float16, device=o.device)
     _launch(_attention_values, (b * rows_per,), o, cos, sin, out, HEADS=rows_per // n, num_warps=4)
-    return out
-
-
-def round_half(x):
-    """f32(f16(x)) of a contiguous FP32 tensor."""
-    out = torch.empty_like(x)
-    _launch(_round_half, (triton.cdiv(x.numel(), 1024),), x, out, x.numel(), BLOCK=1024, num_warps=4)
     return out
 
 

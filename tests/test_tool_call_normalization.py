@@ -18,7 +18,6 @@ import pytest
 from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.server.messages import _normalize_tool_call_arguments
 from tensorfold.server.responses_translate import messages as response_messages
-from tensorfold.server.text import render_prompt_ids
 
 
 # The Qwen3.8 tool-call block: unlike tojson-only templates, items requires a mapping.
@@ -40,22 +39,6 @@ QWEN_TOOL_TEMPLATE = """
     {%- endfor %}
 {%- endfor %}
 """
-
-
-class TemplateTokenizer:
-    """Render the same Jinja source through the Mac prompt path without a model."""
-
-    def __init__(self, template):
-        self.template = template
-
-    def apply_chat_template(self, messages, **kwargs):
-        return self.template.render(messages=messages, **kwargs)
-
-    def encode(self, text):
-        return [ord(c) for c in text]
-
-    def decode(self, ids):
-        return "".join(chr(i) for i in ids)
 
 
 def _msg(args):
@@ -143,10 +126,9 @@ def test_a_real_pi_shaped_history_renders():
     assert out[0] == msgs[0] and out[2] == msgs[2] and out[3] == msgs[3]
 
 
-@pytest.mark.parametrize("backend", ["cuda", "mlx"])
 @pytest.mark.parametrize("api", ["chat", "responses"])
 @pytest.mark.parametrize("args", ['{"cmd":"git status"', "[1, 2]", "null", '{"query": "retry"}'])
-def test_failed_tool_history_renders_and_keeps_the_tool_error(tmp_path, backend, api, args):
+def test_failed_tool_history_renders_and_keeps_the_tool_error(tmp_path, api, args):
     pytest.importorskip("jinja2")
     error = "failed to parse function arguments: EOF while parsing an object"
     if api == "responses":
@@ -163,11 +145,7 @@ def test_failed_tool_history_renders_and_keeps_the_tool_error(tmp_path, backend,
     original = copy.deepcopy(msgs)
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": QWEN_TOOL_TEMPLATE}))
     template = ChatTemplate(tmp_path)
-    if backend == "cuda":
-        rendered = template.render(msgs, tools=None, enable_thinking=False)
-    else:
-        tokenizer = TemplateTokenizer(template.template)
-        rendered = tokenizer.decode(render_prompt_ids(tokenizer, msgs, late_system="system"))
+    rendered = template.render(msgs, tools=None, enable_thinking=False)
     if args == '{"query": "retry"}':
         assert "<parameter=query>\nretry\n</parameter>" in rendered
         assert "_invalid_arguments" not in rendered

@@ -4,7 +4,7 @@ from io import BytesIO
 import json
 import socket
 
-from tensorfold.server.http import make_handler
+from tensorfold.cuda.http import make_handler
 
 
 def json_post_request(path, body):

@@ -1,13 +1,26 @@
 # Owned application-only update; retain the exact source/media/policy base.
 ARG APPLICATION_IMAGE=tensorfold-v100:app-portable-map-policy-v1@sha256:6daae245155c890edd24ae9fc3ba699a3009d2ae57ede24ee271f85309cf44bf
 FROM ${APPLICATION_IMAGE}
-RUN --network=none python /opt/tensorfold-pins/source_foundation.py audit-process
+# Launchers run from /src and the verification entrypoint reads /verification.
+# Replace both trees so files retired by the application do not survive from the base.
+RUN --network=none python /opt/tensorfold-pins/source_foundation.py audit-process \
+    && rm -rf /src /verification /application-wheels \
+    && rm -f /wheels/tensorfold-*.whl
+COPY . /src
+COPY tests /verification/tests
+COPY tools /verification/tools
+COPY tools/v100_probe.py /verification/v100_probe.py
 COPY --from=application_artifacts / /application-wheels/
 RUN --network=none cd /application-wheels \
+    && set -- /application-wheels/tensorfold-*.whl \
+    && test "$#" -eq 1 && test -f "$1" \
     && sha256sum --strict --check application-wheel.sha256 \
-    && python -m pip install --force-reinstall --no-deps /application-wheels/tensorfold-*.whl \
+    && PYTHONPATH=/src python -c 'import sys; from pathlib import Path; from tools.v100_onecat_campaign import validate_wheel; validate_wheel(Path(sys.argv[1]), Path("/src"))' "$1" \
+    && python -m pip install --force-reinstall --no-deps "$1" \
     && python -m pip check \
+    && printf '[pytest]\npythonpath = tests\n' > /verification/pytest.ini \
     && python /opt/tensorfold-pins/source_foundation.py audit-process \
     && if [ -f /opt/tensorfold-media-pins/media-install.json ]; then \
          python /opt/tensorfold-pins/media_foundation.py audit --pins /opt/tensorfold-media-pins/media-pins.json; \
        fi
+WORKDIR /verification

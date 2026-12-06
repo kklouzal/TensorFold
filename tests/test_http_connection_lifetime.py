@@ -15,7 +15,8 @@ from http_import_control import assert_accelerator_free_imports
 
 from tensorfold import cli
 from tensorfold.server.cancellation import socket_cancellation
-from tensorfold.server.http import Server, make_handler
+from tensorfold.cuda.http import make_handler
+from tensorfold.server.http import Server
 
 
 def launch(function):
@@ -52,7 +53,7 @@ class Socket:
 
 class Lifetime(unittest.TestCase):
     def test_real_idle_keepalive_is_interrupted_and_joined_before_return(self):
-        app = SimpleNamespace(served_name="fixture", model_ids=["fixture"], max_batch_size=1)
+        app = SimpleNamespace(served="fixture", model_ids=["fixture"])
         server = Server(("127.0.0.1", 0), make_handler(app))
         connection = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
         serving = None
@@ -292,14 +293,14 @@ class Lifetime(unittest.TestCase):
             self.assertTrue(entered.wait(2))
             with patch.object(request, "shutdown", side_effect=primary):
                 with self.assertRaises(RuntimeError) as caught:
-                    cli._close_serving(owners, None, lambda: order.append("unwire"))
+                    cli._close_serving(owners, None)
             self.assertIs(caught.exception, primary)
             self.assertEqual(order, [])
             self.assertFalse(server.handlers_drained)
         finally:
             release.set()
-            cli._close_serving(owners, None, lambda: order.append("unwire"))
-        self.assertEqual(order, ["app", "engine", "unwire"])
+            cli._close_serving(owners, None)
+        self.assertEqual(order, ["app", "engine"])
 
     def test_completed_worker_journal_is_reaped_at_control_point(self):
         server, request = Server(("127.0.0.1", 0), lambda *args: None), Socket()
@@ -314,7 +315,7 @@ class Lifetime(unittest.TestCase):
             server.server_close()
 
     def test_legal_single_request_api_reaps_completed_workers(self):
-        app = SimpleNamespace(served_name="fixture", model_ids=["fixture"], max_batch_size=1)
+        app = SimpleNamespace(served="fixture", model_ids=["fixture"])
         server = Server(("127.0.0.1", 0), make_handler(app))
         connection = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
         try:
@@ -447,10 +448,10 @@ class Lifetime(unittest.TestCase):
         self.assertIs(caught.exception, primary)
         owners = {"server": server, "app": SimpleNamespace(close=lambda: order.append("app"))}
         with self.assertRaises(Opaque) as caught:
-            cli._close_serving(owners, primary, lambda: order.append("unwire"))
+            cli._close_serving(owners, primary)
         self.assertIs(caught.exception, primary)
         self.assertTrue(server.handlers_drained)
-        self.assertEqual(order, ["app", "unwire"])
+        self.assertEqual(order, ["app"])
         self.assertIsNone(primary.__cause__)
 
     def test_failed_worker_socket_close_is_joined_and_retried_before_return(self):

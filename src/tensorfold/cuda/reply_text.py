@@ -1,4 +1,4 @@
-"""The CUDA server's reply text: streamed decoding, think blocks and tool-call parsing (the Mac lane server's rules)."""
+"""Streamed token decoding, stop strings, and tool-call parsing for CUDA replies."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import uuid
 from typing import Any
 
-from tensorfold.server.stopping import StopPolicy
+from tensorfold.server.stopping import visible_before_stop
 from tensorfold.server.text import hide_tool_calls as _hide_calls
 from tensorfold.server.tools import (_TOOL_FUNCTION_BLOCK_RE, normalize_qwen_tool_markup, parse_glm_tool_call_block,
                                      _tool_json_object, tool_spec_name)
@@ -74,7 +74,7 @@ class StopStrings:
         self.strings, self.tok = strings, tok
         self.skip = (frozenset(skip) | getattr(tok, "control_token_ids", frozenset())
                      | getattr(tok, "unused_token_ids", frozenset()))
-        # a new match lies in the last (its UTF-8 length) tokens, plus eight as the Mac's ``StopPolicy`` keeps
+        # Keep the longest stop string's UTF-8 length in tokens and eight tokens of surrounding context.
         self.tail = max((len(s.encode()) for s in strings), default=0) + 8
 
     def hit(self, tokens: list[int]) -> bool:
@@ -101,9 +101,7 @@ class StopStrings:
         return tail
 
     def visible(self, text: str, *, partial: bool = False) -> str:
-        """The text before the first match; ``partial`` also holds back an end that may begin one (the Mac's rule)."""
-
-        return StopPolicy.visible(self, text, partial=partial)
+        return visible_before_stop(text, self.strings, partial=partial)
 
 
 def stop_prefix_limit(stops: StopStrings, baseline, prefix: list[int], new: list[int]) -> tuple[int, bool]:
@@ -170,7 +168,7 @@ def parse_tool_calls(text: str, tools: list[dict[str, Any]], *, max_calls: int |
                     residue.append(text[region.start:region.end])
                     continue
                 name = m.group(1).strip()
-                # typed parameters (array, object, number...) decode per the tool's schema, as the Mac server does
+                # Decode typed parameters according to the tool's schema.
                 props = schemas.get(name.lower(), {})
                 args = {key: decode_parameter(value, props.get(key, {}))
                         for key, value in fields}

@@ -2,14 +2,11 @@
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
-import io
 import json
 from pathlib import Path
 import threading
 import sys
-from types import SimpleNamespace
 import unittest
-import urllib.error
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,7 +23,6 @@ def load(name):
 
 
 benchmark = load('bench_concurrent')
-calibration = load('fit_draft_calibration')
 single = load('bench_openai')
 prefill = load('prefill_cold')
 
@@ -135,27 +131,6 @@ class HttpLifetime(unittest.TestCase):
                                          4 if method == 'single' else 17)
                 self.assertEqual(len(records), 1)
                 self.assertEqual(finished, [20])
-
-    def test_real_calibration_sends_full_original_corpus_or_drains_failed_batch(self):
-        with server() as (base, records, finished), contextlib.redirect_stdout(io.StringIO()) as output:
-            calibration.collect(SimpleNamespace(base=base, model='fixture', tokens=4, streams=3, seed=7))
-        self.assertIn('sent 32 of 32', output.getvalue())
-        self.assertEqual(len(records), 32)
-        self.assertEqual(len(finished), 32)
-        actual = [(p, b.get('prompt', b.get('messages', [{}])[0].get('content')), b['temperature'], b['seed'])
-                  for p, b in records]
-        expected = [('/v1/chat/completions' if kind == 'chat' else '/v1/completions', text, temperature, 7 + i)
-                    for temperature in (1., 0.) for i, (kind, text) in enumerate(calibration.CORPUS)]
-        self.assertCountEqual(actual, expected)
-        for options, error in [({'fail_seed': 7}, urllib.error.HTTPError), ({'mode': 'json_error'}, ValueError)]:
-            with self.subTest(options=options), server(**options) as (base, records, finished), \
-                    contextlib.redirect_stdout(io.StringIO()) as output:
-                with self.assertRaises(error):
-                    calibration.collect(SimpleNamespace(base=base, model='fixture', tokens=4, streams=3, seed=7))
-            self.assertEqual(len(records), 3)
-            self.assertEqual(len(finished), 3)
-            self.assertEqual(output.getvalue(), '')
-
 
 if __name__ == '__main__':
     unittest.main()

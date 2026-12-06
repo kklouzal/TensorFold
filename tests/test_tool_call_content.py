@@ -4,7 +4,9 @@ import json
 
 import pytest
 
-from http_fakes import post
+from tests.test_cuda_admission import http_server, post
+from tests.test_cuda_request_policy import app_for
+from tests.cuda_http_fixtures import events
 from tensorfold.server.tools import parse_tool_calls_from_content
 
 TOOLS = [{"type": "function", "function": {"name": "get_weather", "parameters": {
@@ -37,27 +39,27 @@ def test_a_malformed_block_stays_text_beside_real_calls(block) -> None:
         ("get_weather", {"location": "Oslo"})]
 
 
-class _App:
-    served_name = "fake"
-    model_ids = ["fake"]
-    max_batch_size = 1
-    exact_mode = {"mode": "exact"}
-
-    def chat(self, messages, **kwargs):
-        on_delta = kwargs.get("on_delta")
-        if on_delta is not None:
-            on_delta(ANSWER)
-        return {"content": ANSWER, "finish_reason": "stop", "prompt_tokens": 3, "cached_tokens": 0,
-                "completion_tokens": 20}
-
-
 @pytest.mark.parametrize("stream", [False, True])
-def test_a_json_answer_with_tools_is_a_200_with_content(stream) -> None:
-    status, body = post(_App(), {"messages": [{"role": "user", "content": "Weather as JSON only"}],
-                                 "tools": TOOLS, "stream": stream})
+def test_a_json_answer_with_tools_is_a_200_with_content(tmp_path, stream) -> None:
+    class JsonReply:
+        eos = (0,)
+
+        def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True):
+            on_tokens([*(ord(char) for char in ANSWER), self.eos[0]])
+            return {}
+
+    app = app_for(tmp_path)
+    app.engine = JsonReply()
+    with http_server(app) as port:
+        status, body = post(port, {"messages": [{"role": "user", "content": "Weather as JSON only"}],
+                                   "tools": TOOLS, "stream": stream}, True)
     assert status == 200
     if stream:
-        assert '"error"' not in body and json.dumps(ANSWER)[1:-1] in body and '"finish_reason": "stop"' in body
+        assert '"error"' not in body
+        chunks = events(body)
+        assert "".join(choice["delta"].get("content", "") for item in chunks
+                       for choice in item["choices"]) == ANSWER
+        assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
     else:
         choice = json.loads(body)["choices"][0]
         assert choice["message"]["content"] == ANSWER and "tool_calls" not in choice["message"]

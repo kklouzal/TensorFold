@@ -615,18 +615,35 @@ def test_launcher_refuses_incoherent_owned_interfaces_before_dispatch(
     assert 'requires' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('backend,arguments,message', [
-    ('cuda', ['models'], 'usage:'),
-    ('mlx', ['serve', 'controlled-model', '--backend', 'mlx'], 'CUDA only'),
-])
-def test_exact_installed_launcher_preserves_supported_command_guards(
-        bridge, matching_install, monkeypatch, capsys, backend, arguments, message):
+def test_exact_installed_launcher_accepts_only_serve(bridge, matching_install, monkeypatch, capsys):
     from tensorfold import cli
     calls = []
     monkeypatch.setattr(cli, 'main', lambda arguments: calls.append(arguments))
-    assert bridge.main(arguments) == 2
+    assert bridge.main(["models"]) == 2
     assert calls == []
-    assert message in capsys.readouterr().err
+    assert "usage:" in capsys.readouterr().err
+
+
+def test_launcher_refuses_backend_selected_by_an_older_same_version_parser(bridge, matching_install, monkeypatch, capsys):
+    from tensorfold import cli
+    from tensorfold.cuda import http, server
+
+    native = http.make_handler
+    parser = SimpleNamespace(parse_args=lambda arguments: SimpleNamespace(backend="mlx"))
+    monkeypatch.setattr(cli, "build_parser", lambda: parser)
+    monkeypatch.setattr(cli, "main", lambda arguments: pytest.fail("retired backend reached dispatch"))
+    assert bridge.main(["serve", "controlled-model", "--backend", "mlx"]) == 2
+    assert http.make_handler is server.make_handler is native
+    assert "CUDA" in capsys.readouterr().err
+
+
+def test_launcher_refuses_non_linux_hosts_before_package_checks(bridge, monkeypatch, capsys):
+    from importlib import metadata
+
+    monkeypatch.setattr(bridge, "sys", SimpleNamespace(platform="darwin", stderr=sys.stderr))
+    monkeypatch.setattr(metadata, "version", lambda package: pytest.fail("distribution inspected before host refusal"))
+    assert bridge.main(["serve", "controlled-model"]) == 2
+    assert "Linux" in capsys.readouterr().err
 
 
 def test_real_harness_token_route_keeps_authentication_rotation_and_reply_counts(bridge, app, tmp_path):

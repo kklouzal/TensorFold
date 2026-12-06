@@ -32,20 +32,19 @@ def test_parser_default_explicit_activation_and_help(capsys):
     assert '--delta4-reuse' not in text
 
 
-@pytest.mark.parametrize('backend,capable', [('mlx', True), ('cuda', False)])
-def test_backend_or_family_rejected_before_metadata(monkeypatch, backend, capable):
+def test_unsupported_family_rejected_before_metadata(monkeypatch):
     args = cli.build_parser().parse_args(['serve', 'owner/model', '--delta4-head'])
-    found = NS(title='other', model_type='other', package=NS(CUDA_DELTA4_HEAD=capable))
+    found = NS(title='other', model_type='other', package=NS(CUDA_DELTA4_HEAD=False))
     monkeypatch.setattr(families, 'read_config', lambda *_: pytest.fail('unsupported metadata read'))
     with pytest.raises(ValueError, match='requires Gemma 4 CT NVFP4 MoE on CUDA'):
-        cli._check_serve_options(args, found, backend)
+        cli._check_serve_options(args, found)
 
 
 @pytest.mark.parametrize('model_type', ['gemma4', 'gemma4_text'])
 def test_actual_ct_metadata_admitted_by_native_serve_preflight(tmp_path, model_type):
     (tmp_path / 'config.json').write_text(json.dumps(raw(model_type=model_type)))
     args = cli.build_parser().parse_args(['serve', str(tmp_path), '--delta4-head', '--no-drafts'])
-    cli._check_serve_options(args, family(), 'cuda', tmp_path)
+    cli._check_serve_options(args, family(), tmp_path)
 
 
 @pytest.mark.parametrize('metadata', [
@@ -60,7 +59,7 @@ def test_unsupported_actual_metadata_refused_before_engine(monkeypatch, tmp_path
     monkeypatch.setattr(families, 'read_config', lambda *_: metadata)
     args = cli.build_parser().parse_args(['serve', str(tmp_path), '--delta4-head'])
     with pytest.raises(ValueError, match='dense Gemma and other formats'):
-        cli._check_serve_options(args, family(), 'cuda', tmp_path)
+        cli._check_serve_options(args, family(), tmp_path)
     with pytest.raises(ValueError, match='dense Gemma and other formats'):
         gemma4.cuda_engine(tmp_path, delta4_head=True)
 
@@ -69,7 +68,7 @@ def test_lossless_conflict_rejected_before_metadata(monkeypatch, tmp_path):
     monkeypatch.setattr(families, 'read_config', lambda *_: pytest.fail('conflict read metadata'))
     args = cli.build_parser().parse_args(['serve', str(tmp_path), '--delta4-head', '--lossless-head'])
     with pytest.raises(ValueError, match='mutually exclusive'):
-        cli._check_serve_options(args, family(), 'cuda', tmp_path)
+        cli._check_serve_options(args, family(), tmp_path)
     with pytest.raises(ValueError, match='mutually exclusive'):
         gemma4.cuda_engine(tmp_path, delta4_head=True, lossless_head=True)
 
@@ -82,7 +81,7 @@ def test_nonboolean_rejected_without_metadata(monkeypatch, tmp_path, value):
     args = cli.build_parser().parse_args(['serve', str(tmp_path)])
     args.delta4_head = value
     with pytest.raises(ValueError, match='must be a boolean'):
-        cli._check_serve_options(args, family(), 'cuda', tmp_path)
+        cli._check_serve_options(args, family(), tmp_path)
 
 
 @pytest.mark.parametrize('selected', [None, False, True])

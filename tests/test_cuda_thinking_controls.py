@@ -1,4 +1,4 @@
-"""reasoning_effort, enable_thinking and thinking_budget on the CUDA server, read as the Mac server reads them: the
+"""reasoning_effort, enable_thinking and thinking_budget are CUDA request controls:
 effort reaches the template (as the template names it), "none" turns thinking off, and the thinking budget's close
 lands where the lane engine puts it, whatever the engine's round widths."""
 
@@ -101,7 +101,7 @@ def rendered(engine):
     ({"chat_template_kwargs": {"enable_thinking": False}}, QWEN, "assistant:"),
 ])
 @pytest.mark.parametrize("stream", [False, True])
-def test_the_effort_reaches_the_template_as_on_the_mac(tmp_path, fields, names, want, stream):
+def test_the_effort_reaches_the_template(tmp_path, fields, names, want, stream):
     engine = ChainEngine()
     status, _ = ask(app_for(tmp_path, engine, names, effort="medium"), stream, max_tokens=2, **fields)
     assert status == 200 and rendered(engine) == want
@@ -158,7 +158,7 @@ def meant(prompt_last, budget, count, close=(10, END, 10, 10)):
 
 @pytest.mark.parametrize("budget", [1, 2, 5, 21, 23, 24, 30])
 @pytest.mark.parametrize("stream", [False, True])
-def test_the_budget_closes_the_think_block_where_the_lane_engine_does(tmp_path, budget, stream):
+def test_the_budget_closes_the_think_block_at_the_configured_limit(tmp_path, budget, stream):
     replies = []
     for width in (1, 3, 4, 7):
         status, body = ask(app_for(tmp_path, ChainEngine(width)), stream, thinking_budget=budget)
@@ -280,63 +280,6 @@ def test_the_budget_under_a_grammar_closes_at_think_end_and_the_grammar_starts_a
     (first, end0, active0), (second, end1, active1) = engine.calls
     assert (end0, active0, end1, active1) == (THINK_END, False, None, True)
     assert second[len(first):] == [ord("a"), ord("b"), ord("c"), 10, THINK_END]     # no blank line under a grammar
-
-
-def test_the_budget_matches_the_lane_engine(tmp_path):
-    """The same chain through the Mac's lane engine (drafted and serial) and through the CUDA server's cut."""
-
-    pytest.importorskip("mlx.core")
-    from test_family_streams import END as LANE_END, NL, NLNL, StreamsModel, after as lane_after
-
-    from tensorfold.engine.lane_engine import LaneEngine, LaneStream
-
-    prompt, count = [8, 2], 12
-
-    def lane(budget, drafts):
-        engine = LaneEngine(StreamsModel())
-        stream = LaneStream(stream_id="s", prompt_ids=list(prompt), max_new_tokens=count, think_budget=budget,
-                            think_close=(NL, LANE_END, NLNL), think_end=LANE_END, think_open=budget > 0,
-                            drafts=drafts)
-        engine.add_stream(stream)
-        while engine.active_count:
-            engine.step()
-        return stream.emitted
-
-    class Words:
-        def encode(self, text, **kwargs):
-            return SimpleNamespace(ids={"\n": [NL], "\n\n": [NLNL]}[text])
-
-        def decode(self, ids, **kwargs):
-            return "".join({NL: "\n", NLNL: "\n\n", LANE_END: "</think>"}.get(t, chr(0x4e00 + t)) for t in ids)
-
-        def token_to_id(self, text):
-            return LANE_END if text == "</think>" else None
-
-    class Engine:
-        eos = (1000,)
-
-        def __init__(self, width):
-            self.width = width
-
-        def generate(self, ids, max_tokens, sampling, on_tokens, draft=True):
-            last, reply = ids[-1], []
-            for _ in range(max_tokens):
-                last = lane_after(last)
-                reply.append(last)
-            for at in range(0, len(reply), self.width):
-                if on_tokens(reply[at:at + self.width]):
-                    break
-            return {}
-
-    for budget in (1, 2, 3, 7, 11, 12):
-        want = lane(budget, True)
-        assert want == lane(budget, False)
-        for width in (1, 2, 5):
-            app = server.App.__new__(server.App)
-            app.engine, app.tok, app.lock = Engine(width), Words(), threading.Lock()
-            prepared = server.PreparedRequest(list(prompt), count, [], True, None, think_budget=budget)
-            result = app.run({"return_token_ids": True}, True, lambda delta: True, prepared=prepared)
-            assert result["stats"]["token_ids"] == want, (budget, width)
 
 
 @pytest.mark.parametrize('explicit,default,expected', [(None, 4, 4), (0, 4, 0), (8, 4, 8), (-1, 4, -1)])

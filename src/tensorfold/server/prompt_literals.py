@@ -125,7 +125,7 @@ def append_trusted(text, suffix):
 
 
 def native_tokenizer(tokenizer):
-    """The owned Rust tokenizer behind the supported HF/MLX facades."""
+    """The owned Rust tokenizer behind the supported tokenizer facades."""
     pending, seen = [(tokenizer, 0)], set()
     while pending:
         item, depth = pending.pop()
@@ -582,9 +582,7 @@ def render_hf_prompt(tokenizer, messages, *, renderer=None, **kwargs):
     own_apply = vars(type(tokenizer)).get("apply_chat_template")
     own_get = getattr(type(tokenizer), "get_chat_template", None)
     if own_apply is not None and own_get is None:
-        module = type(tokenizer).__module__
-        if not module.startswith("mlx_lm.") or vars(tokenizer).get("_chat_template") is not None:
-            return _ordinary_render(tokenizer, messages, kwargs)
+        return _ordinary_render(tokenizer, messages, kwargs)
     pending, seen, receiver = [(tokenizer, 0)], set(), None
     while pending:
         item, depth = pending.pop()

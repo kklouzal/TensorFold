@@ -1,6 +1,6 @@
-"""The finished-request counters both servers keep, and the Prometheus text of GET /metrics.
+"""The finished-request counters, and the Prometheus text of GET /metrics.
 
-One store per app (``Metrics``) holds every counter and histogram of finished requests, and on CUDA the requests in
+One store per app (``Metrics``) holds every counter and histogram of finished requests and requests in
 flight, under one lock: /health's totals, /metrics and /stats read the same numbers. A scrape copies them under the
 lock and reads its gauges from ``stats.snapshot``, the same snapshot GET /stats returns; each gauge is taken on its own,
 not as one atomic snapshot. vLLM-named families carry the same reading under vLLM's name and meaning, so a dashboard
@@ -12,12 +12,9 @@ from __future__ import annotations
 
 import copy
 import threading
-import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
-
-from tensorfold.server.memory_budget import process_footprint
 
 PREFIX = "tensorfold:"
 # Every histogram's upper edges, seconds: a request near a million tokens prefills for minutes. +Inf is added rendered.
@@ -25,7 +22,6 @@ BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 3
 # How a finished request ended: its finish_reason, "abort" (its client left) or "error" (it failed).
 OUTCOMES = ("stop", "length", "tool_calls", "abort", "error")
 _MADE = threading.Lock()
-_local = threading.local()
 
 
 class Histogram:
@@ -177,14 +173,6 @@ def of(app: Any) -> Metrics:
         return found
 
 
-def note(app: Any, **values: Any) -> None:
-    """Fold one finished request (``Metrics.add_locked``'s fields). A missing app is a no-op."""
-
-    if app is None:
-        return
-    of(app).add(**values)
-
-
 def http_request(app: Any, key: str, status: int) -> None:
     """Count each gated HTTP reply globally, and by label while that label remains configured."""
 
@@ -199,65 +187,6 @@ def http_request(app: Any, key: str, status: int) -> None:
             counters.http_requests[pair] = counters.http_requests.get(pair, 0) + 1
 
 
-def begin(app: Any, prompt: int, started: float) -> None:
-    """The Mac request on this thread, from arrival, counted once when ``finish_request`` runs."""
-
-    _local.armed = True
-    _local.app = app
-    _local.prompt = int(prompt)
-    _local.generation = 0
-    _local.started = float(started)
-    _local.first = 0.0
-    _local.job = None
-    _local.ended = {}
-
-
-def bind(job: Any) -> None:
-    """The job whose stream holds this request's draft counts (a rerun replaces a preempted one)."""
-
-    if getattr(_local, "armed", False):
-        _local.job = job
-
-
-def tokens(count: int, first: float) -> None:
-    """Generated tokens so far, and the clock time of the first one."""
-
-    if not getattr(_local, "armed", False):
-        return
-    _local.generation = int(count)
-    if first and not _local.first:
-        _local.first = float(first)
-
-
-def ended(outcome: str, **values: Any) -> None:
-    """How the Mac request on this thread ended (``OUTCOMES``), with what its reply counted (``cached``, ``rounds``,
-    ``queue``, ``prefill``); kept for ``finish_request``."""
-
-    if getattr(_local, "armed", False):
-        _local.ended = {**_local.ended, "outcome": outcome, **values}
-
-
-def finish_request() -> None:
-    """Count the Mac request begun on this thread. Safe when none was begun."""
-
-    if not getattr(_local, "armed", False):
-        return
-    _local.armed = False
-    job, app, values = _local.job, _local.app, _local.ended
-    # Persistent HTTP worker threads retain counters, not completed request/model owners.
-    _local.job = _local.app = None
-    _local.ended = {}
-    stream = getattr(job, "stream", None) if job is not None else None
-    finished = time.perf_counter()
-    ttft = (_local.first - _local.started) if _local.first else None
-    # Decode spans first generated token to completion; no generated token means no decode observation.
-    decode = max(0.0, finished - _local.first) if _local.first else None
-    note(app, prompt=_local.prompt, generation=_local.generation,
-         drafted=int(getattr(stream, "drafted", 0) or 0),
-         accepted=int(getattr(stream, "accepted", 0) or 0),
-         latency=max(0.0, finished - _local.started), ttft=ttft, decode=decode, **values)
-
-
 def capacity_snapshot(app: Any, *, server: Any = None) -> dict[str, dict[str, int]]:
     """Configured policy counts; omit a policy whose ownership is unavailable."""
     result = {}
@@ -265,10 +194,6 @@ def capacity_snapshot(app: Any, *, server: Any = None) -> dict[str, dict[str, in
     request_limit = getattr(app, "max_pending_requests", None)
     if request_owner is not None and request_limit is not None:
         result["requests"] = {"in_use": request_owner.used, "limit": request_limit}
-    scheduler = getattr(app, "scheduler", None)
-    engine_limit = getattr(scheduler, "max_engine_calls", None)
-    if engine_limit is not None:
-        result["engine_calls"] = {"in_use": scheduler.engine_calls, "limit": engine_limit}
     if getattr(server, "max_connections", None) is not None:
         result["http_connections"] = server.connection_snapshot()
     return result
@@ -302,15 +227,12 @@ def render(app: Any, *, server: Any = None) -> str:
         if snap["limits"]["http_connections"] is not None:
             _family(lines, "http_connections_limit", "gauge", "Configured maximum accepted HTTP handler owners.",
                     [f"{PREFIX}http_connections_limit {snap['limits']['http_connections']}"])
-    capacities = capacity_snapshot(app)
-    for key, label, help_text in (("requests", "request_admission", "Unfinished logical requests"),
-                                  ("engine_calls", "engine_calls", "Queued or running engine calls")):
-        if key in capacities:
-            values = capacities[key]
-            for field in ("in_use", "limit"):
-                name = label + "_" + field
-                _family(lines, name, "gauge", help_text + (" in use." if field == "in_use" else " configured limit."),
-                        [f"{PREFIX}{name} {values[field]}"])
+    admission = capacity_snapshot(app).get("requests")
+    if admission is not None:
+        for field, description in (("in_use", "in use"), ("limit", "configured limit")):
+            name = "request_admission_" + field
+            _family(lines, name, "gauge", f"Unfinished logical requests {description}.",
+                    [f"{PREFIX}{name} {admission[field]}"])
     if requests:
         _family(lines, "requests_total", "counter", "HTTP replies by currently configured API key label and status.",
                 [f'{PREFIX}requests_total{{key="{key}",status="{status}"}} {count}'
@@ -342,13 +264,7 @@ def render(app: Any, *, server: Any = None) -> str:
     _histogram(lines, "request_decode_seconds",
                "Seconds a finished request spent decoding. generation_tokens_total over its sum is the decode rate.",
                reading.decode)
-    # the process's own footprint, where the platform counts it (macOS): weights, caches and streams as one number
-    footprint = process_footprint()
-    if footprint is not None:
-        _family(lines, "process_footprint_bytes", "gauge",
-                "This process's physical footprint as the OS counts it, Metal buffers included; "
-                "only where the platform reports one (macOS).",
-                [f"{PREFIX}process_footprint_bytes {footprint}"])
+
     # vLLM names and meanings: a vLLM dashboard needs only the "tensorfold:" prefix swapped.
     _family(lines, "num_requests_running", "gauge",
             "Requests in prefill or decode. A mirror of tensorfold:requests_running.",
@@ -519,20 +435,9 @@ def _histogram(lines: list[str], name: str, help_text: str, hist: Histogram) -> 
     lines.append(f"{full}_count {hist.n}")
 
 
-def mac_scheduler(app: Any) -> Any:
-    """The Mac server's scheduler (it counts ``active`` and ``waiting`` jobs), or None on CUDA."""
-
-    scheduler = getattr(app, "scheduler", None)
-    return scheduler if scheduler is not None and hasattr(scheduler, "active") and hasattr(scheduler, "waiting") else None
-
-
 def requests_now(app: Any) -> tuple[int, int]:
-    """(running, waiting). Prefilling Mac prompts are running and not yet in the active set."""
+    """Return counts of running and waiting requests."""
 
-    scheduler = mac_scheduler(app)
-    if scheduler is not None:
-        filling = len(getattr(scheduler, "filling", None) or ())
-        return int(scheduler.active) + filling, int(scheduler.waiting)
     engine = getattr(app, "engine", None)
     sched = getattr(engine, "scheduler", None) if engine is not None else None
     decoder = getattr(sched, "decoder", None) if sched is not None else None
@@ -556,20 +461,14 @@ def requests_now(app: Any) -> tuple[int, int]:
 
 
 def _disconnects(app: Any, reading: Metrics) -> int | None:
-    """Requests whose client left: the Mac scheduler's own count, else (CUDA) the requests that ended in ``abort``."""
+    """Requests that ended in ``abort`` after their client left."""
 
-    scheduler = mac_scheduler(app)
-    if scheduler is not None:
-        return _count(scheduler, "cancelled")
     return reading.outcomes["abort"] if getattr(app, "engine", None) is not None else None
 
 
 def preemptions(app: Any) -> int | None:
-    """Background requests that gave their lane up, where the server counts them (Mac jobs, CUDA lane yields)."""
+    """Background requests that gave their lane up, counted as scheduler lane yields when available."""
 
-    scheduler = mac_scheduler(app)
-    if scheduler is not None:
-        return _count(scheduler, "preemptions")
     engine = getattr(app, "engine", None)
     sched = getattr(engine, "scheduler", None) if engine is not None else None
     return _count(sched, "yields") if sched is not None else None
@@ -611,19 +510,12 @@ def stream_tokens(app: Any) -> list[int]:
         streams = list(getattr(decoder, "streams", {}).values())
         streams += list(getattr(decoder, "filling", ()) or ())
         return [_occupied(stream) for stream in streams]
-    live = getattr(engine, "_live", None) if engine is not None else None
-    if not live:
-        return []
-    # the Mac engine changes ``_live`` in place: one list() copies it whole before it is iterated (stats module)
-    return [_occupied(stream) for stream, _cache in list(live) if not getattr(stream, "finished", False)]
+    return []
 
 
 def _occupied(stream: Any) -> int:
-    """Mac streams publish ``cache_len``. A CUDA stream's ``context`` gains the prompt when decode starts."""
+    """The stream's context gains the prompt when decode starts."""
 
-    cache = getattr(stream, "cache_len", None)
-    if isinstance(cache, int):
-        return cache
     context = getattr(stream, "context", None) or ()
     if len(context):
         return len(context)
@@ -658,6 +550,5 @@ def _label(value: Any) -> str:
     return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
-__all__ = ["BUCKETS", "OUTCOMES", "PREFIX", "Histogram", "Metrics", "begin", "bind", "capacity_snapshot",
-           "counters_now", "ended", "finish_request", "note", "of", "preemptions", "render", "requests_now", "send",
-           "stream_tokens", "tokens"]
+__all__ = ["BUCKETS", "OUTCOMES", "PREFIX", "Histogram", "Metrics", "capacity_snapshot",
+           "counters_now", "of", "preemptions", "render", "requests_now", "send", "stream_tokens"]

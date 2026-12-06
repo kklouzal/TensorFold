@@ -1,4 +1,4 @@
-"""Prompt rendering and streamed reply text with think blocks, tool markup and locked tokenizer access."""
+"""Render prompts and interpret reasoning and tool markup in replies."""
 
 from __future__ import annotations
 
@@ -54,17 +54,6 @@ def reasoning_count(tokens: list[int], think_end: int | None) -> int:
     if think_end is None or think_end < 0:
         return 0
     return tokens.index(think_end) + 1 if think_end in tokens else len(tokens)
-
-
-def think_markers(tokenizer: Any) -> tuple[str, str]:
-    """Gemma 4's thought channel when the tokenizer has its ``<channel|>`` token, else Qwen's ``</think>``."""
-
-    try:
-        close = tokenizer.convert_tokens_to_ids(CHANNEL_MARKERS[1])
-    except Exception:  # noqa: BLE001 - a tokenizer without the lookup: the default markers
-        return THINK_MARKERS
-    unk = getattr(tokenizer, "unk_token_id", None)
-    return CHANNEL_MARKERS if isinstance(close, int) and close >= 0 and close != unk else THINK_MARKERS
 
 
 def hide_tool_calls(text: str, *, finished: bool, openers=None) -> str:
@@ -144,14 +133,6 @@ def template_late_system(tokenizer: Any) -> str:
         messages, tokenize=False, add_generation_prompt=False))
 
 
-def eos_ids_of(tokenizer: Any) -> frozenset[int]:
-    values = getattr(tokenizer, "eos_token_ids", None)
-    if values:
-        return frozenset(int(t) for t in values)
-    single = getattr(tokenizer, "eos_token_id", None)
-    return frozenset({int(single)}) if single is not None else frozenset()
-
-
 def is_title_request(messages: list[dict[str, Any]], tools: Any) -> bool:
     """Identify short session-title requests without tools so they can yield to foreground turns."""
 
@@ -160,87 +141,3 @@ def is_title_request(messages: list[dict[str, Any]], tools: Any) -> bool:
     size = sum(len(m["content"]) if isinstance(m.get("content"), str) else 4096 for m in messages)
     text = messages[0].get("content")
     return size < 4096 and isinstance(text, str) and "title" in text.lower()
-
-
-
-class IncrementalText:
-    """Decode only new tokens with the previous chunk as context so multi-byte characters split across tokens remain whole."""
-
-    def __init__(self, tokenizer: Any, lock: Any) -> None:
-        self.tokenizer = tokenizer
-        self.lock = lock
-        self.tokens: list[int] = []
-        self.text = ""
-        self._prefix = 0
-        self._read = 0
-
-    def extend(self, tokens: list[int]) -> str:
-        self.tokens.extend(int(t) for t in tokens)
-        with self.lock:
-            before = self.tokenizer.decode(self.tokens[self._prefix:self._read])
-            after = self.tokenizer.decode(self.tokens[self._prefix:])
-        if len(after) > len(before) and not after.endswith("\ufffd"):
-            self.text += after[len(before):]
-            self._prefix, self._read = self._read, len(self.tokens)
-        return self.text
-
-
-class _LockedTokenizer:
-    """The app's tokenizer behind its lock, for proposers on the scheduler thread."""
-
-    def __init__(self, tokenizer: Any, lock: Any) -> None:
-        self._tokenizer = tokenizer
-        self._lock = lock
-
-    def decode(self, ids: list[int]) -> str:
-        with self._lock:
-            return self._tokenizer.decode(ids)
-
-    def encode(self, text: str, **kwargs: Any) -> list[int]:
-        with self._lock:
-            return self._tokenizer.encode(text, **kwargs)
-
-    def convert_tokens_to_ids(self, token: str) -> Any:
-        with self._lock:
-            return self._tokenizer.convert_tokens_to_ids(token)
-
-
-def strip_trailing_stops(tokens: list[int], stop_ids: set[int]) -> list[int]:
-    end = len(tokens)
-    while end > 0 and tokens[end - 1] in stop_ids:
-        end -= 1
-    return tokens[:end]
-
-
-HARMONY_FINAL_MARKER = "<|channel|>final<|message|>"
-HARMONY_ANALYSIS_MARKER = "<|channel|>analysis<|message|>"
-HARMONY_TERMINATORS = ("<|return|>", "<|end|>", "<|call|>", "<|start|>")
-
-
-def parse_harmony_output(text: str) -> tuple[str, str | None]:
-    """Split Harmony content and reasoning, pass other text unchanged, and return empty content when the final channel is absent."""
-
-    if "<|channel|>" not in text:
-        return text, None
-
-    reasoning: str | None = None
-    if HARMONY_ANALYSIS_MARKER in text:
-        reasoning = text.split(HARMONY_ANALYSIS_MARKER, 1)[1]
-        for terminator in (HARMONY_FINAL_MARKER, *HARMONY_TERMINATORS):
-            reasoning = reasoning.split(terminator, 1)[0]
-
-    if HARMONY_FINAL_MARKER not in text:
-        return "", reasoning
-    content = text.split(HARMONY_FINAL_MARKER, 1)[1]
-    for terminator in HARMONY_TERMINATORS:
-        content = content.split(terminator, 1)[0]
-    return content, reasoning
-
-
-def streaming_visible_text(text: str) -> str:
-    """The part of partially-decoded output that should stream to the client."""
-
-    if "<|channel|>" not in text:
-        return text
-    content, _ = parse_harmony_output(text)
-    return content

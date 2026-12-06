@@ -2,7 +2,9 @@
 
 Written independently from upstream's equations (``vllm/models/deepseek_v41/{dspark,model,quant_rope,
 attention_ops,markov_fused}.py`` and the mHC/router kernels @4d57473d) with the same dtype boundaries: FP32 HC
-streams, FP16 projection outputs (FP32 accumulation), FP32 norms rounded to FP16, FP8 QDQ of window KV and of the
+streams, FP16 projection outputs (FP64 accumulation of the exact FP16 products, rounded once: no particular FP32
+summation order, so the oracle does not share the reduction order of any kernel under test), FP32 norms rounded to
+FP16, FP8 QDQ of window KV and of the
 attention output (group 128, power-of-two scale), FP16 attention probabilities, FP32 routing, MXFP4 experts with
 exact weights (``mxfp4_ds41.reference``), FP32 partial sums. It is a mathematical oracle, not a bit-parity claim:
 reduction order differs from the kernels.
@@ -25,7 +27,7 @@ def rms(x, weight):
 
 
 def linear(x, weight):
-    return (x.float() @ weight.float().t()).half()
+    return (x.double() @ weight.double().t()).half()
 
 
 def rope(x, positions, inverse=False):
@@ -112,7 +114,7 @@ def attention(s, x, positions, window, valid):
     out = (p.float() @ keys.float()).half()
     out = rope(out, positions, inverse=True)
     out = qdq_fp8(out.reshape(n, s.wo_a.shape[0], -1))
-    projected = torch.einsum("ngk,gok->ngo", out.float(), s.wo_a.float()).half().reshape(n, -1)
+    projected = torch.einsum("ngk,gok->ngo", out.double(), s.wo_a.double()).half().reshape(n, -1)
     return linear(projected, s.wo_b).float()
 
 

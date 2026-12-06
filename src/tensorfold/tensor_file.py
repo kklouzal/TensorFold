@@ -26,7 +26,7 @@ _OPEN_NONBLOCK = os.O_NONBLOCK if os.name == "posix" else 0
 def _regular_stream(path, *, no_follow=False):
     """Own a checkpoint file; a FIFO cannot block before type validation.
 
-    Linux/macOS nonblocking open leaves ordinary file reads unchanged and
+    Linux nonblocking open leaves ordinary file reads unchanged and
     permits standard HF snapshot symlinks. The opened descriptor, rather than
     a separately inspected pathname, establishes the regular-file contract.
     Experimental native Windows preserves its ordinary-file open semantics;

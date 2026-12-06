@@ -38,12 +38,11 @@ def test_mismatched_method_refuses_before_engine_ownership(tmp_path,monkeypatch,
         family.cuda_engine('target',drafter=str(draft),mtp_drafts=3,kv_dtype='fp16',draft_method=method)
 
 
-@pytest.mark.parametrize('backend,methods',[('mlx',('auto','mtp','dspark')),('cuda',())])
-def test_unsupported_backend_or_family_refuses_before_other_options(backend,methods):
+def test_unsupported_family_refuses_before_other_options():
     from tensorfold.serve_options import check
-    family=NS(package=NS(CUDA_DRAFT_METHODS=methods))
+    family=NS(package=NS(CUDA_DRAFT_METHODS=()))
     with pytest.raises(ValueError,match='draft-method'):
-        check(NS(draft_method='dspark'),family,backend)
+        check(NS(draft_method='dspark'),family)
 
 
 def test_parser_exposes_configurable_method_and_rejects_unknown():
@@ -207,11 +206,10 @@ def test_execution_manifest_is_forwarded_only_to_supported_resident_provider(mon
                                indexer_history=history)
 
 
-@pytest.mark.parametrize("backend,model_type", [("mlx", "qwen4_exp"), ("cuda", "qwen3_5")])
-def test_execution_manifest_cli_rejects_unrelated_provider_before_loading(backend, model_type):
+def test_execution_manifest_cli_rejects_unrelated_provider_before_loading():
     from tensorfold.serve_options import check
 
-    family = NS(package=NS(), model_type=model_type)
+    family = NS(package=NS(), model_type="qwen3_5")
     args = NS(execution_profile_manifest=Path("qualified.json"))
     with pytest.raises(ValueError, match="execution-profile-manifest"):
-        check(args, family, backend)
+        check(args, family)

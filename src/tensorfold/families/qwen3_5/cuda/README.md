@@ -7,7 +7,7 @@ stored and drafts with `z-lab/Qwen3.8-27B-DFlash2`. See
 
 Every kernel on the verify path gives a row the same bits whether it runs alone or as one of up to 128 rows of
 a window. Serial decoding runs through the same kernels, so a drafted token is the token serial decoding
-produces on this machine. The bits differ from the Mac engine's; each engine is its own reference.
+produces on this machine. Each CUDA profile has its own serial reference.
 
 ## Kernels
 

@@ -1,4 +1,4 @@
-"""Shared authentication before either HTTP server dispatches a request."""
+"""Authenticate HTTP requests before dispatch."""
 
 from tensorfold.server import json_output, metrics
 from tensorfold.server.authentication import principal_scope

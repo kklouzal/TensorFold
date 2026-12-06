@@ -1,11 +1,20 @@
 """FP32 arithmetic for the first DSpark stage (and TP8 requestwise attention), with the original FP16 cuts.
 
 Every tensor carries a leading request dimension B: one launch per operation serves all requests. The weight
-projections are single GEMMs over all B*5 rows and attention is a batched GEMM per request. A single request
-(B = 1) keeps the original one-request arithmetic bit for bit; with more requests a row may differ in its last
-FP32 bits (GEMM reduction splits and reduction configurations depend on the row count), which changes only draft
-proposals (acceptance is the measured contract). Widen one projection bank at a time and share that temporary
-across the requests. The head owns the tensor-parallel reduction and the native MoE.
+projections are single GEMMs over all B*5 rows and attention is a batched GEMM per request. The head owns the
+tensor-parallel reduction and the native MoE.
+
+The four attention projection banks (wq_a, wkv, wq_b, wo_a) and wo_b stay FP16 (exact: every value is an FP16-rounded
+FP8 decode), and so is every GEMM row operand (the inputs, the FP16-cut query and the QDQ / FP16-cut attention
+outputs), so each product is exact in FP32 and the projections differ from an FP64 product only by their FP32
+summation. On SM70 ``_bank`` runs ``dense_small.matmul_k16``: 16-K tensor-core partials (16 exact products each)
+summed round-to-nearest in FP32 per K chunk, the chunks into the running sum, then the K splits in fixed order. On
+the served drafter's weights and recorded draft operands (5, 20 and 40 rows) its error against the FP64 product is
+below the former FP32 cuBLAS SGEMM over widened banks in aggregate (mean abs 7.9e-8 vs 8.9e-8, max abs 3.2e-6 vs
+4.9e-6, FP16 cut mismatches 4.9e-4 vs 5.9e-4), within -25%..+8% of it per bank and row count
+(tests/cuda/deepseek_v41/ds41_draft_bank_bench.py; docs/recipes/deepseek-v41-v100.md). The launch plan depends on
+the row count, so a row's bits may change with the number of requests (draft proposals only; acceptance is the
+measured contract). Elsewhere the banks are widened per call for an FP32 matmul.
 
 On Triton devices the elementwise chains between the GEMMs and ATen reductions run as one launch each
 (``dspark_stage0_kernels``) with the same FP32 operations and FP16 cuts, so every output is bit-identical to the
@@ -49,6 +58,21 @@ def _shared(rows, matrix):
 
 def _linears(rows, weight, *, output_dtype=torch.float16):
     return _shared(rows.float(), weight.float().t()).to(output_dtype)
+
+
+def _bank(rows, weight, workspace):
+    """FP16 rows [..., K] @ FP16 bank [N, K].T -> FP32 [..., N]. ``workspace``: the head's ``dense_small.Workspace``
+    (SM70), or None for the device-generic FP32 matmul over the bank widened per call."""
+    x = rows.reshape(-1, rows.shape[-1])
+    if workspace is None:
+        out = x.float() @ weight.float().t()
+    else:
+        from tensorfold.cuda.sm70 import dense_small
+        out = torch.empty(x.shape[0], weight.shape[0], dtype=torch.float32, device=x.device)
+        step = dense_small.K16_MAX_ROWS
+        for first in range(0, x.shape[0], step):
+            dense_small.matmul_k16(x[first:first + step], weight, out[first:first + step], workspace)
+    return out.view(*rows.shape[:-1], weight.shape[0])
 
 
 def frequencies(device):
@@ -140,10 +164,10 @@ def _output_projection(stage, values, b, n):
     return [_shared(values[:, :, g], wo_a[g].t()) for g in range(groups)]
 
 
-def attention_partials(stage, inputs, positions, ring, slots, anchor_pos, window_start, freqs):
+def attention_partials(stage, inputs, positions, ring, slots, anchor_pos, window_start, freqs, workspace=None):
     """Attention for inputs FP16 [B, 5, H] at positions [B, 5] over this stage's window ring FP16 [slots, R, 512]
     (rows anchor-128 .. anchor-1 at position mod R; rows below the slot's window_start read as zero): FP32 output
-    projection partials [B, 5, H]."""
+    projection partials [B, 5, H]. ``workspace``: see ``_bank`` (Triton devices)."""
     b, n = positions.shape
     heads = stage.sink.numel()
     if not _triton(inputs):
@@ -162,22 +186,23 @@ def attention_partials(stage, inputs, positions, ring, slots, anchor_pos, window
         return _linears(projected.reshape(b, n, -1), stage.wo_b, output_dtype=torch.float32)
 
     from . import dspark_stage0_kernels as k
-    rows = inputs.float()
-    yq = _shared(rows, stage.wq_a.float().t())
-    ykv = _shared(rows, stage.wkv.float().t())
+    yq = _bank(inputs, stage.wq_a, workspace)
+    ykv = _bank(inputs, stage.wkv, workspace)
     squares_q, squares_kv, angles = k.squares_and_angles(yq.view(b * n, -1), ykv.view(b * n, -1),
                                                          positions.reshape(-1), freqs)
     mean_q = squares_q.view(yq.shape).mean(-1, keepdim=True)
     mean_kv = squares_kv.view(ykv.shape).mean(-1, keepdim=True)
-    query = k.rms_scale(yq, mean_q, stage.q_norm, torch.float32, EPS, round_in=True, round_out=True)
-    z = _shared(query, stage.wq_b.float().t())
+    query = k.rms_scale(yq, mean_q, stage.q_norm, torch.float16, EPS, round_in=True, round_out=True)
+    z = _bank(query, stage.wq_b, workspace)
     cos, sin = torch.cos(angles), torch.sin(angles)
     queries, keys = k.queries_and_keys(z, ykv, mean_kv, stage.kv_norm, cos, sin, ring, slots, anchor_pos,
                                        window_start, window=WINDOW, eps=EPS)
     raw = torch.bmm(queries, keys.transpose(1, 2))
     probability = k.softmax_probabilities(raw, stage.sink, slots, anchor_pos, window_start, n=n, window=WINDOW,
                                           scale=512 ** -0.5)
-    values = k.attention_values(torch.bmm(probability, keys), cos, sin, n)
-    parts = _output_projection(stage, values, b, n)
-    projected = k.round_half(parts[0].unsqueeze(2) if len(parts) == 1 else torch.stack(parts, 2))
-    return _shared(projected.view(b, n, -1), stage.wo_b.float().t())
+    values = k.attention_values(torch.bmm(probability, keys), cos, sin, n).view(b * n, -1)
+    width = stage.wo_a.shape[-1]
+    parts = [_bank(values[:, g * width:(g + 1) * width], stage.wo_a[g], workspace)
+             for g in range(stage.wo_a.shape[0])]
+    projected = (parts[0] if len(parts) == 1 else torch.cat(parts, 1)).half()
+    return _bank(projected.view(b, n, -1), stage.wo_b, workspace)

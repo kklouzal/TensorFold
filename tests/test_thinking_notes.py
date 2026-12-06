@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 import pytest
 
 from tensorfold.server import thinking_notes
-from tests.test_think_call import served_post
 
 EOS = 3
 
@@ -42,47 +40,4 @@ def test_the_warning_is_for_a_reply_cut_while_thinking(finish, thinking, content
         assert "max_tokens" in line and "reasoning_content" in line and "--no-thinking" in line
 
 
-def _app(script: list[int]):
-    """A thinking ChatApp whose model writes ``script`` (indexes into PIECES) after a three-token prompt."""
-
-    pytest.importorskip("mlx.core")
-    from tensorfold.server.app import ChatApp
-    from tests.lane_fakes import FakeEngine, scripted_family
-
-    class Tokenizer:
-        eos_token_ids = {EOS}
-
-        def apply_chat_template(self, messages: list[dict[str, Any]], **kwargs: Any) -> list[int]:
-            return [0, 1, 2]
-
-        def decode(self, ids: list[int], **_: Any) -> str:
-            return "".join(PIECES[int(t)] for t in ids)
-
-        def encode(self, text: str, **_: Any) -> list[int]:
-            return [PIECES.index(text)] if text in PIECES else []
-
-        def convert_tokens_to_ids(self, token: str) -> int | None:
-            return PIECES.index(token) if token in PIECES else None
-
-    family = scripted_family(script)
-    return ChatApp(None, Tokenizer(), served_name="fake", lanes=1, max_rows=16, max_draft=4, default_max_tokens=6,
-                   checkpoint_slots=0, use_proposer=False, enable_thinking=True,
-                   engine_factory=lambda model, **kw: FakeEngine(family, **kw))
-
-
 PIECES = ["<p>", "<q>", "<a>", "<eos>", "Let me think. ", "</think>", "The answer is 4."]
-
-
-@pytest.mark.parametrize("script, warned", [([4, 4, 4, 4, 4, 4, 4, 4], True), ([4, 5, 6, EOS], False)])
-def test_the_server_warns_once_for_a_reply_that_never_left_its_think_block(capsys, script, warned):
-    app = _app(script)
-    try:
-        status, raw = served_post(app, {"messages": [{"role": "user", "content": "2 + 2?"}], "max_tokens": 6})
-        assert status == 200
-        choice = json.loads(raw)["choices"][0]
-        assert (choice["finish_reason"], bool(choice["message"].get("content"))) == (
-            ("length", False) if warned else ("stop", True))
-        printed = capsys.readouterr().out
-        assert printed.count("reached max_tokens while still thinking") == (1 if warned else 0)
-    finally:
-        app.close()

@@ -207,16 +207,14 @@ def test_default_yarn_context_fits_memory_without_claiming_the_full_window(tmp_p
     assert plan["rope_context_limit"] == 524288 and plan["native_window"] == 262144
 
 
-@pytest.mark.parametrize("backend,package", [("mlx", True), ("cuda", False)])
-def test_cli_refuses_yarn_on_unsupported_backend_or_family_before_load(backend, package):
+def test_cli_refuses_yarn_on_unsupported_family_before_load():
     from tensorfold import cli
     from tensorfold.serve_options import check
 
     args = cli.build_parser().parse_args(["serve", "placeholder", "--yarn-factor", "2"])
-    family = SimpleNamespace(package=SimpleNamespace(rope_parameters=lambda *a: pytest.fail("unsupported load"))
-                             if package else SimpleNamespace())
-    with pytest.raises(ValueError, match="Flash Next, Qwen3.8 dense and Qwen3.6 on CUDA only"):
-        check(args, family, backend)
+    family = SimpleNamespace(package=SimpleNamespace())
+    with pytest.raises(ValueError, match=r"--yarn-factor is supported by .*DeepSeek-V4\.1 on CUDA only"):
+        check(args, family)
 
 
 def test_cli_validates_yarn_before_weight_resolution(tmp_path, monkeypatch):

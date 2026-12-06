@@ -1,4 +1,4 @@
-"""OpenAI compatibility of both servers' replies, checked against the pinned spec's schemas (tests/openai_spec.py):
+"""OpenAI compatibility of CUDA replies, checked against the pinned spec's schemas (tests/openai_spec.py):
 error objects, capacity refusals, unknown models, the models routes, choice logprobs, include_usage chunks, Responses
 deletion, and the request fields this server accepts and ignores. CPU only (stand-in engines)."""
 
@@ -6,9 +6,7 @@ from __future__ import annotations
 
 import http.client
 import json
-import threading
 from contextlib import contextmanager
-from http.server import ThreadingHTTPServer
 
 import pytest
 
@@ -16,12 +14,10 @@ pytest.importorskip("jinja2")
 
 from tensorfold.server import stats
 from tensorfold.server.errors import RETRY_AFTER_S, CapacityError
-from tensorfold.server.http import make_handler as mac_handler
 from tests.openai_spec import check, check_error, schemas
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import HI, app_for
-from tests.test_server_openai_compat import FakeApp
-from tests.test_token_routes import MacApp
+from tests.test_token_routes import cuda_app
 
 
 def exchange(port, method, path, body=None, headers=None):
@@ -42,40 +38,16 @@ def frames(text):
 
 
 @contextmanager
-def mac_server(app):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), mac_handler(app))
-    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-    worker.start()
-    try:
-        yield server.server_port
-    finally:
-        server.shutdown()
-        server.server_close()
-        worker.join()
+def serving(tmp_path, app=None):
+    """Serve a CUDA stand-in engine with an alias."""
+    app = app if app is not None else app_for(tmp_path)
+    app.aliases = ("org/alias",)
+    with http_server(app) as port:
+        yield port, app.served
 
 
-@contextmanager
-def backend(name, tmp_path, app=None):
-    """A served stand-in app of either server: (port, the id it serves)."""
-
-    if name == "cuda":
-        app = app if app is not None else app_for(tmp_path)
-        app.aliases = ("org/alias",)
-        with http_server(app) as port:
-            yield port, app.served
-    else:
-        app = app if app is not None else MacApp()
-        app.model_ids = [*app.model_ids, "org/alias"]
-        with mac_server(app) as port:
-            yield port, app.served_name
-
-
-BACKENDS = ["cuda", "mlx"]
-
-
-@pytest.mark.parametrize("name", BACKENDS)
-def test_models_list_and_retrieve_are_spec_models_with_the_context_length(name, tmp_path):
-    with backend(name, tmp_path) as (port, served):
+def test_models_list_and_retrieve_are_spec_models_with_the_context_length(tmp_path):
+    with serving(tmp_path) as (port, served):
         status, _, text = exchange(port, "GET", "/v1/models")
         listed = json.loads(text)
         check(listed, "ListModelsResponse")
@@ -91,23 +63,21 @@ def test_models_list_and_retrieve_are_spec_models_with_the_context_length(name, 
         assert status == 404 and json.loads(text)["error"]["code"] == "model_not_found"
 
 
-@pytest.mark.parametrize("name", BACKENDS)
 @pytest.mark.parametrize("method, path", [("GET", "/v1/nothing"), ("POST", "/v1/nothing"),
                                           ("DELETE", "/v1/nothing")])
-def test_unknown_routes_are_spec_errors(name, method, path, tmp_path):
-    with backend(name, tmp_path) as (port, _):
+def test_unknown_routes_are_spec_errors(method, path, tmp_path):
+    with serving(tmp_path) as (port, _):
         status, _, text = exchange(port, method, path, {} if method == "POST" else None)
     check_error(json.loads(text))
     assert status == 404 and "unknown path" in json.loads(text)["error"]["message"]
 
 
-@pytest.mark.parametrize("name", BACKENDS)
 @pytest.mark.parametrize("route, body", [("/v1/chat/completions", {"messages": HI}),
                                          ("/v1/completions", {"prompt": "Hi"}),
                                          ("/v1/responses", {"input": "Hi"}),
                                          ("/tokenize", {"prompt": "Hi"})])
-def test_an_unknown_model_is_404_on_every_route(name, route, body, tmp_path):
-    with backend(name, tmp_path) as (port, served):
+def test_an_unknown_model_is_404_on_every_route(route, body, tmp_path):
+    with serving(tmp_path) as (port, served):
         status, _, text = exchange(port, "POST", route, {**body, "model": "someone-else", "max_tokens": 2})
         check_error(json.loads(text))
         error = json.loads(text)["error"]
@@ -118,10 +88,9 @@ def test_an_unknown_model_is_404_on_every_route(name, route, body, tmp_path):
         assert status == 200
 
 
-@pytest.mark.parametrize("name", BACKENDS)
-def test_messages_routes_refuse_an_unknown_model_in_anthropic_s_shape(name, tmp_path):
+def test_messages_routes_refuse_an_unknown_model_in_anthropic_s_shape(tmp_path):
     body = {"model": "someone-else", "max_tokens": 4, "messages": [{"role": "user", "content": "Hi"}]}
-    with backend(name, tmp_path) as (port, _):
+    with serving(tmp_path) as (port, _):
         for route in ("/v1/messages", "/v1/messages/count_tokens"):
             status, _, text = exchange(port, "POST", route, body)
             assert status == 404 and json.loads(text)["error"]["type"] == "not_found_error"
@@ -131,69 +100,55 @@ def busy(*args, **kwargs):
     raise CapacityError("the request queue is full; retry shortly")
 
 
-@pytest.mark.parametrize("name, stream", [("mlx", False), ("cuda", False), ("cuda", True)])
-def test_a_capacity_refusal_is_503_service_unavailable_with_retry_after(name, stream, tmp_path):
-    """The Mac server sent a non-streamed capacity refusal as HTTP 400; both answer as OpenAI's 503 before a reply
-    (a stream whose headers are out ends with an error event instead)."""
-
-    app = MacApp() if name == "mlx" else app_for(tmp_path)
-    if name == "mlx":
-        app.chat = busy
-    else:
-        app.prepare = busy                  # refused while preparing: before a stream's headers
-    with backend(name, tmp_path, app) as (port, _):
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_capacity_refusal_is_503_service_unavailable_with_retry_after(stream, tmp_path):
+    app = app_for(tmp_path)
+    app.prepare = busy                  # refused before streaming headers
+    with serving(tmp_path, app) as (port, _):
         status, headers, text = exchange(port, "POST", "/v1/chat/completions",
                                          {"messages": HI, "max_tokens": 2, "stream": stream})
         check_error(json.loads(text))
         error = json.loads(text)["error"]
         assert status == 503 and headers["retry-after"] == str(RETRY_AFTER_S)
         assert (error["type"], error["code"]) == ("service_unavailable_error", "server_is_overloaded")
-        if name == "cuda":
-            del app.prepare                 # the App's own preparation again
+        del app.prepare                 # the App's own preparation again
         status, headers, _ = exchange(port, "POST", "/v1/chat/completions", {"messages": HI, "n": 2})
         assert status == 400 and "retry-after" not in headers
 
 
-def test_a_mac_decision_capacity_refusal_is_503():
-    app = MacApp()
+def test_a_decision_capacity_refusal_is_503(tmp_path):
+    app = app_for(tmp_path)
     app.decisions = busy
-    with mac_server(app) as port:
+    with http_server(app) as port:
         status, headers, text = exchange(port, "POST", "/v1/decisions", {"input": "x", "questions": []})
     check_error(json.loads(text))
     assert status == 503 and headers["retry-after"] == str(RETRY_AFTER_S)
 
 
-@pytest.mark.parametrize("name", BACKENDS)
-def test_refusals_and_failures_carry_every_error_field(name, tmp_path):
-    class Failing(FakeApp):
-        def chat(self, messages, **kwargs):
-            raise RuntimeError("the engine failed")
-
+def test_refusals_and_failures_carry_every_error_field(tmp_path):
     class FailingEngine:
         eos = (0,)
 
         def generate(self, *args, **kwargs):
             raise RuntimeError("the engine failed")
 
-    with backend(name, tmp_path) as (port, _):
+    with serving(tmp_path) as (port, _):
         status, _, text = exchange(port, "POST", "/v1/chat/completions", {"messages": HI, "n": 2})
         check_error(json.loads(text))
         assert status == 400 and json.loads(text)["error"]["type"] == "invalid_request_error"
         status, _, text = exchange(port, "POST", "/v1/chat/completions", None)
         check_error(json.loads(text))
         assert status == 400
-    app = Failing() if name == "mlx" else app_for(tmp_path)
-    if name == "cuda":
-        app.engine = FailingEngine()
-    with backend(name, tmp_path, app) as (port, _):
+    app = app_for(tmp_path)
+    app.engine = FailingEngine()
+    with serving(tmp_path, app) as (port, _):
         status, _, text = exchange(port, "POST", "/v1/chat/completions", {"messages": HI, "max_tokens": 2})
     check_error(json.loads(text))
     assert status == 500 and json.loads(text)["error"]["type"] == "server_error"
 
 
-@pytest.mark.parametrize("name", BACKENDS)
-def test_replies_and_include_usage_chunks_match_the_spec(name, tmp_path):
-    with backend(name, tmp_path) as (port, _):
+def test_replies_and_include_usage_chunks_match_the_spec(tmp_path):
+    with serving(tmp_path) as (port, _):
         status, _, text = exchange(port, "POST", "/v1/chat/completions", {"messages": HI, "max_tokens": 8})
         reply = json.loads(text)
         check(reply, "CreateChatCompletionResponse")
@@ -215,9 +170,8 @@ def test_replies_and_include_usage_chunks_match_the_spec(name, tmp_path):
         assert frames(text)[-1]["usage"]["completion_tokens"] > 0           # on the finish chunk, as before
 
 
-@pytest.mark.parametrize("name", BACKENDS)
-def test_deleting_a_stored_response_returns_the_spec_deleted_object(name, tmp_path):
-    with backend(name, tmp_path) as (port, _):
+def test_deleting_a_stored_response_returns_the_spec_deleted_object(tmp_path):
+    with serving(tmp_path) as (port, _):
         status, _, text = exchange(port, "POST", "/v1/responses", {"input": "Hi", "max_output_tokens": 4})
         response = json.loads(text)
         assert status == 200 and response["access_programs"] is None
@@ -272,15 +226,6 @@ def test_cuda_accepts_and_ignores_the_fields_it_does_not_run(tmp_path):
     assert plain == ignored and tool == allowed_tool and completion == completion_ignored
 
 
-def test_mlx_accepts_and_ignores_the_fields_it_does_not_run():
-    app = FakeApp()
-    with mac_server(app) as port:
-        status, _, text = exchange(port, "POST", "/v1/chat/completions", {"messages": HI, "max_tokens": 8, **IGNORED})
-        check(json.loads(text), "CreateChatCompletionResponse")
-        assert status == 200 and app.messages == [{"role": "user", "content": "Hi"}]
-        assert exchange(port, "POST", "/v1/completions", {"prompt": "Hi", "max_tokens": 8, **COMPLETION_IGNORED})[0] == 200
-
-
 def test_the_spec_oracle_rejects_what_the_spec_forbids():
     """The subset validator is this file's oracle: it must catch the defects it is used to rule out."""
 
@@ -297,22 +242,21 @@ def test_the_spec_oracle_rejects_what_the_spec_forbids():
                       schemas()["CreateChatCompletionResponse"])
 
 
-def test_mlx_completions_refuse_a_batch_of_prompts_rather_than_joining_them():
-    app = MacApp()
-    with mac_server(app) as port:
+def test_completions_refuse_a_batch_of_prompts_rather_than_joining_them(tmp_path):
+    app = app_for(tmp_path)
+    with http_server(app) as port:
         status, _, text = exchange(port, "POST", "/v1/completions", {"prompt": ["Hi", "there"], "max_tokens": 4})
         check_error(json.loads(text))
         assert status == 400 and "one prompt a request" in json.loads(text)["error"]["message"]
-        assert exchange(port, "POST", "/v1/completions", {"prompt": ["Hi"], "max_tokens": 4})[0] == 200
-    assert app.messages == [{"role": "user", "content": "Hi"}]
+        assert exchange(port, "POST", "/v1/completions", {"prompt": "Hi", "max_tokens": 4})[0] == 200
+    assert [call["prompt"] for call in app.engine.calls] == [[ord("H"), ord("i")]]
 
 
-@pytest.mark.parametrize("name", BACKENDS)
-def test_every_reply_carries_an_x_request_id(name, tmp_path):
+def test_every_reply_carries_an_x_request_id(tmp_path):
     import re
 
     generated = re.compile(r"req-[0-9a-f]{32}")
-    with backend(name, tmp_path) as (port, _):
+    with serving(tmp_path) as (port, _):
         for header, value, expected in (("X-Client-Request-Id", "client.abc_1:2-3", "client.abc_1:2-3"),
                                         ("x-request-id", "upstream-7", "upstream-7"),
                                         ("x-request-id", "has spaces", None),
@@ -359,28 +303,27 @@ def test_cuda_input_tokens_counts_the_prompt_a_response_would_run_without_genera
         assert status == 400
 
 
-def test_mac_input_tokens_renders_as_tokenize_does():
-    app = MacApp()
-    app.reasoning_effort = None                 # the server's --reasoning-effort, as ChatApp keeps it
-    with mac_server(app) as port:
+def test_input_tokens_renders_as_tokenize_does(tmp_path):
+    app = cuda_app(tmp_path)
+    app.default_thinking = False
+    with http_server(app) as port:
         status, _, text = exchange(port, "POST", "/v1/responses/input_tokens", {"input": "Say hello."})
         counted = json.loads(text)
-        tokenized = json.loads(exchange(port, "POST", "/tokenize",
-                                        {"messages": [{"role": "user", "content": "Say hello."}]})[2])
+        tokenized_status, _, tokenized = exchange(port, "POST", "/tokenize",
+                                                   {"messages": [{"role": "user", "content": "Say hello."}]})
     check(counted, "TokenCountsResource")
-    assert status == 200 and counted["input_tokens"] == tokenized["count"] > 0
+    assert status == tokenized_status == 200
+    assert counted["input_tokens"] == json.loads(tokenized)["count"] > 0
 
 
-def test_input_tokens_refuses_a_prompt_the_context_cannot_hold_on_both_servers(tmp_path):
-    for name in BACKENDS:
-        app = app_for(tmp_path) if name == "cuda" else MacApp()
-        app.context_window = 4
-        app.reasoning_effort = None
-        with backend(name, tmp_path, app) as (port, _):
-            status, _, text = exchange(port, "POST", "/v1/responses/input_tokens", {"input": "a long prompt indeed"})
-        error = json.loads(text)["error"]
-        check_error(json.loads(text))
-        assert status == 400 and (error["code"], error["param"]) == ("context_length_exceeded", "input"), name
+def test_input_tokens_refuses_a_prompt_the_context_cannot_hold(tmp_path):
+    app = app_for(tmp_path)
+    app.context_window = 4
+    with http_server(app) as port:
+        status, _, text = exchange(port, "POST", "/v1/responses/input_tokens", {"input": "a long prompt indeed"})
+    error = json.loads(text)["error"]
+    check_error(json.loads(text))
+    assert status == 400 and (error["code"], error["param"]) == ("context_length_exceeded", "input")
 
 
 def test_input_tokens_answers_an_unexpected_failure(tmp_path):
@@ -397,8 +340,7 @@ def test_input_tokens_answers_an_unexpected_failure(tmp_path):
     assert status == 400 and "looked up nothing" in json.loads(text)["error"]["message"]
 
 
-@pytest.mark.parametrize("name", BACKENDS)
-def test_a_messages_count_that_fails_unexpectedly_is_refused_in_anthropic_s_shape(name, tmp_path, monkeypatch):
+def test_a_messages_count_that_fails_unexpectedly_is_refused_in_anthropic_s_shape(tmp_path, monkeypatch):
     """Not a dropped connection: the Messages routes answer every failure to read a request as Anthropic's error."""
     from tensorfold.server import anthropic
 
@@ -406,20 +348,19 @@ def test_a_messages_count_that_fails_unexpectedly_is_refused_in_anthropic_s_shap
         raise LookupError("the template looked up nothing")
 
     monkeypatch.setattr(anthropic, "count_chat", broken)
-    with backend(name, tmp_path) as (port, served):
+    with serving(tmp_path) as (port, served):
         status, _, text = exchange(port, "POST", "/v1/messages/count_tokens",
                                    {"model": served, "messages": [{"role": "user", "content": "Hi"}]})
     assert status == 400 and json.loads(text) == {
         "type": "error", "error": {"type": "invalid_request_error", "message": "the template looked up nothing"}}
 
 
-@pytest.mark.parametrize("name", BACKENDS)
-def test_a_route_that_fails_before_answering_is_a_500_error_object(name, tmp_path, monkeypatch):
+def test_a_route_that_fails_before_answering_is_a_500_error_object(tmp_path, monkeypatch):
     def broken(*args, **kwargs):
         raise LookupError("the snapshot looked up nothing")
 
     monkeypatch.setattr(stats, "snapshot", broken)
-    with backend(name, tmp_path) as (port, _):
+    with serving(tmp_path) as (port, _):
         status, headers, text = exchange(port, "GET", "/stats", None, {"x-request-id": "scrape-1"})
         check_error(json.loads(text))
         assert status == 500 and json.loads(text)["error"]["type"] == "server_error"
@@ -428,13 +369,12 @@ def test_a_route_that_fails_before_answering_is_a_500_error_object(name, tmp_pat
         assert exchange(port, "GET", "/v1/models")[0] == 200            # the server serves on
 
 
-@pytest.mark.parametrize("name", BACKENDS)
-def test_a_refusal_before_the_request_is_parsed_does_not_reuse_the_last_id(name, tmp_path):
+def test_a_refusal_before_the_request_is_parsed_does_not_reuse_the_last_id(tmp_path):
     """A request line past 64 KiB is refused (414) before ``parse_request`` runs, on a reused connection too."""
     import re
     import socket
 
-    with backend(name, tmp_path) as (port, _), socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+    with serving(tmp_path) as (port, _), socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
         sock.sendall(b"GET /v1/models HTTP/1.1\r\nHost: test\r\nx-request-id: first-1\r\n\r\n")
         first = http.client.HTTPResponse(sock)
         first.begin()
@@ -446,9 +386,8 @@ def test_a_refusal_before_the_request_is_parsed_does_not_reuse_the_last_id(name,
         assert second.status == 414 and re.fullmatch(r"req-[0-9a-f]{32}", second.getheader("x-request-id"))
 
 
-@pytest.mark.parametrize("name", BACKENDS)
-def test_an_unknown_model_s_404_repeats_a_bounded_id(name, tmp_path):
-    with backend(name, tmp_path) as (port, _):
+def test_an_unknown_model_s_404_repeats_a_bounded_id(tmp_path):
+    with serving(tmp_path) as (port, _):
         status, _, text = exchange(port, "POST", "/v1/chat/completions",
                                    {"model": "m" * 100_000, "messages": HI, "max_tokens": 2})
         error = json.loads(text)["error"]

@@ -9,15 +9,11 @@ from dataclasses import dataclass
 import hashlib
 import math
 import os
-from typing import Any, Sequence
+from typing import Sequence
 
 import numpy as np
 
 MARGIN = 8     # candidates beyond top_k read from the GPU, so tied values resolve by id on the CPU
-# top_k 0 (a model that sets only top_p, e.g. Nemotron): candidates read from the GPU for the nucleus
-NUCLEUS_CANDIDATES = 256
-
-
 @dataclass(frozen=True)
 class Sampling:
     seed: int
@@ -132,88 +128,4 @@ def choose_rows(values: np.ndarray, ids: np.ndarray, positions: Sequence[int], s
     return [int(t) for t in ids[np.arange(rows), np.argmax(score, axis=-1)]]
 
 
-def top_candidates(logits: Any, s: Sampling) -> tuple[Any, Any] | None:
-    """Return lazy candidates for evaluation with the forward, or None when ``sample_rows`` uses another path."""
-
-    import mlx.core as mx
-
-    from tensorfold.engine.topk import MAX_K, topk_rows
-
-    vocab = int(logits.shape[-1])
-    count = min(vocab, (int(s.top_k) if s.top_k else vocab) + MARGIN)
-    if count <= MAX_K and logits.dtype == mx.bfloat16:
-        return topk_rows(logits.reshape(-1, vocab), count)      # radix select: the exact top by (value, id)
-    return None
-
-
-def sample_rows(logits: Any, positions: Sequence[int], s: Sampling, keep: dict | None = None,
-                top: tuple[Any, Any] | None = None) -> list[int]:
-    """Sample logits [W, V] at absolute positions, optionally recording candidates in ``keep`` or reusing evaluated ``top``."""
-
-    import mlx.core as mx
-
-    if not s.top_k and 0.0 < s.top_p < 1.0 and top is None and keep is None:
-        drawn = _nucleus_rows(logits, positions, s)
-        if drawn is not None:
-            missing = [r for r, token in enumerate(drawn) if token is None]
-            if missing:
-                rows = logits.reshape(-1, logits.shape[-1])[mx.array(missing, dtype=mx.int32)]
-                fallback = sample_rows(rows, [positions[r] for r in missing], s, keep={})
-                for row, token in zip(missing, fallback):
-                    drawn[row] = token
-            return [int(token) for token in drawn]
-    if top is None:
-        top = top_candidates(logits, s)
-    if top is not None:
-        cand, vals = top
-    else:
-        vocab = int(logits.shape[-1])
-        count = min(vocab, (int(s.top_k) if s.top_k else vocab) + MARGIN)
-        flat = logits.reshape(-1, vocab).astype(mx.float32)
-        if count < vocab:
-            cand = mx.argpartition(-flat, kth=count - 1, axis=-1)[:, :count]
-        else:
-            cand = mx.broadcast_to(mx.arange(vocab)[None, :], flat.shape)
-        vals = mx.take_along_axis(flat, cand, axis=-1)
-    cand_np, vals_np = np.array(cand), np.array(vals)
-    if keep is not None:
-        keep["cand"], keep["vals"] = cand_np, vals_np
-    return choose_rows(vals_np, cand_np.astype(np.int64), positions, s)
-
-
-def _nucleus_rows(logits: Any, positions: Sequence[int], s: Sampling) -> list[int | None] | None:
-    """Draw each narrow nucleus independently; None marks rows needing the whole vocabulary."""
-
-    import mlx.core as mx
-
-    vocab = int(logits.shape[-1])
-    count = min(vocab, NUCLEUS_CANDIDATES)
-    if count >= vocab:
-        return None
-    flat = logits.reshape(-1, vocab).astype(mx.float32)
-    temperature = max(float(s.temperature), 1e-6)
-    cand = mx.argpartition(-flat, kth=count - 1, axis=-1)[:, :count]
-    vals = mx.take_along_axis(flat, cand, axis=-1)
-    maximum = mx.max(flat, axis=-1, keepdims=True)
-    # Keep the common offset separate: max + log(sum) can round away log(sum).
-    norm = mx.logsumexp((flat - maximum) / temperature, axis=-1)
-    cand_np, vals_np = np.array(cand).astype(np.int64), np.array(vals)
-    maximum_np, norm_np = np.array(maximum).astype(np.float64), np.array(norm).astype(np.float64)
-    out: list[int | None] = []
-    for row in range(cand_np.shape[0]):
-        order = np.lexsort((cand_np[row], -vals_np[row]))
-        ids, values = cand_np[row][order], vals_np[row][order].astype(np.float64)
-        scaled = (values - maximum_np[row, 0]) / temperature
-        kept = int((np.cumsum(np.exp(scaled - norm_np[row])) < s.top_p).sum()) + 1
-        if s.min_p > 0.0:
-            kept = min(kept, int((scaled >= scaled[0] + s.min_log).sum()))
-        if kept >= count or values[kept - 1] <= values[-1]:
-            out.append(None)
-            continue
-        score = scaled[:kept] - np.log(-np.log(uniform(s.seed, int(positions[row]), ids[:kept])))
-        out.append(int(ids[int(np.argmax(score))]))
-    return out if any(token is not None for token in out) else None
-
-
-__all__ = ["MARGIN", "Sampling", "choose", "choose_rows", "sample_rows", "seed_for", "top_candidates", "uniform",
-           "uniform_rows"]
+__all__ = ["MARGIN", "Sampling", "choose", "choose_rows", "seed_for", "uniform", "uniform_rows"]

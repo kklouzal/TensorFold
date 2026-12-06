@@ -1,8 +1,7 @@
-"""Discover family packages by model_type and inspect checkpoint compatibility before loading weights or MLX."""
+"""Discover family packages by model_type and inspect checkpoint compatibility before allocating weights."""
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import pkgutil
 from dataclasses import dataclass
@@ -18,7 +17,6 @@ class Family:
     model_type: str
     title: str
     module: str
-    lanes: bool  # served by the lane engine
 
     @property
     def package(self) -> ModuleType:
@@ -42,8 +40,7 @@ def families() -> dict[str, Family]:
             for kind in getattr(package, "MODEL_TYPES", ()):
                 if kind in found:
                     raise ValueError(f"model_type {kind!r} claimed by {found[kind].module} and {module}")
-                found[kind] = Family(kind, str(getattr(package, "TITLE", info.name)), module,
-                                     bool(getattr(package, "LANES", False)))
+                found[kind] = Family(kind, str(getattr(package, "TITLE", info.name)), module)
         _found = found
     return _found
 
@@ -57,7 +54,7 @@ def read_config(model_dir: str | Path) -> dict[str, Any]:
 RECIPES_URL = "https://github.com/kklouzal/TensorFold/blob/python-0.6/docs/recipes/README.md"
 RUNBOOK_URL = "https://github.com/kklouzal/TensorFold/blob/python-0.6/RUNBOOK.md"
 OWN_MODEL_HELP = (f"To run a model or checkpoint TensorFold has no recipe for, write one with the recipe book "
-                  f"({RECIPES_URL}: adding a family on a Mac, adding a CUDA family on NVIDIA GPUs), and read the "
+                  f"({RECIPES_URL}: adding a CUDA family on NVIDIA GPUs), and read the "
                   f"runbook first ({RUNBOOK_URL}).")
 MLX_QUANT = "mlx"
 EXL3_QUANT = "exl3"
@@ -116,52 +113,43 @@ def describe_quantization(config: dict[str, Any]) -> str:
     return f"{method}" + (f" {algo}" if algo else "") + (f" ({bits}-bit)" if bits else "")
 
 
-def backends_of(family: Family) -> tuple[str, ...]:
-    """The backends a family has an engine for: ``mlx`` (``load``) and ``cuda`` (``cuda_engine``)."""
+def readable_quants(family: Family) -> tuple[str | None, ...]:
+    """Return the family's supported CUDA checkpoint formats."""
 
-    package = family.package
-    return tuple(b for b, member in (("mlx", "load"), ("cuda", "cuda_engine")) if hasattr(package, member))
-
-
-def readable_quants(family: Family, backend: str) -> tuple[str | None, ...]:
-    """Return formats supported by the backend, using the family QUANT_METHODS override when present."""
-
-    declared = getattr(family.package, "QUANT_METHODS", {}) or {}
-    default = (MLX_QUANT, None) if backend == "mlx" else (MLX_QUANT,)
-    return tuple(declared.get(backend, default))
+    return getattr(family.package, "QUANT_METHODS", (MLX_QUANT,))
 
 
-def require_readable(family: Family, config: dict[str, Any], backend: str) -> None:
+def require_readable(family: Family, config: dict[str, Any]) -> None:
     """Reject unsupported storage formats or MLX quantization dimensions before downloading weights."""
 
     method = quant_method(config)
-    where = "NVIDIA GPUs (CUDA)" if backend == "cuda" else "Apple Silicon (MLX)"
+    where = "NVIDIA GPUs (CUDA)"
     tested = ", ".join(getattr(family.package, "MODELS", ())) or "none listed"
-    accepted = readable_quants(family, backend)
+    accepted = readable_quants(family)
     if method not in accepted:
         names = {None: "unquantized weights", MLX_QUANT: "MLX-quantized weights"}
         reads = " or ".join(names.get(m, str(m)) for m in accepted)
         raise ValueError(f"{family.title} on {where} does not read this checkpoint's weights "
                          f"({describe_quantization(config)}); it reads {reads}. Tested checkpoints: {tested}. "
                          f"{OWN_MODEL_HELP}")
-    if backend == "cuda" and method in ("modelopt", "compressed-tensors"):
+    if method in ("modelopt", "compressed-tensors"):
         # NVFP4 / FP8 / MXFP8 weights: the config's schemes here, each linear's tensors by the loader
         from tensorfold.cuda.nvfp4 import format as nvfp4_format
 
         nvfp4_format.require_config(config, where=where, tested=tested, help=OWN_MODEL_HELP)
-    if backend == "cuda" and method == EXL3_QUANT and getattr(family.package, "EXL3_VARIANT", None) == EXL3_VARIANT_ANY:
+    if method == EXL3_QUANT and getattr(family.package, "EXL3_VARIANT", None) == EXL3_VARIANT_ANY:
         # every EXL3 codebook and width: the config is checked here, the tensors by the loader's scan
         from tensorfold.cuda.exl3 import format as exl3_format
 
         exl3_format.require_config(config, where=where, tested=tested, help=OWN_MODEL_HELP)
     metadata_check = getattr(family.package, "check_metadata", None)
     if metadata_check is not None:
-        metadata_check(config, backend)
+        metadata_check(config)
     check = getattr(family.package, "check_quantization", None)
     if method == MLX_QUANT and check is not None:
-        check(config, backend)                   # the family reads its own affine widths, groups and mixed layers
+        check(config)                   # the family reads its own affine widths, groups and mixed layers
         return
-    expected = getattr(family.package, "CUDA_QUANTIZATION", None) if backend == "cuda" else None
+    expected = getattr(family.package, "CUDA_QUANTIZATION", None)
     if expected is not None and method == MLX_QUANT and quantization(config) != tuple(expected):
         bits, group = expected
         raise ValueError(f"{family.title}'s CUDA kernels read MLX {bits}-bit weights in groups of {group}; this "
@@ -182,41 +170,3 @@ def detect(model_dir: str | Path) -> Family:
                          f"{', '.join(sorted(families()))}; `tensorfold models` lists the tested checkpoints). "
                          f"{OWN_MODEL_HELP}")
     return family
-
-
-def exact_width_settings(model: Any) -> dict[str, Any]:
-    """Engine row limits from the widest verification window checked exact at load (max_rows) and the drafts
-    each stream may offer per round (max_draft)."""
-
-    width = int(getattr(model, "exact_width", 1) or 1)
-    return {"max_rows": width, "max_draft": max(0, width - 1)}
-
-
-def kernel_version(family: Family, model: Any) -> str:
-    """Fingerprint the active family and versioned kernels for safe prefix-snapshot reuse."""
-
-    hook = getattr(family.package, "kernel_version", None)
-    if hook is not None:
-        return str(hook(model))
-    source = kernel_source_version(family)
-    prefill_key = getattr(model, "prefill_key", None)              # how prompts are prefilled changes the bits too
-    return f"{source}|{prefill_key}" if prefill_key else source
-
-
-def kernel_source_version(family: Family) -> str:
-    """Hash a family's source and kernel dependencies without invoking its runtime hook."""
-
-    digest = hashlib.sha256()
-    modules = (family.module, getattr(family.package, "KERNEL_PACKAGE", ""),
-               *getattr(family.package, "KERNEL_DEPENDENCIES", ()))
-    for module_name in filter(None, modules):
-        digest.update(module_name.encode())
-        module = importlib.import_module(module_name)
-        source = Path(str(module.__file__))
-        paths = sorted(source.parent.rglob("*.py")) if source.name == "__init__.py" else [source]
-        for path in paths:
-            digest.update(path.relative_to(source.parent).as_posix().encode())
-            digest.update(path.read_bytes())
-    version = getattr(family.package, "KERNEL_VERSION", "")
-    prefix = f"{family.model_type}-{version}-" if version else ""
-    return prefix + digest.hexdigest()[:12]

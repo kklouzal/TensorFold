@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-
-from tests.mlx_host_protocol_fakes import mlx_host_protocol as _mlx_host_protocol  # noqa: F401 (pytest registration)
 
 from tensorfold import families, hub
 from tensorfold.cli import _drafter, _generation_config, _model_context, build_parser, main
@@ -150,15 +146,14 @@ def test_native_context_and_sampling_defaults(tmp_path):
     assert _generation_config(tmp_path)["temperature"] == 0.0
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_context_override_cannot_exceed_model_window(tmp_path, monkeypatch, capsys, backend):
+def test_context_override_cannot_exceed_model_window(tmp_path, monkeypatch, capsys):
     model = tmp_path / "model"
     model.mkdir()
     (model / "config.json").write_text(json.dumps({
         "model_type": "nemotron_h", "max_position_embeddings": 4096,
         "quantization": {"bits": 4, "group_size": 64}}))
     monkeypatch.setattr(hub, "resolve", lambda *a, **kw: pytest.fail("should reject before loading weights"))
-    assert main(["serve", str(model), "--context", "4097", "--backend", backend]) == 1
+    assert main(["serve", str(model), "--context", "4097", "--backend", "cuda"]) == 1
     assert "exceeds this model's 4096-token window" in capsys.readouterr().err
 
 
@@ -186,7 +181,8 @@ def test_flash_next_reads_affine_widths_and_notes_a_missing_mtp_head(tmp_path, c
     good = write_checkpoint(tmp_path / "good", 4, 32, mtp=True)
     qwen4_exp.check(good)
     assert qwen4_exp.has_mtp(good)
-    qwen4_exp.check(write_checkpoint(tmp_path / "eight", 8, 64, mtp=True))          # every MLX affine width reads
+    with pytest.raises(ValueError, match="4-bit"):
+        qwen4_exp.check(write_checkpoint(tmp_path / "eight", 8, 64, mtp=True))
     plain = write_checkpoint(tmp_path / "plain", 4, 32, mtp=False)
     qwen4_exp.check(plain)
     assert not qwen4_exp.has_mtp(plain) and "no MTP head" in capsys.readouterr().out
@@ -271,25 +267,7 @@ def test_models_lists_the_tested_checkpoints(capsys):
                  "TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit", "TensorFold/Qwen3.8-27B-MLX-4bit",
                  "z-lab/Qwen3.8-27B-DFlash2", "mlx-community/gemma-4-26b-a4b-it-4bit"):
         assert repo in out
-    for folder in ("qwen/dense/v1", "qwen/flash_next/v1", "nemotron/lightning/v1", "gemma/v1"):
-        assert f"kernels  {folder}" in out
-
-
-def test_every_family_names_an_importable_kernel_version(mlx_host_protocol):
-
-    for family in families.families().values():
-        package = family.package
-        if not hasattr(package, "load"):
-            continue                     # a CUDA-only family (its kernels live in its cuda/ package)
-        kernels = importlib.import_module(package.KERNEL_PACKAGE)
-        assert kernels.VERSION == package.KERNEL_VERSION == "v1"
-        assert family.lanes                 # every family decodes through the lane engine
-        if family.model_type == "qwen3_5":
-            model = SimpleNamespace(_tensorfold_lanes=True)
-            assert families.kernel_version(family, model).startswith(("qwen-dense-v1-", f"{family.model_type}-v1-"))
-        else:                               # an alias model_type (a newer export's name) keeps the package's own
-            names = getattr(package, "MODEL_TYPES", (family.model_type,))
-            assert families.kernel_version(family, None).startswith(tuple(f"{name}-v1-" for name in names))
+    assert all("CUDA engine" in heading for heading in out.splitlines() if not heading.startswith(" "))
 
 
 def test_info_reads_a_local_config(tmp_path, capsys):
@@ -297,11 +275,11 @@ def test_info_reads_a_local_config(tmp_path, capsys):
     assert main(["info", str(folder)]) == 0
     out = capsys.readouterr().out
     assert "Qwen3.8 Flash Next" in out
-    assert "kernels      qwen/flash_next/v1" in out
-    assert main(["info", str(write_checkpoint(tmp_path / "eight", 8, 64, mtp=True))]) == 0
+    assert "engine       CUDA engine" in out
+    assert "runs on      NVIDIA GPUs (CUDA)" in out
 
 
-def test_serve_finishes_a_config_only_cache_before_loading(tmp_path, monkeypatch, capfd, mlx_host_protocol):
+def test_serve_finishes_a_config_only_cache_before_loading(tmp_path, monkeypatch, capfd):
     from tensorfold.families import qwen4_exp
 
     snapshot = write_checkpoint(tmp_path / "flash", 4, 32, mtp=True)
@@ -327,9 +305,9 @@ def test_serve_finishes_a_config_only_cache_before_loading(tmp_path, monkeypatch
     monkeypatch.setattr(hub, "cached", lambda repo_id, *, cache_dir=None, revision=None: snapshot)
     monkeypatch.setattr(hub, "metadata", lambda repo_id: snapshot)
     monkeypatch.setattr(hub, "pull", finish)
-    monkeypatch.setattr(qwen4_exp, "load", load)
+    monkeypatch.setattr(qwen4_exp, "cuda_engine", load)
     with pytest.raises(LoadReached):
-        main(["serve", "owner/model", "--snapshot-dir", "none", "--backend", "mlx"])
+        main(["serve", "owner/model", "--no-drafts", "--backend", "cuda"])
     assert pulled == ["owner/model"]
     assert "no MTP head" not in capfd.readouterr().out
 
