@@ -28,12 +28,11 @@ def test_parser_default_explicit_activation_and_help(capsys):
     assert '--prepare-global-prompt' in text and 'context-sized' in text and 'default off' in text
 
 
-@pytest.mark.parametrize('backend,capable',[('mlx',True),('cuda',False)])
-def test_unsupported_family_backend_rejected_before_metadata(monkeypatch,backend,capable):
+def test_unsupported_family_rejected_before_metadata(monkeypatch):
     args=cli.build_parser().parse_args(['serve','owner/model','--prepare-global-prompt'])
-    found=NS(title='other',model_type='other',package=NS(CUDA_PREPARE_GLOBAL_PROMPT=capable))
+    found=NS(title='other',model_type='other',package=NS(CUDA_PREPARE_GLOBAL_PROMPT=False))
     monkeypatch.setattr(families,'read_config',lambda *_:pytest.fail('unsupported option read metadata'))
-    with pytest.raises(ValueError,match='CT NVFP4 or ModelOpt MoE on CUDA'):cli._check_serve_options(args,found,backend)
+    with pytest.raises(ValueError,match='CT NVFP4 or ModelOpt MoE on CUDA'):cli._check_serve_options(args,found)
 
 
 @pytest.mark.parametrize('method',['compressed-tensors','modelopt'])
@@ -41,7 +40,7 @@ def test_unsupported_family_backend_rejected_before_metadata(monkeypatch,backend
 def test_native_CT_and_ModelOpt_metadata_admitted_before_model(tmp_path,method,model_type):
     (tmp_path/'config.json').write_text(json.dumps(raw(method,model_type=model_type)))
     args=cli.build_parser().parse_args(['serve',str(tmp_path),'--prepare-global-prompt','--no-drafts'])
-    cli._check_serve_options(args,family(),'cuda',tmp_path)
+    cli._check_serve_options(args,family(),tmp_path)
 
 
 @pytest.mark.parametrize('metadata',[
@@ -54,7 +53,7 @@ def test_native_CT_and_ModelOpt_metadata_admitted_before_model(tmp_path,method,m
 def test_dense_affine_and_unsupported_metadata_cannot_reach_engine(monkeypatch,tmp_path,metadata):
     monkeypatch.setattr(families,'read_config',lambda *_:metadata)
     args=cli.build_parser().parse_args(['serve',str(tmp_path),'--prepare-global-prompt'])
-    with pytest.raises(ValueError):cli._check_serve_options(args,family(),'cuda',tmp_path)
+    with pytest.raises(ValueError):cli._check_serve_options(args,family(),tmp_path)
     with pytest.raises(ValueError):gemma4.cuda_engine(tmp_path,prepare_global_prompt=True)
 
 
@@ -63,7 +62,7 @@ def test_nonboolean_is_rejected_before_metadata(monkeypatch,tmp_path,value):
     monkeypatch.setattr(families,'read_config',lambda *_:pytest.fail('invalid bool read metadata'))
     with pytest.raises(ValueError,match='must be a bool'):gemma4.cuda_engine(tmp_path,prepare_global_prompt=value)
     args=cli.build_parser().parse_args(['serve',str(tmp_path)]);args.prepare_global_prompt=value
-    with pytest.raises(ValueError,match='must be a boolean'):cli._check_serve_options(args,family(),'cuda',tmp_path)
+    with pytest.raises(ValueError,match='must be a boolean'):cli._check_serve_options(args,family(),tmp_path)
 
 
 @pytest.mark.parametrize('method',['compressed-tensors','modelopt'])

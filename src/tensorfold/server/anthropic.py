@@ -1,4 +1,4 @@
-"""Anthropic HTTP routes on both servers, over their own chat-completions handler and connection."""
+"""Anthropic HTTP routes over the chat-completions handler and connection."""
 from __future__ import annotations
 
 import json

@@ -8,6 +8,22 @@ failure payloads are operation-owned and read-only to consumers.
 from __future__ import annotations
 
 
+def clear_failure_frames(error: BaseException) -> None:
+    """Retire worker frames through native descriptors, bypassing foreign hooks."""
+    seen = set()
+    pending = [error]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        for name in ("__cause__", "__context__"):
+            linked = BaseException.__dict__[name].__get__(current)
+            if linked is not None:
+                pending.append(linked)
+        BaseException.__dict__["__traceback__"].__set__(current, None)
+
+
 def error_name(error):
     """Bounded actual class name without invoking exception metaclass hooks."""
     return str.__getitem__(type.__dict__['__name__'].__get__(type(error)), slice(None, 64))

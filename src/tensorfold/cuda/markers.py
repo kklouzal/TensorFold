@@ -1,4 +1,4 @@
-"""Message-start resume points for CUDA engines, found by the Mac planner's rule through the CUDA chat template."""
+"""Message-start resume points for CUDA engines, found from the model's chat template."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def snapshot_points(openers: Sequence[int], assistant: Sequence[int], *,
 
     from tensorfold.engine.prefill_plan import PrefillPlan
 
-    plan = PrefillPlan(openers=openers, assistant=assistant, min_chunk=max(MIN_GAP, len(assistant)))
+    plan = PrefillPlan(openers=openers, assistant=assistant)
 
     def points(ids: Sequence[int]) -> list[int]:
         arr = np.asarray(ids, dtype=np.int64)

@@ -26,17 +26,17 @@ def _sources():
     sys.meta_path.insert(0, guard)
     try:
         from tensorfold.cuda.http import make_handler as cuda_handler
-        from tensorfold.server.http import Server, make_handler
+        from tensorfold.server.http import Server
         from tensorfold.server.errors import CapacityError
     finally:
         sys.meta_path.remove(guard)
-    return Server, make_handler, cuda_handler, CapacityError
+    return Server, cuda_handler, CapacityError
 
 
 @contextmanager
 def _running(handler, *, limit=None, poll=.01):
     from tensorfold.cleanup import raise_failures
-    Server, _, _, _ = _sources()
+    Server, _, _ = _sources()
     server = Server(('127.0.0.1', 0), handler, max_connections=limit)
     failures = []
     def serve():
@@ -65,8 +65,8 @@ def _running(handler, *, limit=None, poll=.01):
 
 class _App:
     """Explicit source fixture: admission and fixed output; no model execution."""
-    model_ids = ['source-fixture']
-    served_name = 'source-fixture'
+    served = 'source-fixture'
+    model_ids = [served]
     exact_mode = {'mode': 'source-fixture'}
     accepts_sampling = False
     accepts_cancellation = False
@@ -79,7 +79,7 @@ class _App:
         return body
     def _admit(self):
         if self.busy:
-            raise _sources()[3]('configured request capacity is full; retry shortly')
+            raise _sources()[2]('configured request capacity is full; retry shortly')
     def run(self, body, chat, emit, **kwargs):
         self._admit()
         if kwargs.get('prepared') is None:
@@ -88,18 +88,9 @@ class _App:
             emit({'content': 'source-fixture-output'})
         return {'final': {}, 'calls': [], 'stats': {}, 'finish': 'stop', 'content': 'source-fixture-output',
                 'prompt_tokens': 1, 'completion_tokens': 0 if self.empty else 1, 'cached_tokens': 0}
-    def chat(self, messages, **kwargs):
-        self._admit()
-        if not self.empty and kwargs.get('on_delta') is not None:
-            kwargs['on_delta']('source-fixture-output')
-        return {'content': '' if self.empty else 'source-fixture-output', 'finish_reason': 'stop',
-                'prompt_tokens': 1, 'completion_tokens': 0 if self.empty else 1, 'cached_tokens': 0}
-
-
 class HTTPServiceLimits(unittest.TestCase):
-    def handlers(self, app):
-        _, generic, cuda, _ = _sources()
-        return generic(app), cuda(app)
+    def handler(self, app):
+        return _sources()[1](app)
     def request(self, server):
         client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
         try:
@@ -110,49 +101,39 @@ class HTTPServiceLimits(unittest.TestCase):
             return response.status, response.getheader('Content-Type'), response.read()
         finally:
             client.close()
-    def test_configured_request_capacity_refuses_before_sse_for_both_codecs(self):
+    def test_configured_request_capacity_refuses_before_sse(self):
         app = _App(limit=1, busy=True)
-        for handler in self.handlers(app):
-            with self.subTest(handler=handler.__module__), _running(handler) as (server, failures):
-                status, content_type, payload = self.request(server)
-                self.assertEqual(status, 503)
-                self.assertEqual(content_type, 'application/json')
-                self.assertIn('capacity is full', json.loads(payload)['error']['message'])
-                self.assertNotIn(b'data:', payload)
-                self.assertEqual(failures, [])
-        self.assertEqual(app.preparations, 0)
-    def test_default_stream_headers_and_role_behavior_remain_for_both_codecs(self):
-        for handler in self.handlers(_App(limit=None, busy=True)):
-            with self.subTest(handler=handler.__module__), _running(handler) as (server, failures):
-                status, content_type, payload = self.request(server)
-                self.assertEqual(status, 200)
-                self.assertEqual(content_type, 'text/event-stream')
-                self.assertIn(b'"role": "assistant"', payload)
-                self.assertIn(b'data: [DONE]', payload)
-                self.assertEqual(failures, [])
-    def test_configured_rpc_capacity_alone_refuses_before_generic_sse(self):
-        app = _App(limit=None, busy=True)
-        app.scheduler = SimpleNamespace(max_engine_calls=1)
-        handler = _sources()[1](app)
-        with _running(handler) as (server, failures):
+        handler = self.handler(app)
+        with self.subTest(handler=handler.__module__), _running(handler) as (server, failures):
             status, content_type, payload = self.request(server)
-            self.assertEqual((status, content_type), (503, 'application/json'))
+            self.assertEqual(status, 503)
+            self.assertEqual(content_type, 'application/json')
             self.assertIn('capacity is full', json.loads(payload)['error']['message'])
             self.assertNotIn(b'data:', payload)
             self.assertEqual(failures, [])
+        self.assertEqual(app.preparations, 0)
+    def test_default_stream_headers_and_role_behavior_remain(self):
+        handler = self.handler(_App(limit=None, busy=True))
+        with self.subTest(handler=handler.__module__), _running(handler) as (server, failures):
+            status, content_type, payload = self.request(server)
+            self.assertEqual(status, 200)
+            self.assertEqual(content_type, 'text/event-stream')
+            self.assertIn(b'"role": "assistant"', payload)
+            self.assertIn(b'data: [DONE]', payload)
+            self.assertEqual(failures, [])
     def test_deferred_success_keeps_role_then_content_and_final_even_without_tokens(self):
         for empty in (False, True):
-            for handler in self.handlers(_App(limit=1, empty=empty)):
-                with self.subTest(empty=empty, handler=handler.__module__), _running(handler) as (server, failures):
-                    status, content_type, payload = self.request(server)
-                    self.assertEqual((status, content_type), (200, 'text/event-stream'))
-                    self.assertEqual(payload.count(b'"role": "assistant"'), 1)
-                    if not empty:
-                        self.assertLess(payload.index(b'"role": "assistant"'), payload.index(b'source-fixture-output'))
-                    self.assertIn(b'data: [DONE]', payload)
-                    self.assertEqual(failures, [])
+            handler = self.handler(_App(limit=1, empty=empty))
+            with self.subTest(empty=empty, handler=handler.__module__), _running(handler) as (server, failures):
+                status, content_type, payload = self.request(server)
+                self.assertEqual((status, content_type), (200, 'text/event-stream'))
+                self.assertEqual(payload.count(b'"role": "assistant"'), 1)
+                if not empty:
+                    self.assertLess(payload.index(b'"role": "assistant"'), payload.index(b'source-fixture-output'))
+                self.assertIn(b'data: [DONE]', payload)
+                self.assertEqual(failures, [])
     def test_cuda_accepted_activity_opens_deferred_stream_and_errors_finish_once(self):
-        CapacityError = _sources()[3]
+        CapacityError = _sources()[2]
         for fail in (False, True):
             class Activity(_App):
                 def run(self, body, chat, emit, **kwargs):
@@ -162,7 +143,7 @@ class HTTPServiceLimits(unittest.TestCase):
                     if fail:
                         raise CapacityError('accepted engine failed later')
                     return super().run(body, chat, emit, **dict(kwargs, prepared=prepared))
-            handler = _sources()[2](Activity(limit=1))
+            handler = _sources()[1](Activity(limit=1))
             with self.subTest(fail=fail), _running(handler) as (server, failures):
                 status, content_type, payload = self.request(server)
                 self.assertEqual((status, content_type), (200, 'text/event-stream'))
@@ -188,7 +169,7 @@ class HTTPServiceLimits(unittest.TestCase):
                 result = super().run(body, chat, emit, **kwargs)
                 result['reasoning'] = ''  # actual App.run contract, explicitly empty
                 return result
-        with _running(_sources()[2](Activity(limit=1))) as (server, failures):
+        with _running(_sources()[1](Activity(limit=1))) as (server, failures):
             client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
             try:
                 client.request('POST', '/v1/chat/completions', json.dumps({'model': 'source-fixture',
@@ -204,7 +185,7 @@ class HTTPServiceLimits(unittest.TestCase):
             finally:
                 client.close()
             self.assertEqual(failures, [])
-        kind = _sources()[2](_App(limit=None))
+        kind = _sources()[1](_App(limit=None))
         owner = object.__new__(kind)
         owner.wfile, owner.close_connection = BytesIO(), False
         headers = []
@@ -225,42 +206,42 @@ class HTTPServiceLimits(unittest.TestCase):
         Server = _sources()[0]
         for value in (0, -1, True, 1.5, '2'):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                Server(('127.0.0.1', 0), self.handlers(_App(limit=None))[0], max_connections=value)
+                Server(('127.0.0.1', 0), self.handler(_App(limit=None)), max_connections=value)
     def test_tcp_nodelay_is_selected_only_on_real_keepalive_reuse(self):
-        for handler in self.handlers(_App(limit=None)):
-            observed = []
-            lock = threading.Lock()
-            original_get = handler.do_GET
-            def get(owner, original=original_get):
-                with lock:
-                    observed.append((owner.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY),
-                                     'parse_request' in owner.__dict__))
-                original(owner)
-            handler.do_GET = get
-            with self.subTest(handler=handler.__module__), _running(handler) as (server, failures):
-                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-                try:
-                    for headers in ({}, {}, {'Connection': 'close'}):
-                        client.request('GET', '/v1/models', headers=headers)
-                        response = client.getresponse()
-                        self.assertEqual(response.status, 200)
-                        response.read()
-                finally:
-                    client.close()
-                with lock:
-                    enabled = int(sys.platform == 'linux')
-                    self.assertEqual(observed, [(0, False), (enabled, False), (enabled, False)])
-                close_client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-                try:
-                    close_client.request('GET', '/v1/models', headers={'Connection': 'close'})
-                    response = close_client.getresponse()
+        handler = self.handler(_App(limit=None))
+        observed = []
+        lock = threading.Lock()
+        original_get = handler.do_GET
+        def get(owner, original=original_get):
+            with lock:
+                observed.append((owner.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY),
+                                 'parse_request' in owner.__dict__))
+            original(owner)
+        handler.do_GET = get
+        with self.subTest(handler=handler.__module__), _running(handler) as (server, failures):
+            client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+            try:
+                for headers in ({}, {}, {'Connection': 'close'}):
+                    client.request('GET', '/v1/models', headers=headers)
+                    response = client.getresponse()
                     self.assertEqual(response.status, 200)
                     response.read()
-                finally:
-                    close_client.close()
-                with lock:
-                    self.assertEqual(observed[-1], (0, False))
-                self.assertEqual(failures, [])
+            finally:
+                client.close()
+            with lock:
+                enabled = int(sys.platform == 'linux')
+                self.assertEqual(observed, [(0, False), (enabled, False), (enabled, False)])
+            close_client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+            try:
+                close_client.request('GET', '/v1/models', headers={'Connection': 'close'})
+                response = close_client.getresponse()
+                self.assertEqual(response.status, 200)
+                response.read()
+            finally:
+                close_client.close()
+            with lock:
+                self.assertEqual(observed[-1], (0, False))
+            self.assertEqual(failures, [])
     def test_platform_selection_preserves_stock_parser_outside_linux(self):
         from http.server import BaseHTTPRequestHandler
         source = (Path(__file__).resolve().parents[1] / 'src/tensorfold/server/stacks.py').read_text()
@@ -281,33 +262,27 @@ class HTTPServiceLimits(unittest.TestCase):
         from tensorfold.server.request_limits import RequestLimit
         app = _App(limit=3)
         app._request_limit = RequestLimit(3)
-        app.max_batch_size = 4
-        app.prompt_memory = SimpleNamespace(memory_snapshot=lambda reset: {})
-        app.scheduler = SimpleNamespace(max_engine_calls=2, engine_calls=1, waiting=0, active=0, filling=[],
-                                        decoded=SimpleNamespace(rate=lambda: 0.0),
-                                        prefilled=SimpleNamespace(rate=lambda: 0.0))
         with app._request_limit.request():
-            for handler in self.handlers(app):
-                with self.subTest(handler=handler.__module__), _running(handler, limit=2) as (server, failures):
-                    client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
-                    try:
-                        client.request('GET', '/health')
-                        body = json.loads(client.getresponse().read())
-                        self.assertEqual(body['admission'], {
-                            'requests': {'in_use': 1, 'limit': 3}, 'engine_calls': {'in_use': 1, 'limit': 2},
-                            'http_connections': {'in_use': 1, 'limit': 2}})
-                        client.request('GET', '/metrics')
-                        text = client.getresponse().read().decode()
-                        for value in ('http_connections_in_use 1', 'http_connections_limit 2',
-                                      'request_admission_in_use 1', 'request_admission_limit 3',
-                                      'engine_calls_in_use 1', 'engine_calls_limit 2'):
-                            self.assertIn('tensorfold:' + value, text)
-                        self.assertEqual(failures, [])
-                    finally:
-                        client.close()
+            handler = self.handler(app)
+            with self.subTest(handler=handler.__module__), _running(handler, limit=2) as (server, failures):
+                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+                try:
+                    client.request('GET', '/health')
+                    body = json.loads(client.getresponse().read())
+                    self.assertEqual(body['admission'], {
+                        'requests': {'in_use': 1, 'limit': 3},
+                        'http_connections': {'in_use': 1, 'limit': 2}})
+                    client.request('GET', '/metrics')
+                    text = client.getresponse().read().decode()
+                    for value in ('http_connections_in_use 1', 'http_connections_limit 2',
+                                  'request_admission_in_use 1', 'request_admission_limit 3'):
+                        self.assertIn('tensorfold:' + value, text)
+                    self.assertEqual(failures, [])
+                finally:
+                    client.close()
     def test_unconfigured_transport_does_not_install_capacity_dispatch_or_event(self):
         Server = _sources()[0]
-        server = Server(('127.0.0.1', 0), self.handlers(_App(limit=None))[0])
+        server = Server(('127.0.0.1', 0), self.handler(_App(limit=None)))
         try:
             self.assertIsNone(server.max_connections)
             self.assertIsNone(server._capacity_changed)
@@ -316,7 +291,7 @@ class HTTPServiceLimits(unittest.TestCase):
         finally:
             server.server_close()
     def _models_handler(self):
-        return self.handlers(_App(limit=None))[1]
+        return self.handler(_App(limit=None))
     def test_at_capacity_retirement_wakes_acceptance_without_poll_timeout(self):
         with _running(self._models_handler(), limit=1, poll=30) as (server, failures):
             first = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)

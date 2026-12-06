@@ -1,9 +1,5 @@
-"""Service profiles and monitoring pass credentials without logging them."""
+"""Serving and monitoring clients handle credentials without logging them."""
 
-import sys
-
-from tensorfold.control.cli import parser as control_parser, _profile as profile_from
-from tensorfold.control.config import Profile
 from tensorfold.control.safety import redact
 from tensorfold.control.telemetry import Client
 from tensorfold.cli import build_parser
@@ -14,15 +10,6 @@ def test_serve_accepts_repeated_keys_and_metrics_exception():
                                      "--api-key-file", "keys.txt", "--metrics-open"])
     assert args.api_key == ["fixture-first", "fixture-second"]
     assert args.api_key_file == "keys.txt" and args.metrics_open is True
-
-
-def test_launch_agent_passes_the_file_option(tmp_path):
-    path = str(tmp_path / "keys")
-    profile = Profile("fixture", "fixture-model", python=sys.executable, api_key_file=path)
-    command = profile.command()
-    assert command[-2:] == ["--api-key-file", path]
-    args = control_parser().parse_args(["service", "install", "fixture-model", "--api-key-file", path])
-    assert profile_from(args).api_key_file == path
 
 
 def test_redaction_hides_both_header_forms():

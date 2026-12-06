@@ -1,4 +1,4 @@
-"""Standard lifecycle through the actual shared and CUDA HTTP dispatchers."""
+"""Standard lifecycle through the CUDA HTTP dispatcher."""
 from contextlib import contextmanager
 import http.client
 import json
@@ -8,21 +8,20 @@ import pytest
 
 from tensorfold.cuda.http import make_handler as cuda_handler
 from tensorfold.server.authentication import KeyStore
-from tensorfold.server.http import Server, make_handler as mlx_handler
+from tensorfold.server.http import Server
 from tensorfold.server.api_records import ApiRecordStore
 from tensorfold.server.errors import RequestError
 from tests.test_api_records import begin, limits
 from tests.test_cuda_tool_choice import Engine, app_for
 from tests.test_responses_api import stream_events
-from tests.test_server_openai_compat import FakeApp
 
 
 @contextmanager
-def serving(tmp_path, backend, **store_limits):
-    app = app_for(tmp_path, Engine()) if backend == "cuda" else FakeApp()
+def serving(tmp_path, **store_limits):
+    app = app_for(tmp_path, Engine())
     app.auth = KeyStore(["fixture-alice", "fixture-bob"])
     app.api_record_store = ApiRecordStore(tmp_path / "records.sqlite", limits=limits(**store_limits))
-    server = Server(("127.0.0.1", 0), (cuda_handler if backend == "cuda" else mlx_handler)(app))
+    server = Server(("127.0.0.1", 0), cuda_handler(app))
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
@@ -47,9 +46,8 @@ def call(port, method, path, body=None, key="fixture-alice", stream=False):
         connection.close()
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_standard_conversation_and_item_lifecycle_and_owner_isolation(tmp_path, backend):
-    with serving(tmp_path, backend) as (app, port):
+def test_standard_conversation_and_item_lifecycle_and_owner_isolation(tmp_path):
+    with serving(tmp_path) as (app, port):
         code, conversation = call(port, "POST", "/v1/conversations", {"metadata": {"topic": "one"},
                          "items": [{"role": "developer", "content": "Keep the explicit historical rule."}]})
         assert code == 200 and conversation["object"] == "conversation"
@@ -74,10 +72,9 @@ def test_standard_conversation_and_item_lifecycle_and_owner_isolation(tmp_path, 
         assert app.api_record_store.get_item(principal, preserved)["role"] == "developer"
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
 @pytest.mark.parametrize("stream", [False, True])
-def test_response_conversation_instructions_branches_and_store_false(tmp_path, backend, stream):
-    with serving(tmp_path, backend) as (app, port):
+def test_response_conversation_instructions_branches_and_store_false(tmp_path, stream):
+    with serving(tmp_path) as (app, port):
         conversation = call(port, "POST", "/v1/conversations", {"items": [{"role": "developer", "content": "historical"}]})[1]
         code, raw = call(port, "POST", "/v1/responses", {"input": "first", "conversation": conversation["id"],
                          "instructions": "request-only-secret", "stream": stream}, stream=stream)
@@ -89,10 +86,7 @@ def test_response_conversation_instructions_branches_and_store_false(tmp_path, b
         assert call(port, "DELETE", "/v1/responses/" + first["id"], key="fixture-bob")[0] == 404
         code, second = call(port, "POST", "/v1/responses", {"input": "second", "previous_response_id": first["id"]})
         assert code == 200 and second["instructions"] is None
-        if backend == "mlx":
-            rendered = json.dumps(app.messages)
-        else:
-            rendered = app.tok.decode(app.engine.calls[-1][0])
+        rendered = app.tok.decode(app.engine.calls[-1][0])
         assert "historical" in rendered and "first" in rendered and "second" in rendered
         assert "request-only-secret" not in rendered
         inputs = call(port, "GET", "/v1/responses/" + second["id"] + "/input_items?order=asc")[1]
@@ -108,9 +102,8 @@ def test_response_conversation_instructions_branches_and_store_false(tmp_path, b
         assert call(port, "POST", "/v1/responses", {"input": "foreign", "conversation": conversation["id"]}, key="fixture-bob")[0] == 404
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_standard_conflict_and_quota_refuse_before_generation(tmp_path, backend):
-    with serving(tmp_path, backend, max_principal_conversations=1) as (app, port):
+def test_standard_conflict_and_quota_refuse_before_generation(tmp_path):
+    with serving(tmp_path, max_principal_conversations=1) as (app, port):
         code, conversation = call(port, "POST", "/v1/conversations")
         assert code == 200
         assert call(port, "POST", "/v1/conversations")[0] == 429
@@ -120,18 +113,19 @@ def test_standard_conflict_and_quota_refuse_before_generation(tmp_path, backend)
             code, conflict = call(port, "POST", "/v1/responses", {"input": "overlap", "conversation": conversation["id"]})
             assert code == 409 and "error" in conflict
             assert call(port, "DELETE", "/v1/conversations/" + conversation["id"])[0] == 409
-        assert not app.engine.calls if backend == "cuda" else app.messages is None
+        assert not app.engine.calls
         assert not app.api_record_store._operations
 
 
 def test_stream_output_exhaustion_fails_without_publishing_completed_record(tmp_path):
-    with serving(tmp_path, "mlx", max_record_bytes=1050) as (app, port):
-        original = app.chat
-        def large_delta(messages, *, on_delta=None, **kwargs):
-            on_delta("generated" * 1000)
-            return original(messages, on_delta=None, **kwargs)
-        app.chat = large_delta
-        code, raw = call(port, "POST", "/v1/responses", {"input": "hello", "stream": True}, stream=True)
+    with serving(tmp_path, max_record_bytes=1050) as (app, port):
+        def large_delta(prompt, max_tokens, sampling, on_tokens, draft=True):
+            on_tokens([ord(c) for c in "generated" * 100])
+            return {"rounds": 1}
+
+        app.engine.generate = large_delta
+        code, raw = call(port, "POST", "/v1/responses",
+                         {"input": "hello", "stream": True, "max_output_tokens": 900}, stream=True)
         assert code == 200
         events = stream_events(raw)
         assert events[-1]["type"] == "response.failed"
@@ -141,19 +135,13 @@ def test_stream_output_exhaustion_fails_without_publishing_completed_record(tmp_
         assert app.api_record_store._usage()[0] == 1
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_failed_stream_record_is_retrievable_without_appending_conversation(tmp_path, backend):
-    with serving(tmp_path, backend) as (app, port):
-        if backend == "mlx":
-            def failed(messages, *, on_delta=None, **kwargs):
-                on_delta("partial answer")
-                raise RuntimeError("model failed")
-            app.chat = failed
-        else:
-            def failed(prompt, max_tokens, sampling, on_tokens, draft=True):
-                on_tokens([ord("P")])
-                raise RuntimeError("model failed")
-            app.engine.generate = failed
+def test_failed_stream_record_is_retrievable_without_appending_conversation(tmp_path):
+    with serving(tmp_path) as (app, port):
+        def failed(prompt, max_tokens, sampling, on_tokens, draft=True):
+            on_tokens([ord(c) for c in "partial answer"])
+            raise RuntimeError("model failed")
+
+        app.engine.generate = failed
         conversation = call(port, "POST", "/v1/conversations", {"items": [{"role": "developer", "content": "history"}]})[1]
         code, raw = call(port, "POST", "/v1/responses", {"input": "question", "conversation": conversation["id"], "stream": True}, stream=True)
         assert code == 200
@@ -163,17 +151,17 @@ def test_failed_stream_record_is_retrievable_without_appending_conversation(tmp_
         assert call(port, "GET", "/v1/responses/" + failed["id"])[1] == failed
         assert len(call(port, "GET", "/v1/responses/" + failed["id"] + "/input_items")[1]["data"]) == 2
         assert len(call(port, "GET", "/v1/conversations/" + conversation["id"] + "/items")[1]["data"]) == 1
-        if backend == "mlx":
-            assert failed["output"][0]["content"][0]["text"] == "partial answer"
+        assert failed["output"][0]["content"][0]["text"] == "partial answer"
         assert not app.api_record_store._operations
 
 
 def test_failed_record_storage_exhaustion_reports_primary_and_retention_outcome(tmp_path):
-    with serving(tmp_path, "mlx", max_record_bytes=1050) as (app, port):
-        def failed(messages, *, on_delta=None, **kwargs):
-            on_delta("partial")
+    with serving(tmp_path, max_record_bytes=1050) as (app, port):
+        def failed(prompt, max_tokens, sampling, on_tokens, draft=True):
+            on_tokens([ord(c) for c in "partial"])
             raise RuntimeError("model failure: " + "e" * 3000)
-        app.chat = failed
+
+        app.engine.generate = failed
         code, raw = call(port, "POST", "/v1/responses", {"input": "question", "stream": True}, stream=True)
         final = stream_events(raw)[-1]["response"]
         assert code == 200 and final["status"] == "failed"
@@ -201,7 +189,7 @@ def test_observed_client_write_failure_retires_and_persists_cancelled_record(tmp
                 handler.wfile = target
         return original(handler, data)
     monkeypatch.setattr(responses, "_client_write", client_write)
-    with serving(tmp_path, "mlx") as (app, port):
+    with serving(tmp_path) as (app, port):
         code, raw = call(port, "POST", "/v1/responses", {"input": "question", "stream": True}, stream=True)
         events = stream_events(raw)
         identifier = events[0]["response"]["id"]
@@ -212,9 +200,8 @@ def test_observed_client_write_failure_retires_and_persists_cancelled_record(tmp
         assert not app.api_record_store._operations
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_nonfinite_client_numbers_refuse_before_record_admission_or_generation(tmp_path, backend):
-    with serving(tmp_path, backend) as (app, port):
+def test_nonfinite_client_numbers_refuse_before_record_admission_or_generation(tmp_path):
+    with serving(tmp_path) as (app, port):
         for literal in ("NaN", "Infinity", "-Infinity", "1e309"):
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             try:
@@ -226,29 +213,40 @@ def test_nonfinite_client_numbers_refuse_before_record_admission_or_generation(t
             finally:
                 connection.close()
         assert app.api_record_store._usage() == (0, 0, 0, 0) and not app.api_record_store._operations
-        assert not app.engine.calls if backend == "cuda" else app.messages is None
+        assert not app.engine.calls
 
 
 def test_incomplete_reasoning_only_response_survives_actual_next_turn(tmp_path):
-    observed = []
-    def thinking(messages, *, on_delta=None, **kwargs):
-        observed.append(messages)
-        on_delta({"reasoning_content": "retained partial analysis"})
-        return {"content": "", "finish_reason": "length", "prompt_tokens": 3,
-                "completion_tokens": 2, "cached_tokens": 0}
-    with serving(tmp_path, "mlx") as (app, port):
-        app.chat = thinking
-        code, raw = call(port, "POST", "/v1/responses", {"input": "question", "stream": True}, stream=True)
+    analysis = "retained partial analysis"
+
+    def thinking(prompt, max_tokens, sampling, on_tokens, draft=True):
+        on_tokens([ord(c) for c in analysis])
+        return {"rounds": 1}
+
+    with serving(tmp_path) as (app, port):
+        app.engine.generate = thinking
+        observed = []
+        original = app.prepare
+
+        def prepare(body, *args, **kwargs):
+            observed.append(body["messages"])
+            return original(body, *args, **kwargs)
+
+        app.prepare = prepare
+        body = {"input": "question", "stream": True, "chat_template_kwargs": {"enable_thinking": True},
+                "max_output_tokens": len(analysis)}
+        code, raw = call(port, "POST", "/v1/responses", body, stream=True)
         first = stream_events(raw)[-1]["response"]
-        assert code == 200 and first["status"] == "incomplete" and first["output"][0]["type"] == "reasoning"
-        assert call(port, "POST", "/v1/responses", {"input": "continue", "previous_response_id": first["id"], "stream": True}, stream=True)[0] == 200
-        assert observed[1][1] == {"role": "assistant", "content": "", "reasoning_content": "retained partial analysis"}
+        assert code == 200 and first["status"] == "incomplete"
+        assert first["output"][0]["type"] == "reasoning"
+        assert call(port, "POST", "/v1/responses",
+                    {**body, "input": "continue", "previous_response_id": first["id"]}, stream=True)[0] == 200
+        assert observed[1][1] == {"role": "assistant", "content": "", "reasoning_content": analysis}
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_unmodified_openai_sdk_conversation_objects_and_items(tmp_path, backend):
+def test_unmodified_openai_sdk_conversation_objects_and_items(tmp_path):
     openai = pytest.importorskip("openai")
-    with serving(tmp_path, backend) as (_, port), openai.OpenAI(
+    with serving(tmp_path) as (_, port), openai.OpenAI(
             api_key="fixture-alice", base_url=f"http://127.0.0.1:{port}/v1", max_retries=0) as client:
         conversation = client.conversations.create(metadata={"suite": "standard"})
         added = client.conversations.items.create(conversation.id, items=[{"role": "user", "content": "hello"}])
@@ -271,13 +269,12 @@ def test_unmodified_openai_sdk_conversation_objects_and_items(tmp_path, backend)
         assert client.conversations.delete(empty.id).deleted
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_unmodified_sdk_response_lifecycle_stream_owner_and_standard_errors(tmp_path, backend):
+def test_unmodified_sdk_response_lifecycle_stream_owner_and_standard_errors(tmp_path):
     openai = pytest.importorskip("openai")
-    with serving(tmp_path, backend, max_principal_conversations=1) as (app, port), openai.OpenAI(
+    with serving(tmp_path, max_principal_conversations=1) as (app, port), openai.OpenAI(
             api_key="fixture-alice", base_url=f"http://127.0.0.1:{port}/v1", max_retries=0) as alice, openai.OpenAI(
             api_key="fixture-bob", base_url=f"http://127.0.0.1:{port}/v1", max_retries=0) as bob:
-        model = "fake-cuda" if backend == "cuda" else "fake-model"
+        model = app.served
         conversation = alice.conversations.create(items=[{"role": "developer", "content": "historical"}])
         first = alice.responses.create(model=model, input="hello", instructions="this turn only", conversation=conversation.id)
         assert first.status == "completed" and first.output_text
@@ -308,18 +305,20 @@ def test_unmodified_sdk_conversation_overlap_returns_conflict_until_actual_gener
     openai = pytest.importorskip("openai")
     entered, release = threading.Event(), threading.Event()
     outcome = []
-    with serving(tmp_path, "mlx") as (app, port), openai.OpenAI(
+    with serving(tmp_path) as (app, port), openai.OpenAI(
             api_key="fixture-alice", base_url=f"http://127.0.0.1:{port}/v1", max_retries=0) as client:
-        original = app.chat
-        def blocked(messages, **kwargs):
+        original = app.engine.generate
+
+        def blocked(*args, **kwargs):
             entered.set()
             assert release.wait(5)
-            return original(messages, **kwargs)
-        app.chat = blocked
+            return original(*args, **kwargs)
+
+        app.engine.generate = blocked
         conversation = client.conversations.create()
         def run():
             try:
-                outcome.append(client.responses.create(model="fake-model", input="first", conversation=conversation.id))
+                outcome.append(client.responses.create(model=app.served, input="first", conversation=conversation.id))
             except BaseException as error:
                 outcome.append(error)
         worker = threading.Thread(target=run)
@@ -327,7 +326,7 @@ def test_unmodified_sdk_conversation_overlap_returns_conflict_until_actual_gener
         try:
             assert entered.wait(5)
             with pytest.raises(openai.ConflictError):
-                client.responses.create(model="fake-model", input="overlap", conversation=conversation.id)
+                client.responses.create(model=app.served, input="overlap", conversation=conversation.id)
             with pytest.raises(openai.ConflictError):
                 client.conversations.delete(conversation.id)
         finally:
@@ -342,7 +341,7 @@ def test_catalog_publication_refusal_is_containment_at_real_http_boundary(tmp_pa
     primary = RequestError("catalog publication failed")
     def fail(*args, **kwargs):
         raise primary
-    with serving(tmp_path, "mlx") as (app, port):
+    with serving(tmp_path) as (app, port):
         app.api_record_store.bind_reference_listeners(unavailable=lambda *_args, **_kw: None, committed=fail)
         code, raw = call(port, "POST", "/v1/responses", {"input": "hello", "stream": stream}, stream=stream)
         if stream:

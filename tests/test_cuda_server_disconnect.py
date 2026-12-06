@@ -167,7 +167,7 @@ def test_running_request_stops_when_its_client_leaves(tmp_path, stream, tools):
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_a_stopped_request_writes_no_reply_that_looks_whole(tmp_path, stream):
-    # a client that shuts its sending side counts as gone (the Mac server's check); if it still reads, it must
+    # a client that shuts its sending side counts as disconnected. If it still reads, it must
     # not get the stopped prefix as a whole reply with finish_reason "length"
     engine = PacedEngine(hold_at=5)
     app = app_for(tmp_path, engine)

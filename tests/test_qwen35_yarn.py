@@ -49,7 +49,7 @@ def test_declared_yarn_is_read_from_the_checkpoint(tmp_path):
     assert rope.rope_type == "yarn" and rope.factor == 4.0 and rope.context_limit == 1048576
 
 
-def test_cuda_yarn_option_reaches_qwen_dense_and_mlx_refuses(tmp_path):
+def test_cuda_yarn_option_reaches_qwen_dense(tmp_path):
     from types import SimpleNamespace
 
     from tensorfold import serve_options
@@ -58,9 +58,7 @@ def test_cuda_yarn_option_reaches_qwen_dense_and_mlx_refuses(tmp_path):
     args = SimpleNamespace(yarn_factor=4.0)
     model = _model(tmp_path, TEXT)
     check = serve_options.check
-    with pytest.raises(ValueError, match="Qwen3.8 dense and Qwen3.6 on CUDA only"):
-        check(args, family, "mlx", model)
-    check(args, family, "cuda", model)
+    check(args, family, model)
 
 
 def test_both_rope_fields_must_declare_the_same_yarn(tmp_path):
@@ -77,14 +75,12 @@ def test_both_rope_fields_must_declare_the_same_yarn(tmp_path):
         qwen3_5.rope_parameters(_model(tmp_path, text))
 
 
-def test_the_mac_decoders_read_rope_themselves_and_qwen36_cuda_reads_yarn_like_the_dense_family():
+def test_qwen36_cuda_reads_yarn_like_the_dense_family():
     from tensorfold.families import qwen3_5_moe
 
-    assert qwen3_5.ROPE_BACKENDS == qwen3_5_moe.ROPE_BACKENDS == ("cuda",)
     yarn = dict(TEXT["rope_parameters"], rope_type="yarn", factor=4.0, original_max_position_embeddings=262144)
     raw = {"model_type": "qwen3_5_moe", "text_config": dict(TEXT, rope_parameters=yarn)}
-    qwen3_5_moe.check_metadata(raw, "mlx")
-    qwen3_5_moe.check_metadata(raw, "cuda")                      # declared YaRN is read, not refused
+    qwen3_5_moe.check_metadata(raw)                      # declared YaRN is read, not refused
     assert qwen3_5_moe.rope_parameters is qwen3_5.rope_parameters  # one policy: the dense family's tests cover it
 
 
@@ -172,15 +168,7 @@ def test_qwen36_cuda_serve_reads_declared_yarn_and_refuses_an_override_below_the
                package=qwen3_5_moe, resolve=unexpected)
 
 
-def test_mac_serve_does_not_consult_the_cuda_rope_policy(tmp_path, monkeypatch):
-    class Resolved(Exception):
-        pass
-
-    def resolved(*args, **kwargs):
-        raise Resolved
-
-    text = dict(TEXT, rope_parameters={"rope_type": "linear", "factor": 2.0})       # CUDA's policy refuses this
+def test_serve_refuses_an_unsupported_rope_type(tmp_path, monkeypatch):
+    text = dict(TEXT, rope_parameters={"rope_type": "linear", "factor": 2.0})
     with pytest.raises(ValueError, match="default or static YaRN"):
         _serve(tmp_path, monkeypatch, text, "--backend", "cuda")
-    with pytest.raises(Resolved):                              # the Mac path reaches weight resolution
-        _serve(tmp_path, monkeypatch, text, "--backend", "mlx", resolve=resolved)

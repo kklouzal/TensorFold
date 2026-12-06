@@ -163,9 +163,7 @@ includes all routed experts and the MTP routed bank when drafts are enabled.
 Affine and EXL3 also keep shared-expert weights in that authority; NVFP4 keeps
 shared-expert weights resident on the GPU. EXL3 retains each original
 trellis stream and bit width, including supported half-bit widths; all experts
-within a layer must use the same native codebook. Tensor parallelism,
-MLX, and other model families refuse this flag. `--ssd-experts` remains the MLX
-checkpoint-streaming option and is now explicitly refused on CUDA. With affine
+within a layer must use the same native codebook. Tensor-parallel Flash Next refuses this flag. With affine
 checkpoints, `--ple-on-ssd` controls the separate n-gram tables. EXL3 checkpoints
 map their native n-gram tables directly and refuse `--ple-on-ssd`.
 

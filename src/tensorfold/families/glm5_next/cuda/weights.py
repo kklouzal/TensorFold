@@ -11,6 +11,7 @@ import torch
 from tensorfold.cuda import experts as grouped
 from tensorfold.cuda.exl3.experts import Exl3RoutedExperts as Exl3Experts
 
+from .. import check_activation_dtype
 from . import latent
 from .qmm import B16, Q4, as_i32, make_b16, make_q4, quantize4, stack_b16, stack_q4
 
@@ -70,11 +71,7 @@ class Config:
         from tensorfold.token_metadata import resolve_eos
 
         raw = read_config(model_dir)
-        want = raw.get("tensorfold_activation_dtype")
-        if want not in (None, "bfloat16", "float32"):
-            raise ValueError(f"tensorfold_activation_dtype {want!r}: bfloat16 or float32")
-        if want == "float32":
-            raise ValueError("tensorfold_activation_dtype float32 is the Mac engine; the CUDA engine stays bf16")
+        check_activation_dtype(raw)
         t = dict(raw.get("text_config") or raw)
         lin = dict(t.get("linear_attn_config") or {})
         quant = raw.get("quantization") or raw.get("quantization_config") or {}

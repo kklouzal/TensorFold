@@ -72,11 +72,11 @@ def test_deepseek_serving_selects_expert_degree(tmp_path, degree):
     parser = cli.build_parser()
     family = families.detect(tmp_path)
     args = parser.parse_args(command)
-    cli._check_serve_options(args, family, "cuda", tmp_path)
+    cli._check_serve_options(args, family, tmp_path)
     assert checked_etp(args.expert_tensor_parallel_size) == (4 if degree is None else degree)
     rejected = parser.parse_args([*command, "--expert-tensor-parallel-size", "8"])
     with pytest.raises(ValueError, match="degree 1, 2 or 4"):
-        cli._check_serve_options(rejected, family, "cuda", tmp_path)
+        cli._check_serve_options(rejected, family, tmp_path)
 
 
 def test_deepseek_cli_full_windows_accepts_auto_or_guaranteed_count(tmp_path):
@@ -89,12 +89,12 @@ def test_deepseek_cli_full_windows_accepts_auto_or_guaranteed_count(tmp_path):
     parser = cli.build_parser()
     family = families.detect(tmp_path)
     requested = parser.parse_args([*command, "--kv-full-windows", "auto"])
-    cli._check_serve_options(requested, family, "cuda", tmp_path)
+    cli._check_serve_options(requested, family, tmp_path)
     numeric = parser.parse_args([*command, "--kv-full-windows", "1"])
-    cli._check_serve_options(numeric, family, "cuda", tmp_path)
+    cli._check_serve_options(numeric, family, tmp_path)
     above = parser.parse_args([*command, "--kv-full-windows", "2"])
     with pytest.raises(ValueError, match="cannot exceed --parallel"):
-        cli._check_serve_options(above, family, "cuda", tmp_path)
+        cli._check_serve_options(above, family, tmp_path)
 
 
 def test_auto_full_windows_owns_startup_when_expert_balancing_is_disabled(tmp_path, monkeypatch):
@@ -348,22 +348,22 @@ def test_deepseek_q4_and_yarn_flags_are_family_bound(tmp_path, monkeypatch):
     monkeypatch.setattr(Geometry, "from_config", classmethod(lambda cls, raw: cls()))
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--backend", "cuda", "--tp", "8",
                                           "--master", "127.0.0.1", "--kv-dtype", "rotorquant-iso64-norm4-h64", "--yarn-factor", "2"])
-    cli._check_serve_options(args, family, "cuda", tmp_path)
+    cli._check_serve_options(args, family, tmp_path)
     rope = deepseek_v4.rope_parameters(tmp_path, args.yarn_factor)
     assert (args.kv_dtype, rope.factor, rope.context_limit) == ("rotorquant-iso64-norm4-h64", 2, 131_072)
     assert deepseek_v4.rope_parameters(tmp_path).factor == 16
     native = cli.build_parser().parse_args(["serve", str(tmp_path), "--backend", "cuda", "--tp", "8",
                                              "--master", "127.0.0.1", "--kv-dtype", "fp8-window+fp4-compressed"])
     assert native.kv_dtype == deepseek_v4.NATIVE_KV_DTYPE
-    cli._check_serve_options(native, family, "cuda", tmp_path)
+    cli._check_serve_options(native, family, tmp_path)
     for invalid in (0.5, float("inf"), float("nan")):
         args.yarn_factor = invalid
         with pytest.raises(ValueError, match="YaRN factor"):
-            cli._check_serve_options(args, family, "cuda", tmp_path)
+            cli._check_serve_options(args, family, tmp_path)
     args.yarn_factor = None
     args.kv_dtype = "int4"
     with pytest.raises(ValueError, match="not --kv-dtype int4"):
-        cli._check_serve_options(args, family, "cuda", tmp_path)
+        cli._check_serve_options(args, family, tmp_path)
 
 
 def test_deepseek_gguf_keeps_its_native_default_and_accepts_q4_yarn2(tmp_path, monkeypatch):

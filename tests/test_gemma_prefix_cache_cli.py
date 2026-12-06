@@ -28,21 +28,17 @@ def test_bad_byte_counts_refuse_before_metadata(monkeypatch, tmp_path, value):
     args = cli.build_parser().parse_args(["serve", str(tmp_path)])
     args.prefix_cache_bytes = value
     with pytest.raises(ValueError, match="nonnegative native byte count"):
-        cli._check_serve_options(args, family(), "cuda", tmp_path)
+        cli._check_serve_options(args, family(), tmp_path)
     with pytest.raises(ValueError, match="nonnegative native byte count"):
         gemma4.cuda_engine(tmp_path, prefix_cache_bytes=value)
 
 
-@pytest.mark.parametrize("backend,capable", [("mlx", True), ("cuda", False)])
-def test_unsupported_backend_or_family_never_ignores_explicit_zero(monkeypatch, tmp_path, backend, capable):
+def test_unsupported_family_never_ignores_explicit_zero(monkeypatch, tmp_path):
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--prefix-cache-bytes", "0"])
-    found = NS(title="other", model_type="other", package=NS(CUDA_PREFIX_CACHE_BYTES=capable))
+    found = NS(title="other", model_type="other", package=NS(CUDA_PREFIX_CACHE_BYTES=False))
     monkeypatch.setattr(families, "read_config", lambda *_: pytest.fail("unsupported option read metadata"))
     with pytest.raises(ValueError, match="Gemma 4 MoE on CUDA"):
-        cli._check_serve_options(args, found, backend, tmp_path)
-    if backend == "mlx":
-        with pytest.raises(ValueError, match="Gemma 4 MoE on CUDA"):
-            gemma4.load(tmp_path, prefix_cache_bytes=0)
+        cli._check_serve_options(args, found, tmp_path)
 
 
 @pytest.mark.parametrize("metadata", [raw(text_config={"enable_moe_block": False}),
@@ -51,7 +47,7 @@ def test_non_moe_metadata_is_refused_before_engine(monkeypatch, tmp_path, metada
     monkeypatch.setattr(families, "read_config", lambda *_: metadata)
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--prefix-cache-bytes", "1024"])
     with pytest.raises(ValueError, match="Gemma 4 MoE on CUDA"):
-        cli._check_serve_options(args, family(), "cuda", tmp_path)
+        cli._check_serve_options(args, family(), tmp_path)
     with pytest.raises(ValueError, match="Gemma 4 MoE on CUDA"):
         gemma4.cuda_engine(tmp_path, prefix_cache_bytes=1024)
 

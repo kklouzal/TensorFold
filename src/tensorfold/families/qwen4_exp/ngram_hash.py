@@ -1,5 +1,4 @@
-"""Flash Next's n-gram hashing, shared by the Mac (``model``) and CUDA (``cuda.ngram``) embeddings: the
-checkpoint's table sizes and layer multipliers derive from them, so both backends hash every row alike."""
+"""Flash Next's checkpoint-defined n-gram hashing and table dimensions."""
 
 from __future__ import annotations
 

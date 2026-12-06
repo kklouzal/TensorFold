@@ -2,7 +2,7 @@
 
 Run on ROOT's authorized remote host after building/installing the platform
 wheel: python -W error tests/test_fd_owner_native.py. Missing extension fails.
-These controls do not qualify Apple native execution or consumed EIO injection.
+Consumed EIO injection is covered separately by the native fault control.
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ class NativeFDControls(unittest.TestCase):
     def test_installed_binary_and_maintained_source_supplier_metadata(self):
         binary = Path(_fd_owner.__file__)
         # setuptools names limited-API builds with the interpreter's first abi3 suffix
-        # (3.15: platform-qualified, e.g. ".abi3-x86_64-linux-gnu.so" or ".abi3-darwin.so").
+        # (3.15: platform-qualified, e.g. ".abi3-x86_64-linux-gnu.so").
         abi3 = next(suffix for suffix in importlib.machinery.EXTENSION_SUFFIXES if suffix.startswith(".abi3"))
         self.assertEqual(binary.name, "_fd_owner" + abi3)
         self.assertEqual(_fd_owner._ownership_version, 2)
@@ -90,7 +90,6 @@ class NativeFDControls(unittest.TestCase):
         finally:
             parent.close()
 
-    @unittest.skipUnless(sys.platform == "linux", "owned memfd is a Linux capability")
     def test_sealable_memfd_acquires_once_in_a_journaled_owner(self):
         import fcntl
         owner = self.slot()
@@ -198,16 +197,15 @@ class NativeFDControls(unittest.TestCase):
                     break
             else:
                 self.fail("bounded process descriptor admission did not exhaust")
-            if sys.platform == "linux":
-                # The failed open leaves the same journaled slot fresh. A
-                # failed memfd acquisition must also remain observable/retryable.
-                with self.assertRaises(OSError) as caught:
-                    owner.memfd()
-                self.assertEqual(caught.exception.errno, errno.EMFILE)
-                self.assertTrue(owner.closed)
-                owners[0].close()
+            # The failed open leaves the same journaled slot fresh. A
+            # failed memfd acquisition must also remain observable/retryable.
+            with self.assertRaises(OSError) as caught:
                 owner.memfd()
-                self.assertFalse(owner.closed)
+            self.assertEqual(caught.exception.errno, errno.EMFILE)
+            self.assertTrue(owner.closed)
+            owners[0].close()
+            owner.memfd()
+            self.assertFalse(owner.closed)
         finally:
             for owner in owners:
                 owner.close()
@@ -274,7 +272,6 @@ class NativeFDControls(unittest.TestCase):
             if replacement:
                 os.close(replacement[0])
 
-    @unittest.skipUnless(sys.platform == "linux", "exact fresh-slot FD enumeration uses Linux procfs")
     def test_closed_constructor_return_before_python_store_acquires_nothing(self):
         def acquire():
             owner = OwnedFD()

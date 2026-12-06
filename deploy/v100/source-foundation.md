@@ -796,10 +796,15 @@ controls passed on the current V100 SDK; full-model startup and quality remain
 separate gates. See [the helper](../../src/tensorfold/cuda/sm70/triton_driver.py).
 
 `Dockerfile.application-wheel` updates only the owned application on an exact
-source/media/policy image. Supply one complete wheel and its
-`application-wheel.sha256`; the recipe verifies the checksum, installs with
-`--no-deps` and networking disabled, then runs `pip check` and before/after SDK
-audits plus the actual media audit when present. Select the exact base explicitly:
+source/media/policy image. Use the same tracked source snapshot that produced
+the wheel as the Docker build context. Supply one complete wheel and its
+`application-wheel.sha256`. The recipe replaces the inherited application
+wheel and refreshes the launchers under `/src` and the tests and tools under
+`/verification`. Before installation it verifies the wheel checksum and its
+package contents against the supplied source. Installation uses `--no-deps`
+with networking disabled, and the build retains `pip check`, SDK audits before
+and after installation, and the media audit when present. Select the exact
+base explicitly.
 
 ```bash
 docker build --network=none \

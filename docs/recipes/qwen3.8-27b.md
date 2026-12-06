@@ -12,49 +12,23 @@ tensorfold pull TensorFold/Qwen3.8-27B-MLX-4bit z-lab/Qwen3.8-27B-DFlash2
 tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --name bench
 ```
 
-DFlash2 is used automatically once pulled. On MLX, `--drafter none` disables that draft model;
-`--no-drafts` disables all drafts on either backend. CUDA requires DFlash2 unless `--no-drafts` is set.
-The target verifies every proposed token against its own serial sample.
+DFlash2 is used automatically once pulled. Use `--no-drafts` for serial decoding.
 
 Sampling defaults come from the checkpoint's `generation_config.json`, `repetition_penalty` included (as in vLLM).
 Some checkpoints disagree with their model cards: AEON-7's Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4-MIXED
 declares `repetition_penalty` 1.05 where its card recommends 1.0, so a profile that serves the card's settings
 passes `--repetition-penalty 1.0` (and the card's `--temperature`/`--top-p`/`--top-k`) explicitly.
 
-## MLX
-
-M5 tensor-unit GPUs run the lane decoder with draft trees. M1 through M4 use `row_forward` and the
-packed row decoder with windows of up to 16 rows by default. Its existing 4-bit formats use `simd_qmm`,
-and other supported affine formats use the general packed kernel. Both paths use the same arithmetic for serial
-and drafted calls. Load-time checks determine usable window widths and shared-forward support.
-
-The engine can share a round across requests while keeping each stream's attention, recurrent state and
-sampling independent. DeltaNet commits replay the accepted path; attention commits retain only its keys.
-Prompt chunks start at detected assistant-message boundaries and the second message when these are at
-least 256 tokens beyond the previous chunk start, or after 2,048 tokens if no earlier boundary qualifies.
-Prefix reuse resumes only at these chunk starts, so a follow-up can reuse the state before its previous
-reply. The plan comes from rendered tokens; a template without detected markers uses 2,048-token chunks.
-
 ## Weights other than 4-bit
 
-The M5 lane kernels accept MLX affine 2-, 3-, 4-, 5-, 6- and 8-bit projections in groups of 64.
-They widen packed values for the tensor operations without changing those values. Mixed-width stacks
-keep separate calls where a fused projection needs one width. Examples include
-`TensorFold/Qwen3.8-27B-oQ2` and `TensorFold/Qwen3.8-27B-oQ4`.
-
-The packed row readers on Apple Silicon and the CUDA readers cover MLX affine 2/3/4/5/6/8-bit projections
-with groups of 32/64/128, including mixed layers. CUDA also reads [EXL3 packs](#exl3-checkpoints-experimental).
-A fused projection keeps its members separate where their bit width or group size differs. Unsupported formats
-and tied embedding heads are refused from `config.json` before weight downloads and again at load; loaded
-projections must also be covered by the selected decoder. `--lane-kernels on` requires M5 tensor units and
-formats they read; `auto` falls back to the packed row decoder for the rest.
-Lower weight precision does not guarantee faster decode or a fitting context. Release memory and
-quality comparisons are TBD [release-0.3.5].
+CUDA reads MLX affine 2/3/4/5/6/8-bit projections in groups of 32/64/128,
+including mixed layers. A fused projection keeps members separate when their
+bit width or group size differs. The CLI checks supported affine metadata
+before downloading weights and validates tensors again at load.
 
 ## CUDA
 
-On CUDA the 27B serves NVFP4 and EXL3 checkpoints, and the MLX 4-bit checkpoint as the portable option: the same
-files a Mac serves, and the only format two ranks read. `tensorfold serve` loads the checkpoint you name; it picks
+On CUDA the 27B serves NVFP4 and EXL3 checkpoints, and the MLX-affine checkpoint supported on either one or two ranks. `tensorfold serve` loads the checkpoint you name; it picks
 none by itself. Use the [CUDA container setup](../../RUNBOOK.md#dgx-spark) for any of them. Prompts take bf16
 activations by default; what that costs against the FP8 prompt path (`--prefill-fp8`) depends on the format
 ([prompt precision](cuda.md#prompt-precision)):
@@ -229,7 +203,7 @@ that declares YaRN in its config brings its own factor, which `--yarn-factor` ov
 factor, amplitude, original context and position limit. The DFlash2 drafter keeps its own RoPE: it only proposes
 tokens. The card notes that static YaRN applies at every length and can hurt short texts. `--context` still sets
 admission, within the memory estimate: bf16 attention caches take 64 KiB a token (16 attention layers, 4 KV heads of
-256), 64 GiB for one stream at 1,048,576 tokens. Serving on a Mac refuses `--yarn-factor`.
+256), 64 GiB for one stream at 1,048,576 tokens.
 
 Checked so far: the frequencies come from the shared policy that is tested against Transformers', the q/k rotation
 kernel is tested against a float reference with the amplitude, and a synthetic-model GPU test checks that every forward
@@ -257,10 +231,12 @@ Reproduce the workload with the checkpoint above, default drafting and the
 through 1238 and sampling settings define these cells. For one rank, omit the tensor-parallel flags. Record the runtime
 and model revision with any new result; these historical rates are not predictions for another runtime.
 
-### A 64 GB M5 Pro on 0.3.5.1
+<a id="a-64-gb-m5-pro-on-0351"></a>
 
-@benwilson measured these on real 64 GB hardware for issue #70. They describe TensorFold 0.3.5.1, not a later
-release; the issue's first comment has the archive of logs, request bodies and the fixture builder.
+## Historical Apple Silicon results
+
+@benwilson measured these on a 64 GB M5 Pro with TensorFold 0.3.5.1 for issue #70.
+The issue's first comment has the archived logs, request bodies and fixture builder.
 
 | | |
 | --- | --- |
@@ -301,12 +277,10 @@ serial, resumed against fresh, by `token_sha`) matched on 8 of 8 short-prompt ce
 tokens with a real resume, and replays after a restart matched too. A conversation grown by 6,144 tokens a turn
 to the 140,288 window kept swap at 653 to 656 MB, with a 43.57 GiB peak footprint.
 
-## Calibration and checks
+## CUDA verification
 
-The draft calibration metadata names public prompts. When regenerating it, start its server with
-`--port 8473 --name qwen27` so the collection client reaches the named endpoint. Pass the saved full
-provenance object with `--source` to `tools/fit_draft_calibration.py`; retain model and drafter revisions.
+The [former calibration procedure](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/qwen3.8-27b.md#calibration-and-checks)
+is part of the historical MLX results.
 
 Kernel tests check rows alone and in windows, tree paths and committed state. Release checks must also
 compare drafted/serial, resumed/fresh and concurrent/solo requests with thinking on and off and tools.
-Decode rate, prefill, concurrency and peak-memory results are TBD [release-0.3.5].

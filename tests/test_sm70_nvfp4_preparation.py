@@ -107,4 +107,4 @@ def test_declared_source_options_refuse_unsupported_policy_before_engine_or_payl
                                       str(declaration), "--no-drafts", *flags])
     family = SimpleNamespace(model_type="qwen4_exp", title="controlled", package=SimpleNamespace())
     with pytest.raises(ValueError, match=reason):
-        check(args, family, "cuda", tmp_path)
+        check(args, family, tmp_path)

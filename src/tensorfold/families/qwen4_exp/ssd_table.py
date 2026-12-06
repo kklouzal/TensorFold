@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import os
 import stat
-import sys
 import weakref
-from functools import partial
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
-from .read_ahead import row_ids
-from .table_lifetime import PythonPool, TableLifetime, release_files, _note, _cause
-from .table_file import TableFile
 from tensorfold.cuda.capacity import SIZES
 from tensorfold.tensor_file import read_header_stream
+
+from .read_ahead import row_ids
+from .table_file import TableFile
+from .table_lifetime import PythonPool, TableLifetime, _cause, _note, release_files
 
 WORKERS = 16                # reads in flight at once: os.pread releases the GIL
 MAX_READ = 1 << 20          # bytes one read of adjacent rows may cover
@@ -48,13 +48,9 @@ def _release_table_files(fds, *, files, unpublished):
 
 
 def _no_cache(fd: int) -> None:
-    """Keep the file's pages out of the cache (macOS F_NOCACHE) or its readahead off (Linux FADV_RANDOM)."""
+    """Disable Linux readahead for the table's random row reads."""
 
-    if sys.platform == "darwin":
-        import fcntl
-
-        fcntl.fcntl(fd, getattr(fcntl, "F_NOCACHE", 48), 1)       # 48: F_NOCACHE in <sys/fcntl.h>
-    elif hasattr(os, "posix_fadvise"):
+    if hasattr(os, "posix_fadvise"):
         os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
 
 

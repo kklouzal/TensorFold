@@ -1,13 +1,10 @@
 # Qwen3.6-35B-A3B
 
-CUDA CT NVFP4 DFlash sampled requests use standard rejection sampling; greedy serial identity remains required. Fixed seed/configuration, cache reuse and supported batching reproduce the drafted request, while sampled serial/drafted or different proposal-precision tokens may differ. Affine native MTP and Apple paths retain their separate sampling contracts. Historical measurements below retain their source and scope. See [migration validation](../rejection-sampling-validation.md) for outstanding qualification gates.
+CUDA CT NVFP4 DFlash sampled requests use standard rejection sampling; greedy serial identity remains required. Fixed seed/configuration, cache reuse and supported batching reproduce the drafted request, while sampled serial/drafted or different proposal-precision tokens may differ. Affine native MTP retains its separate sampling contract. Historical measurements below retain their source and scope. See [migration validation](../rejection-sampling-validation.md) for outstanding qualification gates.
 
-The `qwen3_5_moe` family serves Qwen3.6-35B-A3B on Apple Silicon and on one NVIDIA GPU. Its layers are the 27B's
+The `qwen3_5_moe` family serves Qwen3.6-35B-A3B on one NVIDIA GPU. Its layers are the 27B's
 (Gated DeltaNet and gated full attention, every fourth layer attention) with routed experts in place of the dense
 MLP. Affine CUDA checkpoints draft with their MTP layer; original CT NVFP4 uses a separate DFlash v1 model.
-MLX preserves this fork's DFlash default;
-`--mtp-drafts N` explicitly selects the newly integrated MTP capability. Its actual Apple numerical,
-exactness and performance qualification remains pending.
 
 ## Checkpoint
 
@@ -161,33 +158,11 @@ per-stream state, and four concurrent 512-token replies equal to the serial
 reference. That separate four-slot/four-row profile completed 2,048 tokens at
 57.70 aggregate client tok/s; it is not the single-request profile above.
 
-## Mac execution
-
-Macs verify on the dense family's row decoder, with every verification width checked at load against
-one-row steps. The implicit drafter remains `z-lab/Qwen3.6-35B-A3B-DFlash`, as in fork
-`2f8089a7b59588875d639a7efa860117168a29d0`; upstream's MTP speed results have not qualified replacing it.
-
-Select the checkpoint's optional MTP head explicitly:
-
-```bash
-tensorfold serve TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP --mtp-drafts 4 --name bench
-```
-
-An explicit separate `--drafter` combined with active `--mtp-drafts` is refused before model downloads.
-`--no-drafts` disables drafting. The optional MTP path absorbs kept target rows and uses the target's keyed
-sampling rule for its proposals; the target still verifies committed tokens against its full vocabulary.
-The fork's existing measured-depth policy remains in place. Upstream's new plain-round guard, 5% margin
-and probing policy are isolated candidates, with actual Apple comparisons pending.
-
-`mlx-community/Qwen3.6-35B-A3B-4bit` has the same weights without the MTP file. For explicit MTP, download
-`mtp-4bit.safetensors` from the named TensorFold checkpoint, put it beside the model or use
-`TF_QWEN36_MTP=<file>`. Without the optional file, the selected MTP path reports the absence and decodes
-one token per round. `--mtp-drafts 0` explicitly selects a zero-draft path.
+## Historical Apple Silicon results
 
 The following table is historical upstream evidence from
 [`python-0.6` at ed78d6fc](https://github.com/ashhart/TensorFold/blob/ed78d6fc204d89d90b045bf033d6551e7714f3a1/docs/recipes/qwen3.6-moe.md).
-Its MTP row includes upstream policies that remain isolated here; it does not measure this integration or
-establish the fastest drafter for the current fork.
+Its MTP row includes upstream policies from that revision.
 
 On an M3 Ultra (60-core GPU, MLX 0.32.3), greedy, median of three after a warm-up. mlx-vlm 0.7.4 serves the same
 weights with `mlx-community/Qwen3.6-35B-A3B-MTP-4bit` (two drafts a round). The short prompts are about 85 tokens
@@ -216,8 +191,8 @@ committed rows and position. The copied K/V buffers remain private. Resumed and 
 must complete without contained stream errors and retain the fresh serial token sequence.
 
 
-The CUDA figures below are retained upstream historical measurements at the source above, not a new
-qualification of this fork or its pinned deployment environment.
+The CUDA figures below are historical upstream measurements at the source
+linked above.
 
 The historical measurements below use the MLX 4-bit checkpoint; the CT NVFP4 path
 is described separately above, and EXL3 exports are not read. Affine prompts take bf16

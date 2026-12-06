@@ -1,7 +1,6 @@
 # Nemotron 3.5 Lightning
 
-The MLX family is `src/tensorfold/families/nemotron_h/`, with Metal kernels in
-`src/tensorfold/kernels/nemotron/lightning/v1/`. It combines Mamba-2, attention and MoE blocks.
+The `nemotron_h` family combines Mamba-2, attention and MoE blocks.
 
 ## Run
 
@@ -11,31 +10,11 @@ tensorfold serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --nam
 ```
 
 The checkpoint includes `mtp-4bit.safetensors`; `pull` and `serve` check that it is available.
-`--no-drafts` or request field `"draft": false` selects serial decoding. MLX supports affine 4-bit
-projections and experts in groups of 32 or 64; unsupported formats are refused before weight downloads
-and checked again at load. CUDA supports the named 4-bit/group-64 checkpoint.
-
-## MLX execution and exactness
-
-The lane engine verifies MTP drafts and context copies. TensorFold projections use tensor-unit kernels
-where available and row-exact kernels elsewhere. Fused routing, Mamba updates and expert kernels keep
-serial and window arithmetic consistent. Drafting depends on the load-time row check, not an MLX downgrade.
-
-Rollback retains the accepted Mamba convolution and recurrent states and trims attention caches.
-This integration preserves the fork's 16-row decode windows and recurrent rollback representation.
-Upstream's 64-row policy, grouped/fused expert kernels, sparse recurrent history and interpolated cost
-model are isolated candidates; their numerical, exactness, cold-prefill and full-model performance gates
-on Apple hardware remain pending.
-Alternating KV buffers let pipelined decode avoid overwriting state still read by the preceding step.
-The lane engine can combine requests after load-time shared-forward checks. Prompt chunks start at
-detected assistant-message boundaries and the second message at least 256 tokens after the previous
-chunk start, or after 2,048 tokens when no earlier boundary qualifies. Prefix reuse starts only at these
-cuts, so cold and resumed prompts use the same chunks; templates without markers use 2,048-token chunks.
+`--no-drafts` or request field `"draft": false` selects serial decoding.
+CUDA reads this model's affine 4-bit/group-64 checkpoint. Its prompt matmuls
+use BF16 and refuse `--prefill-fp8`.
 
 ## CUDA
-
-CUDA reads this model's MLX 4-bit checkpoint only; NVFP4 and EXL3 exports of it are not read yet. Its prompt matmuls
-have no FP8 kernel, so prompt precision does not change and `--prefill-fp8` is refused.
 
 Use the [CUDA container setup](../../RUNBOOK.md#nvidia-gpus). One or two ranks are supported.
 Pull the checkpoint on each rank and start rank 1 first:
@@ -56,7 +35,7 @@ uses fixed 512-key chunks and merges them in order. Prefill uses separate prompt
 Requests take turns. The engine retains prompt and reply states for prefix reuse; `"draft": false`
 uses a separate serial engine. The default requested context is 16,384 tokens, subject to startup
 memory admission; `--context` sets an explicit window. Inspect the reported capacity before sending
-long requests. Both backends use the same public draft list below.
+long requests. Proposal sampling uses the public draft list below.
 
 ## Draft vocabulary provenance
 
@@ -114,8 +93,9 @@ rebuild. This subset affects draft proposals only; the target still verifies aga
 ## Measurements
 
 Use the [public benchmark command](README.md#measurements) with the server above.
-Compare drafted/serial and resumed/fresh output on each backend and rank count, plus concurrent/solo
-requests on MLX. Decode rate, cold/resumed first-token latency and peak memory are TBD [release-0.3.5].
+Compare drafted/serial and resumed/fresh output for each rank count.
+
+## Historical Apple Silicon results
 
 On a 64 GB M5 Pro with TensorFold 0.3.5.1 and `TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit@8bbcb5b6`
 (#70; setup in the [Qwen3.8-27B recipe](qwen3.8-27b.md#a-64-gb-m5-pro-on-0351)), the fitted context was the full

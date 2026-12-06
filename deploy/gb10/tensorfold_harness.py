@@ -417,6 +417,9 @@ def _invalid_json_number(value: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform != "linux":
+        print("Harness tokenizer requires Linux with CUDA", file=sys.stderr)
+        return 2
     import tensorfold
     from importlib import metadata
 
@@ -448,9 +451,11 @@ def main(argv: list[str] | None = None) -> int:
     if not arguments or arguments[0] != "serve":
         print("usage: tensorfold_harness.py serve MODEL [TensorFold CUDA flags]", file=sys.stderr)
         return 2
+    # The package version alone does not guarantee that a separately installed
+    # CLI selects the HTTP handler this launcher wraps.
     args = cli.build_parser().parse_args(arguments)
-    if args.backend == "mlx" or (args.backend == "auto" and sys.platform == "darwin"):
-        print("Harness tokenizer launcher supports TensorFold CUDA only", file=sys.stderr)
+    if args.backend not in ("auto", "cuda"):
+        print("Harness tokenizer requires the CUDA serving backend", file=sys.stderr)
         return 2
     from tensorfold.cleanup import raise_failures
 

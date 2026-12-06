@@ -503,9 +503,10 @@ def applies_penalties(engine: Any) -> bool:
 
 
 def unapplied_penalties(engine: Any, sampling: dict[str, Any]) -> dict[str, Any]:
-    """Remove the penalty defaults (flags, generation_config.json) of ``sampling`` that ``engine`` cannot apply and
-    return the active ones, which the server names at startup as the Metal backend does: requests sending no
-    penalties are then served, and those asking for an active penalty still get HTTP 400."""
+    """Drop unsupported penalty defaults and return the active ones for the startup diagnostic.
+
+    Requests that explicitly ask for an unsupported active penalty receive HTTP 400.
+    """
 
     if not any(k in sampling for k in PENALTY_FIELDS) or applies_penalties(engine):
         return {}
@@ -621,7 +622,7 @@ class App:
         fixed = self._fixed_thinking(False)
         if fixed is not None:
             self.default_thinking = fixed
-        self.reasoning_effort, self.thinking_budget = reasoning_effort, int(thinking_budget)   # the Mac's defaults
+        self.reasoning_effort, self.thinking_budget = reasoning_effort, int(thinking_budget)
         # Checkpoint and launch defaults arrive together from the CLI.
         self.sampling = {"temperature": getattr(self.template, "default_temperature", 0.0),
                          "top_k": 0, "top_p": 1.0, **(sampling or {})}
@@ -754,7 +755,7 @@ class App:
 
     @property
     def model_ids(self) -> list[str]:
-        """The ids this endpoint answers to, as the MLX server lists them: ``--name`` first, then each ``--alias``."""
+        """The endpoint's model IDs, with ``--name`` first and then each ``--alias``."""
 
         ids: list[str] = []
         for model_id in (self.served, *getattr(self, "aliases", ())):
@@ -998,7 +999,7 @@ class App:
         elif not isinstance(kwargs, dict):   # [], "", false and 0 included
             raise RequestError("chat_template_kwargs must be a JSON object or null")
         kwargs = dict(kwargs)
-        # reasoning_effort and enable_thinking as the Mac server reads them: the template hears an effort when thinking
+        # The selected template determines the accepted reasoning levels.
         route = self.template.selected(tools=tools)
         levels = route.efforts
         fields = thinking_fields(body, levels, numeric=getattr(route, "numeric_efforts", False))
@@ -1590,7 +1591,7 @@ class App:
             sent = {"reasoning": 0, "content": 0}
             stopped = {"client": False, "stop": False}
             failed: list[Exception | None] = [None]  # preallocated callback failure cell; no append on exhaustion
-            # streamed calls go out as argument deltas while written (as on the Mac); one-call requests keep the end parser
+            # Parallel calls stream argument deltas. Single-call requests parse the final text.
             strict = prepared.calls
             family_calls = getattr(self.template, "calls", None)   # a renderer's own call grammar (DeepSeek-V4.1 DSML)
             controls = (() if strict is not None or prepared.grammar is not None or not (split_reasoning or tools)
@@ -1627,7 +1628,7 @@ class App:
 
             def visible(finished: bool) -> tuple[str, str]:
                 raw = stream.final() if finished else stream.text
-                # stop strings match the generated text, reasoning included, before it is split (as on the Mac)
+                # Match stop strings before splitting reasoning from answer text.
                 raw = stops.visible(raw, partial=not finished) if stops.strings else raw
                 if gemma and split_reasoning:
                     from tensorfold.server.gemma_values import split_gemma_thinking
@@ -2069,7 +2070,7 @@ class App:
                             raise
                     if failed[0] is not None:
                         raise failed[0]
-                    if stopped["client"]:                                        # as the Mac server: nothing more is written
+                    if stopped["client"]:
                         raise callback_primary
                     reasoning, answer = visible(True)
                     if calls_stream is not None and strict is None and normal_tool_end():
@@ -2336,7 +2337,7 @@ class App:
             return self.__dict__.setdefault("turns", Turns())
 
     def _think_budget(self, prepared: PreparedRequest, think_end: int | None) -> ThinkBudget | None:
-        """The Mac's thinking budget: the cut becomes a newline, </think> and a blank line (</think> alone under a grammar)."""
+        """Build the forced thought close, omitting trailing newlines under a grammar."""
 
         if prepared.think_budget <= 0 or think_end is None:
             return None
@@ -2406,8 +2407,7 @@ def timings(stats: dict[str, Any], tokens: int, queued: float, prepare_s: float,
 
 def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: list[int], finish: str,
                stats: dict[str, Any], request: Any) -> None:
-    """The Mac server's ``done`` line for a finished reply, named by its request id (its ``x-request-id``); tok/s runs
-    from the first token to the last, ttft from the request's arrival."""
+    """Log the request ID, decode rate from first to last token, and time to first token from arrival."""
 
     ended = time.perf_counter()
     first, started = getattr(request, "first", None), getattr(request, "started", ended)

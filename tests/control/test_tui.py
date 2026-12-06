@@ -24,10 +24,8 @@ async def until(condition, timeout=4):
 
 
 @pytest.mark.parametrize("width,height", [(72,23), (80,24), (100,32), (144,42), (220,60), (50,15)])
-@pytest.mark.parametrize("tab", ["overview", "logs"])
-def test_responsive_frame_has_no_overflow(width, height, tab):
+def test_responsive_frame_has_no_overflow(width, height):
     view = demo_view()
-    view.tab = tab
     text, _ = console_frame(view, width, height, color=False)
     lines = text.splitlines()
     assert len(lines) <= height
@@ -82,130 +80,49 @@ def test_small_logo_escape_snapshot():
 
 def test_unsafe_remote_text_is_literal():
     view = demo_view()
-    view.nodes[0].logs = ["\x1b]52;c;steal\x07[bold red]literal HF_TOKEN=hidden"]
-    view.nodes[0].model = "[blink]literal model"
-    view.nodes[0].sample.model = "[blink]literal model"
+    view.nodes[0].sample.model = "[blink]literal model\x1b]52;c;steal\x07 HF_TOKEN=hidden"
     text, _ = console_frame(view, 160, 42, color=False)
-    assert "[bold red]literal" in text
     assert "[blink]literal model" in text
     assert "hidden" not in text and "steal" not in text and "\x1b" not in text
 
 
-def test_real_keyboard_navigation_and_palette(manager):
+def test_real_keyboard_navigation_and_help(monkeypatch):
+    def unexpected_sample(_):
+        pytest.fail("demo must not poll an endpoint")
+
+    monkeypatch.setattr("tensorfold.control.app.Client.sample", unexpected_sample)
+
     async def body():
-        m, fake = manager
         with create_pipe_input() as pipe:
-            ui = ControlApp(manager=m, demo=True, input=pipe, output=DummyOutput(), interval=0.5)
+            ui = ControlApp(demo=True, input=pipe, output=DummyOutput(), interval=0.5)
             task = asyncio.create_task(ui.run_async())
             await until(lambda: ui.application.is_running)
             pipe.send_text("j")
             await until(lambda: ui.view.selected == 1)
             pipe.send_text("k")
             await until(lambda: ui.view.selected == 0)
-            pipe.send_text("l")
-            await until(lambda: ui.view.tab == "logs")
             pipe.send_text(" ")
             await until(lambda: ui.view.paused)
-            pipe.send_text("/")
-            await until(lambda: ui.view.palette)
-            pipe.send_text("\x1b[B")
-            await until(lambda: ui.view.palette_index == 1)
-            pipe.send_text("\r")
-            await until(lambda: not ui.view.palette)
-            assert not fake.calls  # even demo controls go through the no-side-effects guard
+            pipe.send_text("?")
+            await until(lambda: ui.view.help)
+            pipe.send_text("?")
+            await until(lambda: not ui.view.help)
             pipe.send_text("q")
             await asyncio.wait_for(task, 3)
 
     asyncio.run(body())
 
 
-def test_confirmation_is_required_and_target_is_stable(manager, profile, monkeypatch):
+def test_poll_failure_and_recovery_do_not_retain_fake_rates(monkeypatch):
     async def body():
-        m, fake = manager
-        m.install(profile, start=True)
-        monkeypatch.setattr("tensorfold.control.app.Client.sample", lambda _: Sample(1, True, "ready"))
-        with create_pipe_input() as pipe:
-            ui = ControlApp(manager=m, input=pipe, output=DummyOutput(), interval=0.5)
-            task = asyncio.create_task(ui.run_async())
-            await until(lambda: ui.application.is_running)
-            before = sum(c[1] == "bootout" for c in fake.calls)
-            pipe.send_text("x")
-            await until(lambda: ui.view.confirm == "stop")
-            pipe.send_text("n")
-            await until(lambda: ui.view.confirm is None)
-            assert sum(c[1] == "bootout" for c in fake.calls) == before
-            pipe.send_text("r")
-            await until(lambda: ui.view.confirm == "restart")
-            assert ui.view.confirm_target == profile.name
-            pipe.send_text("\r")
-            await until(lambda: sum(c[1] == "bootout" for c in fake.calls) == before + 1 and not ui.view.busy)
-            assert fake.loaded
-            pipe.send_text("q")
-            await asyncio.wait_for(task, 3)
-
-    asyncio.run(body())
-
-
-def test_new_service_key_refuses_the_smoke_name(manager, monkeypatch):
-    async def body():
-        m, fake = manager
-        monkeypatch.setattr("tensorfold.control.app.Client.sample", lambda _: Sample(1))
-        with create_pipe_input() as pipe:
-            ui = ControlApp(manager=m, input=pipe, output=DummyOutput(), interval=0.5)
-            task = asyncio.create_task(ui.run_async())
-            await until(lambda: ui.application.is_running)
-            pipe.send_text("n")
-            await until(lambda: ui.view.editor is not None)
-            pipe.send_text("\x15control-smoke\tOrg/Model\r")
-            await until(lambda: "reserved" in ui.view.notice)
-            assert ui.view.editor is not None and m.store.list()[0] == [] and not fake.calls
-            pipe.send_text("\x1b")
-            await until(lambda: ui.view.editor is None)
-            pipe.send_text("q")
-            await asyncio.wait_for(task, 3)
-
-    asyncio.run(body())
-
-
-def test_new_service_form_and_paste_are_real_key_events(manager, monkeypatch):
-    async def body():
-        m, fake = manager
-        monkeypatch.setattr("tensorfold.control.app.Client.sample", lambda _: Sample(1))
-        with create_pipe_input() as pipe:
-            ui = ControlApp(manager=m, input=pipe, output=DummyOutput(), interval=0.5)
-            task = asyncio.create_task(ui.run_async())
-            await until(lambda: ui.application.is_running)
-            pipe.send_text("n")
-            await until(lambda: ui.view.editor is not None)
-            pipe.send_text("\tOrg/Model")
-            await until(lambda: ui.view.editor["model"] == "Org/Model")
-            pipe.send_text("\r")
-            await until(lambda: ui.view.editor is None and not ui.view.busy and len(ui.view.nodes) == 1)
-            assert m.store.get("default").model == "Org/Model"
-            assert not fake.loaded  # install is not a surprise model launch
-            pipe.send_text("f")
-            await until(lambda: ui.view.editor is not None)
-            pipe.send_text("\x1b[200~error\n\x1b[201~")
-            await until(lambda: ui.view.editor.get("filter") == "error")
-            pipe.send_text("\r")
-            await until(lambda: ui.view.log_filter == "error")
-            pipe.send_text("q")
-            await asyncio.wait_for(task, 3)
-
-    asyncio.run(body())
-
-
-def test_poll_failure_and_recovery_do_not_retain_fake_rates(manager, profile, monkeypatch):
-    async def body():
-        m, fake = manager
-        m.install(profile)
         samples = iter([Sample(1, True, "ready", counters={"generation": 10}),
                         Sample(2, True, "ready", counters={"generation": 40}),
                         Sample(3, error="offline"), Sample(4, True, "ready", counters={"generation": 90})])
         monkeypatch.setattr("tensorfold.control.app.Client.sample", lambda _: next(samples))
         with create_pipe_input() as pipe:
-            ui = ControlApp(manager=m, input=pipe, output=DummyOutput())
+            ui = ControlApp(urls=["http://127.0.0.1:8080/v1"], input=pipe, output=DummyOutput())
             await ui.refresh()
+            assert ui.view.node.endpoint == "http://127.0.0.1:8080"
             assert ui.view.node.rates["generation"] is None
             await ui.refresh()
             assert ui.view.node.rates["generation"] == 30
@@ -217,70 +134,47 @@ def test_poll_failure_and_recovery_do_not_retain_fake_rates(manager, profile, mo
     asyncio.run(body())
 
 
-def test_demo_and_remote_actions_are_disabled(manager):
-    m, fake = manager
-    with create_pipe_input() as pipe:
-        ui = ControlApp(manager=m, demo=True, input=pipe, output=DummyOutput())
-        for action in ["start", "stop", "restart", "new"]:
-            ui.request(action)
-        assert not fake.calls and ui.view.confirm is None and ui.view.editor is None
-
-
-def test_no_profile_is_a_useful_empty_state():
+def test_no_endpoint_is_a_useful_empty_state():
     text, _ = console_frame(View(), 144, 32, color=False)
-    assert "No profiles yet" in text and "install" in text
+    assert "No endpoints" in text and "--url" in text
 
 
-def test_in_flight_telemetry_cannot_resurrect_stopped_service(manager, profile, monkeypatch):
+def test_selecting_an_endpoint_during_poll_keeps_telemetry_on_the_original_endpoint(monkeypatch):
     async def body():
         import threading
-        m, _ = manager
-        m.install(profile, start=True)
+
         began, finish = threading.Event(), threading.Event()
-        def delayed(_):
+
+        def delayed(client):
             began.set()
             assert finish.wait(4)
-            return Sample(1, True, "ready", counters={"generation": 9000})
+            return Sample(1, True, "ready", model=client.endpoint)
+
         monkeypatch.setattr("tensorfold.control.app.Client.sample", delayed)
         with create_pipe_input() as pipe:
-            ui = ControlApp(manager=m, input=pipe, output=DummyOutput())
+            ui = ControlApp(urls=["http://127.0.0.1:8080", "http://127.0.0.1:8081"],
+                            input=pipe, output=DummyOutput())
             polling = asyncio.create_task(ui.refresh())
             await until(began.is_set)
-            await ui.operate("stop", profile.name)
+            original = ui.view.node
+            ui.view.selected = 1
             finish.set()
             await polling
+            assert original.sample.model == "http://127.0.0.1:8080"
             assert ui.view.node.sample is None
-            assert ui.view.node.state == "stopped"
-            assert ui.view.node.pid is None
 
     asyncio.run(body())
 
 
-def test_warming_visible_in_session():
-    view = demo_view()
-    view.nodes[0].sample.phase = "warming"
-    text, _ = console_frame(view, 144, 36, color=False)
-    assert "warming" in text
-
-
-def test_cards_prefer_the_health_live_block():
+def test_cards_display_sampled_rates_and_request_counts():
     from tensorfold.control.telemetry import normalize
-    sample = normalize(1, {"status": "ok", "model": "Fixture", "live": {
-        "connections": 3, "waiting": 1, "decode_tokens_per_second": 142.4,
-        "prefill_tokens_per_second": 1210,
-    }}, {"tensorfold:requests_running": [9], "tensorfold:requests_waiting": [8]})
-    node = Node("local", "Fixture", "http://127.0.0.1:8080", True, "running",
-                sample=sample, rates={"generation": 17.5, "prompt": 6.5})
-    text, _ = console_frame(View([node]), 144, 42, color=False)
-    assert "DECODE TOK/S" in text and "142.4" in text and "server, live" in text
-    assert "PREFILL TOK/S" in text and "1,210.0" in text
-    assert "CONNECTIONS / WAIT" in text and "3 / 1" in text
-    assert "17.5" not in text and "6.5" not in text
-    fallback = normalize(1, {"status": "ok", "model": "Fixture"}, {
+
+    sample = normalize(1, {"ok": True, "completion_tokens_total": 100}, {
         "tensorfold:requests_running": [2], "tensorfold:requests_waiting": [4],
     })
-    assert fallback.live == {}
-    node.sample = fallback
+    node = Node("local", "http://127.0.0.1:8080", sample=sample, rates={"generation": 17.5, "prompt": 6.5})
     text, _ = console_frame(View([node]), 144, 42, color=False)
-    assert "17.5" in text and "6.5" in text and "2 / 4" in text
+    assert "DECODE TOK/S" in text and "17.5" in text and "live counter" in text
+    assert "PREFILL TOK/S" in text and "6.5" in text
+    assert "RUNNING / WAITING" in text and "2 / 4" in text
     assert "completed prompt tokens" in text

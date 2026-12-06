@@ -31,7 +31,6 @@ class TransportOwner:
 
 
 def substitute_owners(testcase):
-    for name in ("tensorfold.file_io", "tensorfold.engine.snapshot_payload"):
-        patcher = patch(name + "._owned_slot", TransportOwner)
-        patcher.start()
-        testcase.addCleanup(patcher.stop)
+    patcher = patch("tensorfold.file_io._owned_slot", TransportOwner)
+    patcher.start()
+    testcase.addCleanup(patcher.stop)

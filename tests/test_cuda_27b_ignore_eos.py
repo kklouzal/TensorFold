@@ -41,7 +41,7 @@ def test_the_server_hands_stop_eos_only_to_an_engine_that_takes_it(tmp_path, str
     before = [("one", "", "stop", n, server.token_sha(reply_ids[:n]), [])] * 2
     assert plain == before and {c["stop_eos"] for c in other.calls} == {True}
     assert {c["stop_eos"] for c in taker.calls} == {not ignore}
-    if ignore:   # end tokens are text, as on the Mac; the reply runs to its limit
+    if ignore:   # end tokens remain text and the reply runs to its limit
         assert got == [(text, "", "length", len(reply_ids), server.token_sha(reply_ids), [])] * 2
     else:
         assert got == before

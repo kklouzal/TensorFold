@@ -20,8 +20,7 @@ from tensorfold.server import metrics, stats
 from tensorfold.server.cancellation import RequestCancelled
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import HI, app_for
-from tests.test_openai_compliance import exchange, frames, mac_server
-from tests.test_token_routes import MacApp
+from tests.test_openai_compliance import exchange, frames
 from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 from tensorfold.families.qwen4_exp.cuda.prefix_pins import OFF as PINS_OFF
 
@@ -172,9 +171,8 @@ def test_cuda_stats_is_schema_v1_and_counts_what_health_and_metrics_count(tmp_pa
     assert f'{metrics.PREFIX}request_success_total{{finished_reason="stop"}} 1' in scrape
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
 @pytest.mark.parametrize("path", ["/stats", "/v1/stats"])
-def test_json_stats_needs_no_histogram_or_http_series_copy(tmp_path, monkeypatch, backend, path):
+def test_json_stats_needs_no_histogram_or_http_series_copy(tmp_path, monkeypatch, path):
     """JSON retains all its counter fields without materializing Prometheus-only data."""
 
     class UnreadSeries(Mapping):
@@ -190,19 +188,19 @@ def test_json_stats_needs_no_histogram_or_http_series_copy(tmp_path, monkeypatch
     def histogram_copy(_self):
         raise AssertionError("JSON copied a histogram")
 
-    app = app_for(tmp_path) if backend == "cuda" else MacApp()
-    metrics.note(app, prompt=7, generation=3, cached=2, drafted=5, accepted=1, rounds=2,
+    app = app_for(tmp_path)
+    metrics.of(app).add(prompt=7, generation=3, cached=2, drafted=5, accepted=1, rounds=2,
                  queue=0.25, prefill=0.5, decode=0.75, latency=1.0, ttft=0.125, outcome="length")
     counters = metrics.of(app)
     counters.http_requests = counters.http_replies = UnreadSeries()
     monkeypatch.setattr(metrics.Histogram, "copy", histogram_copy)
-    with (http_server(app) if backend == "cuda" else mac_server(app)) as port:
+    with http_server(app) as port:
         status, _, body = get_json(port, path)
     assert status == 200 and set(body["totals"]) == TOTALS
     assert body["totals"] == {
         "requests": 1, "finished": {"stop": 0, "length": 1, "tool_calls": 0}, "cancelled": 0, "failed": 0,
         "prompt_tokens": 7, "cached_prompt_tokens": 2, "generated_tokens": 3,
-        "generated_tokens_live": 3 if backend == "cuda" else None,
+        "generated_tokens_live": 3,
         "queue_seconds": 0.25, "prefill_seconds": 0.5, "decode_seconds": 0.75,
         "rounds": 2, "drafted": 5, "accepted": 1, "preemptions": None,
         "memory_waits": None, "memory_stops": None,
@@ -211,7 +209,7 @@ def test_json_stats_needs_no_histogram_or_http_series_copy(tmp_path, monkeypatch
 
 def test_stats_and_full_readings_own_their_counters_and_full_histograms():
     app = SimpleNamespace()
-    metrics.note(app, prompt=7, generation=3, cached=2, drafted=5, accepted=1, rounds=2,
+    metrics.of(app).add(prompt=7, generation=3, cached=2, drafted=5, accepted=1, rounds=2,
                  queue=0.25, prefill=0.5, decode=0.75, latency=1.0, ttft=0.125, outcome="length")
     counters = metrics.of(app)
     # Health's live owners are hashable identity objects with a mutable output list.
@@ -225,7 +223,7 @@ def test_stats_and_full_readings_own_their_counters_and_full_histograms():
     full = metrics.counters_now(app)
     for name in metrics.StatsReading.__dataclass_fields__:
         assert getattr(scalar, name) == getattr(full, name), name
-    metrics.note(app, prompt=11, generation=5, queue=0.5, decode=1.25, outcome="stop")
+    metrics.of(app).add(prompt=11, generation=5, queue=0.5, decode=1.25, outcome="stop")
     request.out.append(3)
     assert scalar.requests == full.requests == 1 and scalar.outcomes["stop"] == full.outcomes["stop"] == 0
     assert scalar.live_requests == full.live_requests == 1 and scalar.live_tokens == full.live_tokens == 2
@@ -267,30 +265,15 @@ def test_stats_scalar_reading_waits_for_the_counter_commit():
            (1, 7, 3, 2, 1)
 
 
-def test_mac_stats_reads_its_scheduler_and_adds_its_memory():
-    app = MacApp()
-    app.scheduler = SimpleNamespace(active=1, waiting=2, filling=[object()], cancelled=0, preemptions=0)
-    app.max_batch_size, app.context_window = 4, 8192
-    with mac_server(app) as port:
-        status, _, body = get_json(port, "/stats")
-    assert status == 200 and set(body) == SECTIONS | {"mlx"} and body["server"]["backend"] == "mlx"
-    assert body["load"]["requests_running"] == 2 and body["load"]["requests_waiting"] == 2
-    assert body["load"]["requests_in_flight"] == 4 and body["load"]["lanes"] == {"decode": 1, "prefill": 1,
-                                                                                  "memory_wait": None}
-    assert body["limits"]["lanes"] == 4 and body["model"]["context_length"] == 8192
-    assert body["totals"]["generated_tokens_live"] is None and body["kv"] is None   # nothing the Mac cannot count
-
-
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_stats_is_gated_like_metrics(backend):
+def test_stats_is_gated_like_metrics():
     from tensorfold.server.authentication import KeyStore
     from tests.test_api_keys_http import request, serving
 
-    with serving(backend, KeyStore(["fixture-key"])) as (_, port):
+    with serving(KeyStore(["fixture-key"])) as (_, port):
         assert request(port, "/stats")[0] == request(port, "/v1/stats")[0] == 401
         assert request(port, "/stats", {"Authorization": "Bearer fixture-key"})[0] == 200
         assert request(port, "/v1/models/fixture")[0] == 401
-    with serving(backend, KeyStore(["fixture-key"], metrics_open=True)) as (_, port):
+    with serving(KeyStore(["fixture-key"], metrics_open=True)) as (_, port):
         assert request(port, "/stats")[0] == request(port, "/v1/stats")[0] == request(port, "/metrics")[0] == 200
 
 
@@ -688,22 +671,6 @@ def test_keeping_a_prefix_publishes_a_new_list():
     assert [k[0] for k in owner.kept] == [[1, 2, 3], [1]]
 
 
-def test_the_footprint_reader_is_resolved_once_and_never_loads_a_library_off_macos(monkeypatch):
-    import ctypes
-    import sys
-
-    from tensorfold.server import memory_budget
-
-    if sys.platform == "darwin":
-        pytest.skip("macOS reads its footprint")
-    memory_budget._footprint_reader.cache_clear()
-    monkeypatch.setattr(ctypes, "CDLL", lambda *a, **k: (_ for _ in ()).throw(AssertionError("dlopen on a scrape")))
-    try:
-        assert memory_budget.process_footprint() is None and memory_budget.process_footprint() is None
-    finally:
-        memory_budget._footprint_reader.cache_clear()
-
-
 def test_a_scrape_stays_the_same_size_however_many_requests_finished(tmp_path):
     """The O(1) contract (owner bound 2026-10-15): nothing a scrape reads or writes grows with traffic."""
 
@@ -711,7 +678,7 @@ def test_a_scrape_stays_the_same_size_however_many_requests_finished(tmp_path):
     sizes = []
     for _ in range(2):
         for _ in range(500):
-            metrics.note(app, prompt=10, generation=5, decode=0.1, latency=0.2, ttft=0.05, queue=0.01, prefill=0.02,
+            metrics.of(app).add(prompt=10, generation=5, decode=0.1, latency=0.2, ttft=0.05, queue=0.01, prefill=0.02,
                          outcome="stop")
         sizes.append((len(json.dumps(stats.snapshot(app))), len(metrics.render(app).splitlines())))
     assert sizes[0][1] == sizes[1][1] and abs(sizes[0][0] - sizes[1][0]) < 64 and sizes[1][0] < 4096
@@ -961,10 +928,6 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     for stream in [*decoder.streams.values(), *decoder.filling]:
         stream.st = object()
     adaptive = field_paths(stats.snapshot(concurrent))
-    app = MacApp()
-    app.scheduler = SimpleNamespace(active=1, waiting=0, filling=[], cancelled=0, preemptions=0)
-    with mac_server(app) as port:
-        mac = field_paths(get_json(port, "/stats")[2])
     from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
     native = Gemma4Engine.__new__(Gemma4Engine)
     from test_gemma_prefix_archive import archive
@@ -992,27 +955,9 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     assert (deepseek_stats["model"]["kv_dtype"], deepseek_stats["model"]["yarn_factor"]) == ("rotorquant-iso64-norm4-h64", 2.0)
     assert deepseek_stats["model"]["expert_tensor_parallel_size"] == 2
     documented = documented_fields()
-    observed = set(cuda) | set(mac) | set(adaptive) | set(gemma) | set(field_paths(deepseek_stats))
+    observed = set(cuda) | set(adaptive) | set(gemma) | set(field_paths(deepseek_stats))
     assert documented <= observed, documented - observed
     assert "runtime" not in cuda and "runtime" in adaptive
-    for path in (*cuda, *mac, *adaptive, *gemma):  # capability sections retain the same documentation oracle
+    for path in (*cuda, *adaptive, *gemma):  # capability sections retain the same documentation oracle
         assert any(path == name or path.startswith(name + ".") or name.startswith(path + ".")
                    for name in documented), f"/stats field {path} is not in docs/api.md"
-
-
-def test_successful_polls_print_no_access_line_on_the_mac_either(capsys):
-    from tensorfold.server.live import ChunkRate, Meter
-
-    app = MacApp()
-    app.scheduler = SimpleNamespace(active=0, waiting=0, filling=[], cancelled=0, preemptions=0, decoded=Meter(),
-                                    prefilled=ChunkRate())
-    with mac_server(app) as port:
-        for path in ("/stats", "/v1/stats", "/metrics", "/v1/metrics?x=1", "/health"):
-            assert exchange(port, "GET", path)[0] == 200, path
-        assert exchange(port, "GET", "/v1/models")[0] == 200
-        assert exchange(port, "GET", "/stats/missing")[0] == 404
-    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[tensorfold] 127.0.0.1 ")]
-    assert any('"GET /v1/models HTTP/1.1" 200' in line for line in lines), lines
-    assert any('"GET /stats/missing HTTP/1.1" 404' in line for line in lines), lines
-    assert not any(poll in line for line in lines for poll in ("/stats HTTP", "/v1/stats HTTP", "/metrics",
-                                                               "/health")), lines

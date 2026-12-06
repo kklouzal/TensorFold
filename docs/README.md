@@ -7,7 +7,7 @@
 | NVIDIA builds | [GB10](../deploy/gb10/README.md), [discrete GPU](../deploy/discrete-gpu/README.md), [V100](../deploy/v100/README.md) |
 | API and client settings | [API reference](api.md), [vision and media](vision.md) |
 | Serving configuration | [Serving profiles](serving-profiles.md), [expert cache](recipes/ram-experts.md), [context and KV formats](fork-reference.md#context-rope-and-yarn) |
-| macOS services and terminal dashboard | [Control room](control.md) |
+| Remote server dashboard | [Control room](control.md) |
 | Benchmarks and reproducibility | [Benchmark guide](benchmarking.md), [testing methodology](testing-methodology.md), [validation evidence](optimization-validation.md) |
 | Recorded performance and earlier deployments | [Fork reference](fork-reference.md#measured-performance-and-tested-hardware), [October qualification ledger](history/2026-10-07-qualification-ledger.md) |
 | Release notes | [Changelog](../CHANGELOG.md) |

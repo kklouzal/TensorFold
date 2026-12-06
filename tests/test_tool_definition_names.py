@@ -3,12 +3,10 @@
 import json
 
 import pytest
-from http_fakes import post
 
 from tensorfold.server.messages import _normalize_tool_call_arguments
 from tensorfold.server.tools import active_tool_specs, normalize_tool_specs, parse_tool_calls_from_content
 from tests.test_cuda_tool_choice import Engine, app_for, ask
-from tests.test_tool_choice_required import _App
 
 
 def definition(name, wrapped):
@@ -50,19 +48,6 @@ def test_http_rejects_new_invalid_name_before_generation_or_stream_headers(tmp_p
     body = json.loads(raw)
     assert status == 400 and body["error"]["type"] == "invalid_request_error"
     assert "function name" in body["error"]["message"] and engine.calls == []
-
-
-@pytest.mark.parametrize("wrapped", [False, True])
-@pytest.mark.parametrize("name", [123, "", " \t\n"])
-def test_shared_http_rejects_invalid_name_before_generation(wrapped, name):
-    class App(_App):
-        def chat(self, *_args, **_kwargs):
-            raise AssertionError("invalid definition reached generation")
-
-    status, raw = post(App(), {"messages": [{"role": "user", "content": "Hi"}],
-                              "tools": [definition(name, wrapped)], "tool_choice": "required"})
-    body = json.loads(raw)
-    assert status == 400 and "function name" in body["error"]["message"]
 
 
 def test_permissive_historical_output_name_conversion_and_bad_arguments_replay_survive():

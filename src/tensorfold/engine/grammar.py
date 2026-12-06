@@ -378,53 +378,20 @@ def check_stopping(fields: dict[str, Any], spec: Spec | None) -> None:
                            "its grammar's end-of-sequence token")
 
 
-def request_constraint(owner, fields: dict[str, Any], think_end: int | None, spec: Spec | None = None
-                       ) -> "Constraint | None":
-    """A fresh constraint for a request's grammar fields, or ``spec`` (strict tools' calls), or None (``owner`` has
-    ``model_dir`` and ``stop_ids``)."""
-
-    spec = spec if spec is not None else request_spec(fields)
-    check_stopping(fields, spec)
-    if spec is None:
-        return None
-    grammars = compiler(owner, owner.model_dir, owner.stop_ids)
-    return grammars.constraint(grammars.compile(spec), think_end=think_end, spec=spec)
-
-
 SPECS = ("response_format", "guided_json", "guided_regex", "guided_choice", "guided_grammar", "structured_outputs")
-# every request field a reply's grammar reads (the HTTP layer hands these to the engine app): the specs above, and
-# strict tools' parallel_tool_calls (one call or many; the tools themselves travel on their own)
-FIELDS = (*SPECS, "parallel_tool_calls")
 
 
-def refusal(body: dict[str, Any], owner=None) -> str | None:
-    """Why the body's grammar cannot run (HTTP 400): malformed, beside a required call, or (``owner``) not compiling;
-    an ``owner`` with ``strict_calls`` (the Mac's chat app) also checks the request's strict tools."""
+def refusal(body: dict[str, Any]) -> str | None:
+    """Return a request grammar conflict or a syntax error before generation."""
 
-    from tensorfold.server.tools import active_tool_specs, tool_choice_requires_call
+    from tensorfold.server.tools import tool_choice_requires_call
 
     try:
         spec = request_spec(body)
         required = tool_choice_requires_call(body.get("tool_choice"))
         if spec is not None and body.get("tools") and required:
             return f'{spec.field} cannot be combined with tool_choice "required" or a named function: send one'
-        if owner is not None:
-            from tensorfold.server import strict_tools
-
-            try:
-                tools = active_tool_specs(body.get("tools"), body.get("tool_choice"))
-            except ValueError:             # malformed tools: the chat route refuses them itself; others ignore them
-                tools = []
-            if hasattr(owner, "strict_calls"):
-                plan = owner.strict_calls(tools, required=required,
-                                          parallel=body.get("parallel_tool_calls") is not False, beside=spec,
-                                          offered=body.get("tools"))
-                spec = plan.spec if plan is not None else spec
-            elif strict_tools.wanted(tools):
-                return "this server does not enforce strict function tools: send strict false"
         check_stopping(body, spec)
-        if spec is not None and getattr(owner, "model_dir", None) is not None:
-            compiler(owner, owner.model_dir, owner.stop_ids).compile(spec)   # cached for the request's own compile
     except RequestError as exc:
         return str(exc)
     return None
@@ -704,7 +671,7 @@ class Constraint(AnswerBoundary):
             raise GrammarError(f"the reply's grammar failed: {_message(exc)}") from None
 
     def _window(self, tokens: list[int], parents: list[int]) -> Window:
-        import numpy as np                            # xgrammar fills any DLPack array: one bitmask for torch and MLX
+        import numpy as np                            # xgrammar fills any DLPack array: one bitmask for torch
 
         if self.finished or (not self.active and self.direct_m is None
                              and self.pending_answer_offset is None
@@ -759,14 +726,12 @@ class Constraint(AnswerBoundary):
         return window
 
     def mask(self, logits, window: Window | None = None, offset: int = 0):
-        """``logits`` (columns from token ``offset``), constrained rows' other tokens -inf: torch in place, MLX new."""
+        """``logits`` (columns from token ``offset``), constrained rows' other tokens -inf: updated in place."""
 
         if window is None:                            # one row: the token after the chosen ones
             window = self.window([0], [-1])
         if not window.rows:
             return logits
-        if type(logits).__module__.startswith("mlx"):
-            return _mask_mlx(logits, window, offset)
         return self._mask_torch(logits, window, offset)
 
     def allowed(self, window: Window, width: int, device, offset: int = 0):
@@ -856,26 +821,5 @@ class Constraint(AnswerBoundary):
             raise GrammarError(f"the reply's grammar failed: {_message(exc)}") from None
 
 
-def _mask_mlx(logits, window: Window, offset: int = 0):
-    """The MLX form of ``Constraint.mask``: rows [R, V] (or [1, R, V]), the bits unpacked on the GPU."""
-
-    import mlx.core as mx
-
-    shape, width = logits.shape, logits.shape[-1]
-    rows = logits.reshape(-1, width)
-    words = mx.array(window.bits.view("uint32"))                          # [k, W]
-    allowed = ((words[:, :, None] >> mx.arange(32, dtype=mx.uint32)) & 1).reshape(len(window.rows), -1)
-    allowed = allowed[:, offset:offset + width]
-    if allowed.shape[1] < width:                      # logits past the grammar's vocabulary: never allowed
-        allowed = mx.pad(allowed, [(0, 0), (0, width - allowed.shape[1])])
-    floor = mx.array(float("-inf"), dtype=rows.dtype)
-    if window.rows == list(range(rows.shape[0])):
-        rows = mx.where(allowed.astype(mx.bool_), rows, floor)
-    else:
-        index = mx.array(window.rows)
-        rows[index] = mx.where(allowed.astype(mx.bool_), rows[index], floor)
-    return rows.reshape(shape)
-
-
-__all__ = ["Constraint", "EXTRA", "FIELDS", "GrammarError", "Grammars", "KINDS", "SPECS", "Spec", "Window", "compiler",
-           "check_stopping", "for_model", "pack", "refusal", "request_constraint", "request_spec", "vocab_size"]
+__all__ = ["Constraint", "EXTRA", "GrammarError", "Grammars", "KINDS", "SPECS", "Spec", "Window", "compiler",
+           "check_stopping", "for_model", "pack", "refusal", "request_spec", "vocab_size"]

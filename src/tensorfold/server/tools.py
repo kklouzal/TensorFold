@@ -166,7 +166,7 @@ _GLM_NAME_RE = re.compile(r"[\w.:-]+")
 
 
 def parse_glm_tool_call_block(block: str, tools: Any, *, complete: bool = False) -> tuple[str, dict[str, Any]] | None:
-    """GLM's call in a ``<tool_call>`` block, or None, values typed by the offered tool's schema (both servers)."""
+    """Read a GLM ``<tool_call>`` block, typing values by the offered tool's schema."""
 
     return _parse_glm_payload(block, parameter_schemas(tools), complete=complete)
 

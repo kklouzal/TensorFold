@@ -121,4 +121,4 @@ def test_structural_cli_requires_explicit_finite_limits_before_metadata_access(t
     family = SimpleNamespace(package=SimpleNamespace(), model_type="qwen4_exp")
     args = SimpleNamespace(serving_profile_root=tmp_path, max_pending_requests=None, max_http_connections=2)
     with pytest.raises(ValueError, match="max-pending-requests"):
-        check(args, family, "cuda")
+        check(args, family)

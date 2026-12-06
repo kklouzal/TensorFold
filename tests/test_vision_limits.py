@@ -11,40 +11,18 @@ import pytest
 from tensorfold import cli, serve_options
 from tensorfold.cuda.http import make_handler as cuda_handler
 from tensorfold.server.errors import RequestError
-from tensorfold.server.http import make_handler as mlx_handler
-from tensorfold.server.prompts import prepare_images, prepare_prompt
+from tensorfold.server.prompts import prepare_images
 from tensorfold.vision.images import ImageLimits
 from tests.cli_server_fixture import install_cli_server
-from tests.test_server_openai_compat import FakeApp, post_json
-from tests.test_vision_server import Frontend, cuda_app, image_messages, prompt_app
+from tests.cuda_http_fixtures import post_json
+from tests.test_vision_server import Frontend, cuda_app, image_messages
 
 
-@pytest.mark.parametrize("limit", [None, 8])
-def test_mlx_app_count_reaches_request_preparation(limit, monkeypatch):
-    from tensorfold.server.app import ChatApp
-    from tensorfold.server.scheduler import Scheduler
-    from tests.test_lane_server import FakeTokenizer
-
-    # Preparation needs no engine rounds; don't start the model worker or watchdog.
-    monkeypatch.setattr(Scheduler, "start", lambda self: None)
-    app = ChatApp(NS(vision=Frontend()), FakeTokenizer(), served_name="fixture", checkpoint_slots=0,
-                  engine_factory=lambda *args, **kwargs: NS(), vision_max_images=limit)
-    accepted = 4 if limit is None else 8
-    prepared = prepare_prompt(app, image_messages() * accepted, [], False, None, {})
-    assert len(prepared.vision.image_hashes) == accepted
-    with pytest.raises(RequestError, match=f"at most {accepted}"):
-        prepare_prompt(app, image_messages() * (accepted + 1), [], False, None, {})
-
-
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_configured_count_applies_to_splitting_and_decoding(backend, tmp_path):
-    app = prompt_app(Frontend()) if backend == "mlx" else cuda_app(Frontend(), tmp_path)
+def test_configured_count_applies_to_splitting_and_decoding(tmp_path):
+    app = cuda_app(Frontend(), tmp_path)
     app.image_limits = ImageLimits(max_images=8)
     messages = image_messages() * 5
-    if backend == "mlx":
-        prepared = prepare_prompt(app, messages, [], False, None, {})
-    else:
-        prepared = app.prepare({"messages": messages, "max_tokens": 2}, True)
+    prepared = app.prepare({"messages": messages, "max_tokens": 2}, True)
     assert len(prepared.vision.image_hashes) == 5
     # A second server with the default policy must not inherit the first server's limit.
     with pytest.raises(RequestError, match="at most 4"):
@@ -60,26 +38,12 @@ def test_higher_count_preserves_other_image_budgets(bounds, message):
         prepare_images(Frontend(), image_messages() * 5, str, limits=ImageLimits(max_images=8, **bounds))
 
 
-class ImageApp(FakeApp):
-    """Keep MLX's real prompt preparation; replace only model/tokenizer work."""
-
-    def __init__(self, limit):
-        super().__init__()
-        self.__dict__.update(vars(prompt_app(Frontend())))
-        self.image_limits = ImageLimits(max_images=limit)
-
-    def chat(self, messages, **kwargs):
-        prepare_prompt(self, messages, kwargs.get("tools"), False, None, {})
-        return super().chat(messages, **kwargs)
-
-
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("limit", [4, 8])
-def test_image_history_refusal_and_recovery_on_the_same_server(backend, stream, limit, tmp_path):
-    app = ImageApp(limit) if backend == "mlx" else cuda_app(Frontend(), tmp_path)
+def test_image_history_refusal_and_recovery_on_the_same_server(stream, limit, tmp_path):
+    app = cuda_app(Frontend(), tmp_path)
     app.image_limits = ImageLimits(max_images=limit)
-    handler = (mlx_handler if backend == "mlx" else cuda_handler)(app)
+    handler = cuda_handler(app)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     worker = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     worker.start()
@@ -107,7 +71,7 @@ def test_image_history_refusal_and_recovery_on_the_same_server(backend, stream, 
             else:
                 error = json.loads(payload).get("error")
             if refused:
-                assert status == (200 if backend == "mlx" and stream else 400)
+                assert status == 400
                 assert error["type"] == "invalid_request_error"
                 assert f"at most {limit}" in error["message"]
                 assert "history" in error["message"]
@@ -122,18 +86,17 @@ def test_image_history_refusal_and_recovery_on_the_same_server(backend, stream, 
         worker.join()
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
 @pytest.mark.parametrize("value, vision, message", [("0", True, "positive integer"),
                                                    ("-1", True, "positive integer"),
                                                    ("8", False, "needs --vision")])
-def test_bad_image_count_options_are_refused_before_checkpoint_reads(backend, value, vision, message, monkeypatch):
+def test_bad_image_count_options_are_refused_before_checkpoint_reads(value, vision, message, monkeypatch):
     from tensorfold import families
 
     monkeypatch.setattr(families, "read_config", lambda *args: pytest.fail("read checkpoint before refusal"))
     args = cli.build_parser().parse_args(["serve", "owner/model", "--vision-max-images", value,
                                          *(["--vision"] if vision else [])])
     with pytest.raises(ValueError, match=message):
-        serve_options.check(args, NS(model_type="qwen3_5"), backend, "unused")
+        serve_options.check(args, NS(model_type="qwen3_5"), "unused")
 
 
 @pytest.mark.parametrize("flag, accepted", [([], 4), (["--vision-max-images", "8"], 8)])
@@ -166,4 +129,4 @@ def test_cuda_cli_count_reaches_request_preparation(tmp_path, monkeypatch, reque
 def test_deepseek_cuda_rejects_legacy_image_budget_flags(flag, value):
     args = cli.build_parser().parse_args(["serve", "owner/model", "--vision", flag, value])
     with pytest.raises(ValueError, match="remove --vision-max-images and --vision-image-tokens"):
-        serve_options.check(args, NS(model_type="deepseek_v41"), "cuda", "unused")
+        serve_options.check(args, NS(model_type="deepseek_v41"), "unused")

@@ -36,26 +36,25 @@ def test_programmatic_cli_namespace_rejects_invalid_degrees_before_source_io(deg
     family = SimpleNamespace(model_type="qwen4_exp")
     monkeypatch.setattr(gguf_file, "resolve_gguf", lambda *_: pytest.fail("invalid degree reached source I/O"))
     with pytest.raises(ValueError, match="must be 2, 4 or 8"):
-        serve_options.check(args, family, "cuda")
+        serve_options.check(args, family)
 
 
-@pytest.mark.parametrize("changes,backend,model_type", [
-    ({"tp": 4}, "cuda", "qwen4_exp"),
-    ({}, "mlx", "qwen4_exp"),
-    ({}, "cuda", "gemma4"),
-    ({"expert_ranks": 2}, "cuda", "qwen4_exp"),
-    ({"expert_shards": "256,256"}, "cuda", "qwen4_exp"),
-    ({"vram_experts": "auto"}, "cuda", "qwen4_exp"),
-    ({"indexer_history": "ram"}, "cuda", "qwen4_exp"),
+@pytest.mark.parametrize("changes,model_type", [
+    ({"tp": 4}, "qwen4_exp"),
+    ({}, "gemma4"),
+    ({"expert_ranks": 2}, "qwen4_exp"),
+    ({"expert_shards": "256,256"}, "qwen4_exp"),
+    ({"vram_experts": "auto"}, "qwen4_exp"),
+    ({"indexer_history": "ram"}, "qwen4_exp"),
 ])
-def test_etp_refuses_incompatible_service_ownership_before_source_io(changes, backend, model_type, monkeypatch):
+def test_etp_refuses_incompatible_service_ownership_before_source_io(changes, model_type, monkeypatch):
     from tensorfold import gguf_file
 
     args = parsed("checkpoint", 4)
     vars(args).update(changes)
     monkeypatch.setattr(gguf_file, "resolve_gguf", lambda *_: pytest.fail("invalid service reached source I/O"))
     with pytest.raises(ValueError, match="requires"):
-        serve_options.check(args, SimpleNamespace(model_type=model_type), backend)
+        serve_options.check(args, SimpleNamespace(model_type=model_type))
 
 
 @pytest.mark.parametrize("degree", [2, 4, 8])
@@ -65,7 +64,7 @@ def test_real_gguf_metadata_passes_service_preflight(tmp_path, degree):
     path = tiny_model(tmp_path / "target.gguf", experts=8)
     args = parsed(path, degree)
     family = families.detect(path)
-    serve_options.check(args, family, "cuda", config_dir=path)
+    serve_options.check(args, family, config_dir=path)
 
 
 @pytest.mark.parametrize("degree", [None, 2, 4, 8])

@@ -16,7 +16,7 @@ pytest.importorskip("PIL")
 
 from tensorfold.vision.images import ImageInput
 from tensorfold.vision.qwen_processing import QwenImageProcessor, _processor_options
-from tests.test_vision_qwen_mlx import CONFIG, Tokenizer
+from tests.test_qwen_vision_processor import CONFIG, Tokenizer
 
 # the Qwen3.8 checkpoint's preprocessor_config.json: 64 to 16,384 merged tokens an image
 CHECKPOINT = {"size": {"shortest_edge": 65536, "longest_edge": 16777216}, "patch_size": 16, "temporal_patch_size": 2,

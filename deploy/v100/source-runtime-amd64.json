@@ -5,9 +5,9 @@
     "os_name": "posix",
     "platform_machine": "x86_64",
     "platform_python_implementation": "CPython",
-    "platform_release": "7.0.0-43-generic",
+    "platform_release": "7.0.0-44-generic",
     "platform_system": "Linux",
-    "platform_version": "#43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:25:25 UTC 2026",
+    "platform_version": "#44-Ubuntu SMP PREEMPT_DYNAMIC Fri Nov  6 02:38:04 UTC 2026",
     "python_full_version": "3.15.2",
     "python_version": "3.15",
     "sys_platform": "linux"
@@ -1033,7 +1033,7 @@
       "version": "0.9.4"
     }
   },
-  "resolver_report_sha256": "d62040f8c80d56e7fb6f4bfc34f6692dbc90732f853ff8e73826d8cb220a7f97",
+  "resolver_report_sha256": "91f74c75a73e628c0611c21cedcad901bc101b82c0a0c4d0c8a1757f1ca9d592",
   "schema": "tensorfold.v100-source-runtime",
   "source_distributions": {
     "pyyaml": {
@@ -1049,22 +1049,17 @@
         "tui"
       ],
       "requires_dist": [
-        "mlx<0.32.5,>=0.32.4; sys_platform == \"darwin\"",
-        "mlx-lm<0.33,>=0.31.3; sys_platform == \"darwin\"",
         "numpy>=1.26",
         "huggingface-hub>=0.24",
-        "tokenizers>=0.20; sys_platform != \"darwin\"",
-        "safetensors>=0.4; sys_platform != \"darwin\"",
-        "jinja2>=3.1; sys_platform != \"darwin\"",
+        "tokenizers>=0.20",
+        "safetensors>=0.4",
+        "jinja2>=3.1",
         "rich<16,>=14; extra == \"tui\"",
         "prompt-toolkit<4,>=3.0.51; extra == \"tui\"",
         "pytest>=8; extra == \"test\"",
-        "cmake>=3.27; sys_platform == \"darwin\" and extra == \"ssd\"",
-        "nanobind==3.1.0; sys_platform == \"darwin\" and extra == \"ssd\"",
         "Pillow>=10; extra == \"vision\"",
         "transformers<6,>=5.3; extra == \"vision\"",
-        "mlx-vlm<0.8,>=0.7.3; sys_platform == \"darwin\" and extra == \"vision\"",
-        "av>=12; sys_platform != \"darwin\" and extra == \"vision\"",
+        "av>=12; extra == \"vision\"",
         "xgrammar<0.3,>=0.2.8; extra == \"grammar\""
       ],
       "source_url": "file:///src",

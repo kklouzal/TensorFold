@@ -5,6 +5,9 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **TensorFold serves on Linux with NVIDIA CUDA.** This removes the Apple Silicon inference engine, its memory planner,
+  and per-user LaunchAgent management. CUDA still reads supported MLX-formatted checkpoints, and
+  `tensorfold tui --url` still monitors remote endpoints.
 - **Replies wait about 160 ms (was 175 ms) while another request's prompt fills** on every lane that splits prompt
   passes into layer groups (DeepSeek V4.1, Gemma 4 `--tp 8`, Flash Next tensor-parallel). There is still no setting.
 - **DeepSeek V4.1 on eight V100s drafts through eight concurrent requests** and fuses its draft acceptance and
@@ -16,10 +19,7 @@ GitHub has the full notes and the measurements behind them.
   loads. See the [recipe](docs/recipes/deepseek-v41-v100.md#verified-16-lane-w8-profile)
   for its fixed workload, quality comparison, and capacity.
 
-- **CPython 3.15.2 and MLX 0.32.4.** TensorFold now requires Python 3.15. On macOS it requires MLX 0.32.4, the first
-  release with CPython 3.15 wheels; `--ssd-experts` builds with nanobind 3.1.0. MLX 0.32.4 has not been tested on a
-  Mac yet: the MLX tests and the golden and bit-exactness checks still need to run there, and the bit-exact claims in
-  the notes below were measured on MLX 0.32.2/0.32.3 and are unverified on 0.32.4.
+- **CPython 3.15.2.** The Linux runtime requires Python 3.15.
 - **Gemma 4 26B-A4B on eight V100s (`--tp 8`) serves concurrent requests.** `--parallel 1-32` shares batched
   decode rounds through the CUDA scheduler, sampled requests draft with DFlash, and prompt prefixes are reused
   automatically with replies equal to a cold prefill. A pinned host-RAM prefix tier is on by default (64 GiB across

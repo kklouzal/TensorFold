@@ -1,4 +1,4 @@
-"""CPU-only Qwen image preprocessing and rotary metadata shared by Metal and CUDA frontends."""
+"""CPU-only Qwen image preprocessing and rotary metadata."""
 
 from __future__ import annotations
 

@@ -94,8 +94,8 @@ def test_gemma4_tp8_serve_options_take_only_the_queue_timeout():
                     queue_timeout_s=None, output_queue_tokens=None, retention_policy=None)
         return NS(**{**base, **kw})
 
-    _fifo_options(args(queue_timeout_s=900.0), gemma, "cuda", None)
+    _fifo_options(args(queue_timeout_s=900.0), gemma, None)
     with pytest.raises(ValueError, match="--queue-timeout-s only"):
-        _fifo_options(args(max_waiting_input_bytes=1 << 20), gemma, "cuda", None)
+        _fifo_options(args(max_waiting_input_bytes=1 << 20), gemma, None)
     with pytest.raises(ValueError, match="FIFO input/deadline"):
-        _fifo_options(args(tp=1, queue_timeout_s=900.0), gemma, "cuda", None)
+        _fifo_options(args(tp=1, queue_timeout_s=900.0), gemma, None)
