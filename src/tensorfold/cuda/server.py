@@ -71,6 +71,7 @@ class PreparedRequest:
     calls: Any = None       # strict tools' call grammar and reader (server.strict_tools.Plan), or None
     thought_open: bool = False   # the Gemma prompt ends inside the thought channel it opened: the reply begins in it
     penalties: Any = None   # active presence/frequency/repetition penalties (engine.penalties.Penalties), or None
+    conversation: bytes | None = None  # the template's reasoning-recall digest of the rendered text messages, or None
 
     profile_binding: Any = None
     _profile_finalizer: Any = None
@@ -1047,12 +1048,17 @@ class App:
         compiled = (spec, self._grammars().compile(spec)) if spec is not None and for_generation else None
         thought_open = False
         canonical = None
+        conversation = None
         capture = (for_generation and getattr(self.engine, "supports_canonical_prefix_archive", False) is True
                    and callable(getattr(self.engine, "cache_publication_intent", None)))
         if chat:
             if not isinstance(body.get("messages"), list):
                 raise RequestError("messages must be a list")
             from tensorfold.server.prompts import has_images, prepare_images
+
+            def remembered(digest: bytes) -> None:
+                nonlocal conversation
+                conversation = digest
 
             def render(messages: list[dict[str, Any]], **images: bool) -> str:   # text renders as it always has
                 nonlocal thought_open, canonical
@@ -1073,6 +1079,9 @@ class App:
                                                 **({"render_credit": credit.render} if credit is not None else {}),
                                                 **({"max_render_bytes": ceiling} if ceiling is not None else {}),
                                                 **({"add_generation_prompt": False} if not add_generation_prompt else {}),
+                                                # the body's own messages (images render rewritten ones): their
+                                                # digest is the one ``remember_reply`` keys the reply by
+                                                **({"conversation": remembered} if remember and not images else {}),
                                                 **images)
                 except TemplateError as exc:     # the checkpoint's template refuses the request (``raise_exception``)
                     raise RequestError(f"the chat template rejected the request: {exc}") from exc
@@ -1083,6 +1092,7 @@ class App:
                     thought_open = prompt_opens_thought(trusted_prompt_text(text))
                 return text
 
+            remember = for_generation and getattr(self.template, "remember_reply", None) is not None
             if has_images(body["messages"]):
                 retire = (self.vision.requests.close_if_unclaimed
                           if getattr(self.vision, "is_media_runtime", False) else None)
@@ -1148,7 +1158,8 @@ class App:
         # sampling is resolved here, so a malformed control is refused before a stream opens
         return PreparedRequest(prompt, max_tokens, tools, thinking, self.sampling_for(body, for_generation=for_generation),
                                ignore_eos=ignore_eos, stop=stop, grammar=compiled, think_budget=budget, calls=calls,
-                               thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical)
+                               thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical,
+                               conversation=conversation)
 
     def _strict_calls(self, body: dict[str, Any], tools: list[dict[str, Any]], spec: Any,
                       policy: ToolCallPolicy, *, for_generation: bool = True) -> "strict_tools.Plan | None":
@@ -2241,7 +2252,7 @@ class App:
                                  raw_text, stopped["stop"], ends, stats)
             remember = getattr(self.template, "remember_reply", None)
             if chat and reasoning and remember is not None:
-                remember(body.get("messages"), content, calls, reasoning)
+                remember(body.get("messages"), content, calls, reasoning, conversation=prepared.conversation)
             print_done(request_id, len(prompt), (cached or [0])[0], thinking, out, finish, stats, request)
             if body.get("return_token_ids"):              # the reply's ids in the "tensorfold" block, for exactness checks
                 stats = {**(stats or {}), "token_ids": [int(t) for t in out]}

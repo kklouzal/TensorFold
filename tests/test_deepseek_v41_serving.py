@@ -374,6 +374,24 @@ def test_replies_split_reasoning_content_and_calls_streamed_or_not(model_dir, st
     assert finals[False] == finals[True] == EXPECTED
 
 
+def test_a_served_reply_is_recalled_by_the_digest_its_prepare_carried(model_dir):
+    from tensorfold.families.deepseek_v4.serving_v41 import ReasoningMemory
+    from tensorfold.server.messages import normalize_messages
+
+    app = app_for(model_dir, "need the weather</think>Checking.\n\n" + BLOCK, default_thinking=True)
+    body = {"messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Weather?"}],
+            "tools": TOOLS, "max_tokens": 4096}
+    prepared = app.prepare(body, True)
+    assert prepared.conversation == ReasoningMemory.conversation(
+        normalize_messages(body["messages"], allow_images=True, preserve_text_parts=True))
+    assert app.prepare_for_count(body, True).conversation is None             # counting remembers nothing
+    result = app.run(body, True, lambda d: True, prepared=prepared)
+    assert result["reasoning"] == "need the weather"
+    follow = [*body["messages"], {"role": "assistant", "content": result["content"], "tool_calls": result["calls"]},
+              {"role": "tool", "tool_call_id": result["calls"][0]["id"], "content": "Sunny"}]
+    assert "need the weather" in prompt_text(app, {**body, "messages": follow})
+
+
 def test_a_cut_or_malformed_block_is_no_call(model_dir):
     body = {"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS, "max_tokens": 4096, "stream": True}
     cut = BLOCK[:BLOCK.index("</｜DSML｜ invoke>")]

@@ -417,13 +417,19 @@ class ReasoningMemory:
             digest = hashlib.sha256(digest + _canonical(message)).digest()
             yield digest
 
-    def remember(self, messages: list[dict[str, Any]], reply: dict[str, Any], reasoning: str) -> None:
+    @classmethod
+    def conversation(cls, messages: list[dict[str, Any]]) -> bytes:
+        """The chain's digest after the last message (``remember``'s ``conversation``)."""
+        digest = b""
+        for digest in cls.chain(messages):
+            pass
+        return digest
+
+    def remember(self, conversation: bytes, reply: dict[str, Any], reasoning: str) -> None:
+        """Keep ``reasoning`` for ``reply`` to the conversation whose chain ends in ``conversation``."""
         if not reasoning:
             return
-        digest = b""
-        for digest in self.chain(messages):
-            pass
-        key = hashlib.sha256(digest + _canonical(reply)).digest()
+        key = hashlib.sha256(conversation + _canonical(reply)).digest()
         with self._lock:
             old = self._items.pop(key, None)
             if old is not None:
@@ -434,10 +440,11 @@ class ReasoningMemory:
                 _, dropped = self._items.popitem(last=False)
                 self._held -= len(dropped)
 
-    def restore(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def restore(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bytes]:
         """``messages`` with each assistant turn's reasoning under ``reasoning_content``: its own (any accepted
-        field) or, when it has none, the reasoning this server generated for that turn of this conversation."""
-        out = []
+        field) or, when it has none, the reasoning this server generated for that turn of this conversation; and
+        the chain's last digest (``conversation``), so a reply to these messages is remembered without rehashing."""
+        out, digest = [], b""
         for message, digest in zip(messages, self.chain(messages)):
             if message.get("role") == "assistant":
                 reasoning = _replayed_reasoning(message)
@@ -449,7 +456,7 @@ class ReasoningMemory:
                 if reasoning is not None and message.get("reasoning_content") != reasoning:
                     message = {**message, "reasoning_content": reasoning}
             out.append(message)
-        return out
+        return out, digest
 
 
 class V41ChatTemplate:
@@ -491,18 +498,24 @@ class V41ChatTemplate:
         self._route = _Route(_Source("deepseek_v41", _DESCRIPTION, SOURCE, sha), _Probe(self), EFFORTS, "system", sha)
         self.reasoning = ReasoningMemory()
 
-    def remember_reply(self, messages, content, calls, reasoning) -> None:
-        """Keep a finished reply's reasoning for ``render``'s recall (``ReasoningMemory``)."""
+    def remember_reply(self, messages, content, calls, reasoning, *, conversation: bytes | None = None) -> None:
+        """Keep a finished reply's reasoning for ``render``'s recall (``ReasoningMemory``). ``conversation`` is the
+        digest ``render``'s ``conversation`` callback gave for these same ``messages``; without it they are
+        normalized and hashed here."""
         from tensorfold.server.messages import RequestError, normalize_messages
 
-        if not reasoning or not isinstance(messages, list) or not messages:
+        if not reasoning:
             return
-        try:
-            history = normalize_messages(messages, allow_images=True, preserve_text_parts=True)
-        except RequestError:
-            return                       # a history ``render`` refuses is never recalled either
+        if conversation is None:
+            if not isinstance(messages, list) or not messages:
+                return
+            try:
+                history = normalize_messages(messages, allow_images=True, preserve_text_parts=True)
+            except RequestError:
+                return                   # a history ``render`` refuses is never recalled either
+            conversation = ReasoningMemory.conversation(history)
         reply = {"role": "assistant", "content": content or None, "tool_calls": calls or None}
-        self.reasoning.remember(history, reply, reasoning)
+        self.reasoning.remember(conversation, reply, reasoning)
 
     def selected(self, *, tools=False) -> _Route:
         return self._route
@@ -513,9 +526,11 @@ class V41ChatTemplate:
     def render(self, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]] | None, enable_thinking: bool,
                extra: dict[str, Any] | None = None, allow_images: bool = False, allow_audio: bool = False,
                max_render_bytes: int | None = None, add_generation_prompt: bool = True, render_credit=None,
-               render_time=None) -> Any:
+               render_time=None, conversation=None) -> Any:
         """The prompt (a ``RenderedPrompt``); ``extra`` (chat_template_kwargs) gives ``reasoning_effort``, its other
-        keys are unread. Refusals raise jinja2's ``TemplateError``, as the Jinja renderer's do (HTTP 400)."""
+        keys are unread. ``conversation``, when given, is called with the messages' reasoning-recall digest
+        (``remember_reply``'s ``conversation``). Refusals raise jinja2's ``TemplateError``, as the Jinja renderer's
+        do (HTTP 400)."""
 
         from jinja2.exceptions import TemplateError
 
@@ -527,7 +542,9 @@ class V41ChatTemplate:
         # leading instructions merged; later system turns kept; image parts only where the server's vision frontend
         # asks (``allow_images``: it expands each image's one placeholder)
         messages = normalize_messages(messages, allow_images=bool(allow_images), preserve_text_parts=True)
-        messages = self.reasoning.restore(messages)
+        messages, digest = self.reasoning.restore(messages)
+        if conversation is not None:
+            conversation(digest)
         limit = MAX_RENDER_BYTES if max_render_bytes is None else max_render_bytes
         try:
             if extra is not None and not isinstance(extra, dict):
