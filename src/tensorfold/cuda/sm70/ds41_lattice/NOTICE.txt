@@ -28,12 +28,13 @@ TensorFold changes to the vendored files ("modified" rows below):
 - IQ1_M exact GEMM staging copies the unchanged codebook in 16-byte vectors. The source and dynamic shared
   base are aligned to 16 bytes (`lattice_codebooks.h`, `gemm_universal.h`). The first operand barrier publishes
   the staged table (`lattice_transform.h`, `mainloop_sm70.h`).
-- GGUF-byte prefill GEMMs (2026-12-05): ds41kern_variants.cuh adds the row (gate|up) and fragment (down)
-  instantiations over the TensorFold-owned operand iterators in gguf_rows.cuh (new file, not vendored), and
-  ds41kern_t16.cu / ds41kern_t17.cu / ds41kern_t29.cu define them; ds41kern_op.cu adds the lattice_gemm_rows /
-  lattice_gemm_fragments launch ops and their variant-name entry points; gguf_prefill_transcode_sm70.cu adds the
-  bank-only FP16 overflow checks (check_rows / check_fragments); mainloop_sm70.h's Store hands the stats tile to a
-  weight iterator that writes it (a two-argument Store), otherwise unchanged.
+- GGUF-byte prefill GEMMs (2026-12-05/06): ds41kern_variants.cuh adds the row (gate|up) and down (compact ETP4
+  fragments, or whole-block rows of the rank's input window) instantiations over the TensorFold-owned operand
+  iterators in gguf_rows.cuh (new file, not vendored), and ds41kern_t16.cu / ds41kern_t17.cu / ds41kern_t29.cu
+  define them; ds41kern_op.cu adds the lattice_gemm_rows / lattice_gemm_down launch ops and their variant-name
+  entry points; gguf_prefill_transcode_sm70.cu adds the bank-only FP16 overflow checks (check_rows over a column
+  window / check_fragments); mainloop_sm70.h's Store hands the stats tile to a weight iterator that writes it (a
+  two-argument Store), otherwise unchanged.
 
 Files (vendored path <- origin, upstream sha256):
 ds41kern_op.cu  <-  friend overlay patch 340 kern340/src/ds41kern_op.cu  sha256 067542e57919f0495ae314720d6ad8e3be5fce7bd53f5fb7f67bccf20d551d2f  modified (see above)
