@@ -1,4 +1,4 @@
-"""The CUDA server prints the Mac server's lines: one a request (but a successful metrics or health poll) and one
+"""The CUDA server writes access and completion logs: one a request (but a successful metrics or health poll) and one
 ``done`` line a finished reply."""
 
 import http.client

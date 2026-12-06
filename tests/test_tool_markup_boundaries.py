@@ -1,4 +1,5 @@
 """Actual call framing versus quoted examples/opaque argument data; all delta cuts."""
+import itertools
 import json
 
 import pytest
@@ -36,13 +37,12 @@ def test_quoted_tool_examples_never_become_calls(literal, wrapper):
     assert calls(parse_cuda, raw) == (raw, [])
     streamer = ToolCallStreamer(TOOLS)
     policy = ToolCallPolicy({'parallel_tool_calls': False})
-    deltas, visible = [], []
+    deltas = []
     for end in range(1, len(raw) + 1):
         deltas += streamer.feed(raw[:end])
-        visible.append(policy.delta(raw[end - 1:end]))
         assert hide_tool_calls(raw[:end], finished=False) == raw[:end]
-    visible.append(policy.flush())
-    assert not deltas and ''.join(visible) == raw
+        assert policy.content(raw[:end], finished=False) == raw[:end]
+    assert not deltas and policy.content(raw) == raw
 
 
 def test_native_string_values_keep_nested_tool_and_channel_literals():
@@ -88,12 +88,11 @@ def test_multiple_xml_functions_are_split_without_repairing_argument_bytes():
 ])
 def test_partial_xml_openers_preserve_single_call_text_filter_monotonicity(opener, closer):
     raw = 'Before ' + opener + '<function=echo><parameter=text>hello</parameter></function>' + closer + ' After'
-    for cut in range(len(raw) + 1):
-        policy = ToolCallPolicy({'parallel_tool_calls': False})
-        shown = policy.delta(raw[:cut]) + policy.delta(raw[cut:]) + policy.flush()
-        assert shown == 'Before  After'
     policy = ToolCallPolicy({'parallel_tool_calls': False})
-    assert ''.join(policy.delta(char) for char in raw) + policy.flush() == 'Before  After'
+    visible = [policy.content(raw[:cut], finished=False) for cut in range(len(raw) + 1)]
+    final = policy.content(raw)
+    assert all(after.startswith(before) for before, after in itertools.pairwise([*visible, final]))
+    assert final == 'Before  After'
 
 
 @pytest.mark.parametrize('raw', ['ordinary <name:toolbox> text', 'ordinary <name> text',
@@ -101,7 +100,7 @@ def test_partial_xml_openers_preserve_single_call_text_filter_monotonicity(opene
                                   '```text\n<ns:tool_call>\n```'])
 def test_partial_xml_noncall_or_quoted_data_remains_exact(raw):
     policy = ToolCallPolicy({'parallel_tool_calls': False})
-    assert ''.join(policy.delta(char) for char in raw) + policy.flush() == raw
+    assert policy.content(raw) == raw
 
 
 @pytest.mark.parametrize('value', ['{"a":"x</parameter>y","b":[1,2]}', "{'a':'x</parameter>y','b':[1,2]}"])
@@ -128,7 +127,7 @@ def test_json_parameter_delimiter_literal_does_not_swallow_complete_envelope(kin
     arguments = ''.join(delta['tool_calls'][0]['function'].get('arguments', '') for delta in deltas)
     assert json.loads(arguments) == expected
     policy = ToolCallPolicy({'parallel_tool_calls': False})
-    assert ''.join(policy.delta(char) for char in raw) + policy.flush() == ''
+    assert policy.content(raw) == ''
 
 
 @pytest.mark.parametrize('value', ['{"a":"cut', '"raw unmatched', "'raw unmatched"])
@@ -210,8 +209,7 @@ def test_valid_repaired_json_and_python_triple_string_keep_whole_envelope_bytes(
 
 @pytest.mark.parametrize('ended', [False, True])
 @pytest.mark.parametrize('prior', [False, True])
-@pytest.mark.parametrize('reason', ['length', 'stop'])
-def test_tool_parse_finality_preserves_cap_userstop_and_prior_calls(ended, prior, reason):
+def test_tool_parse_finality_preserves_prior_calls(ended, prior):
     from tensorfold.server.tools import tool_calls_complete
     value = '"raw unmatched'
     raw = '<tool_call><function=echo><parameter=text>' + value + '</parameter></function></tool_call>'
@@ -231,14 +229,6 @@ def test_tool_parse_finality_preserves_cap_userstop_and_prior_calls(ended, prior
     if ended:
         deltas += streamer.feed(text, finished=True)
     assert streamer.complete is ended
-    # This is the Mac public-handler policy's internal engine outcome handoff,
-    # not an extra wire field or a synthetic tool completion at a reply cap.
-    result = ToolCallPolicy({}).finish({'content': text, 'finish_reason': reason,
-                'tool_parse_finished': ended, 'tool_calls_complete': streamer.complete},
-                TOOLS, parse_tool_calls_from_content)
-    assert result['finish_reason'] == ('tool_calls' if ended else reason)
-    expected = ([{'text': 'hello'}] if prior else []) + ([{'text': value}] if ended else [])
-    assert [json.loads(call['function']['arguments']) for call in result.get('tool_calls', [])] == expected
 
 
 def test_unambiguous_complete_and_quoted_example_do_not_require_eos_for_call_availability():
@@ -247,10 +237,6 @@ def test_unambiguous_complete_and_quoted_example_do_not_require_eos_for_call_ava
         assert tool_calls_complete(text, TOOLS, finished=False)
     _, result = parse_tool_calls_from_content(XML, TOOLS, finished=False)
     assert json.loads(result[0]['function']['arguments']) == {'text': 'hello'}
-    policy = ToolCallPolicy({})
-    result = policy.finish({'content': XML, 'finish_reason': 'length', 'tool_parse_finished': False,
-                           'tool_calls_complete': True}, TOOLS, parse_tool_calls_from_content)
-    assert result['finish_reason'] == 'tool_calls'
 
 
 def test_streamer_completed_count_tracks_multiple_functions_under_one_real_envelope():

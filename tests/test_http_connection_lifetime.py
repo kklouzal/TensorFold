@@ -53,7 +53,7 @@ class Socket:
 
 class Lifetime(unittest.TestCase):
     def test_real_idle_keepalive_is_interrupted_and_joined_before_return(self):
-        app = SimpleNamespace(served="fixture", model_ids=["fixture"], max_batch_size=1)
+        app = SimpleNamespace(served="fixture", model_ids=["fixture"])
         server = Server(("127.0.0.1", 0), make_handler(app))
         connection = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
         serving = None
@@ -315,7 +315,7 @@ class Lifetime(unittest.TestCase):
             server.server_close()
 
     def test_legal_single_request_api_reaps_completed_workers(self):
-        app = SimpleNamespace(served="fixture", model_ids=["fixture"], max_batch_size=1)
+        app = SimpleNamespace(served="fixture", model_ids=["fixture"])
         server = Server(("127.0.0.1", 0), make_handler(app))
         connection = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
         try:

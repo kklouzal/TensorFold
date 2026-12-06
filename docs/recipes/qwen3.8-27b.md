@@ -231,10 +231,12 @@ Reproduce the workload with the checkpoint above, default drafting and the
 through 1238 and sampling settings define these cells. For one rank, omit the tensor-parallel flags. Record the runtime
 and model revision with any new result; these historical rates are not predictions for another runtime.
 
-### A 64 GB M5 Pro on 0.3.5.1
+<a id="a-64-gb-m5-pro-on-0351"></a>
 
-@benwilson measured these on real 64 GB hardware for issue #70. They describe TensorFold 0.3.5.1, not a later
-release; the issue's first comment has the archive of logs, request bodies and the fixture builder.
+## Historical Apple Silicon results
+
+@benwilson measured these on a 64 GB M5 Pro with TensorFold 0.3.5.1 for issue #70.
+The issue's first comment has the archived logs, request bodies and fixture builder.
 
 | | |
 | --- | --- |

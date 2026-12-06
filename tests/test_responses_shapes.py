@@ -8,7 +8,6 @@ from tests.http_fakes import post
 class App:
     served_name = "shape-fixture"
     model_ids = [served_name]
-    max_batch_size = 1
     exact_mode = {"mode": "exact"}
 
     def __init__(self):

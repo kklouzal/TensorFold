@@ -6,15 +6,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
-import pytest
 
 from tensorfold.engine.prefill_plan import PrefillPlan, message_markers
 
 OPEN, ASSIST = 99, 98                    # a message's first token; the role token after it in an assistant message
-
-
-def _plan(step: int, min_chunk: int) -> PrefillPlan:
-    return PrefillPlan(step, (OPEN,), min_chunk, (OPEN, ASSIST))
 
 
 def test_candidate_points_use_assistant_messages_and_the_second_opened_message() -> None:
@@ -23,13 +18,7 @@ def test_candidate_points_use_assistant_messages_and_the_second_opened_message()
         tokens[at] = OPEN                                   # messages; 0 and 3 are the first two
     for at in (10, 21, 24, 40):
         tokens[at:at + 2] = [OPEN, ASSIST]                  # assistant messages
-    assert _plan(16, 4).points(np.array(tokens)) == [3, 10, 21, 24, 40]
-
-
-def test_the_min_chunk_is_between_the_assistant_header_and_the_step() -> None:
-    for bad in (0, 1, 17):
-        with pytest.raises(ValueError):
-            _plan(16, bad)
+    assert PrefillPlan((OPEN,), (OPEN, ASSIST)).points(np.array(tokens)) == [3, 10, 21, 24, 40]
 
 
 class _ChatTemplate:

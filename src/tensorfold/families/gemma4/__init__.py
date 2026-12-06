@@ -20,7 +20,7 @@ CUDA_CLIP_SAMPLED_VERIFICATION = True
 CUDA_SPARK_GLOBAL_GQA = True
 CUDA_SPARK_SAMPLED_Q = True
 CUDA_DRAFT_ROWS = True
-QUANT_METHODS = {"cuda": ("mlx", "compressed-tensors", "modelopt", None)}
+QUANT_METHODS = ("mlx", "compressed-tensors", "modelopt", None)
 
 
 def check(model_dir: str | Path) -> None:
@@ -34,7 +34,7 @@ def check(model_dir: str | Path) -> None:
         E2BConfig.from_checkpoint(config)
         return
     if quant_method(config) in ("compressed-tensors", "modelopt"):
-        check_metadata(config, "cuda")
+        check_metadata(config)
         return
     text = config.get("text_config") or config
     experts, top_k = int(text.get("num_experts") or 0), int(text.get("top_k_experts") or 0)
@@ -53,11 +53,11 @@ def check(model_dir: str | Path) -> None:
     if bits != 4 or group not in (32, 64):
         raise ValueError(f"Gemma 4's kernels read MLX 4-bit weights in groups of 32 or 64 ({MODELS[0]}); this "
                          f"checkpoint has {describe_quantization(config)}. {OWN_MODEL_HELP}")
-    # CUDA also reads original mixed4/6 checkpoints. Backend discovery invokes
-    # check_quantization before this shared, backend-independent check.
+    # CUDA also reads original mixed4/6 checkpoints. Format discovery checks their
+    # quantization before this model check.
 
 
-def check_metadata(config: dict, backend: str) -> None:
+def check_metadata(config: dict) -> None:
     """Native CT activation math and architecture are declared before downloads."""
     from tensorfold.families import quant_method
 
@@ -88,7 +88,7 @@ def check_metadata(config: dict, backend: str) -> None:
             raise ValueError("Gemma4 CUDA reads original untransformed CT NVFP4 with BF16 KV")
 
 
-def check_quantization(config: dict, backend: str) -> None:
+def check_quantization(config: dict) -> None:
     from .cuda.weights import Config, quant_spec, tensor_contract
 
     cfg = Config.from_dict(config)

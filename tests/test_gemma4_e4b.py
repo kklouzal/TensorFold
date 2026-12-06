@@ -53,11 +53,9 @@ def test_family_routes_e4b_dense_with_no_auto_or_explicit_incompatible_drafter(t
     raw = e4b_config()
     (tmp_path/"config.json").write_text(json.dumps(raw))
     family = families.Family("gemma4", "Gemma 4", "tensorfold.families.gemma4")
-    families.require_readable(family, raw, "cuda")
+    families.require_readable(family, raw)
     gemma4.check(tmp_path)
     assert gemma4.cuda_drafter(tmp_path) == ""
-    with pytest.raises(ValueError):
-        families.require_readable(family, raw, "mlx")
     seen = []
     monkeypatch.setattr(e2b_engine, "E2BEngine", lambda *args, **kwargs: seen.append((args, kwargs)) or "dense-engine")
     assert gemma4.cuda_engine(tmp_path) == "dense-engine"

@@ -7,7 +7,7 @@ ARG SOURCE_REVISION
 WORKDIR /opt
 RUN test -n "${SOURCE_REVISION}" && \
     python3 /opt/tensorfold-pins/foundation_guard.py audit && \
-    rm -rf /opt/TensorFold /opt/application-update-wheel
+    rm -rf /opt/TensorFold /opt/fork-wheel /opt/application-update-wheel
 COPY . /opt/TensorFold
 RUN python3 /opt/tensorfold-pins/foundation_guard.py run -- \
       python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir /opt/application-update-wheel /opt/TensorFold && \

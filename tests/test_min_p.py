@@ -84,19 +84,11 @@ def test_the_cuda_server_takes_min_p_and_refuses_a_bad_one(tmp_path):
         assert app.engine.sampling == Sampling(3, 1.0, 20, 0.95, 0.02)          # the server's default
         assert post(port, {**body, "min_p": 0.1}, True)[0] == 200
         assert app.engine.sampling.min_p == 0.1
+        assert post(port, {**body, "top_p": 0}, True)[0] == 200
+        assert app.engine.sampling is None
         for stream in (False, True):
             status, text = post(port, {**body, "min_p": 2, "stream": stream}, True)
             assert status == 400 and "min_p must be between 0 and 1" in json.loads(text)["error"]["message"]
-
-
-def test_request_options_resolve_min_p_into_the_draw():
-    from tensorfold.server.request_options import RequestOptions
-
-    options = RequestOptions()
-    options.default_sampling = {"temperature": 0.7, "top_k": 20, "top_p": 0.95, "min_p": 0.01}
-    assert options._resolve_sampling({"seed": 4}, 0.7, [1, 2]) == Sampling(4, 0.7, 20, 0.95, 0.01)
-    assert options._resolve_sampling({"seed": 4, "min_p": 0.3}, 0.7, [1, 2]).min_p == 0.3
-    assert options._resolve_sampling({"seed": 4, "top_p": 0}, 0.7, [1, 2]) is None     # the likeliest token only
 
 
 def test_two_ranks_read_the_sampling_rank_zero_sent():

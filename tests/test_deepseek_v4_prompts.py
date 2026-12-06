@@ -97,4 +97,4 @@ def test_reply_markers_are_prompt_resume_points():
     openers, assistant = message_markers(tok)
     assert assistant == (1_000_003,)
     turn = tok.apply_chat_template([*talk, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "y"}])
-    assert len(history) in PrefillPlan(2048, openers, 256, assistant).points(np.asarray(turn))
+    assert len(history) in PrefillPlan(openers, assistant).points(np.asarray(turn))

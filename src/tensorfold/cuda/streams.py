@@ -138,8 +138,7 @@ class Stream:
         return {**own, **both, "cached": self.carry["cached"], "min_rows": min(rows, default=0)}
 
     def continued(self) -> "Stream":
-        """This stream again from its prompt, for later (as the Mac replays): what it sent is owed, not sent again; its
-        grammar starts again with it."""
+        """Restart from the prompt and replay the grammar, withholding tokens already sent to the client."""
 
         return Stream(self.prompt, self.count, self.sampling, draft=self.draft, stop_eos=self.stop_eos, emit=self.emit,
                       token_limit=self.token_limit,

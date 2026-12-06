@@ -18,7 +18,7 @@ DRAFTER = "z-lab/Qwen3.6-35B-A3B-DFlash"
 CUDA_DRAFTER = ""                             # CUDA drafts with the checkpoint's MTP layer.
 CUDA_DRAFTER_BITS = True
 CUDA_DRAFT_ROWS = True
-QUANT_METHODS = {"cuda": ("mlx", "compressed-tensors")}
+QUANT_METHODS = ("mlx", "compressed-tensors")
 # the CUDA engine's kernels read MLX affine weights of this (bits, group size)
 CUDA_QUANTIZATION = (4, 64)
 CUDA_PREFILL_FP8 = True            # --prefill-fp8: the attention and DeltaNet projections' FP8 prompt kernel

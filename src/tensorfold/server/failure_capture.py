@@ -2,7 +2,7 @@
 
 Nothing is logged for a normal reply. Where the server detects a failure it names (a reply that ended at an end token
 inside its think block), it prints one warning line; only when ``TENSORFOLD_FAILURE_CAPTURE_DIR`` is set does it also
-write that request to the directory, its image and video parts redacted as the request log redacts them. The
+write that request to the directory, redacting media payloads. The
 directory is bounded: a capture that would make it hold more than ``MAX_FILES`` files or ``MAX_BYTES`` bytes (captures,
 and any temporary a crash left behind) is skipped (with a line saying so), never written over an older one; remove
 captures to make room. Files are written whole (a temporary file, synced, then renamed into place), readable by the

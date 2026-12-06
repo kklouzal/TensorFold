@@ -15,7 +15,7 @@ def test_native_checkpoint_is_readable_by_its_cuda_family(tmp_path):
     raw, _ = fixture()
     (tmp_path / "config.json").write_text(json.dumps(raw))
     family = families.detect(tmp_path)
-    families.require_readable(family, raw, "cuda")
+    families.require_readable(family, raw)
     family.package.check(tmp_path)
 
 

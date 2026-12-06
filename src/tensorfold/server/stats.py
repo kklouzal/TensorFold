@@ -176,14 +176,9 @@ def _describe(app: Any) -> dict[str, Any]:
     decoder = getattr(sched, "decoder", None) if sched is not None else None
     name = str(getattr(app, "served_name", "") or getattr(app, "served", "") or "")
     ids = list(getattr(app, "model_ids", None) or ([name] if name else []))
-    if cuda:
-        context = getattr(app, "max_model_len", None)
-        lanes = getattr(sched, "max_streams", None) if sched is not None else 1     # one request at a time
-        default_max, thinking = getattr(app, "max_tokens", None), getattr(app, "default_thinking", None)
-    else:
-        context = int(getattr(app, "context_window", 0) or 0) or None
-        lanes = getattr(app, "max_batch_size", None)
-        default_max, thinking = getattr(app, "default_max_tokens", None), getattr(app, "enable_thinking", None)
+    context = getattr(app, "max_model_len", None) if cuda else int(getattr(app, "context_window", 0) or 0) or None
+    lanes = getattr(sched, "max_streams", None) if sched is not None else (1 if cuda else None)
+    default_max, thinking = getattr(app, "max_tokens", None), getattr(app, "default_thinking", None)
     pair = getattr(engine, "kv_pair", None)
     kv_dtype = getattr(engine, "model_kv_dtype", None)
     if pair is not None and getattr(pair, "key_dtype", None):
@@ -204,6 +199,7 @@ def _describe(app: Any) -> dict[str, Any]:
                   "vision": getattr(app, "vision", None) is not None,
                   "thinking_default": thinking if isinstance(thinking, bool) else None, **positions, **partition},
         "limits": {"lanes": lanes, "pending_requests": getattr(app, "max_pending_requests", None),
+                   # Keep the retired engine-call field nullable in the existing stats schema.
                    "engine_calls": None, "http_connections": None,
                    "prefix_cache_entries": getattr(decoder, "keep", None) if decoder is not None else None},
     }

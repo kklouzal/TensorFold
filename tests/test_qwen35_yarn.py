@@ -80,7 +80,7 @@ def test_qwen36_cuda_reads_yarn_like_the_dense_family():
 
     yarn = dict(TEXT["rope_parameters"], rope_type="yarn", factor=4.0, original_max_position_embeddings=262144)
     raw = {"model_type": "qwen3_5_moe", "text_config": dict(TEXT, rope_parameters=yarn)}
-    qwen3_5_moe.check_metadata(raw, "cuda")                      # declared YaRN is read, not refused
+    qwen3_5_moe.check_metadata(raw)                      # declared YaRN is read, not refused
     assert qwen3_5_moe.rope_parameters is qwen3_5.rope_parameters  # one policy: the dense family's tests cover it
 
 

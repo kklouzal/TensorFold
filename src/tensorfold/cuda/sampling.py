@@ -1,4 +1,4 @@
-"""Position-keyed CUDA target sampling with the Metal engine's host-side rule, for every CUDA family."""
+"""Position-keyed target sampling for CUDA model families."""
 
 from __future__ import annotations
 

@@ -145,9 +145,7 @@ def chart(node: Node | None, width: int):
                 text.append(ch, CYAN if level < 2 else VIOLET)
         rows.append(text)
     rows.append(Text(f"0  {'─' * max(1, columns - 19)}  peak {number(top if values else None)}", style=MUTED))
-    return panel(
-        Group(*rows), "OUTPUT HISTORY",
-        subtitle="decode tokens/s · the server live rate when reported · gaps = unknown")
+    return panel(Group(*rows), "OUTPUT HISTORY", subtitle="decode tokens/s · gaps = unknown")
 
 
 def sidebar(view: View, width: int, *, truecolor: bool):
@@ -166,10 +164,7 @@ def sidebar(view: View, width: int, *, truecolor: bool):
         start = max(0, view.selected - 4)
         for index, node in list(enumerate(view.nodes))[start:start + 7]:
             online = node.sample is not None and node.sample.online
-            color = (
-                AMBER if online and node.sample.phase == "warming"
-                else GREEN if online
-                else MUTED)
+            color = GREEN if online else MUTED
             line = Text(" ▸ " if index == view.selected else "   ", style=PINK)
             line.append("● ", color)
             line.append(clean(node.name, 28), f"bold {FG}" if index == view.selected else MUTED)
@@ -238,23 +233,13 @@ def render(view: View, width: int, height: int, *, truecolor: bool = False) -> L
         usable = sample is not None and sample.online
         rates = node.rates if node else {}
         cards = Layout(size=5)
-        live = sample.live if usable else {}
-        decode, prefill = live.get("decode_tokens_per_second"), live.get("prefill_tokens_per_second")
-        generation = decode if decode is not None else (rates.get("generation") if usable else None)
-        prompt = prefill if prefill is not None else (rates.get("prompt") if usable else None)
-        rate_source = ("server, live" if decode is not None else sample.sources.get("generation", "no counter")) \
-            if usable else "waiting for telemetry"
-        if "connections" in live:
-            queue = f"{number(live['connections'], places=0)} / {number(live.get('waiting'), places=0)}"
-        else:
-            queue = f"{number(sample.running, places=0)} / {number(sample.waiting, places=0)}" if usable else "— / —"
+        generation = rates.get("generation") if usable else None
+        prompt = rates.get("prompt") if usable else None
+        rate_source = sample.sources.get("generation", "no counter") if usable else "waiting for telemetry"
+        queue = f"{number(sample.running, places=0)} / {number(sample.waiting, places=0)}" if usable else "— / —"
         cards.split_row(Layout(card("DECODE TOK/S", number(generation), rate_source, CYAN)),
-                        Layout(card("PREFILL TOK/S", number(prompt),
-                                    "server, live" if prefill is not None else "completed prompt tokens", VIOLET)),
-                        Layout(card("CONNECTIONS / WAIT", queue, "open requests", PINK)))
-        if width >= 126:
-            memory = sample.memory / 1024**3 if usable and sample.memory is not None else None
-            cards.add_split(Layout(card("ACTIVE MEMORY", number(memory, " GiB"), "reported by the server", GREEN)))
+                        Layout(card("PREFILL TOK/S", number(prompt), "completed prompt tokens", VIOLET)),
+                        Layout(card("RUNNING / WAITING", queue, "requests", PINK)))
         history = (
             panel(sparkline(node.series if node else [], width - side - 6), "OUTPUT HISTORY") if height < 32
             else chart(node, width - side))

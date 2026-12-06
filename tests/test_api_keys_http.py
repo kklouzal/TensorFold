@@ -15,7 +15,7 @@ from tensorfold.server.http import Server
 
 @contextmanager
 def serving(auth=None):
-    app = SimpleNamespace(served="fixture", served_name="fixture", model_ids=["fixture"], max_batch_size=1)
+    app = SimpleNamespace(served="fixture", served_name="fixture", model_ids=["fixture"])
     app.auth = auth
     server = Server(("127.0.0.1", 0), cuda_handler(app))
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)

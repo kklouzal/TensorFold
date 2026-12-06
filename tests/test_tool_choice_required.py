@@ -1,12 +1,12 @@
 """tool_choice "required" and a named function reach the engine as a call gate (#52)."""
 
-import threading
+from types import SimpleNamespace
 
 import pytest
 
+from tensorfold.cuda.server import App
 from tensorfold.engine.call_gate import CallGate
 from tensorfold.server.errors import RequestError
-from tensorfold.server.request_options import RequestOptions
 from tensorfold.server.tools import active_tool_specs, tool_choice_requires_call
 
 TOOLS = [{"type": "function", "function": {"name": name, "parameters": {"type": "object", "properties": {}}}}
@@ -31,53 +31,53 @@ class _Tokenizer:
     def __init__(self, vocab):
         self.vocab = vocab
 
-    def convert_tokens_to_ids(self, token):
+    def token_to_id(self, token):
         return self.vocab.get(token)
 
     def encode(self, text, add_special_tokens=False):
         head = max((k for k in self.vocab if text.startswith(k)), key=len)
-        return [self.vocab[head]] + ([99] if head != text else [])
+        ids = [self.vocab[head]] + ([99] if head != text else [])
+        return SimpleNamespace(ids=ids)
 
     def decode(self, ids, skip_special_tokens=True):
         text = {v: k for k, v in self.vocab.items()}
         return "".join(text.get(i, "x") for i in ids)
 
 
-class _Options(RequestOptions):
-    def __init__(self, vocab, markers=("", "</think>")):
-        self.tokenizer, self.tokenizer_lock = _Tokenizer(vocab), threading.Lock()
-        self.stop_ids, self._think_tokens = frozenset({vocab["<|im_end|>"]}), None
-        self.think_markers = markers
+def _gate_app(vocab):
+    app = App.__new__(App)
+    app.tok = _Tokenizer(vocab)
+    app.engine = SimpleNamespace(eos=(vocab["<|im_end|>"],))
+    app.template = SimpleNamespace(render=lambda *args, **kwargs: "")
+    return app
 
 
 VOCAB = {"<tool_call>": 5, "</think>": 6, "\n\n": 7, " ": 8, "<|im_end|>": 9, "Hi": 10, "\n": 11, "<think>": 12}
-REQUIRED = {"tool_call_required": True}
 
 
 @pytest.mark.parametrize("prompt, armed", [([10, 12, 11], False),            # Qwen, thinking on: the block is open
                                            ([10, 12, 7, 6, 7], True),        # thinking off: closed in the prompt
                                            ([10, 11], True)])                # GLM: the reply opens its own block
 def test_the_gate_waits_for_a_think_block_the_prompt_left_open(prompt, armed):
-    options = _Options(VOCAB)
-    assert options._call_gate({}, prompt, TOOLS) is None
-    gate = options._call_gate(REQUIRED, prompt, TOOLS)
+    gate = _gate_app(VOCAB)._call_gate(prompt, TOOLS)
     assert isinstance(gate, CallGate) and gate.names == []            # this template renders no calls: no names
     assert (gate.opener, gate.think_open, gate.think_end, gate.state[0]) == (5, 12, 6, armed)
 
 
 def test_only_whitespace_is_blank():
-    assert [_Options(VOCAB)._blank(t) for t in (7, 8, 9, 10)] == [True, True, False, False]
+    gate = _gate_app(VOCAB)._call_gate([10], TOOLS)
+    assert [gate.blank(t) for t in (7, 8, 9, 10)] == [True, True, False, False]
 
 
 def test_gemma_opens_its_own_thought_channel_and_marks_calls_its_way():
     vocab = {"<|tool_call>": 48, "<|channel>": 100, "<channel|>": 101, "<|im_end|>": 1, "\n": 2}
-    gate = _Options(vocab, ("<|channel>thought", "<channel|>"))._call_gate(REQUIRED, [2, 2], TOOLS)
+    gate = _gate_app(vocab)._call_gate([2, 2], TOOLS)
     assert (gate.opener, gate.think_open, gate.think_end, gate.state[0]) == (48, 100, 101, True)
 
 
 def test_a_template_without_tool_call_blocks_refuses():
     with pytest.raises(RequestError, match="send \"auto\""):
-        _Options({k: v for k, v in VOCAB.items() if k != "<tool_call>"})._call_gate(REQUIRED, [10], TOOLS)
+        _gate_app({k: v for k, v in VOCAB.items() if k != "<tool_call>"})._call_gate([10], TOOLS)
 
 
 def test_the_call_format_comes_from_the_template():

@@ -47,13 +47,13 @@ def test_family_dispatch_accepts_only_e2b_for_the_new_unquantized_format(tmp_pat
     from tensorfold.families import gemma4
     raw = e2b_config()
     family = families.Family("gemma4", "Gemma 4", "tensorfold.families.gemma4")
-    families.require_readable(family, raw, "cuda")
+    families.require_readable(family, raw)
     (tmp_path / "config.json").write_text(json.dumps(raw))
     gemma4.check(tmp_path)
     assert gemma4.cuda_drafter(tmp_path) == "rasyosef/gemma-4-E2B-it-dflash2"
     raw["text_config"]["enable_moe_block"] = True
     with pytest.raises(ValueError, match="Unquantized"):
-        families.require_readable(family, raw, "cuda")
+        families.require_readable(family, raw)
 
 
 @pytest.mark.parametrize("key,value", [

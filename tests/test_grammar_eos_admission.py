@@ -4,7 +4,6 @@ import json
 
 import pytest
 
-from tensorfold.engine import grammar
 from tensorfold.server.errors import RequestError
 from tests.test_cuda_admission import http_server, post
 from tests.test_strict_tools import ScriptEngine, _app, tool
@@ -51,9 +50,3 @@ def test_ordinary_eos_suppression_survives_preparation_and_http(tmp_path, gramma
     with http_server(app) as port:
         assert post(port, body, True)[0] == 200
     assert len(engine.calls) == 1 and engine.calls[0]["constraint"] is None
-
-
-def test_direct_request_constraints_reject_eos_suppression_before_compiler_access():
-    with pytest.raises(RequestError, match="ignore_eos true cannot be combined with tools"):
-        grammar.request_constraint(object(), {"ignore_eos": True}, None, grammar.Spec("tools", "{}", "tools"))
-    assert grammar.request_constraint(object(), {"ignore_eos": True}, None) is None

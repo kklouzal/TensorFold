@@ -1,4 +1,4 @@
-"""reasoning_effort, enable_thinking and thinking_budget on the CUDA server, read as the Mac server reads them: the
+"""reasoning_effort, enable_thinking and thinking_budget are CUDA request controls:
 effort reaches the template (as the template names it), "none" turns thinking off, and the thinking budget's close
 lands where the lane engine puts it, whatever the engine's round widths."""
 

@@ -166,30 +166,15 @@ def test_selecting_an_endpoint_during_poll_keeps_telemetry_on_the_original_endpo
     asyncio.run(body())
 
 
-def test_warming_visible_in_session():
-    view = demo_view()
-    view.nodes[0].sample.phase = "warming"
-    text, _ = console_frame(view, 144, 36, color=False)
-    assert "warming" in text
-
-
-def test_cards_prefer_the_health_live_block():
+def test_cards_display_sampled_rates_and_request_counts():
     from tensorfold.control.telemetry import normalize
-    sample = normalize(1, {"status": "ok", "model": "Fixture", "live": {
-        "connections": 3, "waiting": 1, "decode_tokens_per_second": 142.4,
-        "prefill_tokens_per_second": 1210,
-    }}, {"tensorfold:requests_running": [9], "tensorfold:requests_waiting": [8]})
-    node = Node("local", "http://127.0.0.1:8080", sample=sample, rates={"generation": 17.5, "prompt": 6.5})
-    text, _ = console_frame(View([node]), 144, 42, color=False)
-    assert "DECODE TOK/S" in text and "142.4" in text and "server, live" in text
-    assert "PREFILL TOK/S" in text and "1,210.0" in text
-    assert "CONNECTIONS / WAIT" in text and "3 / 1" in text
-    assert "17.5" not in text and "6.5" not in text
-    fallback = normalize(1, {"status": "ok", "model": "Fixture"}, {
+
+    sample = normalize(1, {"ok": True, "completion_tokens_total": 100}, {
         "tensorfold:requests_running": [2], "tensorfold:requests_waiting": [4],
     })
-    assert fallback.live == {}
-    node.sample = fallback
+    node = Node("local", "http://127.0.0.1:8080", sample=sample, rates={"generation": 17.5, "prompt": 6.5})
     text, _ = console_frame(View([node]), 144, 42, color=False)
-    assert "17.5" in text and "6.5" in text and "2 / 4" in text
+    assert "DECODE TOK/S" in text and "17.5" in text and "live counter" in text
+    assert "PREFILL TOK/S" in text and "6.5" in text
+    assert "RUNNING / WAITING" in text and "2 / 4" in text
     assert "completed prompt tokens" in text

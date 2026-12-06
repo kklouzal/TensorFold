@@ -16,7 +16,7 @@ NVFP4 = {"model_type": "qwen3_5", "quantization_config": {"quant_method": "model
 
 def _family(**members):
     package = SimpleNamespace(**{"MODELS": ("owner/tested",), **members})
-    return SimpleNamespace(model_type="fake", title="Fake Model", lanes=False, package=package)
+    return SimpleNamespace(model_type="fake", title="Fake Model", package=package)
 
 
 def test_quant_method_reads_every_format():
@@ -28,7 +28,7 @@ def test_quant_method_reads_every_format():
     assert families.quant_method({"quantization": {"bits": 4, "group_size": 32, "mode": "mxfp4"}}) == "mlx-mxfp4"
 
 
-def test_quantization_reports_mlx_only():
+def test_quantization_reports_affine_checkpoint_dimensions():
     assert families.quantization(MLX4) == (4, 64)
     assert families.quantization(EXL3) == (None, None)          # not "4-bit, groups of 64"
     assert families.describe_quantization(EXL3) == "exl3 (4-bit)"
@@ -36,35 +36,35 @@ def test_quantization_reports_mlx_only():
 
 
 def test_unreadable_formats_are_refused_with_the_way_forward():
-    family = _family(load=lambda *a, **k: None, cuda_engine=lambda *a, **k: None, CUDA_QUANTIZATION=(4, 64))
-    families.require_readable(family, MLX4, "cuda")
+    family = _family(cuda_engine=lambda *a, **k: None, CUDA_QUANTIZATION=(4, 64))
+    families.require_readable(family, MLX4)
     for config in (EXL3, NVFP4):
         with pytest.raises(ValueError) as refused:
-            families.require_readable(family, config, "cuda")
+            families.require_readable(family, config)
         message = str(refused.value)
         assert "recipe book" in message and "RUNBOOK.md" in message and "owner/tested" in message
     with pytest.raises(ValueError, match="groups of 64"):
-        families.require_readable(family, {"quantization": {"bits": 4, "group_size": 32}}, "cuda")
+        families.require_readable(family, {"quantization": {"bits": 4, "group_size": 32}})
 
 
 def test_a_family_can_declare_more_formats():
-    family = _family(cuda_engine=lambda *a, **k: None, QUANT_METHODS={"cuda": ("mlx", "exl3")})
-    families.require_readable(family, EXL3, "cuda")
+    family = _family(cuda_engine=lambda *a, **k: None, QUANT_METHODS=("mlx", "exl3"))
+    families.require_readable(family, EXL3)
 
 
 def test_a_family_can_read_every_exl3_codebook_and_width():
-    family = _family(cuda_engine=lambda *a, **k: None, QUANT_METHODS={"cuda": ("mlx", "exl3")}, EXL3_VARIANT="any")
-    families.require_readable(family, EXL3, "cuda")
+    family = _family(cuda_engine=lambda *a, **k: None, QUANT_METHODS=("mlx", "exl3"), EXL3_VARIANT="any")
+    families.require_readable(family, EXL3)
     for config in ({"model_type": "mimo", "quantization_config": {"quant_method": "exl3", "codebook": "mul1",
                                                                  "bits": 2.5078, "head_bits": 6}},
                    {"model_type": "mimo", "quantization_config": {"quant_method": "exl3", "codebook": "3inst",
                                                                  "bits": 2.5}},
                    {"model_type": "mimo", "quantization_config": {"quant_method": "exl3", "bits": 4.15}}):
-        families.require_readable(family, config, "cuda")
+        families.require_readable(family, config)
     for config in ({"model_type": "mimo", "quantization_config": {"quant_method": "exl3", "codebook": "mcg2"}},
                    {"model_type": "mimo", "quantization_config": {"quant_method": "exl3", "head_bits": 9}}):
         with pytest.raises(ValueError) as refused:
-            families.require_readable(family, config, "cuda")
+            families.require_readable(family, config)
         assert "does not read" in str(refused.value) and "owner/tested" in str(refused.value)
 
 
@@ -108,7 +108,7 @@ def test_serve_refuses_an_unreadable_checkpoint_before_downloading(tmp_path, cap
 
 def test_qwen_dense_reads_nvfp4_on_cuda():
     family = families.families()["qwen3_5"]
-    families.require_readable(family, NVFP4, "cuda")
+    families.require_readable(family, NVFP4)
 
 
 @pytest.mark.parametrize("config,named", [

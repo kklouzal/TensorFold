@@ -1951,6 +1951,10 @@ The initial same-serving-image GPU probe reported 15,868,952,576 free bytes/16,5
 
 ## Final release checks
 
+The service-limit inventory in this section records the earlier Linux and MLX
+integration checkpoint. See the [current Linux configuration](fork-reference.md#service-generation-and-admission)
+for the maintained serving flags.
+
 Serving can optionally bound CPU request ownership with three positive integer
 flags. Their default is unset, preserving the existing admission and dispatch.
 These controls change capacity policy; they do not alter model arithmetic or

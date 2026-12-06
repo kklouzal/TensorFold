@@ -23,9 +23,9 @@ tensorfold tui --url https://inference.example.invalid/v1 --token-env TENSORFOLD
 Use **j**, **k**, or the arrow keys to select an endpoint, **Space** to pause or
 resume polling, **?** for help, and **q** to quit. Choose a polling interval
 between 0.5 and 30 seconds with `--interval`. Missing metrics appear as a dash.
-Throughput uses the server's live rates when it reports them and otherwise
-uses changes in token counters between samples. The source appears on the
-throughput card.
+Throughput comes from changes in token counters between samples. The
+dashboard uses the CUDA completion counter when available and falls back to
+completed-request counters. The source appears on the throughput card.
 
 Use demo mode for an offline preview with simulated telemetry. To export a
 single frame, pass `--snapshot` with a path ending in `.svg`, `.html`, or

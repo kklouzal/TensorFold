@@ -37,9 +37,10 @@ checkpoint formats to their hardware requirements.
 
 ## Supported models and formats
 
-The [recipe index](docs/recipes/README.md) lists checkpoint examples, backends,
-drafting support, and device limits for DeepSeek, Gemma, Qwen, Nemotron, GLM,
-and the other supported families. The [compatibility table](docs/fork-reference.md#supported-models-and-formats)
+The [recipe index](docs/recipes/README.md) lists checkpoint examples, drafting
+support, and device limits for DeepSeek, Gemma, Qwen, Nemotron, GLM, and the
+other supported families. CUDA loaders read compatible MLX-affine checkpoint
+files. The [compatibility table](docs/fork-reference.md#supported-models-and-formats)
 records the tested scope of specific combinations.
 
 For service tuning, see [configuration and flags](docs/fork-reference.md#configuration),

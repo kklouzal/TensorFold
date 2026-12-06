@@ -1027,73 +1027,14 @@ def test_requests_without_strict_tools_decode_as_before(tmp_path, grammars, stre
         assert [name for name, _ in calls] == ["get_weather"] and finish == "tool_calls"
 
 
-# -- the Mac server's shared pieces (its MLX engine cannot run here: these are the parts Linux can exercise) ----------
-class TemplateTokenizer(MarkupTokenizer):
-    """A Hugging Face-like tokenizer over the toy vocabulary, rendering ``template`` as ``apply_chat_template``."""
-
-    def __init__(self, template):
-        from jinja2.sandbox import ImmutableSandboxedEnvironment
-
-        env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
-        env.filters["tojson"] = lambda x: json.dumps(x, ensure_ascii=False)
-        self.template = env.from_string(template)
-
-    def apply_chat_template(self, messages, *, add_generation_prompt=False, enable_thinking=False, tools=None,
-                            tokenize=True, **kwargs):
-        text = self.template.render(messages=messages, tools=tools, enable_thinking=enable_thinking)
-        return text if not tokenize else self.encode(text)
-
-    def encode(self, text, **kwargs):
-        return super().encode(text).ids
-
-    def decode(self, ids, **kwargs):
-        return super().decode(ids)
-
-
-def _mac_owner(grammars, template=QWEN_CALLS):
-    from tensorfold.server.request_options import RequestOptions
-
-    owner = RequestOptions()
-    owner.tokenizer, owner.tokenizer_lock = TemplateTokenizer(template), threading.Lock()
-    owner.grammars, owner.model_dir, owner.stop_ids = grammars, None, (STOP,)
-    return owner
-
-
-def test_the_mac_refusal_checks_strict_tools_before_a_stream(grammars):
-    from tensorfold.engine import grammar
-
-    owner = _mac_owner(grammars)
-    body = {"messages": [{"role": "user", "content": "Hi"}], "tools": TOOLS[:3]}
-    assert grammar.refusal(body, owner) is None and grammar.refusal(body) is None
-    assert "cannot be combined with strict" in grammar.refusal({**body, "response_format": {"type": "json_object"}},
-                                                               owner)
-    bad = {**body, "tools": [tool("f", {"type": "object", "properties": {"s": {"type": "string", "maxLength": -1}}})]}
-    assert "maxLength must be a non-negative integer" in grammar.refusal(bad, owner)
-    assert "Qwen XML tool calls" in grammar.refusal(body, _mac_owner(grammars, QWEN_CALLS.replace("'\\n</par", "'</par")))
-    assert "does not enforce strict" in grammar.refusal(body, object())
-    assert grammar.refusal({**body, "tools": [tool("f", strict=False)]}, object()) is None
-    plan = owner.strict_calls(TOOLS[:3], required=True, parallel=False)
-    assert plan.spec == st.Plan(TOOLS[:3], required=True, parallel=False).spec
-    assert owner.strict_calls([tool("f", strict=False)], required=False, parallel=True) is None
-    assert owner._strict_accepts(plan, CALL) and not owner._strict_accepts(plan, "text " + CALL)
-
-
-def test_the_mac_policy_reads_strict_calls_with_their_plan_and_flush_shows_their_text():
-    from tensorfold.server.stopping import StopPolicy
-    from tensorfold.server.tool_policy import ToolCallPolicy
+def test_strict_and_lenient_xml_distinguish_nullable_string_wire_modes():
     from tensorfold.server.tools import parse_tool_calls_from_content
 
     plan = st.Plan(TOOLS, required=False, parallel=True)
-    reply = {"content": "Let me look.\n\n" + CALL, "finish_reason": "stop", "strict_calls": plan}
-    done = ToolCallPolicy({}).finish(reply, TOOLS, parse_tool_calls_from_content)
-    assert done["finish_reason"] == "tool_calls" and done["content"] == "Let me look."
-    assert json.loads(done["tool_calls"][0]["function"]["arguments"]) == ARGS
-    lenient = ToolCallPolicy({}).finish({**reply, "strict_calls": None}, TOOLS, parse_tool_calls_from_content)
-    # Nullable string/null is ambiguous in unquoted lenient XML: preserve the
-    # literal "null". The strict plan has its own declared nullable wire mode.
-    # All unambiguous values, including the nested delimiter string, stay exact.
-    assert json.loads(lenient["tool_calls"][0]["function"]["arguments"]) == {**ARGS, "note": "null"}
-    sent = []
-    StopPolicy({}, None, None, frozenset()).flush(sent.append, "Hi" + CALL + " bye", None, "Hi", "",
-                                                  lambda answer: plan.content(answer, finished=True))
-    assert sent == [" bye"]
+    reply = "Let me look.\n\n" + CALL
+    content, strict = plan.parse(reply)
+    assert content == "Let me look."
+    assert json.loads(strict[0]["function"]["arguments"]) == ARGS
+    _, lenient = parse_tool_calls_from_content(reply, TOOLS)
+    # Lenient XML preserves the unquoted literal for an ambiguous nullable string.
+    assert json.loads(lenient[0]["function"]["arguments"]) == {**ARGS, "note": "null"}

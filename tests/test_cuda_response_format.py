@@ -310,7 +310,7 @@ class GrammarEngine:
     def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, constraint=None):
         self.calls.append({"draft": draft, "constraint": constraint})
         for t in _ids(self.content) + [STOP]:
-            if constraint is not None:                   # a plain request needs no PyTorch, as on a Mac
+            if constraint is not None:                   # a plain response format needs no PyTorch
                 import torch
 
                 logits = torch.zeros(1, V)

@@ -357,8 +357,8 @@ preserve caller literal origins in thinking-off transformations on CUDA and HF.
 The current source also preserves origin through Unicode capitalization and
 removes only fully trusted, complete Max/Low/High effort headers. All 253 CPU
 controls passed on the genuinely rebuilt owned application with an isolated,
-matching CPU TorchVision verification layer. This does not qualify GPU vision,
-MLX or complete models. Legacy raw-tokenizer compatibility is retained by
+matching CPU TorchVision verification layer. GPU vision and complete model
+execution require their own qualification. Legacy raw-tokenizer compatibility is retained by
 explicit user decision; it does not inherit protected-interface qualification.
 
 Qwen3.8 mixed-FP8 startup compares two-rank YaRN factors exactly, including differences below one
@@ -1455,7 +1455,7 @@ The compact arm's observed **sampled cgroup RAM peak** was approximately **45.21
 
 Separate completed controls include same-format sampling/drafting/grammar/logprob equality, a header-only EXL3 constructor comparison with a **17.17%** conditional reduction, and complete HTTP metadata operations where Linux reused connections improved while fresh-connection differences remained uncertain. They use distinct workloads/source identities and must not be added together as one speedup. The transport result is not model throughput. Exact conditions, intervals, startup costs and remaining gates are in [optimization validation](optimization-validation.md) and [RAM experts](recipes/ram-experts.md).
 
-Earlier native ARM64 **GB10/SM 121** trials are documented in the [deployment guide](../deploy/gb10/README.md). Upstream's historical 64 GB M5 Pro/MLX memory results are preserved in the [Qwen recipe](recipes/qwen3.8-27b.md#a-64-gb-m5-pro-on-0351); they are from TensorFold 0.3.5.1/MLX 0.31.2, not this fork's current qualification. Real two-GPU, new Apple runtime, every KV pairing, every head shape and general 524k-context quality remain separate coverage questions. Source checks, one-rank NCCL checks and cross-target compilation are not substitutes.
+Earlier native ARM64 **GB10/SM 121** trials appear in the [deployment guide](../deploy/gb10/README.md). The [Qwen recipe](recipes/qwen3.8-27b.md#a-64-gb-m5-pro-on-0351) retains the 64 GB M5 Pro memory results from TensorFold 0.3.5.1 with MLX 0.31.2. Two-GPU execution, full KV pairing and head-shape coverage, and general 524k-context quality require separate CUDA checks.
 
 #### Additional exercised checkpoints
 
@@ -3895,7 +3895,7 @@ Cross-cutting software checkpoints, newest first. V100-specific checkpoints are 
 
 **Earlier Python integration qualification (2026-10-11):** source `dfb4669d6b98f26de9ecfd75d3ccf7e90ec747bf` passed the full installed Linux CPU suite on both native ARM64 and AMD64: **7,320 passed, 177 skipped, no failures or errors per host**. Source `2edfaa515d85ca48a57365552f38a97a17123c3c` subsequently passed affected installed-package, CLI, Harness and actual GPU startup checks on both hosts; unchanged runtime/build/test bytes support scoped reuse of the earlier results. Native CUDA component and synthetic model checks passed on GB10 and RTX PRO 2000 Blackwell.
 
-All **256 ordered KV-format pairs passed on both GB10 and RTX PRO 2000 Blackwell**, with completed-run receipt and container-retirement checks. Isolated GDN candidates passed fresh native checks on GB10 and remain unselected pending full-model performance evidence. [Detailed qualification](optimization-validation.md#python-line-integration-2026-10-11) identifies the images, workloads and limits. Full pretrained-model and performance comparisons remain pending; no Apple Silicon host is available. Historical performance results retain their original scope. The historical 2026-10-12 GB10 deployment ran the qualified Python **0.6.6** image with its 1M-context/four-slot profile. [Deployment verification](../deploy/gb10/deployment-python-20261012.json) records actual startup, complete generation, tokenization, serial/MTP identity and concurrent-request checks. Source `9acb28c3` then replaced only the Harness launcher so `/v1/tokenize` reports template fingerprint, reasoning-effort and provenance metadata; its [receipt](../deploy/gb10/deployment-harness-bridge-20261012.json) records the live checks.
+All **256 ordered KV-format pairs passed on both GB10 and RTX PRO 2000 Blackwell**, with completed-run receipt and container-retirement checks. Isolated GDN candidates passed fresh native checks on GB10 and remain unselected pending full-model performance evidence. The [detailed qualification](optimization-validation.md#python-line-integration-2026-10-11) identifies the images, workloads and limits. That checkpoint left pretrained-model and performance comparisons open. The historical 2026-10-12 GB10 deployment ran the qualified Python **0.6.6** image with its 1M-context/four-slot profile. [Deployment verification](../deploy/gb10/deployment-python-20261012.json) records actual startup, complete generation, tokenization, serial/MTP identity and concurrent-request checks. Source `9acb28c3` then replaced only the Harness launcher so `/v1/tokenize` reports template fingerprint, reasoning-effort and provenance metadata; its [receipt](../deploy/gb10/deployment-harness-bridge-20261012.json) records the live checks.
 
 Native build-preparation IO passed **58 source/fault controls** on the Linux
 host with CPython 3.14.4 and pytest 9.0.2: 30 capture, 15 controller and 13 progress

@@ -55,7 +55,7 @@ def serving(app):
 
 def test_real_handlers_reset_principal_on_connection_reuse_and_never_expose_it(monkeypatch, capsys):
     from types import SimpleNamespace
-    app = SimpleNamespace(served="fixture", served_name="fixture", model_ids=["fixture"], max_batch_size=1)
+    app = SimpleNamespace(served="fixture", served_name="fixture", model_ids=["fixture"])
     app.auth = KeyStore(["fixture-key-a", "fixture-key-b"])
     app._request_limit = RequestLimit(4, per_principal=1)
     original, observed = cuda_http.models_reply, []

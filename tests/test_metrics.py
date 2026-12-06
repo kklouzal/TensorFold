@@ -48,7 +48,7 @@ def get(port: int, path: str) -> tuple[int, str, str]:
 
 
 def test_metrics_is_prometheus_and_health_stays_json():
-    app = SimpleNamespace(served="test", model_ids=["test"], max_batch_size=1)
+    app = SimpleNamespace(served="test", model_ids=["test"])
     httpd, thread = serve(app)
     try:
         status, content_type, body = get(httpd.server_port, "/metrics")

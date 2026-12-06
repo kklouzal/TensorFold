@@ -191,8 +191,8 @@ CUDA's four-bit lane epilogue adds each group's dot product and affine bias corr
 `acc = fma_rn(group_sum, bias, fma_rn(dot, scale, acc))` in FP32. Groups and split-K partials
 retain their specified order. The stored-layout Triton lane and row-parallel partial use the same explicit
 FMA chain as the packed native kernels. Implicit `acc + dot * scale + group_sum * bias` is insufficient:
-a compiler may round each product separately. This correction can change the older Triton/untiled results;
-it preserves the selected native CUDA order and promises no cross-backend Metal bit identity.
+a compiler may round each product separately. This correction preserves the selected native CUDA order
+and can change older Triton or untiled results.
 
 Prompt attention uses absolute 64-key partitions and the native online-softmax denominator recurrence
 `l = fma_rn(l, alpha, tile_sum)`. The Triton path explicitly follows that recurrence. Its Q/K/V/output

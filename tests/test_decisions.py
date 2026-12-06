@@ -90,7 +90,6 @@ def test_http_decisions_returns_the_scored_body():
     class App:
         served_name = "qwen"
         model_ids = ("qwen",)
-        max_batch_size = 1
 
         def decisions(self, body):
             if body.get("input") == "":
@@ -126,7 +125,6 @@ def test_handler_without_decisions_is_not_found():
     class App:
         served_name = "qwen"
         model_ids = ("qwen",)
-        max_batch_size = 1
 
     status, _ = post(App(), _choice(), path="/v1/decisions")
     assert status == 404

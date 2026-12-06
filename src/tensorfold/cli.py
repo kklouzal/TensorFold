@@ -337,14 +337,13 @@ def _note_untested(family: Any, model: str) -> None:
         )
 
 
-def _backend(choice: str, family: Any) -> str:
+def _check_backend(choice: str, family: Any) -> None:
     """Validate the requested serving backend for parsed and Python callers."""
 
     if choice not in ("auto", "cuda"):
         raise ValueError(f"Unsupported backend {choice!r}; use cuda")
     if not hasattr(family.package, "cuda_engine"):
         raise ValueError(f"{family.title} has no CUDA engine")
-    return "cuda"
 
 
 def _apply_prefill_rows(args: argparse.Namespace) -> None:
@@ -624,7 +623,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     family = families.detect(config_dir)
     if args.ple_on_ssd and not getattr(family.package, "CUDA_PLE_ON_SSD", False):
         raise ValueError(f"--ple-on-ssd: {family.title} has no n-gram (PLE) tables to read from SSD")
-    _backend(args.backend, family)
+    _check_backend(args.backend, family)
     if qualification is not None and getattr(family.package, "__name__", "") != "tensorfold.families.qwen4_exp":
         raise ValueError("private owned qualification requires Flash Next CUDA")
     _check_serve_options(args, family, config_dir)

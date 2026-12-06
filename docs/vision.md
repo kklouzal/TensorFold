@@ -11,10 +11,10 @@ CUDA images use their own frontends; see their [recipes](recipes/README.md).
 
 ## Start a server
 
-Install the optional image dependencies (from a checkout, `python -m pip install '.[vision]'`):
+Install the optional image dependencies in the Linux CUDA environment from the checkout you intend to serve:
 
 ```bash
-python -m pip install 'tensorfold[vision] @ git+https://github.com/kklouzal/TensorFold.git@python-0.6'
+python -m pip install '.[vision]'
 tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --vision
 ```
 
@@ -90,8 +90,9 @@ only.
 
 ## Limits and state
 
-Requests accept up to four JPEG, PNG or WebP images by default. `--vision-max-images N` sets a positive
-image-count limit when serving supported families with `--vision`:
+Dense Qwen accepts up to four JPEG, PNG or WebP images by default. The legacy Flash Next image/video
+frontend defaults to 50 images. `--vision-max-images N` sets a positive image-count limit for supported
+families served with `--vision`:
 
 ```bash
 tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --vision --vision-max-images 8
@@ -111,43 +112,37 @@ reach the limit. Once that history exceeds it, even a text-only follow-up is ref
 the images. Remove older image content from the submitted history, start a new conversation, or restart
 the server with a larger count limit. The server does not discard images automatically.
 
-A request's images share 4,096 visual tokens, so a higher count makes each image smaller: eight images get about
-512 tokens each. On CUDA Qwen checkpoints (Qwen3.5/3.8 dense and Flash Next), `--vision-image-tokens N` raises
-that shared budget, up to 65,536, while each image keeps at most 4,096, so one image is sized as before. Qwen
-checkpoints share the budget by one token level: an image smaller than an even share keeps its full
-size and leaves the rest to larger ones, equal images get equal sizes, and no image's size depends on the order of
-the others. Each image is sized as Transformers' processor sizes it, within the checkpoint's own pixel range (for
-Qwen3.8, 64 to 16,384 tokens) as capped above, so a small image is enlarged to the checkpoint's minimum while the
-budget allows. The tower
-encodes runs of whole images of at most 16,384 patches, the scratch one full-size image already needs; a request
-that fits one run is encoded in one call, as before. The byte and pixel limits still apply, and the longer prompt
-counts against the context window.
+Dense Qwen shares 4,096 visual tokens across the request's images by default. The legacy Flash Next frontend
+shares 16,384 by default. On these Qwen CUDA paths, `--vision-image-tokens N` selects a shared budget of up to
+65,536, and each image keeps at most 4,096. `detail: low` lowers an image's cap. Images smaller than an even
+share leave the rest to larger ones, and the same image gets the same budget regardless of its position in the
+request. The processor also applies the checkpoint's pixel range. The tower processes runs of up to 16,384
+patches, including the case where a full-size image occupies a whole run. Expanded tokens count toward prompt
+usage and the context window.
 
 ```bash
 tensorfold serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --parallel 2 --vision \
   --vision-max-images 50 --vision-image-tokens 16384
 ```
 
-Changing the count does not change the other limits: 10 MiB encoded per image and 20 MiB total, within a 32 MiB HTTP body.
-Decoded images are bounded to 8,192 pixels per dimension, 16 million pixels per image and 32 million total.
-EXIF orientation is applied and transparency is composited onto white; animated and multipage inputs are refused.
-Up to 16 requests decode and process images at once; more wait up to a minute, and past 128 waiting the server answers 503 so the client retries.
-The request log (`TENSORFOLD_REQUEST_LOG`) and failure captures (`TENSORFOLD_FAILURE_CAPTURE_DIR`, see the
-[API reference](api.md#context-and-errors)) record image and video parts as `<redacted>`.
-The model processor bounds the total expanded image tokens to 4,096, with a smaller budget for `detail: low`.
-That budget is shared across the images; a higher count can reduce the detail available for each image.
-Those expanded tokens count toward prompt usage and the context window before model execution.
-The available memory budget may impose a smaller practical image or context limit.
+Dense Qwen allows 10 MiB encoded per image and 20 MiB total. Legacy Flash Next allows 10 MiB per image and
+64 MiB total. Both cap decoded images at 8,192 pixels per dimension and 16 Mi pixels per image. Their aggregate
+pixel limits are 32 Mi and 128 Mi respectively. The CUDA chat request body cap is 96 MiB, including data URL
+encoding. Image decoding applies EXIF orientation, composites transparency onto white, and refuses animated or
+multipage inputs. Up to 16 requests prepare images at once. The server bounds the queue to 128 waiters and refuses
+saturated or timed-out requests with HTTP 503. Optional [failure captures](api.md#context-and-errors) redact media
+URLs and inline data.
 
-Image requests currently start with a fresh KV cache and do not write reusable prompt checkpoints.
-This prevents identical image-placeholder token IDs from reusing another image's state; ordinary text requests retain their prefix caching.
-Multi-turn image conversations work when the request includes the original image content parts, but image-prefix reuse and persisted image KV are not implemented.
-For Qwen, each image request carries its own multimodal rotary positions and continuation offset, including during concurrent lane rounds.
+Dense Qwen and legacy Flash Next prefill image requests from fresh state and keep text-only prefix reuse separate.
+Reinclude image content parts needed for each turn. Qwen image requests carry their own multimodal rotary positions
+and continuation offset. Media cache behavior for other profiles is described in their [model recipes](recipes/README.md),
+including exact-image prefix reuse in recorded [DeepSeek-V4.1 runs](recipes/deepseek-v41-v100.md#image-input---vision).
 
 ## Verification
 
 Compare image requests with `draft: true` and `draft: false` at identical sampling settings and seed, then compare concurrent requests with their solo results.
 Tests cover input validation, bounded fetching, expanded prompt accounting, cache isolation, memory admission, rotary metadata and distributed transport contracts.
-Hardware qualification is separate from these tests: each backend and chip needs real image understanding, drafted/serial equality, concurrency, chunked-prefill and memory checks before a release claim.
+Each CUDA media profile needs its own hardware checks for image understanding, drafted/serial equality, concurrency,
+chunked prefill, and memory before it qualifies for release.
 Checkpoint metadata must describe the decoder separately from MTP: the `mlp_layer_types` list must match `num_hidden_layers` for Transformers validation. Preserve the separate MTP configuration and weights.
 Image input stays experimental until the hardware matrix is complete, and makes no throughput claim.

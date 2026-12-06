@@ -95,9 +95,8 @@ class Client:
             if not isinstance(data, dict):
                 raise ValueError("health must be an object")
             ready = data.get("ok") is True or data.get("status") in {"ok", "healthy", "ready"}
-            warming = data.get("warming") is True
-            if health.status != 200 or not (ready or warming):
-                return Sample(now, phase="warming" if warming else "unhealthy", error=f"health HTTP {health.status}")
+            if health.status != 200 or not ready:
+                return Sample(now, phase="unhealthy", error=f"health HTTP {health.status}")
             warning = ""
             try:
                 metrics_response = self.get("/metrics")
@@ -160,27 +159,16 @@ class Sample:
     sources: dict[str, str] = field(default_factory=dict)
     running: float | None = None
     waiting: float | None = None
-    memory: float | None = None
-    cache: float | None = None
-    peak: float | None = None
     context: float | None = None
     kv_ratio: float | None = None
     acceptance: float | None = None
-    live: dict[str, float] = field(default_factory=dict)     # the server's own live line, when /health has it
     ttft_mean: float | None = None
     error: str = ""
     warning: str = ""
 
 
 def normalize(now: float, health: dict, values: dict[str, list[float]]) -> Sample:
-    sample = Sample(now, True, "warming" if health.get("warming") else "ready",
-                    clean(health.get("model", ""), 160))
-    live = health.get("live")
-    if isinstance(live, dict):
-        for key in ("connections", "waiting", "decode_tokens_per_second", "prefill_tokens_per_second"):
-            value = numeric(live.get(key))
-            if value is not None and value >= 0:
-                sample.live[key] = value
+    sample = Sample(now, online=True, phase="ready", model=clean(health.get("model", ""), 160))
     sample.running = metric(values, "tensorfold:requests_running", "tensorfold:num_requests_running",
                             "vllm:num_requests_running")
     if sample.running is None:
@@ -198,7 +186,7 @@ def normalize(now: float, health: dict, values: dict[str, list[float]]) -> Sampl
         if value is not None:
             sample.counters[key] = value
             sample.sources[key] = "completed requests"
-    # CUDA /health reports tokens while they are emitted, unlike its /metrics in 0.6.0.
+    # Unauthenticated /health includes output from requests that are still running.
     live_generation = numeric(health.get("completion_tokens_total"))
     if live_generation is not None:
         sample.counters["generation"] = live_generation
@@ -206,11 +194,6 @@ def normalize(now: float, health: dict, values: dict[str, list[float]]) -> Sampl
     if "prompt" not in sample.counters and numeric(health.get("prompt_tokens_total")) is not None:
         sample.counters["prompt"] = float(health["prompt_tokens_total"])
         sample.sources["prompt"] = "completed requests"
-    memory = health.get("memory")
-    if isinstance(memory, dict):
-        sample.memory = numeric(memory.get("active"))
-        sample.cache = numeric(memory.get("cache"))
-        sample.peak = numeric(memory.get("peak"))
     sample.context = numeric(health.get("context_length"))
     sample.kv_ratio = metric(values, "tensorfold:kv_cache_usage_ratio", "tensorfold:kv_cache_usage_perc",
                              "vllm:kv_cache_usage_perc", maximum=True)

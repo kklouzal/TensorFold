@@ -220,7 +220,7 @@ def test_family_cuda_preflight_rejects_unsupported_math():
 
     raw = {"hidden_act": "gelu", "rope_parameters": {"rope_type": "linear", "factor": 2}}
     with pytest.raises(ValueError, match="hidden_act"):
-        check_metadata(raw, "cuda")
+        check_metadata(raw)
 
 
 def test_early_interval_validation_does_not_expand_an_untrusted_scalar_count():

@@ -91,7 +91,7 @@ def test_an_engine_without_penalties_refuses_active_ones_only(tmp_path):
 
 def test_defaults_an_engine_cannot_apply_are_named_not_applied(tmp_path, capsys):
     """A flag or generation_config.json default on an engine without a penalty path (another CUDA family, two-rank
-    Qwen) is named at startup and not applied, as on the Metal backend: requests that send no penalties are served,
+    Qwen) is named at startup and not applied. Requests that send no penalties are served,
     requests asking for one still get 400; an engine that applies them keeps the default."""
     pytest.importorskip("tokenizers")
     from tokenizers import Tokenizer, models, pre_tokenizers

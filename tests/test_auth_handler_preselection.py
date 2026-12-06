@@ -26,7 +26,7 @@ def test_absent_and_disabled_stores_return_the_same_base_type_without_attribute_
 @pytest.mark.parametrize('configured', [False, True], ids=['absent', 'disabled'])
 def test_cuda_executes_base_requests_without_auth_state_or_key_lock(configured, monkeypatch):
     store = KeyStore() if configured else None
-    app = SimpleNamespace(served='controlled', served_name='controlled', model_ids=['controlled'], max_batch_size=1)
+    app = SimpleNamespace(served='controlled', served_name='controlled', model_ids=['controlled'])
     if configured:
         app.auth = store
         def forbidden_labels():

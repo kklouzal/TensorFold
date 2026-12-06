@@ -10,15 +10,11 @@ import numpy as np
 class PrefillPlan:
     """The token patterns for system-block and assistant prefix resume points."""
 
-    def __init__(self, step: int = 2048, openers: Sequence[int] = (), min_chunk: int = 256,
-                 assistant: Sequence[int] = ()) -> None:
-        self.step = int(step)
+    def __init__(self, openers: Sequence[int] = (), assistant: Sequence[int] = ()) -> None:
         self.openers = tuple(sorted({int(t) for t in openers}))          # any message's first token
         self.assistant = tuple(int(t) for t in assistant)                # the tokens that open an assistant message
-        self.min_chunk = int(min_chunk)
-        if self.step < 1 or self.min_chunk < max(1, len(self.assistant)) or (
-                (self.openers or self.assistant) and self.min_chunk > self.step):
-            raise ValueError("step >= 1 and len(assistant) <= min_chunk <= step required")
+        if len(self.assistant) > 2048:
+            raise ValueError("assistant resume marker must contain at most 2048 tokens")
 
     def points(self, ids: Any) -> list[int]:
         """Resume points: assistant message starts, and the second message's (where sessions share a system block)."""

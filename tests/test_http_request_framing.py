@@ -41,7 +41,6 @@ def exchange(factory, first, *, decisions=True):
     class App:
         served_name = 'framing-fixture'
         model_ids = ['framing-fixture']
-        max_batch_size = 1
         exact_mode = {'mode': 'exact'}
         thinking_budget = 0
         default_thinking = False
@@ -208,7 +207,6 @@ class Framing(unittest.TestCase):
         class App:
             served_name = 'socket-fixture'
             model_ids = [served_name]
-            max_batch_size = 1
 
             def decisions(self, body):
                 return {'preserved': body}

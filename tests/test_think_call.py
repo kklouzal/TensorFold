@@ -41,19 +41,9 @@ def test_gemma_calls_inside_its_open_thought_channel():
     assert split_thinking(reply, finished=True, markers=CHANNEL_MARKERS) == ("List files.\n", call)
 
 
-# -- the Mac server: scripted tokens through ChatApp and the HTTP handler --------------------------------------------
-
-PIECES = ["<p>", "<q>", "<a>", "<|im_end|>", REASONING, "<tool_call>", "\n<function=terminal>\n",
-          "<parameter=command>\n", "ls\n</parameter>\n", "</function>\n", "</tool_call>"]
-EOS = 3
-SCRIPT = [4, 5, 6, 7, 8, 9, 10, EOS]
-
-
 def events(text: str) -> list[dict[str, Any]]:
     return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
 
-
-# -- the CUDA server: an engine that writes the same reply ------------------------------------------------------------
 
 # the call as written, and missing only its final closer (the end parser closes it): either way the reasoning ends
 # where the call starts, and its markup is never reasoning_content
@@ -118,12 +108,3 @@ def test_the_cuda_server_returns_the_call(tmp_path, call):
             assert choice["finish_reason"] == "tool_calls" and choice["message"]["reasoning_content"] == REASONING
             assert choice["message"]["tool_calls"][0]["function"]["name"] == "terminal" and "<tool_call>" not in body
     assert server.split_thinking is split_thinking
-
-
-def test_a_stream_ends_with_what_the_final_reply_adds():
-    from tensorfold.server.stopping import StopPolicy
-
-    sent = []
-    policy = StopPolicy({}, None, threading.Lock(), frozenset())
-    policy.flush(sent.append, "Done <too", "thinking </thi", "Done ", "thinking ", tools=False)
-    assert sent == [{"reasoning_content": "</thi"}, "<too"]

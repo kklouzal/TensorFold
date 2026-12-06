@@ -29,8 +29,8 @@ def qwen_family():
 @pytest.mark.parametrize("group", [32, 64, 128])
 def test_qwen_affine_metadata_accepts_all_declared_combinations(bits, group):
     value = configuration(bits, group)
-    qwen3_5.check_quantization(value, "cuda")
-    families.require_readable(qwen_family(), value, "cuda")
+    qwen3_5.check_quantization(value)
+    families.require_readable(qwen_family(), value)
 
 
 def test_family_metadata_prioritizes_modern_quantization_and_skips_empty_overrides():
@@ -47,13 +47,13 @@ def test_family_metadata_prioritizes_modern_quantization_and_skips_empty_overrid
                                   configuration(mode="mxfp8"), configuration(quant_method="gptq")])
 def test_qwen_family_refuses_unsupported_global_formats(value):
     with pytest.raises(ValueError):
-        families.require_readable(qwen_family(), value, "cuda")
+        families.require_readable(qwen_family(), value)
 
 
 def test_qwen_family_validates_per_module_overrides():
     value = configuration(**{"model.layers.0.self_attn.q_proj": {"bits": 7}})
     with pytest.raises(ValueError, match="bits"):
-        families.require_readable(qwen_family(), value, "cuda")
+        families.require_readable(qwen_family(), value)
 
 
 @pytest.mark.parametrize("package,group", [(nemotron_h, 64), (qwen4_exp, 32)])
@@ -61,7 +61,7 @@ def test_qwen_family_validates_per_module_overrides():
 def test_moe_families_still_refuse_other_bit_widths_on_cuda(package, group, bits):
     family = families.Family(package.MODEL_TYPES[0], package.TITLE, package.__name__)
     with pytest.raises(ValueError, match="4-bit"):
-        families.require_readable(family, configuration(bits, group), "cuda")
+        families.require_readable(family, configuration(bits, group))
 
 
 @pytest.mark.parametrize("bits", [2, 3, 5, 6, 8])

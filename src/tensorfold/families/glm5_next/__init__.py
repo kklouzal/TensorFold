@@ -10,7 +10,7 @@ TITLE = "GLM-5.3-Flash"
 # Affine weights in groups of 64 with MTP, or EXL3 routed experts with BF16 elsewhere.
 MODELS = ("TensorFold/GLM-5.3-Flash-MLX-4bit-MTP", "Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw")
 DRAFTER = "incoai/GLM-5.3-Flash-DFlash2"
-QUANT_METHODS = {"cuda": ("mlx", "exl3")}
+QUANT_METHODS = ("mlx", "exl3")
 CUDA_TP4 = True                    # --tp 4: the CUDA engine splits over four ranks
 # the EXL3 variant the CUDA kernels read (4-bit trellis, the "mcg" codebook, routed experts only)
 EXL3_VARIANT = {"bits": 4, "codebook": "mcg", "scope": "glm53_routed_experts_only"}

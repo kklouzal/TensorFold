@@ -113,22 +113,19 @@ def describe_quantization(config: dict[str, Any]) -> str:
     return f"{method}" + (f" {algo}" if algo else "") + (f" ({bits}-bit)" if bits else "")
 
 
-def readable_quants(family: Family, backend: str = "cuda") -> tuple[str | None, ...]:
+def readable_quants(family: Family) -> tuple[str | None, ...]:
     """Return the family's supported CUDA checkpoint formats."""
 
-    if backend != "cuda":
-        raise ValueError(f"unsupported serving backend {backend!r}; use CUDA")
-    declared = getattr(family.package, "QUANT_METHODS", {}) or {}
-    return tuple(declared.get("cuda", (MLX_QUANT,)))
+    return getattr(family.package, "QUANT_METHODS", (MLX_QUANT,))
 
 
-def require_readable(family: Family, config: dict[str, Any], backend: str = "cuda") -> None:
+def require_readable(family: Family, config: dict[str, Any]) -> None:
     """Reject unsupported storage formats or MLX quantization dimensions before downloading weights."""
 
     method = quant_method(config)
     where = "NVIDIA GPUs (CUDA)"
     tested = ", ".join(getattr(family.package, "MODELS", ())) or "none listed"
-    accepted = readable_quants(family, backend)
+    accepted = readable_quants(family)
     if method not in accepted:
         names = {None: "unquantized weights", MLX_QUANT: "MLX-quantized weights"}
         reads = " or ".join(names.get(m, str(m)) for m in accepted)
@@ -147,10 +144,10 @@ def require_readable(family: Family, config: dict[str, Any], backend: str = "cud
         exl3_format.require_config(config, where=where, tested=tested, help=OWN_MODEL_HELP)
     metadata_check = getattr(family.package, "check_metadata", None)
     if metadata_check is not None:
-        metadata_check(config, backend)
+        metadata_check(config)
     check = getattr(family.package, "check_quantization", None)
     if method == MLX_QUANT and check is not None:
-        check(config, backend)                   # the family reads its own affine widths, groups and mixed layers
+        check(config)                   # the family reads its own affine widths, groups and mixed layers
         return
     expected = getattr(family.package, "CUDA_QUANTIZATION", None)
     if expected is not None and method == MLX_QUANT and quantization(config) != tuple(expected):

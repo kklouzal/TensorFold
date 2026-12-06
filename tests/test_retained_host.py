@@ -13,13 +13,12 @@ torch = pytest.importorskip("torch")
 from tokenizers import Tokenizer, models
 
 from tensorfold.cuda.output_mailbox import OutputMailbox
+from tensorfold.cuda.reply_text import StopStrings, StreamDecoder
 from tensorfold.cuda.scheduler import DeliveryOwner
 from tensorfold.cuda.streams import Stream
 from tensorfold.engine.grammar import Constraint
 from tensorfold.server.cancellation import RequestCancelled
 from tensorfold.server.request_limits import RequestLimit
-from tensorfold.server.stopping import StopPolicy
-from tensorfold.server.text import IncrementalText
 from tensorfold.families.qwen4_exp.cuda.retained_host import RetainedHost, RetentionIntent
 from tensorfold.families.qwen4_exp.cuda.retained_catalog import LogicalReference, RetentionMismatch
 from test_retained_catalog import owner
@@ -32,12 +31,11 @@ def test_actual_cpu_delivery_and_matcher_owner_survive_ram_without_reemit(materi
     catalog, future, _wake = owner(materialized)
     limit, box, cancelled = RequestLimit(1), OutputMailbox(8), threading.Event()
     tok = Tokenizer(models.WordLevel({"[UNK]": 0, "hello": 1, "STOP": 2, "world": 3}, unk_token="[UNK]"))
-    lock = threading.RLock()
-    text, stops = IncrementalText(tok, lock), StopPolicy({"stop": "STOP"}, tok, lock, frozenset())
+    text, stops = StreamDecoder(tok), StopStrings(("STOP",), tok)
     observed = []
     def emit(values):
-        observed.append(stops.visible(text.extend(values), partial=True))
-        return stops(text.tokens)
+        observed.append(stops.visible(text.add(values), partial=True))
+        return stops.hit(text.ids)
     native = object()  # Library-owned opaque state; never copied/reset/inspected by the adapter.
     constraint = Constraint(NS(GrammarMatcher=lambda _compiled: native), object(), 4)
     constraint._shifts[torch.device("cpu")] = torch.arange(8, dtype=torch.uint8)
@@ -89,9 +87,7 @@ def test_actual_cpu_delivery_and_matcher_owner_survive_ram_without_reemit(materi
                 kind, values = box.get_nowait()
                 assert kind == "tokens"
                 emit(values)
-            reference_text = IncrementalText(tok, lock)
-            expected = [stops.visible(reference_text.extend([token]), partial=True) for token in (1, 3, 2)]
-            assert observed == expected and stops(text.tokens)
+            assert observed == ["hello", "hello world", "hello world "] and stops.hit(text.ids)
             assert box.record()["published_token_ids"] == box.record()["consumer_dequeued_token_ids"] == 3
             assert stream.out == [1] and stream.committed_output_tokens == 1  # No synthetic generation/RNG bookkeeping.
             limit.release(box)

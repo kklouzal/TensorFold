@@ -11,7 +11,7 @@ MODEL_TYPES = ("qwen3_5",)
 TITLE = "Qwen3.8 dense"
 MODELS = ("TensorFold/Qwen3.8-27B-MLX-4bit", "turboderp/Qwen3.8-27B-exl3", "nvidia/Qwen3.8-27B-NVFP4")
 DRAFTER = "z-lab/Qwen3.8-27B-DFlash2"
-QUANT_METHODS = {"cuda": ("mlx", "exl3", "modelopt", "compressed-tensors")}   # MLX affine, EXL3, NVFP4 / FP8
+QUANT_METHODS = ("mlx", "exl3", "modelopt", "compressed-tensors")   # MLX affine, EXL3, NVFP4 / FP8
 EXL3_VARIANT = "any"                           # every EXL3 codebook and width (tensorfold.families.EXL3_VARIANT_ANY)
 def _language_specs(config: dict[str, Any]):
     from tensorfold.quantization import _affine_resolver, quantization_block, resolve_affine
@@ -28,7 +28,7 @@ def _language_specs(config: dict[str, Any]):
     return specs
 
 
-def check_quantization(config: dict[str, Any], backend: str) -> None:
+def check_quantization(config: dict[str, Any]) -> None:
     from tensorfold.quantization import resolve_affine
 
     if resolve_affine(config) is None:

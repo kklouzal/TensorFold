@@ -18,7 +18,7 @@ TITLE = "Qwen3.8 Flash Next"
 MODELS = ("TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP", "turboderp/Qwen3.8-Flash-Next-exl3",
           "local-inference-lab/Qwen3.8-Flash-Next-NVFP4", "RadixArk/Qwen3.8-Flash-Next-NVFP4")
 NVFP4_MODELS = MODELS[2:]
-QUANT_METHODS = {"cuda": ("mlx", "exl3", "modelopt", "gguf")}  # each format retains its own byte reader/provider
+QUANT_METHODS = ("mlx", "exl3", "modelopt", "gguf")  # each format retains its own byte reader/provider
 EXL3_VARIANT = "any"                           # every EXL3 codebook and width (tensorfold.families.EXL3_VARIANT_ANY)
 
 
@@ -43,7 +43,7 @@ def has_mtp(model_dir: Path) -> bool:
     return any(".mtp." in name or name.startswith("mtp.") for name in json.loads(index.read_text())["weight_map"])
 
 
-def check_quantization(config: dict[str, Any], backend: str) -> None:
+def check_quantization(config: dict[str, Any]) -> None:
     """Require the CUDA reader's supported MLX affine projection format."""
 
     from tensorfold.quantization import checkpoint_specs
@@ -107,7 +107,7 @@ def check(model_dir: Path) -> None:
         if (Path(model_dir) / "model.safetensors.index.json").is_file() and not has_mtp(model_dir):
             print("[tensorfold] this NVFP4 checkpoint has no MTP head: decoding without MTP drafts", flush=True)
         return
-    check_quantization(config, "cuda")
+    check_quantization(config)
     # Config-only preflight cannot establish whether the MTP head is missing; wait for weights or their index.
     if ((Path(model_dir) / "model.safetensors.index.json").is_file()
             or any(Path(model_dir).glob("model*.safetensors"))) and not has_mtp(model_dir):

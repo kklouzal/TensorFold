@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from tools import v100_onecat_campaign as campaign
 
@@ -185,6 +186,36 @@ class SourceCaptureTests(unittest.TestCase):
         (self.repo / "link").symlink_to("secret")
         with self.assertRaisesRegex(ValueError, "absent from the captured inventory"):
             campaign.freeze(self.repo, self.root / "capture")
+
+
+class ApplicationWheelTests(unittest.TestCase):
+    def test_application_wheel_refuses_a_retired_module(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            python = source / "src/tensorfold/__init__.py"
+            native = python.parent / "_fd_owner.c"
+            python.parent.mkdir(parents=True)
+            python.write_text('"""Current application source."""\n')
+            native.write_text("/* Native source fixture. */\n")
+            (source / "pyproject.toml").write_text("[tool.setuptools.package-data]\n")
+            notices = ("THIRD_PARTY_NOTICES.md", "LICENSES/GGML-MIT.txt")
+            (source / "LICENSES").mkdir()
+            for name in notices:
+                (source / name).write_text("Attribution fixture.\n")
+
+            wheel = source / "tensorfold-0.6.6-cp315-abi3-linux_x86_64.whl"
+            with ZipFile(wheel, "w") as archive:
+                archive.write(python, "tensorfold/__init__.py")
+                archive.writestr(campaign._STABLE_FD_OWNER, b"native artifact fixture")
+                for name in notices:
+                    archive.write(source / name, f"tensorfold-0.6.6.dist-info/licenses/{name}")
+            receipt = campaign.validate_wheel(wheel, source)
+            self.assertEqual(set(receipt["members"]), {"tensorfold/__init__.py", campaign._STABLE_FD_OWNER})
+
+            with ZipFile(wheel, "a") as archive:
+                archive.writestr("tensorfold/control/launchd.py", '"""Retired entry point."""\n')
+            with self.assertRaisesRegex(ValueError, "differs from canonical source: tensorfold/control/launchd.py"):
+                campaign.validate_wheel(wheel, source)
 
 
 class RetirementTests(unittest.TestCase):

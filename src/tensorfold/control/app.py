@@ -67,8 +67,7 @@ class ControlApp:
             return
         node.sample = sample
         node.rates = rates.update(sample)
-        live = sample.live.get("decode_tokens_per_second") if sample.online else None
-        node.series = (node.series + [live if live is not None else node.rates.get("generation")])[-120:]
+        node.series = (node.series + [node.rates.get("generation")])[-120:]
 
     async def _poll(self) -> None:
         while True:

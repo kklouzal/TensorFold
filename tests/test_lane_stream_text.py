@@ -1,4 +1,4 @@
-"""What the lane server streams while a reply is written: reasoning apart from the answer, tool-call
+"""What the server streams while a reply is written: reasoning apart from the answer, tool-call
 markup out of the visible text, and nothing ever taken back."""
 
 from tensorfold.server.text import hide_tool_calls, split_thinking
@@ -43,7 +43,7 @@ def test_text_without_calls_is_unchanged():
 
 
 def test_gemma_thought_channel_streams_as_reasoning():
-    from tensorfold.server.text import CHANNEL_MARKERS, think_markers
+    from tensorfold.server.text import CHANNEL_MARKERS
 
     reply = "<|channel>thought\nSky: Rayleigh scattering.\n<channel|>The sky is blue because air scatters blue light."
     sent = ""
@@ -54,18 +54,6 @@ def test_gemma_thought_channel_streams_as_reasoning():
     assert split_thinking(reply, finished=True, markers=CHANNEL_MARKERS) == (
         "Sky: Rayleigh scattering.\n", "The sky is blue because air scatters blue light.")
     assert split_thinking("Blue.", finished=True, markers=CHANNEL_MARKERS) == ("", "Blue.")
-
-    class Tokens:
-        unk_token_id = 3
-
-        def __init__(self, vocab):
-            self.vocab = vocab
-
-        def convert_tokens_to_ids(self, token):
-            return self.vocab.get(token, 3)
-
-    assert think_markers(Tokens({"<channel|>": 101})) == CHANNEL_MARKERS
-    assert think_markers(Tokens({"</think>": 7})) == ("", "</think>")
 
 
 def test_gemma_tool_calls_are_parsed_and_kept_out_of_the_streamed_text():

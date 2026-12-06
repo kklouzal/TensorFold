@@ -262,7 +262,6 @@ class HTTPServiceLimits(unittest.TestCase):
         from tensorfold.server.request_limits import RequestLimit
         app = _App(limit=3)
         app._request_limit = RequestLimit(3)
-        app.max_batch_size = 4
         with app._request_limit.request():
             handler = self.handler(app)
             with self.subTest(handler=handler.__module__), _running(handler, limit=2) as (server, failures):

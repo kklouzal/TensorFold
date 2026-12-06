@@ -16,7 +16,8 @@ def _family(**members):
 @pytest.mark.parametrize("choice", ["auto", "cuda"])
 def test_serve_uses_the_cuda_backend(choice):
     args = cli.build_parser().parse_args(["serve", "owner/model", "--backend", choice])
-    assert cli._backend(args.backend, _family(cuda_engine=lambda *a, **k: None)) == "cuda"
+    assert args.backend == choice
+    cli._check_backend(args.backend, _family(cuda_engine=lambda *a, **k: None))
 
 
 def test_serve_refuses_removed_backends_and_requires_a_cuda_engine():
@@ -24,7 +25,7 @@ def test_serve_refuses_removed_backends_and_requires_a_cuda_engine():
         cli.build_parser().parse_args(["serve", "owner/model", "--backend", "mlx"])
     assert stopped.value.code == 2
     with pytest.raises(ValueError, match="no CUDA engine"):
-        cli._backend("cuda", _family())
+        cli._check_backend("cuda", _family())
 
 
 def test_two_gpus_need_a_master_before_anything_loads(tmp_path):
@@ -409,7 +410,6 @@ def test_27b_checkpoint_slots_are_refused_before_any_download_where_they_would_n
 
     found = SimpleNamespace(title=qwen3_5.TITLE, package=qwen3_5, model_type="qwen3_5")
     monkeypatch.setattr(families, "detect", lambda path: found)
-    monkeypatch.setattr(cli, "_backend", lambda choice, fam: "cuda")
     monkeypatch.setattr(hub, "resolve", lambda *a, **k: pytest.fail("weights were fetched before the refusal"))
     monkeypatch.setattr(families, "require_readable",
                         lambda *a: pytest.fail("the checkpoint was read before the refusal"))

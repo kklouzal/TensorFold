@@ -15,7 +15,7 @@ DS41_CUDA_DSPARK_DEPTH = 5   # the deepest vector of the stream-count schedule (
 ROTOR_KV_DTYPE = "rotorquant-iso64-norm4-h64"
 NATIVE_KV_DTYPE = "fp8-window+fp4-compressed"
 CUDA_KV_DTYPES = (NATIVE_KV_DTYPE, "bf16", ROTOR_KV_DTYPE)
-QUANT_METHODS = {"cuda": ("gguf",)}
+QUANT_METHODS = ("gguf",)
 
 
 def check(model_dir: str | Path) -> None:
