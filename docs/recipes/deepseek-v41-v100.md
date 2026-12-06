@@ -524,7 +524,7 @@ Serving, 8x V100 ETP4, `2e94d16c` against `d20f2248`, A B B A:
   (0.999-1.005) and prefill 1.003 (0.999-1.006), with no regressions.
 * ETP2 and ETP1 still use the transcode path.
 
-## DSpark attention banks kept FP16 (2026-12-05, serving A/B pending)
+## DSpark attention banks kept FP16 (2026-12-05)
 
 At TP8 each draft stage's requestwise attention ran FP32 cuBLAS SGEMMs over FP32 copies of `wq_a`, `wq_b`, `wo_a`
 and `wo_b` (widened from the exact FP16 banks at load), and widened `wkv` on every call. Every row operand of these
@@ -596,7 +596,16 @@ the real-operand ratios above, where it rejects both rejected accumulations; on 
 measured 0.52x, and the rejected accumulations were not run on them. The DSpark reference oracle now accumulates
 its projections in FP64 (see that test's docstring); against it the k16 head's largest same-input stage update is
 6.8e-3 (bound 1e-2). The affected CUDA tests passed on the V100 (39 passed: dense_small, glue, reference,
-speculation). Draft proposals change bits; target output does not. The serving acceptance-rate A/B is pending.
+speculation). Draft proposals change bits; target output does not.
+
+Serving, 8x V100 ETP4, `c29e9d06` against `2e94d16c`, A B B A:
+
+* KV pool 115,329 -> 118,182 pages (+2.5%).
+* Greedy single-session agent replays produced identical tokens, and acceptance was unchanged: 1,192/2,540 vs
+  1,191/2,545 drafted at 175K, and 1,149/2,180 vs 1,148/2,185 at 40K (one more round in about 500). Rounds were
+  1.5% faster (23.78 -> 23.40 ms at 175K, 23.64 -> 23.29 ms at 40K).
+* 12-cell 8K matrix: aggregate decode 1.006 (1.003-1.008), an established gain with no cell regressions; prefill
+  1.000.
 
 ## FastRUA fixed-depth screening
 

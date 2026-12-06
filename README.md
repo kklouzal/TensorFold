@@ -157,6 +157,9 @@ single-V100 layer microbenchmark summed over the 40 layers, rank-0 routed-expert
 1,024 and 15% at 2,048, and 1.8% at 8,192; the expert workspace shrinks from 540 to 360 MiB per GPU at ETP4. Serving
 (ETP4, A B B A): KV pool **+3.1%** (111,860 -> 115,329 pages), agent-turn time to first token 8-10% lower, 8K matrix
 neutral, outputs identical. [Prefill experts without transcode](docs/recipes/deepseek-v41-v100.md#prefill-experts-without-a-per-call-transcode-2026-12-05)
+DSpark draft attention banks now stay FP16 and run on a tensor-core GEMM with FP32 chunk sums, which is more
+accurate than the former FP32 sgemm against FP64. This frees about 119 MiB per GPU: KV pool **+2.5%**, aggregate
+decode **+0.6%**, identical greedy outputs and unchanged acceptance. [DSpark FP16 banks](docs/recipes/deepseek-v41-v100.md#dspark-attention-banks-kept-fp16-2026-12-05)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
