@@ -28,12 +28,18 @@ TensorFold changes to the vendored files ("modified" rows below):
 - IQ1_M exact GEMM staging copies the unchanged codebook in 16-byte vectors. The source and dynamic shared
   base are aligned to 16 bytes (`lattice_codebooks.h`, `gemm_universal.h`). The first operand barrier publishes
   the staged table (`lattice_transform.h`, `mainloop_sm70.h`).
+- GGUF-byte prefill GEMMs (2026-12-05): ds41kern_variants.cuh adds the row (gate|up) and fragment (down)
+  instantiations over the TensorFold-owned operand iterators in gguf_rows.cuh (new file, not vendored), and
+  ds41kern_t16.cu / ds41kern_t17.cu / ds41kern_t29.cu define them; ds41kern_op.cu adds the lattice_gemm_rows /
+  lattice_gemm_fragments launch ops and their variant-name entry points; gguf_prefill_transcode_sm70.cu adds the
+  bank-only FP16 overflow checks (check_rows / check_fragments); mainloop_sm70.h's Store hands the stats tile to a
+  weight iterator that writes it (a two-argument Store), otherwise unchanged.
 
 Files (vendored path <- origin, upstream sha256):
 ds41kern_op.cu  <-  friend overlay patch 340 kern340/src/ds41kern_op.cu  sha256 067542e57919f0495ae314720d6ad8e3be5fce7bd53f5fb7f67bccf20d551d2f  modified (see above)
-ds41kern_t16.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t16.cu  sha256 71b72e0771e8ee4722297b22ae6427920da28d8f505d227c62763c3015dbb653  identical
-ds41kern_t17.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t17.cu  sha256 5e4591981d96ae2b9cfd8ee72b4bb415d3a6851a5be183920ebce505d96d1e42  identical
-ds41kern_t29.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t29.cu  sha256 f895fb98ddbee95247ef3a15af37afc0f1ff569de2524bf3f094643370b57df0  identical
+ds41kern_t16.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t16.cu  sha256 71b72e0771e8ee4722297b22ae6427920da28d8f505d227c62763c3015dbb653  modified (see above)
+ds41kern_t17.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t17.cu  sha256 5e4591981d96ae2b9cfd8ee72b4bb415d3a6851a5be183920ebce505d96d1e42  modified (see above)
+ds41kern_t29.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t29.cu  sha256 f895fb98ddbee95247ef3a15af37afc0f1ff569de2524bf3f094643370b57df0  modified (see above)
 ds41kern_variants.cuh  <-  friend overlay patch 340 kern340/src/ds41kern_variants.cuh  sha256 e0368846d36a1f7d42dd485196d45d0db1fe28b7174672406ba17abe132dab6b  modified (see above)
 gguf_prefill_transcode.cuh  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/ops/gguf_prefill_transcode.cuh  sha256 aea18320050d1f31774f7d544bb62bcb96357c4eff7fb6db30ae2d51d28a4360  modified (see above)
 gguf_prefill_transcode_sm70.cu  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/ops/gguf_prefill_transcode_sm70.cu  sha256 0ef1f0788715d5585c4103584fb77a947e7669569a93d05c321374f3ea3e04ed  modified (see above)

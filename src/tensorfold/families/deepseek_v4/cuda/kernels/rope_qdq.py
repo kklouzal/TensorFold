@@ -145,10 +145,12 @@ def rope_qdq(x, positions, table, *, inverse=False, fp4=False, group=128, e4m3_s
 
 
 def decode_window_rope(x, positions, table, weight, eps):
-    """Fused short RMS and forward RoPE for the H64 writer's FP16 decode input.
+    """Fused short RMS and forward RoPE for the H64 writer's FP16 window input
+    of any frame of at most 64 rows (decode, verify, short prompt chunks).
 
-    The graph stages nonnegative positions, including position zero for dead
-    rows. The caller's existing writer validity mask owns publication.
+    ``rms_norm``'s 1..64-row kernel bits. Positions are nonnegative (graphs
+    stage position zero for dead rows). The caller's existing writer validity
+    mask owns publication.
     """
     if (x.ndim != 2 or x.shape[1] != 512 or not 1 <= x.shape[0] <= 64 or x.dtype != torch.float16
             or not on_triton_device(x) or not x.is_contiguous()
