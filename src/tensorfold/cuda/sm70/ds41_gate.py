@@ -125,7 +125,7 @@ def fp16_shift(weight):
 # 185 W, BF16 [384, 5120], A B B A means, us, sgemm / tensor_rows): 256 rows 138 / 170, 384 249 / 178, 1024 404 / 214,
 # 8192 3275 / 1283 (257..383 unmeasured). The compressor takes it above ROWS_MAX (Target._fp32_linear): 384 rows
 # 450 / 210 (both weights).
-GATE_TENSOR_ROWS = 1 << 30  # ISOLATION: router tensor rows off
+GATE_TENSOR_ROWS = 384
 
 
 def tensor_admit(x, weights, shifts):
