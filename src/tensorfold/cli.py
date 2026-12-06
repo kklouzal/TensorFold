@@ -489,6 +489,10 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
     chosen = getattr(args, "precision", None)
     precision.set_mode(chosen or precision.CHECKPOINT)
     engine = family.package.cuda_engine(model_dir, **options)
+    # Serving runs the scheduler/decode loop beside HTTP threads that render and tokenize prompts in Python. With
+    # the default 5 ms GIL switch interval a decode-like loop ran +59% slower (mean) while another thread rendered a
+    # prompt; at 0.5 ms the penalty was +12% (CPU measurement). Set after loading, for every serving rank.
+    sys.setswitchinterval(5e-4)
     if getattr(args, "family_manifest", None) is not None:
         args._prepared_family_plan = None
         options.pop("_prepared_family_plan", None)

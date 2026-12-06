@@ -132,6 +132,7 @@ class Ownership(unittest.TestCase):
                 tempfile.TemporaryDirectory() as tmp,
                 patch.dict(sys.modules, {server.__name__: server}),
                 patch.object(cli.stacks, "arm"),
+                patch.object(cli.sys, "setswitchinterval") as switch,
                 redirect_stdout(io.StringIO()),
             ):
                 if phase == "success":
@@ -141,6 +142,7 @@ class Ownership(unittest.TestCase):
                         cli._serve_cuda(args, family, Path(tmp), 2048)
             self.assertEqual(order[-1], "close")
             self.assertEqual(order.count("close"), 1)
+            switch.assert_called_once_with(5e-4)  # every serving rank, after loading
 
 class Numbers(unittest.TestCase):
     def test_valid_values_and_existing_greedy_temperature_preserved(self):
