@@ -228,12 +228,12 @@ def test_v41_sampling_defaults_apply_to_plain_tools_and_raw_requests(model_dir):
     body = {"messages": [{"role": "user", "content": "Paris weather?"}], "seed": 7}
     for fields in ({}, {"tools": []}, {"tools": TOOLS}, {"tools": TOOLS, "tool_choice": "none"},
                    {"tools": TOOLS, "temperature": None, "top_p": None}):
-        prepared = app.prepare_for_count({**body, **fields}, True)
+        prepared = app.prepare({**body, **fields}, True)       # generation: a count carries no sampling
         try:
             assert prepared.sampling == Sampling(7, 1.0, 0, 1.0)
         finally:
             prepared.close()
-    prepared = app.prepare_for_count({"prompt": "Paris weather?", "seed": 7}, False)
+    prepared = app.prepare({"prompt": "Paris weather?", "seed": 7}, False)
     try:
         assert prepared.sampling == Sampling(7, 1.0, 0, 1.0)
     finally:
@@ -252,7 +252,7 @@ def test_v41_sampling_preserves_checkpoint_launch_and_request_priority(model_dir
         return app_for(model_dir, sampling=_sampling_defaults(args, model_dir))
 
     def sampling(app, **overrides):
-        prepared = app.prepare_for_count({**body, **overrides}, True)
+        prepared = app.prepare({**body, **overrides}, True)
         try:
             return prepared.sampling
         finally:
