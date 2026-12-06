@@ -448,10 +448,6 @@ def main(argv: list[str] | None = None) -> int:
     if not arguments or arguments[0] != "serve":
         print("usage: tensorfold_harness.py serve MODEL [TensorFold CUDA flags]", file=sys.stderr)
         return 2
-    args = cli.build_parser().parse_args(arguments)
-    if args.backend == "mlx" or (args.backend == "auto" and sys.platform == "darwin"):
-        print("Harness tokenizer launcher supports TensorFold CUDA only", file=sys.stderr)
-        return 2
     from tensorfold.cleanup import raise_failures
 
     # CLI imports the server's reexport; bind both supported surfaces even if

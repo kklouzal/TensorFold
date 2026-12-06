@@ -1,4 +1,4 @@
-"""Both servers' per-request handler bookkeeping: every reply's ``x-request-id``, the clock a request's timings start
+"""Per-request handler bookkeeping: every reply's ``x-request-id``, the clock a request's timings start
 from, the access log line (none for a successful poll), and the error object of a request whose route failed before
 it answered.
 
@@ -22,8 +22,8 @@ from tensorfold.server.errors import server_error
 MAX_ID = 128
 _VALID = re.compile(r"[A-Za-z0-9._:-]{1,%d}" % MAX_ID)
 CLIENT_HEADERS = ("X-Client-Request-Id", "x-request-id")
-# the routes a scraper polls every few seconds (the Mac's health is also "/"): a successful poll prints no access line
-POLLED = frozenset(("", "/health", "/v1/health", "/metrics", "/v1/metrics", "/stats", "/v1/stats"))
+# the routes a scraper polls every few seconds: a successful poll prints no access line
+POLLED = frozenset(("/health", "/v1/health", "/metrics", "/v1/metrics", "/stats", "/v1/stats"))
 
 
 def new_request_id() -> str:

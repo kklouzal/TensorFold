@@ -615,18 +615,13 @@ def test_launcher_refuses_incoherent_owned_interfaces_before_dispatch(
     assert 'requires' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('backend,arguments,message', [
-    ('cuda', ['models'], 'usage:'),
-    ('mlx', ['serve', 'controlled-model', '--backend', 'mlx'], 'CUDA only'),
-])
-def test_exact_installed_launcher_preserves_supported_command_guards(
-        bridge, matching_install, monkeypatch, capsys, backend, arguments, message):
+def test_exact_installed_launcher_accepts_only_serve(bridge, matching_install, monkeypatch, capsys):
     from tensorfold import cli
     calls = []
     monkeypatch.setattr(cli, 'main', lambda arguments: calls.append(arguments))
-    assert bridge.main(arguments) == 2
+    assert bridge.main(["models"]) == 2
     assert calls == []
-    assert message in capsys.readouterr().err
+    assert "usage:" in capsys.readouterr().err
 
 
 def test_real_harness_token_route_keeps_authentication_rotation_and_reply_counts(bridge, app, tmp_path):

@@ -24,13 +24,12 @@ def test_parser_default_activation_and_help(capsys):
     assert '--clip-sampled-verification' in help_text and 'full proposal' in help_text
 
 
-@pytest.mark.parametrize('backend,capable', [('mlx', True), ('cuda', False)])
-def test_unsupported_rejected_before_config(monkeypatch, backend, capable):
+def test_unsupported_rejected_before_config(monkeypatch):
     args = cli.build_parser().parse_args(['serve', 'owned/model', '--clip-sampled-verification'])
-    found = NS(title='other', package=NS(CUDA_CLIP_SAMPLED_VERIFICATION=capable))
+    found = NS(title='other', package=NS(CUDA_CLIP_SAMPLED_VERIFICATION=False))
     monkeypatch.setattr(families, 'read_config', lambda *_: pytest.fail('read unsupported config'))
     with pytest.raises(ValueError, match='requires Gemma 4'):
-        cli._check_serve_options(args, found, backend)
+        cli._check_serve_options(args, found)
 
 
 @pytest.mark.parametrize('value', [None, 0, 1, 'yes'])
@@ -43,7 +42,7 @@ def test_strict_bool_before_config_or_weights(monkeypatch, tmp_path, value):
     args = cli.build_parser().parse_args(['serve', str(tmp_path)])
     args.clip_sampled_verification = value
     with pytest.raises(ValueError, match='must be a boolean'):
-        cli._check_serve_options(args, family(), 'cuda')
+        cli._check_serve_options(args, family())
 
 
 @pytest.mark.parametrize('kwargs', [{}, {'drafter': 'owned/draft', 'no_drafts': True}])
@@ -136,11 +135,11 @@ def test_serving_header_admission_and_disabled_drafting(monkeypatch, tmp_path, m
     metadata = raw(method) if method != 'affine' else raw(quantization_config={'bits': 4, 'group_size': 64})
     monkeypatch.setattr(families, 'read_config', lambda *_: metadata)
     args = cli.build_parser().parse_args(['serve', str(tmp_path), '--clip-sampled-verification'])
-    cli._check_serve_options(args, family(), 'cuda', tmp_path)
+    cli._check_serve_options(args, family(), tmp_path)
     args.no_drafts = True
     with pytest.raises(ValueError, match='enabled DFlash'):
-        cli._check_serve_options(args, family(), 'cuda', tmp_path)
+        cli._check_serve_options(args, family(), tmp_path)
     args.no_drafts = False
     monkeypatch.setattr(families, 'read_config', lambda *_: raw(text_config={'enable_moe_block': False, 'hidden_size': 1536, 'num_hidden_layers': 35}))
     with pytest.raises(ValueError, match='MoE'):
-        cli._check_serve_options(args, family(), 'cuda', tmp_path)
+        cli._check_serve_options(args, family(), tmp_path)

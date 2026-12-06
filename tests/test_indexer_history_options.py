@@ -16,12 +16,11 @@ def test_history_default_and_explicit_storage_modes():
         parser.parse_args(["serve", "owner/model", "--indexer-history", "automatic"])
 
 
-@pytest.mark.parametrize("backend,model_type", [("mlx", "qwen4_exp"), ("cuda", "gemma4")])
-def test_archive_rejects_other_providers_before_model_or_accelerator_work(backend, model_type):
+def test_archive_rejects_other_providers_before_model_or_accelerator_work():
     args = cli.build_parser().parse_args(["serve", "owner/model", "--indexer-history", "ram", "--no-drafts"])
-    family = NS(model_type=model_type, title="test", package=NS())
+    family = NS(model_type="gemma4", title="test", package=NS())
     with pytest.raises(ValueError, match="GGUF.*CUDA/SM70"):
-        serve_options.check(args, family, backend)
+        serve_options.check(args, family)
 
 
 def test_archive_requires_local_gguf_at_serve_boundary(monkeypatch, tmp_path):
@@ -31,7 +30,7 @@ def test_archive_requires_local_gguf_at_serve_boundary(monkeypatch, tmp_path):
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--indexer-history", "ram", "--no-drafts"])
     family = NS(model_type="qwen4_exp", title="test", package=NS())
     with pytest.raises(ValueError, match="local Flash Next GGUF"):
-        serve_options.check(args, family, "cuda", tmp_path)
+        serve_options.check(args, family, tmp_path)
 
 
 @pytest.mark.torch

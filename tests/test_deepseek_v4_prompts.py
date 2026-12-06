@@ -82,9 +82,10 @@ class SpecialEncoder:
         return out
 
 
-def test_prompt_chunks_start_at_replies():
-    """The history renders without the reply prefix, and the reply marker starts a follow-up's chunk."""
+def test_reply_markers_are_prompt_resume_points():
+    """History renders without the reply prefix, whose marker identifies a follow-up's resume point."""
 
+    import numpy as np
     from tensorfold.engine.prefill_plan import PrefillPlan, message_markers
 
     tok = DeepSeekTokenizer(SpecialEncoder())
@@ -96,4 +97,4 @@ def test_prompt_chunks_start_at_replies():
     openers, assistant = message_markers(tok)
     assert assistant == (1_000_003,)
     turn = tok.apply_chat_template([*talk, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "y"}])
-    assert len(history) in PrefillPlan(2048, openers, 256, assistant).chunks(turn).starts
+    assert len(history) in PrefillPlan(2048, openers, 256, assistant).points(np.asarray(turn))

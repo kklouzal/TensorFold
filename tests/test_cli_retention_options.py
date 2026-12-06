@@ -186,7 +186,7 @@ def test_fifo_and_retention_are_rejected_for_a_legacy_profile(tmp_path, flag):
     check_numbers(args)
     family = SimpleNamespace(title=qwen4_exp.TITLE, model_type="qwen4_exp", package=qwen4_exp)
     with pytest.raises(ValueError, match="require actual adaptive Flash Next unique TP8"):
-        cli._check_serve_options(args, family, "cuda", tmp_path)
+        cli._check_serve_options(args, family, tmp_path)
 
 
 def test_enabled_dspark_cli_and_factory_preserve_legacy_admission(tmp_path, monkeypatch):
@@ -283,7 +283,7 @@ def test_mtp_gguf_drafter_resolution_never_prepares_a_second_target_frontend(tmp
     family = SimpleNamespace(model_type="qwen4_exp", package=qwen4_exp)
     monkeypatch.setattr(hub, "resolve", lambda *_a, **_k: pytest.fail("MTP-only GGUF entered target/weight resolution"))
     monkeypatch.setattr(gguf_assets, "prepare", lambda *_a, **_k: pytest.fail("MTP-only GGUF prepared another frontend"))
-    assert cli._drafter(family, str(companion), "cuda") == str(companion.resolve())
+    assert cli._drafter(family, str(companion)) == str(companion.resolve())
     assert cli._drafter_metadata_source(str(companion)) == companion.resolve()
 
 
@@ -454,7 +454,7 @@ def test_cuda_cli_forwards_policy_and_owns_store_before_handler_publication(tmp_
     prepare_service_options(args)
     args.auth = authentication.configure(args)
     family = SimpleNamespace(title=qwen4_exp.TITLE, model_type="qwen4_exp", package=qwen4_exp)
-    cli._check_serve_options(args, family, "cuda", directory)
+    cli._check_serve_options(args, family, directory)
     options, stores, bindings, events = [], [], [], []
     primary = RuntimeError("record binding or handler publication failed")
 

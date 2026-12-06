@@ -3,8 +3,7 @@
 CUDA families read supported checkpoints through PyTorch loaders and execute family-specific Triton and
 CUDA kernels. Use the [runbook](../../RUNBOOK.md#nvidia-gpus) for the container and two-rank setup.
 
-This fork targets Linux CUDA and macOS MLX. Its required POSIX descriptor extension does not build on
-native Windows; WSL2 remains unqualified. See the [runbook](../../RUNBOOK.md#win-nvidia).
+This fork targets NVIDIA CUDA on Linux.
 
 | Family | CUDA execution |
 | --- | --- |
@@ -30,7 +29,7 @@ overrides use the same captured source for rendering, probes and counting.
 ## Checkpoints
 
 On CUDA, TensorFold serves NVFP4 and EXL3 checkpoints, usually the ones Mia-AiLab's DGX Spark recipes run or your
-own exports, and MLX 4-bit checkpoints as the portable option: the same files a Mac serves. `tensorfold serve` loads
+own exports, and MLX-affine 4-bit checkpoints where supported. `tensorfold serve` loads
 the checkpoint you name; it picks none by itself.
 
 | Family | NVFP4 | EXL3 | MLX 4-bit |
@@ -38,7 +37,7 @@ the checkpoint you name; it picks none by itself.
 | Qwen3.8-27B | `nvidia/Qwen3.8-27B-NVFP4`, one rank | `turboderp/Qwen3.8-27B-exl3`, one rank | one or two ranks |
 | Flash Next | `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4` (a mirror of local-inference-lab's), `local-inference-lab/Qwen3.8-Flash-Next-NVFP4`, `RadixArk/Qwen3.8-Flash-Next-NVFP4`, one rank | `turboderp/Qwen3.8-Flash-Next-exl3`, one rank | one or two ranks |
 | GLM-5.3-Flash | not read | `brandonmusic/GLM-5.3-Flash-tr3-4bpw` (Brandon M. Music's; re-hosted as `Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw`), two ranks (experimental) | two ranks |
-| Qwen3.6-35B-A3B | not read yet | not read yet | one rank |
+| Qwen3.6-35B-A3B | Supported CT NVFP4, one rank ([recipe](qwen3.6-moe.md#original-ct-nvfp4-and-dflash-v1)) | not read yet | one rank |
 | Nemotron 3.5 Lightning | not read yet | not read yet | one or two ranks |
 
 Mia-AiLab's checkpoints on Hugging Face (30 Sep 2026):
@@ -51,8 +50,8 @@ Mia-AiLab's checkpoints on Hugging Face (30 Sep 2026):
   [DeepSeek-V4.1 V100 lane](deepseek-v41-v100.md) reads GGUF, not EXL3).
 - Not readable: the GGUF repositories (`Qwable-3.6-27b`, `Qwable-3.6-27b-MTP`, `Qwable-3.6-35b`,
   `Gemmable-4-12B-MTP-GGUF`, `Gemmable-4-31B-MTP-GGUF`); TensorFold then read no GGUF. Its later GGUF readers
-  are the V100 Flash Next and DeepSeek-V4.1 lanes; GLM Q8_0 GGUFs are converted offline
-  ([GLM recipe](glm-5.3-flash.md#8-bit-from-a-q8_0-gguf-without-loss)).
+  are the V100 Flash Next and DeepSeek-V4.1 lanes; the former GLM MLX recipe converted Q8_0 GGUF files offline
+  ([historical GLM recipe](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/glm-5.3-flash.md#8-bit-from-a-q8_0-gguf-without-loss)).
 
 Prompts take bf16 activations by default. What that costs against the FP8 prompt path (`--prefill-fp8`), by
 format ([prompt precision](#prompt-precision)):
@@ -282,10 +281,9 @@ host's available memory, reclaimable page cache included, less a floor of a tent
 window. It accounts for stream count and retained caches where concurrency is enabled.
 
 Two-rank Flash Next, Nemotron and GLM requests finish on both ranks after a client disconnects, keeping the
-collective sequence aligned. MLX disk snapshots and cache-budget flags do not configure these CUDA
-caches. `--name` sets the served model ID and `--alias` adds IDs it also answers to, as on the Mac. `--thinking`,
+collective sequence aligned. `--name` sets the served model ID and `--alias` adds IDs it also answers to. `--thinking`,
 `--reasoning-effort` and `--thinking-budget` set the defaults a request's `chat_template_kwargs.enable_thinking`,
-`reasoning_effort` and `thinking_budget` override, as on the Mac.
+`reasoning_effort` and `thinking_budget` override.
 
 ### Cache memory
 

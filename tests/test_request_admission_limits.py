@@ -1,12 +1,9 @@
 """Real Python admission/worker lifetimes; numerical engine boundaries are explicit fixtures."""
 
-import importlib.util
 import gc
 import inspect
-from pathlib import Path
-import sys
 import threading
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import weakref
@@ -14,26 +11,7 @@ import weakref
 from tensorfold.cuda.scheduler import Scheduler as CudaScheduler
 from tensorfold.server.errors import CapacityError
 from tensorfold.server.request_limits import RequestLimit, optional_limit
-from tensorfold.serve_options import check, check_numbers
-
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def generic_source():
-    """Execute the complete production scheduler with only its numerical LaneStream import replaced."""
-    lane = ModuleType("tensorfold.engine.lane_engine")
-    lane.LaneStream = SimpleNamespace
-    name = "request_limit_scheduler_control"
-    spec = importlib.util.spec_from_file_location(name, ROOT / "src/tensorfold/server/scheduler.py")
-    module = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, {lane.__name__: lane, name: module}):
-        # PromptFill imports the same numerical boundary; retain its real implementation.
-        spec.loader.exec_module(module)
-    return module
-
-
-GENERIC = generic_source()
+from tensorfold.serve_options import check_numbers
 
 
 def actor(call):
@@ -190,8 +168,8 @@ class RequestLimitTests(unittest.TestCase):
             if enabled:
                 gc.enable()
 
-    def test_strict_counts_and_early_cuda_scope(self):
-        for name in ("max_http_connections", "max_pending_requests", "max_engine_calls"):
+    def test_strict_counts(self):
+        for name in ("max_http_connections", "max_pending_requests"):
             for value in (0, -1, True, False, 1.5, "2"):
                 with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                     check_numbers(SimpleNamespace(**{name: value}))
@@ -200,9 +178,6 @@ class RequestLimitTests(unittest.TestCase):
                 self.assertEqual(optional_limit(value, name), value)
         with self.assertRaises(ValueError):
             RequestLimit(None)
-        family = SimpleNamespace(package=SimpleNamespace())
-        with self.assertRaisesRegex(ValueError, "MLX only"):
-            check(SimpleNamespace(max_engine_calls=1), family, "cuda")
 
     def test_caller_cancellation_keeps_worker_and_releases_exactly_once(self):
         limit, work = RequestLimit(1), object()
@@ -754,268 +729,6 @@ class CudaLimitTests(unittest.TestCase):
         self.assertIn(cleanup, BaseException.__cause__.__get__(primary).exceptions)
         self.assertEqual(scheduler.pending_requests, 2)
         self.assertIs(scheduler.decoder, decoder)
-
-
-class GenericLimitTests(unittest.TestCase):
-    def scheduler(self, **kwargs):
-        engine = SimpleNamespace(drain=lambda: None, reset=lambda: None, active_count=0, prefill_guard=None)
-        return GENERIC.Scheduler(engine, lanes=1, eos_ids=frozenset(), **kwargs)
-
-    def job(self, name):
-        return GENERIC.ChatJob(name, [1], 1, 0.)
-
-    def test_failed_registration_rollback_closes_admission_and_retains_owned_job(self):
-        scheduler = self.scheduler(max_pending_requests=1)
-        primary, cleanup = KeyboardInterrupt("registration"), OSError("rollback")
-        primary.__notes__ = object()
-
-        class Registry(dict):
-            def __setitem__(self, key, value):
-                super().__setitem__(key, value)
-                raise primary
-
-            def pop(self, *args):
-                if not getattr(self, "failed", False):
-                    self.failed = True
-                    raise cleanup
-                return super().pop(*args)
-
-        scheduler._accepted = Registry()
-        with self.assertRaises(KeyboardInterrupt) as caught:
-            scheduler.submit(self.job("failed"))
-        self.assertIs(caught.exception, primary)
-        self.assertIn(cleanup, BaseException.__cause__.__get__(primary).exceptions)
-        self.assertTrue(scheduler._stop.is_set())
-        self.assertTrue(scheduler._request_limit._closed.is_set())
-        self.assertEqual(scheduler.pending_requests, 1)
-        scheduler._finalize(None)
-        self.assertEqual(scheduler.pending_requests, 0)
-        self.assertFalse(scheduler._accepted)
-
-    def test_accepted_registry_failure_rolls_back_unpublished_job(self):
-        for after in (False, True):
-            scheduler = self.scheduler(max_pending_requests=1)
-            scheduler._accepted = FailingDict(after=after)
-            with self.assertRaises(KeyboardInterrupt):
-                scheduler.submit(self.job("failed"))
-            self.assertTrue(scheduler._queue.empty())
-            self.assertFalse(scheduler._accepted)
-            self.assertEqual(scheduler.pending_requests, 0)
-            job = self.job("next")
-            scheduler.submit(job)
-            scheduler._finish(job)
-            self.assertEqual(scheduler.pending_requests, 0)
-
-    def test_job_publication_failure_before_and_after_enqueue_drains_journal(self):
-        for enqueue in (False, True):
-            scheduler = self.scheduler(max_pending_requests=1)
-            put = scheduler._queue.put
-            primary = KeyboardInterrupt("controlled job queue publication")
-
-            def failed(item):
-                if enqueue:
-                    put(item)
-                raise primary
-
-            with patch.object(scheduler._queue, "put", failed):
-                with self.assertRaises(KeyboardInterrupt) as caught:
-                    scheduler.submit(self.job("failed"))
-            self.assertIs(caught.exception, primary)
-            self.assertEqual(scheduler.pending_requests, 1)
-            self.assertTrue(scheduler._stop.is_set())
-            scheduler._finalize(primary)
-            self.assertEqual(scheduler.pending_requests, 0)
-            self.assertTrue(scheduler._queue.empty())
-
-    def test_rpc_registry_failure_rolls_back_before_any_callback_publication(self):
-        for after in (False, True):
-            scheduler = self.scheduler(max_engine_calls=1)
-            scheduler._engine_waiters = FailingDict(after=after)
-            with self.assertRaises(KeyboardInterrupt):
-                scheduler.on_engine(lambda _: None, timeout=0)
-            self.assertEqual(scheduler.engine_calls, 0)
-            self.assertTrue(scheduler._engine_calls.empty())
-
-    def test_rpc_queue_failure_retains_ambiguous_work_until_stop(self):
-        for enqueue in (False, True):
-            scheduler = self.scheduler(max_engine_calls=1)
-            calls, primary, put = [], KeyboardInterrupt("RPC queue publication"), scheduler._engine_calls.put
-
-            def failed(item):
-                if enqueue:
-                    put(item)
-                raise primary
-
-            with patch.object(scheduler._engine_calls, "put", failed):
-                with self.assertRaises(KeyboardInterrupt):
-                    scheduler.on_engine(lambda _: calls.append("must not execute"), timeout=0)
-            self.assertEqual(scheduler.engine_calls, 1)
-            self.assertTrue(scheduler._stop.is_set())
-            scheduler._finalize(primary)
-            self.assertEqual(scheduler.engine_calls, 0)
-            self.assertTrue(scheduler._engine_calls.empty())
-            self.assertFalse(calls)
-
-    def test_default_policy_keeps_admission_uncapped(self):
-        scheduler = self.scheduler()
-        jobs = [self.job(str(index)) for index in range(30)]
-        for job in jobs:
-            scheduler.submit(job)
-        self.assertIsNone(scheduler._request_limit)
-        self.assertEqual(len(scheduler._accepted), 30)
-        for job in jobs:
-            scheduler._finish(job)
-        self.assertIsNone(scheduler.pending_requests)
-
-    def test_jobs_reject_then_reuse_capacity_at_terminal_completion(self):
-        scheduler = self.scheduler(max_pending_requests=1)
-        one, two = self.job("one"), self.job("two")
-        scheduler.submit(one)
-        with self.assertRaises(CapacityError):
-            scheduler.submit(two)
-        scheduler._finish(one)
-        scheduler.submit(two)
-        scheduler._finish(two)
-        self.assertEqual(scheduler.pending_requests, 0)
-        self.assertFalse(scheduler._accepted)
-
-    def test_replayed_job_borrows_same_live_request(self):
-        limit = RequestLimit(1)
-        scheduler = self.scheduler(max_pending_requests=1, request_limit=limit)
-        with limit.request():
-            for name in ("original", "background-replay", "gate-continuation"):
-                job = self.job(name)
-                scheduler.submit(job)
-                scheduler._finish(job)
-                self.assertEqual(limit.used, 1)
-        self.assertEqual(limit.used, 0)
-
-    def test_queued_cancel_releases_job_and_active_caller_owns_until_return(self):
-        limit = RequestLimit(1)
-        scheduler = self.scheduler(max_pending_requests=1, request_limit=limit)
-        with limit.request():
-            job = self.job("cancel")
-            scheduler.submit(job)
-            scheduler.cancel(job.cancellation)
-            self.assertTrue(job.done.is_set())
-            self.assertEqual(scheduler.pending_requests, 1)
-        self.assertEqual(scheduler.pending_requests, 0)
-
-    def test_rpc_timeout_keeps_queued_callback_cap_until_execution(self):
-        scheduler = self.scheduler(max_engine_calls=1)
-        calls = []
-        with self.assertRaises(TimeoutError):
-            scheduler.on_engine(lambda _: calls.append("first"), timeout=0)
-        self.assertEqual(scheduler.engine_calls, 1)
-        with self.assertRaises(CapacityError):
-            scheduler.on_engine(lambda _: calls.append("rejected"), timeout=0)
-        self.assertTrue(scheduler._run_engine_call())
-        self.assertEqual(calls, ["first"])
-        self.assertEqual(scheduler.engine_calls, 0)
-        with self.assertRaises(TimeoutError):
-            scheduler.on_engine(lambda _: calls.append("second"), timeout=0)
-        scheduler._run_engine_call()
-        self.assertEqual(calls, ["first", "second"])
-
-    def test_running_rpc_retains_cap_and_callback_error_retires_it(self):
-        scheduler = self.scheduler(max_engine_calls=1)
-        entered, leave = threading.Event(), threading.Event()
-        primary = ValueError("controlled RPC failure")
-
-        def callback(_):
-            entered.set()
-            if not leave.wait(5):
-                raise RuntimeError("RPC control deadline")
-            raise primary
-
-        caller, result = actor(lambda: scheduler.on_engine(callback))
-        for _ in range(5000):
-            if scheduler.engine_calls:
-                break
-            threading.Event().wait(.001)
-        worker, worker_result = actor(scheduler._run_engine_call)
-        try:
-            self.assertTrue(entered.wait(5))
-            with self.assertRaises(CapacityError):
-                scheduler.on_engine(lambda _: None, timeout=0)
-        finally:
-            leave.set()
-            joined(caller)
-            joined(worker)
-        self.assertIs(result[0], primary)
-        self.assertEqual(worker_result, [True])
-        self.assertEqual(scheduler.engine_calls, 0)
-
-    def test_rpc_reply_failure_before_or_after_enqueue_preserves_waiter_for_shutdown(self):
-        import queue
-
-        for enqueue in (False, True):
-            scheduler = self.scheduler(max_engine_calls=1)
-            with self.assertRaises(TimeoutError):
-                scheduler.on_engine(lambda _: "computed", timeout=0)
-            fn, done = scheduler._engine_calls.get_nowait()
-            scheduler._engine_calls.put((fn, done))
-            put, primary = done.put_nowait, KeyboardInterrupt("reply publication")
-
-            def fail_once(value):
-                if enqueue:
-                    put(value)
-                raise primary
-
-            with patch.object(done, "put_nowait", fail_once):
-                with self.assertRaises(KeyboardInterrupt):
-                    scheduler._run_engine_call()
-            self.assertEqual(scheduler.engine_calls, 1)
-            scheduler._finalize(primary)
-            self.assertEqual(scheduler.engine_calls, 0)
-            reply = done.get_nowait()
-            self.assertEqual(reply, "computed") if enqueue else self.assertIsInstance(reply, BaseException)
-            with self.assertRaises(queue.Empty):
-                done.get_nowait()
-
-    def test_rpc_shutdown_attempts_remaining_replies_and_drains_after_publication_failure(self):
-        scheduler = self.scheduler(max_engine_calls=2)
-        for _ in range(2):
-            with self.assertRaises(TimeoutError):
-                scheduler.on_engine(lambda _: None, timeout=0)
-        first, second = tuple(scheduler._engine_waiters.values())
-        error, observations = OSError("reply refused"), []
-        scheduler.engine.drain = lambda: observations.append("drain")
-        with patch.object(first, "put_nowait", side_effect=error):
-            scheduler._finalize(None)
-        self.assertEqual(observations, ["drain", "drain"])
-        self.assertIs(scheduler._cleanup_failure, error)
-        self.assertEqual(scheduler.engine_calls, 1)
-        self.assertIsInstance(second.get_nowait(), BaseException)
-        self.assertIn(id(first), scheduler._engine_waiters)
-
-    def test_failed_shutdown_drain_keeps_request_reservation_and_closes_admission(self):
-        scheduler = self.scheduler(max_pending_requests=1)
-        job = self.job("live")
-        scheduler.submit(job)
-        primary = OSError("drain failed")
-
-        def failed():
-            raise primary
-
-        scheduler.engine.drain = failed
-        scheduler._finalize(None)
-        self.assertIs(scheduler._cleanup_failure, primary)
-        self.assertEqual(scheduler.pending_requests, 1)
-        with self.assertRaisesRegex(RuntimeError, "closed"):
-            scheduler.submit(self.job("rejected"))
-
-    def test_successful_shutdown_drains_before_reservation_release(self):
-        scheduler = self.scheduler(max_pending_requests=1, max_engine_calls=1)
-        scheduler.submit(self.job("queued"))
-        observations = []
-        scheduler.engine.drain = lambda: observations.append(scheduler.pending_requests)
-        with self.assertRaises(TimeoutError):
-            scheduler.on_engine(lambda _: None, timeout=0)
-        scheduler._finalize(None)
-        self.assertEqual(observations, [1, 1])
-        self.assertEqual(scheduler.pending_requests, 0)
-        self.assertEqual(scheduler.engine_calls, 0)
 
 
 if __name__ == "__main__":

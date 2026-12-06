@@ -6,7 +6,7 @@ import pytest
 from tensorfold.cuda import server
 from tensorfold.cuda.chat_template import ChatTemplate
 from tests.test_cuda_admission import http_server, post
-from tests.test_request_policy import CALL, TOOLS, stream_calls
+from tests.cuda_http_fixtures import CALL, TOOLS, stream_calls
 from tests.text_tokenizer_fixture import TextTokenizer
 
 

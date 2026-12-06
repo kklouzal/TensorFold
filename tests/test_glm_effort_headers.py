@@ -13,6 +13,7 @@ from tests import test_glm_real_frontend_protocol as real_protocol
 from tensorfold.families.glm5_next import prompts as glm
 from tensorfold.server.prompt_literals import PromptEncodingError, RenderedPrompt
 from tensorfold.server.prompt_origin import OriginText, origin_concat, trusted
+from tests.glm_prompt_reference import GlmTokenizer
 
 frontend = real_protocol.frontend  # Reuse the exact pinned fixture, not its test oracles.
 
@@ -106,7 +107,7 @@ def test_both_actual_frontends_effort_modes_match_raw_template_authority(fronten
     native = ThinkingOffTemplate(frontend.inner, clear=False)
     prompt = native.render(deepcopy(messages), tools=None, enable_thinking=thinking,
                            add_generation_prompt=generation, extra={"reasoning_effort": level})
-    shared = glm.GlmTokenizer(frontend.hf, clear=False)
+    shared = GlmTokenizer(frontend.hf, clear=False)
     renderer = HFPromptRenderer(shared)
     hf_prompt = render_hf_prompt(shared, deepcopy(messages), renderer=renderer, tools=None,
                                  tokenize=False, reasoning_effort=level, enable_thinking=thinking,
@@ -142,7 +143,7 @@ def test_actual_shared_caller_suppresses_effort_when_off_not_an_http_test(fronte
     fields = thinking_fields({"reasoning_effort": level, "chat_template_kwargs": {"enable_thinking": False}},
                               frontend.inner.efforts)
     assert fields == {"reasoning_effort": level, "enable_thinking": False}
-    shared = glm.GlmTokenizer(frontend.hf, clear=False)
+    shared = GlmTokenizer(frontend.hf, clear=False)
     renderer = prompt_literals.HFPromptRenderer(shared)
     original = prompt_literals.render_hf_prompt
     calls = []

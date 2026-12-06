@@ -46,7 +46,7 @@ def test_family_dispatch_accepts_only_e2b_for_the_new_unquantized_format(tmp_pat
     from tensorfold import families
     from tensorfold.families import gemma4
     raw = e2b_config()
-    family = families.Family("gemma4", "Gemma 4", "tensorfold.families.gemma4", True)
+    family = families.Family("gemma4", "Gemma 4", "tensorfold.families.gemma4")
     families.require_readable(family, raw, "cuda")
     (tmp_path / "config.json").write_text(json.dumps(raw))
     gemma4.check(tmp_path)
@@ -54,13 +54,6 @@ def test_family_dispatch_accepts_only_e2b_for_the_new_unquantized_format(tmp_pat
     raw["text_config"]["enable_moe_block"] = True
     with pytest.raises(ValueError, match="Unquantized"):
         families.require_readable(family, raw, "cuda")
-
-
-def test_dense_e2b_is_not_silently_routed_to_existing_mlx_moe_kernels():
-    from tensorfold import families
-    family = families.Family("gemma4", "Gemma 4", "tensorfold.families.gemma4", True)
-    with pytest.raises(ValueError):
-        families.require_readable(family, e2b_config(), "mlx")
 
 
 @pytest.mark.parametrize("key,value", [

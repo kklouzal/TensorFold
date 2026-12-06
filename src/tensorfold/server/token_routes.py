@@ -1,22 +1,11 @@
-"""vLLM's ``/tokenize`` and ``/detokenize`` on the Mac server: the ids the chat and completion routes would run.
-
-``POST /tokenize`` takes ``prompt`` (``add_special_tokens``, default true, as vLLM's) or ``messages`` with the chat
-fields that shape the prompt (``tools``, ``reasoning_effort``, ``chat_template_kwargs``) and ``add_generation_prompt``
-(default true); it answers ``count``, ``max_model_len`` and ``tokens``, plus ``token_strs`` with
-``return_token_strs``. ``POST /detokenize`` turns ``tokens`` back into ``prompt``, special tokens included. The CUDA
-server answers the same fields (``cuda.server.App.tokenize``)."""
+"""Token route input validation and prompt counts for translated APIs."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from tensorfold.cleanup import rollback
-from tensorfold.server.errors import CONTEXT_LIMIT, ContextLengthError, RequestError
-from tensorfold.server.messages import audio_capable, normalize_messages
-from tensorfold.server.prompts import has_images, prepare_prompt
-from tensorfold.server.request_options import thinking_fields
-from tensorfold.server.text import render_prompt_ids
-from tensorfold.server.tools import active_tool_specs
+from tensorfold.server.errors import RequestError
 
 ROUTES = ("/tokenize", "/v1/tokenize", "/detokenize", "/v1/detokenize")
 
@@ -32,7 +21,7 @@ def flag(body: dict[str, Any], name: str, default: bool) -> bool:
 
 def _vocab(tokenizer: Any) -> int | None:
     """The vocabulary's size, added tokens included, through the wrappers families put around a tokenizer (GLM's and
-    DeepSeek's ``_inner``, mlx-lm's ``_tokenizer``); None when none of them tells."""
+    DeepSeek's ``_inner``); None when none of them tells."""
 
     for _ in range(4):
         if hasattr(type(tokenizer), "__len__"):
@@ -61,94 +50,19 @@ def token_ids(value: Any, vocab: int | None, field: str = "tokens") -> list[int]
     return list(value)
 
 
-def _chat_ids(app: Any, messages: list[dict[str, Any]], tools: Any, fields: dict[str, Any], *,
-              generation: bool = True) -> list[int]:
-    """The Mac's prompt ids for normalized ``messages``, as ``ChatApp.chat`` renders them (image prompts through
-    generation's preparation)."""
-
-    thinking = fields.get("enable_thinking", app.enable_thinking)
-    if has_images(messages):
-        return prepare_prompt(app, messages, tools, thinking, None, fields).tokens
-    with app.tokenizer_lock:
-        return render_prompt_ids(app.tokenizer, messages, tools=tools, enable_thinking=thinking,
-                                 reasoning_effort=app.effort_for(fields.get("reasoning_effort")),
-                                 add_generation_prompt=generation, late_system=app.late_system,
-                                 renderer=getattr(app, "_prompt_renderer", None))
-
-
 def count_chat(app: Any, chat: dict[str, Any]) -> int:
-    """A chat request's prompt tokens, rendered as generation renders them (the same tokenizer, template, tools,
-    thinking controls and image expansion), without running generation: CUDA's own preparation, or the Mac's. A
-    prompt that leaves no room for a reply in the context is refused (``context_length_exceeded``) on both, as
-    generation refuses it."""
+    """Count the request's rendered prompt without running generation."""
 
-    if hasattr(app, "prepare"):                   # CUDA's preparation includes vision token expansion
-        def retire():
-            close = getattr(prepared, "close", None)
-            if close is not None:
-                close()
+    def retire():
+        close = getattr(prepared, "close", None)
+        if close is not None:
+            close()
 
-        prepare = getattr(app, "prepare_for_count", app.prepare)
-        prepared = prepare(chat, True)
-        try:
-            count = len(prepared.prompt)
-        except BaseException as primary:
-            rollback(prepared, primary, retire)
-        retire()
-        return count
-    fields = thinking_fields(chat, app.effort_levels)
+    prepare = getattr(app, "prepare_for_count", app.prepare)
+    prepared = prepare(chat, True)
     try:
-        tools = active_tool_specs(chat.get("tools"), chat.get("tool_choice"))
-    except ValueError as exc:
-        raise RequestError(str(exc)) from None
-    msgs = normalize_messages(chat["messages"], allow_images=getattr(app, "vision", None) is not None,
-                              allow_audio=audio_capable(app))
-    count = len(_chat_ids(app, msgs, tools, fields))
-    window = int(getattr(app, "context_window", 0) or 0)
-    if window and count >= window:
-        raise ContextLengthError(f"{CONTEXT_LIMIT} {window} tokens, but the rendered prompt has {count} tokens and "
-                                 "leaves no room for a reply, which exceeds the context window. Compact or shorten "
-                                 "the conversation.")
+        count = len(prepared.prompt)
+    except BaseException as primary:
+        rollback(prepared, primary, retire)
+    retire()
     return count
-
-
-def tokenize(app: Any, body: Any) -> dict[str, Any]:
-    """A prompt's or a chat request's ids, rendered as ``ChatApp.chat`` renders them."""
-
-    if not isinstance(body, dict):
-        raise RequestError("the request body must be a JSON object")
-    strings = flag(body, "return_token_strs", False)
-    if "messages" in body:
-        generation = flag(body, "add_generation_prompt", True)
-        messages = normalize_messages(body["messages"], allow_images=getattr(app, "vision", None) is not None,
-                                      allow_audio=audio_capable(app))
-        try:
-            tools = active_tool_specs(body.get("tools"), body.get("tool_choice"))
-        except ValueError as exc:
-            raise RequestError(str(exc)) from None
-        fields = thinking_fields(body, getattr(app, "effort_levels", frozenset()))
-        if not generation and has_images(messages):
-            raise RequestError("add_generation_prompt false is not supported with images")
-        ids = _chat_ids(app, messages, tools, fields, generation=generation)
-    else:
-        text = body.get("prompt")
-        if not isinstance(text, str):
-            raise RequestError("prompt must be a string (or send messages)")
-        with app.tokenizer_lock:
-            ids = list(app.tokenizer.encode(text, add_special_tokens=flag(body, "add_special_tokens", True)))
-    reply: dict[str, Any] = {"count": len(ids), "max_model_len": int(getattr(app, "context_window", 0)) or None,
-                             "tokens": [int(t) for t in ids]}
-    if strings:
-        with app.tokenizer_lock:
-            reply["token_strs"] = list(app.tokenizer.convert_ids_to_tokens(reply["tokens"]))
-    return reply
-
-
-def detokenize(app: Any, body: Any) -> dict[str, Any]:
-    """The text of ``tokens``, special tokens included."""
-
-    if not isinstance(body, dict):
-        raise RequestError("the request body must be a JSON object")
-    with app.tokenizer_lock:
-        ids = token_ids(body.get("tokens"), _vocab(app.tokenizer))
-        return {"prompt": app.tokenizer.decode(ids, skip_special_tokens=False)}

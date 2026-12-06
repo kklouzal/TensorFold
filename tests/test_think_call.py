@@ -1,4 +1,4 @@
-"""A tool call written inside a think block that never closes reaches tool_calls (#60), on the Mac and CUDA servers,
+"""A tool call written inside a think block that never closes reaches tool_calls (#60), on the CUDA server,
 streamed and not; a call only mentioned before the block closes stays reasoning."""
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-from http_fakes import post
 from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.server.text import CHANNEL_MARKERS, split_thinking
 
@@ -50,93 +49,8 @@ EOS = 3
 SCRIPT = [4, 5, 6, 7, 8, 9, 10, EOS]
 
 
-class ScriptTokenizer:
-    eos_token_ids = {EOS}
-
-    def apply_chat_template(self, messages: list[dict[str, Any]], **kwargs: Any) -> list[int]:
-        return [0, 1, 2]
-
-    def decode(self, ids: list[int], **_: Any) -> str:
-        return "".join(PIECES[int(t)] for t in ids)
-
-    def encode(self, text: str, **_: Any) -> list[int]:
-        return [PIECES.index(text)] if text in PIECES else []
-
-    def convert_tokens_to_ids(self, token: str) -> int | None:
-        return PIECES.index(token) if token in PIECES else None
-
-
-def script_app():
-    pytest.importorskip("mlx.core")
-    from tensorfold.server.app import ChatApp
-    from tests.lane_fakes import FakeEngine, FakeFamily
-
-    class ScriptFamily(FakeFamily):
-        """Writes SCRIPT after the three-token prompt, whatever it is fed."""
-
-        def hidden(self, inputs: Any, cache: list[Any], parents: Any = None) -> Any:
-            import mlx.core as mx
-            import numpy as np
-
-            history, out = cache[0].rows[0], []
-            for token in np.array(inputs).reshape(-1).tolist():
-                history.append(int(token))
-                out.append(SCRIPT[min(len(history) - 3, len(SCRIPT) - 1)])
-            return mx.array(out, dtype=mx.float32).reshape(1, -1, 1)
-
-    family = ScriptFamily()
-    return ChatApp(None, ScriptTokenizer(), served_name="fake", lanes=1, max_rows=16, max_draft=4,
-                   default_max_tokens=32, checkpoint_slots=0, use_proposer=True, enable_thinking=True,
-                   engine_factory=lambda model, **kw: FakeEngine(family, **kw))
-
-
-def served_post(app, body):
-    """A real socket: the Mac app watches it for a client that leaves."""
-
-    import http.client
-    from http.server import ThreadingHTTPServer
-
-    from tensorfold.server.http import make_handler
-
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    try:
-        connection = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=30)
-        connection.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
-        response = connection.getresponse()
-        return response.status, response.read().decode()
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-
 def events(text: str) -> list[dict[str, Any]]:
     return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
-
-
-@pytest.mark.parametrize("draft", [True, False])
-def test_the_mac_server_returns_the_call(draft):
-    app = script_app()
-    try:
-        status, body = served_post(app, {"messages": [{"role": "user", "content": "List files"}], "tools": TOOLS,
-                                         "draft": draft})
-        choice = json.loads(body)["choices"][0]
-        assert status == 200 and choice["finish_reason"] == "tool_calls"
-        assert choice["message"]["reasoning_content"] == REASONING.strip()
-        assert [(c["function"]["name"], json.loads(c["function"]["arguments"]))
-                for c in choice["message"]["tool_calls"]] == [("terminal", {"command": "ls"})]
-        status, text = served_post(app, {"messages": [{"role": "user", "content": "List files"}], "tools": TOOLS,
-                                         "draft": draft, "stream": True})
-        chunks = events(text)
-        deltas = [c["choices"][0]["delta"] for c in chunks if c.get("choices")]
-        reasoning = "".join(d.get("reasoning_content", "") for d in deltas)
-        names = [d["tool_calls"][0]["function"]["name"] for d in deltas if d.get("tool_calls") and
-                 d["tool_calls"][0].get("function", {}).get("name")]
-        assert reasoning == REASONING and names == ["terminal"] and "<tool_call>" not in text
-        assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
-        assert json.loads(body)["tensorfold"]["token_sha"] == chunks[-1]["tensorfold"]["token_sha"]
-    finally:
-        app.close()
 
 
 # -- the CUDA server: an engine that writes the same reply ------------------------------------------------------------
@@ -195,38 +109,15 @@ def test_the_cuda_server_returns_the_call(tmp_path, call):
             chunks = events(body)
             deltas = [c["choices"][0]["delta"] for c in chunks if c.get("choices")]
             assert "".join(d.get("reasoning_content", "") for d in deltas) == REASONING
-            assert [d["tool_calls"][0]["function"]["name"] for d in deltas if "tool_calls" in d] == ["terminal"]
+            functions = [call["function"] for delta in deltas for call in delta.get("tool_calls", ())]
+            assert [function["name"] for function in functions if "name" in function] == ["terminal"]
+            assert json.loads("".join(function.get("arguments", "") for function in functions)) == {"command": "ls"}
             assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls" and "<tool_call>" not in body
         else:
             choice = json.loads(body)["choices"][0]
             assert choice["finish_reason"] == "tool_calls" and choice["message"]["reasoning_content"] == REASONING
             assert choice["message"]["tool_calls"][0]["function"]["name"] == "terminal" and "<tool_call>" not in body
     assert server.split_thinking is split_thinking
-
-
-# -- chat_template_kwargs.reasoning_effort, as vLLM's clients send it ------------------------------------------------
-
-class _App:
-    served_name = "fake"
-    model_ids = ["fake"]
-    max_batch_size = 1
-    exact_mode = {"mode": "exact"}
-    accepts_sampling = True
-
-    def chat(self, messages, **kwargs):
-        self.sampling = kwargs.get("sampling")
-        return {"content": "Hi", "finish_reason": "stop", "prompt_tokens": 3, "cached_tokens": 0,
-                "completion_tokens": 1}
-
-
-@pytest.mark.parametrize("body, effort", [({"chat_template_kwargs": {"reasoning_effort": "low"}}, "low"),
-                                          ({"chat_template_kwargs": {"reasoning_effort": "high"}}, "xhigh"),
-                                          ({"reasoning_effort": "medium",
-                                            "chat_template_kwargs": {"reasoning_effort": "low"}}, "medium")])
-def test_the_template_kwargs_effort_is_read(body, effort):
-    app = _App()
-    status, _ = post(app, {"messages": [{"role": "user", "content": "Hi"}], **body})
-    assert status == 200 and app.sampling["reasoning_effort"] == effort and app.sampling["enable_thinking"]
 
 
 def test_a_stream_ends_with_what_the_final_reply_adds():

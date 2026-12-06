@@ -100,13 +100,11 @@ def handler(headers, body):
     return SimpleNamespace(headers=message, rfile=BytesIO(body), close_connection=False)
 
 
-@pytest.mark.parametrize("backend", ["cuda", "mac"])
-def test_chunked_decisions(backend):
+def test_chunked_decisions():
     from tensorfold.cuda.http import make_handler as cuda_handler
-    from tensorfold.server.http import make_handler as mac_handler
 
     app = SimpleNamespace(decisions=lambda body: {"echo": body})
-    server = ThreadingHTTPServer(("127.0.0.1", 0), (cuda_handler if backend == "cuda" else mac_handler)(app))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), cuda_handler(app))
     worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     worker.start()
     connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)

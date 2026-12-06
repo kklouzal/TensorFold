@@ -126,18 +126,15 @@ def test_affine_layer_coverage_requires_contiguous_ids_inside_the_count(tmp_path
         ram_experts.layout(tmp_path, 1)
 
 
-def test_cli_rejects_unsupported_backends_and_silent_cuda_ssd_flag(tmp_path):
+def test_cli_rejects_ram_experts_on_an_unsupported_family_and_removed_ssd_flag(tmp_path):
     checkpoint(tmp_path)
     family = NS(title=qwen4_exp.TITLE, model_type="qwen4_exp", package=qwen4_exp)
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--vram-experts", "0.01"])
-    assert serve_options.check(args, family, "cuda", tmp_path) is None
+    assert serve_options.check(args, family, tmp_path) is None
     with pytest.raises(ValueError, match="CUDA only"):
-        serve_options.check(args, family, "mlx", tmp_path)
-    with pytest.raises(ValueError, match="CUDA only"):
-        serve_options.check(args, NS(package=NS()), "cuda", tmp_path)
-    args.vram_experts, args.ssd_experts = None, 1
-    with pytest.raises(ValueError, match="MLX only"):
-        serve_options.check(args, family, "cuda", tmp_path)
+        serve_options.check(args, NS(package=NS()), tmp_path)
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["serve", str(tmp_path), "--ssd-experts", "1"])
 
 
 def test_vram_option_name_default_and_help_match_gpu_cache_budget(capsys):
@@ -175,8 +172,8 @@ def test_vram_option_reaches_cuda_engine_only_when_set(tmp_path, monkeypatch, bu
     def bind(address, actual_handler, *, max_connections):
         assert actual_handler is handler and max_connections is None
         return owned_server
-    def serve(actual_app, host, port, *, server):
-        assert actual_app is app and server is owned_server
+    def serve(actual_app, host, port, *, server, drain_s):
+        assert actual_app is app and server is owned_server and drain_s == 45.0
     monkeypatch.setattr(server, "Server", bind)
     monkeypatch.setattr(server, "serve", serve)
     command = ["serve", str(tmp_path), "--no-drafts"]

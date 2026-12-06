@@ -508,13 +508,13 @@ def test_the_options_are_deepseek_tp8_only(tmp_path):
 
     ds41 = SimpleNamespace(model_type="deepseek_v41", package=SimpleNamespace(CUDA_TP8=True))
     serve_options.check(argparse.Namespace(tp=8, master="127.0.0.1", kv_persist_dir=tmp_path,
-                                           kv_persist_max_bytes=1 << 30), ds41, "cuda")
+                                           kv_persist_max_bytes=1 << 30), ds41)
     for args, family in ((argparse.Namespace(tp=1, kv_persist_dir=tmp_path), ds41),
                          (argparse.Namespace(tp=8, kv_persist_dir=tmp_path, prefix_host_bytes=0), ds41),
                          (argparse.Namespace(tp=8, kv_persist_max_bytes=1 << 30), ds41),
                          (argparse.Namespace(tp=8, kv_persist_dir=tmp_path, kv_persist_max_bytes=0), ds41)):
         with pytest.raises(ValueError, match="--kv-persist"):
-            serve_options.check(args, family, "cuda")
+            serve_options.check(args, family)
 
 
 def test_engine_identity_carries_the_kv_writer_format(monkeypatch):

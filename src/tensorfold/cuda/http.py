@@ -100,7 +100,7 @@ def make_handler(app: App):
             self._json(status_of(exc), {"error": error_body(exc, field)})
 
         def _stream_error(self, error: dict[str, Any]) -> None:
-            """End an open stream with an error event and ``[DONE]``, as the MLX server does."""
+            """End an open stream with an error event and ``[DONE]``."""
 
             try:
                 self.wfile.write(json_output.dumps(self, {"error": error}, prefix="data: ", suffix="\n\ndata: [DONE]\n\n", as_bytes=True))

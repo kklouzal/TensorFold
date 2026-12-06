@@ -1,6 +1,6 @@
 # TensorFold
 
-**Serve local language models on Apple Silicon and NVIDIA GPUs through an
+**Serve local language models on Linux with NVIDIA GPUs through an
 OpenAI-compatible API.**
 
 TensorFold pairs model-specific kernels with speculative decoding and prefix
@@ -8,8 +8,7 @@ reuse. Select a recipe for your checkpoint to see which features it supports,
 including tool calls, reasoning, vision, RAM-backed expert caching, and
 RotorQuant KV storage.
 
-[Quickstart](#apple-silicon-and-source-installation) ·
-[NVIDIA deployment](#build-and-run-the-nvidia-container) ·
+[Quickstart](#build-and-run-the-nvidia-container) ·
 [Model recipes](docs/recipes/README.md) ·
 [API reference](docs/api.md) ·
 [Measured performance](#measured-performance-and-tested-hardware)
@@ -18,46 +17,9 @@ RotorQuant KV storage.
 
 | Your setup | Where to start |
 | --- | --- |
-| **Apple Silicon** | [Install the MLX backend](#apple-silicon-and-source-installation) and send a first request |
 | **NVIDIA GPU** | [Choose a build and deployment guide](#build-and-run-the-nvidia-container) for your GPU and host architecture |
 | **Already running a server** | [Connect an API client](docs/api.md) or check the [installation runbook](RUNBOOK.md#check-the-endpoint) |
 | **Evaluating a model or format** | [Check supported models and formats](#supported-models-and-formats) |
-
-## Apple Silicon and source installation
-
-Use CPython 3.15.2 and a platform compiler for the native file-owner extension.
-See the [platform reference](docs/fork-reference.md#platforms-and-runtime) for
-the pinned MLX versions and qualification notes.
-
-```bash
-python3.15 -m venv .venv
-. .venv/bin/activate
-python -m pip install 'git+https://github.com/kklouzal/TensorFold.git@python-0.6'
-tensorfold models
-```
-
-Choose a checkpoint that fits your Mac. This example serves
-[Nemotron 3.5 Lightning](docs/recipes/nemotron-3.5.md) with its included MTP head.
-The [model card](https://huggingface.co/TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit)
-lists 17.78 GB of weights. The server also needs memory for execution and KV cache.
-
-```bash
-tensorfold serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit \
-  --name local-model --host 127.0.0.1 --port 8080 --context 8192
-```
-
-Once the server is ready, send a request from another terminal:
-
-```bash
-curl -fsS http://127.0.0.1:8080/v1/models
-curl -fsS http://127.0.0.1:8080/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"local-model","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":128}'
-```
-
-The client base URL is `http://127.0.0.1:8080/v1`. See the [runbook](RUNBOOK.md)
-for health checks and checkpoint downloads, or the [API reference](docs/api.md)
-for streaming, authentication, and tool calls.
 
 ## Build and run the NVIDIA container
 

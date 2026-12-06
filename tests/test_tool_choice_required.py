@@ -1,11 +1,8 @@
 """tool_choice "required" and a named function reach the engine as a call gate (#52)."""
 
-import json
 import threading
-from typing import ClassVar
 
 import pytest
-from http_fakes import post
 
 from tensorfold.engine.call_gate import CallGate
 from tensorfold.server.errors import RequestError
@@ -28,34 +25,6 @@ def test_tools_offered_for_each_choice():
     assert active_tool_specs(TOOLS, "none") == []
     with pytest.raises(ValueError, match="offers no tools"):
         active_tool_specs([], "required")
-
-
-class _App:
-    served_name = "fake"
-    model_ids: ClassVar[list[str]] = ["fake"]
-    max_batch_size = 1
-    exact_mode: ClassVar[dict[str, str]] = {"mode": "exact"}
-    accepts_sampling = True
-
-    def chat(self, messages, **kwargs):
-        self.sampling, self.tools = kwargs.get("sampling"), kwargs.get("tools")
-        return {"content": "Hi", "finish_reason": "stop", "prompt_tokens": 3, "cached_tokens": 0,
-                "completion_tokens": 1}
-
-
-@pytest.mark.parametrize("choice,required", [("required", True), (NAMED, True), ("auto", False), (None, False)])
-def test_the_request_asks_the_engine_for_a_call(choice, required):
-    app = _App()
-    body = {"messages": [{"role": "user", "content": "Say hello."}], "tools": TOOLS}
-    status, _ = post(app, body if choice is None else {**body, "tool_choice": choice})
-    assert status == 200
-    assert bool(app.sampling.get("tool_call_required")) is required
-    assert app.tools == ([TOOLS[1]] if choice == NAMED else TOOLS)
-
-
-def test_required_without_tools_is_a_400():
-    status, body = post(_App(), {"messages": [{"role": "user", "content": "Hi"}], "tool_choice": "required"})
-    assert status == 400 and "offers no tools" in json.loads(body)["error"]["message"]
 
 
 class _Tokenizer:

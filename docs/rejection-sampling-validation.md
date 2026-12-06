@@ -20,8 +20,8 @@ on a physical batch slot or scheduler packing. Background requests replay their
 original prompt and check already emitted tokens. A fixed request seed and engine
 configuration must remain reproducible across cache reuse and supported batching.
 Sampled serial/drafted tokens and different proposal configurations may differ;
-greedy serial identity remains required. Other families and Apple paths retain
-their separate sampling contracts.
+greedy serial identity remains required. Other CUDA families retain their
+separate sampling contracts.
 
 The migration assessment reproduced a concrete failure in naive archive wiring:
 with a fixed seed and position, changing whether a node had a child changed the
@@ -46,8 +46,9 @@ scaled scores rounded the noise away and selected the first token every time.
 Stochastic scores are now centered before temperature, normalization and noise;
 sharded normalization retains a centered representation. Greedy selection is
 unchanged. Seeded outputs affected by the old defect are corrected, rather than
-promised to match older builds. The shared CPU/MLX reference and active Metal
-sampling path receive the same correction; native Apple validation is pending.
+promised to match older builds. The CPU reference received the same
+correction. The former Metal path received it during this integration increment,
+with native validation pending at the time.
 
 Cache qualification also corrects its eviction preparation. Qwen's cache retains
 reused entries before unused ones; distinct one-shot eviction prompts could leave

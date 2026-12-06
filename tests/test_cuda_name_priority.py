@@ -102,16 +102,7 @@ def test_serve_options_refuses_an_id_that_is_not_the_name_or_an_alias(tmp_path):
     args = SimpleNamespace(name="qwen3.6", alias=["qwen3.6-bg"], model=str(tmp_path),
                            name_priority=["someone-else=background"])
     with pytest.raises(ValueError, match="not --name or an --alias"):
-        _check_serve_options(args, family, "cuda")
-
-
-def test_serve_options_refuses_name_priority_on_mlx(tmp_path):
-    family = SimpleNamespace(title="Test family", package=SimpleNamespace(cuda_engine=lambda *a, **k: None),
-                             model_type="test")
-    args = SimpleNamespace(name="qwen3.6", alias=["qwen3.6-bg"], model=str(tmp_path),
-                           name_priority=["qwen3.6-bg=background"])
-    with pytest.raises(ValueError, match="CUDA server option"):
-        _check_serve_options(args, family, "mlx")
+        _check_serve_options(args, family)
 
 
 def test_serve_options_accepts_a_valid_id(tmp_path):
@@ -119,7 +110,7 @@ def test_serve_options_accepts_a_valid_id(tmp_path):
                              model_type="test")
     args = SimpleNamespace(name="qwen3.6", alias=["qwen3.6-bg"], model=str(tmp_path),
                            name_priority=["qwen3.6-bg=background"])
-    assert _check_serve_options(args, family, "cuda") is None
+    assert _check_serve_options(args, family) is None
 
 
 def test_serve_options_takes_the_served_name_of_a_relative_model_path(tmp_path, monkeypatch):
@@ -129,7 +120,7 @@ def test_serve_options_takes_the_served_name_of_a_relative_model_path(tmp_path, 
     model.mkdir()
     monkeypatch.chdir(model)
     args = SimpleNamespace(name="", alias=[], model=".", name_priority=["my-model=background"])
-    assert _check_serve_options(args, family, "cuda") is None
+    assert _check_serve_options(args, family) is None
 
 
 def test_serve_hands_the_background_ids_to_the_cuda_app(tmp_path, monkeypatch, request):

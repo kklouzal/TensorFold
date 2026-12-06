@@ -20,7 +20,8 @@ pytest.importorskip("jinja2")
 
 from tensorfold.cuda.chat_template import ChatTemplate
 from tensorfold.families.glm5_next.cuda.app import ThinkingOffTemplate
-from tensorfold.families.glm5_next.prompts import CLEAR_THINKING, GlmTokenizer, clear_thinking
+from tensorfold.families.glm5_next.prompts import CLEAR_THINKING, clear_thinking
+from tests.glm_prompt_reference import GlmTokenizer
 
 # the assistant-turn logic of both template revisions, cut down to what decides the reasoning
 BODY = ("{%- set ns = namespace(last_user_index=-1) -%}"

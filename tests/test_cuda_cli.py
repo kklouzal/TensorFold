@@ -13,19 +13,18 @@ def _family(**members):
     return SimpleNamespace(title="Test family", package=SimpleNamespace(**members))
 
 
-def test_auto_backend_follows_the_platform(monkeypatch):
-    both = _family(load=lambda *a, **k: None, cuda_engine=lambda *a, **k: None)
-    monkeypatch.setattr(cli.sys, "platform", "darwin")
-    assert cli._backend("auto", both) == "mlx"
-    monkeypatch.setattr(cli.sys, "platform", "linux")
-    assert cli._backend("auto", both) == "cuda"
+@pytest.mark.parametrize("choice", ["auto", "cuda"])
+def test_serve_uses_the_cuda_backend(choice):
+    args = cli.build_parser().parse_args(["serve", "owner/model", "--backend", choice])
+    assert cli._backend(args.backend, _family(cuda_engine=lambda *a, **k: None)) == "cuda"
 
 
-def test_a_family_serves_only_the_backends_it_has():
+def test_serve_refuses_removed_backends_and_requires_a_cuda_engine():
+    with pytest.raises(SystemExit) as stopped:
+        cli.build_parser().parse_args(["serve", "owner/model", "--backend", "mlx"])
+    assert stopped.value.code == 2
     with pytest.raises(ValueError, match="no CUDA engine"):
-        cli._backend("cuda", _family(load=lambda *a, **k: None))
-    with pytest.raises(ValueError, match="NVIDIA GPUs only"):
-        cli._backend("mlx", _family(cuda_engine=lambda *a, **k: None))
+        cli._backend("cuda", _family())
 
 
 def test_two_gpus_need_a_master_before_anything_loads(tmp_path):
@@ -34,10 +33,10 @@ def test_two_gpus_need_a_master_before_anything_loads(tmp_path):
     args = argparse.Namespace(tp=2, rank=0, master="", master_port=29551, no_drafts=True, drafter="none",
                               mtp_drafts=None, name="", model=str(tmp_path))
     with pytest.raises(ValueError, match="--master"):
-        cli._check_serve_options(args, family, "cuda")
+        cli._check_serve_options(args, family)
     args.tp, args.rank = 1, 1
     with pytest.raises(ValueError, match="--rank 1 needs --tp 2"):
-        cli._check_serve_options(args, family, "cuda")
+        cli._check_serve_options(args, family)
     assert not called
 
 
@@ -47,10 +46,10 @@ def test_four_gpus_only_for_a_family_that_splits_over_four(tmp_path):
     args = argparse.Namespace(tp=4, rank=0, master="192.0.2.11", master_port=29551, no_drafts=True, drafter="none",
                               mtp_drafts=None, name="", model=str(tmp_path))
     with pytest.raises(ValueError, match="--tp 4: Test family runs on one or two GPUs"):
-        cli._check_serve_options(args, family, "cuda")
+        cli._check_serve_options(args, family)
     args.tp, args.rank = 2, 3
     with pytest.raises(ValueError, match="--rank 3 needs --tp 4"):
-        cli._check_serve_options(args, family, "cuda")
+        cli._check_serve_options(args, family)
     assert not called
 
 def test_serve_parses_the_cuda_flags():
@@ -81,7 +80,7 @@ def test_cuda_dispatch_keeps_the_resolved_context(tmp_path, monkeypatch, overrid
 
 
 def test_a_cuda_start_dumps_its_stacks_on_sigusr1(tmp_path, monkeypatch):
-    """`kill -USR1 <pid>` shows where a CUDA start waits, as on the Mac: the handler is in place before any load."""
+    """`kill -USR1 <pid>` shows where a CUDA start waits, and the handler is in place before any load."""
 
     import json
     import signal
@@ -241,25 +240,22 @@ def test_kv_dtype_reaches_only_the_families_that_declare_it(tmp_path, monkeypatc
         args = argparse.Namespace(tp=1, rank=0, master="", master_port=29551, no_drafts=True, drafter="none",
                                   mtp_drafts=None, name="", model=str(tmp_path), kv_dtype="int8")
         with pytest.raises(ValueError, match="KV cache, not --kv-dtype int8"):
-            cli._check_serve_options(args, SimpleNamespace(title=module.TITLE, package=module), "cuda")
+            cli._check_serve_options(args, SimpleNamespace(title=module.TITLE, package=module))
     assert not made[1:]
 
 
-@pytest.mark.parametrize("flags,backend,family,message", [
-    (["--kv-dtype", "int8"], "mlx", "qwen4_exp", "MLX path caches keys and values as bf16"),
-    (["--kv-dtype", "int4"], "cuda", "qwen3_5", "KV cache, not --kv-dtype int4"),
-    (["--kv-dtype", "int8"], "cuda", "nemotron_h", "KV cache, not --kv-dtype int8"),
-    (["--mtp-confidence", "0.6"], "mlx", "qwen4_exp", "on MLX has no such rule"),
-    (["--mtp-confidence", "0.6"], "cuda", "glm5_next", "on CUDA has no such rule"),
-    (["--mtp-confidence", "1.5"], "cuda", "qwen4_exp", "--mtp-confidence must be between 0 and 1"),
-    (["--mtp-confidence", "-0.1"], "cuda", "qwen4_exp", "--mtp-confidence must be between 0 and 1"),
-    (["--prefill-fp8"], "mlx", "qwen3_5", "Qwen3.8 dense on MLX has none"),
-    (["--prefill-fp8"], "cuda", "nemotron_h", "on CUDA has none"),
-    (["--prefill-fp8"], "cuda", "glm5_next", "on CUDA has none"),
+@pytest.mark.parametrize("flags,family,message", [
+    (["--kv-dtype", "int4"], "qwen3_5", "KV cache, not --kv-dtype int4"),
+    (["--kv-dtype", "int8"], "nemotron_h", "KV cache, not --kv-dtype int8"),
+    (["--mtp-confidence", "0.6"], "glm5_next", "on CUDA has no such rule"),
+    (["--mtp-confidence", "1.5"], "qwen4_exp", "--mtp-confidence must be between 0 and 1"),
+    (["--mtp-confidence", "-0.1"], "qwen4_exp", "--mtp-confidence must be between 0 and 1"),
+    (["--prefill-fp8"], "nemotron_h", "on CUDA has none"),
+    (["--prefill-fp8"], "glm5_next", "on CUDA has none"),
 ])
-def test_cache_and_confidence_options_are_refused_before_any_download(tmp_path, monkeypatch, flags, backend, family,
+def test_cache_and_confidence_options_are_refused_before_any_download(tmp_path, monkeypatch, flags, family,
                                                                       message):
-    """Every family and backend answers ``--kv-dtype``, ``--mtp-confidence`` and ``--prefill-fp8``: served as asked,
+    """Every family answers ``--kv-dtype``, ``--mtp-confidence`` and ``--prefill-fp8``: served as asked,
     or refused by name before a weight moves; none ignores them."""
 
     import importlib
@@ -269,7 +265,6 @@ def test_cache_and_confidence_options_are_refused_before_any_download(tmp_path, 
     module = importlib.import_module(f"tensorfold.families.{family}")
     found = SimpleNamespace(title=module.TITLE, package=module, model_type=family)
     monkeypatch.setattr(families, "detect", lambda path: found)
-    monkeypatch.setattr(cli, "_backend", lambda choice, fam: backend)
     monkeypatch.setattr(hub, "resolve", lambda *a, **k: pytest.fail("weights were fetched before the refusal"))
     monkeypatch.setattr(families, "require_readable",
                         lambda *a: pytest.fail("the checkpoint was read before the refusal"))
@@ -285,7 +280,7 @@ def test_flash_next_on_cuda_takes_both_options(tmp_path, flags):
 
     args = cli.build_parser().parse_args(["serve", str(tmp_path)] + flags)
     family = SimpleNamespace(title=qwen4_exp.TITLE, package=qwen4_exp, model_type="qwen4_exp")
-    assert cli._check_serve_options(args, family, "cuda") is None
+    assert cli._check_serve_options(args, family) is None
 
 
 @pytest.mark.torch
@@ -422,14 +417,12 @@ def test_27b_checkpoint_slots_are_refused_before_any_download_where_they_would_n
         cli.cmd_serve(cli.build_parser().parse_args(["serve", str(tmp_path), "--no-update-check"] + flags))
 
 
-@pytest.mark.parametrize("backend, flags", [("cuda", ["--parallel", "2", "--checkpoint-slots", "6"]),
-                                            ("mlx", ["--checkpoint-slots", "6"])])
-def test_27b_checkpoint_slots_pass_with_parallel_streams_and_on_mlx(tmp_path, backend, flags):
+def test_27b_checkpoint_slots_pass_with_parallel_streams(tmp_path):
     from tensorfold.families import qwen3_5
 
-    args = cli.build_parser().parse_args(["serve", str(tmp_path)] + flags)
+    args = cli.build_parser().parse_args(["serve", str(tmp_path), "--parallel", "2", "--checkpoint-slots", "6"])
     family = SimpleNamespace(title=qwen3_5.TITLE, package=qwen3_5, model_type="qwen3_5")
-    assert cli._check_serve_options(args, family, backend) is None
+    assert cli._check_serve_options(args, family) is None
 
 
 @pytest.mark.torch
@@ -445,26 +438,21 @@ def test_27b_cuda_engine_takes_the_checkpoint_slots_as_its_kept_states(tmp_path,
     assert made[-1]["keep"] == keep and made[-1]["streams"] == 2
 
 
-@pytest.mark.parametrize("flags,backend,message", [
-    (["--vision-offload"], "cuda", "--vision-offload needs --vision"),
-    (["--vision", "--vision-offload"], "mlx", "--vision-offload is for the CUDA backend"),
-])
-def test_vision_offload_is_a_cuda_option_that_needs_vision(tmp_path, flags, backend, message):
+def test_vision_offload_needs_vision(tmp_path):
     from tensorfold.families import qwen3_5
 
-    args = cli.build_parser().parse_args(["serve", str(tmp_path)] + flags)
+    args = cli.build_parser().parse_args(["serve", str(tmp_path), "--vision-offload"])
     family = SimpleNamespace(title=qwen3_5.TITLE, package=qwen3_5, model_type="qwen3_5")
-    with pytest.raises(ValueError, match=message):
-        cli._check_serve_options(args, family, backend)
+    with pytest.raises(ValueError, match="--vision-offload needs --vision"):
+        cli._check_serve_options(args, family)
 
 
-@pytest.mark.parametrize("flags,backend,message", [
-    (["--tokenizer", "t.json"], "mlx", "--tokenizer is read by the CUDA server"),
-    (["--tokenizer", "t.json", "--vision"], "cuda", "cannot be combined with --vision"),
-    (["--tokenizer", "t.json", "--tp", "2", "--master", "10.0.0.1"], "cuda", "serves one rank only"),
-    (["--tokenizer", "t.json"], "cuda", None),
+@pytest.mark.parametrize("flags,message", [
+    (["--tokenizer", "t.json", "--vision"], "cannot be combined with --vision"),
+    (["--tokenizer", "t.json", "--tp", "2", "--master", "10.0.0.1"], "serves one rank only"),
+    (["--tokenizer", "t.json"], None),
 ])
-def test_tokenizer_override_is_a_cuda_text_option(tmp_path, flags, backend, message):
+def test_tokenizer_override_is_a_cuda_text_option(tmp_path, flags, message):
     """Image prompts are encoded by the vision processor's own checkpoint tokenizer, which --tokenizer does not reach;
     other ranks would compile grammars from a tokenizer nobody checks against rank 0's."""
 
@@ -473,10 +461,10 @@ def test_tokenizer_override_is_a_cuda_text_option(tmp_path, flags, backend, mess
     args = cli.build_parser().parse_args(["serve", str(tmp_path)] + flags)
     family = SimpleNamespace(title=qwen3_5.TITLE, package=qwen3_5, model_type="qwen3_5")
     if message is None:
-        assert cli._check_serve_options(args, family, backend) is None
+        assert cli._check_serve_options(args, family) is None
         return
     with pytest.raises(ValueError, match=message):
-        cli._check_serve_options(args, family, backend)
+        cli._check_serve_options(args, family)
 
 
 @pytest.mark.parametrize("rank", [1, 2, 3])
@@ -675,7 +663,7 @@ def test_declared_topologies_and_port_endpoints_pass_early_validation(tmp_path, 
         "serve", str(tmp_path), "--tp", str(tp), "--rank", str(rank), "--master", "192.0.2.11",
         "--master-port", str(port),
     ])
-    assert cli._check_serve_options(args, family, "cuda") is None
+    assert cli._check_serve_options(args, family) is None
 
 
 @pytest.mark.parametrize("kind, tp, rank", [("qwen3_5", 2, 0), ("qwen3_5", 2, 1),
@@ -698,43 +686,7 @@ def test_multi_rank_port_zero_is_refused_before_any_weight_resolution(tmp_path, 
         cli.cmd_serve(args)
 
 
-def test_mlx_keeps_an_unused_port_zero_option(tmp_path):
-    family = _family(load=lambda *a, **k: None)
-    family.model_type = "test"
-    args = cli.build_parser().parse_args(["serve", str(tmp_path), "--backend", "mlx", "--master-port", "0"])
-    assert cli._check_serve_options(args, family, "mlx") is None
-
-
-@pytest.mark.parametrize("depth", [0, 4])
-@pytest.mark.parametrize("drafter", ["auto", "none"])
-def test_explicit_qwen_moe_mtp_does_not_resolve_the_implicit_external_drafter(monkeypatch, depth, drafter):
-    from tensorfold import hub
-
-    family = _family(DRAFTER="z-lab/Qwen3.6-35B-A3B-DFlash", CUDA_DRAFTER="")
-    family.model_type = "qwen3_5_moe"
-    monkeypatch.setattr(hub, "cached", lambda *a, **k: pytest.fail("implicit DFlash resolved for selected MTP"))
-    monkeypatch.setattr(hub, "resolve", lambda *a, **k: pytest.fail("external drafter resolved for selected MTP"))
-    assert cli._drafter(family, drafter, "mlx", mtp_drafts=depth) == ""
-
-
-@pytest.mark.parametrize("flags, refused", [
-    (["--mtp-drafts", "4", "--drafter", "z-lab/custom"], True),
-    (["--mtp-drafts", "0", "--drafter", "z-lab/custom"], True),
-    (["--mtp-drafts", "4", "--drafter", "z-lab/custom", "--no-drafts"], False),
-    (["--drafter", "z-lab/custom"], False),
-])
-def test_qwen_moe_mtp_rejects_only_an_active_conflicting_external_drafter(tmp_path, flags, refused):
-    family = _family(load=lambda *a, **k: None)
-    family.model_type = "qwen3_5_moe"
-    args = cli.build_parser().parse_args(["serve", str(tmp_path), *flags])
-    if refused:
-        with pytest.raises(ValueError, match="cannot be combined"):
-            cli._check_serve_options(args, family, "mlx")
-    else:
-        assert cli._check_serve_options(args, family, "mlx") is None
-
-
-def test_qwen_moe_implicit_dflash_and_explicit_external_drafter_keep_their_paths(tmp_path, monkeypatch):
+def test_qwen_moe_resolves_only_an_explicit_external_drafter_for_affine(tmp_path, monkeypatch):
     from tensorfold import hub
 
     family = _family(DRAFTER="z-lab/Qwen3.6-35B-A3B-DFlash", CUDA_DRAFTER="")
@@ -743,30 +695,15 @@ def test_qwen_moe_implicit_dflash_and_explicit_external_drafter_keep_their_paths
     monkeypatch.setattr(hub, "cached", lambda repo: cached.append(repo) or tmp_path)
     monkeypatch.setattr(hub, "_cached_weights_complete", lambda *a, **k: True)
     monkeypatch.setattr(hub, "resolve", lambda repo: resolved.append(repo) or tmp_path)
-    assert cli._drafter(family, "auto", "mlx") == str(tmp_path)
-    assert cached == ["z-lab/Qwen3.6-35B-A3B-DFlash"]
-    assert cli._drafter(family, "z-lab/custom", "mlx") == str(tmp_path)
+    assert cli._drafter(family, "auto") == ""
+    assert not cached
+    assert cli._drafter(family, "z-lab/custom") == str(tmp_path)
     assert resolved == ["z-lab/custom"]
-    assert cli._drafter(family, "auto", "cuda") == ""
-
-
-def test_qwen_moe_invalid_mtp_cap_refuses_before_resolving_checkpoint_weights(tmp_path, monkeypatch):
-    from tensorfold import families, hub
-
-    family = _family(load=lambda *a, **k: pytest.fail("model loaded before invalid cap refusal"))
-    family.model_type = "qwen3_5_moe"
-    monkeypatch.setattr(families, "detect", lambda *a: family)
-    monkeypatch.setattr(hub, "resolve", lambda *a, **k: pytest.fail("weights resolved before invalid cap refusal"))
-    args = cli.build_parser().parse_args([
-        "serve", str(tmp_path), "--backend", "mlx", "--mtp-drafts", "-1", "--no-update-check",
-    ])
-    with pytest.raises(ValueError, match="nonnegative integer"):
-        cli.cmd_serve(args)
 
 
 def test_the_drafter_precision_flag_reaches_only_the_families_that_declare_it(tmp_path, monkeypatch, request):
     """``--drafter-bits`` is refused on a CUDA family that does not declare ``CUDA_DRAFTER_BITS`` (never silently
-    ignored) and reaches the engine of one that does; MLX families read it in their own loaders."""
+    ignored) and reaches the engine of one that does."""
 
     import tensorfold.cuda.server as server
     from tensorfold.serve_options import check
@@ -780,9 +717,8 @@ def test_the_drafter_precision_flag_reaches_only_the_families_that_declare_it(tm
         return parser.parse_args(["serve", str(tmp_path), "--backend", "cuda", *flags])
 
     with pytest.raises(ValueError, match="--drafter-bits: Test family on CUDA"):
-        check(args("--drafter-bits", "8"), plain, "cuda")
-    check(args("--drafter-bits", "8"), declared, "cuda")
-    check(args("--drafter-bits", "8"), plain, "mlx")
+        check(args("--drafter-bits", "8"), plain)
+    check(args("--drafter-bits", "8"), declared)
 
     made = []
     monkeypatch.setattr(server, "App", lambda *a, **k: cuda_cli_app(effective_context_window=8185))
@@ -792,3 +728,17 @@ def test_the_drafter_precision_flag_reaches_only_the_families_that_declare_it(tm
                             (["--drafter-bits", "16"], 16), (["--drafter-bits", "0"], 0), ([], None)):
         assert cli._serve_cuda(args("--no-drafts", *flags), declared, tmp_path, 8192) == 0
         assert made[-1].get("drafter_bits") == expected
+
+
+def test_the_serve_option_is_refused_where_it_cannot_apply_before_any_download():
+    from tensorfold import cli, serve_options
+
+    family = SimpleNamespace(title="Qwen3.8 dense", package=SimpleNamespace(), model_type="qwen3_5")
+    parse = lambda *flags: cli.build_parser().parse_args(["serve", "owner/model", *flags])      # noqa: E731
+    assert parse().decode_share is None and parse("--decode-share", "0").decode_share == 0.0
+    with pytest.raises(ValueError, match="--decode-share must be nonnegative"):
+        serve_options.check_numbers(parse("--decode-share", "-0.5"))
+    with pytest.raises(ValueError, match="--decode-share is supported by Flash Next"):
+        serve_options.check(parse("--decode-share", "0.25"), family)
+    flash = SimpleNamespace(title="Flash Next", package=SimpleNamespace(CUDA_DECODE_SHARE=True), model_type="qwen4_exp")
+    serve_options.check(parse("--decode-share", "0.25"), flash)             # its passes take the share

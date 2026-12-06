@@ -1,17 +1,13 @@
-"""DeepSeek-V4-Flash (model_type ``deepseek_v4``): an MLX engine on a 256 GB Mac; DeepSeek-V4.1-Flash
-(``deepseek_v41``, GGUF): a CUDA engine on eight V100s (``cuda/``, ported from 1Cat-vLLM's DS41 path)."""
+"""DeepSeek-V4.1-Flash GGUF on eight V100s (model_type ``deepseek_v41``)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from tensorfold.families import exact_width_settings
-
-MODEL_TYPES = ("deepseek_v4", "deepseek_v41")
 V41 = "deepseek_v41"
-TITLE = "DeepSeek-V4-Flash"
-LANES = True
+MODEL_TYPES = (V41,)
+TITLE = "DeepSeek-V4.1-Flash"
 CUDA_TP8 = True              # DeepSeek-V4.1 GGUF on eight V100s with TP8 attention and dense layers
 CUDA_DRAFT_METHODS = ("none", "dspark")
 CUDA_DRAFTER = ""            # CUDA DSpark requires an explicit local FT bundle.
@@ -19,110 +15,22 @@ DS41_CUDA_DSPARK_DEPTH = 5   # the deepest vector of the stream-count schedule (
 ROTOR_KV_DTYPE = "rotorquant-iso64-norm4-h64"
 NATIVE_KV_DTYPE = "fp8-window+fp4-compressed"
 CUDA_KV_DTYPES = (NATIVE_KV_DTYPE, "bf16", ROTOR_KV_DTYPE)
-ROPE_BACKENDS = ("cuda",)
-# affine 4-bit groups of 64, routed experts in mxfp4 (DeepSeek's own FP4 bytes)
-MODELS = ("mlx-community/DeepSeek-V4-Flash-4bit",)
-# DeepSeek's DSpark blocks converted (MIT); TensorFold/DeepSeek-V4-Flash-MTP-MLX holds the MTP layer the same way
-DRAFTER = "TensorFold/DeepSeek-V4-Flash-DSpark-MLX"
-KERNEL_PACKAGE = "tensorfold.kernels.deepseek.v4"
-KERNEL_VERSION = "v1"
-# the shared pieces this engine runs, hashed into snapshot keys: GLM-5.3's hyper-connections, row linears, their
-# configuration (row-kernel selection, activation dtype) and runtime (decode/prompt routing, cache trims), the
-# prompt-chunk matmul they call, and dense-Qwen's simd_qmm for decode rows' dense projections
-KERNEL_DEPENDENCIES = ("tensorfold.kernels.qdot", "tensorfold.kernels.glm.flash.v1", "tensorfold.families.glm5_next.linear",
-                       "tensorfold.families.glm5_next.model", "tensorfold.families.glm5_next.config",
-                       "tensorfold.families.glm5_next.runtime", "tensorfold.kernels.qwen.flash_next.v1.prefill_mm",
-                       "tensorfold.kernels.qwen.dense.v1.simd_qmm")
-QUANT_METHODS = {"mlx": ("mlx",), "cuda": ("gguf",)}
-# buffers of 200 ops and 200 MB, so a prompt chunk's memory frees as it runs; no TF32: row kernels repeat fp32
-MLX_ENV = {"MLX_MAX_OPS_PER_BUFFER": "200", "MLX_MAX_MB_PER_BUFFER": "200", "MLX_ENABLE_TF32": "0"}
-LEAST_MLX = (0, 32, 4)
+QUANT_METHODS = {"cuda": ("gguf",)}
 
 
 def check(model_dir: str | Path) -> None:
-    """Refuse what the engine does not read, from config.json alone (MLX is not imported here)."""
-
-    import sys
-
-    from tensorfold.families import OWN_MODEL_HELP, read_config
-
-    config = read_config(model_dir)
-    if config.get("model_type") == V41:
-        from tensorfold.families.deepseek_v4.cuda.weights import Geometry
-
-        Geometry.from_config(config)
-        for key in ("gguf_file", "engram_file"):
-            if not config.get(key) or not (Path(model_dir) / config[key]).is_file():
-                raise ValueError(f"DeepSeek-V4.1's config.json must name an existing {key} "
-                                 "(the GGUF backbone's first shard and the llama.cpp Engram file)")
-        return
-    from tensorfold.families.deepseek_v4.config import Config
-    from tensorfold.families.deepseek_v4.weights import unreadable
-
-    Config.from_dict(config)
-    bad = unreadable(config)
-    if bad:
-        raise ValueError(f"DeepSeek-V4-Flash's Mac engine reads MLX affine 4-bit weights in groups of 64 and mxfp4 "
-                         f"routed experts ({MODELS[0]}); this checkpoint stores {len(bad)} module(s) otherwise, "
-                         f"{bad[0]} first. {OWN_MODEL_HELP}")
-    if sys.platform == "darwin":
-        _require_mlx(LEAST_MLX)
-
-
-def _require_mlx(least: tuple[int, ...]) -> None:
-    import re
-    from importlib.metadata import PackageNotFoundError, version
-
-    try:
-        found = version("mlx")
-    except PackageNotFoundError:
-        return
-    if tuple(int(p) for p in re.findall(r"\d+", found)[:3]) < least:
-        need = ".".join(str(p) for p in least)
-        raise ValueError(f"DeepSeek-V4-Flash needs MLX {need} or later (this is {found}): install it with "
-                         f"python -m pip install \"mlx>={need}\"")
-
-
-def load(model_dir: Path, **options: Any) -> tuple[Any, Any]:
-    """The MLX engine and its tokenizer."""
+    """Validate the DeepSeek-V4.1 backbone and required Engram input before startup."""
 
     from tensorfold.families import read_config
 
-    if read_config(model_dir).get("model_type") == V41:
-        raise ValueError("DeepSeek-V4.1-Flash runs on the CUDA backend (eight V100s); the Mac engine reads V4")
+    from .cuda.weights import Geometry
 
-    import mlx.core as mx
-
-    from tensorfold.families.deepseek_v4.runtime import load as load_runtime
-
-    # about 152 GB of weights on a 256 GB Mac: keep them wired, or macOS can page them out between steps
-    if mx.metal.is_available():
-        limit = int(mx.device_info().get("max_recommended_working_set_size", 0))
-        if limit:
-            mx.set_wired_limit(limit)
-    return load_runtime(Path(model_dir), **options)
-
-
-engine_settings = exact_width_settings
-
-
-def kernel_version(model: Any) -> str:
-    """Names the kernels behind a prefix snapshot: this engine's, its kernels' and the shared GLM pieces' sources."""
-
-    import hashlib
-    import importlib
-
-    import mlx.core as mx
-
-    digest = hashlib.sha256()
-    for module in (__name__, KERNEL_PACKAGE, *KERNEL_DEPENDENCIES):
-        source = Path(str(importlib.import_module(module).__file__))
-        paths = sorted(source.parent.glob("*.py")) if source.name == "__init__.py" else [source]
-        for path in paths:
-            digest.update(path.relative_to(source.parent).as_posix().encode())
-            digest.update(path.read_bytes())
-    digest.update(mx.__version__.encode())
-    return f"{MODEL_TYPES[0]}-{KERNEL_VERSION}-" + digest.hexdigest()[:12]
+    config = read_config(model_dir)
+    Geometry.from_config(config)
+    for key in ("gguf_file", "engram_file"):
+        if not config.get(key) or not (Path(model_dir) / config[key]).is_file():
+            raise ValueError(f"DeepSeek-V4.1's config.json must name an existing {key} "
+                             "(the GGUF backbone's first shard and the llama.cpp Engram file)")
 
 
 def cuda_chat_template(model_dir: str | Path, *, template_file=None, template_name=None):
@@ -139,6 +47,7 @@ def cuda_chat_template(model_dir: str | Path, *, template_file=None, template_na
 
 def rope_parameters(model_dir: str | Path, yarn_factor: float | None = None):
     from tensorfold.families import read_config
+
     from .cuda.weights import Geometry
 
     config = read_config(model_dir)

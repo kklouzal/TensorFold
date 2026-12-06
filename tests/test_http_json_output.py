@@ -7,7 +7,7 @@ import pytest
 
 from tensorfold.cuda.http import make_handler as cuda_handler
 from tensorfold.server import json_output, responses, stats
-from tensorfold.server.http import Server, make_handler as generic_handler
+from tensorfold.server.http import Server
 
 
 def _app(*, certified=True):
@@ -19,10 +19,10 @@ def _app(*, certified=True):
         _fatal_http_payload=failures.append, failures=failures)
 
 
-@pytest.fixture(params=[cuda_handler, generic_handler], ids=["actual-cuda", "generic"])
-def endpoint(request):
+@pytest.fixture
+def endpoint():
     app = _app()
-    handler_type = request.param(app)
+    handler_type = cuda_handler(app)
     server = Server(("127.0.0.1", 0), handler_type, max_connections=2)
     handler = handler_type.__new__(handler_type)
     handler.server = server
@@ -53,17 +53,15 @@ def test_wire_preserves_ascii_json_and_framing(endpoint):
         b'data: {"text": "\\u00e9"}\n\n')
 
 
-@pytest.mark.parametrize("factory", [cuda_handler, generic_handler])
 @pytest.mark.parametrize("actual", [None, 3])
-def test_listener_cannot_exceed_admitted_handler_owners(factory, actual):
+def test_listener_cannot_exceed_admitted_handler_owners(actual):
     with pytest.raises(ValueError, match="HTTP|admitted|connection"):
-        Server(("127.0.0.1", 0), factory(_app()), max_connections=actual)
+        Server(("127.0.0.1", 0), cuda_handler(_app()), max_connections=actual)
 
 
-@pytest.mark.parametrize("factory", [cuda_handler, generic_handler])
 @pytest.mark.parametrize("actual", [1, 2])
-def test_listener_can_use_fewer_than_admitted_handler_owners(factory, actual):
-    server = Server(("127.0.0.1", 0), factory(_app()), max_connections=actual)
+def test_listener_can_use_fewer_than_admitted_handler_owners(actual):
+    server = Server(("127.0.0.1", 0), cuda_handler(_app()), max_connections=actual)
     try:
         assert server.max_connections == actual
     finally:
@@ -274,13 +272,12 @@ def test_noncertified_callers_keep_request_local_failure(monkeypatch):
     assert caught.value is primary and handler.close_connection is False
 
 
-@pytest.mark.parametrize("factory", [cuda_handler, generic_handler])
-def test_poisoned_app_cannot_reopen_a_handler(factory):
+def test_poisoned_app_cannot_reopen_a_handler():
     app = _app()
     primary = MemoryError("previous fatal allocation")
     app._http_payload_failure = primary
     with pytest.raises(MemoryError) as caught:
-        factory(app)
+        cuda_handler(app)
     assert caught.value is primary
 
 

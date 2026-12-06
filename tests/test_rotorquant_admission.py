@@ -105,11 +105,9 @@ def test_only_flash_next_cuda_accepts_the_new_cache_at_cli_validation(fmt):
     args = cli.build_parser().parse_args(["serve", "model", "--kv-dtype", fmt.name])
     flash = SimpleNamespace(title=qwen4_exp.TITLE, package=qwen4_exp, model_type="qwen4_exp")
     other = SimpleNamespace(title=qwen3_5.TITLE, package=qwen3_5, model_type="qwen3_5")
-    assert serve_options.check(args, flash, "cuda") is None
-    with pytest.raises(ValueError, match="CUDA engine option"):
-        serve_options.check(args, flash, "mlx")
+    assert serve_options.check(args, flash) is None
     with pytest.raises(ValueError, match="KV cache"):
-        serve_options.check(args, other, "cuda")
+        serve_options.check(args, other)
 
 
 @pytest.mark.torch

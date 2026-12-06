@@ -40,21 +40,6 @@ def test_single_choice_without_probabilities_still_generates(tmp_path):
     assert len(app.engine.calls) == 1
 
 
-@pytest.mark.parametrize("fields", [{"n": 2}, {"logprobs": True, "top_logprobs": 5}])
-def test_mac_handler_also_refuses_unsupported_options(fields):
-    from tests.test_server_openai_compat import FakeApp, post_json, serve_fake
-
-    app = FakeApp()
-    server = serve_fake(app)
-    try:
-        status, text = post_json(server, "/v1/chat/completions", {"messages": HI, **fields})
-        assert status == 400 and "error" in json.loads(text)
-        assert app.messages is None
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
 def probability_app(tmp_path):
     from tokenizers import Tokenizer, decoders, models
     from tests.test_cuda_server_errors import Engine

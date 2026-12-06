@@ -5,22 +5,18 @@ import math
 import sys
 from types import ModuleType
 
-import pytest
-
 from gemma_cuda_target_nvfp4_metadata_test import fixture
 from tensorfold import families
 from tensorfold.cuda import capacity as common
 from tensorfold.families.gemma4.cuda import capacity
 
 
-def test_native_checkpoint_is_readable_only_by_its_cuda_backend(tmp_path):
+def test_native_checkpoint_is_readable_by_its_cuda_family(tmp_path):
     raw, _ = fixture()
     (tmp_path / "config.json").write_text(json.dumps(raw))
     family = families.detect(tmp_path)
     families.require_readable(family, raw, "cuda")
     family.package.check(tmp_path)
-    with pytest.raises(ValueError, match="does not read"):
-        families.require_readable(family, raw, "mlx")
 
 
 def test_admission_retains_one_bf16_tied_head_and_original_native_payloads(tmp_path, monkeypatch):

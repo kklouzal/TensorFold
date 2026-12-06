@@ -1,4 +1,4 @@
-"""Message-start resume points for CUDA engines, found by the Mac planner's rule through the CUDA chat template."""
+"""Message-start resume points for CUDA engines, found from the model's chat template."""
 
 from __future__ import annotations
 

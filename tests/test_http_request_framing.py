@@ -1,4 +1,4 @@
-"""Actual generic/CUDA/Responses framing; no accelerator/model imports."""
+"""Actual CUDA and Responses framing; no accelerator/model imports."""
 import importlib.util
 import socket
 import tempfile
@@ -16,7 +16,6 @@ from tensorfold.cuda.http import make_handler as cuda
 from tensorfold.server import request_body
 from tensorfold.server.errors import RequestError
 from tensorfold.server.http import Server
-from tensorfold.server.http import make_handler as generic
 from tests.cli_server_fixture import prepared_chat_template
 from tests.http_fakes import SocketConnection
 
@@ -152,39 +151,35 @@ class Framing(unittest.TestCase):
         self.assertTrue(value.close_connection)
 
     def test_actual_all_post_paths_contain_invalid_framing_before_pipeline(self):
-        for factory in (generic, cuda):
-            for route in ('/v1/chat/completions', '/v1/decisions', '/v1/responses', '/unknown'):
-                for fields in ('Content-Length: invalid\r\n', 'Content-Length: 0\r\nContent-Length: 4\r\n',
-                               'Transfer-Encoding: chunked\r\nContent-Length: 0\r\n'):
-                    with self.subTest(factory=factory, route=route, fields=fields):
-                        statuses, output = exchange(factory, post(route, fields))
-                        self.assertEqual(statuses, [400])
-                        self.assertIn(b'Connection: close\r\n', output)
+        for route in ('/v1/chat/completions', '/v1/decisions', '/v1/responses', '/unknown'):
+            for fields in ('Content-Length: invalid\r\n', 'Content-Length: 0\r\nContent-Length: 4\r\n',
+                           'Transfer-Encoding: chunked\r\nContent-Length: 0\r\n'):
+                with self.subTest(route=route, fields=fields):
+                    statuses, output = exchange(cuda, post(route, fields))
+                    self.assertEqual(statuses, [400])
+                    self.assertIn(b'Connection: close\r\n', output)
 
     def test_actual_supported_decisions_identical_length_valid_keepalive(self):
-        for factory in (generic, cuda):
-            for fields in ('Content-Length: 2\r\n', 'Content-Length: 02, 2\r\n',
-                           'Content-Length: 2\r\nContent-Length: 0002\r\n'):
-                statuses, output = exchange(factory, post('/v1/decisions', fields, b'{}'))
-                self.assertEqual(statuses, [200, 200])
-                self.assertIn(b'"preserved": {}', output)
+        for fields in ('Content-Length: 2\r\n', 'Content-Length: 02, 2\r\n',
+                       'Content-Length: 2\r\nContent-Length: 0002\r\n'):
+            statuses, output = exchange(cuda, post('/v1/decisions', fields, b'{}'))
+            self.assertEqual(statuses, [200, 200])
+            self.assertIn(b'"preserved": {}', output)
 
     def test_unsupported_decisions_drains_complete_body_and_preserves_pipeline(self):
-        for factory in (generic, cuda):
-            statuses, _ = exchange(factory, post('/v1/decisions', 'Content-Length: 2\r\n', b'{}'), decisions=False)
-            self.assertEqual(statuses, [404, 200])
-            statuses, _ = exchange(factory, post('/v1/decisions', 'Content-Length: 33554433\r\n'), decisions=False)
-            self.assertEqual(statuses, [400])
+        statuses, _ = exchange(cuda, post('/v1/decisions', 'Content-Length: 2\r\n', b'{}'), decisions=False)
+        self.assertEqual(statuses, [404, 200])
+        statuses, _ = exchange(cuda, post('/v1/decisions', 'Content-Length: 33554433\r\n'), decisions=False)
+        self.assertEqual(statuses, [400])
 
     def test_get_and_delete_unused_bodies_cannot_become_next_request(self):
-        for factory in (generic, cuda):
-            for method, route in (('GET', '/v1/models'), ('DELETE', '/v1/responses/unknown')):
-                message = (method + ' ' + route + ' HTTP/1.1\r\nHost: fixture\r\nContent-Length: invalid\r\n\r\n').encode()
-                statuses, _ = exchange(factory, message)
-                self.assertEqual(statuses, [400])
-            message = b'GET /v1/models HTTP/1.1\r\nHost: fixture\r\nContent-Length: 2\r\n\r\n{}'
-            statuses, _ = exchange(factory, message)
-            self.assertEqual(statuses, [200, 200])
+        for method, route in (('GET', '/v1/models'), ('DELETE', '/v1/responses/unknown')):
+            message = (method + ' ' + route + ' HTTP/1.1\r\nHost: fixture\r\nContent-Length: invalid\r\n\r\n').encode()
+            statuses, _ = exchange(cuda, message)
+            self.assertEqual(statuses, [400])
+        message = b'GET /v1/models HTTP/1.1\r\nHost: fixture\r\nContent-Length: 2\r\n\r\n{}'
+        statuses, _ = exchange(cuda, message)
+        self.assertEqual(statuses, [200, 200])
 
     def test_token_counting_harness_uses_same_framing_and_nonempty_contract(self):
         path = Path(__file__).resolve().parents[1] / 'deploy/gb10/tensorfold_harness.py'
@@ -218,45 +213,44 @@ class Framing(unittest.TestCase):
             def decisions(self, body):
                 return {'preserved': body}
 
-        for factory in (generic, cuda):
-            workers = []
-            finished = threading.Event()
+        workers = []
+        finished = threading.Event()
 
-            class Observed(Server):
-                def process_request_thread(self, request, address):
-                    workers.append(threading.current_thread())
-                    try:
-                        return super().process_request_thread(request, address)
-                    finally:
-                        finished.set()
+        class Observed(Server):
+            def process_request_thread(self, request, address):
+                workers.append(threading.current_thread())
+                try:
+                    return super().process_request_thread(request, address)
+                finally:
+                    finished.set()
 
-            server = Observed(('127.0.0.1', 0), factory(App()))
-            serving = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
-            try:
-                with redirect_stdout(StringIO()):
-                    serving.start()
-                    for fields, body, expected in (('Content-Length: invalid\r\n', b'', [400]),
-                        ('Content-Length: 02, 2\r\n', b'{}', [200, 200])):
-                        finished.clear()
-                        with socket.create_connection(('127.0.0.1', server.server_port), timeout=2) as connection:
-                            connection.sendall(post('/v1/decisions', fields, body)
-                                + b'GET /v1/models HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n')
-                            output = bytearray()
-                            while block := connection.recv(65536):
-                                output.extend(block)
-                                if len(output) > 65536:
-                                    raise AssertionError('bounded socket fixture response exceeded limit')
-                            statuses = [int(part.split(b' ', 1)[0]) for part in output.split(b'HTTP/1.1 ')[1:]]
-                            self.assertEqual(statuses, expected)
-                        self.assertTrue(finished.wait(2))
-            finally:
-                server.shutdown()
-                serving.join(2)
-                server.server_close()
-                for worker in workers:
-                    worker.join(2)
-                    self.assertFalse(worker.is_alive())
-                self.assertFalse(serving.is_alive())
+        server = Observed(('127.0.0.1', 0), cuda(App()))
+        serving = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
+        try:
+            with redirect_stdout(StringIO()):
+                serving.start()
+                for fields, body, expected in (('Content-Length: invalid\r\n', b'', [400]),
+                    ('Content-Length: 02, 2\r\n', b'{}', [200, 200])):
+                    finished.clear()
+                    with socket.create_connection(('127.0.0.1', server.server_port), timeout=2) as connection:
+                        connection.sendall(post('/v1/decisions', fields, body)
+                            + b'GET /v1/models HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n')
+                        output = bytearray()
+                        while block := connection.recv(65536):
+                            output.extend(block)
+                            if len(output) > 65536:
+                                raise AssertionError('bounded socket fixture response exceeded limit')
+                        statuses = [int(part.split(b' ', 1)[0]) for part in output.split(b'HTTP/1.1 ')[1:]]
+                        self.assertEqual(statuses, expected)
+                    self.assertTrue(finished.wait(2))
+        finally:
+            server.shutdown()
+            serving.join(2)
+            server.server_close()
+            for worker in workers:
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+            self.assertFalse(serving.is_alive())
 
 
 if __name__ == '__main__':

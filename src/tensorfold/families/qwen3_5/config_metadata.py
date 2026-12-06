@@ -261,6 +261,5 @@ def validate_cuda_metadata(raw: dict[str, Any]) -> None:
 
 
 def check_metadata(raw: dict[str, Any], backend: str) -> None:
-    """Family preflight hook; other backends retain their own math capabilities."""
-    if backend == "cuda":
-        validate_cuda_metadata(raw)
+    """Validate checkpoint metadata for the CUDA reader."""
+    validate_cuda_metadata(raw)

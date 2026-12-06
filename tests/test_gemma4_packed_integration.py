@@ -232,7 +232,7 @@ def test_cli_family_modelopt_gate_and_full_precision_refusal(monkeypatch, tmp_pa
     from tensorfold.families.gemma4.cuda.e2b_engine import E2BEngine
     import tensorfold.checkpoint_metadata as metadata
     raw, _ = packed_fixture()
-    family = families.Family('gemma4', 'Gemma 4', 'tensorfold.families.gemma4', True)
+    family = families.Family('gemma4', 'Gemma 4', 'tensorfold.families.gemma4')
     families.require_readable(family, raw, 'cuda')
     monkeypatch.setattr(metadata, 'read_config', lambda _: raw)
     with precision.using(precision.FULL), pytest.raises(ValueError, match='precision checkpoint'):

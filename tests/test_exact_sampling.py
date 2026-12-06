@@ -54,17 +54,6 @@ def test_uniform_in_open_interval_and_seed_for_is_stable():
     assert seed_for([1, 2, 3]) == seed_for([1, 2, 3]) != seed_for([1, 2, 4])
 
 
-def test_sample_rows_matches_choose_on_the_gpu():
-    mx = pytest.importorskip("mlx.core")
-    from tensorfold.engine.exact_sampling import sample_rows
-
-    logits = (mx.random.normal((3, 5000)) * 3).astype(mx.bfloat16)
-    s = Sampling(seed=11)
-    rows = sample_rows(logits, [10, 11, 12], s)
-    alone = [sample_rows(logits[i:i + 1], [10 + i], s)[0] for i in range(3)]
-    assert rows == alone
-
-
 def test_choose_rows_matches_choose_row_by_row_alone_or_batched():
     from tensorfold.engine.exact_sampling import choose_rows
 
@@ -85,29 +74,6 @@ def test_choose_rows_matches_choose_row_by_row_alone_or_batched():
         want = [choose(values[r], ids[r], int(positions[r]), s) for r in range(rows)]
         assert choose_rows(values, ids, positions, s) == want
         assert [choose_rows(values[r:r + 1], ids[r:r + 1], positions[r:r + 1], s)[0] for r in range(rows)] == want
-
-
-def test_nucleus_without_top_k_matches_the_whole_vocabulary_draw():
-    """top_k 0: the fast nucleus (GPU candidates + normalizer) draws what sorting every logit draws."""
-
-    mx = pytest.importorskip("mlx.core")
-
-    from tensorfold.engine import exact_sampling as es
-
-    rng = np.random.default_rng(5)
-    drawn = 0
-    for trial in range(60):
-        row = (mx.array(rng.normal(size=(1, 50_000)).astype(np.float32)) * 8.0).astype(mx.bfloat16)
-        s = es.Sampling(seed=int(rng.integers(1 << 62)), temperature=float(rng.choice([0.7, 1.0])), top_k=0,
-                        top_p=0.95)
-        fast = es._nucleus_rows(row, [trial], s)
-        full = es.choose_rows(np.array(row.astype(mx.float32)), np.arange(50_000, dtype=np.int64)[None], [trial], s)
-        if fast is not None:
-            drawn += 1
-            assert fast == full
-    assert drawn > 40
-    flat = mx.zeros((1, 50_000), dtype=mx.bfloat16)          # every token tied: the nucleus needs them all
-    assert es._nucleus_rows(flat, [0], es.Sampling(seed=1, top_k=0, top_p=0.95)) is None
 
 
 @pytest.mark.parametrize("offset", [1e30, -1e30, np.finfo(np.float64).max, -np.finfo(np.float64).max])
@@ -149,27 +115,6 @@ def test_extreme_finite_difference_has_zero_tail_mass_without_invalid_operation(
     with np.errstate(all="raise"):
         assert choose(values, ids, 17, policy) == 3
         assert choose_rows(values[None], ids[None], [17], policy) == [3]
-
-
-@pytest.mark.parametrize("offset", [1e30, -1e30])
-def test_mlx_extreme_offset_nucleus_and_native_kernel_keep_noise(offset):
-    mx = pytest.importorskip("mlx.core")
-    from tensorfold.engine import exact_sampling, gpu_sampling
-
-    logits = mx.full((2, 2048), offset, dtype=mx.float32)
-    baseline = mx.zeros_like(logits)
-    # A narrow nucleus also exercises the host MLX normalizer, not just its complete-row fallback.
-    narrow = mx.full((1, 2048), -100., dtype=mx.float32)
-    narrow[0, :4] = 0.
-    for top_k, top_p in [(0, .9), (20, 1.)]:
-        for seed in (0, 1, 6, 13):
-            policy = Sampling(seed, .7, top_k, top_p)
-            assert exact_sampling.sample_rows(logits, [17, 19], policy) == exact_sampling.sample_rows(baseline, [17, 19], policy)
-            native = gpu_sampling.sample(logits, policy, [17, 19])
-            np.testing.assert_array_equal(np.array(native), np.array(gpu_sampling.sample(baseline, policy, [17, 19])))
-            assert np.array(native).tolist() == [gpu_sampling.reference(np.full(2048, offset), policy, p) for p in (17, 19)]
-    policy = Sampling(6, .7, 0, .7)
-    assert exact_sampling._nucleus_rows(narrow, [17], policy) == exact_sampling.sample_rows(narrow, [17], policy, keep={})
 
 
 def test_uniform_grid_exact_endpoints_by_independent_inverse_hash():
@@ -219,13 +164,3 @@ def test_endpoint_witness_preserves_masks_and_scalar_vector_key_bits():
         tokens = np.array([[0, 1, 7], [1 << 54, 3, 2], [(1 << 63) - 1, 0, 1]], dtype=np.int64)
         np.testing.assert_array_equal(uniform_rows(seed, positions, tokens),
                                       np.stack([uniform(seed, int(p), row) for p, row in zip(positions, tokens)]))
-
-
-def test_metal_23bit_midpoints_are_already_exact_and_strictly_interior():
-    from fractions import Fraction
-
-    # Binary32 has 24 significand bits: (2*b+1)*2^-24 is exact for every 23bit bin.
-    for word in (0, 1, (1 << 22), (1 << 23) - 2, (1 << 23) - 1):
-        actual = float((np.float32(word) + np.float32(.5)) * np.float32(2.**-23))
-        assert Fraction(*actual.as_integer_ratio()) == Fraction(2 * word + 1, 1 << 24)
-        assert 0 < actual < 1

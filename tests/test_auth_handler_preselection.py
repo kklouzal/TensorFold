@@ -10,7 +10,7 @@ import pytest
 from tensorfold.cuda.http import make_handler as cuda_handler
 from tensorfold.server import auth_http, metrics
 from tensorfold.server.authentication import KeyStore
-from tensorfold.server.http import Server, make_handler as mlx_handler
+from tensorfold.server.http import Server
 
 
 def test_absent_and_disabled_stores_return_the_same_base_type_without_attribute_changes():
@@ -23,9 +23,8 @@ def test_absent_and_disabled_stores_return_the_same_base_type_without_attribute_
         assert not issubclass(Base, auth_http.Authenticated)
 
 
-@pytest.mark.parametrize('factory', [mlx_handler, cuda_handler])
 @pytest.mark.parametrize('configured', [False, True], ids=['absent', 'disabled'])
-def test_real_frontends_execute_base_requests_without_auth_state_or_key_lock(factory, configured, monkeypatch):
+def test_cuda_executes_base_requests_without_auth_state_or_key_lock(configured, monkeypatch):
     store = KeyStore() if configured else None
     app = SimpleNamespace(served='controlled', served_name='controlled', model_ids=['controlled'], max_batch_size=1)
     if configured:
@@ -39,7 +38,7 @@ def test_real_frontends_execute_base_requests_without_auth_state_or_key_lock(fac
         bases.append(base)
         return original(base, app)
     monkeypatch.setattr(auth_http, 'handler', selected)
-    chosen = factory(app)
+    chosen = cuda_handler(app)
     assert chosen is bases[0]
     assert not issubclass(chosen, auth_http.Authenticated)
     states = []

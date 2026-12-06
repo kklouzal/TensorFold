@@ -1,6 +1,5 @@
 """min_p in the keyed rule: after top_k and top_p, a draw keeps only the tokens at least min_p times as likely as the
-likeliest (after temperature). Every rule (numpy host, MLX nucleus, Metal kernel, the CUDA ranks' headers) cuts the
-same prefix, and both servers read and refuse the field alike."""
+likeliest (after temperature). The NumPy oracle and CUDA request and rank controls use the same policy."""
 
 import json
 import math
@@ -90,22 +89,7 @@ def test_the_cuda_server_takes_min_p_and_refuses_a_bad_one(tmp_path):
             assert status == 400 and "min_p must be between 0 and 1" in json.loads(text)["error"]["message"]
 
 
-def test_the_mac_server_reads_min_p():
-    from tests.test_request_reasoning import SamplingApp
-    from tests.test_server_openai_compat import post_json, serve_fake
-
-    app = SamplingApp()
-    http = serve_fake(app)
-    try:
-        payload = {"messages": [{"role": "user", "content": "hi"}], "min_p": 0.2, "temperature": 0.8}
-        assert post_json(http, "/v1/chat/completions", payload)[0] == 200 and app.sampling["min_p"] == 0.2
-        assert post_json(http, "/v1/chat/completions", {**payload, "min_p": -1})[0] == 400
-    finally:
-        http.shutdown()
-        http.server_close()
-
-
-def test_the_mac_app_resolves_min_p_into_the_draw():
+def test_request_options_resolve_min_p_into_the_draw():
     from tensorfold.server.request_options import RequestOptions
 
     options = RequestOptions()
@@ -123,42 +107,3 @@ def test_two_ranks_read_the_sampling_rank_zero_sent():
         words = pack_sampling(s)
         assert len(words) == SAMPLING_WORDS and all(0 <= w < 1 << 16 for w in words)
         assert unpack_sampling(words) == s
-
-
-# -- MLX: the nucleus path and the Metal kernel ---------------------------------------------------------------------
-def test_the_mlx_nucleus_path_cuts_what_the_full_rule_cuts():
-    """top_k 0: the fast nucleus (GPU candidates + normalizer) draws what sorting every logit draws, with min_p."""
-
-    mx = pytest.importorskip("mlx.core")
-    from tensorfold.engine import exact_sampling as es
-
-    rng = np.random.default_rng(6)
-    drawn = 0
-    for trial in range(60):
-        row = (mx.array(rng.normal(size=(1, 50_000)).astype(np.float32)) * 8.0).astype(mx.bfloat16)
-        s = es.Sampling(seed=int(rng.integers(1 << 62)), temperature=float(rng.choice([0.7, 1.0])), top_k=0,
-                        top_p=0.95, min_p=float(rng.choice([0.001, 0.05, 0.3])))
-        fast = es._nucleus_rows(row, [trial], s)
-        full = es.choose_rows(np.array(row.astype(mx.float32)), np.arange(50_000, dtype=np.int64)[None], [trial], s)
-        if fast is not None:
-            drawn += 1
-            assert fast == full
-    assert drawn > 40
-
-
-def test_the_metal_kernel_draws_its_reference_with_min_p():
-    mx = pytest.importorskip("mlx.core")
-    from tensorfold.engine import gpu_sampling
-
-    logits = (mx.random.normal((6, 700), key=mx.random.key(8)) * 3).astype(mx.bfloat16)
-    rows = np.array(logits.astype(mx.float32))
-    for top_k in (20, 0, 64):                   # top_p off: the reference sums a nucleus in another order
-        for min_p in (0.0, 0.03, 0.5, 1.0):
-            s = Sampling(seed=77, temperature=0.8, top_k=top_k, top_p=1.0, min_p=min_p)
-            got = gpu_sampling.sample(logits, s, list(range(10, 16))).tolist()
-            assert got == [gpu_sampling.reference(rows[r], s, 10 + r) for r in range(6)], (top_k, min_p)
-    mixed = [Sampling(1, 1.0, 20, 0.95, 0.1), None, Sampling(2, 0.7, 0, 0.8, 0.3), Sampling(3, 1.3)] * 2
-    positions = [40 + r for r in range(6)]
-    together = gpu_sampling.sample_rows(logits, mixed[:6], positions)
-    alone = [gpu_sampling.sample(logits[r:r + 1], mixed[r], [positions[r]]) for r in range(6)]
-    assert together.tolist() == mx.concatenate(alone).tolist()

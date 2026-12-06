@@ -52,7 +52,7 @@ def test_family_routes_e4b_dense_with_no_auto_or_explicit_incompatible_drafter(t
     from tensorfold.families.gemma4.cuda import e2b_engine
     raw = e4b_config()
     (tmp_path/"config.json").write_text(json.dumps(raw))
-    family = families.Family("gemma4", "Gemma 4", "tensorfold.families.gemma4", True)
+    family = families.Family("gemma4", "Gemma 4", "tensorfold.families.gemma4")
     families.require_readable(family, raw, "cuda")
     gemma4.check(tmp_path)
     assert gemma4.cuda_drafter(tmp_path) == ""

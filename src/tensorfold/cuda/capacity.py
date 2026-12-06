@@ -515,8 +515,8 @@ def host_cgroup_bytes(*, strict_membership: bool = False) -> int | None:
 def cuda_limit_bytes(environ: Mapping[str, str] | None = None) -> int | None:
     """The CUDA admission budget's explicit GiB cap in bytes, or None when unset.
 
-    ``TENSORFOLD_CUDA_MEMORY_LIMIT_GB`` caps the grant the same absolute way ``TENSORFOLD_MEMORY_LIMIT_GB``
-    caps the MLX budget. ValueError, naming the variable, for a nonpositive, non-finite, or non-numeric value.
+    ``TENSORFOLD_CUDA_MEMORY_LIMIT_GB`` sets the absolute grant cap. Invalid values raise a ValueError
+    naming the variable.
     """
 
     value = (os.environ if environ is None else environ).get(LIMIT_ENV)

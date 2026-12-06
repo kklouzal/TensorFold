@@ -89,18 +89,6 @@ def test_an_engine_without_penalties_refuses_active_ones_only(tmp_path):
         assert post(port, {**body, "presence_penalty": 1}, True)[0] == 400
 
 
-def test_the_mac_server_refuses_penalties_it_cannot_apply():
-    from tests.test_openai_compliance import HI, FakeApp, exchange, mac_server
-
-    app = FakeApp()
-    with mac_server(app) as port:
-        assert exchange(port, "POST", "/v1/chat/completions",
-                        {"messages": HI, "max_tokens": 8, "presence_penalty": 0, "repetition_penalty": 1})[0] == 200
-        status, _, text = exchange(port, "POST", "/v1/chat/completions",
-                                   {"messages": HI, "max_tokens": 8, "frequency_penalty": 0.5})
-    assert status == 400 and "CUDA engines only" in text
-
-
 def test_defaults_an_engine_cannot_apply_are_named_not_applied(tmp_path, capsys):
     """A flag or generation_config.json default on an engine without a penalty path (another CUDA family, two-rank
     Qwen) is named at startup and not applied, as on the Metal backend: requests that send no penalties are served,

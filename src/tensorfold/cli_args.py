@@ -108,7 +108,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
 
     parser = argparse.ArgumentParser(
         prog="tensorfold",
-        description="Fast, exact LLM decoding on Apple Silicon and NVIDIA GPUs behind an OpenAI-compatible endpoint.",
+        description="Serve language models on Linux with NVIDIA GPUs through an OpenAI-compatible endpoint.",
     )
     parser.add_argument("--version", action="version", version=f"tensorfold {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -116,9 +116,6 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
     serve = commands.add_parser("serve", help="serve a model at an OpenAI-compatible endpoint",
                                 formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     serve.add_argument("model", help="a Hugging Face repo id (downloaded on first use), model directory or Flash Next GGUF shard")
-    serve.add_argument("--trust-model-code", action="store_true",
-                       help="MLX provider recipes: explicitly permit checkpoint model_file Python to execute "
-                            "with server privileges; custom code uses per-process disk cache identity")
     endpoint = serve.add_argument_group("endpoint")
     endpoint.add_argument("--host", default="127.0.0.1", help="address to listen on (0.0.0.0: every interface)")
     endpoint.add_argument("--port", type=int, default=8080)
@@ -143,9 +140,6 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
     endpoint.add_argument("--api-record-limits", type=Path, default=None,
                           help="explicit API record quota/retention JSON; requires --api-record-store; does not reserve inference state")
     add_retention_arguments(serve)
-    endpoint.add_argument("--max-engine-calls", type=int, default=None,
-                          help="MLX only: optional positive cap on queued and running engine RPC callbacks, "
-                               "including timed-out callers (default: uncapped; unsupported on CUDA)")
     endpoint.add_argument("--serving-profile-root", type=Path, default=None,
                           help="local prepared serving-profile directory for in-process resident Flash Next SM70 model/context/KV/method transitions; requires finite request/socket limits")
     endpoint.add_argument("--name", default="", help="model id clients ask for (default: the model's name)")
@@ -181,8 +175,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
 
     generation = serve.add_argument_group("model defaults and generation")
     generation.add_argument("--context", type=int, default=None,
-                            help="prompt plus reply window (default: model config; CUDA default/0: "
-                                 "affordable native capacity; Metal 0: remove metadata cap)")
+                            help="prompt plus reply window (default: model config; 0 lets CUDA size affordable native capacity)")
     generation.add_argument("--yarn-factor", type=float, default=None,
                             help="Flash Next, Qwen3.8 dense, Qwen3.6 and DeepSeek-V4.1 on CUDA use static YaRN. "
                                  "Override the checkpoint factor with a value of at least 1. DeepSeek scales only "
@@ -253,7 +246,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="experimental DeepSeek-V4.1 CUDA DSpark: verify 1 to 5 proposals per stream; "
                             "omit for the stream-count schedule. Incompatible with --mtp-drafts")
     speed.add_argument("--drafter-bits", type=int, default=None,
-                       help="draft precision, proposals only (0: bf16). MLX: affine bits, default 4. "
+                       help="draft precision, proposals only (0: bf16). "
                             "CUDA Qwen MoE DFlash: 0 or 16 (default), 8 (FP8), 4 (NVFP4); requantized drafts "
                             "copy a floating target head or borrow a stored quantized head. CUDA Gemma4 DFlash: "
                             "16 (default), or experimental 8 (FP8) with an original BF16 or lossless Sym8/Delta4 tied head; "
@@ -266,39 +259,22 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "E4B native assistant: 2-8 (default 7), EAGLE3: 2-4 (default 4); "
                             "CUDA Qwen MoE NVFP4: default is the draft model's block size")
     speed.add_argument("--mtp-drafts", type=int, default=None,
-                       help="most proposals a round (MTP, or the selected DSpark block on Flash Next CUDA; Qwen3.8 Flash Next: 3 on Mac; on CUDA 4, stopping under 70%% "
-                            "confidence; Nemotron on CUDA: 3, stopping under 20%% confidence); on Qwen3.6 MoE Mac, "
-                            "an explicit value selects included MTP instead of default DFlash; 0 with auto: "
+                       help="most proposals per round (MTP or the selected DSpark block). Flash Next MTP: 4, stopping "
+                            "under 70%% confidence. Nemotron MTP: 3, stopping under 20%% confidence. 0 with auto: "
                             "disable startup drafting. Explicit --draft-method mtp requires positive maximum depth; "
                             "runtime proposal_limit 0 retains an already enabled MTP method")
     speed.add_argument("--mtp-confidence", type=float, default=None,
                        help="on CUDA, stop an MTP chain before a later draft under this probability "
                             "(Flash Next default 0.70; Nemotron default 0.20)")
-    speed.add_argument("--lane-kernels", choices=("auto", "on", "off"), default="auto",
-                       help="lane kernels for Qwen3.8 dense (auto: on GPUs with tensor units)")
-    speed.add_argument("--prompt-cache-gib", type=float, default=None,
-                       help="memory for cached conversation prefixes (0: off; default on a Mac: what the weights, a "
-                            "whole-window request and a shared round leave idle, at least an eighth of RAM up to 16)")
     speed.add_argument("--checkpoint-slots", type=int, default=None,
-                       help="cached conversation prefixes kept in memory (default: 3 per parallel lane, at least 8); "
-                            "with long conversations this, not --prompt-cache-gib, is usually the limit. Qwen3.8-27B "
-                            "on CUDA with --parallel 2 or more: the prompt states its concurrent decoder keeps "
+                       help="Qwen3.8-27B with --parallel 2 or more: the prompt states its concurrent decoder keeps "
                             "(default 3; one GPU keeps them while memory lasts, two ranks reserve a window each)")
-    speed.add_argument("--spill-gib", type=float, default=0.0,
-                       help="write evicted conversation prefixes to disk, up to this many GiB, and read them back on "
-                            "demand instead of prefilling again (0: off; needs --snapshot-dir)")
-    speed.add_argument("--snapshot-dir", default=str(Path.home() / ".cache" / "tensorfold" / "prefix-snapshots"),
-                       help="where system-block and conversation snapshots are kept ('none': in memory only)")
-    speed.add_argument("--max-snapshots", type=int, default=3, help="system-block snapshots loaded at start")
     speed.add_argument("--parallel", default="auto",
                        help="requests decoded together, their windows sharing each round's forward: a number, or "
-                            "auto (Mac: up to 8, each started only while the projected memory fits the budget; "
-                            "Flash Next GGUF GPU-history CUDA auto: computed equal full-context capacity; a number is its "
+                            "auto (Flash Next GGUF GPU histories: computed equal full-context capacity; a number is its "
                             "session ceiling. Other CUDA auto: one at a time; explicit shared rounds depend "
                             "on the family; Gemma 4 --tp 8: 1-32)")
-    speed.add_argument("--decode-share", type=float, default=None, help="Mac: while prompts prefill, running replies "
-                       "keep moving for this share of each chunk's time, and a new prompt starts at the next chunk "
-                       "(default 0.25; 0: whole prompts first, in order, as 0.3.6.2). CUDA Flash Next --parallel: "
+    speed.add_argument("--decode-share", type=float, default=None, help="Flash Next with --parallel: "
                        "replies decode inside each prompt pass; a share sizes the passes so a round's decoding takes "
                        "it (default 0: whole passes; tensor-parallel GGUF-expert targets without DFlash, DSpark, a RAM "
                        "indexer or EXL3 ignore it and run passes in automatic layer groups while replies decode)")
@@ -310,14 +286,6 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "lower, per-reply decode about 5%% slower at 8 or more concurrent requests). "
                             "Gemma 4 --tp 8: rows of one prompt chunk (a multiple of 256 up to 4,096; default "
                             "1,024); chunk boundaries and prefix-cache points are its multiples")
-    speed.add_argument("--prefill-pass", type=int, default=8, help="Mac: prompt chunks one forward takes while a "
-                       "prompt fills alone, for models with a prompt pass (1: one chunk a forward, as 0.5.0)")
-    speed.add_argument("--pass-cache-gib", type=float, default=16.0, help="Mac: MLX's cache of freed buffers during "
-                       "such a pass, where the memory budget has room (at most --mlx-cache-gib: no change)")
-    speed.add_argument("--mlx-cache-gib", type=float, default=8.0, help="MLX's cache of freed buffers")
-    speed.add_argument("--ssd-experts", type=float, default=None, metavar="GIB",
-                       help="stream routed experts from the checkpoint into a GPU pool of this many GiB, for models "
-                            "past the memory budget (the rest stays resident; output is the resident model's)")
     speed.add_argument("--vram-experts", type=_vram_experts, default=None, metavar="GIB|auto",
                        help="Flash Next affine 4-bit, EXL3 or NVFP4, or Qwen3.6 MoE CT NVFP4, on CUDA: keep experts in "
                             "system RAM; use this many GiB for a shared GPU expert cache, or auto to use the room left "
@@ -387,8 +355,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="don't ask GitHub whether a newer release exists (also TENSORFOLD_NO_UPDATE_CHECK=1)")
 
     cuda = serve.add_argument_group("NVIDIA GPUs")
-    cuda.add_argument("--backend", choices=("auto", "mlx", "cuda"), default="auto",
-                      help="auto: MLX on macOS, CUDA elsewhere")
+    cuda.add_argument("--backend", choices=("auto", "cuda"), default="auto",
+                      help="auto selects CUDA")
     cuda.add_argument("--tp", type=int, choices=(1, 2, 4, 8), default=1,
                       help="tensor-parallel GPUs (one visible GPU per rank process); run the same model/settings on each")
     cuda.add_argument("--expert-tensor-parallel-size", type=int, choices=(1, 2, 4, 8), default=None,
@@ -489,15 +457,6 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
     from tensorfold.control.cli import register
 
     register(commands)
-
-    plan = commands.add_parser("plan",
-                               help="estimate local checkpoint weights against MLX budgets without loading a model")
-    plan.add_argument("model", help="a local model directory or already cached Hugging Face repo id")
-    plan.add_argument("--memory-gb", type=float, default=None, metavar="GIB",
-                      help="also check this explicit budget, as TENSORFOLD_MEMORY_LIMIT_GB would set it")
-    plan.add_argument("--ram", type=int, action="append", default=[], metavar="GIB",
-                      help="also estimate this RAM class under the current GPU ceiling (repeatable)")
-    plan.set_defaults(func=handlers["plan"])
 
     quantize = commands.add_parser("quantize", help="prepare explicit offline quantization plans")
     quantization = quantize.add_subparsers(dest="quantization_command", required=True)

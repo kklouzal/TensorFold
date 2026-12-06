@@ -39,8 +39,8 @@ def test_key_identity_is_independent_of_labels_and_rotation_never_inherits_owner
 
 
 @contextmanager
-def serving(app, backend):
-    handler = cuda_http.make_handler(app) if backend == "cuda" else shared_http.make_handler(app)
+def serving(app):
+    handler = cuda_http.make_handler(app)
     server = shared_http.Server(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
@@ -53,20 +53,18 @@ def serving(app, backend):
         assert not thread.is_alive()
 
 
-@pytest.mark.parametrize("backend", ["mlx", "cuda"])
-def test_real_handlers_reset_principal_on_connection_reuse_and_never_expose_it(tmp_path, monkeypatch, backend, capsys):
+def test_real_handlers_reset_principal_on_connection_reuse_and_never_expose_it(monkeypatch, capsys):
     from types import SimpleNamespace
     app = SimpleNamespace(served="fixture", served_name="fixture", model_ids=["fixture"], max_batch_size=1)
     app.auth = KeyStore(["fixture-key-a", "fixture-key-b"])
     app._request_limit = RequestLimit(4, per_principal=1)
-    module = cuda_http if backend == "cuda" else shared_http
-    original, observed = module.models_reply, []
+    original, observed = cuda_http.models_reply, []
     def models(*args, **kwargs):
         observed.append((current_principal(), app._request_limit._identity()))
         return original(*args, **kwargs)
-    monkeypatch.setattr(module, "models_reply", models)
+    monkeypatch.setattr(cuda_http, "models_reply", models)
     expected = [app.auth.match_identity({"x-api-key": key})[1] for key in ("fixture-key-a", "fixture-key-b")]
-    with serving(app, backend) as port:
+    with serving(app) as port:
         client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
         try:
             for key in ("fixture-key-a", "fixture-key-b"):
@@ -111,7 +109,7 @@ def test_normal_chat_quota_is_bound_by_key_not_user_metadata_or_cache_hint(tmp_p
                        "user": "client-selected", "metadata": {"principal": "forged"},
                        "prompt_cache_key": "forged"})
     answers, failures = [], []
-    with serving(app, "cuda") as port:
+    with serving(app) as port:
         def first():
             try:
                 answers.append(request(port, "/v1/chat/completions", {"Authorization": "Bearer fixture-key-a"},

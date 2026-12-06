@@ -54,8 +54,7 @@ validated format-specific rows and bounded positional reads. Their decoded
 BF16 bits and scale handling match the mapped path. The reader drains accepted
 lookups before retiring file descriptors. Linux read-ahead advice does not
 promise zero page-cache residency. EXL3 retains its native mapped n-gram table
-and refuses this flag. `--ssd-experts` remains an MLX checkpoint-streaming
-option; CUDA expert caching uses `--vram-experts`.
+and refuses this flag. CUDA expert caching uses `--vram-experts`.
 
 ### Packed affine persistence
 

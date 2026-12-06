@@ -3,11 +3,7 @@
 The scripted engine deliberately does not enforce generation constraints: these
 checks exercise presentation of received tokens, not grammar sampling quality.
 """
-import ast
 import json
-from pathlib import Path
-from threading import Lock
-from types import SimpleNamespace
 
 import pytest
 
@@ -186,38 +182,6 @@ def test_proved_native_call_intent_still_streams_arguments_without_thought_close
     assert len([part for part in fragments if part]) > 1
     assert json.loads(''.join(fragments)) == {'text': 'abcdef'}
     assert result['reasoning'] == 'Why. ' and result['content'] == ''
-
-
-def test_non_cuda_prompt_phase_uses_only_the_actual_generation_turn():
-    # Importing ChatApp requires MLX. Execute this exact host-only method on
-    # Linux as a protocol control; full MLX serving remains a platform check.
-    from tensorfold.server.text import CHANNEL_MARKERS
-    source = Path(__file__).parents[1] / 'src/tensorfold/server/app.py'
-    tree = ast.parse(source.read_bytes())
-    chat = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'ChatApp')
-    method = next(node for node in chat.body if isinstance(node, ast.FunctionDef)
-                  and node.name == '_gemma_prompt_thought_open')
-    namespace = {'CHANNEL_MARKERS': CHANNEL_MARKERS}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])),
-                 str(source), 'exec'), namespace)
-    pieces = {1: '<|turn>', 2: '<|channel>', 3: 'thought', 4: '\n', 5: '<channel|>',
-              6: 'model\n', 7: '<turn|>', 8: 'user\n', 9: 'analysis'}
-    decoded = []
-
-    def decode(ids):
-        decoded.append(list(ids))
-        return ''.join(pieces[token] for token in ids)
-
-    ids = {value: key for key, value in pieces.items()}
-    subject = SimpleNamespace(think_markers=CHANNEL_MARKERS,
-                              _token_id=lambda mark: ids.get(mark, -1),
-                              tokenizer_lock=Lock(), tokenizer=SimpleNamespace(decode=decode))
-    opened = namespace['_gemma_prompt_thought_open']
-    assert opened(subject, [1, 8, 7, 1, 6, 2, 3, 4])
-    assert decoded == [[2, 3, 4]]  # never decode/copy the full conversation
-    assert not opened(subject, [1, 8, 2, 3, 4, 7, 1, 6])
-    assert not opened(subject, [1, 6, 2, 3, 4, 5])
-    assert opened(subject, [1, 6, 2, 9, 4])  # Unknown native channels are non-final too.
 
 
 def _raw(instance, prompt):

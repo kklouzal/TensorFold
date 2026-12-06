@@ -37,14 +37,13 @@ def test_store_true_default_and_public_help(capsys):
 
 
 @pytest.mark.parametrize('option,capability', OPTIONS)
-@pytest.mark.parametrize('backend,declared', [('mlx', True), ('cuda', False)])
-def test_unsupported_backend_or_family_rejected_before_metadata(monkeypatch, backend, declared, option, capability):
+def test_unsupported_family_rejected_before_metadata(monkeypatch, option, capability):
     args = cli.build_parser().parse_args(['serve', 'owner/model', '--' + option.replace('_', '-')])
-    package = SimpleNamespace(**{capability: declared})
+    package = SimpleNamespace(**{capability: False})
     found = SimpleNamespace(title='other', model_type='other', package=package)
     monkeypatch.setattr(families, 'read_config', lambda *_: pytest.fail('unsupported metadata read'))
     with pytest.raises(ValueError, match='requires Gemma 4 ModelOpt MoE on CUDA'):
-        cli._check_serve_options(args, found, backend)
+        cli._check_serve_options(args, found)
 
 
 @pytest.mark.parametrize('option,capability', OPTIONS)
@@ -57,14 +56,14 @@ def test_serve_refuses_dense_and_non_modelopt_metadata_before_engine(monkeypatch
     (tmp_path / 'config.json').write_text(json.dumps(metadata))
     args = cli.build_parser().parse_args(['serve', str(tmp_path), '--' + option.replace('_', '-'), '--no-drafts'])
     with pytest.raises(ValueError, match='dense Gemma and other formats'):
-        cli._check_serve_options(args, family(), 'cuda', tmp_path)
+        cli._check_serve_options(args, family(), tmp_path)
 
 
 @pytest.mark.parametrize('option,capability', OPTIONS)
 def test_modelopt_moe_serve_admits_explicit_flag(tmp_path, option, capability):
     (tmp_path / 'config.json').write_text(json.dumps(raw()))
     args = cli.build_parser().parse_args(['serve', str(tmp_path), '--' + option.replace('_', '-'), '--no-drafts'])
-    cli._check_serve_options(args, family(), 'cuda', tmp_path)
+    cli._check_serve_options(args, family(), tmp_path)
 
 
 @pytest.mark.parametrize('option,capability', OPTIONS)

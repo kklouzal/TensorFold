@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 
-FAMILIES = ('qwen3_5', 'qwen4_exp', 'glm5_next')     # the Qwen3.5/3.8 dense models, and Flash Next (same tower) on CUDA
+FAMILIES = ('qwen3_5', 'qwen4_exp')     # the Qwen3.5/3.8 dense models, and Flash Next (same tower) on CUDA
 
 
 def validate_vision_config(config, family):
@@ -19,7 +19,7 @@ def validate_vision_config(config, family):
         check_config(config)
         return config['vision_config']
     if family not in FAMILIES:
-        raise ValueError('--vision supports GLM-5.3-Flash, Flash Next, Qwen3.5/3.8 dense, Gemma 4 and '
+        raise ValueError('--vision supports Flash Next, Qwen3.5/3.8 dense, Gemma 4 and '
                          'DeepSeek-V4.1-Flash checkpoints with their vision tower')
     vision = config.get('vision_config')
     text = config.get('text_config', config)
@@ -29,10 +29,6 @@ def validate_vision_config(config, family):
     output = vision.get('out_hidden_size')
     if output is not None and output != width:
         raise ValueError('vision tower output width does not match the language model')
-    if family == 'glm5_next':
-        tokens = ('image_token_id', 'image_start_token_id', 'image_end_token_id')
-        if config.get('model_type') != 'glm5_next' or not all(key in config for key in tokens):
-            raise ValueError('this GLM checkpoint is missing native image-token configuration')
     return vision
 
 
