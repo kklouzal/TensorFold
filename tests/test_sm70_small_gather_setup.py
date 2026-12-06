@@ -120,3 +120,20 @@ def test_mismatched_capacity_fails_every_rank_before_native_setup(monkeypatch):
     monkeypatch.setattr(small_gather, "extension", lambda: pytest.fail("native setup must not start"))
     with pytest.raises(RuntimeError, match="different"):
         small_gather.open_small_gather(store, "key", 0, 2, 16, nonce)
+
+
+def test_extension_builds_from_a_content_addressed_copy_keyed_by_source_and_flags(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path))
+    installed = Path(small_gather.__file__).with_name("small_gather.cu")
+    name, (staged,) = small_gather._staged()
+    staged = Path(staged)
+    assert staged.parent.parent == tmp_path / "_sm70_sources" and staged.read_bytes() == installed.read_bytes()
+    before = staged.stat().st_mtime_ns
+    # Same bytes (e.g. a new image with a fresh install mtime): same module name, same path, untouched mtime.
+    assert small_gather._staged() == (name, [str(staged)])
+    assert staged.stat().st_mtime_ns == before
+    monkeypatch.setattr(small_gather, "_FLAGS", ["-O2"])
+    other, sources = small_gather._staged()
+    assert other != name and other.startswith("tf_small_gather_") and sources == [str(staged)]
