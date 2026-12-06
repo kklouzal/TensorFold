@@ -136,6 +136,7 @@ def test_retained_sp_reuses_padded_fp32_send_only_for_moved_text_layers(monkeypa
 ])
 def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch, moved, round_tag, fused):
     from tensorfold.cuda.sm70 import onecat_ds41
+    from tensorfold.cuda.sm70.ds41_gate import Router
     from tensorfold.families.deepseek_v4.cuda import target
     from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
 
@@ -167,7 +168,8 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
 
     owner = SimpleNamespace(c=SimpleNamespace(sum=collective), g=SimpleNamespace(top_k=6, routed_scale=1.5),
                             local=range(192), w=SimpleNamespace(compact_expert_down=True),
-                            decode_moe=SimpleNamespace(experts=experts), _linear=lambda x, _: x)
+                            decode_moe=SimpleNamespace(experts=experts), _linear=lambda x, _: x,
+                            router=Router("cpu"))
     actual = target.Target.moe(owner, layer, row, step=step)
     (send,) = sends
     assert send.dtype == torch.float32 and torch.equal(actual, row + row)
@@ -179,6 +181,7 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
     """From SHARED_FORK_MIN rows below the lattice threshold the shared expert runs on the target's side stream:
     forked before the router, joined before add_halves, which still takes (routed, shared) in that order."""
     from tensorfold.cuda.sm70 import onecat_ds41
+    from tensorfold.cuda.sm70.ds41_gate import Router
     from tensorfold.families.deepseek_v4.cuda import target
     from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
 
@@ -222,7 +225,7 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
                             g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(192),
                             w=SimpleNamespace(compact_expert_down=True), shared_stream=side,
                             decode_moe=SimpleNamespace(experts=lambda y, *_, **__: on("experts", y)),
-                            _linear=lambda y, _: on("sh_down", shared))
+                            _linear=lambda y, _: on("sh_down", shared), router=Router("cpu"))
     actual = target.Target.moe(owner, layer, x)
     assert torch.equal(actual, (x.float() * 2 + 0.5).half())
     branch = ["sh_gu", "swiglu", "sh_down"]

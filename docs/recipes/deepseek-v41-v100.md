@@ -524,6 +524,46 @@ Serving, 8x V100 ETP4, `2e94d16c` against `d20f2248`, A B B A:
   (0.999-1.005) and prefill 1.003 (0.999-1.006), with no regressions.
 * ETP2 and ETP1 still use the transcode path.
 
+## Decode router in two launches (2026-12-06, serving A/B pending)
+
+Decode rows (1-64, no image rows, no sequence shard) route through `tensorfold.cuda.sm70.ds41_gate.Router`
+instead of the row grid / `ds41_gate.projection` plus `band.route_local`. Other row sets keep the former path.
+
+* **Gate kernel.** Each warp reads its 8 gate rows over one 256-column chunk once and serves every row. Products
+  run as FMA chains, then a 32-lane tree, and the 20 chunk sums are added in FP64 and rounded once. The last CTA of
+  each column block writes the FP32 logits and the sqrt-softplus scores. Arrival counters reset inside the launch,
+  so graph replay is safe.
+* **Routing kernel.** One warp per row. Keys (score + bias) are compared in FP64. Top-k, weights, usage counts and
+  the local expert map follow `route_local`'s contract.
+* **Bits change.** A row's logits and routes still do not depend on the row count. Logit error against FP64 is
+  bounded by 10 u sum|xw| (the row grid: 18 u). On real gates (layers 0, 1, 10, 20, 30, 39; embedding-derived,
+  heavy-tailed, wide-range and gate-cancelled rows) the maximum logit error was lower in all 24 cases. Near ties
+  (792 bias sweeps around the FP64 6th/7th boundary) flipped 1 route against FP64, against 10 for the former path.
+  Teacher-forced scores are pending.
+
+One V100, 185 W, us per layer. Isolated: 40-call graphs, distinct gates. In-layer: `Target.moe` in 12-layer graphs
+with the shared-expert fork (`ds41_shared_overlap_bench.py layer`, measured with 6-warp CTAs; the shipped 4-warp
+CTAs were 0.3-1.6 us faster in isolation).
+
+| Rows | Isolated, before -> after | In-layer change |
+| ---: | ---: | ---: |
+| 1 | 13.6 -> 17.6 | +6.2 (slower) |
+| 2 | 14.3 -> 17.2 | +7.3 (slower) |
+| 4 | 17.0 -> 16.6 | +2.8 (slower) |
+| 6 | 20.3 -> 18.4 | +1.5 (slower) |
+| 8 | 27.0 -> 19.4 | -3.6 |
+| 16 | 25.9 -> 22.8 | -7.8 |
+| 32 | 39.4 -> 34.0 | -1.4 |
+| 64 | 67.1 -> 58.0 | -20.5 |
+
+The result is mixed: rows 1-6 are slower in the layer bench, 8 rows and above faster. Serving A/B at C1 (6-row
+frames), C4, C8 and C16 decides adoption. A one-launch variant (routing in the gate kernel's last CTA) was 1.6-2x
+slower than the former path, because one warp routed several rows in turn.
+
+**mHC transition bound (not implemented).** An order-free two-kernel transition (FP64 chunk sums, IEEE Sinkhorn)
+measured 15.4 -> 13.4 us at 6 rows and 22.8 -> 17.0 us at 16 rows (isolated graphs). That is 0.16 and 0.45 ms per
+78-call round, below the 0.4 ms bar at 6 rows. Its error against FP64 was lower for pre/post and the FP16 outputs.
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell

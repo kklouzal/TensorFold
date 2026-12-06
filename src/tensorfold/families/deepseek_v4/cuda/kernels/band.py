@@ -7,7 +7,8 @@ each (``route_local``, ``place_routes``, ``add_halves``), and the row-band bound
 biased top-k, renormalized) plus ``Target.moe``'s expert-group mapping in the same program: global expert id -> this rank's
 local id from a contiguous span or loaded placement, rows routed elsewhere -> local id 0 with weight 0.0. It replaces route_topk and nine
 elementwise launches (int64 -> int32, subtract, two compares, and, two selects, contiguous, FP32 copy) with the
-same bits: the probabilities are the same FP32 expression, the mapping is integer compare/select.
+same bits: the probabilities are the same FP32 expression, the mapping is integer compare/select. Decode rows that
+``ds41_gate.Router`` admits (1..64 text rows, no sequence shard) route there instead (Target.moe).
 
 ``place_routes``: the same global -> local mapping for routes already chosen (sequence / vision routing).
 
