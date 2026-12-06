@@ -210,3 +210,42 @@ def test_close_settles_waiting_maintenance_and_queued_work(policy, monkeypatch):
         assert decoder.admitted == ([] if policy == "fifo" else [1])
     finally:
         owner.close()
+
+
+def test_a_reply_is_sent_before_its_retention_which_precedes_the_next_admission(monkeypatch):
+    """``retain_finished`` (state no reply waits for, e.g. a reply's kept prefix) runs after the request's reply,
+    and the worker admits a request submitted meanwhile only after it returns."""
+
+    order, replied, next_queued = [], threading.Event(), threading.Event()
+
+    class Retaining(Decoder):
+        def admit(self, stream):
+            super().admit(stream)
+            order.append(("admit", stream.sid))
+
+        def finish(self, streams):
+            super().finish(streams)
+            order.extend(("finish", stream.sid) for stream in streams)
+
+        def retain_finished(self, streams):
+            wait(replied)                     # the request's caller has its reply while this runs
+            wait(next_queued)
+            order.extend(("retain", stream.sid) for stream in streams)
+
+    decoder = Retaining()
+    decoder.allow_rounds.set()
+    owner, events = scheduler("legacy", decoder, None, monkeypatch)
+    try:
+        first = submit(owner, events, 1)
+        wait(first.done)
+        replied.set()
+        second = submit(owner, events, 2)
+        next_queued.set()
+        finished(first)
+        finished(second)
+        assert first.output == [11] and second.output == [12]
+        assert order == [("admit", 1), ("finish", 1), ("retain", 1), ("admit", 2), ("finish", 2), ("retain", 2)]
+    finally:
+        replied.set()
+        next_queued.set()
+        owner.close()

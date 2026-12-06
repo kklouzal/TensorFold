@@ -1978,6 +1978,7 @@ class Decoder(PrefixOwner):
         return out
 
     def finish(self, done) -> None:
+        """Finished streams leave the rounds; their slots stay held until ``retain_finished``."""
         for s in done:
             self.streams.pop(getattr(s, "sid", None), None)
             if s in self.filling:
@@ -1988,9 +1989,16 @@ class Decoder(PrefixOwner):
                         self.broken = error
                         raise
                 self.filling.remove(s)
+            if getattr(s, "st", None) is not None:
+                s.slot = None
+
+    def retain_finished(self, done) -> None:
+        """After ``finish`` and the requests' replies (the scheduler sends them first: no reply waits for this):
+        keep each reply's end (``keep_reply``) and retire its slot. The scheduler's worker runs it before it admits
+        anything else, so a session's next turn finds the reply's prefix."""
+        for s in done:
             if getattr(s, "st", None) is None:
                 continue
-            s.slot = None
             if self._broken is None:
                 try:
                     self.keep_reply(s)
