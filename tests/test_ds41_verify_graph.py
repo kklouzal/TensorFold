@@ -1055,7 +1055,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
         decoder.finishing = (stream, ())
         return []
 
-    def fixed(live, entries):
+    def fixed(live, entries, end=None):
         assert entries == tuple(s.sid for s in live)
         calls.append(("verify-and-commit", len(live)))
         return []
@@ -1313,7 +1313,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     decoder.streams, decoder.filling = {0: text}, [image]
     calls = []
     decoder._draft_entry = lambda s: s.sid
-    decoder._fixed_round = lambda active, entries: calls.append(("verify", active, entries)) or []
+    decoder._fixed_round = lambda active, entries, end=None: calls.append(("verify", active, entries)) or []
     decoder._fill = lambda: calls.append(("prefill", decoder.filling[:])) or []
 
     def ordinary(active):
@@ -1377,8 +1377,9 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
         calls.append("finish_prompt")
         return []
 
-    def verify(live, entries):
+    def verify(live, entries, end=None):
         assert live == (joining,) and entries == ((0, 12, 6),)
+        assert end is decoder._draft_round_events[1]       # the round's device time ends at its launch
         calls.append("verify")
         return []
 
@@ -2106,3 +2107,18 @@ def test_ordinary_round_before_the_first_vector_restarts_at_the_anchor(monkeypat
     decoder._admitted(stream)
     decoder._launch([stream], {})                         # its tail rows end before the ordinary token
     assert stream.draft_stale and stream.draft_window_from is None
+
+
+def test_a_timed_fixed_round_ends_its_device_time_at_the_launch_not_after_the_host_decisions():
+    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+
+    order = []
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder._launch_vector = lambda live, entries: order.append("launch") or "vector"
+    decoder._continue = lambda vector: order.append(("collect and decide", vector)) or ["done"]
+    end = SimpleNamespace(record=lambda: order.append("end"))
+    assert decoder._fixed_round(("lane",), ((0, 1, 2),), end) == ["done"]
+    assert order == ["launch", "end", ("collect and decide", "vector")]
+    order.clear()
+    assert decoder._fixed_round(("lane",), ((0, 1, 2),)) == ["done"]
+    assert order == ["launch", ("collect and decide", "vector")]

@@ -2618,13 +2618,14 @@ class FixedDraftDecoder(Decoder):
                     timing = self._draft_events() if filling else None
                     if timing is not None:
                         timing[0].record()
-                    done += self._fixed_round(live, entries)
+                    # The round's own device time, as ordinary rounds measure theirs (``_collect``'s events
+                    # bracket the step's launch): its verify queues behind the prompt group launched last turn, so
+                    # host time around it would count that group too and shrink the next one (``_stop``), cutting
+                    # prefill throughput by about a fifth. Its end is recorded at the launch (``_fixed_round``), not
+                    # after the collect's host decisions, which the device idles through.
+                    done += self._fixed_round(live, entries, None if timing is None else timing[1])
                     if timing is not None:
-                        # The round's own device time, as ordinary rounds measure theirs: its verify queues behind
-                        # the prompt group launched last turn, so host time around it would count that group too
-                        # and shrink the next one (``_stop``), cutting prefill throughput by about a fifth.
-                        timing[1].record()
-                        timing[1].synchronize()
+                        timing[1].synchronize()     # behind the event the collect waited for: no device work left
                         self._draft_round_ms = timing[0].elapsed_time(timing[1])
                         if ordinary:
                             self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
@@ -2680,9 +2681,13 @@ class FixedDraftDecoder(Decoder):
             return self._draft_round_ms
         return super()._prefill_round_ms()
 
-    def _fixed_round(self, live, entries):
-        """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``)."""
-        return self._continue(self._launch_vector(live, entries))
+    def _fixed_round(self, live, entries, end=None):
+        """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
+        a timing event, is recorded behind the vector's device work and result copies, before the collect."""
+        vector = self._launch_vector(live, entries)
+        if end is not None:
+            end.record()
+        return self._continue(vector)
 
     def _launch_vector(self, live, entries):
         from .device_sampling import eligible, row_words
