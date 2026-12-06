@@ -136,12 +136,16 @@ def _add_halves(a, b, out, n, BLOCK: tl.constexpr):
     tl.store(out + at, x + y, mask)
 
 
-def add_halves(a, b):
-    """FP32 a.float() + b.float() of two contiguous FP16 tensors of one shape."""
+def add_halves(a, b, out=None):
+    """FP32 a.float() + b.float() of two contiguous FP16 tensors of one shape (into ``out``, contiguous FP32 of that
+    shape, when given)."""
     if a.shape != b.shape or a.dtype != torch.float16 or b.dtype != torch.float16 or not (
             a.is_contiguous() and b.is_contiguous()):
         raise ValueError("add_halves requires two contiguous FP16 tensors of one shape")
-    out = torch.empty(a.shape, dtype=torch.float32, device=a.device)
+    if out is None:
+        out = torch.empty(a.shape, dtype=torch.float32, device=a.device)
+    elif out.shape != a.shape or out.dtype != torch.float32 or not out.is_contiguous() or out.device != a.device:
+        raise ValueError("add_halves writes a contiguous FP32 tensor of the operands' shape")
     n = a.numel()
     _add_halves[(triton.cdiv(n, 1024),)](a, b, out, n, BLOCK=1024, num_warps=4)
     return out

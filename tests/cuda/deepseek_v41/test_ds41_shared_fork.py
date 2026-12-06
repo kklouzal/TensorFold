@@ -54,7 +54,7 @@ def layer_and_owner():
     placement = torch.full((EXPERTS,), -1, dtype=torch.int32)
     placement[torch.randperm(EXPERTS, generator=generator)[:LOCAL]] = torch.arange(LOCAL, dtype=torch.int32)
     layer = SimpleNamespace(
-        index=0, gate=(torch.randn(EXPERTS, HIDDEN, generator=generator) * 0.02).bfloat16().cuda(),
+        index=0, gate=(torch.randn(EXPERTS, HIDDEN, generator=generator) * 0.02).bfloat16().cuda(), gate_shift=None,
         gate_bias=(torch.randn(EXPERTS, generator=generator) * 0.01).cuda(), expert_to_local=placement.cuda(),
         exp_gate=iq2_xxs((LOCAL, INTER, 20), generator).cuda(), exp_up=iq2_xxs((LOCAL, INTER, 20), generator).cuda(),
         exp_down=down.cuda(), gate_up_type=16, down_type=16, down_left=0, sh_gu=sh_gu, sh_down=sh_down,

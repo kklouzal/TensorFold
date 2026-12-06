@@ -519,12 +519,14 @@ class Layer:
     sink: object = None            # [8] fp32
     comp_wkv: object = None        # ratio 2: [512, 5120] BF16 when exact, else FP32 (fp32_coefficients); ratio 1: fp16
     comp_wgate: object = None
+    comp_shifts: tuple = ()        # ratio 2: ds41_gate.fp16_shift of (comp_wkv, comp_wgate) (tensor-core prompt rows)
     comp_norm: object = None
     idx_wq_b: object = None        # [512, 1280]
     idx_proj: object = None        # [4, 5120]
     idx_wk: object = None          # [128, 512]
     idx_k_norm: object = None
     gate: object = None            # [384, 5120] BF16 when exact, else FP32 (Loader.fp32_coefficients)
+    gate_shift: int | None = None  # ds41_gate.fp16_shift(gate): exact FP16 scaling for tensor-core prompt rows
     gate_bias: object = None
     gate_up_type: int = 0
     down_type: int = 0
@@ -599,6 +601,7 @@ def load(shards: Shards, geometry: Geometry, rank: int, device, layers: range | 
 def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
     import torch
     from tensorfold.cuda.sm70 import ds41_dense as dense
+    from tensorfold.cuda.sm70.ds41_gate import fp16_shift
     g = geometry
     f32 = torch.float32
     scratch = dense.Scratch(device)
@@ -633,6 +636,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
             if ly.ratio == 2:
                 ly.comp_wkv = L.fp32_coefficients(p + "attn_compressor_kv.weight")
                 ly.comp_wgate = L.fp32_coefficients(p + "attn_compressor_gate.weight")
+                ly.comp_shifts = (fp16_shift(ly.comp_wkv), fp16_shift(ly.comp_wgate))
             else:
                 ly.comp_wkv = L.dense(p + "attn_compressor_kv.weight")
             ly.comp_norm = L.floating(p + "attn_compressor_norm.weight", f32)
@@ -642,6 +646,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
             ly.idx_wq_b = L.column(p + "indexer.attn_q_b.weight")
             ly.idx_proj = L.column(p + "indexer.proj.weight")
         ly.gate = L.fp32_coefficients(p + "ffn_gate_inp.weight")
+        ly.gate_shift = fp16_shift(ly.gate)
         ly.gate_bias = L.floating(p + "exp_probs_b.bias", f32)
         placement = {}
         if expert_placement is not None:

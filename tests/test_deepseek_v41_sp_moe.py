@@ -40,7 +40,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
     image_bias[[191, 383]] = torch.tensor([6.0, 5.0], device=device)
     shard = target.Shard.of(tokens, rank, 8)
     first, count = rank // 4 * (experts // 2), experts // 2
-    layer = SimpleNamespace(index=0, gate=None, gate_bias=text_bias, exp_gate=None, exp_up=None,
+    layer = SimpleNamespace(index=0, gate=None, gate_shift=None, gate_bias=text_bias, exp_gate=None, exp_up=None,
                             exp_down=None, gate_up_type=16, down_type=16, down_left=0, sh_down=None,
                             sh_gu=lambda y: (y, y), expert_groups_changed=moved)
 
@@ -51,8 +51,10 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
     if comm is None:
         patch.setattr(router, "route_topk", _route)
         patch.setattr(band, "route_local", local_router)
-    patch.setattr(mhc, "fp32_projection", lambda rows, gate: shard.take(logits))
+    patch.setattr(mhc, "fp32_projection", lambda rows, gate, shift: shard.take(logits))
     patch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
+    if device == "cpu":         # the Triton kernel's sums (Shard.padded_sum), restated for CPU rows
+        patch.setattr(band, "add_halves", lambda a, b, out: out.copy_(a.float() + b.float()))
 
     def invoke(image):
         retained = fp32_sp and moved and image is None
@@ -143,10 +145,10 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
     tag = None if round_tag is None else torch.tensor([round_tag])
     step = SimpleNamespace(round_w576_routed=tag, expert_sample=None, single_token_slots=True,
                            pack_window_ring=True)
-    layer = SimpleNamespace(gate=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None, gate_up_type=16,
-                            down_type=16, down_left=0, sh_down=None, sh_gu=lambda x: (x, x),
+    layer = SimpleNamespace(gate=None, gate_shift=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None,
+                            gate_up_type=16, down_type=16, down_left=0, sh_down=None, sh_gu=lambda x: (x, x),
                             expert_groups_changed=moved)
-    monkeypatch.setattr(mhc, "fp32_projection", lambda *_: None)
+    monkeypatch.setattr(mhc, "fp32_projection", lambda *_, **__: None)
     monkeypatch.setattr(band, "route_local", lambda *_: (None, None))
     monkeypatch.setattr(band, "add_halves", lambda a, b: a.float() + b.float())
     monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda _, up: up)
@@ -211,12 +213,13 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
     shared = torch.full_like(x, 0.5)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: main)
     monkeypatch.setattr(torch.cuda, "stream", On)
-    monkeypatch.setattr(mhc, "fp32_projection", lambda *_: on("router", None))
+    monkeypatch.setattr(mhc, "fp32_projection", lambda *_, **__: on("router", None))
     monkeypatch.setattr(band, "route_local", lambda *_: (None, None))
     monkeypatch.setattr(band, "add_halves", lambda a, b: on("add", a.float() * 2 + b.float()))
     monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: on("swiglu", gate))
-    layer = SimpleNamespace(gate=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None, gate_up_type=16,
-                            down_type=16, down_left=0, sh_gu=lambda y: on("sh_gu", (y, y)), sh_down=None,
+    layer = SimpleNamespace(gate=None, gate_shift=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None,
+                            gate_up_type=16, down_type=16, down_left=0, sh_gu=lambda y: on("sh_gu", (y, y)),
+                            sh_down=None,
                             expert_groups_changed=False)
     owner = SimpleNamespace(c=SimpleNamespace(sum=lambda y, dtype: on("sum", y.to(dtype))),
                             g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(192),
