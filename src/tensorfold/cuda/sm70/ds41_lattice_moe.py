@@ -56,11 +56,15 @@ DOWN_ROWS_VARIANT = 3                      # + FRAGMENT_VARIANT: the whole-block
 # vs 11.14 ms); at 4096 rows the rest tie or lose; 12,672 is the patch-340 rule's bucket edge above 12,288. Whole-block
 # down rows (prefill2 calls 1-2, ETP4/ETP2/ETP1 cuts, full layers in rotated mirrored rounds against the same layer
 # with the down limit at 12,672): direct is faster at 2560 and 3072 rows for every type (~2.5% of the layer), and at
-# 4096 for IQ2_XXS / IQ1_M (IQ2_XS ties or loses); at 6144 IQ1_M loses ~1%. Gate|up matches ETP4 at ETP2/ETP1 (IQ1_M
-# wins at every size, IQ2_XXS / IQ2_XS lose from 2560 rows).
-DIRECT_ROUTES = {("gu", 16): 12672, ("gu", 17): 12672, ("gu", 29): None,
+# 4096 for IQ2_XXS / IQ1_M (IQ2_XS ties or loses); at 6144 IQ1_M loses ~1%. rotor-prompt call 1 (full layers, 4
+# rotated mirrored rounds, direct / current policy): IQ2_XXS / IQ2_XS gate|up direct is faster at 2560 rows (ETP4
+# 0.943-0.972, ETP2/ETP1 0.976-0.989) and 3072 (ETP4 0.965-0.980, ETP2/ETP1 0.982-0.985) on layers 22/23/27, and ties
+# at 4096 (ETP4 0.995-1.005) -> gate|up 16/17 direct to 3072 rows; IQ1_M whole-block down direct is faster at 4608
+# rows (ETP2/ETP1 layers 20/24: 0.986-0.993), mixed at 5120 (0.993-1.002), slower at 5632 (1.002-1.006); IQ2_XXS down
+# is mixed at 4608 (0.996 / 1.003) -> down rows 29 direct to 4608 rows, 16 keeps 4096.
+DIRECT_ROUTES = {("gu", 16): 3072 * TOP, ("gu", 17): 3072 * TOP, ("gu", 29): None,
                  ("dn", 16): 12672, ("dn", 17): 12672, ("dn", 29): 12672,
-                 ("dr", 16): 4096 * TOP, ("dr", 17): 3072 * TOP, ("dr", 29): 4096 * TOP}
+                 ("dr", 16): 4096 * TOP, ("dr", 17): 3072 * TOP, ("dr", 29): 4608 * TOP}
 TILE = 128          # experts per canonical tile (the friend's production VLLM_LOCAL_DS41_PF_MOE_TILE)
 CTAS = 640          # transcode CTAs (patch 140 default)
 # Fewest chunk rows for the lattice (below: Target.moe's EM3 decode experts): the friend's production
@@ -91,6 +95,7 @@ _VENDOR = _HERE / "ds41_lattice"
 @lru_cache(maxsize=1)
 def extension():
     from tensorfold.cuda import build
+
     from .source_cache import stage_sources
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():

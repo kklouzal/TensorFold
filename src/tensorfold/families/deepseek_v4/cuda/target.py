@@ -292,6 +292,16 @@ class Target:
         # H64 (not cold): the query's RoPE + basis and the output's basis + RoPE + QDQ run as one launch each
         # (RotorCache.rope_rotate / unrotate_rope_qdq: the separate kernels' bits).
         fused_rotor = rotor is not None and cold is None
+        rope_cs = None
+        if fused_rotor:
+            # Prompt rows: both chains of every layer with this table take one rope_cs (positions are fixed for the
+            # forward), kept in ``shared`` with the table it was computed from, like the compressed-live rows.
+            from .kernels import rotor_rope
+
+            entry = shared.get(("rope_cs", id(table)))
+            if entry is None or entry[0] is not table:
+                entry = shared[("rope_cs", id(table))] = (table, rotor_rope.rope_cs(positions, table))
+            rope_cs = entry[1]
         if not fused_rotor:
             query = qr_ops.apply_rope(query, positions, table)
         valid = step.valid
@@ -303,7 +313,7 @@ class Target:
         if rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
-                query = rotor.rope_rotate(query, positions, table, valid, ly.index)
+                query = rotor.rope_rotate(query, positions, table, valid, ly.index, rope_cs)
                 if ordinary_decode and step.pack_window_ring:
                     h64_ring = (ring, positions, step.req_slot)
             # Up to 64 rows (any frame), RMS + RoPE is one launch with _short_rms's bits.
@@ -389,7 +399,7 @@ class Target:
                 pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
         if fused_rotor:
-            output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index)
+            output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:
             output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
@@ -493,6 +503,7 @@ class Target:
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from tensorfold.cuda.sm70 import onecat_ds41 as native
+
         from .kernels.band import add_halves, route_local
         from .kernels.mhc import fp32_projection
         g = self.g

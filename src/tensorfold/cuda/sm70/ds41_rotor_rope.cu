@@ -19,7 +19,11 @@
 namespace {
 using namespace ds41_rotor;
 
-enum Load { kScalar = 0, kStaged = 1, kDirect = 2 };
+enum Load { kScalar = 0, kStaged = 1 };
+// Warps per CTA. rotor-prompt call 1 (one V100, 185 W, CUDA graphs, 256..8192 rows): 4 warps within -2..+3% of 8
+// (8 faster at 256 and 2048..8192 rows for the query, mixed for the output); per-thread 128-byte loads/stores
+// without the warp staging were 1.3-1.6x slower.
+constexpr int WARPS = 8;
 
 // _report: latch error bit 1 and the first layer, then trap before this group's store.
 __device__ __forceinline__ void report(int* status, int layer) {
@@ -60,7 +64,7 @@ __device__ __forceinline__ void rope(unsigned (&w)[32], const float* cs) {
     }
 }
 
-template<bool OUTPUT, int LOAD, int WARPS>
+template<bool OUTPUT, int LOAD, bool PRESCALED>
 __global__ void __launch_bounds__(WARPS * 32) rotor_rows_kernel(
         const __half* __restrict__ x, const float* __restrict__ cs, const bool* __restrict__ valid,
         __half* __restrict__ out, int* status, int blocks, int heads, int64_t x_row, int64_t x_head, int64_t x_col,
@@ -96,12 +100,6 @@ __global__ void __launch_bounds__(WARPS * 32) rotor_rows_kernel(
             w[4 * j] = data.x, w[4 * j + 1] = data.y, w[4 * j + 2] = data.z, w[4 * j + 3] = data.w;
         }
         __syncwarp();                        // every lane read its row before the store staging reuses it
-    } else if constexpr (LOAD == kDirect) {
-        #pragma unroll
-        for (int j = 0; j < 8; ++j) {
-            const uint4 data = live ? reinterpret_cast<const uint4*>(x + source)[j] : make_uint4(0u, 0u, 0u, 0u);
-            w[4 * j] = data.x, w[4 * j + 1] = data.y, w[4 * j + 2] = data.z, w[4 * j + 3] = data.w;
-        }
     } else {
         #pragma unroll
         for (int k = 0; k < 32; ++k) {
@@ -125,7 +123,7 @@ __global__ void __launch_bounds__(WARPS * 32) rotor_rows_kernel(
         v[2 * k] = low(w[k]);
         v[2 * k + 1] = high(w[k]);
     }
-    h64_basis<OUTPUT>(v);
+    h64_basis<OUTPUT, PRESCALED>(v);
     // Output check: an FP32 result outside FP16 or nonfinite rounds to +-inf / NaN, so the FP16 test covers both.
     #pragma unroll
     for (int k = 0; k < 32; ++k) {
@@ -154,29 +152,21 @@ __global__ void __launch_bounds__(WARPS * 32) rotor_rows_kernel(
     }
 
     uint4* target = reinterpret_cast<uint4*>(out);
-    if constexpr (LOAD == kDirect) {
-        if (inside) {
-            #pragma unroll
-            for (int j = 0; j < 8; ++j)
-                target[int64_t(q) * 8 + j] = make_uint4(w[4 * j], w[4 * j + 1], w[4 * j + 2], w[4 * j + 3]);
-        }
-    } else {
-        #pragma unroll
-        for (int j = 0; j < 8; ++j) stage[warp][lane][j] = make_uint4(w[4 * j], w[4 * j + 1], w[4 * j + 2], w[4 * j + 3]);
-        __syncwarp();
-        #pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int index = i * 32 + lane, block = index >> 3, chunk = index & 7;
-            if (first + block < blocks) target[int64_t(first + block) * 8 + chunk] = stage[warp][block][chunk];
-        }
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) stage[warp][lane][j] = make_uint4(w[4 * j], w[4 * j + 1], w[4 * j + 2], w[4 * j + 3]);
+    __syncwarp();
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const int index = i * 32 + lane, block = index >> 3, chunk = index & 7;
+        if (first + block < blocks) target[int64_t(first + block) * 8 + chunk] = stage[warp][block][chunk];
     }
 }
 
-template<bool OUTPUT, int LOAD, int WARPS>
+template<bool OUTPUT, int LOAD, bool PRESCALED>
 void launch(const at::Tensor& x, const at::Tensor& cs, const at::Tensor& valid, at::Tensor& out,
             at::Tensor& status, int blocks, int64_t layer, cudaStream_t stream) {
     const int threads = WARPS * 32;
-    rotor_rows_kernel<OUTPUT, LOAD, WARPS><<<(blocks + threads - 1) / threads, threads, 0, stream>>>(
+    rotor_rows_kernel<OUTPUT, LOAD, PRESCALED><<<(blocks + threads - 1) / threads, threads, 0, stream>>>(
         static_cast<const __half*>(x.data_ptr()), cs.data_ptr<float>(), valid.data_ptr<bool>(),
         static_cast<__half*>(out.data_ptr()), status.data_ptr<int>(), blocks, int(x.size(1)), x.stride(0),
         x.stride(1), x.stride(2), valid.stride(0), int(layer));
@@ -185,9 +175,9 @@ void launch(const at::Tensor& x, const at::Tensor& cs, const at::Tensor& valid, 
 
 // x FP16 [T, H, 512] (any strides), cs FP32 [T, 64] contiguous, valid bool [>= T], out contiguous FP16 [T, H, 512],
 // status int32 [2]. load: 1 staged (needs 16-byte rows: unit column stride, 8-value-aligned strides and base),
-// 2 direct (same), 0 scalar (any strides); warps per CTA 4 or 8.
+// 0 scalar (any strides); prescaled: h64_basis's PRESCALED form (the same bits).
 void ds41_rotor_rows(const at::Tensor& x, const at::Tensor& cs, const at::Tensor& valid, at::Tensor out,
-                     at::Tensor status, bool output, int64_t layer, int64_t load, int64_t warps) {
+                     at::Tensor status, bool output, int64_t layer, int64_t load, bool prescaled) {
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 3 && x.size(2) == 512 && x.size(1) >= 1,
                 "ds41_rotor_rows: x must be CUDA FP16 [T, H, 512]");
     const int64_t rows = x.size(0), blocks = rows * x.size(1) * 8;
@@ -205,21 +195,19 @@ void ds41_rotor_rows(const at::Tensor& x, const at::Tensor& cs, const at::Tensor
     const bool rows16 = x.stride(2) == 1 && x.stride(1) % 8 == 0 && x.stride(0) % 8 == 0 &&
                         reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0;
     TORCH_CHECK(load == kScalar || rows16, "ds41_rotor_rows: vector loads need 16-byte rows");
-    TORCH_CHECK((load == kScalar || load == kStaged || load == kDirect) && (warps == 4 || warps == 8),
-                "ds41_rotor_rows: unknown launch");
+    TORCH_CHECK(load == kScalar || load == kStaged, "ds41_rotor_rows: unknown load");
     if (!blocks) return;
     const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-    const auto by_load = [&](auto selected_output) {
+    const auto by_output = [&](auto selected_output) {
         constexpr bool O = decltype(selected_output)::value;
-        const auto by_warps = [&](auto selected_load) {
+        const auto by_load = [&](auto selected_load) {
             constexpr int L = decltype(selected_load)::value;
-            if (warps == 4) launch<O, L, 4>(x, cs, valid, out, status, int(blocks), layer, stream);
-            else launch<O, L, 8>(x, cs, valid, out, status, int(blocks), layer, stream);
+            if (prescaled) launch<O, L, true>(x, cs, valid, out, status, int(blocks), layer, stream);
+            else launch<O, L, false>(x, cs, valid, out, status, int(blocks), layer, stream);
         };
-        if (load == kStaged) by_warps(std::integral_constant<int, kStaged>{});
-        else if (load == kDirect) by_warps(std::integral_constant<int, kDirect>{});
-        else by_warps(std::integral_constant<int, kScalar>{});
+        if (load == kStaged) by_load(std::integral_constant<int, kStaged>{});
+        else by_load(std::integral_constant<int, kScalar>{});
     };
-    if (output) by_load(std::true_type{}); else by_load(std::false_type{});
+    if (output) by_output(std::true_type{}); else by_output(std::false_type{});
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }

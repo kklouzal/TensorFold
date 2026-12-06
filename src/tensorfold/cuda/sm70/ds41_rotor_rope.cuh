@@ -10,7 +10,7 @@ namespace ds41_rotor {
 
 // tf_rq4::quaternion<LOW, INVERSE> on the 64-value block held in registers: within each 4*LOW block, component k of
 // offset l is value k*LOW + l; every result is op(op(op(a, b), c), d) * 0.5 in rotorquant_q4.cuh's order.
-template<int LOW, bool INVERSE>
+template<int LOW, bool INVERSE, bool HALVE>
 __device__ __forceinline__ void quaternion(float (&x)[64]) {
     #pragma unroll
     for (int base = 0; base < 64; base += 4 * LOW) {
@@ -30,25 +30,34 @@ __device__ __forceinline__ void quaternion(float (&x)[64]) {
                 r2 = __fsub_rn(__fadd_rn(__fadd_rn(a, b), c), d);
                 r3 = __fadd_rn(__fadd_rn(__fsub_rn(a, b), c), d);
             }
-            x[base + l] = __fmul_rn(r0, 0.5f);
-            x[base + LOW + l] = __fmul_rn(r1, 0.5f);
-            x[base + 2 * LOW + l] = __fmul_rn(r2, 0.5f);
-            x[base + 3 * LOW + l] = __fmul_rn(r3, 0.5f);
+            x[base + l] = HALVE ? __fmul_rn(r0, 0.5f) : r0;
+            x[base + LOW + l] = HALVE ? __fmul_rn(r1, 0.5f) : r1;
+            x[base + 2 * LOW + l] = HALVE ? __fmul_rn(r2, 0.5f) : r2;
+            x[base + 3 * LOW + l] = HALVE ? __fmul_rn(r3, 0.5f) : r3;
         }
     }
 }
 
 // tf_rq4::rotate_component<11, INVERSE>: the H64 stages never cross a 64-value block.
-template<bool INVERSE>
+// PRESCALED: the three per-stage halvings as one exact * 0.125 of the inputs. Equal bit for bit for FP16-valued
+// inputs (and +-0): every stage's RN(op(...)) commutes with a power-of-two scale while no result is subnormal, and
+// all values are multiples of 2^-27 (FP16's 2^-24 grid over at most 8), so no nonzero result falls below 2^-27 and
+// zeros keep their signs. Nonfinite inputs only occur in groups that trap before their store.
+template<bool INVERSE, bool PRESCALED>
 __device__ __forceinline__ void h64_basis(float (&x)[64]) {
+    if constexpr (PRESCALED) {
+        #pragma unroll
+        for (int i = 0; i < 64; ++i) x[i] = __fmul_rn(x[i], 0.125f);
+    }
+    constexpr bool HALVE = !PRESCALED;
     if constexpr (INVERSE) {
-        quaternion<16, true>(x);
-        quaternion<4, true>(x);
-        quaternion<1, true>(x);
+        quaternion<16, true, HALVE>(x);
+        quaternion<4, true, HALVE>(x);
+        quaternion<1, true, HALVE>(x);
     } else {
-        quaternion<1, false>(x);
-        quaternion<4, false>(x);
-        quaternion<16, false>(x);
+        quaternion<1, false, HALVE>(x);
+        quaternion<4, false, HALVE>(x);
+        quaternion<16, false, HALVE>(x);
     }
 }
 

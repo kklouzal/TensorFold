@@ -10,8 +10,8 @@ the native QDQ is not an operation-for-operation restatement (ds41_rotor_rope.cu
 Chain inputs: magnitudes 1e-5..3e2 per column, FP16 extremes, signed zeros, all-zero rows, NaN in masked rows,
 pairs near 65504 in the RoPE columns (their rotation leaves FP16 and the QDQ meets +-inf), positions across the
 RoPE table end up to 1M, head counts whose rows do not fill a warp, row counts that do not fill a CTA, strided,
-column-strided (scalar loads) and misaligned attention outputs, every launch variant, graph replay, and live faults
-(trap) at prompt rows.
+column-strided (scalar loads) and misaligned attention outputs, both load modes and basis forms, a shared
+``rope_cs`` operand, graph replay, and live faults (trap) at prompt rows.
 """
 
 import subprocess
@@ -50,15 +50,12 @@ def _triton(kind, x, positions, table, valid, status, layer):
     return out
 
 
-def _native(kind, x, positions, table, valid, status, layer, launch=None):
+def _native(kind, x, positions, table, valid, status, layer, *, scalar=False, prescaled=None):
     from tensorfold.cuda.sm70 import ds41_rotor_rope as native
 
-    rows = x.shape[0]
-    cs = torch.empty((rows, 64), dtype=torch.float32, device=x.device)
-    rotor_rope._rope_cs[((rows + rotor_rope.CS_ROWS - 1) // rotor_rope.CS_ROWS,)](
-        positions, table, cs, table.shape[0] - 1, rows, BLOCK=rotor_rope.CS_ROWS, num_warps=4, enable_fp_fusion=False)
     out = torch.empty(x.shape, dtype=torch.float16, device=x.device)
-    return native.rows(x, cs, valid, out, status, output=kind == "output", layer=layer, launch=launch)
+    return native.rows(x, rotor_rope.rope_cs(positions, table), valid, out, status, output=kind == "output",
+                       layer=layer, scalar=scalar, prescaled=prescaled)
 
 
 def _values(rows, heads, seed, top=2.5):
@@ -130,8 +127,9 @@ def test_prompt_chains_match_triton(rows, compressed):
         flat = torch.empty(rows * 8 * 512 + 1, dtype=torch.float16, device=DEVICE)
         flat[1:].copy_(wide[:, :8].reshape(-1))
         misaligned = flat[1:].view(rows, 8, 512)
+        cs = rotor_rope.rope_cs(positions, table)               # one operand for every output chain
         for output in (query, wide[:, ::2], transposed, misaligned):
-            _same(rotor_rope.rotate_rope_qdq(output, positions, table, valid, status=status, layer=5),
+            _same(rotor_rope.rotate_rope_qdq(output, positions, table, valid, status=status, layer=5, cs=cs),
                   _triton("output", output, positions, table, valid, status, 5))
         loud = _overflowing_outputs(rows, 8, rows)
         expected = _triton("output", loud, positions, table, valid, status, 5)
@@ -141,8 +139,9 @@ def test_prompt_chains_match_triton(rows, compressed):
 
 
 @pytest.mark.parametrize("heads", (1, 3, 8))
-@pytest.mark.parametrize("launch", ((1, 4), (1, 8), (2, 4), (2, 8), (0, 4), (0, 8)))
-def test_every_launch_and_head_count_keeps_the_bits(heads, launch):
+@pytest.mark.parametrize("scalar", (False, True))
+@pytest.mark.parametrize("prescaled", (False, True))
+def test_every_launch_and_head_count_keeps_the_bits(heads, scalar, prescaled):
     table = rope_table(16384, device=DEVICE)
     status = _status()
     for rows in (257, 1000):
@@ -151,7 +150,7 @@ def test_every_launch_and_head_count_keeps_the_bits(heads, launch):
         positions = (torch.arange(rows, dtype=torch.int64) * 37 + 16_000).to(DEVICE)
         loud = _overflowing_outputs(rows, heads, rows + heads)
         for kind, x in (("query", values), ("output", values), ("output", loud)):
-            _same(_native(kind, x, positions, table, valid, status, 2, launch=launch),
+            _same(_native(kind, x, positions, table, valid, status, 2, scalar=scalar, prescaled=prescaled),
                   _triton(kind, x, positions, table, valid, status, 2))
     assert status.tolist() == [0, -2]
 

@@ -205,15 +205,27 @@ def _rope_cs(positions, table, cs, LENGTH, ROWS, BLOCK: tl.constexpr):
     tl.store(cs + row * 64 + 32 + pair, s, inside)
 
 
-def _prompt_chain(x, positions, table, valid, status, layer, output):
-    """From PROMPT_ROWS: ``_rope_cs`` then the native chain (tensorfold.cuda.sm70.ds41_rotor_rope), the Triton
-    kernels' bits."""
-    from tensorfold.cuda.sm70 import ds41_rotor_rope as native
-
-    rows = x.shape[0]
-    cs = torch.empty((rows, 64), dtype=torch.float32, device=x.device)
+def rope_cs(positions, table):
+    """The native prompt chains' RoPE operand for these rows: FP32 [T, 64] cosines and sines of ``_rope_pairs``
+    (``_rope_cs``), or None below PROMPT_ROWS (the Triton kernels evaluate them in place). One result serves every
+    chain of the same positions and table (a forward's layers of one table)."""
+    rows = positions.shape[0]
+    if rows < PROMPT_ROWS:
+        return None
+    cs = torch.empty((rows, 64), dtype=torch.float32, device=positions.device)
     _rope_cs[(triton.cdiv(rows, CS_ROWS),)](positions, table, cs, table.shape[0] - 1, rows, BLOCK=CS_ROWS,
                                             num_warps=4, enable_fp_fusion=False)
+    return cs
+
+
+def _prompt_chain(x, positions, table, valid, status, layer, output, cs):
+    """From PROMPT_ROWS: the native chain (tensorfold.cuda.sm70.ds41_rotor_rope), the Triton kernels' bits."""
+    from tensorfold.cuda.sm70 import ds41_rotor_rope as native
+
+    if cs is None:
+        cs = rope_cs(positions, table)
+    elif cs.shape != (x.shape[0], 64) or cs.dtype != torch.float32 or cs.device != x.device:
+        raise ValueError("V4.1 prompt H64 chains require rope_cs(positions, table) of these rows")
     out = torch.empty(x.shape, dtype=torch.float16, device=x.device)
     return native.rows(x, cs, valid, out, status, output=output, layer=layer)
 
@@ -227,14 +239,15 @@ def _check_rows(x, positions, table, valid, heads):
         raise ValueError("V4.1 H64 RoPE fusion requires FP16 [T, H, 512] rows, positions, bool rows and the table")
 
 
-def rope_rotate(x, positions, table, valid, *, status, layer):
+def rope_rotate(x, positions, table, valid, *, status, layer, cs=None):
     """``rotate_h64(apply_rope(x, positions, table), valid)`` for contiguous FP16 [T, H, 512] queries in one launch.
-    Positions are nonnegative (as ``apply_rope`` requires); holes rotate positive zero."""
+    Positions are nonnegative (as ``apply_rope`` requires); holes rotate positive zero. From PROMPT_ROWS ``cs`` may
+    carry ``rope_cs(positions, table)`` of the same positions and table (computed here when None)."""
     _check_rows(x, positions, table, valid, x.shape[1] if x.ndim == 3 else 0)
     if not x.is_contiguous():
         raise ValueError("V4.1 H64 query RoPE requires contiguous rows")
     if x.shape[0] >= PROMPT_ROWS:
-        return _prompt_chain(x, positions, table, valid, status, layer, False)
+        return _prompt_chain(x, positions, table, valid, status, layer, False, cs)
     out = torch.empty_like(x)
     if x.shape[0]:
         _rope_rotate[(x.shape[0], x.shape[1] * 4)](
@@ -243,12 +256,12 @@ def rope_rotate(x, positions, table, valid, *, status, layer):
     return out
 
 
-def rotate_rope_qdq(x, positions, table, valid, *, status, layer):
+def rotate_rope_qdq(x, positions, table, valid, *, status, layer, cs=None):
     """``rope_qdq(rotate_h64(x, valid, inverse=True), positions, table, inverse=True, group=32)`` for FP16
-    [T, H, 512] attention outputs (any strides) in one launch; a contiguous result."""
+    [T, H, 512] attention outputs (any strides) in one launch; a contiguous result. ``cs``: as ``rope_rotate``."""
     _check_rows(x, positions, table, valid, x.shape[1] if x.ndim == 3 else 0)
     if x.shape[0] >= PROMPT_ROWS:
-        return _prompt_chain(x, positions, table, valid, status, layer, True)
+        return _prompt_chain(x, positions, table, valid, status, layer, True, cs)
     out = torch.empty(x.shape, dtype=torch.float16, device=x.device)
     if x.shape[0]:
         _rotate_rope_qdq[(x.shape[0], x.shape[1] * 4)](
@@ -258,4 +271,4 @@ def rotate_rope_qdq(x, positions, table, valid, *, status, layer):
     return out
 
 
-__all__ = ["rope_rotate", "rotate_rope_qdq"]
+__all__ = ["rope_cs", "rope_rotate", "rotate_rope_qdq"]
