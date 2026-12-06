@@ -401,7 +401,7 @@ class Target:
     def _compress(self, ly, x, step):
         if ly.ratio == 1:
             return self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm)
-        values, scores = self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate, shifts=ly.comp_shifts)
+        values, scores = self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate, shifts=())  # ISOLATION: compressor tensor rows off
         state = self.c2[ly.index]
         latent, _ = state(values, scores, step.positions, step.token_req, step.qsl, step.req_slot,
                           commit_single=step.single_token_slots and step.spec is None)
