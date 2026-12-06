@@ -770,7 +770,6 @@ class DS41Engine:
         if rank == 0 and sorted(self.pipes.piped()) != list(range(1, tp)):
             raise RuntimeError("DeepSeek-V4.1 SM70 requires all eight ranks on one host (control pipes)")
         self.load_seconds = time.perf_counter() - started
-        print(clock.line(), flush=True)
         self.pages = pages
         self.page_bytes = page_bytes
         self.decoder = self.scheduler = None
@@ -788,17 +787,21 @@ class DS41Engine:
                   f"{self.target.engram_rows.numel() * 2 >> 20} MiB); KV pool {pages} pages of "
                   f"{page_bytes} B ({pages * 64} tokens), {slots} streams", flush=True)
         if rank == 0 and serve:
-            from tensorfold.cuda.scheduler import Scheduler
             # The V4.1 encoder's message boundaries of a prompt's ids (kept-point and chunk-split candidates).
             from tensorfold.token_metadata import load_tokenizer
             from ..prompts_v41 import message_points
-            self.points = message_points(load_tokenizer(model_dir).token_to_id)
-            if draft_bypass_width is not None:
-                self.decoder = LoadAdaptiveDraftDecoder(self, *draft_bypass_width)
-                print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental ordinary rounds at admitted width "
-                      f"{draft_bypass_width[0]} or higher ({draft_bypass_width[1]} while a prompt fills)", flush=True)
-            else:
-                self.decoder = FixedDraftDecoder(self) if self._draft_verify is not None else Decoder(self)
+            # after "loaded": the decoder's prefix owner loads the restored host tier's entries here (rank 0 only)
+            with clock.phase("decoder"):
+                self.points = message_points(load_tokenizer(model_dir).token_to_id)
+                if draft_bypass_width is not None:
+                    self.decoder = LoadAdaptiveDraftDecoder(self, *draft_bypass_width)
+                    print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental ordinary rounds at admitted width "
+                          f"{draft_bypass_width[0]} or higher ({draft_bypass_width[1]} while a prompt fills)", flush=True)
+                else:
+                    self.decoder = FixedDraftDecoder(self) if self._draft_verify is not None else Decoder(self)
+        print(clock.line(), flush=True)
+        if rank == 0 and serve:
+            from tensorfold.cuda.scheduler import Scheduler
             # Requests beyond --parallel wait in the scheduler's queue; --queue-timeout-s bounds that wait (503 after).
             options = {}
             if self.expert_live is not None:
