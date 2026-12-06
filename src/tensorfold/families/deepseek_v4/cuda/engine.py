@@ -319,6 +319,10 @@ class DS41Engine:
             from tensorfold.token_metadata import resolve_eos
             self.eos = resolve_eos(model_dir, g.eos, vocab_size=self.vocab)
         torch.cuda.set_device(0)
+        # Growable segments before the first device allocation: with fixed segments the loader's small persistent tensors
+        # pin split 20 MiB segments (51 MB stranded at the KV sizing sample at ETP4, 94 MB with the prefill2 load order);
+        # growable ones strand nothing: +1,157 KV pages at ETP4, +1.4% at ETP2/ETP1, matrix speed unchanged (window P7).
+        torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
         # Before the prebuild/Engram/staging threads start and before any host allocation: keep this rank's launches
         # and first-touch host memory on its GPU's NUMA node (the UPI link between the sockets is not on the path).
         from tensorfold.cuda.numa_memory import bind_rank_to_gpu_node
@@ -563,14 +567,15 @@ class DS41Engine:
         with clock.phase("lattice-ws"):
             if etp == W.ETP:
                 lattice = ds41_lattice_moe.Workspace(device)
-                # ETP4 prefill GEMMs decode the loaded GGUF bytes directly; validate them once.
-                ds41_lattice_moe.check_banks(
-                    gate_up=[(ly.exp_gate, ly.exp_up, ly.gate_up_type) for ly in self.w.layers],
-                    fragments=[(ly.exp_down, ly.down_type, ly.down_left) for ly in self.w.layers]
-                    if self.w.compact_expert_down else ())
             else:
                 lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
                                                       intermediate=g.moe_inter // etp)
+            # The prefill GEMMs decode the loaded GGUF bytes directly; validate them once.
+            down = [(ly.exp_down, ly.down_type, ly.down_left) for ly in self.w.layers]
+            ds41_lattice_moe.check_banks(
+                gate_up=[(ly.exp_gate, ly.exp_up, ly.gate_up_type) for ly in self.w.layers],
+                fragments=down if self.w.compact_expert_down else (),
+                down_rows=() if self.w.compact_expert_down else [(*d, lattice.intermediate) for d in down])
             torch.cuda.synchronize()
         draft_weights = None
         if draft_root is not None:

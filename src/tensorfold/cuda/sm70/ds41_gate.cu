@@ -26,12 +26,28 @@
 // split, every 32-element step is an FMA chain from its first exact product, added to the split's sum (the first
 // step exact); rows_finish adds the splits in K order. So a row's value does not depend on M or MT, and the
 // two-level sum errs less than one 512- or 5120-long chain.
+//
+// ds41_tensor_rows (prompt rows of the router gate and the ratio-2 compressor): the same products on HMMA. Every
+// BF16 coefficient matrix w_i is exactly h_i * 2^-a_i with h_i FP16 (one power-of-two shift per matrix, checked at
+// load by ds41_gate.fp16_shift), so the tensor cores' FP16 x FP16 products of FP16 x and h_i are the exact FP32
+// products of x and w_i times 2^a_i. The tensor cores' FP32 accumulation is not round-to-nearest: on V100 each k4
+// step aligns its terms to the largest and truncates. One 5120-long HMMA chain was 1.6x less accurate than cuBLAS's
+// FP32 sgemm vs FP64 (biased toward zero), and 64-value HMMA chunks summed in FP32 were still 1.3x less accurate on
+// real hidden rows (their outlier channels set the alignment of the rest of their chunk and of the running sum). So
+// each warp runs TC_CHUNK (32) K values of HMMA into a fresh accumulator (zero C) and adds that chunk into an
+// FP64 total (its rounding, under K / 32 x 2^-53 of the chunks' magnitudes, is far below the output's FP32 rounding);
+// the output is the total times 2^-a_i (exact), rounded once to FP32. A CTA (4 warps) owns a 64 x 64
+// output tile: per 32-value K step it loads the FP16 x tile and the BF16 w tile (converted exactly to h in registers)
+// into the other of two shared-memory stages, and each warp runs 2 x 2 wmma 16x16x16 tiles per 16 K. Each output is
+// a fixed function of its row and column operands (independent of M). No state across calls.
 #include <torch/all.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <cuda_fp16.h>
+#include <mma.h>
 #include <cstdint>
+#include <cmath>
 #include <vector>
 
 namespace {
@@ -271,6 +287,124 @@ __global__ void rows_finish(const float* __restrict__ parts, float* __restrict__
         out1[r * (ntot - n0) + c - n0] = dot;
 }
 
+constexpr int TC_BN = 64, TC_KALIGN = 64;
+
+// BM x 64 outputs per CTA, BK K values per stage, WARPS_M x 2 warps of (BM / WARPS_M) x 32 outputs, two
+// shared-memory stages (the next stage's global loads in flight during the MMAs), CHUNK-value HMMA chunks.
+// prefill2 call 5 (one V100, 185 W, real router / compressor rows vs FP64): rel L2 / cuBLAS sgemm's, median (max)
+// over 80 gate and 12 compressor matrices: CHUNK 16 0.30 (0.40) / 0.16 (0.46), 32 0.33 (0.51) / 0.20 (0.51), 64 0.54
+// (0.66) / 0.28 (0.58) but max abs error above sgemm's on 3 gates; 32 is faster than 16 (e.g. router 8192 rows 1283
+// vs 1447 us). BK 64 (220-254 registers, 2 CTAs / SM) beat BK 32 (168, 3 CTAs / SM) only in some single-wave sizes.
+constexpr int TC_BM = 64, TC_BK = 32, TC_WARPS_M = 2, TC_CHUNK = 32, TC_THREADS = 64 * TC_WARPS_M;
+
+template <int BM, int BK, int WARPS_M, int CHUNK>
+__global__ void __launch_bounds__(64 * WARPS_M) tensor_rows(const __half* __restrict__ x, int m, int k,
+                                                          const uint16_t* __restrict__ w0,
+                                                          const uint16_t* __restrict__ w1, int tiles0, float scale0,
+                                                          float scale1, float* __restrict__ out0,
+                                                          float* __restrict__ out1, int n0, int n1) {
+    using namespace nvcuda;
+    constexpr int THREADS = 64 * WARPS_M, LD = BK + 8;
+    constexpr int FM = BM / WARPS_M / 16;            // 16-row fragments per warp
+    constexpr int A_LOADS = BM * BK / 8 / THREADS, B_LOADS = TC_BN * BK / 8 / THREADS;
+    constexpr int STAGE = (BM + TC_BN) * LD;         // halves per shared-memory stage
+    constexpr int IN_BYTES = 2 * STAGE * 2, OUT_BYTES = BM * TC_BN * 4;
+    static_assert(FM >= 1 && A_LOADS >= 1 && B_LOADS >= 1 && CHUNK % 16 == 0 && (BK % CHUNK == 0 || CHUNK % BK == 0));
+    __shared__ __align__(128) unsigned char smem[IN_BYTES > OUT_BYTES ? IN_BYTES : OUT_BYTES];
+    __half* stages = reinterpret_cast<__half*>(smem);
+    float* sc = reinterpret_cast<float*>(smem);
+
+    const bool second = int(blockIdx.y) >= tiles0;
+    const uint16_t* w = second ? w1 : w0;
+    const int n_base = (second ? int(blockIdx.y) - tiles0 : int(blockIdx.y)) * TC_BN;
+    const float scale = second ? scale1 : scale0;
+    const int row0 = int(blockIdx.x) * BM;
+    const int warp = int(threadIdx.x) / 32, wm = warp / 2, wn = warp % 2;
+
+    using Acc = wmma::fragment<wmma::accumulator, 16, 16, 16, float>;
+    constexpr int E = Acc::num_elements;
+    Acc acc[FM][2], zero;
+    wmma::fill_fragment(zero, 0.0f);
+    double total[FM][2][E];
+    for (int i = 0; i < FM; ++i)
+        for (int j = 0; j < 2; ++j)
+            for (int t = 0; t < E; ++t) total[i][j][t] = 0.0;
+    uint4 ra[A_LOADS], rb[B_LOADS];
+    auto load = [&](int k0) {
+        for (int l = 0; l < A_LOADS; ++l) {
+            const int i = int(threadIdx.x) + l * THREADS, r = i / (BK / 8), c = i % (BK / 8) * 8;
+            ra[l] = row0 + r < m ? *reinterpret_cast<const uint4*>(x + int64_t(row0 + r) * k + k0 + c)
+                                 : make_uint4(0, 0, 0, 0);
+        }
+        for (int l = 0; l < B_LOADS; ++l) {
+            const int i = int(threadIdx.x) + l * THREADS, r = i / (BK / 8), c = i % (BK / 8) * 8;
+            rb[l] = *reinterpret_cast<const uint4*>(w + int64_t(n_base + r) * k + k0 + c);
+        }
+    };
+    auto store = [&](__half* stage) {
+        __half* sa = stage;
+        __half* sb = stage + BM * LD;
+        for (int l = 0; l < A_LOADS; ++l) {
+            const int i = int(threadIdx.x) + l * THREADS, r = i / (BK / 8), c = i % (BK / 8) * 8;
+            *reinterpret_cast<uint4*>(sa + r * LD + c) = ra[l];
+        }
+        for (int l = 0; l < B_LOADS; ++l) {
+            const int i = int(threadIdx.x) + l * THREADS, r = i / (BK / 8), c = i % (BK / 8) * 8;
+            const uint32_t in[4] = {rb[l].x, rb[l].y, rb[l].z, rb[l].w};
+            uint32_t outw[4];
+            for (int q = 0; q < 4; ++q) {
+                // BF16 -> FP32 (exact widening) -> times 2^a (exact) -> FP16 (exact: checked at load).
+                const __half lo = __float2half_rn(__fmul_rn(__uint_as_float(in[q] << 16), scale));
+                const __half hi = __float2half_rn(__fmul_rn(__uint_as_float(in[q] & 0xffff0000u), scale));
+                outw[q] = uint32_t(__half_as_ushort(lo)) | (uint32_t(__half_as_ushort(hi)) << 16);
+            }
+            *reinterpret_cast<uint4*>(sb + r * LD + c) = make_uint4(outw[0], outw[1], outw[2], outw[3]);
+        }
+    };
+
+    const int steps = k / BK;
+    load(0);
+    store(stages);
+    __syncthreads();
+    for (int s = 0; s < steps; ++s) {
+        if (s + 1 < steps) load((s + 1) * BK);
+        const __half* sa = stages + (s & 1) * STAGE;
+        const __half* sb = sa + BM * LD;
+        for (int kk = 0; kk < BK; kk += 16) {
+            wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> af[FM];
+            wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> bf[2];
+            for (int i = 0; i < FM; ++i)
+                wmma::load_matrix_sync(af[i], sa + (wm * FM * 16 + i * 16) * LD + kk, LD);
+            for (int j = 0; j < 2; ++j) wmma::load_matrix_sync(bf[j], sb + (wn * 32 + j * 16) * LD + kk, LD);
+            const int at = s * BK + kk;                  // the K offset of this 16-value step
+            const bool first = at % CHUNK == 0, last = (at + 16) % CHUNK == 0;
+            for (int i = 0; i < FM; ++i)
+                for (int j = 0; j < 2; ++j) wmma::mma_sync(acc[i][j], af[i], bf[j], first ? zero : acc[i][j]);
+            if (last)
+                for (int i = 0; i < FM; ++i)
+                    for (int j = 0; j < 2; ++j)
+                        for (int t = 0; t < E; ++t) total[i][j][t] += double(acc[i][j].x[t]);
+        }
+        // The other stage was last read in step s - 1, before the previous barrier.
+        if (s + 1 < steps) store(stages + ((s + 1) & 1) * STAGE);
+        __syncthreads();
+    }
+    const double inverse = 1.0 / double(scale);      // a power of two: exact
+    for (int i = 0; i < FM; ++i)
+        for (int j = 0; j < 2; ++j) {
+            for (int t = 0; t < E; ++t) acc[i][j].x[t] = __double2float_rn(total[i][j][t] * inverse);
+            wmma::store_matrix_sync(sc + (wm * FM * 16 + i * 16) * TC_BN + wn * 32 + j * 16, acc[i][j], TC_BN,
+                                    wmma::mem_row_major);
+        }
+    __syncthreads();
+    float* out = second ? out1 : out0;
+    const int n = second ? n1 : n0;
+    for (int i = int(threadIdx.x); i < BM * TC_BN; i += THREADS) {
+        const int r = i / TC_BN, c = i % TC_BN;
+        if (row0 + r < m) out[int64_t(row0 + r) * n + n_base + c] = sc[i];
+    }
+}
+
 }  // namespace
 
 void ds41_gate_projection(const at::Tensor& x, const at::Tensor& weight, at::Tensor parts, at::Tensor out,
@@ -353,5 +487,48 @@ void ds41_rows_projection(const at::Tensor& x, const std::vector<at::Tensor>& we
     rows_finish<<<unsigned((size + 255) / 256), 256, 0, stream>>>(
         pp, outs[0].data_ptr<float>(), outs.size() == 2 ? outs[1].data_ptr<float>() : nullptr, int(m), int(n[0]),
         int(ntot), int(splits));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+// out_i [M, N_i] FP32 = x @ w_i.T for FP16 x [M, K] (K % 64 == 0) and one or two BF16 w_i [N_i, K] (N_i % 64 == 0)
+// whose values are exactly FP16 after times 2^shift_i (ds41_gate.fp16_shift); see tensor_rows.
+void ds41_tensor_rows(const at::Tensor& x, const std::vector<at::Tensor>& weights, const std::vector<int64_t>& shifts,
+                      const std::vector<at::Tensor>& outs) {
+    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.is_contiguous() &&
+                    reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
+                "ds41_tensor_rows: x must be 16-byte aligned contiguous CUDA FP16 [M, K]");
+    const int64_t m = x.size(0), k = x.size(1);
+    TORCH_CHECK(m >= 1 && m <= (int64_t(1) << 26) && k >= TC_KALIGN && k % TC_KALIGN == 0 && k <= (int64_t(1) << 20),
+                "ds41_tensor_rows: shape outside M >= 1, K % 64 == 0");
+    TORCH_CHECK((weights.size() == 1 || weights.size() == 2) && outs.size() == weights.size() &&
+                    shifts.size() == weights.size(),
+                "ds41_tensor_rows: one or two weights, shifts and outputs");
+    int64_t n[2] = {0, 0};
+    float scale[2] = {1.0f, 1.0f};
+    for (size_t i = 0; i < weights.size(); ++i) {
+        const at::Tensor& w = weights[i];
+        TORCH_CHECK(w.device() == x.device() && w.scalar_type() == at::kBFloat16 && w.dim() == 2 && w.is_contiguous() &&
+                        w.size(1) == k && w.size(0) >= TC_BN && w.size(0) % TC_BN == 0 &&
+                        reinterpret_cast<uintptr_t>(w.data_ptr()) % 16 == 0,
+                    "ds41_tensor_rows: weights must be 16-byte aligned contiguous BF16 [N, K], N % 64 == 0");
+        TORCH_CHECK(shifts[i] >= -100 && shifts[i] <= 100, "ds41_tensor_rows: shift out of range");
+        n[i] = w.size(0);
+        scale[i] = std::ldexp(1.0f, int(shifts[i]));
+        TORCH_CHECK(outs[i].device() == x.device() && outs[i].scalar_type() == at::kFloat && outs[i].is_contiguous() &&
+                        outs[i].dim() == 2 && outs[i].size(0) == m && outs[i].size(1) == n[i],
+                    "ds41_tensor_rows: outputs must be contiguous FP32 [M, N]");
+    }
+    const int64_t tiles = (n[0] + n[1]) / TC_BN;
+    TORCH_CHECK(tiles <= 65535, "ds41_tensor_rows: too many columns");
+    const c10::cuda::CUDAGuard guard(x.device());
+    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const __half* xp = reinterpret_cast<const __half*>(x.data_ptr<at::Half>());
+    const uint16_t* w0 = reinterpret_cast<const uint16_t*>(weights[0].data_ptr());
+    const uint16_t* w1 = weights.size() == 2 ? reinterpret_cast<const uint16_t*>(weights[1].data_ptr()) : w0;
+    float* o0 = outs[0].data_ptr<float>();
+    float* o1 = outs.size() == 2 ? outs[1].data_ptr<float>() : o0;
+    const dim3 grid(unsigned((m + TC_BM - 1) / TC_BM), unsigned(tiles));
+    tensor_rows<TC_BM, TC_BK, TC_WARPS_M, TC_CHUNK><<<grid, TC_THREADS, 0, stream>>>(
+        xp, int(m), int(k), w0, w1, int(n[0] / TC_BN), scale[0], scale[1], o0, o1, int(n[0]), int(n[1]));
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }

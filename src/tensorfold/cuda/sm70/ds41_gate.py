@@ -1,5 +1,5 @@
-"""DeepSeek-V4.1 FP32-coefficient projections on SM70 (``ds41_gate.cu``): the router gate for decode rows and the
-ratio-2 compressor rows.
+"""DeepSeek-V4.1 FP32-coefficient projections on SM70 (``ds41_gate.cu``): the router gate for decode rows, the
+ratio-2 compressor rows, and both on tensor cores for prompt rows (``tensor_rows``).
 
 ``projection(x, weight)``: FP32 ``x @ weight.T`` for FP16 x [M, K] (M <= MAX_ROWS, K % 1024 == 0) and BF16 / FP32
 coefficients [N, K], both 16-byte aligned, every value bit-identical to ``mhc._row_projection`` (Triton, the former
@@ -103,4 +103,49 @@ def rows(x, weights):
     outs = [torch.empty(m, w.shape[0], dtype=torch.float32, device=x.device) for w in weights]
     parts = torch.empty(k // 512, m, sum(w.shape[0] for w in weights), dtype=torch.float32, device=x.device)
     extension().rows(x, list(weights), parts, outs)
+    return outs
+
+
+def fp16_shift(weight):
+    """The power-of-two shift a with ``weight * 2^a`` exactly FP16 for every value of a BF16 matrix (largest exponent
+    to FP16's top binade), or None when its values span too many binades for that (synchronizes; once at load)."""
+    if weight.dtype != torch.bfloat16 or weight.ndim != 2 or weight.numel() == 0:
+        return None
+    exponents = (weight.view(torch.int16).int() >> 7) & 255
+    top = int(exponents.max()) - 127
+    shift = 15 - top
+    if exponents.max() == 255 or not -100 <= shift <= 100:
+        return None
+    widened = weight.float()
+    exact = (widened * 2.0 ** shift).half()
+    return shift if bool(torch.isfinite(exact).all()) and torch.equal(exact.float() * 2.0 ** -shift, widened) else None
+
+
+# Fewest router-gate rows for tensor_rows (fp32_projection; below, cuBLAS FP32 sgemm). prefill2 call 5 (one V100,
+# 185 W, BF16 [384, 5120], A B B A means, us, sgemm / tensor_rows): 256 rows 138 / 170, 384 249 / 178, 1024 404 / 214,
+# 8192 3275 / 1283 (257..383 unmeasured). The compressor takes it above ROWS_MAX (Target._fp32_linear): 384 rows
+# 450 / 210 (both weights). Not adopted (window P8, 2026-12-06): rows() at 161..256 and tensor_rows from 289 (as accurate
+# as the sgemm or more vs FP64 on real gate inputs, <= ~1 ms per short prompt) changed every token's logits of the 9 of 16
+# quality documents in those bands (prefill KL 1.5e-2, NLL +0.0067 inconclusive, per-document swings to +0.17).
+GATE_TENSOR_ROWS = 384
+
+
+def tensor_admit(x, weights, shifts):
+    """Whether ``tensor_rows`` takes these operands: contiguous 16-byte-aligned FP16 rows [M, K % 64 == 0] and one
+    or two contiguous 16-byte-aligned BF16 [N % 64 == 0, K] with fp16_shift shifts (callers choose the row bands)."""
+    return (x.is_cuda and x.shape[0] >= 1 and x.dtype == torch.float16 and x.ndim == 2
+            and x.is_contiguous() and x.shape[1] % 64 == 0 and x.data_ptr() % 16 == 0 and 1 <= len(weights) <= 2
+            and len(shifts) == len(weights) and all(a is not None for a in shifts)
+            and all(w.dtype == torch.bfloat16 and w.ndim == 2 and w.is_contiguous() and w.shape[1] == x.shape[1]
+                    and w.shape[0] % 64 == 0 and w.shape[0] > 0 and w.data_ptr() % 16 == 0 and w.device == x.device
+                    for w in weights) and _sm70(x.device))
+
+
+def tensor_rows(x, weights, shifts):
+    """FP32 [M, N_i] = x @ w_i.T on tensor cores (``tensor_admit``; numerics: ds41_gate.cu tensor_rows): exact
+    products, 32-value HMMA chunks summed in FP64 and rounded once; every output a function of
+    its row and column operands only. Allocates the outputs; graph-capturable once built; the caller retains
+    operands until stream completion."""
+    outs = [torch.empty(x.shape[0], w.shape[0], dtype=torch.float32, device=x.device) for w in weights]
+    extension().tensor_rows(x, list(weights), [int(a) for a in shifts], outs)
     return outs

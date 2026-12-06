@@ -128,7 +128,9 @@ def test_unrotate_rope_qdq_matches_basis_then_rope_qdq(rows, compressed):
 
 
 @pytest.mark.parametrize("warps", (1, 2, 4))
-def test_warp_counts_keep_the_bits(warps, monkeypatch):
+def test_launch_shapes_keep_the_bits(warps, monkeypatch):
+    """Warps (rotor_rope.WARPS) change no bit. (The native prompt chains from PROMPT_ROWS:
+    test_ds41_rotor_rope_rows.py.)"""
     monkeypatch.setattr(rotor_rope, "WARPS", {"query": (warps, warps), "output": (warps, warps)})
     table = rope_table(16384, device=DEVICE)
     status = _status()

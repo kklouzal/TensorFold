@@ -120,3 +120,21 @@ def test_route_local_counts_global_choices_across_graph_replays(placed):
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))
+
+
+@pytest.mark.parametrize("tokens", (1025, 1031))
+def test_shard_padded_sum_is_padded_plus_shared(tokens):
+    """Shard.padded_sum (prompt SP experts: routed + shared rows, FP32 padded send) is bitwise the former
+    ``padded(routed)[:tokens] += shared``, zero rows past the tokens included."""
+    from tensorfold.families.deepseek_v4.cuda.target import Shard
+
+    shard = Shard.of(tokens, 3, 8)
+    g = torch.Generator().manual_seed(tokens)
+    routed = (torch.randn(tokens, 5120, generator=g) * torch.logspace(-6, 4, 5120)).clamp(-65504, 65504).half()
+    shared = (torch.randn(tokens, 5120, generator=g) * 50).half()
+    routed[0, :3] = torch.tensor([65504.0, -0.0, 2.0**-24])
+    shared[0, :3] = torch.tensor([65504.0, 0.0, -(2.0**-24)])
+    routed, shared = routed.to(DEVICE), shared.to(DEVICE)
+    want = shard.padded(routed)
+    want[:tokens] += shared
+    assert torch.equal(bits(shard.padded_sum(routed, shared)), bits(want))

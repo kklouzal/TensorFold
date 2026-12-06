@@ -158,13 +158,15 @@ void gguf_prefill_transcode_down_fragments_sm70(torch::Tensor dst_w, torch::Tens
                   source_type, n_out, k, k_offset, error);
 }
 
-// TensorFold: the exact transcode's FP16 overflow check (GroupExact's error flag) over every group of whole GGUF
-// expert rows [E, rows, k / 256 * block], without writing banks: the GGUF-row GEMMs (gguf_rows.cuh) decode the same
-// fields in their main loop, so their weights are validated once (at load) instead of per call.
+// TensorFold: the exact transcode's FP16 overflow check (GroupExact's error flag) over the groups of columns
+// [left, left + columns) of whole-block GGUF expert rows [E, rows, row bytes], without writing banks: the GGUF-row
+// GEMMs (gguf_rows.cuh) decode the same fields in their main loop, so their weights are validated once (at load)
+// instead of per call.
 namespace {
 template <int Type>
 __global__ void __launch_bounds__(kThreads)
-    check_rows_kernel(const uint8_t* __restrict__ src, int64_t rows, int64_t row_bytes, int groups, int* error) {
+    check_rows_kernel(const uint8_t* __restrict__ src, int64_t rows, int64_t row_bytes, int left, int groups,
+                      int* error) {
   using F = Format<Type>;
   const int64_t items = rows * groups;
   for (int64_t item = int64_t(blockIdx.x) * kThreads + threadIdx.x; item < items;
@@ -172,7 +174,7 @@ __global__ void __launch_bounds__(kThreads)
     const int64_t row = item / groups;
     const int g = int(item % groups);
     PacketOf<Type> packets[F::kGroup / 8];
-    GroupExact<Type>::decode(src + row * row_bytes, g * F::kGroup, packets, error);
+    GroupExact<Type>::decode(src + row * row_bytes, left + g * F::kGroup, packets, error);
   }
 }
 
@@ -217,7 +219,8 @@ void gguf_check_fragments_sm70(torch::Tensor src, int64_t source_type, int64_t l
   TORCH_CHECK(false, "check fragments: no exact encoding for GGUF type ", source_type);
 }
 
-void gguf_check_rows_sm70(torch::Tensor src, int64_t source_type, torch::Tensor error) {
+void gguf_check_rows_sm70(torch::Tensor src, int64_t source_type, int64_t left, int64_t columns,
+                          torch::Tensor error) {
   TORCH_CHECK(src.is_cuda() && error.is_cuda() && src.device() == error.device() && src.is_contiguous() &&
                   src.scalar_type() == at::kByte && src.dim() == 3 && error.scalar_type() == at::kInt &&
                   error.numel() == 1,
@@ -225,12 +228,16 @@ void gguf_check_rows_sm70(torch::Tensor src, int64_t source_type, torch::Tensor 
   const int64_t rows = src.size(0) * src.size(1), row_bytes = src.size(2);
   const at::cuda::CUDAGuard guard(src.device());
   auto run = [&](auto kernel, int block, int group) {
-    TORCH_CHECK(row_bytes % block == 0, "check rows: row bytes ", row_bytes, " are not whole blocks");
-    const int64_t groups = row_bytes / block * (256 / group);
+    TORCH_CHECK(row_bytes % block == 0 && left >= 0 && columns > 0 && left % group == 0 && columns % group == 0 &&
+                    left + columns <= row_bytes / block * 256,
+                "check rows: columns [", left, ", ", left + columns, ") are not whole groups inside ", row_bytes,
+                "-byte rows of whole blocks");
+    const int64_t groups = columns / group;
     if (!rows) return;
     const int64_t grid = std::min<int64_t>((rows * groups + kThreads - 1) / kThreads, 4096);
     kernel<<<int(grid), kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(src.data_ptr<uint8_t>(), rows, row_bytes,
-                                                                       int(groups), error.data_ptr<int32_t>());
+                                                                       int(left), int(groups),
+                                                                       error.data_ptr<int32_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
   };
   switch (source_type) {

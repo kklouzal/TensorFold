@@ -5,13 +5,13 @@ ds41_kern340 with its measured rule; provenance and licenses in ds41_lattice/PRO
 per call the routes are sorted on the device. Each projection then either runs ONE TurboMind sm70 HMMA grouped GEMM
 over every route of every local expert whose weight operand decodes the original IQ2_XXS / IQ2_XS / IQ1_M bytes in
 its load stage (ds41_lattice/gguf_rows.cuh: the exact lattice packets and stats the transcode would have written;
-gate|up from the whole GGUF rows, down from the compact ETP4 fragments of the rank's K window [left, left +
-intermediate)), or, per tile of experts, transcodes the routed experts' rows into the canonical lattice bank
-(``gguf_prefill_transcode_sm70``) and runs one canonical grouped GEMM per tile. The direct GEMM has no per-call
-transcode (fixed) cost but repeats the decode for every 16/32-row M tile of an expert, so ``DIRECT_ROUTES`` (measured)
-picks it up to a route count per projection and type, at ETP4 only. Tile variant + swizzle per patch 340's rule;
-between the projections the clamped SwiGLU (FP16 hidden); the token output is the FP32 sum of its routes in top-k
-order, rounded to FP16.
+gate|up from the whole GGUF rows, down from the compact ETP4 fragments or, without them, the whole GGUF blocks
+covering the rank's K window [left, left + intermediate)), or, per tile of experts, transcodes the routed experts'
+rows into the canonical lattice bank (``gguf_prefill_transcode_sm70``) and runs one canonical grouped GEMM per tile.
+The direct GEMM has no per-call transcode (fixed) cost but repeats the decode for every 16/32-row M tile of an
+expert, so ``DIRECT_ROUTES`` (measured) picks it up to a route count per projection and type. Tile variant +
+swizzle per patch 340's rule; between the projections the clamped SwiGLU (FP16 hidden); the token output is the FP32
+sum of its routes in top-k order, rounded to FP16.
 
 Operands are ``onecat_ds41.v41_experts``'s (one EP/ETP rank's original GGUF expert bytes, FP16 x [M, 5120], int32
 local ids in [0, E) and FP32 probabilities [M, 6]; probability-0 routes (other EP half) contribute nothing); the
@@ -47,13 +47,24 @@ LATTICE = {16: (32, 4), 17: (16, 4), 29: (16, 2)}
 BLOCK = {16: 66, 17: 74, 29: 56}           # GGUF block bytes (256 values)
 COMPACT = {16: 150, 17: 168, 29: 132}      # compact ETP4 down fragment row bytes (ds41_down_fragments.cuh)
 FRAGMENT_VARIANT = {3: 0, 4: 1, 2: 2}      # canonical down variant -> fragment variant of the same CTA M / K
-# Most routes per call (tokens x 6, both EP halves) for which a projection decodes the GGUF bytes in its GEMM (None:
-# always); above, it transcodes per tile. expert-fixed call 2 (one V100, 185 W, real rank-0 banks of layers 20/22/23/
-# 24/27, uniform routing, A B B A): the direct GEMM wins at <= 2048 rows (12,288 routes) for every projection and type,
-# and at 8192 rows only for IQ1_M gate|up (10.49 vs 11.14 ms); at 4096 rows the rest tie or lose. 12,672 is the
-# patch-340 rule's bucket edge above 12,288.
-DIRECT_ROUTES = {("gu", 16): 12672, ("gu", 17): 12672, ("gu", 29): None,
-                 ("dn", 16): 12672, ("dn", 17): 12672, ("dn", 29): 12672}
+DOWN_ROWS_VARIANT = 3                      # + FRAGMENT_VARIANT: the whole-block down row variant of that tiling
+# (projection, GGUF type) -> most routes per call (tokens x 6, both EP halves) for which a projection decodes the GGUF
+# bytes in its GEMM (None: always); above, it transcodes per tile. Projections: "gu" gate|up rows, "dn" compact ETP4
+# down fragments, "dr" whole-block down rows (ETP2/ETP1, ETP4 without fragments). One V100, 185 W, real rank banks of
+# layers 20/22/23/24/27, uniform routing: gate|up and fragments (expert-fixed call 2, ETP4, A B B A): the direct GEMM
+# wins at <= 2048 rows (12,288 routes) for every projection and type, and at 8192 rows only for IQ1_M gate|up (10.49
+# vs 11.14 ms); at 4096 rows the rest tie or lose; 12,672 is the patch-340 rule's bucket edge above 12,288. Whole-block
+# down rows (prefill2 calls 1-2, ETP4/ETP2/ETP1 cuts, full layers in rotated mirrored rounds against the same layer
+# with the down limit at 12,672): direct is faster at 2560 and 3072 rows for every type (~2.5% of the layer), and at
+# 4096 for IQ2_XXS / IQ1_M (IQ2_XS ties or loses); at 6144 IQ1_M loses ~1%. rotor-prompt call 1 (full layers, 4
+# rotated mirrored rounds, direct / current policy): IQ2_XXS / IQ2_XS gate|up direct is faster at 2560 rows (ETP4
+# 0.943-0.972, ETP2/ETP1 0.976-0.989) and 3072 (ETP4 0.965-0.980, ETP2/ETP1 0.982-0.985) on layers 22/23/27, and ties
+# at 4096 (ETP4 0.995-1.005) -> gate|up 16/17 direct to 3072 rows; IQ1_M whole-block down direct is faster at 4608
+# rows (ETP2/ETP1 layers 20/24: 0.986-0.993), mixed at 5120 (0.993-1.002), slower at 5632 (1.002-1.006); IQ2_XXS down
+# is mixed at 4608 (0.996 / 1.003) -> down rows 29 direct to 4608 rows, 16 keeps 4096.
+DIRECT_ROUTES = {("gu", 16): 3072 * TOP, ("gu", 17): 3072 * TOP, ("gu", 29): None,
+                 ("dn", 16): 12672, ("dn", 17): 12672, ("dn", 29): 12672,
+                 ("dr", 16): 4096 * TOP, ("dr", 17): 3072 * TOP, ("dr", 29): 4608 * TOP}
 TILE = 128          # experts per canonical tile (the friend's production VLLM_LOCAL_DS41_PF_MOE_TILE)
 CTAS = 640          # transcode CTAs (patch 140 default)
 # Fewest chunk rows for the lattice (below: Target.moe's EM3 decode experts): the friend's production
@@ -84,6 +95,7 @@ _VENDOR = _HERE / "ds41_lattice"
 @lru_cache(maxsize=1)
 def extension():
     from tensorfold.cuda import build
+
     from .source_cache import stage_sources
 
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
@@ -217,24 +229,45 @@ class Workspace:
             found = self.direct[key] = (table.view(torch.uint8).flatten(), down)
         return found[0]
 
+    def down_rows(self, down, kind, left):
+        """Down: (row pointer, row bytes | left / 32 << 16) [E * 16] uint8 of the whole GGUF blocks covering input
+        columns [left, left + intermediate) (weights.Loader.expert_bank without compact fragments)."""
+        key = ("down rows", down.data_ptr(), tuple(down.shape), kind, left)
+        found = self.direct.get(key)
+        if found is None:
+            experts_n, rows, row_bytes = down.shape
+            if (down.dtype != torch.uint8 or not down.is_contiguous() or rows != HIDDEN or row_bytes % BLOCK[kind]
+                    or row_bytes >= 1 << 16 or down.data_ptr() % 8 or down.numel() % 8 or type(left) is not int
+                    or left < 0 or left % 64 or left + self.intermediate > row_bytes // BLOCK[kind] * 256):
+                raise ValueError("lattice down rows require contiguous 8-byte aligned uint8 [E, 5120, whole blocks] "
+                                 "covering the input cut [left, left + intermediate), left a multiple of 64")
+            experts = torch.arange(experts_n, dtype=torch.int64, device=down.device)
+            table = torch.empty(experts_n, 2, dtype=torch.int64, device=down.device)
+            table[:, 0] = down.data_ptr() + experts * down.stride(0)
+            table[:, 1] = row_bytes | (left // 32) << 16
+            found = self.direct[key] = (table.view(torch.uint8).flatten(), down)
+        return found[0]
+
     def check(self):
         """Raise if any transcode since construction met an FP16 scale overflow (synchronizes)."""
         if int(self.error.item()):
             raise RuntimeError("DeepSeek-V4.1 lattice prefill transcode: an FP16 block scale overflowed")
 
 
-def check_banks(gate_up=(), fragments=()):
+def check_banks(gate_up=(), fragments=(), down_rows=()):
     """Raise if any group of the banks the GEMMs decode directly has a weight that overflows FP16 (the transcode's
-    check, once per loaded bank; one synchronization). gate_up: (gate, up, kind); fragments: (down, kind, left)."""
+    check, once per loaded bank; one synchronization). gate_up: (gate, up, kind); fragments: (down, kind, left);
+    down_rows: (down, kind, left, intermediate), only the input cut's groups (the ones the transcode decodes)."""
     error = None
     ext = extension()
-    for bank, kind, left in [(b, kind, None) for gate, up, kind in gate_up for b in (gate, up)] + list(fragments):
+    rows = [(b, kind, 0, HIDDEN) for gate, up, kind in gate_up for b in (gate, up)] + list(down_rows)
+    for bank, kind, left, columns in rows + [(down, kind, left, None) for down, kind, left in fragments]:
         if error is None:
             error = torch.zeros(1, dtype=torch.int32, device=bank.device)
-        if left is None:
-            ext.check_rows(bank, kind, error)
-        else:
+        if columns is None:
             ext.check_fragments(bank, kind, left, error)
+        else:
+            ext.check_rows(bank, kind, left, columns, error)
     if error is not None and int(error.item()):
         raise RuntimeError("DeepSeek-V4.1 lattice prefill experts: an FP16 block scale overflowed")
 
@@ -242,8 +275,9 @@ def check_banks(gate_up=(), fragments=()):
 def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, workspace, *, out=None,
             fragment_down=False, fp32_sp_rows=None, transcoded=False):
     """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (numerics: see the
-    module docstring). With fragment_down, the ETP4 down bank holds compact fragments of the original GGUF rows.
-    transcoded: both projections per tile through the canonical bank (the test oracle)."""
+    module docstring). With fragment_down, the ETP4 down bank holds compact fragments of the original GGUF rows,
+    otherwise the whole GGUF blocks covering the input cut [left, left + intermediate). transcoded: both projections
+    per tile through the canonical bank (the test oracle)."""
     tokens = x.shape[0]
     if fp32_sp_rows is not None and (out is not None or not fragment_down or not 1024 <= tokens <= 8192
                                      or type(fp32_sp_rows) is not int or fp32_sp_rows != (tokens + 7) // 8 * 8):
@@ -290,7 +324,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
 
     def direct(projection, kind):
         limit = DIRECT_ROUTES[(projection, kind)]
-        return not transcoded and inter == ROWS and (limit is None or routes <= limit)
+        return not transcoded and (limit is None or routes <= limit)
 
     proj = torch.empty(routes, 2 * inter, dtype=torch.float32, device=device)
     if not direct("gu", gate_type):
@@ -304,10 +338,15 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     ext.swiglu(proj, weights, order, valid, hidden, LIMIT)
     del proj
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
-    if fragment_down and direct("dn", down_type):
+    if direct("dn" if fragment_down else "dr", down_type):
         variant, swizzle = pick(down_type, HIDDEN, inter, routes)
-        ext.lattice_gemm_fragments(down_rows, hidden, offsets, workspace.fragments(down, down_type, int(left)),
-                                   down_type, experts_n, LATTICE[down_type][0], FRAGMENT_VARIANT[variant], swizzle)
+        if fragment_down:
+            table, variant = workspace.fragments(down, down_type, int(left)), FRAGMENT_VARIANT[variant]
+        else:
+            table = workspace.down_rows(down, down_type, int(left))
+            variant = DOWN_ROWS_VARIANT + FRAGMENT_VARIANT[variant]
+        ext.lattice_gemm_down(down_rows, hidden, offsets, table, down_type, experts_n, LATTICE[down_type][0], variant,
+                              swizzle)
     else:
         tiles("dn", down_type, HIDDEN, inter, int(left), down, None, hidden, None, down_rows,
               ext.transcode_down_fragments if fragment_down else ext.transcode)

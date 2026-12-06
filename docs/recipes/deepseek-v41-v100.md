@@ -497,8 +497,9 @@ gate|up and the compact ETP4 fragments for down. They write exactly the shared-m
 the canonical bank would have supplied, so outputs are bit-identical. The in-GEMM decode repeats for every 16/32-row
 M tile, so the per-tile transcode stays faster above about 2,048 rows. `DIRECT_ROUTES` uses the direct GEMM up to
 12,672 routes (2,112 rows) for each projection and type, and always for IQ1_M gate|up, which is faster at every
-measured size. ETP2/ETP1 keep the transcoded path (not measured). One canonical bank now serves both projections,
-so the ETP4 workspace drops from 540 to 360 MiB per GPU. ETP2/ETP1 workspaces likewise hold one bank instead of two (not measured). The banks the GEMMs decode directly are checked once at
+measured size (IQ2 gate|up later moved to 3,072 rows; see the RoPE section of 2026-12-06). One canonical bank now serves both projections,
+so the ETP4 workspace drops from 540 to 360 MiB per GPU (ETP2/ETP1 workspaces likewise hold one bank instead of
+two). The banks the GEMMs decode directly are checked once at
 load for FP16 overflow, the transcode's per-call check.
 
 Layer microbenchmark (one V100, 185 W, real rank-0 banks of layers 20/22/23/24/27, uniform routing, A B B A medians,
@@ -606,6 +607,162 @@ Serving, 8x V100 ETP4, `c29e9d06` against `2e94d16c`, A B B A:
   1.5% faster (23.78 -> 23.40 ms at 175K, 23.64 -> 23.29 ms at 40K).
 * 12-cell 8K matrix: aggregate decode 1.006 (1.003-1.008), an established gain with no cell regressions; prefill
   1.000.
+
+ETP2 and ETP1 ranks (and ETP4 without compact fragments) keep the whole GGUF blocks that cover their down input
+columns, starting 0, 64, 128 or 192 values into a block. Their down GEMM now reads those rows directly as well,
+starting mid-block where the cut does, and writes the same canonical tiles, so it is also bit-identical. Gate|up
+behaves as at ETP4: IQ1_M is faster at every size and IQ2 up to about 2,048 rows. The direct down rows win longer
+than the fragments: up to 4,096 rows for IQ2_XXS and IQ1_M and 3,072 for IQ2_XS. At 6,144 rows IQ1_M is about 1%
+slower. The limits are the same for every cut. Bitwise equality was checked at every cut, all three down formats and
+128 to 8,192 rows on real rank banks. Layer microbenchmark (one V100, 185 W, real rank banks of layers 20/22/23/24,
+uniform routing, full layer, means of six rotated mirrored rounds, weighted by the 40 layers' format pairs; pairs
+without a measured layer take the closest one):
+
+| Prompt rows | 128 | 512 | 1,024 | 2,048 | 3,072 | 4,096 | 8,192 |
+|---|---|---|---|---|---|---|---|
+| ETP2, before, ms | 148.4 | 181.6 | 209.2 | 270.0 | 343.5 | 404.6 | 675.5 |
+| ETP2, after, ms | 94.9 | 119.9 | 154.2 | 223.1 | 310.5 | 378.3 | 664.1 |
+| ETP1, before, ms | 151.7 | 181.0 | 207.7 | 272.0 | 343.9 | 410.4 | 682.7 |
+| ETP1, after, ms | 97.5 | 119.5 | 150.9 | 226.9 | 311.4 | 384.0 | 670.2 |
+
+At 8,192 rows the remaining gain is IQ1_M gate|up; the IQ2 layers run the same kernels as before there.
+
+Serving results: [below](#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06).
+
+## Prefill router gate and compressor on tensor cores (2026-12-06)
+
+Prompt rows used cuBLAS FP32 GEMMs for the router gate (BF16 [384, 5120], from 65 rows) and the ratio-2
+compressor (two BF16 [512, 5120], from 257 rows), over coefficients widened per call. Every one of these BF16
+matrices is exactly FP16 after one power-of-two scale per matrix: the widest spans 37 binades, and FP16 holds 39 for
+8-bit significands, some values as subnormals. `ds41_gate.fp16_shift` finds and checks that scale once at load.
+With it the tensor cores' FP16 x FP16 products are the exact FP32 products. Their FP32 accumulation is not
+round-to-nearest: V100 aligns the terms of each k4 step to the largest and truncates. One 5,120-long HMMA chain was
+1.6x less accurate than the sgemm against FP64, and 64-value chunks summed in FP32 were still 1.3x worse on real
+hidden rows, whose outlier channels set the alignment. `ds41_gate.tensor_rows` therefore runs 32-value HMMA chunks
+into fresh accumulators and adds each chunk into an FP64 total, rounded once to FP32. The weight conversion is fused
+into the load, so no FP16 copy is kept. The gate takes it from 384 rows (`GATE_TENSOR_ROWS`), the compressor above 256.
+
+Real prefill rows (two prompts, README prose and `target.py` code, rank 0 of production): all 40 gates at 370
+and 754 shard rows, and the three compressors at 2,953 and 6,025 rows. Against FP64, the relative L2 error was
+0.33x the sgemm's at the median (at most 0.51x) for the gates and 0.20x (at most 0.51x) for the compressors. The
+largest absolute error was at most 0.76x the sgemm's. None of the 44,960 rows changed its top-6 experts. One V100,
+185 W, us per call:
+
+| Rows | 384 | 1,024 | 4,096 | 8,192 |
+|---|---|---|---|---|
+| Router, before | 249 | 404 | 1,569 | 3,275 |
+| Router, after | 178 | 214 | 623 | 1,283 |
+| Compressor (both), before | 450 | 1,045 | 4,152 | 8,509 |
+| Compressor (both), after | 210 | 517 | 1,562 | 3,059 |
+
+An 8,192-row chunk routes 1,024 shard rows per rank in 40 layers and compresses 8,192 rows in three, so about 24
+ms less per chunk is expected on rank 0. Quality and serving results: [below](#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06).
+
+## Prefill glue: grouped RoPE programs and a one-pass expert send (2026-12-06)
+
+A fresh ETP4 prefill profile put two kernels near the top of the elementwise glue: the H64 query and output RoPE
+chains (`kernels/rotor_rope.py`, about 88 ms per 8,192-row chunk) and `Target.moe`'s sequence-parallel send
+(about 35 ms). The send was a padded FP32 copy of the routed rows followed by a mixed-type add of the shared
+expert's rows.
+
+* The send is now one `add_halves` pass into the padded FP32 buffer (`Shard.padded_sum`). Both operands are
+  exactly widened and added once, as before, so the bits are unchanged. It took 0.414 ms per layer at 8,192 rows,
+  against 0.881 ms before.
+* From 256 rows, the RoPE chains ran programs of several 128-value groups of one row (since replaced by native
+  kernels, next section): 8 for the query and 16 for the output, with 8 warps each. Every expression stays per group, so the bits are unchanged, including holes,
+  positions past the table and strided outputs. At 8,192 rows the query took 832 us against 862 us before, and
+  the output 926 us against 1,134 us. Below 256 rows the one-group kernels stay: the grouped form was slower at
+  64 rows, and decode keeps its tuned launches.
+
+About 18 ms (send) and 9 ms (RoPE) less per 8,192-row chunk are expected on rank 0. Profiled at one V100, 185 W.
+Serving results: [below](#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06).
+
+## Prefill RoPE chains as native kernels, and measured prefill limits (2026-12-06)
+
+The two H64 RoPE chains still took about 1.1 and 1.3 ms per call in an 8,192-row production profile, 37 calls each
+per chunk. The roofline is about 0.17 ms per call (64 MiB of FP16 in and 64 MiB out at 800 GB/s). The Triton kernels
+were bound by layout conversions, not by memory: every quaternion stage and the RoPE pair swap went through shared
+memory, with 63 (query) and 111 (output) barriers per program.
+
+From 256 rows both chains now run as CUDA kernels (`tensorfold/cuda/sm70/ds41_rotor_rope.cu`). Each thread holds
+one 64-value block, so the whole chain runs in registers: RoPE, the H64 basis, the error checks and the FP8 QDQ.
+Each warp stages its loads and stores through shared memory in whole 128-byte rows. The RoPE cosines and sines come
+from a small Triton kernel (`rotor_rope.rope_cs`) that evaluates the same expression as before, once per row and
+pair, so no libdevice transcendental runs in CUDA. `Target.attention` computes it once per forward and table.
+
+The outputs are bit-identical to the Triton kernels, including signed zeros, holes with NaN, positions past the
+RoPE table up to 1M, strided and misaligned outputs, and the trap on a live nonfinite value. Three steps are not
+written in the same order, and each is proved equal in the header: the three stage halvings become one exact
+multiply by 0.125, the QDQ divides by its power-of-two scale as a multiply by the exact inverse, and the E4M3
+rounding is done on the bits instead of through log2f. GPU tests check the E4M3 rounding against the Triton encoder
+for all 2^32 FP32 inputs, and the QDQ for every FP16 value at every reachable scale. Rows below 256 (decode, verify
+frames) keep the Triton kernels and their launches.
+
+One V100, 185 W, 8 heads, CUDA graphs of 10 calls, us per call (including the RoPE operand), final source:
+
+| Rows | 256 | 1,024 | 2,048 | 4,096 | 8,192 |
+|---|---|---|---|---|---|
+| Query, before | 26.2 | 100.3 | 206.4 | 420.7 | 880.3 |
+| Query, after | 10.5 | 34.7 | 56.1 | 102.5 | 189.1 |
+| Output, before | 36.5 | 114.3 | 227.3 | 457.9 | 975.2 |
+| Output, after | 13.8 | 42.2 | 70.6 | 127.2 | 234.5 |
+
+At 8,192 rows the kernels alone take 186 and 228 us, close to the memory floor. Run eagerly, as prompts are, a
+256-row call takes 17-18 us against 39-43 us before. About 37 x (0.69 + 0.74) = 53 ms less per 8,192-row chunk is
+expected on rank 0.
+
+The same runs closed three limits that prefill2 had left unmeasured:
+
+* Router gate, 65-383 prompt rows. On all 80 real rank-0 gate inputs, measured every 16 rows, `ds41_gate.rows`
+  and `tensor_rows` are as accurate as the FP32 sgemm or more, in both relative L2 and largest error, only in some
+  row ranges: `rows` at 161-256 rows (107-111 against 120-143 us per gate) and `tensor_rows` from 289 rows (178
+  against 184 us at 289 rows, 175 against 252 at 353). Not adopted: in serving, those bands changed every token's
+  logits in the 9 of 16 quality documents whose prompts fall in them (prefill KL 1.5e-2, NLL +0.0067 inconclusive,
+  per-document swings up to +0.17) for at most about 1 ms per short prompt. The gate keeps the sgemm below 384 rows.
+* Gate|up for IQ2_XXS / IQ2_XS reads the GGUF bytes directly up to 3,072 rows (was 2,112). The full layer was 2-6%
+  faster at 2,560 and 3,072 rows at ETP4, ETP2 and ETP1, and tied at 4,096.
+* IQ1_M whole-block down rows (ETP2 / ETP1) read the GGUF bytes directly up to 4,608 rows (was 4,096). The layer
+  was 0.7-1.4% faster at 4,608 rows, mixed at 5,120 and slower at 5,632. IQ2_XXS stays at 4,096 (mixed at 4,608).
+
+Every output here is bitwise unchanged.
+
+## Serving results: prefill2, native prompt RoPE and growable allocator segments (2026-12-06)
+
+The three sections above ship together (`ab4f79ff`), with one engine change: the caching allocator uses growable
+(expandable) segments from the first device allocation. With fixed segments the loader's small persistent tensors
+pinned split 20 MiB segments, which stranded 51 MB per GPU at the KV sizing sample at ETP4 (94 MB with the prefill2
+load order). Growable segments strand nothing. The DS41 IPC mailboxes use raw `cudaMalloc`, so they are unaffected.
+
+What changes the output: the router gate and the compressor on tensor cores (384 and 257 prompt rows and up). Every
+other change in these sections is bitwise unchanged; a build with only the tensor-core paths turned off produced
+tokens identical to production.
+
+Against production `588d46d2`, 8x V100, 185 W, W8 drafting:
+
+* Teacher-forced quality (16 documents): prefill NLL 1.16456 -> 1.16339 (-0.00117, 95% CI -0.00344 to +0.00086),
+  decode 0.80609 -> 0.80535 (-0.00073, CI -0.00348 to +0.00169), equivalent.
+* Draft acceptance, 96 greedy + 96 seeded sampled distinct 8K C1 prompts, paired: greedy 2.880 -> 2.874 tokens per
+  round (-0.21%, t -0.14), sampled 2.694 -> 2.690 (-0.14%, t -0.17). No effect within about +-1.3%.
+* KV pool: ETP4 118,182 -> 119,339 pages (+1.0%), ETP2 135,183 -> 137,072 (+1.4%), ETP1 146,555 -> 148,637 (+1.4%).
+* 12-cell 8K matrix, B C C B at each ETP (geomean over cells, 95% interval):
+
+| ETP | Aggregate decode | Prefill | Decode ms per round, C1 / C4 / C16 | C1 prefill time |
+|---|---|---|---|---|
+| 4 | 1.009 (1.002-1.015) | 1.058 (1.055-1.061) | -0.9% / -2.1% / -3.1% | -9.0% |
+| 2 | 1.023 (1.017-1.029) | 1.062 (1.057-1.066) | -1.2% / -1.5% / -2.8% | -7.8% |
+| 1 | 1.025 (1.018-1.031) | 1.059 (1.057-1.061) | -0.3% / -1.6% / -2.7% | -7.1% |
+
+  Aggregate decode at C8-C16 rose 2.8-4.2% at ETP4, 3.5-5.3% at ETP2 and 3.0-3.8% at ETP1. Prefill gained at every cell
+  that resolved: 11 of 12 at ETP4 and ETP2, and all 12 at ETP1. The comparison flags C1 decode at ETP4 (greedy
+  0.896, sampled 0.942) and ETP2 (greedy 0.903). That is one prompt per cell, whose tokens differ from the
+  production run's after the first changed logit: its rounds were 0.9-1.9% faster, but it accepted fewer drafts
+  (greedy 2.89 -> 2.59 tokens per round at ETP4, 3.07 -> 2.75 at ETP2). On the same cell at ETP1 the candidate accepted more drafts
+  (2.65 -> 2.67). The paired 192-prompt test above measures acceptance; it found no change.
+* ETP4 C5-C7: aggregate decode 1.031 (1.028-1.033), no regressions.
+* Greedy single-session agent replays: warm decode 146.0 tok/s at 175K and 165.9 at 40K. The tokens differ from
+  production's, so these are not paired.
+
+Adopted. The router gate's lower row bands (above) are not part of it.
 
 ## FastRUA fixed-depth screening
 

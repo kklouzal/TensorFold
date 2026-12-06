@@ -12,7 +12,8 @@ kernels):
 
 * RoPE and QDQ are the ``_rotate`` / ``_rope_qdq`` Triton expressions verbatim (same libdevice lowering), with the
   FP16 rounding of each former store kept as an explicit ``.to(tl.float16)``. A program holds one 128-value group
-  of a (row, head); RoPE pairs (columns 448..511 of a head) and the 32-value QDQ groups never cross it.
+  of a (row, head). RoPE pairs (columns 448..511 of a head) and the 32-value QDQ groups never cross a 128-value
+  group.
 * The H64 basis (``tf_rq4::rotate_component<11>``, the Iso64 basis of codec 3: quaternion stages 1, 4, 16 per 128
   values; inverse 16, 4, 1) is the CUDA source's FP32 expressions in its order, as separate round-to-nearest
   operations (launched with ``enable_fp_fusion=False``, Triton's FP32 ``+ - *`` emit ``add/sub/mul.rn.f32`` without
@@ -21,9 +22,18 @@ kernels):
 * Holes (invalid rows) transform positive zero without reading the source, like ``rotate_h64``.
 * Errors keep ``rotate_h64``'s contract: a nonfinite source value in a 128-value group or a result outside FP16
   latches ``status`` (bit 1, first layer) and traps before the store.
+
+From PROMPT_ROWS rows both chains run natively (``tensorfold.cuda.sm70.ds41_rotor_rope``: one thread per 64-value
+block, the chain in registers) after ``rope_cs``, which evaluates ``_rope_pairs``'s cosine / sine expressions once
+per row and pair (Target.attention: once per forward and table). The native chain restates these kernels'
+operations in order, except that the H64 basis applies its three stage halvings as one exact * 0.125 up front, the
+FP8 QDQ divides by the power-of-two scale as a multiplication by its exact inverse, and the E4M3 rounding needs no
+log2f; the equalities are proved in ``ds41_rotor_rope.cuh``, the QDQ ones also checked exhaustively on the GPU
+(tests/cuda/deepseek_v41/test_ds41_rotor_rope_rows.py), and every chain is checked against these kernels.
 """
 
 import torch
+import triton
 
 from .fp8_software import fp8_e4m3fn_bits_to_fp32_bitcast, fp32_to_fp8_e4m3fn_bits
 from .quant_rope import ATTENTION_FP8_GROUP, _ceil_power_two
@@ -37,6 +47,14 @@ if ATTENTION_FP8_GROUP != 32:
 # one warp is best or within noise for the query at 1..2,048 rows and for the output from 16 rows; two warps are
 # best for the output at 1..8 rows.
 WARPS = {"query": (1, 1), "output": (2, 1)}      # (rows <= 8, rows > 8)
+# Fewest rows of the native prompt chains (_prompt_chain); fewer rows (decode, verify frames, short prompts) keep the
+# Triton kernels and their tuned launches. rotor-prompt call 2 (one V100, 185 W, 8 heads, CUDA graphs of 10 calls,
+# us per call incl. rope_cs, the former grouped Triton kernels -> native): query 256 rows 28.2 -> 11.3, 1024 101.4
+# -> 34.7, 2048 206.6 -> 56.3, 4096 425.6 -> 102.7, 8192 894.9 -> 191.1; output 256 38.5 -> 14.5, 1024 113.9 -> 42.5,
+# 2048 229.4 -> 71.0, 4096 458.7 -> 127.7, 8192 984.9 -> 234.9 (the HBM floor at 8192 rows is ~170 us: 64 MiB in,
+# 64 MiB out). Eager with one rope_cs per forward: 256 rows 39.4 -> 18.1 (query), 43.1 -> 17.3 (output).
+PROMPT_ROWS = 256
+CS_ROWS = 32                                     # rows per _rope_cs program
 
 
 def _warps(kind, rows):
@@ -174,6 +192,49 @@ def _rotate_rope_qdq(x, positions, table, valid, out, status, LENGTH, LAYER, X_R
     tl.store(out + (token * HEADS + head) * 512 + group * 128 + col, result)
 
 
+@jit
+def _rope_cs(positions, table, cs, LENGTH, ROWS, BLOCK: tl.constexpr):
+    """``_rope_pairs``'s cosines and sines of each row's 32 RoPE pairs, the same expressions element for element:
+    cs[r, 0:32] = c, cs[r, 32:64] = s (before the inverse's negation) for BLOCK rows per program."""
+    row = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)[:, None]
+    pair = tl.arange(0, 32)[None, :]
+    inside = row < ROWS
+    position = tl.load(positions + row, inside, 0).to(tl.int64)
+    stored = position < LENGTH
+    c = tl.load(table + position * 64 + pair, inside & stored, 0.0)
+    s = tl.load(table + position * 64 + 32 + pair, inside & stored, 0.0)
+    angle = position.to(tl.float32) * tl.load(table + LENGTH * 64 + pair)
+    c = tl.where(stored, c, tl.cos(angle))
+    s = tl.where(stored, s, tl.sin(angle))
+    tl.store(cs + row * 64 + pair, c, inside)
+    tl.store(cs + row * 64 + 32 + pair, s, inside)
+
+
+def rope_cs(positions, table):
+    """The native prompt chains' RoPE operand for these rows: FP32 [T, 64] cosines and sines of ``_rope_pairs``
+    (``_rope_cs``), or None below PROMPT_ROWS (the Triton kernels evaluate them in place). One result serves every
+    chain of the same positions and table (a forward's layers of one table)."""
+    rows = positions.shape[0]
+    if rows < PROMPT_ROWS:
+        return None
+    cs = torch.empty((rows, 64), dtype=torch.float32, device=positions.device)
+    _rope_cs[(triton.cdiv(rows, CS_ROWS),)](positions, table, cs, table.shape[0] - 1, rows, BLOCK=CS_ROWS,
+                                            num_warps=4, enable_fp_fusion=False)
+    return cs
+
+
+def _prompt_chain(x, positions, table, valid, status, layer, output, cs):
+    """From PROMPT_ROWS: the native chain (tensorfold.cuda.sm70.ds41_rotor_rope), the Triton kernels' bits."""
+    from tensorfold.cuda.sm70 import ds41_rotor_rope as native
+
+    if cs is None:
+        cs = rope_cs(positions, table)
+    elif cs.shape != (x.shape[0], 64) or cs.dtype != torch.float32 or cs.device != x.device:
+        raise ValueError("V4.1 prompt H64 chains require rope_cs(positions, table) of these rows")
+    out = torch.empty(x.shape, dtype=torch.float16, device=x.device)
+    return native.rows(x, cs, valid, out, status, output=output, layer=layer)
+
+
 def _check_rows(x, positions, table, valid, heads):
     if (x.ndim != 3 or x.shape[1] != heads or x.shape[2] != 512 or x.dtype != torch.float16
             or not on_triton_device(x) or positions.shape != (x.shape[0],)
@@ -183,12 +244,15 @@ def _check_rows(x, positions, table, valid, heads):
         raise ValueError("V4.1 H64 RoPE fusion requires FP16 [T, H, 512] rows, positions, bool rows and the table")
 
 
-def rope_rotate(x, positions, table, valid, *, status, layer):
+def rope_rotate(x, positions, table, valid, *, status, layer, cs=None):
     """``rotate_h64(apply_rope(x, positions, table), valid)`` for contiguous FP16 [T, H, 512] queries in one launch.
-    Positions are nonnegative (as ``apply_rope`` requires); holes rotate positive zero."""
+    Positions are nonnegative (as ``apply_rope`` requires); holes rotate positive zero. From PROMPT_ROWS ``cs`` may
+    carry ``rope_cs(positions, table)`` of the same positions and table (computed here when None)."""
     _check_rows(x, positions, table, valid, x.shape[1] if x.ndim == 3 else 0)
     if not x.is_contiguous():
         raise ValueError("V4.1 H64 query RoPE requires contiguous rows")
+    if x.shape[0] >= PROMPT_ROWS:
+        return _prompt_chain(x, positions, table, valid, status, layer, False, cs)
     out = torch.empty_like(x)
     if x.shape[0]:
         _rope_rotate[(x.shape[0], x.shape[1] * 4)](
@@ -197,10 +261,12 @@ def rope_rotate(x, positions, table, valid, *, status, layer):
     return out
 
 
-def rotate_rope_qdq(x, positions, table, valid, *, status, layer):
+def rotate_rope_qdq(x, positions, table, valid, *, status, layer, cs=None):
     """``rope_qdq(rotate_h64(x, valid, inverse=True), positions, table, inverse=True, group=32)`` for FP16
-    [T, H, 512] attention outputs (any strides) in one launch; a contiguous result."""
+    [T, H, 512] attention outputs (any strides) in one launch; a contiguous result. ``cs``: as ``rope_rotate``."""
     _check_rows(x, positions, table, valid, x.shape[1] if x.ndim == 3 else 0)
+    if x.shape[0] >= PROMPT_ROWS:
+        return _prompt_chain(x, positions, table, valid, status, layer, True, cs)
     out = torch.empty(x.shape, dtype=torch.float16, device=x.device)
     if x.shape[0]:
         _rotate_rope_qdq[(x.shape[0], x.shape[1] * 4)](
@@ -210,4 +276,4 @@ def rotate_rope_qdq(x, positions, table, valid, *, status, layer):
     return out
 
 
-__all__ = ["rope_rotate", "rotate_rope_qdq"]
+__all__ = ["rope_cs", "rope_rotate", "rotate_rope_qdq"]

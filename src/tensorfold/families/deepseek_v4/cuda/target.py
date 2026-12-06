@@ -91,6 +91,16 @@ class Shard:
         out[self.tokens:].zero_()
         return out
 
+    def padded_sum(self, first, second):
+        """``padded(first)`` plus FP16 ``second`` [tokens, dims] in one pass (both exactly widened, one FP32 add: the
+        bits of ``padded(first)[:tokens] += second``)."""
+        from .kernels.band import add_halves
+
+        out = torch.empty(self.size * 8, first.shape[-1], dtype=torch.float32, device=first.device)
+        add_halves(first, second, out=out[:self.tokens])
+        out[self.tokens:].zero_()
+        return out
+
 
 # --------------------------------------------------------------------------------------------- batch view
 @dataclass
@@ -236,12 +246,13 @@ class Target:
         return torch.matmul(x, weight.t())
 
     @staticmethod
-    def _fp32_linear(x, *weights):
+    def _fp32_linear(x, *weights, shifts=()):
         """FP32 [rows, n_i] = x @ w_i.T for FP16 rows and FP32 coefficients (``Loader.fp32_coefficients``: BF16
         when exact). BF16 coefficients and up to ``ds41_gate.ROWS_MAX`` rows: the row grid (<= FP32_GRID_ROWS),
         ds41_gate's projection (the row grid's bits, <= FP32_TREE_ROWS) or one ``ds41_gate.rows`` launch for both
-        weights; each a row's value independent of the row count within its band. Otherwise cuBLAS over the widened
-        operands (the former FP32-coefficient path's bits)."""
+        weights; each a row's value independent of the row count within its band. More rows with every weight's
+        ``shifts`` entry (ds41_gate.fp16_shift): one ``ds41_gate.tensor_rows`` launch (tensor cores, FP64 chunk
+        sums). Otherwise cuBLAS over the widened operands (the former FP32-coefficient path's bits)."""
         from tensorfold.cuda.sm70 import ds41_gate
         if ds41_gate.rows_admit(x, weights):
             m = x.shape[0]
@@ -251,6 +262,8 @@ class Target:
             if m <= FP32_TREE_ROWS and x.shape[1] % 1024 == 0:
                 return [ds41_gate.projection(x, w) for w in weights]
             return ds41_gate.rows(x, weights)
+        if ds41_gate.tensor_admit(x, weights, shifts):
+            return ds41_gate.tensor_rows(x, weights, shifts)
         xf = x.float()
         return [torch.matmul(xf, w.float().t()) for w in weights]
 
@@ -279,6 +292,16 @@ class Target:
         # H64 (not cold): the query's RoPE + basis and the output's basis + RoPE + QDQ run as one launch each
         # (RotorCache.rope_rotate / unrotate_rope_qdq: the separate kernels' bits).
         fused_rotor = rotor is not None and cold is None
+        rope_cs = None
+        if fused_rotor:
+            # Prompt rows: both chains of every layer with this table take one rope_cs (positions are fixed for the
+            # forward), kept in ``shared`` with the table it was computed from, like the compressed-live rows.
+            from .kernels import rotor_rope
+
+            entry = shared.get(("rope_cs", id(table)))
+            if entry is None or entry[0] is not table:
+                entry = shared[("rope_cs", id(table))] = (table, rotor_rope.rope_cs(positions, table))
+            rope_cs = entry[1]
         if not fused_rotor:
             query = qr_ops.apply_rope(query, positions, table)
         valid = step.valid
@@ -290,7 +313,7 @@ class Target:
         if rotor is not None:
             valid = shared["rotor_valid"]
             if fused_rotor:
-                query = rotor.rope_rotate(query, positions, table, valid, ly.index)
+                query = rotor.rope_rotate(query, positions, table, valid, ly.index, rope_cs)
                 if ordinary_decode and step.pack_window_ring:
                     h64_ring = (ring, positions, step.req_slot)
             # Up to 64 rows (any frame), RMS + RoPE is one launch with _short_rms's bits.
@@ -376,7 +399,7 @@ class Target:
                 pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
         if fused_rotor:
-            output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index)
+            output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:
             output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
         projected = self._linear(output.reshape(tokens, -1), ly.wo_a)
@@ -388,7 +411,7 @@ class Target:
     def _compress(self, ly, x, step):
         if ly.ratio == 1:
             return self._norm(self._linear(x, ly.comp_wkv), ly.comp_norm)
-        values, scores = self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate)
+        values, scores = self._fp32_linear(x, ly.comp_wkv, ly.comp_wgate, shifts=ly.comp_shifts)
         state = self.c2[ly.index]
         latent, _ = state(values, scores, step.positions, step.token_req, step.qsl, step.req_slot,
                           commit_single=step.single_token_slots and step.spec is None)
@@ -480,6 +503,7 @@ class Target:
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
         from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from tensorfold.cuda.sm70 import onecat_ds41 as native
+
         from .kernels.band import add_halves, route_local
         from .kernels.mhc import fp32_projection
         g = self.g
@@ -499,7 +523,7 @@ class Target:
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        logits = fp32_projection(x if shard is None else x_rows, ly.gate)
+        logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift)
         mask = image if image is None or shard is None else shard.take(image)
         expert_to_local = getattr(ly, "expert_to_local", None)
         if mask is None and shard is None:
@@ -575,8 +599,12 @@ class Target:
             return self.c.sum(add_halves(out, shared_out), torch.float16)
         hidden = native.shared_swiglu(*ly.sh_gu(x))
         if shard is not None:
-            total = out if padded_rows is not None else shard.padded(out)
-            total[:shard.tokens] += self._linear(hidden, ly.sh_down)
+            shared = self._linear(hidden, ly.sh_down)
+            if padded_rows is not None:
+                total = out
+                total[:shard.tokens] += shared
+            else:
+                total = shard.padded_sum(out, shared)
             return self.c.scatter_sum(total, shard)
         return self.c.sum(add_halves(out, self._linear(hidden, ly.sh_down)), torch.float16)
 

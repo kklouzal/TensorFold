@@ -123,6 +123,11 @@ neutral, outputs identical. [Prefill experts without transcode](docs/recipes/dee
 DSpark draft attention banks now stay FP16 and run on a tensor-core GEMM with FP32 chunk sums, which is more
 accurate than the former FP32 sgemm against FP64. This frees about 119 MiB per GPU: KV pool **+2.5%**, aggregate
 decode **+0.6%**, identical greedy outputs and unchanged acceptance. [DSpark FP16 banks](docs/recipes/deepseek-v41-v100.md#dspark-attention-banks-kept-fp16-2026-12-05)
+Prompt rows now run the router gate and compressor on tensor cores (more accurate than the FP32 sgemm against FP64),
+the H64 RoPE chains as native CUDA kernels, and fused glue; the allocator uses growable segments. Prefill rose
+**5.8-6.2%** at every ETP, aggregate decode **+0.9%** (ETP4), **+2.3%** (ETP2) and **+2.5%** (ETP1), with C8-C16 up
+3-5%, and the KV pool **+1.0-1.4%**. Quality was equivalent and paired draft acceptance unchanged.
+[Prefill2 serving results](docs/recipes/deepseek-v41-v100.md#serving-results-prefill2-native-prompt-rope-and-growable-allocator-segments-2026-12-06)
 
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
