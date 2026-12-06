@@ -121,21 +121,13 @@ def fp16_shift(weight):
     return shift if bool(torch.isfinite(exact).all()) and torch.equal(exact.float() * 2.0 ** -shift, widened) else None
 
 
-# Router-gate prompt rows (fp32_projection with the gate's shift): rows() from GATE_SPLIT_ROWS[0] through
-# GATE_SPLIT_ROWS[1], tensor_rows from GATE_TENSOR_ROWS, cuBLAS FP32 sgemm otherwise (65 rows up). prefill2 call 5
-# (one V100, 185 W, BF16 [384, 5120], A B B A means, us, sgemm / tensor_rows): 384 rows 249 / 178, 1024 404 / 214,
-# 8192 3275 / 1283. rotor-prompt call 2 (the 40 real gates in turn, mirrored rounds, us per gate, sgemm / rows /
-# tensor_rows): 65 67 / 64 / 160, 97 85 / 69 / 164, 129 94 / 100 / 163, 145 99 / 106 / 170, 161 120 / 107 / 175,
-# 193 134 / 104 / 167, 225 143 / 107 / 174, 256 142 / 111 / 179, 257 173 / 145 / 176, 273 175 / 142 / 173, 289
-# 184 / 144 / 178, 320 190 / 148 / 179, 353 252 / 175 / 174, 383 256 / 177 / 180. Admissible = relative L2 and largest
-# absolute error vs FP64 at most sgemm's on all 80 real rank-0 gate inputs (40 layers x 2 prompts) at the same row
-# count, measured every 16 rows from 65 (each sgemm kernel bucket): rows() at 161..256 (L2 <= 0.66x, max abs
-# <= 0.89x) but not at 65..128 (max abs up to 1.50x) or 257..370 (1.08x); tensor_rows at 97..145 and 193..383 (L2
-# <= 0.51x, max abs <= 0.97x) but not at 65..81 (1.92x) or 161..177 (1.04x). No routing flips anywhere. Fastest
-# admissible: sgemm to 160, rows() 161..256, sgemm 257..288 (tensor_rows ties at 273), tensor_rows from 289. The
-# compressor takes tensor_rows above ROWS_MAX (Target._fp32_linear): 384 rows 450 / 210 (both weights).
-GATE_SPLIT_ROWS = (161, ROWS_MAX)
-GATE_TENSOR_ROWS = 289
+# Fewest router-gate rows for tensor_rows (fp32_projection; below, cuBLAS FP32 sgemm). prefill2 call 5 (one V100,
+# 185 W, BF16 [384, 5120], A B B A means, us, sgemm / tensor_rows): 256 rows 138 / 170, 384 249 / 178, 1024 404 / 214,
+# 8192 3275 / 1283 (257..383 unmeasured). The compressor takes it above ROWS_MAX (Target._fp32_linear): 384 rows
+# 450 / 210 (both weights). Not adopted (window P8, 2026-12-06): rows() at 161..256 and tensor_rows from 289 (as accurate
+# as the sgemm or more vs FP64 on real gate inputs, <= ~1 ms per short prompt) changed every token's logits of the 9 of 16
+# quality documents in those bands (prefill KL 1.5e-2, NLL +0.0067 inconclusive, per-document swings to +0.17).
+GATE_TENSOR_ROWS = 384
 
 
 def tensor_admit(x, weights, shifts):

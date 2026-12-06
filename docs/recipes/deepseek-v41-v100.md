@@ -640,8 +640,7 @@ round-to-nearest: V100 aligns the terms of each k4 step to the largest and trunc
 1.6x less accurate than the sgemm against FP64, and 64-value chunks summed in FP32 were still 1.3x worse on real
 hidden rows, whose outlier channels set the alignment. `ds41_gate.tensor_rows` therefore runs 32-value HMMA chunks
 into fresh accumulators and adds each chunk into an FP64 total, rounded once to FP32. The weight conversion is fused
-into the load, so no FP16 copy is kept. The gate takes it from 384 rows (`GATE_TENSOR_ROWS`; 289 since the RoPE
-section below), the compressor above 256.
+into the load, so no FP16 copy is kept. The gate takes it from 384 rows (`GATE_TENSOR_ROWS`), the compressor above 256.
 
 Real prefill rows (two prompts, README prose and `target.py` code, rank 0 of production): all 40 gates at 370
 and 754 shard rows, and the three compressors at 2,953 and 6,025 rows. Against FP64, the relative L2 error was
@@ -716,16 +715,16 @@ The same runs closed three limits that prefill2 had left unmeasured:
 
 * Router gate, 65-383 prompt rows. On all 80 real rank-0 gate inputs, measured every 16 rows, `ds41_gate.rows`
   and `tensor_rows` are as accurate as the FP32 sgemm or more, in both relative L2 and largest error, only in some
-  row ranges. The gate now takes `rows` at 161-256 rows (107-111 against 120-143 us per gate) and `tensor_rows`
-  from 289 rows (178 against 184 us at 289 rows, 175 against 252 at 353). The sgemm stays below 161 rows and at
-  257-288. No routing decision changed at any row count.
+  row ranges: `rows` at 161-256 rows (107-111 against 120-143 us per gate) and `tensor_rows` from 289 rows (178
+  against 184 us at 289 rows, 175 against 252 at 353). Not adopted: in serving, those bands changed every token's
+  logits in the 9 of 16 quality documents whose prompts fall in them (prefill KL 1.5e-2, NLL +0.0067 inconclusive,
+  per-document swings up to +0.17) for at most about 1 ms per short prompt. The gate keeps the sgemm below 384 rows.
 * Gate|up for IQ2_XXS / IQ2_XS reads the GGUF bytes directly up to 3,072 rows (was 2,112). The full layer was 2-6%
   faster at 2,560 and 3,072 rows at ETP4, ETP2 and ETP1, and tied at 4,096.
 * IQ1_M whole-block down rows (ETP2 / ETP1) read the GGUF bytes directly up to 4,608 rows (was 4,096). The layer
   was 0.7-1.4% faster at 4,608 rows, mixed at 5,120 and slower at 5,632. IQ2_XXS stays at 4,096 (mixed at 4,608).
 
-The expert outputs are bitwise unchanged. The router's outputs change in the last bits, with smaller errors. The
-teacher-forced quality gate and the serving A/B are pending.
+Every output here is bitwise unchanged.
 
 ## FastRUA fixed-depth screening
 

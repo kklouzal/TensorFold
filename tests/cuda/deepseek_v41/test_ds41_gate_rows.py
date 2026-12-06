@@ -165,14 +165,8 @@ def test_tensor_rows_dispatch():
         assert all(torch.equal(a, b) for a, b in zip(got, want)), m
     gate, shift = weights[0][:384].contiguous(), shifts[0]
     assert ds41_gate.fp16_shift(gate) == shift
-    first, last = ds41_gate.GATE_SPLIT_ROWS
-    for m in (ds41_gate.MAX_ROWS + 1, first - 1, first, last, last + 1, ds41_gate.GATE_TENSOR_ROWS - 1,
-              ds41_gate.GATE_TENSOR_ROWS):
+    for m in (ds41_gate.MAX_ROWS + 1, ds41_gate.GATE_TENSOR_ROWS - 1, ds41_gate.GATE_TENSOR_ROWS):
         got = fp32_projection(x[:m], gate, shift=shift)
-        if m >= ds41_gate.GATE_TENSOR_ROWS:
-            want = ds41_gate.tensor_rows(x[:m], [gate], [shift])[0]
-        elif first <= m <= last:
-            want = ds41_gate.rows(x[:m], [gate])[0]
-        else:
-            want = fp32_projection(x[:m], gate)                     # the sgemm (no shift: not the gate's bands)
+        want = (ds41_gate.tensor_rows(x[:m], [gate], [shift])[0] if m >= ds41_gate.GATE_TENSOR_ROWS
+                else fp32_projection(x[:m], gate))
         assert torch.equal(got, want), m
