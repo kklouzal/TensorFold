@@ -18,8 +18,6 @@ import torch
 CUDA_FLAGS = ("-O3", "--fmad=false")
 # Load modes (ds41_rotor_rope.cu): staged 16-byte rows (vector_rows), scalar loads for any other strides.
 LOAD_SCALAR, LOAD_STAGED = 0, 1
-# h64_basis form: PRESCALED (one * 0.125 for the three stage halvings, the same bits). MEASUREMENT PENDING.
-PRESCALED = False
 
 
 @lru_cache(maxsize=1)
@@ -50,8 +48,8 @@ def vector_rows(x):
     return x.stride(2) == 1 and x.stride(1) % 8 == 0 and x.stride(0) % 8 == 0 and x.data_ptr() % 16 == 0
 
 
-def rows(x, cs, valid, out, status, *, output, layer, scalar=False, prescaled=None):
-    """``scalar`` forces scalar loads (tests); ``prescaled`` overrides PRESCALED (tests, benches)."""
+def rows(x, cs, valid, out, status, *, output, layer, scalar=False):
+    """``scalar`` forces scalar loads (tests)."""
     load = LOAD_SCALAR if scalar or not vector_rows(x) else LOAD_STAGED
-    extension().rows(x, cs, valid, out, status, output, layer, load, PRESCALED if prescaled is None else prescaled)
+    extension().rows(x, cs, valid, out, status, output, layer, load)
     return out

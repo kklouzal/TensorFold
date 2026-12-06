@@ -13,6 +13,7 @@
 #include <torch/extension.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAGuard.h>
 #include <climits>
 #include "ds41_rotor_rope.cuh"
 
@@ -64,7 +65,7 @@ __device__ __forceinline__ void rope(unsigned (&w)[32], const float* cs) {
     }
 }
 
-template<bool OUTPUT, int LOAD, bool PRESCALED>
+template<bool OUTPUT, int LOAD>
 __global__ void __launch_bounds__(WARPS * 32) rotor_rows_kernel(
         const __half* __restrict__ x, const float* __restrict__ cs, const bool* __restrict__ valid,
         __half* __restrict__ out, int* status, int blocks, int heads, int64_t x_row, int64_t x_head, int64_t x_col,
@@ -123,7 +124,7 @@ __global__ void __launch_bounds__(WARPS * 32) rotor_rows_kernel(
         v[2 * k] = low(w[k]);
         v[2 * k + 1] = high(w[k]);
     }
-    h64_basis<OUTPUT, PRESCALED>(v);
+    h64_basis<OUTPUT>(v);
     // Output check: an FP32 result outside FP16 or nonfinite rounds to +-inf / NaN, so the FP16 test covers both.
     #pragma unroll
     for (int k = 0; k < 32; ++k) {
@@ -162,11 +163,11 @@ __global__ void __launch_bounds__(WARPS * 32) rotor_rows_kernel(
     }
 }
 
-template<bool OUTPUT, int LOAD, bool PRESCALED>
+template<bool OUTPUT, int LOAD>
 void launch(const at::Tensor& x, const at::Tensor& cs, const at::Tensor& valid, at::Tensor& out,
             at::Tensor& status, int blocks, int64_t layer, cudaStream_t stream) {
     const int threads = WARPS * 32;
-    rotor_rows_kernel<OUTPUT, LOAD, PRESCALED><<<(blocks + threads - 1) / threads, threads, 0, stream>>>(
+    rotor_rows_kernel<OUTPUT, LOAD><<<(blocks + threads - 1) / threads, threads, 0, stream>>>(
         static_cast<const __half*>(x.data_ptr()), cs.data_ptr<float>(), valid.data_ptr<bool>(),
         static_cast<__half*>(out.data_ptr()), status.data_ptr<int>(), blocks, int(x.size(1)), x.stride(0),
         x.stride(1), x.stride(2), valid.stride(0), int(layer));
@@ -175,9 +176,9 @@ void launch(const at::Tensor& x, const at::Tensor& cs, const at::Tensor& valid, 
 
 // x FP16 [T, H, 512] (any strides), cs FP32 [T, 64] contiguous, valid bool [>= T], out contiguous FP16 [T, H, 512],
 // status int32 [2]. load: 1 staged (needs 16-byte rows: unit column stride, 8-value-aligned strides and base),
-// 0 scalar (any strides); prescaled: h64_basis's PRESCALED form (the same bits).
+// 0 scalar (any strides).
 void ds41_rotor_rows(const at::Tensor& x, const at::Tensor& cs, const at::Tensor& valid, at::Tensor out,
-                     at::Tensor status, bool output, int64_t layer, int64_t load, bool prescaled) {
+                     at::Tensor status, bool output, int64_t layer, int64_t load) {
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 3 && x.size(2) == 512 && x.size(1) >= 1,
                 "ds41_rotor_rows: x must be CUDA FP16 [T, H, 512]");
     const int64_t rows = x.size(0), blocks = rows * x.size(1) * 8;
@@ -197,16 +198,12 @@ void ds41_rotor_rows(const at::Tensor& x, const at::Tensor& cs, const at::Tensor
     TORCH_CHECK(load == kScalar || rows16, "ds41_rotor_rows: vector loads need 16-byte rows");
     TORCH_CHECK(load == kScalar || load == kStaged, "ds41_rotor_rows: unknown load");
     if (!blocks) return;
+    const c10::cuda::CUDAGuard guard(x.device());
     const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     const auto by_output = [&](auto selected_output) {
         constexpr bool O = decltype(selected_output)::value;
-        const auto by_load = [&](auto selected_load) {
-            constexpr int L = decltype(selected_load)::value;
-            if (prescaled) launch<O, L, true>(x, cs, valid, out, status, int(blocks), layer, stream);
-            else launch<O, L, false>(x, cs, valid, out, status, int(blocks), layer, stream);
-        };
-        if (load == kStaged) by_load(std::integral_constant<int, kStaged>{});
-        else by_load(std::integral_constant<int, kScalar>{});
+        if (load == kStaged) launch<O, kStaged>(x, cs, valid, out, status, int(blocks), layer, stream);
+        else launch<O, kScalar>(x, cs, valid, out, status, int(blocks), layer, stream);
     };
     if (output) by_output(std::true_type{}); else by_output(std::false_type{});
     C10_CUDA_KERNEL_LAUNCH_CHECK();

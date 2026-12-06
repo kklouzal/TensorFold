@@ -1,5 +1,5 @@
 // Device helpers of ds41_rotor_rope.cu: the Iso64 H64 basis on a 64-value register block and the attention
-// output's FP8 E4M3 QDQ, as exact restatements of the Triton chains in kernels/rotor_rope.py. Built with
+// output's FP8 E4M3 QDQ, bit-exact restatements of the Triton chains in kernels/rotor_rope.py. Built with
 // --fmad=false and nvcc's default -ftz=false: every FP32 + - * below is one round-to-nearest operation without
 // flushing (add/sub/mul.rn.f32), as the Triton kernels emit under enable_fp_fusion=False.
 #pragma once
@@ -8,9 +8,10 @@
 
 namespace ds41_rotor {
 
-// tf_rq4::quaternion<LOW, INVERSE> on the 64-value block held in registers: within each 4*LOW block, component k of
-// offset l is value k*LOW + l; every result is op(op(op(a, b), c), d) * 0.5 in rotorquant_q4.cuh's order.
-template<int LOW, bool INVERSE, bool HALVE>
+// tf_rq4::quaternion<LOW, INVERSE> on the 64-value block held in registers, without its final * 0.5 (h64_basis
+// applies the three stages' halvings up front): within each 4*LOW block, component k of offset l is value k*LOW + l;
+// every result is op(op(op(a, b), c), d) in rotorquant_q4.cuh's order.
+template<int LOW, bool INVERSE>
 __device__ __forceinline__ void quaternion(float (&x)[64]) {
     #pragma unroll
     for (int base = 0; base < 64; base += 4 * LOW) {
@@ -30,34 +31,32 @@ __device__ __forceinline__ void quaternion(float (&x)[64]) {
                 r2 = __fsub_rn(__fadd_rn(__fadd_rn(a, b), c), d);
                 r3 = __fadd_rn(__fadd_rn(__fsub_rn(a, b), c), d);
             }
-            x[base + l] = HALVE ? __fmul_rn(r0, 0.5f) : r0;
-            x[base + LOW + l] = HALVE ? __fmul_rn(r1, 0.5f) : r1;
-            x[base + 2 * LOW + l] = HALVE ? __fmul_rn(r2, 0.5f) : r2;
-            x[base + 3 * LOW + l] = HALVE ? __fmul_rn(r3, 0.5f) : r3;
+            x[base + l] = r0;
+            x[base + LOW + l] = r1;
+            x[base + 2 * LOW + l] = r2;
+            x[base + 3 * LOW + l] = r3;
         }
     }
 }
 
-// tf_rq4::rotate_component<11, INVERSE>: the H64 stages never cross a 64-value block.
-// PRESCALED: the three per-stage halvings as one exact * 0.125 of the inputs. Equal bit for bit for FP16-valued
-// inputs (and +-0): every stage's RN(op(...)) commutes with a power-of-two scale while no result is subnormal, and
-// all values are multiples of 2^-27 (FP16's 2^-24 grid over at most 8), so no nonzero result falls below 2^-27 and
-// zeros keep their signs. Nonfinite inputs only occur in groups that trap before their store.
-template<bool INVERSE, bool PRESCALED>
+// tf_rq4::rotate_component<11, INVERSE>: the H64 stages never cross a 64-value block. The three per-stage halvings
+// run as one exact * 0.125 of the inputs, equal bit for bit for FP16-valued inputs (and +-0): every stage's
+// RN(op(...)) commutes with a power-of-two scale while no result is subnormal, and all values are multiples of 2^-27
+// (FP16's 2^-24 grid over at most 8), so no nonzero result falls below 2^-27 and zeros keep their signs. Nonfinite
+// inputs only occur in groups that trap before their store. (rotor-prompt call 2: 1-3% faster than the per-stage
+// halvings, the same bits.)
+template<bool INVERSE>
 __device__ __forceinline__ void h64_basis(float (&x)[64]) {
-    if constexpr (PRESCALED) {
-        #pragma unroll
-        for (int i = 0; i < 64; ++i) x[i] = __fmul_rn(x[i], 0.125f);
-    }
-    constexpr bool HALVE = !PRESCALED;
+    #pragma unroll
+    for (int i = 0; i < 64; ++i) x[i] = __fmul_rn(x[i], 0.125f);
     if constexpr (INVERSE) {
-        quaternion<16, true, HALVE>(x);
-        quaternion<4, true, HALVE>(x);
-        quaternion<1, true, HALVE>(x);
+        quaternion<16, true>(x);
+        quaternion<4, true>(x);
+        quaternion<1, true>(x);
     } else {
-        quaternion<1, false, HALVE>(x);
-        quaternion<4, false, HALVE>(x);
-        quaternion<16, false, HALVE>(x);
+        quaternion<1, false>(x);
+        quaternion<4, false>(x);
+        quaternion<16, false>(x);
     }
 }
 

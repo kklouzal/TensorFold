@@ -24,10 +24,11 @@ kernels):
   latches ``status`` (bit 1, first layer) and traps before the store.
 
 From PROMPT_ROWS rows both chains run natively (``tensorfold.cuda.sm70.ds41_rotor_rope``: one thread per 64-value
-block, the chain in registers) after ``_rope_cs``, which evaluates ``_rope_pairs``'s cosine / sine expressions once
-per row and pair. The native chain restates these kernels' operations in order, except that the FP8 QDQ divides by
-the power-of-two scale as a multiplication by its exact inverse and rounds to the E4M3 grid without log2f; the
-equalities are proved in ``ds41_rotor_rope.cuh`` and checked exhaustively on the GPU
+block, the chain in registers) after ``rope_cs``, which evaluates ``_rope_pairs``'s cosine / sine expressions once
+per row and pair (Target.attention: once per forward and table). The native chain restates these kernels'
+operations in order, except that the H64 basis applies its three stage halvings as one exact * 0.125 up front, the
+FP8 QDQ divides by the power-of-two scale as a multiplication by its exact inverse, and the E4M3 rounding needs no
+log2f; the equalities are proved in ``ds41_rotor_rope.cuh``, the QDQ ones also checked exhaustively on the GPU
 (tests/cuda/deepseek_v41/test_ds41_rotor_rope_rows.py), and every chain is checked against these kernels.
 """
 
@@ -47,7 +48,11 @@ if ATTENTION_FP8_GROUP != 32:
 # best for the output at 1..8 rows.
 WARPS = {"query": (1, 1), "output": (2, 1)}      # (rows <= 8, rows > 8)
 # Fewest rows of the native prompt chains (_prompt_chain); fewer rows (decode, verify frames, short prompts) keep the
-# Triton kernels and their tuned launches. MEASUREMENT PENDING (rotor-prompt call 1).
+# Triton kernels and their tuned launches. rotor-prompt call 2 (one V100, 185 W, 8 heads, CUDA graphs of 10 calls,
+# us per call incl. rope_cs, the former grouped Triton kernels -> native): query 256 rows 28.2 -> 11.3, 1024 101.4
+# -> 34.7, 2048 206.6 -> 56.3, 4096 425.6 -> 102.7, 8192 894.9 -> 191.1; output 256 38.5 -> 14.5, 1024 113.9 -> 42.5,
+# 2048 229.4 -> 71.0, 4096 458.7 -> 127.7, 8192 984.9 -> 234.9 (the HBM floor at 8192 rows is ~170 us: 64 MiB in,
+# 64 MiB out). Eager with one rope_cs per forward: 256 rows 39.4 -> 18.1 (query), 43.1 -> 17.3 (output).
 PROMPT_ROWS = 256
 CS_ROWS = 32                                     # rows per _rope_cs program
 

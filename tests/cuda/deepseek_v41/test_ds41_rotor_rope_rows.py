@@ -10,8 +10,8 @@ the native QDQ is not an operation-for-operation restatement (ds41_rotor_rope.cu
 Chain inputs: magnitudes 1e-5..3e2 per column, FP16 extremes, signed zeros, all-zero rows, NaN in masked rows,
 pairs near 65504 in the RoPE columns (their rotation leaves FP16 and the QDQ meets +-inf), positions across the
 RoPE table end up to 1M, head counts whose rows do not fill a warp, row counts that do not fill a CTA, strided,
-column-strided (scalar loads) and misaligned attention outputs, both load modes and basis forms, a shared
-``rope_cs`` operand, graph replay, and live faults (trap) at prompt rows.
+column-strided (scalar loads) and misaligned attention outputs, both load modes, a shared ``rope_cs`` operand,
+graph replay, and live faults (trap) at prompt rows.
 """
 
 import subprocess
@@ -50,12 +50,12 @@ def _triton(kind, x, positions, table, valid, status, layer):
     return out
 
 
-def _native(kind, x, positions, table, valid, status, layer, *, scalar=False, prescaled=None):
+def _native(kind, x, positions, table, valid, status, layer, *, scalar=False):
     from tensorfold.cuda.sm70 import ds41_rotor_rope as native
 
     out = torch.empty(x.shape, dtype=torch.float16, device=x.device)
     return native.rows(x, rotor_rope.rope_cs(positions, table), valid, out, status, output=kind == "output",
-                       layer=layer, scalar=scalar, prescaled=prescaled)
+                       layer=layer, scalar=scalar)
 
 
 def _values(rows, heads, seed, top=2.5):
@@ -140,8 +140,7 @@ def test_prompt_chains_match_triton(rows, compressed):
 
 @pytest.mark.parametrize("heads", (1, 3, 8))
 @pytest.mark.parametrize("scalar", (False, True))
-@pytest.mark.parametrize("prescaled", (False, True))
-def test_every_launch_and_head_count_keeps_the_bits(heads, scalar, prescaled):
+def test_both_loads_and_every_head_count_keep_the_bits(heads, scalar):
     table = rope_table(16384, device=DEVICE)
     status = _status()
     for rows in (257, 1000):
@@ -150,7 +149,7 @@ def test_every_launch_and_head_count_keeps_the_bits(heads, scalar, prescaled):
         positions = (torch.arange(rows, dtype=torch.int64) * 37 + 16_000).to(DEVICE)
         loud = _overflowing_outputs(rows, heads, rows + heads)
         for kind, x in (("query", values), ("output", values), ("output", loud)):
-            _same(_native(kind, x, positions, table, valid, status, 2, scalar=scalar, prescaled=prescaled),
+            _same(_native(kind, x, positions, table, valid, status, 2, scalar=scalar),
                   _triton(kind, x, positions, table, valid, status, 2))
     assert status.tolist() == [0, -2]
 

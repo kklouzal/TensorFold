@@ -103,9 +103,10 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20, shift=None):
 
     Unnormalized 16-byte-aligned FP16 rows on SM70 take ds41_gate for M ds41_gate.MIN_ROWS..MAX_ROWS (9..64) and
     the row grid below: both give _row_projection's bits for each row alone, so speculative verification cannot change
-    a route by changing M within 1..64. From ds41_gate.GATE_TENSOR_ROWS, a BF16 weight with its ``shift``
-    (ds41_gate.fp16_shift) takes ds41_gate.tensor_rows (exact products on tensor cores, FP64 chunk sums; each row
-    independent of M).
+    a route by changing M within 1..64. The router gate (a BF16 weight with its ``shift``, ds41_gate.fp16_shift)
+    takes ds41_gate.rows for ds41_gate.GATE_SPLIT_ROWS and ds41_gate.tensor_rows from ds41_gate.GATE_TENSOR_ROWS
+    (exact products on tensor cores, FP64 chunk sums); both are as accurate as the sgemm or more there and keep each
+    row independent of M.
     """
     if x.ndim != 2 or weight.ndim != 2 or x.shape[1] != weight.shape[1]:
         raise ValueError("V4.1 FP32 projection shapes do not match")
@@ -162,9 +163,12 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20, shift=None):
             enable_fp_fusion=False,
         )
         return result
-    if (shift is not None and not normalized and x.shape[0] >= ds41_gate.GATE_TENSOR_ROWS
-            and ds41_gate.tensor_admit(x, (weight,), (shift,))):
-        return ds41_gate.tensor_rows(x, (weight,), (shift,))[0]
+    if shift is not None and not normalized:
+        if x.shape[0] >= ds41_gate.GATE_TENSOR_ROWS and ds41_gate.tensor_admit(x, (weight,), (shift,)):
+            return ds41_gate.tensor_rows(x, (weight,), (shift,))[0]
+        first, last = ds41_gate.GATE_SPLIT_ROWS
+        if first <= x.shape[0] <= last and ds41_gate.rows_admit(x, (weight,)):
+            return ds41_gate.rows(x, (weight,))[0]
     result = F.linear(x.float(), weight.float())
     if normalized:
         # Row windows keep the FP32 square temporary bounded for long chunks.
