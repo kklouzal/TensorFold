@@ -505,7 +505,7 @@ class Target:
         expert_to_local = getattr(ly, "expert_to_local", None)
         counted = step is not None and step.expert_sample is not None
         if image is None and shard is None and self.router.admits(x, ly.gate):
-            # Decode rows (1..64): gate projection and routing in one launch (Router: route_local's contract).
+            # Decode rows (1..64): ds41_gate.Router (gate projection and routing; route_local's contract).
             local, weights, _ = self.router(
                 x, ly.gate, ly.gate_bias, g.top_k, g.routed_scale, self.local.start, len(self.local),
                 expert_to_local=expert_to_local,

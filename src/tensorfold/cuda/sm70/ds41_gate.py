@@ -106,24 +106,22 @@ def rows(x, weights):
     return outs
 
 
-# Router: CTA warps (8 experts each) from the first row count they serve. Scheduling only: every warp count gives
-# the same bits at every M.
-ROUTE_WARPS = ((1, 6),)
-ROUTE_COUNTERS = 65             # ds41_gate.cu RT_COUNTERS
-ROUTE_EXPERTS, ROUTE_CHUNK = 384, 256
+ROUTE_COUNTERS = 16             # ds41_gate.cu RT_COUNTERS
+ROUTE_EXPERTS, ROUTE_K, ROUTE_CHUNK = 384, 5120, 256
 
 
 class Router:
-    """The fused decode router: FP32 logits of x [M <= 64, K] FP16 against the BF16 gate [384, K], sqrt(softplus)
-    scores, top_k by (score + bias descending, expert ascending), weights score / (sum + 1e-20) * scale, optional
-    usage counts, and this rank's local expert map (``band.route_local``'s contract), in one launch.
+    """The decode router: FP32 logits of x [M <= 64, 5120] FP16 against the BF16 gate [384, 5120],
+    sqrt(softplus) scores, top_k by (score + bias descending, expert ascending), weights score / (sum + 1e-20) *
+    scale, optional usage counts, and this rank's local expert map (``band.route_local``'s contract): the weight-once
+    gate kernel (its last CTA per column block finishes the logits and scores) and one routing launch.
 
     Numerics (not ``_row_projection``'s bits): each logit sums its 32-lane x 8-element K chunks as two FMA chains of
-    four products per lane, a fixed 32-lane tree, then the K / 256 chunk sums in FP64 rounded once; scores use
-    log1pf / expf / sqrtf (torch's softplus form). Every value is a function of its row alone, so a row's routes do
-    not depend on M (1..64) or on the warp schedule.
+    four products per lane, a fixed 32-lane tree, then the 20 chunk sums in FP64 rounded once; scores use
+    log1pf / expf / sqrtf (torch's softplus form); keys score + bias are compared in FP64 (no key rounding). Every
+    value is a function of its row alone, so a row's routes do not depend on M (1..64).
 
-    Ownership: the instance owns int32 arrival counters that each launch leaves at zero; launches through one
+    Ownership: the instance owns int32 arrival counters that each gate launch leaves at zero; launches through one
     instance must be stream ordered (one forward stream, as the decode graphs and prompt chunks are). A call
     allocates its outputs and an FP32 [(K / 256 + 2), M, 384] scratch from the current stream's caching allocator;
     graph-capturable once the extension is built (``prepare``); the caller retains operands until stream completion.
@@ -136,23 +134,21 @@ class Router:
     def admits(x, gate):
         """Whether ``__call__`` takes these operands (otherwise the projection + route_local path)."""
         return (x.is_cuda and x.ndim == 2 and 1 <= x.shape[0] <= MAX_ROWS and x.dtype == torch.float16
-                and x.is_contiguous() and x.shape[1] % ROUTE_CHUNK == 0 and x.data_ptr() % 16 == 0
-                and gate.dtype == torch.bfloat16 and gate.shape == (ROUTE_EXPERTS, x.shape[1])
+                and x.is_contiguous() and x.shape[1] == ROUTE_K and x.data_ptr() % 16 == 0
+                and gate.dtype == torch.bfloat16 and gate.shape == (ROUTE_EXPERTS, ROUTE_K)
                 and gate.is_contiguous() and gate.data_ptr() % 16 == 0 and gate.device == x.device
                 and _sm70(x.device))
 
     def __call__(self, x, gate, bias, top_k, scale, first, count, *, expert_to_local=None, expert_counts=None,
-                 expert_sample=None, req_slot=None, scratch_slot=0, warps=None):
+                 expert_sample=None, req_slot=None, scratch_slot=0):
         """(local int32 [M, top_k], weights FP32 [M, top_k], logits FP32 [M, 384]); ``expert_counts`` [2, 384]
         int64 counts the global choices of rows whose ``req_slot`` lies in [0, scratch_slot) (all rows without it)
         into phase ``expert_sample`` - 1 when that device scalar is 1 or 2."""
         m, k = x.shape
         n = ROUTE_EXPERTS
-        if warps is None:
-            warps = next(chosen for first_rows, chosen in reversed(ROUTE_WARPS) if m >= first_rows)
         scratch = torch.empty(k // ROUTE_CHUNK + 2, m, n, dtype=torch.float32, device=x.device)
         local = torch.empty(m, top_k, dtype=torch.int32, device=x.device)
         weights = torch.empty(m, top_k, dtype=torch.float32, device=x.device)
         extension().route(x, gate, bias, self.counters, scratch, local, weights, expert_to_local, expert_counts,
-                          expert_sample, req_slot, first, count, scratch_slot, scale, warps)
+                          expert_sample, req_slot, first, count, scratch_slot, scale)
         return local, weights, scratch[k // ROUTE_CHUNK]

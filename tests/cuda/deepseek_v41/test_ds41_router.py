@@ -1,10 +1,10 @@
 """ds41_gate.Router: the fused DS41 decode router (gate projection, sqrt-softplus scores, biased top-k, local map,
 usage counts) on one SM70 GPU.
 
-Contracts checked: every row's logits / routes are independent of M (1..64) and of the warp schedule; logits lie
+Contracts checked: every row's logits / routes are independent of M (1..64); logits lie
 within the summation's rounding bound of the FP64 product (adverse magnitudes); routes and weights are the documented
 selection over the kernel's own logits (torch FP32 ops, bitwise); ties pick the lowest expert; NaN rows route nowhere;
-usage counts and arrival counters across CUDA graph replays.
+usage counts and arrival counters across CUDA graph replays; a near-tie key pair is ordered by its FP64 sum.
 """
 
 import pytest
@@ -35,9 +35,10 @@ def operands(seed, rows=64):
 
 
 def reference_routes(logits, bias, top_k, scale, first, count, placement=None):
-    """The documented selection over given FP32 logits, in torch FP32 (expf / log1pf / sqrtf, IEEE div)."""
+    """The documented selection over given FP32 logits: torch FP32 scores (expf / log1pf / sqrtf), FP64 keys, IEEE
+    FP32 weights."""
     score = torch.where(logits > 20, logits, torch.log1p(torch.exp(logits))).sqrt()
-    order = torch.sort(score + bias, dim=-1, descending=True, stable=True).indices[:, :top_k]
+    order = torch.sort(score.double() + bias.double(), dim=-1, descending=True, stable=True).indices[:, :top_k]
     values = score.gather(1, order)
     total = torch.zeros_like(values[:, 0])
     for s in range(top_k):
@@ -52,16 +53,15 @@ def reference_routes(logits, bias, top_k, scale, first, count, placement=None):
     return torch.where(mine, local, 0).int(), torch.where(mine, weights, 0.0), order
 
 
-def test_router_rows_do_not_depend_on_m_or_warps(ops):
+def test_router_rows_do_not_depend_on_m(ops):
     x, gate, bias = operands(1)
     router = ops.Router("cuda")
     alone = [router(x[r:r + 1], gate, bias, TOP, SCALE, 0, 192) for r in range(64)]
     for m in range(1, 65):
-        for warps in (4, 6, 8):
-            local, weights, logits = router(x[:m], gate, bias, TOP, SCALE, 0, 192, warps=warps)
-            for r in range(m):
-                assert torch.equal(logits[r], alone[r][2][0]), (m, warps, r)
-                assert torch.equal(local[r], alone[r][0][0]) and torch.equal(weights[r], alone[r][1][0])
+        local, weights, logits = router(x[:m], gate, bias, TOP, SCALE, 0, 192)
+        for r in range(m):
+            assert torch.equal(logits[r], alone[r][2][0]), (m, r)
+            assert torch.equal(local[r], alone[r][0][0]) and torch.equal(weights[r], alone[r][1][0])
     assert not router.counters.any()
 
 
@@ -149,3 +149,20 @@ def test_router_counts_and_counters_across_graph_replays(ops, rows):
             expected[phase - 1, 17] += torch.bincount(order[live].flatten(), minlength=E)
         assert torch.equal(usage, expected)
         assert not router.counters.any()
+
+
+def test_router_orders_keys_by_their_fp64_sum(ops):
+    """A zero row gives every expert the same score s; bias 2**-30 on expert 1 vanishes in FP32 (s + b rounds to s)
+    but not in FP64, so expert 1 ranks first, then the remaining ties by id."""
+    x = torch.zeros(1, K, dtype=torch.float16, device="cuda")
+    gate = torch.zeros(E, K, dtype=torch.bfloat16, device="cuda")
+    bias = torch.zeros(E, device="cuda")
+    bias[1] = 2.0 ** -30
+    score = torch.log1p(torch.exp(torch.zeros(1, device="cuda"))).sqrt()
+    assert torch.equal(score + bias[1], score)
+    local, weights, _ = ops.Router("cuda")(x, gate, bias, TOP, SCALE, 0, E)
+    assert local[0].tolist() == [1, 0, 2, 3, 4, 5]
+    total = torch.zeros_like(score)
+    for _ in range(TOP):
+        total = total + score
+    assert torch.equal(weights[0], (score / (total + 1e-20) * SCALE).expand(TOP))
