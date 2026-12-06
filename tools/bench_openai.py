@@ -73,16 +73,13 @@ def main() -> None:
     p.add_argument("--temperatures", default="1.0,0")
     p.add_argument("--label", default="")
     p.add_argument("--output")
-    p.add_argument("--seed-from-prompt", action="store_true",
-                   help="send no seed: cuda_server then seeds from the prompt, as the engine benches do, "
-                        "so the reply equals the bench's and the timings compare directly")
     protocol.add_arguments(p)
     args = p.parse_args()
     limits = protocol.from_arguments(args)
     results = []
     for temp in [float(t) for t in args.temperatures.split(",")]:
         for item in PROMPTS:
-            seeds = [None] * args.reps if args.seed_from_prompt else [1234 + i for i in range(args.reps)]
+            seeds = [1234 + i for i in range(args.reps)]
             stream(args.base, args.model, item, args.tokens, temp, seeds[0], limits=limits)          # warm-up
             runs = [stream(args.base, args.model, item, args.tokens, temp, seed, limits=limits) for seed in seeds]
             tps = [r["decode_tps"] for r in runs if r["decode_tps"]]

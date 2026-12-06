@@ -21,6 +21,10 @@ RotorQuant KV storage.
 | **Already running a server** | [Connect an API client](docs/api.md) or check the [installation runbook](RUNBOOK.md#check-the-endpoint) |
 | **Evaluating a model or format** | [Check supported models and formats](#supported-models-and-formats) |
 
+Sampled requests follow OpenAI's seed semantics: a request that sends `seed` is reproducible for one server
+configuration, and one without it draws a fresh random seed, so retries sample independently
+([API reference](docs/api.md#request-fields)). Prompt-derived seeds and `TENSORFOLD_SEED_SALT` are gone.
+
 ## Build and run the NVIDIA container
 
 | Target | Build and launch guide |

@@ -143,7 +143,7 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `temperature`, `top_p`, `top_k`, `min_p` | Sampling overrides; zero `temperature` or zero `top_p` is greedy | All families |
 | `presence_penalty`, `frequency_penalty`, `repetition_penalty` | OpenAI presence/frequency and vLLM repetition penalties ([penalties](#penalties)); greedy replies are penalized too | CUDA Gemma 4, Qwen dense and Qwen3.6 MoE CT NVFP4 on one GPU; others 400 |
 | `logit_bias` | Request-local token-ID to additive score map; finite values -100 to 100, before sampling ([penalties](#penalties)) | Same supported single-GPU CUDA penalty paths; active bias elsewhere 400 |
-| `seed` | Sampling key; otherwise derived from the prompt (and `TENSORFOLD_SEED_SALT`) | All families |
+| `seed` | Sampling key; without one each request draws a fresh random seed | All families |
 | `stream` | Server-sent events; the last event carries usage | All families |
 | `stream_options.include_usage` | Usage in its own final event with `"choices": []`, not on the finish event | All families |
 | `chat_template_kwargs.enable_thinking` | Template thinking toggle; `chat_template_kwargs.thinking` (`true`/`false` or `{"type": "enabled"}`/`{"type": "disabled"}`, as DeepSeek-V4 clients send it) is read the same way when `enable_thinking` is absent; other values are ignored | All families |
@@ -687,10 +687,10 @@ For exactness comparisons, hold the checkpoint, template, runtime, prompt, seed 
 constant, then compare the decoded reply with `draft` enabled and disabled. Repeat with fresh and reused
 prefixes and concurrent versus solo requests as supported by the family.
 
-A request without `seed` takes one derived from its prompt, so running the same evaluation twice against one server
-repeats the same samples wherever the conversations agree (an agent benchmark's second pass then mostly replays its
-first). To draw independent repeats, send a `seed` per run, or start each run's server with a different
-`TENSORFOLD_SEED_SALT` (an integer mixed into every prompt-derived seed; 0, the default, keeps today's seeds).
+A sampled request without `seed` draws a fresh random 63-bit seed, so a retry or a repeated evaluation samples
+independently, as with OpenAI's API. To reproduce samples, send a `seed` per request (for example one per session and
+turn, as `tools/agent_replay.py` does): the same seed, prompt, sampling settings and engine configuration repeat the
+reply. Token counting (`/tokenize`) checks the sampling fields but draws no seed.
 
 ## Statistics
 

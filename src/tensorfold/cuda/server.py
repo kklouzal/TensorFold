@@ -80,7 +80,7 @@ class PreparedRequest:
     _metadata_failed: Any = None
     _metadata_retire: Any = None
     _metadata_retired: bool = False
-    count_only: bool = False  # Validation/count preparation never authorizes model execution.
+    count_only: bool = False  # Validation/count preparation never authorizes model execution (sampling is None).
     canonical: Any = None  # Immutable frontend render authority; never the caller-owned body.
     _canonical_retired: bool = False
     _canonical_mode: str = "frontend"
@@ -1094,7 +1094,8 @@ class App:
                                           max_visual_tokens=getattr(self, "vision_image_tokens", None))
                 try:
                     return PreparedRequest(rendered.tokens, max_tokens, tools, thinking,
-                                           self.sampling_for(body, rendered.tokens), ignore_eos=ignore_eos, stop=stop,
+                                           self.sampling_for(body, for_generation=for_generation),
+                                           ignore_eos=ignore_eos, stop=stop,
                                            vision=rendered.vision, grammar=compiled, think_budget=budget, calls=calls,
                                            thought_open=thought_open, penalties=penalties, _media_release=retire,
                                            _metadata_failed=getattr(self.engine, "cache_metadata_failed", None),
@@ -1145,7 +1146,7 @@ class App:
             from tensorfold.server.gemma_values import prompt_ids_open_thought
             thought_open = prompt_ids_open_thought(self.tok, prompt)
         # sampling is resolved here, so a malformed control is refused before a stream opens
-        return PreparedRequest(prompt, max_tokens, tools, thinking, self.sampling_for(body, prompt),
+        return PreparedRequest(prompt, max_tokens, tools, thinking, self.sampling_for(body, for_generation=for_generation),
                                ignore_eos=ignore_eos, stop=stop, grammar=compiled, think_budget=budget, calls=calls,
                                thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical)
 
@@ -1407,10 +1408,12 @@ class App:
             prepare_primary = primary
             rollback(prepared, primary, retire_prepared)
 
-    def sampling_for(self, body: dict[str, Any], prompt: list[int]):
-        """Keyed sampling (the seed, else one drawn from the prompt), or None for greedy; RequestError if malformed."""
+    def sampling_for(self, body: dict[str, Any], *, for_generation: bool = True):
+        """Keyed sampling, or None for greedy; RequestError if malformed. The request's ``seed`` keys its draws;
+        without one each request draws a fresh random seed, so retries are independent (OpenAI's semantics).
+        Count-only preparation (``for_generation`` False) checks the same fields but samples nothing: None, no seed."""
 
-        from tensorfold.engine.exact_sampling import Sampling, seed_for
+        from tensorfold.engine.exact_sampling import Sampling, fresh_seed
 
         fields = parse_numbers({k: body[k] for k in _SAMPLING_FIELDS if body.get(k) is not None})
         temp = float(fields.get("temperature", self.sampling["temperature"]))
@@ -1422,7 +1425,9 @@ class App:
         seed = fields.get("seed")
         top_k = fields.get("top_k", self.sampling["top_k"])
         min_p = fields.get("min_p", self.sampling.get("min_p", 0.0))
-        return Sampling(int(seed) if seed is not None else seed_for(prompt), temp, int(top_k), float(top_p),
+        if not for_generation:
+            return None
+        return Sampling(int(seed) if seed is not None else fresh_seed(), temp, int(top_k), float(top_p),
                         float(min_p))
 
     def penalties_for(self, body: dict[str, Any]):
