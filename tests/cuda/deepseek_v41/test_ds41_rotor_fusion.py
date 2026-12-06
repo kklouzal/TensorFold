@@ -127,13 +127,11 @@ def test_unrotate_rope_qdq_matches_basis_then_rope_qdq(rows, compressed):
     assert status.tolist() == [0, -2]
 
 
-@pytest.mark.parametrize("groups,warps", ((1, 1), (1, 2), (1, 4), (2, 1), (4, 2), (8, 4), (16, 8), (32, 4)))
-def test_launch_shapes_keep_the_bits(groups, warps, monkeypatch):
-    """Warps (rotor_rope.WARPS, one-group kernels) and groups per program x warps (rotor_rope.GROUPS, the [G, 128]
-    prompt kernels, here from 6 rows) change no bit."""
+@pytest.mark.parametrize("warps", (1, 2, 4))
+def test_launch_shapes_keep_the_bits(warps, monkeypatch):
+    """Warps (rotor_rope.WARPS) change no bit. (The native prompt chains from PROMPT_ROWS:
+    test_ds41_rotor_rope_rows.py.)"""
     monkeypatch.setattr(rotor_rope, "WARPS", {"query": (warps, warps), "output": (warps, warps)})
-    monkeypatch.setattr(rotor_rope, "GROUPS", {"query": (groups, warps), "output": (groups, warps)})
-    monkeypatch.setattr(rotor_rope, "GROUPED_ROWS", 6 if groups > 1 else 1 << 30)
     table = rope_table(16384, device=DEVICE)
     status = _status()
     for rows in (ROWS[1], ROWS[-1]):

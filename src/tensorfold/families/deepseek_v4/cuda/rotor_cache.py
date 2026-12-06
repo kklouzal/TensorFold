@@ -2,6 +2,7 @@
 
 import torch
 
+from tensorfold.cuda.sm70 import ds41_rotor_rope as prompt_native
 from tensorfold.cuda.sm70 import rotorquant_q4_native as native
 from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
 from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
@@ -24,6 +25,7 @@ def live_rows(step, scratch):
 class RotorCache:
     def __init__(self, device):
         native.extension()  # Build/import before graph capture.
+        prompt_native.prepare()  # the prompt rows' H64 chains (kernels/rotor_rope.py from PROMPT_ROWS)
         # The fallback reader borrows this immutable table for the cache and its graph lifetime.
         self.centroids = torch.tensor(CENTROIDS_4, dtype=torch.float32, device=device)
         self.status = torch.tensor([0, -2], dtype=torch.int32, device=device)

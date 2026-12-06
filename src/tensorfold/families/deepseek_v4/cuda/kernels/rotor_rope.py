@@ -11,10 +11,9 @@ Bitwise the compositions (tests/cuda/deepseek_v41/test_ds41_rotor_fusion.py chec
 kernels):
 
 * RoPE and QDQ are the ``_rotate`` / ``_rope_qdq`` Triton expressions verbatim (same libdevice lowering), with the
-  FP16 rounding of each former store kept as an explicit ``.to(tl.float16)``. A decode program holds one 128-value
-  group of a (row, head); a prompt program (``*_groups``, from GROUPED_ROWS rows) holds G consecutive (head,
-  group) items of one row as [G, 128], every expression per group, so G changes no bit. RoPE pairs (columns
-  448..511 of a head) and the 32-value QDQ groups never cross a 128-value group.
+  FP16 rounding of each former store kept as an explicit ``.to(tl.float16)``. A program holds one 128-value group
+  of a (row, head). RoPE pairs (columns 448..511 of a head) and the 32-value QDQ groups never cross a 128-value
+  group.
 * The H64 basis (``tf_rq4::rotate_component<11>``, the Iso64 basis of codec 3: quaternion stages 1, 4, 16 per 128
   values; inverse 16, 4, 1) is the CUDA source's FP32 expressions in its order, as separate round-to-nearest
   operations (launched with ``enable_fp_fusion=False``, Triton's FP32 ``+ - *`` emit ``add/sub/mul.rn.f32`` without
@@ -23,9 +22,17 @@ kernels):
 * Holes (invalid rows) transform positive zero without reading the source, like ``rotate_h64``.
 * Errors keep ``rotate_h64``'s contract: a nonfinite source value in a 128-value group or a result outside FP16
   latches ``status`` (bit 1, first layer) and traps before the store.
+
+From PROMPT_ROWS rows both chains run natively (``tensorfold.cuda.sm70.ds41_rotor_rope``: one thread per 64-value
+block, the chain in registers) after ``_rope_cs``, which evaluates ``_rope_pairs``'s cosine / sine expressions once
+per row and pair. The native chain restates these kernels' operations in order, except that the FP8 QDQ divides by
+the power-of-two scale as a multiplication by its exact inverse and rounds to the E4M3 grid without log2f; the
+equalities are proved in ``ds41_rotor_rope.cuh`` and checked exhaustively on the GPU
+(tests/cuda/deepseek_v41/test_ds41_rotor_rope_rows.py), and every chain is checked against these kernels.
 """
 
 import torch
+import triton
 
 from .fp8_software import fp8_e4m3fn_bits_to_fp32_bitcast, fp32_to_fp8_e4m3fn_bits
 from .quant_rope import ATTENTION_FP8_GROUP, _ceil_power_two
@@ -39,26 +46,14 @@ if ATTENTION_FP8_GROUP != 32:
 # one warp is best or within noise for the query at 1..2,048 rows and for the output from 16 rows; two warps are
 # best for the output at 1..8 rows.
 WARPS = {"query": (1, 1), "output": (2, 1)}      # (rows <= 8, rows > 8)
-# Prompt rows (from GROUPED_ROWS): (groups per program, warps) of the [G, 128] kernels. prefill2 call 5 (one V100,
-# 185 W, CUDA graphs of 10 launches, 8 heads, us per launch, one-group kernel -> selected): query G8 x 8 warps 256
-# rows 33.6 -> 30.9, 1024 114.3 -> 101.1, 4096 417.6 -> 415.9, 8192 861.7 -> 832.2; output G16 x 8 warps 256 35.9 ->
-# 33.8, 1024 127.7 -> 108.5, 4096 529.0 -> 442.9, 8192 1133.9 -> 926.0. At 64 rows both were slower (10.7 -> 11.1,
-# 12.5 -> 13.0) and the [1, 128] form was 3-38% slower at every size, so up to 255 rows (decode, verify frames and
-# short prompts; 65..255 unmeasured) keep the one-group kernels. Every shape bitwise equal (holes, positions past
-# the table, strided outputs).
-GROUPED_ROWS = 256
-GROUPS = {"query": (8, 8), "output": (16, 8)}
+# Fewest rows of the native prompt chains (_prompt_chain); fewer rows (decode, verify frames, short prompts) keep the
+# Triton kernels and their tuned launches. MEASUREMENT PENDING (rotor-prompt call 1).
+PROMPT_ROWS = 256
+CS_ROWS = 32                                     # rows per _rope_cs program
 
 
 def _warps(kind, rows):
     return WARPS[kind][rows > 8]
-
-
-def _groups(kind, heads):
-    groups, warps = GROUPS[kind]
-    while (heads * 4) % groups:          # whole programs per row
-        groups //= 2
-    return groups, warps
 
 
 @jit
@@ -193,83 +188,34 @@ def _rotate_rope_qdq(x, positions, table, valid, out, status, LENGTH, LAYER, X_R
 
 
 @jit
-def _rope_pairs_groups(value, position, table, LENGTH, ROTARY_FIRST: tl.constexpr, G: tl.constexpr, N: tl.constexpr,
-                INVERSE: tl.constexpr, ROTARY_ON):
-    """``_rope_qdq``'s RoPE on FP16 ``value`` [G, N]: columns >= ROTARY_FIRST of the groups with ``ROTARY_ON`` [G]
-    rotated, rounded."""
-    col = tl.arange(0, N)[None, :]
-    rotary = (col >= ROTARY_FIRST) & ROTARY_ON[:, None]
-    pair = tl.where(rotary, (col - ROTARY_FIRST) // 2, 0)
-    if position < LENGTH:
-        c = tl.load(table + position * 64 + pair)
-        s = tl.load(table + position * 64 + 32 + pair)
-    else:
-        angle = position.to(tl.float32) * tl.load(table + LENGTH * 64 + pair)
-        c, s = tl.cos(angle), tl.sin(angle)
-    if INVERSE:
-        s = -s
-    odd = (col % 2) == 1
-    even_value, odd_value = tl.split(tl.reshape(value, (G, N // 2, 2)))
-    partner = tl.reshape(tl.join(odd_value, even_value), (G, N)).to(tl.float32)
-    own = value.to(tl.float32)
-    a = tl.where(odd, partner, own)
-    b = tl.where(odd, own, partner)
-    turned = tl.where(odd, a * s + b * c, a * c - b * s)
-    return tl.where(rotary, turned.to(tl.float16), value)
+def _rope_cs(positions, table, cs, LENGTH, ROWS, BLOCK: tl.constexpr):
+    """``_rope_pairs``'s cosines and sines of each row's 32 RoPE pairs, the same expressions element for element:
+    cs[r, 0:32] = c, cs[r, 32:64] = s (before the inverse's negation) for BLOCK rows per program."""
+    row = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)[:, None]
+    pair = tl.arange(0, 32)[None, :]
+    inside = row < ROWS
+    position = tl.load(positions + row, inside, 0).to(tl.int64)
+    stored = position < LENGTH
+    c = tl.load(table + position * 64 + pair, inside & stored, 0.0)
+    s = tl.load(table + position * 64 + 32 + pair, inside & stored, 0.0)
+    angle = position.to(tl.float32) * tl.load(table + LENGTH * 64 + pair)
+    c = tl.where(stored, c, tl.cos(angle))
+    s = tl.where(stored, s, tl.sin(angle))
+    tl.store(cs + row * 64 + pair, c, inside)
+    tl.store(cs + row * 64 + 32 + pair, s, inside)
 
 
-@jit
-def _rope_rotate_groups(x, positions, table, valid, out, status, LENGTH, LAYER, VALID_STRIDE, HEADS: tl.constexpr,
-                 G: tl.constexpr):
-    """One program per (row, G consecutive (head, 128-value group) items) of FP16 [T, HEADS, 512]."""
-    token, program = tl.program_id(0), tl.program_id(1)
-    item = program * G + tl.arange(0, G)
-    head, group = item // 4, item % 4
-    col = tl.arange(0, 128)[None, :]
-    at = (token * HEADS + head[:, None]) * 512 + group[:, None] * 128 + col
-    value = tl.load(x + at)
-    position = tl.load(positions + token).to(tl.int64)
-    roped = _rope_pairs_groups(value, position, table, LENGTH, 64, G, 128, False, group == 3)
-    live = tl.load(valid + token * VALID_STRIDE) != 0
-    source = tl.where(live, roped.to(tl.float32), 0.0)
-    bad_source = tl.max((~_finite(source)).to(tl.int32), 1)
-    source = tl.where(bad_source[:, None] != 0, 0.0, source)
-    turned = _h64_basis(source, G, False)
-    result = turned.to(tl.float16)
-    bad_output = tl.max((~(_finite(turned) & _finite_half(result))).to(tl.int32), 1)
-    _report(status, tl.max(tl.where((bad_source | bad_output) != 0, 1, 0), 0), LAYER)
-    tl.store(out + at, result)
+def _prompt_chain(x, positions, table, valid, status, layer, output):
+    """From PROMPT_ROWS: ``_rope_cs`` then the native chain (tensorfold.cuda.sm70.ds41_rotor_rope), the Triton
+    kernels' bits."""
+    from tensorfold.cuda.sm70 import ds41_rotor_rope as native
 
-
-@jit
-def _rotate_rope_qdq_groups(x, positions, table, valid, out, status, LENGTH, LAYER, X_ROW, X_HEAD, X_COL, VALID_STRIDE,
-                     HEADS: tl.constexpr, G: tl.constexpr):
-    """One program per (row, G consecutive (head, 128-value group) items); FP8 QDQ groups of 32 never cross a
-    128-value group."""
-    token, program = tl.program_id(0), tl.program_id(1)
-    item = program * G + tl.arange(0, G)
-    head, group = item // 4, item % 4
-    col = tl.arange(0, 128)[None, :]
-    live = tl.load(valid + token * VALID_STRIDE) != 0
-    source = tl.load(x + token.to(tl.int64) * X_ROW + head[:, None] * X_HEAD + (group[:, None] * 128 + col) * X_COL,
-                     live, 0.0)
-    source = source.to(tl.float32)
-    bad_source = tl.max((~_finite(source)).to(tl.int32), 1)
-    source = tl.where(bad_source[:, None] != 0, 0.0, source)
-    turned = _h64_basis(source, G, True)
-    value = turned.to(tl.float16)
-    bad_output = tl.max((~(_finite(turned) & _finite_half(value))).to(tl.int32), 1)
-    _report(status, tl.max(tl.where((bad_source | bad_output) != 0, 1, 0), 0), LAYER)
-    position = tl.load(positions + token).to(tl.int64)
-    result = _rope_pairs_groups(value, position, table, LENGTH, 64, G, 128, True, group == 3)
-    # _rope_qdq's FP8 QDQ (FP4 False), verbatim.
-    groups = tl.reshape(result.to(tl.float32), (G * 128 // 32, 32))
-    amax = tl.max(tl.abs(groups), 1)
-    amax = tl.maximum(amax, 1e-4)
-    scale = _ceil_power_two(amax * (1.0 / 448.0))
-    quant = fp8_e4m3fn_bits_to_fp32_bitcast(fp32_to_fp8_e4m3fn_bits(tl.div_rn(groups, scale[:, None])))
-    result = tl.reshape(quant * scale[:, None], (G, 128)).to(tl.float16)
-    tl.store(out + (token * HEADS + head[:, None]) * 512 + group[:, None] * 128 + col, result)
+    rows = x.shape[0]
+    cs = torch.empty((rows, 64), dtype=torch.float32, device=x.device)
+    _rope_cs[(triton.cdiv(rows, CS_ROWS),)](positions, table, cs, table.shape[0] - 1, rows, BLOCK=CS_ROWS,
+                                            num_warps=4, enable_fp_fusion=False)
+    out = torch.empty(x.shape, dtype=torch.float16, device=x.device)
+    return native.rows(x, cs, valid, out, status, output=output, layer=layer)
 
 
 def _check_rows(x, positions, table, valid, heads):
@@ -287,13 +233,10 @@ def rope_rotate(x, positions, table, valid, *, status, layer):
     _check_rows(x, positions, table, valid, x.shape[1] if x.ndim == 3 else 0)
     if not x.is_contiguous():
         raise ValueError("V4.1 H64 query RoPE requires contiguous rows")
+    if x.shape[0] >= PROMPT_ROWS:
+        return _prompt_chain(x, positions, table, valid, status, layer, False)
     out = torch.empty_like(x)
-    if x.shape[0] >= GROUPED_ROWS:
-        groups, warps = _groups("query", x.shape[1])
-        _rope_rotate_groups[(x.shape[0], x.shape[1] * 4 // groups)](
-            x, positions, table, valid, out, status, table.shape[0] - 1, layer, valid.stride(0), HEADS=x.shape[1],
-            G=groups, num_warps=warps, enable_fp_fusion=False)
-    elif x.shape[0]:
+    if x.shape[0]:
         _rope_rotate[(x.shape[0], x.shape[1] * 4)](
             x, positions, table, valid, out, status, table.shape[0] - 1, layer, valid.stride(0), HEADS=x.shape[1],
             num_warps=_warps("query", x.shape[0]), enable_fp_fusion=False)
@@ -304,13 +247,10 @@ def rotate_rope_qdq(x, positions, table, valid, *, status, layer):
     """``rope_qdq(rotate_h64(x, valid, inverse=True), positions, table, inverse=True, group=32)`` for FP16
     [T, H, 512] attention outputs (any strides) in one launch; a contiguous result."""
     _check_rows(x, positions, table, valid, x.shape[1] if x.ndim == 3 else 0)
+    if x.shape[0] >= PROMPT_ROWS:
+        return _prompt_chain(x, positions, table, valid, status, layer, True)
     out = torch.empty(x.shape, dtype=torch.float16, device=x.device)
-    if x.shape[0] >= GROUPED_ROWS:
-        groups, warps = _groups("output", x.shape[1])
-        _rotate_rope_qdq_groups[(x.shape[0], x.shape[1] * 4 // groups)](
-            x, positions, table, valid, out, status, table.shape[0] - 1, layer, x.stride(0), x.stride(1),
-            x.stride(2), valid.stride(0), HEADS=x.shape[1], G=groups, num_warps=warps, enable_fp_fusion=False)
-    elif x.shape[0]:
+    if x.shape[0]:
         _rotate_rope_qdq[(x.shape[0], x.shape[1] * 4)](
             x, positions, table, valid, out, status, table.shape[0] - 1, layer, x.stride(0), x.stride(1),
             x.stride(2), valid.stride(0), HEADS=x.shape[1], num_warps=_warps("output", x.shape[0]),
