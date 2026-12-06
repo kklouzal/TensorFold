@@ -7,6 +7,7 @@ import functools
 import inspect
 import json
 import math
+import operator
 import sys
 import threading
 import time
@@ -1308,7 +1309,10 @@ class App:
         context = limit if limit is not None else self.native_context_window
         reply: dict[str, Any] = {"count": count, "max_model_len": context}
         if tokens:
-            reply["tokens"] = [int(t) for t in ids]
+            # JSON needs exact ints: a list of them (the tokenizer's and the prompt encoders') is sent as it is,
+            # anything else is converted (an identity count of element types costs a third of the copy)
+            exact = type(ids) is list and operator.countOf(map(type, ids), int) == count
+            reply["tokens"] = ids if exact else [int(t) for t in ids]
         if strings:
             unused = getattr(self.tok, "unused_token_ids", ())
             reply["token_strs"] = ["" if t in unused else self.tok.id_to_token(t) for t in ids]

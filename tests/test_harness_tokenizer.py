@@ -117,6 +117,15 @@ def test_exported_fixed_padding_and_truncation_cannot_change_counting_or_generat
     assert counted["count"] == 4 and counted["tokens"] == [4, 4, 4, 1]
     assert app.prepare(short, True).prompt == counted["tokens"]
     assert app.tokenize({"prompt": "w w w"})["tokens"] == [4, 4, 4]
+    # ids that are not exact ints (a bool, a numpy integer) are sent as JSON ints
+    np = pytest.importorskip("numpy")
+    encode = app.tok.encode
+    app.tok.encode = lambda *args, **kwargs: type("Encoded", (), {"ids": [np.int64(4), True]})()
+    try:
+        tokens = app.tokenize({"prompt": "w"})["tokens"]
+    finally:
+        app.tok.encode = encode
+    assert tokens == [4, 1] and [type(t) for t in tokens] == [int, int] and json.dumps(tokens) == "[4, 1]"
     long = request(20, max_tokens=2, return_tokens=True)
     counted = bridge.count_request(app, long, RequestError)
     assert counted["count"] == 21 and counted["tokens"] == [4] * 20 + [1]
