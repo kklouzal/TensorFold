@@ -9,7 +9,7 @@ gate|up from the whole GGUF rows, down from the compact ETP4 fragments or, witho
 covering the rank's K window [left, left + intermediate)), or, per tile of experts, transcodes the routed experts'
 rows into the canonical lattice bank (``gguf_prefill_transcode_sm70``) and runs one canonical grouped GEMM per tile.
 The direct GEMM has no per-call transcode (fixed) cost but repeats the decode for every 16/32-row M tile of an
-expert, so ``DIRECT_ROUTES`` (measured) picks it up to a route count per ETP cut, projection and type. Tile variant +
+expert, so ``DIRECT_ROUTES`` (measured) picks it up to a route count per projection and type. Tile variant +
 swizzle per patch 340's rule; between the projections the clamped SwiGLU (FP16 hidden); the token output is the FP32
 sum of its routes in top-k order, rounded to FP16.
 
@@ -47,17 +47,19 @@ BLOCK = {16: 66, 17: 74, 29: 56}           # GGUF block bytes (256 values)
 COMPACT = {16: 150, 17: 168, 29: 132}      # compact ETP4 down fragment row bytes (ds41_down_fragments.cuh)
 FRAGMENT_VARIANT = {3: 0, 4: 1, 2: 2}      # canonical down variant -> fragment variant of the same CTA M / K
 DOWN_ROWS_VARIANT = 3                      # + FRAGMENT_VARIANT: the whole-block down row variant of that tiling
-# (intermediate columns per rank, projection, GGUF type) -> most routes per call (tokens x 6, both EP halves) for which
-# a projection decodes the GGUF bytes in its GEMM (None: always, 0: never); above, it transcodes per tile. Projections:
-# "gu" gate|up rows, "dn" compact ETP4 down fragments, "dr" whole-block down rows. ETP4: expert-fixed call 2 (one
-# V100, 185 W, real rank-0 banks of layers 20/22/23/24/27, uniform routing, A B B A): the direct GEMM wins at <= 2048
-# rows (12,288 routes) for every projection and type, and at 8192 rows only for IQ1_M gate|up (10.49 vs 11.14 ms); at
-# 4096 rows the rest tie or lose. 12,672 is the patch-340 rule's bucket edge above 12,288.
-DIRECT_ROUTES = {(ROWS, "gu", 16): 12672, (ROWS, "gu", 17): 12672, (ROWS, "gu", 29): None,
-                 (ROWS, "dn", 16): 12672, (ROWS, "dn", 17): 12672, (ROWS, "dn", 29): 12672,
-                 (ROWS, "dr", 16): 0, (ROWS, "dr", 17): 0, (ROWS, "dr", 29): 0,
-                 **{(inter, projection, kind): 0 for inter in (ETP2_ROWS, ETP1_ROWS) for projection in ("gu", "dr")
-                    for kind in (16, 17, 29)}}
+# (projection, GGUF type) -> most routes per call (tokens x 6, both EP halves) for which a projection decodes the GGUF
+# bytes in its GEMM (None: always); above, it transcodes per tile. Projections: "gu" gate|up rows, "dn" compact ETP4
+# down fragments, "dr" whole-block down rows (ETP2/ETP1, ETP4 without fragments). One V100, 185 W, real rank banks of
+# layers 20/22/23/24/27, uniform routing: gate|up and fragments (expert-fixed call 2, ETP4, A B B A): the direct GEMM
+# wins at <= 2048 rows (12,288 routes) for every projection and type, and at 8192 rows only for IQ1_M gate|up (10.49
+# vs 11.14 ms); at 4096 rows the rest tie or lose; 12,672 is the patch-340 rule's bucket edge above 12,288. Whole-block
+# down rows (prefill2 calls 1-2, ETP4/ETP2/ETP1 cuts, full layers in rotated mirrored rounds against the same layer
+# with the down limit at 12,672): direct is faster at 2560 and 3072 rows for every type (~2.5% of the layer), and at
+# 4096 for IQ2_XXS / IQ1_M (IQ2_XS ties or loses); at 6144 IQ1_M loses ~1%. Gate|up matches ETP4 at ETP2/ETP1 (IQ1_M
+# wins at every size, IQ2_XXS / IQ2_XS lose from 2560 rows).
+DIRECT_ROUTES = {("gu", 16): 12672, ("gu", 17): 12672, ("gu", 29): None,
+                 ("dn", 16): 12672, ("dn", 17): 12672, ("dn", 29): 12672,
+                 ("dr", 16): 4096 * TOP, ("dr", 17): 3072 * TOP, ("dr", 29): 4096 * TOP}
 TILE = 128          # experts per canonical tile (the friend's production VLLM_LOCAL_DS41_PF_MOE_TILE)
 CTAS = 640          # transcode CTAs (patch 140 default)
 # Fewest chunk rows for the lattice (below: Target.moe's EM3 decode experts): the friend's production
@@ -315,7 +317,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
                              kind, n, count, group, indices, variant, swizzle)
 
     def direct(projection, kind):
-        limit = DIRECT_ROUTES[(inter, projection, kind)]
+        limit = DIRECT_ROUTES[(projection, kind)]
         return not transcoded and (limit is None or routes <= limit)
 
     proj = torch.empty(routes, 2 * inter, dtype=torch.float32, device=device)
