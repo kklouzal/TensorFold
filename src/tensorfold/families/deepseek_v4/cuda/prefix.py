@@ -66,9 +66,8 @@ from .kernels.kv_pack import I_ROW
 from .target import BLOCK
 
 WIDTH = 512
-OP_HGROW = 38               # every rank pins one more host arena chunk (a: blocks) and agrees (all ranks or none)
-OP_HPERSIST = 39            # every rank writes its host arena image (kv_persist) and agrees
-OPS = (OP_SNAP, OP_RESTORE, OP_DROP, OP_COPY, OP_GROW, OP_HSPILL, OP_HRESTORE, OP_HGROW, OP_HPERSIST)
+OP_HPERSIST = 39            # every rank writes its host arena image (kv_persist) and agrees (38: retired OP_HGROW)
+OPS = (OP_SNAP, OP_RESTORE, OP_DROP, OP_COPY, OP_GROW, OP_HSPILL, OP_HRESTORE, OP_HPERSIST)
 
 
 def snapshot_bytes(ring_bytes: int, c2_sources: int) -> int:
@@ -180,8 +179,9 @@ class HostSlab:
     """The host tier's per-rank capacity: ``requested`` bytes across the ranks (unset: Flash Next's
     ``default_bytes``), each rank's share rounded down to whole 2 MiB blocks and agreed as the smallest rank's by one
     collective (``requested_per_rank``: the share before rounding and agreement). Nothing is pinned here: ``finish``
-    -> (capacity, ``HostArena``), which pins on demand (``HostTier._grow``) in power-of-two chunks, so the capacity
-    itself need not be a power of two (Gemma 4 SM70 and Flash Next pin one fixed slab: they round down to one)."""
+    -> (capacity, ``HostArena``), which startup pins whole (``SlotState.hpin``) in power-of-two chunks, so the
+    capacity itself need not be a power of two (Gemma 4 SM70 and Flash Next pin one fixed slab: they round down to
+    one)."""
 
     def __init__(self, comm, tp: int, requested: int | None, *, required_per_rank=None) -> None:
         from tensorfold.families.qwen4_exp.cuda.prefix_host import default_bytes
@@ -210,8 +210,8 @@ CHUNK_BYTES = 256 << 20      # the arena's smallest pinned chunk per rank (a pow
 
 
 def _pin(nbytes: int):
-    # A normal tensor even when growth runs inside the forward's inference mode (OP_HGROW in the op loop, the
-    # startup restore): an inference tensor refuses the in-place spill copies made later outside that mode.
+    # A normal tensor even when the startup pin or restore runs inside inference mode: an inference tensor refuses
+    # the in-place spill copies made later outside that mode.
     with torch.inference_mode(False):
         return torch.empty(nbytes, dtype=torch.uint8, pin_memory=True)
 
@@ -221,16 +221,17 @@ def _capturing() -> bool:
 
 
 class HostArena:
-    """One rank's host prefix memory, pinned lazily in chunks up to ``cap`` bytes (the tier's capacity).
+    """One rank's host prefix memory, pinned in chunks up to ``cap`` bytes (the tier's capacity) at startup.
 
     Byte offsets address one virtual range: chunk i covers [its start, start + size), the chunks back to back from 0,
-    each a power of two (the pinned allocator's granularity) of at least ``CHUNK_BYTES``, the run that needed it and
-    the bytes already pinned (``next_size``), except that the last chunks take the largest power of two the
-    remaining room holds (``cap`` is whole blocks, not necessarily a power of two).
-    Every view (``arena[a:b]``) lies inside one chunk: ``HostTier._run`` never places a run across a chunk boundary.
-    Chunks are added only by ``grow`` on every rank alike (``OP_HGROW`` in the ordered op stream, or the startup
-    restore), never during a CUDA graph capture (a pinned allocation is not allowed in a global-mode capture), and
-    are kept until the process ends (no shrink: a released pinned block stays in torch's host cache anyway)."""
+    each a power of two (the pinned allocator's granularity) of at least ``CHUNK_BYTES`` and the bytes already pinned
+    (``next_size``), except that the last chunks take the largest power of two the remaining room holds (``cap`` is
+    whole blocks, not necessarily a power of two). Every view (``arena[a:b]``) lies inside one chunk:
+    ``HostTier._run`` never places a run across a chunk boundary. Chunks are added only by ``grow`` on every rank
+    alike, at startup (a persisted image's chunks, ``kv_persist.restore``, then the rest, ``SlotState.hpin``), never
+    during a CUDA graph capture (a pinned allocation is not allowed in a global-mode capture), and are kept until the
+    process ends. Serving never pins: growing inline on the scheduler thread (the former ``OP_HGROW``) froze all
+    serving for 2.5-44 s on one 1 GiB/rank chunk pinned by 8 V100 ranks at once."""
 
     def __init__(self, cap: int, *, allocate=None) -> None:
         if cap % BLOCK_BYTES:
@@ -269,20 +270,17 @@ class HostArena:
                 return base + pointer - t.data_ptr()
         raise ValueError("the tensor is not a view of the host prefix arena")
 
-    def next_size(self, need: int) -> int:
-        """The chunk bytes a ``need``-byte run grows by (0: the capacity does not allow it): at least what is pinned
-        already, so the pinned total doubles and the largest chunk stays at least half of it. A run lies inside one
-        chunk, so smallest-size chunks for many small spills would leave no chunk a long chain fits, for the life of
-        the process (and the shutdown image replays the layout); doubling keeps every run up to the largest power of
-        two not above half the capacity placeable (half of a power-of-two capacity; 4 GiB of 12 GiB: two 4 GiB
-        chunks). Past the doublings the remaining room takes the largest power of two that fits it. The size is a
-        power of two even when what is pinned is not (a run larger than the chunk grew it): the pinned allocator
+    def next_size(self) -> int:
+        """The bytes of the next chunk (0: the arena is at its capacity): at least what is pinned already, so the
+        pinned total doubles and the largest chunk stays at least half of it. A run lies inside one chunk; doubling
+        keeps every run up to the largest power of two not above half the capacity placeable (half of a power-of-two
+        capacity; 4 GiB of 12 GiB: two 4 GiB chunks). Past the doublings the remaining room (whole blocks) takes the
+        largest power of two that fits it. The size is a power of two even when what is pinned is not (a restored
+        image persisted by a build whose runtime growth pinned a larger chunk for a long run): the pinned allocator
         rounds a request up to one."""
         room = self.cap - self.pinned
-        size = max(CHUNK_BYTES, 1 << max(0, need - 1, self.pinned - 1).bit_length())   # a power of two
-        if size > room:
-            size = 1 << (room.bit_length() - 1) if room > 0 else 0
-        return size if size >= max(need, BLOCK_BYTES) else 0
+        size = max(CHUNK_BYTES, 1 << max(0, self.pinned - 1).bit_length())   # a power of two
+        return size if size <= room else 1 << (room.bit_length() - 1) if room > 0 else 0
 
     def grow(self, nbytes: int) -> None:
         if _capturing():
@@ -295,7 +293,7 @@ class HostArena:
         self.chunks.pop()
 
     def lower_cap(self) -> None:
-        """A refused growth: the capacity becomes what is pinned (runtime capacity, for the rest of the process)."""
+        """A refused pin: the capacity becomes what is pinned (for the rest of the process)."""
         self.cap = self.pinned
 
 
@@ -477,10 +475,9 @@ def state_at(snap) -> int:
 class HostTier(_gemma_host.HostTier):
     """Gemma 4 SM70's host tier; a row extent [first, end) holds every source's rows first // r .. end // r.
 
-    Memory: ``self.blocks`` is the capacity (blocks per rank); only the arena's pinned chunks hold runs. A run that
-    fits no pinned chunk first grows the arena (``OP_HGROW``: every rank pins one chunk and all agree, or every rank
-    releases it and the capacity drops to what is pinned, warned once), then evicts. Growing pins inline on the
-    scheduler thread (~50-100 ms per 256 MiB chunk, once per chunk for the life of the process).
+    Memory: ``self.blocks`` is the capacity (blocks per rank), all of it pinned at startup (``SlotState.hpin``; a
+    refused pin lowered the capacity to what was pinned before this tier is built) in the arena's chunks. A run that
+    fits no free span of one chunk evicts.
 
     Eviction is value-aware by servability: an entry spilled while its slot still keeps, in VRAM, a point extending
     its longest point (a ladder's spare point or a point past ``keep``: the chain's end stays resident, so a
@@ -494,8 +491,6 @@ class HostTier(_gemma_host.HostTier):
         super().__init__(owner, capacity_bytes)
         self._whole = True
         self._incoming = 0.0                         # the spilling entry's value (``_place``)
-        self._warned = False
-        self.counters.update(grows=0, grow_refused=0)
 
     @property
     def arena(self):
@@ -511,29 +506,8 @@ class HostTier(_gemma_host.HostTier):
                     return i - k + 1
         return None
 
-    def _grow(self, k: int) -> bool:
-        arena = self.arena
-        size = arena.next_size(k * BLOCK_BYTES)
-        if not size:
-            return False
-        if _capturing():
-            raise RuntimeError("the host prefix tier cannot grow during a CUDA graph capture")
-        if self.owner.e.announce(OP_HGROW, size // BLOCK_BYTES):
-            self.counters["grows"] += 1
-            return True
-        arena.lower_cap()
-        self.blocks = arena.cap // BLOCK_BYTES
-        self.counters["grow_refused"] += 1
-        if not self._warned:
-            self._warned = True
-            print(f"[tensorfold] DeepSeek-V4.1 SM70: pinning another {size >> 20} MiB host prefix chunk failed on a "
-                  f"rank; the host prefix tier stays at {arena.pinned >> 20} MiB/rank", flush=True)
-        return False
-
     def _place(self, k: int) -> int | None:
         start = self._run(k)
-        if start is None and self._grow(k):
-            start = self._run(k)
         largest = max((blocks for _, blocks in self.arena.spans()), default=0)
         while start is None and k <= largest:
             # A partial spill also displaces whole entries worth less than it (``_value``): its chain's end stays in
@@ -711,7 +685,7 @@ class SlotState:
 
     def __init__(self, target, slab=None, *, gather=None, persist=None) -> None:
         self.target, self.pool, self.slab = target, target.pool, slab
-        self.gather = gather            # one collective: this rank's int list -> every rank's (OP_HGROW, OP_HPERSIST)
+        self.gather = gather            # one collective: this rank's int list -> every rank's (hpin, OP_HPERSIST)
         self.persist = persist          # kv_persist.Persist (OP_HPERSIST), or None
         ring_bytes = sum(ring.nbytes // ring.shape[0] for ring in self.pool.rings)
         self.raw = snapshot_bytes(ring_bytes, len(target.c2))
@@ -739,8 +713,6 @@ class SlotState:
             return self.hspill(a, b, c, d, ids)
         if op == OP_HRESTORE:
             return self.hrestore(a, b, c, d, ids)
-        if op == OP_HGROW:
-            return self.hgrow(a)
         if op == OP_HPERSIST:
             return self.hpersist(a, ids)
         raise RuntimeError(f"unknown DeepSeek-V4.1 prefix operation {op}")
@@ -796,7 +768,17 @@ class SlotState:
             cache = self.pool.cache
             cache[self._index(want[:k])] = cache[self._index(have[:k])]
 
-    # ---- the host arena (every rank alike, in announcement order)
+    # ---- the host arena (every rank alike: startup, or announcement order)
+    def hpin(self) -> bool:
+        """Startup, every rank alike, before any graph capture and after ``kv_persist.restore``: pin the arena's
+        remaining chunks (``HostArena.next_size``: continuing a restored image's chunks) up to its capacity, one
+        agreed ``hgrow`` each. The capacity and pinned bytes are rank-agreed, so every rank runs the same chunks and
+        collectives. Returns whether every chunk pinned; on a refusal every rank's capacity is what it pinned before."""
+        while size := self.slab.next_size():
+            if not self.hgrow(size // BLOCK_BYTES):
+                return False
+        return True
+
     def hgrow(self, blocks: int) -> bool:
         """Pin one more arena chunk of ``blocks`` blocks; every rank keeps it, or (any rank refused) every rank
         releases it and lowers its capacity. A capture in progress is an invariant failure, identical on every rank

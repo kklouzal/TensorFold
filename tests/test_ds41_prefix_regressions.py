@@ -63,13 +63,13 @@ def test_a_host_restored_point_is_never_evicted_by_its_own_keep(monkeypatch):
     assert set(o.e.snaps) == o.snap_ids
 
 
-def test_arena_growth_keeps_room_for_a_long_chain(monkeypatch):
+def test_arena_layout_keeps_room_for_a_long_chain(monkeypatch):
     """Production: the ~680K-token conversation (~580 MB/rank of rows) never survived in the 2 GiB/rank host tier
     (cached=0 after its VRAM chain was evicted; not in the shutdown image). A spill is one contiguous run inside one
     pinned chunk; chunks grown at the smallest size for many small spills (256 MiB x 4, then 512 x 2) left no chunk
-    that a long chain's run fits, for the life of the process (and the image replays the chunk layout). Growth now
-    doubles the pinned total (each chunk at least what is pinned): the largest chunk is always at least half the
-    capacity, so any run up to half of it can be placed."""
+    that a long chain's run fits, for the life of the process (and the image replays the chunk layout). The layout
+    (pinned whole at startup) doubles the pinned total (each chunk at least what is pinned): the largest chunk is
+    at least half the capacity, so any run up to half of it can be placed."""
     from tests.test_deepseek_v41_prefix import _target
     from tests.test_ds41_host_persist import _Rig
     from tensorfold.families.deepseek_v4.cuda.prefix import extent_bytes
@@ -213,26 +213,25 @@ def test_random_traffic_keeps_every_point_true_to_its_slot_and_every_restore_liv
     assert o.prefix_counters["resume_hits"] + o.prefix_counters["fork_hits"] + o.prefix_counters["host_hits"]
 
 
-def test_arena_growth_sizes_are_powers_of_two_within_the_capacity(monkeypatch):
-    """Each chunk is at least what is pinned, rounded up to a power of two (a run larger than the smallest chunk
-    leaves a pinned total that is not one), and never past the capacity."""
+def test_startup_top_up_after_an_image_with_a_large_chunk_stays_powers_of_two_within_the_capacity(monkeypatch):
+    """An image persisted by a build that grew a larger chunk for a long run leaves a pinned total that is not a
+    power of two; the startup top-up continues with powers of two (each at least what is pinned, else the largest
+    the room holds) up to exactly the capacity, so no chunk is ever past it."""
     from tensorfold.families.deepseek_v4.cuda import prefix
     monkeypatch.setattr(prefix, "CHUNK_BYTES", 4 * MIB)
     arena = prefix.HostArena(64 * MIB, allocate=lambda n: torch.empty(n, dtype=torch.uint8))
-    sizes = []
-    for need in (1 * MIB, 20 * MIB, 1 * MIB, 1 * MIB):
-        size = arena.next_size(need)
-        if size:
-            arena.grow(size)
-        sizes.append(size >> 20)
-    assert sizes == [4, 32, 16, 8] and arena.pinned <= arena.cap
+    arena.grow(4 * MIB)
+    arena.grow(32 * MIB)                                     # the image's chunks: 36 MiB pinned
+    from tests.test_deepseek_v41_prefix import _target
+    state = prefix.SlotState(_target(pages=8), arena, gather=lambda values: [list(values)] * 8)
+    assert state.hpin()
+    assert [t.numel() >> 20 for _, t in arena.chunks] == [4, 32, 16, 8, 4] and arena.pinned == arena.cap
 
 
 def _bare_tier(monkeypatch, blocks=8):
     """A DS41 host tier over one pinned chunk whose entries are table rows only (``_place`` decisions)."""
     from tests.test_ds41_host_persist import _Rig
-    rig = _Rig(monkeypatch, cap=blocks * 2 * MIB, chunk=blocks * 2 * MIB)
-    rig.arena.grow(blocks * 2 * MIB)
+    rig = _Rig(monkeypatch, cap=blocks * 2 * MIB, chunk=blocks * 2 * MIB)    # pinned at startup: one chunk
     tier = rig.tier
     tier._value = lambda e: e["test_value"]
 

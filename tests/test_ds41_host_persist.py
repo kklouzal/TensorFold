@@ -1,5 +1,6 @@
-"""DeepSeek-V4.1 host prefix tier on CPU: the lazily pinned arena (growth on demand, capacity, all-rank pin agreement,
-no growth during capture), value-aware eviction, and the shutdown KV image (kv_persist) round trip and rejections."""
+"""DeepSeek-V4.1 host prefix tier on CPU: the arena pinned whole at startup (chunk layout, capacity, all-rank pin
+agreement, a refused pin lowering every rank's capacity, no pin during capture or serving), value-aware eviction,
+and the shutdown KV image (kv_persist) round trip and rejections."""
 
 import json
 import os
@@ -19,20 +20,25 @@ def _zeros(nbytes):
 
 
 class _Rig:
-    """Rank 0's owner and tier over one real rank (SlotState) whose collectives see ``votes`` from the other ranks."""
+    """Rank 0's owner and tier over one real rank (SlotState) whose collectives see ``votes`` from the other ranks.
+    As the engine's startup: the arena (with a restored image's chunks, if any) is pinned whole (``hpin``) before the
+    owner builds its tier from the agreed capacity."""
 
     def __init__(self, monkeypatch, cap=32 * MIB, chunk=4 * MIB, persist=None, restored=None, allocate=_zeros,
-                 arena=None, target=None, tables=None):
+                 arena=None, target=None, tables=None, votes=()):
         from tensorfold.families.deepseek_v4.cuda import prefix
         from tensorfold.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH
 
         monkeypatch.setattr(prefix, "CHUNK_BYTES", chunk)
         self.target = target = target or _target(pages=200, rotorquant=True)
         self.arena = arena or prefix.HostArena(cap, allocate=allocate)
-        self.votes = []                                   # other ranks' answers, consumed per collective
+        self.votes = list(votes)                          # other ranks' answers, consumed per collective
+        self.collectives = 0
         self.rank = rank = prefix.SlotState(target, self.arena, gather=self._gather, persist=persist)
         if tables is not None:
             rank.host_layout, rank.host_extents = tables
+        self.pinned_all = rank.hpin()
+        cap = self.arena.cap
 
         class Engine(_Engine):
             def __init__(inner):
@@ -60,6 +66,7 @@ class _Rig:
         self.tier = o.host_tier
 
     def _gather(self, values):
+        self.collectives += 1
         others = self.votes.pop(0) if self.votes else [list(values)] * 7
         return [list(values), *others]
 
@@ -100,16 +107,17 @@ class _Rig:
 
 
 # ------------------------------------------------------------------------------------------------- arena
-def test_arena_pins_nothing_until_needed_and_grows_up_to_its_capacity(monkeypatch):
+def test_startup_pins_the_whole_doubling_layout_and_the_tier_evicts_instead_of_growing(monkeypatch):
     rig = _Rig(monkeypatch, cap=16 * MIB, chunk=4 * MIB)
-    assert rig.arena.pinned == 0 and rig.tier.record()["pinned_bytes_per_rank"] == 0
+    layout = [t.numel() for _, t in rig.arena.chunks]
+    assert rig.pinned_all and layout == [4 * MIB, 4 * MIB, 8 * MIB] and rig.arena.pinned == rig.arena.cap
+    assert rig.collectives == 3                                   # one agreed pin per chunk, nothing else
     for i in range(12):
         rig.spill(rig.chain(640, 10 * i, base=10_000 * i))
-        assert rig.arena.pinned <= rig.arena.cap == 16 * MIB
     record = rig.tier.record()
-    assert record["capacity_bytes_per_rank"] == 16 * MIB and record["pinned_bytes_per_rank"] == rig.arena.pinned > 0
-    assert rig.tier.counters["grows"] == len(rig.arena.chunks) and rig.tier.counters["evictions"] > 0
-    assert all(t.numel() & (t.numel() - 1) == 0 for _, t in rig.arena.chunks)   # powers of two
+    assert [t.numel() for _, t in rig.arena.chunks] == layout and rig.collectives == 3   # serving never pins
+    assert record["capacity_bytes_per_rank"] == record["pinned_bytes_per_rank"] == 16 * MIB
+    assert rig.tier.counters["evictions"] > 0 and "grows" not in record and "grow_refused" not in record
     assert record["used_bytes_per_rank"] <= rig.arena.pinned
 
 
@@ -118,15 +126,18 @@ def test_arena_views_never_straddle_chunks_and_next_size_respects_the_cap(monkey
 
     monkeypatch.setattr(prefix, "CHUNK_BYTES", 4 * MIB)
     arena = prefix.HostArena(14 * MIB, allocate=_zeros)
-    assert arena.next_size(MIB) == 4 * MIB and arena.next_size(6 * MIB) == 8 * MIB
+    assert arena.next_size() == 4 * MIB
     arena.grow(4 * MIB)
-    arena.grow(8 * MIB)
-    assert arena.next_size(4 * MIB) == 0 and arena.next_size(2 * MIB) == 2 * MIB    # 2 MiB of room left
+    assert arena.next_size() == 4 * MIB
+    arena.grow(8 * MIB)                                          # (an image's larger chunk)
+    assert arena.next_size() == 2 * MIB                          # 2 MiB of room left
     assert arena[4 * MIB:5 * MIB].numel() == MIB and arena.offset_of(arena[5 * MIB:6 * MIB]) == 5 * MIB
     with pytest.raises(IndexError):
         arena[3 * MIB:5 * MIB]
     with pytest.raises(ValueError):
         arena.grow(4 * MIB)
+    arena.grow(2 * MIB)
+    assert arena.next_size() == 0
 
 
 def test_host_slab_rounds_each_share_to_whole_blocks_and_reports_a_shortfall(monkeypatch):
@@ -150,7 +161,7 @@ def test_host_slab_rounds_each_share_to_whole_blocks_and_reports_a_shortfall(mon
 
     monkeypatch.setattr(prefix, "torch", SimpleNamespace(tensor=lambda values, **_: values,
                                                          empty=lambda n, **_: Agreed(), int64=None))
-    monkeypatch.setattr(prefix, "_pin", lambda nbytes: pytest.fail("pinned at startup"))
+    monkeypatch.setattr(prefix, "_pin", lambda nbytes: pytest.fail("the slab sizing pinned memory"))
     comm = SimpleNamespace(all_gather=all_gather)
     slab = prefix.HostSlab(comm, 8, 96 << 30)
     capacity, arena = slab.finish()
@@ -174,24 +185,22 @@ def test_a_capacity_that_is_not_a_power_of_two_is_pinned_whole():
     for cap, tail in (((12 << 30), [4096]), ((12 << 30) + 6 * MIB, [4096, 4, 2])):
         arena = prefix.HostArena(cap, allocate=lambda n: SimpleNamespace(numel=lambda n=n: n))
         sizes = []
-        while size := arena.next_size(2 * MIB):
+        while size := arena.next_size():
             arena.grow(size)
             sizes.append(size >> 20)
         assert sizes == [256, 256, 512, 1024, 2048, 4096, *tail] and arena.pinned == arena.cap
         assert max(blocks for _, blocks in arena.spans()) * 2 * MIB == 4 << 30     # the largest placeable run
 
 
-def test_a_refused_pin_on_any_rank_releases_the_chunk_everywhere_and_lowers_the_capacity(monkeypatch, capsys):
-    rig = _Rig(monkeypatch, cap=32 * MIB, chunk=4 * MIB)
-    rig.spill(rig.chain(640, 1))
-    pinned = rig.arena.pinned
-    assert pinned == 4 * MIB
-    rig.votes = [[[1]] * 6 + [[0]]] * 4                   # rank 7 refuses every further pin
-    for i in range(4):
+def test_a_startup_pin_refused_on_any_rank_releases_the_chunk_everywhere_and_lowers_the_capacity(monkeypatch):
+    rig = _Rig(monkeypatch, cap=32 * MIB, chunk=4 * MIB,
+               votes=[[[1]] * 7, [[1]] * 7, [[1]] * 6 + [[0]]])   # rank 7 refuses the third chunk
+    assert not rig.pinned_all and rig.collectives == 3            # no further pin after the refusal
+    assert rig.arena.pinned == rig.arena.cap == 8 * MIB and rig.tier.blocks * 2 * MIB == 8 * MIB
+    for i in range(5):
         rig.spill(rig.chain(640, 20 + i, base=1000 * (i + 1)))
-    assert rig.arena.pinned == pinned and rig.arena.cap == pinned and rig.tier.blocks * 2 * MIB == pinned
-    assert rig.tier.counters["grow_refused"] == 1
-    assert capsys.readouterr().out.count("pinning another") == 1   # warned once; no further growth attempts
+    assert rig.arena.pinned == rig.arena.cap == 8 * MIB and rig.collectives == 3   # the tier evicts, never grows
+    assert rig.tier.counters["evictions"] > 0 and rig.tier.record()["capacity_bytes_per_rank"] == 8 * MIB
 
 
 def test_a_local_pin_failure_is_agreed_before_anyone_keeps_the_chunk(monkeypatch):
@@ -199,9 +208,20 @@ def test_a_local_pin_failure_is_agreed_before_anyone_keeps_the_chunk(monkeypatch
         raise RuntimeError("cudaHostAlloc refused")
 
     rig = _Rig(monkeypatch, allocate=refuse)
-    rig.spill(rig.chain(640, 1))
-    assert rig.arena.chunks == [] and rig.arena.cap == 0 and not rig.tier.entries
-    assert rig.tier.counters["spill_skipped"] == 1
+    assert not rig.pinned_all and rig.collectives == 1
+    assert rig.arena.chunks == [] and rig.arena.cap == 0 and rig.tier is None   # no capacity: no tier
+
+    calls = []
+
+    def second_refused(nbytes):
+        calls.append(nbytes)
+        if len(calls) > 1:
+            raise MemoryError
+        return _zeros(nbytes)
+
+    rig = _Rig(monkeypatch, allocate=second_refused)
+    assert not rig.pinned_all and calls == [4 * MIB, 4 * MIB] and rig.collectives == 2
+    assert rig.arena.pinned == rig.arena.cap == 4 * MIB and rig.tier.blocks == 2
 
 
 def test_every_hgrow_and_hpersist_failure_reaches_the_vote(monkeypatch, tmp_path):
@@ -217,6 +237,8 @@ def test_every_hgrow_and_hpersist_failure_reaches_the_vote(monkeypatch, tmp_path
 
     state = prefix.SlotState(_target(pages=8), prefix.HostArena(32 * MIB, allocate=oom), gather=gather)
     assert state.hgrow(2) is False and votes == [[0]] and state.slab.cap == 0
+    state = prefix.SlotState(_target(pages=8), prefix.HostArena(32 * MIB, allocate=oom), gather=gather)
+    assert state.hpin() is False and votes == [[0], [0]] and state.slab.cap == 0   # one vote, then stops
     state = prefix.SlotState(_target(pages=8), prefix.HostArena(4 * MIB, allocate=_zeros), gather=gather)
     with pytest.raises(ValueError):                          # an invalid growth: voted, then raised
         state.hgrow(4)
@@ -225,28 +247,36 @@ def test_every_hgrow_and_hpersist_failure_reaches_the_vote(monkeypatch, tmp_path
     assert state.hpersist(1, [5]) is False and votes[-1] == [0]   # a malformed frame still votes
 
 
-def test_growth_is_refused_during_a_graph_capture(monkeypatch):
+def test_pinning_is_refused_during_a_graph_capture_and_serving_never_pins(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda import prefix
 
     rig = _Rig(monkeypatch)
+    layout = list(rig.arena.spans())
     monkeypatch.setattr(prefix, "_capturing", lambda: True)
-    with pytest.raises(RuntimeError, match="capture"):
-        rig.spill(rig.chain(640, 1))
+    rig.spill(rig.chain(640, 1))                              # a spill copies into pinned chunks only
+    assert rig.tier.entries and rig.arena.spans() == layout and rig.collectives == len(layout)
     with pytest.raises(RuntimeError, match="capture"):
         rig.rank.hgrow(2)
     with pytest.raises(RuntimeError, match="capture"):
         rig.arena.grow(2 * MIB)
-    assert rig.arena.chunks == []
+    state = prefix.SlotState(_target(pages=8), prefix.HostArena(8 * MIB, allocate=_zeros), gather=rig._gather)
+    with pytest.raises(RuntimeError, match="capture"):
+        state.hpin()
+    assert state.slab.chunks == [] and rig.arena.spans() == layout
 
 
 def test_spill_and_restore_bytes_equal_in_a_later_chunk(monkeypatch):
-    rig = _Rig(monkeypatch, cap=32 * MIB, chunk=4 * MIB)
-    rig.arena.grow(2 * MIB)                               # a small first chunk the run cannot fit
+    from tensorfold.families.deepseek_v4.cuda import prefix
+
+    arena = prefix.HostArena(32 * MIB, allocate=_zeros)
+    arena.grow(2 * MIB)                                   # a small first chunk the run cannot fit (an image's)
+    rig = _Rig(monkeypatch, cap=32 * MIB, chunk=4 * MIB, arena=arena)
+    assert [b for _, b in arena.spans()] == [1, 2, 4, 8, 1]   # topped up: 2 + 4 + 8 + 16 + 2 MiB
     slot = rig.chain(1500, 5)
     want = _rows(rig.target, slot.index, 0, 1500)
     rig.spill(slot)
     entry = rig.tier.entries[0]
-    assert entry["extent"]["start"] >= 1 and len(rig.arena.chunks) == 2
+    assert entry["extent"]["start"] >= 1
     dst = rig.owner.free.pop()
     assert rig.owner._grow(dst, 1600)
     rig.target.pool.cache[rig.target.pool.owned[dst.index]] = 0
@@ -266,7 +296,6 @@ def test_spills_are_classified_whole_or_partial(monkeypatch):
 
 def test_partial_spills_evict_only_cheaper_whole_entries_and_whole_spills_evict_partials_first(monkeypatch):
     rig = _Rig(monkeypatch, cap=8 * MIB, chunk=8 * MIB)
-    rig.arena.grow(8 * MIB)
     tier = rig.tier
 
     tier._value = lambda e: e["test_value"]                  # the classes' order, whatever the values
@@ -339,7 +368,8 @@ def test_round_trip_restores_every_chain_bytes_and_logits(monkeypatch, tmp_path,
     assert stat.S_IMODE(os.stat(root).st_mode) == 0o700
     assert all(stat.S_IMODE(os.stat(f).st_mode) == 0o600 for f in (root / "gen-1").iterdir())
     meta, state = _restore(monkeypatch, root)
-    assert meta is not None and len(meta["entries"]) == len(exported) == 3
+    meta_chunks = [t.numel() for _, t in state.slab.chunks]
+    assert meta is not None and len(meta["entries"]) == len(exported) == 3 and 0 < len(meta_chunks)
     assert [p.name for p in root.iterdir()] == ["gen-1"]   # kept until startup succeeds
     _persist(root, IDENTITY).retire_restored()             # a view that adopted nothing removes nothing
     assert [p.name for p in root.iterdir()] == ["gen-1"]
@@ -360,6 +390,13 @@ def test_round_trip_restores_every_chain_bytes_and_logits(monkeypatch, tmp_path,
     restored = _Rig(monkeypatch, restored=meta, arena=state.slab, target=state.target,
                     tables=(state.host_layout, state.host_extents))
     tier = restored.tier
+    layout = [t.numel() for _, t in restored.arena.chunks]       # the image's chunks, topped up at startup
+    assert layout[:len(meta_chunks)] == meta_chunks and layout == [t.numel() for _, t in rig.arena.chunks]
+    assert restored.arena.pinned == restored.arena.cap
+    spans = restored.arena.spans()
+    for first, blocks in [(e["start"], e["blocks"]) for e in tier.entries] + [
+            (x["start"], x["blocks"]) for x in {id(e["extent"]): e["extent"] for e in tier.entries}.values()]:
+        assert any(lo <= first and first + blocks <= lo + n for lo, n in spans)   # no run straddles a chunk
     assert sorted(e["hid"] for e in tier.entries) == sorted(exported)
     assert tier.next_id == rig.tier.next_id and tier.extents == rig.tier.extents
     assert bytes(tier.taken) == bytes(rig.tier.taken)
@@ -565,7 +602,7 @@ def test_hpersist_does_not_restamp_the_identity_and_legacy_placement_images_rest
     assert manifest["identity"]["placement"] == "old-layout"
 
 
-def test_metrics_export_the_on_demand_host_tier_counters(monkeypatch):
+def test_metrics_export_the_host_tier_pinned_bytes(monkeypatch):
     from tensorfold.server import metrics, stats
 
     real = stats.snapshot
@@ -573,19 +610,17 @@ def test_metrics_export_the_on_demand_host_tier_counters(monkeypatch):
     def snapshot(*args, **kwargs):
         snap = real(*args, **kwargs)
         snap["prefix_cache"] = {"entries": 0, "capacity": 0, "tokens": 0, "host": {"capacity_bytes_per_rank": 8, "used_bytes_per_rank": 4, "entries": 1,
-                                         "spills": 2, "restores": 3, "evictions": 4, "pinned_bytes_per_rank": 6,
-                                         "grows": 5, "grow_refused": 1}}
+                                         "spills": 2, "restores": 3, "evictions": 4, "pinned_bytes_per_rank": 6}}
         return snap
 
     monkeypatch.setattr(stats, "snapshot", snapshot)
     from types import SimpleNamespace
     app = SimpleNamespace()
     text = metrics.render(app)
-    for line in ("prefix_host_pinned_bytes 6", "prefix_host_grows_total 5", "prefix_host_grow_refused_total 1"):
-        assert line in text
+    assert "prefix_host_pinned_bytes 6" in text and "prefix_host_grow" not in text
 
 
-def test_arena_chunks_grown_in_inference_mode_accept_later_copies():
+def test_arena_chunks_pinned_in_inference_mode_accept_later_copies():
     import torch
     from tensorfold.families.deepseek_v4.cuda.prefix import _pin
 
