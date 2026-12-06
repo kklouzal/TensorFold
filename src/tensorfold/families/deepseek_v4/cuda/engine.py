@@ -585,6 +585,8 @@ class DS41Engine:
         # Sample after both optional model companions are resident. Tower warm-up uses the prompt reserve.
         free = torch.cuda.mem_get_info()[0]
         sizing_inputs = []
+        _st = torch.cuda.memory_stats()
+        print(f"[memdbg] rank {rank} free {free} allocated {torch.cuda.memory_allocated()} reserved {torch.cuda.memory_reserved()} inactive_split {_st.get('inactive_split_bytes.all.current')} segments {_st.get('segment.all.current')}", flush=True)
         if full_windows_auto:
             sizing_inputs = [self.context, slots, -1 if guaranteed_windows is None else guaranteed_windows]
         mine = torch.tensor([free, *sizing_inputs], dtype=torch.int64, device=device)
