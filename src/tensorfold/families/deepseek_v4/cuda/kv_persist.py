@@ -18,13 +18,13 @@ Publication: the ranks write into ``gen-N.tmp`` and fsync; when every rank succe
 identity (checkpoint, KV format, TP/ETP, page and snapshot geometry, C2 set, Engram, DSpark, format version; not
 the expert placement) and every checksum, on every rank; any mismatch or failure on any rank discards the image on
 every rank.
-A restored image is deleted only once startup has fully succeeded (``retire_restored``, after the scheduler
-started), so a startup that fails after the restore keeps the image for the next attempt. If the process dies after
-serving started but before the deletion, a later startup restores that same older image: this is safe, because every
+A restored image stays on disk until a newer generation is published (``publish`` removes the older ones), so a
+startup that fails after the restore, a process that dies while serving, and a shutdown persist killed mid-write (a
+torn ``.tmp``, never read) all leave it for the next startup. Restoring that older image is safe, because every
 entry is content-addressed by its exact token ids under an identical identity (checkpoint, KV format, layout), so
 its KV is what a fresh prefill of those tokens would produce, independent of anything served since (under any expert
 placement: only the expert reduction order differs, numerically equivalent, not bit-identical); it only lacks newer
-entries. The next graceful shutdown publishes a newer generation, which removes older ones.
+entries. Disk: while a shutdown persist writes, the directory holds the restored image and the new one.
 
 Security: ``DIR`` is created 0700 and must be owned by this effective user with no group/other permissions (else
 startup fails); files are created 0600. Token ids are written to ``meta.json`` only, never logged.
@@ -115,7 +115,6 @@ class Persist:
     def __init__(self, root, identity: dict, rank: int, world: int, max_bytes: int) -> None:
         self.root = open_root(root)
         self.rank, self.world, self.max_bytes = rank, world, max_bytes
-        self.restored = None            # the generation restore() adopted, removed by retire_restored()
         self.identity = json.loads(json.dumps(dict(identity, format=FORMAT, world=self.world)))
 
     # ---- shutdown (rank 0 drives; every rank writes its part)
@@ -219,12 +218,6 @@ class Persist:
         if size != tables["bytes"] or digest.hexdigest() != tables["sha256"]:
             raise ValueError("a persisted KV rank payload checksum mismatch")
 
-    def retire_restored(self) -> None:
-        """Rank 0, once startup fully succeeded: remove the image restore() adopted (kept until then)."""
-        gen, self.restored = self.restored, None
-        if gen is not None and self.rank == 0:
-            shutil.rmtree(self.root / f"gen-{gen}", ignore_errors=True)
-
     def discard(self) -> None:
         """Rank 0: remove every generation (restored, or rejected)."""
         for gen in _generations(self.root):
@@ -239,7 +232,7 @@ def restore(persist: Persist, state, gather):
     """Startup, every rank, before any CUDA graph capture: the newest image into ``state``'s arena and host tables.
     ``gather(values)`` is one collective -> every rank's values. Returns rank 0's host-tier metadata (None on other
     ranks, or when nothing was restored). Every rank restores, or none does; a rejected image is removed now, an
-    adopted one by ``retire_restored`` once startup succeeded."""
+    adopted one when a newer generation is published."""
     arena = state.slab
     found, failure = None, None
     if persist.rank == 0:
@@ -275,7 +268,6 @@ def restore(persist: Persist, state, gather):
         return None
     state.host_layout.update(layout)
     state.host_extents.update(extents)
-    persist.restored = gen
     if persist.rank == 0:
         print(f"[tensorfold] DeepSeek-V4.1 SM70: restored {len(meta['entries'])} persisted host prefix entries "
               f"({tables['bytes'] >> 20} MiB/rank, {arena.pinned >> 20} MiB/rank pinned)", flush=True)

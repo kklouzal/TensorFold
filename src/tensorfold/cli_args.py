@@ -333,9 +333,10 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="DeepSeek-V4.1 --tp 8 serving: on a graceful shutdown write the host prefix tier (every "
                             "retained conversation prefix, spilled from VRAM first) to DIR and restore it at the next "
                             "startup when the checkpoint, KV format, geometry and expert placement match; off by "
-                            "default. DIR is created 0700 and must be owned by this user; the image is deleted once "
-                            "a startup that restored it succeeds. Allow the shutdown time to write it (docker stop -t 160 "
-                            "with the default drain)")
+                            "default. DIR is created 0700 and must be owned by this user; a restored image stays until "
+                            "a newer one is published. Allow the shutdown time to write it: tools/launch_cuda_tp.py waits "
+                            "drain + 15 s + 30 s + 1.25 x the image bound per rank at 100 MiB/s (measured worst case) and "
+                            "logs it; docker stop -t must exceed that (305 with the default drain and a 16 GiB/rank tier)")
     speed.add_argument("--kv-persist-max-bytes", type=int, default=None, metavar="BYTES",
                        help="With --kv-persist-dir: at most BYTES per rank written (whole conversations first, most "
                             "valuable first; default: the host prefix tier's capacity)")

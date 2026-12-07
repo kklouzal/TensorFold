@@ -24,9 +24,12 @@ prompt is split only where a later request is likely to resume (``chunk_splits``
 split keeps a point: the first EARLY_POINTS message points within the first EARLY_ROWS tokens (the system prompt's end
 and a shared preamble's boundaries: agent sub-sessions share tens of thousands of tokens of system prompt, tools and
 instructions, and fork at the last shared message), the last TAIL_POINTS message points (a regenerated or
-re-rendered turn -- thinking without tools re-renders the previous header -- resumes there) and the ``prompt_rows``
-(8192) chunk caps (a forward ends there anyway: a prompt diverging inside a long message recomputes at most a cap's
-rows). A next turn that extends the prompt resumes at its exact end (``keep_end``) or, when it re-renders the
+re-rendered turn resumes there), the ``prompt_rows`` (8192) chunk caps (a forward ends there anyway: a prompt
+diverging inside a long message recomputes at most a cap's rows) and, for a thinking prompt without tools, n - 1
+(``prompts_v41.rerendered_header``: its next turn re-renders the generation header's ``<think>`` as ``</think>``, so
+it shares n - 1 ids, not the exact end; without that split it resumed at the last split below, recomputing up to a
+cap's rows of its last message: 3,927 of a 20,312-token first turn). A next turn that extends the prompt resumes at
+its exact end (``keep_end``) or, when it re-renders the
 previous reply's tokens identically, at that reply's end (``keep_reply``: the state after the reply's last fed
 token, kept when the request finishes). Chunking every message boundary instead (bitwise cached == cold by
 construction, pfx2-a cachecheck 22/22 identical) cost 1.28-1.85x the one-chunk cold prefill on multi-turn prompts,
@@ -104,15 +107,19 @@ def wanted_points(points, n: int) -> list[int]:
     return sorted({*early, *[p for p in points if p < n][-TAIL_POINTS:]})
 
 
-def chunk_splits(points, start: int, n: int, rows: int) -> list[int]:
+def chunk_splits(points, start: int, n: int, rows: int, header: int | None = None) -> list[int]:
     """Where a prompt computed from ``start`` splits its chunks in (start, n): its ``wanted_points`` past ``start``,
+    then ``header`` (n - 1 when the next turn re-renders the prompt's last id, ``prompts_v41.rerendered_header``),
     each at least MIN_CHUNK rows past the previous split, and every ``rows`` rows past the previous split (the chunk
     cap). ``PrefixOwner._stops`` keeps a point at every split: a cap split bounds what a prompt diverging inside a
     long message recomputes, at no extra forward. The caps continue from the previous split, so the splits past a
     kept split are the same whether a prompt starts cold or resumes there."""
     out: list[int] = []
     prev = start
-    for p in (*(p for p in wanted_points(points, n) if start < p), n):
+    wanted = wanted_points(points, n)
+    if header is not None and (not wanted or header > wanted[-1]):
+        wanted.append(header)
+    for p in (*(p for p in wanted if start < p), n):
         while p - prev > rows:
             prev += rows
             out.append(prev)
@@ -312,7 +319,7 @@ class PrefixOwner(_gemma.PrefixOwner):
     ``e.prefix_value_halflife``, ``e.prefix_pin``, ``e.host_per_rank``, ``e.host_slab``, ``e.kv_restored``,
     ``e.layout`` and ``e.announce``."""
 
-    def _init_prefix(self, engine, points) -> None:
+    def _init_prefix(self, engine, points, rerendered=None) -> None:
         # The Gemma owner's fields (its _init_prefix reads Gemma's pool and drafter for the snapshot size).
         self.slots = [Slot(self, i) for i in range(engine.streams + engine.keep_slots)]
         self.free = list(reversed(self.slots))          # prefixes pops from the end
@@ -323,6 +330,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.depth = 0                                   # no drafter rows past the prompt
         self.prefix_counters = dict.fromkeys(prefixes.COUNTERS, 0)
         self.points = points
+        self.rerendered = rerendered                     # prompts_v41.rerendered_header, or None
         self.held = 0                                    # ledger bytes: attached slot pages + snapshot pages
         self.snap_bytes = engine.snap_bytes
         self.snap_ids: set[int] = set()
@@ -376,8 +384,11 @@ class PrefixOwner(_gemma.PrefixOwner):
             values = np.frombuffer(array("q", s.prompt), dtype=np.int64)
         s.prompt_hash = PromptHash(s.prompt, values)
         s.message_points = self.points(values) if self.points is not None else []
+        s.header_point = self.rerendered(values) if self.rerendered is not None else None
 
-    def place(self, s, capacity: int, reuse: bool) -> None:
+    def place(self, s, capacity: int, reuse: bool, publish: bool = True) -> None:
+        """Gemma's placement; ``publish`` False (a gated continuation of one request) still resumes a kept point
+        when ``reuse``, but keeps none of its own (no split points, prompt end or reply end)."""
         hashed = getattr(s, "prompt_hash", None)
         if reuse and hashed is not None:
             self.prefix_index.offer(hashed, s.prompt)
@@ -385,11 +396,14 @@ class PrefixOwner(_gemma.PrefixOwner):
         s.prompt_hash = None             # placed: the index holds it while it serves; a held retry kept it
         if not reuse:
             s.bounds = self._splits(s)
+        elif not publish:
+            s.stops, s.keep_end = [], False
 
     def _splits(self, s) -> list[int]:
         if getattr(s, "message_points", None) is None:
             s.message_points = self.points(s.prompt) if self.points is not None else []
-        return chunk_splits(s.message_points, s.cached, len(s.prompt), self.e.prompt_rows)
+            s.header_point = self.rerendered(s.prompt) if self.rerendered is not None else None
+        return chunk_splits(s.message_points, s.cached, len(s.prompt), self.e.prompt_rows, s.header_point)
 
     def _stops(self, s) -> list[int]:
         """Every split of this request's chunks (``s.bounds``: its wanted message points and the ``prompt_rows``
