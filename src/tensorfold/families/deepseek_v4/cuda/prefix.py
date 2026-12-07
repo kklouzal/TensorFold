@@ -46,6 +46,11 @@ a point two or more forks copied from, a shared preamble, is a canonical home: n
 its tokens; docs/deepseek-v41-prefix-cache.md). ``prefix_reach`` lets the host tier compare against where a VRAM point
 actually resumes (an exact end a prompt does not continue reaches only the point below it).
 
+Token ids: every kept point, host-tier point and row extent holds its ids compact (``prefix_index.compact``,
+``array('i')``), cut from the request's compact prompt (``PromptHash.ids``, built on the submitting thread), never a
+list: rank 0 holds hundreds of millions of them (a production host tier: ~1,100 points and ~330 extents of up to 1M
+tokens), which as lists made every full garbage collection walk ~200M pointers (1.5-2.2 s stalls of every stream).
+
 Ranks: rank 0's owner decides and announces the Gemma ``ops`` codes; every rank runs ``SlotState`` on its own
 tensors in announcement order (identical shapes and page ids, so snapshot ids and slab offsets are rank-replicated).
 Snapshots live in pool pages, so the KV ledger (pages) bounds them with the slots' caches.
@@ -63,7 +68,7 @@ from tensorfold.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_H
                                                  OP_SNAP)
 from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex, PromptHash
+from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex, PromptHash, compact
 
 from .kernels.kv_pack import I_ROW
 from .target import BLOCK
@@ -392,12 +397,18 @@ class PrefixOwner(_gemma.PrefixOwner):
         hashed = getattr(s, "prompt_hash", None)
         if reuse and hashed is not None:
             self.prefix_index.offer(hashed, s.prompt)
+        if reuse and publish:            # the ids its kept points are cut from (``_point_ids``)
+            s.prompt_ids = (hashed.ids if hashed is not None and hashed.tokens is s.prompt and hashed.ids is not None
+                            else compact(s.prompt))         # an image prompt: re-keyed at admission
         super().place(s, capacity, reuse)
         s.prompt_hash = None             # placed: the index holds it while it serves; a held retry kept it
         if not reuse:
             s.bounds = self._splits(s)
         elif not publish:
             s.stops, s.keep_end = [], False
+
+    def _point_ids(self, s, n: int):
+        return s.prompt_ids[:n]
 
     def _splits(self, s) -> list[int]:
         if getattr(s, "message_points", None) is None:
@@ -461,7 +472,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         repeat computes nothing) and the token past it (``next``: a prompt continuing it resumes at n). When n - 1
         is a kept split, that point serves both (one row computed)."""
         n = len(s.prompt)
-        ids = list(s.prompt[:n - 1])
+        ids = s.prompt_ids[:n - 1]
         if n < 2 or any(k[1] is s.st and k[0] == ids and state_at(k[2]) == n - 1 for k in self.kept):
             return
         sid = self._snapshot(s.st, n)
@@ -483,11 +494,11 @@ class PrefixOwner(_gemma.PrefixOwner):
         points (``_best`` compares tokens). Nothing is kept for a failed, replaying or one-token reply, or when the
         fed count is not one of those two (rows past the reply: tokens the host never chose)."""
         st, fed = s.st, getattr(s, "fed", None)
-        full = [*s.prompt, *getattr(s, "out", ())]
-        n = len(full)
+        n = len(s.prompt) + len(getattr(s, "out", ()))
         if (not s.keep_end or st is None or getattr(s, "error", None) is not None or getattr(s, "owed", None)
                 or n - 1 <= len(s.prompt) or fed not in (n - 1, n)):
             return
+        full = s.prompt_ids + compact(s.out)
         ids = full[:n - 1]
         if any(k[1] is st and k[0] == ids for k in self.kept):
             return
@@ -623,12 +634,12 @@ class HostTier(_gemma_host.HostTier):
         meta = {"next_id": self.next_id,
                 "extents": [{"xid": x["xid"], "parent": None if x["parent"] is None else x["parent"]["xid"],
                              "first": x["first"], "end": x["end"], "start": x["start"], "blocks": x["blocks"],
-                             "depth": x["depth"], "ids": list(x["ids"])}
+                             "depth": x["depth"], "ids": x["ids"]}
                             for x in sorted(extents.values(), key=lambda x: x["depth"])],
                 "entries": [{"hid": e["hid"], "rows": e["rows"], "start": e["start"], "blocks": e["blocks"],
                              "extent": None if e["extent"] is None else e["extent"]["xid"],
                              "value": self._value(e), "principal": e["principal"], "whole": not self._partial(e),
-                             "points": [[list(ids), {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
+                             "points": [[ids, {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
                                                      "prompt_end": end_of(m)}] for ids, m in e["points"]]}
                             for e in chosen]}
         spans = sorted([(e["start"], e["blocks"]) for e in chosen]
@@ -651,7 +662,7 @@ class HostTier(_gemma_host.HostTier):
             parent = None if x["parent"] is None else extents[x["parent"]]
             extents[x["xid"]] = {"xid": x["xid"], "parent": parent, "first": x["first"], "end": x["end"],
                                  "start": x["start"], "blocks": x["blocks"], "depth": x["depth"], "refs": 0,
-                                 "alive": True, "ids": list(x["ids"])}
+                                 "alive": True, "ids": compact(x["ids"])}
             if parent is not None:
                 parent["refs"] += 1
         for e in meta["entries"]:
@@ -666,7 +677,7 @@ class HostTier(_gemma_host.HostTier):
                         size *= n
                     end = {"token": end["token"], "pos": end["pos"],
                            "head": self.arena[offset:offset + size].view(dtype).view(shape)}
-                points.append((list(ids), {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
+                points.append((compact(ids), {"pos": m["pos"], "snap": m["snap"], "exact": m["exact"],
                                            "prompt_end": end}))
             extent = None if e["extent"] is None else extents[e["extent"]]
             if extent is not None:

@@ -6,9 +6,11 @@ import json
 import os
 import shutil
 import stat
+from array import array
 
 import pytest
 
+from tensorfold.families.qwen4_exp.cuda.prefix_index import compact
 from tests.test_deepseek_v41_prefix import _Engine, _fill, _rows, _target
 
 torch = pytest.importorskip("torch")
@@ -81,7 +83,7 @@ class _Rig:
                                                          dtype=torch.uint8, generator=torch.Generator().manual_seed(seed))
             seed += 1
         _fill(self.target, slot.index, seed)
-        ids = [base + i for i in range(rows + 1)]
+        ids = compact([base + i for i in range(rows + 1)])     # the owner's kept ids (``PrefixOwner._point_ids``)
         half = o._snapshot(slot, rows // 2)
         o.kept.append((ids[:rows // 2], slot, {"sid": half, "pos": rows // 2}, None))
         sid = o._snapshot(slot, rows)
@@ -357,7 +359,7 @@ def _as_format_1(where):
     from tensorfold.families.deepseek_v4.cuda import kv_persist
 
     def dump(name, value):
-        data = json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+        data = json.dumps(value, separators=(",", ":"), allow_nan=False, default=list).encode()   # ids inline
         (where / name).write_bytes(data)
         return hashlib.sha256(data).hexdigest()
 
@@ -465,7 +467,7 @@ def test_restored_points_are_keyed_at_startup_not_by_the_first_lookup(monkeypatc
     found = tier.best(prompt, None, index)
     index.admitted()
     ids = found[0]["points"][found[1]][0]
-    assert ids and prompt[:len(ids)] == ids
+    assert ids and prompt[:len(ids)] == list(ids)
     assert chains == [len(prompt) // prefix_index.BLOCK]       # the prompt's own chain only
 
 
@@ -542,7 +544,9 @@ def test_a_format_1_image_restores_the_same_table_and_bytes(monkeypatch, tmp_pat
     _as_format_1(root / "gen-1")
     assert not (root / "gen-1" / "ids.bin").exists()
     meta, legacy = _restore(monkeypatch, root)
-    assert meta == want and legacy.host_layout == state.host_layout and legacy.host_extents == state.host_extents
+    as_lists = lambda table: json.loads(json.dumps(table, default=list))     # format 1: ids inline (lists)
+    assert as_lists(meta) == as_lists(want)
+    assert legacy.host_layout == state.host_layout and legacy.host_extents == state.host_extents
     assert [t.numel() for _, t in legacy.slab.chunks] == [t.numel() for _, t in state.slab.chunks]
     assert all(torch.equal(a, b) for (_, a), (_, b) in zip(legacy.slab.chunks, state.slab.chunks))
 
@@ -734,9 +738,10 @@ def test_token_ids_are_packed_once_per_entry_and_must_fit_int32():
     assert ids[:8] == bytes([5, 0, 0, 0, 6, 0, 0, 0])                  # little-endian int32
     assert packed["entries"][0]["points"][0][0] == [packed["entries"][0]["points"][1][0][0], 10]
     back = kv_persist._unpack(json.loads(json.dumps(packed)), ids)
-    assert back == meta
     points = [ids for ids, _m in back["entries"][0]["points"]]
-    assert len({id(p) for p in points}) == len(points)                # distinct lists (the prefix index keys by id)
+    assert all(type(p) is array and p.typecode == "i" for p in [back["extents"][0]["ids"], *points])   # compact
+    assert json.loads(json.dumps(back, default=list)) == meta
+    assert len({id(p) for p in points}) == len(points)                # distinct sequences (the prefix index keys by id)
     for bad in ((1 << 31), -(1 << 31) - 1):
         with pytest.raises(ValueError, match="int32"):
             kv_persist._pack(dict(meta, extents=[{"xid": 1, "ids": [bad]}]))

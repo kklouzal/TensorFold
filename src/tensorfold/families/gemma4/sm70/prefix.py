@@ -258,10 +258,15 @@ class PrefixOwner:
         s.stops.pop(0)
         sid = self._snapshot(s.st, start)
         if sid is not None:
-            ids = s.prompt[:start]
+            ids = self._point_ids(s, start)
             self.prefix_index.share(ids, s.prompt)
             prefixes.remember(self, ids, s.st, {"sid": sid, "pos": start, "mtp_len": start}, None)
             self._sweep()
+
+    def _point_ids(self, s, n: int):
+        """The token ids of a point kept at ``n`` of ``s``'s prompt (never mutated: kept, spilled and keyed by
+        identity)."""
+        return s.prompt[:n]
 
     def keep_end(self, s, logits) -> None:
         """After the prompt's last chunk: keep its exact end (state and last-row logits) for exact repeats, as the
