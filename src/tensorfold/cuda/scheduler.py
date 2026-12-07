@@ -1104,15 +1104,35 @@ class Scheduler:
         self._retiring = pending
         if ready or finish_empty:
             self.decoder.finish(ready)
+        # A decoder's retention of finished streams' state that no reply waits for (``retain_finished``, e.g. a
+        # reply's prefix kept for the session's next turn) runs after the replies: this worker admits nothing before
+        # it returns, so the next request still sees it. Profile-managed states retire before their replies.
+        retain = getattr(self.decoder, "retain_finished", None) if ready else None
+        if retain is not None and self.serving_profiles is not None:
+            retain(ready)
+            retain = None
         if self.serving_profiles is not None:
             for stream in ready:
                 if stream.error is not None and not getattr(stream, "_media_outcome_retired", False):
                     self.serving_profiles.error_outcome(stream.error, state_retired=True,
                         states=() if stream.st is None else (stream.st,))
                 stream.st = stream.snap = stream.copies = stream.vision = None
-        for stream in ready:
-            self._reply(stream, *(("error", stream.error) if stream.error is not None else ("done", stream.stats())),
-                        retired=self.serving_profiles is not None and stream.error is not None)
+        primary = None
+        try:
+            for stream in ready:
+                self._reply(stream, *(("error", stream.error) if stream.error is not None else ("done", stream.stats())),
+                            retired=self.serving_profiles is not None and stream.error is not None)
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            if retain is not None:
+                try:
+                    retain(ready)
+                except BaseException as cleanup:
+                    if primary is None:
+                        raise
+                    raise_failures(primary, (cleanup,))
 
     def _retire_no_room_frames(self, error):
         if self.serving_profiles is not None:
@@ -1166,6 +1186,9 @@ class Scheduler:
         # later (attach/restore/rows), and collecting the batch skips a stream no longer live, so nothing is lost or
         # overwritten out of order.
         self.decoder.finish([stream])
+        retain = getattr(self.decoder, "retain_finished", None)
+        if retain is not None:
+            retain([stream])
         self.waiting.put((stream.continued(), box))
         self.boxes.pop(id(stream))
         self.yields += 1

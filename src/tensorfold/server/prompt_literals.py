@@ -224,6 +224,21 @@ class PromptLiterals:
         actual = native_tokenizer(tokenizer)
         if actual is None:
             raise PromptEncodingError("reserved prompt tokens require an origin-aware native tokenizer")
+        encoder = self._encoder(actual, ids_credit)
+        # Equal visible strings can have different control-token provenance.
+        return encoder.encode_origin(text.origin, segments=segments, **options)
+
+    def warm(self, tokenizer):
+        """Build the serving tokenizer's codec now (~1.75 s for DeepSeek-V4.1) instead of on its first request."""
+        actual = native_tokenizer(tokenizer) if self.spellings else None
+        if actual is None:
+            return
+        try:
+            self._encoder(actual, None)
+        except PromptEncodingError:
+            pass  # not cached: every request that needs this codec still raises the same refusal (as before warming)
+
+    def _encoder(self, actual, ids_credit):
         with self._lock:
             encoder = next((e for owner, e in self._encoders if owner is actual), None)
             if encoder is None:
@@ -231,8 +246,7 @@ class PromptLiterals:
                 self._encoders.append((actual, encoder))
                 if len(self._encoders) > 2:
                     self._encoders.pop(0)
-        # Equal visible strings can have different control-token provenance.
-        return encoder.encode_origin(text.origin, segments=segments, **options)
+        return encoder
 
 
 def _without_prepend(value):

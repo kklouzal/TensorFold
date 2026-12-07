@@ -5,6 +5,7 @@ import json
 import math
 import re
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,7 @@ pytest.importorskip("jinja2")
 
 from tensorfold.cuda import server
 from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.engine.exact_sampling import Sampling, seed_for
+from tensorfold.engine.exact_sampling import Sampling
 from tests.test_cuda_admission import http_server
 from tests.text_tokenizer_fixture import TextTokenizer as BaseTextTokenizer
 
@@ -95,8 +96,9 @@ def events(text):
     return out
 
 
-def sampling_before(defaults, body, prompt):
-    """``App.sampling_for`` as it was before requests' sampling fields were checked: the reference for valid ones."""
+def sampling_before(defaults, body):
+    """``App.sampling_for`` as it was before requests' sampling fields were checked: the reference for valid ones.
+    An unseeded request draws a fresh seed, so its reference seed is None (``matches``)."""
 
     temp = float(body["temperature"] if body.get("temperature") is not None else defaults["temperature"])
     if temp <= 0:
@@ -104,7 +106,14 @@ def sampling_before(defaults, body, prompt):
     seed = body.get("seed")
     top_k = body["top_k"] if body.get("top_k") is not None else defaults["top_k"]
     top_p = body["top_p"] if body.get("top_p") is not None else defaults["top_p"]
-    return Sampling(int(seed) if seed is not None else seed_for(prompt), temp, int(top_k), float(top_p))
+    return Sampling(int(seed) if seed is not None else None, temp, int(top_k), float(top_p))
+
+
+def matches(actual, expected):
+    """The reference sampling; an unseeded one with any fresh 63-bit seed."""
+    if actual is None or expected is None or expected.seed is not None:
+        return actual == expected
+    return type(actual.seed) is int and 0 <= actual.seed < 2 ** 63 and replace(actual, seed=None) == expected
 
 
 MALFORMED = {
@@ -304,12 +313,15 @@ def test_valid_requests_reach_the_engine_with_the_same_sampling(tmp_path, fields
     app.sampling = dict(defaults)
     body = {"messages": HI, **fields}
     prompt = app.prepare(body, True).prompt
-    expected = sampling_before(defaults, body, prompt)
+    expected = sampling_before(defaults, body)
     with http_server(app) as port:
         for stream in (False, True):
             status, _, _ = request(port, {**body, "stream": stream})
             assert status == 200
-    assert [call["sampling"] for call in app.engine.calls] == [expected, expected]
+    first, second = [call["sampling"] for call in app.engine.calls]
+    assert matches(first, expected) and matches(second, expected)
+    if expected is not None and expected.seed is None:
+        assert first.seed != second.seed                # unseeded requests sample independently
     assert all(call["prompt"] == prompt for call in app.engine.calls)
 
 
@@ -320,9 +332,10 @@ def test_prepare_resolves_the_same_sampling(tmp_path, fields, defaults):
     app.sampling = dict(defaults)
     body = {"messages": HI, **fields}
     prepared = app.prepare(body, True)
-    expected = sampling_before(defaults, body, prepared.prompt)
-    assert prepared.sampling == expected
-    assert app.sampling_for(body, prepared.prompt) == expected
+    expected = sampling_before(defaults, body)
+    assert matches(prepared.sampling, expected)
+    assert matches(app.sampling_for(body), expected)
+    assert app.prepare_for_count(body, True).sampling is None     # a count samples nothing
 
 
 @pytest.mark.parametrize("top_p", [0, 0.0, "0"])
@@ -334,7 +347,7 @@ def test_top_p_zero_keeps_only_the_likeliest_token(tmp_path, top_p):
     with http_server(app) as port:
         assert request(port, body)[0] == 200
     assert app.engine.calls[-1]["sampling"] is None
-    assert app.sampling_for({**body, "top_p": 1e-9}, [1]) == Sampling(3, 0.7, DEFAULTS["top_k"], 1e-9)
+    assert app.sampling_for({**body, "top_p": 1e-9}) == Sampling(3, 0.7, DEFAULTS["top_k"], 1e-9)
 
 
 def test_run_uses_the_prepared_sampling(tmp_path):

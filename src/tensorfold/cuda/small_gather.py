@@ -89,14 +89,27 @@ def mailbox_bytes(world: int, capacity: int) -> int:
     return 4 * world * capacity
 
 
+_FLAGS = ["-O3"]
+
+
+def _staged() -> tuple[str, list[str]]:
+    """(module name, staged sources): name digests the flags and source bytes; sources are stable cache paths."""
+    from tensorfold.cuda.sm70.source_cache import stage_sources, update_source_digest
+
+    source = Path(__file__).with_name("small_gather.cu")
+    identity = hashlib.sha256(repr(_FLAGS).encode())
+    update_source_digest(identity, [source])
+    return "tf_small_gather_" + identity.hexdigest()[:20], stage_sources([source])
+
+
 @lru_cache(maxsize=1)
 def extension():
     from tensorfold.cuda import build
 
-    source = Path(__file__).with_name("small_gather.cu")
-    digest = hashlib.sha256(source.read_bytes()).hexdigest()[:20]
-    module = build.load("tf_small_gather_" + digest, [str(source)], need=(7, 0), extra_cuda_cflags=["-O3"],
-                        extra_cflags=["-O3"])
+    # Build from a content-addressed copy: the installed .cu's mtime is the image build time, so building it in
+    # place made ninja recompile an unchanged module (~104 s) on the startup critical path of every new image.
+    name, sources = _staged()
+    module = build.load(name, sources, need=(7, 0), extra_cuda_cflags=_FLAGS, extra_cflags=_FLAGS)
     if module.SmallGather.max_capacity != MAX_CAPACITY or module.SmallGather.max_bulk != MAX_BULK:
         raise RuntimeError("small all-gather native capacity ceiling differs from its Python contract")
     return module

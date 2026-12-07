@@ -117,6 +117,15 @@ def test_exported_fixed_padding_and_truncation_cannot_change_counting_or_generat
     assert counted["count"] == 4 and counted["tokens"] == [4, 4, 4, 1]
     assert app.prepare(short, True).prompt == counted["tokens"]
     assert app.tokenize({"prompt": "w w w"})["tokens"] == [4, 4, 4]
+    # ids that are not exact ints (a bool, a numpy integer) are sent as JSON ints
+    np = pytest.importorskip("numpy")
+    encode = app.tok.encode
+    app.tok.encode = lambda *args, **kwargs: type("Encoded", (), {"ids": [np.int64(4), True]})()
+    try:
+        tokens = app.tokenize({"prompt": "w"})["tokens"]
+    finally:
+        app.tok.encode = encode
+    assert tokens == [4, 1] and [type(t) for t in tokens] == [int, int] and json.dumps(tokens) == "[4, 1]"
     long = request(20, max_tokens=2, return_tokens=True)
     counted = bridge.count_request(app, long, RequestError)
     assert counted["count"] == 21 and counted["tokens"] == [4] * 20 + [1]
@@ -702,15 +711,14 @@ def test_real_harness_token_route_keeps_authentication_rotation_and_reply_counts
     assert not worker.is_alive()
 
 
-def test_a_count_checks_sampling_without_keying_a_seed_to_the_prompt(bridge, app, monkeypatch):
-    """Counting samples nothing: the native checks run, but no seed is hashed over the whole history."""
+def test_a_count_checks_sampling_without_drawing_a_seed(bridge, app, monkeypatch):
+    """Counting samples nothing: the native checks run, but no seed is drawn."""
     from tensorfold.engine import exact_sampling
 
-    hashed = []
-    real = exact_sampling.seed_for
-    monkeypatch.setattr(exact_sampling, "seed_for", lambda tokens, salt=None: hashed.append(len(tokens)) or real(tokens))
+    drawn = []
+    monkeypatch.setattr(exact_sampling, "fresh_seed", lambda: drawn.append(1) or 1)
     assert bridge.count_request(app, request(20, temperature=0.7), RequestError)["count"] == 21
-    assert hashed == [0]
+    assert drawn == []
     with pytest.raises(RequestError, match="top_p"):
         bridge.count_request(app, request(temperature=0.7, top_p=1.5), RequestError)
 

@@ -39,9 +39,11 @@ SOURCE_REVISION_ENV = "TENSORFOLD_SOURCE_REVISION"      # the container build's 
 ROUTES = ("/stats", "/v1/stats")
 
 
-def snapshot(app: Any, *, server: Any = None,
-             reading: metrics.Metrics | metrics.StatsReading | None = None) -> dict[str, Any]:
-    """The /stats body. ``reading`` is a scrape's copy of the counters (``metrics.counters_now``), else one is taken."""
+def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics.StatsReading | None = None,
+             scrape: bool = False) -> dict[str, Any]:
+    """The /stats body. ``reading`` is a scrape's copy of the counters (``metrics.counters_now``), else one is taken.
+    ``scrape``: only the sections /metrics renders (``metrics.render``): no ``capacity_plan`` copy (null), and no
+    runtime, DSpark, expert-balance or host-payload sections."""
 
     if reading is None:
         reading = metrics.counters_now(app, stats_only=True)
@@ -56,8 +58,8 @@ def snapshot(app: Any, *, server: Any = None,
         if credit is not None:
             credit(fixed)
     engine = getattr(app, "engine", None)
-    plan = getattr(engine, "capacity_plan", None)
-    if credit is not None:
+    plan = None if scrape else getattr(engine, "capacity_plan", None)
+    if credit is not None and not scrape:
         credit(plan)  # Immutable published model plan, before its first copy.
     sched = getattr(engine, "scheduler", None) if engine is not None else None     # a CUDA concurrent engine's
     decoder = getattr(sched, "decoder", None) if sched is not None else None
@@ -111,6 +113,8 @@ def snapshot(app: Any, *, server: Any = None,
                    "preemptions": metrics.preemptions(app),
                    "memory_waits": memory.get("memory_waits"), "memory_stops": memory.get("memory_stops")},
     }
+    if scrape:
+        return result
     adaptive = runtime.snapshot(app)
     if adaptive is not None:
         result["runtime"] = adaptive

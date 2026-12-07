@@ -27,7 +27,7 @@ def body():
 
 
 def app_for(directory):
-    engine = SimpleNamespace(scheduler=None)
+    engine = SimpleNamespace(scheduler=None, generate=lambda *args, **kwargs: {})  # App probes its signature
     app = App(engine, directory, 'controlled', max_pending_requests=1)
     observed = []
     class Tokenizer(TextTokenizer):

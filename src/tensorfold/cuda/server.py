@@ -7,6 +7,7 @@ import functools
 import inspect
 import json
 import math
+import operator
 import sys
 import threading
 import time
@@ -71,6 +72,7 @@ class PreparedRequest:
     calls: Any = None       # strict tools' call grammar and reader (server.strict_tools.Plan), or None
     thought_open: bool = False   # the Gemma prompt ends inside the thought channel it opened: the reply begins in it
     penalties: Any = None   # active presence/frequency/repetition penalties (engine.penalties.Penalties), or None
+    conversation: bytes | None = None  # the template's reasoning-recall digest of the rendered text messages, or None
 
     profile_binding: Any = None
     _profile_finalizer: Any = None
@@ -80,7 +82,7 @@ class PreparedRequest:
     _metadata_failed: Any = None
     _metadata_retire: Any = None
     _metadata_retired: bool = False
-    count_only: bool = False  # Validation/count preparation never authorizes model execution.
+    count_only: bool = False  # Validation/count preparation never authorizes model execution (sampling is None).
     canonical: Any = None  # Immutable frontend render authority; never the caller-owned body.
     _canonical_retired: bool = False
     _canonical_mode: str = "frontend"
@@ -651,6 +653,17 @@ class App:
             from tensorfold.cuda.profile_app import AppProfiles
 
             self._profiles = AppProfiles(self, profiles)
+        self._warm()
+
+    def _warm(self):
+        """Startup work the first request would otherwise pay: the reserved-token codec (~1.75 s for DeepSeek-V4.1,
+        mostly GIL-held) and the capabilities probe ``/tokenize`` reports."""
+        from tensorfold.server.prompt_literals import PromptLiterals
+
+        literals = getattr(self.template, "literals", None)
+        if isinstance(literals, PromptLiterals):
+            literals.warm(self.tok)
+        self._tokenizer_capabilities  # noqa: B018 (cached_property)
 
     def _fatal_http_payload(self, primary):
         """Irrecoverable native encoder allocation failure retires the cohort."""
@@ -1036,12 +1049,17 @@ class App:
         compiled = (spec, self._grammars().compile(spec)) if spec is not None and for_generation else None
         thought_open = False
         canonical = None
+        conversation = None
         capture = (for_generation and getattr(self.engine, "supports_canonical_prefix_archive", False) is True
                    and callable(getattr(self.engine, "cache_publication_intent", None)))
         if chat:
             if not isinstance(body.get("messages"), list):
                 raise RequestError("messages must be a list")
             from tensorfold.server.prompts import has_images, prepare_images
+
+            def remembered(digest: bytes) -> None:
+                nonlocal conversation
+                conversation = digest
 
             def render(messages: list[dict[str, Any]], **images: bool) -> str:   # text renders as it always has
                 nonlocal thought_open, canonical
@@ -1062,6 +1080,9 @@ class App:
                                                 **({"render_credit": credit.render} if credit is not None else {}),
                                                 **({"max_render_bytes": ceiling} if ceiling is not None else {}),
                                                 **({"add_generation_prompt": False} if not add_generation_prompt else {}),
+                                                # the body's own messages (images render rewritten ones): their
+                                                # digest is the one ``remember_reply`` keys the reply by
+                                                **({"conversation": remembered} if remember and not images else {}),
                                                 **images)
                 except TemplateError as exc:     # the checkpoint's template refuses the request (``raise_exception``)
                     raise RequestError(f"the chat template rejected the request: {exc}") from exc
@@ -1072,6 +1093,7 @@ class App:
                     thought_open = prompt_opens_thought(trusted_prompt_text(text))
                 return text
 
+            remember = for_generation and getattr(self.template, "remember_reply", None) is not None
             if has_images(body["messages"]):
                 retire = (self.vision.requests.close_if_unclaimed
                           if getattr(self.vision, "is_media_runtime", False) else None)
@@ -1083,7 +1105,8 @@ class App:
                                           max_visual_tokens=getattr(self, "vision_image_tokens", None))
                 try:
                     return PreparedRequest(rendered.tokens, max_tokens, tools, thinking,
-                                           self.sampling_for(body, rendered.tokens), ignore_eos=ignore_eos, stop=stop,
+                                           self.sampling_for(body, for_generation=for_generation),
+                                           ignore_eos=ignore_eos, stop=stop,
                                            vision=rendered.vision, grammar=compiled, think_budget=budget, calls=calls,
                                            thought_open=thought_open, penalties=penalties, _media_release=retire,
                                            _metadata_failed=getattr(self.engine, "cache_metadata_failed", None),
@@ -1134,9 +1157,10 @@ class App:
             from tensorfold.server.gemma_values import prompt_ids_open_thought
             thought_open = prompt_ids_open_thought(self.tok, prompt)
         # sampling is resolved here, so a malformed control is refused before a stream opens
-        return PreparedRequest(prompt, max_tokens, tools, thinking, self.sampling_for(body, prompt),
+        return PreparedRequest(prompt, max_tokens, tools, thinking, self.sampling_for(body, for_generation=for_generation),
                                ignore_eos=ignore_eos, stop=stop, grammar=compiled, think_budget=budget, calls=calls,
-                               thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical)
+                               thought_open=thought_open, penalties=penalties, count_only=not for_generation, canonical=canonical,
+                               conversation=conversation)
 
     def _strict_calls(self, body: dict[str, Any], tools: list[dict[str, Any]], spec: Any,
                       policy: ToolCallPolicy, *, for_generation: bool = True) -> "strict_tools.Plan | None":
@@ -1285,7 +1309,10 @@ class App:
         context = limit if limit is not None else self.native_context_window
         reply: dict[str, Any] = {"count": count, "max_model_len": context}
         if tokens:
-            reply["tokens"] = [int(t) for t in ids]
+            # JSON needs exact ints: a list of them (the tokenizer's and the prompt encoders') is sent as it is,
+            # anything else is converted (an identity count of element types costs a third of the copy)
+            exact = type(ids) is list and operator.countOf(map(type, ids), int) == count
+            reply["tokens"] = ids if exact else [int(t) for t in ids]
         if strings:
             unused = getattr(self.tok, "unused_token_ids", ())
             reply["token_strs"] = ["" if t in unused else self.tok.id_to_token(t) for t in ids]
@@ -1396,10 +1423,12 @@ class App:
             prepare_primary = primary
             rollback(prepared, primary, retire_prepared)
 
-    def sampling_for(self, body: dict[str, Any], prompt: list[int]):
-        """Keyed sampling (the seed, else one drawn from the prompt), or None for greedy; RequestError if malformed."""
+    def sampling_for(self, body: dict[str, Any], *, for_generation: bool = True):
+        """Keyed sampling, or None for greedy; RequestError if malformed. The request's ``seed`` keys its draws;
+        without one each request draws a fresh random seed, so retries are independent (OpenAI's semantics).
+        Count-only preparation (``for_generation`` False) checks the same fields but samples nothing: None, no seed."""
 
-        from tensorfold.engine.exact_sampling import Sampling, seed_for
+        from tensorfold.engine.exact_sampling import Sampling, fresh_seed
 
         fields = parse_numbers({k: body[k] for k in _SAMPLING_FIELDS if body.get(k) is not None})
         temp = float(fields.get("temperature", self.sampling["temperature"]))
@@ -1411,7 +1440,9 @@ class App:
         seed = fields.get("seed")
         top_k = fields.get("top_k", self.sampling["top_k"])
         min_p = fields.get("min_p", self.sampling.get("min_p", 0.0))
-        return Sampling(int(seed) if seed is not None else seed_for(prompt), temp, int(top_k), float(top_p),
+        if not for_generation:
+            return None
+        return Sampling(int(seed) if seed is not None else fresh_seed(), temp, int(top_k), float(top_p),
                         float(min_p))
 
     def penalties_for(self, body: dict[str, Any]):
@@ -2225,7 +2256,7 @@ class App:
                                  raw_text, stopped["stop"], ends, stats)
             remember = getattr(self.template, "remember_reply", None)
             if chat and reasoning and remember is not None:
-                remember(body.get("messages"), content, calls, reasoning)
+                remember(body.get("messages"), content, calls, reasoning, conversation=prepared.conversation)
             print_done(request_id, len(prompt), (cached or [0])[0], thinking, out, finish, stats, request)
             if body.get("return_token_ids"):              # the reply's ids in the "tensorfold" block, for exactness checks
                 stats = {**(stats or {}), "token_ids": [int(t) for t in out]}

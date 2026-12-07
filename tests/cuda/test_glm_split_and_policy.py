@@ -186,7 +186,7 @@ def test_policies_and_the_request_header():
     assert conf.fixed and conf.most == 5 and conf.confidence == 0.3
     run = decode_policy(encode_policy("a:0.6:0.85"))
     assert not run.fixed and (run.low, run.high) == (0.6, 0.85)
-    # floats cross the ranks bit for bit, and seeds keep all 64 bits (a prompt-derived seed uses 63)
+    # floats cross the ranks bit for bit, and seeds keep all 64 bits (a fresh seed for an unseeded request uses 63)
     for x in (0.0, 1.0, 0.95, 0.1234567, 1e-7, 2.5):
         lo, hi = _f64_ints(x)
         assert -2**31 <= lo < 2**31 and -2**31 <= hi < 2**31 and _ints_f64(lo, hi) == x

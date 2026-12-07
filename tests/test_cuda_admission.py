@@ -339,11 +339,11 @@ def test_unset_sampling_falls_back_as_documented(model_dir):
     from tensorfold.engine.exact_sampling import Sampling
 
     bare = server.App(Engine(), model_dir, "test")
-    assert bare.sampling_for({}, [1, 2]) is None                                     # temperature 0: greedy
+    assert bare.sampling_for({}) is None                                     # temperature 0: greedy
     chosen = server.App(Engine(), model_dir, "test", sampling={"temperature": 0.7})  # a config that sets only that
-    assert chosen.sampling_for({"seed": 5}, [1, 2]) == Sampling(5, 0.7, 0, 1.0)
+    assert chosen.sampling_for({"seed": 5}) == Sampling(5, 0.7, 0, 1.0)
     named = server.App(Engine(), model_dir, "test", sampling={"temperature": 1.0, "top_k": 20, "top_p": 0.95})
-    assert named.sampling_for({"seed": 5}, [1, 2]) == Sampling(5, 1.0, 20, 0.95)
+    assert named.sampling_for({"seed": 5}) == Sampling(5, 1.0, 20, 0.95)
 
 
 def test_a_server_top_k_below_zero_turns_top_k_off(model_dir):
@@ -352,6 +352,6 @@ def test_a_server_top_k_below_zero_turns_top_k_off(model_dir):
     from tensorfold.engine.exact_sampling import Sampling
 
     app = server.App(Engine(), model_dir, "test", sampling={"temperature": 1.0, "top_k": -1, "top_p": 0.9})
-    sampling = app.sampling_for({"seed": 5}, [1, 2])
+    sampling = app.sampling_for({"seed": 5})
     assert sampling == Sampling(5, 1.0, 0, 0.9)
     validate_policy([2], sampling)                                    # the CUDA sampler takes it

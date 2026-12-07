@@ -374,6 +374,7 @@ def test_decoder_finish_releases_uncached_slot(outcome):
         assert tower_frees == [(11, 13)]
 
     decoder.finish([stream])
+    decoder.retain_finished([stream])
 
     assert decoder.live() == 0 and decoder.broken is None
     assert stream.st is None and stream.slot is None

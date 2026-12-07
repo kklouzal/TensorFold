@@ -2,7 +2,8 @@
 
 One store per app (``Metrics``) holds every counter and histogram of finished requests and requests in
 flight, under one lock: /health's totals, /metrics and /stats read the same numbers. A scrape copies them under the
-lock and reads its gauges from ``stats.snapshot``, the same snapshot GET /stats returns; each gauge is taken on its own,
+lock and reads its gauges from ``stats.snapshot``, the same snapshot GET /stats returns (only the sections it renders:
+``scrape``); each gauge is taken on its own,
 not as one atomic snapshot. vLLM-named families carry the same reading under vLLM's name and meaning, so a dashboard
 copied from vLLM fills its panels by swapping the ``tensorfold:`` prefix for the name alone. A family the server cannot
 count honestly is left out, never emitted at a fabricated zero.
@@ -218,7 +219,7 @@ def render(app: Any, *, server: Any = None) -> str:
 
     reading = counters_now(app)
     requests, replies = reading.http_requests, reading.http_replies
-    snap = stats.snapshot(app, server=server, reading=reading)
+    snap = stats.snapshot(app, server=server, reading=reading, scrape=True)
     load, kv, prefix, totals = snap["load"], snap["kv"], snap["prefix_cache"], snap["totals"]
     lines: list[str] = []
     if load["http_connections_in_use"] is not None:

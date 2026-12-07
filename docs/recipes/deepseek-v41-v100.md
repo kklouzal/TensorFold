@@ -10,6 +10,8 @@ and 32 lanes. The held-out RotorQuant quality comparison returned seven
 equivalent and five inconclusive results. These checks cover that 128K
 configuration. The later W8 profile has its own source and workload below.
 
+Host settings: set `vm.compaction_proactiveness = 0` and `kernel.numa_balancing = 0` before you start the server. About 210 GB of pinned host memory (the Engram table and the host prefix tier) otherwise makes compaction and NUMA balancing thrash. See [Required host settings](../../README.md#required-host-settings-for-deepseek-v41-on-v100).
+
 ## Verified 16-lane W8 profile
 
 The verified deployment used source `0a1888de` in image `67b43e682057` on
@@ -923,9 +925,11 @@ warm, down from 144-375 s, and 126 s with model pages dropped, down from 166 s. 
 read-only straight from the GGUF file (its page-cache pages are the one
 host copy; no second 103 GiB copy) and registers it on a thread while the weights load through pinned staging
 buffers; the host tier's chunks pin after the warm-up and any KV image restore; the decode graphs take about 9 s. Each rank prints one
-`startup (...)` line with every phase's start, wall time, CPU time and storage reads. A first start that has to
-JIT-build the native extensions builds all six at once (about 210 s of compilation, measured on the CPU, against
-713 s one after another). The model file must not be rewritten in place while a server runs: its pages are the
+`startup (...)` line with every phase's start, wall time, CPU time and storage reads; rank 0's line ends with the
+`decoder` phase (its prefix owner loading a restored host tier's entries), which runs after the "loaded in" line. A
+first start that has to JIT-build the native extensions builds all six at once (about 210 s of compilation, measured
+on the CPU, against 713 s one after another); the small all-gather builds from a content-addressed source copy, so a
+new image with unchanged sources reuses its build. The model file must not be rewritten in place while a server runs: its pages are the
 registered Engram table.
 
 `tools/launch_cuda_tp.py` starts each rank through `python -m tensorfold.cuda.numa_memory -- …`, which resolves the

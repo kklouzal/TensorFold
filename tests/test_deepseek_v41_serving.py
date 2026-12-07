@@ -105,6 +105,18 @@ def test_the_server_renders_v41_prompts_with_deepseeks_encoder(model_dir):
     assert prompt_text(app_for(model_dir), {"messages": chat}) == head + tail + "</think>"   # --no-thinking
 
 
+def test_construction_warms_the_literal_codec_and_capabilities_before_any_request(model_dir, monkeypatch):
+    from tensorfold.server import prompt_literals
+
+    app = app_for(model_dir)
+    assert "_tokenizer_capabilities" in app.__dict__
+    (owner, encoder), = app.template.literals._encoders
+    assert owner is prompt_literals.native_tokenizer(app.tok)
+    monkeypatch.setattr(prompt_literals, "LiteralEncoder", None)   # a first-request build would now fail
+    prompt_text(app, {"messages": [{"role": "user", "content": "Hi"}]})
+    assert app.template.literals._encoders == [(owner, encoder)]
+
+
 def test_native_segment_cache_preserves_tokens_and_request_origin(model_dir):
     from copy import deepcopy
     from importlib.metadata import version
@@ -216,12 +228,12 @@ def test_v41_sampling_defaults_apply_to_plain_tools_and_raw_requests(model_dir):
     body = {"messages": [{"role": "user", "content": "Paris weather?"}], "seed": 7}
     for fields in ({}, {"tools": []}, {"tools": TOOLS}, {"tools": TOOLS, "tool_choice": "none"},
                    {"tools": TOOLS, "temperature": None, "top_p": None}):
-        prepared = app.prepare_for_count({**body, **fields}, True)
+        prepared = app.prepare({**body, **fields}, True)       # generation: a count carries no sampling
         try:
             assert prepared.sampling == Sampling(7, 1.0, 0, 1.0)
         finally:
             prepared.close()
-    prepared = app.prepare_for_count({"prompt": "Paris weather?", "seed": 7}, False)
+    prepared = app.prepare({"prompt": "Paris weather?", "seed": 7}, False)
     try:
         assert prepared.sampling == Sampling(7, 1.0, 0, 1.0)
     finally:
@@ -240,7 +252,7 @@ def test_v41_sampling_preserves_checkpoint_launch_and_request_priority(model_dir
         return app_for(model_dir, sampling=_sampling_defaults(args, model_dir))
 
     def sampling(app, **overrides):
-        prepared = app.prepare_for_count({**body, **overrides}, True)
+        prepared = app.prepare({**body, **overrides}, True)
         try:
             return prepared.sampling
         finally:
@@ -360,6 +372,24 @@ def test_replies_split_reasoning_content_and_calls_streamed_or_not(model_dir, st
         if stream:
             assert reassemble(deltas) == EXPECTED and result["calls_streamed"] == 2
     assert finals[False] == finals[True] == EXPECTED
+
+
+def test_a_served_reply_is_recalled_by_the_digest_its_prepare_carried(model_dir):
+    from tensorfold.families.deepseek_v4.serving_v41 import ReasoningMemory
+    from tensorfold.server.messages import normalize_messages
+
+    app = app_for(model_dir, "need the weather</think>Checking.\n\n" + BLOCK, default_thinking=True)
+    body = {"messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Weather?"}],
+            "tools": TOOLS, "max_tokens": 4096}
+    prepared = app.prepare(body, True)
+    assert prepared.conversation == ReasoningMemory.conversation(
+        normalize_messages(body["messages"], allow_images=True, preserve_text_parts=True))
+    assert app.prepare_for_count(body, True).conversation is None             # counting remembers nothing
+    result = app.run(body, True, lambda d: True, prepared=prepared)
+    assert result["reasoning"] == "need the weather"
+    follow = [*body["messages"], {"role": "assistant", "content": result["content"], "tool_calls": result["calls"]},
+              {"role": "tool", "tool_call_id": result["calls"][0]["id"], "content": "Sunny"}]
+    assert "need the weather" in prompt_text(app, {**body, "messages": follow})
 
 
 def test_a_cut_or_malformed_block_is_no_call(model_dir):

@@ -176,6 +176,23 @@ def draft_blockers(s) -> tuple[str, ...]:
     ) if blocked)
 
 
+def _vocabulary_ids(prompt, vocab: int) -> bool:
+    """Whether ``prompt`` is a nonempty list or tuple of Python ints (bools and numpy integers excluded) in
+    ``[0, vocab)``. C-level passes instead of a per-token Python loop (~35 -> ~21 ms at 510K tokens): an identity
+    count of the element types, then the range of an int64 copy (values beyond int64 are out of range)."""
+    import operator
+
+    import numpy as np
+
+    if not isinstance(prompt, (list, tuple)) or not prompt or operator.countOf(map(type, prompt), int) != len(prompt):
+        return False
+    try:
+        values = np.frombuffer(array.array("q", prompt), dtype=np.int64)
+    except OverflowError:
+        return False
+    return int(values.min()) >= 0 and int(values.max()) < vocab
+
+
 class DS41Engine:
     tp = 8
     concurrent = True                # serving: the shared Scheduler runs concurrent streams
@@ -770,7 +787,6 @@ class DS41Engine:
         if rank == 0 and sorted(self.pipes.piped()) != list(range(1, tp)):
             raise RuntimeError("DeepSeek-V4.1 SM70 requires all eight ranks on one host (control pipes)")
         self.load_seconds = time.perf_counter() - started
-        print(clock.line(), flush=True)
         self.pages = pages
         self.page_bytes = page_bytes
         self.decoder = self.scheduler = None
@@ -788,17 +804,21 @@ class DS41Engine:
                   f"{self.target.engram_rows.numel() * 2 >> 20} MiB); KV pool {pages} pages of "
                   f"{page_bytes} B ({pages * 64} tokens), {slots} streams", flush=True)
         if rank == 0 and serve:
-            from tensorfold.cuda.scheduler import Scheduler
             # The V4.1 encoder's message boundaries of a prompt's ids (kept-point and chunk-split candidates).
             from tensorfold.token_metadata import load_tokenizer
             from ..prompts_v41 import message_points
-            self.points = message_points(load_tokenizer(model_dir).token_to_id)
-            if draft_bypass_width is not None:
-                self.decoder = LoadAdaptiveDraftDecoder(self, *draft_bypass_width)
-                print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental ordinary rounds at admitted width "
-                      f"{draft_bypass_width[0]} or higher ({draft_bypass_width[1]} while a prompt fills)", flush=True)
-            else:
-                self.decoder = FixedDraftDecoder(self) if self._draft_verify is not None else Decoder(self)
+            # after "loaded": the decoder's prefix owner loads the restored host tier's entries here (rank 0 only)
+            with clock.phase("decoder"):
+                self.points = message_points(load_tokenizer(model_dir).token_to_id)
+                if draft_bypass_width is not None:
+                    self.decoder = LoadAdaptiveDraftDecoder(self, *draft_bypass_width)
+                    print(f"[tensorfold] DeepSeek-V4.1 SM70: experimental ordinary rounds at admitted width "
+                          f"{draft_bypass_width[0]} or higher ({draft_bypass_width[1]} while a prompt fills)", flush=True)
+                else:
+                    self.decoder = FixedDraftDecoder(self) if self._draft_verify is not None else Decoder(self)
+        print(clock.line(), flush=True)
+        if rank == 0 and serve:
+            from tensorfold.cuda.scheduler import Scheduler
             # Requests beyond --parallel wait in the scheduler's queue; --queue-timeout-s bounds that wait (503 after).
             options = {}
             if self.expert_live is not None:
@@ -1519,23 +1539,33 @@ class DS41Engine:
 
     def _warm_draft_eager(self):
         """Every rank, at startup: compile the eager Triton work between verify replays (each shape's device
-        acceptance and draft-row gather, ``SpecShape.warm_eager``; the vocabulary-shard draw without a nucleus cut,
-        whose collectives every rank runs alike), so the first drafted rounds compile nothing. A request's top-p
-        below 1 still compiles the radix select on first use."""
+        acceptance and draft-row gather, ``SpecShape.warm_eager``; the vocabulary-shard draw with and without a
+        nucleus cut, whose collectives every rank runs alike), so the first drafted or top_p < 1 rounds compile
+        nothing. Rank 0 also warms its full-row sampler (grammar-masked verification rows; one rank, no
+        collectives)."""
         import torch
-        from .device_sampling import Policy
+        from tensorfold.engine.exact_sampling import Sampling
+        from .device_sampling import Policy, policy_values, row_words
 
         for shape in self._draft_verify.shapes:
             shape.warm_eager()
         dev = self.target.device
+        # the policy rows follow the keyed lanes in one upload (``_sample_draft_rows``): 16-byte aligned or not.
+        # Without a cut: an unsampled (zero) row; with one: a sampled row at top_p 0.5.
+        cut = policy_values(row_words(Sampling(0, 1.0, 0, 0.5)), 1)
         with torch.inference_mode():
-            local = torch.zeros((1, self.sampler.shard), dtype=torch.float32, device=dev)
-            top = torch.zeros(1, dtype=torch.float32, device=dev)
-            positions = torch.zeros(1, dtype=torch.int64, device=dev)
-            # the policy rows follow the keyed lanes in one upload (``_sample_draft_rows``): 16-byte aligned or not
-            rows = torch.zeros(6, dtype=torch.int64, device=dev)
-            for policy in (rows[:5], rows[1:]):
-                self.sampler.sample(local, top, positions, Policy(policy.view(1, 5), False))
+            plain = torch.zeros(6, dtype=torch.int64, device=dev)
+            nucleus = torch.tensor([*cut, *cut], dtype=torch.int64, device=dev)
+            policies = [Policy(rows.view(1, 5), False) for rows in (plain[:5], plain[1:])]
+            policies += [Policy(rows.view(1, 5), True) for rows in (nucleus[:5], nucleus[5:])]
+            for sampler in (self.sampler, self.full_sampler):
+                if sampler is None:
+                    continue
+                local = torch.zeros((1, sampler.shard), dtype=torch.float32, device=dev)
+                top = torch.zeros(1, dtype=torch.float32, device=dev)
+                positions = torch.zeros(1, dtype=torch.int64, device=dev)
+                for policy in policies:
+                    sampler.sample(local, top, positions, policy)
         torch.cuda.synchronize()
 
     def step(self, entries, ids, logits_rows, stop=0, *, tap_from=None, sample=None):
@@ -1596,8 +1626,7 @@ class DS41Engine:
                 raise ValueError("image input requires the server started with --vision")
             if type(vision) is not PreparedVision or tuple(prompt) != vision.token_ids:
                 raise ValueError("DeepSeek-V4.1 image prompts must be the vision frontend's prepared prompt")
-        if not isinstance(prompt, (list, tuple)) or not prompt or any(
-                type(t) is not int or not 0 <= t < self.vocab for t in prompt):
+        if not _vocabulary_ids(prompt, self.vocab):
             raise ValueError("DeepSeek-V4.1 needs a nonempty list of in-vocabulary prompt token IDs")
         if type(max_tokens) is not int or max_tokens < 1:
             raise ValueError("max_tokens must be a positive integer")
@@ -1611,7 +1640,8 @@ class DS41Engine:
         if penalties is not None and penalties.active:
             options["penalties"] = penalties
         # This flag carries both draft and prompt reuse eligibility in the CUDA scheduler.
-        return self.scheduler.submit(list(prompt), max_tokens, sampling, bool(draft and cache_prompt), on_tokens,
+        # submit copies the prompt into the Stream it owns
+        return self.scheduler.submit(prompt, max_tokens, sampling, bool(draft and cache_prompt), on_tokens,
                                      stop_eos=stop_eos, vision=vision,
                                      constraint=constraint, probabilities=probabilities, progress=progress, **options)
 
@@ -1948,6 +1978,7 @@ class Decoder(PrefixOwner):
         return out
 
     def finish(self, done) -> None:
+        """Finished streams leave the rounds; their slots stay held until ``retain_finished``."""
         for s in done:
             self.streams.pop(getattr(s, "sid", None), None)
             if s in self.filling:
@@ -1958,9 +1989,16 @@ class Decoder(PrefixOwner):
                         self.broken = error
                         raise
                 self.filling.remove(s)
+            if getattr(s, "st", None) is not None:
+                s.slot = None
+
+    def retain_finished(self, done) -> None:
+        """After ``finish`` and the requests' replies (the scheduler sends them first: no reply waits for this):
+        keep each reply's end (``keep_reply``) and retire its slot. The scheduler's worker runs it before it admits
+        anything else, so a session's next turn finds the reply's prefix."""
+        for s in done:
             if getattr(s, "st", None) is None:
                 continue
-            s.slot = None
             if self._broken is None:
                 try:
                     self.keep_reply(s)
@@ -2580,13 +2618,14 @@ class FixedDraftDecoder(Decoder):
                     timing = self._draft_events() if filling else None
                     if timing is not None:
                         timing[0].record()
-                    done += self._fixed_round(live, entries)
+                    # The round's own device time, as ordinary rounds measure theirs (``_collect``'s events
+                    # bracket the step's launch): its verify queues behind the prompt group launched last turn, so
+                    # host time around it would count that group too and shrink the next one (``_stop``), cutting
+                    # prefill throughput by about a fifth. Its end is recorded at the launch (``_fixed_round``), not
+                    # after the collect's host decisions, which the device idles through.
+                    done += self._fixed_round(live, entries, None if timing is None else timing[1])
                     if timing is not None:
-                        # The round's own device time, as ordinary rounds measure theirs: its verify queues behind
-                        # the prompt group launched last turn, so host time around it would count that group too
-                        # and shrink the next one (``_stop``), cutting prefill throughput by about a fifth.
-                        timing[1].record()
-                        timing[1].synchronize()
+                        timing[1].synchronize()     # behind the event the collect waited for: no device work left
                         self._draft_round_ms = timing[0].elapsed_time(timing[1])
                         if ordinary:
                             self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
@@ -2642,9 +2681,13 @@ class FixedDraftDecoder(Decoder):
             return self._draft_round_ms
         return super()._prefill_round_ms()
 
-    def _fixed_round(self, live, entries):
-        """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``)."""
-        return self._continue(self._launch_vector(live, entries))
+    def _fixed_round(self, live, entries, end=None):
+        """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
+        a timing event, is recorded behind the vector's device work and result copies, before the collect."""
+        vector = self._launch_vector(live, entries)
+        if end is not None:
+            end.record()
+        return self._continue(vector)
 
     def _launch_vector(self, live, entries):
         from .device_sampling import eligible, row_words

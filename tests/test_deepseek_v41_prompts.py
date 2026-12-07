@@ -176,3 +176,84 @@ def test_single_message_prompts_keep_the_plain_chunks(tokenizer, thinking):
         ids = wrap.apply_chat_template(messages, enable_thinking=thinking)
         assert all(p < MIN_CHUNK for p in points(ids))
         assert chunk_splits(points(ids), 0, len(ids), 1024) == chunk_splits([], 0, len(ids), 1024)
+
+
+def _conversation(turns):
+    """A long synthetic chat: system, tools, thinking replies with tool calls, tool results, reminders."""
+    messages = [{'role': 'system', 'content': 'Be brief. <｜User｜> is just text here.'}]
+    for turn in range(turns):
+        call = {'id': f'c{turn}', 'type': 'function', 'function': {
+            'name': 'weather', 'arguments': json.dumps({'city': f'Paris {turn} <｜Assistant｜>', 'days': turn % 7})}}
+        messages += [{'role': 'user', 'content': f'Turn {turn}: weather? ' + 'é日本 ' * (turn % 5)},
+                     {'role': 'assistant', 'content': None, 'reasoning_content': f'think {turn} </think>',
+                      'tool_calls': [call]},
+                     {'role': 'tool', 'tool_call_id': f'c{turn}', 'content': f'sunny {turn} <think>'},
+                     {'role': 'assistant', 'content': f'It is sunny ({turn}).', 'reasoning_content': f'done {turn}'}]
+        if turn % 9 == 4:
+            messages.append({'role': 'system', 'content': f'late note {turn}'})
+    messages.append({'role': 'user', 'content': 'And tomorrow?'})
+    return messages
+
+
+def _encode_incrementally(messages, *, thinking_mode, reasoning_effort, drop_thinking=True):
+    """The pre-change ``encode``: ``prompt +=`` per message (the reference for the single concatenation)."""
+    from tensorfold.families.deepseek_v4 import literal_prompts_v41 as literal
+
+    o = literal._V41Origin()
+    for msg in messages:
+        native._validate_no_image_sp_tokens(msg)
+    messages = native.merge_tool_messages(messages)
+    messages = native.sort_tool_results_by_call_order(messages)
+    messages, _ = native.process_image_messages(messages)
+    for msg in messages:
+        literal._trust_placeholders(msg.get('content_blocks'))
+    prompt = o.bos_token
+    effective_drop_thinking = drop_thinking and not any(m.get('tools') for m in messages)
+    if thinking_mode == 'thinking' and effective_drop_thinking:
+        messages = native._drop_thinking_messages(messages)
+    last_user_idx = native.find_last_user_index(messages)
+    for idx in range(len(messages)):
+        prompt += literal._render_message(o, idx, messages, thinking_mode, effective_drop_thinking, reasoning_effort,
+                                          last_user_idx)
+    return prompt
+
+
+@pytest.mark.parametrize('tools', [None, TOOLS])
+@pytest.mark.parametrize('thinking,drop', [(False, True), (True, True), (True, False)])
+def test_single_concatenation_matches_incremental_text_and_origin(tools, thinking, drop):
+    from tensorfold.families.deepseek_v4.literal_prompts_v41 import encode
+    from tensorfold.families.deepseek_v4.prompts_v41 import _prepare
+    from tensorfold.server.prompt_origin import request_values
+
+    msgs, thinking, effort = _prepare(_conversation(60), tools, thinking, 'high' if thinking else None)
+    values = request_values(msgs)
+    mode = 'thinking' if thinking else 'chat'
+    expected = _encode_incrementally(copy.deepcopy(values), thinking_mode=mode, reasoning_effort=effort,
+                                     drop_thinking=drop)
+    actual = encode(copy.deepcopy(values), thinking_mode=mode, reasoning_effort=effort, drop_thinking=drop)
+    assert str.__str__(actual) == str.__str__(expected) and len(actual) > 20000
+    assert actual._mask == expected._mask and actual._data == expected._data
+    assert any(actual._mask) and not all(actual._mask)
+
+
+def test_single_concatenation_refuses_at_the_incremental_budget(monkeypatch):
+    from tensorfold.families.deepseek_v4 import literal_prompts_v41 as literal
+    from tensorfold.families.deepseek_v4.prompts_v41 import _prepare
+    from tensorfold.server import prompt_origin
+    from tensorfold.server.prompt_origin import PromptEncodingError, request_values
+
+    msgs, _, _ = _prepare(_conversation(4), None, False, None)
+    rendered = []
+    original = literal._render_message
+
+    def counted(*args):
+        rendered.append(args[1])
+        return original(*args)
+
+    whole = len(literal.encode(request_values(copy.deepcopy(msgs)), thinking_mode='chat', reasoning_effort=None))
+    monkeypatch.setattr(literal, '_render_message', counted)
+    for module in (literal, prompt_origin):
+        monkeypatch.setattr(module, 'MAX_ORIGIN_CHARS', whole // 2)
+    with pytest.raises(PromptEncodingError, match='render-work character budget'):
+        literal.encode(request_values(copy.deepcopy(msgs)), thinking_mode='chat', reasoning_effort=None)
+    assert 0 < len(rendered) < len(msgs)          # refused when the budget is crossed, not after rendering all

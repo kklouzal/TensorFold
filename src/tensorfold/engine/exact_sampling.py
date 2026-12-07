@@ -6,9 +6,8 @@ Centering corrects older versions' seeded draws at extreme finite common score o
 from __future__ import annotations
 
 from dataclasses import dataclass
-import hashlib
 import math
-import os
+import secrets
 from typing import Sequence
 
 import numpy as np
@@ -32,25 +31,10 @@ class Sampling:
         return math.log(self.min_p) if self.min_p > 0.0 else -math.inf
 
 
-def _salt_from_env() -> int:
-    """``TENSORFOLD_SEED_SALT``: an integer mixed into every prompt-derived seed (0, the default, changes nothing)."""
+def fresh_seed() -> int:
+    """A fresh random 63-bit seed for a request that names none (an unseeded retry samples independently)."""
 
-    value = os.environ.get("TENSORFOLD_SEED_SALT", "").strip()
-    try:
-        return int(value) if value else 0
-    except ValueError:
-        raise ValueError(f"TENSORFOLD_SEED_SALT={value}: an integer") from None
-
-
-SEED_SALT = _salt_from_env()
-
-
-def seed_for(tokens: Sequence[int], salt: int | None = None) -> int:
-    """A reproducible seed from the prompt: the same conversation samples the same reply (for one salt)."""
-
-    salt = SEED_SALT if salt is None else salt
-    digest = hashlib.sha256((",".join(str(int(t)) for t in tokens) + f"|{salt}").encode()).digest()
-    return int.from_bytes(digest[:8], "little") & ((1 << 63) - 1)
+    return secrets.randbits(63)
 
 
 def _mix(x: np.ndarray) -> np.ndarray:
@@ -128,4 +112,4 @@ def choose_rows(values: np.ndarray, ids: np.ndarray, positions: Sequence[int], s
     return [int(t) for t in ids[np.arange(rows), np.argmax(score, axis=-1)]]
 
 
-__all__ = ["MARGIN", "Sampling", "choose", "choose_rows", "seed_for", "uniform", "uniform_rows"]
+__all__ = ["MARGIN", "Sampling", "choose", "choose_rows", "fresh_seed", "uniform", "uniform_rows"]

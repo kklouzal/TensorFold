@@ -92,7 +92,7 @@ def cuda_app(frontend, tmp_path):
 
     app.template.render = render
     app.engine = NS(generate=generate, eos=(0,), context_window=32)
-    app.sampling_for = lambda *args: None
+    app.sampling_for = lambda *args, **kwargs: None
     return app
 
 

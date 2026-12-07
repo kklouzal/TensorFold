@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from tensorfold.engine.exact_sampling import Sampling, choose, seed_for, uniform
+from tensorfold.engine.exact_sampling import Sampling, choose, fresh_seed, uniform
 
 
 def test_same_inputs_same_token_and_position_matters():
@@ -48,10 +48,11 @@ def test_top_p_cuts_the_tail():
     assert {choose(values, ids, p, s) for p in range(3000)} == {1, 2}
 
 
-def test_uniform_in_open_interval_and_seed_for_is_stable():
+def test_uniform_in_open_interval_and_fresh_seeds_are_independent_63_bit_keys():
     u = uniform(1, 2, np.arange(10000, dtype=np.int64))
     assert (u > 0).all() and (u < 1).all()
-    assert seed_for([1, 2, 3]) == seed_for([1, 2, 3]) != seed_for([1, 2, 4])
+    seeds = [fresh_seed() for _ in range(64)]
+    assert all(type(s) is int and 0 <= s < 2 ** 63 for s in seeds) and len(set(seeds)) == 64
 
 
 def test_choose_rows_matches_choose_row_by_row_alone_or_batched():
