@@ -184,61 +184,69 @@ class PrefixOwner:
         self._extent = capacity
         before = dict(self.prefix_counters)
         try:
-            st, resume, cached = prefixes.slot_for(self, s.prompt, reuse)
-        except RuntimeError as error:
-            raise NoRoom(f"a {len(s.prompt)}-token prompt waits for a free slot") from error
-        finally:
-            self._sweep()
-        self._counted = next((t for t in ("resume", "fork", "host")
-                              if self.prefix_counters[t + "_hits"] != before[t + "_hits"]), None)
-        if resume is None:
-            cached = 0
-            if st.capacity != capacity:
-                need = self.e.slot_bytes(capacity) - self._bytes(st)
-                if need > 0 and not self._room(need, st):
-                    self.free.append(st)
-                    raise NoRoom(f"a {len(s.prompt)}-token prompt waits for KV memory until a live stream finishes")
-                self.held += need
-                st.capacity = capacity
-            self.e.announce(OP_ATTACH, st.index, capacity)
-            s.head = None
-        else:
-            if not self._grow(st, capacity):
-                if all(k[1] is not st for k in self.kept):
-                    self.free.append(st)
-                raise NoRoom(f"a {len(s.prompt)}-token prompt waits for KV memory until a live stream finishes")
-            sid, s.head = resume["state"]["sid"], resume.get("head")
-            cached, sid = self._resume_at(s, st, resume, cached, sid)
-            if self.host_tier is not None:               # this request writes its rows from ``cached``
-                self.host_tier.hold(st, self.host_tier.held(st), cached)
-            if sid is None:
-                self.e.announce(OP_ATTACH, st.index, st.capacity)          # same capacity: empty rings only
+            try:
+                st, resume, cached = prefixes.slot_for(self, s.prompt, reuse)
+            except RuntimeError as error:
+                raise NoRoom(f"a {len(s.prompt)}-token prompt waits for a free slot") from error
+            finally:
+                self._sweep()
+            self._counted = next((t for t in ("resume", "fork", "host")
+                                  if self.prefix_counters[t + "_hits"] != before[t + "_hits"]), None)
+            if resume is None:
+                cached = 0
+                if st.capacity != capacity:
+                    need = self.e.slot_bytes(capacity) - self._bytes(st)
+                    if need > 0 and not self._room(need, st):
+                        self.free.append(st)
+                        raise NoRoom(f"a {len(s.prompt)}-token prompt waits for KV memory until a live stream finishes")
+                    self.held += need
+                    st.capacity = capacity
+                self.e.announce(OP_ATTACH, st.index, capacity)
+                s.head = None
             else:
-                # c: the snapshot is one of ``st``'s own kept points (a resume in place of the same chain), so state
-                # tied to the slot's positions below it (DeepSeek's draft ring) stays valid
-                same = any(k[1] is st and (k[2].get("sid") == sid
-                                           or ((k[2].get("prompt_end") or {}).get("state") or {}).get("sid") == sid)
-                           for k in self.kept)
-                self.e.announce(OP_RESTORE, st.index, sid, int(same))
-        s.st, s.slot, s.cached, s.pos = st, st.index, cached, cached
-        s.stops = self._stops(s) if reuse else []
-        s.keep_end = reuse
+                if not self._grow(st, capacity):
+                    if all(k[1] is not st for k in self.kept):
+                        self.free.append(st)
+                    raise NoRoom(f"a {len(s.prompt)}-token prompt waits for KV memory until a live stream finishes")
+                sid, s.head = resume["state"]["sid"], resume.get("head")
+                cached, sid = self._resume_at(s, st, resume, cached, sid)
+                if self.host_tier is not None:               # this request writes its rows from ``cached``
+                    self.host_tier.hold(st, self.host_tier.held(st), cached)
+                if sid is None:
+                    self.e.announce(OP_ATTACH, st.index, st.capacity)          # same capacity: empty rings only
+                else:
+                    # c: the snapshot is one of ``st``'s own kept points (a resume in place of the same chain), so state
+                    # tied to the slot's positions below it (DeepSeek's draft ring) stays valid
+                    same = any(k[1] is st and (k[2].get("sid") == sid
+                                               or ((k[2].get("prompt_end") or {}).get("state") or {}).get("sid") == sid)
+                               for k in self.kept)
+                    self.e.announce(OP_RESTORE, st.index, sid, int(same))
+            s.st, s.slot, s.cached, s.pos = st, st.index, cached, cached
+            s.stops = self._stops(s) if reuse else []
+            s.keep_end = reuse
+        except NoRoom:
+            # A held request is placed again later: only the placement that admits it counts (lookup, hit, tokens).
+            self.prefix_counters.update(before)
+            raise
 
     def _resume_at(self, s, st, resume, cached: int, sid):
         """Where a placed request resumes (its cached count and the snapshot to restore): an exact-end point
         extended resumes at the aligned boundary below it (exact chunk arithmetic)."""
         if s.head is None and cached % self.e.prompt_rows:
             aligned, sid = self._aligned(s.prompt, cached)
-            self._recount(cached - aligned)
+            self._recount(cached - aligned, cold=aligned == 0)
             cached = aligned
         return cached, sid
 
-    def _recount(self, tokens: int) -> None:
-        """Take back reused tokens a placement counted but the request recomputes (its latest counted tier)."""
-        if tokens:
-            tier = self._counted
-            if tier is not None:
-                self.prefix_counters[tier + "_tokens"] -= tokens
+    def _recount(self, tokens: int, cold: bool = False) -> None:
+        """Take back reused tokens a placement counted but the request recomputes (its latest counted tier); ``cold``:
+        it recomputes them all (no aligned point below), so the placement was no hit either."""
+        tier = self._counted
+        if tier is not None:
+            self.prefix_counters[tier + "_tokens"] -= tokens
+            if cold:
+                self.prefix_counters[tier + "_hits"] -= 1
+                self._counted = None
 
     def _stops(self, s) -> list[int]:
         """Chunk boundaries (multiples of the engine's prompt_rows) this prompt keeps states at: the boundary at or before each

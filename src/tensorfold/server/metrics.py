@@ -313,11 +313,12 @@ def render(app: Any, *, server: Any = None) -> str:
             if value is not None:
                 _family(lines, name, "gauge", help_text, [f"{PREFIX}{name} {value}"])
         if prefix.get("lookups") is not None:
-            _family(lines, "prefix_cache_lookups_total", "counter", "Admissions that looked up a reusable prompt point.",
+            _family(lines, "prefix_cache_lookups_total", "counter", "Admitted requests that looked up a reusable prompt point (a request held for room counts once, at its "
+                    "admission).",
                     [f"{PREFIX}prefix_cache_lookups_total {prefix['lookups']}"])
             _family(lines, "prefix_cache_tier_hits_total", "counter",
-                    "Admissions that reused a prompt point, by where it was (resumed in place, forked into a free "
-                    "slot, restored from host RAM).",
+                    "Admitted requests that resumed from a prompt point, by where it was (resumed in place, forked into "
+                    "a free slot, restored from host RAM); a placement that landed cold is no hit.",
                     [f'{PREFIX}prefix_cache_tier_hits_total{{tier="{tier}"}} {prefix[tier + "_hits"]}'
                      for tier in ("resume", "fork", "host")])
             _family(lines, "prefix_cache_tier_tokens_total", "counter", "Prompt tokens those admissions reused, by tier.",
