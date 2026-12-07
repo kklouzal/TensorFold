@@ -256,7 +256,7 @@ runs of 2026-12-06 the cluster t interval was 5–19% wider. Each interval is
 judged by the table below and the **more conservative verdict** is kept (order
 `identical`, `better`, `equivalent`, `inconclusive`, `worse-within-margin`,
 `worse`); the result names the deciding interval (`verdict_interval`, `ci95`).
-None of the 16 stored ETP comparisons changed verdict. The comparison also
+None of the 15 stored comparisons against the r2qb reference changed verdict. The comparison also
 reports top-1 agreement, a KL lower bound and how many positions returned
 bitwise-equal top-k lists. The margin **M = 0.005 nats/token** (about 0.5%
 perplexity) is predeclared; never move it after seeing results.

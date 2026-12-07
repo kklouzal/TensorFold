@@ -1553,12 +1553,33 @@ it, and `/stats` totals are differenced around each cell. Per cell repeat:
 - `prefill_agg_tps` = all prompt tokens / (last request's first piece − first send);
   at C1 this is prompt tokens / TTFT;
 - `decode_median_tps` = median request decode tok/s;
-- `decode_agg_tps` = the cohort's completion tokens minus one per request,
-  divided by the time from the earliest first text piece to the latest last
-  text piece. It includes gaps between streams and uses the same client text
-  arrival estimate as the per-request decode metric;
+- `decode_agg_tps`, the **cohort output rate** = the cohort's completion tokens
+  minus one per request, divided by the time from the earliest first text piece
+  to the latest last text piece. It includes gaps between streams and uses the
+  same client text arrival estimate as the per-request decode metric. It is not
+  a decode-only rate: at C ≥ 2 with synchronous arrival its window contains the
+  later requests' prompt fills (48–73% of the window at C ≥ 4 on the P9 DS41
+  V100 8K arms), so a prefill change moves it. It is kept unchanged so that
+  history stays comparable;
+- `decode_tail_tps`, the **post-prefill cohort decode rate** = tokens arriving
+  after the cohort's last first text piece T0 (every request has finished its
+  prompt fill; no fill runs) up to its last text piece T1, divided by T1 − T0.
+  The client does not see how many tokens a piece carries, so each request's
+  completion tokens minus one are split evenly over its pieces after the first:
+  a request contributes (tokens − 1) × (its pieces after T0) / (its pieces
+  after the first). Exact at C1, where it equals `decode_agg_tps`; at C ≥ 2 the
+  even split is an estimate (with drafting a piece carries 1 to depth + 1
+  tokens) and the short tail makes it noisier than the cohort output rate;
+- `server_ms_per_round` = 1000 × Σ engine `decode_s` / Σ `rounds` over the
+  cell's requests (wall time per round over each request's decode, so at C ≥ 2
+  it still includes rounds stalled by other requests' prompt fills) and
+  `server_tokens_per_round` = Σ(completion tokens − 1) / Σ `rounds` (draft
+  acceptance), from the per-request `tensorfold` object;
 - `total_tps` = (prompt + completion tokens) / makespan and `output_tps`
   (reported, not scored).
+
+Results recorded before `decode_tail_tps` and the round metrics existed are
+scored from their raw arrivals, usage and server statistics.
 
 Cells the server cannot run are recorded, not measured: `pending` when C exceeds
 `/stats` `limits.lanes` (or `--lanes`), `infeasible` when length + output exceeds
@@ -1590,16 +1611,22 @@ the synchronous throughput matrix.
 
 `compare REFERENCE CANDIDATE [--calibration FILES ...]` scores
 `prefill_agg_tps` and `decode_median_tps` separately. Use `--aggregate-decode`
-to score `decode_agg_tps` alongside them. Older runs can be scored when they
-retained raw arrivals and usage for every measured repeat. Each argument is a
+to score `decode_agg_tps` and `decode_tail_tps` alongside them. Older runs can
+be scored when they retained raw arrivals and usage for every measured repeat. Each argument is a
 comma-separated list of result files. The experimental unit is the **server
 session** (one server process): `run` records the `/stats` instance id, files of
 one instance merge, and a result without one counts as its own session.
 
 1. Per cell and session: the mean log value over the repeats that every session
-   scored for that cell ran (repeat r uses identical prompts everywhere, so
-   content-dependent effects such as draft acceptance cancel). The cell ratio is
-   exp(mean candidate session mean − mean reference session mean).
+   scored for that cell ran (repeat r uses identical prompts everywhere). The
+   cell ratio is exp(mean candidate session mean − mean reference session mean).
+   Identical prompts do **not** make content-dependent effects such as draft
+   acceptance cancel: they cancel only while both arms generate the same
+   tokens. An output-changing candidate (any changed logit, e.g. a different
+   GEMM order) decodes a different trajectory from the same prompt, and its
+   acceptance on that trajectory can differ by several percent in either
+   direction while its rounds get faster (P9, DS41 V100 ETP4 greedy C1:
+   2.887 → 2.581 tokens per round, ms per round −1.3%).
 2. Its t interval uses se² = τ²(1/m_ref + 1/m_cand), where τ² is the pooled
    within-group variance of session means over the reference arm, the candidate
    arm and each `--calibration` group (one group = sessions of one identical
@@ -1624,13 +1651,51 @@ one instance merge, and a result without one counts as its own session.
    reference-measured cell present in the candidate; otherwise **incomplete** or
    **uncertain**. Screen-flagged or low-ratio uncertain cells need more sessions
    before adoption.
+6. **Trajectory-changed cells.** `compare` hashes every request's output
+   (`output_sha256` and the engine `token_sha`) by prompt. A cell is
+   `changed` when every prompt's output is bit-identical across each arm's
+   sessions (at least two observations per arm) and some prompt's output
+   differs between the arms; `identical`, `varies` (some output differs inside
+   an arm, so trajectory noise is partly in τ²), `unreplicated` and `unknown`
+   are reported too. A changed cell repeats one fixed trajectory per prompt and
+   arm: its decode difference is draft acceptance on those trajectories,
+   invisible to τ², not speed. Its decode metrics (`decode_median_tps`,
+   `decode_agg_tps`, `decode_tail_tps`) are shown with `T` and enter neither
+   the familywise count, the aggregates nor the verdict, which names the cells
+   and says how to judge them; its prefill metrics are scored as usual. With
+   one prompt per C1 cell and deterministic serving, C1 cells of an
+   output-changing candidate are typically changed (all P9 C1 cells, and
+   sampled C2 at ETP4 and ETP1).
+7. Every cell also reports, per arm, `server_ms_per_round` and
+   `server_tokens_per_round`, and a **paired tokens/round** interval: per
+   prompt the mean log tokens/round over its observations in each arm,
+   differenced across the arms, with a 95% t interval over prompts. These are
+   diagnostics, not part of the verdict.
+
+**Paired acceptance test.** Judge draft acceptance of an output-changing
+candidate on many distinct prompts, never on the matrix's C1 cells: plan C1
+greedy and sampled cells with 96 repeats (`--concurrency 1 --reps 96`, 256
+output tokens; `plan-c1-r96` on the DS41 V100 lane), run one session per arm,
+and read the `paired` tokens/round line of `compare`. On the DS41 V100 ETP4
+P8 runs (`p8-b-r96` against `p8-c-r96`, whose outputs P9's candidate
+reproduced exactly) it gave greedy 0.999 (0.982–1.016) and sampled 0.998
+(0.978–1.019) over 96 prompts each: no acceptance effect, where P9's
+trajectory-changed ETP4 C1 matrix cells alone showed tokens per round −10.6%
+(greedy) and −5.7% (sampled).
 
 Required design: at least **two server sessions per arm**, run in alternating
 and then reversed order (for example A B B A, or A B then B A), each session
 running the same repeats after its own warmup, plus any available A/A sessions
 of an identical configuration as `--calibration` groups. Never list one
-session in two arms or groups (refused). No gain threshold is applied; use at
-least five repeats per session.
+session in two arms or groups (refused). No gain threshold is applied. The
+degrees of freedom come from sessions, not repeats: repeats only average
+within-session noise in each session mean. The Gemma 4 C1 workload below used
+five repeats per session; the DS41 production matrix uses `--reps 1`, because
+each cell at C ≥ 2 already averages C distinct prompts and the deciding
+variance comes from two sessions per arm plus calibration groups. With one
+repeat a C1 cell rests on one prompt per arm, so its decode is usually
+trajectory-changed under an output-changing candidate (rule 6) and its
+acceptance is judged by the paired acceptance test.
 
 Why the session is the unit: the first version paired repeats inside one
 server process per arm, so its intervals held only within-process noise. Two
@@ -1669,7 +1734,14 @@ python tools/matrix_benchmark.py run --url "$URL" --model "$MODEL" \
 ```
 
 Use `compare --aggregate-decode` and record request-level decode and latency
-alongside cohort decode and prefill. Compare teacher-forced perplexity, peak
+alongside the cohort output rate, the post-prefill decode rate, server ms per
+round and prefill. Re-scored this way, the stored P9 B C C B arms (DS41 V100,
+2026-12-06) had cohort output rate 1.030 (1.015–1.045) at ETP4 but
+post-prefill decode 0.998 (0.970–1.026), with C8–C16 cells 0.985–1.016, all
+uncertain, and server ms per round 0.967–0.972 at those cells (which still
+includes fill stalls): the reported C8–C16 decode rise was mostly the 5.8%
+prefill gain inside the cohort window. ETP2: 1.039 against 1.019 (0.996–1.042);
+ETP1: 1.029 against 1.003 (0.989–1.016). Compare teacher-forced perplexity, peak
 non-KV VRAM, and usable KV capacity separately. Keep context-boundary tests
 and their admission contracts in scope. Historical results retain the workload
 on which they were measured.
@@ -1707,12 +1779,28 @@ python3 tools/agent_replay.py run --url "$URL" --model "$MODEL" --sessions 2 \
 python3 tools/agent_replay.py compare "$REFERENCE" "$CANDIDATE"
 ```
 
-Judge `warm_decode_tps` (completion tokens over decode time across all warm
-turns), the 10th-percentile turn rate `turn_decode_p10`, and summed warm turn
-time together with the trace counts. `undrafted_admissions` counts replies that
-drafted not at all, and `ordinary_fallbacks` counts replies with ordinary rounds.
-One visit per arm is a screen, so decide on repeated visits. A regression in
-either context blocks adoption even when the matrix improves.
+Judge `warm_decode_tps` (completion tokens over decode time across warm turns
+with a decode interval; a turn whose reply arrived in one piece counts in
+neither sum and in `untimed_warm_turns`), the 10th-percentile turn rate
+`turn_decode_p10`, and summed warm turn time together with the trace counts.
+`undrafted_admissions` counts replies that drafted not at all, and
+`ordinary_fallbacks` counts replies with ordinary rounds. `compare` refuses
+(exit 2) runs with errors, different (session, turn) sets or different
+sessions, turns, context, output cap, stagger or mode: an errored session ends
+early and would compare fewer, shorter turns.
+
+Decision rule: one visit per arm is a screen. Decide on at least two visits per
+arm and context in alternating then reversed order (A B B A). A metric
+**regresses** when every candidate visit is worse than every reference visit and
+the difference of the arm means exceeds the spread between the reference's own
+visits; it **gains** under the mirror condition; anything else is
+**uncertain**, neither a win nor a tie, and needs more visits before adoption
+when the candidate's point estimate is worse. A regression in either context
+blocks adoption even when the matrix improves. When the arms' replies differ
+(an output-changing candidate), the visits replay different conversations, so
+decode differences also carry draft acceptance on those trajectories, as in
+trajectory-changed matrix cells: judge acceptance with the paired acceptance
+test and treat the replay difference as unpaired.
 
 After deploying, also read production's own `done` lines (`docker logs`): the
 per-request `tok/s`, `dspark_admission`, and `dspark_fallback` fields, grouped
@@ -1760,7 +1848,7 @@ measured requests matched planned token counts with zero cached prompt tokens.
 
 C = 2–32 were not measured: at `0913d721` the Gemma 4 SM70 engine served one lane. Greedy decode
 varies with each repeat's prompt content (draft acceptance), which the paired
-comparison removes; sampled decode varies by about 1%. Client and engine decode
+comparison removes while both arms generate the same tokens; sampled decode varies by about 1%. Client and engine decode
 rates agreed within 0.1 tok/s. These are warmed, fresh-prompt C1 measurements of
 a source-mounted tree, not an installed-image qualification.
 
