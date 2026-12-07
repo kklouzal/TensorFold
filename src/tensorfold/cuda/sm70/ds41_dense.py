@@ -19,9 +19,11 @@ exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the
   decoded by the kernel's own ``decode``) and multiplied with ``torch.matmul`` (no persistent FP16 copy).
 
 Contracts. ``Scratch`` is shared by every ``Group`` of one device and serves calls issued in one stream order
-(split-K counters start zero and every completed launch leaves them zero; the restore buffer is reused by the
-next call). Calls are graph-capturable for ``rows <= ROWS_BAND`` (no allocation besides the outputs, which the
-caller may pass). The caller retains inputs and outputs until current-stream completion.
+(split-K counters start zero and every completed launch leaves them zero; the restore chunk is written before
+each read and holds nothing across calls). The chunk is the Scratch's own or borrowed (``Scratch.borrow_restore``)
+from storage whose other users keep that stream order and hold no data in it across a Group call. Calls are
+graph-capturable for ``rows <= ROWS_BAND`` (no allocation besides the outputs, which the caller may pass). The
+caller retains inputs and outputs until current-stream completion.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ FORMAT = {8: Q8, 13: Q5K}            # GGUF type -> plane format
 MAX_ROWS = 32                        # dense_rows: up to 4 8-row tiles per weight pass
 ROWS_BAND = 64                       # dense_rows (in 32-row passes) up to here, restore + cuBLAS above (measured)
 TARGET_CTAS = 80                     # 1Cat VLLM_V41_DMV_CTAS default (= the V100's SM count)
-RESTORE_BYTES = 40 << 20             # FP16 restore chunk for rows > MAX_ROWS: every projection but the head in one
+RESTORE_BYTES = 40 << 20             # FP16 restore chunk of the GEMM band: every projection but the head in one
                                      # GEMM (engram_wkv 3200 x 6144 = 37.5 MiB)
 
 
@@ -143,7 +145,8 @@ class Planes:
 
 
 class Scratch:
-    """Per-device split-K workspace, counters and FP16 restore chunk shared by every Group (one stream order)."""
+    """Per-device split-K workspace, counters and FP16 restore chunk shared by every Group (one stream order).
+    ``restore_bytes`` 0: no own chunk; the GEMM band then needs ``borrow_restore`` first."""
 
     def __init__(self, device, restore_bytes: int = RESTORE_BYTES):
         device = torch.device(device)
@@ -154,15 +157,21 @@ class Scratch:
         self.cnt = torch.zeros(0, dtype=torch.int32, device=device)
         self.restore = torch.empty(restore_bytes // 2, dtype=torch.float16, device=device)
 
+    def borrow_restore(self, storage: torch.Tensor) -> None:
+        """Take the restore chunk from the first RESTORE_BYTES of ``storage`` (a flat uint8 tensor on this device)
+        instead of an own allocation. The lender guarantees the module's contract: every user of ``storage`` runs
+        in this Scratch's stream order and none holds data in it across a Group call."""
+        if (storage.dtype != torch.uint8 or storage.ndim != 1 or not storage.is_contiguous()
+                or storage.device != self.device or storage.numel() < RESTORE_BYTES or storage.data_ptr() % 16):
+            raise ValueError(f"a borrowed dmv13 restore chunk needs >= {RESTORE_BYTES} contiguous, 16-byte aligned "
+                             f"uint8 bytes on {self.device}")
+        self.restore = storage[:RESTORE_BYTES].view(torch.float16)
+
     def reserve(self, floats: int, tiles: int) -> None:
         if floats > self.ws.numel():
             self.ws = torch.zeros(floats, dtype=torch.float32, device=self.device)
         if tiles > self.cnt.numel():
             self.cnt = torch.zeros(tiles, dtype=torch.int32, device=self.device)
-
-    @property
-    def nbytes(self) -> int:
-        return 4 * (self.ws.numel() + self.cnt.numel()) + 2 * self.restore.numel()
 
 
 class Group:
@@ -223,16 +232,15 @@ class Group:
 
     def _gemm(self, x, member):
         buffer = self.scratch.restore
-        chunk = max(32, buffer.numel() // self.k // 32 * 32)
-        if chunk >= member.n:
-            weight = member.restore(buffer[:member.n * self.k].view(member.n, self.k))
-            return torch.matmul(x, weight.t())
+        if buffer.numel() < 32 * self.k:
+            raise RuntimeError("the dmv13 GEMM band has no restore chunk (Scratch.borrow_restore)")
+        chunk = buffer.numel() // self.k // 32 * 32
         parts = []
         for r0 in range(0, member.n, chunk):
             count = min(chunk, member.n - r0)
             weight = member.restore(buffer[:count * self.k].view(count, self.k), tile0=r0 // 32)
             parts.append(torch.matmul(x, weight.t()))
-        return torch.cat(parts, dim=-1)
+        return parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
 
     def __call__(self, x, outs=None, *, max_rows: int = ROWS_BAND):
         if x.dtype != torch.float16 or x.ndim != 2 or x.shape[1] != self.k or x.device != self.scratch.device:

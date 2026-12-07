@@ -566,6 +566,7 @@ class Weights:
     engram_multipliers: object
     expert_tensor_parallel_size: int = ETP
     compact_expert_down: bool = False
+    dense_scratch: object = None   # ds41_dense.Scratch of every dmv13 group; its restore chunk is borrowed (Target)
 
     @property
     def group(self):
@@ -605,8 +606,10 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
     from tensorfold.cuda.sm70.ds41_gate import fp16_shift
     g = geometry
     f32 = torch.float32
-    scratch = dense.Scratch(device)
-    group = lambda *members: dense.Group(members, scratch)   # every dmv13 group of this rank shares one Scratch
+    # Every dmv13 group of this rank shares one Scratch. Its GEMM-band restore chunk is not allocated here: Target
+    # borrows it from the lattice prefill workspace (no persistent 40 MiB of its own before the KV pool is sized).
+    scratch = dense.Scratch(device, restore_bytes=0)
+    group = lambda *members: dense.Group(members, scratch)
     if expert_placement is not None:
         from .expert_transfer import expert_groups_changed, local_expert_layout
 
@@ -682,7 +685,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None):
     head = group(L.planes("output.weight", rows=(L.t * vocab, vocab)))
     return Weights(geometry=g, rank=rank, layers=out, embed=embed,
                    expert_tensor_parallel_size=L.etp, compact_expert_down=L.compact_expert_down,
-                   embed_first=L.t * vocab, head=head,
+                   embed_first=L.t * vocab, head=head, dense_scratch=scratch,
                    norm=L.floating("output_norm.weight", f32),
                    engram_token_map=L.integers("engram_token_map.weight", torch.int32),
                    engram_primes=L.integers("engram_primes.weight", torch.int64),

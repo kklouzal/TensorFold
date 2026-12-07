@@ -238,6 +238,18 @@ def test_gemm_band_matches_restored_weights():
     assert float((got.double() - exact).abs().max()) <= 1.5 * float((ref.double() - exact).abs().max()) + 1e-3
 
 
+def test_borrowed_restore_chunk_serves_the_gemm_band():
+    """The engine's Scratch borrows its restore chunk (Target: the lattice bank's head): same outputs as an own one."""
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+    group, _, _ = _group([(13, 3200, 6144)], 13)
+    bank = torch.empty(dense.RESTORE_BYTES + 4096, dtype=torch.uint8, device="cuda")
+    borrowed = dense.Scratch("cuda", restore_bytes=0)
+    borrowed.borrow_restore(bank)
+    x = torch.randn(80, 6144, dtype=torch.float16, device="cuda")
+    own = dense.Group(group.members, dense.Scratch("cuda"))
+    assert torch.equal(dense.Group(group.members, borrowed)(x)[0], own(x)[0])
+
+
 def test_q5k_rows_vocab_shard():
     from tensorfold.cuda.sm70 import ds41_dense as dense
     from tensorfold.cuda.sm70 import onecat_ds41 as native
