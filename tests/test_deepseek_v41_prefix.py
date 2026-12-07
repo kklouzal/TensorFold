@@ -538,7 +538,7 @@ def test_owner_extension_of_an_exact_end_and_of_its_ids_less_one():
     p3 = p1[:-1] + _msg(5, 80)
     cached, s = _serve(o, p3)
     assert cached == 602 and s.chunks == [602]
-    assert all(len(k[0]) <= 602 or k[0][:len(p3) - 80] == p3[:len(p3) - 80] for k in o.kept)
+    assert all(len(k[0]) <= 602 or list(k[0][:len(p3) - 80]) == p3[:len(p3) - 80] for k in o.kept)
 
 
 def _host_owner(mib=64):
@@ -583,7 +583,7 @@ def test_owner_extension_spill_restore_and_dead_exact_points(monkeypatch):
     for i in range(12):                                                      # longer conversations take every slot
         _age(o, 60.0)                                                        # a minute apart: p3's chain ages out
         _serve(o, [1] + _msg(100 + i, 2500) + [U] + _msg(200 + i, 300) + [A, T])
-    assert all(len(k[0]) < 1000 or k[0][:20] != p3[:20] for k in o.kept)    # p3's chain left VRAM
+    assert all(len(k[0]) < 1000 or list(k[0][:20]) != p3[:20] for k in o.kept)    # p3's chain left VRAM
     spilled = [m for e in o.host_tier.entries for _ids, m in e["points"]]
     assert spilled and not any(m["exact"] and m["prompt_end"] is None for m in spilled)
     hits = o.prefix_counters["host_hits"]
@@ -690,7 +690,7 @@ def test_owner_keeps_the_newest_turns_last_message_point():
             assert len(o.kept) <= o.keep
             for c in convs[:i + 1] if turn == 0 else convs:
                 last = max(_toy_points(c))
-                assert any(k[0] == c[:last] for k in o.kept), (turn, i)
+                assert any(list(k[0]) == c[:last] for k in o.kept), (turn, i)
     p = convs[0][:-1] + [T + 10] + _msg(99, 100) + [E, U] + _msg(98, 100) + [A, T]
     assert _serve(o, p)[0] == max(_toy_points(convs[0]))
 
@@ -798,12 +798,12 @@ turn of either chain reuses it: its value grows)."""
     b = preamble + [U] + _msg(5, 700) + [A, T]
     cached, _ = _serve(o, b)
     assert cached == shared
-    point = next(k for k in o.kept if len(k[0]) == shared and k[0] == preamble)
+    point = next(k for k in o.kept if len(k[0]) == shared and list(k[0]) == preamble)
     assert o.prefix_index.refs(point[0]) == 1                  # one fork copied it
     for turn in range(3):                                       # chain a moves on; its early points age
         a = a + _msg(10 + turn, 300) + [E, U] + _msg(20 + turn, 300) + [A, T]
         _serve(o, a)
-    assert any(k[0] == preamble for k in o.kept)              # each of a's turns reused it too: it stays
+    assert any(list(k[0]) == preamble for k in o.kept)              # each of a's turns reused it too: it stays
     assert _serve(o, preamble + [U] + _msg(6, 500) + [A, T])[0] == shared
     assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
     assert set(o.e.snaps) == o.snap_ids
@@ -819,7 +819,7 @@ def test_owner_forks_a_shared_preamble_into_the_slot_a_cold_placement_would_evic
     o = _host_owner()
     preamble = [1] + _msg(1, 300) + [U] + _msg(2, 1200)
     _serve(o, preamble + [U] + _msg(3, 5000) + [A, T])
-    source = next(k[1] for k in o.kept if k[0] == preamble)
+    source = next(k[1] for k in o.kept if list(k[0]) == preamble)
     for i in range(len(o.slots) - 1):
         _age(o, 1.0)
         _serve(o, [1] + _msg(100 + i, 300 + 100 * i) + [U] + _msg(200 + i, 200) + [A, T])

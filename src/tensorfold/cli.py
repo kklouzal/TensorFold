@@ -506,7 +506,7 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
             # The leader validates those options against its actual weights.
             stacks.arm()
             print(f"[tensorfold] expert rank {args.rank} ready; following rank 0", flush=True)
-            engine.follow()
+            _follow(engine, args.rank, owners)
             return 0
         weights = getattr(engine, "w", None)
         fp8 = prompt_precision.fp8() and bool(getattr(weights, "fast_prefill", False))
@@ -523,7 +523,7 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         stacks.arm()  # its warmup may have loaded a compiler that took USR1
         if (args.tp > 1 or getattr(args, "expert_ranks", 1) > 1) and args.rank != 0:
             print(f"[tensorfold] rank {args.rank} ready in {time.perf_counter() - started:.1f}s, following rank 0", flush=True)
-            engine.follow()
+            _follow(engine, args.rank, owners)
             return 0
         from tensorfold.cuda.server import App, Server, make_handler, serve
         from tensorfold.server.request_body import LIMIT as HTTP_BODY_LIMIT
@@ -557,8 +557,9 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
             **{name: value for name, value in _model_overrides(args).items() if name != "eos_token_ids"},
         )
         owners["app"] = app
-        from tensorfold.server.gc_pauses import GcPauses
+        from tensorfold.server.gc_pauses import GcPauses, freeze_startup
 
+        freeze_startup()        # startup's objects (weights, graphs, a restored prefix tier) never walked again
         app.gc_pauses = owners["gc_pauses"] = GcPauses().install()   # /stats gc: this process's collection pauses
         _configure_api_records(args, app, owners)
         model_sampling = getattr(app.template, "default_temperature", None) is not None
@@ -740,6 +741,16 @@ def _configure_api_records(args: argparse.Namespace, app: Any, owners: dict[str,
     if getattr(args, "retention_policy", None) is not None:
         owners["engine"].bind_api_record_store(store)
     app.api_record_store = store
+
+
+def _follow(engine, rank: int, owners: dict[str, Any]) -> None:
+    """A tensor-parallel follower: its startup heap frozen and its slow collections logged (any rank's pause stalls
+    every rank at the next collective; ``gc_pauses``), then rank 0's announcements until shutdown."""
+    from tensorfold.server.gc_pauses import GcPauses, freeze_startup
+
+    freeze_startup()        # (before the timer: startup's collection is not a serving pause)
+    owners["gc_pauses"] = GcPauses(label=f"rank {rank} ").install()
+    engine.follow()
 
 
 def _close_serving(owners: dict[str, Any], primary: BaseException | None) -> None:

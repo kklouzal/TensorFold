@@ -16,12 +16,17 @@ from tensorfold.families.qwen4_exp.cuda.prefix_index import BLOCK, PrefixIndex, 
 _UNSCOPED = prefixes._UNSCOPED
 
 
+def _eq(a, b):
+    """Token equality by value (a compact ``array`` never equals a list by ``==``)."""
+    return list(a) == list(b)
+
+
 # ----------------------------------------------------------------------------------- oracle: the replaced scans
 def old_best(kept, prompt, busy=(), *, principal=_UNSCOPED, extent=None):
     if principal is not _UNSCOPED:
         kept = (entry for entry in kept if "prefix_principal" in entry[2] and entry[2]["prefix_principal"] == principal)
     return max((k for k in kept if id(k[1]) not in busy and len(k[0]) < len(prompt)
-                and prompt[:len(k[0])] == k[0] and (extent is None or prefixes.fits(k[1], extent))),
+                and _eq(prompt[:len(k[0])], k[0]) and (extent is None or prefixes.fits(k[1], extent))),
                key=lambda k: len(k[0]), default=None)
 
 
@@ -35,14 +40,14 @@ def old_reach(kept, entry, prompt):
     if ds41.state_at(snap) == n + 1 < len(prompt) and snap.get("next") == prompt[n]:
         return n + 1
     return max((len(k[0]) for k in kept if len(k[0]) <= n and ds41.state_at(k[2]) == len(k[0])
-                and prompt[:len(k[0])] == k[0]), default=0)
+                and _eq(prompt[:len(k[0])], k[0])), default=0)
 
 
 def old_aligned_ds41(kept, prompt, cached):
     aligned, sid = 0, None
     for ids, _st, snap, _tail in kept:
         n = len(ids)
-        if aligned < n <= cached and ds41.state_at(snap) == n and prompt[:n] == ids:
+        if aligned < n <= cached and ds41.state_at(snap) == n and _eq(prompt[:n], ids):
             aligned, sid = n, snap["sid"]
     return aligned, sid
 
@@ -51,7 +56,7 @@ def old_aligned_gemma(kept, prompt, cached, rows):
     best = (0, None)
     for ids, _st, snap, _tail in kept:
         n = len(ids)
-        if best[0] < n <= cached and n % rows == 0 and not snap.get("exact") and prompt[:n] == ids:
+        if best[0] < n <= cached and n % rows == 0 and not snap.get("exact") and _eq(prompt[:n], ids):
             best = (n, snap["sid"])
     return best
 
@@ -65,7 +70,7 @@ def old_host_gemma(entries, prompt, principal):
             n = len(ids)
             if meta["exact"] and not (len(prompt) == n + 1 and prompt[-1] == meta["prompt_end"]["token"]):
                 continue
-            if length < n < len(prompt) and prompt[n - 1] == ids[-1] and prompt[:n] == ids:
+            if length < n < len(prompt) and prompt[n - 1] == ids[-1] and _eq(prompt[:n], ids):
                 found, length = (entry, index), n
     return found
 
@@ -79,7 +84,7 @@ def old_host_ds41(entries, prompt, principal):
             n = len(ids)
             if meta["exact"] and (len(prompt) <= n or prompt[n] != meta["prompt_end"]["token"]):
                 continue
-            if length < n < len(prompt) and prompt[n - 1] == ids[-1] and prompt[:n] == ids:
+            if length < n < len(prompt) and prompt[n - 1] == ids[-1] and _eq(prompt[:n], ids):
                 found, length = (entry, index), n
     return found
 
@@ -91,7 +96,7 @@ def old_host_qwen(entries, prompt, principal):
             continue
         for index, (ids, _snap, _tail) in enumerate(entry["points"]):
             n = len(ids)
-            if length < n < len(prompt) and prompt[n - 1] == ids[-1] and prompt[0] == ids[0] and prompt[:n] == ids:
+            if length < n < len(prompt) and prompt[n - 1] == ids[-1] and prompt[0] == ids[0] and _eq(prompt[:n], ids):
                 found, length = (entry, index), n
     return found
 
@@ -102,9 +107,10 @@ class Slot:
         self.limit = limit
 
 
-def corpus(rng):
+def corpus(rng, pack=list):
     """Shared preambles, multi-turn chains (several points per slot), exact ends (demoted or not), next-extensions,
-    principals and host entries, over a three-token alphabet so prompts share long prefixes."""
+    principals and host entries, over a three-token alphabet so prompts share long prefixes. ``pack``: the kept and
+    host points' representation (DeepSeek-V4.1 keeps them compact, ``prefix_index.compact``)."""
     preambles = [[rng.randrange(1, 4) for _ in range(rng.randrange(1, 3 * BLOCK))] for _ in range(3)]
     slots = [Slot(rng.choice((10**9, 400, 900))) for _ in range(5)]
     kept, convs, sid = [], [], 0
@@ -117,7 +123,7 @@ def corpus(rng):
         principal = rng.choice((_UNSCOPED, None, "a"))
         for c in convs[-3:]:
             cut = rng.randrange(1, len(c) + 1)
-            ids = c[:cut]
+            ids = pack(c[:cut])
             snap = {"sid": sid, "pos": cut}
             sid += 1
             kind = rng.random()
@@ -135,7 +141,7 @@ def corpus(rng):
     for h in range(rng.randrange(0, 5)):
         points = []
         for c in rng.sample(convs, min(len(convs), rng.randrange(1, 4))):
-            ids = c[:rng.randrange(1, len(c) + 1)]
+            ids = pack(c[:rng.randrange(1, len(c) + 1)])
             exact = rng.random() < 0.3
             meta = {"exact": exact, "prompt_end": {"token": rng.randrange(1, 4)} if exact else None, "pos": len(ids)}
             points.append((ids, meta))
@@ -153,10 +159,12 @@ def prompts(rng, preambles, convs):
     return out
 
 
+@pytest.mark.parametrize("pack", [list, prefix_index.compact], ids=["lists", "compact"])
 @pytest.mark.parametrize("seed", range(60))
-def test_the_index_selects_what_the_linear_scans_selected(seed):
+def test_the_index_selects_what_the_linear_scans_selected(seed, pack):
+    """List prompts against list or compact points (``prefix_index.compact``: DeepSeek-V4.1's), by value."""
     rng = random.Random(seed)
-    preambles, convs, slots, kept, host = corpus(rng)
+    preambles, convs, slots, kept, host = corpus(rng, pack)
     index = PrefixIndex()
     owner = SimpleNamespace(kept=kept, prefix_index=index)
     owner._at_length = lambda prompt, limit: ds41.PrefixOwner._at_length(owner, prompt, limit)
@@ -499,6 +507,48 @@ def test_point_keys_from_a_hashed_prompt_equal_fresh_keys():
         assert index.key(prompt[:n]) == prefix_index.key_of(prompt[:n])
     other = prompt[:2 * BLOCK] + [1001] * 3                  # not a prefix of the prompt: hashed afresh
     assert index.key(other) == prefix_index.key_of(other)
+
+
+def test_compact_points_key_share_and_verify_like_lists(monkeypatch):
+    """Compact points (``array('i')``: DeepSeek-V4.1's kept and host ids) cut from a list prompt's compact copy take
+    the list path's keys, are verified against list prompts by value through their int32 views (no collision
+    counted), prefix a compact prompt (a restored host entry's longest, ``prime``) from its chain, and keep their own
+    buffer: a PromptHash of compact tokens holds them as its ``ids``, and ``compact`` returns them as they are."""
+    import numpy as np
+
+    rng = random.Random(5)
+    prompt = [rng.randrange(129280) for _ in range(40 * BLOCK + 11)]
+    hashed = prefix_index.PromptHash(prompt, np.asarray(prompt, dtype=np.int64))
+    assert type(hashed.ids) is prefix_index.array and list(hashed.ids) == prompt
+    assert np.shares_memory(hashed.array, np.frombuffer(hashed.ids, dtype=np.int32))
+    assert prefix_index.compact(hashed.ids) is hashed.ids
+    again = prefix_index.PromptHash(hashed.ids)
+    assert again.ids is hashed.ids and again.chain == hashed.chain
+    lists, packed = PrefixIndex(), PrefixIndex()
+    lists.offer(prefix_index.PromptHash(prompt), prompt)
+    packed.offer(hashed, prompt)
+    cuts = (1, BLOCK, 7 * BLOCK + 3, 40 * BLOCK)
+    for n in cuts:
+        packed.share(hashed.ids[:n], prompt)
+        assert packed.key(hashed.ids[:n]) == lists.key(prompt[:n]) == prefix_index.key_of(prompt[:n])
+    end = hashed.ids + prefix_index.compact([9, 8, 7] * 30)        # a reply end: prompt + reply
+    packed.share(end, prompt)
+    assert packed.key(end) == prefix_index.key_of(prompt + [9, 8, 7] * 30)
+    slot = Slot(10**9)
+    points = [hashed.ids[:n] for n in cuts]
+    unshared = prefix_index.compact(prompt[:5 * BLOCK])             # keyed by ``key`` (its own view), not shared
+    found = packed.longest(prompt + [1], [(ids, ids) for ids in [unshared, *points]])
+    assert found[0] is points[-1] and packed.collisions == 0
+    assert packed.longest(prompt, [(unshared, unshared)], minimum=1)[0] is unshared and packed.collisions == 0
+    assert packed.longest(prompt[:BLOCK] + [5], [(unshared, unshared)]) is None and packed.collisions == 0
+    restored = PrefixIndex()                                    # a restored entry: compact points, a compact longest
+    longest = prefix_index.compact(prompt)
+    shorter = [longest[:n] for n in cuts]
+    calls, real = [], prefix_index._chain
+    monkeypatch.setattr(prefix_index, "_chain", lambda v, blocks: calls.append(blocks) or real(v, blocks))
+    restored.prime([*shorter, longest])
+    assert calls == [len(prompt) // BLOCK]                         # the longest hashed once, the rest covered
+    assert [restored.key(ids) for ids in shorter] == [prefix_index.key_of(prompt[:n]) for n in cuts]
 
 
 def test_a_hash_built_before_admission_serves_the_same_keys_and_hits_without_hashing(monkeypatch):

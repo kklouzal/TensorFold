@@ -161,9 +161,9 @@ def _pack(meta):
 
 
 def _unpack(meta, data: bytes):
-    """``_pack``'s inverse over the bytes of ``ids.bin``: every [offset, length] reference becomes its own list; the
-    references at one offset are slices of one list read there (shared int objects). One conversion per stored
-    list (none holds the GIL long)."""
+    """``_pack``'s inverse over the bytes of ``ids.bin``: every [offset, length] reference becomes its own compact
+    sequence (``prefix_index.compact``: ``array('i')``, which the garbage collector never walks), a slice of the one
+    read at its offset. Each is a copy of contiguous int32 (none holds the GIL long)."""
     if len(data) % 4:
         raise ValueError(f"{IDS} is not whole int32 ids")
     ids = np.frombuffer(data, dtype="<i4")
@@ -174,7 +174,7 @@ def _unpack(meta, data: bytes):
         if not (type(at) is int and type(n) is int and 0 <= at and 0 <= n and at + n <= len(ids)):
             raise ValueError(f"a persisted KV token id reference lies outside {IDS}")
         longest[at] = max(n, longest.get(at, 0))
-    lists = {at: ids[at:at + n].tolist() for at, n in longest.items()}
+    lists = {at: array("i", ids[at:at + n].astype(np.int32).tobytes()) for at, n in longest.items()}   # native order
 
     def get(ref):
         return lists[ref[0]][:ref[1]]
