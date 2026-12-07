@@ -637,7 +637,9 @@ class Scheduler:
                 raise ValueError("funded output requires FIFO production reservations")
             output_funding.bind(box)
         cancel = threading.Event()
-        stream = Stream(list(prompt), max(1, count), sampling, draft=draft, publish=publish, stop_eos=stop_eos,
+        # the Stream owns its prompt: a copy of a list, a tuple itself (immutable)
+        owned = prompt if type(prompt) is tuple else list(prompt)
+        stream = Stream(owned, max(1, count), sampling, draft=draft, publish=publish, stop_eos=stop_eos,
                         vision=vision, constraint=constraint, background=background, probabilities=probabilities, cancel=cancel,
                         penalties=penalties, token_limit=token_limit, profile_epoch=profile_epoch, session=session)
         prepare = getattr(self.decoder, "prepare_prompt", None)

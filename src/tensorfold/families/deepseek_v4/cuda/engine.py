@@ -1704,7 +1704,9 @@ class DS41Engine:
         # ``draft`` carries both draft and prompt reuse eligibility in the CUDA scheduler; ``cache_prompt`` False (a
         # gated continuation of one request: its prompt is the request's prompt + reply so far) resumes the kept
         # prefix and drafts as any request, but keeps no prompt point of its own (``publish``).
-        # submit copies the prompt into the Stream it owns
+        # the Stream holds the prompt as one tuple (submit copies a list): rank 0 keeps no prompt list, which every
+        # garbage collection reaching it would walk (~4 ms per 600K tokens)
+        prompt = prompt if type(prompt) is tuple else tuple(prompt)
         return self.scheduler.submit(prompt, max_tokens, sampling, bool(draft), on_tokens,
                                      stop_eos=stop_eos, vision=vision,
                                      constraint=constraint, probabilities=probabilities, progress=progress,
@@ -2228,7 +2230,7 @@ class Decoder(PrefixOwner):
             # every row scored for its next prompt token (a last chunk's final row against the first forced token,
             # unused) in the serving chunk's own forward; a last chunk also returns its last row
             after = s.prompt[stop] if not last else (s.forced[0] if s.forced is not None else 0)
-            out = e.step([(s.slot, start, stop - start)], s.prompt[start:stop], s.prompt[start + 1:stop] + [after],
+            out = e.step([(s.slot, start, stop - start)], s.prompt[start:stop], [*s.prompt[start + 1:stop], after],
                          layer | F_SCORE | (F_LAST if last else 0))
         else:
             out = self._text_chunk(s, start, stop, last, layer | image)

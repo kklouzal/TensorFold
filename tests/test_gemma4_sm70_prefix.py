@@ -421,3 +421,32 @@ def test_an_extension_with_no_aligned_point_below_is_no_hit():
     assert all(o.prefix_counters[t + "_hits"] == 0 and o.prefix_counters[t + "_tokens"] == 0
                for t in ("resume", "fork", "host"))
     assert o.prefix_counters["lookups"] == 2
+
+
+def test_finish_releases_the_prompt_list_and_the_next_turns_resume_as_before():
+    """``Decoder.finish`` retires the slot as before, then the prefix index lets go of the request's prompt list (its
+    recent-prompt entry keeps the compact ids): the same resumes, and nothing in the index holds the list."""
+    import gc
+
+    from tensorfold.families.gemma4.sm70.engine import Decoder
+
+    runs = []
+    for release in (False, True):
+        o = Owner(FakeEngine(budget=10**9))
+        prompt, got = list(range(2600)), []
+        for n in range(3):
+            s = stream(prompt)
+            o.place(s, 8192, True)
+            o.prefix_index.admitted()                    # the admission's lookup is over (its verified pairs go)
+            fill(o, s)
+            got.append((s.cached, sorted(len(k[0]) for k in o.kept)))
+            if release:
+                Decoder.finish(o, [s])
+                assert not any(h.tokens is s.prompt for h in o.prefix_index._prompts.values())
+                assert all(r is s or r is vars(s) for r in gc.get_referrers(s.prompt))
+            else:
+                finish(o, s)
+                assert any(h.tokens is s.prompt for h in o.prefix_index._prompts.values())
+            prompt = prompt + [7 + n] * 900
+        runs.append(got)
+    assert runs[0] == runs[1] and runs[1][-1][0] >= 2048

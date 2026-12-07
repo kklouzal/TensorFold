@@ -930,6 +930,7 @@ def test_owner_keeps_the_last_three_message_points():
 def test_generate_validates_and_hashes_compact_prompt_ids_as_the_list():
     """``prompt_ids`` (the server's compact copy) gives the scheduler the same int64 values, hence the same prefix
     hash chain and compact ids bit for bit, and refuses the same prompts with the same error."""
+    import gc
     import random
     from array import array
 
@@ -951,7 +952,10 @@ def test_generate_validates_and_hashes_compact_prompt_ids_as_the_list():
     for compact in (None, array("i", prompt)):
         DS41Engine.generate(engine, prompt, 8, None, lambda new: False, prompt_ids=compact)
     (first, plain), (second, packed) = seen
-    assert first is second is prompt
+    assert type(first) is type(second) is tuple and first == second == tuple(prompt)     # the Stream's one tuple
+    assert not gc.is_tracked(first)                                      # ints only: never walked by the collector
+    DS41Engine.generate(engine, first, 8, None, lambda new: False)
+    assert seen.pop()[0] is first                                        # a tuple is passed on, never copied
     assert plain.dtype == packed.dtype == np.int64 and plain.tobytes() == packed.tobytes()
     a, b = PromptHash(prompt, plain), PromptHash(prompt, packed)
     assert a.chain == b.chain and a.ids == b.ids
@@ -973,8 +977,8 @@ def test_retirement_releases_the_prompt_list_and_keeps_and_resumes_as_before():
 
     from tensorfold.families.deepseek_v4.cuda.engine import Decoder
 
-    def turn(o, prompt, reply, release):
-        s = SimpleNamespace(prompt=list(prompt), count=4, draft=True, vision=None, publish=True)
+    def turn(o, prompt, reply, release, kind):
+        s = SimpleNamespace(prompt=kind(prompt), count=4, draft=True, vision=None, publish=True)
         o.prepare_prompt(s)                                  # on the submitting thread, as Scheduler.submit
         cached, _ = _serve_placed(o, s)
         s.out, s.error, s.owed = list(reply), None, []
@@ -987,13 +991,13 @@ def test_retirement_releases_the_prompt_list_and_keeps_and_resumes_as_before():
         return cached, s
 
     runs = []
-    for release in (False, True):
+    for release, kind in ((False, list), (True, list), (True, tuple)):   # a tuple: DS41Engine.generate's Stream prompt
         o = _owner()
         o._broken = None
         prompt, got = list(range(1, 201)), []
         for n in range(4):
             reply = [300 + n, 301 + n, 302 + n]
-            cached, s = turn(o, prompt, reply, release)
+            cached, s = turn(o, prompt, reply, release, kind)
             got.append((cached, sorted(len(k[0]) for k in o.kept)))
             held = [h for h in o.prefix_index._prompts.values() if h.tokens is s.prompt]
             assert bool(held) is not release
@@ -1001,7 +1005,7 @@ def test_retirement_releases_the_prompt_list_and_keeps_and_resumes_as_before():
                 assert all(r is s or r is vars(s) for r in gc.get_referrers(s.prompt))      # the request only
             prompt = prompt + reply + [400 + n, 401 + n]
         runs.append(got)
-    assert runs[0] == runs[1] and runs[1][-1][0] > 200
+    assert runs[0] == runs[1] == runs[2] and runs[1][-1][0] > 200
 
 
 def _serve_placed(o, s):

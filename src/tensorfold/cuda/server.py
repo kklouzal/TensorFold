@@ -60,7 +60,7 @@ _SAMPLING_FIELDS = ("temperature", "top_p", "top_k", "min_p", "seed")
 
 @dataclass(slots=True, weakref_slot=True)
 class PreparedRequest:
-    prompt: list[int]
+    prompt: list[int] | tuple[int, ...]   # a tuple where ``prompt_ids`` is set: immutable, so it is never copied
     max_tokens: int
     tools: list[dict[str, Any]]
     thinking: bool
@@ -1151,16 +1151,19 @@ class App:
             owners = (self.tok, self.template, self.segments)
             hit = None if reuse is None else self._prompt_reuse.get(reuse, owners)
             if hit is not None:
-                prompt, seen, thought_open = list(hit.ids), hit.conversation, hit.thought_open
-                prompt_ids = hit.compact
+                # a compact entry's tuple is handed out as it is (immutable); the list form gets its own copy
+                prompt = hit.ids if hit.compact is not None else list(hit.ids)
+                seen, thought_open, prompt_ids = hit.conversation, hit.thought_open, hit.compact
             else:
                 text = render(body["messages"])
                 from tensorfold.server.prompt_literals import PromptEncodingError
                 try:
                     if credit is None and self.compact_prompts:
-                        # one array from the encoder; the list is made from it (as the encoder made it before)
+                        # one array from the encoder and one tuple of its ids: no prompt list is kept, so nothing the
+                        # cyclic collector walks, and no copy downstream (generate_gated, Scheduler.submit). The
+                        # tuple is built from a list: of ints only, it is then born untracked (tuple(array) is not)
                         prompt_ids = self.template.encode(self.tok, text, segments=self.segments, compact=True)
-                        prompt = prompt_ids.tolist()
+                        prompt = tuple(prompt_ids.tolist())
                     elif credit is None:
                         prompt = self.template.encode(self.tok, text, segments=self.segments)
                     else:
@@ -1356,7 +1359,7 @@ class App:
         if tokens:
             # JSON needs exact ints: a list of them (the tokenizer's and the prompt encoders') is sent as it is,
             # anything else is converted (an identity count of element types costs a third of the copy)
-            exact = type(ids) is list and operator.countOf(map(type, ids), int) == count
+            exact = type(ids) in (list, tuple) and operator.countOf(map(type, ids), int) == count
             reply["tokens"] = ids if exact else [int(t) for t in ids]
         if strings:
             unused = getattr(self.tok, "unused_token_ids", ())

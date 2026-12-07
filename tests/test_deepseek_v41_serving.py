@@ -71,10 +71,11 @@ class Compact(Scripted):
 
     def __init__(self, tok, reply="", step=1):
         super().__init__(tok, reply, step)
-        self.compact = []
+        self.compact, self.received = [], []
 
     def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, prompt_ids=None):
         self.compact.append(prompt_ids)
+        self.received.append(prompt)
         return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
 
 
@@ -1096,6 +1097,8 @@ def test_streamed_tool_replies_are_the_same_with_incremental_reads(model_dir, mo
 
 
 def test_chat_prompts_reach_an_engine_taking_prompt_ids_compact_with_the_same_ids(model_dir):
+    import gc
+
     from tensorfold.cuda.server import App
     from tensorfold.token_metadata import load_tokenizer
 
@@ -1106,16 +1109,19 @@ def test_chat_prompts_reach_an_engine_taking_prompt_ids_compact_with_the_same_id
                          {"role": "user", "content": f"Weather in Paris? {native.USER_SP_TOKEN} literal"}],
             "tools": TOOLS, "max_tokens": 8}
     want = plain.prepare(body, True).prompt
-    prepared = app.prepare(body, True)                                   # rendered and encoded
-    assert type(prepared.prompt) is list and prepared.prompt == want
+    prepared = app.prepare(body, True)                                   # rendered and encoded: no prompt list
+    assert type(prepared.prompt) is tuple and list(prepared.prompt) == want
+    assert not gc.is_tracked(prepared.prompt)                            # ints only: the collector never walks it
     assert type(prepared.prompt_ids) is array and prepared.prompt_ids.typecode == "i"
     assert prepared.prompt_ids.tolist() == want
     hits = app._prompt_reuse.hits
-    again = app.prepare(body, True)                                      # the reused render: its ids and copy
+    again = app.prepare(body, True)                                      # the reused render: the same immutables
     assert app._prompt_reuse.hits == hits + 1
-    assert again.prompt == want and again.prompt is not prepared.prompt and again.prompt_ids.tolist() == want
-    assert app.tokenize(body)["tokens"] == plain.tokenize(body)["tokens"] == want
+    assert again.prompt is prepared.prompt and again.prompt_ids is prepared.prompt_ids
+    counted = app.tokenize(body)                          # its tuple serializes as the list does, byte for byte
+    assert list(counted["tokens"]) == want and json.dumps(counted) == json.dumps(plain.tokenize(body))
     app.run(body, True, lambda d: True, prepared=again)
     assert engine.prompts == [want] and engine.compact == [again.prompt_ids]
+    assert engine.received == [again.prompt]                             # generate_gated did not copy it
     raw = app.prepare({"prompt": want, "max_tokens": 8}, False)          # token ids as given: no compact copy
     assert raw.prompt == want and raw.prompt_ids is None
