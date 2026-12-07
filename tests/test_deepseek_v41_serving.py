@@ -117,6 +117,26 @@ def test_construction_warms_the_literal_codec_and_capabilities_before_any_reques
     assert app.template.literals._encoders == [(owner, encoder)]
 
 
+def test_construction_prepares_the_grammar_compiler_and_json_object_grammar(model_dir, monkeypatch):
+    pytest.importorskip("xgrammar")
+    from tensorfold.cuda.server import App
+    from tensorfold.engine import grammar
+    from tensorfold.token_metadata import load_tokenizer
+
+    class Structured(Scripted):
+        def generate(self, prompt, max_tokens, sampling, on_tokens, draft=True, constraint=None):
+            return super().generate(prompt, max_tokens, sampling, on_tokens, draft)
+
+    app = App(Structured(load_tokenizer(model_dir)), model_dir, "ds41")
+    built = app.grammars
+    monkeypatch.setattr(grammar.Grammars, "for_model", None)        # a first-request build would now fail
+    body = {"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 8, "response_format": {"type": "json_object"}}
+    spec, compiled = app.prepare(body, True).grammar
+    assert spec.kind == "json" and app.grammars is built
+    assert built.accepts(compiled, '{"a": 1}') and not built.accepts(compiled, "[1]")
+    assert not hasattr(app_for(model_dir), "grammars")              # no constraint: structured output is not served
+
+
 def test_native_segment_cache_preserves_tokens_and_request_origin(model_dir):
     from copy import deepcopy
     from importlib.metadata import version

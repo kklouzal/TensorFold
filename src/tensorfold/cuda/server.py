@@ -657,13 +657,19 @@ class App:
 
     def _warm(self):
         """Startup work the first request would otherwise pay: the reserved-token codec (~1.75 s for DeepSeek-V4.1,
-        mostly GIL-held) and the capabilities probe ``/tokenize`` reports."""
+        mostly GIL-held), the capabilities probe ``/tokenize`` reports and, where structured output is served, the
+        grammar compiler's tokenizer tables (~1.5-3 s for DeepSeek-V4.1) with the ``json_object`` grammar every such
+        request shares. Per-schema grammars still compile per request (and stay in the compiler's cache)."""
         from tensorfold.server.prompt_literals import PromptLiterals
 
         literals = getattr(self.template, "literals", None)
         if isinstance(literals, PromptLiterals):
             literals.warm(self.tok)
-        self._tokenizer_capabilities  # noqa: B018 (cached_property)
+        if self._tokenizer_capabilities.get("structured_output"):
+            try:
+                self._grammars().compile(grammar.Spec("json"))
+            except RequestError:
+                pass  # not kept: each structured request still raises the same refusal (as before warming)
 
     def _fatal_http_payload(self, primary):
         """Irrecoverable native encoder allocation failure retires the cohort."""
