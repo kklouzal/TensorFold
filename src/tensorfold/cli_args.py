@@ -317,11 +317,12 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "user field or X-Session-Id header, else the same chain); pins only reorder eviction and "
                             "never refuse room (default 30; 0 disables)")
     speed.add_argument("--prefix-pin-slots", type=int, default=None, metavar="N",
-                       help="Gemma 4 or DeepSeek-V4.1 --tp 8: most kept slots pinned at once, the oldest pin dropped "
-                            "past it (default: half the keep slots)")
+                       help="Gemma 4 or DeepSeek-V4.1 --tp 8: most kept slots pinned at once, the least valuable pin "
+                            "(chain tokens x reuse/recency weight) dropped past it (default: half the keep slots)")
     speed.add_argument("--prefix-pin-fraction", type=float, default=None, metavar="F",
                        help="Gemma 4 or DeepSeek-V4.1 --tp 8: pinned chains' KV pages and snapshots stay within this "
-                            "share of the KV budget, the oldest pin dropped past it (default 0.25)")
+                            "share of the KV budget, and host-only pins' host-tier bytes within this share of the "
+                            "host tier per rank; past either the least valuable pin is dropped (default 0.25)")
     speed.add_argument("--prefix-host-bytes", type=int, default=None, metavar="BYTES",
                        help="Flash Next concurrent SM70 unique TP8 GPU histories, or Gemma 4 on eight V100s (--tp 8): "
                             "pinned host RAM (all ranks together) "

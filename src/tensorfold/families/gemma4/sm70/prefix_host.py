@@ -55,6 +55,11 @@ class HostTier:
         self.counters = dict.fromkeys(("spills", "spill_skipped", "spill_bytes", "shared_bytes", "restores",
                                        "restore_bytes", "evictions"), 0)
 
+    @property
+    def capacity_bytes(self) -> int:
+        """Per rank (``blocks``; DeepSeek-V4.1 lowers it after a refused pin)."""
+        return self.blocks * BLOCK_BYTES
+
     # ------------------------------------------------------------------------------------------ allocation
     def _run(self, k: int) -> int | None:
         run = 0
@@ -115,12 +120,30 @@ class HostTier:
     def _unpinned(self, entries) -> list:
         """``entries`` holding no pinned point (``prefix_pins``; stale entries hold none)."""
         pins = getattr(self.owner, "prefix_pins", None)
-        pinned = set() if pins is None else pins.keys()
+        pinned = set() if pins is None else pins.keys(self.owner)
         if not pinned:
             return list(entries)
         key = self.owner.prefix_index.key
         return [x for x in entries
                 if x["stale"] or not any(key(point[0]) in pinned for point in x["points"])]
+
+    def bytes_holding(self, keys) -> int:
+        """Bytes per rank of the entries holding a point keyed in ``keys`` (``prefix_pins``' host cap): their
+        snapshot blocks and the row extents they reference (each shared extent counted once)."""
+        if not keys:
+            return 0
+        key = self.owner.prefix_index.key
+        blocks, seen = 0, set()
+        for entry in self.entries:
+            if entry["stale"] or not any(key(point[0]) in keys for point in entry["points"]):
+                continue
+            blocks += entry["blocks"]
+            extent = entry["extent"]
+            while extent is not None and id(extent) not in seen:
+                seen.add(id(extent))
+                blocks += extent["blocks"]
+                extent = extent["parent"]
+        return blocks * BLOCK_BYTES
 
     def _rows_bytes(self, first: int, rows: int) -> int:
         """Slab bytes of a row extent holding rows [first, rows) (per-row caches: every row the same size)."""
@@ -365,6 +388,6 @@ class HostTier:
 
     def record(self) -> dict:
         """The /stats ``prefix_cache.host`` record (keys as Flash Next's tier, read by server.metrics)."""
-        return {"capacity_bytes_per_rank": self.blocks * BLOCK_BYTES, "used_bytes_per_rank": sum(self.taken) * BLOCK_BYTES,
+        return {"capacity_bytes_per_rank": self.capacity_bytes, "used_bytes_per_rank": sum(self.taken) * BLOCK_BYTES,
                 "entries": len(self.entries), "extents": self.extents,
                 "points": sum(len(entry["points"]) for entry in self.entries), **dict(self.counters)}

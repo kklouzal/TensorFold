@@ -11,9 +11,14 @@ was evicted, or rewritten by another chain, is not); a host-tier entry is pinned
 Pins only change victim order: every eviction (``prefixes._idle``/``evict``, the points cap in ``remember``, the
 host tier's placement) takes unpinned victims first, by value, then pinned ones, by value. An eviction that has to
 take a pinned victim proceeds and is counted (``overrides``); pins never refuse room or hold a request. Bounds: at
-most ``slots`` pinned slots and pinned chains' bytes at most ``fraction`` of the owner's KV budget; over a cap the
-oldest pin goes. Expired pins drop lazily, on the next use. ``clock`` is injectable for tests. Rank 0 decides;
-nothing is announced or persisted.
+most ``slots`` pins; the VRAM chains of pins whose slot still keeps them at most ``fraction`` of the owner's KV budget
+(ledger bytes); and the host-tier entries of host-only pins (their chain left VRAM, a spilled copy remains) at most
+``fraction`` of the host tier's capacity per rank. Over a cap the least valuable pin that counts toward it goes, the
+prefix tier's value: its chain's longest point's tokens x that point's node weight (``PrefixIndex.key_weight``:
+reuse count and recency), oldest first among equals, so a large live session is not unpinned to keep a small idle
+one. The count and VRAM caps are enforced when a pin is made, the host cap also whenever the host tier chooses a
+victim (a pin becomes host-only after it was made). Expired pins drop lazily, on the next use. ``clock`` is
+injectable for tests. Rank 0 decides; nothing is announced or persisted.
 """
 
 from __future__ import annotations
@@ -42,11 +47,12 @@ def checked_pins(ttl, slots, fraction) -> tuple[float, int | None, float]:
 
 class Pin:
     """``points``: the chain's kept token lists at pin time, by identity (a kept point keeps its list while it
-    exists; held here so ids stay unique); ``keys``: their index keys (host-tier entries hold copies)."""
-    __slots__ = ("slot", "points", "ids", "keys", "expires")
+    exists; held here so ids stay unique); ``keys``: their index keys (host-tier entries hold copies); ``top``: the
+    longest point's (tokens, key), its value (``Pins._value``)."""
+    __slots__ = ("slot", "points", "ids", "keys", "expires", "top")
 
-    def __init__(self, slot, points, keys, expires: float) -> None:
-        self.slot, self.points, self.keys, self.expires = slot, points, keys, expires
+    def __init__(self, slot, points, keys, expires: float, top: tuple[int, tuple]) -> None:
+        self.slot, self.points, self.keys, self.expires, self.top = slot, points, keys, expires, top
         self.ids = frozenset(id(p) for p in points)
 
 
@@ -81,18 +87,45 @@ class Pins:
         points = tuple(k[0] for k in owner.kept if k[1] is slot)
         if not points:
             return
-        keys = frozenset(owner.prefix_index.key(p) for p in points)
+        index = owner.prefix_index
+        keys = frozenset(index.key(p) for p in points)
+        top = max(points, key=len)
         name = ("slot", id(slot)) if session is None else ("session", session)
         for other in [k for k, pin in self._pins.items() if pin.slot is slot or k == name]:
             del self._pins[other]                    # one pin per slot: a session that moved, or the implicit pin
-        self._pins[name] = Pin(slot, points, keys, self.clock() + self.ttl)
+        self._pins[name] = Pin(slot, points, keys, self.clock() + self.ttl, (len(top), index.key(top)))
         self.pins += 1
-        cap = self.fraction * owner.e.budget
-        while self._pins and (len(self._pins) > self.slots or self._bytes(owner) > cap):
-            self._pins.popitem(last=False)
+        self._cap(owner, host=True)
 
-    def _bytes(self, owner) -> int:
-        return sum(owner._chain_bytes(pin.slot) for pin in self._pins.values() if self._holds(owner, pin))
+    def _value(self, owner, pin) -> float:
+        n, key = pin.top
+        return n * owner.prefix_index.key_weight(key)
+
+    def _drop_least(self, owner, names) -> None:
+        """Drop the least valuable of the pins ``names`` (oldest first among equal values)."""
+        order = {name: i for i, name in enumerate(self._pins)}
+        del self._pins[min(names, key=lambda name: (self._value(owner, self._pins[name]), order[name]))]
+
+    def _cap(self, owner, *, host: bool) -> None:
+        """Enforce the caps (the module docstring): the pin count, pinned VRAM chains' bytes and, with ``host``,
+        host-only pins' host-tier bytes, each by dropping the least valuable pin that counts toward it."""
+        while len(self._pins) > self.slots:
+            self._drop_least(owner, list(self._pins))
+        vram = self.fraction * owner.e.budget
+        while True:
+            held = [name for name, pin in self._pins.items() if self._holds(owner, pin)]
+            if not held or sum(owner._chain_bytes(self._pins[name].slot) for name in held) <= vram:
+                break
+            self._drop_least(owner, held)
+        tier = getattr(owner, "host_tier", None)
+        if not host or tier is None:
+            return
+        cap = self.fraction * tier.capacity_bytes
+        while True:
+            only = [name for name, pin in self._pins.items() if not self._holds(owner, pin)]
+            if not only or tier.bytes_holding(set().union(*(self._pins[name].keys for name in only))) <= cap:
+                break
+            self._drop_least(owner, only)
 
     def slots_of(self, owner) -> set[int]:
         """ids of the slots whose chains are pinned now."""
@@ -109,11 +142,13 @@ class Pins:
         self._expire()
         return {(id(pin.slot), i) for pin in self._pins.values() for i in pin.ids}
 
-    def keys(self) -> set:
-        """Index keys of every live pin's points (VRAM or spilled)."""
+    def keys(self, owner) -> set:
+        """Index keys of every live pin's points (VRAM or spilled), host-only pins within their host cap: the host
+        tier asks when it chooses a victim."""
         if not self._pins:
             return set()
         self._expire()
+        self._cap(owner, host=True)
         return set().union(*(pin.keys for pin in self._pins.values()))
 
     def record(self, owner) -> dict:

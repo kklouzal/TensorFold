@@ -382,7 +382,12 @@ class PrefixIndex:
     def weight(self, ids, *, host: bool = False) -> float:
         """(0.5 if never reused else 1 + hits) x decay(now - last use): a point's value per token it saves. ``host``:
         a host-tier entry's, its recency decaying with ``HOST_HALFLIFE`` (the module docstring)."""
-        node = self.nodes.get(self.key(ids))
+        return self.key_weight(self.key(ids), host=host)
+
+    def key_weight(self, key, *, host: bool = False) -> float:
+        """``weight`` of the node keyed ``key`` (0 without one): for holders of a key whose token list may be gone
+        from the key cache (a session pin), so it is never rehashed."""
+        node = self.nodes.get(key)
         if node is None:
             return 0.0
         d = self._decay(self.clock() - node.last, HOST_HALFLIFE if host else None)
