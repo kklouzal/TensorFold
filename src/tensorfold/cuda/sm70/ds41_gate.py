@@ -49,9 +49,10 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 gate projection requires a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_gate.cpp", here / "ds41_gate.cu"]
+    headers = [here / "ds41_gate_launch.h"]
     identity = hashlib.sha256(repr(CUDA_FLAGS).encode())
-    update_source_digest(identity, sources)
-    staged = stage_sources(sources)
+    update_source_digest(identity, [*sources, *headers])
+    staged = stage_sources(sources, headers=headers)
     return build.load("tf_ds41_gate_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cflags=["-O3"], extra_cuda_cflags=list(CUDA_FLAGS))
 
