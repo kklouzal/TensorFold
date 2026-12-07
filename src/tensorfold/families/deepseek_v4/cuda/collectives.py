@@ -120,6 +120,17 @@ class Collectives:
         self._all_reduce(total)
         return total.to(dtype)
 
+    def sum_half(self, partial: torch.Tensor) -> torch.Tensor:
+        """``sum(partial, torch.float16)`` with the NCCL path's rounding left to the consumer: [rows, dims] whose
+        values rounded to FP16 (round to nearest even) are that sum's: the FP16 sum on the gather and LL paths, the
+        unrounded FP32 total on the NCCL path (no FP32 -> FP16 pass). Only for consumers that round FP32 operands
+        to FP16 as they load them (``mhc_fused.hc_transition``); FP32 partials are summed in place."""
+        if self.path(partial.numel(), partial.shape[-1]) != "nccl":
+            return self.sum(partial, torch.float16)
+        total = partial.float().contiguous()
+        self._all_reduce(total)
+        return total
+
     def exact_sum_half(self, rows: torch.Tensor) -> torch.Tensor:
         """Sum of FP16 [rows, dims] partials to which at most one rank contributes each nonzero element (exact in
         any order, so bitwise the same on every path): the rank-ordered paths where they are faster, else the NCCL

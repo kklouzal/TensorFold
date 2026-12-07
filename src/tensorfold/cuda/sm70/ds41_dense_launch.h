@@ -13,12 +13,13 @@ constexpr int kTypeQ8_0 = 8, kTypeQ5_K = 13;  // GGUF types pack_planes admits
 constexpr int kQ5K = 1, kQ8 = 4;              // dmv13 plane formats (onecat_dmv13_core.cuh Fmt)
 constexpr int kMaxSegments = 4;               // dmv13 MAXSEG
 
-// One dense_rows segment (dmv13 Seg): its planes, FP16 output rows [M, n] of row stride out_ld, first tile.
+// One dense_rows segment (dmv13 Seg): its planes, output rows [M, n] of row stride out_ld (elements), first tile.
+// The rows are FP16, or with launch_rows' fp32_out FP32 holding each FP16-rounded output widened.
 struct Segment {
   const void* codes;
   const void* high;  // null without a high plane
   const void* scale;
-  __half* out;
+  void* out;
   long long out_ld;
   int n;
   int fmt;
@@ -39,9 +40,10 @@ cudaError_t launch_restore(const void* codes, const void* high, const void* scal
 // instance's shared-memory attribute failed with the returned error, nothing launched) are not launch errors.
 enum class Rows { kLaunched, kUnsupported, kAttribute };
 
+// fp32_out: every segment's out is FP32 and receives float(fp16_rn(value)), the bits of the FP16 output widened.
 cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const __half* x, int ldx, int M, int K,
                         int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
-                        int* cnt, cudaStream_t stream, Rows& outcome);
+                        int* cnt, bool fp32_out, cudaStream_t stream, Rows& outcome);
 
 // Vocabulary-shard Q5_K lookup: out [T, cols] FP16 of the ids' rows table [rows, row_bytes] owned from `first`.
 cudaError_t launch_q5k_rows(const uint8_t* table, int64_t row_bytes, int64_t rows, const int64_t* ids, int64_t first,

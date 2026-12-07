@@ -140,6 +140,25 @@ def canonical(kind, n, k):
 EXACT = {1152: {6: 0, 7: 1}, 5120: {3: 2, 6: 3, 7: 4}}
 
 
+# The GGUF-byte GEMMs' own tilings where they beat RULE's at the ETP4 shapes they were measured on: (projection, GGUF
+# type) -> [(fewest routes, most routes, patch-340 variant, swizzle)]. EXF (2026-12-07,
+# tests/cuda/deepseek_v41/ds41_direct_variant_bench.py: rank-0 ETP4 banks, full layers, 3 rotated mirrored rounds,
+# bitwise equal to the transcoded oracle): IQ1_M gate|up at 8192 rows 0.972-0.982 per round (layer 20) with (7, 2)
+# vs RULE's (7, 0), 4096 rows 0.988-1.005 (kept); serving m12 A B B A prefill_agg 1.008 with item C, every cell up.
+# IQ2_XXS fragments direct (7, 3) at 2560/3072 rows won the bench (0.96-0.98) but not serving (2.4-3.2K-token prompts:
+# paired median prefill 1.0014 / 1.0005) -> not adopted.
+DIRECT_TILING = {("gu", 29): ((4096 * TOP + 1, 1 << 30, 7, 2),)}
+
+
+def pick_direct(projection, decoder, n, k, routes):
+    """``pick`` for a GGUF-byte (direct) GEMM: DIRECT_TILING's tiling at the ETP4 shapes it was measured on."""
+    if (n, k) in ((2 * ROWS, HIDDEN), (HIDDEN, ROWS)):
+        for low, high, variant, swizzle in DIRECT_TILING.get((projection, decoder), ()):
+            if low <= routes <= high:
+                return EXACT[n][variant], swizzle
+    return pick(decoder, n, k, routes)
+
+
 def pick(decoder, n, k, routes):
     # Use the corresponding ETP4 exact tile as the initial schedule for wider shards.
     # Native GEMM receives the actual dimensions and retains its original K order.
@@ -334,7 +353,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
         tiles("gu", gate_type, 2 * inter, HIDDEN, 0, gate, up, x.contiguous(), rows, proj, ext.transcode)
     else:
         table, second = workspace.rows(gate, up, gate_type)
-        variant, swizzle = pick(gate_type, 2 * inter, HIDDEN, routes)
+        variant, swizzle = pick_direct("gu", gate_type, 2 * inter, HIDDEN, routes)
         ext.lattice_gemm_rows(proj, x.contiguous(), offsets, table, second, gate_type, 2 * inter, experts_n,
                               LATTICE[gate_type][0], rows, variant, swizzle)
     hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
@@ -342,7 +361,7 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     del proj
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
     if direct("dn" if fragment_down else "dr", down_type):
-        variant, swizzle = pick(down_type, HIDDEN, inter, routes)
+        variant, swizzle = pick_direct("dn" if fragment_down else "dr", down_type, HIDDEN, inter, routes)
         if fragment_down:
             table, variant = workspace.fragments(down, down_type, int(left)), FRAGMENT_VARIANT[variant]
         else:

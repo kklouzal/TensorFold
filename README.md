@@ -175,6 +175,15 @@ persist), the first `top_p < 1` and `json_object` requests no longer compile at 
 request takes 0.067 s instead of 1.28 s, and a first start builds the parallel native extensions in 57 s instead
 of 224 s. See the [changelog](CHANGELOG.md).
 
+On 2026-12-07, five changes landed. The prompt reserve fell from 3 GiB to 2.25 GiB per GPU, after worst-case
+runs at every ETP degree (cold 1M prompts, decoders, vision, resume and a 131K score) kept at least 833 MiB free.
+That added **+12.3%** KV pages at ETP4 (120,071 -> 134,874), +11.4% at ETP2 and +10.5% at ETP1. The 40 MiB prompt restore chunk now borrows the lattice bank (+771
+pages). Prompt wo_b writes its FP32 partial into the sum buffer (more accurate against FP64; aggregate decode +0.6%,
+prefill +0.5%). The decode sums lost their FP16/FP32 round trips (identical outputs; decode time per round down
+about 0.5% in every cell). IQ1_M gate|up uses a faster tiling at 8,192 rows (prefill +0.4-0.8% per cell). The last
+three together gave aggregate decode **+0.5%** and prefill **+0.8%** over the build before them, with identical
+greedy outputs and no regressed cell. [Results](docs/recipes/deepseek-v41-v100.md#prompt-reserve-fp32-wo_b-partials-fewer-fp16fp32-round-trips-and-an-iq1_m-tiling-2026-12-07)
+
 A separate TP4/PP2 ETP2 experiment saved **540 MiB per GPU** by sharing expert
 workspace banks at the same KV capacity. Ordinary quality scores matched
 exactly, and the timing comparison found no established change.

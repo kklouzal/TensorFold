@@ -162,12 +162,11 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
         assert round_routed is None and shared is None
         return x
 
-    def collective(x, dtype):
-        assert dtype == torch.float16
+    def collective(x):
         sends.append(x)
-        return x.to(dtype)
+        return x.to(torch.float16)
 
-    owner = SimpleNamespace(c=SimpleNamespace(sum=collective), g=SimpleNamespace(top_k=6, routed_scale=1.5),
+    owner = SimpleNamespace(c=SimpleNamespace(sum_half=collective), g=SimpleNamespace(top_k=6, routed_scale=1.5),
                             local=range(192), w=SimpleNamespace(compact_expert_down=True),
                             decode_moe=SimpleNamespace(experts=experts), _linear=lambda x, _: x)
     actual = target.Target.moe(owner, layer, row, step=step)
@@ -221,7 +220,7 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
                             gate_up_type=16, down_type=16, down_left=0, sh_gu=lambda y: on("sh_gu", (y, y)),
                             sh_down=None,
                             expert_groups_changed=False)
-    owner = SimpleNamespace(c=SimpleNamespace(sum=lambda y, dtype: on("sum", y.to(dtype))),
+    owner = SimpleNamespace(c=SimpleNamespace(sum_half=lambda y: on("sum", y.half())),
                             g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(192),
                             w=SimpleNamespace(compact_expert_down=True), shared_stream=side,
                             decode_moe=SimpleNamespace(experts=lambda y, *_, **__: on("experts", y)),

@@ -5,6 +5,15 @@ GitHub has the full notes and the measurements behind them.
 
 ## Unreleased
 
+- **DeepSeek V4.1 KV pool +10-12%: the prompt reserve is 2.25 GiB per GPU (was 3 GiB).** Prompt transients now
+  peak at 1.4-2.0 GiB in the worst case (cold 1M prompts, decoders, vision, resume and a 131K score). At the
+  new reserve that worst case left at least 833 MiB free on every GPU at ETP4, ETP2 and ETP1. KV pages: ETP4 134,874 (was
+  120,071), ETP2 152,608, ETP1 164,173. The 128K H64 text profile keeps 2.5 GiB.
+- **DeepSeek V4.1 decode and prefill are faster, with identical outputs.** Decode sums skip their FP16/FP32 round
+  trips (decode time per round -0.5% in every cell), and IQ1_M gate|up uses a faster tiling at 8,192 prompt rows
+  (prefill +0.4-0.8%). The 12-cell 8K matrix gave aggregate decode +0.5% and prefill +0.8%, with no regressed cell.
+- **DeepSeek V4.1 prompt wo_b keeps its FP32 partial** (more accurate against FP64; aggregate decode +0.6%, prefill
+  +0.5%; long-context quality equivalent). The 40 MiB prompt restore chunk now borrows the lattice workspace (+771 KV pages).
 - **DeepSeek V4.1 rank 0 holds the GIL and pauses for garbage collection less per long prompt.** A chat prompt is
   encoded once as a compact array that the engine validates and hashes directly (600K tokens: ~34 ms -> ~2 ms of
   validation), and the prefix index no longer keeps the token lists of the last eight prompts alive after their
