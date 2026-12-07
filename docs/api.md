@@ -139,7 +139,7 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `tools` | OpenAI function tools; `function.strict: true` holds each call to its schema ([strict function tools](#strict-function-tools)) | All families |
 | `tool_choice` | `none` hides tools from the template; `required` or a named function makes the reply call a tool | All families |
 | `parallel_tool_calls` | False returns at most one completed call | All families |
-| `max_tokens`, `max_completion_tokens` | Explicit reply limit: an integer of at least 1 (or null for the server default; 0, negatives and fractions are HTTP 400); `max_tokens` wins when both are set; rejected if prompt plus reply exceeds the window | All families |
+| `max_tokens`, `max_completion_tokens` | Explicit reply limit; rejected if prompt plus reply exceeds the window | All families |
 | `temperature`, `top_p`, `top_k`, `min_p` | Sampling overrides; zero `temperature` or zero `top_p` is greedy | All families |
 | `presence_penalty`, `frequency_penalty`, `repetition_penalty` | OpenAI presence/frequency and vLLM repetition penalties ([penalties](#penalties)); greedy replies are penalized too | CUDA Gemma 4, Qwen dense and Qwen3.6 MoE CT NVFP4 on one GPU; others 400 |
 | `logit_bias` | Request-local token-ID to additive score map; finite values -100 to 100, before sampling ([penalties](#penalties)) | Same supported single-GPU CUDA penalty paths; active bias elsewhere 400 |

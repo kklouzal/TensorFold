@@ -968,21 +968,14 @@ class App:
                 "continuation": continuation, "stats": stats, "cached_tokens": cached}
 
     def _requested_tokens(self, body: dict[str, Any]) -> int:
-        """The reply limit: ``max_tokens``, else ``max_completion_tokens``, else the server's default. Each, when not
-        null, is an integer of at least 1 (OpenAI's contract; read as the other integer fields are, so a numeric
-        string or an integral number counts): 0, negatives, fractions, booleans and other strings are refused."""
-        asked = []
         for name in ("max_tokens", "max_completion_tokens"):
-            if body.get(name) is None:
-                continue
-            try:
-                value = parse_numbers({name: body[name]})[name]
-            except RequestError:
-                value = 0
-            if value < 1:
-                raise RequestError(f"{name} must be a positive integer or null")
-            asked.append(value)
-        return asked[0] if asked else max(1, int(self.max_tokens))
+            value = body.get(name)
+            if value is not None:
+                try:
+                    int(value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise RequestError(f"{name} must be an integer token count") from exc
+        return max(1, int(body.get("max_tokens") or body.get("max_completion_tokens") or self.max_tokens))
 
     def _prepare(self, body: dict[str, Any], chat: bool, *, for_generation=True,
                  add_generation_prompt: bool = True) -> PreparedRequest:
@@ -1405,7 +1398,7 @@ class App:
                     f"no room for a reply in the server's {limit}-token {kind}{native}, which exceeds the context "
                     f"window; shorten the prompt"
                     f"{self._restart(len(prepared.prompt) + 1)}")
-        asked = body.get("max_tokens") is not None or body.get("max_completion_tokens") is not None
+        asked = body.get("max_tokens") or body.get("max_completion_tokens")
         if limit is not None and asked and len(prepared.prompt) + prepared.max_tokens > limit:
             kind = "safe cache capacity" if limit == self._engine_capacity() else "context window"
             return (f"{CONTEXT_LIMIT} {limit} tokens: the rendered prompt has {len(prepared.prompt)} tokens and "

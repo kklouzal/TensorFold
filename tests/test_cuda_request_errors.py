@@ -32,11 +32,11 @@ def test_json_nested_past_the_limit_is_a_400_on_generation_and_token_routes(tmp_
 
 
 @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
-@pytest.mark.parametrize("value", [0, -1, "0", "twelve", 4.5, True, [4]])
-def test_a_reply_limit_must_be_a_positive_integer(tmp_path, field, value):
+@pytest.mark.parametrize("value", ["twelve", [4]])
+def test_a_non_integer_reply_limit_is_refused(tmp_path, field, value):
     with serving(app_for(tmp_path, PacedEngine())) as port:
         status, text = post(port, {"messages": MESSAGES, field: value})
-    assert status == 400 and f"{field} must be a positive integer" in text
+    assert status == 400 and f"{field} must be an integer token count" in text
 
 
 def test_a_valid_reply_limit_is_used_and_max_tokens_comes_first(tmp_path):
@@ -46,9 +46,8 @@ def test_a_valid_reply_limit_is_used_and_max_tokens_comes_first(tmp_path):
         assert status == 200 and json.loads(text)["usage"]["completion_tokens"] == 3
         status, text = post(port, {"messages": MESSAGES, "max_tokens": None, "max_completion_tokens": 2})
         assert status == 200 and json.loads(text)["usage"]["completion_tokens"] == 2
-        for value in ("4", 4.0):                    # read as the other integer fields (seed, top_k) are
-            status, text = post(port, {"messages": MESSAGES, "max_tokens": value})
-            assert status == 200 and json.loads(text)["usage"]["completion_tokens"] == 4
+        status, text = post(port, {"messages": MESSAGES, "max_tokens": 0})   # deployed contract: 0 = server default
+        assert status == 200
 
 
 def test_an_internal_prepare_or_tokenize_failure_is_a_server_error(tmp_path, monkeypatch):

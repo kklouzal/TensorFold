@@ -191,7 +191,7 @@ def test_explicit_reply_overflow_refuses_before_generation_and_recovers(model_di
 
 
 @pytest.mark.parametrize("chat", [False, True])
-@pytest.mark.parametrize("options", [{}, {"max_tokens": None}, {"max_completion_tokens": None}])
+@pytest.mark.parametrize("options", [{}, {"max_tokens": 0}, {"max_completion_tokens": None}])
 def test_omitted_reply_reservation_keeps_default_capping(model_dir, chat, options):
     engine = FlashEngine()
     app = server.App(engine, model_dir, "test", max_tokens=9)
@@ -301,14 +301,12 @@ def test_non_object_json_is_named_http_refusal(model_dir, body):
 
 
 @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
-def test_null_reply_limit_keeps_default_and_zero_is_refused(model_dir, field):
+@pytest.mark.parametrize("value", [None, 0])
+def test_zero_or_null_reply_limit_keeps_default(model_dir, field, value):
     engine = Engine()
     app = server.App(engine, model_dir, "test", context_window=12, max_tokens=3)
-    app.run(request(8, False, **{field: None}), False, lambda delta: True)
+    app.run(request(8, False, **{field: value}), False, lambda delta: True)
     assert engine.calls[0][1] == 3
-    with pytest.raises(server.RequestError, match=f"{field} must be a positive integer"):   # OpenAI: at least 1
-        app.run(request(8, False, **{field: 0}), False, lambda delta: True)
-    assert len(engine.calls) == 1
 
 
 def test_template_value_error_is_not_request_error(model_dir, monkeypatch):
