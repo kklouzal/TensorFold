@@ -24,6 +24,31 @@ from tensorfold.cuda.expert_launch import supervise
 # Every rank without a sealed NUMA plan starts through this prefix: bind to its GPU's NUMA node, then exec the rank.
 RANK_NUMA_EXEC = (sys.executable, "-m", "tensorfold.cuda.numa_memory", "--")
 
+# --kv-persist-dir: rank 0 spills its VRAM chains and every rank writes its host prefix tier image after the drain,
+# inside close. Measured on 8x V100 (all ranks writing at once, spill included): 11.1 GiB/rank in 87-111 s, about
+# 100 MiB/s per rank at worst (64-108 s over 12 earlier shutdowns). The allowance is the image bound per rank at that rate,
+# x 1.25, + 30 s.
+PERSIST_RATE = 100 << 20              # bytes/s per rank
+PERSIST_FACTOR, PERSIST_FIXED = 1.25, 30.0
+DEFAULT_HOST_BYTES = 64 << 30         # prefix_host.DEFAULT_BYTES (which imports torch): the unset tier's upper bound
+CLOSE_MARGIN = 15.0                   # seconds past the drain (and persist) for the ranks' close
+
+
+def _option(tail, name):
+    """The value of serve option ``name`` in ``tail`` (``--name V`` or ``--name=V``; the last one, as argparse
+    reads it), or None when absent."""
+    found = None
+    for index, option in enumerate(tail):
+        key, eq, value = option.partition("=")
+        if key == name:
+            found = value if eq else (tail[index + 1] if index + 1 < len(tail) else "")
+    return found
+
+
+def persist_allowance(per_rank_bytes: int) -> float:
+    """Seconds a shutdown persist of up to ``per_rank_bytes`` per rank may take (PERSIST_RATE)."""
+    return PERSIST_FIXED + PERSIST_FACTOR * per_rank_bytes / PERSIST_RATE
+
 
 def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_probe=None,
          _retirement_grace=30.0) -> int:
@@ -63,6 +88,31 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
         prefix = list(_command_prefix)
     if any(probe is not None and not callable(probe) for probe in (_shutdown_probe, _failure_probe)):
         raise ValueError('private launch probes must be callable before cohort acquisition')
+    # Rank 0 drains in-flight generation for --shutdown-drain-s after the first
+    # SIGTERM; retirement grace covers that drain, the KV image write and close.
+    drain = _option(tail, "--shutdown-drain-s")
+    try:
+        drain = 45.0 if drain is None else float(drain)
+    except ValueError:
+        parser.error("--shutdown-drain-s takes a number of seconds")
+    if not math.isfinite(drain) or drain < 0:
+        parser.error("--shutdown-drain-s must be finite and nonnegative")
+    persist, image = 0.0, ""
+    if _option(tail, "--kv-persist-dir") is not None:
+        # The image's bound per rank: --kv-persist-max-bytes, at most the tier's share (--prefix-host-bytes over the
+        # ranks; unset: at most DEFAULT_HOST_BYTES, lowered by the ranks to a quarter of MemAvailable).
+        try:
+            total, bound = _option(tail, "--prefix-host-bytes"), _option(tail, "--kv-persist-max-bytes")
+            per_rank = (DEFAULT_HOST_BYTES if total is None else int(total)) // len(devices)
+            per_rank = per_rank if bound is None else min(per_rank, int(bound))
+        except ValueError:
+            parser.error("--prefix-host-bytes and --kv-persist-max-bytes take byte counts")
+        persist = persist_allowance(max(0, per_rank))
+        image = (f" + KV persist {persist:.0f} s ({per_rank / 2**30:.1f} GiB/rank at {PERSIST_RATE >> 20} MiB/s "
+                 f"x {PERSIST_FACTOR} + {PERSIST_FIXED:.0f} s)")
+    grace = max(_retirement_grace, drain + CLOSE_MARGIN + persist)
+    print(f"[tensorfold] launcher: shutdown grace {grace:.0f} s (drain {drain:.0f} s + close {CLOSE_MARGIN:.0f} s"
+          f"{image}); a container stop timeout must exceed it (docker stop -t {math.ceil(grace) + 10})", flush=True)
     # Keep the failure channel process-owned until every rank/session retires.
     # A fatal worker can wake the supervisor even when another rank is stuck
     # inside a collective and cannot produce a normal operation acknowledgment.
@@ -72,23 +122,6 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
     primary, result = None, None
     stopping = False
     signals = 0
-    # Rank 0 drains in-flight generation for --shutdown-drain-s after the first
-    # SIGTERM; retirement grace covers that drain plus close.
-    drain = 45.0
-    for index, option in enumerate(tail):
-        name, _, value = option.partition("=")
-        if name == "--shutdown-drain-s":
-            value = value if _ else (tail[index + 1] if index + 1 < len(tail) else "")
-            try:
-                drain = float(value)
-            except ValueError:
-                parser.error("--shutdown-drain-s takes a number of seconds")
-            if not math.isfinite(drain) or drain < 0:
-                parser.error("--shutdown-drain-s must be finite and nonnegative")
-    # --kv-persist-dir writes the retained KV image after the drain, inside close. 90 s covers the estimated
-    # 11-27 s for a worst-case ~6.7 GB/rank image on NVMe with margin; provisional until measured on the host.
-    persist = 90.0 if any(option.partition("=")[0] == "--kv-persist-dir" for option in tail) else 0.0
-    grace = max(_retirement_grace, drain + 15.0 + persist)
     try:
         commands, environments = [], []
         for rank in [*range(1, len(devices)), 0]:

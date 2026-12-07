@@ -4,6 +4,7 @@ and the shutdown KV image (kv_persist) round trip and rejections."""
 
 import json
 import os
+import shutil
 import stat
 
 import pytest
@@ -370,12 +371,8 @@ def test_round_trip_restores_every_chain_bytes_and_logits(monkeypatch, tmp_path,
     meta, state = _restore(monkeypatch, root)
     meta_chunks = [t.numel() for _, t in state.slab.chunks]
     assert meta is not None and len(meta["entries"]) == len(exported) == 3 and 0 < len(meta_chunks)
-    assert [p.name for p in root.iterdir()] == ["gen-1"]   # kept until startup succeeds
-    _persist(root, IDENTITY).retire_restored()             # a view that adopted nothing removes nothing
-    assert [p.name for p in root.iterdir()] == ["gen-1"]
-    assert _restore(monkeypatch, root)[0] is not None      # a failed startup's image restores again
-    state.persist.retire_restored()                        # startup succeeded: removed
-    assert not any(root.iterdir())
+    assert [p.name for p in root.iterdir()] == ["gen-1"]   # kept until a newer generation is published
+    assert _restore(monkeypatch, root)[0] is not None      # a failed startup's (or a killed process's) image again
     for start, blocks in runs:                             # the arena bytes of every kept run
         lo, hi = start * 2 * MIB, (start + blocks) * 2 * MIB
         assert torch.equal(state.slab[lo:hi], rig.arena[lo:hi])
@@ -464,10 +461,25 @@ def test_a_torn_temporary_generation_is_ignored_and_removed(monkeypatch, tmp_pat
     (torn / "rank-0.bin").write_bytes(b"partial")
     meta, state = _restore(monkeypatch, root)
     assert meta is not None and not torn.exists()
-    state.persist.retire_restored()
     # only a torn write: nothing to restore
+    shutil.rmtree(root / "gen-1")
     torn.mkdir(mode=0o700)
     assert _restore(monkeypatch, root)[0] is None and not torn.exists()
+
+
+def test_a_persist_killed_mid_write_leaves_the_restored_image(monkeypatch, tmp_path):
+    """The restored generation stays until a newer one is published: a shutdown persist killed mid-write (its torn
+    .tmp) still restores the previous image at the next startup; a published newer image replaces it."""
+    root = tmp_path / "kv"
+    _write_image(monkeypatch, root)
+    assert _restore(monkeypatch, root)[0] is not None
+    gen = _persist(root, IDENTITY).begin()                 # the next shutdown's persist, killed before publishing
+    (root / f"gen-{gen}.tmp" / "rank-0.bin").write_bytes(b"partial")
+    assert gen == 2 and _restore(monkeypatch, root)[0] is not None
+    assert [p.name for p in root.iterdir()] == ["gen-1"]
+    _write_image(monkeypatch, root)                        # a completed persist publishes gen-2: gen-1 goes
+    assert [p.name for p in root.iterdir()] == ["gen-2"]
+    assert _restore(monkeypatch, root)[0] is not None
 
 
 @pytest.mark.parametrize("name", ["rank-0.bin", "rank-0.json", "meta.json"])

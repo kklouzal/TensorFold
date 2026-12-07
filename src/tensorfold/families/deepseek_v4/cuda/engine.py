@@ -845,8 +845,6 @@ class DS41Engine:
                 raise
             if self.expert_observer is not None:
                 self.expert_observer.active = True
-        if self._kv_persist is not None:
-            self._kv_persist.retire_restored()      # startup succeeded: the restored image is now live state
 
     def _warm(self):
         """Startup, every rank, no control frames: build the native extensions and compile the forward's Triton

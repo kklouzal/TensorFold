@@ -101,11 +101,34 @@ def test_tp_launcher_wires_rank_channel_and_restores_process_policy(monkeypatch)
     assert captured["options"]["grace"] == 60.0              # default 45 s rank-0 drain + 15 s close margin
     assert module.main(["--gpus", "0,1", "--", "model", "--shutdown-drain-s=100"]) == 19
     assert captured["options"]["grace"] == 115.0
+    # --kv-persist-dir: + the image write's allowance for its bound per rank (the tier's share, or the persist cap)
+    allowance = module.persist_allowance
     assert module.main(["--gpus", "0,1", "--", "model", "--kv-persist-dir", "/kv"]) == 19
-    assert captured["options"]["grace"] == 150.0             # + 90 s for the KV image write
+    assert captured["options"]["grace"] == 60.0 + allowance(module.DEFAULT_HOST_BYTES // 2)
+    assert module.main(["--gpus", "0,1", "--", "model", "--kv-persist-dir=/kv", "--prefix-host-bytes", str(32 << 30),
+                        "--shutdown-drain-s", "10"]) == 19
+    assert captured["options"]["grace"] == 25.0 + allowance(16 << 30)
+    assert module.main(["--gpus", "0,1", "--", "model", "--kv-persist-dir", "/kv", "--prefix-host-bytes", str(32 << 30),
+                        f"--kv-persist-max-bytes={4 << 30}"]) == 19
+    assert captured["options"]["grace"] == 60.0 + allowance(4 << 30)
+    assert module.main(["--gpus", "0,1", "--", "model", "--prefix-host-bytes", str(32 << 30)]) == 19
+    assert captured["options"]["grace"] == 60.0              # no image: no allowance
     assert [signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)] == before
     with pytest.raises(OSError):
         os.fstat(captured["options"]["pass_fds"][0])
+
+
+def test_launcher_persist_allowance_covers_the_measured_shutdown_persists():
+    """The allowance covers the measured worst case (11.1 GiB/rank written in up to 111 s on 8x V100) with margin,
+    and the launcher's unset-tier bound is the tier's default size."""
+    from tensorfold.families.qwen4_exp.cuda.prefix_host import DEFAULT_BYTES
+    path = Path(__file__).resolve().parents[1] / "tools" / "launch_cuda_tp.py"
+    spec = importlib.util.spec_from_file_location("tp_launcher_allowance", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.DEFAULT_HOST_BYTES == DEFAULT_BYTES
+    assert module.persist_allowance(int(11.1 * 2**30)) >= 1.25 * 111
+    assert module.persist_allowance(16 << 30) > module.persist_allowance(11 << 30)    # sized by the image bound
 
 
 def test_invalid_supervisor_callbacks_and_capabilities_fail_before_spawn(monkeypatch):
