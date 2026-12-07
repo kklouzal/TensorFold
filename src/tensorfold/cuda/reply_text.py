@@ -6,7 +6,7 @@ import json
 import uuid
 from typing import Any
 
-from tensorfold.server.stopping import visible_before_stop
+from tensorfold.server.stopping import held_stop, visible_before_stop
 from tensorfold.server.text import hide_tool_calls as _hide_calls
 from tensorfold.server.tools import (_TOOL_FUNCTION_BLOCK_RE, normalize_qwen_tool_markup, parse_glm_tool_call_block,
                                      _tool_json_object, tool_spec_name)
@@ -76,6 +76,8 @@ class StopStrings:
                      | getattr(tok, "unused_token_ids", frozenset()))
         # Keep the longest stop string's UTF-8 length in tokens and eight tokens of surrounding context.
         self.tail = max((len(s.encode()) for s in strings), default=0) + 8
+        self._read = 0              # characters of the stream's text searched for stops (``visible(extends=True)``)
+        self._found = {}            # stop -> its first offset in that text
 
     def hit(self, tokens: list[int]) -> bool:
         """Whether the text through the newest token holds a stop string (earlier tokens were checked already)."""
@@ -100,8 +102,19 @@ class StopStrings:
         tail.reverse()
         return tail
 
-    def visible(self, text: str, *, partial: bool = False) -> str:
-        return visible_before_stop(text, self.strings, partial=partial)
+    def visible(self, text: str, *, partial: bool = False, extends: bool = False) -> str:
+        """``visible_before_stop``. ``extends``: ``text`` extends the last text given with ``extends`` (a streamed
+        reply's append-only ``StreamDecoder.text``), so each stop is looked for only where it could end in the new
+        characters (a stop's first offset never moves once found)."""
+        if not extends:
+            return visible_before_stop(text, self.strings, partial=partial)
+        for stop in self.strings:
+            if stop not in self._found and (at := text.find(stop, max(0, self._read - len(stop) + 1))) >= 0:
+                self._found[stop] = at
+        self._read = len(text)
+        if self._found:
+            return text[:min(self._found.values())]
+        return text[:len(text) - held_stop(text, self.strings)] if partial else text
 
 
 def stop_prefix_limit(stops: StopStrings, baseline, prefix: list[int], new: list[int]) -> tuple[int, bool]:

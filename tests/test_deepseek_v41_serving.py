@@ -828,7 +828,7 @@ def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     image_id = tok.token_to_id(native.IMAGE_PLACEHOLDER)
     monkeypatch.setattr(V, "IMAGE_TOKEN_ID", image_id)
     engine = Scripted(load_tokenizer(model_dir))
-    engine.vision = V.Frontend(model_dir, context_window=1_048_576)
+    engine.vision = V.Frontend(context_window=1_048_576)
     app = App(engine, model_dir, "ds41")
 
     def url(color):
@@ -860,3 +860,220 @@ def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     assert keys[a:b] != V.prefix_ids(prepared("blue").vision, vocab)[a:b]
     two = prepared("red", "blue").vision
     assert len(two.blocks) == 2 and two.token_ids.count(image_id) == 2 * span
+
+
+def _image_conversation():
+    """Earlier turns with images, a tool call and its result, then a new user turn with two images (PNGs made here,
+    one larger than its patch plan so preprocessing resizes it)."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    def part(color, size):
+        buf = io.BytesIO()
+        image = Image.new("RGB", size, color)
+        for x in range(0, size[0], 5):
+            image.putpixel((x, x % size[1]), (x % 251, 7, 11))
+        image.save(buf, format="PNG")
+        return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}}
+
+    call = {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.txt"}'}}
+    return [{"role": "system", "content": "Be brief."},
+            {"role": "user", "content": [{"type": "text", "text": "What is this?"}, part("red", (40, 30))]},
+            {"role": "assistant", "content": "A red rectangle.", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "weather days"},
+            {"role": "user", "content": [part("blue", (30, 50)), {"type": "text", "text": "And these?"},
+                                         part("green", (3000, 2000))]}]
+
+
+def _vision_app(model_dir, monkeypatch, *, real):
+    from tokenizers import AddedToken, Tokenizer
+
+    from tensorfold.cuda.server import App
+    from tensorfold.families.deepseek_v4.cuda import vision as V
+    from tensorfold.token_metadata import load_tokenizer
+
+    if not real:
+        tok = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
+        tok.add_tokens([AddedToken(native.IMAGE_PLACEHOLDER, special=False)])
+        tok.save(str(model_dir / "tokenizer.json"))
+        monkeypatch.setattr(V, "IMAGE_TOKEN_ID", tok.token_to_id(native.IMAGE_PLACEHOLDER))
+    engine = Scripted(load_tokenizer(model_dir))
+    engine.vision = V.Frontend(context_window=1_048_576)
+    return App(engine, model_dir, "ds41"), V
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_image_prompts_encode_as_the_apps_text_prompts_do(model_dir, monkeypatch, real):
+    """The vision frontend encodes with the App's renderer, tokenizer and segment cache: the same ids (spans
+    expanded) as encoding the rendered prompt whole, from a cold and a warm cache; a count gives the same ids
+    without resizing or patchifying its images."""
+    pytest.importorskip("PIL")
+    if real:
+        from tests.test_ds41_reasoning_replay import MODEL
+
+        if not (MODEL / "tokenizer.json").exists():
+            pytest.skip("the DeepSeek-V4.1 tokenizer is not present")
+        model_dir = MODEL
+    app, V = _vision_app(model_dir, monkeypatch, real=real)
+    frontend = app.vision
+    assert (frontend.template, frontend.tokenizer, frontend.segments) == (app.template, app.tok, app.segments)
+    if real:
+        assert app.segments is not None
+    tools = [{"type": "function", "function": {"name": "read_file", "parameters": {
+        "type": "object", "properties": {"path": {"type": "string"}}}}}]
+    body = {"messages": _image_conversation(), "tools": tools, "max_tokens": 8}
+    cold = app.prepare(body, True)
+    warm = app.prepare(body, True)
+    counted = app.prepare_for_count(body, True)
+    frontend.segments = None                             # the rendered prompt encoded whole
+    whole = app.prepare(body, True)
+    frontend.segments = app.segments
+    assert list(cold.prompt) == list(warm.prompt) == list(counted.prompt) == list(whole.prompt)
+    assert cold.vision.token_ids == whole.vision.token_ids == tuple(whole.prompt)
+    assert cold.vision.blocks == counted.vision.blocks == whole.vision.blocks and len(whole.vision.blocks) == 3
+    image_id = V.IMAGE_TOKEN_ID
+    for frame, (a, b) in zip(whole.vision.frames, whole.vision.blocks):
+        assert whole.prompt[a - 1] != image_id and whole.prompt[a:b] == [image_id] * frame.tokens
+    assert list(whole.prompt).count(image_id) == sum(frame.tokens for frame in whole.vision.frames)
+    import numpy as np
+
+    from tensorfold.vision.images import ImageInput
+
+    assert isinstance(whole.vision.frames[2].pixels, np.ndarray)     # the large image: resized and patchified
+    assert all(isinstance(frame.pixels, ImageInput) for frame in counted.vision.frames)
+    for kept, made in zip(counted.vision.frames, whole.vision.frames):
+        assert (kept.n_vit_h, kept.n_vit_w, kept.content_hash) == (made.n_vit_h, made.n_vit_w, made.content_hash)
+        assert np.array_equal(kept.patches, made.patches)
+    assert V.prefix_ids(counted.vision, 1000) == V.prefix_ids(whole.vision, 1000)
+    with pytest.raises(ValueError, match="another App"):
+        frontend.bind_encoder(app.template, app.tok, object())
+
+
+def test_image_frontend_refuses_a_tokenizer_with_another_placeholder_id(model_dir):
+    from tensorfold.families.deepseek_v4.cuda import vision as V
+    from tensorfold.token_metadata import load_tokenizer
+
+    frontend = V.Frontend(context_window=4096)
+    with pytest.raises(RuntimeError, match="no bound prompt encoder"):
+        frontend.prepare_image_stream("", iter(()), 1)
+    with pytest.raises(ValueError, match="is not id"):
+        frontend.bind_encoder(None, load_tokenizer(model_dir), None)
+
+
+def _grown(pieces, seed):
+    """A reply assembled from ``pieces`` ((text, generated DSML) pairs) and its rounds: random cuts of it, each
+    with the generated DSML offsets inside it (as ``reply_parts`` gives them)."""
+    import random
+
+    rng = random.Random(seed)
+    text, generated = "", []
+    for piece, authentic in pieces:
+        if authentic:
+            generated += [len(text) + at for at in range(len(piece)) if piece.startswith(native.dsml_token, at)]
+        text += piece
+    cut, rounds = 0, []
+    while cut < len(text):
+        cut = min(len(text), cut + rng.choice((1, 1, 2, 3, 5, 8, 17, 40)))
+        rounds.append((text[:cut], tuple(p for p in generated if p < cut)))
+    return rounds
+
+
+_PIECES = [("Some prose ", False), ('"a quoted <｜DSML｜ calls> example" ', False), ("`code` ", False),
+           ("```\nfenced <｜DSML｜ calls>\n```\n", False), ("~~~\nx\n~~~ y\n", False), ("\n\n", False),
+           ('<|"|>g<|"|> ', False), ("<tool_call>x</tool_call> ", False), ("\\\" ", False),
+           ("<｜DSML｜ calls>\n", True), ('<｜DSML｜ invoke name="weather">\n', True),
+           ('<｜DSML｜ parameter name="city" string="true">Paris "<b>" `x`', True), ("</｜DSML｜ parameter>\n", True),
+           ('<｜DSML｜ parameter name="days" string="false">{"a": [1, "</｜DSML｜ parameter>", "q\\"', True),
+           ('"]}', False), ("</｜DSML｜ invoke>\n", True), ("</｜DSML｜ calls>", True),
+           ("</｜DSML｜ calls>", False), ("<｜DSML｜ calls>", False), ("<｜DSML｜ ca", True)]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_incremental_frames_read_each_round_as_the_whole_answer(seed):
+    """``Frames`` (each round reads what the last left open) gives ``_blocks``' frames of every round's answer:
+    generated and literal DSML, quoted/fenced/code examples, open and complete blocks, partial openers."""
+    import random
+
+    rng = random.Random(seed)
+    pieces = [rng.choice(_PIECES) for _ in range(rng.randrange(4, 40))]
+    if rng.random() < 0.5:                             # a well-formed generated block somewhere
+        pieces.insert(rng.randrange(len(pieces) + 1), (BLOCK, True))
+    frames = serving_v41.Frames()
+    for text, positions in _grown(pieces, seed):
+        expected = list(serving_v41._blocks(text, False, positions))
+        assert frames(text, False, positions) == expected
+        assert frames(text, False, positions) == expected          # the round's second reader (the call stream)
+    other = rng.choice(_grown(pieces, seed + 1000))                 # an answer that does not extend: read whole
+    assert frames(other[0], False, other[1]) == list(serving_v41._blocks(other[0], False, other[1]))
+
+
+def test_streamed_hide_and_calls_match_whole_reads_across_rounds():
+    """The reply's hide and call stream with one ``Frames`` give, round by round, what whole reads give."""
+    pieces = [("I'll check.\n\n", False), (BLOCK.replace("Paris", "Paris " + '{"k": "v"} ' * 300), True),
+              ("\n\nThen `<｜DSML｜ calls>` text \"q\" ", False), (BLOCK, True)]
+    frames, incremental, whole = serving_v41.Frames(), serving_v41.CallStreamer(TOOLS), serving_v41.CallStreamer(TOOLS)
+    for text, positions in _grown(pieces, 7):
+        assert (serving_v41.hide(text, finished=False, positions=positions, frames=frames)
+                == serving_v41.hide(text, finished=False, positions=positions))
+        got = incremental.feed(text, positions=positions, frames=frames)
+        want = whole.feed(text, positions=positions)
+        for delta in (*got, *want):
+            for call in delta["tool_calls"]:
+                call.pop("id", None)
+        assert got == want
+    assert incremental.index == whole.index == 3
+
+
+def test_stop_strings_searched_in_new_text_match_whole_searches():
+    """``StopStrings.visible(extends=True)`` over a growing stream text: a stop split across rounds, a held
+    partial stop that turns out not to be one, and the earliest of several stops, as whole searches give."""
+    import random
+
+    from tensorfold.cuda.reply_text import StopStrings
+    from tensorfold.server.stopping import visible_before_stop
+
+    for seed in range(30):
+        rng = random.Random(seed)
+        strings = tuple(rng.sample(["STOP", "ST", "<end>", "数学", "aXa"], rng.randrange(1, 4)))
+        text = "".join(rng.choice(["a", "X", "S", "T", "STO", "<en", "d>", "数", "学", " ", "\n"]) for _ in range(200))
+        stops, cut = StopStrings(strings, None), 0
+        while cut < len(text):
+            cut = min(len(text), cut + rng.choice((1, 2, 3, 7)))
+            assert stops.visible(text[:cut], partial=True, extends=True) == \
+                visible_before_stop(text[:cut], strings, partial=True)
+
+
+@pytest.mark.parametrize("stop", [None, ["never-matches"], ["Paris"]])
+@pytest.mark.parametrize("step", [1, 3])
+def test_streamed_tool_replies_are_the_same_with_incremental_reads(model_dir, monkeypatch, stop, step):
+    """A long thinking reply with DSML calls streams the same deltas, content and calls whether its rounds are
+    read incrementally or whole (``Frames`` and ``StopStrings`` stand-ins that read every round whole)."""
+    from tensorfold.cuda.reply_text import StopStrings
+    from tensorfold.server.stopping import visible_before_stop
+
+    long_block = BLOCK.replace("/tmp/a b.txt", "/tmp/" + 'x"y`z ' * 400)
+    reply = "check " * 50 + "</think>Checking.\n\n" + long_block + "\n\nand \"<b>\" `c`\n\n" + BLOCK
+
+    def streamed():
+        app = app_for(model_dir, reply, step=step, default_thinking=True)
+        deltas = []
+        body = {"messages": [{"role": "user", "content": "Weather?"}], "tools": TOOLS, "stream": True,
+                "max_tokens": 60000, **({"stop": stop} if stop else {})}
+        result = app.run(body, True, lambda d: deltas.append(d) or True)
+        for delta in deltas:
+            for call in (delta or {}).get("tool_calls") or ():
+                call.pop("id", None)
+        calls = [(c["function"]["name"], c["function"]["arguments"]) for c in result["calls"] or ()]
+        return [d for d in deltas if d is not None], result["finish"], result["content"], calls
+
+    incremental = streamed()
+    monkeypatch.setattr(serving_v41.Frames, "__call__",
+                        lambda self, text, finished, positions: list(serving_v41._blocks(text, finished, positions)))
+    monkeypatch.setattr(StopStrings, "visible",
+                        lambda self, text, partial=False, extends=False: visible_before_stop(text, self.strings,
+                                                                                             partial=partial))
+    whole = streamed()
+    assert incremental == whole
+    assert any("tool_calls" in d for d in whole[0]) == (stop != ["Paris"])

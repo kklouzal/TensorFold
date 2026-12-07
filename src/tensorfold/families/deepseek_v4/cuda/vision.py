@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import operator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -167,11 +168,12 @@ def preprocess(image) -> ImageFrame:
     return _preprocess(image, plan_image_grid(image.width, image.height))
 
 
-def _preprocess(image, plan: tuple[int, int, int, int], *, compact=False) -> ImageFrame:
+def _preprocess(image, plan: tuple[int, int, int, int], *, compact=False, deferred=False) -> ImageFrame:
     n_llm_h, n_llm_w, best_height, best_width = plan
     n_vit_h, n_vit_w = best_height // PATCH, best_width // PATCH
-    # Retain the smaller representation when the caller prepares a large or streamed request.
-    if compact and len(image.pixels) < best_height * best_width * 3:
+    # Retain the smaller representation when the caller prepares a large or streamed request; ``deferred`` (a
+    # count, which reads only the geometry) always retains the decoded image (``ImageFrame.patches`` patchifies it).
+    if deferred or compact and len(image.pixels) < best_height * best_width * 3:
         pixels = image
     else:
         pixels = _patch_pixels(image, n_vit_h, n_vit_w)
@@ -214,18 +216,20 @@ class PreparedVision:
 def expand_placeholders(prompt_ids: Sequence[int], frames: Sequence[ImageFrame]) -> PreparedVision:
     """image_processor.prepare_vl_inputs: each single IMAGE_TOKEN_ID of the rendered prompt (one per image block,
     prompt order) becomes that frame's span. The rendered prompt must hold exactly one placeholder per frame."""
-    prompt = [int(t) for t in prompt_ids]
-    count = sum(t == IMAGE_TOKEN_ID for t in prompt)
+    # an encoder's exact-int list is read as it is (C-level passes: no per-token Python loop at long contexts)
+    exact = type(prompt_ids) is list and operator.countOf(map(type, prompt_ids), int) == len(prompt_ids)
+    prompt = prompt_ids if exact else [int(t) for t in prompt_ids]
+    count = prompt.count(IMAGE_TOKEN_ID)
     if count != len(frames):
         raise ValueError(f"the prompt has {count} image placeholders for {len(frames)} images")
-    tokens, blocks, it = [], [], iter(frames)
-    for t in prompt:
-        if t != IMAGE_TOKEN_ID:
-            tokens.append(t)
-            continue
-        frame = next(it)
+    tokens, blocks, at = [], [], 0
+    for frame in frames:
+        placeholder = prompt.index(IMAGE_TOKEN_ID, at)
+        tokens += prompt[at:placeholder]
         blocks.append((len(tokens), len(tokens) + frame.tokens))
-        tokens.extend([IMAGE_TOKEN_ID] * frame.tokens)
+        tokens += [IMAGE_TOKEN_ID] * frame.tokens
+        at = placeholder + 1
+    tokens += prompt[at:]
     return PreparedVision(tuple(tokens), tuple(frames), tuple(blocks), tuple(f.content_hash for f in frames))
 
 
@@ -233,27 +237,38 @@ class Frontend:
     """The CUDA server's image frontend of this lane (``engine.vision`` on rank 0; ``server.prompts.prepare_images``
     calls ``prepare_image_stream``). The server's V4.1 renderer writes one trusted ``<｜deepseek_image｜>`` per image part
     (``prompts_v41``, images on); the frontend encodes that prompt with the renderer's literal encoder (request text
-    never becomes the image token), preprocesses each image (``preprocess``) and expands the placeholders."""
+    never becomes the image token), preprocesses each image (``preprocess``) and expands the placeholders.
+
+    The serving App binds its own renderer, tokenizer and segment cache (``bind_encoder``): image prompts encode as
+    its text prompts do, a message at a time with the conversation's earlier messages from the cache."""
 
     videos = False
     audio = False
     image_limits = ImageLimits(max_images=None, max_total_pixels=None, max_source_pixels=64 * 1024 * 1024)
 
-    def __init__(self, model_dir, *, context_window: int, allow_urls: bool = False) -> None:
-        from tensorfold.token_metadata import load_tokenizer
-
-        from ..serving_v41 import V41ChatTemplate
-
+    def __init__(self, *, context_window: int, allow_urls: bool = False) -> None:
         self.allow_urls = bool(allow_urls)
         self.context_window = context_window
-        self.template = V41ChatTemplate(model_dir)
-        self.tokenizer = load_tokenizer(model_dir)
-        if self.tokenizer.token_to_id(IMAGE_PLACEHOLDER) != IMAGE_TOKEN_ID:
-            raise ValueError(f"the tokenizer's {IMAGE_PLACEHOLDER} is not id {IMAGE_TOKEN_ID}")
+        self.template = self.tokenizer = self.segments = None      # bound by the serving App (``bind_encoder``)
 
-    def prepare_image_stream(self, rendered_prompt, images, count, *, max_prompt_tokens=None) -> PreparedVision:
-        tokens = self.template.encode(self.tokenizer, rendered_prompt)
-        if count == 0 or sum(t == IMAGE_TOKEN_ID for t in tokens) != count:
+    def bind_encoder(self, template, tokenizer, segments) -> None:
+        """Encode image prompts with the serving App's ``template``, ``tokenizer`` and ``segments`` (its
+        ``SegmentEncoder``, or None). One App owns a frontend."""
+        if tokenizer.token_to_id(IMAGE_PLACEHOLDER) != IMAGE_TOKEN_ID:
+            raise ValueError(f"the tokenizer's {IMAGE_PLACEHOLDER} is not id {IMAGE_TOKEN_ID}")
+        if self.template is not None and (self.template is not template or self.tokenizer is not tokenizer
+                                          or self.segments is not segments):
+            raise ValueError("the DeepSeek-V4.1 vision frontend is bound to another App's prompt encoder")
+        self.template, self.tokenizer, self.segments = template, tokenizer, segments
+
+    def prepare_image_stream(self, rendered_prompt, images, count, *, max_prompt_tokens=None,
+                             count_only=False) -> PreparedVision:
+        """``count_only``: a count (``/v1/tokenize``) reads each image's geometry only, so its frames keep their
+        decoded images (no resize or patchify; ``ImageFrame.patches`` would make the same patches)."""
+        if self.template is None:
+            raise RuntimeError("the DeepSeek-V4.1 vision frontend has no bound prompt encoder (bind_encoder)")
+        tokens = self.template.encode(self.tokenizer, rendered_prompt, segments=self.segments)
+        if count == 0 or operator.countOf(tokens, IMAGE_TOKEN_ID) != count:
             raise ValueError("the DeepSeek-V4.1 prompt must hold exactly one image placeholder per image")
         text_tokens = len(tokens) - count
         context = self.context_window if max_prompt_tokens is None else max_prompt_tokens
@@ -265,7 +280,7 @@ class Frontend:
             if text_tokens + visual > context:
                 raise ValueError(f"{CONTEXT_LIMIT} {context} tokens. The expanded image prompt has at least "
                                  f"{text_tokens + visual} tokens.")
-            frames.append(_preprocess(image, plan, compact=True))
+            frames.append(_preprocess(image, plan, compact=True, deferred=count_only))
             del image
         return expand_placeholders(tokens, frames)
 
@@ -284,8 +299,7 @@ def prefix_ids(prepared: PreparedVision, vocab: int) -> list[int]:
     for frame, (s, e) in zip(prepared.frames, prepared.blocks):
         digest = hashlib.sha256(f"ds41-image-v1\0{frame.content_hash}\0{frame.n_vit_h}x{frame.n_vit_w}".encode()).digest()
         words = [vocab + int.from_bytes(digest[4 * k:4 * k + 4], "little") % room for k in range(8)]
-        for j in range(e - s):
-            ids[s + j] = words[j % 8]
+        ids[s:e] = (words * -(-(e - s) // 8))[:e - s]
     return ids
 
 

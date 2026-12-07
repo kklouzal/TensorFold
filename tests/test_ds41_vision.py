@@ -116,8 +116,8 @@ def test_prepare_expands_five_images_at_the_exact_context_budget():
 
     frontend = V.Frontend.__new__(V.Frontend)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 5), 8]
-    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered: prompt)
-    frontend.tokenizer = None
+    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments: prompt)
+    frontend.tokenizer = frontend.segments = None
     images = [ImageInput(1, 1, bytes((index, 0, 0))) for index in range(5)]
     prepared = frontend.prepare_image_stream("rendered", iter(images), len(images), max_prompt_tokens=922)
     assert prepared.token_ids == (5,) + (V.IMAGE_TOKEN_ID,) * 920 + (8,)
@@ -131,8 +131,8 @@ def test_large_vision_prompt_retains_smaller_inputs_and_preserves_patch_pixels(m
 
     frontend = V.Frontend.__new__(V.Frontend)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 5), 8]
-    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered: prompt)
-    frontend.tokenizer = None
+    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments: prompt)
+    frontend.tokenizer = frontend.segments = None
     strip = ImageInput(8192, 1, bytes((12, 34, 56)) * 8192)
     square = ImageInput(1400, 1400, bytes((1, 2, 3)) * (1400 * 1400))
     eager_strip = V.preprocess(strip)
@@ -170,8 +170,8 @@ def test_shared_window_counts_expanded_media_text_and_reply_together(tmp_path):
 
     frontend = V.Frontend.__new__(V.Frontend)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 23), 8]
-    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered: prompt)
-    frontend.tokenizer = None
+    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _rendered, segments: prompt)
+    frontend.tokenizer = frontend.segments = None
     app = cuda_app(frontend, tmp_path)
     app.context_window = app.engine.context_window = 4237
     frontend.context_window = 4237
@@ -470,8 +470,8 @@ def test_deepseek_stream_admits_by_expanded_tokens_and_stops_before_decoding_the
     from tensorfold.vision.images import ImageInput
 
     frontend = V.Frontend.__new__(V.Frontend)
-    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _prompt: [5, *([V.IMAGE_TOKEN_ID] * 4)])
-    frontend.tokenizer = None
+    frontend.template = SimpleNamespace(encode=lambda _tokenizer, _prompt, segments: [5, *([V.IMAGE_TOKEN_ID] * 4)])
+    frontend.tokenizer = frontend.segments = None
     image = ImageInput(8, 8, bytes(8 * 8 * 3))
     span = V.preprocess(image).tokens
 
@@ -487,3 +487,34 @@ def test_deepseek_stream_admits_by_expanded_tokens_and_stops_before_decoding_the
     prepared = frontend.prepare_image_stream("", iter([image] * 4), 4, max_prompt_tokens=4 * span + 1)
     assert len(prepared.token_ids) == 4 * span + 1
     assert all(frame.pixels is image for frame in prepared.frames)
+
+
+def test_placeholder_expansion_and_prefix_ids_match_their_per_token_definitions():
+    """Each placeholder becomes its frame's span and each span position its digest word ``j % 8``, whatever the
+    placement (first, adjacent, last) or the id container."""
+    from tensorfold.vision.images import ImageInput
+
+    def expected(prompt, frames, vocab):
+        tokens, keys, it = [], [], iter(frames)
+        for t in prompt:
+            if int(t) != V.IMAGE_TOKEN_ID:
+                tokens.append(int(t))
+                keys.append(int(t))
+                continue
+            frame = next(it)
+            digest = hashlib.sha256(f"ds41-image-v1\0{frame.content_hash}\0{frame.n_vit_h}x{frame.n_vit_w}".encode()).digest()
+            words = [vocab + int.from_bytes(digest[4 * k:4 * k + 4], "little") % ((1 << 31) - 1 - vocab) for k in range(8)]
+            tokens.extend([V.IMAGE_TOKEN_ID] * frame.tokens)
+            keys.extend(words[j % 8] for j in range(frame.tokens))
+        return tokens, keys
+
+    frames = [V.preprocess(ImageInput(w, h, bytes((w, h, 1)) * (w * h))) for w, h in ((8, 8), (40, 20), (20, 61))]
+    I = V.IMAGE_TOKEN_ID
+    for prompt in ([I, 5, I, I, 9], [3, I, 4, I, I], [I, I, I], (1, I, 2, I, 3, I, 4), np.array([I, 7, I, 8, I])):
+        prepared = V.expand_placeholders(prompt, frames)
+        tokens, keys = expected(prompt, frames, 1000)
+        assert prepared.token_ids == tuple(tokens) and all(type(t) is int for t in prepared.token_ids)
+        assert V.prefix_ids(prepared, 1000) == keys
+        assert [prepared.token_ids[a:b] for a, b in prepared.blocks] == [(I,) * f.tokens for f in frames]
+    with pytest.raises(ValueError, match="2 image placeholders for 3 images"):
+        V.expand_placeholders([I, 1, I], frames)

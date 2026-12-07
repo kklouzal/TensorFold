@@ -26,7 +26,9 @@ IMAGE_SLOTS = threading.BoundedSemaphore(16)      # requests decoding and proces
 IMAGE_WAITERS = threading.BoundedSemaphore(128)   # requests waiting for a slot; past that, refused at once
 IMAGE_WAIT_S = 60.0
 # with a vision frontend's own ``image_limits`` (many images sharing a larger token budget), a request with more
-# than one image decodes and processes them alone: one such request's host memory at a time
+# than one image decodes and processes them alone: one such request's host memory at a time (a streaming frontend
+# holds it from its first image's decode through its last image's processing; its prompt text renders and encodes
+# beside other requests)
 MANY_IMAGES = threading.BoundedSemaphore(1)
 
 
@@ -43,7 +45,9 @@ def image_slot():
 
 
 def prepare_images(frontend, messages, render, *, context_limit=None, limits: ImageLimits = DEFAULT_LIMITS,
-                   max_visual_tokens: int | None = None):
+                   max_visual_tokens: int | None = None, count_only: bool = False):
+    """``count_only``: the prompt is only counted (``/v1/tokenize``); a streaming frontend may skip pixel work
+    that does not change its ids."""
     from tensorfold.vision.images import ImageInputError, ImageSource, iter_images, load_images, split_images
 
     if frontend is None:
@@ -108,16 +112,39 @@ def prepare_images(frontend, messages, render, *, context_limit=None, limits: Im
     except (ImageInputError, ValueError) as exc:
         raise RequestError(str(exc)) from exc
     many = own is not None and sum(isinstance(s, ImageSource) for s in sources) > 1
+    prepare_stream = getattr(frontend, 'prepare_image_stream', None)
+    held = busy = False
+
+    def hold():
+        nonlocal held, busy
+        if not MANY_IMAGES.acquire(timeout=IMAGE_WAIT_S):
+            busy = True
+            raise CapacityError('image processing capacity is busy; retry shortly')
+        held = True
+
+    def release():
+        nonlocal held
+        if held:
+            held = False
+            MANY_IMAGES.release()
+
+    def alone(images):
+        """``images`` decoded and processed under MANY_IMAGES: taken at the first image, given back once the
+        frontend asks past the last (or by ``release`` when it stops early)."""
+        hold()
+        yield from images
+        release()
+
     slot = image_slot()
-    if many and not MANY_IMAGES.acquire(timeout=IMAGE_WAIT_S):
-        slot.release()
-        raise CapacityError('image processing capacity is busy; retry shortly')
     try:
+        if many and not callable(prepare_stream):
+            hold()
         image_sources = [s for s in sources if isinstance(s, ImageSource)]
-        prepare_stream = getattr(frontend, 'prepare_image_stream', None)
         if callable(prepare_stream):
+            rendered = render(template)
             with closing(iter_images(image_sources, limits=limits, allow_urls=allow_urls)) as images:
-                prepared = prepare_stream(render(template), images, len(image_sources), max_prompt_tokens=context_limit)
+                prepared = prepare_stream(rendered, alone(images) if many else images, len(image_sources),
+                                          max_prompt_tokens=context_limit, count_only=count_only)
         else:
             images = load_images(image_sources, limits=limits, allow_urls=allow_urls)
             budget = {} if max_visual_tokens is None and limits.max_visual_tokens == DEFAULT_LIMITS.max_visual_tokens else \
@@ -131,9 +158,10 @@ def prepare_images(frontend, messages, render, *, context_limit=None, limits: Im
                 budget["videos"] = load_videos(clips, frontend.video_size, allow_urls=allow_urls, **video_options)
             prepared = frontend.prepare(render(template), images, max_prompt_tokens=context_limit, **budget)
     except (ImageInputError, ValueError, ImportError) as exc:
+        if busy:
+            raise                                       # the MANY_IMAGES wait ran out: 503, as before decoding
         raise refusal(str(exc)) from exc                # an image prompt past the window: context_length_exceeded
     finally:
-        if many:
-            MANY_IMAGES.release()
+        release()
         slot.release()
     return RenderedPrompt(list(prepared.token_ids), vision=prepared)
