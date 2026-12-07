@@ -254,14 +254,14 @@ class _Head:
         return 4
 
 
-def _serve(o, prompt, reuse=True, reply=None, fed=-1):
+def _serve(o, prompt, reuse=True, reply=None, fed=-1, publish=True):
     """A request through admission, its chunks (keep_before / keep_end as the Decoder calls them) and retirement;
     returns (cached tokens, request) with ``s.chunks`` the chunk starts it computed. ``reply``: the tokens it
     generated, its slot's state holding prompt + reply up to ``fed`` positions past the end (-1: the last reply
     token unfed) when it finishes (``keep_reply``, as ``Decoder.finish`` calls it)."""
     from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end
     s = SimpleNamespace(prompt=list(prompt), count=4, draft=True)
-    o.place(s, o._cap(len(prompt) + 4), reuse)
+    o.place(s, o._cap(len(prompt) + 4), reuse, publish=publish)
     cached = s.cached
     s.chunks = []
     if s.head is None:
@@ -481,6 +481,40 @@ def test_owner_thinking_turn_without_tools_resumes_at_its_rerendered_header():
     # turn 2 resumes at n1 - 1; its own n - 1 is under MIN_CHUNK past that start (no split), so turn 3 resumes at
     # turn 1's n - 1 (turn 2's split at 20,312 is gone: its chunk starts at 20,311)
     assert cached == (0, 20311, 20311) and chunks == ([0, 8192, 16384, 20311], [20311])
+
+
+def test_owner_gated_continuation_resumes_the_reply_and_keeps_nothing():
+    """D-ST9: a thinking-budget / required-tool continuation (``cache_prompt`` False: the request's prompt + its reply
+    so far + forced tokens) resumes the first run's kept reply end instead of prefilling everything cold, and keeps
+    no point of its own; the request's own points stay."""
+    o = _owner(rows=8192)
+    o.e.context, o.e.budget, o.keep, o.points = 1 << 16, 10 ** 8, 64, _toy_points
+    p = [1] + _msg(1, 300) + [U] + _msg(2, 3000) + [A, T]
+    reply = _msg(3, 500)
+    _serve(o, p, reply=reply)                                   # the first run, cut by the gate
+    before = sorted(len(k[0]) for k in o.kept)
+    assert len(p) + len(reply) - 1 in before                     # its reply end
+    forced = [T + 10, 5, 6]                                     # e.g. a forced </think>
+    cached, s = _serve(o, p + reply + forced, publish=False)
+    assert cached == len(p) + len(reply) - 1 and s.chunks == [cached] and not s.keep_end and not s.stops
+    assert sorted(len(k[0]) for k in o.kept) == before           # nothing kept, nothing dropped
+    assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
+    assert set(o.e.snaps) == o.snap_ids
+    # the old path (no reuse at all) prefilled the whole prompt + reply cold
+    assert _serve(o, p + reply + forced, reuse=False)[0] == 0
+
+
+def test_engine_continuation_drafts_and_resumes_without_publishing():
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+    engine = DS41Engine.__new__(DS41Engine)
+    calls = []
+    engine.rank, engine.vocab, engine.context, engine._closed, engine.tower = 0, 1000, 4096, False, None
+    engine.scheduler = SimpleNamespace(submit=lambda *a, **k: calls.append((a, k)) or {})
+    engine.generate([1, 2, 3], 4, None, lambda new: False)
+    engine.generate([1, 2, 3], 4, None, lambda new: False, cache_prompt=False)
+    engine.generate([1, 2, 3], 4, None, lambda new: False, draft=False)
+    assert [(a[3], k["publish"]) for a, k in calls] == [(True, True), (True, False), (False, True)]
 
 
 def test_chunk_splits_rerendered_header():

@@ -51,6 +51,7 @@ class Stream:
     count: int                                    # tokens to produce, the first sampled one included
     sampling: Any = None
     draft: bool = True                            # False: one row a round, the serial reference
+    publish: bool = True                          # False: resumes kept prompt points but keeps none (a continuation)
     stop_eos: bool = True                         # False: an end token does not end it (ignore_eos)
     vision: Any = None
     emit: Callable[[list[int]], bool | None] | None = None

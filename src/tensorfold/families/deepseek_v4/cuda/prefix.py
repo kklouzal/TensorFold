@@ -386,7 +386,9 @@ class PrefixOwner(_gemma.PrefixOwner):
         s.message_points = self.points(values) if self.points is not None else []
         s.header_point = self.rerendered(values) if self.rerendered is not None else None
 
-    def place(self, s, capacity: int, reuse: bool) -> None:
+    def place(self, s, capacity: int, reuse: bool, publish: bool = True) -> None:
+        """Gemma's placement; ``publish`` False (a gated continuation of one request) still resumes a kept point
+        when ``reuse``, but keeps none of its own (no split points, prompt end or reply end)."""
         hashed = getattr(s, "prompt_hash", None)
         if reuse and hashed is not None:
             self.prefix_index.offer(hashed, s.prompt)
@@ -394,6 +396,8 @@ class PrefixOwner(_gemma.PrefixOwner):
         s.prompt_hash = None             # placed: the index holds it while it serves; a held retry kept it
         if not reuse:
             s.bounds = self._splits(s)
+        elif not publish:
+            s.stops, s.keep_end = [], False
 
     def _splits(self, s) -> list[int]:
         if getattr(s, "message_points", None) is None:

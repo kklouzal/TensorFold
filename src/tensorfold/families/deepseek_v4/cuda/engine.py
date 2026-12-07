@@ -1640,12 +1640,14 @@ class DS41Engine:
             options["session"] = session                 # prefix pins (prefix_pins)
         if penalties is not None and penalties.active:
             options["penalties"] = penalties
-        # This flag carries both draft and prompt reuse eligibility in the CUDA scheduler.
+        # ``draft`` carries both draft and prompt reuse eligibility in the CUDA scheduler; ``cache_prompt`` False (a
+        # gated continuation of one request: its prompt is the request's prompt + reply so far) resumes the kept
+        # prefix and drafts as any request, but keeps no prompt point of its own (``publish``).
         # submit copies the prompt into the Stream it owns
-        return self.scheduler.submit(prompt, max_tokens, sampling, bool(draft and cache_prompt), on_tokens,
+        return self.scheduler.submit(prompt, max_tokens, sampling, bool(draft), on_tokens,
                                      stop_eos=stop_eos, vision=vision,
                                      constraint=constraint, probabilities=probabilities, progress=progress,
-                                     prompt_values=values, **options)
+                                     prompt_values=values, publish=bool(cache_prompt), **options)
 
     def drain(self) -> None:
         """Requests retire inside the scheduler; nothing to fence for a caller."""
@@ -1940,7 +1942,7 @@ class Decoder(PrefixOwner):
         if hasattr(s.probabilities, "add_prompt") and not getattr(s.probabilities, "reuse", False):
             reuse = False
         try:
-            self.place(s, capacity, reuse)
+            self.place(s, capacity, reuse, publish=s.publish)
         except NoRoom:
             self.memory_waits += 1
             raise

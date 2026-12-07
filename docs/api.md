@@ -551,6 +551,10 @@ code open. The server stops the engine at the cut and decodes on from the
 reply, as for a required tool call.
 Gemma CUDA continuations retain the original request's reusable prompt
 checkpoints rather than publishing generated/forced reply text as a new prompt.
+DeepSeek-V4.1 `--tp 8` continuations likewise keep no prompt point of their own, but resume
+from the request's kept prefix (its reply end when kept, else its prompt's points) and draft
+as any request; before, they prefilled the whole prompt and reply again without drafting
+(CPU-tested; GPU check pending).
 Negative thinking budgets select unlimited reasoning. The new installed
 CUDA/API gates remain pending.
 

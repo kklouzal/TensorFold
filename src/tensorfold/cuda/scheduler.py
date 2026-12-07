@@ -603,14 +603,15 @@ class Scheduler:
                token_limit: Callable[[list[int], list[int]], tuple[int, bool]] | None = None,
                profile_epoch: int | None = None, _error_retired=None,
                eligibility: Callable[[], str | None] | None = None, output_funding: Any = None,
-               session: str | None = None, prompt_values: Any = None) -> dict:
+               session: str | None = None, prompt_values: Any = None, publish: bool = True) -> dict:
         """Decode one request; ``emit`` runs on the calling thread and returns True to stop. Returns its stats.
         While no tokens come (queued, or a long prompt filling) ``emit([])`` ticks every TICK_S: the caller keeps its
         connection alive and says whether its client left, and a request whose client left stops even mid-prompt.
         ``progress(total, cached, processed, ms since admission)``, also on the calling thread, receives the latest
         reported prompt progress (``Stream.on_fill``). Intermediate updates may coalesce while the caller handles
         output; True stops it. ``prompt_values``: the prompt as an int64 array the engine already made (its
-        validation copy), for the decoder's ``prepare_prompt``."""
+        validation copy), for the decoder's ``prepare_prompt``. ``publish`` False: a decoder that keeps prompt
+        prefix points resumes from them but keeps none of this request's (a gated continuation of one request)."""
 
         if type(count) is not int:
             raise ValueError("a CUDA sequence requires an integer reply token allowance")
@@ -636,8 +637,8 @@ class Scheduler:
                 raise ValueError("funded output requires FIFO production reservations")
             output_funding.bind(box)
         cancel = threading.Event()
-        stream = Stream(list(prompt), max(1, count), sampling, draft=draft, stop_eos=stop_eos, vision=vision,
-                        constraint=constraint, background=background, probabilities=probabilities, cancel=cancel,
+        stream = Stream(list(prompt), max(1, count), sampling, draft=draft, publish=publish, stop_eos=stop_eos,
+                        vision=vision, constraint=constraint, background=background, probabilities=probabilities, cancel=cancel,
                         penalties=penalties, token_limit=token_limit, profile_epoch=profile_epoch, session=session)
         prepare = getattr(self.decoder, "prepare_prompt", None)
         if prepare is not None:          # on the calling thread: request-local work admission would otherwise do
