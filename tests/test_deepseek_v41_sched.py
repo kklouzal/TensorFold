@@ -287,10 +287,8 @@ def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     assert all(s.rows >= 1 and s.size == shards[0].size for s in shards)
     covered = [i for s in shards for i in range(s.first, s.first + s.rows)]
     assert covered == list(range(tokens))
-    x = torch.arange(tokens * 2, dtype=torch.float16).view(tokens, 2)
-    padded = shards[0].padded(x)
-    assert padded.shape == (8 * shards[0].size, 2) and padded.dtype == torch.float32
-    assert torch.equal(padded[:tokens], x.float()) and not padded[tokens:].any()
+    send = shards[0].send(2, "cpu")
+    assert send.shape == (8 * shards[0].size, 2) and send.dtype == torch.float32 and not send[tokens:].any()
 
 
 def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch):

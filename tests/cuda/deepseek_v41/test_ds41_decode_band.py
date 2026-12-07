@@ -125,7 +125,7 @@ def test_add_halves_is_the_fp32_sum():
 @pytest.mark.parametrize("tokens", (1025, 1031))
 def test_shard_padded_sum_is_padded_plus_shared(tokens):
     """Shard.padded_sum (prompt SP experts: routed + shared rows, FP32 padded send) is bitwise the former
-    ``padded(routed)[:tokens] += shared``, zero rows past the tokens included."""
+    widened copy of the routed rows plus the shared rows, zero rows past the tokens included."""
     from tensorfold.families.deepseek_v4.cuda.target import Shard
 
     shard = Shard.of(tokens, 3, 8)
@@ -135,6 +135,7 @@ def test_shard_padded_sum_is_padded_plus_shared(tokens):
     routed[0, :3] = torch.tensor([65504.0, -0.0, 2.0**-24])
     shared[0, :3] = torch.tensor([65504.0, 0.0, -(2.0**-24)])
     routed, shared = routed.to(DEVICE), shared.to(DEVICE)
-    want = shard.padded(routed)
+    want = torch.zeros(8 * shard.size, 5120, dtype=torch.float32, device=DEVICE)
+    want[:tokens] = routed.float()
     want[:tokens] += shared
     assert torch.equal(bits(shard.padded_sum(routed, shared)), bits(want))

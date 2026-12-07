@@ -1,6 +1,6 @@
 """ds41_dense's GEMM band on the CPU (the restore kernel replaced by a copy of known FP16 weights): the restore chunk
 borrowed from another owner's storage (the lattice prefill bank, so the KV pool is sized without a persistent chunk
-of its own) and its bounded row chunks."""
+of its own), its bounded row chunks, and the FP32-output ``Group.gemm``."""
 
 import pytest
 
@@ -70,6 +70,45 @@ def test_borrowed_chunk_is_the_lenders_head_and_serves_chunked_gemms(monkeypatch
     assert [(p, rows, t) for p, rows, t in members[1].calls] == [
         (bank.data_ptr(), 64, 0), (bank.data_ptr(), 64, 2), (bank.data_ptr(), 32, 4)]
     assert bool((bank[chunk_bytes:] == 0xA5).all())               # nothing past the borrowed head is written
+
+
+def test_gemm_writes_fp32_outputs_by_chunk(monkeypatch):
+    """Group.gemm: each restore chunk's cuBLAS product lands in its FP32 output columns (torch.mm's FP32-output
+    overload is CUDA-only; the stand-in records the operands and widens exactly)."""
+    chunk_bytes = 64 * 256 * 2
+    monkeypatch.setattr(dense, "RESTORE_BYTES", chunk_bytes)
+    calls = []
+
+    def mm(a, b, *, out_dtype, out):
+        calls.append((a.dtype, b.dtype, out_dtype, out.shape[1]))
+        return out.copy_(a.float() @ b.float())
+
+    monkeypatch.setattr(dense.torch, "mm", mm)
+    scratch = dense.Scratch("cpu", restore_bytes=0)
+    scratch.borrow_restore(torch.zeros(chunk_bytes, dtype=torch.uint8))
+    weight = _ints(160, 256, seed=6)
+    group = dense.Group([_member(weight)], scratch)
+    for rows in (1, dense.ROWS_BAND, 300):            # any row count: the caller picks the band
+        x = _ints(rows, 256, seed=rows)
+        out = torch.full((rows, 160), float("nan"))
+        assert group.gemm(x, [out])[0] is out
+        assert torch.equal(out, x.float() @ weight.float().t())
+    assert calls[:3] == [(torch.float16, torch.float16, torch.float32, 64),
+                         (torch.float16, torch.float16, torch.float32, 64),
+                         (torch.float16, torch.float16, torch.float32, 32)]
+
+
+@pytest.mark.parametrize("out", [
+    lambda rows: [torch.empty(rows, 160, dtype=torch.float16)],      # FP16
+    lambda rows: [torch.empty(rows + 1, 160)],                       # rows
+    lambda rows: [torch.empty(rows, 128)],                           # width
+    lambda rows: [torch.empty(rows, 160)] * 2,                       # count
+])
+def test_gemm_checks_its_outputs(out):
+    scratch = dense.Scratch("cpu", restore_bytes=1 << 20)
+    group = dense.Group([_member(_ints(160, 256, seed=7))], scratch)
+    with pytest.raises(ValueError, match="FP32 outputs"):
+        group.gemm(_ints(70, 256, seed=8), out(70))
 
 
 @pytest.mark.parametrize("etp", (4, 2, 1))

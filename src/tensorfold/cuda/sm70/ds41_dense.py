@@ -16,14 +16,16 @@ exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the
 * ``rows <= ROWS_BAND``: ``dense_rows`` (mma.m8n8k4, FP32 accumulation, deterministic split-K in-launch) in
   passes of up to ``MAX_ROWS`` rows; every row's value is independent of the row count.
 * more rows: each member is restored to FP16 in bounded row chunks of ``Scratch.restore`` (the same weights,
-  decoded by the kernel's own ``decode``) and multiplied with ``torch.matmul`` (no persistent FP16 copy).
+  decoded by the kernel's own ``decode``) and multiplied with ``torch.matmul`` (no persistent FP16 copy);
+  ``Group.gemm`` instead has cuBLAS write the FP32 accumulator into caller-owned FP32 outputs (FP16 operands, FP32
+  compute, no FP16 rounding of the products' sums), at any row count.
 
 Contracts. ``Scratch`` is shared by every ``Group`` of one device and serves calls issued in one stream order
 (split-K counters start zero and every completed launch leaves them zero; the restore chunk is written before
 each read and holds nothing across calls). The chunk is the Scratch's own or borrowed (``Scratch.borrow_restore``)
 from storage whose other users keep that stream order and hold no data in it across a Group call. Calls are
-graph-capturable for ``rows <= ROWS_BAND`` (no allocation besides the outputs, which the caller may pass). The
-caller retains inputs and outputs until current-stream completion.
+graph-capturable for ``rows <= ROWS_BAND`` and ``Group.gemm`` (no allocation besides the outputs, which the caller
+may pass). The caller retains inputs and outputs until current-stream completion.
 """
 
 from __future__ import annotations
@@ -230,7 +232,9 @@ class Group:
                               self._fmts, self.widths, self.k, self.split, self.warps, self.scratch.ws,
                               self.scratch.cnt, self.tp[mt], mt)
 
-    def _gemm(self, x, member):
+    def _gemm(self, x, member, out=None):
+        """x @ member^T through the restore chunk, in bounded row chunks of the weights: FP16 from torch.matmul, or
+        into FP32 ``out`` [rows, n] from cuBLAS's FP32 accumulator."""
         buffer = self.scratch.restore
         if buffer.numel() < 32 * self.k:
             raise RuntimeError("the dmv13 GEMM band has no restore chunk (Scratch.borrow_restore)")
@@ -239,15 +243,36 @@ class Group:
         for r0 in range(0, member.n, chunk):
             count = min(chunk, member.n - r0)
             weight = member.restore(buffer[:count * self.k].view(count, self.k), tile0=r0 // 32)
-            parts.append(torch.matmul(x, weight.t()))
+            if out is None:
+                parts.append(torch.matmul(x, weight.t()))
+            else:
+                torch.mm(x, weight.t(), out_dtype=torch.float32, out=out[:, r0:r0 + count])
+        if out is not None:
+            return out
         return parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
 
-    def __call__(self, x, outs=None, *, max_rows: int = ROWS_BAND):
+    def _input(self, x):
         if x.dtype != torch.float16 or x.ndim != 2 or x.shape[1] != self.k or x.device != self.scratch.device:
             raise ValueError(f"dmv13 group expects FP16 [rows, {self.k}] on {self.scratch.device}")
-        rows = x.shape[0]
         if x.stride(1) != 1 or x.stride(0) % 8 or x.data_ptr() % 16:
             x = x.contiguous() if not x.is_contiguous() else x.clone()
+        return x
+
+    def gemm(self, x, outs):
+        """The GEMM band at any row count into caller-owned FP32 ``outs`` [rows, n_i]: no FP16 rounding of the
+        outputs (cuBLAS FP16 operands, FP32 compute and output)."""
+        x = self._input(x)
+        if len(outs) != len(self.members) or any(
+                o.dtype != torch.float32 or tuple(o.shape) != (x.shape[0], n) or o.device != x.device
+                for o, n in zip(outs, self.widths)):
+            raise ValueError(f"dmv13 group gemm needs FP32 outputs [{x.shape[0]}, n] for widths {self.widths}")
+        for out, member in zip(outs, self.members):
+            self._gemm(x, member, out)
+        return outs
+
+    def __call__(self, x, outs=None, *, max_rows: int = ROWS_BAND):
+        x = self._input(x)
+        rows = x.shape[0]
         if 1 <= rows <= max_rows:
             if outs is None:
                 outs = [torch.empty(rows, n, dtype=torch.float16, device=x.device) for n in self.widths]
