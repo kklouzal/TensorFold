@@ -772,6 +772,49 @@ Against production `588d46d2`, 8x V100, 185 W, drafting through eight requests (
 
 Adopted. The router gate's lower row bands (above) are not part of it.
 
+## Prompt reserve, FP32 wo_b partials, fewer FP16/FP32 round trips and an IQ1_M tiling (2026-12-07)
+
+Five changes, 8x V100 at 185 W, TP8/ETP4, drafting through eight requests, each checked against the deployed build:
+
+* **Restore chunk from the lattice bank (C3).** The prompt GEMM band's 40 MiB FP16 restore chunk was a persistent
+  allocation made before the KV pool is sized. It now borrows the first 40 MiB of the lattice prefill workspace's
+  bank, which is scratch used in the same stream order. KV pool 119,300 -> 120,071 pages at ETP4. Outputs identical.
+* **wo_b writes its FP32 partial into the sum's send buffer (D-WOB).** On prompt rows above the decode band, cuBLAS
+  writes the FP32 accumulator straight into the cross-rank sum's FP32 send buffer (`torch.mm(..., out_dtype=float32)`),
+  instead of an FP16 partial that was then widened. Against FP64, the 8,192-row sum error fell from 2.94e-4 to
+  2.08e-4 (relative L2). The sequence-parallel wo_b took 1.534 ms instead of 1.746 at 8,192 rows. It changes the
+  output: long-context teacher-forced quality (corpus-long2, 64 documents, 292K prefill and 12K decode positions) was
+  equivalent, prefill NLL -0.00127 (95% CI -0.00255 to +0.00003). The 12-cell matrix (A B B A against C3) gave
+  aggregate decode 1.006 (1.001-1.012) and prefill 1.005 (1.003-1.007), with no regressed cell.
+* **No FP16/FP32 round trips around the decode sums (item C).** For decode and verify rows, `dense_rows` writes the
+  attention wo_b partial as FP32 (the FP16-rounded value, so the bits are unchanged), and `Collectives.sum_half` leaves
+  the NCCL path's FP32 total for `hc_transition` to round as it loads. That removes 40-80 widening/narrowing nodes from
+  each decode and verify graph. Outputs are identical. The server's decode time per round fell in all 12 cells (0.990-0.998;
+  greedy C1 with identical rounds: 19.85 -> 19.75 ms).
+* **IQ1_M gate|up tiling at 8,192 rows (EXF).** The GGUF-byte gate|up GEMM of IQ1_M experts uses tiling (7, 2)
+  instead of the transcode rule's (7, 0) above 4,096 rows, at the ETP4 shape only (`DIRECT_TILING`). A full-layer
+  microbenchmark gave 0.972-0.982 per round at 8,192 rows (`tests/cuda/deepseek_v41/ds41_direct_variant_bench.py`).
+  Outputs are bitwise equal to the transcoded oracle. An IQ2_XXS down tiling that won the same benchmark at
+  2,560-3,072 rows showed no serving gain on 2.4-3.2K-token prompts (paired median prefill 1.0014 and 1.0005), so it
+  was not adopted.
+* **Prompt reserve 3 GiB -> 2.25 GiB.** The worst case leaves at least 512 MiB free on every GPU. The worst case is
+  two cold 1.04M-token prompts at ETP4 (one at ETP2/ETP1), two 65K decoding sessions, a 4-image request, a prefix
+  resume and a 131K teacher-forced score. Prompt transients now peak at 1.44-1.98 GiB per GPU, down from the
+  2.5-2.9 GiB that had sized the 3 GiB reserve. At 2.25 GiB the lowest free memory on any GPU was 833-1,273 MiB at
+  ETP4 (two runs, one with a live expert placement), 931 MiB at ETP2 and 973 MiB at ETP1, with no failed request.
+  KV pool: ETP4 120,071 -> **134,874** pages (+12.3%), ETP2 137,033 -> **152,608** (+11.4%), ETP1 148,598 -> **164,173**
+  (+10.5%). The 128K H64 text profile keeps its separate 2.5 GiB reserve.
+
+Item C, the IQ1_M tiling and the reserve shipped together. Against the deployed build (C3 + D-WOB), the CUDA tests passed
+(279), and 24 of 24 greedy 8K prompts were token-identical. The 12-cell matrix, P X X P: aggregate decode 1.005
+(0.998-1.013, lowest cell 1.002); prefill 1.008 (0.999-1.016, lowest cell 1.001; 11 of 12 cells +0.4% to +0.8%);
+no regressed cell. Teacher-forced quality was the same across ETP degrees (corpus-long2: ETP2 against ETP4
+equivalent for prefill and decode; ETP1 equivalent for prefill, decode inconclusive at +0.00118, CI -0.00307 to
++0.00526).
+
+Not adopted after measurement: draft depths one higher or lower at widths 2-8 and bypass widths 8 and 10 (each 1-8%
+slower in their cells), and depth 2 at widths 6-8 on ETP1 (C6-C8 0.996 and 0.989, not the +1% the rule required).
+
 ## FastRUA fixed-depth screening
 
 On source `fbd7103d`, a TP8/ETP4 RotorQuant Q4 sweep ran the same 12-cell
@@ -980,7 +1023,7 @@ placement. Rank 0 logs the sampled per-node split.
 The 128K text profile uses `--kv-dtype rotorquant-iso64-norm4-h64 --context 131072` with the
 checkpoint's native YaRN factor. With CUDA graphs enabled and the standard prompt chunk size,
 ETP4 H64 text with an admitted context of at most 128K reserves 2.5 GiB on each GPU for prompt work.
-ETP1 and ETP2 use a 3 GiB prompt reserve.
+Every other profile (ETP4 with vision or a 1M context, ETP2, ETP1) uses a 2.25 GiB prompt reserve.
 The KV allocator budgets for decode graphs and uses the available memory on the tightest GPU
 to size the shared pool. `/v1/stats` reports the effective codec, YaRN factor, and KV budget.
 
@@ -1025,7 +1068,7 @@ The planner uses the minimum free device bytes across the eight ranks after
 loading the model, enabled vision tower and drafter, and persistent expert
 workspace. For each lane count it charges
 the window rings, the generic allowance for that count's actual graph keys,
-and the existing 3 GiB prompt reserve. The resulting shared pool must fund
+and the 2.25 GiB prompt reserve. The resulting shared pool must fund
 every selected full-context window and page-rounded stable prefix snapshots.
 Startup fails if it cannot fund one window or the actual capture violates its
 allowance. The pool does not prefill each lane's history at startup. Retained

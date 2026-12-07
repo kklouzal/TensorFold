@@ -115,10 +115,11 @@ def prompt_room_bytes() -> int:
 
 
 # RESERVE is 2.25 GiB (was 3 GiB, sized 2026-11-29 / 12-05 when prompt transients peaked near 2.5-2.9 GiB). Measured
-# 2026-12-07 on 8x V100 (worst case: two cold 1.04M-token prompts or one, two 65K decoding sessions, 4-image vision,
-# prefix resume, 131K teacher-forced score; per-GPU free memory is a low watermark: no runtime empty_cache):
-# transients 1.44-1.89 GiB at ETP4 over four runs, 1.86 GiB at ETP2, 1.76 GiB at ETP1, while startup leaves
-# 0.4-0.55 GiB above the reserve unnamed; at 2.25 GiB the worst observed run keeps >= 512 MiB free on every GPU.
+# 2026-12-07 on 8x V100 (worst case: two cold 1.04M-token prompts at ETP4 or one at ETP2/ETP1, two 65K decoding
+# sessions, 4-image vision, prefix resume, 131K teacher-forced score; per-GPU free memory is a low watermark: no
+# runtime empty_cache): transients 1.44-1.98 GiB at ETP4 over six runs, 1.86-1.90 GiB at ETP2, 1.74-1.80 GiB at
+# ETP1. With this reserve the lowest free memory on any GPU was 833 / 1,263 MiB (ETP4, one run with a live expert
+# placement), 931 MiB (ETP2) and 973 MiB (ETP1), above the 512 MiB floor.
 # DSpark drafting on the stream-count schedule (--mtp-drafts 5 or omitted), the measured winner at ETP4, ETP2 and
 # ETP1 (8x V100, RotorQuant Q4, Avifenesh FT drafter; 2026-12-05, docs/recipes/deepseek-v41-v100.md "Drafting
 # through C8"): the verify depth of a vector of 1, 2, ... streams (its length is the verify bucket; more ready
