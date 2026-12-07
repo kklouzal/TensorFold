@@ -95,7 +95,7 @@ class Pins:
             del self._pins[other]                    # one pin per slot: a session that moved, or the implicit pin
         self._pins[name] = Pin(slot, points, keys, self.clock() + self.ttl, (len(top), index.key(top)))
         self.pins += 1
-        self._cap(owner, host=True)
+        self._cap(owner)
 
     def _value(self, owner, pin) -> float:
         n, key = pin.top
@@ -106,9 +106,9 @@ class Pins:
         order = {name: i for i, name in enumerate(self._pins)}
         del self._pins[min(names, key=lambda name: (self._value(owner, self._pins[name]), order[name]))]
 
-    def _cap(self, owner, *, host: bool) -> None:
-        """Enforce the caps (the module docstring): the pin count, pinned VRAM chains' bytes and, with ``host``,
-        host-only pins' host-tier bytes, each by dropping the least valuable pin that counts toward it."""
+    def _cap(self, owner) -> None:
+        """At a pin: the pin count and pinned VRAM chains' bytes, then the host cap (the module docstring), each by
+        dropping the least valuable pin that counts toward it."""
         while len(self._pins) > self.slots:
             self._drop_least(owner, list(self._pins))
         vram = self.fraction * owner.e.budget
@@ -117,8 +117,12 @@ class Pins:
             if not held or sum(owner._chain_bytes(self._pins[name].slot) for name in held) <= vram:
                 break
             self._drop_least(owner, held)
+        self._cap_host(owner)
+
+    def _cap_host(self, owner) -> None:
+        """Host-only pins' host-tier entries within ``fraction`` of the tier's capacity per rank."""
         tier = getattr(owner, "host_tier", None)
-        if not host or tier is None:
+        if tier is None:
             return
         cap = self.fraction * tier.capacity_bytes
         while True:
@@ -148,7 +152,7 @@ class Pins:
         if not self._pins:
             return set()
         self._expire()
-        self._cap(owner, host=True)
+        self._cap_host(owner)
         return set().union(*(pin.keys for pin in self._pins.values()))
 
     def record(self, owner) -> dict:
