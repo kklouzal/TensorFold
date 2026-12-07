@@ -84,6 +84,8 @@ class Stream:
     # queue_s | admit_s | fill_wait (admitted -> fill_started) | prefill wall (-> ready) | first token (-> first_taken).
     prefill_s: float = 0.0                                # host seconds enqueueing its prompt chunks
     prefill_device_s: float | None = None                 # GPU seconds of its prompt chunks (CUDA events), if timed
+    prefill_marks: list | None = None                     # a timing decoder's unread chunk marks [(unit, events)]
+    prefill_gpu: tuple | None = None                      # (ms, first event, last event) of its chunks read so far
     fill_started: float = 0.0                             # when a decoder first turned to its prompt
     started: float = 0.0                                  # when its last prompt chunk's result was read
     ready: float = 0.0                                    # when its prompt's logits were ready, where a decoder knows
@@ -132,11 +134,42 @@ class Stream:
         self.drafted += rows - 1
         self.min_rows = rows if self.min_rows == 0 else min(self.min_rows, rows)
 
+    def prefill_chunk(self, marks: list) -> None:
+        """Fold one prompt chunk's completed unit events (``[(first unit, events)]``, in launch order) into the
+        stream's GPU prompt time. The decoder calls it when its own cost-model read takes the chunk; ``stats`` folds
+        the chunks still unread. Chunks fold oldest first, so the first and last events bound the prompt's span."""
+        if self.prefill_marks is None or not any(m is marks for m in self.prefill_marks):
+            return                                         # settled already (``stats``), or not this stream's
+        self.prefill_marks = [m for m in self.prefill_marks if m is not marks]
+        spent, first, last = self.prefill_gpu or (0.0, None, None)
+        for _unit, events in marks:
+            if len(events) > 1:
+                spent += events[0].elapsed_time(events[-1])
+                first, last = first or events[0], events[-1]
+        self.prefill_gpu = (spent, first, last)
+
+    def _settle_prefill(self) -> None:
+        """Once its first token is taken (its last chunk's result was read, so every chunk's events completed):
+        ``prefill_device_s`` and ``ready`` (its first chunk's start plus the GPU span from its first unit to its
+        last, decode rounds between them included) from its chunk events. Reads completed events only (a query and
+        elapsed times: no device wait); a chunk still running leaves both unknown."""
+        if self.prefill_marks is None or not self.first_taken:
+            return
+        if any(len(events) > 1 and not events[-1].query() for chunk in self.prefill_marks for _u, events in chunk):
+            return
+        for chunk in list(self.prefill_marks):
+            self.prefill_chunk(chunk)
+        spent, first, last = self.prefill_gpu or (0.0, None, None)
+        self.prefill_marks = self.prefill_gpu = None
+        self.prefill_device_s = spent / 1000.0
+        self.ready = self.started if first is None else self.fill_started + first.elapsed_time(last) / 1000.0
+
     def stats(self) -> dict:
         """The engine side of the reply's ``tensorfold`` block. ``decode_s`` runs from the first token taken to the
         end (0 for a stream that took none: cancelled or failed while filling); intervals of the timeline a decoder
         does not mark are left out. ``_first_token_at`` (a perf_counter time) is for the server's ``deliver_s``."""
         decode_s = max(self.finished - self.first_taken, 0.0) if self.first_taken else 0.0
+        self._settle_prefill()
         own = {"prefill_s": round(self.prefill_s, 4), "decode_s": round(decode_s, 4),
                "rounds": self.rounds, "drafts": self.draft, "cached": self.cached, "min_rows": self.min_rows,
                "drafted": self.drafted, "accepted": self.accepted, "queue_s": round(self.queue_s, 4),

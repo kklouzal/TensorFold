@@ -8,6 +8,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from tensorfold.cuda.streams import Stream  # noqa: E402
+
 
 def test_w576_experimental_math_flag_is_independent_of_packet_format():
     from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_AHEAD, F_COMPACT, F_SCORE, F_W576_FP32
@@ -436,10 +438,14 @@ class _Stream:
         self.prefill_s, self.keep_end, self.on_fill, self.forced = 0.0, False, None, None
         self.constraint = self.history = self.sampling = None
         self.done, self.stop_eos, self.out, self.times = False, False, [], []
-        self.fill_started = self.started = self.ready = 0.0    # Stream's prefill timeline (Stream.stats)
-        self.prefill_device_s = None
+        self.fill_started = self.started = self.ready = self.first_taken = 0.0    # Stream's prefill timeline
+        self.prefill_device_s = self.prefill_marks = self.prefill_gpu = None
+
+    prefill_chunk = Stream.prefill_chunk           # the real stream's GPU prompt-time accounting
+    settle_prefill = Stream._settle_prefill
 
     def take(self, new, eos=()):
+        self.first_taken = self.first_taken or self.clock.now / 1e3
         self.out += new
         self.times += [self.clock.now] * len(new)
         self.done = len(self.out) >= self.count
@@ -488,18 +494,63 @@ def test_a_cancelled_one_row_prompt_does_not_supply_run_ahead_tokens(monkeypatch
 
 
 def test_a_prompt_reports_its_whole_gpu_time_and_wall_span_when_its_first_token_is_taken(monkeypatch):
-    """prefill_device_s sums the stream's own chunk events (read once complete, no wait) and is whole by the time
-    the first token is taken, even with no later chunk to trigger the read; ``ready`` ends the GPU span, not the
-    host's early read of the last chunk's (still running) result."""
+    """prefill_device_s sums the stream's own chunk events and ``ready`` ends their GPU span (not the host's early
+    read of the last chunk's still running result). Both settle from completed events when the stream reports, even
+    when the decoder's own cost read has not taken the last chunk yet: that read keeps its production timing."""
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 10.0)
     s = _Stream(0, 64, 1, clock)
     d.filling.append(s)
     while not s.out:
         d.round()
+    assert len(d.timed) == 1 and s.prefill_device_s is None          # unread by the cost model: no early read
+    s.settle_prefill()
     assert s.prefill_device_s == pytest.approx(0.08, abs=0.001)       # 8 units of 10 ms, one chunk
     assert s.started - s.fill_started < 0.01                          # the host launched it all without waiting
     assert s.ready - s.fill_started == pytest.approx(0.08, abs=0.005)  # ready when its GPU span ended
-    assert d.timed == []
+    d._absorb()                                                       # the cost model's read, later as ever
+    assert d.timed == [] and s.prefill_device_s == pytest.approx(0.08, abs=0.001)   # counted once
+
+
+def _cost_trace(monkeypatch):
+    """Every cost-model update (unit costs, round costs) and group cut, with the modelled host time it happened
+    at, while one stream decodes and eight prompts of mixed sizes fill."""
+    d, clock = _timeline_decoder(monkeypatch, lambda rows: 40.0 * rows / 4096)
+    trace = []
+    add_cost, add_round, stop = d.costs.add, d.rounds.add, d._stop
+
+    def cost(rows, ms):
+        trace.append(("unit", round(clock.now, 3), rows, tuple(round(m, 3) for m in ms)))
+        return add_cost(rows, ms)
+
+    def rounds(bucket, ms):
+        trace.append(("round", round(clock.now, 3), bucket, round(ms, 3)))
+        return add_round(bucket, ms)
+
+    def cut(rows, at):
+        unit = stop(rows, at)
+        trace.append(("stop", round(clock.now, 3), rows, at, unit))
+        return unit
+
+    d.costs.add, d.rounds.add, d._stop = cost, rounds, cut
+    decoding = _Stream(0, 64, 60, clock)
+    d.filling.append(decoding)
+    while not decoding.out:
+        d.round()
+    _serve(d, [_Stream(1 + i, 1024 * (1 + i % 3) + 64 * i, 2 + i % 2, clock) for i in range(8)])
+    return trace
+
+
+def test_stream_prefill_accounting_leaves_the_cost_model_timing_as_in_production(monkeypatch):
+    """The per-stream prefill timings must not move the scheduler's cost-model reads: reading a stream's chunk
+    events at its first token fed UnitCosts a round earlier, changed group cuts and lost draft acceptance on GPU.
+    The trace digest is the base revision's (a4d67c6a, before the stats decomposition) on this fake timeline."""
+    import hashlib
+
+    trace = _cost_trace(monkeypatch)
+    kinds = [entry[0] for entry in trace]
+    assert (len(trace), kinds.count("unit"), kinds.count("round")) == (81, 8, 59)
+    assert hashlib.sha256(repr(trace).encode()).hexdigest() == (
+        "b861c626e6795614adac868c0deaabb574279d3f54f8467385721652aa5c02b8")
 
 
 def test_a_chunks_last_group_does_not_hold_back_a_decoded_token(monkeypatch):
